@@ -46,6 +46,11 @@
 // the current's vx, vz: Water.surfaces), drawn translucent after the
 // solid things with ripples drifting at `time` (s); `under` ([r, g, b, a]
 // or null): the eye is under water, the screen tinted so, last.
+// (Hazards, slice 3) `frame.fire` (optional) is `{ flames, smoke, tint }`:
+// Fire.points' points (6 floats each: x, y, z, size m, kind 0 flame / 1
+// glow / 2 smoke, shade), the flames and glows drawn added (light), the
+// smoke over them blended; `tint` ([r, g, b, a] or null): the eye in
+// smoke, the screen hazed so, last. Round points, no textures: cheap.
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -470,6 +475,46 @@ void main() {
   float a = mix(0.85, 0.55, edge);
   outColor = vec4(murked(c, vWorld), a);
 }`;
+  // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
+  // at their edges; a flame white-yellow at its heart to red at its rim, a
+  // glow a faint orange halo, smoke a grey puff.
+  const FIRE_VS = `#version 300 es
+layout(location = 0) in vec4 aPos;
+layout(location = 1) in vec2 aKind;
+uniform mat4 uViewProj;
+uniform float uPxPerM;
+out vec3 vWorld;
+out vec2 vKind;
+void main() {
+  vWorld = aPos.xyz;
+  vKind = aKind;
+  gl_Position = uViewProj * vec4(aPos.xyz, 1.0);
+  gl_PointSize = clamp(aPos.w * uPxPerM / max(gl_Position.w, 0.05), 1.0, 512.0);
+}`;
+  const FIRE_FS = `#version 300 es
+precision highp float;
+${MURK}
+in vec3 vWorld;
+in vec2 vKind;
+out vec4 outColor;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(q, q);
+  if (r > 1.0) discard;
+  float seen = murkSeen(vWorld);
+  float k = vKind.x, s = vKind.y;
+  if (k < 0.5) {
+    float heart = 1.0 - r;
+    vec3 c = mix(vec3(0.85, 0.18, 0.04), vec3(1.0, 0.85, 0.45), heart * heart);
+    outColor = vec4(c * (0.55 + 0.45 * s) * heart * seen, 1.0);
+  } else if (k < 1.5) {
+    float g = (1.0 - r) * (1.0 - r);
+    outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen, 1.0);
+  } else {
+    float a = (1.0 - r) * (0.25 + 0.45 * s);
+    outColor = vec4(mix(vec3(0.2, 0.19, 0.18), uMurk.rgb, 1.0 - seen), a);
+  }
+}`;
   // Under the water, the eye sees through it: the screen tinted.
   const TINT_FS = `#version 300 es
 precision mediump float;
@@ -585,6 +630,16 @@ void main() {
     const ribbon = program(gl, RIBBON_VS, RIBBON_FS, "ribbon", warnOptional);
     const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
     const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
+    const fireProg = program(gl, FIRE_VS, FIRE_FS, "fire", warnOptional);
+    // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
+    const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
+    gl.bindVertexArray(fireVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fireBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 16);
+    gl.bindVertexArray(null);
     // the water's surfaces: 5 floats a vertex (x, y, z, vx, vz)
     const waterVao = gl.createVertexArray(), waterBuf = gl.createBuffer();
     gl.bindVertexArray(waterVao);
@@ -677,6 +732,7 @@ void main() {
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), vao: waterVao, buf: waterBuf }, // null: no water drawn
+      fire: fireProg && { ...murk(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
@@ -1117,10 +1173,36 @@ void main() {
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
     }
-    if (r.tint && wt && wt.under) {
+    const fr = frame.fire;
+    if (r.fire && fr && ((fr.flames && fr.flames.count > 0) || (fr.smoke && fr.smoke.count > 0))) {
+      // (hazards, slice 3) the flames added, then the smoke blended over
+      const p = r.fire;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1f(p.pxPerM, (frame.proj[5] * r.canvas.height) / 2);
+      gl.bindVertexArray(p.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      if (fr.flames && fr.flames.count > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, fr.flames.data.subarray(0, fr.flames.count * 6), gl.DYNAMIC_DRAW);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.drawArrays(gl.POINTS, 0, fr.flames.count);
+      }
+      if (fr.smoke && fr.smoke.count > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, fr.smoke.data.subarray(0, fr.smoke.count * 6), gl.DYNAMIC_DRAW);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.POINTS, 0, fr.smoke.count);
+      }
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    const haze = (wt && wt.under) || (fr && fr.tint);
+    if (r.tint && haze) {
       // (hazards, slice 2) the eye under water: the screen tinted
       gl.useProgram(r.tint.prog);
-      gl.uniform4f(r.tint.color, wt.under[0], wt.under[1], wt.under[2], wt.under[3]);
+      gl.uniform4f(r.tint.color, haze[0], haze[1], haze[2], haze[3]);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.DEPTH_TEST);
@@ -1140,7 +1222,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS };
 
   return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, SHADERS, RIBBON_FLOATS };
 })();

@@ -18,6 +18,9 @@ window.Voxels = (() => {
     [150, 100, 70], [150, 100, 70], [150, 100, 70], [150, 100, 70],
   ];
   const SKIN = 0, CRUSHED = 1;
+  // (hazards, slice 3) a charred voxel (burnt skin, fat or muscle): drawn
+  // mixed CHAR_MIX of the way toward CHAR, blackened and dull
+  const CHARRED = 2, CHAR = [34, 26, 22], CHAR_MIX = 0.85;
   const EYE_LEFT = 10, EYE_RIGHT = 11;
   const isEye = (tissue) => tissue === EYE_LEFT || tissue === EYE_RIGHT;
   const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -238,6 +241,7 @@ window.Voxels = (() => {
         const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];
         let k = Math.round(base + (SORE[c] - base) * sore);
         if (v.state === CRUSHED) k >>= 1;
+        else if (v.state === CHARRED) k = Math.round(k + (CHAR[c] - k) * CHAR_MIX);
         else if (s.over) k = Math.round(k * OVER_DARK);
         colors[3 * i + c] = k;
         normals[3 * i + c] = Math.round(s.normal[c] * 127);

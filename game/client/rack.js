@@ -43,7 +43,19 @@
 window.Rack = (() => {
   // (the bow, ranged slice 1: and the two bows' places after both rows,
   // BOWS)
-  const PER = 9, ROW = 2 * PER, BOWS = 2, COUNT = 2 * ROW + BOWS, SPACING = 0.6, HEIGHT = 1.2;
+  const PER = 9, ROW = 2 * PER, BOWS = 2, SPACING = 0.6, HEIGHT = 1.2;
+  // (hazards, slice 3) the sconces' torches and the tower's oil pots, on
+  // places of their own after the bows' (the server's fire::SCONCES and
+  // fire::SHELVES): each at its anchor of the place, upright, taken with E
+  // as from the rack; nobody's rack
+  const FIRE_FIRST = 2 * ROW + BOWS;
+  const FIRE_ANCHORS = ["torch-keep-n", "torch-keep-e", "torch-undercroft", "torch-tower", "oil-1", "oil-2", "oil-3", "oil-4", "oil-5", "oil-6"];
+  const FIRE_ITEM = 1 << 22; // (the server's fire::FIRST)
+  const FIRE_BODY = 170; // their drawn bodies, 170..179 (clear of the stands' 160..167)
+  const FIRE_RISE = 1.6; // (m) the most a fire place may be over or under a body's middle, reached
+  const COUNT = FIRE_FIRST + FIRE_ANCHORS.length;
+  const isFire = (place) => place >= FIRE_FIRST;
+  let anchors = null; // the place's anchors (mm), for the fire places
   const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
   // the player's rack's wall (z: the place's `rack` anchor; the old room's
   // −z wall at −12, the arena's keep's south wall's inner face); the
@@ -63,7 +75,7 @@ window.Rack = (() => {
   // the second row's bars (the player's, the clone's) and its places' bodies (FIRST2 + 0..17: 132..149)
   const BAR3 = 130, BAR4 = 131, FIRST2 = 132;
   // The body a rack place's weapon is drawn as.
-  const bodyOf = (place) => (place < ROW ? FIRST + place : FIRST2 + place - ROW);
+  const bodyOf = (place) => (place < ROW ? FIRST + place : place >= FIRE_FIRST ? FIRE_BODY + place - FIRE_FIRST : FIRST2 + place - ROW);
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
   const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
@@ -80,14 +92,18 @@ window.Rack = (() => {
   const layout = () => {
     const first = firstRow();
     return [...first, ...first.map((f) => ({ place: ROW + f.place, pos: [f.pos[0] + (f.place < PER ? ROW_SHIFT : -ROW_SHIFT), HEIGHT2, f.pos[2]], yaw: f.yaw })),
-      { place: 2 * ROW, pos: [-BOW_X, HEIGHT2, WALL_Z + OUT], yaw: Math.PI }, { place: 2 * ROW + 1, pos: [BOW_X, HEIGHT2, -WALL_Z - OUT], yaw: 0 }];
+      { place: 2 * ROW, pos: [-BOW_X, HEIGHT2, WALL_Z + OUT], yaw: Math.PI }, { place: 2 * ROW + 1, pos: [BOW_X, HEIGHT2, -WALL_Z - OUT], yaw: 0 },
+      ...FIRE_ANCHORS.map((name, i) => {
+        const a = anchors && anchors.get(name);
+        return { place: FIRE_FIRST + i, pos: a ? [a[0] / 1000, a[1] / 1000, a[2] / 1000] : [1000, -1000, 1000], yaw: a ? a[3] / 1000 : 0 };
+      })];
   };
   const PLACES = layout();
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
   // (the bow, slice 4: the bows' places, 36 the player's and 37 the clone's)
-  const rackOf = (place) => (place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
+  const rackOf = (place) => (place >= FIRE_FIRST ? 0 : place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].
@@ -98,6 +114,7 @@ window.Rack = (() => {
   // wall (its z; the racks stand centred on x = 0), as the place changes
   function setPlace(b) {
     const a = b && b.anchors && b.anchors.get("rack");
+    anchors = (b && b.anchors) || null;
     WALL_Z = a ? a[2] / 1000 : -12;
     PLACES.splice(0, PLACES.length, ...layout());
     WALLS.splice(0, 2, WALL_Z, -WALL_Z);
@@ -118,7 +135,9 @@ window.Rack = (() => {
     // (the second row: places 18..26 items 20..28, the clone's 27..35 items 29..37)
     ...SECOND.map((weapon, p) => [ROW + p, { item: 20 + p, weapon }]), ...SECOND.map((weapon, p) => [ROW + PER + p, { item: 29 + p, weapon }]),
     // (the bow, ranged slice 1: the bows, ids from game/src/shot.rs FIRST)
-    [2 * ROW, { item: BOW_FIRST, weapon: "bow" }], [2 * ROW + 1, { item: BOW_FIRST + 1, weapon: "bow" }]]);
+    [2 * ROW, { item: BOW_FIRST, weapon: "bow" }], [2 * ROW + 1, { item: BOW_FIRST + 1, weapon: "bow" }],
+    // (hazards, slice 3: the torches and the pots)
+    ...FIRE_ANCHORS.map((name, i) => [FIRE_FIRST + i, { item: FIRE_ITEM + i, weapon: name.startsWith("torch") ? "torch" : "oil-pot" }])]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -146,6 +165,7 @@ window.Rack = (() => {
       if (!r || !r.weapon) continue;
       const dx = p.pos[0] - pos[0], dz = p.pos[2] - pos[2], d = Math.hypot(dx, dz);
       if (!(d <= REACH)) continue;
+      if (isFire(p.place) && !(Math.abs(p.pos[1] - (pos[1] || 0) - HEIGHT) <= FIRE_RISE)) continue; // (a sconce or a shelf on another floor)
       if (d > 1e-6 && (dx * fx + dz * fz) / d < cosMax) continue;
       if (!best || d < best.d) best = { kind: "rack", place: p.place, item: r.item, weapon: r.weapon, d };
     }
@@ -205,6 +225,10 @@ window.Rack = (() => {
     if (/^don:/.test(message)) return /^don: slow down/.test(message) ? "hidden" : "swap";
     // a refused stow or draw (3D-4): as a refused put-down
     if (/^(stow|draw):/.test(message)) return /^(stow|draw): slow down/.test(message) || /still recovering/.test(message) ? "hidden" : "swap";
+    // (hazards, slice 3) a refused light: as a refused swap; a body's heat
+    // line too often, or for a body gone: harmless
+    if (/^light:/.test(message)) return /^light: slow down/.test(message) ? "hidden" : "swap";
+    if (/^heat:/.test(message)) return "hidden";
     return "shown";
   }
 
@@ -255,7 +279,7 @@ window.Rack = (() => {
   const putLine = (hand, near, body) => `put ${body === undefined || body === 1 ? "" : `${body} `}${handWord(hand)} ${near ? "home" : "feet"}`;
   // Whether a body standing at `pos` (world, feet) is within REACH of a
   // rack place (horizontally), as a rack take is offered from.
-  const nearRack = (pos) => PLACES.some((p) => Math.hypot(p.pos[0] - pos[0], p.pos[2] - pos[2]) <= REACH);
+  const nearRack = (pos) => PLACES.some((p) => !isFire(p.place) && Math.hypot(p.pos[0] - pos[0], p.pos[2] - pos[2]) <= REACH); // (not a sconce or a shelf: hazards, slice 3)
 
   // The swaps sent on this socket and not yet answered, oldest first:
   // [{ owner (the body it is for), item (the item it asks for), at (ms) }].
@@ -457,6 +481,12 @@ window.Rack = (() => {
     out[10] = out[15] = 1;
     out[12] = p.pos[0];
     out[14] = p.pos[2];
+    if (isFire(place)) {
+      // (hazards, slice 3) a torch in its sconce, a pot on its shelf: upright, its grip's end at the anchor
+      out[0] = out[5] = 1;
+      out[13] = p.pos[1] + ((row && row.grip_mm) || 0) / 1000 + m;
+      return out;
+    }
     if (style === "spear") {
       out[0] = out[5] = 1;
       out[13] = ((row && row.grip_mm) || 0) / 1000 + m; // the butt on the floor
@@ -482,6 +512,6 @@ window.Rack = (() => {
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
-    ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND,
+    ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND, FIRE_FIRST, FIRE_ANCHORS, isFire,
   };
 })();

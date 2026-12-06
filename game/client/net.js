@@ -401,6 +401,28 @@ window.Net = (() => {
       }
       return { type: "water", shut: head[1] === "1", levels };
     }
+    if (kind === "fire") {
+      // (hazards, slice 3) what burns, smokes or is hot: `b <block> <heat>
+      // <lit 0|1> <oil_ml>`, `s <room> <smoke per mille>`, `i <item> <lit
+      // 0|1> <heat>`, `o <body> <aflame bits> <oiled 0|1> <hottest metal>`
+      const blocks = new Map(), smoke = new Map(), items = new Map(), bodies = new Map();
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/), n = ints(w.slice(1).join(" "));
+        if (!n) continue;
+        if (w[0] === "b" && n.length === 4 && n[0] >= 0) blocks.set(n[0], { heat: n[1], lit: n[2] === 1, oil: n[3] });
+        else if (w[0] === "s" && n.length === 2 && n[0] >= 0) smoke.set(n[0], n[1]);
+        else if (w[0] === "i" && n.length === 3 && n[0] >= 0) items.set(n[0], { lit: n[1] === 1, heat: n[2] });
+        else if (w[0] === "o" && n.length === 4 && n[0] >= 0) bodies.set(n[0], { aflame: n[1], oiled: n[2] === 1, metal: n[3] });
+      }
+      return { type: "fire", blocks, smoke, items, bodies };
+    }
+    if (kind === "lit") {
+      // (hazards, slice 3) the answer to a `light`: `<body> torch`, `<body>
+      // arrow <item>` or `<body> hot`
+      const w = rest.trim().split(/\s+/), body = Number(w[0]);
+      if (!Number.isInteger(body) || !["torch", "arrow", "hot"].includes(w[1])) return null;
+      return { type: "lit", body, what: w[1], item: w[1] === "arrow" ? Number(w[2]) : null };
+    }
     if (kind === "float") {
       // (hazards, slice 2) one `<body> <density kg/m³>` line per body
       const floats = new Map();

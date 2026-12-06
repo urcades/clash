@@ -139,6 +139,7 @@ window.Panel = (() => {
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
     addWater(panel);
+    addFire(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -315,6 +316,16 @@ window.Panel = (() => {
     panel.sluiceShut = false;
     b.addEventListener("click", () => panel.send(`sluice ${panel.sluiceShut ? 0 : 1}`));
     panel.sluice = b;
+    panel.bodies.appendChild(b);
+  }
+  // Hazards, slice 3: fire (test aid): one button sets alight the block
+  // the player faces or stands on (`panel.onKindle`, the page's: a
+  // `kindle <block>` line; what does not burn does not catch)
+  function addFire(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "fire (test aid)"));
+    const b = make("button", "padding:2px 6px;background:#3a2a1e;color:#e8eaed;border:1px solid #6a5040;border-radius:3px;font:inherit;cursor:pointer;", "set alight what you face (or stand on)");
+    b.type = "button";
+    b.addEventListener("click", () => { if (panel.onKindle) panel.onKindle(); });
     panel.bodies.appendChild(b);
   }
   function setSluice(panel, shut) {

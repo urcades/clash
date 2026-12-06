@@ -50,6 +50,7 @@ window.Weapons = (() => {
   // colours by shape (`colours`); the sword's are Attack.sword's own
   const STEEL = [188, 194, 204], GUARD = [120, 96, 60], HILT = [70, 52, 40];
   const DARK_WOOD = [74, 50, 32], WOOD = [112, 78, 48], PALE = [214, 218, 224], IRON = [96, 100, 108];
+  const RAG = [92, 78, 58], CLAY = [148, 86, 56]; // (hazards, slice 3) a torch's rag, an oil pot's clay
   const COLOURS = {
     sword: { blade: STEEL, guard: GUARD, grip: HILT },
     dagger: { blade: STEEL, guard: GUARD, grip: HILT },
@@ -303,6 +304,19 @@ window.Weapons = (() => {
       for (let y = 0; y <= d.n - 3; y++) d.put(0, y, 0, WOOD);
       for (let y = d.n - 2; y <= d.n - 1; y++) d.put(0, y, 0, STEEL);
       for (let y = 1; y <= 5; y++) { d.put(-1, y, 0, WRAP_PALE); d.put(1, y, 0, WRAP_PALE); d.put(0, y, 1, WRAP_PALE); }
+    },
+    // (hazards, slice 3) a torch: a wooden haft, its head a bundle of
+    // pitch-soaked rag bound round it, darker where it burns
+    torch: (d) => {
+      const head = d.row(380);
+      d.run(-d.g, head - 1, () => [-13, 13], WOOD);
+      for (let y = head; y <= d.n - 1; y++) d.span(y, -25, 25, y === head || y === d.n - 1 ? DARK_WOOD : RAG, 1);
+    },
+    // (hazards, slice 3) an oil pot: a round fired-clay belly, a narrow
+    // neck stopped with a rag (held by it)
+    "oil-pot": (d) => {
+      d.run(-d.g, -1, () => [-20, 20], RAG, 1);
+      d.run(0, d.n - 1, (t) => { const r = 20 + 50 * Math.sin(Math.PI * Math.min(1, 0.15 + t)); return [-r, r]; }, CLAY, 2);
     },
     // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
     axe: (d) => {

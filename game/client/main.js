@@ -558,6 +558,115 @@
     wetSent.set(id, { at: now });
     net.send(`wet ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${drowning ? 1 : 0}`);
   }
+  // (hazards, slice 3) fire (Fire): the server's `fire` frame kept. One
+  // rule for both bodies: `heat` lines a few a second (HEAT_MS) while a
+  // body is by a fire (HEAT_NEAR of its middle), aflame or oiled, or its
+  // head in smoke; one more when it leaves; flags: 1 lying, 2 out of wind
+  // (or locked: it would choke where the smoke is thick). The server chars,
+  // catches, douses and chokes by them. `fireKnobs`: fire.reach_mm (how
+  // near a fire E lights or heats), fire.thick_pm (the smoke a head chokes
+  // in; its wind spent there too, wind.smoke_per_s).
+  const fire = Fire.make();
+  Fire.use(fire);
+  const fireKnobs = { reach: 1.5, thick: Fire.THICK, burnsAt: 300 };
+  const HEAT_MS = 250, HEAT_NEAR = 3, heatSent = new Map();
+  const headOf = (p, down) => [p[0], p[1] + (down ? 0.3 : 1.6), p[2]];
+  // what the fire does to a body at p this frame: { by (a fire near), afire
+  // (aflame or oiled), aflame, smoke (at its head, 0..1) }
+  function fireOn(id, p, down) {
+    const b = Place.current();
+    const aflame = Fire.aflame(fire, id);
+    return {
+      by: Fire.near(fire, b, [p[0], p[1] + 0.8, p[2]], HEAT_NEAR) !== null, aflame: aflame !== 0,
+      afire: aflame !== 0 || Fire.oiled(fire, id), smoke: Fire.smokeAt(fire, b, headOf(p, down)),
+    };
+  }
+  function sendHeat(id, p, w, down, locked, now) {
+    if (!net) return;
+    const on = fireOn(id, p, down), was = heatSent.get(id);
+    const line = (flags) => net.send(`heat ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${flags}`);
+    if (!on.by && !on.afire && on.smoke <= 0) {
+      if (was) { heatSent.delete(id); line(down ? 1 : 0); }
+      return;
+    }
+    if (was && now - was.at < HEAT_MS) return;
+    heatSent.set(id, { at: now });
+    line((down ? 1 : 0) | (w.wind <= 0 || locked ? 2 : 0));
+  }
+  // The flames the page adds to the fire frame's (Fire.points' `extra`):
+  // a lit thing at its tip wherever it is drawn (a hand, a sconce, the
+  // floor), a hot weapon's tip glowing, a body aflame up its height. From
+  // this frame's bodies (drawn id → its item: `itemOfDrawn`).
+  const fireExtra = [];
+  let firePoints = null;
+  function itemOfDrawn(id) {
+    const held = (key) => { const e = holds && holds.get(key); return e ? e : null; };
+    if (id === SWORD) return held(`${PLAYER}:1`);
+    if (id === PLAYER_OFF) return held(`${PLAYER}:0`);
+    if (id === CLONE_SWORD) return held(`${CLONE}:1`);
+    if (id === CLONE_OFF) return held(`${CLONE}:0`);
+    for (let p = Rack.FIRE_FIRST; p < Rack.COUNT; p++) if (Rack.bodyOf(p) === id) return rack.get(p) || null;
+    const it = floorItem && floorItem.get(id);
+    return it !== undefined && it !== null ? { item: typeof it === "object" ? it.item : it, weapon: null } : null;
+  }
+  function fireFrame(bodies, eye, now) {
+    fireExtra.length = 0;
+    if (fire.items.size) for (const b of bodies) {
+      const e = itemOfDrawn(b.id);
+      if (!e || e.item === undefined || e.item === null) continue;
+      const lit = Fire.itemLit(fire, e.item), hot = Fire.itemHot(fire, e.item);
+      if (!lit && hot < fireKnobs.burnsAt) continue;
+      const row = e.weapon && arms ? arms.weapons[e.weapon] : null, len = row ? Weapons.lengthOf(row) / 1000 : 0.4, m = b.bones;
+      const tip = [m[12] + m[4] * len, m[13] + m[5] * len, m[14] + m[6] * len];
+      fireExtra.push({ p: tip, size: lit ? 0.22 : 0.06 });
+    }
+    for (const [id, pos, down] of [[PLAYER, player.p, playerPose.down], [CLONE, cloneState.pos, clonePose.down]]) {
+      const bits = Fire.aflame(fire, id);
+      if (!bits || !pos) continue;
+      let n = 0;
+      for (let k = bits; k; k &= k - 1) n++;
+      const tall = down ? 0.3 : 1.7, count = Math.min(6, 1 + (n >> 1));
+      for (let i = 0; i < count; i++) fireExtra.push({ p: [pos[0] + 0.15 * Math.sin(i * 2.3), pos[1] + 0.1 + (tall * (i + 0.5)) / count, pos[2] + 0.15 * Math.cos(i * 2.3)], size: 0.3 });
+    }
+    const b = Place.current();
+    firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints);
+    return { flames: firePoints.flames, smoke: firePoints.smoke, tint: eye ? Fire.tint(fire, b, eye) : null };
+  }
+  // E by a fire: light the torch in a hand, an arrow on the bow, or heat
+  // the weapon held (`light 1 <hand>`; the server says whether it was in
+  // reach): what is offered, { text, hand } or null
+  function lightOffer() {
+    if (!holds || !arms) return null;
+    const b = Place.current();
+    const d = Fire.near(fire, b, [player.p[0], player.p[1] + 1.2, player.p[2]], fireKnobs.reach);
+    if (d === null) return null;
+    const r = holds.get(`${PLAYER}:1`), l = holds.get(`${PLAYER}:0`);
+    const torch = [r, l].find((e) => e && e.weapon === "torch" && !Fire.itemLit(fire, e.item));
+    if (torch) return { text: "hold E: light the torch", hand: torch === r ? 1 : 0, d };
+    if ([r, l].some((e) => e && e.weapon === "bow")) return { text: "hold E: light an arrow (drawn)", hand: r && r.weapon === "bow" ? 1 : 0, d };
+    const blade = [r, l].find((e) => e && e.weapon !== "torch" && e.weapon !== "oil-pot" && e.weapon !== "gloves" && arms.weapons[e.weapon] && !/shield|buckler/.test(e.weapon));
+    if (blade && Fire.itemHot(fire, blade.item) < fireKnobs.burnsAt) return { text: `hold E: heat the ${Rack.name(blade.weapon)}`, hand: blade === r ? 1 : 0, d };
+    return null;
+  }
+  // what the fire has a body doing, for its wind (Wind.step: smoky, its
+  // head in thick smoke; aflame)
+  function fireWind(id, p, down) {
+    if (!p) return { smoky: false, aflame: false };
+    const on = fireOn(id, p, down);
+    return { smoky: on.smoke >= fireKnobs.thick, aflame: on.aflame };
+  }
+  function kindleAid() {
+    // (the test aid) the block the player faces within 2 m at its chest,
+    // else the one under its feet
+    const b = Place.current();
+    if (!b || !net) return;
+    const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    const eye = [player.p[0], player.p[1] + 1.5, player.p[2]];
+    const hit = Place.segment(b, eye, [eye[0] + dir[0] * 2.5, eye[1] + dir[1] * 2.5, eye[2] + dir[2] * 2.5]);
+    const under = hit ? null : Place.segment(b, [player.p[0], player.p[1] + 0.1, player.p[2]], [player.p[0], player.p[1] - 0.5, player.p[2]]);
+    const at = hit || under;
+    if (at && at.block !== undefined && at.block !== null) net.send(`kindle ${at.block}`);
+  }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
   // fighting and R keeps it), its memory, and its knobs (clone.light,
@@ -2095,6 +2204,7 @@
   }
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
+  panel.onKindle = kindleAid; // (hazards, slice 3: the fire test aid)
   let panelOpen = false;
 
   // (this page's own arena, Room.id; reaching sessionStorage itself may
@@ -2385,6 +2495,15 @@
       waterAt = performance.now();
       if (water) Water.set(water, msg, waterAt);
       Panel.setSluice(panel, msg.shut);
+    },
+    fire(msg) {
+      // (hazards, slice 3) what burns, smokes, is lit or hot, or aflame
+      Fire.set(fire, msg);
+    },
+    lit(msg) {
+      // (hazards, slice 3) a `light` answered: the torch caught, an arrow
+      // or the blade heated (the `fire` frame follows); heard as a swap
+      if (msg.body === PLAYER) noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("take", msg.what === "torch" ? "torch" : null));
     },
     float(msg) {
       // (hazards, slice 2) each body's density: under water's, it floats
@@ -2677,6 +2796,9 @@
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("water.")) Water.knob(waterKnobs, key, value); // (hazards, slice 2)
+        else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
+        else if (key === "fire.thick_pm") fireKnobs.thick = Math.max(0, value / 1e6);
+        else if (key === "fire.burns_at") fireKnobs.burnsAt = Math.max(0, value / 1000);
         else if (key.startsWith("wind.")) {
           Wind.knob(windKnobs, key, value);
           mindKnobs.cloneRest = windKnobs.clone_rest; // (when the clone rests: Mind.decide)
@@ -4746,6 +4868,19 @@
     if (Rack.hold(holdE, eHeld, dt, true, Stand.key(standTarget), null) && net && net.send(Stand.line(standTarget))) playerDonAt = performance.now();
     return true;
   }
+  // (hazards, slice 3) This frame by a fire (lightOffer), unless what the
+  // rack or the floor offers is nearer: holding E sends `light 1 <hand>`.
+  // Whether it had E this frame.
+  function lightFrame(dt, rackTarget) {
+    const offer = lightOffer();
+    if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
+    swapTarget = null;
+    putOffer = null;
+    swapOffer = { text: offer.text, take: true };
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, `light:${offer.hand}`, null) && net) net.send(`light 1 ${offer.hand}`);
+    return true;
+  }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   function floorItems() {
@@ -4778,6 +4913,9 @@
     // (slice 3: one out of a fallen body, when nearer than all these)
     if (fallenPull(dt, swapTarget)) return;
     if (bowFetch(dt, swapTarget)) return;
+    // (hazards, slice 3) by a fire, with a torch, a bow or a weapon in hand
+    // and nothing nearer to take: holding E lights or heats it
+    if (can && lightFrame(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
@@ -5508,6 +5646,7 @@
     // (hazards, slice 2: afloat, deep water caught it: a landing too)
     landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     sendWet(PLAYER, player.p, playerWind, fp.locked, now);
+    sendHeat(PLAYER, player.p, playerWind, playerPose.down, fp.locked, now); // (hazards, slice 3)
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows
     if (Input.over(input)) {
@@ -5683,7 +5822,7 @@
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else {
       bowWind(frameMs, now); // (the bow, ranged slice 1: a held draw costs wind, and no wind comes back while it is held)
-      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under }, now, windKnobs);
+      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under, ...fireWind(PLAYER, player.p, playerPose.down) }, now, windKnobs);
     }
     // and how it breathes, shown on the body (Motion.angles, the carried
     // weapon's sag, the first-person eye: Wind.breath); locked, not at all
@@ -5896,7 +6035,7 @@
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up, swimming: !!cloneFeet.swim, under: wetAt(cloneState.pos, waterHow[CLONE]).under }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
+    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up, swimming: !!cloneFeet.swim, under: wetAt(cloneState.pos, waterHow[CLONE]).under, ...fireWind(CLONE, cloneState.pos, clonePose.down) }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
@@ -6258,6 +6397,7 @@
         // (the arena, slice 2: its landing by the player's rule: landed)
         landed(CLONE, cloneFallState, cloneState.pos, !cloneFeet.air, !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
         sendWet(CLONE, cloneState.pos, cloneWind, fc.locked, now);
+        sendHeat(CLONE, cloneState.pos, cloneWind, clonePose.down, fc.locked, now); // (hazards, slice 3: one rule for both)
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a
@@ -6549,7 +6689,7 @@
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now),
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
