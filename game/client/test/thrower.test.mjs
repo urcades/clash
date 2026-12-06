@@ -120,3 +120,39 @@ test("facing_your_wind_up_it_sidesteps_or_raises_its_shield", () => {
   const near = Thrower.decide(Thrower.create(), view(2.5, { look: { guard: null, winding: true } }), d, ctx(), K, AK, 0, rng);
   assert.equal(near.decision, d);
 });
+
+// ---- throwing, slice 3: its bow, thrown when the Archer says ----
+const BOW_ROW = row(750, 60, 2, [z(0, 750, "blunt")], [["lower limb", -810, -60, 30, 18, "wood"], ["handle", -60, 0, 32, 24, "wood"], ["upper limb", 0, 750, 30, 18, "wood"]]);
+const bowHeld = () => ({ item: 9, weapon: "bow", row: BOW_ROW, shape: "tumble", hands: 2, bow: true });
+const withBow = (o = {}) => ctx({ bow: true, mine: { right: bowHeld(), left: bowHeld() }, stowed: { weapon: "broadsword", shape: "tumble" }, ...o });
+
+test("its_bow_is_thrown_only_when_the_archer_says_and_at_once", () => {
+  // (a bow is never picked by itself, a weapon stowed or not)
+  assert.equal(Thrower.pick(withBow()), null);
+  assert.equal(Thrower.decide(Thrower.create(), view(4), d, withBow(), K, AK, 0).windup, null);
+  // (the Archer says: wound up at once, standing, both hands on it)
+  const p = Thrower.pick(withBow({ bowThrow: true }));
+  assert.deepEqual([p.hand, p.hands, p.weapon], [1, 2, "bow"]);
+  const out = Thrower.decide(Thrower.create(), view(4), d, withBow({ bowThrow: true }), K, AK, 0);
+  assert.equal(out.windup, 1);
+  assert.deepEqual(out.decision.goal, [0, 0]);
+  // (struck, or out of wind: not now)
+  assert.equal(Thrower.decide(Thrower.create(), view(4), d, withBow({ bowThrow: true, struck: true }), K, AK, 0).windup, null);
+});
+
+test("its_bow_wound_up_is_thrown_full_or_at_what_it_has_when_you_come_in_then_its_weapon_drawn", () => {
+  const winding = { hand: 1, item: 9, since: 0 };
+  // (a full wind-up at 4 m: thrown, even with the Archer no longer saying so)
+  const t = Thrower.create();
+  assert.equal(Thrower.decide(t, view(4), d, withBow({ winding }), K, AK, TK.windupMs / 2).throw, null);
+  const full = Thrower.decide(t, view(4), d, withBow({ winding }), K, AK, TK.windupMs);
+  assert.ok(full.throw && full.throw.weapon === "bow", JSON.stringify(full));
+  // (then its stowed weapon into the hand that threw)
+  const after = Thrower.decide(t, view(4), d, ctx({ mine: { right: null, left: null }, stowed: { weapon: "broadsword", shape: "tumble" } }), K, AK, TK.windupMs + 100);
+  assert.equal(after.line, "draw 2 1");
+  // (you come within its striking distance + CLOSE_PAD: thrown at what it has, if a quarter or more)
+  const early = Thrower.decide(Thrower.create(), view(2), d, withBow({ winding }), K, AK, TK.windupMs / 2);
+  assert.ok(early.throw, JSON.stringify(early));
+  const tooSoon = Thrower.decide(Thrower.create(), view(2), d, withBow({ winding }), K, AK, TK.windupMs / 10);
+  assert.equal(tooSoon.letDown, true);
+});

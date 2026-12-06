@@ -269,7 +269,9 @@ const ARMS1 = SIM_BOW ? { ...ARMS0, weapons: { ...ARMS0.weapons, bow: BOW_ROW },
 // server's arms::THROWS) and each row's weight (its parts' at the
 // materials' densities, as the server works them out), else as before)
 export const SIM_THROW = typeof process !== "undefined" && process.env && ["clone", "player", "both"].includes(process.env.DUEL_SIM_THROW) ? process.env.DUEL_SIM_THROW : null;
-const THROWS = { dagger: "point", spear: "point", broadsword: "tumble", obsidian: "tumble", scimitar: "tumble", falchion: "tumble", machete: "tumble", katana: "tumble", rapier: "tumble", zweihander: "tumble", "executioners-sword": "tumble", mace: "tumble", "morning-star": "tumble", sledgehammer: "tumble", axe: "tumble", "round-shield": "flat", "kite-shield": "flat", buckler: "flat" };
+// (slice 3: and the bow, end over end; with DUEL_SIM_BOW the arms are
+// weighed and carry these too, for the Thrower that throws its bow)
+const THROWS = { dagger: "point", spear: "point", broadsword: "tumble", obsidian: "tumble", scimitar: "tumble", falchion: "tumble", machete: "tumble", katana: "tumble", rapier: "tumble", zweihander: "tumble", "executioners-sword": "tumble", mace: "tumble", "morning-star": "tumble", sledgehammer: "tumble", axe: "tumble", "round-shield": "flat", "kite-shield": "flat", buckler: "flat", bow: "tumble" };
 function weighed(arms) {
   const density = (m) => Number(arms.materials && arms.materials[m] && arms.materials[m].density) || 0;
   const weapons = {};
@@ -279,7 +281,7 @@ function weighed(arms) {
   }
   return { ...arms, weapons, throws: THROWS };
 }
-const ARMS = SIM_THROW ? weighed(ARMS1) : ARMS1;
+const ARMS = SIM_THROW || SIM_BOW ? weighed(ARMS1) : ARMS1;
 const SHOVE_OPEN_MS = 600;
 const RUN = 6.0, RAISE_MS = 120, RAISE_G = 2900, PARRY_WINDOW = 240, PARRY_REST = 300, CROUCH = { drop: 0.3, ms: 150 };
 
@@ -426,6 +428,8 @@ const walkAt = (P, C, dt, speed, stop = 1.2) => {
 };
 // (the scripted archer: it aims at the clone's place now and its pace as seen this long ago, a person's reaction)
 const ARCHER_REACT_MS = 250;
+// (throwing, slice 3: `inaway` keeps this far off once it has come in)
+const INAWAY_M = 11;
 const WALK_V = () => Move.C.sv_maxspeed * Move.C.WALK;
 export const BOW_SCENARIOS = {
   // (the clone's bow against a player)
@@ -435,6 +439,15 @@ export const BOW_SCENARIOS = {
   across: { clone: "bow", move: SCENARIOS.across },
   roundin: { clone: "bow", shield: "round-shield", move: (P, C, t, dt) => walkAt(P, C, dt, WALK_V()) },
   kitein: { clone: "bow", shield: "kite-shield", move: (P, C, t, dt) => walkAt(P, C, dt, WALK_V()) },
+  // (throwing, slice 3: you walk in to 3 m, inside its near range (it
+  // throws its bow at you, or changes over), then keep away at a run
+  // (off while it is within INAWAY_M), so it may go back for its bow)
+  inaway: { clone: "bow", move: (P, C, t, dt) => {
+    const d = Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]);
+    if (!P.turned && d > 3) { walkAt(P, C, dt, WALK_V()); return; }
+    P.turned = true;
+    if (d < INAWAY_M) away(P, C, dt, Move.C.sv_maxspeed); else turnTo(P, yawFacing(P.pos, C.pos), dt);
+  } },
   // (your bow against the clone's loadout: you stand and shoot, or back away between draws)
   archer: { clone: "sword", archer: true, move: SCENARIOS.still },
   archerround: { clone: "sword+round", archer: true, move: SCENARIOS.still },
@@ -448,7 +461,7 @@ export const BOW_SCENARIOS = {
   rackrun: { clone: "sword", rackside: true, move: SCENARIOS.runaway },
 };
 // The scenarios each DUEL_SIM_BOW runs.
-export const BOW_RUNS = { clone: ["still", "walkin", "runin", "across", "roundin", "kitein"], player: ["archer", "archerround", "archerback"], both: ["duel"], choose: ["rackstill", "rackaway", "rackrun"] };
+export const BOW_RUNS = { clone: ["still", "walkin", "runin", "across", "roundin", "kitein", "inaway"], player: ["archer", "archerround", "archerback"], both: ["duel"], choose: ["rackstill", "rackaway", "rackrun"] };
 // (throwing, slice 2) The throwing duels: each { clone (a LOADOUTS or
 // THROW_LOADOUTS name), stowed (a weapon it has stowed), move (the
 // player's script), thrower (the player throws: its weapon, "spear" or
@@ -601,6 +614,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const places = new Map(Rack.places().map((p) => [p.place, p.pos]));
   // (the bow, slice 4: its own bow, place 37, marked `bow`; the player's, 36, not its to take, as main.js)
   const rackList = () => [...rack].filter(([p, v]) => v && !(SIM_BOW && p === 2 * Rack.ROW)).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place), ...(ARMS.bows && ARMS.bows[v.weapon] ? { bow: true } : {}) }));
+  // (throwing, slice 3: a bow lying on the floor, as main.js lists it for Gear)
+  const floorBows = () => [...floor].filter(([, it]) => ARMS.bows && ARMS.bows[it.weapon]).map(([id, it]) => ({ place: `floor:${id}`, floor: id, item: id, weapon: it.weapon, row: ARMS.weapons[it.weapon] || null, pos: it.at, bow: true }));
   let stowed = BS && BS.clone === "bow" ? { item: 12, weapon: "broadsword" } : TS && TS.stowed ? { item: 13, weapon: TS.stowed } : null; const acts = []; // (the server modelled: a line's effect, due at `at`)
   const kit = Gear.create(); // (its gear's memory: `gear` below is Ward's)
   // (the armour stand, slice 2: its stand full, itself bare; Dress's memory)
@@ -650,7 +665,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const arrows = new Map(), flights = [];
   let back = null; // (the clone's bow on its back: its holds entry)
   const arch = Archer.create();
-  const bst = { shots: { clone: 0, player: 0 }, hits: { clone: {}, player: {} }, shield: { clone: 0, player: 0 }, room: { clone: 0, player: 0 }, felled: { clone: null, player: null }, legsAt: { clone: null, player: null }, reached: null, distSum: 0, distN: 0, distMin: Infinity, distMax: 0, changes: [], fetched: 0, pulled: 0, struckAt: -Infinity, struckSeen: -Infinity, bowAt: null, took: null };
+  const bst = { shots: { clone: 0, player: 0 }, hits: { clone: {}, player: {} }, shield: { clone: 0, player: 0 }, room: { clone: 0, player: 0 }, felled: { clone: null, player: null }, legsAt: { clone: null, player: null }, reached: null, distSum: 0, distN: 0, distMin: Infinity, distMax: 0, changes: [], fetched: 0, pulled: 0, struckAt: -Infinity, struckSeen: -Infinity, bowAt: null, took: null,
+    // (throwing, slice 3: its bow thrown, at what distance, what it did, its stowed weapon drawn, the bow taken up again from the floor and the arrows it carried put back in it, its shots after)
+    thrown: [], thrownHits: {}, drew: 0, retook: [], refilled: 0, shotsAfter: 0 };
   if (BS) {
     if (BS.clone === "bow") for (let i = 0; i < Bow.QUIVER; i++) arrows.set(1000 + i, { kind: "quiver", bow: CBOW, slot: i });
     if (BS.archer) {
@@ -721,7 +738,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, ...(P.archer && P.archer.draw !== null ? { drawing: true } : {}), ...(P.thrower && P.thrower.wind !== null ? { winding: true } : {}), recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy", ...(suits ? { suit: suits } : {}) },
     };
     // (throwing, slice 2: the things lying or stuck on the floor are items it may take up)
-    const items = TS ? [...floor].map(([id, it]) => ({ id, pos: it.at, row: ARMS.weapons[it.weapon] || null, rowId: it.weapon })) : [];
+    // (throwing, slice 3: and in bow duels, the bow it threw)
+    const items = TS || BS ? [...floor].map(([id, it]) => ({ id, pos: it.at, row: ARMS.weapons[it.weapon] || null, rowId: it.weapon })) : [];
     const truth = Bout.view(fc, true, self(now), you, items, rig, rackside ? rack : null);
     if (!primed) { Senses.prime(senses, truth.other, now); Ward.reset(ward); Pace.reset(pace); primed = true; }
     const seen = Senses.perceive(senses, truth, { left: 0, right: 0 }, K, now, rng);
@@ -753,7 +771,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const youSeen = Math.hypot(senses.vel[0], senses.vel[1]);
     const gctx = {
       guard: paced.guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed,
-      rack: rackside ? rackList() : [],
+      rack: (rackside ? rackList() : []).concat(BS ? floorBows() : []),
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
@@ -797,6 +815,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         pullable: Lodged.pullable(arrows, CLONE, { left: true, right: true }), hindered: Lodged.armHindered(arrows, CLONE), muscle: SIM_MUSCLE, bowK: BK, dragC, pullMs: 1500,
         wind: wind.wind, vel: [cVel[0], 0, cVel[1]], youBow: gctx.youBow, shield: gear.shield, youSpeed: gctx.youSpeed, youReach: Number.isFinite(seen.other.reach) ? seen.other.reach : 1,
         sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory", swinging: !!fc.swing, wrapping: false, locked: false, struck,
+        // (throwing, slice 3: as main.js)
+        throwBow: !!cBow && TRK.on && !!ARMS.throws && !!ARMS.throws[cBow.weapon] && !!stowed && ["point", "tumble"].includes(ARMS.throws[stowed.weapon]),
       };
       aOut = Archer.decide(arch, seen, d, actx, AK, now, rng);
       d = aOut.decision;
@@ -825,20 +845,22 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           }
         }
       }
-      if (aOut.loose) loose(CLONE, aOut.loose.arrow, aOut.loose.from, aOut.loose.v, now);
+      if (aOut.loose) { loose(CLONE, aOut.loose.arrow, aOut.loose.from, aOut.loose.v, now); if (bst.thrown.length) bst.shotsAfter++; }
       if (aOut.drawing) Wind.spend(wind, Bow.holdCost(BK, 1000, SIM_MUSCLE, Math.min(1000, Bow.sharePm(BK, 1000, SIM_MUSCLE, now - aOut.drawing.since)), dt), now, Wind.DEFAULTS);
     }
     // (throwing, slice 2: the Thrower over the Archer, as main.js; its
     // wind-up and throw as the server has them: the thing leaves its hands)
-    if (SIM_THROW) {
+    // (throwing, slice 3: in bow duels too, for the bow it throws)
+    if (SIM_THROW || SIM_BOW) {
       const hd = (n) => {
         const h = holds.get(`${CLONE}:${n}`);
         if (!h || !ARMS.weapons[h.weapon]) return null;
         const o = holds.get(`${CLONE}:${1 - n}`);
-        return { item: h.item, weapon: h.weapon, row: ARMS.weapons[h.weapon], shape: THROWS[h.weapon] || null, hands: o && o.item === h.item ? 2 : 1 };
+        return { item: h.item, weapon: h.weapon, row: ARMS.weapons[h.weapon], shape: THROWS[h.weapon] || null, hands: o && o.item === h.item ? 2 : 1, ...(ARMS.bows && ARMS.bows[h.weapon] ? { bow: true } : {}) };
       };
       const mine = { right: hd(1), left: hd(0) }, stowedT = stowed ? { weapon: stowed.weapon, shape: THROWS[stowed.weapon] || null } : null;
-      const pk = Thrower.pick({ mine, stowed: stowedT });
+      const bowThrow = !!(aOut && aOut.throwBow);
+      const pk = Thrower.pick({ mine, stowed: stowedT, bowThrow, winding: cWind });
       const hitArms = Lodged.inBody(arrows, CLONE).map((a) => Lodged.armOf(a.part)).filter((a) => a !== null);
       const armPm = pk && hitArms.some((a) => (pk.hands >= 2 ? [0, 1] : [pk.hand]).includes(a)) ? TK.armPm : 1000;
       if (cWind && (!holds.get(`${CLONE}:${cWind.hand}`) || holds.get(`${CLONE}:${cWind.hand}`).item !== cWind.item)) cWind = null;
@@ -846,7 +868,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const tctx = {
         guard: aOut.guard, bow: !!Bow.held(holds, ARMS, CLONE), winding: cWind, mine, stowed: stowedT, throwK: TK, muscle: SIM_MUSCLE, armPm, wind: wind.wind,
         sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory", swinging: !!fc.swing, wrapping: false, locked: false, struck, pulling: !!arch.pull,
-        shield: gear.shield, incoming: hurls.some((h) => h.by === PLAYER && !h.done),
+        shield: gear.shield, incoming: hurls.some((h) => h.by === PLAYER && !h.done), bowThrow,
       };
       tOut = Thrower.decide(thr, seen, d, tctx, TRK, AK, now, rng);
       d = tOut.decision;
@@ -855,12 +877,18 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       if (tOut.throw && cWind && pk) {
         const share = Throw.sharePm(TK, now - cWind.since), speed = Throw.fullSpeed(TK, pk.row, pk.hands, SIM_MUSCLE, armPm) * (Math.floor(share) / 1000);
         for (const n of [0, 1]) if (holds.get(`${CLONE}:${n}`) && holds.get(`${CLONE}:${n}`).item === cWind.item) holds.delete(`${CLONE}:${n}`);
+        // (throwing, slice 3: a bow's arrows stay with it, carried, as the server has it)
+        if (pk.bow) {
+          let slot = [...arrows.values()].filter((a) => a.kind === "carried" && a.body === CLONE).length;
+          for (const a of quiverOf(cWind.item)) arrows.set(a, { kind: "carried", body: CLONE, slot: slot++ });
+          bst.thrown.push({ at: now / 1000, d: Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]), share: Math.floor(share) });
+        }
         hurl(CLONE, cWind.item, pk.weapon, tOut.throw.from, Throw.leaving(tOut.throw.dir, speed, [cVel[0], 0, cVel[1]]), now);
         cWind = null;
       }
       if (tOut.line) {
         const [verb, , n] = tOut.line.split(" ");
-        if (verb === "draw") acts.push({ at: now + 500, run: () => { if (stowed && !holds.get(`${CLONE}:${n}`)) { holds.set(`${CLONE}:${n}`, stowed); stowed = null; tst.drawn++; } } });
+        if (verb === "draw") acts.push({ at: now + 500, run: () => { if (stowed && !holds.get(`${CLONE}:${n}`)) { holds.set(`${CLONE}:${n}`, stowed); stowed = null; tst.drawn++; bst.drew++; } } });
       }
     }
     // (slice 5, as main.js: by a wall that stopped its last swing before it
@@ -887,7 +915,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       } });
     }
     // (throwing, slice 2: a thing lying or stuck on the floor taken up, as the server's floor take: both hands for a two-handed one)
-    if (TS && d.take !== null && d.take !== undefined && d.takeFrom !== "rack" && floor.has(d.take) && !acts.length) {
+    if ((TS || BS) && d.take !== null && d.take !== undefined && d.takeFrom !== "rack" && floor.has(d.take) && !acts.length) {
       const id = d.take, it = floor.get(id), n = d.takeHand === "left" ? 0 : 1;
       if (Math.hypot(it.at[0] - C.pos[0], it.at[2] - C.pos[2]) <= Rack.ITEM_REACH + 0.2) acts.push({ at: now + 300, run: () => {
         if (!floor.has(id)) return;
@@ -897,6 +925,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         floor.delete(id);
         if (two) { holds.set(`${CLONE}:1`, v); holds.set(`${CLONE}:0`, v); } else holds.set(`${CLONE}:${n}`, v);
         tst.picked++;
+        // (throwing, slice 3: a bow taken up: the arrows it carries fill its empty slots, as the server's)
+        if (ARMS.bows && ARMS.bows[it.weapon]) {
+          const have = new Set(Bow.quiver(arrows, id).map((q) => q.slot));
+          const mine = [...arrows].filter(([, a]) => a.kind === "carried" && a.body === CLONE).sort((x, y) => x[1].slot - y[1].slot);
+          let put = 0;
+          for (const [a] of mine) { let s0 = 0; while (have.has(s0)) s0++; if (s0 >= Bow.QUIVER) break; have.add(s0); arrows.set(a, { kind: "quiver", bow: id, slot: s0 }); put++; }
+          bst.retook.push({ at: now / 1000, d: Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) });
+          bst.refilled += put;
+        }
       } });
     }
     // the guard and the attack gate (main.js: Guard.key / Guard.wants)
@@ -1119,7 +1156,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const lie = (at, stuck = false) => floor.set(h.item, { weapon: h.weapon, at: [Math.max(-11.5, Math.min(11.5, at[0])), 0, Math.max(-11.5, Math.min(11.5, at[2]))], stuck });
         if (now - h.born > 5000) { h.done = true; lie(h.f.s.p); continue; }
         const tPos = h.by === CLONE ? P.pos : C.pos, tYaw = h.by === CLONE ? P.yaw : C.yaw;
-        const tShield = h.by === CLONE ? (TS && TS.shield) || null : guard.up && gear.shield ? (rows.find((r) => Weapons.style(r) === "shield") === ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield") : null;
+        const tShield = h.by === CLONE ? (TS && TS.shield) || (BS && BS.shield) || null : guard.up && gear.shield ? (rows.find((r) => Weapons.style(r) === "shield") === ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield") : null;
         const c = Throw.dragPerM(TK, h.f.fig), at = (p, v, t) => { const a = Throw.attitude(h.f, t, v); return { at: a, b: Throw.blade(h.f, p, a) }; };
         let t = h.f.t;
         for (const seg of Bow.fly(h.f.s, dt, c)) {
@@ -1209,7 +1246,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     wind: { mean: wst.sum / Math.max(1, st.frames), min: wst.min, gasps: wst.gasps, gaspS: wst.gaspMs / 1000 },
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live, walls,
-    throw: SIM_THROW ? { ...tst, thrower: { throws: thr.throws, letdowns: thr.letdowns, draws: thr.draws, dodgeS: thr.dodgeMs / 1000 }, archer: { pulls: arch.pulls, pullsStopped: arch.pullsStopped }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowedEnd: stowed && stowed.weapon, floor: [...floor].map(([, it]) => it.weapon) } : null,
+    throw: SIM_THROW || SIM_BOW ? { ...tst, thrower: { throws: thr.throws, letdowns: thr.letdowns, draws: thr.draws, dodgeS: thr.dodgeMs / 1000 }, archer: { pulls: arch.pulls, pullsStopped: arch.pullsStopped }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowedEnd: stowed && stowed.weapon, floor: [...floor].map(([, it]) => it.weapon) } : null,
     bow: SIM_BOW ? { ...bst, archer: { shots: arch.shots, changes: arch.changes, fetches: arch.fetches, pulls: arch.pulls, pullsStopped: arch.pullsStopped, letdowns: arch.letdowns }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), back: back && back.weapon, stowedEnd: stowed && stowed.weapon } : null,
     dress: Dress.on(K) ? { took: dress.took, lines: dst.lines, firstTake: dst.firstTake, ended: dress.ended === null ? null : dress.ended / 1000, why: dress.why, broke: dress.broke, worn: Dress.KINDS.map((k) => cWorn[k[k.length - 1]]).join(""), back: { trips: dress.back.trips, took: dress.back.took, broke: dress.back.broke, why: dress.back.why.slice(), at: dst.backAt.slice() } } : null,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
@@ -1293,6 +1330,12 @@ export function bowTable(seconds = 40, seeds = [1, 2, 3], mode = SIM_BOW, knobs 
     if (sum((r) => r.bow.shots.clone)) lines.push(`    its arrows: ${sum((r) => r.bow.shots.clone)} loosed; on you: ${parts("clone")}; your shield ${sum((r) => r.bow.shield.clone)}; the room ${sum((r) => r.bow.room.clone)}; you fell ${worst((r) => r.bow.felled.player)}; first leg hit ${worst((r) => r.bow.legsAt.player)}`);
     if (sum((r) => r.bow.shots.player)) lines.push(`    your arrows: ${sum((r) => r.bow.shots.player)} loosed; on it: ${parts("player")}; its shield ${sum((r) => r.bow.shield.player)}; the room ${sum((r) => r.bow.room.player)}; it fell ${worst((r) => r.bow.felled.clone)}; its first blow landed ${worst((r) => r.bow.firstLand)}`);
     if (sum((r) => r.bow.distN)) lines.push(`    bow in hand: dist mean ${(sum((r) => r.bow.distSum) / sum((r) => r.bow.distN)).toFixed(1)} m, ${Math.min(...rs.map((r) => r.bow.distMin)).toFixed(1)}..${Math.max(...rs.map((r) => r.bow.distMax)).toFixed(1)}; reached ${worst((r) => r.bow.reached)}`);
+    // (throwing, slice 3: its bow thrown at the change-over, and taken up again)
+    if (sum((r) => r.bow.thrown.length)) {
+      const ds = rs.flatMap((r) => r.bow.thrown.map((t) => t.d)), hits = {};
+      for (const r of rs) for (const [k, v] of Object.entries(r.throw.hits.clone)) hits[k] = (hits[k] || 0) + v;
+      lines.push(`    its bow thrown ${ds.length} (first ${worst((r) => (r.bow.thrown[0] || {}).at)}; at ${Math.min(...ds).toFixed(1)}..${Math.max(...ds).toFixed(1)} m; a full wind-up ${rs.reduce((x, r) => x + r.bow.thrown.filter((t) => t.share >= 1000).length, 0)}); on you: ${Object.entries(hits).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}, the room ${sum((r) => r.throw.room.clone.lying + r.throw.room.clone.stuck)}; drew its stowed ${sum((r) => r.bow.drew)}; took a bow up again ${sum((r) => r.bow.retook.length)} (first ${worst((r) => (r.bow.retook[0] || {}).at)}), arrows back in it ${sum((r) => r.bow.refilled)}; loosed after ${sum((r) => r.bow.shotsAfter)}`);
+    }
     lines.push(`    change-overs ${sum((r) => r.bow.changes.length)} (${[...new Set(rs.flatMap((r) => r.bow.changes.map((c) => `to ${c.to}`)))].join(", ") || "-"}; first ${worst((r) => (r.bow.changes[0] || {}).at)}); fetches ${sum((r) => r.bow.archer.fetches)} (in the quiver ${sum((r) => r.bow.fetched)}); pulls ${sum((r) => r.bow.archer.pulls)} done, ${sum((r) => r.bow.archer.pullsStopped)} stopped; let down ${sum((r) => r.bow.archer.letdowns)}`);
     if (mode === "choose") lines.push(`    took the bow ${worst((r) => r.bow.took && r.bow.took.at)}; at ${rs.map((r) => (r.bow.took ? r.bow.took.d.toFixed(1) + " m" : "-")).join(", ")}; trips ${sum((r) => r.gear.trips)}; then shot ${sum((r) => r.bow.shots.clone)}; ended holding ${[...new Set(rs.map((r) => r.bow.holding.replace(/\d+:\d=/g, "")))].join(" | ")}`);
     if (rs[0].dress) lines.push(`    stand: wore ${[...new Set(rs.map((r) => r.dress.worn))].join(",")} (head to feet, 0 none .. 4 heavy plate); dressed by ${worst((r) => r.dress.ended)}`);

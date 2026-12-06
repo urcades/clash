@@ -1308,13 +1308,15 @@
     for (let i = 0; i < Bow.DRAWS; i++) if (!shown.has(Bow.DRAW + i) && itemShown.has(Bow.DRAW + i)) dropSet(Bow.DRAW + i);
   }
   // E by an arrow stuck or lying within reach (nearer than what the rack or
-  // the floor offers), with a bow carried: held, it goes back in the
-  // quiver (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
+  // the floor offers): held, it goes back in the quiver of the bow carried
+  // (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
+  // (throwing, slice 3: with no bow, it goes with the arrows it carries;
+  // the next bow it holds takes them)
   function bowFetch(dt, target) {
-    if (Bow.carried(holds, stowed, arms, PLAYER, backs) === null) return false;
     const near = fetchNear();
     if (!near || (target && target.d < near.d)) return false;
-    swapOffer = { text: "hold E: the arrow back in the quiver", take: true };
+    const bowless = Bow.carried(holds, stowed, arms, PLAYER, backs) === null;
+    swapOffer = { text: bowless ? `hold E: take up the arrow (${Bow.carriedBy(arrowsBy, PLAYER).length} carried, no bow)` : "hold E: the arrow back in the quiver", take: true };
     putOffer = null;
     const eHeld = !fp.locked && input.held.has("KeyE");
     if (Rack.hold(holdE, eHeld, dt, true, `arrow:${near.arrow}`, null) && net) net.send(`fetch 1 ${near.arrow}`);
@@ -1524,6 +1526,8 @@
   // This frame of the player's throw: a press with Y held (kind "throw")
   // winds that hand up (nothing else comes of it); letting its button go
   // throws, letting Y go first lets it down. Whether the press was a throw's.
+  // (Throwing, slice 3: a bow held is thrown so, in both hands. Y while the
+  // bow is drawn, an arrow nocked, does nothing: let the draw down first.)
   function throwInput(inp, now) {
     const p = inp.pressed;
     if (p && p.kind === "throw") {
@@ -3776,6 +3780,8 @@
     // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
     const CLONE_BOW = 2 * Rack.ROW + 1;
     const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
+    // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)
+    if (arms && arms.bows) for (const it of floorItems()) if (!it.moving && arms.bows[it.weapon]) list.push({ place: `floor:${it.id}`, floor: it.id, item: (floorItem && floorItem.get(it.id)) ?? null, weapon: it.weapon, row: arms.weapons[it.weapon] || null, pos: it.pos, bow: true });
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
@@ -3814,6 +3820,8 @@
       pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER), shield, youSpeed: youSeenSpeed(),
       youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
       swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck,
+      // (throwing, slice 3: its bow thrown at you inside its near range, with its stowed weapon to draw after)
+      throwBow: !!bow && Thrower.knobs(tuningValues).on && !!Throw.shapeOf(arms, bow.weapon) && !!st && ["point", "tumble"].includes(Throw.shapeOf(arms, st.weapon)),
     };
   }
   // (the bow, slice 4) The clone looses `l` (Archer's loose): its line, and
@@ -3829,19 +3837,19 @@
   // ctx): what each hand holds and how it flies, what is stowed, its
   // wind-up, its muscle and an arrow in a throwing arm, a thing of the
   // player's in flight.
-  function throwerCtx(view, geared, now) {
+  function throwerCtx(view, geared, now, bowThrow = false) {
     if (!arms || !holds) return null;
     const hd = (n) => {
       const h = holds.get(`${CLONE}:${n}`);
       if (!h || !h.weapon || !arms.weapons[h.weapon]) return null;
       const o = holds.get(`${CLONE}:${1 - n}`);
-      return { item: h.item, weapon: h.weapon, row: arms.weapons[h.weapon], shape: Throw.shapeOf(arms, h.weapon), hands: o && o.item === h.item ? 2 : 1 };
+      return { item: h.item, weapon: h.weapon, row: arms.weapons[h.weapon], shape: Throw.shapeOf(arms, h.weapon), hands: o && o.item === h.item ? 2 : 1, ...(arms.bows && arms.bows[h.weapon] ? { bow: true } : {}) };
     };
     const st = stowed.get(CLONE), w = throwWinds.get(CLONE), k = throwKnobs();
     const struck = cloneHitAt > throwerSeenAt;
     throwerSeenAt = now;
     const mine = { right: hd(1), left: hd(0) };
-    const p = Thrower.pick({ mine, stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null });
+    const p = Thrower.pick({ mine, stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null, bowThrow, winding: w ? { item: w.item } : null });
     const hit = Lodged.inBody(arrowsBy, CLONE).map((a) => Lodged.armOf(a.part)).filter((a) => a !== null);
     const throwing = p ? (p.hands >= 2 ? [0, 1] : [p.hand]) : [];
     let incoming = false;
@@ -3851,7 +3859,7 @@
       stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null, throwK: k, muscle: muscleOf(CLONE), armPm: hit.some((a) => throwing.includes(a)) ? k.armPm : 1000,
       wind: cloneWind.wind, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
       swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck, pulling: !!arch.pull,
-      shield: Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield"), incoming,
+      shield: Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield"), incoming, bowThrow,
     };
   }
   const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
@@ -5430,7 +5438,7 @@
       // after a throw it draws what it has stowed)
       const cw0 = throwWinds.get(CLONE);
       if (cw0 && (!holds.get(`${CLONE}:${cw0.hand}`) || holds.get(`${CLONE}:${cw0.hand}`).item !== cw0.item)) throwLetDown(CLONE);
-      const thrown = Thrower.decide(thr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? throwerCtx(seen, geared, now) : null, Thrower.knobs(tuningValues), ak, now, Math.random);
+      const thrown = Thrower.decide(thr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? throwerCtx(seen, geared, now, !!archered.throwBow) : null, Thrower.knobs(tuningValues), ak, now, Math.random);
       if (thrown.letDown) throwLetDown(CLONE);
       if (thrown.windup !== null) throwWindUp(CLONE, thrown.windup, now);
       if (thrown.throw) throwLaunch(CLONE, thrown.throw.from, thrown.throw.dir, cloneVel, now);

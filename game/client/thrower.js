@@ -23,7 +23,9 @@
 //     ctx: { guard (the layers below's), bow (it holds a bow), winding (its
 //     wind-up as the host has it: { hand, item, since } or null), mine: {
 //     right, left } (each { item, weapon, row, shape (Throw.shapeOf), hands
-//     (1, or 2: the one item in both) } or null), stowed ({ weapon, shape }
+//     (1, or 2: the one item in both), bow (slice 3: it is a bow) } or
+//     null), bowThrow (slice 3: the Archer wants its bow thrown now:
+//     Archer.decide's throwBow), stowed ({ weapon, shape }
 //     or null), throwK (Throw.knobs), muscle (per mille), armPm (1000, or
 //     lodged.arm_pm with an arrow in a throwing arm), wind (its wind), sees,
 //     swinging, wrapping, locked, struck (a blow landed on it since the last
@@ -33,7 +35,12 @@
 // What it throws (Thrower.pick): what flies point first (its spear, a
 // dagger; Throw's `point` shape) in either hand, else its weapon (end over
 // end) when another weapon is stowed (sheathed). Never a shield, the
-// gloves, the fist or a bow (they are not thrown, or not worth it).
+// gloves or the fist (they are not thrown, or not worth it). A bow only
+// when the Archer says (slice 3, ctx.bowThrow: you came inside its near
+// range and its stowed weapon is free to draw): then it winds the bow up
+// at once, standing, and throws it at a full wind-up, or at what it has
+// (at least throw.least_pm) when you come within its striking distance +
+// Archer.CLOSE_PAD; then it draws its stowed weapon, as after any throw.
 // When: from the fight (not resting), seeing you, you up, its wind not
 // spent, no swing running, nothing in its hands' way (a bow: Archer has
 // it; a pull: the Archer's), you between `nearM` and `farM` off for
@@ -89,12 +96,17 @@ window.Thrower = (() => {
   function pick(ctx) {
     const mine = (ctx && ctx.mine) || {};
     const R = mine.right, L = mine.left;
-    const held = [];
+    let held = [];
     if (R && L && R.item === L.item) held.push({ hand: 1, ...R, hands: 2 });
     else {
       if (R) held.push({ hand: 1, ...R, hands: R.hands || 1 });
       if (L) held.push({ hand: 0, ...L, hands: L.hands || 1 });
     }
+    // (slice 3: a bow only when the Archer throws it, ctx.bowThrow, or it
+    // is already winding it up)
+    const bow = held.find((h) => h.bow && h.shape && !!ctx && (ctx.bowThrow || (ctx.winding && ctx.winding.item === h.item)));
+    if (bow) return bow;
+    held = held.filter((h) => !h.bow);
     const point = held.find((h) => h.shape === "point");
     if (point) return point;
     const stowed = ctx && ctx.stowed && weaponShape(ctx.stowed.shape);
@@ -138,7 +150,9 @@ window.Thrower = (() => {
     const winding = !!(ctx && ctx.winding);
     const letDown = (say) => { t.letdowns++; t.inBand = null; return out(d, { letDown: true, say }); };
     if (!knobs || !knobs.on || !ctx || !view || !view.self || !view.other) { t.inBand = null; return winding ? letDown(null) : out(d); }
-    if (ctx.bow || ctx.locked || ctx.wrapping || ctx.pulling) { t.inBand = null; t.threw = null; return winding ? letDown(null) : out(d); }
+    // (slice 3: with a bow it throws only the bow, when the Archer says)
+    const bowing = !!ctx.bow && (!!ctx.bowThrow || winding);
+    if ((ctx.bow && !bowing) || ctx.locked || ctx.wrapping || ctx.pulling) { t.inBand = null; t.threw = null; return winding ? letDown(null) : out(d); }
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const dx = P[0] - M[0], dz = P[1] - M[1], dist = Math.hypot(dx, dz), ux = dist > 1e-6 ? dx / dist : 0, uz = dist > 1e-6 ? dz / dist : 1;
     const radii = (me.radius || 0) + (you.radius || 0);
@@ -152,20 +166,31 @@ window.Thrower = (() => {
     if (winding) {
       const w = pick(ctx);
       if (!w || w.item !== ctx.winding.item) return letDown("its wind-up: what it held is gone");
-      if (!fight || !up || ctx.struck || ctx.swinging || ctx.wind <= 0 || ctx.sees === false || dist < stand + A.CLOSE_PAD) return letDown("its wind-up let down");
       const share = window.Throw.sharePm(ctx.throwK, now - ctx.winding.since);
-      if (share < 1000) return still(`winding up (${Math.round(share)})`);
+      // (slice 3: its bow, to be rid of it: you coming in throws it at what
+      // it has, if that is enough; else it is let down)
+      const close = dist < stand + A.CLOSE_PAD, early = w.bow && close && share >= ctx.throwK.leastPm;
+      if (!fight || !up || ctx.struck || ctx.swinging || ctx.wind <= 0 || ctx.sees === false || (close && !early)) return letDown("its wind-up let down");
+      if (share < 1000 && !early) return still(`winding up (${Math.round(share)})`);
       const { speed, c } = flight(ctx, w, share);
       const tg = A.target(you), led = Array.isArray(you.vel) ? A.STRIKE_S : 0;
       const aimed0 = A.aim(A.fromOf(me.pos, [ux, 0, uz]), tg.at, you.vel || [0, 0], speed, c, led);
       const aimed = A.aim(A.fromOf(me.pos, aimed0.dir), tg.at, you.vel || [0, 0], speed, c, led);
-      // (you got out of its reach while it wound up: let down)
-      if (!reaches(A.fromOf(me.pos, aimed.dir), aimed.to, speed, c)) return letDown("you are out of its reach: let down");
+      // (you got out of its reach while it wound up: let down; the bow is
+      // thrown all the same)
+      if (!w.bow && !reaches(A.fromOf(me.pos, aimed.dir), aimed.to, speed, c)) return letDown("you are out of its reach: let down");
       const dir = A.spread(aimed.dir, aimK.aimRad, rng), from = A.fromOf(me.pos, dir);
       t.throws++;
       t.inBand = null;
       t.threw = { hand: ctx.winding.hand, item: w.item, at: now, askedAt: -Infinity };
       return still(tg.legs ? `threw its ${w.weapon} at your legs` : `threw its ${w.weapon}`, { throw: { from, dir, weapon: w.weapon, item: w.item } });
+    }
+
+    // ---- (slice 3) its bow, thrown at you when the Archer says ----
+    if (bowing) {
+      const w = pick(ctx);
+      if (!w || !w.bow || ctx.swinging || ctx.wind <= 0 || ctx.struck || !up) return out(d);
+      return still(`too near: winding up its ${w.weapon}`, { windup: w.hand });
     }
 
     // ---- after a throw: its stowed weapon drawn ----

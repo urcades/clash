@@ -236,9 +236,10 @@ window.Net = (() => {
       // arrow: `0 <arrow> <bow> <slot>` in a quiver, `1 <arrow> <by>` in
       // flight, `2 <arrow> <7 transform ints>` stuck or lying, `3 <arrow>
       // <body> <part> <cell 3> <dir 3 × 1000>` lodged, `4 <arrow> <shield
-      // item> <at 3 mm> <dir 3 × 1000>` in a shield (slice 2): `arrows`, a
-      // map arrow → { kind "quiver" | "flying" | "stuck" | "lodged" |
-      // "shield", … })
+      // item> <at 3 mm> <dir 3 × 1000>` in a shield (slice 2), `5 <arrow>
+      // <body> <slot>` carried by a body with no bow (throwing, slice 3):
+      // `arrows`, a map arrow → { kind "quiver" | "flying" | "stuck" |
+      // "lodged" | "shield" | "carried", … })
       const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map();
       let inStand = false, inArrows = false;
       for (const line of rest.split("\n")) {
@@ -253,6 +254,7 @@ window.Net = (() => {
           else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
           else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
           else if (n[0] === 4 && n.length === 9) arrows.set(n[1], { kind: "shield", item: n[2], at: n.slice(3, 6), dir: n.slice(6) });
+          else if (n[0] === 5 && n.length === 4) arrows.set(n[1], { kind: "carried", body: n[2], slot: n[3] });
         } else if (inStand) {
           if (n && n.length === 4) {
             if (!stand.has(n[0])) stand.set(n[0], []);

@@ -124,6 +124,14 @@ window.Bow = (() => {
     for (const [arrow, a] of arrows || []) if (a.kind === "quiver" && a.bow === bow) out.push({ arrow, slot: a.slot });
     return out.sort((x, y) => x.slot - y.slot);
   }
+  // (throwing, slice 3) The arrows body `body` carries with no bow (a bow
+  // it threw left them with it; the next bow it holds takes them), by
+  // slot: [{ arrow, slot }].
+  function carriedBy(arrows, body) {
+    const out = [];
+    for (const [arrow, a] of arrows || []) if (a.kind === "carried" && a.body === body) out.push({ arrow, slot: a.slot });
+    return out.sort((x, y) => x.slot - y.slot);
+  }
   // An arrow's mass, kg, from the arms frame's arrow row (its weight_g).
   function massKg(arms) {
     const row = arms && arms.weapons && arms.weapons.arrow;
@@ -711,7 +719,7 @@ window.Bow = (() => {
 
   return {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
-    knobs, fullMs, capPm, sharePm, holdCost, held, carried, changeOver, quiver, massKg,
+    knobs, fullMs, capPm, sharePm, holdCost, held, carried, changeOver, quiver, carriedBy, massKg,
     dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
     matrix, matrixAt, inShield, drawId, nearest, markAt,
     showNew, showStep, loosed, meter, phases, line, nockAt, kick, hands, armsOf, armOnto, quiverAt, pose, palmAt, toWorld, toBody,

@@ -138,3 +138,17 @@ test("a_drag_by_size_and_mass", () => {
   const sw = kept("broadsword", 10.988), dg = kept("dagger", 18.589);
   assert.ok(sw > 0.8 && sw < 0.95 && dg > sw && dg < 1, `${sw} ${dg}`);
 });
+
+// (throwing, slice 3) The bow: end over end, both hands (the server's
+// 20601 mm/s, game/src/throw/tests.rs), and whatever leads it is a blow:
+// no point, no edged head.
+test("the_bow_tumbles_from_both_hands_and_lands_a_blow", () => {
+  const bow = row(750, 60, 2, [z(0, 750, "blunt")], [["lower limb", -810, -60, 30, 18, "wood"], ["handle", -60, 0, 32, 24, "wood"], ["upper limb", 0, 750, 30, 18, "wood"]]);
+  assert.equal(Throw.shapeOf({ throws: { ...ARMS.throws, bow: "tumble" } }, "bow"), "tumble");
+  assert.equal(Math.round(Throw.fullSpeed(K, bow, 2) * 1000), 20601);
+  const f = Throw.start(bow, "tumble", [0, 1.5, 0], [0, 0, -20.6]);
+  for (let t = 0; t < 0.6; t += 0.01) {
+    const v = [0, -9.81 * t, -20.6], at = Throw.attitude(f, t, v);
+    assert.equal(Throw.variant(f, at, v), "blunt");
+  }
+});

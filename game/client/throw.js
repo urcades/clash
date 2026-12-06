@@ -4,8 +4,9 @@
 // does, as Archer uses Bow); main.js keeps the state.
 //
 // - What is thrown: a held weapon or shield whose row has a shape in the
-//   arms frame's `throws` ("point", "tumble", "flat"); the gloves, the fist
-//   and the bow have none (shapeOf).
+//   arms frame's `throws` ("point", "tumble", "flat"); the gloves and the
+//   fist have none (shapeOf). (Slice 3: the bow is thrown, end over end, a
+//   weak blow, its arrows left with the thrower: the server's.)
 // - The wind-up: Y held with a hand's attack button; a full one takes
 //   throw.windup_ms (sharePm); under throw.least_pm nothing is thrown.
 // - The speed (the server's rule, game/src/throw.rs, restated: fullSpeed):

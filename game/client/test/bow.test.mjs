@@ -160,3 +160,13 @@ test("an_arrow_in_a_shield_goes_with_the_shields_matrix", () => {
   near(a.p[2], -0.1, 1e-6);
   assert.deepEqual(a.d.map((c) => Math.round(c)), [-1, 0, 0]);
 });
+
+// (throwing, slice 3) A body's arrows carried with no bow: `5 <arrow>
+// <body> <slot>`, by slot.
+test("net_decodes_the_arrows_a_body_carries_with_no_bow", () => {
+  const f = Net.decode("floor\narmour\nstand\narrows\n5 2097160 2 1\n5 2097161 2 0\n5 2097162 1 0\n0 2097154 2097152 0\n");
+  assert.deepEqual(f.arrows.get(2097160), { kind: "carried", body: 2, slot: 1 });
+  assert.deepEqual(Bow.carriedBy(f.arrows, 2), [{ arrow: 2097161, slot: 0 }, { arrow: 2097160, slot: 1 }]);
+  assert.deepEqual(Bow.carriedBy(f.arrows, 1), [{ arrow: 2097162, slot: 0 }]);
+  assert.deepEqual(Bow.quiver(f.arrows, 2097152), [{ arrow: 2097154, slot: 0 }]);
+});
