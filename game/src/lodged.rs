@@ -298,7 +298,8 @@ pub fn pull_from(db: &Db<Arena>, body: BodyId, arrow: ItemId, drop: [i32; 2]) ->
 
 /// `arrow` comes out of whatever it is lodged in, into `body`'s hand: to
 /// the quiver of the bow `body` carries, at its first free slot, unless it
-/// snapped or the quiver is full; else it lies at `drop` (mm).
+/// snapped or the quiver is full; else it lies at `drop` (mm). (Throwing,
+/// slice 3: with no bow, to the body's own carried quiver.)
 fn take_out(tx: &mut ArenaWrite<'_>, body: BodyId, arrow: ItemId, drop: [i32; 2]) -> fold3::Result<()> {
     let Some(row) = tx.items.get(&arrow)? else {
         return refuse(format!("there is no item {arrow}"));
@@ -311,14 +312,12 @@ fn take_out(tx: &mut ArenaWrite<'_>, body: BodyId, arrow: ItemId, drop: [i32; 2]
         return out_to_hand(tx, body, arrow, &row, drop);
     }
     let mut at = Place::Stuck { at: crate::shot::lying(drop, [0.0, 0.0, 1.0]) };
+    // (throwing, slice 3: with no bow, to its own carried quiver)
     if row.weapon == ARROW
         && !snapped(&r, arrow)?
-        && let Some(bow) = crate::shot::bow_worn(tx, body)?
+        && let Some(place) = crate::shot::quiver_place(tx, body)?
     {
-        let have = crate::shot::quiver(&r, bow)?;
-        if let Some(slot) = (0..crate::shot::QUIVER).find(|s| !have.iter().any(|(h, _)| h == s)) {
-            at = Place::Quiver { bow, slot };
-        }
+        at = place;
     }
     tx.items.upsert(arrow, ItemRow { at, ..row })
 }
@@ -645,8 +644,8 @@ mod tests {
         assert!(finish(&db, CLONE, 11_000, [0, 0]).unwrap_err().contains("takes"));
         finish(&db, CLONE, 11_500, [100, -200]).unwrap();
         assert_ne!(caps(&db, CLONE) & (1 << crate::caps::GRASP_LEFT), 0);
-        // the clone carries no bow: it lies where it was dropped
-        assert!(matches!(place(&db, arrow), Place::Stuck { at } if at[0] == 100 && at[2] == -200));
+        // the clone carries no bow (throwing, slice 3): it carries the arrow
+        assert_eq!(place(&db, arrow), Place::Carried { body: CLONE, slot: 0 });
     }
 
     #[test]

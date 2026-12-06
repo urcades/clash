@@ -243,9 +243,10 @@ pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
 /// Throwing (ranged, part 2, slice 1): how each thrown weapon leaves the
 /// hand ([`crate::schema::ThrowRow`]), one shape per family, the one
 /// authored fact about a throw: point first (the dagger, the spear), end
-/// over end (the blades and the hafted heads) or flat (the shields). The
-/// gloves, the fist, the bow and the arrow have none: they are not thrown.
-pub const THROWS: [(&str, u8); 18] = {
+/// over end (the blades and the hafted heads; slice 3: the bow) or flat
+/// (the shields). The gloves, the fist and the arrow have none: they are
+/// not thrown.
+pub const THROWS: [(&str, u8); 19] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -266,8 +267,24 @@ pub const THROWS: [(&str, u8); 18] = {
         ("round-shield", FLAT),
         ("kite-shield", FLAT),
         ("buckler", FLAT),
+        (crate::shot::BOW, TUMBLE),
     ]
 };
+
+/// Throwing, slice 3: the share of a thrown thing's blow that lands
+/// ([`crate::schema::ThrowRow::blow_pm`]), per mille, for the rows whose
+/// share is not 1000. The bow's long, thin, springy limbs take most of a
+/// blow in bending: thrown, it lands like a stick (the owner's "highly
+/// ineffectual"), a bruise at most, never a break (tuned so a full-speed
+/// bow to a bare head bruises and breaks nothing: 150 bruised nothing,
+/// 200 a few voxels; crushing begins above 600).
+pub const THROW_BLOWS: [(&str, i32); 1] = [(crate::shot::BOW, 200)];
+
+/// The share of `weapon`'s thrown blow that lands, per mille
+/// ([`THROW_BLOWS`], else 1000).
+pub fn throw_blow_pm(weapon: &str) -> i32 {
+    THROW_BLOWS.iter().find(|(w, _)| *w == weapon).map_or(1000, |(_, pm)| *pm)
+}
 
 /// The other grip: one hand becomes two and two becomes one.
 pub fn other_grip(weapon_hands: u8) -> u8 {
@@ -941,9 +958,10 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
         }
         // (throwing, slice 1)
         for (id, shape) in THROWS {
+            let blow_pm = throw_blow_pm(id);
             let id = id.to_string();
             if !tx.read().throws.contains(&id)? {
-                tx.throws.upsert(id, crate::schema::ThrowRow { shape })?;
+                tx.throws.upsert(id, crate::schema::ThrowRow { shape, blow_pm })?;
             }
         }
         Ok(())
@@ -1879,10 +1897,11 @@ mod tests {
     /// tables, weapons and rack places). Format 60: its own place on the
     /// back (`Place::OnBack`). Format 61: an arrow in a shield. Format 62:
     /// the `pulls` table (the bow, slice 3). Format 63: the `throws` table
-    /// (throwing, slice 1).
+    /// (throwing, slice 1). Format 64: throwing, slice 3 (the throw row's
+    /// `blow_pm`, the bow's row, `Place::Carried`).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 63);
+        assert_eq!(FORMAT_VERSION, 64);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

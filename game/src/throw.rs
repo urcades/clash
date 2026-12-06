@@ -4,8 +4,10 @@
 //!
 //! - **What is thrown.** Any held weapon or shield whose row has a `throws`
 //!   row ([`crate::arms::THROWS`]): its shape, the one authored fact about a
-//!   throw (point first, end over end, flat). The gloves, the fist and the
-//!   bow have none.
+//!   throw (point first, end over end, flat), and (slice 3) the share of
+//!   its blow that lands (`blow_pm`, [`crate::arms::THROW_BLOWS`]: the
+//!   bow's is small). The gloves and the fist have none. A thrown bow's
+//!   arrows stay with the thrower ([`crate::shot::carry_off`]).
 //! - **The wind-up** ([`wind_up`]): Y and a hand's attack button. The
 //!   server stamps its start in the body's `draws` row (the bow's draw and
 //!   a throw's wind-up are one thing to the server: when the arm began to
@@ -343,6 +345,10 @@ pub fn throw(db: &Db<Arena>, t: &Throw, now_ms: u64) -> Result<(ItemId, i32), St
             },
         )?;
         bodies::move_item(tx, item, Place::Flying { by: t.body })?;
+        // (slice 3: a thrown bow's arrows stay with the body that threw it)
+        if crate::shot::is_bow(&tx.read(), &row.weapon)? {
+            crate::shot::carry_off(tx, t.body, item)?;
+        }
         tx.draws.upsert(t.body, Draw { since_ms: 0, ..d })?;
         Ok((item, total))
     })

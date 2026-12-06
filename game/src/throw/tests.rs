@@ -218,6 +218,8 @@ struct Landed {
     /// Bruised: marked and not crushed.
     bruised: usize,
     place: Place,
+    /// (slice 3) The clone's broken bones after.
+    breaks: usize,
 }
 
 fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
@@ -261,7 +263,8 @@ fn hurl(item: ItemId, name: &str, entry: [f64; 3], axis: [f64; 3], speed: i64, w
             _ => {}
         }
     }
-    Landed { momentum: s.momentum, removed, crushed, bruised, place: at(&db, item) }
+    let breaks = db.read(|r| -> fold3::Result<usize> { Ok(r.breaks.iter().filter(|b| matches!(b, Ok(((CLONE, _, _), _)))).count()) }).unwrap();
+    Landed { momentum: s.momentum, removed, crushed, bruised, place: at(&db, item), breaks }
 }
 
 fn organ(t: Tissue) -> bool {
@@ -463,8 +466,8 @@ fn a_thrown_thing_lands_on_the_floor() {
     assert_eq!(at(&db, SWORD), Place::Held { body: PLAYER, hand: RIGHT });
 }
 
-/// The `throws` rows: every weapon but the gloves, the fist, the bow and
-/// the arrow has its family's shape.
+/// The `throws` rows: every weapon but the gloves, the fist and the arrow
+/// has its family's shape (slice 3: the bow too).
 #[test]
 fn the_shapes_are_one_row_per_weapon() {
     let db = arena();
@@ -474,7 +477,9 @@ fn the_shapes_are_one_row_per_weapon() {
     assert_eq!(shape("broadsword"), Some(TUMBLE));
     assert_eq!(shape("sledgehammer"), Some(TUMBLE));
     assert_eq!(shape("kite-shield"), Some(FLAT));
-    for none in ["gloves", "fist", "bow", "arrow"] {
+    // (slice 3: the bow is thrown, end over end)
+    assert_eq!(shape("bow"), Some(TUMBLE));
+    for none in ["gloves", "fist", "arrow"] {
         assert_eq!(shape(none), None, "{none}");
     }
     let weapons: Vec<String> = db.read(|r| r.weapons.iter().map(|w| w.map(|(k, _)| k)).collect::<fold3::Result<_>>()).unwrap();
@@ -503,3 +508,181 @@ fn the_throw_lines_parse() {
     assert!(matches!(parse("land 6 1 2 3 0 0 0 10000 1"), Ok(ClientMsg::Landed(6, [1, 2, 3, 0, 0, 0, 10000], true))));
     assert!(matches!(parse("land 6 1 2 3 0 0 0 10000"), Ok(ClientMsg::Land(6, _))));
 }
+
+// ---- slice 3: the bow thrown ----
+
+/// The player's bow (on its rack place, ten arrows in its quiver).
+const BOW: ItemId = crate::shot::FIRST;
+
+/// A bow thrown at full wind-up by the default body in both hands,
+/// landing across (its stave level, broadside: a blunt face leading) with
+/// its middle at `mid`; with `blow` its `throws` row's share of the blow
+/// set to that first.
+fn bow_across(mid: [f64; 3], blow: Option<i32>) -> (i64, Landed) {
+    bow_across_at(mid, blow, 1000)
+}
+
+/// [`bow_across`] at `speed_pm` of the default body's speed.
+fn bow_across_at(mid: [f64; 3], blow: Option<i32>, speed_pm: i64) -> (i64, Landed) {
+    let db = arena();
+    let v = speed(&db, PLAYER, "bow") * speed_pm / 1000;
+    let w = weapon_of(&db, "bow");
+    let b = db.read(|r| balance_in(r, &w)).unwrap();
+    let entry = [mid[0] - (f64::from(w.length_mm) / 2.0 - b), mid[1], mid[2]];
+    let set = move |db: &Db<Arena>| {
+        if let Some(blow_pm) = blow {
+            db.write(|tx| tx.throws.upsert(crate::shot::BOW.into(), crate::schema::ThrowRow { shape: TUMBLE, blow_pm })).unwrap();
+        }
+    };
+    (v, hurl(BOW, "bow", entry, FORE, v, &|_| [1.0, 0.0, 0.0], "blunt", &set))
+}
+
+/// The design's section 9: the bow is thrown end over end, and its blow is
+/// weak (its `throws` row's `blow_pm`, 200): a full-speed bow to a bare
+/// head bruises it and never breaks a bone, crushes or opens anything; to
+/// the chest the same; thrown by the muscled body (√2 faster) still no
+/// more than a bruise. By the plain rule (1000) the same throw would land
+/// about as a sword landing flat does (the eyes crushed). A thrown sword's
+/// blow is unchanged by the new share (its row's is 1000).
+#[test]
+fn a_thrown_bow_lands_a_weak_blow() {
+    let db = arena();
+    assert_eq!(db.read(|r| r.throws.get(&crate::shot::BOW.to_string())).unwrap().map(|t| (t.shape, t.blow_pm)), Some((TUMBLE, 200)));
+    assert_eq!(db.read(|r| r.throws.get(&"broadsword".to_string())).unwrap().map(|t| t.blow_pm), Some(1000));
+    let head = front_of(crate::anatomy::HEAD, |_| true);
+    let (v, h) = bow_across(head, None);
+    let (_, h_plain) = bow_across(head, Some(1000));
+    let (_, c) = bow_across(CHEST, None);
+    let (_, c_plain) = bow_across(CHEST, Some(1000));
+    let (_, strong) = bow_across_at(head, None, 1414);
+    // the thrown sword's blow, flat at the chest, as slice 1 measured it
+    let sv = speed(&db, PLAYER, "broadsword");
+    let sw = weapon_of(&db, "broadsword");
+    let sb = db.read(|r| balance_in(r, &sw)).unwrap();
+    let s_entry = [CHEST[0] - (f64::from(sw.length_mm) / 2.0 - sb), CHEST[1], CHEST[2]];
+    let sword = hurl(SWORD, "broadsword", s_entry, FORE, sv, &|_| [1.0, 0.0, 0.0], "blunt", &|_| {});
+    let s_head = [head[0] - (f64::from(sw.length_mm) / 2.0 - sb), head[1], head[2]];
+    let sword_head = hurl(SWORD, "broadsword", s_head, FORE, sv, &|_| [1.0, 0.0, 0.0], "blunt", &|_| {});
+    let say = |n: &str, l: &Landed| {
+        println!(
+            "{n:24} momentum {:4}, removed {}, crushed {:?}, bruised {}, breaks {}",
+            l.momentum,
+            l.removed.len(),
+            l.crushed,
+            l.bruised,
+            l.breaks
+        )
+    };
+    println!("the bow thrown at {v} mm/s");
+    say("bow, head", &h);
+    say("bow, head (share 1000)", &h_plain);
+    say("bow, chest", &c);
+    say("bow, chest (share 1000)", &c_plain);
+    say("bow, head, muscled", &strong);
+    say("sword flat, chest", &sword);
+    say("sword flat, head", &sword_head);
+    // the bow: end over end, at about 20 m/s from two hands
+    assert!((18_000..=23_000).contains(&v), "bow {v}");
+    // its blow is the share of the plain one
+    assert!((h.momentum * 1000 / h_plain.momentum.max(1) - 200).abs() <= 20, "{} of {}", h.momentum, h_plain.momentum);
+    assert!(h.bruised > 0 && c.bruised > 0, "a blow lands: a bruise");
+    for (n, l) in [("head", &h), ("chest", &c), ("head, muscled", &strong)] {
+        assert!(l.removed.is_empty(), "{n}: opens nothing");
+        assert!(l.crushed.is_empty(), "{n}: crushes nothing");
+        assert_eq!(l.breaks, 0, "{n}: breaks nothing");
+        assert!(matches!(l.place, Place::Floor(_)), "{n}: {:?}", l.place);
+    }
+    assert!(h.momentum < sword_head.momentum / 3, "weaker than a sword landing flat");
+    // the sword is as slice 1 had it (its blow untouched by the share)
+    assert!((470..=500).contains(&sword.momentum), "sword {}", sword.momentum);
+}
+
+/// The player holding its bow (ten arrows in its quiver).
+fn with_bow() -> Db<Arena> {
+    holding(BOW)
+}
+
+fn arrows_of(db: &Db<Arena>, body: BodyId) -> Vec<(u8, ItemId)> {
+    db.read(|r| crate::shot::carried(r, body)).unwrap()
+}
+
+fn quiver_of(db: &Db<Arena>, bow: ItemId) -> Vec<(u8, ItemId)> {
+    db.read(|r| crate::shot::quiver(r, bow)).unwrap()
+}
+
+/// The design's section 9: throwing the bow does not throw its arrows: in
+/// the same write they go to the thrower's own carried quiver
+/// (`Place::Carried`). With no bow it cannot shoot. The next bow it holds
+/// (here the same bow picked up from the floor) takes them back into its
+/// empty slots; what does not fit stays carried. An arrow fetched or pulled
+/// out with no bow goes to the carried quiver too; R brings them home.
+#[test]
+fn a_thrown_bows_arrows_stay_with_the_thrower() {
+    let db = with_bow();
+    assert_eq!(db.read(|r| r.holds.get(&(PLAYER, LEFT))).unwrap(), Some(BOW));
+    assert_eq!(quiver_of(&db, BOW).len(), 10);
+    // Y and a button: the bow wound up and thrown in both hands
+    wind_up(&db, PLAYER, RIGHT, T0).unwrap();
+    let (item, v) = throw(&db, &Throw { body: PLAYER, hand: RIGHT, share_pm: 1000, from: [0, 1500, 0], dir: [0, 0, 1000], body_mm_s: [0, 0, 0] }, T0 + 600).unwrap();
+    assert_eq!((item, i64::from(v)), (BOW, speed(&db, PLAYER, "bow")));
+    assert_eq!(at(&db, BOW), Place::Flying { by: PLAYER });
+    assert!(quiver_of(&db, BOW).is_empty());
+    let mine = arrows_of(&db, PLAYER);
+    assert_eq!(mine.len(), 10);
+    assert_eq!(mine.iter().map(|(s, _)| *s).collect::<Vec<_>>(), (0..10).collect::<Vec<u8>>());
+    // no bow: no draw
+    assert_eq!(crate::shot::draw(&db, PLAYER, T0 + 700), Err("not holding a bow in both hands".into()));
+    // the floor frame names them
+    let listed = db.read(crate::shot::arrows).unwrap();
+    assert_eq!(listed.iter().filter(|(_, p)| matches!(p, Place::Carried { body: PLAYER, .. })).count(), 10);
+    assert!(crate::wire::arrows(&listed).contains(&format!("5 {} {PLAYER} 0\n", mine[0].1)));
+    // it lands on the floor; an arrow lying is fetched to the carried quiver
+    land(&db, BOW, [0, 50, 3000, 0, 0, 0, 10000], false, T0 + 900).unwrap();
+    assert!(matches!(at(&db, BOW), Place::Floor(_)));
+    let stray = crate::shot::FIRST + 12; // (the clone's bow's first arrow)
+    db.write(|tx| bodies::move_item(tx, stray, Place::Stuck { at: [0, 6, 2000, 0, 0, 0, 10000] })).unwrap();
+    crate::shot::fetch(&db, PLAYER, stray).unwrap();
+    assert_eq!(at(&db, stray), Place::Carried { body: PLAYER, slot: 10 });
+    assert_eq!(arrows_of(&db, PLAYER).len(), 11);
+    // held again: ten go back into the bow, the eleventh stays carried
+    db.write(|tx| bodies::move_item(tx, BOW, Place::Held { body: PLAYER, hand: RIGHT })).unwrap();
+    let q = quiver_of(&db, BOW);
+    assert_eq!(q.len(), 10);
+    assert_eq!(q.iter().map(|(_, a)| *a).collect::<Vec<_>>(), mine.iter().map(|(_, a)| *a).collect::<Vec<_>>());
+    assert_eq!(arrows_of(&db, PLAYER), vec![(10, stray)]);
+    crate::shot::draw(&db, PLAYER, T0 + 1000).unwrap();
+    // a bow with empty slots taken up takes what is carried: the clone's
+    // bow, one slot empty (its stray arrow is the player's now)
+    crate::shot::let_down(&db, PLAYER).unwrap();
+    db.write(|tx| {
+        bodies::move_item(tx, BOW, Place::Rack(36))?;
+        bodies::move_item(tx, BOW + 1, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    assert_eq!(quiver_of(&db, BOW + 1).len(), 10);
+    assert!(quiver_of(&db, BOW + 1).contains(&(0, stray)));
+    assert!(arrows_of(&db, PLAYER).is_empty());
+    // R: every arrow home to its own bow
+    wind_up(&db, PLAYER, RIGHT, T0 + 2000).unwrap();
+    throw(&db, &Throw { body: PLAYER, hand: LEFT, share_pm: 1000, from: [0, 1500, 0], dir: [0, 0, 1000], body_mm_s: [0, 0, 0] }, T0 + 2600).unwrap();
+    assert_eq!(arrows_of(&db, PLAYER).len(), 10);
+    bodies::reset(&db).unwrap();
+    assert!(arrows_of(&db, PLAYER).is_empty());
+    assert_eq!(quiver_of(&db, BOW).len(), 10);
+    assert_eq!(quiver_of(&db, BOW + 1).len(), 10);
+    assert!(quiver_of(&db, BOW + 1).iter().all(|(_, a)| *a >= crate::shot::FIRST + 12));
+}
+
+/// An arrow pulled out of itself by a body with no bow goes to its carried
+/// quiver (as a fetched one).
+#[test]
+fn an_arrow_pulled_out_with_no_bow_is_carried() {
+    let db = arena();
+    let arrow = crate::shot::FIRST + 2;
+    // (an arrow in the clone's thigh; its hands free: its sword on the floor)
+    db.write(|tx| bodies::move_item(tx, arrow, Place::Lodged { body: CLONE, part: LEFT_LEG, cell: [0, 0, 0], dir: [0, 0, 1000] })).unwrap();
+    crate::lodged::start(&db, CLONE, T0).unwrap();
+    crate::lodged::finish(&db, CLONE, T0 + 2000, [0, -1000]).unwrap();
+    assert_eq!(at(&db, arrow), Place::Carried { body: CLONE, slot: 0 });
+}
+

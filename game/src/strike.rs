@@ -3585,7 +3585,8 @@ fn shot_blow(r: &ArenaRead<'_>, req: &Request, arrow: ItemId, weapon: &Weapon, n
 /// [`apply_shot`]): its mass (its row's parts) × the fastest its balance
 /// point goes over a step of `req.path` (the point that far along each
 /// sample's base to tip, [`crate::throw::balance_in`]; its turning adds
-/// nothing), × the speed factor. Refused as a shot's is
+/// nothing), × the speed factor, × the share of its blow that lands
+/// (slice 3: its `throws` row's `blow_pm`). Refused as a shot's is
 /// ([`shot_blow`]'s bounds).
 fn throw_blow(r: &ArenaRead<'_>, req: &Request, item: ItemId, weapon: &Weapon, now_ms: u64) -> fold3::Result<i32> {
     let Some(l) = r.loosed.get(&item)? else {
@@ -3621,6 +3622,11 @@ fn throw_blow(r: &ArenaRead<'_>, req: &Request, item: ItemId, weapon: &Weapon, n
     let k = crate::shot::Knobs::read(r)?;
     let mass = crate::arms::weight_in(r, weapon)?;
     let pm = crate::shot::momentum_pm(mass, speed, k.fast_mm_s);
+    // (slice 3: the share of its blow that lands, its `throws` row's: the
+    // bow's springy limbs take most of it)
+    let name = r.items.get(&item)?.map_or_else(|| req.weapon.clone(), |i| i.weapon);
+    let blow = r.throws.get(&name)?.map_or(1000, |t| i64::from(t.blow_pm.clamp(0, 1000)));
+    let pm = pm * blow / 1000;
     Ok(i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX))
 }
 

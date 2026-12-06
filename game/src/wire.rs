@@ -127,8 +127,9 @@ pub fn stand(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
 /// the room (its tip, and the turn from +y to its tail-to-tip way), `3
 /// <arrow> <body> <part> <cell x y z> <dir x y z × 1000>` lodged in a body
 /// (in its part's frame), `4 <arrow> <shield item> <at x y z mm> <dir x y z
-/// × 1000>` in a shield (in its model's frame, slice 2); sent last in the
-/// `floor` frame's text.
+/// × 1000>` in a shield (in its model's frame, slice 2), `5 <arrow> <body>
+/// <slot>` carried by a body with no bow (throwing, slice 3); sent last in
+/// the `floor` frame's text.
 pub fn arrows(rows: &[(ItemId, crate::schema::Place)]) -> String {
     use crate::schema::Place;
     let mut out = String::from("arrows
@@ -154,6 +155,7 @@ pub fn arrows(rows: &[(ItemId, crate::schema::Place)]) -> String {
                 "4 {arrow} {item} {} {} {} {} {} {}\n",
                 at[0], at[1], at[2], dir[0], dir[1], dir[2]
             )),
+            Place::Carried { body, slot } => out.push_str(&format!("5 {arrow} {body} {slot}\n")),
             _ => {}
         }
     }
