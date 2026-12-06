@@ -469,3 +469,89 @@ cuts the plank bridge out from under the clone.
   by a jump (3 m); its run to the high ground is not weighed against your
   approach; a way search that finds nothing costs up to about 3 ms, once
   each 0.5 s at most.
+
+## What was built: slice 4 (weapons meet matter)
+
+- **Matter rows** (`game/models/place.txt`, plan 2): each material says
+  the force that adds a level per 100 mm of depth for an edge, a blow and
+  a point (the depth is the block's size along the struck face's axis),
+  its wear on a weapon (per mille of stone's), the most levels it takes,
+  and how fast an edge bites into it (mm/s; 0 is none). Cobble, timber
+  and plank go to 4 (gone); flag and rock crack to 3; grass and earth
+  take nothing (a blade lodges in them). Materials with no row (the old
+  room) keep the old rule.
+- **The posts and beams** are laid in shorter blocks so a cut takes a
+  piece and not the whole: posts in 300 mm courses, the gallery's beams
+  500 mm along z, the bridge's 500 mm along x. 73,580 blocks (59,084
+  ground); the digest both sides pin is 1943984728.
+- **The server judges** (`game/src/matter.rs`): a stone line may now name
+  its block (and a surface, 5 being an underside). In the strike's one
+  transaction the weapon is marked by the material's wear (`stone::meet`)
+  and the block raised by `force / (per100 × depth / 100)` levels, the
+  force being what the weapon brought (`clash::swung_by`), capped at the
+  row's most; ground columns stop at 3. A thrown thing or an arrow sends
+  `meets <item> <block> <surface> <edge|point|blunt>` before it lands,
+  judged the same way at the stone rate (thrown things are not marked by
+  it). A block more than `matter.reach_mm` from the body is refused. The
+  result is a `BlockState` (level, drop, since) in `place_changes`, sent
+  to both pages in a new `blocks` frame and with the place on connect. R
+  clears it.
+- **The page**: a stone line names the block it found. A weapon sticks
+  and an edge bites by the block's matter: a blade lodges in timber, plank
+  and earth and glances off stone; a mace never lodges. A weapon stuck in
+  a block that goes is let go. Gone blocks leave `near` and `nearGround`;
+  only the chunks a change touches are rebuilt (about 5 ms for two); a
+  marked block is drawn darker with cracks by its level.
+- **What it takes**: a mace heavy missed into a keep wall cracks a
+  cobble; two knock it out. A sword heavy chips a cobble and lodges in a
+  timber post; two cut through a course. A plank goes in one sword heavy,
+  a bridge beam in two.
+- **Knobs**: two new, 289 in all (`matter.blow_pm`, `matter.reach_mm`).
+  `FORMAT_VERSION` 66 (the `place_changes` table); `SCHEMA_VERSION` 18
+  unchanged. The server test's knob count (279, already stale) is now 289.
+- **Calls made here**: knocked-out blocks vanish rather than lie as
+  rubble. Whether a weapon lodges is the page's call, as sticking was;
+  the server judges the block and the wear. Edges bite only in clicked
+  swings, as before.
+- **Not done**: arrows into blocks and the look of the cracks were not
+  seen in play; the simulator's place never breaks (its tables are
+  unchanged, see slice 5).
+
+## What was built: slice 5 (pieces fall)
+
+- **Pieces** (`matter::settle`): after a block goes, a search from each
+  of its neighbours over joined blocks (meeting on every axis, touching
+  on at most one). A piece with nothing footed (a ground column, or a
+  block standing at or below the ground that has not fallen) is loose.
+  It falls straight down by the least gap to a top beneath it, and every
+  block of it is stored fallen by that drop with one `since`. The search
+  stops at 30,000 blocks. No stress: a piece held by one block stays.
+- **What falls**: a free-standing stair post cut low drops its five
+  courses 300 mm onto its stub (36 kg); the bridge cut through inside both
+  pairs of posts (a plank and the two beams at each end, about ten sword
+  heavies) drops its middle 2.7 m to lie on the floor, its top at 0.3 m.
+- **On the page**: a falling piece is drawn coming down at Move's gravity
+  (a `uLift` on its own meshes), then lies in the chunks. A body on it is
+  set on its top and falls with it (its landing judged as any fall, slice
+  2); the clone's map is told (`Nav.touch`) over the changed box.
+- **A crush**: a body whose feet are under a landed piece's top is
+  reported, `crush <body> <block> <pose>`. The server checks the block
+  fell, within `CRUSH_MS` (4 s), over the body's held place and within
+  1.9 m above its feet, once per piece and body, then strikes it as a
+  fall's blow from above: `fall::units(mass, drop, 0, matter.blow_pm)`
+  through the landing path, so the body's tissues take it as any blow.
+- **The duel simulator** (`node game/client/tools/duel-sim.mjs 40 8`):
+  every old-room and arena number is as before slice 4 (diffed line for
+  line against 05a4814; only the map's build time differs, 432 ms against
+  421 ms). The old room has no matter rows, and in the arena runs no
+  weapon met timber or stone in a way that changed its sticking; the
+  sim's place never breaks.
+- **Calls made here**: pieces fall straight down and never topple (a cut
+  post's top drops onto its stub and stands). The search runs from the
+  ground's side, by connection only, as asked.
+- **Deviations**: the server's hold, rest and landing checks still read
+  the plan, not its changes, so a body is held where the page says it
+  stands; a crush's death reads as a fall.
+- **Not done**: a crush and a body riding a piece down were not seen in
+  play; rubble, toppling and dust; the clone does not know to cut the
+  bridge or to keep out from under a piece.
