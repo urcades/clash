@@ -1146,7 +1146,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const wasAir = cFeet.air;
       Nav.stepBody(cFeet, AR.b, cFrom, dt, !!(routed && routed.jump), WET_OPTS(AR));
       if (!wasAir && cFeet.air) ast.airFrom = cFrom[1];
-      if (wasAir && !cFeet.air && ast.airFrom !== null && ast.airFrom - C.pos[1] > Move.C.STEP) { ast.drops.push(ast.airFrom - C.pos[1]); if (process.env.DROPLOG) console.error("drop", (ast.airFrom - C.pos[1]).toFixed(2), C.pos.map((v) => v.toFixed(2)).join(",")); }
+      if (wasAir && !cFeet.air && ast.airFrom !== null && ast.airFrom - C.pos[1] > Move.C.STEP) ast.drops.push(ast.airFrom - C.pos[1]);
       ast.maxY = Math.max(ast.maxY, C.pos[1]);
       if (ast.meetS === null && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 3) { ast.meetS = now / 1000; ast.meetAt = [C.pos[0], C.pos[2]]; }
     }

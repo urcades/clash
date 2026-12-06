@@ -494,3 +494,111 @@ sword, and sees the clone pull the lever while they are under the gate.
     portcullis is iron (`grid portcullis-bars`), held by an iron chain.
   - *The clone* (5): `Place.footing` tells it ice; the spikes, the hung
     things and the gears are found by material and part name.
+
+## What was built: slice 2 (water and ice)
+
+- **Levels, the server's** (`game/src/water.rs`). One level per basin of
+  the plan (`basin` lines). With the sluice open each basin rests at its
+  plan level. Shut, it rests at its new `fill <basin> <level>` line's
+  level. When the sluice moves, a `water` row (from, toward, since) moves
+  each level at `water.fill_mm_s`. Nothing ticks: a level is worked out
+  from the row and the time. The `sluice` table holds the mill's sluice.
+  Until slice 4's lever, the ` panel has a test aid button ("shut the
+  sluice" / "open the sluice"; the lines `sluice 1` / `sluice 0`). The
+  `water` frame gives the page each basin's level now and where it is
+  going, and the page moves it on at the same rate. Open (the start):
+  the race is 1 m deep and running east, the cistern is full under its
+  ice, and the bypass, the undercroft's channel and pit are dry. Shut:
+  the race drains to its bed, and the channel and pit flood to −2.9.
+- **The plan** (version 4): the race split into `race-head` (always
+  full) and `race`. Five `fill` lines. The cistern's sill raised so it
+  holds the water at −2.9. 76,088 blocks (55,516 ground), digest
+  2004572039.
+- **Floating, by density** (server `water::density`, the `float` frame).
+  Mass is `fall::mass_g`. Room is the body's voxels, plus the lungs' air
+  (`water.air_ml`), plus what it holds and carries (by its parts' volume),
+  plus its armour (by mass over the material's density). Defaults: a bare
+  body 981 kg/m³ (floats); padded cloth 886 (floats); mail 1021 (sinks,
+  barely); light plate 1188 and heavy plate 1412 (sink).
+- **Bodies in water** (`game/client/water.js`, Move's `water` tick,
+  Nav.stepBody's `wade`). One rule for both bodies, the duel simulator's
+  clone included. Wading: the step × a share that falls with depth (to
+  `water.wade_pm` at the chest, `water.bottom_pm` past it), no dash, a
+  jump only below 1 m. The feet follow steps down as on land. Afloat
+  (floats, deep enough, wind left, not gasping, not locked): it swims at
+  `water.swim_pm` of the run, its feet `water.float_mm` under the
+  surface, and it hauls itself out onto a bank a step over the water. Not
+  afloat, deep: it falls as on land until the water is over its chest,
+  then sinks at no more than `water.sink_mm_s`, and walks the bottom. The
+  current (the plan's `flow` lines) pushes it: fully afloat, a share
+  (`water.push_pm`) by depth wading.
+- **Wind**: afloat (swimming or treading) trickles `wind.swim_per_s`. The
+  head under trickles `wind.under_per_s` as well. No recovery in water.
+- **Drowning** by the suffocation rule. The page sends `wet <body> <x y z>
+  <0|1>` lines (4 a second per body while in water or on ice, and one
+  more on leaving). The 1 means the head is under with no wind left, or
+  locked. The server holds that to its own levels (`water.under_mm` of
+  water over the held feet) and stops the body's breath (a `breaths` row,
+  marked in `drowning`). It faints and dies by `breath.*`. Head up again,
+  the water's breath goes. A breath stopped for another reason stays as
+  it was.
+- **Ice over water**: each `wet` line on ice over a basin adds the
+  body's weight × time. Each `ice.crack_kgs` (kg·s) raises the block a
+  level by the matter rules. At the last level it goes, and the body
+  drops into the water. An 80 kg body breaks the cistern's ice in about
+  7.5 s. A landing on it strikes it (`water::ice_blow`), and a blow
+  breaks it as any block.
+- **Falls into water** (`fall::caught`): each metre of water over the
+  landing's top takes `water.catch_pm` (3 m) off the drop. Afloat counts
+  as landed for the page's fall tracker.
+- **Swings in water**: with the water over the waist, a swing's windup,
+  active and recover times stretch, up to × `water.drag_pm` with the
+  water at the shoulders. Both bodies, at the start of the swing.
+- **Arrows and thrown things**: going in they keep `water.arrow_pm` of
+  their speed, and under water the drag is 60× the air's (at least 0.5 a
+  metre). They sink.
+- **Drawn**: one translucent quad per wet basin at its level, ripples
+  drifting with the current, both faces, after the solid things (Render's
+  `frame.water`, `Water.surfaces`). With the eye under water, the screen
+  is tinted. In the page, 3 wet basins are 18 vertices. Building them
+  costs about 0.002 ms, and a body's water lookup about 0.0006 ms.
+- **Knobs** (15 new, 308 in all): `water.fill_mm_s`, `water.catch_pm`,
+  `water.under_mm`, `water.air_ml`, `water.wade_pm`, `water.bottom_pm`,
+  `water.swim_pm`, `water.sink_mm_s`, `water.float_mm`, `water.push_pm`,
+  `water.drag_pm`, `water.arrow_pm`, `wind.swim_per_s`,
+  `wind.under_per_s`, `ice.crack_kgs`. FORMAT_VERSION 68.
+- **Calls and deviations**:
+  - One level per basin, not one per cell. The current is per flow box,
+    not per cell.
+  - The ditch stays dry. Nothing fills it yet.
+  - The voxel body alone is too dense to float (1172). `water.air_ml`
+    (9 L) stands for the air in the chest and the room the shell of
+    voxels misses.
+  - Swing drag stretches the page's times only. The server's blow force
+    is unchanged in water (a seam).
+  - Locked or down bodies do not float. Treading water costs wind. So a
+    floater who stays in long enough tires, sinks and drowns unless it
+    gets out (about 33 s from full wind).
+  - The ice's load is kept per connection. Two pages open would count it
+    twice.
+  - Thrown things use the arrow's keep share.
+  - The sluice's state starts open on a reset.
+- **Not done, and not checked**: the clone does not avoid water or seek
+  the ford (slice 5), and does not choose to swim. Nav's map does not
+  know water. Fire put out by water is a seam for slice 3 (`Water.under`
+  and the server's `water::level_at` are the test). Nothing floats but
+  bodies: dropped items and pieces sink or lie as before. There is no
+  splash, no sound and no wet look. The page was loaded on 8099 and the
+  sluice moved the levels both ways. Nobody waded, swam, drowned or broke
+  the ice in the page (the pane was hidden, so nothing was driven by the
+  keys and the frame time was not measured). Those were tested in node
+  and in the server's tests.
+- **Seams for slices 3-5**:
+  - *Fire* (3): `Water.under(W, p)` / `water::level_at` say whether a
+    flame or a burning body is under water.
+  - *Mechanisms* (4): `water::set_sluice(db, shut, now)` is what the
+    lever calls. The mill wheel can turn while the race's level is over
+    its bed.
+  - *The clone* (5): `Water.body` tells it depth, swimming and drowning,
+    and the density frame tells it whether its armour sinks it. Nav's
+    map can take the water's wade share as a cost.
