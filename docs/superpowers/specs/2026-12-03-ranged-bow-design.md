@@ -904,3 +904,157 @@ Section 14, server and browser. Format 62 (the `pulls` table), schema 18
   falling (tested on the server only), the clone limping.
 - Several arrows put in the player bled it out in the browser (it fainted;
   R).
+
+## What was built: slice 4
+
+Section 8, in the browser (the clone's mind is the browser's). The server
+is unchanged but for five knobs (269 in all). New: `game/client/archer.js`
+(Archer, a layer over Mend, the last of the clone's mind), its tests
+`archer.test.mjs` and `duel-sim-bow.test.mjs`.
+
+**What changed**
+
+- **The clone with a bow** (in both hands). No blow, no guard. It keeps
+  5 to 12 m off (`clone.bow_near_mm`, `clone.bow_far_mm`): farther, it
+  walks in to 10 m (runs, past 15 m); nearer than 5 m it changes over to
+  its stowed weapon with the player's Q change-over (`stow 2 1`). With
+  nothing stowed it backs away instead, and shoots only when it cannot
+  back further.
+- **Its shot.** It stands, nocks (`nock 2`), draws fully (what its muscle
+  reaches, `Bow.capPm`: the player's rule) and looses (`loose 2 …`). The
+  arrow is flown in the browser by the player's own flight code and hits
+  by the same `shot` line (`bowFly` now flies each arrow against the
+  bodies its own archer fights). The draw pose is the player's, from its
+  own draw; a held draw costs its wind; out of wind it lets down.
+- **Its aim.** At your chest as its senses see you. By the arc: it flies
+  the arrow in its head (gravity and drag, `Archer.aim`) and corrects the
+  pitch. A simple lead: your seen pace × the flight's time (less what
+  its senses already led you by). Then a human spread: a normal error of
+  `clone.aim_mrad` (25) on yaw and on pitch. It can miss. Your chest
+  behind a raised shield: it aims at your thighs. You down: at the middle
+  of your body. It does not shoot the dead.
+- **Arrows.** Its quiver empty, it walks to the nearest arrow lying at
+  least 5 m from you, stands half a second (E's hold) and sends
+  `fetch 2`; then the next, until its quiver fills or none lies. None to
+  fetch: it changes over (or puts the bow on its back with nothing stowed,
+  and its feet re-arm).
+- **Back to the bow.** Bow on its back, a weapon in hand, arrows in the
+  quiver, you 8.5 m off or more: it changes back (not within 2 s of its
+  last change).
+- **Pulling.** An arrow in it a working hand reaches, and room (you cannot
+  come within your reach of it before 1.5 s are up, at your seen pace, half
+  a second to spare): `pull 2`, it stands, `pull-done 2` after
+  `lodged.pull_ms`. A blow, your coming near, or the arrow gone stops it
+  (`pull-stop 2`); it tries again 2 s later.
+- **Facing your bow** (it holds none): from the fight, while farther than
+  its striking distance + 1.5 m, it runs at you weaving: its goal is 3 m on
+  and `clone.weave_mm` (1.5 m) to one side, the side changing every 0.5 to
+  1 s. With a shield it raises it while it sees you draw (your draw is now
+  part of what it sees of you), and then walks, as any guarding body.
+- **Dressing against arrows.** While you hold a bow, its stand's choice is
+  light plate on the chest, hips, thighs and knees (heavy plate if no light,
+  else mail), nothing elsewhere. Your taking the bow is "you changed
+  weapons", so it goes back to its stand mid-fight if it has the time.
+- **Choosing.** Its bow (place 37) is now on the list its gear chooses
+  from. It is scored by `Gear.bowScore`: 1.5 × how far you are (0 at 5 m or
+  nearer, 1 from 8.5 m) × a third of (1 + how slow you have been seen + 1
+  if you hold no shield). Never against your bow, never with a shield in
+  its other hand. A new reason to go to the rack: you have been more than
+  8 m off for 2.5 s, and its bow is on the rack; then only the bow is
+  considered. At the rack it first stows its weapon, so it can change over
+  to it later.
+- **Knobs:** `clone.archer` (1000, on), `clone.aim_mrad` (25000),
+  `clone.bow_near_mm` (5000000), `clone.bow_far_mm` (12000000),
+  `clone.weave_mm` (1500000).
+- `clone.aid` (1000 still, 2000 walk at you) turns the Archer off: the
+  clone neither shoots nor weaves.
+- A fix: `Rack.rackOf` put the bows' places on the wrong wall (place 37 is
+  on the clone's), so a trip to its bow went to the player's wall.
+
+**What to try with the real keys**
+
+- Take your bow (put the sword home, take the bow at the left end of your
+  rack). Watch the clone go to its stand for plate on its chest and legs,
+  then run at you zigzagging. Give it the round shield: it raises it when
+  you draw. `clone.show` 1000 in the panel prints what it is doing.
+- Put it far from you with its bow: hard to arrange with keys today.
+  Run away from it round the room (more than 8 m for 2.5 s) while it holds
+  a weapon: it goes to its rack for its bow, then shoots you. Walk at it:
+  inside 5 m it changes over to its sword.
+- Hide behind a raised shield: arrows go at your legs.
+- Shoot it in the thigh from far off, then stand back: it pulls the arrow
+  out.
+- `clone.aim_mrad` 0: it nearly never misses; 80: it sprays.
+
+**Sim numbers** (`DUEL_SIM_BOW=<mode> node game/client/tools/duel-sim.mjs 40 8`)
+
+The sim's wound rule is a stand-in: a torso or head hit "fells", the other
+side "reaches" at 1.6 m (or with the clone's first landed blow). Runs go on
+after that (nobody dies in the sim), so the counts are for 40 s.
+
+The clone with the bow, 10 m off, its sword stowed:
+
+| You | Clone's bow wins | You reach it | Its arrows | Notes |
+|---|---|---|---|---|
+| stand still | 8/8 | 0 | 80 loosed: torso 36, arm 12, head 2, leg 1, room 29 | first fells 1.1 s (worst 11.6); range kept 9.7 m mean |
+| strafe at a walk | 8/8 | 0 | 80: torso 23, arm 8, head 3, leg 1, room 45 | |
+| walk at it | 6/8 | 2 | 8 (one each): torso 6 | change-over at 1.6 s, 4 m |
+| run at it | 0 | 8/8 | none (inside 5 m before a full draw) | change-over at 0.5 s |
+| walk in, round shield up | 2/8 | 6 | legs 3, torso 2 | aims at the legs |
+| walk in, kite shield up | 0 | 8/8 | legs 3, shield 2 | the legs crippled in 3/8 |
+
+Your bow against the clone (you stand and shoot; `DUEL_SIM_ARCHER=0` is the
+Archer off, as before this slice):
+
+| Clone | Archer on: you win / it wins | it reached you | Archer off | it reached you |
+|---|---|---|---|---|
+| sword | 6 / 2 | 2.9 s | 8 / 0 | 6.4..8.5 s |
+| sword + round shield | 7 / 1 | 6.2..14.8 s (pulled 18 arrows) | 8 / 0 | 7.5..8.9 s |
+| sword, you back away | 8 / 0 | 12.2..22.3 s | 8 / 0 | 11.8..23.4 s |
+
+Both with bows (`both`): the clone's bow 5, yours 3; it kept 10.2 m; it
+fetched 46 arrows and pulled 46 out of itself over the eight runs.
+
+Choosing (`choose`, by the racks, its sword in hand): you standing off or
+walking away, it never takes the bow (it closes before 2.5 s pass). You
+running away: it took its bow in 8/8 (at 6.2 to 6.5 s), shot 80 arrows,
+felled you at 10 to 16 s, and changed back to its sword when out of
+arrows with none to fetch.
+
+The default `duel-sim.mjs 40 8` is the same as the base, line for line
+(the sim has no bow row unless DUEL_SIM_BOW is set). In the game the clone
+may now take its bow in an ordinary duel when you keep more than 8 m away.
+
+**Deviations and calls**
+
+- **(call)** Facing a bow it does not choose its own bow; it closes.
+- **(call)** "Mail and plate": light plate where the stand has it (plate
+  turns more arrows than mail), mail only where no plate is left.
+- **(call)** It runs weaving without its guard; it raises its shield (and
+  walks) only while it sees you draw. The player's rule is that a guard
+  walks, so "fastest" and "behind its shield" are both kept that way.
+- It stands to draw and loose (it does not walk while drawing).
+- The scripted archer in the sim aims with the clone's own aim code at the
+  clone's true place and its pace a quarter second late (a person's
+  reaction), with the same spread.
+- The far reason (8 m, 2.5 s), the bow's weight (1.5) and the stand-to-draw
+  rule are constants, not knobs.
+- A shield on the clone's other arm keeps it from choosing the bow.
+
+**Not checked**
+
+- In the browser on port 8131, at about 1.3 frames a second (the pane was
+  hidden). Seen by the lines the page sent and the server's frames: the
+  clone given its bow (by lines sent from the console) nocked, drew a
+  second, loosed at full draw, again and again; two arrows went past the
+  player to the far wall, then shot lines struck the player, whose blood
+  fell to 382 of 1000. A first screenshot showed the clone far off with
+  the bow raised (too small to judge the pose). With the player holding a
+  bow, the clone went to its stand and took light plate on its chest,
+  hips, thighs and knees (`don 2 3 2`, `3`, `10`, `12`), then the HUD said
+  "your bow: closing, weaving". Its weave, the change-over in play, a
+  fetch, a pull and the choice at the rack were not seen in the browser,
+  only in the sim and the tests.
+- Armour is not judged in the sim's bow duels; the server judges it in the
+  game.
+- No feel for the aim's spread at a real frame rate.
