@@ -129,3 +129,169 @@ The owner can throw anything held with Y, see it fly by its shape, have a
 spear lodge in the clone's leg and watch it limp, miss a sword that arrives
 flat, and face a clone that throws its spear when kept off and dodges a
 wind-up, on 8095.
+
+## What was built: slice 1
+
+Section 6 item 1, server and browser. Format 63 (the `throws` table), 272
+knobs. New: `game/src/throw.rs` (and `throw/tests.rs`),
+`game/client/throw.js` (and `test/throw.test.mjs`). The clone does not
+throw yet, but it is hit, lodged, limped and pulls by the same code.
+
+**What changed**
+
+- **Y.** Hold Y, then press a hand's attack button (mouse, or Z / G):
+  that hand winds up. The charge ring fills over `throw.windup_ms`
+  (600 ms). Let the button go: the thing in that hand is thrown along
+  the look. Let Y go first, or press F, and it is let down. Y alone does
+  nothing. While winding up you walk (no run, dash or jump). Under
+  `throw.least_pm` (a quarter) nothing is thrown.
+- **What is thrown.** One `throws` row per weapon, its shape: point first
+  (dagger, spear), end over end (every blade and hafted weapon), flat
+  (the three shields). The gloves, the fist, the bow and the arrow have
+  none. A two-handed hold throws with both hands' push, from either
+  button. The thrower is without it until it is picked up.
+- **The server judges the throw** (`windup`, `throw` lines): the hand
+  holds it and grasps; not opened, clashed, flinched, retching, stowing,
+  guarding or mid-swing (the strike cadence); the wind-up's share by its
+  own clock (the body's `draws` row, as the bow's draw). The answer is
+  `thrown <item> <mm/s>`.
+- **The speed.** The force model's arm pushes the thing plus the arm's
+  own share (the clicked thrust's 156 g) along the throwing arc:
+  `½ (M + 156 g) v² = push × arc`, the push the arm's 40 N·m read at a
+  metre, two hands twice, × muscle, × `lodged.arm_pm` with an arrow in a
+  throwing arm. `throw.arc_mm` is 2000. × the wind-up's share, plus your
+  own walk.
+- **The flight** (browser): the balance point under gravity and drag
+  (`shot.drag_pm`, scaled by the thing's presented area over the arrow's
+  and the arrow's mass over the thing's), 5 cm steps, drawn from the
+  moment of the throw. Point first: the point along the flight. End over
+  end: it leaves upright and turns forward in the upright plane of the
+  throw at speed ÷ its whole length (rad/s), about its balance point; a
+  blade turns its flat to the flight, a hafted head its edge. Flat: face
+  up, spinning about its face.
+- **Landing.** It meets a body or a held weapon by the bow's test and
+  sends the `shot` line naming the item, attack `throw`, and what leads:
+  `point` (a point-first thing; a pointed blade within ~37° of tip
+  first), `edge` (a hafted head's bit leading), or `blunt` (a blade's
+  flat, a hilt, a mace, a shield's rim). The server: force = mass × the
+  balance point's speed × the speed factor. `blunt` meets as blunt (an
+  edge's zone as wide as its widest part). A point gets the angle rule,
+  plate's share and the shield's board, as an arrow; an edge or a blunt
+  face is stopped by a shield or blade in its line. A point at least
+  `shot.stick_voxels` deep lodges (`Place::Lodged`) or stays in a shield;
+  else the thing falls to the floor as a dropped item. The room: it lies
+  on the floor where it met (falling from there); a point into the earth
+  or the racks' wood steep and fast enough stays stuck at rest.
+- **Lodged.** A thrown point in a body plugs, hinders (a spear in the
+  thigh limps), and is pulled with plain E as an arrow is. Pulled, it
+  goes to the puller's free hand that grasps and is not on the same arm
+  (both free hands for a two-handed one), else it drops at their feet. A
+  blow across it tears its wound; it never snaps.
+- **Picked up** with the ordinary E + click on the floor. R brings every
+  thrown thing home; a page that reconnects drops anything in flight
+  where it was thrown.
+- New knobs: `throw.arc_mm` 2000, `throw.windup_ms` 600, `throw.least_pm`
+  250.
+
+**Speeds measured** (full wind-up, standing; `the_speeds_by_weapon_and_body`)
+
+| Thing | Default body | Muscled (muscle 2000) |
+|---|---|---|
+| dagger | 18.6 m/s | 26.3 |
+| spear (two hands) | 13.8 | 19.5 |
+| broadsword | 11.0 | 15.5 |
+| mace | 9.9 | 14.0 |
+| round shield | 7.2 | 10.2 |
+| kite shield | 5.3 | 7.5 |
+| buckler | 19.3 | 27.3 |
+| axe | 12.3 | 17.4 |
+| katana, falchion | 12.3 | 17.3 to 17.4 |
+| scimitar | 12.6 | 17.8 |
+| rapier | 12.0 | 17.0 |
+| machete | 15.1 | 21.3 |
+| obsidian blade | 15.8 | 22.4 |
+| zweihander (two hands) | 10.3 | 14.6 |
+| executioner's sword (two hands) | 12.0 | 17.0 |
+| morning star | 9.5 | 13.4 |
+| sledgehammer (two hands) | 9.3 | 13.1 |
+
+What they carry: a thrown sword about 486 units (a heavy slash is 500),
+the spear 800, the dagger about 215.
+
+**Tests** (`game/src/throw/tests.rs`): the speeds above; the throw
+judged (no wind-up, under a quarter, the share held to the clock,
+nothing in hand, the gloves, blocking); a two-handed throw; a full spear
+through a bare chest (lungs, out the back, lodged in the torso); a full
+spear lodged in the thigh, pulled by the clone into both its hands; a
+sword landing flat: 84 voxels bruised, nothing opened (the same sword
+edge on opens 33), and it falls to the floor; a dagger at plate: square
+on it goes through the light plate and the chest, at 70° it skids and
+falls with the flesh untouched; a dagger through the round shield stays
+in it, a flat sword is stopped by it; landing on the floor, stuck or
+falling, reconnect, R; the shapes; the lines. Browser
+(`throw.test.mjs`): the speed equals the server's integer rule; a
+tumbling sword has the same attitude at 2, 3, 4, 6 and 8 m every time
+(and a different one at each); point first and flat; what leads; the
+matrix; drag.
+
+**What to try with the real keys**
+
+- `clone.aid` 1000 in the panel. Hold Y, hold the right button, watch the
+  ring fill, let the button go: the sword tumbles at the clone. Close in
+  it lands flat (a bruise); try different distances.
+- Take the dagger or the spear from the rack and throw it at the chest
+  and the thigh: it lodges; with `clone.aid` 2000 the clone limps.
+- Throw at the floor or the racks' wood: a dagger or spear coming down
+  steeply stays stuck; a sword lies. E + click picks it up.
+- Hold Y and a button, then let Y go: let down. F lets it down too.
+- In the panel try `throw.arc_mm` (all speeds as √ of it) and
+  `throw.windup_ms`.
+
+**Deviations and calls**
+
+- **(call)** The speed model is the clicked thrust's (mass plus the arm's
+  156 g share, pushed along the arc), so where the mass sits does not
+  change the speed; it sets the spin's centre and the balance point's
+  speed the hit is judged by. The spear (13.8 m/s, aim 16) and the round
+  shield (7.2, aim 9) come out slower than the first design's figures:
+  their seed masses (1.53 kg, 2.89 kg) are heavier than those figures
+  assume. Dagger, sword and mace meet theirs.
+- **(call)** A blade tumbles with its flat to the flight, so it never
+  arrives edge first; it arrives point first only if it is pointed
+  (katana, rapier, zweihander, dagger shape), else as a blow. The
+  broadsword has no point: tip first is a blow too. A hafted axe's bit
+  leads its turn: edge.
+- **(call)** The wind-up is the body's `draws` row (no new table); one
+  wind-up knob, the same for every weapon.
+- The angle rule and plate's share are a leading point's only; the
+  skull share and the wound channel stay the arrow's.
+- A thrown thing in a shield cannot be taken out (R brings it back), as
+  an arrow in a shield.
+- Wind is not spent by holding a wind-up (it does not come back while
+  you hold it). No wind-up pose: the arm does not draw back; only the
+  ring shows it. No streak behind a thrown thing.
+- The thing is still drawn in the hand for a moment after the throw,
+  until the server's holds frame arrives.
+
+**Not checked**
+
+- In the browser on port 8131 at about 1 frame a second (the pane was
+  hidden), overhead view, aim by the hovered spot. Seen by the lines and
+  frames: `windup 1 1`, `throw …` answered `thrown 1 10988` (the
+  sword's 11.0 m/s); twice the sword fell short (overhead aim does not
+  allow for the drop) and the `land` line put it on the floor, where it
+  lay (seen in a screenshot); E + click picked it up again; a third throw
+  hit the clone held still: the `shot` line named `blunt`, the server
+  answered momentum 477, and the clone's head showed bruised in the next
+  screenshot, the sword on the floor beside it. Not seen: the flight
+  itself on screen (one frame a second), a dagger or spear lodging, the
+  limp, pulling, a shield thrown, anything stuck in the floor.
+- No feel for the wind-up time, the speeds or the spin at a real frame
+  rate.
+
+**Full runs, once, at the end**: `cargo test --workspace` passes (the
+lib 1052; two socket tests in `game/tests/server.rs` failed once under the
+load of the parallel client run and passed on their own); `node --test
+game/client/test/` 1529, all pass but the corpses timing test, which
+passed on its own rerun; `swing-keys.mjs check` passes; `duel-sim.mjs 40
+8` is the same as on 74c5bb2, line for line. No melee pin moved.
