@@ -78,7 +78,17 @@ fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// The `wounds` frame for every wound, as committed in `r`.
 fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
-    Ok(wire::wounds(&rows))
+    // (the bow, slice 3: the wounds an arrow is lodged in)
+    let mut plugged = std::collections::BTreeSet::new();
+    let mut bodies: Vec<BodyId> = rows.iter().map(|((b, _), _)| *b).collect();
+    bodies.dedup();
+    for body in bodies {
+        let wounds = crate::wounds::of(r, body)?;
+        for seq in crate::lodged::plugged(r, body, &wounds)? {
+            plugged.insert((body, seq));
+        }
+    }
+    Ok(wire::wounds_plugged(&rows, &plugged))
 }
 
 /// The `breaks` frame for every broken limb segment, as committed in `r`.
@@ -901,7 +911,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
-                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch"),
+                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
+                | "pull-stop" | "pull-from"),
             ) => Some(word),
             _ => None,
         };
@@ -1153,6 +1164,26 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Fetch(body, arrow)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::shot::fetch(&db, body, arrow)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the bow, slice 3: an arrow pulled out of one's own body, or
+            // from a fallen one)
+            Ok(ClientMsg::Pull(body, step, drop)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::lodged::start(&db, body, now_ms()),
+                        wire::WRAP_DONE => crate::lodged::finish(&db, body, now_ms(), drop),
+                        _ => crate::lodged::stop(&db, body),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::PullFrom(body, arrow, drop)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::lodged::pull_from(&db, body, arrow, drop)
                 } else {
                     Err("slow down".into())
                 }

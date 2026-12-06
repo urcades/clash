@@ -753,6 +753,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.guards.clear()?;
         tx.moves.clear()?;
         tx.wraps.clear()?;
+        tx.pulls.clear()?;
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;

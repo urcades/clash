@@ -2452,6 +2452,16 @@ fn apply_as(
         if shot.is_some() {
             knobs.skull_pm = crate::shot::Knobs::read(&r)?.skull_pm;
         }
+        // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
+        // blow starts at `lodged.arm_pm`; exactly as before with none)
+        if shot.is_none() {
+            let hands: Vec<u8> = if !striking.hands.is_empty() {
+                striking.hands.clone()
+            } else {
+                req.hand.map_or_else(|| vec![bodies::LEFT, bodies::RIGHT], |h| vec![h])
+            };
+            knobs.force_pm = scaled(knobs.force_pm, crate::lodged::arm_pm(&r, req.attacker, &hands)?);
+        }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -3173,6 +3183,45 @@ fn apply_as(
                 }
             }
         }
+        // (the bow, slice 3) a blow whose path crosses a lodged shaft snaps
+        // it there (the shaft falls as debris, the head stays in) and tears
+        // its wound (below, once the wounds are written)
+        let mut torn: Vec<(BodyId, crate::lodged::In)> = Vec::new();
+        if shot.is_none() {
+            let last = req.path.len().saturating_sub(1);
+            let upto = if outcome.stopped_pm >= 0 {
+                ((i64::from(outcome.stopped_pm) * last as i64 + 999) / 1000).clamp(0, last as i64) as usize
+            } else {
+                last
+            };
+            let path: Vec<([f64; 3], [f64; 3])> =
+                req.path[..=upto.min(last)].iter().map(|p| (p.base.map(f64::from), p.tip.map(f64::from))).collect();
+            for (body, _, bones, _) in &placed_bodies {
+                let ins = crate::lodged::arrows_in(&tx.read(), *body)?;
+                let mut shafts = Vec::new();
+                for a in &ins {
+                    if crate::lodged::snapped(&tx.read(), a.arrow)? {
+                        continue;
+                    }
+                    let m = &bones[rig::bone_of(a.part, a.cell[1])];
+                    let v = f64::from(crate::voxels::VOXEL_MM);
+                    let l = a.cell.map(|c| f64::from(c) * v);
+                    let tip = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
+                    let d = a.dir.map(|c| f64::from(c) / 1000.0);
+                    let dir = [0, 1, 2].map(|i| f64::from(m[i]) * d[0] + f64::from(m[4 + i]) * d[1] + f64::from(m[8 + i]) * d[2]);
+                    shafts.push(crate::lodged::Shaft { arrow: a.arrow, tip, dir, len_mm: crate::lodged::ARROW_MM });
+                }
+                for (arrow, at_mm) in crate::lodged::crossings(&path, &shafts) {
+                    let Some(s) = shafts.iter().find(|s| s.arrow == arrow) else { continue };
+                    if let Some(piece) = crate::lodged::snap(tx, arrow, at_mm, s.tip, s.dir, *body, now_ms)? {
+                        items.push(piece);
+                    }
+                    if let Some(a) = ins.iter().find(|a| a.arrow == arrow) {
+                        torn.push((*body, *a));
+                    }
+                }
+            }
+        }
         // (items as matter, slice 2a) an item that lost voxels is walked
         // from its grip: what is no longer joined comes off as debris
         if !wear_broke.is_empty() {
@@ -3293,6 +3342,21 @@ fn apply_as(
             }
         }
         ledger.write(tx)?;
+        // (the bow, slice 3) each torn wound, as this strike left it
+        for (body, a) in &torn {
+            let keys: Vec<u32> = crate::wounds::of(&tx.read(), *body)?.into_keys().collect();
+            let mut now = std::collections::BTreeMap::new();
+            for seq in keys {
+                if let Some(w) = tx.wounds.get(&(*body, seq))? {
+                    now.insert(seq, w);
+                }
+            }
+            if let Some(seq) = crate::lodged::plug_of(&now, a)
+                && let Some(w) = crate::lodged::tear(&now[&seq], &bleed)
+            {
+                tx.wounds.upsert((*body, seq), w)?;
+            }
+        }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
             targets: req.targets.iter().map(|t| t.body).collect(),
@@ -3935,6 +3999,14 @@ fn defence(
     // exactly 1000 for a body in no pain)
     let grip = crate::pain::fit_pm(r, defender, now_ms)?;
     let (guard_strength, swing_strength) = (scaled(guard_strength, grip), scaled(swing_strength, grip));
+    // (the bow, slice 3: an arrow lodged in the guarding hand's arm, its
+    // guard holds `lodged.arm_pm` of its load; exactly as before with none)
+    let guard_hands = if holding.grip >= 2 {
+        vec![bodies::LEFT, bodies::RIGHT]
+    } else {
+        vec![if holding.hand == wield::Hand::Left { bodies::LEFT } else { bodies::RIGHT }]
+    };
+    let guard_strength = scaled(guard_strength, crate::lodged::arm_pm(r, defender, &guard_hands)?);
     // (stats and builds, 1b: the defender's own arm, √ of its push, as a
     // clicked swing's: its swing met, its guard's hold and what a carried
     // weapon holds; exactly 1000 for the default body)

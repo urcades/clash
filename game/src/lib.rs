@@ -18,6 +18,7 @@ pub mod growth;
 pub mod guard;
 pub mod items;
 pub mod live;
+pub mod lodged;
 pub mod page;
 pub mod organs;
 pub mod pain;

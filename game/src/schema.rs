@@ -790,6 +790,10 @@ pub struct Arena {
     /// The bow: each bow row's draw weight and speed ([`BowRow`]), seeded
     /// with the weapons.
     pub bows: Table<String, BowRow>,
+    /// The bow, slice 3 (lodged): a body pulling an arrow out of itself ->
+    /// since when (server `now_ms`; `lodged::start`); gone when it
+    /// finishes, stops, strikes or is struck (as `wraps`).
+    pub pulls: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1078,8 +1082,15 @@ fn declare_caps(b: &mut ArenaBuilder) {
         let faint = [((body, caps::CONSCIOUS), false); 6];
         if level >= crate::blood::DEAD { dead } else { faint }
     });
+    // the bow, slice 3 (lodged): an arrow lodged in a hand (or its
+    // fingers) fails that hand's grasp while it is in
+    let from_lodged = b.items.entries().filter_map(|(_, row)| match row.at {
+        Place::Lodged { body, part, .. } => crate::lodged::hand_of(part).map(|h| ((body, caps::GRASP_LEFT + h), false)),
+        _ => None,
+    });
     b.caps.define(
         &from_parts
+            .concat(&from_lodged)
             .concat(&from_eyes)
             .concat(&from_down)
             .concat(&from_organs)
@@ -1095,7 +1106,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 17;
+pub const SCHEMA_VERSION: u64 = 18;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1127,8 +1138,9 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// tables, the `bow` and `arrow` weapons and their rows, two more rack
 /// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
 /// the back, the change-over). 61: `Place::InShield` (the bow, slice 2:
-/// an arrow in a shield).
-pub const FORMAT_VERSION: u64 = 61;
+/// an arrow in a shield). 62: the `pulls` table (the bow, slice 3: an
+/// arrow pulled out of a body).
+pub const FORMAT_VERSION: u64 = 62;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

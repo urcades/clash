@@ -363,6 +363,13 @@ pub fn pieces(rows: &[(BodyId, PieceRow)]) -> String {
 /// wounds it is just `wounds\n`; it is always sent on connect, after
 /// `pieces`.
 pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
+    wounds_plugged(rows, &std::collections::BTreeSet::new())
+}
+
+/// [`wounds`], each line ending in whether an arrow is lodged in that wound
+/// (the bow, slice 3: `plugged` the (body, seq) of those): its drain is
+/// then a step lower, and it cannot be wrapped.
+pub fn wounds_plugged(rows: &[((BodyId, u32), Wound)], plugged: &std::collections::BTreeSet<(BodyId, u32)>) -> String {
     let mut out = String::from("wounds\n");
     for ((body, seq), w) in rows {
         out.push_str(&format!("{body} {seq} {}", w.part));
@@ -373,18 +380,20 @@ pub fn wounds(rows: &[((BodyId, u32), Wound)]) -> String {
         // artery, is inner and opened the heart)
         // (slice 2: the drain is its open drain, less its bands' steps;
         // then the rolls tied on it)
+        let plug = plugged.contains(&(*body, *seq));
         out.push_str(&format!(
-            " {} {} {} {} {} {} {} {} {} {}\n",
+            " {} {} {} {} {} {} {} {} {} {} {}\n",
             w.size,
             w.class,
             w.severed as u8,
             w.at_ms,
-            crate::bandage::open_drain(w),
+            crate::bandage::open_drain_as(w, plug),
             w.artery as u8,
             w.inner as u8,
             w.core as u8,
             w.rolls,
-            u8::from(w.spilled)
+            u8::from(w.spilled),
+            u8::from(plug)
         ));
     }
     out
@@ -1075,6 +1084,13 @@ pub enum ClientMsg {
     Land(ItemId, [i32; 7]),
     /// The bow: a body puts an arrow stuck or lying back in its quiver.
     Fetch(BodyId, ItemId),
+    /// The bow, slice 3: a body starts (`pull`), finishes (`pull-done <x>
+    /// <z>`: where it drops the arrow if no quiver takes it, mm) or stops
+    /// (`pull-stop`) pulling an arrow out of itself (steps as `Wrap`'s).
+    Pull(BodyId, u8, [i32; 2]),
+    /// The bow, slice 3: a body pulls an arrow out of a fallen body
+    /// (`pull-from <body> <arrow> <x> <z>`).
+    PullFrom(BodyId, ItemId, [i32; 2]),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -1123,6 +1139,14 @@ fn parse_shot(line: &str) -> Result<ClientMsg, String> {
     let arrow: ItemId = arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?;
     let (req, winds) = parse_strike(&format!("strike {tail}"))?;
     Ok(ClientMsg::Shot(arrow, Box::new(req), winds))
+}
+
+/// A place's coordinate, mm, within the room (the bow, slice 3).
+fn mm(w: &str) -> Result<i32, String> {
+    w.parse::<i32>()
+        .ok()
+        .filter(|v| v.abs() <= crate::shot::ROOM_MM)
+        .ok_or_else(|| format!("{:?} is not a place in the room, mm", clip(w)))
 }
 
 /// [`ClientMsg::Wrap`]'s steps.
@@ -1499,6 +1523,15 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             };
             Ok(ClientMsg::Wrap(fighter(body)?, step))
         }
+        [word @ ("pull" | "pull-stop"), body] => {
+            Ok(ClientMsg::Pull(fighter(body)?, if *word == "pull" { WRAP_START } else { WRAP_STOP }, [0, 0]))
+        }
+        ["pull-done", body, x, z] => Ok(ClientMsg::Pull(fighter(body)?, WRAP_DONE, [mm(x)?, mm(z)?])),
+        ["pull-from", body, arrow, x, z] => Ok(ClientMsg::PullFrom(
+            fighter(body)?,
+            arrow.parse().map_err(|_| format!("{arrow:?} is not an item"))?,
+            [mm(x)?, mm(z)?],
+        )),
         ["pick", body, id] => Ok(ClientMsg::Pick(
             fighter(body)?,
             id.parse().map_err(|_| format!("{id:?} is not a body id"))?,

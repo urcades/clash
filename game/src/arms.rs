@@ -1830,20 +1830,22 @@ mod tests {
     /// Format 57: its `spread_pm`. Format 58: the armour stand, slice 1
     /// (`Place::Stand`). Format 59: the bow, ranged slice 1 (its places,
     /// tables, weapons and rack places). Format 60: its own place on the
-    /// back (`Place::OnBack`).
+    /// back (`Place::OnBack`). Format 61: an arrow in a shield. Format 62:
+    /// the `pulls` table (the bow, slice 3).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 61);
+        assert_eq!(FORMAT_VERSION, 62);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
     /// table (stage 3B-2) with 13, `item_materials` (stage 3D-2) with 14,
     /// the `clashes` row as a `Stopped` (stage 3D-3) with 15, `moves`
     /// (stage 3D-4) with 16, the caps view reading `down` (blood, slice 1)
-    /// with 17.
+    /// with 17, the caps view reading arrows lodged in a hand (the bow,
+    /// slice 3) with 18.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 17);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 18);
     }
 
     #[test]

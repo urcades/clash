@@ -402,6 +402,10 @@ fn unable(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<Option<
     if r.moves.get(&body)?.is_some_and(|m| now_ms < m.until_ms) {
         return Ok(Some("stowing or drawing".into()));
     }
+    // (slice 3: an arrow in either arm, which both draw with)
+    if crate::lodged::arm_hindered(r, body, 0)? || crate::lodged::arm_hindered(r, body, 1)? {
+        return Ok(Some("an arrow in its arm".into()));
+    }
     Ok(None)
 }
 
@@ -565,6 +569,10 @@ pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> 
         };
         if row.weapon != ARROW || !matches!(row.at, Place::Stuck { .. }) {
             return refuse(format!("item {arrow} is no arrow lying or stuck"));
+        }
+        // (slice 3: a snapped arrow's head is not shot again)
+        if crate::lodged::snapped(&tx.read(), arrow)? {
+            return refuse(format!("arrow {arrow} snapped: only its head is left"));
         }
         let Some(bow) = bow_worn(tx, body)? else {
             return refuse("no bow, no quiver".into());
@@ -1721,5 +1729,120 @@ mod arena_tests {
         stow(&db, PLAYER, RIGHT, T0 + 20_000).unwrap();
         db.write(|tx| bodies::move_item(tx, 9, Place::Held { body: PLAYER, hand: LEFT })).unwrap();
         assert_eq!(stow(&db, PLAYER, RIGHT, T0 + 25_000), Err("the other hand is not free".into()));
+    }
+
+    /// Slice 3 (lodged): a half draw left in the chest, then a sword swept
+    /// across its shaft in front of the body. Returns the arena, the arrow
+    /// and the sweep's reply.
+    fn torn_chest() -> (Db<Arena>, ItemId, crate::strike::Struck) {
+        let db = arena();
+        let chest = [60.0, 1310.0, -1640.0];
+        let speed = 25_000;
+        let arrow = loosed(&db, [chest[0], chest[1], chest[2] - 10_000.0], FORE, speed, 400);
+        db.write(|tx| crate::items::fresh(tx, arrow, ARROW)).unwrap();
+        crate::strike::apply_shot(&db, arrow, &shot_req(chest, FORE, speed, 150.0, 600.0), &Winds::full(), T0).unwrap();
+        assert!(matches!(at(&db, arrow), Place::Lodged { body: CLONE, part: TORSO, .. }));
+        // a blade upright 300 mm in front of the chest, swept across in x
+        let z = chest[2] - 300.0;
+        let path: Vec<Sample> = (0..17)
+            .map(|i| {
+                let x = -400.0 + 50.0 * f64::from(i);
+                Sample { base: [x as f32, 1000.0, z as f32], tip: [x as f32, 1700.0, z as f32] }
+            })
+            .collect();
+        let req = Request {
+            attacker: PLAYER,
+            weapon: "broadsword".into(),
+            attack: "heavy".into(),
+            variant: "sweep".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms: 400,
+            path,
+            targets: vec![Target { body: CLONE, at: Placement::Posed(clone_pose()) }],
+            weapons: Vec::new(),
+            hand: None,
+        };
+        let struck = crate::strike::apply(&db, &req, T0 + 5000, 1000).unwrap();
+        (db, arrow, struck)
+    }
+
+    /// Slice 3: a blow across a lodged shaft snaps it where it crossed (the
+    /// head stays in, the shaft falls as debris from where it was) and
+    /// tears the wound it plugs to grave.
+    #[test]
+    fn a_blow_across_the_shaft_snaps_it_and_tears_its_wound() {
+        let (db, arrow, struck) = torn_chest();
+        assert!(db.read(|r| crate::lodged::snapped(r, arrow)).unwrap());
+        assert!(matches!(at(&db, arrow), Place::Lodged { body: CLONE, part: TORSO, .. }), "the head stays in");
+        let kept = db.read(|r| crate::items::voxels_of(r, arrow)).unwrap();
+        let back = kept.iter().map(|v| crate::lodged::TIP_ROW - v.y).max().unwrap();
+        // crossed about 300 mm back from the skin, the tip a little deeper
+        assert!((15..=20).contains(&back), "{back} rows kept behind the tip");
+        let piece = *struck.pieces.last().expect("the shaft fell");
+        let p = db.read(|r| r.pieces.get(&piece)).unwrap().unwrap();
+        assert_eq!(p.item, crate::items::DEBRIS);
+        assert!(p.at[2] < -1900, "it falls from in front of the chest: {:?}", p.at);
+        let wounds = db.read(|r| crate::wounds::of(r, CLONE)).unwrap();
+        let plugged = db.read(|r| crate::lodged::plugged(r, CLONE, &wounds)).unwrap();
+        assert_eq!(plugged.len(), 1, "the head still plugs it");
+        let w = &wounds[plugged.iter().next().unwrap()];
+        assert!(w.artery, "torn to grave: {w:?}");
+        // the blow itself touched no voxel of the body
+        assert_eq!(struck.removed, 0);
+    }
+
+    /// Slice 3: an arrow in an arm stops that body drawing a bow.
+    #[test]
+    fn an_arrow_in_an_arm_stops_the_draw() {
+        let db = arena();
+        db.write(|tx| {
+            bodies::move_item(tx, 1, Place::Rack(0))?;
+            bodies::move_item(tx, FIRST, Place::Held { body: PLAYER, hand: RIGHT })
+        })
+        .unwrap();
+        draw(&db, PLAYER, T0).unwrap();
+        let_down(&db, PLAYER).unwrap();
+        db.write(|tx| bodies::move_item(tx, FIRST + 5, Place::Lodged { body: PLAYER, part: crate::anatomy::LOWER_LEFT_ARM, cell: [0, -3, 0], dir: [0, 0, 1000] }))
+            .unwrap();
+        assert!(draw(&db, PLAYER, T0 + 1000).unwrap_err().contains("arm"));
+    }
+
+    /// Slice 3: an arrow in the sword arm's forearm: its blow starts at
+    /// `lodged.arm_pm` of its force; one in the other arm changes nothing.
+    #[test]
+    fn an_arrow_in_the_sword_arm_weakens_its_blow() {
+        let blow = |part: Option<PartIx>| {
+            let db = arena();
+            if let Some(part) = part {
+                db.write(|tx| bodies::move_item(tx, FIRST + 5, Place::Lodged { body: PLAYER, part, cell: [0, -3, 0], dir: [0, 0, 1000] }))
+                    .unwrap();
+            }
+            let z = -1640.0f32;
+            let path: Vec<Sample> = (0..17)
+                .map(|i| {
+                    let x = -400.0 + 50.0 * i as f32;
+                    Sample { base: [x, 1250.0, z + 60.0], tip: [x, 1350.0, z + 60.0] }
+                })
+                .collect();
+            let req = Request {
+                attacker: PLAYER,
+                weapon: "broadsword".into(),
+                attack: "heavy".into(),
+                variant: "sweep".into(),
+                speed_mm_s: 0,
+                charge_pm: 0,
+                span_ms: 400,
+                path,
+                targets: vec![Target { body: CLONE, at: Placement::Posed(clone_pose()) }],
+                weapons: Vec::new(),
+                hand: None,
+            };
+            crate::strike::apply(&db, &req, T0, 1000).unwrap().momentum
+        };
+        let (bare, right, left) = (blow(None), blow(Some(crate::anatomy::LOWER_RIGHT_ARM)), blow(Some(crate::anatomy::LOWER_LEFT_ARM)));
+        assert!(bare > 0);
+        assert_eq!(left, bare, "the other arm");
+        assert!((i64::from(right) - i64::from(bare) * 600 / 1000).abs() <= 1, "{right} of {bare}");
     }
 }
