@@ -75,6 +75,11 @@
 // FAR_M for FAR_MS (only when a bow is on the rack), for which only the bow
 // is considered (another blade does not answer distance). With a bow in both
 // hands (ctx.bowHeld) it changes nothing else: Archer has it.
+// (Throwing, slice 3: a bow lying on the floor, the one it threw, is in
+// ctx.rack too, with `floor` its floor body and `pos` where it lies: scored
+// and chosen as the rack's bow, the trip goes to it (Rack.ITEM_REACH) and
+// takes it from the floor (`takeFrom` "floor"); the arrows it carries fill
+// it, the server's.)
 window.Gear = (() => {
   const CLONE_BODY = 2; // (the clone's body, for its muscle)
   const STOPPED_N = 3; // blows in a row stopped or short: plainly not working
@@ -220,7 +225,9 @@ window.Gear = (() => {
       if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
       const sc = r.bow ? bowScore(view, ctx) : score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
       if (sc < cs + MARGIN) continue;
-      const stand = window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
+      // (throwing, slice 3: a bow lying on the floor, `floor` its body: it goes to it)
+      const onFloor = r.floor !== undefined && r.floor !== null;
+      const stand = onFloor ? [r.pos[0], r.pos[2]] : window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
       const trip = there(M, stand, ctx.speed) + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
       const yours = yoursAt(P, stand, ctx.youSpeed, youReach, me.radius, you.radius);
       // (what the design's round trip would be: on to the measure from the
@@ -231,7 +238,7 @@ window.Gear = (() => {
       if (trip > yours) continue;
       // (the same weapon on both racks: the nearer)
       if (best && (sc < best.score || (sc === best.score && trip >= best.trip))) continue;
-      best = { ...r, score: sc, was: cs, stand, reachR, hand: h.weaponHand, trip, yours };
+      best = { ...r, score: sc, was: cs, stand, reachR: onFloor ? (window.Rack ? window.Rack.ITEM_REACH : 1.2) : reachR, hand: h.weaponHand, trip, yours };
     }
     return best;
   }
@@ -281,8 +288,8 @@ window.Gear = (() => {
         // the weapon in its hand stowed at the rack first, once)
         if (t.bow) out.take = null;
         if (t.stow && near <= t.reachR + 1) { line = t.stow; t.stow = null; return { decision: { ...out, take: null }, guard: false, line, say: `its ${held ? held.weapon : "weapon"} stowed for the bow` }; }
-        if (near <= t.reachR - 0.1 && !ctx.swinging && !ctx.pending) Object.assign(out, { take: t.place, takeFrom: "rack", takeHand: t.hand, takeItem: t.item });
-        return { decision: out, guard: false, line: null, say: say || `to the rack for the ${t.weapon}` };
+        if (near <= t.reachR - 0.1 && !ctx.swinging && !ctx.pending) Object.assign(out, t.floor !== undefined ? { take: t.floor, takeFrom: "floor", takeHand: t.hand, takeItem: t.item } : { take: t.place, takeFrom: "rack", takeHand: t.hand, takeItem: t.item });
+        return { decision: out, guard: false, line: null, say: say || (t.floor !== undefined ? `to the ${t.weapon} on the floor` : `to the rack for the ${t.weapon}`) };
       }
     }
 
@@ -319,14 +326,14 @@ window.Gear = (() => {
         : farWhy ? "you keep away" : null;
       const best = why ? choose(g, view, ctx, h, now, why === "you keep away") : null;
       if (best) {
-        g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now };
+        g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now, ...(best.floor !== undefined && best.floor !== null ? { floor: best.floor } : {}) };
         // (the bow: the weapon in hand stowed first, when nothing is)
         if (best.bow) g.trip.bow = true;
         if (best.bow && ctx.mine[best.hand] && !ctx.stowed) g.trip.stow = `stow 2 ${HAND_N[best.hand]}`;
         g.trips++;
         g.stopped = 0;
         out = { ...out, attack: null, intent: "regear", mode: "regear", goal: best.stand, face: yawTo(M, best.stand), run: true };
-        return { decision: out, guard: false, line, say: `${why}: to the rack for the ${best.weapon} (${best.score.toFixed(2)} over ${best.was.toFixed(2)})` };
+        return { decision: out, guard: false, line, say: `${why}: ${best.floor !== undefined && best.floor !== null ? `to the ${best.weapon} on the floor` : `to the rack for the ${best.weapon}`} (${best.score.toFixed(2)} over ${best.was.toFixed(2)})` };
       }
       if (why && now - g.youChangedAt > SEEN_MS) g.youChangedAt = -Infinity;
       if (why === "you keep away") g.farSince = now; // (asked again only after FAR_MS more)

@@ -468,7 +468,8 @@ fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -
 }
 
 /// Every item still on the clone (held, worn or stowed), in id order, put
-/// on the floor above the corpse's root, side by side.
+/// on the floor above the corpse's root, side by side; (throwing, slice 3)
+/// the arrows it carried with no bow lying beside them.
 fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
     let items: Vec<ItemId> = tx
         .read()
@@ -505,6 +506,14 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
                 ..row
             },
         )?;
+    }
+    // (throwing, slice 3: the arrows it carried with no bow lie by the
+    // corpse, as arrows on the floor do, to be fetched)
+    for (i, (_, arrow)) in crate::shot::carried(&tx.read(), CLONE)?.into_iter().enumerate() {
+        let Some(row) = tx.items.get(&arrow)? else { continue };
+        let along = (i as i32).saturating_mul(ITEM_SPREAD_MM / 5);
+        let at = crate::shot::lying([x.saturating_add(along), z.saturating_add(ITEM_SPREAD_MM)], [1.0, 0.0, 0.0]);
+        tx.items.upsert(arrow, ItemRow { at: Place::Stuck { at }, ..row })?;
     }
     Ok(())
 }

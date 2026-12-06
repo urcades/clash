@@ -914,7 +914,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
-                | "pull-stop" | "pull-from"),
+                | "pull-stop" | "pull-from" | "windup" | "throw"),
             ) => Some(word),
             _ => None,
         };
@@ -1162,7 +1162,22 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&wire::shot(arrow, &s));
                 })
             }
-            Ok(ClientMsg::Land(arrow, at)) => crate::shot::land(&db, arrow, at),
+            Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
+            // (throwing, slice 1: a thrown thing at rest in the room; the
+            // wind-up; the throw, answered with the item and the speed it
+            // left at: `thrown <item> <mm/s>`)
+            Ok(ClientMsg::Landed(item, at, stuck)) => crate::throw::land(&db, item, at, stuck, now_ms()),
+            // (a refused wind-up or throw names its body first, `body <id>:
+            // <why>`, so the page can tell the player's from the clone's)
+            Ok(ClientMsg::WindUp(body, hand)) => crate::throw::wind_up(&db, body, hand, now_ms()).map_err(|why| format!("body {body}: {why}")),
+            Ok(ClientMsg::Throw(t)) => {
+                let body = t.body;
+                crate::throw::throw(&db, &t, now_ms())
+                    .map(|(item, speed)| {
+                        out.text(&format!("thrown\n{item} {speed}"));
+                    })
+                    .map_err(|why| format!("body {body}: {why}"))
+            }
             Ok(ClientMsg::Fetch(body, arrow)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::shot::fetch(&db, body, arrow)

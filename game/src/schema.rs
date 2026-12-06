@@ -468,6 +468,12 @@ pub enum Place {
     /// from the hand), mm: `at` its tip, `dir` the way it points, tail to
     /// tip, a unit vector × 1000. It goes wherever the shield goes.
     InShield { item: ItemId, at: [i16; 3], dir: [i16; 3] },
+    /// Throwing, slice 3 (the bow thrown): an arrow `body` carries with no
+    /// bow to hold it, at slot `slot` (0.., as many as it has), its own
+    /// quiver: the arrows of a bow it threw, and any it fetches or pulls
+    /// out with no bow carried. They fill the empty slots of the next bow
+    /// it holds. No `holds` row.
+    Carried { body: BodyId, slot: u8 },
 }
 
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
@@ -498,6 +504,19 @@ pub struct Loosed {
 pub struct BowRow {
     pub draw_pm: i32,
     pub speed_mm_s: i32,
+}
+
+/// Throwing (ranged, part 2, slice 1): how a weapon row leaves the hand
+/// when thrown (a `throws` row, by weapon): its `shape`, the one authored
+/// fact about a throw (`throw::POINT`, `throw::TUMBLE` or `throw::FLAT`).
+/// A row with none is not thrown (the gloves, the fist). Slice 3: and
+/// `blow_pm`, the share of a thrown thing's blow that lands on what it
+/// meets, per mille (1000 for all but the bow, whose springy limbs take
+/// most of it: [`crate::arms::THROW_BLOWS`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ThrowRow {
+    pub shape: u8,
+    pub blow_pm: i32,
 }
 
 /// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
@@ -794,6 +813,11 @@ pub struct Arena {
     /// since when (server `now_ms`; `lodged::start`); gone when it
     /// finishes, stops, strikes or is struck (as `wraps`).
     pub pulls: Table<BodyId, u64>,
+    /// Throwing (ranged, part 2, slice 1): each thrown weapon row's shape
+    /// ([`ThrowRow`]), seeded with the weapons. A thrown item's wind-up is
+    /// its body's `draws` row and its flight its `loosed` row, as an
+    /// arrow's.
+    pub throws: Table<String, ThrowRow>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1139,8 +1163,12 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
 /// the back, the change-over). 61: `Place::InShield` (the bow, slice 2:
 /// an arrow in a shield). 62: the `pulls` table (the bow, slice 3: an
-/// arrow pulled out of a body).
-pub const FORMAT_VERSION: u64 = 62;
+/// arrow pulled out of a body). 63: the `throws` table (throwing, slice
+/// 1: each thrown weapon's shape); a thrown item may be `Flying`,
+/// `Lodged` or `InShield` as an arrow is. 64: throwing, slice 3 (the bow
+/// thrown): the `throws` row's `blow_pm`, the bow's `throws` row,
+/// `Place::Carried` (a body's arrows with no bow).
+pub const FORMAT_VERSION: u64 = 64;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

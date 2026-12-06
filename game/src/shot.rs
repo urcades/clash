@@ -26,7 +26,10 @@
 //! - **The force** of anything fast ([`fast_pm`]): momentum × speed ÷
 //!   `force.fast_mm_s` above that speed, 1 at or below it.
 //! - **Fetching** ([`fetch`]): an arrow stuck or lying goes back into the
-//!   quiver of the bow the body holds or has on its back, if not full.
+//!   quiver of the bow the body holds or has on its back, if not full;
+//!   (throwing, slice 3) with no bow, into the body's own carried quiver
+//!   (`Place::Carried`), where a thrown bow's arrows go ([`carry_off`])
+//!   and from which the next bow it holds is filled ([`refill`]).
 //! - A page that reconnects finds its arrows in flight lying where they
 //!   were loosed ([`land_flying`]); `R` puts every bow home with ten
 //!   arrows and takes the rest away ([`seed`]).
@@ -347,6 +350,68 @@ pub fn quiver(r: &ArenaRead<'_>, bow: ItemId) -> fold3::Result<Vec<(u8, ItemId)>
     Ok(out)
 }
 
+/// Throwing, slice 3: the arrows `body` carries with no bow
+/// (`Place::Carried`), (slot, arrow), by slot, as `r` has them.
+pub fn carried(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
+    let mut out = Vec::new();
+    for row in r.items.range(FIRST..) {
+        let (id, i) = row?;
+        if let Place::Carried { body: b, slot } = i.at
+            && b == body
+        {
+            out.push((slot, id));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The first slot of `0..n` not in `have`.
+fn free_slot(have: &[(u8, ItemId)], n: u16) -> Option<u8> {
+    (0..n).filter_map(|s| u8::try_from(s).ok()).find(|s| !have.iter().any(|(h, _)| h == s))
+}
+
+/// Where an arrow `body` takes up goes (a fetch, a pull): the first free
+/// slot of the quiver of the bow it carries ([`bow_worn`]); with no bow
+/// (throwing, slice 3), its own carried quiver. `None` when its bow's
+/// quiver is full.
+pub fn quiver_place(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<Place>> {
+    match bow_worn(tx, body)? {
+        Some(bow) => Ok(free_slot(&quiver(&tx.read(), bow)?, u16::from(QUIVER)).map(|slot| Place::Quiver { bow, slot })),
+        None => Ok(free_slot(&carried(&tx.read(), body)?, 256).map(|slot| Place::Carried { body, slot })),
+    }
+}
+
+/// Throwing, slice 3: `body` throws its bow `bow`: the arrows in its
+/// quiver stay with the body, in its carried quiver's free slots. (The
+/// slots are counted here: a range read does not see this write's rows.)
+pub fn carry_off(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
+    let mut have = carried(&tx.read(), body)?;
+    for (_, arrow) in quiver(&tx.read(), bow)? {
+        let Some(slot) = free_slot(&have, 256) else { break };
+        if let Some(row) = tx.items.get(&arrow)? {
+            tx.items.upsert(arrow, ItemRow { at: Place::Carried { body, slot }, ..row })?;
+            have.push((slot, arrow));
+        }
+    }
+    Ok(())
+}
+
+/// Throwing, slice 3: `body` has taken bow `bow` into its hands: the
+/// arrows it carries fill the bow's empty slots, in slot order; any that
+/// do not fit stay carried.
+pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
+    let mut have = quiver(&tx.read(), bow)?;
+    for (_, arrow) in carried(&tx.read(), body)? {
+        let Some(slot) = free_slot(&have, u16::from(QUIVER)) else { break };
+        if let Some(row) = tx.items.get(&arrow)? {
+            tx.items.upsert(arrow, ItemRow { at: Place::Quiver { bow, slot }, ..row })?;
+            have.push((slot, arrow));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct Refused(String);
 
@@ -559,8 +624,9 @@ pub fn land(db: &Db<Arena>, arrow: ItemId, at: [i32; 7]) -> Result<(), String> {
 }
 
 /// `body` puts the arrow `arrow`, stuck or lying in the room, back in the
-/// quiver of the bow it holds or has on its back, at its first free slot.
-/// Refused when it is not in the room, the body carries no bow, or the
+/// quiver of the bow it holds or has on its back, at its first free slot;
+/// (throwing, slice 3) with no bow, in its own carried quiver
+/// ([`quiver_place`]). Refused when it is not in the room or the bow's
 /// quiver is full.
 pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> {
     db.write(|tx| {
@@ -574,30 +640,33 @@ pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> 
         if crate::lodged::snapped(&tx.read(), arrow)? {
             return refuse(format!("arrow {arrow} snapped: only its head is left"));
         }
-        let Some(bow) = bow_worn(tx, body)? else {
-            return refuse("no bow, no quiver".into());
-        };
-        let have = quiver(&tx.read(), bow)?;
-        let Some(slot) = (0..QUIVER).find(|s| !have.iter().any(|(h, _)| h == s)) else {
+        // (throwing, slice 3: with no bow, to its own carried quiver)
+        let Some(at) = quiver_place(tx, body)? else {
             return refuse("the quiver is full".into());
         };
-        tx.items.upsert(arrow, ItemRow { at: Place::Quiver { bow, slot }, ..row })
+        tx.items.upsert(arrow, ItemRow { at, ..row })
     })
     .map_err(refusal)
 }
 
 /// Every arrow in flight lies where it was loosed from (a page that
-/// reconnects flies none of them).
+/// reconnects flies none of them); (throwing, slice 1) a thrown thing in
+/// flight falls to the floor from there.
 pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         let flying: Vec<(ItemId, ItemRow)> = tx
             .read()
             .items
-            .range(FIRST..)
+            .iter()
             .filter(|row| matches!(row, Ok((_, i)) if matches!(i.at, Place::Flying { .. })))
             .collect::<fold3::Result<_>>()?;
         for (id, row) in flying {
             let l = tx.read().loosed.get(&id)?;
+            if row.weapon != ARROW {
+                let from = l.map_or([0, 1000, 0], |l| l.from);
+                crate::throw::land_in(tx, id, [from[0], from[1], from[2], 0, 0, 0, 10000], false, 0)?;
+                continue;
+            }
             let at = match l {
                 Some(l) => lying([l.from[0], l.from[2]], l.vel.map(f64::from)),
                 None => lying([0, 0], [0.0, 0.0, 1.0]),
@@ -621,10 +690,11 @@ pub fn to_corpse(tx: &mut ArenaWrite<'_>, from: BodyId, to: BodyId) -> fold3::Re
     Ok(())
 }
 
-/// The arrows lodged in `body`, as committed in `r`.
+/// The arrows lodged in `body`, as committed in `r` (throwing, slice 1:
+/// and the thrown things).
 pub fn lodged_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
+    for row in r.items.iter() {
         let (id, i) = row?;
         if matches!(i.at, Place::Lodged { body: b, .. } if b == body) {
             out.push((id, i));
@@ -691,16 +761,22 @@ pub fn place_of(fate: &Fate) -> Place {
     }
 }
 
-/// The arrows lodged anywhere, stuck or lying, and in quivers, for the
-/// `floor` frame's `arrows` section, in id order: (arrow, its place).
+/// The arrows lodged anywhere, stuck or lying, and in quivers (throwing,
+/// slice 3: and carried with no bow), for the `floor` frame's `arrows`
+/// section, in id order: (arrow, its place).
+/// (Throwing, slice 1: and every thrown thing in flight, lodged in a body
+/// or in a shield, by the same lines.)
 pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
+    for row in r.items.iter() {
         let (id, i) = row?;
         if i.weapon != ARROW {
+            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. }) {
+                out.push((id, i.at));
+            }
             continue;
         }
-        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. }) {
+        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } | Place::Carried { .. }) {
             out.push((id, i.at));
         }
     }
@@ -1608,8 +1684,9 @@ mod arena_tests {
         let other = FIRST + 12;
         db.write(|tx| bodies::move_item(tx, other, Place::Stuck { at: stuck })).unwrap();
         assert_eq!(fetch(&db, PLAYER, other), Err("the quiver is full".into()));
-        // the clone has no bow
-        assert_eq!(fetch(&db, CLONE, other), Err("no bow, no quiver".into()));
+        // the clone has no bow (throwing, slice 3: it carries the arrow)
+        fetch(&db, CLONE, other).unwrap();
+        assert_eq!(at(&db, other), Place::Carried { body: CLONE, slot: 0 });
         // a reload: what flies lies where it was loosed
         draw(&db, PLAYER, T0 + 2000).unwrap();
         loose(&db, &a_loose(FIRST + 3, 1000), T0 + 2900).unwrap();

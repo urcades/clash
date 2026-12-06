@@ -14,8 +14,9 @@
 //   Archer.spread(dir, rad, rng) → `dir` off by a human's spread: yaw and
 //     pitch each off by a normal error of `rad`
 //   Archer.decide(a, view, d, ctx, knobs, now, rng) → { decision, guard,
-//     lines, say, loose, drawing }: off, `d` itself, ctx.guard and no
-//     lines (a draw it holds let down).
+//     lines, say, loose, drawing, throwBow }: off, `d` itself, ctx.guard and
+//     no lines (a draw it holds let down). `throwBow` (throwing, slice 3):
+//     it wants its bow thrown at you now (the Thrower winds up and throws).
 //     `lines`: wire lines to send now, in order (`nock 2`, `letdown 2`,
 //     `stow 2 <h>` / `draw 2 <h>` (the change-over: ctx.changeOver),
 //     `fetch 2 <arrow>`, `pull 2`, `pull-done 2 <x> <z>`, `pull-stop 2`).
@@ -33,7 +34,11 @@
 //     youBow (the player holds a bow), shield (it holds a shield), youSpeed
 //     (m/s: the player's seen pace, at least their walk), youReach (m),
 //     sees (its senses see the player now), swinging, wrapping, locked,
-//     struck (a blow landed on it since the last frame) }
+//     struck (a blow landed on it since the last frame), throwBow (throwing,
+//     slice 3: its bow can be thrown and its stowed weapon drawn after: the
+//     Thrower is on, the bow has a shape, what is stowed is a weapon) }
+//   Archer.weave(a, now, rng, M, ux, uz, dist, weaveM) → its weaving goal
+//     closing on your bow (below); the Thrower's sidestep too
 //
 // Facing your bow (it holds none): from the fight, while farther than its
 // striking distance and CLOSE_PAD, it closes at its fastest (it runs),
@@ -46,7 +51,13 @@
 // SETTLE m inside `farM`;
 // nearer than `nearM` it changes over to its stowed weapon (Q, the
 // player's change-over: Bow.changeOver), or, with none, backs away (it
-// shoots only when it cannot back further). It draws (`nock 2`) once its
+// shoots only when it cannot back further). (Throwing, slice 3: with a
+// weapon stowed and the bow throwable, ctx.throwBow, it throws the bow at
+// you instead and draws that weapon: it stands, facing you, and says
+// `throwBow`; the Thrower does the wind-up and the throw by the player's
+// code. Its arrows stay with it, carried, and fill the next bow it holds;
+// Gear sends it back for a bow (the one it threw lies on the floor). Not
+// thrown within BOW_THROW_MS, it changes over as before.) It draws (`nock 2`) once its
 // next arrow is nocked (shot.nock_ms after the last), standing, while it
 // sees you or remembers you, has arrows and no arrow in an arm; at a full
 // draw (Bow.capPm: what its muscle reaches) it looses: aimed by the arc
@@ -84,6 +95,7 @@ window.Archer = (() => {
   const FETCH_REACH = 1.0; // m: it takes an arrow this near (inside Rack.ITEM_REACH)
   const ANSWER_MS = 1500; // ms a fetch not seen answered is given up after
   const ROOM_PAD_S = 0.5; // s to spare for a pull
+  const BOW_THROW_MS = 2500; // ms it stands to throw its bow before it changes over instead (throwing, slice 3)
   const PULL_RETRY_MS = 2000; // ms after a pull stopped before it tries again (Mend's clone.wrap_retry_ms)
   const LIMIT = 10.5; // m: it backs off no nearer the walls than this (Mend's)
   const BACK_STEP = 2; // m: each goal it backs off toward
@@ -102,9 +114,9 @@ window.Archer = (() => {
     };
   }
 
-  const create = () => ({ draw: null, readyAt: -Infinity, weave: null, changeAt: -Infinity, fetch: null, fetched: new Set(), pull: null, pullAt: -Infinity,
-    shots: 0, changes: 0, fetches: 0, pulls: 0, pullsStopped: 0, letdowns: 0 });
-  const reset = (a) => Object.assign(a, create(), { shots: a.shots, changes: a.changes, fetches: a.fetches, pulls: a.pulls, pullsStopped: a.pullsStopped, letdowns: a.letdowns });
+  const create = () => ({ draw: null, readyAt: -Infinity, weave: null, changeAt: -Infinity, fetch: null, fetched: new Set(), pull: null, pullAt: -Infinity, bowThrow: null,
+    shots: 0, changes: 0, fetches: 0, pulls: 0, pullsStopped: 0, letdowns: 0, bowThrows: 0 });
+  const reset = (a) => Object.assign(a, create(), { shots: a.shots, changes: a.changes, fetches: a.fetches, pulls: a.pulls, pullsStopped: a.pullsStopped, letdowns: a.letdowns, bowThrows: a.bowThrows });
 
   const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
   const clampLim = (x) => Math.max(-LIMIT, Math.min(LIMIT, x));
@@ -175,6 +187,16 @@ window.Archer = (() => {
     return { at: [you.pos[0], shielded ? you.pos[1] + LEGS : chest, you.pos[2]], legs: shielded };
   }
 
+  // Its weaving goal (memory `a.weave`), from `M` ([x, z]) toward you along
+  // `ux, uz` (unit), `dist` m off: AHEAD_M on (at most `dist`) and `weaveM`
+  // to one side, the side changing every WEAVE_MS (drawn from `rng`). The
+  // Thrower's sidestep from your wind-up is this too (throwing, slice 2).
+  function weave(a, now, rng, M, ux, uz, dist, weaveM) {
+    if (!a.weave || now >= a.weave.until) a.weave = { sign: a.weave ? -a.weave.sign : rng() < 0.5 ? -1 : 1, until: now + WEAVE_MS[0] + (WEAVE_MS[1] - WEAVE_MS[0]) * rng() };
+    const side = a.weave.sign * weaveM, ahead = Math.min(AHEAD_M, dist);
+    return [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
+  }
+
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
     const lines = [];
     const letDown = () => { if (a.draw) { lines.push("letdown 2"); a.draw = null; a.letdowns++; } };
@@ -223,8 +245,21 @@ window.Archer = (() => {
         return { decision: { ...out, goal: M.slice(), face: yawTo(M, P), run: false, pace: null }, guard: false, lines, say, loose: null, drawing: null };
       };
       if (!fight && d.intent !== "regear" && d.mode !== "dress") { letDown(); return { decision: out, guard: false, lines, say: null, loose: null, drawing: null }; }
-      // (too near: its stowed weapon)
-      if (dist < knobs.nearM && ctx.stowed && canChange) return change(`inside ${knobs.nearM} m: the change-over`);
+      // (too near: its stowed weapon; throwing, slice 3: with that weapon
+      // free to draw it throws the bow at you instead (ctx.throwBow), the
+      // Thrower winding up and throwing, then drawing it; not thrown in
+      // BOW_THROW_MS, it changes over as before)
+      if (dist < knobs.nearM && ctx.stowed && canChange) {
+        if (ctx.throwBow && (!a.bowThrow || now - a.bowThrow.since < BOW_THROW_MS)) {
+          letDown();
+          a.fetch = null;
+          if (!a.bowThrow) { a.bowThrow = { since: now }; a.bowThrows++; }
+          return { decision: { ...out, goal: M.slice(), face: yawTo(M, P), run: false, pace: null, intent: "bow" }, guard: false, lines, say: `inside ${knobs.nearM} m: its bow thrown at you`, loose: null, drawing: null, throwBow: true };
+        }
+        a.bowThrow = null;
+        return change(`inside ${knobs.nearM} m: the change-over`);
+      }
+      a.bowThrow = null;
       // (no arrows: fetch, else change over)
       if (!quiver.length && !a.draw) {
         if (a.fetch && (now - a.fetch.at > ANSWER_MS && a.fetch.sent)) { a.fetched.add(a.fetch.arrow); a.fetch = null; }
@@ -288,6 +323,7 @@ window.Archer = (() => {
     }
     letDown();
     a.fetch = null;
+    a.bowThrow = null;
 
     // ---- its bow on its back, a weapon in hand: back to the bow when you are far ----
     if (ctx.onBack && ctx.changeOver && (ctx.quiver || []).length && fight && !ctx.swinging && !ctx.youBow && dist >= (knobs.nearM + knobs.farM) / 2 && now - a.changeAt >= CHANGE_MS) {
@@ -300,14 +336,12 @@ window.Archer = (() => {
     // ---- facing your bow: closing, weaving, behind its shield ----
     const stand = (Number.isFinite(me.reach) ? me.reach : 1) + radii;
     if (ctx.youBow && fight && dist > stand + CLOSE_PAD) {
-      if (!a.weave || now >= a.weave.until) a.weave = { sign: a.weave ? -a.weave.sign : rng() < 0.5 ? -1 : 1, until: now + WEAVE_MS[0] + (WEAVE_MS[1] - WEAVE_MS[0]) * rng() };
-      const side = a.weave.sign * knobs.weaveM, ahead = Math.min(AHEAD_M, dist);
-      const goal = [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
+      const goal = weave(a, now, rng, M, ux, uz, dist, knobs.weaveM);
       const guard = !!ctx.shield && !!look.drawing;
       return { decision: { ...d, goal, face: yawTo(M, P), run: !guard, pace: null, intent: "in" }, guard, lines, say: guard ? "your draw: in behind its shield" : "your bow: closing, weaving", loose: null, drawing: null };
     }
     return { decision: d, guard: ctx.guard, lines, say: null, loose: null, drawing: null };
   }
 
-  return { create, reset, knobs, aim, arc, spread, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S };
+  return { create, reset, knobs, aim, arc, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };
 })();

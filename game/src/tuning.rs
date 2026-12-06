@@ -533,6 +533,14 @@ pub const KNOBS: &[Knob] = &[
     knob("lodged.leg_pm", 600, 0, 1000),
     knob("lodged.arm_pm", 600, 0, 1000),
     knob("lodged.pull_ms", 1500000, 0, 10000000),
+    // (throwing, ranged part 2, slice 1) the throwing arc the arm drives a
+    // thrown thing along (mm; with the arm's push and the thing's mass it
+    // sets how fast it leaves the hand: tuned so a default body throws the
+    // dagger about 18 m/s and the sword 11); a full wind-up's time (ms);
+    // the least share of a full wind-up that throws (per mille)
+    knob("throw.arc_mm", 2000000, 0, 10000000),
+    knob("throw.windup_ms", 600000, 1000, 10000000),
+    knob("throw.least_pm", 250, 0, 1000),
     // read by the browser only, a test aid: the clone fights as ever (0),
     // stands still (1000) or walks at you and never strikes (2000)
     knob("clone.aid", 0, 0, 2000),
@@ -545,6 +553,13 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.bow_near_mm", 5000000, 0, 24000000),
     knob("clone.bow_far_mm", 12000000, 0, 24000000),
     knob("clone.weave_mm", 1500000, 0, 6000000),
+    // (throwing, slice 2: the clone throws, the browser's Thrower) on or
+    // off; the distances you must be off for it to throw (never nearer
+    // than near), and how long you must keep there (keeping away) first
+    knob("clone.throw", 1000, 0, 1000),
+    knob("clone.throw_near_mm", 4000000, 0, 24000000),
+    knob("clone.throw_far_mm", 10000000, 0, 24000000),
+    knob("clone.throw_wait_ms", 1500000, 0, 20000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -649,7 +664,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 269);
+        assert_eq!(KNOBS.len(), 276);
     }
 
     #[test]
@@ -898,6 +913,11 @@ mod tests {
             ("clone.bow_near_mm", 5000000, 0, 24000000),
             ("clone.bow_far_mm", 12000000, 0, 24000000),
             ("clone.weave_mm", 1500000, 0, 6000000),
+            // (throwing, slice 2)
+            ("clone.throw", 1000, 0, 1000),
+            ("clone.throw_near_mm", 4000000, 0, 24000000),
+            ("clone.throw_far_mm", 10000000, 0, 24000000),
+            ("clone.throw_wait_ms", 1500000, 0, 20000000),
         ] {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
@@ -928,7 +948,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 269);
+        assert_eq!(effective(&db).unwrap().len(), 276);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -947,7 +967,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 269);
+        assert_eq!(all.len(), 276);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1012,7 +1032,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 269);
+        assert_eq!(all.len(), 276);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

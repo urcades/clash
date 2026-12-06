@@ -67,7 +67,7 @@ window.Input = (() => {
   const HEAVY_KEY = "KeyX"; // held as a press goes down: the press is heavy
   const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", "KeyO", HEAVY_KEY]); // tracked while down (J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
   // the held keys taken only plainly and with the panel closed
-  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", HEAVY_KEY]); // (O: hold to wrap a wound, blood slice 2)
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", "KeyY", HEAVY_KEY]); // (O: hold to wrap a wound, blood slice 2) (Y: held with a hand's button, a throw: throwing, slice 1)
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
@@ -110,6 +110,8 @@ window.Input = (() => {
   function press(i, hand, code) {
     if (i.held.has("KeyE")) { i.take = hand; return; }
     if (i.held.has("KeyQ")) { i.sheathe = hand; i.qAlone = false; return; }
+    // (throwing, slice 1: Y held, the press winds that hand up to throw)
+    if (i.held.has("KeyY")) { i.attack = { hand, kind: "throw" }; i.down.add(code); return; }
     i.attack = { hand, kind: heavyHeld(i) ? "heavy" : "light" };
     i.down.add(code);
   }
@@ -171,6 +173,9 @@ window.Input = (() => {
   // Whether F (the block), C (the crouch) or B (the clone's test guard) is
   // held down.
   const blockHeld = (i) => i.held.has("KeyF");
+  // Whether Y (throwing, slice 1: held with a hand's button, a throw) is
+  // held down.
+  const throwHeld = (i) => i.held.has("KeyY");
   const crouchHeld = (i) => i.held.has("KeyC");
   const cloneGuardHeld = (i) => i.held.has("KeyB");
 
@@ -339,5 +344,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

@@ -292,7 +292,8 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::Stuck { .. }
         | Place::Lodged { .. }
         | Place::InShield { .. }
-        | Place::OnBack { .. } => Vec::new(),
+        | Place::OnBack { .. }
+        | Place::Carried { .. } => Vec::new(),
     }
 }
 
@@ -355,8 +356,17 @@ fn move_in_grip(
             tx.holds.upsert(key, item)?;
         }
     }
+    let was_had = matches!(row.at, Place::Held { body: b, .. } if matches!(to, Place::Held { body, .. } if body == b));
     if row.at != to {
-        tx.items.upsert(item, ItemRow { at: to, ..row })?;
+        tx.items.upsert(item, ItemRow { at: to.clone(), ..row.clone() })?;
+    }
+    // (throwing, slice 3: a bow come into a body's hands takes up the
+    // arrows it carries)
+    if let Place::Held { body, .. } = to
+        && !was_had
+        && tx.bows.get(&row.weapon)?.is_some()
+    {
+        crate::shot::refill(tx, body, item)?;
     }
     Ok(())
 }
@@ -1257,8 +1267,18 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(r.bows.get(&row.weapon)?.is_some(), "item {id}: no bow");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
-                Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } => {
+                Place::Stuck { .. } => {
                     assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (throwing, slice 3: an arrow a body carries with no bow)
+                Place::Carried { body, .. } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (throwing, slice 1: a thrown thing too)
+                Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. } => {
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
             }

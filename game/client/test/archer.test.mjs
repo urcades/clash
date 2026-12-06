@@ -119,6 +119,52 @@ test("inside_5_m_it_changes_over_to_its_stowed_weapon_once", () => {
   assert.deepEqual(Archer.decide(a, view(4), d, ctx(), K, 600).lines, []);
 });
 
+// (throwing, slice 3) With its stowed weapon free to draw (ctx.throwBow),
+// inside its near range it throws the bow at you instead of changing over:
+// it stands, facing you, a draw it held let down; given BOW_THROW_MS and
+// still holding it, it changes over as before.
+test("inside_5_m_with_its_weapon_free_to_draw_it_throws_its_bow_instead", () => {
+  const a = Archer.create();
+  Archer.decide(a, view(9), d, ctx({ throwBow: true }), K, 0); // (drawing)
+  const out = Archer.decide(a, view(4), d, ctx({ throwBow: true }), K, 400);
+  assert.equal(out.throwBow, true);
+  assert.deepEqual(out.lines, ["letdown 2"]);
+  assert.deepEqual(out.decision.goal, [0, 0]);
+  assert.equal(a.bowThrows, 1);
+  assert.equal(Archer.decide(a, view(4), d, ctx({ throwBow: true }), K, 400 + Archer.BOW_THROW_MS - 10).throwBow, true);
+  // (not thrown in that while: the change-over)
+  const late = Archer.decide(a, view(4), d, ctx({ throwBow: true }), K, 400 + Archer.BOW_THROW_MS);
+  assert.equal(late.throwBow, undefined);
+  assert.deepEqual(late.lines, ["stow 2 1"]);
+  // (farther than near: no throw)
+  assert.equal(Archer.decide(Archer.create(), view(7), d, ctx({ throwBow: true }), K, 0).throwBow, undefined);
+});
+
+// (throwing, slice 3) Gear goes back for a bow lying on the floor (the one
+// it threw) as for the rack's: scored by bowScore, its weapon stowed first,
+// taken from the floor.
+test("you_keeping_away_it_goes_back_for_its_bow_on_the_floor", () => {
+  const had = globalThis.Weapons;
+  globalThis.Weapons = { ...(had || {}), style: (r) => (r && r.style) || "blade" };
+  const g = Gear.create();
+  const sword = { item: 2, weapon: "broadsword", row: { style: "blade" } };
+  const floorBow = { place: "floor:400", floor: 400, item: 9, weapon: "bow", row: { style: "blade" }, pos: [0, 0, 3], bow: true };
+  const c = (o = {}) => ({ guard: false, mine: { right: sword, left: null }, grip: 1, stowed: null, rack: [floorBow], blade: () => null, reach: () => 1.2, grips: () => [1],
+    speed: 6, youSpeed: 2.2, you: "broadsword", swinging: false, pending: false, regearMs: 20000, bowNear: 5, bowFar: 12, ...o });
+  const v = (dist, at = [0, 0, 0]) => ({ self: { pos: at, yaw: 0, radius: 0.25, reach: 1.2 }, other: { pos: [0, 0, -dist], radius: 0.25, reach: 1.2, look: { guard: null }, hands: { shield: null } } });
+  const kn = { gear: 1000 };
+  Gear.decide(g, v(10), { mode: "fight" }, c(), kn, 0);
+  const go = Gear.decide(g, v(10), { mode: "fight" }, c(), kn, Gear.FAR_MS + 10);
+  assert.match(go.say, /you keep away: to the bow on the floor/);
+  assert.deepEqual(go.decision.goal, [0, 3]);
+  // (near it, its sword stowed first, then taken from the floor)
+  const stow = Gear.decide(g, v(12, [0, 0, 2.5]), { mode: "fight" }, c(), kn, Gear.FAR_MS + 100);
+  assert.equal(stow.line, "stow 2 1");
+  const take = Gear.decide(g, v(12, [0, 0, 2.9]), { mode: "fight" }, c({ mine: { right: null, left: null }, stowed: "broadsword" }), kn, Gear.FAR_MS + 700);
+  assert.deepEqual([take.decision.take, take.decision.takeFrom, take.decision.takeItem], [400, "floor", 9]);
+  globalThis.Weapons = had;
+});
+
 test("with_the_bow_on_its_back_and_you_far_it_changes_back", () => {
   const a = Archer.create();
   const c = ctx({ bow: null, onBack: true, changeOver: "stow 2 1" });

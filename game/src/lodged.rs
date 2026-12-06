@@ -185,7 +185,11 @@ pub fn arm_pm(r: &ArenaRead<'_>, body: BodyId, hands: &[u8]) -> fold3::Result<i6
 }
 
 /// Has arrow `arrow` snapped (its voxels keep no nock: the shaft broke off).
+/// (Throwing, slice 1: a thrown thing never snaps.)
 pub fn snapped(r: &ArenaRead<'_>, arrow: ItemId) -> fold3::Result<bool> {
+    if r.items.get(&arrow)?.is_some_and(|i| i.weapon != ARROW) {
+        return Ok(false);
+    }
     let v = crate::items::voxels_of(r, arrow)?;
     Ok(!v.is_empty() && !v.iter().any(|x| x.y == 0))
 }
@@ -294,23 +298,81 @@ pub fn pull_from(db: &Db<Arena>, body: BodyId, arrow: ItemId, drop: [i32; 2]) ->
 
 /// `arrow` comes out of whatever it is lodged in, into `body`'s hand: to
 /// the quiver of the bow `body` carries, at its first free slot, unless it
-/// snapped or the quiver is full; else it lies at `drop` (mm).
+/// snapped or the quiver is full; else it lies at `drop` (mm). (Throwing,
+/// slice 3: with no bow, to the body's own carried quiver.)
 fn take_out(tx: &mut ArenaWrite<'_>, body: BodyId, arrow: ItemId, drop: [i32; 2]) -> fold3::Result<()> {
     let Some(row) = tx.items.get(&arrow)? else {
         return refuse(format!("there is no item {arrow}"));
     };
     let r = tx.read();
+    // (throwing, slice 1: a thrown thing goes to a free hand of the puller
+    // that grasps and reaches it, both for a two-handed one, else it lies
+    // at `drop`)
+    if row.weapon != ARROW {
+        return out_to_hand(tx, body, arrow, &row, drop);
+    }
     let mut at = Place::Stuck { at: crate::shot::lying(drop, [0.0, 0.0, 1.0]) };
+    // (throwing, slice 3: with no bow, to its own carried quiver)
     if row.weapon == ARROW
         && !snapped(&r, arrow)?
-        && let Some(bow) = crate::shot::bow_worn(tx, body)?
+        && let Some(place) = crate::shot::quiver_place(tx, body)?
     {
-        let have = crate::shot::quiver(&r, bow)?;
-        if let Some(slot) = (0..crate::shot::QUIVER).find(|s| !have.iter().any(|(h, _)| h == s)) {
-            at = Place::Quiver { bow, slot };
-        }
+        at = place;
     }
     tx.items.upsert(arrow, ItemRow { at, ..row })
+}
+
+/// A thrown thing pulled out of a body by `body` (throwing, slice 1): into
+/// `body`'s free hand that grasps and does not lie on the arm it is in
+/// (the right first), or both free hands for a two-handed one; else it
+/// lies at `drop` (mm), falling from a little above the floor.
+fn out_to_hand(tx: &mut ArenaWrite<'_>, body: BodyId, item: ItemId, row: &ItemRow, drop: [i32; 2]) -> fold3::Result<()> {
+    let r = tx.read();
+    let side = match row.at {
+        Place::Lodged { part, .. } if body_of(&row.at) == Some(body) => hand_of(part).or(arm_of(part)),
+        _ => None,
+    };
+    let (_, held) = crate::caps::read(&r, body)?;
+    let mut free = Vec::new();
+    for h in [1u8, 0u8] {
+        let grasps = held & (1 << (crate::caps::GRASP_LEFT + h)) != 0;
+        if grasps && side != Some(h) && r.holds.get(&(body, h))?.is_none() && !worn_on(&r, body)? {
+            free.push(h);
+        }
+    }
+    let two = crate::bodies::default_grip(r.weapons.get(&row.weapon)?.as_ref()) >= 2;
+    if two && free.len() == 2 {
+        return crate::bodies::move_item(tx, item, Place::Held { body, hand: 1 });
+    }
+    if !two && let Some(&h) = free.first() {
+        return crate::bodies::set_grip(tx, body, item, 1, h);
+    }
+    let floor = crate::bodies::put_on_floor(tx, item, body, 0, [0; 6])?;
+    if let Some(p) = tx.pieces.get(&floor)? {
+        let x = drop[0].clamp(-crate::shot::ROOM_MM, crate::shot::ROOM_MM);
+        let z = drop[1].clamp(-crate::shot::ROOM_MM, crate::shot::ROOM_MM);
+        tx.pieces.upsert(floor, PieceRow { at: [x, 300, z, 0, 0, 0, 10000], ..p })?;
+    }
+    Ok(())
+}
+
+/// The body a place is in, for a lodged thing.
+fn body_of(at: &Place) -> Option<BodyId> {
+    match *at {
+        Place::Lodged { body, .. } => Some(body),
+        _ => None,
+    }
+}
+
+/// Does `body` wear the gloves (its hands are not free).
+fn worn_on(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
+    for row in r.items.iter() {
+        let (_, i) = row?;
+        if i.at == (Place::Worn { body }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // ---- torn ----
@@ -582,8 +644,8 @@ mod tests {
         assert!(finish(&db, CLONE, 11_000, [0, 0]).unwrap_err().contains("takes"));
         finish(&db, CLONE, 11_500, [100, -200]).unwrap();
         assert_ne!(caps(&db, CLONE) & (1 << crate::caps::GRASP_LEFT), 0);
-        // the clone carries no bow: it lies where it was dropped
-        assert!(matches!(place(&db, arrow), Place::Stuck { at } if at[0] == 100 && at[2] == -200));
+        // the clone carries no bow (throwing, slice 3): it carries the arrow
+        assert_eq!(place(&db, arrow), Place::Carried { body: CLONE, slot: 0 });
     }
 
     #[test]
