@@ -536,6 +536,15 @@ pub const KNOBS: &[Knob] = &[
     // read by the browser only, a test aid: the clone fights as ever (0),
     // stands still (1000) or walks at you and never strikes (2000)
     knob("clone.aid", 0, 0, 2000),
+    // (the bow, slice 4: the clone and the bow, the browser's Archer) on or
+    // off; its aim's spread (mrad, each of yaw and pitch); the distances it
+    // keeps with a bow in hand (inside near it changes over to its stowed
+    // weapon); how far to each side it weaves closing on your bow
+    knob("clone.archer", 1000, 0, 1000),
+    knob("clone.aim_mrad", 25000, 0, 500000),
+    knob("clone.bow_near_mm", 5000000, 0, 24000000),
+    knob("clone.bow_far_mm", 12000000, 0, 24000000),
+    knob("clone.weave_mm", 1500000, 0, 6000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -640,7 +649,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 264);
+        assert_eq!(KNOBS.len(), 269);
     }
 
     #[test]
@@ -883,6 +892,12 @@ mod tests {
             ("clone.armour", 1000, 0, 1000),
             ("clone.unfit_pm", 200, 0, 1000),
             ("clone.stand", 1000, 0, 1000),
+            // (the bow, slice 4)
+            ("clone.archer", 1000, 0, 1000),
+            ("clone.aim_mrad", 25000, 0, 500000),
+            ("clone.bow_near_mm", 5000000, 0, 24000000),
+            ("clone.bow_far_mm", 12000000, 0, 24000000),
+            ("clone.weave_mm", 1500000, 0, 6000000),
         ] {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
@@ -913,7 +928,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 264);
+        assert_eq!(effective(&db).unwrap().len(), 269);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -932,7 +947,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 264);
+        assert_eq!(all.len(), 269);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -997,7 +1012,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 264);
+        assert_eq!(all.len(), 269);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

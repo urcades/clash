@@ -59,6 +59,23 @@
 // bottom the hips; an arm's upper half the upper arm; a leg's thigh, shin
 // and foot); light plate's whole head counts as its open face. This is the
 // clone's rule, not the server's sum.
+// (the bow, slice 4: DUEL_SIM_BOW=clone | player | both runs bow duels,
+// BOW_SCENARIOS (print with `bowPrint`): the clone with the bow (its broadsword
+// stowed), the player with one (a scripted archer: still, drawing fully,
+// aimed by the clone's own Archer.aim at the clone's true chest and pace
+// with the same spread), or both. The Archer layer (archer.js) over Gear,
+// as main.js wires it; its lines modelled as the server has them (the
+// loose, the change-over, the fetch, the pull). Arrows fly by bow.js
+// (Bow.fly: gravity and drag) against the target's capsules (BODY) and a
+// raised shield (a round shield's board at the chest: an arrow through it
+// is an arm hit behind it; the kite's stops it), and the room (Bow.meets,
+// Bow.landing: they stay where they land, fetched by E). An arrow in a body
+// lodges in its part (the clone limps by Lodged, cannot draw with one in an
+// arm, and pulls by Archer). What is modelled: the wounds. A hit on the
+// torso or the head "fells" (section 9: through the ribs into a lung, or
+// the brain); the melee side "reaches" when it comes within 1.6 m of the
+// archer (the clone: its first landed blow). Who wins: whichever comes
+// first. Not the server's sum: armour is not judged here.)
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS as AUTHORED } from "./record-clash-lines.mjs";
 import { derivedArms } from "./force-rows.mjs";
@@ -66,8 +83,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress } = globalThis;
+load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js"]);
+const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer } = globalThis;
 
 // ---- the live weapon (see the header) ----
 const CARRIED = new Map(); // (row, grip, hand) -> the carried arm's angles, standing
@@ -218,7 +235,15 @@ export const KNOBS = Object.freeze({
 // recorders' eleven unchanged, so the katana, machete, zweihander and
 // sledgehammer can be carried)
 const EVERY = { ...AUTHORED, weapons: { ...ALL_ARMS.weapons, ...AUTHORED.weapons }, attacks: { ...ALL_ARMS.attacks, ...AUTHORED.attacks } };
-const ARMS = process.env.DUEL_SIM_AUTHORED === "1" ? EVERY : derivedArms(EVERY);
+const ARMS0 = process.env.DUEL_SIM_AUTHORED === "1" ? EVERY : derivedArms(EVERY);
+// (the bow, slice 4: with DUEL_SIM_BOW, the bow and the arrow as the
+// server seeds them (game/src/arms.rs: the stave 1.5 m, two hands, a light
+// blunt stick swung; its `bows` row), else the arms exactly as before)
+export const SIM_BOW = typeof process !== "undefined" && process.env && ["clone", "player", "both", "choose"].includes(process.env.DUEL_SIM_BOW) ? process.env.DUEL_SIM_BOW : null;
+const BOW_ROW = { grip_mm: 60, contact: "blunt", half_thickness_mm: 12, contact_area: 1900, blade_mm: 750, length_mm: 750, hands: 2, speed_pm: 250,
+  zones: [{ from_mm: 0, to_mm: 750, contact: "blunt", half_thickness_mm: 12, contact_area: 1900, pointed: false, soft: false, spikes: 0, pierce_pm: 1000 }],
+  parts: [{ name: "lower limb", from_mm: -810, to_mm: -60, width_mm: 30, thickness_mm: 18, material: "wood" }, { name: "handle", from_mm: -60, to_mm: 0, width_mm: 32, thickness_mm: 24, material: "wood" }, { name: "upper limb", from_mm: 0, to_mm: 750, width_mm: 30, thickness_mm: 18, material: "wood" }] };
+const ARMS = SIM_BOW ? { ...ARMS0, weapons: { ...ARMS0.weapons, bow: BOW_ROW }, attacks: { ...ARMS0.attacks, "bow/light": { base_momentum: 40, windup_ms: 200, active_ms: 160, recover_ms: 260 }, "bow/heavy": { base_momentum: 90, windup_ms: 380, active_ms: 190, recover_ms: 420 } }, bows: { bow: { draw_pm: 1000, speed_mm_s: 50000 } } } : ARMS0;
 const SHOVE_OPEN_MS = 600;
 const RUN = 6.0, RAISE_MS = 120, RAISE_G = 2900, PARRY_WINDOW = 240, PARRY_REST = 300, CROUCH = { drop: 0.3, ms: 150 };
 
@@ -236,6 +261,8 @@ export const LOADOUTS = {
   zweihander: [["right", "zweihander"], ["left", "zweihander"]],
   sledgehammer: [["right", "sledgehammer"], ["left", "sledgehammer"]],
 };
+// (the bow, slice 4: the clone with its bow in both hands, its broadsword stowed: BOW runs)
+const BOW_LOADOUT = [["right", "bow"], ["left", "bow"]];
 
 // (stats and builds, 1c) loadouts only a strong body may hold: a great
 // weapon in one hand, alone or with a shield (Weapons.grips unlocks it for
@@ -348,6 +375,71 @@ export const SCENARIOS = {
   },
 };
 
+// (the bow, slice 4) The bow duels: each { move (the player's script, as
+// SCENARIOS'), clone ("bow": its bow in both hands and its broadsword
+// stowed; else a LOADOUTS name), archer (the player shoots: a scripted
+// archer), shield (the player's left hand: "round-shield" or "kite-shield",
+// raised mid all the while), rackside (the arena's own layout, the racks
+// in reach), start (m apart) }.
+const walkAt = (P, C, dt, speed, stop = 1.2) => {
+  const dx = C.pos[0] - P.pos[0], dz = C.pos[2] - P.pos[2], d = Math.hypot(dx, dz);
+  turnTo(P, yawFacing(P.pos, C.pos), dt);
+  if (d <= stop) return;
+  const k = Math.min(d - stop, speed * SIM_PLAYER_PACE * dt) / d;
+  P.pos[0] += dx * k; P.pos[2] += dz * k;
+};
+// (the scripted archer: it aims at the clone's place now and its pace as seen this long ago, a person's reaction)
+const ARCHER_REACT_MS = 250;
+const WALK_V = () => Move.C.sv_maxspeed * Move.C.WALK;
+export const BOW_SCENARIOS = {
+  // (the clone's bow against a player)
+  still: { clone: "bow", move: SCENARIOS.still },
+  walkin: { clone: "bow", move: (P, C, t, dt) => walkAt(P, C, dt, WALK_V()) },
+  runin: { clone: "bow", move: (P, C, t, dt) => walkAt(P, C, dt, Move.C.sv_maxspeed) },
+  across: { clone: "bow", move: SCENARIOS.across },
+  roundin: { clone: "bow", shield: "round-shield", move: (P, C, t, dt) => walkAt(P, C, dt, WALK_V()) },
+  kitein: { clone: "bow", shield: "kite-shield", move: (P, C, t, dt) => walkAt(P, C, dt, WALK_V()) },
+  // (your bow against the clone's loadout: you stand and shoot, or back away between draws)
+  archer: { clone: "sword", archer: true, move: SCENARIOS.still },
+  archerround: { clone: "sword+round", archer: true, move: SCENARIOS.still },
+  archerback: { clone: "sword", archer: true, move: (P, C, t, dt) => { if (!P.draw && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 8) away(P, C, dt, WALK_V()); else turnTo(P, yawFacing(P.pos, C.pos), dt); } },
+  // (both with bows)
+  duel: { clone: "bow", archer: true, move: SCENARIOS.still },
+  // (choosing: by the racks, its sword in hand and its bow on its rack;
+  // you stand off or keep away)
+  rackstill: { clone: "sword", rackside: true, move: SCENARIOS.still },
+  rackaway: { clone: "sword", rackside: true, move: (P, C, t, dt) => { if (Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 9) away(P, C, dt, WALK_V()); else turnTo(P, yawFacing(P.pos, C.pos), dt); } },
+  rackrun: { clone: "sword", rackside: true, move: SCENARIOS.runaway },
+};
+// The scenarios each DUEL_SIM_BOW runs.
+export const BOW_RUNS = { clone: ["still", "walkin", "runin", "across", "roundin", "kitein"], player: ["archer", "archerround", "archerback"], both: ["duel"], choose: ["rackstill", "rackaway", "rackrun"] };
+// The anatomy part an arrow meeting capsule `part` at height `y` lodges in (game/src/anatomy.rs's ids).
+const ARROW_PART = { head: 0, torso: 1, "left-arm": 4, "right-arm": 8, "left-leg": 12, "right-leg": 14 };
+// Where segment a → b (world, m) first meets the body standing at `pos`
+// facing `yaw` (its capsules, BODY), and its raised shield (`shield`: a
+// board 0.35 m before its chest, round 0.3 m across its middle, a kite 0.3
+// by 0.5): { what: "shield" | part, at } or null.
+function arrowMeets(a, b, pos, yaw, shield) {
+  const F = [-Math.sin(yaw), -Math.cos(yaw)], R = [Math.cos(yaw), -Math.sin(yaw)];
+  if (shield) {
+    const c = [pos[0] + F[0] * 0.35, 1.15, pos[2] + F[1] * 0.35];
+    const sa = (a[0] - c[0]) * F[0] + (a[2] - c[2]) * F[1], sb = (b[0] - c[0]) * F[0] + (b[2] - c[2]) * F[1];
+    if (sa > 0 && sb <= 0) {
+      const u = sa / (sa - sb), q = [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * u);
+      const lat = (q[0] - c[0]) * R[0] + (q[2] - c[2]) * R[1], up = q[1] - c[1];
+      const kite = shield === "kite-shield", w = 0.3, h = kite ? 0.5 : 0.3;
+      if ((lat / w) ** 2 + (up / h) ** 2 <= 1) return { what: "shield", at: q };
+    }
+  }
+  let best = null;
+  for (const cap of BODY) {
+    const A = [pos[0] + R[0] * cap.a[0], cap.a[1], pos[2] + R[1] * cap.a[0]], B = [pos[0] + R[0] * cap.b[0], cap.b[1], pos[2] + R[1] * cap.b[0]];
+    const m = Live.closest(a, b, A, B);
+    if (m.d <= cap.r && (!best || m.ta < best.ta)) best = { what: cap.part, ta: m.ta, at: [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * m.ta) };
+  }
+  return best;
+}
+
 // (slice 3b) the suit each scenario's player wears (none elsewhere)
 const SUITED = { rackplate: 3, rackheavy: 4 };
 // The part (Blade.PARTS' names) of the capsule `part` met at height `y` (m).
@@ -417,25 +509,29 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0 } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  // (the bow, slice 4: a bow duel, BOW_SCENARIOS[scenario])
+  const BS = bow ? BOW_SCENARIOS[scenario] : null;
+  if (BS) { loadout = BS.clone === "bow" ? "sword" : BS.clone; }
   SIM_PLAYER_PACE = playerBuild ? Move.pace(playerBuild) : 1;
   SIM_PLAYER_MUSCLE = playerBuild ? playerBuild.muscle : 1000;
   SIM_MUSCLE = build ? build.muscle : 1000;
   Weapons.setMuscle(CLONE, SIM_MUSCLE);
   Weapons.setSwing(CLONE, build ? Math.floor(Math.sqrt(build.muscle * 1000)) : 1000);
   const rng = lcg(seed * 7919 + 13);
-  const holds = holdsOf(LOADOUTS[loadout] || STRONG_LOADOUTS[loadout]);
+  const holds = holdsOf(BS && BS.clone === "bow" ? BOW_LOADOUT : LOADOUTS[loadout] || STRONG_LOADOUTS[loadout]);
   // (stage 3E-5: the racks as a fresh arena has them, the player's against
   // the −z wall, the clone's on the +z; the rackside scenarios fight in the
   // arena's own layout, the player at the middle, the clone between them
   // and its own rack, or with `nearPlayers` (the slice-8 layout) in front of the player's)
-  const rackside = scenario === "rackguard" || scenario === "rackswap" || scenario === "rackplate" || scenario === "rackheavy";
+  const rackside = BS ? !!BS.rackside : scenario === "rackguard" || scenario === "rackswap" || scenario === "rackplate" || scenario === "rackheavy";
   const suits = suit > 0 ? Blade.suitPieces(suit) : null; // (slice 3b: the player's pieces)
   const rack = new Map([...Rack.SPAWN()].filter(([p]) => racks > 1 || p < Rack.PER).map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
   const places = new Map(Rack.places().map((p) => [p.place, p.pos]));
-  const rackList = () => [...rack].filter(([, v]) => v).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place) }));
-  let stowed = null; const acts = []; // (the server modelled: a line's effect, due at `at`)
+  // (the bow, slice 4: its own bow, place 37, marked `bow`; the player's, 36, not its to take, as main.js)
+  const rackList = () => [...rack].filter(([p, v]) => v && !(SIM_BOW && p === 2 * Rack.ROW)).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place), ...(ARMS.bows && ARMS.bows[v.weapon] ? { bow: true } : {}) }));
+  let stowed = BS && BS.clone === "bow" ? { item: 12, weapon: "broadsword" } : null; const acts = []; // (the server modelled: a line's effect, due at `at`)
   const kit = Gear.create(); // (its gear's memory: `gear` below is Ward's)
   // (the armour stand, slice 2: its stand full, itself bare; Dress's memory)
   const dress = Dress.create(), cWorn = new Array(16).fill(0), cHanging = [];
@@ -476,11 +572,48 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   let shy = null;
   let pPrev = null, cPrev = null;
   let pBlade = null, cMovedAt = C.pos.slice();
+  // ---- (the bow, slice 4) its state: the arrows (Net's shape: arrow →
+  // { kind "quiver" | "stuck" | "lodged" | "flying" | "shield", … }), the
+  // clone's bow on its back, the flights, the scripted archer, the tally ----
+  const AK = { ...Archer.knobs({}), ...(K.archer === 0 ? { on: false } : {}), ...(Number.isFinite(K.aimMrad) ? { aimRad: K.aimMrad / 1000 } : {}) };
+  const BK = Bow.knobs({}), dragC = Bow.dragPerM(BK, Bow.REF_KG || 0.064), CBOW = 10, PBOW = 95;
+  const arrows = new Map(), flights = [];
+  let back = null; // (the clone's bow on its back: its holds entry)
+  const arch = Archer.create();
+  const bst = { shots: { clone: 0, player: 0 }, hits: { clone: {}, player: {} }, shield: { clone: 0, player: 0 }, room: { clone: 0, player: 0 }, felled: { clone: null, player: null }, legsAt: { clone: null, player: null }, reached: null, distSum: 0, distN: 0, distMin: Infinity, distMax: 0, changes: [], fetched: 0, pulled: 0, struckAt: -Infinity, struckSeen: -Infinity, bowAt: null, took: null };
+  if (BS) {
+    if (BS.clone === "bow") for (let i = 0; i < Bow.QUIVER; i++) arrows.set(1000 + i, { kind: "quiver", bow: CBOW, slot: i });
+    if (BS.archer) {
+      P.archer = { draw: null, readyAt: 0 };
+      P.weapon = "bow";
+      holds.set(`${PLAYER}:1`, { item: PBOW, weapon: "bow" }); holds.set(`${PLAYER}:0`, { item: PBOW, weapon: "bow" });
+      for (let i = 0; i < Bow.QUIVER; i++) arrows.set(2000 + i, { kind: "quiver", bow: PBOW, slot: i });
+    }
+    if (BS.shield) holds.set(`${PLAYER}:0`, { item: 96, weapon: BS.shield });
+    if (BS.start) { C.pos = [0, 0, BS.start]; }
+  }
+  const quiverOf = (bowItem) => Bow.quiver(arrows, bowItem).map((q) => q.arrow);
+  // the change-over as the server has it (rack::stow / rack::draw, the bow's place on the back)
+  const changeOver = () => {
+    if (Bow.held(holds, ARMS, CLONE)) {
+      back = holds.get(`${CLONE}:1`); holds.delete(`${CLONE}:1`); holds.delete(`${CLONE}:0`);
+      if (stowed) { holds.set(`${CLONE}:1`, stowed); stowed = null; }
+    } else if (back) {
+      const r = holds.get(`${CLONE}:1`);
+      if (r) { stowed = r; holds.delete(`${CLONE}:1`); }
+      holds.set(`${CLONE}:1`, back); holds.set(`${CLONE}:0`, back); back = null;
+    }
+  };
+  // an arrow loosed by `by` from `from` at `v`
+  const loose = (by, arrow, from, v, now) => { arrows.set(arrow, { kind: "flying" }); flights.push({ arrow, by, s: { p: from.slice(), v: v.slice() }, born: now }); bst.shots[by === CLONE ? "clone" : "player"]++; };
+  let cVel = [0, 0], cPrevPos = C.pos.slice();
+  const cVelSeen = [[0, 0]];
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
-    SCENARIOS[scenario](P, C, now, dt);
+    (BS ? BS.move : SCENARIOS[scenario])(P, C, now, dt);
     const ps = pswing(now);
     if (holds.get(`${PLAYER}:1`).weapon !== P.weapon) holds.set(`${PLAYER}:1`, { item: 91, weapon: P.weapon });
+    if (BS && BS.shield) P.guard = 0; // (the bow, slice 4: its shield raised mid all the while)
     for (let i = acts.length - 1; i >= 0; i--) if (now >= acts[i].at) { acts[i].run(); acts.splice(i, 1); }
     // (a lying player: its own body settled crumpled, read as main.js reads
     // it: the middle of its voxels, its head bone, its top and chest; see
@@ -489,7 +622,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const you = {
       ...(lie || { chest: 1.3, top: 1.8, centre: [P.pos[0], 0.95, P.pos[2]], head: [P.pos[0], 1.65, P.pos[2]] }),
       pos: P.pos.slice(), posture: P.down ? Clone.CRUMPLED : 0, caps: null, id: PLAYER, yaw: P.yaw, swinging: !!ps, swing: Ward.seen(ps, now), radius: Move.BODY_RADIUS,
-      look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy", ...(suits ? { suit: suits } : {}) },
+      look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, ...(P.archer && P.archer.draw !== null ? { drawing: true } : {}), recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy", ...(suits ? { suit: suits } : {}) },
     };
     const truth = Bout.view(fc, true, self(now), you, [], rig, rackside ? rack : null);
     if (!primed) { Senses.prime(senses, truth.other, now); Ward.reset(ward); Pace.reset(pace); primed = true; }
@@ -527,12 +660,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
+      // (the bow, slice 4)
+      bowHeld: !!Bow.held(holds, ARMS, CLONE), youBow: !!Bow.held(holds, ARMS, PLAYER), bowNear: AK.nearM, bowFar: AK.farM,
     };
     // (the armour stand, slice 2: a new clone dresses at its stand first, Dress, as main.js)
     const prow = ARMS.weapons[P.weapon] || null;
     // (slice 3: a piece of its own destroyed by the scenario (C.lose: kinds): gone, not back on the stand)
     if (C.lose) { for (const k of C.lose) for (const p of Dress.KINDS[k]) cWorn[p] = 0; C.lose = null; }
-    const dressed = Dress.decide(dress, seen, paced.decision, { worn: cWorn, hanging: cHanging, you: prow, youStyle: prow ? Attack.style(prow, Number(prow.hands) === 2 ? 2 : 1) : null, youMuscle: SIM_PLAYER_MUSCLE, swinging: !!fc.swing, struck: false, refused: false, speed: gctx.speed, youSpeed: gctx.youSpeed, wounds: 0, regearing: !!(kit.trip || kit.two) }, K, now);
+    const dressed = Dress.decide(dress, seen, paced.decision, { worn: cWorn, hanging: cHanging, you: prow, youStyle: prow ? Attack.style(prow, Number(prow.hands) === 2 ? 2 : 1) : null, youMuscle: SIM_PLAYER_MUSCLE, youBow: gctx.youBow, swinging: !!fc.swing, struck: false, refused: false, speed: gctx.speed, youSpeed: gctx.youSpeed, wounds: 0, regearing: !!(kit.trip || kit.two) }, K, now);
     if (dress.phase === "back" && dress.from === now) dst.backAt.push(now / 1000); // (slice 3: when each trip back began)
     if (dressed.line) {
       dst.lines++;
@@ -552,6 +687,40 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (kit.judged && !gst.judged) gst.judged = { ...kit.judged, at: now / 1000 };
     if (geared.decision.take !== undefined && geared.decision.take !== null && !gst.took) gst.took = { place: geared.decision.take, at: now / 1000 };
     let d = geared.decision;
+    // (the bow, slice 4: Archer over Gear, as main.js)
+    let aOut = null;
+    if (SIM_BOW) {
+      const cBow = Bow.held(holds, ARMS, CLONE);
+      const sMap = new Map(stowed ? [[CLONE, stowed]] : []), bMap = new Map(back ? [[CLONE, back]] : []);
+      const struck = bst.struckAt > bst.struckSeen; bst.struckSeen = now;
+      const actx = {
+        guard: geared.guard, bow: cBow, onBack: !!back, stowed: stowed ? stowed.weapon : null, changeOver: Bow.changeOver(holds, sMap, bMap, ARMS, CLONE, "right"),
+        quiver: quiverOf(cBow ? cBow.item : back ? back.item : CBOW), lying: [...arrows].filter(([, a]) => a.kind === "stuck").map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) })),
+        pullable: Lodged.pullable(arrows, CLONE, { left: true, right: true }), hindered: Lodged.armHindered(arrows, CLONE), muscle: SIM_MUSCLE, bowK: BK, dragC, pullMs: 1500,
+        wind: wind.wind, vel: [cVel[0], 0, cVel[1]], youBow: gctx.youBow, shield: gear.shield, youSpeed: gctx.youSpeed, youReach: Number.isFinite(seen.other.reach) ? seen.other.reach : 1,
+        sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory", swinging: !!fc.swing, wrapping: false, locked: false, struck,
+      };
+      aOut = Archer.decide(arch, seen, d, actx, AK, now, rng);
+      d = aOut.decision;
+      for (const line of aOut.lines) {
+        const w = line.split(" ");
+        if ((w[0] === "stow" || w[0] === "draw") && w[1] === "2") { bst.changes.push({ at: now / 1000, to: Bow.held(holds, ARMS, CLONE) ? (stowed ? stowed.weapon : "bare") : "bow" }); acts.push({ at: now + 500, run: changeOver }); }
+        else if (w[0] === "fetch") acts.push({ at: now + 100, run: () => { const a = arrows.get(Number(w[2])); const bowItem = (Bow.held(holds, ARMS, CLONE) || {}).item ?? (back && back.item); if (a && a.kind === "stuck" && bowItem !== undefined && quiverOf(bowItem).length < Bow.QUIVER) { arrows.set(Number(w[2]), { kind: "quiver", bow: bowItem, slot: 10 + bst.fetched }); bst.fetched++; } } });
+        else if (w[0] === "pull-done") {
+          // (the one that hinders most: a hand, a leg, an arm; to the quiver if a bow is carried and has room, else at its feet)
+          const mine = [...arrows].filter(([, a]) => a.kind === "lodged" && a.body === CLONE);
+          const rank = (a) => (Lodged.handOf(a.part) !== null ? 0 : Lodged.legOf(a.part) !== null ? 1 : Lodged.armOf(a.part) !== null ? 2 : 3);
+          mine.sort((x, y) => rank(x[1]) - rank(y[1]));
+          if (mine.length) {
+            const bowItem = (Bow.held(holds, ARMS, CLONE) || {}).item ?? (back && back.item);
+            arrows.set(mine[0][0], bowItem !== undefined && bowItem !== null && quiverOf(bowItem).length < Bow.QUIVER ? { kind: "quiver", bow: bowItem, slot: 20 + bst.pulled } : { kind: "stuck", at: [C.pos[0] * 1000, 0, C.pos[2] * 1000] });
+            bst.pulled++;
+          }
+        }
+      }
+      if (aOut.loose) loose(CLONE, aOut.loose.arrow, aOut.loose.from, aOut.loose.v, now);
+      if (aOut.drawing) Wind.spend(wind, Bow.holdCost(BK, 1000, SIM_MUSCLE, Math.min(1000, Bow.sharePm(BK, 1000, SIM_MUSCLE, now - aOut.drawing.since)), dt), now, Wind.DEFAULTS);
+    }
     // (slice 5, as main.js: by a wall that stopped its last swing before it
     // met anyone it orders no blow and steps off it a while; stuck, none)
     if (shy && now >= shy.until) shy = null;
@@ -569,10 +738,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (d.take !== null && d.take !== undefined && d.takeFrom === "rack" && !acts.length) {
       const place = d.take, n = d.takeHand === "left" ? 0 : 1;
       gst.takes++;
-      acts.push({ at: now + 300, run: () => { const v = rack.get(place); if (!v) return; const old = holds.get(`${CLONE}:${n}`); holds.set(`${CLONE}:${n}`, v); rack.set(place, old || null); } });
+      acts.push({ at: now + 300, run: () => {
+        const v = rack.get(place); if (!v) return; const old = holds.get(`${CLONE}:${n}`); holds.set(`${CLONE}:${n}`, v); rack.set(place, old || null);
+        // (the bow, slice 4: a bow in both hands, ten arrows in its quiver)
+        if (ARMS.bows && ARMS.bows[v.weapon]) { holds.set(`${CLONE}:${1 - n}`, v); for (let i = 0; i < Bow.QUIVER; i++) arrows.set(3000 + i, { kind: "quiver", bow: v.item, slot: i }); bst.took = { at: now / 1000, d: Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) }; }
+      } });
     }
     // the guard and the attack gate (main.js: Guard.key / Guard.wants)
-    const mindGuard = !!geared.guard && !(cLive.stuck && now < cLive.stuck.until);
+    const mindGuard = !!(aOut ? aOut.guard : geared.guard) && !(cLive.stuck && now < cLive.stuck.until);
     const lowersNow = (!!fc.swing && Guard.swingLowers(ARMS, holds, CLONE, fc.swing.hand, worn));
     const wants = mindGuard && !lowersNow;
     if (wants && !guard.up) { guard.up = true; guard.upAt = now; }
@@ -694,11 +867,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     // DUEL_SIM_UNBURDENED=1 leaves it out, for a before/after)
     const bd = SIM_UNBURDENED ? Move.burden(null) : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build);
     const walkK = K.walk * bd.step, runK = RUN * bd.step;
-    const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn);
+    // (the bow, slice 4: an arrow in a leg, it limps: Lodged)
+    const limpN = SIM_BOW ? Lodged.legs(arrows, CLONE) : 0;
+    const dashAsk = d.dash && !guard.up && !Wind.gasping(wind, now) && wind.wind > 0 && !(wary && d.dashIn) && !limpN;
     if (dashAsk && !C.dash) { Wind.spend(wind, Wind.cost("dash", { scale: bd.dashCost }, Wind.DEFAULTS), now, Wind.DEFAULTS, { defer: true }); }
-    const runs = !!d.run && !Wind.gasping(wind, now) && runK > walkK;
+    const runs = !!d.run && !Wind.gasping(wind, now) && runK > walkK && !(SIM_BOW && guard.up) && !limpN; // (bow duels: guarding, it walks, Guard.moveInput)
     const walk0 = runs ? walkK + (runK - walkK) * strength : Number.isFinite(d.pace) ? Math.min(walkK, d.pace) : walkK;
-    const walk = wary ? Math.min(walk0, Live.CREEP) : walk0;
+    const walk1 = wary ? Math.min(walk0, Live.CREEP) : walk0;
+    const walk = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
     const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
@@ -713,6 +889,63 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       }
     }
     if (!C.dash) Wind.dashEnded(wind, now, Wind.DEFAULTS);
+    // ---- (the bow, slice 4) the clone's own pace; the scripted archer; the flights; the tally ----
+    if (SIM_BOW) {
+      cVel = [(C.pos[0] - cPrevPos[0]) / dt, (C.pos[2] - cPrevPos[2]) / dt]; cPrevPos = C.pos.slice();
+      // (the scripted archer sees the clone's pace a person's reaction late: ARCHER_REACT_MS)
+      cVelSeen.push(cVel.slice()); if (cVelSeen.length > Math.round(ARCHER_REACT_MS / frameMs) + 1) cVelSeen.shift();
+      const dist = Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]);
+      const A = P.archer;
+      if (A) {
+        const q = quiverOf(PBOW);
+        if (A.draw === null && now >= A.readyAt && q.length && dist > 2 && dist < 25) A.draw = now;
+        if (A.draw !== null && dist <= 2) A.draw = null; // (it would change over: not modelled)
+        if (A.draw !== null && now - A.draw >= Bow.fullMs(BK, 1000, SIM_PLAYER_MUSCLE)) {
+          const from0 = Archer.fromOf(P.pos, [0, 0, 0]);
+          const aimed = Archer.aim(from0, [C.pos[0], 1.3, C.pos[2]], cVelSeen[0], 50, dragC, 0);
+          const dir = Archer.spread(aimed.dir, AK.aimRad, rng), from = Archer.fromOf(P.pos, dir);
+          loose(PLAYER, q[0], from, Bow.leaving(dir, 50, 1, [0, 0, 0]), now);
+          A.draw = null; A.readyAt = now + BK.nockMs;
+        }
+      }
+      for (const f of flights) {
+        if (f.done) continue;
+        if (now - f.born > 5000) { f.done = true; continue; }
+        const mine = f.by === CLONE ? "clone" : "player", them = f.by === CLONE ? "player" : "clone";
+        const tPos = f.by === CLONE ? P.pos : C.pos, tYaw = f.by === CLONE ? P.yaw : C.yaw;
+        const tShield = f.by === CLONE ? (BS && BS.shield) || null : guard.up && gear.shield ? (rows.find((r) => Weapons.style(r) === "shield") === ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield") : null;
+        for (const seg of Bow.fly(f.s, dt, dragC)) {
+          const hit = arrowMeets(seg.from.p, seg.to.p, tPos, tYaw, tShield);
+          const m = Bow.meets(seg.from.p, seg.to.p);
+          if (hit) {
+            f.done = true;
+            let part = hit.what;
+            if (part === "shield") {
+              bst.shield[mine]++;
+              // (the round shield is passed, the arm behind it struck; the kite stops it)
+              if (tShield === "round-shield") part = "left-arm"; else { arrows.set(f.arrow, { kind: "shield" }); break; }
+            }
+            arrows.set(f.arrow, { kind: "lodged", body: f.by === CLONE ? PLAYER : CLONE, part: ARROW_PART[part] });
+            const key = part === "torso" || part === "head" ? part : part.endsWith("leg") ? "leg" : "arm";
+            bst.hits[mine][key] = (bst.hits[mine][key] || 0) + 1;
+            if ((key === "torso" || key === "head") && bst.felled[them] === null) bst.felled[them] = now / 1000;
+            if (key === "leg" && bst.legsAt[them] === null) bst.legsAt[them] = now / 1000;
+            if (them === "clone") bst.struckAt = now;
+            break;
+          }
+          if (m) {
+            const L = Bow.landing(m, seg.to.v, BK);
+            arrows.set(f.arrow, { kind: "stuck", at: L.at.slice() });
+            bst.room[mine]++;
+            f.done = true;
+            break;
+          }
+          f.s = seg.to;
+        }
+      }
+      if (Bow.held(holds, ARMS, CLONE)) { bst.distSum += dist; bst.distN++; bst.distMin = Math.min(bst.distMin, dist); bst.distMax = Math.max(bst.distMax, dist); if (bst.bowAt === null) bst.bowAt = now / 1000; }
+      if (bst.reached === null && BS && BS.clone === "bow" && dist <= 1.6) bst.reached = now / 1000;
+    }
     // the live weapons this frame (see the header): the player's (one
     // item, no swing running) on the clone, the clone's (no swing, guard
     // down) on the player
@@ -755,6 +988,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     reach: Bout.view(fc, true, self(0), { pos: P.pos, posture: 0, caps: null, id: PLAYER, radius: Move.BODY_RADIUS }, [], rig, null).self.reach,
     wind: { mean: wst.sum / Math.max(1, st.frames), min: wst.min, gasps: wst.gasps, gaspS: wst.gaspMs / 1000 },
     modes: st.modes, why: st.why, says: st.says, couldS: st.couldMs / 1000, missBy: mean(st.misses), log: st.log, live, walls,
+    bow: SIM_BOW ? { ...bst, archer: { shots: arch.shots, changes: arch.changes, fetches: arch.fetches, pulls: arch.pulls, pullsStopped: arch.pullsStopped, letdowns: arch.letdowns }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), back: back && back.weapon, stowedEnd: stowed && stowed.weapon } : null,
     dress: Dress.on(K) ? { took: dress.took, lines: dst.lines, firstTake: dst.firstTake, ended: dress.ended === null ? null : dress.ended / 1000, why: dress.why, broke: dress.broke, worn: Dress.KINDS.map((k) => cWorn[k[k.length - 1]]).join(""), back: { trips: dress.back.trips, took: dress.back.took, broke: dress.back.broke, why: dress.back.why.slice(), at: dst.backAt.slice() } } : null,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
@@ -809,7 +1043,47 @@ export function print(rows, detail = false) {
   return out.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// (the bow, slice 4) The bow duels, `mode` a DUEL_SIM_BOW: each scenario
+// over the seeds, its lines: who won (the archer: a torso or head hit
+// before the other came within 1.6 m (the clone: its first blow landed);
+// the other: there first; none in time), the arrows (loosed, on the body
+// by part, the shield, the room), when the first fell and the first leg
+// hit came (worst seed), the distance the clone kept with its bow in hand,
+// its change-overs, fetches and pulls, and (choosing) when it took the bow.
+export function bowTable(seconds = 40, seeds = [1, 2, 3], mode = SIM_BOW, knobs = {}, build = null) {
+  const out = [];
+  for (const sc of BOW_RUNS[mode] || []) {
+    const rs = seeds.map((seed) => simulate({ scenario: sc, seed, seconds, knobs, build, bow: true, start: BOW_SCENARIOS[sc].start ?? 10 }));
+    const BSc = BOW_SCENARIOS[sc];
+    const sum = (f) => rs.reduce((x, r) => x + (f(r) || 0), 0);
+    const parts = (who) => { const o = {}; for (const r of rs) for (const [k, v] of Object.entries(r.bow.hits[who])) o[k] = (o[k] || 0) + v; return Object.entries(o).map(([k, v]) => `${k} ${v}`).join(", ") || "none"; };
+    const wins = { archer: 0, melee: 0, none: 0 };
+    for (const r of rs) {
+      const b = r.bow;
+      let arch = null, other = null;
+      if ((BSc.clone === "bow" || mode === "choose") && !BSc.archer) { arch = b.felled.player; other = b.reached; }
+      else if (BSc.archer && BSc.clone !== "bow") { arch = b.felled.clone; other = b.firstLand; }
+      else if (BSc.archer && BSc.clone === "bow") { arch = b.felled.player; other = b.felled.clone; } // (both archers: "archer" is the clone)
+      if (arch !== null && (other === null || arch <= other)) wins.archer++; else if (other !== null) wins.melee++; else wins.none++;
+    }
+    const worst = (f) => { const v = rs.map(f).filter((x) => x !== null && x !== undefined); return v.length ? `${Math.min(...v).toFixed(1)}..${Math.max(...v).toFixed(1)}s (${v.length}/${rs.length})` : "never"; };
+    const lines = [`${sc.padEnd(12)} clone ${BSc.clone}${BSc.archer ? ", you shoot" : ""}${BSc.shield ? `, your ${BSc.shield} up` : ""}: wins ${BSc.archer && BSc.clone !== "bow" ? "you" : "the clone's bow"} ${wins.archer}, ${BSc.archer && BSc.clone !== "bow" ? "the clone" : BSc.archer ? "your bow" : "you (reached it)"} ${wins.melee}, none ${wins.none}`];
+    if (sum((r) => r.bow.shots.clone)) lines.push(`    its arrows: ${sum((r) => r.bow.shots.clone)} loosed; on you: ${parts("clone")}; your shield ${sum((r) => r.bow.shield.clone)}; the room ${sum((r) => r.bow.room.clone)}; you fell ${worst((r) => r.bow.felled.player)}; first leg hit ${worst((r) => r.bow.legsAt.player)}`);
+    if (sum((r) => r.bow.shots.player)) lines.push(`    your arrows: ${sum((r) => r.bow.shots.player)} loosed; on it: ${parts("player")}; its shield ${sum((r) => r.bow.shield.player)}; the room ${sum((r) => r.bow.room.player)}; it fell ${worst((r) => r.bow.felled.clone)}; its first blow landed ${worst((r) => r.bow.firstLand)}`);
+    if (sum((r) => r.bow.distN)) lines.push(`    bow in hand: dist mean ${(sum((r) => r.bow.distSum) / sum((r) => r.bow.distN)).toFixed(1)} m, ${Math.min(...rs.map((r) => r.bow.distMin)).toFixed(1)}..${Math.max(...rs.map((r) => r.bow.distMax)).toFixed(1)}; reached ${worst((r) => r.bow.reached)}`);
+    lines.push(`    change-overs ${sum((r) => r.bow.changes.length)} (${[...new Set(rs.flatMap((r) => r.bow.changes.map((c) => `to ${c.to}`)))].join(", ") || "-"}; first ${worst((r) => (r.bow.changes[0] || {}).at)}); fetches ${sum((r) => r.bow.archer.fetches)} (in the quiver ${sum((r) => r.bow.fetched)}); pulls ${sum((r) => r.bow.archer.pulls)} done, ${sum((r) => r.bow.archer.pullsStopped)} stopped; let down ${sum((r) => r.bow.archer.letdowns)}`);
+    if (mode === "choose") lines.push(`    took the bow ${worst((r) => r.bow.took && r.bow.took.at)}; at ${rs.map((r) => (r.bow.took ? r.bow.took.d.toFixed(1) + " m" : "-")).join(", ")}; trips ${sum((r) => r.gear.trips)}; then shot ${sum((r) => r.bow.shots.clone)}; ended holding ${[...new Set(rs.map((r) => r.bow.holding.replace(/\d+:\d=/g, "")))].join(" | ")}`);
+    if (rs[0].dress) lines.push(`    stand: wore ${[...new Set(rs.map((r) => r.dress.worn))].join(",")} (head to feet, 0 none .. 4 heavy plate); dressed by ${worst((r) => r.dress.ended)}`);
+    out.push(lines.join("\n"));
+  }
+  return out.join("\n");
+}
+
+if (import.meta.url === `file://${process.argv[1]}` && SIM_BOW) {
+  const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
+  const knobs = process.env.DUEL_SIM_ARCHER === "0" ? { archer: 0 } : {};
+  console.log(bowTable(seconds, seeds, SIM_BOW, knobs, process.argv[5] ? BUILDS[process.argv[5]] : null));
+} else if (import.meta.url === `file://${process.argv[1]}`) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const only = process.argv[4] ? process.argv[4].split(",") : undefined;
   // (a fifth word: the clone's named body, BUILDS; a sixth: loadouts)

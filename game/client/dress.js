@@ -65,12 +65,20 @@
 // with the player's). It breaks off for good, keeping what it has on, when
 // the player is seen swinging from within their reach of it (plus
 // BREAK_SLACK) or it is struck; it gives the trip up after TRIP_MS.
+// Against arrows (the bow, slice 4; the bow design's section 8): while the
+// player holds a bow (ctx.youBow) the choice is ARROWS, not the weapon's:
+// plate and mail on the chest and the legs (the chest, hips, thighs and
+// knees: light plate if it has it, else heavy plate, else mail; nothing
+// elsewhere). A change between a bow and a weapon in the player's hands is
+// "you changed weapons", as any.
 window.Dress = (() => {
   const CLONE_BODY = 2;
   const KINDS = [[0], [1], [2], [3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]];
   // (the part each kind covers, Blade.PART_PIECE's names: its right side)
   const KIND_PARTS = ["head", "neck", "chest", "hips", "right-arm", "right-forearm", "right-hand", "right-leg", "right-knee", "right-foot"];
   const SUITS = [1, 2, 3, 4]; // (lightest first)
+  // (slice 4: against arrows, each kind's suits in the order it takes them; none elsewhere)
+  const ARROWS = { 2: [3, 4, 2], 3: [3, 4, 2], 7: [3, 4, 2], 8: [3, 4, 2] };
   const STOP = 0.5; // at most this share of the weapon's blows through: it stops it
   const MOVES = [{ fwd: 0, side: 0 }, { fwd: 1, side: 0 }, { fwd: 0, side: 1 }, { fwd: 0, side: -1 }, { fwd: -1, side: 0 }]; // (Gear's)
   const START_MS = 1000; // ms a new clone has to be seen bare (the stand's and armour's lines may come a moment late)
@@ -130,6 +138,12 @@ window.Dress = (() => {
       return r.stops.find(ok) || r.helps.find(ok) || 0;
     });
   }
+  // (slice 4) Against arrows: each kind's suit by ARROWS among those it has.
+  function arrows(has = null) {
+    return KINDS.map((_, k) => (ARROWS[k] || []).find((s) => !has || has(k, s)) || 0);
+  }
+  // The choice for ctx: against arrows while the player holds a bow, else by their weapon.
+  const pick = (ctx, has = null) => (ctx.youBow ? arrows(has) : choose(ctx.you, ctx.youStyle, ctx.youMuscle, has));
   // What it still has of each kind: a suit hanging (any piece of the kind) or worn (the kind whole).
   const having = (worn, hanging) => (k, s) => wornOf(worn, k) === s || (hanging || []).some((h) => h.suit === s && KINDS[k].includes(h.piece));
 
@@ -156,7 +170,7 @@ window.Dress = (() => {
   // one, something to take and the time, the trip's kinds (else null).
   function watch(st, view, d, ctx, now) {
     const worn = ctx.worn || [], hanging = ctx.hanging || [];
-    const pure = choose(ctx.you, ctx.youStyle, ctx.youMuscle).join(",");
+    const pure = pick(ctx).join(",");
     const reason = (why, k) => {
       const r = st.reason && now - st.reason.at <= HOLD_MS ? st.reason : null;
       st.reason = { at: now, why: r && r.why !== why ? `${r.why}; ${why}` : why, kinds: k === null || (r && !r.kinds) ? null : new Set([...(r ? r.kinds : []), k]) };
@@ -170,7 +184,7 @@ window.Dress = (() => {
     });
     if (st.reason && now - st.reason.at > HOLD_MS) st.reason = null;
     if (!st.reason || (d.mode && !/^fight/.test(d.mode)) || ctx.swinging || ctx.regearing || !Number.isFinite(ctx.speed) || !Number.isFinite(ctx.youSpeed)) return null;
-    const r = st.reason, choice = choose(ctx.you, ctx.youStyle, ctx.youMuscle, having(worn, hanging));
+    const r = st.reason, choice = pick(ctx, having(worn, hanging));
     const todo = wants(choice, worn, hanging).filter((t) => !r.kinds || r.kinds.has(t.kind));
     if (!todo.length) { st.reason = null; return null; }
     // (its time, the rack's: Gear.there, Gear.yours)
@@ -224,7 +238,7 @@ window.Dress = (() => {
       if (wornOf(worn, a.kind) === a.suit) { st.asked = null; if (back()) st.back.took++; else st.took++; }
       else if (ctx.refused || now - a.at > ANSWER_MS) { st.tried.add(`${a.kind}:${a.suit}`); st.asked = null; }
     }
-    const choice = choose(ctx.you, ctx.youStyle, ctx.youMuscle, having(worn, hanging));
+    const choice = pick(ctx, having(worn, hanging));
     const todo = wants(choice, worn, hanging).filter((t) => !st.tried.has(`${t.kind}:${t.suit}`) && (!back() || st.only.has(t.kind)));
     if (!st.asked && !todo.length) return end(back() ? "back from its stand" : st.took ? `dressed (${st.took} taken)` : "nothing at the stand for your weapon");
     if (now - st.from > TRIP_MS) return end("gave up the stand");
@@ -250,5 +264,5 @@ window.Dress = (() => {
     return { decision: out, line, say: `${back() ? `back to its stand (${st.backWhy})` : "to its stand"}: the ${names.SUIT_NAMES[t.suit]} ${names.KIND_NAMES[t.kind]}`, dressing: true };
   }
 
-  return { create, reset, on, choose, wants, having, wornOf, decide, watch, mannequin, variants, KINDS, KIND_PARTS, STOP, START_MS, KEEP, ANSWER_MS, GAP_MS, BREAK_SLACK, TRIP_MS, HOLD_MS };
+  return { create, reset, on, choose, arrows, pick, ARROWS, wants, having, wornOf, decide, watch, mannequin, variants, KINDS, KIND_PARTS, STOP, START_MS, KEEP, ANSWER_MS, GAP_MS, BREAK_SLACK, TRIP_MS, HOLD_MS };
 })();

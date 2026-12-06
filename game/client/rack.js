@@ -79,7 +79,8 @@ window.Rack = (() => {
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
-  const rackOf = (place) => (place % ROW >= PER ? 1 : 0);
+  // (the bow, slice 4: the bows' places, 36 the player's and 37 the clone's)
+  const rackOf = (place) => (place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].

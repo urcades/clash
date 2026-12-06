@@ -466,6 +466,10 @@
   // struck); when it and the player last sent a take at a stand (a `don:`
   // refusal is the later one's), and whether its own was refused
   const dress = Dress.create();
+  // (the bow, slice 4: the clone and the bow, Archer, over Mend: its
+  // memory; when it last looked for a blow on it; its own pace, m/s)
+  const arch = Archer.create();
+  let archerSeenAt = -Infinity, cloneVel = [0, 0, 0], clonePrevAt = null;
   let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -980,6 +984,7 @@
   // flies here (arrow → { s: { p, v } m and m/s, born, done }), and each
   // arrow's drawn matrix.
   let arrowsBy = new Map(), bowDraw = null, bowReadyAt = 0;
+  let cloneDrawing = null; // (the bow, slice 4: the clone's draw, Archer's: { since }, or null)
   const flying = new Map(), arrowBones = Array.from({ length: Bow.DRAWS }, () => new Float32Array(16));
   // (the hit mark: where the arrow would land now, null when none)
   let bowMark = null;
@@ -1024,6 +1029,9 @@
     if (body === PLAYER && bowDraw) {
       share = Bow.sharePm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since) / 1000;
       cap = Bow.capPm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER)) / 1000;
+    } else if (body === CLONE && cloneDrawing && bow) { // (slice 4: the clone's draw, the same pose)
+      share = Bow.sharePm(k, bow.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) / 1000;
+      cap = Bow.capPm(k, bow.row.draw_pm, muscleOf(CLONE)) / 1000;
     }
     Bow.showStep(st, k, now, share, cap, !!bow && can);
     bowPosed.delete(body);
@@ -1156,10 +1164,15 @@
     if (!flying.size || !arms || !arms.weapons.arrow) return;
     const k = bowKnobs(), c = Bow.dragPerM(k, Bow.massKg(arms)), row = arms.weapons.arrow;
     const reach = Cut.reach(row, voxelMm || 25, true);
-    const bodies = placedBodies(fp).filter((v) => v.placed && v.id !== PLAYER);
-    const solids = foeSolids(fp);
+    // (slice 4: each arrow against the bodies its archer fights, the player's or the clone's)
+    const against = new Map();
+    const of = (by) => {
+      if (!against.has(by)) { const F = by === CLONE ? fc : fp; against.set(by, { F, bodies: placedBodies(F).filter((v) => v.placed && v.id !== by), solids: foeSolids(F) }); }
+      return against.get(by);
+    };
     for (const [arrow, f] of flying) {
       if (f.done) continue;
+      const { F, bodies, solids } = of(f.by || PLAYER);
       if (now - f.born > 15000) { f.done = true; continue; }
       for (const seg of Bow.fly(f.s, dt, c)) {
         const a = Bow.blade(seg.from.p, seg.from.v), b = Bow.blade(seg.to.p, seg.to.v);
@@ -1168,7 +1181,7 @@
           const u = Bout.firstTouch(a, b, [v], reach, [], row);
           if (u >= 0 && (!hit || u < hit.u)) hit = { u, v };
         }
-        const w = Bout.weaponTouch(a, b, solids, row), foe = foeOf(fp);
+        const w = Bout.weaponTouch(a, b, solids, row), foe = foeOf(F);
         const fv = foe && bodies.find((v) => v.id === foe.id);
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv };
         const m = Bow.meets(seg.from.p, seg.to.p);
@@ -1204,7 +1217,7 @@
     if (!target || !net) return;
     let line = null;
     try {
-      line = Cut.request(PLAYER, "arrow", "shot", "point", 0, 0, ((back + ahead) / sp) * 1000, samples, [target], undefined, undefined, null);
+      line = Cut.request(f.by || PLAYER, "arrow", "shot", "point", 0, 0, ((back + ahead) / sp) * 1000, samples, [target], undefined, undefined, null); // (slice 4: the clone's arrows too)
     } catch (e) {
       logOnce("shot", e);
     }
@@ -3524,7 +3537,9 @@
     const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
     // (the first row only: the second row is not the clone's to choose from)
-    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
+    // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
+    const CLONE_BOW = 2 * Rack.ROW + 1;
+    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
@@ -3533,6 +3548,8 @@
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+      // (the bow, slice 4)
+      bowHeld: !!(arms && Bow.held(holds, arms, CLONE)), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
     };
   }
   // What its stand trip works with (the armour stand, slice 2: Dress.decide's
@@ -3542,6 +3559,36 @@
   // been struck since it began, and its last take refused; (slice 3, its
   // trips back) its run and the player's seen pace as its gear has them,
   // its wounds, and whether its gear is on a trip (or its shield on its back).
+  // What the clone's Archer works with (the bow, slice 4: Archer.decide's
+  // ctx): its bow in hand or on its back, its quiver, the arrows it may
+  // fetch, an arrow in it to pull, the change-over line, its wind and pace,
+  // the player's bow, pace and reach.
+  function archerCtx(view, geared, now) {
+    if (!arms || !holds) return null;
+    const bow = Bow.held(holds, arms, CLONE), carried = Bow.carried(holds, stowed, arms, CLONE, backs), st = stowed.get(CLONE);
+    const quiver = carried !== null ? Bow.quiver(arrowsBy, carried).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
+    const lying = [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) }));
+    const back = backs.get(CLONE), k = bowKnobs();
+    const shield = Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield");
+    const struck = cloneHitAt > archerSeenAt;
+    archerSeenAt = now;
+    return {
+      guard: geared.guard, bow, onBack: !!(back && arms.bows && arms.bows[back.weapon]), stowed: st ? st.weapon : null, changeOver: Bow.changeOver(holds, stowed, backs, arms, CLONE, "right"),
+      quiver, lying, pullable: Lodged.pullable(arrowsBy, CLONE, fc.grasp), hindered: Lodged.armHindered(arrowsBy, CLONE), muscle: muscleOf(CLONE), bowK: k, dragC: Bow.dragPerM(k, Bow.massKg(arms)),
+      pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER), shield, youSpeed: youSeenSpeed(),
+      youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
+      swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck,
+    };
+  }
+  // (the bow, slice 4) The clone looses `l` (Archer's loose): its line, and
+  // the arrow flown here as the player's are (bowFly, its owner the clone).
+  function cloneLoose(l, now) {
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cloneVel)}`;
+    if (!net || !net.send(line)) return;
+    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE });
+    Bow.loosed(bowShows.get(CLONE), now);
+  }
   const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   function dressCtx(now) {
     const worn = new Array(16).fill(0);
@@ -3553,7 +3600,7 @@
     const wounds = cloneWounds();
     dressWounds = Math.min(dressWounds, wounds);
     return {
-      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER),
+      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), // (the bow, slice 4: against arrows)
       swinging: !!fc.swing || !!cloneTake, struck: wounds > dressWounds, refused: cloneDonRefused,
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), wounds, regearing: !!(kit.trip || kit.two),
     };
@@ -3601,7 +3648,8 @@
     // drawn on it; 0 where none is worn; only when something is)
     const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
     for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}) };
+    // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}) };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -4678,6 +4726,7 @@
     backs = new Map();
     flying.clear(); // (the bow, ranged slice 1: every arrow back in its quiver)
     for (const body of [PLAYER, CLONE]) bowShows.set(body, Bow.showNew()); // (slice 1b)
+    Archer.reset(arch); // (slice 4: its draw and its fetch forgotten)
     bowPosed.clear();
     bowWorld.clear();
     bowDraw = null;
@@ -5039,6 +5088,7 @@
       Pace.reset(pace);
       Gear.reset(kit);
       Dress.reset(dress);
+      Archer.reset(arch); // (the bow, slice 4)
       dressWounds = cloneWounds();
       cloneDonRefused = false;
       sensesPrime = false;
@@ -5076,6 +5126,30 @@
     const retches = retchingNow(CLONE, now);
     if (retches) mended.decision = { ...mended.decision, attack: null, dash: false, run: false };
     const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping || retches ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
+    // (the bow, slice 4: Archer, over Mend: with its bow it keeps its
+    // range, draws and looses, changes over, fetches; it pulls arrows out
+    // of itself; facing yours it closes weaving. Its lines sent, its loose
+    // flown here; passive or retching, a draw it held let down)
+    {
+      if (clonePrevAt !== null && now > clonePrevAt.at) {
+        const dts = (now - clonePrevAt.at) / 1000;
+        cloneVel = [(cloneState.pos[0] - clonePrevAt.p[0]) / dts, 0, (cloneState.pos[2] - clonePrevAt.p[2]) / dts];
+      }
+      clonePrevAt = { at: now, p: cloneState.pos.slice() };
+      const ak = Archer.knobs(tuningValues);
+      const aidOn = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0; // (the test aid: no bow of its own mind)
+      const archered = Archer.decide(arch, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? archerCtx(seen, geared, now) : null, ak, now, Math.random);
+      for (const line of archered.lines) if (net) net.send(line);
+      if (archered.loose) cloneLoose(archered.loose, now);
+      geared.decision = archered.decision;
+      geared.guard = archered.guard;
+      if (archered.say) geared.say = geared.say ? `${geared.say} · ${archered.say}` : archered.say;
+      cloneDrawing = archered.drawing;
+      if (cloneDrawing) {
+        const k = bowKnobs(), b = Bow.held(holds, arms, CLONE), share = b ? Bow.sharePm(k, b.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) : 0;
+        if (b) Wind.spend(cloneWind, Bow.holdCost(k, b.row.draw_pm, muscleOf(CLONE), share, frameMs / 1000), now, windKnobs);
+      }
+    }
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
