@@ -206,6 +206,11 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
             l.pose.pos_mm = held.body(l.body, l.pose.pos_mm, now, rise, per_s);
             ClientMsg::Fall(l)
         }
+        // (hazards, slice 2: a wet body's place held as any report)
+        ClientMsg::Wet(body, pos, under) => {
+            let (rise, per_s) = knobs();
+            ClientMsg::Wet(body, held.body(body, pos, now_ms(), rise, per_s), under)
+        }
         // (the arena, slice 5: a crush's body held as any report)
         ClientMsg::Crush(mut c) => {
             let (rise, per_s) = knobs();
@@ -316,6 +321,11 @@ fn forward_frame(
 
 /// The arena, slices 4-5: the `blocks` frame, every changed block of the
 /// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
+/// (Hazards, slice 2) the `water` frame now (`water::frame`).
+fn water_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    crate::water::frame(r, now_ms())
+}
+
 fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let changes = r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(format!("blocks\n{}", crate::place::changes_lines(&changes)))
@@ -631,6 +641,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let item_voxels_sub = (r.item_voxels.subscribe(), r.items.subscribe());
         // (the arena, slices 4-5: what a fight has changed of the place)
         let blocks_sub = r.place_changes.subscribe();
+        // (hazards, slice 2: the water's levels and the sluice; each body's
+        // density, by what it is made of, holds and wears)
+        let water_sub = (r.water.subscribe(), r.sluice.subscribe());
+        let float_sub = (r.items.subscribe(), r.intact.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -643,7 +657,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub, organs_sub, item_voxels_sub, blocks_sub,
+                pain_sub, organs_sub, item_voxels_sub, blocks_sub, water_sub, float_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -662,6 +676,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             blood_frame(r)?,
             pain_frame(r)?,
             organs_frame(r)?,
+            water_frame(r)?,
+            crate::water::float_frame(r)?,
         ))
     });
     let (
@@ -684,6 +700,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             organs_sub,
             item_voxels_sub,
             blocks_sub,
+            water_sub,
+            float_sub,
         ),
         knobs,
         arms_json,
@@ -702,6 +720,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blood_now,
         pain_now,
         organs_now,
+        water_now,
+        float_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -744,6 +764,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&pain_now);
     // (slice 4) retching and breath; sent again whenever they change
     out.text(&organs_now);
+    // (hazards, slice 2) the water's levels and each body's density; each
+    // sent again whenever it changes
+    out.text(&water_now);
+    out.text(&float_now);
     // each standing body's figures and weight (stats and builds), only
     // when one is not the default body (the browser takes no frame for
     // all default); sent again whenever they change (a respawn, `R`)
@@ -822,6 +846,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blocks_frame,
         "the place",
     );
+    // (hazards, slice 2: the levels when the sluice moves; the densities
+    // when what a body holds or is made of changes)
+    forward_frame(water_sub, db.clone(), out.clone(), closed.clone(), water_now, water_frame, "the water");
+    forward_frame(float_sub, db.clone(), out.clone(), closed.clone(), float_now, crate::water::float_frame, "the floats");
     forward_frame(
         breaks_sub,
         db.clone(),
@@ -1003,6 +1031,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut held = crate::place::Held::default();
     // (the arena, slice 5) each (fall, body) a `crush` has struck already
     let mut crushed: std::collections::HashSet<(u64, BodyId)> = std::collections::HashSet::new();
+    // (hazards, slice 2) the weight this connection has seen on the ice
+    let mut ice_load = crate::water::Load::default();
+    let mut wet_rate = Rate::per_second(crate::water::PER_SECOND);
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -1014,7 +1045,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
-                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush"),
+                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"),
             ) => Some(word),
             _ => None,
         };
@@ -1137,7 +1168,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&wire::lived(&s));
                 })
             }
-            Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
+            Ok(ClientMsg::Reset) => {
+                ice_load.clear();
+                bodies::reset(&db).map_err(|e| e.to_string())
+            }
             Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
@@ -1252,6 +1286,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (hazards, slice 2) a body in water or on ice: its drowning
+            // held to the levels, its weight on the ice; and the sluice
+            Ok(ClientMsg::Wet(body, pos, under)) => {
+                if wet_rate.allow(Instant::now()) {
+                    crate::water::wet(&db, body, pos, under, now_ms(), &mut ice_load)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Sluice(shut)) => crate::water::set_sluice(&db, shut, now_ms()),
             // (blood, slice 1) both bodies' blood brought up to now
             Ok(ClientMsg::Pulse) => {
                 if pulse_rate.allow(Instant::now()) {

@@ -604,6 +604,42 @@ pub const KNOBS: &[Knob] = &[
     knob("spikes.give_pm", 250000, 0, 1000000),
     knob("spikes.area", 45000, 1000, 10000000),
     knob("spikes.most", 4000, 1000, 64000),
+    // (hazards, slice 2: water and ice, `water.rs` and the browser's Water)
+    // how fast a basin's level moves when the sluice moves (mm/s); how much
+    // of a fall each metre of water over the landing takes (per mille of a
+    // metre); how deep the water over a body's feet must be for the server
+    // to take its head as under (mm)
+    knob("water.fill_mm_s", 50000, 1000, 10000000),
+    knob("water.catch_pm", 3000000, 0, 20000000),
+    knob("water.under_mm", 300000, 0, 3000000),
+    // the breath a body holds (ml, by the share of its lungs intact): room
+    // without weight. The voxel body's tissues are denser than flesh (its
+    // skin a 20 mm shell); this is set so the default body, bare with its
+    // sword and shield, floats, just
+    knob("water.air_ml", 9000000, 0, 40000000),
+    // the speed a body keeps wading with the water at its chest, and walking
+    // the bottom with it over its head (per mille of its step); a swimmer's
+    // most speed (per mille of the run); how fast a sinking body goes down
+    // (mm/s); how deep a floating body's feet hang under the surface (mm);
+    // the share of the current a body standing chest deep is pushed by (per
+    // mille; a floating body the whole of it)
+    knob("water.wade_pm", 400000, 0, 1000000),
+    knob("water.bottom_pm", 250000, 0, 1000000),
+    knob("water.swim_pm", 180000, 0, 1000000),
+    knob("water.sink_mm_s", 800000, 0, 10000000),
+    knob("water.float_mm", 1350000, 0, 3000000),
+    knob("water.push_pm", 400000, 0, 1000000),
+    // a swing's times with the shoulders under (per mille: 1000 as dry);
+    // the speed an arrow or a thrown thing keeps entering water (per mille)
+    knob("water.drag_pm", 2000000, 1000000, 10000000),
+    knob("water.arrow_pm", 150000, 0, 1000000),
+    // the wind a body afloat spends a second, swimming or treading water,
+    // and a head under water (`wind.*`, the browser's Wind: whole-body
+    // thousandths a second)
+    knob("wind.swim_per_s", 30000, 0, 1000000),
+    knob("wind.under_per_s", 70000, 0, 1000000),
+    // the weight × time that cracks a block of ice over water a level (kg·s)
+    knob("ice.crack_kgs", 150000, 1000, 100000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -708,7 +744,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 293);
+        assert_eq!(KNOBS.len(), 308);
     }
 
     #[test]
@@ -992,7 +1028,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 293);
+        assert_eq!(effective(&db).unwrap().len(), 308);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1011,7 +1047,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 293);
+        assert_eq!(all.len(), 308);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1076,7 +1112,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 293);
+        assert_eq!(all.len(), 308);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

@@ -494,6 +494,17 @@ impl BlockState {
     pub const GONE: u8 = 4;
 }
 
+/// Hazards, slice 2 (`water`): a basin's level on its way (a `water`
+/// row): the level it was at (mm) at `at_ms` (server `now_ms`), and the
+/// level it moves toward from then at `water.fill_mm_s`. A basin with no
+/// row stands at its plan level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct WaterRow {
+    pub from_mm: i32,
+    pub toward_mm: i32,
+    pub at_ms: u64,
+}
+
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
 /// (server `now_ms`; 0 not drawing) and when its next arrow is nocked (it
 /// may not draw before).
@@ -842,6 +853,18 @@ pub struct Arena {
     /// how hurt it is, gone, or fallen and lying lower; slices 4-5,
     /// `matter`); `R` clears it.
     pub place_changes: Table<u32, BlockState>,
+    /// Hazards, slice 2: each basin's level on its way, by its number in
+    /// the plan ([`WaterRow`]; no row: its plan level, still); `R` clears
+    /// it.
+    pub water: Table<u32, WaterRow>,
+    /// Hazards, slice 2: each sluice's state, by number (0 the mill's):
+    /// true shut; no row open. Slice 4's lever works it; until then a `
+    /// menu aid. `R` clears it.
+    pub sluice: Table<u32, bool>,
+    /// Hazards, slice 2: a body drowning -> since when (server `now_ms`):
+    /// its `breaths` row is the water's, and goes when its head comes up
+    /// (`water::surface`).
+    pub drowning: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1200,8 +1223,11 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// (a plan change: the blocks' numbers moved). 67: hazards, slice 1
 /// (the place grows): the stream's channel, the mill, the gatehouse, the
 /// undercroft and the tower in the plan (a plan change: the blocks'
-/// numbers moved), and the new materials and their matter rows.
-pub const FORMAT_VERSION: u64 = 67;
+/// numbers moved), and the new materials and their matter rows. 68:
+/// hazards, slice 2 (water and ice): the `water`, `sluice` and `drowning`
+/// tables, and the cistern's sill raised to its level (a plan change: the
+/// blocks' numbers moved).
+pub const FORMAT_VERSION: u64 = 68;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

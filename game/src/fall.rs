@@ -42,6 +42,11 @@
 //!   zone of contact area `spikes.area` rising through the body at that
 //!   point ([`spikes_under`], [`spike`]), each its own transaction. The
 //!   same for both bodies.
+//! - **Into water** (hazards, slice 2): each metre of water over the
+//!   landing's top (the server's level there, `water.rs`) takes
+//!   `water.catch_pm` per mille of a metre off the drop; and ice over water
+//!   under the body takes the blow as a block takes a blunt face
+//!   (`water::ice_blow`).
 
 use fold3::schema::Db;
 
@@ -408,8 +413,26 @@ pub struct Judged {
     pub units_each: i32,
 }
 
-/// Judge `l` as `r` holds the arena (see the module's header).
+/// Judge `l` as `r` holds the arena (see the module's header), the water
+/// as it stands at the plan's levels or its rows' start.
 pub fn judge(r: &ArenaRead<'_>, l: &Landing) -> fold3::Result<Result<Judged, String>> {
+    judge_at(r, l, 0)
+}
+
+/// (Hazards, slice 2) The water over a landing's top `land` at (x, z) at
+/// `now_ms` (mm, 0 or more), and the drop it leaves of `drop`: each metre
+/// of it takes `water.catch_pm` per mille of a metre.
+pub fn caught(r: &ArenaRead<'_>, x: i32, z: i32, land: i32, drop: i64, now_ms: u64) -> fold3::Result<(i64, i64)> {
+    let depth = crate::water::level_at(r, x, z, now_ms)?.map_or(0, |l| i64::from(l) - i64::from(land)).max(0);
+    if depth == 0 {
+        return Ok((0, drop));
+    }
+    let k = crate::water::Knobs::read(r)?;
+    Ok((depth, (drop - depth * k.catch_pm.max(0) / 1000).max(0)))
+}
+
+/// [`judge`] at `now_ms` (the water's levels then).
+pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Result<Judged, String>> {
     if !r.bodies.contains(&l.body)? || r.pieces.get(&l.body)?.is_some() {
         return Ok(Err(format!("body {} cannot land", l.body)));
     }
@@ -419,6 +442,8 @@ pub fn judge(r: &ArenaRead<'_>, l: &Landing) -> fold3::Result<Result<Judged, Str
     let land = landing_y(b, pose.pos_mm);
     let bound = highest_from(b, pose.pos_mm[0], pose.pos_mm[2], k.reach_mm, k.rise_mm);
     let drop = drop_mm(l.top_mm, bound, land);
+    // (hazards, slice 2: deep water catches it)
+    let (_, drop) = caught(r, pose.pos_mm[0], pose.pos_mm[2], land, drop, now_ms)?;
     let (_, held) = caps::read(r, l.body)?;
     let has = |c: u8| held & (1 << c) != 0;
     let feet = l.feet && has(caps::ALIVE) && has(caps::CONSCIOUS) && (has(caps::STAND_LEFT) || has(caps::STAND_RIGHT));
@@ -453,10 +478,12 @@ pub fn judge(r: &ArenaRead<'_>, l: &Landing) -> fold3::Result<Result<Judged, Str
 /// legs (or a short drop) took it all. Onto spikes, each point is struck
 /// in turn, each its own transaction; the last point's strike is returned.
 pub fn land(db: &Db<Arena>, l: &Landing, now_ms: u64) -> Result<Option<Struck>, String> {
-    let j = db.read(|r| judge(r, l)).map_err(|e| format!("could not judge the landing: {e}"))??;
+    let j = db.read(|r| judge_at(r, l, now_ms)).map_err(|e| format!("could not judge the landing: {e}"))??;
     if j.units <= 0 {
         return Ok(None);
     }
+    // (hazards, slice 2: ice over water under it takes the blow too)
+    crate::water::ice_blow(db, j.pose.pos_mm, j.units, now_ms)?;
     if j.points.is_empty() {
         let g = Ground { weapon: j.ground, units: j.units };
         return crate::strike::apply_landing(db, l.body, j.pose, j.path, j.span_ms, &g, now_ms).map(Some);

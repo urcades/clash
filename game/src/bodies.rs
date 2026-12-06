@@ -759,6 +759,9 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         }
         tx.paint_arena.clear()?;
         tx.place_changes.clear()?;
+        // (hazards, slice 2: the water at its plan levels, the sluice open)
+        tx.water.clear()?;
+        tx.sluice.clear()?;
         tx.stance.clear()?;
         tx.clashes.clear()?;
         tx.guards.clear()?;
@@ -1037,6 +1040,13 @@ fn remove_body(
     // (blood, slice 3: its pain goes with it)
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;
+    }
+    // (hazards, slice 2: and its drowning, with the breath the water took)
+    if r.drowning.get(&body)?.is_some() {
+        tx.drowning.remove(&body)?;
+        if r.breaths.get(&body)?.is_some() {
+            tx.breaths.remove(&body)?;
+        }
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;

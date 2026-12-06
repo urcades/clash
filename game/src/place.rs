@@ -35,7 +35,7 @@ pub const HULL_MM: i32 = 400;
 /// (a step taken between two reports); deeper, it is held out sideways.
 pub const STEP_MM: i32 = 500;
 /// The block a [`Built::digest`] is pinned at (the page's test pins the same).
-pub const DIGEST: u32 = 3_657_802_057;
+pub const DIGEST: u32 = 2_004_572_039;
 
 /// A material row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,9 +88,10 @@ pub enum Shape {
     Grid { pitch: (i32, i32) },
 }
 
-/// (Hazards, slice 1) A body of water laid out in the plan (dry until
-/// slice 2): its footprint, its bottom, the level it rests at, and its
-/// brim (the highest it fills), mm.
+/// (Hazards, slice 1) A body of water laid out in the plan: its
+/// footprint, its bottom, the level it rests at with the sluice open, and
+/// its brim (the highest it fills), mm. (Slice 2) `shut`: the level it
+/// goes to with the sluice shut (its `fill` line; `level` without one).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Basin {
     pub name: String,
@@ -99,6 +100,7 @@ pub struct Basin {
     pub bottom: i32,
     pub level: i32,
     pub brim: i32,
+    pub shut: i32,
 }
 
 /// (Hazards, slice 1) A stretch of the stream's course: its footprint, the
@@ -348,7 +350,21 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 if !(v[2] > v[0] && v[3] > v[1] && v[4] <= v[5] && v[5] <= v[6]) {
                     return Err(bad("a basin's footprint, and its bottom <= level <= brim"));
                 }
-                plan.basins.push(Basin { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], bottom: v[4], level: v[5], brim: v[6] });
+                plan.basins.push(Basin { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], bottom: v[4], level: v[5], brim: v[6], shut: v[5] });
+            }
+            // (hazards, slice 2) the level a basin goes to with the sluice shut
+            "fill" => {
+                if w.len() != 3 {
+                    return Err(bad("fill <basin> <level>"));
+                }
+                let v = ints(2, 1)?;
+                let Some(basin) = plan.basins.iter_mut().find(|b| b.name == w[1]) else {
+                    return Err(bad(&format!("no basin {}", w[1])));
+                };
+                if !(basin.bottom <= v[0] && v[0] <= basin.brim) {
+                    return Err(bad("a fill's level between its basin's bottom and brim"));
+                }
+                basin.shut = v[0];
             }
             "flow" => {
                 if w.len() != 9 {
@@ -808,7 +824,7 @@ mod tests {
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {
         let b = get();
-        assert_eq!((b.blocks.len(), b.ground_count), (76_079, 55_516));
+        assert_eq!((b.blocks.len(), b.ground_count), (76_088, 55_516));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
     }
 

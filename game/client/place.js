@@ -143,7 +143,16 @@ window.Place = (() => {
           if (w.length !== 9) bad("basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>");
           const [x0, z0, x1, z1, bottom, level, brim] = ints(2, 7);
           if (!(x1 > x0 && z1 > z0 && bottom <= level && level <= brim)) bad("a basin's footprint, and its bottom <= level <= brim");
-          plan.basins.push({ name: w[1], at: [x0, z0, x1, z1], bottom, level, brim });
+          plan.basins.push({ name: w[1], at: [x0, z0, x1, z1], bottom, level, brim, shut: level });
+          break;
+        }
+        case "fill": {
+          // (hazards, slice 2) the level a basin goes to with the sluice shut
+          if (w.length !== 3) bad("fill <basin> <level>");
+          const [level] = ints(2, 1), basin = plan.basins.find((x) => x.name === w[1]);
+          if (!basin) bad(`no basin ${w[1]}`);
+          if (!(basin.bottom <= level && level <= basin.brim)) bad("a fill's level between its basin's bottom and brim");
+          basin.shut = level;
           break;
         }
         case "flow": {

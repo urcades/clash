@@ -48,10 +48,16 @@
 #       braziers, torches, oil pots, levers and the like, for later slices
 #   basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>
 #       (hazards) a body of water: its footprint, its bottom, the level it
-#       rests at and the highest it fills (dry until slice 2: data only)
+#       rests at with the sluice open and the highest it fills; one level
+#       over its whole footprint (slice 2: the server keeps it, game/src/
+#       water.rs; a level at its bottom is dry)
+#   fill <basin> <level>
+#       (hazards, slice 2) the level a basin goes to with the sluice shut
+#       (a basin with no fill line keeps its level); it moves there, and
+#       back, at `water.fill_mm_s`
 #   flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>
 #       (hazards) a stretch of the stream's course: the way it runs
-#       (thousandths, x and z) and how fast (data for slice 2)
+#       (thousandths, x and z) and how fast: the current where it is wet
 #   matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>
 #       (slices 4-5) how a material's blocks take what meets them: the
 #       force (whole units, as a clash's blow) that takes a block one level
@@ -74,7 +80,7 @@
 # the cleat holds it and the whole of it hangs over the drop. Its run down
 # to the cleat is one block, so a cut there takes the run whole and leaves
 # no stub under the rest for it to fall onto.
-plan 3
+plan 4
 field -32000 -6000 -32000 32000 16000 32000
 
 material grass  earth  grass  84 118 56    18 1300
@@ -334,10 +340,11 @@ box uc-floor-1 ashlar -8400 -4400 3200 4000 -2800 5000 1000 800 1000 0 1
 box uc-floor-2 ashlar -6600 -4400 5000 4000 -2800 7000 1000 800 1000 0 1
 box uc-channel-bed ashlar -8400 -4400 7000 8400 -4000 9000 1000 400 1000 0 1
 stair uc-stair ashlar -6600 -2800 3400 -2400 4600 px 14 200 0 300 200 1200 0
-# the cistern: its bed, its west wall up to the floor, its sill to the channel
+# the cistern: its bed, its west wall up to the floor, its sill to the
+# channel (slice 2: up to the cistern's level, a weir that keeps it full)
 box uc-cistern-bed ashlar 4400 -5400 3200 8400 -5300 6600 1000 100 1000 0 1
 box uc-cistern-w ashlar 4000 -5400 3200 4400 -2800 7000 400 600 1000 1 1
-box uc-cistern-sill ashlar 4400 -5400 6600 8400 -4000 7000 1000 700 400 1 1
+box uc-cistern-sill ashlar 4400 -5400 6600 8400 -2900 7000 1000 700 400 1 1
 box uc-ice ice 4400 -2950 3200 8400 -2850 4600 1000 100 700 0 0
 # the spiked pit: its bed 1.5 m under the floor, iron spikes on timber
 box uc-pit-bed timber -8400 -4400 5000 -6600 -4300 7000 600 100 1000 0 1
@@ -595,8 +602,15 @@ box cage-rope-along rope -17520 7959 21020 -16980 7999 21060 540 40 40 0 0
 box cage-rope-down rope -17020 6600 21020 -16980 7959 21060 40 1400 40 0 0
 box cage-cleat timber -16980 6600 20950 -16800 6800 21100 180 200 150 0 0
 
-# ---- (hazards) the water, laid out: dry until slice 2 ----
-basin race -32000 21000 32000 24000 -1300 -300 -100
+# ---- (hazards) the water (slice 2: wet) ----
+# With the sluice open the stream runs in the race (1 m deep) and the
+# bypass, the undercroft's channel and its pit are dry; the cistern stands
+# full behind its sill, its ice on the water. Shut, the race below the
+# sluice drains and the bypass, the channel and the pit fill to the
+# cistern's level. The race above the sluice (its head) is always full.
+# The ditch is dry: its spikes stand bare.
+basin race-head -32000 21000 -26600 24000 -1300 -300 -100
+basin race -26600 21000 32000 24000 -1300 -300 -100
 basin bypass-ns -29000 9000 -27000 21000 -1300 -1300 -100
 basin bypass-ew -29000 7000 -10000 9000 -1300 -1300 -100
 basin uc-channel -10400 7000 8400 9000 -4000 -4000 -2800
@@ -604,6 +618,11 @@ basin cistern 4400 3200 8400 6600 -5300 -2900 -2800
 basin uc-pit -8400 5000 -6600 7000 -4300 -4300 -2800
 basin ditch-w -14000 -21000 -8500 -16000 -2000 -2000 -100
 basin ditch-e -5500 -21000 -1000 -16000 -2000 -2000 -100
+fill race -1300
+fill bypass-ns -300
+fill bypass-ew -300
+fill uc-channel -2900
+fill uc-pit -2900
 flow race -32000 21000 32000 24000 1000 0 900
 flow bypass-ns -29000 9000 -27000 21000 0 -1000 600
 flow bypass-ew -29000 7000 -10400 9000 1000 0 600

@@ -31,7 +31,11 @@ enum Frame {
     Binary(Vec<u8>),
 }
 
-struct Client(TcpStream);
+/// (Hazards, slice 2) The `float` frame (each body's density) follows
+/// `items`, so it comes after many changes these tests make for other
+/// frames: past the connect, `frame` passes over it, and `quiet` does not
+/// count it. A frame `quiet` read stays for the next `frame`.
+struct Client(TcpStream, Option<Frame>);
 
 impl Client {
     fn connect(addr: SocketAddr) -> Client {
@@ -50,7 +54,7 @@ impl Client {
         }
         assert!(String::from_utf8(head).unwrap().starts_with("HTTP/1.1 101"));
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        Client(c)
+        Client(c, None)
     }
 
     fn send(&mut self, text: &str) {
@@ -69,6 +73,18 @@ impl Client {
     }
 
     fn frame(&mut self) -> Frame {
+        if let Some(f) = self.1.take() {
+            return f;
+        }
+        loop {
+            match self.raw_frame() {
+                Frame::Text(t) if t.starts_with("float\n") => continue,
+                f => return f,
+            }
+        }
+    }
+
+    fn raw_frame(&mut self) -> Frame {
         let mut h = [0u8; 2];
         self.0.read_exact(&mut h).unwrap();
         let len = match h[1] & 0x7f {
@@ -113,7 +129,19 @@ impl Client {
             .set_read_timeout(Some(Duration::from_millis(300)))
             .unwrap();
         let mut b = [0u8];
-        let quiet = matches!(self.0.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
+        let quiet = loop {
+            if self.1.is_some() {
+                break false;
+            }
+            let none = matches!(self.0.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut);
+            if none {
+                break true;
+            }
+            match self.raw_frame() {
+                Frame::Text(t) if t.starts_with("float\n") => {}
+                f => self.1 = Some(f),
+            }
+        };
         self.0
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -197,6 +225,14 @@ fn initial(c: &mut Client) -> State {
     // (blood, slice 4: then retching and breath)
     let organs = c.text();
     assert!(organs.starts_with("organs\n"), "{organs:?}");
+    // (hazards, slice 2: then the water's levels and each body's density)
+    let water = c.text();
+    assert!(water.starts_with("water\nsluice 0\n"), "{water:?}");
+    let float = match c.raw_frame() {
+        Frame::Text(t) => t,
+        f => panic!("wanted the float frame, got {f:?}"),
+    };
+    assert!(float.starts_with("float\n"), "{float:?}");
     State {
         scale,
         place,
@@ -1098,7 +1134,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 293);
+    assert_eq!(s.tuning.len() - 1, 308);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

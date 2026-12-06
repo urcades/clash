@@ -1023,6 +1023,12 @@ pub enum ClientMsg {
     Meets(ItemId, u32, u8, String),
     /// The arena, slice 5: a falling piece landed on a body (`matter::crush`).
     Crush(Box<crate::matter::Crush>),
+    /// Hazards, slice 2: where a body in water or on ice stands (feet, mm),
+    /// and whether its head is under with its wind gone (`water::wet`).
+    Wet(BodyId, [i32; 3], bool),
+    /// Hazards, slice 2, a test aid (the ` menu; slice 4's lever): the
+    /// mill's sluice shut (true) or open.
+    Sluice(bool),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1687,6 +1693,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
         ["retch", body] => Ok(ClientMsg::Retch(fighter(body)?)),
         ["suffocate", body] => Ok(ClientMsg::Suffocate(fighter(body)?)),
+        // (hazards, slice 2) `wet <body> <x> <y> <z> <0|1>`; `sluice <0|1>`
+        ["wet", body, x, y, z, under] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a wet line is `wet <body> <x> <y> <z> <0|1>` (mm)".to_string());
+            let under = match *under {
+                "0" => false,
+                "1" => true,
+                _ => return Err("a wet line ends 0 (breathing) or 1 (drowning)".into()),
+            };
+            Ok(ClientMsg::Wet(fighter(body)?, [n(x)?, n(y)?, n(z)?], under))
+        }
+        ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
+        ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(
             fighter(body)?,
             pm.parse().ok().filter(|v| (500..=3000).contains(v)).ok_or("a grit line is `grit <body> <500..=3000>`")?,
