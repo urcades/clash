@@ -104,8 +104,24 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower } = globalThis;
+load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js"]);
+const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
+
+// ---- (the arena, slice 3) the place: the arena's plan built once, and the
+// clone's map of it (Nav), for the arena scenarios (ARENA_SCENARIOS); every
+// other run plays in the old room as before ----
+import fs from "node:fs";
+let ARENA = null;
+export function arenaPlace() {
+  if (!ARENA) {
+    const text = fs.readFileSync(new URL("../../models/place.txt", import.meta.url), "utf8");
+    const b = Place.build(Place.parse(text));
+    ARENA = { b, nav: Nav.build(b, NAV_OPTS()) };
+  }
+  return ARENA;
+}
+const NAV_OPTS = () => ({ hull: 0.4, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
+const SAFE_DROP = Nav.safeDrop(2400, 2); // (its legs whole: the fall.give_mm knob's default)
 
 // ---- the live weapon (see the header) ----
 const CARRIED = new Map(); // (row, grip, hand) -> the carried arm's angles, standing
@@ -589,8 +605,13 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  // (the arena, slice 3: an ARENA_SCENARIOS entry plays in the arena: its
+  // racks by the plan's anchors, both bodies on its heights, the clone's
+  // goals by its way, Nav, as main.js; put back to the old room after)
+  const AR = arena ? arenaPlace() : null;
+  if (AR) Place.use(AR.b);
   // (the bow, slice 4: a bow duel, BOW_SCENARIOS[scenario])
   const BS = bow ? BOW_SCENARIOS[scenario] : null;
   if (BS) { loadout = BS.clone === "bow" ? "sword" : BS.clone; }
@@ -634,6 +655,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     P.pos = [pl.P[0], 0, pl.P[1]]; C.pos = [pl.C[0], 0, pl.C[1]];
     C.yaw = yawFacing(C.pos, P.pos);
   }
+  if (AR) { P.pos = arena.P.slice(); C.pos = arena.C.slice(); C.yaw = yawFacing(C.pos, P.pos); }
+  const cFeet = { pos: C.pos, vy: 0, air: false }, pFeet = { pos: P.pos, vy: 0, air: false }, cRouter = Nav.router(), pRouter = Nav.router();
+  const ast = { tookS: null, meetS: null, meetAt: null, maxY: -Infinity, routedS: 0, jumps: 0, drops: [], airFrom: null, walkFrame: 0 };
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
@@ -723,7 +747,19 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const cVelSeen = [[0, 0]];
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
-    (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario])(P, C, now, dt);
+    if (AR) {
+      // (the arena: the player walks its scripted way over the place, Nav)
+      const pFrom = P.pos.slice();
+      arena.move(P, C, now, dt, (to, v) => {
+        const r = Nav.route(pRouter, AR.nav, P.pos, to, { ...NAV_OPTS(), maxDrop: SAFE_DROP }, now);
+        if (!r.goal) return r;
+        const dx = r.goal[0] - P.pos[0], dz = r.goal[1] - P.pos[2], dd = Math.hypot(dx, dz), m = Math.min(dd, v * dt);
+        if (dd > 1e-6) { P.pos[0] += (dx / dd) * m; P.pos[2] += (dz / dd) * m; }
+        return r;
+      });
+      Nav.stepBody(pFeet, AR.b, pFrom, dt, !!P.jump, NAV_OPTS());
+      P.jump = false;
+    } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario])(P, C, now, dt);
     const ps = pswing(now);
     if (holds.get(`${PLAYER}:1`).weapon !== P.weapon) holds.set(`${PLAYER}:1`, { item: 91, weapon: P.weapon });
     if ((BS && BS.shield) || (TS && TS.shield)) P.guard = 0; // (the bow, slice 4: its shield raised mid all the while)
@@ -733,7 +769,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     // lying-body.mjs. Standing: a 1.8 m body's.)
     const lie = P.down ? placeLying(lying(fall), P.pos, P.yaw) : null;
     const you = {
-      ...(lie || { chest: 1.3, top: 1.8, centre: [P.pos[0], 0.95, P.pos[2]], head: [P.pos[0], 1.65, P.pos[2]] }),
+      // (the arena, slice 3: from where its feet are: 0 in the old room)
+      ...(lie || { chest: P.pos[1] + 1.3, top: P.pos[1] + 1.8, centre: [P.pos[0], P.pos[1] + 0.95, P.pos[2]], head: [P.pos[0], P.pos[1] + 1.65, P.pos[2]] }),
       pos: P.pos.slice(), posture: P.down ? Clone.CRUMPLED : 0, caps: null, id: PLAYER, yaw: P.yaw, swinging: !!ps, swing: Ward.seen(ps, now), radius: Move.BODY_RADIUS,
       look: { guard: P.down ? null : P.guard, opened: now < P.openUntil, ...(P.archer && P.archer.draw !== null ? { drawing: true } : {}), ...(P.thrower && P.thrower.wind !== null ? { winding: true } : {}), recovering: !!ps && Attack.phase(ps, now).stage === "recover", wounds: [], limp: null, eyeGone: null, breath: "easy", ...(suits ? { suit: suits } : {}) },
     };
@@ -771,13 +808,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const youSeen = Math.hypot(senses.vel[0], senses.vel[1]);
     const gctx = {
       guard: paced.guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed,
-      rack: (rackside ? rackList() : []).concat(BS ? floorBows() : []),
+      rack: (rackside || AR ? rackList() : []).concat(BS ? floorBows() : []),
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
       reach: (w, h, g) => { const row = ARMS.weapons[w]; return row ? Bout.reach(row, Attack.style(row, g), rig, g, h) : 0; },
       grips: (w) => Weapons.grips(ARMS, w, CLONE), speed: (SIM_UNBURDENED ? 1 : Move.burden(Weapons.carried(ARMS, holds, CLONE), Weapons.weight(ARMS, "broadsword"), build).step) * (Wind.gasping(wind, now) ? K.walk : RUN), youSpeed: Math.max(Move.C.sv_maxspeed * Move.C.WALK, youSeen || 0),
       you: P.weapon, swinging: !!fc.swing, pending: acts.length > 0, regearMs: K.regearMs,
       // (the bow, slice 4)
       bowHeld: !!Bow.held(holds, ARMS, CLONE), youBow: !!Bow.held(holds, ARMS, PLAYER), bowNear: AK.nearM, bowFar: AK.farM,
+      // (the arena, slice 3: a new clone walks in to its rack first)
+      ...(AR && arena.walkIn ? { walkIn: true } : {}),
     };
     // (the armour stand, slice 2: a new clone dresses at its stand first, Dress, as main.js)
     const prow = ARMS.weapons[P.weapon] || null;
@@ -908,6 +947,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (d.take !== null && d.take !== undefined && d.takeFrom === "rack" && !acts.length) {
       const place = d.take, n = d.takeHand === "left" ? 0 : 1;
       gst.takes++;
+      if (AR && ast.tookS === null) ast.tookS = now / 1000;
       acts.push({ at: now + 300, run: () => {
         const v = rack.get(place); if (!v) return; const old = holds.get(`${CLONE}:${n}`); holds.set(`${CLONE}:${n}`, v); rack.set(place, old || null);
         // (the bow, slice 4: a bow in both hands, ten arrows in its quiver)
@@ -1000,7 +1040,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           const i = Math.min(path.length - 1, Math.round((e / s.active) * (path.length - 1)));
           const rx = P.pos[0] - C.pos[0], rz = P.pos[2] - C.pos[2], y = C.yaw;
           const fwd = -(rx * Math.sin(y) + rz * Math.cos(y)), right = rx * Math.cos(y) - rz * Math.sin(y);
-          const down = (q) => [q[0], q[1] - s.drop, q[2]];
+          // (the arena, slice 3: and by how much higher the player stands than it: 0 in the old room)
+          const down = (q) => [q[0], q[1] - s.drop - (P.pos[1] - C.pos[1]), q[2]];
           // the player's right, in the clone's frame (a body at yaw y has its right at (cos y, −sin y))
           const wr = [Math.cos(P.yaw), -Math.sin(P.yaw)], Rl = [wr[0] * Math.cos(y) - wr[1] * Math.sin(y), wr[0] * Math.sin(y) + wr[1] * Math.cos(y)];
           // (lying: the blade, put in the world, against the lying body's voxels)
@@ -1067,7 +1108,19 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const walk0 = runs ? walkK + (runK - walkK) * strength : Number.isFinite(d.pace) ? Math.min(walkK, d.pace) : walkK;
     const walk1 = wary ? Math.min(walk0, Live.CREEP) : walk0;
     const walk = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
-    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: d.goal, face: d.face, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
+    // (the arena, slice 3: its goal by its way over the place, as main.js's cloneGoal)
+    const cFrom = C.pos.slice();
+    let routed = null;
+    if (AR && d.goal) {
+      const gy = Math.hypot(d.goal[0] - P.pos[0], d.goal[1] - P.pos[2]) < 4 ? P.pos[1] : (Place.groundAt(AR.b, d.goal[0], d.goal[1]) ?? C.pos[1]);
+      // (`losing`: as when it is losing and you are below: any drop, Nav.maxDrop)
+      routed = Nav.route(cRouter, AR.nav, C.pos, [d.goal[0], gy, d.goal[1]], { ...NAV_OPTS(), maxDrop: arena.losing && P.pos[1] < C.pos[1] - 1 ? Infinity : SAFE_DROP }, now);
+      if (routed.routed) ast.routedS += dt;
+      if (routed.jump) ast.jumps++;
+    }
+    const goalNow = routed && routed.goal ? routed.goal : d.goal;
+    const faceNow = routed && routed.routed && Math.hypot(P.pos[0] - C.pos[0], P.pos[2] - C.pos[2]) > 6 ? Math.atan2(C.pos[0] - goalNow[0], C.pos[2] - goalNow[1]) : d.face;
+    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: goalNow, face: faceNow, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
     // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
@@ -1079,6 +1132,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         C.pos[2] = P.pos[2] + uz * least;
         if (C.dash) C.dash = null;
       }
+    }
+    if (AR) {
+      cFeet.pos = C.pos;
+      const wasAir = cFeet.air;
+      Nav.stepBody(cFeet, AR.b, cFrom, dt, !!(routed && routed.jump), NAV_OPTS());
+      if (!wasAir && cFeet.air) ast.airFrom = cFrom[1];
+      if (wasAir && !cFeet.air && ast.airFrom !== null && ast.airFrom - C.pos[1] > Move.C.STEP) ast.drops.push(ast.airFrom - C.pos[1]);
+      ast.maxY = Math.max(ast.maxY, C.pos[1]);
+      if (ast.meetS === null && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 3) { ast.meetS = now / 1000; ast.meetAt = [C.pos[0], C.pos[2]]; }
     }
     if (!C.dash) Wind.dashEnded(wind, now, Wind.DEFAULTS);
     // ---- (the bow, slice 4) the clone's own pace; the scripted archer; the flights; the tally ----
@@ -1236,7 +1298,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   }
   const min = seconds / 60;
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
+  if (AR) Place.use(Place.flat());
   return {
+    arena: AR ? { ...ast, end: C.pos.slice(), you: P.pos.slice(), holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" ") } : null,
     loadout, scenario, seed, seconds,
     blowsPerMin: st.blows / min, landShare: st.blows ? st.landed / Math.max(1, st.landed + st.missed + st.guarded + st.turned) : 0,
     landed: st.landed, missed: st.missed, guarded: st.guarded, turned: st.turned, suit, blows: st.blows,
@@ -1380,6 +1444,81 @@ export function throwTable(seconds = 40, seeds = [1, 2, 3], mode = SIM_THROW, kn
   return out.join("\n");
 }
 
+// ---- (the arena, slice 3) the arena scenarios: each { P, C (starts, m),
+// move(P, C, t, dt, walk) (the player's script; walk(to, v) walks it its
+// way to `to` at v m/s), loadout, walkIn (a new clone's walk-in to its
+// rack first: from its edge only), losing } run by simulate as any, in the
+// arena ----
+const standAt = (P, C, t, dt) => turnTo(P, yawFacing(P.pos, C.pos), dt);
+export const ARENA_SCENARIOS = {
+  // a new clone at its edge, you standing in the keep: it walks in to its rack, then to you
+  walkin: { P: [0, 0, -2], C: [0, 0, 27.5], move: standAt, walkIn: true },
+  // both from the edges; you walk in to the middle of the keep and stand
+  meet: { P: [0, 0, -27.5], C: [0, 0, 27.5], walkIn: true, move: (P, C, t, dt, walk) => { if (Math.hypot(P.pos[0], P.pos[2] + 1) > 0.5) walk([0, 0, -1], WALK_V()); turnTo(P, yawFacing(P.pos, C.pos), dt); } },
+  // you on the upper floor, the clone on the keep's floor: up the stair to you
+  upper: { P: [7, 3, -2], C: [0, 0, 4], move: standAt },
+  // you in the hollow below the upper floor's 4 m face, the clone up there: the way round, no drop past its legs
+  hollow: { P: [11.5, -1, -2], C: [7, 3, -2], move: standAt },
+  // the same, the clone losing (less blood than you by clone.losing_pm): it drops straight down to you
+  hollowlosing: { P: [11.5, -1, -2], C: [7, 3, -2], move: standAt, losing: true },
+};
+export function arenaTable(seconds = 40, seeds = [1, 2, 3]) {
+  const out = ["arena     loadout   took(s) meet(s)  meet at      max y  drops(m, worst) jumps routed%  blows/min land%"];
+  for (const [name, A] of Object.entries(ARENA_SCENARIOS)) {
+    const rs = seeds.map((seed) => simulate({ scenario: "still", seed, seconds, arena: A, loadout: A.loadout || "sword" }));
+    const avg = (f) => { const v = rs.map(f).filter((x) => Number.isFinite(x)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN; };
+    const f = (x, n = 1) => (Number.isFinite(x) ? x.toFixed(n) : "-");
+    const worst = Math.max(0, ...rs.flatMap((r) => r.arena.drops));
+    const at = rs.find((r) => r.arena.meetAt) ? rs.find((r) => r.arena.meetAt).arena.meetAt.map((x) => x.toFixed(1)).join(",") : "-";
+    const land = rs.reduce((a, r) => a + r.landed, 0) / Math.max(1, rs.reduce((a, r) => a + r.landed + r.missed + r.guarded + r.turned, 0));
+    out.push(`${name.padEnd(9)} ${(A.loadout || "sword").padEnd(9)} ${f(avg((r) => r.arena.tookS)).padStart(7)} ${f(avg((r) => r.arena.meetS)).padStart(7)}  ${at.padEnd(12)} ${f(avg((r) => r.arena.maxY), 2).padStart(5)}  ${String(rs.reduce((a, r) => a + r.arena.drops.length, 0)).padStart(5)}, ${worst.toFixed(2).padStart(5)}    ${f(avg((r) => r.arena.jumps), 0).padStart(5)} ${f(100 * avg((r) => r.arena.routedS / seconds), 0).padStart(7)}  ${f(avg((r) => r.blowsPerMin)).padStart(9)} ${(100 * land).toFixed(0).padStart(5)}`);
+    out.push(`    holding at the end: ${[...new Set(rs.map((r) => r.arena.holding))].join(" | ")}`);
+  }
+  return out.join("\n");
+}
+// (the arena, slice 3) its choices of a place, by the rules main.js uses
+// (Nav.highGround with a bow, Nav.nextCover against yours), walked by its
+// way and its step (Nav.route, Nav.stepBody) at its run: no mind, no
+// blows, the place's part of them only. Each: where it ends, how high,
+// whether you see it, how long it took.
+export function arenaSpots() {
+  const AR = arenaPlace(), o = NAV_OPTS(), out = ["arena spots: its choices of a place (Nav), walked by its way at its run"];
+  const walk = (from, choose, seconds, label) => {
+    const s = { pos: from.slice(), vy: 0, air: false }, r = Nav.router();
+    let spot = null, at = -Infinity, hops = 0, exposed = 0, reachedAt = null, maxDrop = 0, airFrom = null;
+    const you = [0, 0, -4];
+    for (let fr = 0; fr < seconds * 60; fr++) {
+      const now = fr * 1000 / 60, dt = 1 / 60, prev = s.pos.slice();
+      if (!spot || (now - at > 1500 && Math.hypot(spot.x - s.pos[0], spot.z - s.pos[2]) < 0.6)) {
+        const next = choose(s.pos, you);
+        if (next && (!spot || next.x !== spot.x || next.z !== spot.z)) { spot = next; hops++; }
+        at = now;
+      }
+      const goal = spot ? [spot.x, spot.y, spot.z] : you;
+      const g = Nav.route(r, AR.nav, s.pos, goal, { ...o, maxDrop: SAFE_DROP }, now);
+      if (g.goal) { const dx = g.goal[0] - s.pos[0], dz = g.goal[1] - s.pos[2], dd = Math.hypot(dx, dz), m = Math.min(dd, RUN * dt); if (dd > 1e-6) { s.pos[0] += (dx / dd) * m; s.pos[2] += (dz / dd) * m; } }
+      const wasAir = s.air;
+      Nav.stepBody(s, AR.b, prev, dt, !!g.jump, o);
+      if (!wasAir && s.air) airFrom = prev[1];
+      if (wasAir && !s.air && airFrom !== null) maxDrop = Math.max(maxDrop, airFrom - s.pos[1]);
+      if (spot && reachedAt === null && Math.hypot(spot.x - s.pos[0], spot.z - s.pos[2]) < 0.6 && Math.abs(spot.y - s.pos[1]) < 0.4) reachedAt = now / 1000;
+      if (!Nav.covered(AR.b, [you[0], you[1] + 1.6, you[2]], s.pos)) exposed += dt;
+    }
+    out.push(`  ${label}: from [${from.join(", ")}] to [${s.pos.map((x) => x.toFixed(1)).join(", ")}], ${hops} place(s), first reached ${reachedAt === null ? "never" : `${reachedAt.toFixed(1)} s`}, seen by you ${exposed.toFixed(1)} s of ${seconds}, worst drop ${maxDrop.toFixed(2)} m`);
+  };
+  walk([0, 0, 8], (me, you) => Nav.highGround(AR.nav, me, you, { maxDrop: SAFE_DROP }), 15, "with a bow, the high ground (you at the keep's south)");
+  walk([-20, 0, 20], (me, you) => Nav.highGround(AR.nav, me, you, { maxDrop: SAFE_DROP }), 20, "with a bow, from the field");
+  walk([0, 0, 24], (me, you) => Nav.nextCover(AR.nav, me, you, { maxDrop: SAFE_DROP }), 20, "against your bow, cover to cover (you at the keep's south)");
+  // its map: built how fast, and its ways found how fast
+  let t = performance.now();
+  Nav.build(AR.b, o);
+  const buildMs = performance.now() - t;
+  t = performance.now();
+  for (let i = 0; i < 20; i++) Nav.find(AR.nav, [0, 0, 27.5], [7, 3, 0], SAFE_DROP);
+  out.push(`  its map: built in ${buildMs.toFixed(0)} ms (grown ${3} ms a frame on the page), a way across the field and up the stair ${((performance.now() - t) / 20).toFixed(1)} ms`);
+  return out.join("\n");
+}
+
 if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_THROWER === "0" ? { thrower: 0 } : {};
@@ -1396,4 +1535,10 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
   const build = process.argv[5] ? BUILDS[process.argv[5]] : null, loadouts = process.argv[6] ? process.argv[6].split(",") : undefined;
   const playerBuild = process.argv[7] ? BUILDS[process.argv[7]] : null;
   console.log(print(table(seconds, seeds, only, loadouts, {}, build, playerBuild), true));
+  // (the arena, slice 3: and the arena's scenarios, after the old room's)
+  if (!only && !build && !loadouts) {
+    console.log("");
+    console.log(arenaTable(seconds, seeds));
+    console.log(arenaSpots());
+  }
 }
