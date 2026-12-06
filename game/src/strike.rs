@@ -2202,7 +2202,8 @@ pub fn apply_landing(
         attacker: body,
         weapon: FALL.into(),
         attack: FALL.into(),
-        variant: "blunt".into(),
+        // (hazards, slice 1: a spike's point leads, a thrust)
+        variant: if crate::force::is_thrust(&ground.weapon, "") { "point" } else { "blunt" }.into(),
         speed_mm_s: 0,
         charge_pm: 0,
         span_ms: span_ms.clamp(1, MAX_SPAN_MS),

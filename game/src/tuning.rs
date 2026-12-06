@@ -38,6 +38,9 @@ pub const KNOBS: &[Knob] = &[
     knob("move.BOOST_EXIT", 6000, 0, 100000),
     knob("move.BOOST_COOLDOWN", 0, 0, 30000000),
     knob("move.TAP_MS", 250000, 50000, 1000000),
+    // (hazards, slice 1) how well feet hold on ice, per mille of their hold
+    // on anything else: the friction and the push of the stride on it
+    knob("move.ICE_GRIP", 150, 0, 1000),
     knob("cam.fov_deg", 90000, 40000, 130000),
     knob("cam.third_back", 3000, 500, 10000),
     knob("cam.third_up", 600, -1000, 5000),
@@ -594,6 +597,13 @@ pub const KNOBS: &[Knob] = &[
     // the weapon, not the block)
     knob("matter.blow_pm", 100000, 0, 1000000),
     knob("matter.reach_mm", 3000000, 0, 10000000),
+    // (hazards, slice 1: spikes, `fall.rs`) how much of the legs' give is
+    // left on points (per mille: a foot cannot spread onto them); a
+    // point's contact area, as a weapon zone's; the most points a landing
+    // is divided over (the body rests on a few)
+    knob("spikes.give_pm", 250000, 0, 1000000),
+    knob("spikes.area", 45000, 1000, 10000000),
+    knob("spikes.most", 4000, 1000, 64000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -698,7 +708,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 289);
+        assert_eq!(KNOBS.len(), 293);
     }
 
     #[test]
@@ -982,7 +992,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 289);
+        assert_eq!(effective(&db).unwrap().len(), 293);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1001,7 +1011,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 289);
+        assert_eq!(all.len(), 293);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1066,7 +1076,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 289);
+        assert_eq!(all.len(), 293);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
