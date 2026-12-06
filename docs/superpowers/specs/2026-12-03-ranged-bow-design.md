@@ -320,6 +320,46 @@ draw, the flight or the hit; it only shows them.
 Not in 1b: the bow's own limbs bending (the stave stays straight), and an
 arrow seen passing out of a body it went through (slice 3).
 
+## 14. Slice 3: lodged
+
+**Status:** approved by the owner 2026-12-05 ("I approve").
+
+The rules are the first design's section 7 (`2026-11-15-projectile-weapons-
+design.md`), the owner's own: an arrow in a body stays, plugs, hinders, can
+be pulled, and is torn by a blow across its shaft. Slice 1 already keeps it
+in the part and takes it along when the part comes off. This slice adds the
+rest.
+
+- **Plugs.** While it is in, the wound it made bleeds one level lower (as
+  one bandage roll would), and that wound cannot be wrapped.
+- **Hinders** (the first design's knobs): in a thigh or shin, a limp at
+  `lodged.leg_pm` 600 of walking pace with no run or dash, and half that
+  again with both legs hindered; in an upper arm or forearm, that hand's
+  blows start at `lodged.arm_pm` 600 of their force, its guard holds less,
+  and it cannot draw a bow; in a hand, it cannot grasp; torso, hips, neck
+  and head have no hindrance of their own.
+- **(owner)** **Pulling is E**: "E works I think, it's like a general
+  purpose "use" button". Held for `lodged.pull_ms` (1500) with a working
+  hand that can reach the part (the bleeding design's reach rule: not a hand
+  on the same arm), at the same costs as wrapping: no attack or block, a
+  slow walk, and a blow interrupts. Done: the hindrance ends, the wound
+  bleeds at its full level, and the arrow goes to the quiver if one is worn,
+  else it is dropped.
+  - **(call)** Which E: plain E held (no click) pulls an arrow in your own
+    body first; with none in you it fetches a lying arrow as now. E + a
+    click still takes from the racks and the stands, so nothing there
+    changes.
+  - **(call)** Which arrow: the one that hinders most (a hand, then a leg,
+    then an arm), then the one with the worst wound. One arrow a hold.
+- **Torn.** A blow whose path crosses a lodged shaft raises its wound's
+  bleed by one level (to grave at most) and snaps the arrow. The head stays
+  in: it still plugs and hinders, can still be pulled, and is not shot
+  again. The broken shaft falls as a loose piece.
+- **From the fallen.** Plain E held beside a fallen body pulls its arrows,
+  one a hold, as it takes a bandage roll.
+- **(call)** The clone does not pull its own arrows until slice 4, but it is
+  plugged, hindered and torn by the same rules from now on.
+
 ## What was built: slice 1
 
 Plan: `docs/superpowers/plans/2026-12-03-bow-1-the-bow.md`. Built whole:
