@@ -1902,9 +1902,11 @@ mod tests {
     /// slice 1 (`place_changes`, the 64 m room). Format 66: the arena,
     /// slices 4-5 (`BlockState`, the posts and beams in shorter blocks).
     /// Format 67: hazards, slice 1 (the place grows: a plan change).
+    /// Format 68: hazards, slice 2 (the `water`, `sluice` and `drowning`
+    /// tables; the plan's `fill` lines).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 67);
+        assert_eq!(FORMAT_VERSION, 68);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
