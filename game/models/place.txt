@@ -1,0 +1,185 @@
+# The arena's plan (project 10, slice 1): the ruin in the field, as data.
+# The server reads it (game/src/place.rs, include_str!) and sends it to the
+# page in the `place` frame; the page builds the same blocks from it
+# (game/client/place.js); the duel simulator and the tests read it from
+# here. Both builders follow the same integer rules, and both test suites
+# pin the same digest of what they build: a change here is a plan change,
+# and a plan change is a format bump (game/src/schema.rs FORMAT_VERSION).
+#
+# Units: millimetres; x right, y up, z toward the clone's edge. The player
+# starts at the −z edge, the clone at the +z edge.
+#
+# Lines (words split by spaces; `#` starts a comment):
+#   plan <version>
+#   field <x0> <y0> <z0> <x1> <y1> <z1>
+#       where bodies may be and things may fly: the inside of the walls
+#   material <name> <class> <pattern> <r> <g> <b> <vary> <density>
+#       class: earth | stone | timber (how a point meets it); pattern: how
+#       it is drawn (grass, earth, flag, cobble, ashlar, rock, grain); the
+#       colour (0..255), how far each block's shade varies (per cent), and
+#       kg per cubic metre
+#   ground <cell> <bottom> <lattice> <amp> <seed> <material> <material2> <patch> <share2>
+#       the field's earth: a column per `cell` square over the field, from
+#       `bottom` up to its height: a value noise of ±`amp` on a `lattice`
+#       grid, then the flats and dips below, rounded down to 25 mm; the top
+#       material is `material2` where a second noise on a `patch` grid
+#       falls in its lowest `share2` per mille
+#   flat <x0> <z0> <x1> <z1> <y> <blend>
+#       the ground held at `y` inside, the noise blended back over `blend`
+#   dip <x0> <z0> <x1> <z1> <depth> <blend>
+#       the ground lowered by `depth` inside, rising back over `blend`
+#   box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>
+#       a box tiled with blocks of bx × by × bz from its low corner, the
+#       last of each row cut to fit; bond 1: every other course shifted
+#       half a block along the box's longer side (a wall's courses); bond
+#       2: every other row along z shifted half a block along x (a floor's
+#       flags); cut 1: no earth under it (it stands in the ground)
+#   stair <name> <material> <x0> <y0> <z0> <x1> <z1> <dir> <steps> <rise> <thick> <bx> <by> <bz> <cut>
+#       `steps` equal steps over the footprint, climbing along dir (px, nx,
+#       pz, nz); step i's top at y0 + rise × (i + 1), solid down to y0
+#       (thick 0) or a tread `thick` deep; each step tiled as a box
+#   anchor <name> <x> <y> <z> <yaw_mrad>
+#       a named place: the starts, the racks' wall, the stands' wall
+plan 1
+field -32000 -1500 -32000 32000 12000 32000
+
+material grass  earth  grass  84 118 56    18 1300
+material earth  earth  earth  116 92 62    14 1600
+material flag   stone  flag   134 129 120  10 2500
+material cobble stone  cobble 122 117 109  16 2400
+material ashlar stone  ashlar 152 144 130  9  2500
+material rock   stone  rock   110 106 100  14 2700
+material timber timber grain  102 72 46    12 600
+material plank  timber grain  138 102 64   14 600
+
+ground 250 -1500 4000 150 7 grass earth 3000 280
+# the keep stands on level ground, its floor flags 100 mm deep on it
+flat -10000 -10000 10000 10000 -100 4000
+# a hollow below the upper floor's outer face: the 4 m drop
+dip 10000 -6000 13000 1000 1000 2000
+
+# ---- the field's walls, 6 m: nothing thrown leaves ----
+box wall-s ashlar -33000 -600 -33000 33000 6000 -32000 1000 500 1000 1 0
+box wall-n ashlar -33000 -600 32000 33000 6000 33000 1000 500 1000 1 0
+box wall-w ashlar -33000 -600 -32000 -32000 6000 32000 1000 500 1000 1 0
+box wall-e ashlar 32000 -600 -32000 33000 6000 32000 1000 500 1000 1 0
+
+# ---- the keep: 20 × 20 m at the middle ----
+# its ground floor: flags on the level ground
+box floor flag -9400 -100 -9400 9400 0 9400 500 100 500 2 1
+
+# its outer walls, cobble, 600 deep, broken: 2 to 4 m, with gaps.
+# The south wall (the player's side): the player's rack on its inner face
+# (x −3.7 .. 7.9), a breach at x −8 .. −6, a low broken stretch at the east end.
+box keep-s1 cobble -10000 -600 -10000 -8000 2400 -9400 300 200 300 1 1
+box keep-s2 cobble -6000 -600 -10000 -4000 3200 -9400 300 200 300 1 1
+box keep-s3 cobble -4000 -600 -10000 1000 3000 -9400 300 200 300 1 1
+box keep-s4 cobble 1000 -600 -10000 4600 3400 -9400 300 200 300 1 1
+box keep-s5 cobble 4600 -600 -10000 8400 2800 -9400 300 200 300 1 1
+box keep-s6 cobble 8400 -600 -10000 10000 800 -9400 300 200 300 1 1
+# The north wall (the clone's side): its rack on the inner face (x −7.9 ..
+# 3.7), a breach at x 6 .. 8, a low stretch at the west end.
+box keep-n1 cobble -10000 -600 9400 -8400 800 10000 300 200 300 1 1
+box keep-n2 cobble -8400 -600 9400 -4600 2800 10000 300 200 300 1 1
+box keep-n3 cobble -4600 -600 9400 -1000 3400 10000 300 200 300 1 1
+box keep-n4 cobble -1000 -600 9400 4000 3000 10000 300 200 300 1 1
+box keep-n5 cobble 4000 -600 9400 6000 3200 10000 300 200 300 1 1
+box keep-n6 cobble 8000 -600 9400 10000 2400 10000 300 200 300 1 1
+# The west wall: the player's stand on its inner face (z −9.1 .. −6.1),
+# the wooden stair against it, the gallery's back above.
+box keep-w1 cobble -10000 -600 -9400 -9400 2600 -6000 300 200 300 1 1
+box keep-w2 cobble -10000 -600 -6000 -9400 3400 -1500 300 200 300 1 1
+box keep-w3 cobble -10000 -600 -1500 -9400 3800 7400 300 200 300 1 1
+box keep-w4 cobble -10000 -600 7400 -9400 2200 9400 300 200 300 1 1
+# The east wall: the upper floor's face is the wall from z −7 to 3; a
+# breach at z 3 .. 4.4; the clone's stand on its inner face (z 6.1 .. 9.1).
+box keep-e1 cobble 9400 -1500 -9400 10000 2800 -7000 300 200 300 1 1
+box keep-e2 cobble 9400 -1500 4400 10000 3400 9400 300 200 300 1 1
+
+# The upper floor, 3 m up: a block of masonry on the east side; its outer
+# face drops 4 m into the hollow, its others 3 m to the floor.
+box upper ashlar 5000 0 -7000 9400 3000 3000 1000 500 1000 1 0
+box upper-face ashlar 9400 -1500 -7000 10000 3000 3000 600 500 1000 1 1
+# broken stubs on it: cover, and gaps to jump from
+box upper-stub1 cobble 9400 3000 -5000 10000 4000 -4000 300 200 300 1 0
+box upper-stub2 cobble 9400 3000 -500 10000 3800 500 300 200 300 1 0
+box upper-stub3 cobble 5000 3000 -7000 6000 3600 -6400 300 200 300 1 0
+# its stone stair, climbing east to its west edge
+stair upper-stair ashlar 500 0 -6500 5000 -5000 px 15 200 0 300 200 1500 0
+
+# The raised platform, 1 m up, at the north side: jumped onto, or the ramp
+# from the west.
+box platform ashlar -3000 0 5200 3000 1000 7400 1000 500 1100 1 0
+stair platform-ramp ashlar -7000 0 5600 -3000 7000 px 20 50 0 200 1000 1400 0
+
+# The timber gallery, 3 m up on posts along the west wall: a deck of
+# planks on beams, a rail, a wooden stair up from the south.
+box gallery-post-i1 timber -7600 0 -1500 -7400 2700 -1300 200 2700 200 0 0
+box gallery-post-i2 timber -7600 0 1500 -7400 2700 1700 200 2700 200 0 0
+box gallery-post-i3 timber -7600 0 4500 -7400 2700 4700 200 2700 200 0 0
+box gallery-post-i4 timber -7600 0 7200 -7400 2700 7400 200 2700 200 0 0
+box gallery-post-o1 timber -9400 0 -1500 -9200 2700 -1300 200 2700 200 0 0
+box gallery-post-o2 timber -9400 0 1500 -9200 2700 1700 200 2700 200 0 0
+box gallery-post-o3 timber -9400 0 4500 -9200 2700 4700 200 2700 200 0 0
+box gallery-post-o4 timber -9400 0 7200 -9200 2700 7400 200 2700 200 0 0
+box gallery-beam-i timber -7600 2700 -1500 -7400 2940 7400 200 240 3000 0 0
+box gallery-beam-o timber -9400 2700 -1500 -9200 2940 7400 200 240 3000 0 0
+box gallery-deck plank -9400 2940 -1500 -7400 3000 7400 2000 60 250 0 0
+# the rail: posts and a top rail along the inner edge (open where the
+# bridge leaves), the north end and the south end east of the stair
+box gallery-rail-post1 timber -7500 3000 -1500 -7400 3900 -1400 100 900 100 0 0
+box gallery-rail-post2 timber -7500 3000 0 -7400 3900 100 100 900 100 0 0
+box gallery-rail-post3 timber -7500 3000 1500 -7400 3900 1600 100 900 100 0 0
+box gallery-rail-post4 timber -7500 3000 2800 -7400 3900 2900 100 900 100 0 0
+box gallery-rail-post5 timber -7500 3000 4500 -7400 3900 4600 100 900 100 0 0
+box gallery-rail-post6 timber -7500 3000 6000 -7400 3900 6100 100 900 100 0 0
+box gallery-rail-post7 timber -7500 3000 7300 -7400 3900 7400 100 900 100 0 0
+box gallery-rail-1 timber -7500 3900 -1500 -7400 4000 1600 100 100 2000 0 0
+box gallery-rail-2 timber -7500 3900 2800 -7400 4000 7400 100 100 2000 0 0
+box gallery-rail-north timber -9400 3900 7300 -7500 4000 7400 2000 100 100 0 0
+box gallery-rail-south timber -8200 3900 -1500 -7500 4000 -1400 2000 100 100 0 0
+box gallery-rail-north-post timber -9400 3000 7300 -9300 3900 7400 100 900 100 0 0
+box gallery-rail-south-post timber -8200 3000 -1500 -8100 3900 -1400 100 900 100 0 0
+stair gallery-stair plank -9400 0 -6000 -8200 -1500 pz 15 200 60 1200 60 300 0
+box gallery-stair-post1 timber -8400 0 -2000 -8200 2700 -1800 200 2700 200 0 0
+box gallery-stair-post2 timber -9400 0 -4000 -9200 1400 -3800 200 1400 200 0 0
+box gallery-stair-post3 timber -8400 0 -4000 -8200 1400 -3800 200 1400 200 0 0
+
+# The plank bridge from the gallery to the upper floor, 3 m up, on two
+# pairs of posts; no rail.
+box bridge-post1 timber -2600 0 1600 -2400 2700 1800 200 2700 200 0 0
+box bridge-post2 timber -2600 0 2600 -2400 2700 2800 200 2700 200 0 0
+box bridge-post3 timber 1400 0 1600 1600 2700 1800 200 2700 200 0 0
+box bridge-post4 timber 1400 0 2600 1600 2700 2800 200 2700 200 0 0
+box bridge-beam1 timber -7400 2700 1600 5000 2940 1800 3000 240 200 0 0
+box bridge-beam2 timber -7400 2700 2600 5000 2940 2800 3000 240 200 0 0
+box bridge-deck plank -7400 2940 1600 5000 3000 2800 250 60 1200 0 0
+
+# ---- lone pieces in the field ----
+# a boulder
+box boulder-1 rock -16000 -400 -15000 -13600 800 -13000 400 400 400 0 1
+box boulder-2 rock -15600 800 -14800 -13800 1500 -13200 400 350 400 0 0
+box boulder-3 rock -15200 1500 -14600 -14000 2000 -13600 400 250 400 0 0
+# a broken cart: its bed fallen at one end, a wheel off and lying
+box cart-bed-1 plank 14000 700 12300 15600 800 13700 200 100 1400 0 0
+box cart-bed-2 plank 15600 300 12300 17000 400 13700 200 100 1400 0 0
+box cart-wheel-1 timber 14600 0 12100 15400 800 12200 800 800 100 0 0
+box cart-wheel-2 timber 14600 0 13800 15400 800 13900 800 800 100 0 0
+box cart-axle timber 14900 0 12200 15100 700 13800 200 700 1600 0 0
+box cart-shaft-1 timber 17000 0 12500 19000 200 12600 2000 200 100 0 0
+box cart-shaft-2 timber 17000 0 13400 19000 200 13500 2000 200 100 0 0
+box cart-wheel-3 timber 18200 0 10200 19000 100 11000 800 100 800 0 0
+# a fallen column: its stump, and its drums along the ground
+box column-stump ashlar -16200 -600 15500 -15200 1400 16500 1000 500 1000 1 1
+box column-drums ashlar -15000 0 15600 -9600 800 16400 900 800 800 0 0
+box column-capital ashlar -9400 0 15400 -8200 600 16600 1200 600 1200 0 0
+
+# ---- named places ----
+# the starts: you at the −z edge facing +z, the clone at the +z edge
+anchor player 0 0 -27500 3142
+anchor clone 0 0 27500 0
+# the player's rack on the keep's south wall's inner face (the clone's
+# through the middle, on the north); the player's stand on the west wall,
+# centred at z (the clone's through the middle, on the east)
+anchor rack 0 0 -9400 0
+anchor stand -9400 0 -7600 0

@@ -1,0 +1,691 @@
+//! The arena (project 10, slice 1): the place as a plan of blocks.
+//!
+//! The plan is data, `game/models/place.txt` (its header says the lines):
+//! the field's earth, the keep and the pieces in the field, each a box (or
+//! a stair's steps) tiled with blocks of one material. This module reads
+//! it and builds the blocks; the page builds the same blocks from the same
+//! text (`game/client/place.js`), which the server sends it in the `place`
+//! frame ([`frame`]), so the two share one source. Both follow the same
+//! integer rules and both test suites pin the same [`Built::digest`].
+//!
+//! Stored as the plan plus changes: the plan is built the same every time;
+//! what a fight changes of it is kept by block number in the
+//! `place_changes` table (no change is made in this slice). A plan change is
+//! a format bump.
+//!
+//! The server is the authority for damage, and knows the heights: a body's
+//! reported place is held to what the place allows ([`hold`]): inside the
+//! field, not in a block, not under the ground, and not risen faster than
+//! a body climbs. Arrows and thrown things land on the surfaces
+//! ([`ground_at`]) and inside the field ([`in_room`]).
+
+use std::sync::OnceLock;
+
+/// Where the plan lives, for messages.
+pub const PLAN_FILE: &str = "game/models/place.txt";
+const PLAN: &str = include_str!("../models/place.txt");
+
+/// mm: ground heights are rounded down to this.
+pub const Q: i32 = 25;
+/// mm: the index's columns.
+const COL: i32 = 1000;
+/// mm: a body's hull, each side of its centre (Move's 0.8 m hull).
+pub const HULL_MM: i32 = 400;
+/// mm: a body standing this far into a block's top is held up onto it
+/// (a step taken between two reports); deeper, it is held out sideways.
+pub const STEP_MM: i32 = 500;
+/// The block a [`Built::digest`] is pinned at (the page's test pins the same).
+pub const DIGEST: u32 = 698_065_344;
+
+/// A material row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Material {
+    pub name: String,
+    /// earth, stone or timber.
+    pub class: String,
+    pub pattern: String,
+    pub rgb: [i32; 3],
+    pub vary: i32,
+    pub density: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ground {
+    pub cell: i32,
+    pub bottom: i32,
+    pub lattice: i32,
+    pub amp: i32,
+    pub seed: i32,
+    pub material: u8,
+    pub material2: u8,
+    pub patch: i32,
+    pub share2: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Box { bond: i32 },
+    Stair { dir: (usize, i32), steps: i32, rise: i32, thick: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub name: String,
+    pub material: u8,
+    /// x0 y0 z0 x1 y1 z1 (a stair's: its footprint, y0 to its top step).
+    pub b: [i32; 6],
+    pub block: [i32; 3],
+    pub shape: Shape,
+    pub cut: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Plan {
+    pub version: i32,
+    pub field: [i32; 6],
+    pub materials: Vec<Material>,
+    pub ground: Option<Ground>,
+    pub flats: Vec<[i32; 6]>,
+    pub dips: Vec<[i32; 6]>,
+    pub parts: Vec<Part>,
+    pub anchors: Vec<(String, [i32; 4])>,
+}
+
+/// One block: x0 y0 z0 x1 y1 z1 (mm) and its material.
+pub type Block = [i32; 7];
+
+/// The plan built.
+pub struct Built {
+    pub plan: Plan,
+    pub blocks: Vec<Block>,
+    pub ground_count: usize,
+    pub digest: u32,
+    /// Each part block's box (a part's, or a stair's step), after the ground's.
+    owner: Vec<[i32; 6]>,
+    cols: Cols,
+    /// The ground: heights by cell (None where a part stands in it).
+    pub heights: Vec<Option<i32>>,
+    gw: i32,
+    gd: i32,
+}
+
+struct Cols {
+    x0: i32,
+    z0: i32,
+    w: i32,
+    d: i32,
+    start: Vec<u32>,
+    ids: Vec<u32>,
+}
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    a.div_euclid(b)
+}
+
+/// Whether `p` is in block `b`: x and z from its low face up to (not on)
+/// its high one, y strictly between its bottom and top.
+fn within(b: &Block, p: [i32; 3]) -> bool {
+    p[0] >= b[0] && p[0] < b[3] && p[2] >= b[2] && p[2] < b[5] && p[1] > b[1] && p[1] < b[4]
+}
+
+/// The plan's hash: the same as place.js's.
+pub fn hash(i: i32, j: i32, seed: i32) -> u32 {
+    let mut h = seed as u32;
+    h ^= (i as u32).wrapping_mul(0x9e37_79b1);
+    h = (h ^ (h >> 16)).wrapping_mul(0x85eb_ca6b);
+    h ^= (j as u32).wrapping_mul(0xc2b2_ae35);
+    h = (h ^ (h >> 13)).wrapping_mul(0x27d4_eb2f);
+    h ^= h >> 16;
+    h
+}
+
+/// Value noise of ±`amp` on a `lattice` grid from (x0, z0), at (x, z), mm.
+pub fn noise(x: i32, z: i32, x0: i32, z0: i32, lattice: i32, amp: i32, seed: i32) -> i32 {
+    let l = i64::from(lattice);
+    let (gx, gz) = (floor_div(i64::from(x - x0), l), floor_div(i64::from(z - z0), l));
+    let (rx, rz) = (i64::from(x - x0) - gx * l, i64::from(z - z0) - gz * l);
+    let span = 2 * u32::try_from(amp).unwrap_or(0) + 1;
+    let v = |i: i64, j: i64| i64::from(hash(i as i32, j as i32, seed) % span) - i64::from(amp);
+    let num = v(gx, gz) * (l - rx) * (l - rz) + v(gx + 1, gz) * rx * (l - rz) + v(gx, gz + 1) * (l - rx) * rz + v(gx + 1, gz + 1) * rx * rz;
+    floor_div(num, l * l) as i32
+}
+
+/// [lo, hi) cut into blocks of `size` from lo; `shift`: the first is half.
+fn tile(lo: i32, hi: i32, size: i32, shift: bool) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut p = lo;
+    let mut next = lo + if shift { size / 2 } else { size };
+    while p < hi {
+        let q = next.min(hi);
+        if q > p {
+            out.push((p, q));
+        }
+        p = q;
+        next = p + size;
+    }
+    out
+}
+
+/// Read a plan (see the file's header).
+pub fn parse(text: &str) -> Result<Plan, String> {
+    let mut plan = Plan::default();
+    let mut have = (false, false);
+    for (n, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let bad = |why: &str| format!("place line {}: {why}", n + 1);
+        let ints = |from: usize, k: usize| -> Result<Vec<i32>, String> {
+            let out: Vec<i32> = w.iter().skip(from).take(k).filter_map(|v| v.parse().ok()).collect();
+            if out.len() == k { Ok(out) } else { Err(bad(&format!("{} wants {k} integers from word {}", w[0], from + 1))) }
+        };
+        let materials = &plan.materials;
+        let mat = |name: &str| -> Result<u8, String> {
+            materials.iter().position(|m| m.name == name).map(|i| i as u8).ok_or_else(|| bad(&format!("no material {name}")))
+        };
+        match w[0] {
+            "plan" => plan.version = ints(1, 1)?[0],
+            "field" => {
+                plan.field = ints(1, 6)?.try_into().unwrap();
+                have.0 = true;
+            }
+            "material" => {
+                if w.len() != 9 {
+                    return Err(bad("material <name> <class> <pattern> <r> <g> <b> <vary> <density>"));
+                }
+                if !["earth", "stone", "timber"].contains(&w[2]) {
+                    return Err(bad(&format!("class {}", w[2])));
+                }
+                let v = ints(4, 5)?;
+                plan.materials.push(Material {
+                    name: w[1].into(),
+                    class: w[2].into(),
+                    pattern: w[3].into(),
+                    rgb: [v[0], v[1], v[2]],
+                    vary: v[3],
+                    density: v[4],
+                });
+            }
+            "ground" => {
+                if w.len() != 10 {
+                    return Err(bad("ground <cell> <bottom> <lattice> <amp> <seed> <material> <material2> <patch> <share2>"));
+                }
+                let v = ints(1, 5)?;
+                let p = ints(8, 2)?;
+                plan.ground = Some(Ground {
+                    cell: v[0],
+                    bottom: v[1],
+                    lattice: v[2],
+                    amp: v[3],
+                    seed: v[4],
+                    material: mat(w[6])?,
+                    material2: mat(w[7])?,
+                    patch: p[0],
+                    share2: p[1],
+                });
+                have.1 = true;
+            }
+            "flat" => plan.flats.push(ints(1, 6)?.try_into().unwrap()),
+            "dip" => plan.dips.push(ints(1, 6)?.try_into().unwrap()),
+            "box" => {
+                if w.len() != 14 {
+                    return Err(bad("box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>"));
+                }
+                let v = ints(3, 11)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2] && v[6] > 0 && v[7] > 0 && v[8] > 0) {
+                    return Err(bad("an empty box or block"));
+                }
+                plan.parts.push(Part {
+                    name: w[1].into(),
+                    material: mat(w[2])?,
+                    b: [v[0], v[1], v[2], v[3], v[4], v[5]],
+                    block: [v[6], v[7], v[8]],
+                    shape: Shape::Box { bond: v[9] },
+                    cut: v[10] != 0,
+                });
+            }
+            "stair" => {
+                if w.len() != 16 {
+                    return Err(bad("stair <name> <material> <x0> <y0> <z0> <x1> <z1> <dir> <steps> <rise> <thick> <bx> <by> <bz> <cut>"));
+                }
+                let v = ints(3, 5)?;
+                let dir = match w[8] {
+                    "px" => (0, 1),
+                    "nx" => (0, -1),
+                    "pz" => (2, 1),
+                    "nz" => (2, -1),
+                    d => return Err(bad(&format!("direction {d}"))),
+                };
+                let s = ints(9, 7)?;
+                let span = if dir.0 == 0 { v[3] - v[0] } else { v[4] - v[2] };
+                if !(s[0] > 0 && span % s[0] == 0 && s[1] > 0 && v[3] > v[0] && v[4] > v[2]) {
+                    return Err(bad("the steps must divide the footprint"));
+                }
+                plan.parts.push(Part {
+                    name: w[1].into(),
+                    material: mat(w[2])?,
+                    b: [v[0], v[1], v[2], v[3], v[1] + s[0] * s[1], v[4]],
+                    block: [s[3], s[4], s[5]],
+                    shape: Shape::Stair { dir, steps: s[0], rise: s[1], thick: s[2] },
+                    cut: s[6] != 0,
+                });
+            }
+            "anchor" => plan.anchors.push((w.get(1).copied().unwrap_or("").into(), ints(2, 4)?.try_into().unwrap())),
+            other => return Err(bad(&format!("unknown line {other}"))),
+        }
+    }
+    if !(have.0 && have.1) || plan.materials.is_empty() {
+        return Err("a plan needs plan, field, material and ground lines".into());
+    }
+    Ok(plan)
+}
+
+/// A part's boxes: a box itself, a stair's steps.
+pub fn boxes_of(part: &Part) -> Vec<[i32; 6]> {
+    let [x0, y0, z0, x1, _, z1] = part.b;
+    match part.shape {
+        Shape::Box { .. } => vec![part.b],
+        Shape::Stair { dir: (axis, sign), steps, rise, thick } => {
+            let (lo, hi) = if axis == 0 { (x0, x1) } else { (z0, z1) };
+            let len = (hi - lo) / steps;
+            (0..steps)
+                .map(|i| {
+                    let a = if sign > 0 { lo + i * len } else { hi - (i + 1) * len };
+                    let top = y0 + rise * (i + 1);
+                    let bottom = if thick > 0 { y0.max(top - thick) } else { y0 };
+                    if axis == 0 { [a, bottom, z0, a + len, top, z1] } else { [x0, bottom, a, x1, top, a + len] }
+                })
+                .collect()
+        }
+    }
+}
+
+/// Build a plan's blocks (the same blocks, in the same order, as
+/// place.js's `build`).
+pub fn build(plan: Plan) -> Result<Built, String> {
+    let [fx0, _, fz0, fx1, _, fz1] = plan.field;
+    let g = plan.ground.clone().ok_or("no ground")?;
+    let cell = g.cell;
+    if (fx1 - fx0) % cell != 0 || (fz1 - fz0) % cell != 0 {
+        return Err("the field must be whole ground cells".into());
+    }
+    let (gw, gd) = ((fx1 - fx0) / cell, (fz1 - fz0) / cell);
+    let cuts: Vec<[i32; 6]> = plan.parts.iter().filter(|p| p.cut).map(|p| p.b).collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut heights = vec![None; (gw * gd) as usize];
+    for j in 0..gd {
+        for i in 0..gw {
+            let (cx, cz) = (fx0 + i * cell + cell / 2, fz0 + j * cell + cell / 2);
+            if cuts.iter().any(|b| cx >= b[0] && cx < b[3] && cz >= b[2] && cz < b[5]) {
+                continue;
+            }
+            let mut h = i64::from(noise(cx, cz, fx0, fz0, g.lattice, g.amp, g.seed));
+            let dist = |f: &[i32; 6]| -> i64 {
+                let dx = (f[0] - cx).max(0).max(cx - f[2]);
+                let dz = (f[1] - cz).max(0).max(cz - f[3]);
+                i64::from(dx.max(dz))
+            };
+            for f in &plan.flats {
+                let (y, blend) = (i64::from(f[4]), i64::from(f[5]));
+                let t = dist(f).min(blend);
+                h = floor_div(y * (blend - t) + h * t, blend);
+            }
+            for f in &plan.dips {
+                let (depth, blend) = (i64::from(f[4]), i64::from(f[5]));
+                let t = dist(f).min(blend);
+                h -= floor_div(depth * (blend - t), blend);
+            }
+            let h = (floor_div(h, i64::from(Q)) * i64::from(Q)) as i32;
+            let patch = noise(cx, cz, fx0, fz0, g.patch, 1000, g.seed + 1) + 1000 < 2 * g.share2;
+            heights[(j * gw + i) as usize] = Some(h);
+            let m = if patch { g.material2 } else { g.material };
+            blocks.push([cx - cell / 2, g.bottom, cz - cell / 2, cx + cell / 2, h, cz + cell / 2, i32::from(m)]);
+        }
+    }
+    let ground_count = blocks.len();
+    let mut owner = Vec::new();
+    for part in &plan.parts {
+        let [bx, by, bz] = part.block;
+        for [x0, y0, z0, x1, y1, z1] in boxes_of(part) {
+            let long_x = x1 - x0 >= z1 - z0;
+            let bond = match part.shape {
+                Shape::Box { bond } => bond,
+                Shape::Stair { .. } => 0,
+            };
+            for (k, (ya, yb)) in tile(y0, y1, by, false).into_iter().enumerate() {
+                let shift_course = bond == 1 && k % 2 == 1;
+                for (jz, (za, zb)) in tile(z0, z1, bz, shift_course && !long_x).into_iter().enumerate() {
+                    let shift_x = (shift_course && long_x) || (bond == 2 && jz % 2 == 1);
+                    for (xa, xb) in tile(x0, x1, bx, shift_x) {
+                        blocks.push([xa, ya, za, xb, yb, zb, i32::from(part.material)]);
+                        owner.push([x0, y0, z0, x1, y1, z1]);
+                    }
+                }
+            }
+        }
+    }
+    let mut digest: u32 = 2_166_136_261;
+    for b in &blocks {
+        for v in b {
+            digest = (digest ^ (*v as u32)).wrapping_mul(16_777_619);
+        }
+    }
+    // the parts' blocks by 1 m column
+    let parts = &blocks[ground_count..];
+    let x0 = parts.iter().map(|b| b[0]).min().unwrap_or(fx0).min(fx0);
+    let z0 = parts.iter().map(|b| b[2]).min().unwrap_or(fz0).min(fz0);
+    let x1 = parts.iter().map(|b| b[3]).max().unwrap_or(fx1).max(fx1);
+    let z1 = parts.iter().map(|b| b[5]).max().unwrap_or(fz1).max(fz1);
+    let (cx0, cz0) = (x0.div_euclid(COL), z0.div_euclid(COL));
+    let (cw, cd) = ((x1 - 1).div_euclid(COL) - cx0 + 1, (z1 - 1).div_euclid(COL) - cz0 + 1);
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); (cw * cd) as usize];
+    for (k, b) in parts.iter().enumerate() {
+        for c in b[2].div_euclid(COL) - cz0..=(b[5] - 1).div_euclid(COL) - cz0 {
+            for a in b[0].div_euclid(COL) - cx0..=(b[3] - 1).div_euclid(COL) - cx0 {
+                lists[(c * cw + a) as usize].push((ground_count + k) as u32);
+            }
+        }
+    }
+    let mut start = vec![0u32];
+    let mut ids = Vec::new();
+    for l in lists {
+        ids.extend(l);
+        start.push(ids.len() as u32);
+    }
+    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, gw, gd })
+}
+
+/// The arena's plan, built once.
+pub fn get() -> &'static Built {
+    static BUILT: OnceLock<Built> = OnceLock::new();
+    BUILT.get_or_init(|| parse(PLAN).and_then(build).unwrap_or_else(|e| panic!("{PLAN_FILE}: {e}")))
+}
+
+/// The `place` frame: the plan's version, its blocks' count and digest,
+/// then the plan's text as written (the page builds it), then `changes`
+/// and one `<block> <state>` line per changed block (none yet).
+pub fn frame(changes: &[(u32, u8)]) -> String {
+    let b = get();
+    let mut out = format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest);
+    out.push_str(PLAN);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("changes\n");
+    for (block, state) in changes {
+        out.push_str(&format!("{block} {state}\n"));
+    }
+    out
+}
+
+impl Built {
+    /// Calls `f` with each block whose footprint may hold (x, z) or meet
+    /// the box [x0, x1] × [z0, z1] (mm): the ground's columns there, then
+    /// the parts' blocks in those index columns (a block in several is
+    /// seen once per column: `f` must not mind).
+    fn near(&self, x0: i32, z0: i32, x1: i32, z1: i32, mut f: impl FnMut(&Block)) {
+        self.near_owned(x0, z0, x1, z1, |b, _| f(b));
+    }
+
+    /// [`Built::near`], with each part block's part box (None: the ground).
+    fn near_owned(&self, x0: i32, z0: i32, x1: i32, z1: i32, mut f: impl FnMut(&Block, Option<[i32; 6]>)) {
+        let [fx0, _, fz0, ..] = self.plan.field;
+        let cell = self.plan.ground.as_ref().map_or(250, |g| g.cell);
+        let (i0, i1) = (((x0 - fx0).div_euclid(cell)).max(0), ((x1 - fx0).div_euclid(cell)).min(self.gw - 1));
+        let (j0, j1) = (((z0 - fz0).div_euclid(cell)).max(0), ((z1 - fz0).div_euclid(cell)).min(self.gd - 1));
+        let gb = self.plan.ground.as_ref().map_or(0, |g| g.bottom);
+        let gm = self.plan.ground.as_ref().map_or(0, |g| i32::from(g.material));
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                if let Some(h) = self.heights[(j * self.gw + i) as usize] {
+                    let (cx, cz) = (fx0 + i * cell, fz0 + j * cell);
+                    f(&[cx, gb, cz, cx + cell, h, cz + cell, gm], None);
+                }
+            }
+        }
+        let c = &self.cols;
+        let (a0, a1) = ((x0.div_euclid(COL) - c.x0).max(0), (x1.div_euclid(COL) - c.x0).min(c.w - 1));
+        let (b0, b1) = ((z0.div_euclid(COL) - c.z0).max(0), (z1.div_euclid(COL) - c.z0).min(c.d - 1));
+        for b in b0..=b1 {
+            for a in a0..=a1 {
+                let k = (b * c.w + a) as usize;
+                for &id in &c.ids[c.start[k] as usize..c.start[k + 1] as usize] {
+                    f(&self.blocks[id as usize], Some(self.owner[id as usize - self.ground_count]));
+                }
+            }
+        }
+    }
+
+    /// The highest top under (x, z) at or below `y` (mm); None over nothing.
+    pub fn ground_at(&self, x: i32, z: i32, y: i32) -> Option<i32> {
+        let mut best = None;
+        self.near(x, z, x, z, |b| {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] && b[4] <= y && best.is_none_or(|t| b[4] > t) {
+                best = Some(b[4]);
+            }
+        });
+        best
+    }
+
+    /// The lowest top at (x, z), if any block is there.
+    pub fn lowest_top(&self, x: i32, z: i32) -> Option<i32> {
+        let mut best: Option<i32> = None;
+        self.near(x, z, x, z, |b| {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] && best.is_none_or(|t| b[4] < t) {
+                best = Some(b[4]);
+            }
+        });
+        best
+    }
+
+    /// The top of the place under (x, z): the highest top there; the
+    /// field's bottom over nothing.
+    pub fn top(&self, x: i32, z: i32) -> i32 {
+        self.ground_at(x, z, i32::MAX).unwrap_or(self.plan.field[1])
+    }
+
+    /// Whether `p` (mm) is inside a block (on its top or bottom is not).
+    pub fn solid(&self, p: [i32; 3]) -> bool {
+        let mut hit = false;
+        self.near(p[0], p[2], p[0], p[2], |b| {
+            hit |= within(b, p);
+        });
+        hit
+    }
+
+    /// The block `p` is inside with the highest top, if any, and its
+    /// part's box (None: a ground column).
+    fn inside(&self, p: [i32; 3]) -> Option<(Block, Option<[i32; 6]>)> {
+        let mut best: Option<(Block, Option<[i32; 6]>)> = None;
+        self.near_owned(p[0], p[2], p[0], p[2], |b, owner| {
+            if within(b, p) && best.is_none_or(|(o, _)| b[4] > o[4]) {
+                best = Some((*b, owner));
+            }
+        });
+        best
+    }
+
+    /// The first surface at or above `y` at (x, z) with nothing just over
+    /// it: `y` itself when it is clear.
+    pub fn surface_above(&self, x: i32, z: i32, y: i32) -> i32 {
+        let mut y = y;
+        while let Some((k, _)) = self.inside([x, y + 1, z]) {
+            y = k[4];
+        }
+        y
+    }
+
+    /// Whether `p` (mm) is inside the field (where bodies may be and
+    /// things may fly), by `slack` mm.
+    pub fn in_room(&self, p: [i32; 3], slack: i32) -> bool {
+        let f = self.plan.field;
+        (0..3).all(|k| p[k] >= f[k] - slack && p[k] <= f[3 + k] + slack)
+    }
+
+    /// A point (x, z) held inside the field, `margin` mm off its walls.
+    pub fn clamp_xz(&self, x: i32, z: i32, margin: i32) -> (i32, i32) {
+        let f = self.plan.field;
+        (x.clamp(f[0] + margin, f[3] - margin), z.clamp(f[2] + margin, f[5] - margin))
+    }
+
+    /// A named place: x, y, z (mm) and yaw (mrad).
+    pub fn anchor(&self, name: &str) -> Option<[i32; 4]> {
+        self.plan.anchors.iter().find(|(n, _)| n == name).map(|(_, a)| *a)
+    }
+}
+
+/// Body `pos` (feet, mm) held to what the place allows: inside the field
+/// by the hull; its feet not in a block (a block's top up to `STEP_MM`
+/// above them lifts them onto it; deeper they are moved out of its
+/// nearest side, by the hull); not under the ground; and, when `rise_most`
+/// is given (the most it may have risen since it was last seen, mm), not
+/// higher than that above `was`: held under it, and then out of anything
+/// that leaves it in (no walking up a cliff). A place the plan allows is
+/// returned as it is.
+pub fn hold(b: &Built, pos: [i32; 3], was: Option<[i32; 3]>, rise_most: i32) -> [i32; 3] {
+    let (x, z) = b.clamp_xz(pos[0], pos[2], HULL_MM);
+    let mut p = [x, pos[1], z];
+    let most = was.map(|w| w[1].saturating_add(rise_most.max(0)));
+    if let Some(m) = most {
+        p[1] = p[1].min(m);
+    }
+    for _ in 0..4 {
+        let Some((k, owner)) = b.inside([p[0], p[1] + 1, p[2]]) else { break };
+        let surface = b.surface_above(p[0], p[2], p[1]);
+        let reach = most.is_none_or(|m| surface <= m);
+        if owner.is_none() || (surface - p[1] <= STEP_MM && reach) {
+            p[1] = surface;
+            continue;
+        }
+        // out of its part's nearest side, by the hull
+        let o = owner.unwrap_or(k[..6].try_into().unwrap());
+        let sides = [(p[0] - o[0], 0, -1), (o[3] - p[0], 0, 1), (p[2] - o[2], 2, -1), (o[5] - p[2], 2, 1)];
+        let (_, axis, sign) = sides.into_iter().min_by_key(|s| s.0).unwrap();
+        p[axis] = if sign < 0 { o[axis] - HULL_MM } else { o[3 + axis] + HULL_MM };
+        let (x, z) = b.clamp_xz(p[0], p[2], HULL_MM);
+        (p[0], p[2]) = (x, z);
+    }
+    match b.ground_at(p[0], p[2], p[1].saturating_add(1)) {
+        Some(g) => p[1] = p[1].max(g),
+        // under everything here: up onto its lowest surface
+        None => {
+            if let Some(low) = b.lowest_top(p[0], p[2]) {
+                p[1] = b.surface_above(p[0], p[2], low);
+            }
+        }
+    }
+    p
+}
+
+/// What one connection last reported of each body's place (mm) and when
+/// (ms): the rise a report may make is measured from it ([`hold`]).
+#[derive(Default)]
+pub struct Held {
+    seen: std::collections::HashMap<crate::schema::BodyId, ([i32; 3], u64)>,
+}
+
+impl Held {
+    /// `body` reported at `pos` at `now_ms`: where it is held (and kept,
+    /// for the next report). `rise_mm` and `rise_mm_s` are the
+    /// `place.rise_*` knobs (mm, mm/s).
+    /// A place out past `pose::MAX_POS_MM` is not held: its message is
+    /// refused as it was.
+    pub fn body(&mut self, body: crate::schema::BodyId, pos: [i32; 3], now_ms: u64, rise_mm: i64, rise_mm_s: i64) -> [i32; 3] {
+        if pos.iter().any(|&c| u64::from(c.unsigned_abs()) > crate::pose::MAX_POS_MM) {
+            return pos;
+        }
+        let was = self.seen.get(&body).copied();
+        let rise = was.map_or(0, |(_, t)| {
+            let dt = i64::try_from(now_ms.saturating_sub(t)).unwrap_or(i64::MAX / 2_000_000);
+            i32::try_from(rise_mm.saturating_add(rise_mm_s.saturating_mul(dt) / 1000)).unwrap_or(i32::MAX)
+        });
+        let p = hold(get(), pos, was.map(|(w, _)| w), rise);
+        self.seen.insert(body, (p, now_ms));
+        p
+    }
+
+    /// Forget `body` (a new clone, `R`): its next report is taken whole.
+    pub fn forget(&mut self, body: Option<crate::schema::BodyId>) {
+        match body {
+            Some(b) => {
+                self.seen.remove(&b);
+            }
+            None => self.seen.clear(),
+        }
+    }
+}
+
+/// Where something lying at (x, z), dropped from `y` (mm), comes to rest:
+/// on the highest top there at or below `y` (the ground under a bridge it
+/// fell past, not the bridge), inside the field.
+pub fn rest_on(x: i32, z: i32, y: i32) -> (i32, i32, i32) {
+    let b = get();
+    let (x, z) = b.clamp_xz(x, z, 100);
+    let g = b.ground_at(x, z, y).unwrap_or_else(|| b.lowest_top(x, z).unwrap_or(b.plan.field[1]));
+    // (a top inside a solid mass, a course of the upper floor's: up to its surface)
+    (x, b.surface_above(x, z, g), z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plan_builds_to_its_pinned_digest() {
+        let b = get();
+        assert_eq!((b.blocks.len(), b.ground_count), (73_380, 59_084));
+        assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
+    }
+
+    #[test]
+    fn the_flat_room_matches_the_page() {
+        // place.js's FLAT_TEXT (the old room), built by both
+        let flat = "plan 0\nfield -12000 -1500 -12000 12000 12000 12000\nmaterial floor earth earth 87 92 102 0 1600\nmaterial wall stone ashlar 115 120 140 0 2500\nground 250 -1500 4000 0 1 floor floor 4000 0\nbox wall-s wall -14000 -1500 -14000 14000 4000 -12000 2000 500 2000 0 0\nbox wall-n wall -14000 -1500 12000 14000 4000 14000 2000 500 2000 0 0\nbox wall-w wall -14000 -1500 -12000 -12000 4000 12000 2000 500 2000 0 0\nbox wall-e wall 12000 -1500 -12000 14000 4000 12000 2000 500 2000 0 0\nanchor player 0 0 -4000 3142\nanchor clone 0 0 4000 0\nanchor rack 0 0 -12000 0\nanchor stand -12000 0 -4000 0\n";
+        let b = build(parse(flat).unwrap()).unwrap();
+        assert_eq!((b.blocks.len(), b.digest), (9788, 4_144_291_625));
+    }
+
+    #[test]
+    fn the_keep_floor_is_level_at_the_middle_and_the_heights_are_there() {
+        let b = get();
+        // the middle of the keep: flagstone at 0, clear of every part
+        for (x, z) in [(0, 0), (0, -1500), (1500, 2500), (3000, 3000), (0, 4000), (-4000, 0), (4000, -4000), (-800, 1200), (300, -2500)] {
+            assert_eq!(b.ground_at(x, z, 1000), Some(0), "({x}, {z})");
+            assert!(!b.solid([x, 1, z]) && !b.solid([x, 1700, z]), "({x}, {z})");
+        }
+        assert_eq!(b.top(7000, 0), 3000, "the upper floor");
+        assert_eq!(b.top(0, 6000), 1000, "the platform");
+        assert_eq!(b.top(-8400, 3000), 3000, "the gallery");
+        assert_eq!(b.top(-1000, 2200), 3000, "the bridge");
+        assert_eq!(b.ground_at(-1000, 2200, 2000), Some(0), "under the bridge, the floor");
+        assert!(b.top(11000, 0) <= -1000, "the hollow under the upper floor's face: a 4 m drop");
+        for (x, z) in [(0, -27_500), (0, 27_500), (20_000, -20_000)] {
+            assert!(b.top(x, z).abs() <= 150, "the field is level within a step: ({x}, {z})");
+        }
+    }
+
+    #[test]
+    fn hold_keeps_a_place_the_plan_allows_and_moves_one_it_does_not() {
+        let b = get();
+        // allowed: on the keep's floor, in the air, on the upper floor
+        for p in [[0, 0, 0], [1500, 200, 2500], [0, 1200, 0], [7000, 3000, 0]] {
+            assert_eq!(hold(b, p, None, 0), p);
+        }
+        // outside the field: inside it, by the hull
+        assert_eq!(hold(b, [40_000, 0, 0], None, 0)[0], 32_000 - HULL_MM);
+        // under the floor: on it
+        assert_eq!(hold(b, [0, -300, 0], None, 0), [0, 0, 0]);
+        // a step into a stair's tread: on it
+        assert_eq!(hold(b, [600, 0, -5800], None, 0), [600, 200, -5800]);
+        // in the upper floor's block, from the floor: out of its side
+        let p = hold(b, [5300, 0, 0], Some([4000, 0, 0]), 1300);
+        assert_eq!(p, [5000 - HULL_MM, 0, 0]);
+        // up there with a jump's rise allowed: kept
+        assert_eq!(hold(b, [7000, 3000, 0], Some([7000, 3000, 0]), 1300), [7000, 3000, 0]);
+        // up on it from the floor in one report: held at the foot
+        let p = hold(b, [7000, 3000, 0], Some([4500, 0, 0]), 1300);
+        assert!(p[1] < 3000 && !b.solid([p[0], p[1] + 1, p[2]]), "{p:?}");
+    }
+}

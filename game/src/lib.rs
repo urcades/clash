@@ -22,6 +22,7 @@ pub mod lodged;
 pub mod page;
 pub mod organs;
 pub mod pain;
+pub mod place;
 pub mod paint;
 pub mod parry;
 pub mod pose;
