@@ -34,7 +34,10 @@
 //     feet hold as Move's do (Move.grip): its velocity (s.slide, m/s, x and
 //     z) changes toward its step's by at most Move's push (sv_accelerate ×
 //     sv_maxspeed) × the grip a second, so it slides; off ice its step is
-//     as asked.
+//     as asked. (Hazards, slice 2) With opts.water (p → Water.body's for
+//     feet at p) in water it goes by Move's water rule (`wade`): wading
+//     slower by depth, afloat at the swim's speed with its feet at the
+//     float's place (s.swim), sinking slowly, the current carrying it.
 //   Nav.spot(nav, from, maxCost, maxDrop, score) → the best place
 //     reachable within maxCost (m of way) by score(node, cost) (higher is
 //     better; -Infinity: not this one), as { x, y, z, cost, score }, or null.
@@ -412,7 +415,12 @@ window.Nav = (() => {
 
   // ---- the walker's feet ----
   function stepBody(s, b, from, dt, jump, opts) {
-    const o = opt(opts), Pl = P(), p = s.pos, H = o.height, up = s.air ? 0 : o.step;
+    const o = opt(opts), Pl = P(), p = s.pos, H = o.height;
+    // (hazards, slice 2) in water: Water.body's rule, as Move's
+    const wet = o.water ? o.water(from) : null;
+    if (wet && wet.depth > 0) return wade(s, b, from, dt, jump, o, wet);
+    s.swim = false;
+    const up = s.air ? 0 : o.step;
     // (hazards) on ice the step is held to what the feet's hold can change
     const M = window.Move;
     const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull)) : 1;
@@ -455,6 +463,62 @@ window.Nav = (() => {
     if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
     const ground = groundUnder(Math.max(from[1], y), 0);
     if (s.vy <= 0 && ground !== null && y <= ground + 1e-6) { y = ground; s.vy = 0; s.air = false; }
+    p[1] = y;
+    return p;
+  }
+
+  // (hazards, slice 2) The walker's feet in water (`wet`: Water.body's
+  // for its feet at `from`), by Move's water rule: wading, its step × the
+  // wade, no jump past the waist; afloat, its step held to the swim's
+  // speed, its feet drawn to the float's place, no gravity, hauled out
+  // onto a bank a step over the water; sinking, its fall held to the
+  // sink; the current carrying it. s.swim while afloat (s.air false: a
+  // fall into the water lands there, for Fall).
+  function wade(s, b, from, dt, jump, o, wet) {
+    const Pl = P(), p = s.pos, H = o.height;
+    const dx = p[0] - from[0], dz = p[2] - from[2], sp = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+    const k = wet.afloat ? (sp > wet.swim ? wet.swim / sp : 1) : wet.wade;
+    p[0] = from[0] + dx * k + wet.flow[0] * dt;
+    p[2] = from[2] + dz * k + wet.flow[1] * dt;
+    s.slide = null;
+    const up = wet.afloat ? Math.max(o.step, wet.level + o.step - from[1]) : s.air ? 0 : o.step;
+    const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
+    if (fitsAt(from[0], from[2], from[1]) && !fitsAt(p[0], p[2], from[1])) {
+      if (fitsAt(p[0], from[2], from[1])) p[2] = from[2];
+      else if (fitsAt(from[0], p[2], from[1])) p[0] = from[0];
+      else { p[0] = from[0]; p[2] = from[2]; }
+    }
+    let g = null;
+    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), from[1] + up);
+      if (t !== null && (g === null || t > g)) g = t;
+    }
+    if (wet.afloat) {
+      const vy = Math.max(-wet.sink, Math.min(1.5, (wet.floatY - from[1]) * 4));
+      let y = from[1] + vy * dt;
+      s.air = false;
+      s.vy = 0;
+      if (g !== null && g >= y - 1e-6) { y = g; s.swim = false; } else s.swim = true;
+      p[1] = y;
+      return p;
+    }
+    s.swim = false;
+    if (jump && !s.air && wet.depth < 1) { s.air = true; s.vy = o.jumpSpeed * wet.wade; }
+    if (!s.air) {
+      const ground = g === null ? from[1] : g;
+      if (ground >= from[1] - 1e-6 && ground <= from[1] + o.step + 1e-6) { p[1] = ground; s.vy = 0; return p; }
+      s.air = true;
+      s.vy = 0;
+    }
+    s.vy = Math.max(-wet.sink, s.vy - o.gravity * dt);
+    let y = from[1] + s.vy * dt;
+    if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
+    let under = null;
+    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), Math.max(from[1], y));
+      if (t !== null && (under === null || t > under)) under = t;
+    }
+    if (s.vy <= 0 && under !== null && y <= under + 1e-6) { y = under; s.vy = 0; s.air = false; }
     p[1] = y;
     return p;
   }

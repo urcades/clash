@@ -179,7 +179,7 @@ window.Move = (() => {
   const hlen = (v) => Math.hypot(v[0], v[2]);
 
   function make(p) {
-    return { p: p.slice(), v: [0, 0, 0], ground: false, oldJump: false, t: 0, landed: 0, hopped: false, boost: null, boostAt: -1e9, boostReady: -1e9, dashes: 0, hops: 0 };
+    return { p: p.slice(), v: [0, 0, 0], ground: false, oldJump: false, t: 0, landed: 0, hopped: false, boost: null, boostAt: -1e9, boostReady: -1e9, dashes: 0, hops: 0, swim: false };
   }
   const eye = () => C.EYE;
 
@@ -214,14 +214,16 @@ window.Move = (() => {
   }
   // StepMove: the plain move, and the move lifted a step and set back
   // down; the further one wins (Source's rule, by horizontal distance)
-  function stepMove(s, dt, env) {
+  // (`lift`, hazards slice 2: how high it may step, C.STEP unless given:
+  // a swimmer hauls itself out onto a bank a step over the water)
+  function stepMove(s, dt, env, lift = C.STEP) {
     const p0 = s.p.slice(), v0 = s.v.slice();
     tryMove(s, dt, env);
     const down = { p: s.p.slice(), v: s.v.slice() };
     s.p = p0.slice();
     s.v = v0.slice();
     const lifted = s.p.slice();
-    lifted[1] += C.STEP;
+    lifted[1] += lift;
     if (env.hits(lifted, C.HEIGHT)) { s.p = down.p; s.v = down.v; return; }
     s.p = lifted;
     const vy = s.v[1];
@@ -229,7 +231,7 @@ window.Move = (() => {
     tryMove(s, dt, env);
     s.v[1] = vy;
     // back down onto what's there
-    sweep(s, 1, -C.STEP - C.GROUND_PROBE, env);
+    sweep(s, 1, -lift - C.GROUND_PROBE, env);
     const up = { p: s.p.slice(), v: s.v.slice() };
     const far = (q) => Math.hypot(q.p[0] - p0[0], q.p[2] - p0[2]);
     // a step that leaves you in the air (off an edge) is no step
@@ -302,7 +304,8 @@ window.Move = (() => {
   // default 1: the jump's height times it) }
   // env: { hits(p, height), autohop, footing(p) (optional: the name of the
   // material under the feet; on ice the friction and the stride's push are
-  // × grip) }
+  // × grip), water(p) (optional, hazards slice 2: Water.body's for feet at
+  // p; in water the tick is `water`'s, s.swim set while afloat) }
   // `s.dashes` and `s.hops` count the dashes and jumps that start (several
   // ticks run a frame; `s.hopped` is this tick's alone).
   function step(s, input, env) {
@@ -310,6 +313,11 @@ window.Move = (() => {
     s.t += dt * 1000;
     s.landed = 0;
     s.hopped = false;
+    // (hazards, slice 2) in water: its own tick (water); dry, nothing here
+    // is touched
+    const wet = env.water ? env.water(s.p) : null;
+    if (wet && wet.depth > 0) return water(s, input, env, wet, dt);
+    s.swim = false;
     // a boost dash asked for (a double tap), on the ground, off its
     // cooldown (a tap in the air is dropped); while one runs, it takes the
     // tick
@@ -357,6 +365,63 @@ window.Move = (() => {
     // FinishGravity
     if (!s.ground) s.v[1] -= g * 0.5 * dt;
     else s.v[1] = 0;
+    checkVelocity(s);
+    return s;
+  }
+
+  // ---- (hazards, slice 2) a tick in water ----
+  // `wet`: Water.body's for the feet now (env.water). Wading (its feet on
+  // the bottom): the walk as on land, its wish × wet.wade, no dash, a jump
+  // only below the waist. Afloat: it swims at no more than wet.swim (the
+  // walk's and the run's wish held to it), its feet drawn to wet.floatY,
+  // no gravity, and it may haul itself out onto a bank a step over the
+  // water. Sinking (deep, not afloat, off the bottom): gravity, its fall
+  // held to wet.sink. The current (wet.flow) carries it, swept against the
+  // place as a move. A dash running when it goes in ends. One rule with
+  // Nav.stepBody's (the clone's).
+  function water(s, input, env, wet, dt) {
+    if (s.boost) endBoost(s, wet.swim);
+    s.oldJump = input.jump;
+    const w = wish(input), g = C.sv_gravity;
+    s.swim = wet.afloat;
+    if (wet.afloat) {
+      s.ground = false;
+      friction(s, dt);
+      if (w.speed > 0) accelerate(s, w.dir, Math.min(w.speed, wet.swim), C.sv_accelerate, dt);
+      const sp = hlen(s.v);
+      if (sp > wet.swim && sp > 0) { s.v[0] *= wet.swim / sp; s.v[2] *= wet.swim / sp; }
+      s.v[1] = Math.max(-wet.sink, Math.min(1.5, (wet.floatY - s.p[1]) * 4));
+      stepMove(s, dt, env, Math.max(C.STEP, wet.level + C.STEP - s.p[1]));
+    } else if (s.ground) {
+      s.v[1] = 0;
+      friction(s, dt, input.cap !== undefined && w.speed > 0 ? Math.min(C.sv_stopspeed, w.speed) : C.sv_stopspeed);
+      const press = input.jump && !input.down && wet.depth < 1;
+      if (press) {
+        s.v[1] = C.JUMP_SPEED * Math.sqrt(scale(input.jumpScale)) * wet.wade - g * 0.5 * dt;
+        s.ground = false;
+        s.hopped = true;
+        s.hops++;
+      } else {
+        if (w.speed > 0) accelerate(s, w.dir, w.speed * wet.wade, C.sv_accelerate, dt);
+        const sp = hlen(s.v), most = C.sv_maxspeed * wet.wade * scale(input.speedScale);
+        if (sp > most && sp > 0) { s.v[0] *= most / sp; s.v[2] *= most / sp; }
+        if (hlen(s.v) < 1 / UNITS && w.speed === 0) { s.v[0] = 0; s.v[2] = 0; }
+        const dest = [s.p[0] + s.v[0] * dt, s.p[1], s.p[2] + s.v[2] * dt];
+        if (!env.hits(dest, C.HEIGHT)) s.p = dest;
+        else stepMove(s, dt, env);
+      }
+    }
+    if (!s.ground && !wet.afloat) {
+      // sinking, or a jump or a fall in the water: slowed by it
+      s.v[1] = Math.max(-wet.sink, s.v[1] - g * dt);
+      if (w.speed > 0) accelerate(s, w.dir, w.speed * wet.wade, C.sv_accelerate * wet.wade, dt);
+      tryMove(s, dt, env);
+    }
+    // the current carries it
+    sweep(s, 0, wet.flow[0] * dt, env);
+    sweep(s, 2, wet.flow[1] * dt, env);
+    categorize(s, env);
+    if (s.ground) s.v[1] = 0;
     checkVelocity(s);
     return s;
   }
