@@ -8,8 +8,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./load.mjs";
 
-load(["place.js", "movement.js"]);
-const { Place, Move } = window;
+load(["place.js", "movement.js", "weapons.js", "live.js", "rack.js", "bow.js"]);
+const { Place, Move, Live, Bow, Rack } = window;
 const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../models/place.txt"), "utf8");
 const arena = Place.build(Place.parse(PLAN));
 
@@ -120,4 +120,27 @@ test("the ways in and up: the breaches walked, the ramp walked, the platform jum
   // the upper floor's west face (3 m): not even jumping
   s = Move.make([4, 0, 0]);
   assert.equal(walk(s, 6, 0, { jump: true, ticks: 600 }), false);
+});
+
+test("in the place, a weapon is stopped by a post, an arrow sticks in timber and earth and falls off stone", () => {
+  Place.use(arena);
+  try {
+    // a blade swept through a gallery post (x −7.6..−7.4, z −1.5..−1.3), both its ends clear of it
+    const b0 = { base: [-7.0, 1.2, -1.6], tip: [-7.0, 1.2, -0.6] }, b1 = { base: [-8.0, 1.2, -1.6], tip: [-8.0, 1.2, -0.6] };
+    const g = Live.crossing(b0, b1);
+    assert.ok(g > 0 && g < 1, `met at ${g}`);
+    assert.ok(Live.outOf(Live.blend(b0, b1, Math.min(1, g + 1e-3))).depth > 0);
+    // the racks follow the place: the keep's south wall
+    assert.equal(Rack.WALL_Z, -9.4);
+    // an arrow down onto the gallery's deck: wood; onto the field: earth; into the keep's wall: stone
+    assert.equal(Bow.meets([-8.4, 4, 3], [-8.4, 2, 3]).kind, "wood");
+    assert.equal(Bow.meets([20, 2, 20], [20, -1, 20]).kind, "floor");
+    assert.equal(Bow.meets([-5, 1, -8], [-5, 1, -10]).kind, "wall");
+    // one lying falls on the top under it: the floor under the bridge, not the bridge
+    const lie = Bow.lying([-1, 1, 2.2], [1, 0, 0]);
+    assert.equal(lie[1], 6);
+  } finally {
+    Place.use(null);
+  }
+  assert.equal(Rack.WALL_Z, -12, "the old room again");
 });

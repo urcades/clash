@@ -493,6 +493,7 @@ window.Live = (() => {
   // An end that ends in a block is found by halving (as the old room's
   // walls were); one that passed through a thin block on the way (a post,
   // a rail), or the blade's length meeting one, is found along its line.
+  const CROSS_LOOKS = 8;
   function crossing(b0, b1, place = window.Place.current()) {
     if (!b0 || !b1 || outOf(b0, place).depth > 0) return -1;
     let g = Infinity;
@@ -513,13 +514,18 @@ window.Live = (() => {
       const m = window.Place.segment(place, b0[end], b1[end]);
       if (m) g = Math.min(g, m.t);
     }
-    if (g === Infinity && outOf(b1, place).depth > 0) {
-      let lo = 0, hi = 1;
-      for (let i = 0; i < 20; i++) {
-        const m = (lo + hi) / 2;
-        if (outOf(blend(b0, b1, m), place).depth > 0) hi = m; else lo = m;
+    if (g === Infinity) {
+      // (the blade's length swept through something thin: looked for a
+      // CROSS_LOOKS'th of the way at a time, then halved down to it)
+      for (let k = 1; k <= CROSS_LOOKS && g === Infinity; k++) {
+        if (!(outOf(blend(b0, b1, k / CROSS_LOOKS), place).depth > 0)) continue;
+        let lo = (k - 1) / CROSS_LOOKS, hi = k / CROSS_LOOKS;
+        for (let i = 0; i < 16; i++) {
+          const m = (lo + hi) / 2;
+          if (outOf(blend(b0, b1, m), place).depth > 0) hi = m; else lo = m;
+        }
+        g = hi;
       }
-      g = hi;
     }
     return g === Infinity ? -1 : g;
   }
