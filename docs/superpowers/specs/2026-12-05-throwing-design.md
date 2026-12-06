@@ -459,7 +459,7 @@ all pass but the corpses timing test, which passed on its own rerun;
 
 ## 9. Throwing the bow (slice 3)
 
-**Status:** proposed 2026-12-06, waiting for the owner's approval.
+**Status:** approved by the owner 2026-12-06 ("Approve it").
 
 Asked after slice 2's play: throwing is also a quick way to be rid of a
 weapon, and the bow could not be thrown.

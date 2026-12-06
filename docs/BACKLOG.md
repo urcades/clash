@@ -50,7 +50,7 @@ clever clone, the second rack and finishing blows.
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
-| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2) designed and approved 2026-12-05 (`docs/superpowers/specs/2026-12-05-throwing-design.md`), two slices, building on `throw` |
+| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2) designed and approved 2026-12-05 (`docs/superpowers/specs/2026-12-05-throwing-design.md`), two slices built; slice 3 (throwing the bow, the arrows staying with the body) approved 2026-12-06; building on `throw` |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | not designed |
@@ -486,6 +486,16 @@ Add to it as work goes; nothing here is scheduled.
     mid-fight reads as lost pieces.
   - The clone walks back from its stand (its first blow about 10 s later).
   - Armour weighs nothing in the duel simulator.
+- Every item a physical thing to be paired and arranged (the owner,
+  2026-12-06, on throwing the bow: "this gets back to our eventual aim of
+  making all items, accessories, weapons, and armor/clothing physical items
+  that need to be stacked/paired/arrange appropriately to be used"): a
+  quiver as its own item to wear, take off and pick up; arrows as loose
+  items. Throwing slice 3 gives each body a carried quiver place only.
+- A throw that the server refuses: the owner saw a mace and a morning star,
+  held one in each hand, seem to fly and stay in the hand, again and again
+  (2026-12-06). Not reproduced; the page now shows the refusal's reason
+  ("can't throw: ...") so the next sighting names the cause.
 - Left after the bow was built (merged 2026-12-05):
   - A blow that crosses only the part of a lodged shaft sticking out does not
     snap it (the browser's contact test does not know shafts).
