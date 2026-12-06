@@ -350,7 +350,7 @@ fn wounds_layout() {
     };
     assert_eq!(
         wire::wounds(&[((2, 0), a_wound(12)), ((1000, 7), open)]),
-        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0 0 0\n"
+        "wounds\n2 0 5 1 -7 2 0 -1000 0 12 0 1 1234 0 0 0 0 0 0 0\n1000 7 1 0 3 -2 0 0 -1000 17 2 0 1234 0 0 0 0 0 0 0\n"
     );
 }
 
@@ -361,7 +361,7 @@ fn connect_sends_the_stored_wounds() {
     assert_eq!(s.wounds, "wounds\n");
     db.write(|tx| tx.wounds.upsert((2, 3), a_wound(9))).unwrap();
     let s = initial(&mut Client::connect(start(db)));
-    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0 0 0\n");
+    assert_eq!(s.wounds, "wounds\n2 3 5 1 -7 2 0 -1000 0 9 0 1 1234 0 0 0 0 0 0 0\n");
 }
 
 /// A change to `wounds` sends the whole frame again, once per change, to
@@ -375,7 +375,7 @@ fn wounds_are_forwarded_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0 0 0\n");
+        assert_eq!(c.text(), "wounds\n2 0 5 1 -7 2 0 -1000 0 4 0 1 1234 0 0 0 0 0 0 0\n");
     }
     db.write(|tx| tx.wounds.upsert((2, 0), a_wound(4))).unwrap();
     assert!(a.quiet());
