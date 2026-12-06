@@ -496,3 +496,137 @@ weapon, and the bow could not be thrown.
 - **Not in this slice:** a quiver as its own item to wear, take off or pick
   up; arrows dropped as loose items. These are the later "physical items"
   work, which goes in the backlog's side list.
+
+## What was built: slice 3
+
+Section 9, server and browser. Format 64 (the throw row's `blow_pm`, the
+bow's row, `Place::Carried`); schema 18 as before; 276 knobs as before
+(no new knob: the blow's share is a data row).
+
+**What changed**
+
+- **The bow is thrown.** Its `throws` row: end over end. Y and a button
+  throw it as anything held: two hands push as two, so it leaves at
+  20.6 m/s (the default body). Whatever leads it, it lands as a blow (it
+  has no point and no edged head).
+- **The blow is weak.** The `throws` row has a second fact, `blow_pm`, the
+  share of a thrown thing's blow that lands: 1000 for everything thrown
+  before, 200 for the bow (`arms::THROW_BLOWS`). The server multiplies the
+  thrown thing's momentum by it.
+- **The arrows stay with you.** A new place, `Place::Carried { body, slot
+  }`: a body's own arrows with no bow. When a body throws its bow, the
+  arrows in its quiver move there in the same write. When the body next
+  takes a bow into its hands (any take, swap, pick-up, pull or draw: the
+  one place every hold goes through, `bodies::move_item`), its carried
+  arrows fill that bow's empty slots in slot order; any that do not fit
+  stay carried. A fetched arrow (E by an arrow lying or stuck) goes to the
+  bow carried as before, or with no bow to the carried quiver; an arrow
+  pulled out of yourself (or out of a fallen body) the same. No bow, no
+  draw. R brings every arrow home to its own bow. A clone that dies with
+  arrows carried leaves them lying by its corpse. The floor frame's
+  `arrows` block names them: `5 <arrow> <body> <slot>`.
+- **Y while drawing.** Y and a button while the bow is drawn (an arrow
+  nocked) does nothing; let the draw down first (F, or let the button go
+  under a quarter). This was already so in the code (`throwInput`); now it
+  is written down.
+- **E with no bow.** E by an arrow lying offers "take up the arrow (n
+  carried, no bow)" and fetches it to the carried quiver.
+- **The clone, 1:1.** Where the Archer changed over inside 5 m (Q), it
+  now throws its bow at you when its stowed weapon is a weapon it can draw
+  after (the Thrower on, the bow throwable): it stands, faces you, lets
+  any draw down and says so (`throwBow`); the Thrower winds the bow up by
+  the player's own wind-up and throws it at a full wind-up, or, if you come
+  within its striking distance + 1.5 m first, at what it has (a quarter at
+  least). Then it draws its stowed weapon, as after any throw. Not thrown
+  in 2.5 s (`Archer.BOW_THROW_MS`, a constant), it changes over as before.
+  The Thrower never picks a bow on its own.
+- **Going back for it.** Gear's list of rack items now has a bow lying on
+  the floor too (`floor` its floor body): scored by the bow's score, its
+  weapon stowed first, taken from the floor (`takeFrom` "floor"). The
+  server's refill puts its carried arrows back in.
+
+**The blow, measured** (`a_thrown_bow_lands_a_weak_blow`, full speed,
+landing across, broadside)
+
+| What | Momentum | Did |
+|---|---|---|
+| bow to a bare head | 94 | 7 voxels bruised; nothing crushed, opened or broken |
+| bow to the chest | 94 | 54 bruised; nothing else |
+| bow to the head, muscled body (√2 faster) | 130 | 7 bruised; nothing else |
+| the same bow at share 1000, head | 470 | both eyes crushed |
+| a thrown sword landing flat, chest | 486 | 84 bruised (as slice 1) |
+| a thrown sword landing flat, head | 486 | eyes and brain crushed |
+
+**Sim numbers** (`DUEL_SIM_BOW=clone node game/client/tools/duel-sim.mjs
+40 8`; before is c7ffad4)
+
+| Scenario | Before | After |
+|---|---|---|
+| still, across | change-over at 15.7 s (out of arrows, fetching near you) | its bow thrown 8 at 16.3 s, 4.9 to 5.0 m, full wind-up; on you: still arm 1, leg 4, torso 3; across leg 2, torso 1, arm 2; broadsword drawn 8 |
+| walkin | change-over 1.6 s; you won 2, it 6 | thrown 8 at 2.2 s, 3.5 to 3.8 m (7 full); on you torso 6, head 2; drawn 8; same wins |
+| runin | change-over 0.4 s; you reach it 1.1 s | thrown 8 at 0.7 s, 3.6 to 4.5 m, all at part of a wind-up (you came in); you reach it 1.0 to 1.1 s |
+| roundin, kitein | change-over 1.6 s | thrown 8 at 2.2 s; round: leg 1, the room 1; kite: stopped by your shield |
+| inaway (new: you walk in to 3 m, then keep away at a run) | - | thrown 8 at 2.2 s; it went back for its bow in 2 runs of 8 (10.3, 10.8 s), the carried arrows back in it (18), and loosed 18 more |
+
+A thrown bow never fells you: the sim's wins and "reached" times are as
+before but for runin's 0.1 s. In `inaway` the clone mostly chases you at
+about 8 m, just inside Gear's 8 m "you keep away" reason, so it goes back
+in 2 of 8 runs. `DUEL_SIM_BOW=both`: in 3 runs the clone came inside 5 m
+at the end (38 to 40 s) and threw its bow instead of changing over.
+`player` and `choose` are the same as before, line for line, and so are
+the three `DUEL_SIM_THROW` modes. The default `duel-sim.mjs 40 8` is the
+same as on c7ffad4, line for line. In bow duels the sim now runs the
+Thrower, weighs the arms, shows a thrown bow on the floor to the feet and
+to Gear, and fills a bow taken from the floor from what the clone carries.
+
+**Tests**: server (`throw/tests.rs`): the weak blow (above), a thrown bow's
+arrows carried, refilled, the overflow kept, fetched to the carried
+quiver, R; an arrow pulled out with no bow carried. Browser: the Archer's
+bow throw and its fall-back; Gear back to a bow on the floor; the
+Thrower's bow (only when told, at once, early when you come in, the draw
+after); the carried arrows read from the floor frame; the bow's flight
+(both hands' speed, always a blow); the sim's bow duels.
+
+**Deviations and calls**
+
+- **(call)** `blow_pm` is 200, not about 150: at 150 the bow bruised
+  nothing at all; 170 bruises a voxel of the head, 200 a few. Crushing
+  does not begin until above 600.
+- Two older tests stated the old rule and were changed: the clone with no
+  bow fetching (`shot.rs`: it was refused "no bow, no quiver"; now it
+  carries the arrow) and pulling an arrow out with no bow (`lodged.rs`: it
+  lay at its feet; now it is carried). The shapes test now gives the bow
+  its row. The sim test that wanted a walked-in change-over now wants the
+  bow thrown. The bow's `blow_pm` lives in a separate table
+  (`THROW_BLOWS`) so the `THROWS` rows, and the tests that read them, kept
+  their shape.
+- **(call)** A fetch with the bow carried but its quiver full is still
+  refused; the carried quiver is for a body with no bow. The carried quiver
+  has no size limit (there are only twenty arrows).
+- **(call)** A clone's carried arrows lie by its corpse when it dies (not
+  left on the new clone).
+- **(call)** The clone throws its bow early (at what it has) only when you
+  come in on it; any other let-down falls back to the change-over after
+  2.5 s.
+- The browser does not draw a carried quiver: carried arrows are not drawn
+  at all this slice. The page knows them (`Bow.carriedBy`) and names the
+  count on the E offer.
+- The `arms` frame does not carry `blow_pm`: the page has no use for it.
+
+**Not checked**
+
+- In the browser on port 8198, by lines from a second socket only (no
+  keys): the player took the bow from the rack (`swap rack 36`), wound up
+  and threw it (`thrown 2097152 20601`); the floor frame then listed ten
+  `5 … 1 <slot>` lines; a `land` line put it on the floor; `swap floor`
+  took it back and its quiver had ten again, nothing carried. Not seen:
+  the flight on screen, a thrown bow hitting a body in the page, the
+  clone throwing its bow in the page, Y with the real keys, the E offer.
+- The owner's mace and morning star "thrown and staying in the hand": not
+  found. The server's refusals for a held one-handed weapon in either hand
+  are the ones listed in slice 1; the page now says which.
+
+**Full runs, once, at the end**: `cargo test --workspace` passes (the lib
+1055, the rest as before); `node --test game/client/test/` 1544, all pass
+but the corpses timing test, which passed on its own rerun;
+`swing-keys.mjs check` passes. No pin moved.
