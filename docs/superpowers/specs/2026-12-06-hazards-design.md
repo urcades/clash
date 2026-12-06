@@ -488,9 +488,9 @@ sword, and sees the clone pull the lever while they are under the gate.
   - *Fire* (3): the anchors (braziers, torches, candles, oil-1 .. 6);
     cloth and rope are timber-class (they will burn); coal under the
     braziers' bowls.
-  - *Mechanisms* (4): the wheel, gears, sluice gate, portcullis, lift and
-    the trap's place are named parts in the plan, each a group of blocks to
-    pose; the levers, windlass, plate and murder hole are anchors. The
+  - *Mechanisms* (4): the wheel, gears, sluice gate, portcullis and lift
+    are named parts in the plan, each a group of blocks to pose (the tower
+    floor's trap is not laid out yet); the levers, windlass, plate and murder hole are anchors. The
     portcullis is iron (`grid portcullis-bars`), held by an iron chain.
   - *The clone* (5): `Place.footing` tells it ice; the spikes, the hung
     things and the gears are found by material and part name.
