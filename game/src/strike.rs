@@ -195,6 +195,10 @@ pub struct Knobs {
     /// What a strike's starting momentum is multiplied by, thousandths;
     /// 1000 except on an opened body (`parry.force_pm`, stage 3B-3).
     pub force_pm: i64,
+    /// What of the skull's shear yield a point needs, thousandths: 1000
+    /// (ruling Q43) except for an arrow's (`shot.skull_pm`, the bow's
+    /// slice 2).
+    pub skull_pm: i64,
 }
 
 /// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
@@ -273,6 +277,10 @@ pub struct Outcome {
     /// zone, place along the weapon mm, what led: edge or point, the
     /// momentum then, thousandths).
     pub turned: Vec<(usize, usize, i32, Contact, i64)>,
+    /// The bow, slice 2: where an arrow first met a body's armour, the
+    /// share of it that went in (per mille, the cosine off square), once
+    /// per group; empty for every other blow.
+    pub angles: Vec<(usize, i64)>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
@@ -348,6 +356,22 @@ pub struct Worn {
     /// piercing head, fully charged, in both hands, its point fresh), whose
     /// point needs `lance_pm` of what any point needs against plate.
     pub lance: bool,
+    /// The bow, slice 2: an arrow's blow ([`apply_shot`]): the angle rule
+    /// and the arrow's point against plate ([`ShotArmour`]); `None` for
+    /// every other blow, which meets armour exactly as before.
+    pub shot: Option<ShotArmour>,
+}
+
+/// The bow, slice 2 (the design's section 7): how an arrow meets worn
+/// armour. Where it first meets a body's armour it puts in only the
+/// cosine of its angle off square there ([`armour_share_pm`]: the surface
+/// read from the struck voxel's neighbours), and under `skid_pm` it skids:
+/// a mark on that voxel and nothing more. Its point needs `plate_pm` of
+/// what any point needs against plate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShotArmour {
+    pub skid_pm: i64,
+    pub plate_pm: i64,
 }
 
 /// Carve `placed` along `path`. Pure and deterministic: momentum is kept
@@ -562,6 +586,10 @@ pub(crate) struct Halt {
     pub instant: usize,
     pub at_pm: i32,
     pub left_pm: Option<i64>,
+    /// The bow, slice 2: a blow that goes on past the halt ends at this
+    /// place in the path's time, per mille (an arrow's head a hand's width
+    /// past a shield's board); `None`, it goes on to the path's end.
+    pub end_pm: Option<i32>,
 }
 
 /// [`resolve_bodies`], cut by a clash at `halt`. Voxels met before the
@@ -615,6 +643,7 @@ pub(crate) fn resolve_halted(
         shut: Vec::new(),
         armour: Vec::new(),
         turned: Vec::new(),
+        angles: Vec::new(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
@@ -648,6 +677,13 @@ pub(crate) fn resolve_halted(
     // step; armour met later, along the blow's way through, is passed)
     let mut afirst: Vec<Option<usize>> = vec![None; groups.len()];
     let mut am_in: Vec<Option<i64>> = vec![None; groups.len()];
+    // (the bow, slice 2: each group's occupied cells, read once its armour
+    // is met by an arrow; and the arrow's way, its path's travel)
+    let mut occ: Vec<Option<HashSet<(PartIx, i16, i16, i16)>>> = vec![None; groups.len()];
+    let travel: V3 = {
+        let (a, b) = (path[0].tip, path[path.len() - 1].tip);
+        [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
+    };
     let mut asettled = vec![false; groups.len()];
     fn asettle(m: &mut i64, l: (usize, i64, i64, i64, i64)) {
         let (_, _, cost, keep, n) = l;
@@ -763,6 +799,11 @@ pub(crate) fn resolve_halted(
                 }
             }
         }
+        // (the bow, slice 2: an arrow through a shield's board goes on a
+        // hand's width and no further)
+        if halt.is_some_and(|h| h.end_pm.is_some_and(|e| halted && instants[instant].time_pm > e)) {
+            break;
+        }
         let step = instants[instant].step;
         // (slice 3a-2: armour's layer closes at the body's flesh, and at
         // its armour of another step)
@@ -805,8 +846,27 @@ pub(crate) fn resolve_halted(
             && let Some(cell) = i.checked_sub(w.start[g]).and_then(|j| w.cells[g].get(j))
         {
             let j = i - w.start[g];
+            let first = afirst[g].is_none();
             if *afirst[g].get_or_insert(step) != step {
                 continue;
+            }
+            // (the bow, slice 2: an arrow puts in the cosine of its angle
+            // off square where it first meets this body's armour; under
+            // `skid_pm` it skids, marking the voxel, and goes no further)
+            if first && let Some(sa) = w.shot {
+                let occupied = occ[g].get_or_insert_with(|| {
+                    groups[g].0.iter().map(|p| (p.key.part, p.key.x, p.key.y, p.key.z)).collect()
+                });
+                let share = armour_share_pm(&groups[g].0[i], groups[g].1, occupied, travel);
+                outcome.angles.push((g, share));
+                if share < sa.skid_pm {
+                    outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
+                    stopped = true;
+                    outcome.stopped_pm = instants[instant].time_pm;
+                    m = 0;
+                    break;
+                }
+                m = m * share / 1000;
             }
             let k = &w.knobs;
             let mat = &cell.material;
@@ -837,6 +897,11 @@ pub(crate) fn resolve_halted(
                 let pierce = i64::from(z.pierce_pm);
                 let at = i64::from(mat.shear_y) * i64::from(mat.point_pm) * pierce / 1000 * cell.thick_pm / 1000;
                 let at = if w.lance && cell.plate && contact == Contact::Piercing { at * k.lance_pm / 1000 } else { at };
+                // (the bow, slice 2: an arrow's point against plate)
+                let at = match w.shot {
+                    Some(sa) if cell.plate && contact == Contact::Piercing => at * sa.plate_pm / 1000,
+                    _ => at,
+                };
                 if m_in >= at {
                     outcome.armour.push((g, j, ArmourHit::Removed));
                     (i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / 1000, 1000)
@@ -1125,6 +1190,10 @@ pub(crate) fn resolve_halted(
                 let hard = matches!(p.row.tissue, Tissue::Bone | Tissue::Armor);
                 let shear_at = if contact == Contact::Piercing && !hard {
                     i64::from(mat.shear_y) * i64::from(weapon.zones[zone].pierce_pm)
+                } else if contact == Contact::Piercing && p.row.tissue == Tissue::Bone && p.key.part == crate::anatomy::HEAD {
+                    // (the bow, slice 2: an arrow's point against the
+                    // skull, `shot.skull_pm`; 1000 for every other point)
+                    i64::from(mat.shear_y) * knobs.skull_pm
                 } else {
                     i64::from(mat.shear_y) * 1000
                 };
@@ -1994,7 +2063,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2034,10 +2103,48 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true)
+    apply_as(db, req, winds, now_ms, 1000, true, None)
 }
 
-/// [`apply_winded`], or with `live` [`apply_live`].
+/// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
+/// `req.attacker` and in flight ([`crate::shot::loose`]), met `req`'s
+/// targets along `req.path` (its flight, point first). As [`apply_live`]
+/// but:
+/// - the weapon is the arrow (`req.weapon` [`crate::shot::ARROW`], the
+///   attack [`crate::shot::ATTACK`], the variant [`crate::shot::VARIANT`],
+///   charge 0), the striking item the arrow itself, not held: the archer
+///   need not hold anything now, nor be alive (an arrow in flight flies
+///   on), so none of the striker's own checks are made;
+/// - its starting momentum is the arrow's mass × the speed its path shows
+///   (the fastest its tip goes over any step; refused past what its
+///   loosing allows, [`crate::shot::most_after`] with
+///   [`crate::shot::SLACK_PM`], or met farther than it could have flown)
+///   × the speed factor ([`crate::shot::fast_pm`]), whole units; no roll;
+/// - a held weapon or shield in its line stops it there (slice 2 lets
+///   points through shields): no clash rows, no guard load, nobody opened;
+/// - the arrow then lodges in the first body it met when its point went
+///   `shot.stick_voxels` deep (at the deepest voxel it opened there, along
+///   its flight), else lies on the floor below; its `loosed` row goes. A
+///   lodged arrow goes with its part when a cut frees it
+///   ([`crate::shot::follow_cut`]).
+///
+/// The `strikes` row keeps the attack `shot`; the cadence passes over it,
+/// and the archer's guard is left as it is.
+pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, now_ms: u64) -> Result<Struck, String> {
+    if req.weapon != crate::shot::ARROW {
+        return Err(format!("a shot's weapon is {:?}", crate::shot::ARROW));
+    }
+    if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
+        return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
+    }
+    if req.charge_pm != 0 {
+        return Err("a shot has no charge".into());
+    }
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow))
+}
+
+/// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
+/// [`apply_shot`].
 fn apply_as(
     db: &Db<Arena>,
     req: &Request,
@@ -2045,9 +2152,12 @@ fn apply_as(
     now_ms: u64,
     roll_pm: i32,
     live: bool,
+    shot: Option<ItemId>,
 ) -> Result<Struck, String> {
     check(req)?;
-    let roll_pm = if live { 1000 } else { roll_pm.clamp(850, 1150) };
+    // (a live contact or a shot: no roll, no cadence, no guard lowered)
+    let quiet = live || shot.is_some();
+    let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
@@ -2065,26 +2175,29 @@ fn apply_as(
         if r.pieces.get(&req.attacker)?.is_some() {
             return refuse(format!("body {} is loose and cannot strike", req.attacker));
         }
-        // a swing a clash stopped does not land
-        if r.clashes
-            .get(&req.attacker)?
-            .is_some_and(|s| now_ms < s.until_ms)
+        // a swing a clash stopped does not land (an arrow in flight flies
+        // on, whatever its archer is doing now)
+        if shot.is_none()
+            && r.clashes
+                .get(&req.attacker)?
+                .is_some_and(|s| now_ms < s.until_ms)
         {
             return refuse("clashed".into());
         }
         // a body knocked open cannot strike until it ends
-        if r.guards
-            .get(&req.attacker)?
-            .is_some_and(|g| now_ms < g.open_until_ms)
+        if shot.is_none()
+            && r.guards
+                .get(&req.attacker)?
+                .is_some_and(|g| now_ms < g.open_until_ms)
         {
             return refuse("opened".into());
         }
         // (blood, slice 3) nor a body a blow's pain flinched
-        if crate::pain::flinched(&r, req.attacker, now_ms)? {
+        if shot.is_none() && crate::pain::flinched(&r, req.attacker, now_ms)? {
             return refuse("flinched".into());
         }
         // (blood, slice 4) nor a body retching
-        if crate::organs::retching(&r, req.attacker, now_ms)? {
+        if shot.is_none() && crate::organs::retching(&r, req.attacker, now_ms)? {
             return refuse("retching".into());
         }
         // (stage 3E) a line aimed at an enemy since made anew: the clone
@@ -2161,16 +2274,35 @@ fn apply_as(
             return refuse(format!("there is no weapon {:?}", req.weapon));
         };
         // the striking item, from the named hand or found by its name
-        let striking = match striking(tx, req.attacker, &req.weapon, req.hand)? {
-            Ok(s) => s,
-            Err(why) => return refuse(why),
+        // (the bow: a shot's is its arrow, in flight, loosed by the
+        // attacker)
+        let striking = if let Some(arrow) = shot {
+            let in_flight = r.items.get(&arrow)?.is_some_and(|i| {
+                i.weapon == req.weapon && i.at == (Place::Flying { by: req.attacker })
+            });
+            if !in_flight || r.loosed.get(&arrow)?.is_none_or(|l| l.by != req.attacker) {
+                return refuse(format!("arrow {arrow} is not in flight from body {}", req.attacker));
+            }
+            Striking {
+                item: Some(arrow),
+                hands: Vec::new(),
+                grip: 1,
+            }
+        } else {
+            match striking(tx, req.attacker, &req.weapon, req.hand)? {
+                Ok(s) => s,
+                Err(why) => return refuse(why),
+            }
         };
-        if let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)? {
+        if shot.is_none()
+            && let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)?
+        {
             return refuse(why);
         }
         // a hand putting an item away or drawing one does not strike until
         // the move is made (stage 3D-4); the other hand is free
-        if let Some(m) = r.moves.get(&req.attacker)?
+        if shot.is_none()
+            && let Some(m) = r.moves.get(&req.attacker)?
             && now_ms < m.until_ms
             && (m.hand >= 2 || striking.hands.contains(&m.hand))
         {
@@ -2230,6 +2362,9 @@ fn apply_as(
         // since its last on these bodies, no cadence)
         let judged = if live {
             Some(live_blow(&r, req, &weapon, grip, now_ms)?)
+        } else if let Some(arrow) = shot {
+            // (the bow: the arrow's mass by its speed, and the factor)
+            Some(shot_blow(&r, req, arrow, &weapon, now_ms)?)
         } else {
             None
         };
@@ -2257,7 +2392,7 @@ fn apply_as(
                 }
             },
         };
-        let previous = if live {
+        let previous = if quiet {
             None
         } else {
             ready_at(&r, req.attacker, &attack, now_ms)?
@@ -2278,7 +2413,7 @@ fn apply_as(
         let wk = WindKnobs::read(&r)?;
         let mut knobs = knobs_in(&r)?;
         // and a tired attacker's with less (stage 3C)
-        knobs.force_pm = if live {
+        knobs.force_pm = if quiet {
             opened_force(&r, &posed, now_ms, &pk)?
         } else {
             // (slice 4: a thrust, driven by the legs, keeps most of its
@@ -2312,6 +2447,21 @@ fn apply_as(
                 scaled(force, drive)
             }
         };
+        // (the bow, slice 2, head shots: an arrow's point needs
+        // `shot.skull_pm` of the skull's yield)
+        if shot.is_some() {
+            knobs.skull_pm = crate::shot::Knobs::read(&r)?.skull_pm;
+        }
+        // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
+        // blow starts at `lodged.arm_pm`; exactly as before with none)
+        if shot.is_none() {
+            let hands: Vec<u8> = if !striking.hands.is_empty() {
+                striking.hands.clone()
+            } else {
+                req.hand.map_or_else(|| vec![bodies::LEFT, bodies::RIGHT], |h| vec![h])
+            };
+            knobs.force_pm = scaled(knobs.force_pm, crate::lodged::arm_pm(&r, req.attacker, &hands)?);
+        }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
             .iter()
@@ -2324,6 +2474,14 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        // (the bow, slice 2: an arrow meets armour by the angle rule, and
+        // its point plate by `shot.plate_pm`)
+        if shot.is_some()
+            && let Some(w) = worn.as_mut()
+        {
+            let k = crate::shot::Knobs::read(&r)?;
+            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm: k.plate_pm });
+        }
         // (the owner's spear through plate: a piercing head, fully charged,
         // in both hands, its point fresh)
         if let Some(w) = worn.as_mut()
@@ -2383,8 +2541,40 @@ fn apply_as(
         // (items as matter, slice 2a: the two items a meeting marks, marked
         // after the carve)
         let mut wear_sides: Vec<crate::damage::Side> = Vec::new();
+        // (the bow, slice 2: where an arrow that met a shield stays)
+        let mut in_shield: Option<crate::shot::Fate> = None;
         let (outcome, clash) = match met {
             None => (carve(None).0, None),
+            // (the bow, slice 2: a blade in an arrow's line stops it there;
+            // a shield's board by the angle rule and its face's point rule,
+            // a point through it going on a hand's width)
+            Some((defender, holding, solid, m)) if shot.is_some() => {
+                let k = crate::shot::Knobs::read(&r)?;
+                let start = start_momentum(&weapon, &attack, 0, 1000, 0, &knobs);
+                let item = if holding.grip == 0 {
+                    bodies::item_at(tx, &Place::Stowed { body: defender })?.map(|(i, _)| i)
+                } else {
+                    tx.holds.get(&(defender, if holding.hand == wield::Hand::Left { bodies::LEFT } else { bodies::RIGHT }))?
+                };
+                let meets = shot_on_shield(&r, &req.path, &holding, &solid, &m, &weapon, start, &knobs, &k, item)?;
+                let (left_pm, end_pm) = match meets {
+                    ShieldMeet::Through { left_pm, end_pm, fate } => {
+                        in_shield = Some(fate);
+                        (Some(left_pm), end_pm)
+                    }
+                    ShieldMeet::Stopped => (None, None),
+                };
+                let (o, reached) = carve(Some(Halt {
+                    instant: m.instant,
+                    at_pm: m.sample_pm,
+                    left_pm,
+                    end_pm,
+                }));
+                if !reached {
+                    in_shield = None;
+                }
+                (if reached { o } else { carve(None).0 }, None)
+            }
             Some((defender, holding, solid, m)) => {
                 let held = wield::held_by(tx, defender)?;
                 let ck = clash::Knobs::read(&r)?;
@@ -2474,6 +2664,7 @@ fn apply_as(
                     instant: m.instant,
                     at_pm: m.sample_pm,
                     left_pm,
+                    end_pm: None,
                 }));
                 if reached {
                     // a swing stopped or knocked aside, and a weapon in a
@@ -2567,6 +2758,14 @@ fn apply_as(
                 }
             }
         };
+        // (the bow, slice 2, head shots: the brain an arrow bores counts
+        // `shot.brain` thousandths a voxel, the rest crushed round its
+        // track: a wound channel)
+        let mut outcome = outcome;
+        if shot.is_some() {
+            let brain = crate::shot::Knobs::read(&r)?.brain;
+            wound_channel(&mut outcome, &placed_bodies, brain);
+        }
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
@@ -2604,6 +2803,21 @@ fn apply_as(
             }
         }
         wear_sides.extend(armour_sides);
+        // (the bow: where the arrow stays, before the cut walks the bodies,
+        // so a lodged one goes with its part)
+        if let Some(arrow) = shot {
+            let stick = crate::shot::Knobs::read(&r)?.stick_voxels;
+            let fate = match in_shield.take() {
+                Some(f) => f,
+                None => shot_fate(&placed_bodies, &outcome, &req.path, stick),
+            };
+            if let Some(row) = tx.items.get(&arrow)? {
+                tx.items.upsert(arrow, crate::schema::ItemRow { at: crate::shot::place_of(&fate), ..row })?;
+            }
+            if tx.read().loosed.get(&arrow)?.is_some() {
+                tx.loosed.remove(&arrow)?;
+            }
+        }
         // (items as matter, slice 2a) both items marked where they met
         let mut wear_broke: Vec<&crate::damage::Side> = Vec::new();
         if !wear_sides.is_empty() {
@@ -2703,6 +2917,24 @@ fn apply_as(
                 };
                 let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms)?;
                 removed += gone;
+                // (the bow: an arrow lodged in it goes with its part)
+                if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
+                    let world: HashMap<&VoxelKey, [f32; 3]> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+                    let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
+                    for &i in &split.kept {
+                        owner[i] = Some(*body);
+                    }
+                    for (group, (id, _)) in split.free.iter().zip(&made) {
+                        for &i in group {
+                            owner[i] = Some(*id);
+                        }
+                    }
+                    let at: Vec<(VoxelKey, [f32; 3])> = cells
+                        .iter()
+                        .map(|c| (c.key.clone(), world.get(&c.key).copied().unwrap_or([0.0; 3])))
+                        .collect();
+                    crate::shot::follow_cut(tx, *body, &at, &owner)?;
+                }
                 let opened: Vec<(VoxelKey, Tissue, Contact)> = outcome
                     .effects
                     .iter()
@@ -2908,7 +3140,9 @@ fn apply_as(
         // a struck body's with any blow that lands; an edge or a point that
         // removes flesh under a band cuts it; a blow near a belt's roll
         // knocks it off (blunt) or ruins it
-        crate::bandage::interrupt(tx, req.attacker)?;
+        if shot.is_none() {
+            crate::bandage::interrupt(tx, req.attacker)?;
+        }
         for body in &struck_bodies {
             let mine: Vec<(&VoxelKey, Effect, Contact)> = outcome
                 .effects
@@ -2946,6 +3180,45 @@ fn apply_as(
                 } else {
                     tx.items.remove(&roll)?;
                     crate::items::forget(tx, roll)?;
+                }
+            }
+        }
+        // (the bow, slice 3) a blow whose path crosses a lodged shaft snaps
+        // it there (the shaft falls as debris, the head stays in) and tears
+        // its wound (below, once the wounds are written)
+        let mut torn: Vec<(BodyId, crate::lodged::In)> = Vec::new();
+        if shot.is_none() {
+            let last = req.path.len().saturating_sub(1);
+            let upto = if outcome.stopped_pm >= 0 {
+                ((i64::from(outcome.stopped_pm) * last as i64 + 999) / 1000).clamp(0, last as i64) as usize
+            } else {
+                last
+            };
+            let path: Vec<([f64; 3], [f64; 3])> =
+                req.path[..=upto.min(last)].iter().map(|p| (p.base.map(f64::from), p.tip.map(f64::from))).collect();
+            for (body, _, bones, _) in &placed_bodies {
+                let ins = crate::lodged::arrows_in(&tx.read(), *body)?;
+                let mut shafts = Vec::new();
+                for a in &ins {
+                    if crate::lodged::snapped(&tx.read(), a.arrow)? {
+                        continue;
+                    }
+                    let m = &bones[rig::bone_of(a.part, a.cell[1])];
+                    let v = f64::from(crate::voxels::VOXEL_MM);
+                    let l = a.cell.map(|c| f64::from(c) * v);
+                    let tip = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
+                    let d = a.dir.map(|c| f64::from(c) / 1000.0);
+                    let dir = [0, 1, 2].map(|i| f64::from(m[i]) * d[0] + f64::from(m[4 + i]) * d[1] + f64::from(m[8 + i]) * d[2]);
+                    shafts.push(crate::lodged::Shaft { arrow: a.arrow, tip, dir, len_mm: crate::lodged::ARROW_MM });
+                }
+                for (arrow, at_mm) in crate::lodged::crossings(&path, &shafts) {
+                    let Some(s) = shafts.iter().find(|s| s.arrow == arrow) else { continue };
+                    if let Some(piece) = crate::lodged::snap(tx, arrow, at_mm, s.tip, s.dir, *body, now_ms)? {
+                        items.push(piece);
+                    }
+                    if let Some(a) = ins.iter().find(|a| a.arrow == arrow) {
+                        torn.push((*body, *a));
+                    }
                 }
             }
         }
@@ -3069,6 +3342,21 @@ fn apply_as(
             }
         }
         ledger.write(tx)?;
+        // (the bow, slice 3) each torn wound, as this strike left it
+        for (body, a) in &torn {
+            let keys: Vec<u32> = crate::wounds::of(&tx.read(), *body)?.into_keys().collect();
+            let mut now = std::collections::BTreeMap::new();
+            for seq in keys {
+                if let Some(w) = tx.wounds.get(&(*body, seq))? {
+                    now.insert(seq, w);
+                }
+            }
+            if let Some(seq) = crate::lodged::plug_of(&now, a)
+                && let Some(w) = crate::lodged::tear(&now[&seq], &bleed)
+            {
+                tx.wounds.upsert((*body, seq), w)?;
+            }
+        }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
             targets: req.targets.iter().map(|t| t.body).collect(),
@@ -3131,7 +3419,7 @@ fn apply_as(
         if let Some(until) = opened_until {
             striker = Some(parry::opened(striker, until));
         }
-        if !live && lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
+        if !quiet && lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
             striker = striker.map(|g| Guard {
                 since_ms: 0,
                 down_ms: now_ms,
@@ -3182,9 +3470,282 @@ fn live_blow(
         return refuse("again too soon".into());
     }
     let might = might_of(r, req.attacker)?;
-    match crate::live::judge_as(&req.path, req.span_ms, weapon.length_mm, &f, grip, &might) {
+    // (the bow, section 4: and the speed factor past `force.fast_mm_s`)
+    let fast = crate::shot::Knobs::read(r)?.fast_mm_s;
+    match crate::live::judge_fast(&req.path, req.span_ms, weapon.length_mm, &f, grip, &might, fast) {
         Ok(j) => Ok(i32::try_from((j.momentum_pm + 500) / 1000).unwrap_or(i32::MAX)),
         Err(why) => refuse(why),
+    }
+}
+
+/// A shot's starting momentum, whole units ([`apply_shot`]): the arrow's
+/// mass (its `weapon` row's parts) × the fastest its tip goes over a step
+/// of `req.path` (over `span_ms`), × the speed factor. Refused when that
+/// speed is past what its loosing allows after its fall
+/// ([`crate::shot::most_after`], with [`crate::shot::SLACK_PM`]), or its
+/// path starts farther from where it was loosed than it could have flown
+/// by now (a second's slack and two metres).
+fn shot_blow(r: &ArenaRead<'_>, req: &Request, arrow: ItemId, weapon: &Weapon, now_ms: u64) -> fold3::Result<i32> {
+    let Some(l) = r.loosed.get(&arrow)? else {
+        return refuse(format!("arrow {arrow} was not loosed"));
+    };
+    if req.path.len() < 2 {
+        return refuse("a shot's path has at least 2 samples".into());
+    }
+    let dt = f64::from(req.span_ms.max(1)) / 1000.0 / (req.path.len() - 1) as f64;
+    let mut fastest = 0.0f64;
+    let mut lowest = f64::INFINITY;
+    for w in req.path.windows(2) {
+        let (a, b) = (w[0].tip, w[1].tip);
+        let d = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+        fastest = fastest.max(f64::from(d) / dt);
+        lowest = lowest.min(f64::from(a[1]).min(f64::from(b[1])));
+    }
+    let drop = (f64::from(l.from[1]) - lowest).max(0.0) as i64;
+    let most = crate::shot::most_after(i64::from(l.speed_mm_s), drop);
+    let speed = fastest as i64;
+    if speed > most * crate::shot::SLACK_PM / 1000 {
+        return refuse(format!("the arrow cannot be going that fast: {speed} mm/s, at most {most} mm/s"));
+    }
+    let t0 = req.path[0].tip;
+    let far = ((f64::from(t0[0]) - f64::from(l.from[0])).powi(2)
+        + (f64::from(t0[1]) - f64::from(l.from[1])).powi(2)
+        + (f64::from(t0[2]) - f64::from(l.from[2])).powi(2))
+    .sqrt();
+    let flown_s = now_ms.saturating_sub(l.at_ms) as f64 / 1000.0 + 1.0;
+    if far > most as f64 * flown_s + 2000.0 {
+        return refuse(format!("the arrow cannot have flown {} mm yet", far as i64));
+    }
+    let k = crate::shot::Knobs::read(r)?;
+    let mass = crate::arms::weight_in(r, weapon)?;
+    let pm = crate::shot::momentum_pm(mass, speed, k.fast_mm_s);
+    Ok(i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX))
+}
+
+/// The bow, slice 2 (head shots, the owner's "a + c"): an arrow's track
+/// through the brain counts for more than the voxels it bores. Each body's
+/// brain voxels the arrow removed with its point (`n` of them) count as
+/// `brain` thousandths each: `n × (brain − 1000) ÷ 1000` more of that
+/// body's intact brain voxels, the nearest to the track first (by the
+/// squared cell distance to the nearest bored voxel of the same part, then
+/// by key), within two cells of it, are crushed as a stopped point crushes
+/// (mark 0: gone, for the brain's rules). At 1000 nothing changes.
+fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)], brain: i64) {
+    if brain <= 1000 {
+        return;
+    }
+    for (body, placed, _, _) in placed_bodies {
+        let tissue: HashMap<&VoxelKey, &Placed> = placed.iter().map(|p| (&p.key, p)).collect();
+        let bored: Vec<VoxelKey> = outcome
+            .effects
+            .iter()
+            .zip(&outcome.contacts)
+            .filter(|((k, e), c)| {
+                k.body == *body && *e == Effect::Removed && **c == Contact::Piercing && tissue.get(k).is_some_and(|p| p.row.tissue == Tissue::Brain)
+            })
+            .map(|((k, _), _)| k.clone())
+            .collect();
+        if bored.is_empty() {
+            continue;
+        }
+        let extra = usize::try_from(bored.len() as i64 * (brain - 1000) / 1000).unwrap_or(0);
+        let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
+        let mut near: Vec<(i32, VoxelKey)> = placed
+            .iter()
+            .filter(|p| p.row.tissue == Tissue::Brain && p.row.state == VoxelState::Intact && !touched.contains(&p.key))
+            .filter_map(|p| {
+                bored
+                    .iter()
+                    .filter(|b| b.part == p.key.part)
+                    .map(|b| {
+                        let d = [p.key.x - b.x, p.key.y - b.y, p.key.z - b.z].map(i32::from);
+                        (d[0].abs().max(d[1].abs()).max(d[2].abs()), d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+                    })
+                    .filter(|(cheb, _)| *cheb <= 2)
+                    .map(|(_, d2)| d2)
+                    .min()
+                    .map(|d2| (d2, p.key.clone()))
+            })
+            .collect();
+        near.sort();
+        for (_, key) in near.into_iter().take(extra) {
+            outcome.effects.push((key, Effect::Crushed));
+            outcome.contacts.push(Contact::Piercing);
+        }
+    }
+}
+
+/// What a shield (or a blade) in an arrow's line does to it ([`apply_shot`],
+/// the bow's slice 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ShieldMeet {
+    /// Stopped there: a blade, a skid off the board, or a face its point
+    /// does not pass; the arrow drops.
+    Stopped,
+    /// Through the board, going on with `left_pm` of its momentum until
+    /// `end_pm` of the path's time (its head `shot.through_mm` past the
+    /// board), and staying in the shield (`fate`).
+    Through { left_pm: i64, end_pm: Option<i32>, fate: crate::shot::Fate },
+}
+
+/// The bow, slice 2 (the design's section 7, shields and guards): an arrow
+/// of `weapon` starting with `start` (thousandths) whose `path` met
+/// `holding` (placed as `solid`, item `item`) at `m`. A weapon with no
+/// plate stops it (any blade in its line). A shield: the arrow puts in the
+/// cosine of its angle to the board (`shot.skid_pm` and under, it skids
+/// off and drops); what goes in passes the board when it reaches the face
+/// material's point threshold (shear yield × its `point_pm` × the arrow
+/// point's `pierce_pm`, one layer, as against worn armour: wood passes,
+/// an iron face does not) and pays its piercing cost; it then goes on a
+/// hand's width (`shot.through_mm`) and stays in the shield.
+#[allow(clippy::too_many_arguments)]
+fn shot_on_shield(
+    r: &ArenaRead<'_>,
+    path: &[Sample],
+    holding: &wield::Holding,
+    solid: &wield::Solid,
+    m: &clash::Meeting,
+    weapon: &Weapon,
+    start: i64,
+    knobs: &Knobs,
+    k: &crate::shot::Knobs,
+    item: Option<ItemId>,
+) -> fold3::Result<ShieldMeet> {
+    let (Some(plate), Some(placed), Some(item)) = (holding.weapon.plate(), solid.plate.as_ref(), item) else {
+        return Ok(ShieldMeet::Stopped);
+    };
+    let (Some(first), Some(last)) = (path.first(), path.last()) else {
+        return Ok(ShieldMeet::Stopped);
+    };
+    let travel: V3 = [0, 1, 2].map(|i| f64::from(last.tip[i]) - f64::from(first.tip[i]));
+    let tl = norm(travel);
+    if placed.corners.len() < 3 || tl < 1e-6 {
+        return Ok(ShieldMeet::Stopped);
+    }
+    let d = travel.map(|c| c / tl);
+    let c = |i: usize| placed.corners[i].map(f64::from);
+    let (c0, c1, c2) = (c(0), c(1), c(2));
+    let (u, v) = ([0, 1, 2].map(|i| c1[i] - c0[i]), [0, 1, 2].map(|i| c2[i] - c0[i]));
+    let cr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let cl = norm(cr);
+    if cl < 1e-6 {
+        return Ok(ShieldMeet::Stopped);
+    }
+    let share = ((cr[0] * d[0] + cr[1] * d[1] + cr[2] * d[2]).abs() / cl * 1000.0).round() as i64;
+    if share < k.skid_pm {
+        return Ok(ShieldMeet::Stopped);
+    }
+    let Some(face) = r.item_materials.get(&plate.face)? else {
+        return Ok(ShieldMeet::Stopped);
+    };
+    let pierce = weapon
+        .zones
+        .iter()
+        .filter(|z| z.contact == Contact::Piercing || z.pointed)
+        .map(|z| i64::from(z.pierce_pm))
+        .min()
+        .unwrap_or(1000);
+    let m_in = start.max(0) * share / 1000;
+    let at = i64::from(face.shear_y) * i64::from(face.point_pm) * pierce / 1000;
+    if m_in < at || start <= 0 {
+        return Ok(ShieldMeet::Stopped);
+    }
+    let cost = i64::from(face.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / 1000;
+    let left_pm = ((m_in - cost).max(0) * 1000 / start).clamp(0, 1000);
+    // where it met, and where its head stops: a hand's width on
+    let Some(p0) = crate::damage::blade_point(path, m.sample_pm, m.blade_pm) else {
+        return Ok(ShieldMeet::Stopped);
+    };
+    let out = k.through_mm.max(0) as f64;
+    let along = |i: usize| (0..3).map(|j| (f64::from(path[i].tip[j]) - p0[j]) * d[j]).sum::<f64>();
+    let mut end_pm = None;
+    for i in 1..path.len() {
+        let (a, b) = (along(i - 1), along(i));
+        if b >= out {
+            let f = if b > a { ((out - a) / (b - a)).clamp(0.0, 1.0) } else { 1.0 };
+            end_pm = Some((((i - 1) as f64 + f) * 1000.0 / (path.len() - 1) as f64) as i32);
+            break;
+        }
+    }
+    let tip = [0, 1, 2].map(|j| p0[j] + d[j] * out);
+    // (in the shield's model frame, as the browser draws it: across x, the
+    // right hand's turned round; along y; z away from the hand, from the
+    // board's middle plane)
+    let o = &plate.outline;
+    let det = f64::from((o[1][0] - o[0][0]) * (o[2][1] - o[0][1]) - (o[1][1] - o[0][1]) * (o[2][0] - o[0][0]));
+    let left = holding.grip == 0 || holding.hand == wield::Hand::Left;
+    let s = det.signum() * if left { 1.0 } else { -1.0 };
+    let n = cr.map(|x| x / cl * s);
+    let local = |p: V3| -> Option<V3> {
+        let (a, l) = crate::damage::on_plate(placed, o, p)?;
+        let z = (0..3).map(|j| (p[j] - c0[j]) * n[j]).sum::<f64>();
+        Some([if left { a } else { -a }, l, z])
+    };
+    let ahead = [0, 1, 2].map(|j| tip[j] + d[j] * 100.0);
+    let (Some(at_l), Some(ahead_l)) = (local(tip), local(ahead)) else {
+        return Ok(ShieldMeet::Stopped);
+    };
+    let dir = [0, 1, 2].map(|j| ahead_l[j] - at_l[j]);
+    let dl = norm(dir).max(1e-9);
+    let fate = crate::shot::Fate::InShield {
+        item,
+        at: at_l.map(|c| c.round().clamp(-30000.0, 30000.0) as i16),
+        dir: dir.map(|c| (c / dl * 1000.0).round() as i16),
+    };
+    Ok(ShieldMeet::Through { left_pm, end_pm, fate })
+}
+
+/// Where a shot leaves its arrow ([`apply_shot`]): lodged in the first
+/// body its point opened at least `stick` voxels of (piercing, removed),
+/// at the last of them (the deepest), pointing along the path's travel in
+/// that voxel's bone frame; else lying on the floor under the first voxel
+/// it met, or under the path's last tip when it met none.
+fn shot_fate(
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    outcome: &Outcome,
+    path: &[Sample],
+    stick: i64,
+) -> crate::shot::Fate {
+    let (Some(first), Some(last)) = (path.first(), path.last()) else {
+        return crate::shot::Fate::Lying { at: crate::shot::lying([0, 0], [0.0, 0.0, 1.0]) };
+    };
+    let travel: V3 = [0, 1, 2].map(|i| f64::from(last.tip[i]) - f64::from(first.tip[i]));
+    let find = |key: &VoxelKey| {
+        placed_bodies
+            .iter()
+            .find(|(b, ..)| *b == key.body)
+            .and_then(|(_, placed, bones, _)| placed.iter().find(|p| &p.key == key).map(|p| (p, bones)))
+    };
+    if let Some(&(body, ..)) = outcome.per_body.first() {
+        let opened: Vec<&VoxelKey> = outcome
+            .effects
+            .iter()
+            .zip(&outcome.contacts)
+            .filter(|((k, e), c)| k.body == body && *e == Effect::Removed && **c == Contact::Piercing)
+            .map(|((k, _), _)| k)
+            .collect();
+        if opened.len() as i64 >= stick.max(1)
+            && let Some(deepest) = opened.last()
+            && let Some((p, bones)) = find(deepest)
+            && let Some(m) = bones.get(p.bone as usize)
+        {
+            let d = rotate_into(m, travel);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+            return crate::shot::Fate::Lodged {
+                body,
+                part: deepest.part,
+                cell: [deepest.x, deepest.y, deepest.z],
+                dir: d.map(|c| (c / l * 1000.0).round() as i16),
+            };
+        }
+    }
+    let under = outcome
+        .effects
+        .first()
+        .and_then(|(k, _)| find(k))
+        .map_or(last.tip, |(p, _)| p.world_mm);
+    crate::shot::Fate::Lying {
+        at: crate::shot::lying([under[0] as i32, under[2] as i32], travel),
     }
 }
 
@@ -3438,6 +3999,14 @@ fn defence(
     // exactly 1000 for a body in no pain)
     let grip = crate::pain::fit_pm(r, defender, now_ms)?;
     let (guard_strength, swing_strength) = (scaled(guard_strength, grip), scaled(swing_strength, grip));
+    // (the bow, slice 3: an arrow lodged in the guarding hand's arm, its
+    // guard holds `lodged.arm_pm` of its load; exactly as before with none)
+    let guard_hands = if holding.grip >= 2 {
+        vec![bodies::LEFT, bodies::RIGHT]
+    } else {
+        vec![if holding.hand == wield::Hand::Left { bodies::LEFT } else { bodies::RIGHT }]
+    };
+    let guard_strength = scaled(guard_strength, crate::lodged::arm_pm(r, defender, &guard_hands)?);
     // (stats and builds, 1b: the defender's own arm, √ of its push, as a
     // clicked swing's: its swing met, its guard's hold and what a carried
     // weapon holds; exactly 1000 for the default body)
@@ -3839,11 +4408,50 @@ fn place_armour(
         cells.push(mine);
     }
     let worn = if any {
-        Some(Worn { start, cells, knobs, lance: false })
+        Some(Worn { start, cells, knobs, lance: false, shot: None })
     } else {
         None
     };
     Ok((out, worn))
+}
+
+/// The bow, slice 2 (the design's section 7, the angle): the share of an
+/// arrow travelling `travel` (world) that goes into the armour voxel `p`,
+/// per mille: the cosine of the angle between its way and the surface's
+/// outward direction there, read from the voxel's neighbours. The outward
+/// direction is away from the occupied cells (`occupied`: its body's and
+/// armour's, by part and cell) within two cells of it, in its part's frame,
+/// carried into the world by its bone's matrix. A voxel with no surface
+/// to read (all or none of its neighbours there), or no way, is met square
+/// on (1000); one met from inside, 0.
+pub fn armour_share_pm(p: &Placed, bones: &Bones, occupied: &HashSet<(PartIx, i16, i16, i16)>, travel: V3) -> i64 {
+    let mut out = [0.0f64; 3];
+    for dx in -2i16..=2 {
+        for dy in -2i16..=2 {
+            for dz in -2i16..=2 {
+                if (dx, dy, dz) == (0, 0, 0) {
+                    continue;
+                }
+                if occupied.contains(&(p.key.part, p.key.x + dx, p.key.y + dy, p.key.z + dz)) {
+                    out[0] -= f64::from(dx);
+                    out[1] -= f64::from(dy);
+                    out[2] -= f64::from(dz);
+                }
+            }
+        }
+    }
+    let Some(m) = bones.get(usize::from(p.bone)) else { return 1000 };
+    let n: V3 = [0, 1, 2].map(|r| f64::from(m[r]) * out[0] + f64::from(m[4 + r]) * out[1] + f64::from(m[8 + r]) * out[2]);
+    let (nl, tl) = (norm(n), norm(travel));
+    if nl < 1e-6 || tl < 1e-6 {
+        return 1000;
+    }
+    let cos = -(n[0] * travel[0] + n[1] * travel[1] + n[2] * travel[2]) / (nl * tl);
+    (cos.clamp(0.0, 1.0) * 1000.0).round() as i64
+}
+
+fn norm(v: V3) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// The item materials by index (`items::MATERIALS`), as committed in `r`.
@@ -5192,8 +5800,9 @@ fn ready_at(
 ) -> fold3::Result<Option<u64>> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
-        // (a live contact is no swing: the cadence passes over it)
-        if last.attacker != attacker || last.attack == crate::live::ATTACK {
+        // (a live contact is no swing: the cadence passes over it; nor is
+        // a shot, the bow's)
+        if last.attacker != attacker || last.attack == crate::live::ATTACK || last.attack == crate::shot::ATTACK {
             continue;
         }
         // a row deleted since counts as no recovery
@@ -5253,6 +5862,8 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         ],
         // `apply` raises it on a strike at an opened body
         force_pm: 1000,
+        // `apply_shot` lowers it for an arrow's point
+        skull_pm: 1000,
     })
 }
 
@@ -5523,6 +6134,7 @@ mod carve_tests {
                 get("blunt.bruise_3"),
             ],
             force_pm: 1000,
+            skull_pm: 1000,
         }
     }
 
@@ -6288,6 +6900,7 @@ mod carve_tests {
                     bound("blunt.bruise_3", max),
                 ],
                 force_pm: 1000,
+                skull_pm: 1000,
             };
             let a = Attack {
                 base_momentum: i32::MAX,
@@ -18532,6 +19145,7 @@ mod apply_tests {
             shut: vec![],
             armour: vec![],
             turned: vec![],
+            angles: vec![],
         };
         let req = Request {
             weapon: weapon.into(),

@@ -421,6 +421,11 @@ pub fn one_handable(r: &ArenaRead<'_>, weapon: &str) -> fold3::Result<Option<(We
     if row.hands < 2 || KEEPS_ITS_ROWS.contains(&weapon) {
         return Ok(None);
     }
+    // (the bow, ranged slice 1: a bow is drawn with two hands, whatever
+    // the body)
+    if r.bows.get(&weapon.to_string())?.is_some() {
+        return Ok(None);
+    }
     if !matches!(family(&row), Some(Family::Swung | Family::Hafted)) {
         return Ok(None);
     }
@@ -629,8 +634,9 @@ mod tests {
             seen += 1;
         }
         // the blades' and hafted heads' rows and the spear's one-handed
-        // (slice 2b: and the obsidian blade's two)
-        assert_eq!(seen, 24, "{seen}");
+        // (slice 2b: and the obsidian blade's two; the bow, ranged slice
+        // 1: and the bow's two)
+        assert_eq!(seen, 26, "{seen}");
     }
 
     #[test]
@@ -686,7 +692,9 @@ mod tests {
         thrust.sort();
         assert_eq!(hafted, ["axe", "mace", "morning-star", "sledgehammer"]);
         assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "kite-shield", "round-shield"]);
-        assert_eq!(thrust, ["spear", "spear-1h"]);
+        // (the bow, ranged slice 1: the arrow's point leads it, as the
+        // spear's; it is never clicked)
+        assert_eq!(thrust, ["arrow", "spear", "spear-1h"]);
     }
 
     #[test]

@@ -347,9 +347,11 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     // (slice 2) each wound drains its open drain (less its bands' steps),
     // and a muscle wound clots meanwhile, at the body's clotting figure
     let rate = k.clot_ul_s2 * u64::from(crate::bandage::clotting(&r, body)?) / 1000;
+    // (the bow, slice 3: a wound an arrow is lodged in drains a step less)
+    let plugged = crate::lodged::plugged(&r, body, &wounds)?;
     let mut lost = 0u64;
     for (seq, w) in wounds.iter_mut() {
-        let (after, out) = crate::bandage::clot(w, dt, rate);
+        let (after, out) = crate::bandage::clot_as(w, dt, rate, plugged.contains(seq));
         lost = lost.saturating_add(out);
         if after != w.drain {
             w.drain = after;
@@ -357,7 +359,7 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
         }
     }
     // (slice 2) once nothing drains, blood slowly returns
-    let open: u64 = wounds.values().map(crate::bandage::open_drain).sum();
+    let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
     let back = if open == 0 && k.refill_ms > 0 {
         u64::try_from(u128::from(b.full_ul) * u128::from(dt) / u128::from(k.refill_ms)).unwrap_or(u64::MAX)
     } else {

@@ -59,6 +59,9 @@ const SECOND = {
   axe: row(120, 600, 1, 250, [zone(0, 520, "blunt", 12, 1900), zone(520, 600, "edged", 3, 60)]),
   // (slice 2b: the ` menu's obsidian blade)
   obsidian: row(120, 720, 1, 1000, [zone(0, 720, "edged", 2, 45)]),
+  // (the bow, ranged slice 1: the bow and its arrows)
+  bow: row(60, 750, 2, 250, [zone(0, 750, "blunt", 12, 1900)]),
+  arrow: row(0, 750, 1, 0, [zone(0, 700, "blunt", 4, 100), zone(700, 750, "piercing", 2, 200, { pointed: true, pierce_pm: 250 })]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 
@@ -109,8 +112,8 @@ test("net_decodes_an_items_voxels_and_the_floor", () => {
   const gone = new ArrayBuffer(9), g = new DataView(gone);
   g.setUint8(0, 5); g.setUint32(1, 9, true);
   assert.deepEqual(Net.decode(gone), { type: "itemVoxels", item: 9, voxels: [] });
-  assert.deepEqual(Net.decode("floor\n1000 3\n1002 40\n"), { type: "floor", items: new Map([[1000, 3], [1002, 40]]), armour: new Map(), stand: new Map() });
-  assert.deepEqual(Net.decode("floor\n"), { type: "floor", items: new Map(), armour: new Map(), stand: new Map() });
+  assert.deepEqual(Net.decode("floor\n1000 3\n1002 40\n"), { type: "floor", items: new Map([[1000, 3], [1002, 40]]), armour: new Map(), stand: new Map(), arrows: new Map() });
+  assert.deepEqual(Net.decode("floor\n"), { type: "floor", items: new Map(), armour: new Map(), stand: new Map(), arrows: new Map() });
   // (slice 3a-1: the armour worn, after the floor's lines)
   assert.deepEqual(Net.decode("floor\n1000 3\narmour\n1 50 2\n1 51 0\n2 60 3\n").armour,
     new Map([[1, [{ item: 50, piece: 2 }, { item: 51, piece: 0 }]], [2, [{ item: 60, piece: 3 }]]]));

@@ -466,6 +466,10 @@
   // struck); when it and the player last sent a take at a stand (a `don:`
   // refusal is the later one's), and whether its own was refused
   const dress = Dress.create();
+  // (the bow, slice 4: the clone and the bow, Archer, over Mend: its
+  // memory; when it last looked for a blow on it; its own pace, m/s)
+  const arch = Archer.create();
+  let archerSeenAt = -Infinity, cloneVel = [0, 0, 0], clonePrevAt = null;
   let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -890,6 +894,7 @@
   // What each body has stowed (3D-4: the `holds` frame's, Net's: body →
   // { item, weapon }), shown at once, where Attack.stowPlace puts it
   let stowed = new Map();
+  let backs = new Map(); // (the bow, the change-over: the bow on each body's back, Net's `backs`)
   const playerStowedBones = new Float32Array(16), cloneStowedBones = new Float32Array(16);
   // (blood, slice 2) the rolls on each belt (the `holds` frame's: body →
   // [{ item, slot }]), the player's wrap (Belt.create, `wrapState`), and each body's
@@ -899,6 +904,12 @@
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
   const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  // (the bow, slice 3) the player's pull of an arrow out of itself (plain E
+  // held: Lodged.frame), at wrapping's costs: a slow walk; and its limp
+  // with an arrow in a thigh or shin (Lodged.moveInput, the clone's too)
+  const pullState = Lodged.create();
+  const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
+  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
   // (Guard.parried with no open time: not the parry's opened state).
@@ -964,6 +975,479 @@
     }
     const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, out);
     if (m && showItem(drawId, s.item, s.weapon, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+  }
+
+  // ---- the bow (ranged, part 1, slice 1; bow.js) ----
+  // Where each arrow is (the `floor` frame's `arrows`: arrow → { kind, … }),
+  // the player's draw ({ hand, since, arrow, bow }, or null), when its next
+  // arrow is nocked (ms, performance.now's), the arrows it has loosed and
+  // flies here (arrow → { s: { p, v } m and m/s, born, done }), and each
+  // arrow's drawn matrix.
+  let arrowsBy = new Map(), bowDraw = null, bowReadyAt = 0;
+  let cloneDrawing = null; // (the bow, slice 4: the clone's draw, Archer's: { since }, or null)
+  const flying = new Map(), arrowBones = Array.from({ length: Bow.DRAWS }, () => new Float32Array(16));
+  // (the hit mark: where the arrow would land now, null when none)
+  let bowMark = null;
+  const bowKnobs = () => Bow.knobs(tuningValues);
+  // (slice 1b: the draw seen) how each body's draw looks (Bow.showStep),
+  // its pose this frame (Bow.pose's, the body's frame; none when not
+  // posed), where its bow, string and arrow are drawn (world: { nock, dir,
+  // palm, arrow }), and this frame's thin lines (Render's ribbons: the
+  // strings, the arrows in flight, their streaks)
+  const bowShows = new Map([[PLAYER, Bow.showNew()], [CLONE, Bow.showNew()]]), bowPosed = new Map(), bowWorld = new Map();
+  const ribbons = { data: new Float32Array(Bow.RIBBON_FLOATS * 6 * 600), count: 0 };
+  // A bow's model drawn in the pose: its voxels without the string (drawn
+  // bent instead), from the item's own voxels while they are known: { key,
+  // parts (Bow.bowParts), set }; null.
+  const bowModels = new Map();
+  function bowModelOf(item, weapon) {
+    const own = itemModel(item), model = own || models.get(weapon), row = arms && arms.weapons[weapon];
+    if (!model || !row || voxelMm === null) return null;
+    const key = own ? `bowpose:${item}:${own.ver}` : `bowpose:${weapon}`;
+    let b = bowModels.get(key);
+    if (!b) {
+      if (bowModels.size > 16) bowModels.clear();
+      const parts = Bow.bowParts(model.cells, Math.max(1, Math.round((Number(row.grip_mm) || 60) / voxelMm))), set = Voxels.create();
+      for (const c of parts.keep) Voxels.put(set, 0, c.x, c.y, c.z, 0, 0, c.rgb);
+      b = { key, parts, set };
+      bowModels.set(key, b);
+    }
+    return b;
+  }
+  // How far behind the grip the string rests (m), by the bow's model.
+  function bowBrace(item, weapon) {
+    const b = bowModelOf(item, weapon);
+    return b && b.parts.string ? ((b.parts.grip[0] - b.parts.string.x) * voxelMm) / 1000 : 0.07;
+  }
+  // The bow pose on body `body`'s `angles` this frame (Bow.pose), looking
+  // along `look` (world, unit) from its facing `yaw`, while it holds a bow
+  // in both hands and `can` (upright, no stow running; the pose eases on
+  // and off, Bow.showStep); its result kept in bowPosed.
+  function bowPose(body, angles, look, yaw, can, now) {
+    const k = bowKnobs(), st = bowShows.get(body), bow = Bow.held(holds, arms, body);
+    let share = null, cap = 1;
+    if (body === PLAYER && bowDraw) {
+      share = Bow.sharePm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since) / 1000;
+      cap = Bow.capPm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER)) / 1000;
+    } else if (body === CLONE && cloneDrawing && bow) { // (slice 4: the clone's draw, the same pose)
+      share = Bow.sharePm(k, bow.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) / 1000;
+      cap = Bow.capPm(k, bow.row.draw_pm, muscleOf(CLONE)) / 1000;
+    }
+    Bow.showStep(st, k, now, share, cap, !!bow && can);
+    bowPosed.delete(body);
+    if (!bow || !(st.w > 0) || !rig) return;
+    const r = Bow.pose(rig, angles, Bow.phases(st, k, now), Bow.toBody(look, yaw), now / 1000, bowBrace(bow.item, bow.weapon), st.w);
+    if (r) bowPosed.set(body, r);
+  }
+  // Whether body `body`'s bow is drawn in the pose this frame (else in its
+  // hand, as any held weapon).
+  const bowShown = (body) => bowPosed.has(body) && bowShows.get(body).w >= 0.5;
+  // The bow of body `body` drawn in the pose (bones `bones`, facing `yaw`):
+  // without its string, its handle in the bow hand's palm, along the look;
+  // the string a ribbon from tip to tip, bent back to the string hand
+  // while it holds it (never ahead of where it rests). Notes where the
+  // arrow on it goes (bowWorld). Drawn as POSED_IDS[body].
+  const POSED_IDS = { [1]: 930, [2]: 931 }, posedBones = { [1]: new Float32Array(16), [2]: new Float32Array(16) };
+  function bowDrawPosed(bodies, body, bones, yaw) {
+    const id = POSED_IDS[body], r = bowPosed.get(body), bow = Bow.held(holds, arms, body);
+    bowWorld.delete(body);
+    const b = r && bow && bowShown(body) && rig ? bowModelOf(bow.item, bow.weapon) : null;
+    const grip = b ? Bow.palmAt(rig, bones, "left") : null, palm = b ? Bow.palmAt(rig, bones, "right") : null;
+    if (!b || !grip || !palm) { if (itemShown.has(id)) dropSet(id); return; }
+    const metres = voxelMm / 1000, d = Bow.toWorld(r.ln.d, yaw), up = Bow.toWorld(r.ln.up, yaw);
+    const m = Bow.bowMatrix(grip, d, up, b.parts.grip, metres, posedBones[body]);
+    if (showRackModel(id, b.key, b.set)) bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE });
+    const s = b.parts.string, rest = s ? Bow.cellAt(m, [s.x, b.parts.grip[1], 0], metres) : grip;
+    let nock = rest;
+    if (r.onString) {
+      const ahead = (palm[0] - rest[0]) * d[0] + (palm[1] - rest[1]) * d[1] + (palm[2] - rest[2]) * d[2];
+      if (ahead < 0) nock = palm;
+    }
+    if (s) {
+      const top = Bow.cellAt(m, [s.x, s.hi, 0], metres), low = Bow.cellAt(m, [s.x, s.lo, 0], metres);
+      const c = Bow.rgba(Bow.STRING_RGB), px = Bow.STRING_PX * (window.devicePixelRatio || 1);
+      if (nock !== rest) {
+        ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, top, nock, Bow.STRING_M, px, c);
+        ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, nock, low, Bow.STRING_M, px, c);
+      } else ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, top, low, Bow.STRING_M, px, c);
+    }
+    // (the arrow passes the stave on its right, Bow.STAVE_OFF)
+    const right = Bow.toWorld(r.ln.right, yaw), restAt = grip.map((c, k) => c + right[k] * Bow.STAVE_OFF);
+    const g = [restAt[0] - nock[0], restAt[1] - nock[1], restAt[2] - nock[2]], gl = Math.hypot(g[0], g[1], g[2]);
+    bowWorld.set(body, { nock, dir: gl > 0.1 ? g.map((v) => v / gl) : d, palm, arrow: r.arrow });
+  }
+  // the floor frame's arrows: one the server has put down is no longer flown here
+  function bowFloor(arrows) {
+    arrowsBy = arrows;
+    for (const [id, f] of Array.from(flying)) {
+      const a = arrows.get(id);
+      if (a && a.kind === "flying") f.confirmed = true;
+      else if (f.confirmed || (a && a.kind !== "quiver")) flying.delete(id);
+    }
+  }
+  // A refused loose: its arrow is not flown here (the server keeps it in
+  // the quiver); a refused nock: no draw. Whether the message was the bow's.
+  function bowRefused(message) {
+    if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
+    if (message.startsWith("nock: ")) { bowDraw = null; return true; }
+    // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
+    if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
+    return /^(letdown|shot|land|fetch|pull-stop|pull-from): /.test(message);
+  }
+  function bowLetDown() {
+    if (!bowDraw) return;
+    bowDraw = null;
+    if (net) net.send("letdown 1");
+  }
+  // The way the player aims (unit, world): the look in first and third
+  // person; in overhead at the hovered part, else at chest height above the
+  // floor under the cursor.
+  function bowAim(from) {
+    if (Input.over(input)) {
+      const to = hover ? hover.centre : overAim.floor ? [overAim.floor[0], 1.2, overAim.floor[2]] : null;
+      if (to) {
+        const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]], l = Math.hypot(d[0], d[1], d[2]);
+        if (l > 0.05) return d.map((c) => c / l);
+      }
+      const y = playerPose.yaw;
+      return [-Math.sin(y), 0, -Math.cos(y)];
+    }
+    const cp = Math.cos(input.pitch);
+    return [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+  }
+  // Where an arrow leaves from: in front of the eye along the aim.
+  const bowFrom = (dir) => { const e = standEye || [player.p[0], player.p[1] + 1.6, player.p[2]]; return [e[0] + dir[0] * 0.45, e[1] - 0.08 + dir[1] * 0.45, e[2] + dir[2] * 0.45]; };
+  // This frame's presses while the player holds a bow in both hands: a
+  // press nocks and draws (`nock 1`), letting it go looses (`loose …`) or,
+  // under a quarter drawn, lets it down. No swing is made of it.
+  function bowInput(inp, now) {
+    const bow = Bow.held(holds, arms, PLAYER);
+    if (!bow) { bowLetDown(); return; }
+    const k = bowKnobs();
+    if (inp.pressed) {
+      if (!bowDraw && now >= bowReadyAt && !fp.swing && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
+        const q = Bow.quiver(arrowsBy, bow.item);
+        if (q.length && net && net.send("nock 1")) bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow };
+      }
+      inp.pressed = null;
+      fp.early = null;
+    }
+    if (!bowDraw || Input.attackHeld(input, bowDraw.hand)) return;
+    const share = Bow.sharePm(k, bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since);
+    const arrow = bowDraw.arrow;
+    bowDraw = null;
+    if (share < k.leastPm) { if (net) net.send("letdown 1"); return; }
+    const dir = bowAim(standEye || player.p), from = bowFrom(dir);
+    const v = Bow.leaving(dir, bow.row.speed_mm_s / 1000, share / 1000, player.v);
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const line = `loose 1 ${arrow} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
+    if (net && net.send(line)) {
+      flying.set(arrow, { s: { p: from, v }, born: now, done: false, trail: [Bow.blade(from, v).base] });
+      Bow.loosed(bowShows.get(PLAYER), now); // (slice 1b: the string snaps forward)
+    }
+    bowReadyAt = now + k.nockMs;
+  }
+  // The walk while drawing: no run, dash or jump.
+  const bowWalk = (sample) => (bowDraw ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
+  // Holding a draw costs wind; out of wind, it falls back.
+  function bowWind(frameMs, now) {
+    if (!bowDraw) return;
+    const k = bowKnobs(), share = Bow.sharePm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since);
+    Wind.spend(playerWind, Bow.holdCost(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER), share, frameMs / 1000), now, windKnobs);
+    if (playerWind.wind <= 0) bowLetDown();
+  }
+  // Each arrow the player flies, a frame on: stepped finely, tested against
+  // the bodies the player fights and their held weapons (a meeting sends
+  // `shot <arrow>` and a strike line along its flight on through them) and
+  // against the room (`land <arrow>` where it rests).
+  function bowFly(now, dt) {
+    if (!flying.size || !arms || !arms.weapons.arrow) return;
+    const k = bowKnobs(), c = Bow.dragPerM(k, Bow.massKg(arms)), row = arms.weapons.arrow;
+    const reach = Cut.reach(row, voxelMm || 25, true);
+    // (slice 4: each arrow against the bodies its archer fights, the player's or the clone's)
+    const against = new Map();
+    const of = (by) => {
+      if (!against.has(by)) { const F = by === CLONE ? fc : fp; against.set(by, { F, bodies: placedBodies(F).filter((v) => v.placed && v.id !== by), solids: foeSolids(F) }); }
+      return against.get(by);
+    };
+    for (const [arrow, f] of flying) {
+      if (f.done) continue;
+      const { F, bodies, solids } = of(f.by || PLAYER);
+      if (now - f.born > 15000) { f.done = true; continue; }
+      for (const seg of Bow.fly(f.s, dt, c)) {
+        const a = Bow.blade(seg.from.p, seg.from.v), b = Bow.blade(seg.to.p, seg.to.v);
+        let hit = null;
+        for (const v of bodies) {
+          const u = Bout.firstTouch(a, b, [v], reach, [], row);
+          if (u >= 0 && (!hit || u < hit.u)) hit = { u, v };
+        }
+        const w = Bout.weaponTouch(a, b, solids, row), foe = foeOf(F);
+        const fv = foe && bodies.find((v) => v.id === foe.id);
+        if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv };
+        const m = Bow.meets(seg.from.p, seg.to.p);
+        if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
+        if (m) {
+          const L = Bow.landing(m, seg.to.v, k);
+          if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
+          f.done = true;
+          f.doneAt = now;
+          f.at = L.at;
+          if (f.trail) Bow.trailPush(f.trail, Bow.blade(m.at, seg.to.v).base, k.streakM + 0.1);
+          break;
+        }
+        f.s = seg.to;
+        if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v).base, k.streakM + 0.1); // (slice 1b: where its tail has really been)
+      }
+    }
+  }
+  // A shot: the arrow met body `hit.v` at `hit.u` of `seg`: the line runs
+  // its tip from a little before there on through 0.8 m at its speed.
+  function bowShot(arrow, f, seg, hit, now) {
+    const p0 = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * hit.u);
+    const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
+    const back = 0.1, ahead = 0.8, n = 9, samples = [];
+    for (let i = 0; i < n; i++) {
+      const t = -back + ((back + ahead) * i) / (n - 1);
+      samples.push(Bow.blade([0, 1, 2].map((k) => p0[k] + d[k] * t), v));
+    }
+    const target = strikeTarget(hit.v);
+    f.done = true;
+    f.at = null;
+    f.s = { p: p0, v };
+    if (!target || !net) return;
+    let line = null;
+    try {
+      line = Cut.request(f.by || PLAYER, "arrow", "shot", "point", 0, 0, ((back + ahead) / sp) * 1000, samples, [target], undefined, undefined, null); // (slice 4: the clone's arrows too)
+    } catch (e) {
+      logOnce("shot", e);
+    }
+    if (line) net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
+  }
+  // Where an arrow lodged in a body is: { p (its tip), d } (world), or
+  // null when that body is not drawn.
+  function lodgedAt(a, posed) {
+    let bones = null, bodySkin = skin;
+    if (a.body === CLONE) { bones = sets.has(CLONE) ? cloneBones : null; bodySkin = cloneRec.skin || skin; }
+    else if (a.body === PLAYER) { bones = sets.has(PLAYER) && posed ? posed.bones : null; bodySkin = playerRec.skin || skin; }
+    else if (a.body >= Pieces.FIRST_LOOSE) {
+      const rec = pieces.pieces.get(a.body);
+      if (rec && rec.out && sets.has(a.body)) bones = rec.out;
+    }
+    if (!bones || !skin) return null;
+    let bone = a.part;
+    if (bodySkin) for (const sp of bodySkin.splits) if (a.part === sp.part && a.cell[1] < sp.below && (sp.above === undefined || a.cell[1] > sp.above)) bone = sp.bone;
+    return Blood.woundPoint({ cell: a.cell, out: a.dir }, bones, bone, (voxelMm || 25) / 1000);
+  }
+  // (slice 2) Where an arrow in a shield is: { p (its tip), d } (world),
+  // placed with the shield as last drawn in a hand, or null (the shield is
+  // in no hand drawn now: the arrow is not drawn).
+  function shieldArrowAt(a) {
+    for (const recs of lastHeld.values()) {
+      for (const r of Object.values(recs)) {
+        if (!r || r.item !== a.item || !r.at || !arms) continue;
+        const pl = Attack.plateOf(arms.weapons[r.weapon]);
+        if (!pl) continue;
+        const v = (voxelMm || 25) / 1000, back = ((Attack.plateLayers(pl, v * 1000) - 1) / 2) * v;
+        return Bow.inShield(r.at, a.at, a.dir, back);
+      }
+    }
+    return null;
+  }
+  // Each arrow drawn: in its bow's quiver over its carrier's shoulder (one
+  // fewer each shot), flying, stuck or lying in the room, lodged in a body.
+  function bowDrawArrows(bodies, posed) {
+    const shown = new Set();
+    const put = (arrow, m) => {
+      const id = Bow.drawId(arrow);
+      if (id < Bow.DRAW || id >= Bow.DRAW + Bow.DRAWS || !m) return;
+      if (showItem(id, arrow, "arrow", 0, false)) { bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE }); shown.add(id); }
+    };
+    const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
+    const carriers = new Map();
+    // (slice 1b: the next arrow of a bow posed, not yet loosed here, is on
+    // its string or in its string hand, as bowWorld says, else in the quiver)
+    const onBow = new Map();
+    for (const body of [PLAYER, CLONE]) {
+      const bow = Bow.carried(holds, stowed, arms, body, backs);
+      const bones = body === PLAYER ? (posed && sets.has(PLAYER) ? posed.bones : null) : sets.has(CLONE) ? cloneBones : null;
+      if (bow !== null && bones && torso >= 0) carriers.set(bow, bones);
+      const w = bowWorld.get(body), next = w && w.arrow && bow !== null ? Bow.quiver(arrowsBy, bow).find((q) => !flying.has(q.arrow)) : null;
+      if (next) onBow.set(next.arrow, w);
+    }
+    for (const [arrow, a] of arrowsBy) {
+      const m = arrowBones[Bow.drawId(arrow) - Bow.DRAW];
+      if (!m) continue;
+      const f = flying.get(arrow);
+      if (f && a.kind !== "stuck" && a.kind !== "lodged") {
+        // (slice 1b: drawn from the loose, not from the server's word)
+        if (!f.done) put(arrow, Bow.matrix(f.s.p, f.s.v, m));
+        else if (f.at) put(arrow, Bow.matrixAt(f.at, m));
+        else put(arrow, Bow.matrix(f.s.p, f.s.v, m));
+      } else if (onBow.has(arrow) && a.kind === "quiver") {
+        const w = onBow.get(arrow), tail = w.arrow === "hand" ? w.palm : w.nock;
+        put(arrow, Bow.matrix(tail.map((c, r) => c + w.dir[r] * Bow.LENGTH_M), w.dir, m));
+      } else if (a.kind === "quiver") {
+        const bones = carriers.get(a.bow);
+        if (!bones) continue;
+        const q = Bow.quiverAt(bones, torso, a.slot);
+        put(arrow, Bow.matrix(q.tail.map((c, r) => c + q.dir[r] * Bow.LENGTH_M), q.dir, m));
+      } else if (a.kind === "stuck") put(arrow, Bow.matrixAt(a.at, m));
+      else if (a.kind === "lodged") {
+        const at = lodgedAt(a, posed);
+        if (at) put(arrow, Bow.matrix(at.p, at.d, m));
+      } else if (a.kind === "shield") {
+        // (slice 2: in a shield held in a hand, placed with it)
+        const at = shieldArrowAt(a);
+        if (at) put(arrow, Bow.matrix(at.p, at.d, m));
+      }
+    }
+    for (let i = 0; i < Bow.DRAWS; i++) if (!shown.has(Bow.DRAW + i) && itemShown.has(Bow.DRAW + i)) dropSet(Bow.DRAW + i);
+  }
+  // E by an arrow stuck or lying within reach (nearer than what the rack or
+  // the floor offers), with a bow carried: held, it goes back in the
+  // quiver (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
+  function bowFetch(dt, target) {
+    if (Bow.carried(holds, stowed, arms, PLAYER, backs) === null) return false;
+    const near = fetchNear();
+    if (!near || (target && target.d < near.d)) return false;
+    swapOffer = { text: "hold E: the arrow back in the quiver", take: true };
+    putOffer = null;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, `arrow:${near.arrow}`, null) && net) net.send(`fetch 1 ${near.arrow}`);
+    return true;
+  }
+  // (the bow, slice 3) This frame of the player's pull of an arrow out of
+  // itself: plain E held (no click) with one in it that a working hand
+  // reaches (Lodged.pullable), started, finished or stopped as Lodged.frame
+  // says; an attack, a block or a lock abandons it. Whether E was the
+  // pull's this frame (nothing else takes plain E then).
+  function pullFrame(take) {
+    const can = !fp.locked && !input.panel && Lodged.pullable(arrowsBy, PLAYER, fp.grasp);
+    if (!can && pullState.since === null && !pullState.spent) return false;
+    const eHeld = !fp.locked && input.held.has("KeyE") && (take === null || take === undefined);
+    if (can) {
+      swapTarget = null;
+      putOffer = null;
+      swapOffer = { text: "hold E: pull the arrow out", take: true };
+    }
+    const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
+    const line = Lodged.frame(pullState, { held: eHeld, can, abandon, now: performance.now(), ms: Lodged.knobs(tuningValues).pullMs, drop: [player.p[0] * 1000, player.p[2] * 1000] });
+    if (line && net) net.send(line);
+    // (E still held after a pull: nothing else takes it, one arrow a hold)
+    return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
+  }
+  // The nearest arrow lying or stuck within reach to fetch, { arrow, d },
+  // or null (slice 3: a snapped head is not fetched: it is not shot again).
+  const fetchNear = () => Bow.nearest(new Map([...arrowsBy].filter(([id]) => !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
+  // (slice 3) E by an arrow lodged in a fallen body (the clone dead or out,
+  // a corpse, a piece) within reach, nearer than what the rack or the floor
+  // offers: held, it comes out (`pull-from 1 <arrow> <x> <z>`), one a hold,
+  // as a roll is taken. Whether E was the arrow's this frame.
+  function fallenPull(dt, target) {
+    let near = null;
+    for (const [arrow, a] of arrowsBy) {
+      if (!a || a.kind !== "lodged" || a.body === PLAYER) continue;
+      if (a.body === CLONE && !cloneFallen()) continue;
+      if (a.body !== CLONE && a.body < Pieces.FIRST_LOOSE) continue;
+      const at = lodgedAt(a, null);
+      if (!at) continue;
+      const d = Math.hypot(at.p[0] - player.p[0], at.p[2] - player.p[2]);
+      if (d <= Rack.ITEM_REACH && (!near || d < near.d)) near = { arrow, d };
+    }
+    if (!near || (target && target.d < near.d)) return false;
+    // (an arrow lying nearer is fetched instead, with a bow carried)
+    const lying = Bow.carried(holds, stowed, arms, PLAYER, backs) === null ? null : fetchNear();
+    if (lying && lying.d < near.d) return false;
+    swapOffer = { text: "hold E: pull the arrow out", take: true };
+    putOffer = null;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, `lodged:${near.arrow}`, null) && net) net.send(`pull-from 1 ${near.arrow} ${Math.round(player.p[0] * 1000)} ${Math.round(player.p[2] * 1000)}`);
+    return true;
+  }
+  // Whether the clone has fallen: dead, or not conscious (its caps).
+  function cloneFallen() {
+    if (deaths.has(CLONE)) return true;
+    const c = cloneRec && cloneRec.caps ? cloneRec.caps.caps : null;
+    return c !== null && Mortal.locks(Mortal.state(c));
+  }
+  // The hit mark (shot.mark): while drawing, a small fixed-size mark where
+  // the arrow loosed now would first meet a body, a held weapon, the floor
+  // or a wall, drop included (Bow.markAt); no crosshair. Drawn as MARK_ID.
+  const MARK_ID = 939, MARK_RGB = [200, 40, 32], markBones = new Float32Array(16);
+  let markSet = null;
+  function bowMarkAt() {
+    const k = bowKnobs();
+    if (!bowDraw || !k.mark || !arms || !arms.weapons.arrow) return null;
+    const now = performance.now(), share = Bow.sharePm(k, bowDraw.bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since);
+    const dir = bowAim(standEye || player.p), from = bowFrom(dir);
+    const v = Bow.leaving(dir, bowDraw.bow.row.speed_mm_s / 1000, share / 1000, player.v);
+    const row = arms.weapons.arrow, reach = Cut.reach(row, voxelMm || 25, true);
+    const bodies = placedBodies(fp).filter((b) => b.placed && b.id !== PLAYER), solids = foeSolids(fp);
+    const hit = (a, b) => {
+      const pa = Bow.blade(a.p, a.v), pb = Bow.blade(b.p, b.v);
+      let u = Bout.firstTouch(pa, pb, bodies, reach, [], row);
+      const w = Bout.weaponTouch(pa, pb, solids, row);
+      if (w && (u < 0 || w.u < u)) u = w.u;
+      return u;
+    };
+    return Bow.markAt(from, v, Bow.dragPerM(k, Bow.massKg(arms)), hit);
+  }
+  function bowDrawMark(bodies) {
+    if (!bowMark || voxelMm === null) { if (itemShown.has(MARK_ID)) dropSet(MARK_ID); return; }
+    if (!markSet) {
+      markSet = Voxels.create();
+      for (const x of [-1, 0]) for (const y of [-1, 0]) for (const z of [-1, 0]) Voxels.put(markSet, 0, x, y, z, 0, 0, MARK_RGB);
+    }
+    if (!showRackModel(MARK_ID, "bow:mark", markSet)) return;
+    const m = (voxelMm || 25) / 1000;
+    markBones.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, bowMark[0] + m / 2, bowMark[1] + m / 2, bowMark[2] + m / 2, 1]);
+    bodies.push({ id: MARK_ID, bones: markBones, rest: swordRest, hide: NO_HIDE });
+  }
+  // Each bow on a back (the change-over), drawn as BACK_IDS[body]: where a
+  // long item is stowed on the back (Attack.stowMatrix), a hand's width
+  // further back, beside a stowed weapon.
+  const BACK_IDS = { [1]: 937, [2]: 938 }, backBones = { [1]: new Float32Array(16), [2]: new Float32Array(16) };
+  function bowDrawBacks(bodies, posed) {
+    for (const body of [PLAYER, CLONE]) {
+      const id = BACK_IDS[body], b = backs.get(body), row = b && arms && arms.weapons[b.weapon];
+      const bones = body === PLAYER ? (posed && sets.has(PLAYER) ? posed.bones : null) : sets.has(CLONE) ? cloneBones : null;
+      const m = row && bones && rig ? Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, backBones[body]) : null;
+      if (!m || !showItem(id, b.item, b.weapon, 0, false)) { if (itemShown.has(id)) dropSet(id); continue; }
+      for (let r = 0; r < 3; r++) m[12 + r] += m[8 + r] * 0.07;
+      bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
+  // (slice 1b) Each arrow flown here seen in flight: never thinner than
+  // Bow.FLIGHT_PX, its fletching pale; behind it a streak along the path its
+  // tail has really flown, shot.streak_mm long, fading back along it, and
+  // fading out over shot.streak_ms once it has stopped.
+  function bowFlightLines(now) {
+    const k = bowKnobs(), dpr = window.devicePixelRatio || 1, px = Bow.FLIGHT_PX * dpr;
+    const fletch = Bow.rgba(Bow.FLETCH_RGB), shaft = Bow.rgba(Bow.SHAFT_RGB);
+    for (const f of flying.values()) {
+      if (!f.trail) continue;
+      const fade = f.done ? (k.streakMs > 0 ? (now - (f.doneAt || now)) / k.streakMs : 1) : 0;
+      const tail = f.done ? f.trail[f.trail.length - 1] : Bow.blade(f.s.p, f.s.v).base;
+      if (!f.done) {
+        const sp = Math.hypot(f.s.v[0], f.s.v[1], f.s.v[2]) || 1, mid = tail.map((c, r) => c + (f.s.v[r] / sp) * Bow.FLETCH_M);
+        ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, tail, mid, Bow.FLIGHT_M, px, fletch);
+        ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, mid, f.s.p, Bow.FLIGHT_M, px, shaft);
+      }
+      if (fade >= 1) continue;
+      const rgb = Bow.STREAK_RGB;
+      for (const g of Bow.streak(tail, f.trail, k.streakM)) {
+        ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M, px, Bow.rgba(rgb, Bow.streakAlpha(g.ua, fade)), Bow.rgba(rgb, Bow.streakAlpha(g.ub, fade)));
+      }
+    }
+  }
+  // This frame of the bow: the flights, the arrows drawn, the hit mark.
+  function bowFrame(bodies, posed, now, frameMs) {
+    bowFly(now, Math.min(0.1, frameMs / 1000));
+    bowDrawBacks(bodies, posed);
+    bowDrawArrows(bodies, posed);
+    bowFlightLines(now);
+    bowMark = bowMarkAt();
+    bowDrawMark(bodies);
   }
   const holdsWait = Clone.holdsGate(); // `holds` as shown, and a frame waiting for the cut
   const SPAWN_HOLDS = () => Rack.spawnHolds(PLAYER, CLONE);
@@ -1413,6 +1897,7 @@
       const before = Weapons.held(holds, PLAYER), cuts = running();
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
+      backs = msg.backs || new Map(); // (the bow, the change-over)
       belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
@@ -1437,6 +1922,7 @@
     },
     floor(msg) {
       floorItem = msg.items;
+      bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
       // (slice 3a-1: a body whose armour changed is dressed anew)
       const was = armourBy;
@@ -1554,6 +2040,12 @@
       }
       if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
     },
+    // (the bow, ranged slice 1) a shot's reply: the pieces it freed; and
+    // a loose's, the speed it left at
+    shot(msg) {
+      for (const id of msg.pieces) Pieces.release(pieces, id);
+    },
+    loosed() {},
     struck(msg) {
       const sid = Cut.answered(replies);
       if (Bout.isTest(sid)) {
@@ -1669,13 +2161,14 @@
       // last good rows stay
       const held = Weapons.held(holds, PLAYER), id = held && held.weapon;
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
-      arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials }; // (materials: the hint's weight, 3D-2)
+      arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials, bows: msg.bows || {} }; // (materials: the hint's weight, 3D-2) (bows: the bow, ranged slice 1)
       modelsDirty = true;
       // (items as matter, slice 1: each item's voxels, sent on every connect)
       if (net) net.send("items");
     },
     error(msg) {
       if (msg.message.startsWith(Room.FULL)) return showFull(msg.message.slice(Room.FULL.length).trim());
+      if (bowRefused(msg.message)) return; // (the bow, ranged slice 1)
       // a strike's refusal (`strike: …`, e.g. too soon after the last) is
       // the oldest awaiting strike's reply: no hit; that swing finishes and
       // its held changes are applied as usual. Any other error answers no
@@ -3044,7 +3537,9 @@
     const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
     // (the first row only: the second row is not the clone's to choose from)
-    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place) })) : [];
+    // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
+    const CLONE_BOW = 2 * Rack.ROW + 1;
+    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
@@ -3053,6 +3548,8 @@
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+      // (the bow, slice 4)
+      bowHeld: !!(arms && Bow.held(holds, arms, CLONE)), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
     };
   }
   // What its stand trip works with (the armour stand, slice 2: Dress.decide's
@@ -3062,6 +3559,36 @@
   // been struck since it began, and its last take refused; (slice 3, its
   // trips back) its run and the player's seen pace as its gear has them,
   // its wounds, and whether its gear is on a trip (or its shield on its back).
+  // What the clone's Archer works with (the bow, slice 4: Archer.decide's
+  // ctx): its bow in hand or on its back, its quiver, the arrows it may
+  // fetch, an arrow in it to pull, the change-over line, its wind and pace,
+  // the player's bow, pace and reach.
+  function archerCtx(view, geared, now) {
+    if (!arms || !holds) return null;
+    const bow = Bow.held(holds, arms, CLONE), carried = Bow.carried(holds, stowed, arms, CLONE, backs), st = stowed.get(CLONE);
+    const quiver = carried !== null ? Bow.quiver(arrowsBy, carried).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
+    const lying = [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) }));
+    const back = backs.get(CLONE), k = bowKnobs();
+    const shield = Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield");
+    const struck = cloneHitAt > archerSeenAt;
+    archerSeenAt = now;
+    return {
+      guard: geared.guard, bow, onBack: !!(back && arms.bows && arms.bows[back.weapon]), stowed: st ? st.weapon : null, changeOver: Bow.changeOver(holds, stowed, backs, arms, CLONE, "right"),
+      quiver, lying, pullable: Lodged.pullable(arrowsBy, CLONE, fc.grasp), hindered: Lodged.armHindered(arrowsBy, CLONE), muscle: muscleOf(CLONE), bowK: k, dragC: Bow.dragPerM(k, Bow.massKg(arms)),
+      pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER), shield, youSpeed: youSeenSpeed(),
+      youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
+      swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck,
+    };
+  }
+  // (the bow, slice 4) The clone looses `l` (Archer's loose): its line, and
+  // the arrow flown here as the player's are (bowFly, its owner the clone).
+  function cloneLoose(l, now) {
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cloneVel)}`;
+    if (!net || !net.send(line)) return;
+    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE });
+    Bow.loosed(bowShows.get(CLONE), now);
+  }
   const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   function dressCtx(now) {
     const worn = new Array(16).fill(0);
@@ -3073,7 +3600,7 @@
     const wounds = cloneWounds();
     dressWounds = Math.min(dressWounds, wounds);
     return {
-      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER),
+      worn, hanging, you: row, youStyle: row ? Attack.style(row, grip) : null, youMuscle: Weapons.musclePm(PLAYER), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), // (the bow, slice 4: against arrows)
       swinging: !!fc.swing || !!cloneTake, struck: wounds > dressWounds, refused: cloneDonRefused,
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), wounds, regearing: !!(kit.trip || kit.two),
     };
@@ -3121,7 +3648,8 @@
     // drawn on it; 0 where none is worn; only when something is)
     const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
     for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}) };
+    // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}) };
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -3207,6 +3735,9 @@
   // nothing to show.
   function reticleSamples(now, posed) {
     if (!posed) return null;
+    // (the bow, ranged slice 1: no crosshair, nor the melee reticle; its hit
+    // mark is the bow's own, bowMarkAt)
+    if (!fp.swing && Bow.held(holds, arms, PLAYER)) return null;
     const swing = fp.swing;
     if (swing) {
       const ph = Attack.phase(swing, now);
@@ -3357,7 +3888,8 @@
     if (contact && seeAt) contact.see = seeAt(aim.contact);
     const eyes = cloneRec.caps && { left: Sight.status(sightState, CLONE, cloneRec.caps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneRec.caps.caps, 1, now) };
     const lines = cloneRec.caps && anatomyParts ? Hud.conditions(cloneRec.caps.parts, cloneRec.caps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
-    const charge = fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : null;
+    // (the bow, slice 1b: the draw's share of full, as its string shows it)
+    const charge = fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
     let head = null;
@@ -3389,7 +3921,8 @@
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
-    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)));
+    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
+      ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs); // (the bow, slice 3: the same ring for a pull)
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
@@ -3619,6 +4152,8 @@
   // that hand; with nothing in reach it puts that hand's item down
   // (Rack.putLine: on its rack place near the rack, else at the feet).
   function swapFrame(dt, take, moving) {
+    // (the bow, slice 3: plain E with an arrow in the player pulls it)
+    if (pullFrame(take)) return;
     // (none while locked: no target, no hint, and holding E counts nothing)
     // (nor while neither hand can grasp; a weapon the hands cannot take,
     // the spear with one, is named and not asked for: Rack.offer)
@@ -3626,6 +4161,10 @@
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
     // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
     if (standFrame(dt, swapTarget)) return;
+    // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
+    // (slice 3: one out of a fallen body, when nearer than all these)
+    if (fallenPull(dt, swapTarget)) return;
+    if (bowFetch(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
@@ -4184,6 +4723,13 @@
     for (const id of Pieces.reset(pieces)) dropSet(id); // the server removes them all (items too)
     holds = holdsWait.shown = SPAWN_HOLDS(); // and gives both swords and the clone's shield back (the rack's frame follows)
     stowed = new Map(); // (nothing stowed at spawn)
+    backs = new Map();
+    flying.clear(); // (the bow, ranged slice 1: every arrow back in its quiver)
+    for (const body of [PLAYER, CLONE]) bowShows.set(body, Bow.showNew()); // (slice 1b)
+    Archer.reset(arch); // (slice 4: its draw and its fetch forgotten)
+    bowPosed.clear();
+    bowWorld.clear();
+    bowDraw = null;
     playerMove = null;
     Sheathe.forget(playerQ); // (Q's memory and next step)
     gripNote = null;
@@ -4319,7 +4865,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(wrapping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK)), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -4397,7 +4943,7 @@
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
-      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER);
+      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER) || backs.get(PLAYER);
       noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts(kind, it && it.weapon));
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
       playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
@@ -4410,7 +4956,8 @@
       if (q.grip) gripPending = { grip: q.grip.grip, item: q.grip.item, since: now };
     };
     if (sheatheAsked && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now)) {
-      const line = Rack.sheatheLine(holds, stowed, sheatheAsked);
+      // (the bow, the change-over: Bow.changeOver first, the server's rule)
+      const line = Bow.changeOver(holds, stowed, backs, arms, PLAYER, sheatheAsked) || Rack.sheatheLine(holds, stowed, sheatheAsked, undefined, backs);
       if (line && net && net.send(line)) {
         Sheathe.forget(playerQ); // (put away or drawn by hand: a plain Q only grips)
         sheatheSent(line, sheatheAsked);
@@ -4422,7 +4969,15 @@
     // (3D-4: with both hands full, Q stows the other hand's item and takes
     // the weapon in two hands; Q again lets go and draws it: Sheathe)
     const qState = { arms, holds, stowed, grasp: graspNow(), moving: Attack.stowRunning(playerMove, now), now };
-    const gripAsked = Input.takeGrip(input);
+    const gripAsked0 = Input.takeGrip(input);
+    // (the bow, the change-over: a plain Q with a bow in hand or on the
+    // back changes over in one press, as Q + a button does; else as ever)
+    const bowQ = gripAsked0 && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now) ? Bow.changeOver(holds, stowed, backs, arms, PLAYER, "right") : null;
+    if (bowQ && net && net.send(bowQ)) {
+      Sheathe.forget(playerQ);
+      sheatheSent(bowQ, bowQ.endsWith(" 0") ? "left" : "right");
+    }
+    const gripAsked = gripAsked0 && !bowQ;
     const qTwo = gripAsked && !fp.locked && !fp.swing ? Sheathe.press(playerQ, qState) : null;
     if (qTwo && qTwo.line) qSent(qTwo);
     else if (!fp.locked && !fp.swing) {
@@ -4445,7 +5000,9 @@
       Input.takeAttack(input);
       Input.takeCancel(input);
       lockSwing(fp, now);
+      bowLetDown(); // (the bow, ranged slice 1)
     } else if (Guard.opened(playerGuard, now)) {
+      bowLetDown();
       // knocked open: presses dropped, as under the lock (a swing running goes on)
       const inp = playerInput(fp, now);
       inp.pressed = null;
@@ -4463,6 +5020,7 @@
         inp.pressed = null;
         fp.early = null;
       }
+      bowInput(inp, now); // (the bow, ranged slice 1: its buttons draw and loose)
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
     }
@@ -4472,6 +5030,7 @@
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
     const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
+    if (blockHeld) bowLetDown(); // (the bow, ranged slice 1: block lets the draw down)
     Guard.key(playerGuard, blockHeld, now);
     Guard.holding(playerGuard, heldKey(PLAYER), now);
     // (stage 3D-3: only a swing or press of a guarding item lowers it, so a
@@ -4493,7 +5052,10 @@
       if (now - playerAirFrom >= AIR_MS) airAt.set(PLAYER, now);
     }
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
-    else Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging, guarding: !!playerGuard.up }, now, windKnobs);
+    else {
+      bowWind(frameMs, now); // (the bow, ranged slice 1: a held draw costs wind, and no wind comes back while it is held)
+      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw, guarding: !!playerGuard.up }, now, windKnobs);
+    }
     // and how it breathes, shown on the body (Motion.angles, the carried
     // weapon's sag, the first-person eye: Wind.breath); locked, not at all
     playerPose.breath = fp.locked ? null : Wind.breath(playerWind, frameMs, now, windKnobs);
@@ -4526,6 +5088,7 @@
       Pace.reset(pace);
       Gear.reset(kit);
       Dress.reset(dress);
+      Archer.reset(arch); // (the bow, slice 4)
       dressWounds = cloneWounds();
       cloneDonRefused = false;
       sensesPrime = false;
@@ -4563,13 +5126,42 @@
     const retches = retchingNow(CLONE, now);
     if (retches) mended.decision = { ...mended.decision, attack: null, dash: false, run: false };
     const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping || retches ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
+    // (the bow, slice 4: Archer, over Mend: with its bow it keeps its
+    // range, draws and looses, changes over, fetches; it pulls arrows out
+    // of itself; facing yours it closes weaving. Its lines sent, its loose
+    // flown here; passive or retching, a draw it held let down)
+    {
+      if (clonePrevAt !== null && now > clonePrevAt.at) {
+        const dts = (now - clonePrevAt.at) / 1000;
+        cloneVel = [(cloneState.pos[0] - clonePrevAt.p[0]) / dts, 0, (cloneState.pos[2] - clonePrevAt.p[2]) / dts];
+      }
+      clonePrevAt = { at: now, p: cloneState.pos.slice() };
+      const ak = Archer.knobs(tuningValues);
+      const aidOn = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0; // (the test aid: no bow of its own mind)
+      const archered = Archer.decide(arch, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? archerCtx(seen, geared, now) : null, ak, now, Math.random);
+      for (const line of archered.lines) if (net) net.send(line);
+      if (archered.loose) cloneLoose(archered.loose, now);
+      geared.decision = archered.decision;
+      geared.guard = archered.guard;
+      if (archered.say) geared.say = geared.say ? `${geared.say} · ${archered.say}` : archered.say;
+      cloneDrawing = archered.drawing;
+      if (cloneDrawing) {
+        const k = bowKnobs(), b = Bow.held(holds, arms, CLONE), share = b ? Bow.sharePm(k, b.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) : 0;
+        if (b) Wind.spend(cloneWind, Bow.holdCost(k, b.row.draw_pm, muscleOf(CLONE), share, frameMs / 1000), now, windKnobs);
+      }
+    }
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
     // orders none until its weapon is free)
     if (cloneShy && now >= cloneShy.until) cloneShy = null;
     const decision0 = cloneShy || stuckBy.has(CLONE) ? { ...geared.decision, attack: null, goal: cloneShy ? Live.shyGoal(geared.decision.goal, cloneShy.normal) : geared.decision.goal } : geared.decision;
     // (stats and builds 2: while the player chooses a body, no blow, dash or run)
-    const decision = chooser.open ? { ...decision0, attack: null, dash: false, run: false, dashIn: false } : decision0;
+    const decision1 = chooser.open ? { ...decision0, attack: null, dash: false, run: false, dashIn: false } : decision0;
+    // (the bow, ranged slice 1: the test aid, clone.aid: 1 it stands
+    // still, 2 it walks at the player; neither strikes, dashes nor runs)
+    const aid = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000);
+    const decision = aid === 1 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false }
+      : aid === 2 ? { ...decision1, goal: [player.p[0], player.p[2]], pace: undefined, attack: null, dash: false, run: false, dashIn: false } : decision1;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -4620,10 +5212,12 @@
     // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
     // (blood, slice 1: woozy, it neither dashes nor runs: Stage.moveInput)
-    const cloneDashAsk = Wind.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
+    // (the bow, slice 3: an arrow in a leg, it limps: no dash, Lodged.moveInput)
+    const cloneLegs = Lodged.legs(arrowsBy, CLONE), lodgedK = Lodged.knobs(tuningValues);
+    const cloneDashAsk = Wind.moveInput(Lodged.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -4791,6 +5385,7 @@
     let posed = null;
     fp.angles = fp.bones = null;
     fc.angles = fc.bones = null;
+    bowPosed.clear(); // (posed again below, each body that holds a bow: bowPose)
     if (rig) {
       const dt = Math.min(0.1, frameMs / 1000), t = now / 1000;
       // motion and its posture (blending from the pose last drawn), then
@@ -4874,6 +5469,9 @@
       if (second === "offHand") Attack.offHand(rig, angles, row, playerOffHold, now);
       else playerOffHold = {}; // (taken up again with a fresh hold: eased on)
       Hands.carryBlend(playerCarry, crumpled() ? null : playerPair ? pairList(PLAYER) : carried ? { item: held.id, hand: carried.hand, grip: carried.grip } : null, !!fp.swing, angles, now);
+      // (the bow, slice 1b: held in both hands, upright, the draw's pose
+      // over all of that: Bow.pose)
+      bowPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now), now);
       Motion.floor(rig, playerPose, angles);
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
@@ -4957,8 +5555,9 @@
         }
         if (weapon && showItem(SWORD, mainHeld.id, main.model, modelRows(main), false)) {
           noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand)));
-          bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE });
+          if (!bowShown(PLAYER)) bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE }); // (a bow in the pose: bowDrawPosed)
         }
+        bowDrawPosed(bodies, PLAYER, bones, playerPose.yaw);
         const off = playerPair ? carriedBy(PLAYER, "left") : null;
         if (off && off.row && showItem(PLAYER_OFF, off.held.id, off.model, modelRows(off), true)) {
           noteHeld(PLAYER, off, Attack.itemMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
@@ -4983,14 +5582,15 @@
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
         // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
         const cloneWoozy = woozyOf(CLONE);
-        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0);
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0) && !(cloneLegs > 0); // (slice 3: limping, no run)
         const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
-        const walk0 = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
+        const walk0w = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
+        const walk0 = cloneLegs > 0 ? Math.min(walk0w, Lodged.limpCap(cloneWalkK, cloneLegs, lodgedK.legPm)) : walk0w; // (slice 3: the limp)
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (the force model, slice 1: near the player's live weapon, held
         // where it would walk onto it, it creeps and does not dash in: Live.wary)
         const playerBlade = liveTrackers.get(PLAYER) && liveTrackers.get(PLAYER).prev;
-        const wary = fighting && Live.wary(cloneState.pos, playerBlade, Live.BODY_REACH, decision && decision.goal ? [decision.goal[0], 0, decision.goal[1]] : null);
+        const wary = fighting && aid !== 2 && Live.wary(cloneState.pos, playerBlade, Live.BODY_REACH, decision && decision.goal ? [decision.goal[0], 0, decision.goal[1]] : null);
         const walk = wary ? Math.min(walk1, Live.CREEP) : walk1;
         const dashOrder = wary && cloneDashOrder && cloneDashOrder.toward ? undefined : cloneDashOrder;
         // (a blow stopped on its guard pushes it back, as the player's,
@@ -5079,6 +5679,12 @@
           clonePose.live = cloneLive ? { hand: liveStates.get(CLONE).hand, yaw: cloneLive.yaw, pitch: cloneLive.pitch } : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
+          // (the bow, slice 1b: the same pose as the player's, from its own
+          // draw (none yet: it does not shoot), along its look)
+          {
+            const ly = clonePose.look.yaw, lp = clonePose.look.pitch, sy = Math.sin(clonePose.yaw + ly), cy = Math.cos(clonePose.yaw + ly);
+            bowPose(CLONE, cloneAngles, [-sy * Math.cos(lp), Math.sin(lp), -cy * Math.cos(lp)], clonePose.yaw, !lies && !fc.swing && (!clonePose.posture || clonePose.posture.to === Clone.STANDING), now);
+          }
           // (stage 3E-3: helpless, cowering or pleading, its free working
           // arms, waist and head, Cower.pose: a pose only, never a guard; a
           // held item stays carried; on the floor, its posture's own)
@@ -5128,7 +5734,8 @@
         if (coff) noteHeld(CLONE, coff, null);
         followHeld(CLONE, cloneBones);
         const rc = cc && lastHeld.get(CLONE)[cc.held.hand], ro = coff && lastHeld.get(CLONE)[coff.held.hand];
-        if (rc && rc.at && showItem(CLONE_SWORD, cc.held.id, cc.model, modelRows(cc), false)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
+        if (rc && rc.at && showItem(CLONE_SWORD, cc.held.id, cc.model, modelRows(cc), false) && !bowShown(CLONE)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
+        bowDrawPosed(bodies, CLONE, cloneBones, clonePose.yaw); // (slice 1b)
         if (ro && ro.at && showItem(CLONE_OFF, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
         drawBelt(bodies, CLONE, cloneBones); // (blood, slice 2)
@@ -5209,6 +5816,7 @@
       drawSpills(bodies, posed); // (blood, slice 4)
       if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
       drawStands(bodies); // (the armour stand, 6d)
+      bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
       // (blood, slice 3) a surge's crash: its wind to nothing
@@ -5284,8 +5892,9 @@
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard,
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons,
     });
+    ribbons.count = 0; // (the next frame's, from nothing)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
     requestAnimationFrame(frame);
   }

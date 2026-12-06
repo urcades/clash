@@ -246,6 +246,22 @@ pub fn judge_as(
     grip: u8,
     might: &Might,
 ) -> Result<Judged, String> {
+    judge_fast(path, span_ms, length_mm, f, grip, might, i64::MAX)
+}
+
+/// [`judge_as`] with the speed factor (the bow's design, section 4): each
+/// step's momentum × its head's speed ÷ `fast_mm_s` when that speed is
+/// above it ([`crate::shot::fast_pm`]). `i64::MAX`: no factor, exactly
+/// [`judge_as`].
+pub fn judge_fast(
+    path: &[Sample],
+    span_ms: i32,
+    length_mm: i32,
+    f: &Figures,
+    grip: u8,
+    might: &Might,
+    fast_mm_s: i64,
+) -> Result<Judged, String> {
     if path.len() < 2 {
         return Err("a live path has at least 2 samples".into());
     }
@@ -289,7 +305,9 @@ pub fn judge_as(
         let d: [f64; 3] = std::array::from_fn(|i| f64::from(a.tip[i]) - f64::from(a.base[i]));
         let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         if l > 0.0 {
-            best = best.max(momentum_with(f, f.head, v, [d[0] / l, d[1] / l, d[2] / l], might.share_g));
+            let p = momentum_with(f, f.head, v, [d[0] / l, d[1] / l, d[2] / l], might.share_g);
+            let factor = crate::shot::fast_pm((speed * 1000.0) as i64, fast_mm_s);
+            best = best.max(if factor == 1000 { p } else { p * factor as f64 / 1000.0 });
         }
     }
     let head_mm_s = (fastest * 1000.0) as i64;

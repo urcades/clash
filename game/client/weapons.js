@@ -283,6 +283,27 @@ window.Weapons = (() => {
       d.run(0, d.n - 1, (t) => [half(t) - d.v, half(t)], FLAKE);
       d.run(0, d.n - 1, (t) => [-half(t), -half(t) + d.v], FLAKE);
     },
+    // (the bow, ranged slice 1) a wooden stave held at its middle: a
+    // leather-bound handle, the two limbs bowed back toward the string a
+    // little more toward their tips, the string straight between the tips
+    // (drawn only, in the pale wrap's colour)
+    bow: (d) => {
+      const low = -Math.round(810 / d.v); // (the lower limb's end row)
+      const bend = (y) => { const t = y >= 0 ? y / (d.n - 1) : (y + d.g) / (low + d.g); return -Math.round(3 * Math.max(0, t) * Math.max(0, t)); };
+      for (let y = low; y <= d.n - 1; y++) {
+        const handle = y < 0 && y >= -d.g;
+        d.put(handle ? 0 : bend(y), y, 0, handle ? LEATHER : WOOD);
+        if (handle) d.put(-1, y, 0, LEATHER);
+      }
+      for (let y = low + 1; y <= d.n - 2; y++) d.put(-4, y, 0, WRAP_PALE);
+    },
+    // (the bow) an arrow: a wooden shaft, the steel point its last two
+    // rows, the fletching (drawn only) three vanes near its tail
+    arrow: (d) => {
+      for (let y = 0; y <= d.n - 3; y++) d.put(0, y, 0, WOOD);
+      for (let y = d.n - 2; y <= d.n - 1; y++) d.put(0, y, 0, STEEL);
+      for (let y = 1; y <= 5; y++) { d.put(-1, y, 0, WRAP_PALE); d.put(1, y, 0, WRAP_PALE); d.put(0, y, 1, WRAP_PALE); }
+    },
     // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
     axe: (d) => {
       d.run(-d.g, d.n - 1, () => [-15, 15], WOOD);

@@ -19,6 +19,13 @@
 // (`glow`, 0..1, its strength). `frame.floor` (optional) is a Float32Array of points
 // (x, y, z, ...; metres) drawn as a faint line strip, behind what stands in
 // front of it, with `frame.floorAlpha` (0..1) its opacity.
+// `frame.ribbons` (optional; the bow, slice 1b) is `{ data, count }`: thin
+// lines with a width, drawn last, blended, behind what stands in front of
+// them: `count` vertices of RIBBON_FLOATS floats each (Bow.ribbon lays them
+// out, six to a segment): the segment's ends a and b (world, metres), which
+// end this vertex is (0 or 1) and its side (±1), its width (metres, in the
+// world) and the least it is drawn (device pixels), its colour (r, g, b, a,
+// 0..1). A segment with an end behind the eye is cut at the eye.
 // A body may carry `tint` (optional): `{ part, color: [r, g, b] (0..1),
 // amount (0..1) }`: that part's voxels (part −1: all of the body's) are
 // drawn mixed `amount` of the way toward `color` (the hovered part, in the
@@ -205,6 +212,46 @@ out vec4 outColor;
 void main() {
   outColor = vec4(uColor.rgb, uColor.a * murkSeen(vWorld));
 }`;
+
+  // A ribbon (the bow, slice 1b): a segment widened across the screen to
+  // its width in the world, never under its least in pixels.
+  const RIBBON_VS = `#version 300 es
+layout(location = 0) in vec3 aA;
+layout(location = 1) in vec3 aB;
+layout(location = 2) in vec2 aEnd;
+layout(location = 3) in vec2 aWidth;
+layout(location = 4) in vec4 aColor;
+uniform mat4 uViewProj;
+uniform vec2 uViewport;
+uniform float uPxPerM;
+out vec3 vWorld;
+out vec4 vColor;
+void main() {
+  vec4 a = uViewProj * vec4(aA, 1.0), b = uViewProj * vec4(aB, 1.0);
+  const float NEAR = 0.01;
+  if (a.w < NEAR && b.w >= NEAR) a = mix(a, b, (NEAR - a.w) / (b.w - a.w));
+  if (b.w < NEAR && a.w >= NEAR) b = mix(b, a, (NEAR - b.w) / (a.w - b.w));
+  vec4 p = aEnd.x > 0.5 ? b : a;
+  vWorld = aEnd.x > 0.5 ? aB : aA;
+  vColor = aColor;
+  if (a.w < NEAR && b.w < NEAR) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  vec2 sa = a.xy / a.w * uViewport * 0.5, sb = b.xy / b.w * uViewport * 0.5;
+  vec2 d = sb - sa;
+  d = length(d) > 1e-4 ? normalize(d) : vec2(1.0, 0.0);
+  float px = max(aWidth.y, aWidth.x * uPxPerM / max(p.w, NEAR));
+  vec2 off = vec2(-d.y, d.x) * aEnd.y * px * 0.5 / (uViewport * 0.5);
+  gl_Position = vec4(p.xy + off * p.w, p.z, p.w);
+}`;
+  const RIBBON_FS = `#version 300 es
+precision mediump float;
+${MURK}
+in highp vec3 vWorld;
+in vec4 vColor;
+out vec4 outColor;
+void main() {
+  outColor = vec4(murked(vColor.rgb, vWorld), vColor.a);
+}`;
+  const RIBBON_FLOATS = 14;
 
   // Blood drops: a cube per instance at its world position, one flat dark
   // red by its shade, the faces told apart by a fixed tint (not lit).
@@ -434,6 +481,7 @@ void main() {
     const line = program(gl, LINE_VS, LINE_FS, "floor line", warnOptional);
     const drop = program(gl, DROP_VS, DROP_FS, "blood drop", warnOptional);
     const sky = program(gl, SKY_VS, SKY_FS, "murked sky", warnOptional);
+    const ribbon = program(gl, RIBBON_VS, RIBBON_FS, "ribbon", warnOptional);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -451,6 +499,16 @@ void main() {
     gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.bindVertexArray(null);
+
+    // the ribbons: RIBBON_FLOATS a vertex (a, b, end and side, width, colour)
+    const ribbonVao = gl.createVertexArray(), ribbonBuf = gl.createBuffer();
+    gl.bindVertexArray(ribbonVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ribbonBuf);
+    for (const [loc, n, at] of [[0, 3, 0], [1, 3, 3], [2, 2, 6], [3, 2, 8], [4, 4, 10]]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 4 * RIBBON_FLOATS, 4 * at);
+    }
     gl.bindVertexArray(null);
 
     // the drops: the cube, then per instance a position (floats) and a shade (byte)
@@ -511,6 +569,7 @@ void main() {
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
+      ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
         ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6,
@@ -827,6 +886,27 @@ void main() {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
+    const rb = frame.ribbons;
+    if (r.ribbon && rb && rb.count > 0) {
+      const p = r.ribbon;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      const w = r.canvas.width, h = r.canvas.height;
+      gl.uniform2f(p.viewport, w, h);
+      gl.uniform1f(p.pxPerM, (frame.proj[5] * h) / 2);
+      gl.bindVertexArray(p.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, rb.data.subarray(0, rb.count * RIBBON_FLOATS), gl.DYNAMIC_DRAW);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.CULL_FACE);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, rb.count);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -836,7 +916,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, DROP_VS, DROP_FS, ARENA_VS, ARENA_FS, SKY_VS, SKY_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, ARENA_VS, ARENA_FS, SKY_VS, SKY_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS, SHADERS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS, SHADERS, RIBBON_FLOATS };
 })();

@@ -73,7 +73,9 @@ pub fn starting_loadout() -> Vec<Carried> {
 /// but not the racks' second row (homes from place 18 on: the nine
 /// second-row weapons), so a new clone is armed as it was before them.
 pub fn item_kinds() -> Vec<String> {
-    let first_row = i32::from(crate::schema::RACK_PLACES / 2);
+    // (the bow, ranged slice 1: places 36 and 37 are the bows', past the
+    // second row; the first row is places 0..18)
+    let first_row = 18;
     let mut out: Vec<String> = Vec::new();
     for (_, weapon, home, _) in SPAWN_ITEMS {
         if home < first_row && !out.iter().any(|w| w == weapon) {
@@ -325,6 +327,8 @@ pub fn spawn_suited(
         lay_corpse(tx, id, &corpse, now_ms)?;
         // (slice 3a-1: its armour stays on the corpse)
         crate::armour::to_corpse(tx, CLONE, id)?;
+        // (the bow, ranged slice 1: and the arrows in it)
+        crate::shot::to_corpse(tx, CLONE, id)?;
         drop_belongings(tx, &corpse, now_ms)?;
         // (blood, slice 2) the dead clone's rolls fall beside its corpse
         for (_, roll) in crate::bandage::belt_of(&tx.read(), CLONE)? {
@@ -477,7 +481,8 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
                     at:
                         Place::Held { body: CLONE, .. }
                         | Place::Worn { body: CLONE }
-                        | Place::Stowed { body: CLONE },
+                        | Place::Stowed { body: CLONE }
+                        | Place::OnBack { body: CLONE },
                     ..
                 },
             )) => Some(Ok(id)),

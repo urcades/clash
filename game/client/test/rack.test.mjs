@@ -11,12 +11,13 @@ const { Rack, Input, Net, Pieces, Paint, Weapons } = window;
 // (the server's spawn rack: nine places from stage 3D-3b, the round
 // shield's place 6 empty while the clone holds it, the kite on place 7, the
 // buckler on place 8)
-const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n";
+const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n";
 // (stage 3E-5: the clone's rack, places 9..17, as the shown list has it)
 const CLONE_SHOWN = ["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, i) => ({ place: 9 + i, body: 120 + i, weapon }));
 // (the second row: the player's places 18..26, bodies 132..140, then the clone's 27..35, bodies 141..149)
 const SECOND = ["scimitar", "falchion", "machete", "katana", "rapier", "zweihander", "executioners-sword", "sledgehammer", "axe"];
-const SECOND_SHOWN = [...SECOND, ...SECOND].map((weapon, i) => ({ place: 18 + i, body: 132 + i, weapon }));
+// (the bow, ranged slice 1: then the bows, places 36 and 37, bodies 150 and 151)
+const SECOND_SHOWN = [...[...SECOND, ...SECOND].map((weapon, i) => ({ place: 18 + i, body: 132 + i, weapon })), { place: 36, body: 150, weapon: "bow" }, { place: 37, body: 151, weapon: "bow" }];
 const decode = (text) => Net.decode(text);
 // The player standing `back` metres out from place `p`, facing it (or
 // turned `turn` radians away).
@@ -611,7 +612,8 @@ test("the_hint_without_a_weight_is_as_before", () => {
 test("the_rack_has_nine_places", () => {
   // (stage 3D-3b: the buckler's place 8; eight from stage 3D-3; stage
   // 3E-5: nine more, the clone's rack; the second row: eighteen more)
-  assert.equal(Rack.COUNT, 36);
+  // (the bow, ranged slice 1: and the two bows')
+  assert.equal(Rack.COUNT, 38);
   assert.equal(Rack.ROW, 18);
   assert.equal(Rack.PER, 9);
   assert.equal(PLACES.length, 9);

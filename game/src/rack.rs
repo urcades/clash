@@ -488,6 +488,50 @@ fn stowed_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId,
     bodies::item_at(tx, &Place::Stowed { body })
 }
 
+/// The bow on `body`'s back (the bow, the change-over), read with this
+/// transaction's writes.
+fn back_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, ItemRow)>> {
+    bodies::item_at(tx, &Place::OnBack { body })
+}
+
+/// The bow on the back taken into both of `body`'s hands (the change-over):
+/// both must grasp and be empty.
+fn bow_to_hands(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
+    let (_, held) = caps::read(&tx.read(), body)?;
+    if held & (1 << caps::GRASP_LEFT) == 0 || held & (1 << caps::GRASP_RIGHT) == 0 {
+        return refuse("the bow needs both hands".into());
+    }
+    if tx.holds.get(&(body, LEFT))?.is_some() || tx.holds.get(&(body, RIGHT))?.is_some() {
+        return refuse("the other hand is not free".into());
+    }
+    bodies::set_grip(tx, body, bow, 2, RIGHT)
+}
+
+/// `body`'s stowed `item` (of `row`) drawn into its empty hand `hand`, as a
+/// take into that hand holds it ([`hand_for`]). Returns the hand busy with
+/// it (2 for both).
+fn draw_into(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, item: ItemId, row: &ItemRow) -> fold3::Result<u8> {
+    let r = tx.read();
+    let Some(weapon) = r.weapons.get(&row.weapon)? else {
+        return refuse(format!("there is no weapon {:?}", row.weapon));
+    };
+    let (_, held) = caps::read(&r, body)?;
+    let grasps = |cap: u8| held & (1 << cap) != 0;
+    let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
+    let other = has_grip(&r, body, &row.weapon, &weapon, arms::other_grip(weapon.hands))?;
+    let placed = match hand_for(&row.weapon, &weapon, other, left, right, in_hands(tx, body)?, Some(hand)) {
+        Ok(placed) => placed,
+        Err(why) => return refuse(why),
+    };
+    // (the hand is empty, so nothing is given up or regripped; the gloves
+    // are never stowed)
+    if placed.worn {
+        return refuse(format!("the {} are worn, not stowed", row.weapon));
+    }
+    bodies::set_grip(tx, body, item, placed.grip, placed.hand)?;
+    Ok(if placed.grip >= 2 { 2 } else { placed.hand })
+}
+
 /// The refusals `stow` and `draw` share, in order: `body` is neither the
 /// player nor the clone; `hand` is not 0 or 1 (both before the
 /// transaction); then, in it, dead or unconscious (`swap`'s texts).
@@ -584,11 +628,35 @@ pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
         if matches!(row.at, Place::Worn { .. }) {
             return refuse(format!("the {} are worn, not stowed", row.weapon));
         }
+        // (the bow, the change-over: a bow goes to its own place on the
+        // back, and what is stowed comes to the hand, in one move)
+        if r.bows.get(&row.weapon)?.is_some() {
+            if back_of(tx, body)?.is_some() {
+                return refuse("a bow is on the back already".into());
+            }
+            recovered(&r, body, now_ms)?;
+            still_moving(&r, body, now_ms)?;
+            bodies::move_item(tx, item, Place::OnBack { body })?;
+            if let Some((there, there_row)) = stowed_of(tx, body)? {
+                draw_into(tx, body, hand, there, &there_row)?;
+            }
+            return start_move(tx, body, 2, now_ms);
+        }
         if let Some((_, there)) = stowed_of(tx, body)? {
             return refuse(format!("the {} is stowed already", there.weapon));
         }
         recovered(&r, body, now_ms)?;
         still_moving(&r, body, now_ms)?;
+        // (the change-over back: with a bow on the back, the item goes to
+        // the stowed place and the bow to both hands, in one move)
+        if let Some((bow, _)) = back_of(tx, body)? {
+            if tx.holds.get(&(body, RIGHT - hand))?.is_some_and(|other| other != item) {
+                return refuse("the other hand is not free".into());
+            }
+            bodies::move_item(tx, item, Place::Stowed { body })?;
+            bow_to_hands(tx, body, bow)?;
+            return start_move(tx, body, 2, now_ms);
+        }
         // (an item in two hands: both hands are busy with it)
         let both = tx.holds.get(&(body, RIGHT - hand))? == Some(item);
         bodies::move_item(tx, item, Place::Stowed { body })?;
@@ -618,40 +686,27 @@ pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
     db.write(|tx| {
         let r = tx.read();
         awake(&r, body)?;
-        let Some((item, row)) = stowed_of(tx, body)? else {
+        let stowed = stowed_of(tx, body)?;
+        // (the bow, the change-over: nothing stowed and the bow on the back,
+        // it is drawn into both hands)
+        let back = if stowed.is_none() { back_of(tx, body)? } else { None };
+        if stowed.is_none() && back.is_none() {
             return refuse("nothing is stowed".into());
-        };
+        }
         if tx.holds.get(&(body, hand))?.is_some() {
             return refuse(format!("hand {hand} is full"));
         }
         recovered(&r, body, now_ms)?;
         still_moving(&r, body, now_ms)?;
-        let Some(weapon) = r.weapons.get(&row.weapon)? else {
-            return refuse(format!("there is no weapon {:?}", row.weapon));
-        };
-        let (_, held) = caps::read(&r, body)?;
-        let grasps = |cap: u8| held & (1 << cap) != 0;
-        let (left, right) = (grasps(caps::GRASP_LEFT), grasps(caps::GRASP_RIGHT));
-        let other = has_grip(&r, body, &row.weapon, &weapon, arms::other_grip(weapon.hands))?;
-        let placed = match hand_for(
-            &row.weapon,
-            &weapon,
-            other,
-            left,
-            right,
-            in_hands(tx, body)?,
-            Some(hand),
-        ) {
-            Ok(placed) => placed,
-            Err(why) => return refuse(why),
-        };
-        // (the hand is empty, so nothing is given up or regripped; the
-        // gloves are never stowed)
-        if placed.worn {
-            return refuse(format!("the {} are worn, not stowed", row.weapon));
+        if let Some((bow, _)) = back {
+            bow_to_hands(tx, body, bow)?;
+            return start_move(tx, body, 2, now_ms);
         }
-        bodies::set_grip(tx, body, item, placed.grip, placed.hand)?;
-        start_move(tx, body, if placed.grip >= 2 { 2 } else { placed.hand }, now_ms)
+        let Some((item, row)) = stowed else {
+            return refuse("nothing is stowed".into());
+        };
+        let busy = draw_into(tx, body, hand, item, &row)?;
+        start_move(tx, body, busy, now_ms)
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
@@ -1088,7 +1143,8 @@ mod tests {
             T0,
             "only the player or the clone swaps, not body 3",
         );
-        refused(&db, PLAYER, Take::Rack(36), T0, "there is no rack place 36");
+        // (the bow, ranged slice 1: 36 and 37 are the bows')
+        refused(&db, PLAYER, Take::Rack(38), T0, "there is no rack place 38");
         refused(
             &db,
             PLAYER,

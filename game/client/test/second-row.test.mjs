@@ -92,8 +92,10 @@ test("the_second_row_draws_from_its_zones", () => {
 
 test("the_second_row_hangs_beside_the_first", () => {
   const all = Rack.places();
-  assert.equal(all.length, 36);
-  assert.equal(Rack.COUNT, 36);
+  // (the bow, ranged slice 1: and the two bows' places, 36 and 37, last)
+  assert.equal(all.length, 38);
+  assert.equal(Rack.COUNT, 38);
+  for (const [i, want] of [[36, [-3.6, 1.75, -11.92]], [37, [3.6, 1.75, 11.92]]]) for (let k = 0; k < 3; k++) assert.ok(Math.abs(all[i].pos[k] - want[k]) < 1e-9, `${i}`);
   // the first row as before: the player's 0..8, the clone's 9..17
   for (let p = 0; p < 9; p++) {
     assert.deepEqual(all[p].pos, [(p - 4) * 0.6, 1.2, -12 + 0.08]);
@@ -113,7 +115,7 @@ test("the_second_row_hangs_beside_the_first", () => {
   // the second row's places 0.6 m apart, clear of the first row's last place (2.4 m) by a place's spacing
   assert.ok(Math.abs(all[18].pos[0] - 3.0) < 1e-9 && Math.abs(all[26].pos[0] - 7.8) < 1e-9);
   const ids = new Set([Rack.BAR, Rack.BAR2, Rack.BAR3, Rack.BAR4, ...all.map((p) => Rack.bodyOf(p.place))]);
-  assert.equal(ids.size, 40, "every body its own id");
+  assert.equal(ids.size, 42, "every body its own id"); // (the bow, ranged slice 1: the bows' 150 and 151)
   assert.ok(Math.max(...ids) < 1000, "under the pieces' ids");
   // each spawn weapon hangs off the floor and under the 4 m wall's top, each
   // model inside its own place's 0.6 m along the wall

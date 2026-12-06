@@ -64,7 +64,7 @@ window.Belt = (() => {
   // to judge).
   function canWrap(wounds, belt, body) {
     if (!belt || !belt.length) return false;
-    for (const w of wounds) if (w.body === body && w.drain > 0 && !w.core) return true;
+    for (const w of wounds) if (w.body === body && w.drain > 0 && !w.core && !w.plugged) return true; // (the bow, slice 3: not one an arrow plugs)
     return false;
   }
 

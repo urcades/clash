@@ -139,6 +139,8 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. } | Place::Stand { .. })))
         .map(|row| row.map(|(k, _)| k))
         .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
+        // (the bow, ranged slice 1: the bows and arrows are `shot::seed`'s)
+        .filter(|k| !matches!(k, Ok(k) if *k >= crate::shot::FIRST))
         .collect::<fold3::Result<_>>()?;
     for k in &stale {
         tx.items.remove(k)?;
@@ -161,7 +163,8 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     for (id, weapon, ..) in SPAWN_ITEMS {
         crate::items::restore(tx, id, weapon)?;
     }
-    Ok(())
+    // (the bow, ranged slice 1: both bows home, ten arrows each)
+    crate::shot::seed(tx)
 }
 
 /// Write a fresh body in one transaction, replacing any rows it had.
@@ -283,7 +286,13 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::Stowed { .. }
         | Place::Belt { .. }
         | Place::Armour { .. }
-        | Place::Stand { .. } => Vec::new(),
+        | Place::Stand { .. }
+        | Place::Quiver { .. }
+        | Place::Flying { .. }
+        | Place::Stuck { .. }
+        | Place::Lodged { .. }
+        | Place::InShield { .. }
+        | Place::OnBack { .. } => Vec::new(),
     }
 }
 
@@ -744,6 +753,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.guards.clear()?;
         tx.moves.clear()?;
         tx.wraps.clear()?;
+        tx.pulls.clear()?;
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;
@@ -1234,6 +1244,23 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert_eq!(row.weapon, crate::armour::SUITS[suit as usize], "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
+                // (the bow, ranged slice 1: an arrow in a quiver, in flight,
+                // in the room or in a body)
+                Place::Quiver { bow, slot } => {
+                    assert!(slot < crate::shot::QUIVER, "item {id}");
+                    assert!(items.iter().any(|(i, _)| *i == bow), "item {id}: no bow {bow}");
+                    assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::OnBack { body } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(r.bows.get(&row.weapon)?.is_some(), "item {id}: no bow");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } => {
+                    assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
             }
         }
         for ((body, _), id) in &holds {
@@ -1369,6 +1396,8 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|(_, i)| i.weapon != crate::bandage::ROLL && !matches!(i.at, Place::Stand { .. }))
+            // (the bow, ranged slice 1: the bows and arrows are `shot`'s)
+            .filter(|(id, _)| *id < crate::shot::FIRST)
             .collect()
     }
 

@@ -78,7 +78,17 @@ fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// The `wounds` frame for every wound, as committed in `r`.
 fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
-    Ok(wire::wounds(&rows))
+    // (the bow, slice 3: the wounds an arrow is lodged in)
+    let mut plugged = std::collections::BTreeSet::new();
+    let mut bodies: Vec<BodyId> = rows.iter().map(|((b, _), _)| *b).collect();
+    bodies.dedup();
+    for body in bodies {
+        let wounds = crate::wounds::of(r, body)?;
+        for seq in crate::lodged::plugged(r, body, &wounds)? {
+            plugged.insert((body, seq));
+        }
+    }
+    Ok(wire::wounds_plugged(&rows, &plugged))
 }
 
 /// The `breaks` frame for every broken limb segment, as committed in `r`.
@@ -99,16 +109,23 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     }
     let mut stowed = Vec::new();
     let mut belts = Vec::new();
+    let mut backs = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
         match row.at {
             Place::Stowed { body } => stowed.push((body, item, row.weapon)),
+            // (the bow, the change-over: a bow on the back)
+            Place::OnBack { body } => backs.push((body, item, row.weapon)),
             // (blood, slice 2: the rolls on the belts)
             Place::Belt { body, slot } => belts.push((body, item, slot)),
             _ => {}
         }
     }
-    Ok(wire::holds_stowed_and_belts(&rows, &stowed, &belts))
+    let mut frame = wire::holds_stowed_and_belts(&rows, &stowed, &belts);
+    for (body, item, weapon) in backs {
+        frame.push_str(&format!("{body} back {item} {weapon}\n"));
+    }
+    Ok(frame)
 }
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.
@@ -252,7 +269,9 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     rows.sort_unstable();
     worn.sort_unstable();
     hung.sort_unstable();
-    Ok(format!("{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung)))
+    // (the bow, ranged slice 1: every arrow, last)
+    let arrows = crate::shot::arrows(r)?;
+    Ok(format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::arrows(&arrows)))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -499,6 +518,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     if let Err(e) = guard::lower_all(&db) {
         error(&out, &format!("could not lower the guards: {e}"));
     }
+    // (the bow, ranged slice 1: nor flies any arrow: each lies where it was
+    // loosed)
+    if let Err(e) = crate::shot::land_flying(&db) {
+        error(&out, &format!("could not land the arrows: {e}"));
+    }
 
     // Subscriptions and snapshot come from one read, so a commit lands in
     // exactly one of them (a subscription starts after the snapshot's epoch).
@@ -510,7 +534,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // the lung share in the caps frame moves with the intact counts
         let intact_sub = r.intact.subscribe();
         let pieces_sub = r.pieces.subscribe();
-        let wounds_sub = r.wounds.subscribe();
+        // (the bow, slice 3: and `items`: an arrow lodged in a wound, or
+        // pulled from it, changes its line)
+        let wounds_sub = (r.wounds.subscribe(), r.items.subscribe());
         // `holds` names each item's weapon, so it follows `items` too
         let holds_sub = (r.holds.subscribe(), r.items.subscribe());
         let items_sub = r.items.subscribe();
@@ -520,7 +546,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // (blood, slice 1) the frame names who is undead, from `profiles`
         let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
         // (slice 3) pain follows its rows and the wounds (their ache)
-        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe());
+        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe());
         // (slice 4) retching and breath follow their rows and the wounds
         let organs_sub = (r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`
@@ -886,7 +912,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"),
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
+                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
+                | "pull-stop" | "pull-from"),
             ) => Some(word),
             _ => None,
         };
@@ -1122,6 +1150,46 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (blood, slice 4) test aids: retching, suffocation
             Ok(ClientMsg::Retch(body)) => crate::organs::retch_now(&db, body, now_ms()),
             Ok(ClientMsg::Suffocate(body)) => crate::organs::suffocate_now(&db, body, now_ms()),
+            // (the bow, ranged slice 1; the loose answered with the speed
+            // it left at: `loosed <arrow> <mm/s>`)
+            Ok(ClientMsg::Nock(body)) => crate::shot::draw(&db, body, now_ms()),
+            Ok(ClientMsg::LetDown(body)) => crate::shot::let_down(&db, body),
+            Ok(ClientMsg::Loose(l)) => crate::shot::loose(&db, &l, now_ms()).map(|speed| {
+                out.text(&format!("loosed\n{} {speed}", l.arrow));
+            }),
+            Ok(ClientMsg::Shot(arrow, req, winds)) => {
+                strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
+                    out.text(&wire::shot(arrow, &s));
+                })
+            }
+            Ok(ClientMsg::Land(arrow, at)) => crate::shot::land(&db, arrow, at),
+            Ok(ClientMsg::Fetch(body, arrow)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::shot::fetch(&db, body, arrow)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the bow, slice 3: an arrow pulled out of one's own body, or
+            // from a fallen one)
+            Ok(ClientMsg::Pull(body, step, drop)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::lodged::start(&db, body, now_ms()),
+                        wire::WRAP_DONE => crate::lodged::finish(&db, body, now_ms(), drop),
+                        _ => crate::lodged::stop(&db, body),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::PullFrom(body, arrow, drop)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::lodged::pull_from(&db, body, arrow, drop)
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Err(e) => Err(e),
         };
         match (result, label) {
@@ -1175,7 +1243,10 @@ mod tests {
         crate::arms::seed(&db).unwrap();
         let stand = |db: &fold3::schema::Db<crate::schema::Arena>| -> Vec<Vec<u32>> {
             let text = db.read(|r| floor_frame(r)).unwrap();
-            text.split("stand\n").nth(1).unwrap().lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
+            // (the bow, ranged slice 1: the `arrows` block after it)
+            let after = text.split("stand\n").nth(1).unwrap();
+            let block = after.split("arrows\n").next().unwrap();
+            block.lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
         };
         let lines = stand(&db);
         assert_eq!(lines.iter().filter(|l| l[0] == PLAYER).count(), 56);

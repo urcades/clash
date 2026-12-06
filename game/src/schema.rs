@@ -411,8 +411,9 @@ pub type ItemId = u32;
 /// +z wall (places 9..18; place 9 + p holds what place p does), then each
 /// rack's second row of nine the same way (the player's 18..27, the
 /// clone's 27..36; place 27 + p holds what place 18 + p does). Either
-/// fighter takes from either.
-pub const RACK_PLACES: u8 = 36;
+/// fighter takes from either. The bow (ranged, slice 1): place 36 the
+/// player's bow, 37 the clone's.
+pub const RACK_PLACES: u8 = 38;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -441,6 +442,62 @@ pub enum Place {
     /// none and is its suit's whole build for that body
     /// (`armour::fresh`).
     Stand { body: BodyId, suit: u8, piece: u8 },
+    /// The bow (ranged, slice 1): an arrow in the quiver of bow item
+    /// `bow`, at slot 0..`shot::QUIVER`; the quiver goes where its bow
+    /// goes (on the rack, in the hands, on the back). No `holds` row.
+    Quiver { bow: ItemId, slot: u8 },
+    /// The bow: an arrow loosed by `by` and in flight (its `loosed` row
+    /// says from where, when and how fast); the browser flies it.
+    Flying { by: BodyId },
+    /// The bow: an arrow stopped in the room, stuck in the floor or the
+    /// wood or lying: its transform (its tip, mm, then a quaternion × 10000
+    /// that turns the arrow's own +y, tail to tip, to where it points).
+    Stuck { at: [i32; 7] },
+    /// The bow: an arrow lodged in a body, in the frame of the part it is
+    /// in (so it moves with whichever body holds that part, as a wound):
+    /// `cell` the part-local cell its tip is in, `dir` the way it points,
+    /// tail to tip, a unit vector × 1000 in the part's bone frame.
+    Lodged { body: BodyId, part: PartIx, cell: [i16; 3], dir: [i16; 3] },
+    /// The bow (ranged, slice 1, the change-over): a bow on a body's back
+    /// with its quiver, its own place beside the one stowed item
+    /// (`Stowed`); one per body; no `holds` row.
+    OnBack { body: BodyId },
+    /// The bow, slice 2: an arrow stuck in, or through, the shield item
+    /// `item`, in its model's frame (as the browser draws the shield: `x`
+    /// across, `y` along its outline, `z` out from its middle plane, away
+    /// from the hand), mm: `at` its tip, `dir` the way it points, tail to
+    /// tip, a unit vector × 1000. It goes wherever the shield goes.
+    InShield { item: ItemId, at: [i16; 3], dir: [i16; 3] },
+}
+
+/// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
+/// (server `now_ms`; 0 not drawing) and when its next arrow is nocked (it
+/// may not draw before).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Draw {
+    pub since_ms: u64,
+    pub ready_ms: u64,
+}
+
+/// The bow: an arrow in flight (a `loosed` row): who loosed it, when
+/// (server `now_ms`), the most its speed was as it left the bow (mm/s),
+/// where it left from (mm) and its velocity then (mm/s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Loosed {
+    pub by: BodyId,
+    pub at_ms: u64,
+    pub speed_mm_s: i32,
+    pub from: [i32; 3],
+    pub vel: [i32; 3],
+}
+
+/// The bow: a bow row's own data (a `bows` row, by weapon): its draw
+/// weight, the muscle a full draw needs (per mille of the default body's
+/// muscle), and the speed it looses a fully drawn arrow at (mm/s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct BowRow {
+    pub draw_pm: i32,
+    pub speed_mm_s: i32,
 }
 
 /// Items as matter, slice 3a-1: a body's suit (a `suits` row): the suit of
@@ -724,6 +781,19 @@ pub struct Arena {
     /// Blood, slice 4: a body that cannot breathe -> since when (server
     /// `now_ms`; `organs::settle` faints it and kills it).
     pub breaths: Table<BodyId, u64>,
+    /// The bow (ranged, slice 1): a body's draw ([`Draw`]); cleared by
+    /// `reset`.
+    pub draws: Table<BodyId, Draw>,
+    /// The bow: each arrow in flight ([`Loosed`]); gone when it lands or
+    /// hits.
+    pub loosed: Table<ItemId, Loosed>,
+    /// The bow: each bow row's draw weight and speed ([`BowRow`]), seeded
+    /// with the weapons.
+    pub bows: Table<String, BowRow>,
+    /// The bow, slice 3 (lodged): a body pulling an arrow out of itself ->
+    /// since when (server `now_ms`; `lodged::start`); gone when it
+    /// finishes, stops, strikes or is struck (as `wraps`).
+    pub pulls: Table<BodyId, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1012,8 +1082,15 @@ fn declare_caps(b: &mut ArenaBuilder) {
         let faint = [((body, caps::CONSCIOUS), false); 6];
         if level >= crate::blood::DEAD { dead } else { faint }
     });
+    // the bow, slice 3 (lodged): an arrow lodged in a hand (or its
+    // fingers) fails that hand's grasp while it is in
+    let from_lodged = b.items.entries().filter_map(|(_, row)| match row.at {
+        Place::Lodged { body, part, .. } => crate::lodged::hand_of(part).map(|h| ((body, caps::GRASP_LEFT + h), false)),
+        _ => None,
+    });
     b.caps.define(
         &from_parts
+            .concat(&from_lodged)
             .concat(&from_eyes)
             .concat(&from_down)
             .concat(&from_organs)
@@ -1029,7 +1106,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 17;
+pub const SCHEMA_VERSION: u64 = 18;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1056,8 +1133,14 @@ pub const SCHEMA_VERSION: u64 = 17;
 /// 3a-1: `Place::Armour`, the item voxel's `part`, the `suits` table, the
 /// `mail` and `cloth` materials. 56: slice 3a-2: the item material's
 /// `point_pm`. 57: its `spread_pm`. 58: the armour stand (6d), slice 1:
-/// `Place::Stand`.
-pub const FORMAT_VERSION: u64 = 58;
+/// `Place::Stand`. 59: the bow (ranged, slice 1): `Place::Quiver`,
+/// `Flying`, `Stuck` and `Lodged`, the `draws`, `loosed` and `bows`
+/// tables, the `bow` and `arrow` weapons and their rows, two more rack
+/// places (36, 37: the bows). 60: `Place::OnBack` (the bow's own place on
+/// the back, the change-over). 61: `Place::InShield` (the bow, slice 2:
+/// an arrow in a shield). 62: the `pulls` table (the bow, slice 3: an
+/// arrow pulled out of a body).
+pub const FORMAT_VERSION: u64 = 62;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

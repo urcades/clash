@@ -472,6 +472,79 @@ pub const KNOBS: &[Knob] = &[
     knob("armour.plate_g", 4600, 0, 1000000),
     knob("armour.mail_g", 5000, 0, 1000000),
     knob("armour.cloth_g", 1250, 0, 1000000),
+    // the bow (ranged, part 1, slice 1). The speed factor: above this
+    // speed (thousandths of a mm/s, as clone.walk_mm_s) a contact's force
+    // is its momentum × speed ÷ this (a fast thing's force grows as its
+    // energy does); at or below it, × 1. Set above the fastest any melee
+    // contact reaches, so no melee blow changes
+    knob("force.fast_mm_s", 40000000, 1000000, 1000000000),
+    // the draw: a full draw of a bow whose draw weight is the body's
+    // muscle (ms), the least a full draw takes (ms); under the draw weight
+    // × reach_pm a body never draws fully (per mille); the next arrow is
+    // nocked after nock_ms; the least share of a full draw that looses
+    // (per mille); a point this many voxels deep stays in
+    knob("shot.draw_ms", 900000, 1000, 10000000),
+    knob("shot.draw_min_ms", 500000, 0, 10000000),
+    knob("shot.reach_pm", 700, 1, 1000),
+    knob("shot.nock_ms", 600000, 0, 10000000),
+    knob("shot.least_pm", 250, 0, 1000),
+    knob("shot.stick_voxels", 2000, 0, 50000),
+    // (slice 2, armour and shields) against armour or a shield an arrow
+    // puts in the cosine of its angle off square (per mille) and skids
+    // under skid_pm; against plate its point needs plate_pm of what any
+    // point needs (as armour.lance_pm for the charged spear); through a
+    // shield's board its head goes on at most through_mm (a hand's width)
+    knob("shot.skid_pm", 500, 0, 1000),
+    knob("shot.plate_pm", 175, 1, 1000),
+    knob("shot.through_mm", 100000, 0, 1000000),
+    // (slice 2, head shots, the owner's "a + c") an arrow's point needs
+    // skull_pm of the skull's shear yield (the head's bone only: a 20 mm
+    // voxel of skull stands for a few mm of bone); each brain voxel an
+    // arrow bores counts as brain (thousandths) toward its loss: it crushes
+    // that many less one of the intact brain round its track (a wound
+    // channel)
+    knob("shot.skull_pm", 450, 1, 1000),
+    knob("shot.brain", 3000, 1000, 10000),
+    // read by the browser only: the drag, the speed a 30 g arrow loses
+    // over a metre, in thousandths of a per mille (1270: 1.27 per mille,
+    // about 3 % over the room's 24 m; a heavier arrow loses less, as
+    // speed² ÷ mass); the wind a second a full draw held costs a body whose
+    // muscle is the draw weight (thousandths of the body's store; more for
+    // a weaker one); the hit mark painted where the arrow would land (0
+    // off)
+    knob("shot.drag_pm", 1270, 0, 1000000),
+    knob("shot.hold_wind", 40000, 0, 1000000),
+    knob("shot.mark", 1000, 0, 1000),
+    // read by the browser only (slice 1b, the draw seen): the streak behind
+    // an arrow in flight, its length (mm) and how long it fades once the
+    // arrow stops (ms); a let-down from full draw eases the string forward
+    // over letdown_ms; the loose's kick lasts recoil_ms; held at its most
+    // past tremble_ms the hands tremble
+    knob("shot.streak_mm", 400000, 0, 5000000),
+    knob("shot.streak_ms", 40000, 0, 2000000),
+    knob("shot.letdown_ms", 400000, 0, 5000000),
+    knob("shot.recoil_ms", 250000, 0, 5000000),
+    knob("shot.tremble_ms", 2000000, 0, 60000000),
+    // (slice 3, lodged) an arrow in a body hinders the part it is in: in a
+    // thigh or shin the body walks at leg_pm of its pace with no run or
+    // dash, both legs half that again (the browser's); in an upper arm or
+    // forearm that hand's blows start at arm_pm of their force and its
+    // guard holds arm_pm of its load; pulling one out takes pull_ms
+    knob("lodged.leg_pm", 600, 0, 1000),
+    knob("lodged.arm_pm", 600, 0, 1000),
+    knob("lodged.pull_ms", 1500000, 0, 10000000),
+    // read by the browser only, a test aid: the clone fights as ever (0),
+    // stands still (1000) or walks at you and never strikes (2000)
+    knob("clone.aid", 0, 0, 2000),
+    // (the bow, slice 4: the clone and the bow, the browser's Archer) on or
+    // off; its aim's spread (mrad, each of yaw and pitch); the distances it
+    // keeps with a bow in hand (inside near it changes over to its stowed
+    // weapon); how far to each side it weaves closing on your bow
+    knob("clone.archer", 1000, 0, 1000),
+    knob("clone.aim_mrad", 25000, 0, 500000),
+    knob("clone.bow_near_mm", 5000000, 0, 24000000),
+    knob("clone.bow_far_mm", 12000000, 0, 24000000),
+    knob("clone.weave_mm", 1500000, 0, 6000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -576,7 +649,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 240);
+        assert_eq!(KNOBS.len(), 269);
     }
 
     #[test]
@@ -819,6 +892,12 @@ mod tests {
             ("clone.armour", 1000, 0, 1000),
             ("clone.unfit_pm", 200, 0, 1000),
             ("clone.stand", 1000, 0, 1000),
+            // (the bow, slice 4)
+            ("clone.archer", 1000, 0, 1000),
+            ("clone.aim_mrad", 25000, 0, 500000),
+            ("clone.bow_near_mm", 5000000, 0, 24000000),
+            ("clone.bow_far_mm", 12000000, 0, 24000000),
+            ("clone.weave_mm", 1500000, 0, 6000000),
         ] {
             let k = KNOBS.iter().find(|k| k.key == key).unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
@@ -849,7 +928,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 240);
+        assert_eq!(effective(&db).unwrap().len(), 269);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -868,7 +947,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 240);
+        assert_eq!(all.len(), 269);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -933,7 +1012,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 240);
+        assert_eq!(all.len(), 269);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

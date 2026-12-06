@@ -118,7 +118,10 @@ pub fn pain_of(r: &ArenaRead<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3
     if level == 0 && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
         return Ok(0);
     }
-    let open: u64 = crate::wounds::of(r, body)?.values().map(crate::bandage::open_drain).sum();
+    let wounds = crate::wounds::of(r, body)?;
+    // (the bow, slice 3: a wound an arrow plugs drains a step less)
+    let plugged = crate::lodged::plugged(r, body, &wounds)?;
+    let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
     let ache = (open as i64).saturating_mul(k.ache) / 1_000_000;
     Ok(level.max(ache))
 }

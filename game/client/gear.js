@@ -61,6 +61,20 @@
 // does); against plate it also tries the neck. A suit seen changed since it
 // last looked (or first seen, anything worn) is a reason to go to the rack,
 // as a weapon the player took up is, for SEEN_MS.
+// The bow (ranged, part 1, slice 4; the bow design's section 8): a bow on
+// the rack (ctx.rack's `bow`: its own, place 37) is scored not by trials
+// but by bowScore: BOW_W × how far off the player is (0 at ctx.bowNear or
+// nearer, 1 halfway to ctx.bowFar or more) × a third of (1 + how slow they have
+// been seen (1 at their walk or slower, 0 at a run) + whether they are
+// unshielded (1, else 0)); likeliest when they are far, slow and
+// unshielded, and never within ctx.bowNear. It is not taken
+// against a player who holds a bow (it closes on them: Archer), nor with
+// the other hand full (a bow needs both). Taking it, at the rack it first stows the
+// weapon in its hand (`stow 2 <h>`), so that it can change over to it
+// later (Archer). A further reason to go: the player seen farther than
+// FAR_M for FAR_MS (only when a bow is on the rack), for which only the bow
+// is considered (another blade does not answer distance). With a bow in both
+// hands (ctx.bowHeld) it changes nothing else: Archer has it.
 window.Gear = (() => {
   const CLONE_BODY = 2; // (the clone's body, for its muscle)
   const STOPPED_N = 3; // blows in a row stopped or short: plainly not working
@@ -87,9 +101,11 @@ window.Gear = (() => {
   const TALL = 1.8, BODY_PAD = 0.1; // a 1.8 m body; m of body round the spot a blade still meets
   const WALL_Z = -12; // the rack's wall (Rack's)
   const HAND_N = { left: 0, right: 1 };
+  const BOW_W = 1.5; // the bow's score at its best (far, slow, unshielded)
+  const FAR_M = 8, FAR_MS = 2500; // the player this far, this long: a reason to go (a bow on the rack)
 
   const on = (k) => !!k && k.gear > 0;
-  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0 });
+  const create = () => ({ shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null });
   const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
@@ -175,8 +191,19 @@ window.Gear = (() => {
   const there = (M, stand, speed) => Math.hypot(stand[0] - M[0], stand[1] - M[1]) / Math.max(0.1, speed);
   const yoursAt = (P, stand, youSpeed, ...within) => Math.max(0, within.reduce((d, w) => d - w, Math.hypot(stand[0] - P[0], stand[1] - P[1]))) / Math.max(0.1, youSpeed);
 
+  // The bow's score against the player as last seen (see the header).
+  function bowScore(view, ctx) {
+    const me = view.self, you = view.other, dist = Math.hypot(you.pos[0] - me.pos[0], you.pos[2] - me.pos[2]);
+    const near = Number.isFinite(ctx.bowNear) ? ctx.bowNear : 5, farM = Number.isFinite(ctx.bowFar) ? ctx.bowFar : 12;
+    const clamp = (x) => Math.max(0, Math.min(1, x));
+    const C = window.Move ? window.Move.C : { sv_maxspeed: 6, WALK: 0.35 }, run = C.sv_maxspeed, walk = C.sv_maxspeed * C.WALK;
+    const far = clamp((dist - near) / Math.max(0.1, (farM - near) / 2)), slow = clamp((run - (Number(ctx.youSpeed) || walk)) / Math.max(0.1, run - walk));
+    const open = you.hands && you.hands.shield ? 0 : 1;
+    return (BOW_W * far * (1 + slow + open)) / 3;
+  }
+
   // The best rack item for its weapon hand, or null; with the time it would take.
-  function choose(g, view, ctx, h, now) {
+  function choose(g, view, ctx, h, now, onlyBow = false) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const s = guardSeen(view, g.knobs), youReach = Number.isFinite(you.reach) ? you.reach : 0;
     g.judged = null;
@@ -185,11 +212,13 @@ window.Gear = (() => {
     const keep = window.Feet ? window.Feet.RACK_KEEP : 0.9, reachR = window.Rack ? window.Rack.REACH : 1.6;
     let best = null;
     for (const r of ctx.rack || []) {
-      if (!isWeapon(r) || (cur && r.weapon === cur.weapon)) continue;
-      const grips = ctx.grips(r.weapon);
+      if (!r.bow && (onlyBow || !isWeapon(r) || (cur && r.weapon === cur.weapon))) continue;
+      // (the bow: both hands, never against a bow: see the header)
+      if (r.bow && (other || ctx.youBow)) continue;
+      const grips = r.bow ? [2] : ctx.grips(r.weapon);
       const grip = grips.includes(1) ? 1 : 2;
       if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
-      const sc = score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
+      const sc = r.bow ? bowScore(view, ctx) : score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
       if (sc < cs + MARGIN) continue;
       const stand = window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
       const trip = there(M, stand, ctx.speed) + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
@@ -232,21 +261,33 @@ window.Gear = (() => {
       g.suit = key;
     }
     const fight = !d.mode || d.mode === "fight";
+    // (the bow: the player far off a while, a reason when a bow is on the rack)
+    const distNow = Math.hypot(P[0] - M[0], P[1] - M[1]);
+    const fightish = !d.mode || /^fight/.test(d.mode); // (Pace's "fight, running" too: chasing you)
+    if (fightish && distNow > FAR_M) { if (g.farSince === null) g.farSince = now; } else g.farSince = null;
+    const farWhy = g.farSince !== null && now - g.farSince >= FAR_MS && (ctx.rack || []).some((r) => r.bow);
 
     // ---- the trip to the rack ----
     if (g.trip) {
       const t = g.trip, held = ctx.mine[t.hand];
       const there = (ctx.rack || []).find((r) => r.place === t.place && r.item === t.item);
       if (held && held.item === t.item) { g.trip = null; g.lastChange = now; g.stopped = 0; g.guardStops = 0; say = `took up the ${t.weapon}`; }
-      else if (!there || now - t.at > TRIP_MS || !fight) { g.trip = null; g.lastChange = now; say = "gave up the rack"; }
+      else if (!there || now - t.at > TRIP_MS || !(fight || (t.bow && (fightish || d.mode === "rearm")))) { g.trip = null; g.lastChange = now; say = "gave up the rack"; }
       else {
         const near = Math.hypot(t.pos[0] - M[0], t.pos[2] - M[1]);
         out = { ...out, attack: null, crouch: false, dash: false, intent: "regear", mode: "regear", goal: t.stand, run: near > 1.5, pace: null };
         out.face = near < 1.5 ? yawTo(M, [t.pos[0], t.pos[2]]) : yawTo(M, t.stand);
+        // (for the bow: no other take of its feet's (its hand emptied, they re-arm);
+        // the weapon in its hand stowed at the rack first, once)
+        if (t.bow) out.take = null;
+        if (t.stow && near <= t.reachR + 1) { line = t.stow; t.stow = null; return { decision: { ...out, take: null }, guard: false, line, say: `its ${held ? held.weapon : "weapon"} stowed for the bow` }; }
         if (near <= t.reachR - 0.1 && !ctx.swinging && !ctx.pending) Object.assign(out, { take: t.place, takeFrom: "rack", takeHand: t.hand, takeItem: t.item });
         return { decision: out, guard: false, line: null, say: say || `to the rack for the ${t.weapon}` };
       }
     }
+
+    // (a bow in both hands: Archer's)
+    if (ctx.bowHeld) return { decision: out, guard, line: null, say };
 
     // ---- the shield on its back for two hands, and back again ----
     const openNow = !!you.down || !!(you.look && you.look.opened);
@@ -271,19 +312,24 @@ window.Gear = (() => {
     }
 
     // ---- choosing to change at a rack ----
-    if (!g.two && fight && h.weaponHand && !ctx.swinging && !ctx.pending && now - g.lastChange >= ctx.regearMs) {
+    if (!g.two && (fight || farWhy) && h.weaponHand && !ctx.swinging && !ctx.pending && now - g.lastChange >= ctx.regearMs) {
       const suitAt = Number.isFinite(g.suitChangedAt) ? g.suitChangedAt : -Infinity;
       const why = now - g.youChangedAt <= SEEN_MS && g.youChangedAt > g.lastChange ? "you changed weapons"
-        : now - suitAt <= SEEN_MS && suitAt > g.lastChange ? "your armour" : g.stopped >= STOPPED_N ? "it is not getting through" : null;
-      const best = why ? choose(g, view, ctx, h, now) : null;
+        : now - suitAt <= SEEN_MS && suitAt > g.lastChange ? "your armour" : g.stopped >= STOPPED_N ? "it is not getting through"
+        : farWhy ? "you keep away" : null;
+      const best = why ? choose(g, view, ctx, h, now, why === "you keep away") : null;
       if (best) {
         g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now };
+        // (the bow: the weapon in hand stowed first, when nothing is)
+        if (best.bow) g.trip.bow = true;
+        if (best.bow && ctx.mine[best.hand] && !ctx.stowed) g.trip.stow = `stow 2 ${HAND_N[best.hand]}`;
         g.trips++;
         g.stopped = 0;
         out = { ...out, attack: null, intent: "regear", mode: "regear", goal: best.stand, face: yawTo(M, best.stand), run: true };
         return { decision: out, guard: false, line, say: `${why}: to the rack for the ${best.weapon} (${best.score.toFixed(2)} over ${best.was.toFixed(2)})` };
       }
       if (why && now - g.youChangedAt > SEEN_MS) g.youChangedAt = -Infinity;
+      if (why === "you keep away") g.farSince = now; // (asked again only after FAR_MS more)
       if (why && now - suitAt > SEEN_MS) g.suitChangedAt = -Infinity;
     }
 
@@ -352,5 +398,5 @@ window.Gear = (() => {
     return { decision: out, guard, line, say };
   }
 
-  return { create, reset, on, decide, blow, score, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, blow, score, bowScore, BOW_W, FAR_M, FAR_MS, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();

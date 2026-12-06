@@ -201,11 +201,17 @@ pub fn need(w: &Wound) -> u8 {
 /// What wound `w` drains now, µl/s: its drain less a step for each roll
 /// tied on it (0 once it has all it needs).
 pub fn open_drain(w: &Wound) -> u64 {
+    open_drain_as(w, false)
+}
+
+/// [`open_drain`], `plugged` by an arrow lodged in it (the bow, slice 3):
+/// a step lower, as one roll more would make it.
+pub fn open_drain_as(w: &Wound, plugged: bool) -> u64 {
     let need = u64::from(need(w));
     if need == 0 {
         return u64::from(w.drain);
     }
-    let left = need.saturating_sub(u64::from(w.rolls));
+    let left = need.saturating_sub(u64::from(w.rolls) + u64::from(plugged));
     u64::from(w.drain) * left / need
 }
 
@@ -224,8 +230,14 @@ pub fn clotting(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<u16> {
 /// after, and the blood it let out over that time (µl, its open drain's
 /// share).
 pub fn clot(w: &Wound, dt_ms: u64, rate: u64) -> (u32, u64) {
+    clot_as(w, dt_ms, rate, false)
+}
+
+/// [`clot`] for a wound `plugged` by an arrow (the bow, slice 3): it lets
+/// out its plugged open drain's share.
+pub fn clot_as(w: &Wound, dt_ms: u64, rate: u64, plugged: bool) -> (u32, u64) {
     let d = u64::from(w.drain);
-    let open = open_drain(w);
+    let open = open_drain_as(w, plugged);
     if !clots(w) || rate == 0 || d == 0 {
         return (w.drain, open * dt_ms / 1000);
     }
@@ -240,7 +252,7 @@ pub fn clot(w: &Wound, dt_ms: u64, rate: u64) -> (u32, u64) {
 }
 
 /// The arm a part belongs to: 0 the left, 1 the right, `None` off the arms.
-fn arm_of(part: PartIx) -> Option<u8> {
+pub fn arm_of(part: PartIx) -> Option<u8> {
     match part {
         UPPER_LEFT_ARM | LOWER_LEFT_ARM | LEFT_HAND | LEFT_FINGERS => Some(0),
         UPPER_RIGHT_ARM | LOWER_RIGHT_ARM | RIGHT_HAND | RIGHT_FINGERS => Some(1),
@@ -253,15 +265,32 @@ fn arm_of(part: PartIx) -> Option<u8> {
 /// a working hand (`grasps`: left, right) that is not on the wound's own
 /// arm; and how many hands work.
 pub fn reachable<'a>(wounds: impl IntoIterator<Item = (u32, &'a Wound)>, grasps: [bool; 2]) -> Option<u32> {
+    reachable_unplugged(wounds, grasps, &std::collections::BTreeSet::new())
+}
+
+/// [`reachable`] of the wounds no arrow plugs (the bow, slice 3: a wound
+/// with an arrow in it cannot be wrapped); `plugged` their seqs.
+pub fn reachable_unplugged<'a>(
+    wounds: impl IntoIterator<Item = (u32, &'a Wound)>,
+    grasps: [bool; 2],
+    plugged: &std::collections::BTreeSet<u32>,
+) -> Option<u32> {
     wounds
         .into_iter()
+        .filter(|(seq, _)| !plugged.contains(seq))
         .filter(|(_, w)| need(w) > w.rolls && open_drain(w) > 0)
-        .filter(|(_, w)| match arm_of(w.part) {
-            Some(arm) => grasps[1 - arm as usize],
-            None => grasps[0] || grasps[1],
-        })
+        .filter(|(_, w)| reaches(w.part, grasps))
         .max_by_key(|(seq, w)| (open_drain(w), w.size, *seq))
         .map(|(seq, _)| seq)
+}
+
+/// Does a working hand (`grasps`: left, right) reach `part`: any hand
+/// but one on the part's own arm.
+pub fn reaches(part: PartIx, grasps: [bool; 2]) -> bool {
+    match arm_of(part) {
+        Some(arm) => grasps[1 - arm as usize],
+        None => grasps[0] || grasps[1],
+    }
 }
 
 /// Can `body` wrap now: alive, conscious, a roll on its belt and a wound
@@ -280,7 +309,8 @@ fn can_wrap(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<(u32, [bool; 2],
         return refuse("no roll on the belt".into());
     };
     let wounds = crate::wounds::of(&r, body)?;
-    let Some(seq) = reachable(wounds.iter().map(|(s, w)| (*s, w)), grasps) else {
+    let plugged = crate::lodged::plugged(&r, body, &wounds)?;
+    let Some(seq) = reachable_unplugged(wounds.iter().map(|(s, w)| (*s, w)), grasps, &plugged) else {
         return refuse("no wound it can wrap".into());
     };
     Ok((seq, grasps, roll))
@@ -340,10 +370,14 @@ fn refusal(e: fold3::Error) -> String {
     }
 }
 
-/// End `body`'s wrap, if any (a blow landed on it, or it struck).
+/// End `body`'s wrap, if any (a blow landed on it, or it struck); and
+/// its pull of an arrow (the bow, slice 3: the same costs).
 pub fn interrupt(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     if tx.wraps.get(&body)?.is_some() {
         tx.wraps.remove(&body)?;
+    }
+    if tx.pulls.get(&body)?.is_some() {
+        tx.pulls.remove(&body)?;
     }
     Ok(())
 }
