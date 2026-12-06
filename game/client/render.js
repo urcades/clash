@@ -82,7 +82,7 @@ window.Render = (() => {
   const HEARD = MURK + window.Noise.GLSL; // and the outlines noise shows in it (Noise)
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: the floor's side, a wall's height (Paint's)
-  const MATERIALS = 16; // the most material rows the place's shader takes
+  const MATERIALS = 24; // the most material rows the place's shader takes
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
   // step a pixel wide; q the point in the cube's own coordinates (−0.5..0.5:
@@ -383,6 +383,28 @@ void main() {
   } else if (pattern == 5) {
     float crack = h21(floor(vPos.xz * 6.0) + floor(vPos.y * 6.0));
     c *= (0.8 + 0.3 * speck) * (crack > 0.9 ? 0.75 : 1.0);
+  } else if (pattern == 7) {
+    // (hazards) ice: pale, glossy, a few white streaks
+    float streak = h21(floor(vPos.xz * 4.0 + vPos.y * 3.0));
+    c *= (0.94 + 0.08 * speck) * (streak > 0.85 ? 1.12 : 1.0);
+  } else if (pattern == 8) {
+    // iron: dark, rust spots, a lighter rim at its edges
+    c *= (0.8 + 0.3 * speck) * mix(1.25, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
+    c = mix(c, vec3(0.42, 0.2, 0.1), speck > 0.88 ? 0.5 : 0.0);
+  } else if (pattern == 9) {
+    // rope: twisted strands along its length
+    float along = wh.x >= wh.y ? uv.x : uv.y, across = wh.x >= wh.y ? uv.y : uv.x;
+    c *= 0.8 + 0.25 * (0.5 + 0.5 * sin((along + across) * 600.0));
+  } else if (pattern == 10) {
+    // cloth: a fine weave
+    vec2 w = floor(vPos.xz * 200.0 + vPos.y * 200.0);
+    c *= 0.88 + 0.16 * mod(w.x + w.y, 2.0);
+  } else if (pattern == 11) {
+    // coal: black lumps
+    c *= 0.6 + 0.8 * speck * speck;
+  } else if (pattern == 12) {
+    // water and oil (later slices): flat, darker toward the edges
+    c *= 0.9 + 0.1 * smoothstep(0.0, 0.2, e);
   } else {
     // grain: stripes across the timber's length, a dark line at its edges
     float across = wh.x >= wh.y ? uv.y : uv.x;

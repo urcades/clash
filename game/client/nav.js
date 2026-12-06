@@ -30,7 +30,11 @@
 //     a step on the ground, none in the air, sliding along one axis at a
 //     time), on the highest top under its hull, a jump started when asked on
 //     the ground (Move's speed for its height), falling under gravity off an
-//     edge; s.vy (m/s, up) and s.air kept.
+//     edge; s.vy (m/s, up) and s.air kept. (Hazards, slice 1) On ice its
+//     feet hold as Move's do (Move.grip): its velocity (s.slide, m/s, x and
+//     z) changes toward its step's by at most Move's push (sv_accelerate ×
+//     sv_maxspeed) × the grip a second, so it slides; off ice its step is
+//     as asked.
 //   Nav.spot(nav, from, maxCost, maxDrop, score) → the best place
 //     reachable within maxCost (m of way) by score(node, cost) (higher is
 //     better; -Infinity: not this one), as { x, y, z, cost, score }, or null.
@@ -405,6 +409,17 @@ window.Nav = (() => {
   // ---- the walker's feet ----
   function stepBody(s, b, from, dt, jump, opts) {
     const o = opt(opts), Pl = P(), p = s.pos, H = o.height, up = s.air ? 0 : o.step;
+    // (hazards) on ice the step is held to what the feet's hold can change
+    const M = window.Move;
+    const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull)) : 1;
+    if (hold < 1 && dt > 0) {
+      const want = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt], v = s.slide || want;
+      const most = M.C.sv_accelerate * M.C.sv_maxspeed * hold * dt;
+      const dv = [want[0] - v[0], want[1] - v[1]], n = Math.hypot(dv[0], dv[1]);
+      const k = n > most ? most / n : 1;
+      p[0] = from[0] + (v[0] + dv[0] * k) * dt;
+      p[2] = from[2] + (v[1] + dv[1] * k) * dt;
+    }
     const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
     if (!fitsAt(from[0], from[2], from[1])) {
       // (already in something, a stance kept from before: it walks out as it likes)
@@ -422,6 +437,7 @@ window.Nav = (() => {
       }
       return g;
     };
+    if (dt > 0) s.slide = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt];
     if (jump && !s.air) { s.air = true; s.vy = o.jumpSpeed; }
     if (!s.air) {
       let ground = groundUnder(from[1], o.step);

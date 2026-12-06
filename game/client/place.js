@@ -334,6 +334,24 @@ window.Place = (() => {
     return best;
   }
 
+  // (Hazards, slice 1) The name of the material feet at p stand on: the
+  // block topped within 50 mm under them, under the hull's middle if one
+  // is there, else any under the hull (r); null standing on nothing.
+  function footing(b, p, r = 0.4) {
+    let mid = null, any = null, midTop = -Infinity, anyTop = -Infinity;
+    const test = (id) => {
+      const top = hi(b, id, 1);
+      if (top > p[1] + 0.01 || top < p[1] - 0.05) return;
+      if (!(p[0] + r > lo(b, id, 0) && p[0] - r < hi(b, id, 0) && p[2] + r > lo(b, id, 2) && p[2] - r < hi(b, id, 2))) return;
+      if (top > anyTop) { anyTop = top; any = id; }
+      if (p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && top > midTop) { midTop = top; mid = id; }
+    };
+    nearGround(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    near(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    const id = mid !== null ? mid : any;
+    return id === null ? null : material(b, id).name;
+  }
+
   // ---- lines ----
   // Slab test of a → c against block id: the entry share and the face's
   // outward normal, or null (a start inside the block is no entry).
@@ -674,7 +692,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, groundAt, footing, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();

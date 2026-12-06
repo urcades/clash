@@ -97,11 +97,15 @@ window.Move = (() => {
     BOOST_MS: 200,
     BOOST_EXIT: 6,
     BOOST_COOLDOWN: 0,
+    // (hazards, slice 1) how well feet hold on ice, a share of their hold
+    // on anything else: the ground's friction and the stride's push on it
+    // (env.footing names what the feet stand on)
+    ICE_GRIP: 0.15,
   };
   C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
 
   // the `C` fields the tuning panel may set
-  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS"];
+  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS", "ICE_GRIP"];
   // Set one of them (any other key is ignored), and the jump's speed with it.
   function applyTuning(key, value) {
     if (!TUNABLE.includes(key)) return;
@@ -282,6 +286,13 @@ window.Move = (() => {
     return { dir: [v[0] / len, 0, v[2] / len], speed: input.cap === undefined ? speed : Math.min(speed, input.cap) };
   }
 
+  // (hazards, slice 1) The feet's hold on what they stand on (`name`, a
+  // material's name, or null): ICE_GRIP on ice, else 1. One rule for
+  // both bodies: the clone's step (Nav.stepBody) takes it too.
+  function grip(name) {
+    return name === "ice" ? Math.max(0, Math.min(1, C.ICE_GRIP)) : 1;
+  }
+
   // ---- one tick ----
   // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
   // or "KeyD" on the tick a double tap fires, else null), cap (optional, m/s:
@@ -289,7 +300,9 @@ window.Move = (() => {
   // ignored, and a boost running ends), boostScale (optional, default 1:
   // the dash's speed times it, its time the same), jumpScale (optional,
   // default 1: the jump's height times it) }
-  // env: { hits(p, height), autohop }
+  // env: { hits(p, height), autohop, footing(p) (optional: the name of the
+  // material under the feet; on ice the friction and the stride's push are
+  // × grip) }
   // `s.dashes` and `s.hops` count the dashes and jumps that start (several
   // ticks run a frame; `s.hopped` is this tick's alone).
   function step(s, input, env) {
@@ -318,16 +331,18 @@ window.Move = (() => {
       s.hops++;
     }
     s.oldJump = input.jump;
+    // (hazards: on ice the feet hold poorly)
+    const hold = s.ground && env.footing ? grip(env.footing(s.p)) : 1;
     if (s.ground) {
       s.v[1] = 0;
       // under a cap the stop speed is held to the wish speed, else the
       // friction at the stop speed would out-pull a slow wish
-      friction(s, dt, input.cap !== undefined && w.speed > 0 ? Math.min(C.sv_stopspeed, w.speed) : C.sv_stopspeed);
+      friction(s, dt * hold, input.cap !== undefined && w.speed > 0 ? Math.min(C.sv_stopspeed, w.speed) : C.sv_stopspeed);
     }
     checkVelocity(s);
     if (s.ground) {
       // WalkMove
-      if (w.speed > 0) accelerate(s, w.dir, w.speed, C.sv_accelerate, dt);
+      if (w.speed > 0) accelerate(s, w.dir, w.speed, C.sv_accelerate * hold, dt);
       s.v[1] = 0;
       if (hlen(s.v) < 1 / UNITS && w.speed === 0) { s.v[0] = 0; s.v[2] = 0; }
       const dest = [s.p[0] + s.v[0] * dt, s.p[1], s.p[2] + s.v[2] * dt];
@@ -431,5 +446,5 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
+  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
 })();
