@@ -794,3 +794,190 @@ sword, and sees the clone pull the lever while they are under the gate.
     and what is lit; `Fire.near` says whether a fire is in reach to light
     from. Nav's map can take burning blocks as a cost, and Senses can
     take a room's smoke as a haze.
+
+## What was built: slice 4 (mechanisms)
+
+- **The plan** (version 6; `place.txt`, both parsers). Four new lines:
+  `mech <name> <kind> <parts> <pivot x y z> <axis> <lo> <hi> <start>
+  <driver> <ratio_pm>` (kinds: turn, slide, hinge, swing; driver `-`,
+  `water` or another mechanism), `use <thing> <action> <target>` (what E
+  does at a thing: sluice, lift, drop, wind, door, push), `hold <mech>
+  <part>` (a part whose going lets the mechanism fall) and `plate <part>
+  <targets>`. 18 mechanisms: the mill's wheel (driven by the water), its
+  great gear (on the wheel's shaft) and pinion (2.4 times faster, the
+  other way), the lift, the sluice's gate, the portcullis, the windlass's
+  drum (turned by the portcullis, 10 mrad a mm), the murder hole's weight
+  and its trap, three doors (the mill's, two in the tower), three levers
+  (sluice, mill, portcullis) and three swings (the chandelier, the cage,
+  the counterweight). New parts were added at the end, so old block ids
+  stand: three timber doors, the trap under the weight (the weight moved
+  over the murder hole), the windlass's pawl and its rope, the
+  portcullis's lever, the mill's lever. 76,120 blocks, digest
+  1141317881.
+- **Poses from a row and the time** (`game/src/mech.rs`). Each
+  mechanism's motion is a `mechs` row (`MechRow`: from, since, rate,
+  start, stop, mode). Its pose is worked out from the row and the clock,
+  as a basin's level is, so nothing ticks and nothing is written while a
+  thing moves:
+  - linear: from + rate × the time inside [start, stop], held to lo..hi
+    (a turn has no ends);
+  - fall: from − ½gt², down to lo;
+  - swing: A·e^(−t/`mech.swing_ms`)·sin(ωt), with ω = √(g/L) and L the
+    pivot over the swing's blocks' middle.
+
+  A driven turn's pose is its driver's × ratio. With no row, the wheel
+  turns and everything else stands at its start. The `mech` frame sends
+  one line per mechanism with a motion of its own (driven turns are
+  worked out by the page), on connect (after `fire`) and when the rows
+  change.
+- **The mill**. When the sluice moves (`water::sluice_in`, the panel's
+  aid and the lever alike, one transaction), `sluice_moved` works out when
+  the race's level crosses `mech.wheel_mm` over its bed at
+  `water.fill_mm_s`, and sets the wheel to stop then (shut) or start then
+  (open). The lift is retimed to the wheel's window. The gate goes down
+  or up at `mech.gate_mm_s`, and the sluice's lever is thrown. The lift
+  moves only while the wheel turns: up or down at `mech.lift_mm_s` by
+  the mill's lever or a pull on its rope. Shut the sluice and the lift
+  stops where it is.
+- **E** (`use <body> <thing>`, `mech::use_thing`). Refused when the
+  thing is more than `mech.reach_mm` from the chest (the body's held
+  place + 1.2 m) or cannot do it now:
+  - the sluice lever shuts or opens the sluice;
+  - the mill's lever and the lift's rope send the lift up or down;
+  - the portcullis lever trips the pawl and the portcullis falls; pulled
+    again it only resets;
+  - the windlass winds the portcullis up or down at `mech.wind_mm_s`. It
+    refuses while it falls, and refuses to raise it once the pawl's rope
+    is gone ("the windlass will not hold it");
+  - a door opens or shuts at `mech.door_mrad_s`;
+  - a hung thing is pushed `mech.push_mrad` more, away from the body, up
+    to its most.
+
+  On the page the offer reads "hold E: …" (the nearest thing within 90%
+  of the reach, unless the rack or the floor offers something nearer). It
+  takes the same half-second hold as the rack. A refusal shows as a
+  refused swap does.
+- **The gatehouse**. A `hold` part that goes (cut through by `matter`,
+  burnt by `fire::go`, both through `mech::block_gone`) drops the
+  portcullis. The pressure plate (`plate <body> x y z`, sent once each
+  time a body comes onto it) opens the trap at `mech.lever_mrad_s`, and
+  the weight falls.
+- **Ropes and chains**. The mill lift's rope and the swings' ropes go by
+  the existing cut and burn code. A swing whose block is gone or has
+  fallen is loose: no more swinging, drawn in the place's chunks, and
+  refused a push. The chains are iron and are not cut by edges, as
+  before.
+- **Caught** (`caught <body> <mech> <block> <what> <pose>`,
+  `mech::caught`). The page, which moves the bodies, says when a body is
+  caught (what 0) or a weapon lodged in a moving part (what 1 or 2, by
+  hand: the `stuckBy` entry's block). It sends one line every 250 ms per
+  part and body. The server checks the part moved within `mech.late_ms`
+  and its block, posed, is by the held body. Then:
+  - Drive. A falling or swinging thing has no drive to stop. The mill
+    (wheel, gears, lift) has `mech.mill_drive` (4000). A hand (doors,
+    windlass, levers, trap) has `mech.hand_drive` (600).
+  - Stall. If the drive is no more than what holds it (`mech.body_hold`
+    1000, `mech.blade_hold` 2000), the part stalls for `mech.stall_ms`,
+    from where it is: a door shut on a body, the windlass on a body under
+    the portcullis.
+  - Grind. A weapon jammed in a part that does not stall is ground by
+    `stone::meet` at the teeth's speed (the wear rule).
+  - Strike. Otherwise the body is struck through
+    `strike::apply_landing`, one transaction per strike:
+    - a fall: its mass from its height (as a falling piece's crush);
+    - a swing: the drop its speed is worth (none under
+      `mech.swing_hit_mm_s`; then it keeps `mech.swing_keep_pm` of its
+      swing);
+    - turning teeth: `mech.grind`;
+    - a driven part: `mech.press`.
+
+    The face moves through the body the way the part moves (down, up or
+    sideways slab paths). The session strikes a body at most once per
+    fall or swing pass, and once a step otherwise.
+- **The page** (`game/client/mech.js`, wired in `main.js`; `mech` in
+  `net.js`). The frame's rows are moved on each frame by the same rule.
+  `Mech.step` puts the place where the mechanisms are, for both bodies:
+  - a slide's blocks are raised in the place (`Place.raise`), so Move,
+    Nav and the weapons meet them there;
+  - a body standing on a rising slide is carried up (going down, Move's
+    fall takes it);
+  - a hinge's blocks are out of the way while it is open
+    (`Place.setOff`, passed over by every query, as a gone block is), and
+    while a body stands where it would shut. That body is then caught.
+
+  Nav is told where a slide or hinge started or stopped. Each part is
+  drawn by itself (`Render.setMoving`: its own mesh, with faces inside
+  the part left out, and a model matrix). The place shader's `uLift`
+  became a `uModel` matrix: patterns keep to the part, light to the
+  world. A part's mesh is built again when its blocks change.
+- **Knobs** (20 new, 355 in all): `mech.wheel_mrad_s`, `mech.wheel_mm`,
+  `mech.lift_mm_s`, `mech.wind_mm_s`, `mech.gate_mm_s`,
+  `mech.door_mrad_s`, `mech.lever_mrad_s`, `mech.reach_mm`,
+  `mech.mill_drive`, `mech.hand_drive`, `mech.body_hold`,
+  `mech.blade_hold`, `mech.grind`, `mech.press`, `mech.stall_ms`,
+  `mech.swing_ms`, `mech.push_mrad`, `mech.swing_hit_mm_s`,
+  `mech.swing_keep_pm`, `mech.late_ms`. FORMAT_VERSION 70 (the `mechs`
+  table).
+- **Planned counts that moved** (no pinned fixture): FORMAT_VERSION 70,
+  knobs 355, plan version 6, blocks 76,120 and the place digest (both
+  parsers' tests), page files 64. The socket tests' connect sequence has
+  one more frame (`mech`, after `fire`).
+- **The duel simulator** (`duel-sim.mjs 40 8`). Every flat row is the
+  same as before, line for line. Of the arena rows, only "meet" moved:
+  meet 9.1 s to 8.9 s, at −2.6,−4.3 (was −3.9,−5.7), routed 21% to 19%,
+  17.3 blows a minute (was 15.6), land 100% (was 99). Walk-in, upper,
+  hollow and hollowlosing are the same. The likely cause is the plan's
+  new parts (doors, levers) changing the map a little. The sim gets no
+  `mech` frame: the doors stand open and the slides stand at their start.
+- **Frame time**: not measured (the test page ran in a hidden pane).
+  `Mech.step` for two bodies plus 18 model matrices costs about 0.03 ms
+  a frame.
+- **Calls and deviations**:
+  - Poses are analytic, not ticked: the server writes a row only when a
+    motion changes (E, the sluice, a stall, a fall, a push, a strike on a
+    swing).
+  - A fold3 transaction's `read()` is of its start, not its own writes.
+    Anything that reads a row written in the same transaction is handed
+    the row (`retime_driven` takes the wheel's new row).
+  - The page reports catches; the server judges them, as it judges
+    `crush`. Crush "per tick" is a caught line every 250 ms while it
+    lasts, each its own transaction.
+  - Turning parts (the wheel, the gears, the windlass) are solid as
+    built: they turn only in the drawing, and a body touching one while
+    it turns is caught. Swings are solid at rest; where the swing is,
+    `posed` finds it for the catch. An open door's leaf is drawn swung
+    but is not solid (its doorway is clear).
+  - The server's `place::hold` leaves moving blocks out (doors, the lift,
+    the slides), so an open door or a raised lift does not push a body
+    out of where the page put it.
+  - Doors start open (so Nav and the sim are not shut in); the trap
+    starts shut.
+  - A slide coming down on a body is caught only when its bottom is over
+    the body's knees: it lands on the body from above.
+  - The levers are hinges, thrown by what they work (drawn only).
+- **Not done, and not checked**:
+  - The wheel's paddles do not carry a body; nothing rides a turning
+    part.
+  - A door is not barred from one side.
+  - The chandelier's fall does not scatter its candles (fire's seam is
+    there: `fire::kindle`).
+  - A body on the lift going up into the shaft's top is not caught
+    (only slides coming down catch).
+  - A weapon jammed in a moving door or slide is reported and ground as
+    in the gears; not tried in a browser.
+  - Not tried with the real keys: E at each thing, the portcullis on a
+    body, the lift ride, a door shut on the clone. The page loaded on
+    8099 with no console errors, and the gatehouse and windlass were
+    drawn. The pane was hidden, so motion was not watched.
+- **Seams for slice 5 (the clone and the sim)**:
+  - E for the clone: `Mech.offer(mech, cloneState.pos, now)` gives the
+    `use` index within reach; send `use 2 <thing>`. The server's
+    `use_thing` already takes either body.
+  - Danger: `Mech.moving(mech, i, now)` and `Mech.posed` say where a
+    moving part is. Nav can take a moving slide's or a turning part's
+    cells as a cost, and avoid the plate (`b.plateBlocks`).
+  - The sim: give `duel-sim.mjs` a `Mech.make(b)` and call `Mech.step`
+    each tick with both bodies, to play doors, the portcullis and the
+    lift.
+  - Traps by the clone: the portcullis lever, the plate and the
+    windlass are `use` lines, the same for both bodies.
