@@ -255,3 +255,13 @@ fn ice_by_a_fire_melts() {
     steps(&db, 0, 40);
     assert_eq!(level_of(&db, next).level, BlockState::GONE, "the ice melts");
 }
+
+#[test]
+fn the_braziers_and_candles_do_not_set_the_place_alight() {
+    let db = arena();
+    steps(&db, 0, 120);
+    let rows = db.read(|r| Ok::<_, fold3::Error>(r.fires.iter().count())).unwrap();
+    assert_eq!(rows, 0, "a still arena stays still");
+    let gone = db.read(|r| Ok::<_, fold3::Error>(r.place_changes.iter().count())).unwrap();
+    assert_eq!(gone, 0);
+}

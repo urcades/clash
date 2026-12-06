@@ -300,6 +300,12 @@ pub fn step(tx: &mut ArenaWrite<'_>, now_ms: u64) -> fold3::Result<()> {
     let ice = b.plan.materials.iter().position(|m| m.name == crate::water::ICE);
     let mut add: HashMap<u32, i64> = HashMap::new();
     for (src, bx, heat) in &srcs {
+        // (a lit part burns contained: a brazier's coal in its iron bowl, a
+        // candle; it lights what is put to it and burns a body in its
+        // flame, but does not set the place round it alight)
+        if src.is_some_and(|id| lit_by_plan(b, id) && !fires.get(&id).is_some_and(|f| f.lit)) {
+            continue;
+        }
         for (n, _, over) in reached(b, &ch, bx, src.unwrap_or(u32::MAX)) {
             let Some(kk) = b.block(n) else { continue };
             let takes = b.burn(kk[6]).is_some() || usize::try_from(kk[6]).ok() == ice || fires.get(&n).is_some_and(|f| f.oil_ml > 0);
