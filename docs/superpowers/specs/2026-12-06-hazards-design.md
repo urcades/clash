@@ -1,6 +1,6 @@
 # Hazards and the living place (arena, part 2)
 
-**Status:** proposed 2026-12-06, waiting for the owner's approval.
+**Status:** approved by the owner 2026-12-06 ("I approve").
 
 The next arena project, named by the arena design ("hazards next") and in
 `docs/BACKLOG.md` (project 10). The owner (2026-12-06): "Let's keep going
