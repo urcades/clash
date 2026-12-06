@@ -53,7 +53,7 @@ clever clone, the second rack and finishing blows.
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2) designed and approved 2026-12-05 (`docs/superpowers/specs/2026-12-05-throwing-design.md`), two slices built; slice 3 (throwing the bow, the arrows staying with the body) approved 2026-12-06; building on `throw` |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
-| 10 | The arena | nothing | not designed |
+| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices, building on `arena` (branched from `throw`); hazards next, moving surfaces later |
 | 11 | Readout and bodies on the ground | nothing | not designed |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
@@ -486,6 +486,13 @@ Add to it as work goes; nothing here is scheduled.
     mid-fight reads as lost pieces.
   - The clone walks back from its stand (its first blow about 10 s later).
   - Armour weighs nothing in the duel simulator.
+- Arena leftovers set aside by its design (2026-12-06): climbing and more
+  involved traversal (the owner: "definitely want to support climbing or
+  more involved traversal at some point"); structural stress ("c later for
+  sure"); hazards, the next arena project (fire, spikes, a pit: "b is the
+  desired experience"); moving surfaces; several or generated arenas; a
+  deliberate shove off a ledge; loose pieces of the place as improvised
+  weapons.
 - Every item a physical thing to be paired and arranged (the owner,
   2026-12-06, on throwing the bow: "this gets back to our eventual aim of
   making all items, accessories, weapons, and armor/clothing physical items

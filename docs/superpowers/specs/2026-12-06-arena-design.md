@@ -1,6 +1,6 @@
 # The arena (project 10): the ruin in the field
 
-**Status:** proposed 2026-12-06, waiting for the owner's approval.
+**Status:** approved by the owner 2026-12-06 ("I approve").
 
 Project 10 in `docs/BACKLOG.md` (FEEDBACK 2026-11-15, idea 7). The owner
 asked for it while throwing was being built (2026-12-06): "adding more
