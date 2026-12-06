@@ -66,6 +66,35 @@ pub struct Matter {
     pub bite_mm_s: i32,
 }
 
+/// (Hazards, slice 3) A `burn` row: how a material's blocks take fire
+/// (see the plan's header). A material with no row does not burn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Burn {
+    /// The heat at which a block of it catches.
+    pub catch: i32,
+    /// The heat a burning block gives each block touching it, a second.
+    pub heat: i32,
+    /// How long a block burns, ms for each 100 mm of its least side (0:
+    /// it is never used up). For oil: ms a litre burns.
+    pub burn_ms: i32,
+    /// The level a block burnt through is left at (1..3: char; 0: it goes).
+    pub leaves: u8,
+    /// The smoke a burning block gives a second, per mille of a room of
+    /// 100 m³.
+    pub smoke: i32,
+}
+
+/// (Hazards, slice 3) A room that holds smoke: its box (mm), the share of
+/// its smoke that leaves a second (per mille) and the room its smoke rises
+/// into (its index; None: the open air).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub name: String,
+    pub b: [i32; 6],
+    pub vent_pm: i32,
+    pub up: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ground {
     pub cell: i32,
@@ -140,6 +169,12 @@ pub struct Plan {
     /// (Hazards, slice 1) the water's basins and the stream's course.
     pub basins: Vec<Basin>,
     pub flows: Vec<Flow>,
+    /// (Hazards, slice 3) by material (its index): its `burn` row.
+    pub burn: Vec<Option<Burn>>,
+    /// The rooms that hold smoke, and the parts burning from the start
+    /// (never used up: braziers' coal, candles).
+    pub rooms: Vec<Room>,
+    pub lit: Vec<String>,
 }
 
 /// One block: x0 y0 z0 x1 y1 z1 (mm) and its material.
@@ -160,6 +195,9 @@ pub struct Built {
     ground_ids: Vec<Option<u32>>,
     gw: i32,
     gd: i32,
+    /// (Hazards, slice 3) the blocks of the plan's `lit` parts, burning
+    /// from the start and never used up.
+    pub lit: Vec<u32>,
 }
 
 struct Cols {
@@ -222,6 +260,8 @@ fn tile(lo: i32, hi: i32, size: i32, shift: bool) -> Vec<(i32, i32)> {
 /// Read a plan (see the file's header).
 pub fn parse(text: &str) -> Result<Plan, String> {
     let mut plan = Plan::default();
+    // (hazards, slice 3) each room's `up`, named, found when all are read
+    let mut ups: Vec<String> = Vec::new();
     let mut have = (false, false);
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -389,11 +429,48 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 plan.matter.resize(plan.matter.len().max(m + 1), None);
                 plan.matter[m] = Some(Matter { edge: v[0], blow: v[1], point: v[2], wear_pm: v[3], most: v[4] as u8, bite_mm_s: v[5] });
             }
+            // (hazards, slice 3) fire: how a material burns, the rooms
+            // that hold smoke, the parts burning from the start
+            "burn" => {
+                if w.len() != 7 {
+                    return Err(bad("burn <material> <catch> <heat> <burn_ms> <leaves> <smoke>"));
+                }
+                let m = usize::from(mat(w[1])?);
+                let v = ints(2, 5)?;
+                if v.iter().any(|&x| x < 0) || v[0] == 0 || v[3] >= i32::from(crate::schema::BlockState::GONE) {
+                    return Err(bad("a burn row's numbers are 0 or more, its catch more than 0, its leaves under 4"));
+                }
+                plan.burn.resize(plan.burn.len().max(m + 1), None);
+                plan.burn[m] = Some(Burn { catch: v[0], heat: v[1], burn_ms: v[2], leaves: v[3] as u8, smoke: v[4] });
+            }
+            "room" => {
+                if w.len() != 10 {
+                    return Err(bad("room <name> <x0> <y0> <z0> <x1> <y1> <z1> <vent_pm> <up>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2] && (0..=1000).contains(&v[6])) {
+                    return Err(bad("a room's box, and its vent 0..1000"));
+                }
+                ups.push(w[9].to_string());
+                plan.rooms.push(Room { name: w[1].into(), b: [v[0], v[1], v[2], v[3], v[4], v[5]], vent_pm: v[6], up: None });
+            }
+            "lit" => {
+                if w.len() != 2 {
+                    return Err(bad("lit <part>"));
+                }
+                plan.lit.push(w[1].into());
+            }
             other => return Err(bad(&format!("unknown line {other}"))),
         }
     }
     if !(have.0 && have.1) || plan.materials.is_empty() {
         return Err("a plan needs plan, field, material and ground lines".into());
+    }
+    for (i, up) in ups.iter().enumerate() {
+        if up != "-" {
+            let to = plan.rooms.iter().position(|r| r.name == *up).ok_or_else(|| format!("room {}: no room {up}", plan.rooms[i].name))?;
+            plan.rooms[i].up = Some(to);
+        }
     }
     Ok(plan)
 }
@@ -479,8 +556,10 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     }
     let ground_count = blocks.len();
     let mut owner = Vec::new();
+    let mut lit = Vec::new();
     for part in &plan.parts {
         let [bx, by, bz] = part.block;
+        let lit_part = plan.lit.iter().any(|n| *n == part.name);
         for [x0, y0, z0, x1, y1, z1] in boxes_of(part) {
             let long_x = x1 - x0 >= z1 - z0;
             let bond = match part.shape {
@@ -492,6 +571,9 @@ pub fn build(plan: Plan) -> Result<Built, String> {
                 for (jz, (za, zb)) in tile(z0, z1, bz, shift_course && !long_x).into_iter().enumerate() {
                     let shift_x = (shift_course && long_x) || (bond == 2 && jz % 2 == 1);
                     for (xa, xb) in tile(x0, x1, bx, shift_x) {
+                        if lit_part {
+                            lit.push(blocks.len() as u32);
+                        }
                         blocks.push([xa, ya, za, xb, yb, zb, i32::from(part.material)]);
                         owner.push([x0, y0, z0, x1, y1, z1]);
                     }
@@ -529,7 +611,11 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     }
     let mut plan = plan;
     plan.matter.resize(plan.materials.len(), None);
-    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, ground_ids, gw, gd })
+    plan.burn.resize(plan.materials.len(), None);
+    if let Some(n) = plan.lit.iter().find(|n| !plan.parts.iter().any(|p| p.name == **n)) {
+        return Err(format!("lit: no part {n}"));
+    }
+    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, ground_ids, gw, gd, lit })
 }
 
 /// The arena's plan, built once.
@@ -598,6 +684,16 @@ impl Built {
     /// Block `id`'s box as the plan built it (mm) and its material.
     pub fn block(&self, id: u32) -> Option<Block> {
         self.blocks.get(id as usize).copied()
+    }
+
+    /// (Hazards, slice 3) Material `m`'s `burn` row, if it burns.
+    pub fn burn(&self, m: i32) -> Option<Burn> {
+        usize::try_from(m).ok().and_then(|i| self.plan.burn.get(i).copied().flatten())
+    }
+
+    /// (Hazards, slice 3) The room whose box holds `p` (mm), if any.
+    pub fn room_at(&self, p: [i32; 3]) -> Option<usize> {
+        self.plan.rooms.iter().position(|r| (0..3).all(|k| p[k] >= r.b[k] && p[k] < r.b[3 + k]))
     }
 
     /// Material `m`'s `matter` row, if it has one.

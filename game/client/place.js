@@ -89,7 +89,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], burn: [], rooms: [], lit: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -180,10 +180,37 @@ window.Place = (() => {
           plan.matter[m] = { edge, blow, point, wearPm, most, bite: biteMmS / 1000 };
           break;
         }
+        // (hazards, slice 3) fire: how a material burns, the rooms that
+        // hold smoke (each rising into another, found when all are read),
+        // the parts burning from the start; the server's (game/src/fire.rs)
+        case "burn": {
+          if (w.length !== 7) bad("burn <material> <catch> <heat> <burn_ms> <leaves> <smoke>");
+          const m = mat(w[1]), [ctch, heat, burnMs, leaves, smoke] = ints(2, 5);
+          if (![ctch, heat, burnMs, leaves, smoke].every((v) => v >= 0) || ctch === 0 || leaves >= GONE) bad("a burn row's numbers are 0 or more, its catch more than 0, its leaves under 4");
+          plan.burn[m] = { catch: ctch, heat, burnMs, leaves, smoke };
+          break;
+        }
+        case "room": {
+          if (w.length !== 10) bad("room <name> <x0> <y0> <z0> <x1> <y1> <z1> <vent_pm> <up>");
+          const [x0, y0, z0, x1, y1, z1, vent] = ints(2, 7);
+          if (!(x1 > x0 && y1 > y0 && z1 > z0 && vent >= 0 && vent <= 1000)) bad("a room's box, and its vent 0..1000");
+          plan.rooms.push({ name: w[1], box: [x0, y0, z0, x1, y1, z1], vent, upName: w[9], up: null });
+          break;
+        }
+        case "lit": {
+          if (w.length !== 2) bad("lit <part>");
+          plan.lit.push(w[1]);
+          break;
+        }
         default: bad(`unknown line ${w[0]}`);
       }
     });
     if (plan.version === null || !plan.field || !plan.ground || !plan.materials.length) throw new Error("place: a plan needs plan, field, material and ground lines");
+    for (const r of plan.rooms) {
+      if (r.upName === "-") continue;
+      r.up = plan.rooms.findIndex((o) => o.name === r.upName);
+      if (r.up < 0) throw new Error(`place: room ${r.name}: no room ${r.upName}`);
+    }
     return plan;
   }
 
