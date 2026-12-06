@@ -18,7 +18,9 @@
 // before it tries again. The ` menu's "wrap now" makes it wrap where it
 // stands, at once.
 window.Mend = (() => {
-  const LIMIT = 10.5; // m: it backs off no nearer the walls than this
+  // m: it backs off no nearer the walls than this (1.5 m inside the
+  // place's field: the old room's 10.5)
+  const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5;
   const STEP = 2; // m: each goal it backs off toward
 
   const create = () => ({ state: "idle", since: 0, retryAt: -Infinity, wraps: 0, interrupted: 0 });
@@ -62,7 +64,7 @@ window.Mend = (() => {
     if (!ctx.force && dist < knobs.range) {
       m.state = "back";
       const k = dist > 1e-6 ? STEP / dist : 0;
-      const goal = [Math.max(-LIMIT, Math.min(LIMIT, M[0] + dx * k)), Math.max(-LIMIT, Math.min(LIMIT, M[1] + dz * k))];
+      const goal = [Math.max(-limit(), Math.min(limit(), M[0] + dx * k)), Math.max(-limit(), Math.min(limit(), M[1] + dz * k))];
       const face = Math.atan2(M[0] - P[0], M[1] - P[1]);
       return { decision: { ...d, attack: null, dash: false, dashIn: false, run: true, goal, face, pace: null, intent: "mend", mode: "mend" }, line: null, say: "backing off to wrap", wrapping: false };
     }
@@ -71,5 +73,5 @@ window.Mend = (() => {
     return { decision: still, line: "wrap 2", say: "wrapping", wrapping: true };
   }
 
-  return { create, reset, decide, wants, LIMIT, STEP };
+  return { create, reset, decide, wants, get LIMIT() { return limit(); }, STEP };
 })();

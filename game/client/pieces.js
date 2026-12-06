@@ -17,7 +17,7 @@
 // Motion: the browser moves each piece as one rigid body (`step`). Its shape
 // (`setShape`: the voxel centres under the frozen pose) gives the centre of
 // mass c0, a single moment of inertia and the extreme corners (along every
-// direction of DIRS) that touch the floor and the walls. The body's centre c and rotation R are simulated;
+// direction of DIRS) that touch the place (Place.pen). The body's centre c and rotation R are simulated;
 // the transform drawn and reported is quat = R, pos = c − R·c0, which starts
 // at the stored `at`. A piece in the first `pieces` frame after connecting
 // was already there: at rest if the server says it rested, else falling from
@@ -25,8 +25,8 @@
 // where it was cut until `release` (the cut that made it is revealed), then
 // leaves with the server's starting velocity. A piece that falls asleep
 // queues one `rest` line for the server (`reports`), and again each time it
-// is woken and settles. Each step notes the planes a moving piece touched
-// (`sim.touch`, a bit per PLANES index) and where (`sim.touchAt`), so its
+// is woken and settles. Each step notes the ways a moving piece was pushed
+// (`sim.touch`, a bit per WAYS index) and where (`sim.touchAt`), so its
 // sliding can smear paint; `step` returns the pieces that first touched the
 // floor (`sim.landed` set), for the noise of their landing.
 window.Pieces = (() => {
@@ -172,7 +172,8 @@ window.Pieces = (() => {
 
 
   // ---- motion ----
-  const WALL = 11.6, RESTITUTION = 0.25, FRICTION = 0.6;
+  const RESTITUTION = 0.25, FRICTION = 0.6;
+  const WALL_KEEP = 0.4; // m: a piece keeps this far off the field's walls (the old room's 11.6 m)
   const BOUNCE_MIN = 0.3; // m/s: slower contacts do not bounce (a resting piece would buzz)
   const SPIN_DAMP = 4; // per second, spin lost while touching
   const SETTLE_SPEED = 0.3, SETTLE_SPIN = 3, SETTLE_DAMP = 12; // m/s, rad/s: below both, touching damps faster
@@ -189,8 +190,14 @@ window.Pieces = (() => {
   }
   // each direction's corner signs, worked out once (setShape allocates nothing per voxel)
   const SIGNS = Float64Array.from(DIRS.flatMap((d) => d.map(Math.sign)));
-  // the planes a piece stays on the inside of: normal, offset (n · p ≥ offset)
-  const PLANES = [[[0, 1, 0], 0], [[-1, 0, 0], -WALL], [[1, 0, 0], -WALL], [[0, 0, -1], -WALL], [[0, 0, 1], -WALL]];
+  // The ways a piece is pushed out of the place (the arena, slice 1: out of
+  // whatever block a corner is in, by its shallowest way, Place.pen), in
+  // the order the old room's planes were met: up off a top (0, "the
+  // floor"), then off a face looking −x, +x, −z, +z (1..4: the field's
+  // walls as Paint numbers them, and any block's side), then down off an
+  // underside (5). The old room's planes were the floor and its four walls.
+  const WAYS = [[0, 1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1], [0, -1, 0]];
+  const wayOf = (n) => (n[1] > 0.5 ? 0 : n[0] < -0.5 ? 1 : n[0] > 0.5 ? 2 : n[2] < -0.5 ? 3 : n[2] > 0.5 ? 4 : 5);
 
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -304,18 +311,30 @@ window.Pieces = (() => {
     ]);
     const rs = pts.map((p) => rotate(sim.q, p));
     let touched = false;
-    PLANES.forEach(([n, offset], plane) => {
-      // how far each corner is through the plane; the deepest is pushed out
-      const depth = rs.map((r) => offset - dot(n, [sim.c[0] + r[0], sim.c[1] + r[1], sim.c[2] + r[2]]));
-      const deepest = Math.max(...depth);
-      if (deepest <= 0) return;
+    // each corner in the place: how deep, and which way out
+    const place = window.Place.current(), depth = new Float64Array(rs.length), way = new Int8Array(rs.length).fill(-1);
+    const f = place.field, lim = [f[3] - WALL_KEEP, f[0] + WALL_KEEP, f[5] - WALL_KEEP, f[2] + WALL_KEEP];
+    rs.forEach((r, i) => {
+      const p = [sim.c[0] + r[0], sim.c[1] + r[1], sim.c[2] + r[2]];
+      const e = window.Place.pen(place, p);
+      if (e) { depth[i] = e.depth; way[i] = wayOf(e.normal); }
+      // (the field's walls, WALL_KEEP nearer: as the old room's were)
+      for (const [plane, d] of [[1, p[0] - lim[0]], [2, lim[1] - p[0]], [3, p[2] - lim[2]], [4, lim[3] - p[2]]]) {
+        if (d > depth[i]) { depth[i] = d; way[i] = plane; }
+      }
+    });
+    WAYS.forEach((n, plane) => {
+      // the deepest corner that way is pushed out
+      let deepest = 0, at = -1;
+      for (let i = 0; i < rs.length; i++) if (way[i] === plane && depth[i] > deepest) { deepest = depth[i]; at = i; }
+      if (at < 0) return;
       touched = true;
-      // where it touches (the deepest corner, on the plane), for paint to smear
-      const r = rs[depth.indexOf(deepest)];
+      // where it touches (the deepest corner, on the surface), for paint to smear
+      const r = rs[at];
       sim.touch |= 1 << plane;
       sim.touchAt[plane] = [sim.c[0] + r[0] + n[0] * deepest, sim.c[1] + r[1] + n[1] * deepest, sim.c[2] + r[2] + n[2] * deepest];
       for (let k = 0; k < 3; k++) sim.c[k] += n[k] * deepest;
-      for (let pass = 0; pass < 6; pass++) rs.forEach((r, i) => { if (depth[i] > 0) contact(sim, inertia, r, n); });
+      for (let pass = 0; pass < 6; pass++) rs.forEach((r, i) => { if (way[i] === plane && depth[i] > 0) contact(sim, inertia, r, n); });
     });
     if (touched) {
       // touching, spin dies away; nearly still, it settles quickly
@@ -341,7 +360,7 @@ window.Pieces = (() => {
         else continue;
       }
       const sim = piece.sim;
-      sim.touch = 0; // the planes it touched this step (bit = PLANES index: 0 the floor, 1..4 the walls as Paint numbers them), where in `touchAt`
+      sim.touch = 0; // the ways it was pushed this step (bit = WAYS index: 0 up off a top, 1..4 off a face as Paint numbers the walls, 5 down), where in `touchAt`
       if (!sim.touchAt) sim.touchAt = [];
       if (sim.asleep) continue;
       const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP))), h = dt / n;
@@ -382,7 +401,9 @@ window.Pieces = (() => {
     let lo = Infinity;
     for (let i = 0; i < p.length; i += 3) lo = Math.min(lo, r0 * (p[i] - sh.c0[0]) + r1 * (p[i + 1] - sh.c0[1]) + r2 * (p[i + 2] - sh.c0[2]));
     lo += sim.c[1] - reach;
-    if (lo < 0) sim.c[1] -= lo;
+    // (the place's top under it: the arena, slice 1)
+    const g = window.Place.groundAt(window.Place.current(), sim.c[0], sim.c[2], lo, 0.05);
+    if (g !== null && lo < g) sim.c[1] += g - lo;
   }
 
   // `piece`'s transform set to the rigid matrix `m` (column-major 4×4; its

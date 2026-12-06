@@ -104,7 +104,8 @@ window.Gear = (() => {
   const HEIGHT_PARTS = ["head", "chest", "chest", "right-leg"], NECK = 0.83;
   const MOVES = [{ fwd: 0, side: 0 }, { fwd: 1, side: 0 }, { fwd: 0, side: 1 }, { fwd: 0, side: -1 }, { fwd: -1, side: 0 }];
   const TALL = 1.8, BODY_PAD = 0.1; // a 1.8 m body; m of body round the spot a blade still meets
-  const WALL_Z = -12; // the rack's wall (Rack's)
+  // the rack's wall (Rack's: the place's, the arena, slice 1)
+  const wallZ = () => (window.Rack ? window.Rack.WALL_Z : -12);
   const HAND_N = { left: 0, right: 1 };
   const BOW_W = 1.5; // the bow's score at its best (far, slow, unshielded)
   const FAR_M = 8, FAR_MS = 2500; // the player this far, this long: a reason to go (a bow on the rack)
@@ -227,7 +228,7 @@ window.Gear = (() => {
       if (sc < cs + MARGIN) continue;
       // (throwing, slice 3: a bow lying on the floor, `floor` its body: it goes to it)
       const onFloor = r.floor !== undefined && r.floor !== null;
-      const stand = onFloor ? [r.pos[0], r.pos[2]] : window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], WALL_Z + keep]; // (its own rack's wall: stage 3E-5)
+      const stand = onFloor ? [r.pos[0], r.pos[2]] : window.Rack && window.Rack.stand ? window.Rack.stand(r.place, keep) : [r.pos[0], wallZ() + keep]; // (its own rack's wall: stage 3E-5)
       const trip = there(M, stand, ctx.speed) + TAKE_S; // (to the rack and the take: back at the measure it faces them, its new weapon in hand)
       const yours = yoursAt(P, stand, ctx.youSpeed, youReach, me.radius, you.radius);
       // (what the design's round trip would be: on to the measure from the

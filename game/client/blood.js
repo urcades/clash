@@ -45,10 +45,11 @@ window.Blood = (() => {
   const MAX_LANDINGS = 6000;
   const SHADES = 4;
   const FIRST_LOOSE = 1000; // body ids from here are pieces
-  // the arena, as drops meet it (where it is drawn): the floor at y = 0,
-  // walls at ±LIMIT up to WALL_HEIGHT; paint cells of CELL_MM (the floor and
-  // a wall's along −600..599, a wall's up 0..199)
-  const LIMIT = 12, WALL_HEIGHT = 4, CELL_MM = 20, CELLS = 600, WALL_CELLS = 200;
+  // the arena, as drops meet it: the place's blocks (Place, the arena,
+  // slice 1); paint cells of CELL_MM: the floor's (any top's: one cell for
+  // the column) and the field's four walls' (along −CELLS..CELLS−1, up
+  // 0..WALL_CELLS−1), as Paint keeps them
+  const CELL_MM = 20, CELLS = 1600, WALL_CELLS = 300;
   // drops one wound may leave in one frame: a fresh neck spray at its peak is
   // 120 × rate 3 × burst 3 = 1080 drops/s, 108 in a 100 ms frame (MAX_DT)
   const MAX_PER_FRAME = 128;
@@ -320,45 +321,54 @@ window.Blood = (() => {
 
   const cell = (metres, lo = -CELLS, hi = CELLS - 1) => Math.max(lo, Math.min(hi, Math.floor((metres * 1000) / CELL_MM)));
 
-  // What the segment p0 → p1 meets first of the floor (inside the arena)
-  // and the walls (up to their height): { kind: "floor" | "wall", surface
-  // (0 floor, 1 +x, 2 −x, 3 +z, 4 −z), u, v (20 mm cells: the floor's x
+  // What the segment p0 → p1 meets first of the place (Place.segment, the
+  // arena, slice 1): { kind: "floor" | "wall", surface (0 the floor, 1 +x,
+  // 2 −x, 3 +z, 4 −z: the field's walls), u, v (20 mm cells: the floor's x
   // and z; a wall's along (z on an x wall, x on a z wall) and up), point,
-  // t (0..1 along the segment) }, or null.
-  // A segment that starts under the floor or past a wall lands there at
-  // once (t 0), at its start held inside.
+  // t (0..1 along the segment) }, or null. A top is the floor; a field
+  // wall's inner face is that wall; the side or underside of anything else
+  // runs down: the floor at the foot of where it met. A segment that starts
+  // inside a block lands there at once (t 0).
   function arenaHit(p0, p1) {
-    let best = null;
-    const consider = (t, surface, point) => {
-      if (best && best.t <= t) return;
-      const [x, y, z] = point;
-      if (surface === 0) best = { kind: "floor", surface, u: cell(x), v: cell(z), point, t };
-      else best = { kind: "wall", surface, u: surface <= 2 ? cell(z) : cell(x), v: cell(y, 0, WALL_CELLS - 1), point, t };
-    };
-    const ax = Math.abs(p0[0]), az = Math.abs(p0[2]);
-    if (p0[1] < 0 || ax > LIMIT || az > LIMIT) {
-      const q = [Math.max(-LIMIT, Math.min(LIMIT, p0[0])), Math.max(0, Math.min(WALL_HEIGHT, p0[1])), Math.max(-LIMIT, Math.min(LIMIT, p0[2]))];
-      if (ax > LIMIT && ax - LIMIT >= az - LIMIT) consider(0, p0[0] > 0 ? 1 : 2, q);
-      else if (az > LIMIT) consider(0, p0[2] > 0 ? 3 : 4, q);
-      else consider(0, 0, q);
-      return best;
+    const P = window.Place, place = P.current(), f = place.field;
+    const floorAt = (t, x, z, y) => ({ kind: "floor", surface: 0, u: cell(x), v: cell(z), point: [x, y, z], t });
+    // (past a field wall: on that wall, at its start held inside)
+    const ax = p0[0] > f[3] ? p0[0] - f[3] : f[0] - p0[0], az = p0[2] > f[5] ? p0[2] - f[5] : f[2] - p0[2];
+    if (ax > 0 || az > 0) {
+      const x = Math.max(f[0], Math.min(f[3], p0[0])), y = Math.max(0, p0[1]), z = Math.max(f[2], Math.min(f[5], p0[2]));
+      const wall = ax > 0 && ax >= az ? (p0[0] > 0 ? 1 : 2) : p0[2] > 0 ? 3 : 4;
+      return { kind: "wall", surface: wall, u: wall <= 2 ? cell(z) : cell(x), v: cell(y, 0, WALL_CELLS - 1), point: [x, y, z], t: 0 };
     }
-    const lerp = (t) => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t, p0[2] + (p1[2] - p0[2]) * t];
-    if (p0[1] >= 0 && p1[1] < 0) {
-      const t = p0[1] / (p0[1] - p1[1]), q = lerp(t);
-      q[1] = 0;
-      if (Math.abs(q[0]) <= LIMIT && Math.abs(q[2]) <= LIMIT) consider(t, 0, q);
+    const inside = P.pen(place, p0);
+    if (inside) {
+      const g = P.groundAt(place, p0[0], p0[2], p0[1], 2);
+      return floorAt(0, p0[0], p0[2], g === null ? p0[1] : g);
     }
-    // walls: axis, side, surface
-    for (const [axis, side, surface] of [[0, 1, 1], [0, -1, 2], [2, 1, 3], [2, -1, 4]]) {
-      const a = side * p0[axis], b = side * p1[axis];
-      if (!(a < LIMIT && b >= LIMIT)) continue;
-      const t = (LIMIT - a) / (b - a), q = lerp(t);
-      q[axis] = side * LIMIT;
-      const other = axis === 0 ? 2 : 0;
-      if (q[1] >= 0 && q[1] <= WALL_HEIGHT && Math.abs(q[other]) <= LIMIT) consider(t, surface, q);
+    let m = P.segment(place, p0, p1);
+    if (!m) {
+      // (a stretch that leaves the field past a wall's very edge, between
+      // blocks: that wall, where it crosses)
+      let best = null;
+      for (const [k, side, at, normal] of [[0, 1, f[3], [-1, 0, 0]], [0, -1, f[0], [1, 0, 0]], [2, 1, f[5], [0, 0, -1]], [2, -1, f[2], [0, 0, 1]]]) {
+        const a = side * p0[k], c = side * p1[k], lim = side * at;
+        if (!(a < lim && c >= lim)) continue;
+        const t = (lim - a) / (c - a);
+        if (!best || t < best.t) best = { t, normal, at: [0, 1, 2].map((i) => (i === k ? at : p0[i] + (p1[i] - p0[i]) * t)) };
+      }
+      if (!best) return null;
+      // (only below that wall's top)
+      const o = best.at.map((v, i) => v - best.normal[i] * 0.01), top = P.groundAt(place, o[0], o[2]);
+      if (top === null || best.at[1] > top + 1e-6) return null;
+      m = best;
     }
-    return best;
+    const [x, y, z] = m.at, n = m.normal;
+    if (n[1] > 0.5) return floorAt(m.t, x, z, y);
+    // the field's walls: an inner face on the field's edge
+    const wall = n[0] < -0.5 && x >= f[3] - 1e-6 ? 1 : n[0] > 0.5 && x <= f[0] + 1e-6 ? 2 : n[2] < -0.5 && z >= f[5] - 1e-6 ? 3 : n[2] > 0.5 && z <= f[2] + 1e-6 ? 4 : 0;
+    if (wall && y >= 0) return { kind: "wall", surface: wall, u: wall <= 2 ? cell(z) : cell(x), v: cell(y, 0, WALL_CELLS - 1), point: [x, y, z], t: m.t };
+    // (it runs down to the foot of it)
+    const fx = x + n[0] * 0.01, fz = z + n[2] * 0.01, g = P.groundAt(place, fx, fz, y);
+    return floorAt(m.t, fx, fz, g === null ? y : g);
   }
 
   // Bodies as drops meet them, for one frame: `bodies` are { id, centre,

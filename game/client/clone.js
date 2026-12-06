@@ -42,13 +42,19 @@
 // back (or home, when it has none).
 window.Clone = (() => {
   const CLONE = 2, RIGHT = 1;
-  const HOME = [0, 0, 4]; // facing the player's spawn at z = −4: yaw 0
+  // its start: the place's `clone` anchor (the old room's [0, 0, 4], facing
+  // the player's spawn at z = −4: yaw 0; the arena's, slice 1: the +z edge
+  // of the field, on the ground there)
+  const home = () => { const P = window.Place, a = P && P.anchor(P.current(), "clone"); return a ? a.pos : [0, 0, 4]; };
+  const homeYaw = () => { const P = window.Place, a = P && P.anchor(P.current(), "clone"); return a ? a.yaw : 0; };
   const SPEEDS = [1.6, 0.45, 0.3, 0.2, 0]; // m/s by posture
   const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0]; // rad/s by posture
   const ACCEL = 6; // m/s², speeding up and slowing down
   const HYSTERESIS = 0.3; // metres past the range at which it stops backing off
   const GOAL_NEAR = 0.05; // m: within this of its goal it has arrived
-  const LIMIT = 12 - 0.6; // the walls are at ±12 m
+  // how far from the centre lines it keeps: 0.6 m from the field's walls
+  // (the place's: the old room's at ±12 m)
+  const limit0 = () => (window.Place ? window.Place.current().half : 12) - 0.6;
   const STILL_S = 0.5, MIN_GAP_MS = 250;
   const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4;
   // capability bits of a `caps` line (game/src/caps.rs)
@@ -252,7 +258,7 @@ window.Clone = (() => {
   // place is known (`restore`).
   function create() {
     const s = {
-      pos: HOME.slice(), yaw: 0, pitch: 0, roll: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
+      pos: home().slice(), yaw: homeYaw(), pitch: 0, roll: 0, posture: STANDING, v: 0, speed: 0, travel: [0, 1], stride: 0, backing: false,
       dash: null, dashes: 0, coast: null,
       still: 0, known: false, sent: null, sentPosture: STANDING, sentAt: -Infinity,
     };
@@ -272,7 +278,7 @@ window.Clone = (() => {
   // toward (stage 3E-4: at the player, not away) }
   // (see the header); absent, or asking nothing, the step is as before.
   function step(s, dt, player, posture, knobs, env, order) {
-    const limit = env && Number.isFinite(env.limit) ? env.limit : LIMIT;
+    const limit = env && Number.isFinite(env.limit) ? env.limit : limit0();
     s.posture = posture;
     if (s.dash && (posture !== STANDING || (order && order.down))) endDash(s, false);
     if (order && order.dash && !order.down && !s.dash && posture === STANDING) startDash(s, player, order.boostScale, order.toward);
@@ -471,8 +477,10 @@ window.Clone = (() => {
       s.roll = wrap((entry.roll || 0) / 1000);
       s.posture = entry.posture >= STANDING && entry.posture <= CRUMPLED ? entry.posture : STANDING;
     } else {
-      for (let k = 0; k < 3; k++) s.pos[k] = HOME[k];
-      s.yaw = s.pitch = s.roll = 0;
+      const h = home();
+      for (let k = 0; k < 3; k++) s.pos[k] = h[k];
+      s.yaw = homeYaw();
+      s.pitch = s.roll = 0;
       s.posture = STANDING;
     }
     s.v = s.speed = 0;
@@ -615,6 +623,6 @@ window.Clone = (() => {
   return {
     loadoutStep, loadoutOrder, loadoutKept, handFor, LOADOUTS,
     weapon, carries, arm, finish, holdsGate, holdsArrive, holdsReveal, create, step, line, report, sent, restore, reset, legs, posture, lameSide, target,
-    HOME, SPEEDS, LIMIT, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
+    get HOME() { return home(); }, get HOME_YAW() { return homeYaw(); }, SPEEDS, get LIMIT() { return limit0(); }, STANDING, KNEELING, SITTING, DRAGGING, CRUMPLED,
   };
 })();

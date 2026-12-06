@@ -329,8 +329,12 @@
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
   const DEG = Math.PI / 180;
-  const LIMIT = 11.6; // the hull's centre may come this close to a wall
-  const CAMERA_LIMIT = 11.8, CAMERA_FLOOR = 0.2;
+  // (the arena, slice 1: the place, Place: its blocks stop bodies, the
+  // camera, weapons, arrows, blood and pieces; the old room's 11.6 m limit
+  // is the hull's half width off the field's walls)
+  const HULL = 0.4; // m: the player's hull each side of its centre (Move's 0.8 m)
+  const limitNow = () => Place.current().half - HULL; // the hull's centre may come this close to a field wall
+  const CAMERA_PAD = 0.2; // m: the third-person camera keeps this off what it would pass into
   // metres beyond the clone's hull a downed player's head is kept, and how
   // fast (m/s) its body is eased back to keep it there
   const HEAD_MARGIN = Mortal.HEAD_MARGIN, HEAD_PUSH = 1.5; // (the margin is shared with the clone's mind)
@@ -372,13 +376,16 @@
   // the camera's last view matrix, where sounds are heard from)
   Sound.attach({ ignore: () => !!input.panel });
   let listenerView = null;
-  input.yaw = Math.PI; // at z = −4, facing the clone along +z
+  input.yaw = Math.PI; // at its start, facing the clone along +z
 
   // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
   // null: none yet, or the player already overlaps it (then it lets go)
   let blocker = null;
-  const env = { hits: (p, h) => p[1] < 0 || Math.abs(p[0]) > LIMIT || Math.abs(p[2]) > LIMIT || Move.blocks(p, h, blocker) };
-  const player = Move.make([0, 0, -4]);
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker) };
+  // the player's start: the place's `player` anchor (the old room's [0, 0,
+  // −4] facing +z; the arena's −z edge of the field)
+  const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
+  const player = Move.make(startOf().pos);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -424,6 +431,38 @@
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
   const cloneState = Clone.create();
+  // (the arena, slice 1) how fast the clone falls (m/s, down): it walked
+  // off an edge, or stands over nothing
+  let cloneFall = 0;
+  // The clone's step held by the place, by the player's rules (Move's): it
+  // goes where its hull fits lifted by a step (up a stair, a ramp, the
+  // ground's unevenness), sliding along what stops it (one axis at a time),
+  // and stands on the highest top under its hull, falling to it under
+  // gravity when that is below it. Its mind does not know the place yet
+  // (slice 3): it may walk into a wall and stay there. `from`: where it
+  // stood before this frame's step.
+  function placeClone(from, dt) {
+    const b = Place.current(), p = cloneState.pos, H = Move.C.HEIGHT, up = Move.C.STEP;
+    const fits = (x, z, y) => !Place.hits(b, [x, y + up, z], H - up, HULL);
+    if (!fits(from[0], from[2], from[1])) {
+      // (already in something, a stance kept from before: it walks out as it likes)
+    } else if (!fits(p[0], p[2], from[1])) {
+      if (fits(p[0], from[2], from[1])) p[2] = from[2];
+      else if (fits(from[0], p[2], from[1])) p[0] = from[0];
+      else { p[0] = from[0]; p[2] = from[2]; }
+    }
+    // the highest top under its hull, no higher than a step above it
+    let ground = null;
+    for (const [dx, dz] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const g = Place.groundAt(b, p[0] + dx * (HULL - 0.01), p[2] + dz * (HULL - 0.01), from[1] + up);
+      if (g !== null && (ground === null || g > ground)) ground = g;
+    }
+    if (ground === null) ground = from[1];
+    if (ground >= from[1] - 1e-6) { p[1] = ground; cloneFall = 0; return; }
+    cloneFall += Move.C.sv_gravity * dt;
+    p[1] = Math.max(ground, from[1] - cloneFall * dt);
+    if (p[1] <= ground + 1e-6) cloneFall = 0;
+  }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
   // fighting and R keeps it), its memory, and its knobs (clone.light,
@@ -856,8 +895,6 @@
   // with (the bar's, then one per place).
   let rackModels = null;
   const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackBarAt3 = new Float32Array(16), rackBarAt4 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
-  // the wall the rack hangs on, the −z one (Rack), as an index into Render.WALLS
-  const RACK_WALL = Render.WALLS.findIndex((w) => w.axis === "z" && w.at === -Render.ARENA_HALF);
   // The swap (Rack): what the player would take now (or null), holding E,
   // and a refused swap's words shown a moment ({ text, until } or null).
   let swapTarget = null, swapError = null;
@@ -1973,7 +2010,37 @@
     }
     fullNote.textContent = text;
   }
+  // (the arena, slice 1) the place the page plays in: the server's plan
+  // (`place` frame), built here as the server built it; until it comes,
+  // the old room. A new place is drawn (in chunks, once) and the player
+  // put at its start.
+  let placeBuilt = null;
+  function usePlace(b) {
+    Place.use(b);
+    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field);
+    placeBuilt = b;
+  }
+  usePlace(Place.flat());
+  // (a testing aid, read only: where the two bodies are, for a browser
+  // driven by a script)
+  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, clone: cloneState.pos.slice(), place: Place.current().plan.version });
+  function toStart() {
+    const s = startOf();
+    Object.assign(player, Move.make(s.pos));
+    input.yaw = s.yaw;
+    input.pitch = 0;
+    playerPose.yaw = s.yaw;
+    Motion.settle(playerPose, 0);
+  }
   const handlers = {
+    place(msg) {
+      let b;
+      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); return; }
+      if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
+      if (placeBuilt && placeBuilt.digest === b.digest && placeBuilt.count === b.count) return;
+      usePlace(b);
+      toStart();
+    },
     scale(msg) {
       if (fullNote) { fullNote.remove(); fullNote = null; }
       Render.setVoxelSize(renderer, msg.mm / 1000);
@@ -3472,10 +3539,12 @@
 
   // ---- smears (see the header) ----
   const FOOT_W = 0.1, FOOT_L = 0.24, FOOT_AHEAD = 0.05; // metres: a sole, and how far its middle is ahead of the ankle
-  const FOOT_DOWN = 0.2; // metres: an ankle higher than this is not on the floor
+  const FOOT_DOWN = 0.2; // metres: an ankle higher than this over the body's feet is not on the floor
   const STILL_SPEED = 0.2; // m/s: slower, a foot smears along its facing
   const SMEAR_STEP = 0.04; // metres a sliding contact moves between smears
-  const WALL_AT = 12, WALL_REACH = 0.45; // the walls as paint has them (Blood's LIMIT); a body's centre this close to one brushes it
+  // the field's walls as paint has them (the place's half: the arena, slice
+  // 1); a body's centre this close to one brushes it
+  const wallAt = () => Place.current().half, WALL_REACH = 0.45;
   const BODY_WALL = { w: 0.2, h: 0.3, y: 1.2 }; // metres: the patch of wall a body brushes (a shoulder's), its middle's height
   const PIECE_PATCH = 0.04, LYING_PATCH = 0.12; // metres: the radius of floor a piece, a lying body, touches
   // id (a body's or a piece's) → { soles, lands (each foot's landings counted, last frame), prev (its place), slide, wall, surface, lie }
@@ -3498,7 +3567,7 @@
       r.lands[n] = lands;
       if (!grounded || footBones[n] < 0 || !hasFoot(n) || !(planted || slide)) continue;
       const b = 16 * footBones[n];
-      if (bones[b + 13] > FOOT_DOWN) continue;
+      if (bones[b + 13] > pos[1] + FOOT_DOWN) continue;
       const cells = Paint.rect(bones[b + 12] + fx * FOOT_AHEAD, bones[b + 14] + fz * FOOT_AHEAD, fx, fz, FOOT_W, FOOT_L);
       if (planted) Paint.plant(paint, r.soles[n], cells, dir);
       else if (Paint.smearFloor(paint, cells, slide).painted >= Paint.LOAD_MIN) r.soles[n].load = Paint.PRINT_STEPS;
@@ -3508,7 +3577,7 @@
   // it) smears that wall's `cells` (made by `cellsAt(along, up)`) as it
   // moves along.
   function smearWallAt(r, x, y, z, near, cellsAt) {
-    const dx = WALL_AT - Math.abs(x), dz = WALL_AT - Math.abs(z);
+    const dx = wallAt() - Math.abs(x), dz = wallAt() - Math.abs(z);
     const surface = dx <= dz ? (x > 0 ? 1 : 2) : z > 0 ? 3 : 4;
     if (surface !== r.surface) { r.surface = surface; r.wall.at = null; }
     const along = surface <= 2 ? z : x, d = Paint.moved(r.wall, along, y, near, SMEAR_STEP);
@@ -3524,17 +3593,17 @@
   function smearFrame(dt, posed, listed) {
     if (posed && playerPose.pos) {
       const p = playerRoot.pos, r = smearer(PLAYER);
-      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground && p[1] < 0.05, !!player.boost, hasFootOf(playerRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground, !!player.boost, hasFootOf(playerRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
     }
     if (sets.has(CLONE) && cloneBones) {
       const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && p[1] < 0.05, !!cloneState.dash, hasFootOf(cloneRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(WALL_AT - Math.abs(p[0]), WALL_AT - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && !(cloneFall > 0), !!cloneState.dash, hasFootOf(cloneRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
       // lying: where it lies on the floor, as it slides or rolls
-      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < 0.4);
+      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < p[1] + 0.4);
       const d = Paint.moved(r.lie, lying ? cv.centre[0] : 0, lying ? cv.centre[2] : 0, lying, SMEAR_STEP);
       if (d) Paint.smearFloor(paint, Paint.patch(cv.centre[0], cv.centre[2], LYING_PATCH), d);
     }
@@ -4130,7 +4199,9 @@
   function floorPath(samples) {
     if (!samples || samples.length < 2) return null;
     const out = new Float32Array(3 * samples.length);
-    samples.forEach((s, i) => { out[3 * i] = s.tip[0]; out[3 * i + 1] = FLOOR_LIFT; out[3 * i + 2] = s.tip[2]; });
+    // (the arena, slice 1: on the top under each point, not below the feet)
+    const b = Place.current(), feet = player.p[1];
+    samples.forEach((s, i) => { const g = Place.groundAt(b, s.tip[0], s.tip[2], Math.max(s.tip[1], feet + 0.05)); out[3 * i] = s.tip[0]; out[3 * i + 1] = (g === null ? 0 : g) + FLOOR_LIFT; out[3 * i + 2] = s.tip[2]; });
     return out;
   }
 
@@ -4299,12 +4370,43 @@
     const cp = Math.cos(input.pitch);
     const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
     if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], up);
-    const from = [
-      clamp(eye[0] - dir[0] * cam.third_back, -CAMERA_LIMIT, CAMERA_LIMIT),
-      Math.max(CAMERA_FLOOR, eye[1] - dir[1] * cam.third_back + cam.third_up),
-      clamp(eye[2] - dir[2] * cam.third_back, -CAMERA_LIMIT, CAMERA_LIMIT),
-    ];
-    return Mat.lookAt(from, eye, UP);
+    const want = [eye[0] - dir[0] * cam.third_back, eye[1] - dir[1] * cam.third_back + cam.third_up, eye[2] - dir[2] * cam.third_back];
+    return Mat.lookAt(cameraHeld(eye, want), eye, UP);
+  }
+
+  // Guard.shove (a blow stopped on a guard pushes its body back) held by the
+  // place too (the arena, slice 1): a push that would put the hull in a
+  // block goes no further than it was.
+  function placeShove(p, prevP, step, limit) {
+    const was = p.slice(), wasPrev = prevP ? prevP.slice() : null;
+    Guard.shove(p, prevP, step, limit);
+    const inside = (q) => Place.hits(Place.current(), [q[0], q[1] + Move.C.STEP, q[2]], Move.C.HEIGHT - Move.C.STEP, HULL);
+    if (inside(p) && !inside(was)) {
+      p[0] = was[0];
+      p[2] = was[2];
+      if (prevP) { prevP[0] = wasPrev[0]; prevP[2] = wasPrev[2]; }
+    }
+  }
+
+  // The first-person eye (Camera.firstPersonEye: its lean forward and
+  // down) held out of the place: back to the head where the lean would
+  // take it into a block (the arena, slice 1).
+  function firstEye(head, guard) {
+    const e = Camera.firstPersonEye(head, input.pitch, input.yaw, cam, Infinity, guard);
+    return Place.segment(Place.current(), head, e) ? cameraHeld(head, e) : e;
+  }
+
+  // (the arena, slice 1) A camera wanted at `want`, looking back at `eye`,
+  // held short of anything of the place between them (and CAMERA_PAD off
+  // it): the camera does not pass through walls.
+  function cameraHeld(eye, want) {
+    const d = [want[0] - eye[0], want[1] - eye[1], want[2] - eye[2]], len = Math.hypot(d[0], d[1], d[2]);
+    if (!(len > 1e-6)) return want;
+    const far = [want[0] + (d[0] / len) * CAMERA_PAD, want[1] + (d[1] / len) * CAMERA_PAD, want[2] + (d[2] / len) * CAMERA_PAD];
+    const m = Place.segment(Place.current(), eye, far);
+    if (!m) return want;
+    const k = Math.max(0, m.t * (len + CAMERA_PAD) - CAMERA_PAD) / len;
+    return [eye[0] + d[0] * k, eye[1] + d[1] * k, eye[2] + d[2] * k];
   }
 
   // Every weapon body but the one in the hand uploads again, putting on its
@@ -4877,7 +4979,7 @@
       if (!tip) continue;
       layers.tips.set(key, { tip: tip.slice(), t: now, weapon: w.weapon });
       if (!prev || prev.weapon !== w.weapon) continue;
-      const sc = SoundEvents.scrapeOf(tip, prev.tip, now - prev.t, Render.ARENA_HALF);
+      const sc = SoundEvents.scrapeOf(tip, prev.tip, now - prev.t, Place.current());
       if (!sc || !SoundEvents.due(layers.last, `scrape:${key}`, now, SCRAPE_GAP_MS)) continue;
       const part = SoundEvents.strikingPart(w.row);
       Sound.play(SoundEvents.describe("scrape", tip, id, now, { material: part && part.material, speed: sc.speed, surface: sc.surface, weight: gramsOf(w.weapon) }), listenerView);
@@ -5012,6 +5114,8 @@
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
+    cloneFall = 0;
+    toStart(); // (the arena, slice 1: and the player at its own start)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
     Blood.clear(blood); // and every wound
@@ -5155,19 +5259,19 @@
     // a blow stopped on its guard pushes it back along the line from the
     // attacker to it (over clash.give_ms from the meeting); parried, it is
     // knocked back from the parrier (over parry.back_ms); held inside
-    // LIMIT, where its moves still go (Guard.shove; a place already past
+    // the field, where its moves still go (placeShove; a place already past
     // it is brought back)
-    Guard.shove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), LIMIT);
+    placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
     const pos = lerp(player.prev || player.p, player.p, alpha);
-    // overhead: the camera's look-at point follows, and the walls between
-    // it and the camera are not drawn (nor the rack on one)
-    let wallsHidden = null;
+    // overhead: the camera's look-at point follows
     if (Input.over(input)) {
       // where the cursor points, through last frame's (drawn) camera: what
       // the body turns to (none, or on the feet: it keeps its yaw)
       const size = viewSize();
       overAim.ray = Overhead.ray(input.cursor, overInvViewProj, size.width, size.height);
-      overAim.floor = Overhead.floorPoint(overAim.ray);
+      // (the arena, slice 1: where it meets the place, else the plane y = 0)
+      const rayHit = overAim.ray ? Place.ray(Place.current(), overAim.ray.from, overAim.ray.dir, 80) : null;
+      overAim.floor = rayHit ? rayHit.at : Overhead.floorPoint(overAim.ray);
       // (hovering a part: the body turns to it, not to the floor behind it)
       if (hover) overAim.floor = [hover.centre[0], 0, hover.centre[2]];
       overAim.yaw = Overhead.cursorYaw(pos, overAim.floor, playerPose.yaw);
@@ -5175,9 +5279,7 @@
       // does not chase itself under a still cursor
       const leanTo = Overhead.unleanedFloor(input.cursor, pos, cam, size.width, size.height);
       overFocus = Overhead.focus(overFocus, pos, leanTo, cam, Math.min(0.1, frameMs / 1000));
-      const from = Overhead.eye(overFocus, cam);
-      wallsHidden = new Set();
-      Render.WALLS.forEach((w, k) => { if (Overhead.hides(w, from, overFocus)) wallsHidden.add(k); });
+      // (the arena, slice 1: the place is drawn whole; no wall is hidden)
     }
     if (lastPos && player.ground) {
       const d = Math.hypot(pos[0] - lastPos[0], pos[2] - lastPos[2]);
@@ -5785,8 +5887,8 @@
         const back = [Math.sin(playerRoot.yaw), Math.cos(playerRoot.yaw)];
         const d = Mortal.headClear([bones[16 * head + 12], bones[16 * head + 14]], [cloneState.pos[0], cloneState.pos[2]], back, Move.BODY_RADIUS + HEAD_MARGIN);
         const step = Math.min(d, HEAD_PUSH * dt);
-        // (held inside LIMIT, where its moves still go: Guard.shove)
-        if (step > 0) Guard.shove(player.p, player.prev, [back[0] * step, back[1] * step], LIMIT);
+        // (held inside the field, where its moves still go: placeShove)
+        if (step > 0) placeShove(player.p, player.prev, [back[0] * step, back[1] * step], limitNow());
       }
       const hb = fp.swing && fp.swing.hand === "left" ? leftHandBone : handBone; // (the swinging hand)
       if (fp.heard && hb >= 0) noiseAt("swing", [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], undefined, PLAYER, 1, swingFacts(fp.swing, now));
@@ -5810,7 +5912,7 @@
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
           eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow; // (going down from a crouch: from the crouched eye)
-          const stand = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
+          const stand = firstEye(eye, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
         } else {
@@ -5821,7 +5923,7 @@
         // (crouched or dashing, the eye as far down as the body; breathing
         // hard, it sinks a little breathing out: Motion.eyeBreath)
         eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
-        eye = Camera.firstPersonEye(eye, input.pitch, input.yaw, cam, CAMERA_LIMIT, wears(PLAYER));
+        eye = firstEye(eye, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)
       if (sets.has(PLAYER)) {
@@ -5892,12 +5994,14 @@
         const dashOrder = wary && cloneDashOrder && cloneDashOrder.toward ? undefined : cloneDashOrder;
         // (a blow stopped on its guard pushes it back, as the player's,
         // held inside its own walk's limit)
-        Guard.shove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
+        const cloneFrom = cloneState.pos.slice(); // (where it stood: the place holds its step, placeClone)
+        placeShove(cloneState.pos, null, Guard.pushStep(cloneGuard, prev, now, giveMs), Clone.LIMIT);
         // (fighting, it turns no faster nor slower than the player's body,
         // Overhead's over_turn; within its own swing at its old rate, so a
         // slash is not swept wider by a spin: clone fix 3)
         // (T's dash order, either mode: R4, R5)
         const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        placeClone(cloneFrom, dt);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a
@@ -6111,7 +6215,7 @@
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
-      if (!(wallsHidden && wallsHidden.has(RACK_WALL))) drawRack(bodies);
+      drawRack(bodies);
       drawStands(bodies); // (the armour stand, 6d)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
@@ -6187,7 +6291,7 @@
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
     Render.draw(renderer, {
-      view: viewM, proj, bodies, drops: Blood.drops(blood), hideWalls: wallsHidden,
+      view: viewM, proj, bodies, drops: Blood.drops(blood),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons,
     });

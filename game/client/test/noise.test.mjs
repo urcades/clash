@@ -109,7 +109,7 @@ test("no noise is recorded while both eyes see", () => {
 test("the shaders and Noise.lit are one arithmetic, from one source", () => {
   for (const [name, expr] of Noise.STEPS) assert.ok(Noise.GLSL.includes(`highp float ${name} = ${expr};`), name);
   // the three programs that murk the world outline it there, after the murk
-  for (const key of ["VOXEL_FS", "ARENA_FS", "DROP_FS"]) {
+  for (const key of ["VOXEL_FS", "PLACE_FS", "DROP_FS"]) {
     const src = Render.SHADERS[key];
     assert.ok(src.includes(Sight.GLSL + Noise.GLSL), `${key} includes the outlines`);
     assert.ok(/sensed\(/.test(src.replace(Sight.GLSL, "").replace(Noise.GLSL, "")), `${key} uses them`);

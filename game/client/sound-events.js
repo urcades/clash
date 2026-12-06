@@ -623,18 +623,20 @@ window.SoundEvents = (() => {
     if (d < -Math.PI) d += 2 * Math.PI;
     return Math.abs(d) / (dtMs / 1000);
   }
-  // A weapon's tip (world m) on stone: `tip` now and `prev` `dtMs` before:
-  // { surface floor | wall, speed m/s } when it is at or below SCRAPE_FLOOR
-  // or within SCRAPE_WALL of a wall `half` m out (below the wall's top)
+  // A weapon's tip (world m) on the place: `tip` now and `prev` `dtMs`
+  // before: { surface floor | wall, speed m/s } when it is at or within
+  // SCRAPE_FLOOR of a top, or within SCRAPE_WALL of a side (Place.outPoint:
+  // the arena, slice 1; `place` the place, Place.current() when not given),
   // and moving at SCRAPE_SPEED or more; else null.
-  const SCRAPE_FLOOR = 0.02, SCRAPE_WALL = 0.03, SCRAPE_SPEED = 0.5, WALL_TOP = 4;
-  function scrapeOf(tip, prev, dtMs, half = 12) {
+  const SCRAPE_FLOOR = 0.02, SCRAPE_WALL = 0.03, SCRAPE_SPEED = 0.5;
+  function scrapeOf(tip, prev, dtMs, place) {
     if (!Array.isArray(tip) || !Array.isArray(prev) || !(dtMs > 0)) return null;
     if (![0, 1, 2].every((k) => Number.isFinite(tip[k]) && Number.isFinite(prev[k]))) return null;
     const speed = Math.hypot(tip[0] - prev[0], tip[1] - prev[1], tip[2] - prev[2]) / (dtMs / 1000);
     if (speed < SCRAPE_SPEED || speed > 60) return null; // (a jump of a frame's pose is no scrape)
-    if (tip[1] <= SCRAPE_FLOOR) return { surface: "floor", speed };
-    if (tip[1] < WALL_TOP && Math.max(Math.abs(tip[0]), Math.abs(tip[2])) >= half - SCRAPE_WALL) return { surface: "wall", speed };
+    const P = window.Place, o = P.outPoint(place && typeof place === "object" ? place : P.current(), tip);
+    if (o.surface === "floor" && o.depth >= P.SKIN - SCRAPE_FLOOR) return { surface: "floor", speed };
+    if (o.surface === "wall" && o.depth >= P.SKIN - SCRAPE_WALL) return { surface: "wall", speed };
     return null;
   }
 

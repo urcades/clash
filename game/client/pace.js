@@ -85,7 +85,7 @@ window.Pace = (() => {
   // run after while its goal is over CHASE_NEAR m off
   const CHASE_SPEED = 0.9, CHASE_AWAY = 0.5, CHASE_NEAR = 0.3;
   const RACK_NEAR = 2.5, RACK_SIDE = 0.6; // m off the rack's wall, and past its ends, a player is "at the rack"
-  const WALL_Z = -12;
+  const wallZ = () => (window.Rack ? window.Rack.WALL_Z : -12); // (Rack's: the place's)
   const SLIDE_DT = 1 / 60;
 
   const create = () => ({ err: 0, errUntil: -Infinity, breathing: false, dashAt: -Infinity, lungeUntil: -Infinity, duckUntil: -Infinity, duckT0: null, say: "" });
@@ -159,7 +159,7 @@ window.Pace = (() => {
     if (!R || !you || !you.pos) return false;
     const xs = R.places().map((q) => q.pos[0]);
     // (either rack: the player's on the −z wall, the clone's on the +z, stage 3E-5)
-    return Math.abs(you.pos[2]) > -WALL_Z - RACK_NEAR && you.pos[0] >= Math.min(...xs) - RACK_SIDE && you.pos[0] <= Math.max(...xs) + RACK_SIDE;
+    return Math.abs(you.pos[2]) > -wallZ() - RACK_NEAR && you.pos[0] >= Math.min(...xs) - RACK_SIDE && you.pos[0] <= Math.max(...xs) + RACK_SIDE;
   }
 
   function decide(p, view, d, belief, ctx, k, now, rng) {

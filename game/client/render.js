@@ -1,4 +1,5 @@
-// WebGL2 renderer: the walled arena and one instanced draw per voxel body.
+// WebGL2 renderer: the place (the arena's blocks, drawn by material in
+// chunks built once: `setPlace`) and one instanced draw per voxel body.
 // It draws what it is given and knows nothing of the game.
 //
 // `setBody(r, id, exposed)` uploads a body's instances (`Voxels.exposed`:
@@ -31,8 +32,9 @@
 // drawn mixed `amount` of the way toward `color` (the hovered part, in the
 // overhead view). Two uniforms per body; no instances are uploaded for it,
 // and a body without one is drawn exactly as before.
-// `frame.hideWalls` (optional) is a Set of indices into WALLS: those walls
-// are not drawn this frame (the floor and the others are).
+// `setPlace(r, meshes, materials, field)` uploads the place (Place.mesh's
+// chunks; the plan's material rows; the field [x0 y0 z0 x1 y1 z1] in
+// metres, whose four walls take wall paint), replacing any before.
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -41,12 +43,12 @@
 // instances in place ({ i, rgb } each; one bufferSubData over the span
 // touched), until its next setBody. `paintArena(r, texels, floor, walls)`
 // updates the arena's paint textures (R8, one texel per 20 mm cell: the
-// floor 1200 × 1200, (v + 600) × 1200 + u + 600; the four walls stacked,
-// 1200 × 800, wall s in rows (s − 1) × 200 + up; a texel's byte is its
-// level × 85) from Paint.takeTexels: everything when `full`, else the
-// changed texels, a box or row spans at a time. The arena mixes toward
-// blood red by level (Paint.LEVELS), so the floor's grid lines still show
-// through level 1 and are covered at 3.
+// floor 3200 × 3200, (v + 1600) × 3200 + u + 1600, drawn on every top at
+// that cell; the field's four walls stacked, 3200 × 1200, wall s in rows
+// (s − 1) × 300 + up; a texel's byte is its level × 85) from
+// Paint.takeTexels: everything when `full`, else the changed texels, a box
+// or row spans at a time. The place mixes toward blood red by level
+// (Paint.LEVELS).
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
@@ -65,7 +67,6 @@
 // the floor's grid lines and the walls' top, foot and corners.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
-  const ARENA_HALF = 12, WALL_HEIGHT = 4;
   const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
@@ -74,7 +75,8 @@ window.Render = (() => {
   const MURK = window.Sight.GLSL; // the murk's uniforms and functions (Sight)
   const HEARD = MURK + window.Noise.GLSL; // and the outlines noise shows in it (Noise)
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
-  const PAINT_SIDE = 1200, PAINT_UP = 200; // paint texels: the floor's side, a wall's height
+  const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: the floor's side, a wall's height (Paint's)
+  const MATERIALS = 16; // the most material rows the place's shader takes
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
   // step a pixel wide; q the point in the cube's own coordinates (−0.5..0.5:
@@ -284,68 +286,107 @@ ${CUBE_EDGE}void main() {
   outColor = vec4(sensed(vColor, vWorld, cubeEdge(vCorner)), 1.0);
 }`;
 
-  const ARENA_VS = `#version 300 es
+  // The place: each face of a block, coloured by its material with a
+  // little variation per block (its shade) and per voxel of the surface
+  // (grass and earth speckled, mortar between flags, cobbles and ashlar,
+  // grain along timber), lit by its normal, and the paint over it.
+  const PLACE_VS = `#version 300 es
 layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
+layout(location = 1) in vec4 aUV;
+layout(location = 2) in uvec4 aInfo;
 uniform mat4 uViewProj;
 out vec3 vPos;
-out vec3 vNormal;
+out vec4 vUV;
+flat out vec3 vNormal;
+flat out uint vMat;
+flat out float vShade;
 void main() {
   vPos = aPos;
-  vNormal = aNormal;
+  vUV = aUV * 0.001;
+  uint n = aInfo.x;
+  vNormal = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
+  vMat = aInfo.y;
+  vShade = float(aInfo.z) / 255.0;
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
-
-  // A 1 m grid on the floor, antialiased with the screen-space derivative,
-  // and the paint over it (texelFetch: square cells).
-  const ARENA_FS = `#version 300 es
+  const PLACE_FS = `#version 300 es
 precision highp float;
 ${HEARD}
 in vec3 vPos;
-in vec3 vNormal;
+in vec4 vUV;
+flat in vec3 vNormal;
+flat in uint vMat;
+flat in float vShade;
 uniform sampler2D uFloorPaint;
 uniform sampler2D uWallPaint;
+uniform vec3 uMatColor[${MATERIALS}];
+uniform float uMatVary[${MATERIALS}];
+uniform int uMatPattern[${MATERIALS}];
+uniform vec4 uField; // x0, z0, x1, z1: the field's walls
 out vec4 outColor;
+float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float paintAt() {
-  ivec2 at;
   if (vNormal.y > 0.5) {
-    at = ivec2(clamp(floor(vPos.xz * 50.0), -600.0, 599.0) + 600.0);
+    ivec2 at = ivec2(clamp(floor(vPos.xz * 50.0), -1600.0, 1599.0) + 1600.0);
     return texelFetch(uFloorPaint, at, 0).r;
   }
-  float wall = vNormal.x < -0.5 ? 0.0 : vNormal.x > 0.5 ? 1.0 : vNormal.z < -0.5 ? 2.0 : 3.0;
+  if (vNormal.y < -0.5) return 0.0;
+  // a face of one of the field's walls, looking in
+  float wall = vNormal.x < -0.5 && vPos.x >= uField.z - 0.001 ? 0.0 : vNormal.x > 0.5 && vPos.x <= uField.x + 0.001 ? 1.0
+    : vNormal.z < -0.5 && vPos.z >= uField.w - 0.001 ? 2.0 : vNormal.z > 0.5 && vPos.z <= uField.y + 0.001 ? 3.0 : -1.0;
+  if (wall < 0.0 || vPos.y < 0.0) return 0.0;
   float along = abs(vNormal.x) > 0.5 ? vPos.z : vPos.x;
-  float up = clamp(floor(vPos.y * 50.0), 0.0, 199.0);
-  at = ivec2(clamp(floor(along * 50.0), -600.0, 599.0) + 600.0, wall * 200.0 + up);
+  float up = clamp(floor(vPos.y * 50.0), 0.0, ${PAINT_UP - 1}.0);
+  ivec2 at = ivec2(clamp(floor(along * 50.0), -1600.0, 1599.0) + 1600.0, wall * ${PAINT_UP}.0 + up);
   return texelFetch(uWallPaint, at, 0).r;
 }
 void main() {
-  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
-  float shade = 0.8 + 0.2 * dot(vNormal, light);
-  // derivatives outside the branch: they need every pixel of the quad
-  vec2 width = fwidth(vPos.xz);
-  vec3 color;
-  // what noise outlines while blind (0 else): the floor's grid lines, a
-  // wall's top, foot and corners, about 1.5 pixels wide
-  float edge = 0.0;
-  bool blind = uBlind.x + uBlind.y > 0.0;
-  float high = blind ? max(fwidth(vPos.y), 1e-6) : 1.0; // (a uniform branch: the whole quad takes it)
-  if (vNormal.y > 0.5) {
-    vec2 g = abs(fract(vPos.xz - 0.5) - 0.5) / width;
-    float line = 1.0 - min(min(g.x, g.y), 1.0);
-    color = mix(vec3(0.34, 0.36, 0.40), vec3(0.75, 0.78, 0.82), line);
-    if (blind) edge = 1.0 - min(min(g.x, g.y) / 1.5, 1.0);
+  int m = int(min(vMat, ${MATERIALS - 1}u));
+  vec3 base = uMatColor[m];
+  int pattern = uMatPattern[m];
+  vec2 uv = vUV.xy, wh = vUV.zw;
+  // the block's own shade, ±vary
+  float tone = 1.0 + uMatVary[m] * (vShade * 2.0 - 1.0);
+  // how near this point is a border of its face (m), and the derivative's width
+  float e = min(min(uv.x, wh.x - uv.x), min(uv.y, wh.y - uv.y));
+  float px = max(fwidth(e), 1e-4);
+  // a speckle per 50 mm voxel of the surface, in the world
+  vec3 cellP = floor(vPos * 20.0 + vNormal * 0.5);
+  float speck = h21(cellP.xz + cellP.y * 17.0);
+  vec3 c = base * tone;
+  if (pattern == 0) {
+    // grass: speckled green on top; its sides earth, a band of green at the lip
+    float lip = wh.y - uv.y;
+    vec3 earth = vec3(0.44, 0.34, 0.23);
+    c = vNormal.y > 0.5 || lip < 0.04 ? c * (0.78 + 0.44 * speck) : earth * tone * (0.85 + 0.3 * speck);
+  } else if (pattern == 1) {
+    c *= 0.82 + 0.36 * speck;
+  } else if (pattern == 2 || pattern == 4) {
+    // flags and ashlar: thin dark joints
+    float joint = pattern == 2 ? 0.010 : 0.006;
+    c *= (0.9 + 0.2 * speck) * mix(0.55, 1.0, smoothstep(joint - px, joint + px, e));
+  } else if (pattern == 3) {
+    // cobbles: wide joints, rounded faces darker toward their corners
+    vec2 q = (uv - wh * 0.5) / max(wh * 0.5, vec2(1e-3));
+    float round = smoothstep(0.55, 1.15, length(q));
+    c *= (0.86 + 0.28 * speck) * mix(1.0, 0.72, round) * mix(0.45, 1.0, smoothstep(0.016 - px, 0.016 + px, e));
+  } else if (pattern == 5) {
+    float crack = h21(floor(vPos.xz * 6.0) + floor(vPos.y * 6.0));
+    c *= (0.8 + 0.3 * speck) * (crack > 0.9 ? 0.75 : 1.0);
   } else {
-    color = vec3(0.45, 0.47, 0.55);
-    if (blind) {
-      float along = abs(vNormal.x) > 0.5 ? vPos.z : vPos.x, wide = max(abs(vNormal.x) > 0.5 ? width.y : width.x, 1e-6);
-      float px = min(min((${WALL_HEIGHT.toFixed(1)} - vPos.y) / high, vPos.y / high), (${ARENA_HALF.toFixed(1)} - abs(along)) / wide);
-      edge = 1.0 - min(max(px, 0.0) / 1.5, 1.0);
-    }
+    // grain: stripes across the timber's length, a dark line at its edges
+    float across = wh.x >= wh.y ? uv.y : uv.x;
+    float stripe = 0.5 + 0.5 * sin(across * 180.0 + vShade * 40.0 + sin((wh.x >= wh.y ? uv.x : uv.y) * 3.0) * 2.0);
+    c *= (0.84 + 0.2 * stripe) * mix(0.6, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
   }
+  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
+  float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
   int level = int(floor(paintAt() * 3.0 + 0.5));
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
-  color = mix(color, vec3(0.42, 0.03, 0.04), mixes[clamp(level, 0, 3)]);
-  outColor = vec4(sensed(color * shade, vPos, edge), 1.0);
+  c = mix(c, vec3(0.42, 0.03, 0.04), mixes[clamp(level, 0, 3)]);
+  // what noise outlines while blind: each face's border, about 1.5 pixels
+  float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
+  outColor = vec4(sensed(min(c * shade, vec3(1.0)), vPos, edge), 1.0);
 }`;
 
   // The sky where the eyes do not see: one triangle over the screen, drawn
@@ -440,33 +481,6 @@ void main() {
     return new Float32Array(out);
   }
 
-  // The four walls in the order arena() lays them out after the floor:
-  // { axis, at } (the wall is the plane `axis` = `at`).
-  const WALLS = [{ axis: "x", at: ARENA_HALF }, { axis: "x", at: -ARENA_HALF }, { axis: "z", at: ARENA_HALF }, { axis: "z", at: -ARENA_HALF }];
-
-  // Floor and four inward-facing walls, in world coordinates.
-  function arena() {
-    const out = [], H = ARENA_HALF, h = WALL_HEIGHT / 2;
-    quad(out, [0, 0, 0], [H, 0, 0], [0, 0, H], [0, 1, 0]);
-    quad(out, [H, h, 0], [0, h, 0], [0, 0, H], [-1, 0, 0]);
-    quad(out, [-H, h, 0], [0, h, 0], [0, 0, H], [1, 0, 0]);
-    quad(out, [0, h, H], [0, h, 0], [H, 0, 0], [0, 0, -1]);
-    quad(out, [0, h, -H], [0, h, 0], [H, 0, 0], [0, 0, 1]);
-    return new Float32Array(out);
-  }
-
-  // Position (location 0) and normal (location 1), 24-byte stride.
-  function vertexBuffer(gl, data) {
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    return buf;
-  }
-
   function create(canvas) {
     const gl = canvas.getContext("webgl2", { antialias: true });
     if (!gl) {
@@ -474,7 +488,7 @@ void main() {
       return { failed: true };
     }
     const voxel = program(gl, VOXEL_VS, VOXEL_FS, "voxel");
-    const walls = program(gl, ARENA_VS, ARENA_FS, "arena");
+    const walls = program(gl, PLACE_VS, PLACE_FS, "place");
     if (!voxel || !walls) return { failed: true };
     // the highlight and the floor line are extras: without them, none is drawn
     const glow = program(gl, VOXEL_VS, GLOW_FS, "highlight", warnOptional);
@@ -487,12 +501,6 @@ void main() {
     const cubeBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
     gl.bufferData(gl.ARRAY_BUFFER, cubeData, gl.STATIC_DRAW);
-
-    const arenaData = arena();
-    const arenaVao = gl.createVertexArray();
-    gl.bindVertexArray(arenaVao);
-    vertexBuffer(gl, arenaData);
-    gl.bindVertexArray(null);
 
     const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
     gl.bindVertexArray(lineVao);
@@ -572,8 +580,11 @@ void main() {
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), vao: arenaVao, count: arenaData.length / 6,
+        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [],
         floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
+        matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
+        materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeCount: cubeData.length / 6,
       bodies: new Map(),
@@ -647,6 +658,44 @@ void main() {
     gl.bindVertexArray(null);
     body.count = n;
     body.data = data;
+  }
+
+  // The place (see the header): each chunk its own buffers, uploaded once.
+  function setPlace(r, meshes, materials, field) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena;
+    for (const c of a.chunks) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
+    a.chunks = [];
+    for (const m of meshes) {
+      const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
+      for (let i = 0; i < n; i++) {
+        f[6 * i] = m.pos[3 * i]; f[6 * i + 1] = m.pos[3 * i + 1]; f[6 * i + 2] = m.pos[3 * i + 2];
+        for (let k = 0; k < 4; k++) u[12 * i + 6 + k] = m.uv[4 * i + k];
+        for (let k = 0; k < 4; k++) b[24 * i + 20 + k] = m.info[4 * i + k];
+      }
+      const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, false, 24, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 24, 20);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      a.chunks.push({ vao, buf, ibuf, count: m.index.length });
+    }
+    const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS);
+    materials.slice(0, MATERIALS).forEach((mat, i) => {
+      for (let k = 0; k < 3; k++) colors[3 * i + k] = mat.rgb[k] / 255;
+      vary[i] = mat.vary / 100;
+      pattern[i] = Math.max(0, window.Place.PATTERNS.indexOf(mat.pattern));
+    });
+    a.materials = { colors, vary, pattern };
+    a.fieldBox = [field[0], field[2], field[3], field[5]];
   }
 
   // Sets the colours of some of body `id`'s instances (see the header).
@@ -807,12 +856,18 @@ void main() {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(r.arena.floorUnit, 0);
     gl.uniform1i(r.arena.wallUnit, 1);
-    gl.bindVertexArray(r.arena.vao);
-    if (frame.hideWalls && frame.hideWalls.size) {
-      // the floor, then each wall not hidden (WALLS order, 6 vertices each)
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      for (let k = 0; k < WALLS.length; k++) if (!frame.hideWalls.has(k)) gl.drawArrays(gl.TRIANGLES, 6 + 6 * k, 6);
-    } else gl.drawArrays(gl.TRIANGLES, 0, r.arena.count);
+    const mats = r.arena.materials;
+    if (mats) {
+      gl.uniform3fv(r.arena.matColor, mats.colors);
+      gl.uniform1fv(r.arena.matVary, mats.vary);
+      gl.uniform1iv(r.arena.matPattern, mats.pattern);
+      const fb = r.arena.fieldBox;
+      gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
+      for (const c of r.arena.chunks) {
+        gl.bindVertexArray(c.vao);
+        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+      }
+    }
 
     // instances (a body's, or the highlight's) with the program `p` (the
     // voxel's or the glow's) and body `b`'s bones, cubes `grow` voxels wide
@@ -916,7 +971,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, ARENA_VS, ARENA_FS, SKY_VS, SKY_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, ARENA_HALF, WALLS, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, SHADERS, RIBBON_FLOATS };
 })();

@@ -429,13 +429,14 @@ window.Live = (() => {
   }
 
   // ---- walls and floor (the force model, slice 5) ----
-  // The arena is a box: the floor at y = 0 and four walls at ±ARENA_HALF m
-  // across x and z (render.js's ARENA_HALF, Blood's LIMIT), WALL_TOP high.
-  // A held weapon meets them: an edge or a blunt face is stopped there (it
-  // does not pass through, its turning into the surface is lost and it
-  // comes back WALL_BOUNCE of it), and a point driven in along the weapon
-  // faster than STICK_SPEED sticks until it is pulled free. Nothing marks
-  // or harms the walls. Plain constants, as slices 1-4's.
+  // The place (Place: the arena, slice 1, its blocks; the old room was a
+  // box, the floor at y = 0 and four walls at ±12 m, 4 m high: Place.FLAT).
+  // A held weapon meets its surfaces: an edge or a blunt face is stopped
+  // there (it does not pass through, its turning into the surface is lost
+  // and it comes back WALL_BOUNCE of it), and a point driven in along the
+  // weapon faster than STICK_SPEED sticks until it is pulled free. Nothing
+  // marks or harms the place (slice 4). Plain constants, as slices 1-4's.
+  // (the old room's, for what still reads them: Place.flat()'s half and its walls' height)
   const ARENA_HALF = 12, WALL_TOP = 4;
   // The weapon's half-thickness (m): a surface is met this far before the
   // weapon's line reaches it (a voxel's half).
@@ -465,46 +466,60 @@ window.Live = (() => {
   // pressed straight at a wall skids aside rather than flicking round.
   const HOLD_MOST = 0.3;
 
-  // How far a point `p` is out of the arena (m: + out, − clear): its
-  // deepest past a wall (below WALL_TOP) or under the floor, the surface's
-  // outward normal and name.
-  function outPoint(p) {
-    let best = { depth: SKIN - p[1], normal: [0, -1, 0], surface: "floor" };
-    const lim = ARENA_HALF - SKIN;
-    if (p[1] < WALL_TOP) {
-      for (const [k, sg] of [[0, 1], [0, -1], [2, 1], [2, -1]]) {
-        const d = sg * p[k] - lim;
-        if (d > best.depth) best = { depth: d, normal: k === 0 ? [sg, 0, 0] : [0, 0, sg], surface: "wall" };
-      }
-    }
-    return best;
+  // How far a point `p` is out of the arena (m: + out, − clear): how deep
+  // in a block it is, or how near a surface it faces (Place.outPoint: the
+  // old room's floor and walls give what they gave), the surface's normal
+  // (pointing into it, out of the room) and name ("floor": a top).
+  function outPoint(p, place = window.Place.current()) {
+    return window.Place.outPoint(place, p);
   }
   // How far the weapon `blade` ({ base, tip }, world m) is out of the
-  // arena: the deeper of its two ends (the box is convex: a straight
-  // weapon is in when both are). { depth, end ("tip" | "base"), at (that
-  // end), normal, surface }.
-  function outOf(blade) {
-    const a = outPoint(blade.tip), b = outPoint(blade.base);
-    return a.depth >= b.depth ? { ...a, end: "tip", at: blade.tip.slice() } : { ...b, end: "base", at: blade.base.slice() };
+  // arena: the deeper of its two ends; with both clear, where its length
+  // first meets a block (a post or a rail across the blade), SKIN deep.
+  // { depth, end ("tip" | "base"), at (that end), normal, surface }.
+  function outOf(blade, place = window.Place.current()) {
+    const a = outPoint(blade.tip, place), b = outPoint(blade.base, place);
+    const o = a.depth >= b.depth ? { ...a, end: "tip", at: blade.tip.slice() } : { ...b, end: "base", at: blade.base.slice() };
+    if (o.depth > 0) return o;
+    const m = window.Place.segment(place, blade.base, blade.tip);
+    if (!m) return o;
+    const n = m.normal.map((v) => -v || 0);
+    return { depth: SKIN, normal: n, surface: n[1] < -0.5 ? "floor" : "wall", end: "tip", at: m.at };
   }
   // Where between blades `b0` and `b1` (each end moving straight between
   // them) the weapon first goes out: the share 0..1 of the way, or −1
   // when it does not, or when `b0` is already out (a weapon that starts in
   // a wall is not stopped by it: only one that comes in from the arena).
-  function crossing(b0, b1) {
-    if (!b0 || !b1 || outOf(b0).depth > 0) return -1;
+  // An end that ends in a block is found by halving (as the old room's
+  // walls were); one that passed through a thin block on the way (a post,
+  // a rail), or the blade's length meeting one, is found along its line.
+  function crossing(b0, b1, place = window.Place.current()) {
+    if (!b0 || !b1 || outOf(b0, place).depth > 0) return -1;
     let g = Infinity;
     for (const end of ["tip", "base"]) {
       const p0 = b0[end], p1 = b1[end];
-      if (outPoint(p1).depth <= 0) continue;
+      if (outPoint(p1, place).depth <= 0) continue;
       // (each surface's depth is straight along the way: the first that
       // passes 0)
       let lo = 0, hi = 1;
       for (let i = 0; i < 20; i++) {
         const m = (lo + hi) / 2, q = [0, 1, 2].map((k) => p0[k] + (p1[k] - p0[k]) * m);
-        if (outPoint(q).depth > 0) hi = m; else lo = m;
+        if (outPoint(q, place).depth > 0) hi = m; else lo = m;
       }
       g = Math.min(g, hi);
+    }
+    if (g !== Infinity) return g;
+    for (const end of ["tip", "base"]) {
+      const m = window.Place.segment(place, b0[end], b1[end]);
+      if (m) g = Math.min(g, m.t);
+    }
+    if (g === Infinity && outOf(b1, place).depth > 0) {
+      let lo = 0, hi = 1;
+      for (let i = 0; i < 20; i++) {
+        const m = (lo + hi) / 2;
+        if (outOf(blend(b0, b1, m), place).depth > 0) hi = m; else lo = m;
+      }
+      g = hi;
     }
     return g === Infinity ? -1 : g;
   }
@@ -638,7 +653,7 @@ window.Live = (() => {
   // anyone, it orders no blow and its goal (`goal`, [x, z]) is moved
   // SHY_M off that wall (`normal`, outward), held inside the arena.
   const SHY_MS = 1200, SHY_M = 0.8;
-  function shyGoal(goal, normal, limit = ARENA_HALF - 0.6) {
+  function shyGoal(goal, normal, limit = window.Place.current().half - 0.6) {
     if (!goal || !normal) return goal;
     const c = (x) => Math.max(-limit, Math.min(limit, x));
     return [c(goal[0] - normal[0] * SHY_M), c(goal[1] - normal[2] * SHY_M)];

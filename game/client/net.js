@@ -64,6 +64,19 @@ window.Net = (() => {
     if (kind === "anatomy") {
       try { return { type: "anatomy", parts: JSON.parse(rest) }; } catch { return null; }
     }
+    // (the arena, slice 1) `place`: `<version> <blocks> <digest>`, the
+    // plan's text, then `changes` and a `<block> <state>` line per change
+    if (kind === "place") {
+      const cut2 = rest.indexOf("\n"), head = ints(rest.slice(0, cut2 < 0 ? rest.length : cut2));
+      const body = cut2 < 0 ? "" : rest.slice(cut2 + 1), at = body.lastIndexOf("changes\n");
+      if (!head || head.length !== 3 || at < 0) return null;
+      const changes = [];
+      for (const line of body.slice(at + 8).split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 2) changes.push(n);
+      }
+      return { type: "place", version: head[0], blocks: head[1], digest: head[2], plan: body.slice(0, at), changes };
+    }
     if (kind === "scale") {
       const mm = Number(rest.trim());
       return rest.trim() !== "" && Number.isFinite(mm) && mm > 0 ? { type: "scale", mm } : null;

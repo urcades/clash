@@ -30,10 +30,14 @@
 //   Respawn.forgetHeld(waiting, body) → whole-arena frames held for a cut
 //     (Bout.holdWhole) lose `body`'s rows: they predate its remake
 window.Respawn = (() => {
-  // The clone's own start (Clone.HOME), facing the player's start (yaw
-  // 0), unless the player stands within NEAR metres of it: then the far
-  // side, the player's own start, facing the other way.
-  const HOME = [0, 0, 4], FAR = [0, 0, -4], NEAR = 2;
+  // The clone's own start (the place's `clone` anchor: the old room's
+  // [0, 0, 4]; the arena's +z edge, slice 1: a new clone walks in from
+  // there), facing the player's start, unless the player stands within
+  // NEAR metres of it: then the far side, the player's own start (its
+  // `player` anchor), facing the other way.
+  const at = (name, or) => { const P = window.Place, a = P && P.anchor(P.current(), name); return a ? { pos: a.pos.slice(), yaw: a.yaw } : or; };
+  const home = () => at("clone", { pos: [0, 0, 4], yaw: 0 }), far = () => at("player", { pos: [0, 0, -4], yaw: Math.PI });
+  const NEAR = 2;
 
   // (`reset`: this page sent R; its clone stands at home, as Clone.reset)
   const create = () => ({ deadAt: null, asked: false, place: null, arrivedAt: null, reset: false });
@@ -67,8 +71,8 @@ window.Respawn = (() => {
   }
 
   function place(playerPos) {
-    const near = playerPos && Math.hypot(playerPos[0] - HOME[0], playerPos[2] - HOME[2]) < NEAR;
-    return near ? { pos: FAR.slice(), yaw: Math.PI } : { pos: HOME.slice(), yaw: 0 };
+    const h = home(), near = playerPos && Math.hypot(playerPos[0] - h.pos[0], playerPos[2] - h.pos[2]) < NEAR;
+    return near ? far() : h;
   }
 
   function line(at, corpse) {
@@ -91,7 +95,7 @@ window.Respawn = (() => {
   const remade = (before, after, live) => !!live && !!before && before.has(CLONE) && !after.has(CLONE);
 
   function reborn(s, now, playerPos) {
-    const at = s.reset ? { pos: HOME.slice(), yaw: 0 } : s.asked && s.place ? s.place : place(playerPos);
+    const at = s.reset ? home() : s.asked && s.place ? s.place : place(playerPos);
     if (!arrived(s, now)) Object.assign(s, create()); // (another page asked: nothing of ours waits)
     s.place = null;
     return at;
@@ -110,5 +114,5 @@ window.Respawn = (() => {
   }
   const tail = (line, n) => `${line} e ${n}`;
 
-  return { create, step, refused, arrived, place, line, note, remade, reborn, forgetHeld, enemy, tail, HOME, FAR, NEAR };
+  return { create, step, refused, arrived, place, line, note, remade, reborn, forgetHeld, enemy, tail, get HOME() { return home().pos; }, get FAR() { return far().pos; }, NEAR };
 })();

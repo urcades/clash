@@ -30,10 +30,10 @@ test("a_landing_paints_its_cell", () => {
   assert.equal(Paint.bodyLevel(s, 2, Paint.key(1, 0, 3, -2)), 1);
   // the texels say so too
   const t = Paint.takeTexels(s);
-  assert.ok(t.floor.includes((-4 + 600) * 1200 + 3 + 600));
+  assert.ok(t.floor.includes((-4 + Paint.CELLS) * Paint.SIDE + 3 + Paint.CELLS));
   // outside the arena: nothing
-  Paint.land(s, floor(600, 0));
-  Paint.land(s, { kind: "wall", surface: 1, u: 0, v: 200 });
+  Paint.land(s, floor(Paint.CELLS, 0));
+  Paint.land(s, { kind: "wall", surface: 1, u: 0, v: Paint.WALL_UP });
   assert.equal(Paint.takeTexels(s).floor.length, 0);
 });
 
