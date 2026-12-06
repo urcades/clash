@@ -211,3 +211,84 @@ middle, arms at its rack, fights the clone across its floors, stairs and
 gallery, gets hurt by a 4 m drop and not by a 2 m one, knocks cobbles out
 of a wall with a missed hammer blow, lodges a sword in a timber post and
 cuts the plank bridge out from under the clone.
+
+## What was built: slice 1 (the place, walked)
+
+- **The plan is data**: `game/models/place.txt`. Its header says the
+  lines: the field, materials, the ground's noise, flats and dips, boxes
+  tiled with blocks, stairs and ramps (steps), and named places (anchors).
+  Eight materials: grass, earth, flag, cobble, ashlar, rock, timber, plank.
+- **One source**: the server reads the file (`place.rs`, `include_str!`)
+  and sends it whole in a `place` frame on connect, before anything that
+  stands in it. The page builds the same blocks from it (`place.js`). Both
+  use integer rules only, and both test suites pin the same digest of the
+  blocks (73,380 blocks: 59,084 earth columns and 14,296 part blocks). The
+  duel simulator and the tests read the file directly.
+- **Plan plus changes**: blocks are numbered (ground first, then parts in
+  the plan's order). The `place_changes` table (block -> state) is there
+  and empty; `R` clears it; the frame carries a `changes` list. Format 65.
+- **The place**: a 64 x 64 m field of grass with earth patches, never more
+  than 0.1 m between neighbouring cells. 6 m ashlar walls round it. A
+  boulder (2 m), a broken cart (bed at 0.8 m and 0.4 m, a wheel lying), a
+  fallen column (a 2 m stump and its drums). The keep, 20 x 20 m, at the
+  middle: flagstones at y 0; cobble outer walls 0.8 to 3.4 m with a breach
+  in the south, north and east walls and low stretches at two corners; the
+  upper floor (3 m, east side, solid masonry) reached by a stone stair of
+  15 steps; its outer face drops 4 m into a hollow outside; the platform
+  (1 m, north side) jumped onto or reached by a ramp of 50 mm steps; the
+  timber gallery (3 m, west side) on posts and beams, with a rail and a
+  wooden stair; a plank bridge (no rail) on two pairs of posts from the
+  gallery to the upper floor. The middle of the keep (about 9 x 10 m) is
+  bare flagstone.
+- **Starts**: you at the south edge (z -27.5) facing north; the clone at
+  the north edge (z +27.5); 55 m apart. A new clone and `R` put them there.
+- **The racks and stands** are inside the keep: the player's rack on the
+  south wall's inner face, the clone's mirrored on the north; the player's
+  stand on the west wall, the clone's on the east (the `rack` and `stand`
+  anchors).
+- **Drawn by material**: every visible face of a block, in 8 m chunks
+  built once (100 chunks, about 100,000 faces). Each block has its own
+  shade; grass and earth are speckled per 50 mm; flags, cobbles and ashlar
+  have joints; cobbles darken toward their corners; timber has grain. The
+  grid floor is gone. Frame time measured in the browser (1427 x 1783):
+  the old room 1.1 ms a frame (CPU and GPU, median), the field 1.0 ms,
+  inside the keep 1.4 ms (p95 2.9 ms); 60 frames a second throughout.
+- **Moving**: Move's own physics against the blocks. `move.STEP` (a new
+  knob) is 0.3 m. A ledge up to the jump's height (1.2 m) is jumped onto;
+  the platform's 1 m edge needs a jump; nothing climbable stands between
+  1.2 m and 2 m. Walls, posts and rails stop bodies. Off an edge a body
+  falls under gravity; no damage yet. The clone's step is held the same
+  way (lifted a step, sliding along what stops it, falling off edges). The
+  third-person camera and the first-person eye stop short of blocks.
+- **Weapons meet the place**: the old wall contact now asks the place:
+  how deep a point is in a block, and where a swept blade first enters
+  one, including a post across the blade's length. Nothing is marked yet.
+- **Arrows and thrown things**: they meet the first block. Earth takes a
+  point as the old floor did, timber as the racks' wood, stone drops it at
+  its foot. Lying things rest on the top under them.
+- **Blood** lands on the first block a drop meets. A top is the floor
+  cell; the field's walls keep their wall cells; the side of anything else
+  runs down to its foot. The paint covers the 64 m field (cells of 20 mm,
+  plus 300 up the field's walls). Pieces collide with the blocks.
+- **The server holds positions**: strikes, live contacts, shots and the
+  clone's stance are held inside the field by the hull, out of blocks (up
+  onto a top within 0.5 m, else out of the part's nearest side), not under
+  the ground, and not risen more than `place.rise_mm` (1.3 m) plus
+  `place.rise_mm_s` (6 m/s) since that body was last reported. Arrows,
+  thrown things, dropped arrows and the clone's dropped items lie on the
+  place's tops; loose and land lines must be inside the field.
+- **Knobs**: three new, 279 in all (`move.STEP`, `place.rise_mm`,
+  `place.rise_mm_s`). `FORMAT_VERSION` 65, `SCHEMA_VERSION` 18.
+- **The duel simulator** keeps the old 24 m room (`Place.FLAT`, the same
+  room built as a plan): the clone's scenarios and numbers stay comparable,
+  and its default run is unchanged. It gets the arena in slice 3.
+- **Calls made here**: the plan is a text file read by both sides, not
+  Rust rows; blood on a top is one cell per column (paint under the
+  gallery also shows on its deck above); the player's own pulled arrow,
+  with nowhere to go, lies on the highest top at the drop (the server does
+  not keep the player's place); pieces keep 0.4 m off the field's walls,
+  as they kept off the old walls.
+- **Not done yet** (later slices): fall damage; blocks marked or broken;
+  the clone's map of the place (with `clone.aid` 2 it walks straight at
+  you and stops at a wall); the overhead view's camera still ignores
+  height.
