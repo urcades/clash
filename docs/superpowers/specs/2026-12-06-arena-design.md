@@ -292,3 +292,85 @@ cuts the plank bridge out from under the clone.
   the clone's map of the place (with `clone.aid` 2 it walks straight at
   you and stops at a wall); the overhead view's camera still ignores
   height.
+
+## What was built: slice 2 (falls)
+
+- **One tracker for both bodies** (`game/client/fall.js`, `Fall`): it
+  keeps the highest the feet were since the body left the ground (the
+  ground it walked off counts), and on landing says how far it came down.
+  The player's Move state and the clone's own step (`placeClone`) feed it
+  the same way. A landing that came down more than `move.STEP` (a stair
+  walked down is not a fall) goes to the server as a `fall` line: the
+  body, the top (mm), whether it came down on its feet, and its pose at
+  the landing (a strike's posed target). On the feet means its posture
+  stands and no push (a blocked blow's, a parry's knock-back, a flinch)
+  sent it off its ground in the frame it left. Nothing is shown on
+  screen; the body's state shows the hurt.
+- **The server judges it** (`game/src/fall.rs`):
+  - The landing is on the highest top under the body's hull at its held
+    place (the slice 1 hold, `place::Held`, as any report).
+  - The top is held under the highest top within `fall.reach_mm` (6 m)
+    of the landing plus `place.rise_mm` (a jump), and under the body's
+    last held place plus the rise a report may make since (`place.rise_*`).
+    A claimed 20 m fall on the open field is a 1.4 m one.
+  - The speed down is the drop's under real gravity (9.81 m/s²), not
+    Move's 27.5: the hurt follows the height.
+  - On the feet the legs take the energy of a drop of `fall.give_mm`
+    (2.4 m), half each. A leg gives its half only if it stands (caps),
+    nothing with its bone fully broken, half partly broken, and by the
+    share of its leg's and foot's muscle still intact. Off the feet (the
+    page says so, or the body cannot stand, is out or dead) nothing gives.
+  - The blow is the body's mass (its voxels now, what it holds, wears on
+    its hands, stows and carries, and its armour voxels at
+    `armour.plate_g`, `mail_g`, `cloth_g`) × √(2 g (drop − give)), in the
+    game's units, × `fall.blow_pm` (50 per mille: the share of a falling
+    body's momentum that lands on what touches; the rest is its own give).
+  - It is struck by the place's face: a blunt slab (100 mm thick each
+    side, contact area `fall.area`, 1900, a hammer face's), horizontal,
+    just under the lowest voxels and across them (both feet when
+    standing), rising 400 mm through the body. One strike, one
+    transaction, through the strike carving every blow takes
+    (`strike::apply_landing`): armour takes its share; pain, breaks,
+    wounds, caps (legs failing) and death follow as for any blow. A death
+    by it reads "Killed by a fall", "Skull crushed by a fall".
+  - An upright body landing off its feet lands on its back (its pose
+    pitched back a quarter turn); a lying one on what is lowest.
+- **What the defaults give** (the default body, measured in the tests):
+  2 m on the feet costs nothing, nor 2.4 m. 3 m bruises the soles. 4 m
+  bruises and cracks bone in both feet; the legs still stand. 8 m: neither
+  leg stands. 12 m: both shins fully broken. Off the feet, 1 m bruises,
+  2 m crushes the buttocks and the backs of the thighs, 3 m crushes into
+  the gut and bleeds hard (an inner wound: the clone bled about 40 per
+  mille a second after a 3 m fall on its back, seen live). Heavy plate
+  lands harder. In this arena the drops are bounded by the place: the
+  upper floor's outer face into the hollow is 4 m, 5.2 m from a jump off
+  it.
+- **Knocked off a ledge** comes from the pushes that exist: a push moves
+  the body off its ground, Move (or the clone's step) drops it, and it
+  lands off its feet. No new shove.
+- **The strike machinery**: a landing is the attacker striking itself
+  (`check` lets a landing name its body as its one target). It is quiet
+  like a shot (no roll, no cadence, no guard lowered), makes none of a
+  striker's own checks (a clashed, opened, flinched or retching body still
+  lands), meets no weapon, grows no muscle, leaves the `clashes` row, and
+  starts at full force on an opened body. Its `strikes` row keeps `fall`
+  as weapon and attack; the cadence passes over it.
+- **Knobs**: four new, 283 in all (`fall.give_mm`, `fall.blow_pm`,
+  `fall.area`, `fall.reach_mm`). The slab's thickness (100 mm) and rise
+  (400 mm) are constants in `fall.rs`. `FORMAT_VERSION` stays 65 and
+  `SCHEMA_VERSION` 18: nothing stored changed shape (a landing is a
+  `strikes` row like any).
+- **Calls made here**: the page reports the fall (the server does not
+  move bodies); the server holds the claim to what it knows and never
+  takes a bigger fall than the place allows, but a page can always not
+  report a fall it had. The speed is by real gravity from the height. The
+  give is an energy (a height the legs take), so "about 2 m costs
+  nothing" reads straight off the knob. A push off a ledge lands on the
+  back. `fall` lines are rate limited (4 a second a connection) and
+  answered with nothing; a refusal is labelled `fall:`.
+- **Deviations**: the drawn body does not tumble in the air or land on
+  its back: the server poses it on its back for the blow only. The
+  ground's material (earth, timber, stone) does not change the blow.
+- **Not done**: falling onto another body; a landing's sound; the clone
+  does not yet know drops (slice 3); the off-feet landing is harsh at the
+  defaults and may want its own knob after play.
