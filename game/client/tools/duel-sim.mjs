@@ -172,7 +172,8 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
     if (L.wall && ((hit && hit.speed > 0) || (L.wall.depth > 0 && !(was && was.depth > 0))) && inSpeed >= Live.MIN_SPEED) {
       if (out) out.wallMet++;
       const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
-      if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal)) {
+      // (the arena, slice 4: by the met block's matter, as the page's; none in the old room)
+      if (Live.sticks(held.row, L.wall.end, before, axis, L.wall.normal, Place.matterOf(Place.current(), L.wall.block))) {
         const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
         L.stuck = { until: now + Live.pullMs(along, Live.push(held.grip, strength, pushPm)) };
         if (out) out.stuck++;
@@ -1057,8 +1058,12 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
             walls.swingStops++;
             const ax = [0, 1, 2].map((k) => wb.tip[k] - wb.base[k]), al = Math.hypot(...ax), axis = ax.map((x) => x / al);
             const v = [0, 1, 2].map((k) => (wb[o.end][k] - s.prevWB[o.end][k]) / dt);
-            if (Live.sticks(s.blade.row, o.end, v, axis, o.normal)) {
-              const pull = Live.pullMs(v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], Live.push(s.blade.grip, strength, SIM_MUSCLE));
+            // (the arena, slice 4: a point sticks, an edge bites, by the
+            // met block's matter, as the page's; the old room has none)
+            const mt = Place.matterOf(Place.current(), o.block), point = Live.sticks(s.blade.row, o.end, v, axis, o.normal, mt);
+            if (point || Live.bites(s.blade.row, v, axis, o.normal, mt)) {
+              const sp = point ? v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2] : v[0] * o.normal[0] + v[1] * o.normal[1] + v[2] * o.normal[2];
+              const pull = Live.pullMs(sp, Live.push(s.blade.grip, strength, SIM_MUSCLE));
               s.recover += pull; walls.swingStuck++; walls.stuckMs += pull;
             }
           }

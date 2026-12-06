@@ -12,8 +12,8 @@
 // field's earth is a column per 250 mm cell (`ground`); the rest is the
 // plan's parts, each a box (or a stair's steps) tiled with blocks. Blocks
 // are numbered ground first (row by row along z, then x), then the parts
-// in the plan's order: the number a change to a block (slices 4-5) will be
-// stored under. This slice changes none.
+// in the plan's order: the number a change to a block is stored under
+// (slices 4-5: the server's `place_changes`, made so here by `apply`).
 //
 //   Place.parse(text) → plan (throws on a bad line)
 //   Place.build(plan) → built: { plan, blocks (Int32Array, 7 a block: x0
@@ -38,7 +38,15 @@
 //   pen(b, p): the shallowest way out of the block p is deepest in, {
 //     depth, normal (out of the block) } or null
 //   anchor(b, name): { pos [x, y (the ground there), z], yaw (radians) }
-//   material(b, block) → the material row; classOf(b, block)
+//   material(b, block) → the material row; classOf(b, block); matterOf(b,
+//     block) → its `matter` row (slice 4: { edge, blow, point, wearPm,
+//     most, bite (m/s) }) or null
+//
+// (Slices 4-5) apply(b, changes): the server's changes made so (a block
+// gone is passed over by every query; a fallen one lies lower, in its own
+// column); redraw(b, changed) → { keys, box }: the chunks to draw again
+// and the box the clone's map must build again; mesh(b, { keys, skip,
+// only }) draws only those.
 window.Place = (() => {
   const Q = 25; // mm: ground heights are rounded down to this
   const GONE = 4; // (slices 4-5) a block's level when it is no longer there

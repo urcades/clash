@@ -35,6 +35,12 @@
 // `setPlace(r, meshes, materials, field)` uploads the place (Place.mesh's
 // chunks; the plan's material rows; the field [x0 y0 z0 x1 y1 z1] in
 // metres, whose four walls take wall paint), replacing any before.
+// (The arena, slices 4-5) `updateChunks(r, meshes)` replaces only the
+// chunks of those keys (a block changed: only its chunks rebuilt);
+// `setFalling(r, list)` the pieces drawn falling, each { key, mesh
+// (Place.mesh's `only` chunk), lift (m: how far above where it will lie it
+// is drawn) }, updated by key ({ key, lift } moves one; a key left out is
+// dropped). A block's level (Place.mesh's info) darkens and cracks it.
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -295,19 +301,22 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aUV;
 layout(location = 2) in uvec4 aInfo;
 uniform mat4 uViewProj;
+uniform vec3 uLift;
 out vec3 vPos;
 out vec4 vUV;
 flat out vec3 vNormal;
 flat out uint vMat;
 flat out float vShade;
+flat out float vHurt;
 void main() {
-  vPos = aPos;
+  vPos = aPos + uLift;
   vUV = aUV * 0.001;
   uint n = aInfo.x;
   vNormal = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
   vMat = aInfo.y;
   vShade = float(aInfo.z) / 255.0;
-  gl_Position = uViewProj * vec4(aPos, 1.0);
+  vHurt = float(aInfo.w);
+  gl_Position = uViewProj * vec4(aPos + uLift, 1.0);
 }`;
   const PLACE_FS = `#version 300 es
 precision highp float;
@@ -317,6 +326,7 @@ in vec4 vUV;
 flat in vec3 vNormal;
 flat in uint vMat;
 flat in float vShade;
+flat in float vHurt;
 uniform sampler2D uFloorPaint;
 uniform sampler2D uWallPaint;
 uniform vec3 uMatColor[${MATERIALS}];
@@ -378,6 +388,14 @@ void main() {
     float across = wh.x >= wh.y ? uv.y : uv.x;
     float stripe = 0.5 + 0.5 * sin(across * 180.0 + vShade * 40.0 + sin((wh.x >= wh.y ? uv.x : uv.y) * 3.0) * 2.0);
     c *= (0.84 + 0.2 * stripe) * mix(0.6, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
+  }
+  if (vHurt > 0.5) {
+    // (slices 4-5) a hurt block: darker, and cracks across its face, more
+    // with each level (chipped, cracked, cut into)
+    vec2 q = uv * 18.0 + vShade * 7.0;
+    float line = abs(fract(q.x + 0.6 * sin(q.y * 1.7) + vShade * 3.0) - 0.5);
+    float cracked = h21(floor(q * 0.5)) < 0.22 * vHurt ? 1.0 - smoothstep(0.0, 0.05, line) : 0.0;
+    c *= (1.0 - 0.1 * vHurt) * (1.0 - 0.55 * cracked);
   }
   vec3 light = normalize(vec3(0.3, 0.8, 0.52));
   float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
@@ -580,7 +598,7 @@ void main() {
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [],
+        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], lift: gl.getUniformLocation(walls, "uLift"),
         floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
@@ -664,30 +682,55 @@ void main() {
   function setPlace(r, meshes, materials, field) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
-    for (const c of a.chunks) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
-    a.chunks = [];
+    for (const c of a.chunks.concat(a.falling)) dropChunk(gl, c);
+    a.chunks = meshes.map((m) => uploadChunk(gl, m));
+    a.falling = [];
+    placeMaterials(a, materials, field);
+  }
+  function dropChunk(gl, c) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
+  // (slices 4-5) only the chunks of these meshes' keys, replaced
+  function updateChunks(r, meshes) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena;
     for (const m of meshes) {
-      const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
-      for (let i = 0; i < n; i++) {
-        f[6 * i] = m.pos[3 * i]; f[6 * i + 1] = m.pos[3 * i + 1]; f[6 * i + 2] = m.pos[3 * i + 2];
-        for (let k = 0; k < 4; k++) u[12 * i + 6 + k] = m.uv[4 * i + k];
-        for (let k = 0; k < 4; k++) b[24 * i + 20 + k] = m.info[4 * i + k];
-      }
-      const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, false, 24, 12);
-      gl.enableVertexAttribArray(2);
-      gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 24, 20);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
-      gl.bindVertexArray(null);
-      a.chunks.push({ vao, buf, ibuf, count: m.index.length });
+      const i = a.chunks.findIndex((c) => c.key === m.key), c = uploadChunk(gl, m);
+      if (i >= 0) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else a.chunks.push(c);
     }
+  }
+  // (slice 5) the pieces drawn falling (see the header)
+  function setFalling(r, list) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena, keep = [];
+    for (const f of list) {
+      const was = a.falling.find((c) => c.key === f.key);
+      if (f.mesh) { if (was) dropChunk(gl, was); keep.push({ ...uploadChunk(gl, { ...f.mesh, key: f.key }), lift: f.lift }); } else if (was) keep.push({ ...was, lift: f.lift });
+    }
+    for (const c of a.falling) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
+    a.falling = keep;
+  }
+  function uploadChunk(gl, m) {
+    const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
+    for (let i = 0; i < n; i++) {
+      f[6 * i] = m.pos[3 * i]; f[6 * i + 1] = m.pos[3 * i + 1]; f[6 * i + 2] = m.pos[3 * i + 2];
+      for (let k = 0; k < 4; k++) u[12 * i + 6 + k] = m.uv[4 * i + k];
+      for (let k = 0; k < 4; k++) b[24 * i + 20 + k] = m.info[4 * i + k];
+    }
+    const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, false, 24, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 24, 20);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { key: m.key, vao, buf, ibuf, count: m.index.length };
+  }
+  function placeMaterials(a, materials, field) {
     const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS);
     materials.slice(0, MATERIALS).forEach((mat, i) => {
       for (let k = 0; k < 3; k++) colors[3 * i + k] = mat.rgb[k] / 255;
@@ -863,7 +906,16 @@ void main() {
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
+      gl.uniform3f(r.arena.lift, 0, 0, 0);
       for (const c of r.arena.chunks) {
+        if (!c.count) continue;
+        gl.bindVertexArray(c.vao);
+        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+      }
+      // (slice 5) the pieces falling, each lifted above where it will lie
+      for (const c of r.arena.falling) {
+        if (!c.count) continue;
+        gl.uniform3f(r.arena.lift, 0, c.lift, 0);
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
@@ -973,5 +1025,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, SHADERS, RIBBON_FLOATS };
 })();

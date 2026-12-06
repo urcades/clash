@@ -1268,6 +1268,9 @@
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
         if (m) {
           const L = Bow.landing(m, seg.to.v, k);
+          // (the arena, slice 4: the block it met takes it, before it lands)
+          const mb = blockNamed(m.block);
+          if (net && mb !== null) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
           if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
           f.done = true;
           f.doneAt = now;
@@ -1663,6 +1666,9 @@
           const p0 = sunk > 0 ? at.b.base.map((c0, i) => c0 + at.at.a[i] * sunk) : at.b.base;
           const b = { base: p0, tip: p0.map((c0, i) => c0 + at.at.a[i] * h.f.fig.len) };
           h.m = Throw.matrix(h.row, b, at.at.e, metres, h.m || new Float32Array(16));
+          // (the arena, slice 4: the block it met takes it, by what leads it, before it lands)
+          const mb = blockNamed(m.block);
+          if (net && mb !== null) net.send(`meets ${item} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} ${Throw.variant(h.f, at.at, seg.to.v)}`);
           if (net) net.send(`land ${item} ${Throw.pieceAt(h.m).join(" ")} ${sunk > 0 ? 1 : 0}`);
           h.done = true;
           h.doneAt = now;
@@ -2060,6 +2066,111 @@
     placeBuilt = b;
   }
   usePlace(Place.flat());
+  // (the arena, slices 4-5: weapons meet matter, pieces fall) The server's
+  // place (the `place` frame's), whose blocks are numbered as the server's:
+  // a meeting with one of them names it (`stone`, `meets`), and the
+  // server's changes to it come in the `blocks` frame (placeChanged). The
+  // old room before the frame names none.
+  let serverPlace = null;
+  const onServerPlace = () => !!serverPlace && Place.current() === serverPlace;
+  const blockNamed = (block) => (onServerPlace() && Number.isInteger(block) && block >= 0 ? block : null);
+  // the met block's material's row (Place.matterOf; none in the old room)
+  const matterAt = (block) => (Number.isInteger(block) && block >= 0 ? Place.matterOf(Place.current(), block) : null);
+  // The pieces falling now, each { key, ids (a Set of blocks), from (m:
+  // how far it falls), t0 (ms), mesh, lift (m) }: drawn by Render.setFalling
+  // until they land; their blocks already lie where they will (Move, Nav
+  // and the weapons meet them there).
+  let fallingPieces = [], fallCount = 0;
+  // The server's changes `list` ([block, level, drop mm], all of them)
+  // made to the place: only the chunks they touch drawn again
+  // (Place.redraw), the clone's map told (Nav.touch), a weapon lodged in a
+  // block now gone let go, and what fell (a drop grown: one piece for each
+  // drop, as the server lets a piece fall whole) drawn falling when
+  // `animate` (fallingFrame), else lying at once.
+  function placeChanged(list, now, animate) {
+    const b = serverPlace;
+    if (!b || Place.current() !== b) return;
+    const changes = Place.apply(b, list || []);
+    if (!changes.length) return;
+    if (animate) {
+      const byDrop = new Map();
+      for (const c of changes) {
+        if (!(c.drop > c.was.drop) || c.level >= Place.GONE) continue;
+        const d = c.drop - c.was.drop;
+        if (!byDrop.has(d)) byDrop.set(d, new Set());
+        byDrop.get(d).add(c.id);
+      }
+      for (const [d, ids] of byDrop) {
+        const mesh = Place.mesh(b, { only: ids })[0] || null;
+        fallingPieces.push({ key: `fall${fallCount++}`, ids, from: d / 1000, t0: now, mesh, lift: d / 1000 });
+      }
+    }
+    const { keys, box } = Place.redraw(b, changes);
+    drawPlaceChunks(keys);
+    if (nav && box) Nav.touch(nav, box[0] - 0.5, box[1] - 0.5, box[2] + 0.5, box[3] + 0.5);
+    // (a weapon lodged in a block now gone is free: its swing runs on)
+    for (const [id, st] of stuckBy) {
+      if (!Number.isInteger(st.block) || st.block < 0 || b.level[st.block] < Place.GONE) continue;
+      if (st.swing && st.swing.pause) st.swing.pause.until = now;
+      stuckBy.delete(id);
+    }
+  }
+  // The place's chunks `keys` built again (a piece still falling is drawn
+  // by itself), and the falling pieces handed to the renderer.
+  function drawPlaceChunks(keys) {
+    const skip = new Set();
+    for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
+    if (keys && keys.size) Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
+    Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, mesh: f.mesh, lift: f.lift })));
+    for (const f of fallingPieces) f.mesh = null; // (uploaded once)
+  }
+  // Each falling piece a frame on, at Move's gravity (so a body on it falls
+  // with it); landed, it is drawn in its chunks, and a body under it is
+  // struck (`crush`, Matter on the server) and set on it.
+  function fallingFrame(now) {
+    if (!fallingPieces.length || !serverPlace) return;
+    const g = Move.C.sv_gravity, landed = [];
+    for (const f of fallingPieces) {
+      const t = Math.max(0, now - f.t0) / 1000;
+      f.lift = Math.max(0, f.from - 0.5 * g * t * t);
+      if (f.lift <= 0) landed.push(f);
+    }
+    if (!landed.length) { Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, lift: f.lift }))); return; }
+    fallingPieces = fallingPieces.filter((f) => f.lift > 0);
+    const keys = new Set();
+    for (const f of landed) {
+      for (const id of f.ids) keys.add(Place.chunkKey(serverPlace, id));
+      pieceLands(f);
+    }
+    drawPlaceChunks(keys);
+  }
+  // Piece `f` lands: each body under it (its hull under one of its blocks,
+  // in the block where it now lies) is struck by it, a `crush` line with
+  // its pose, and stood on it.
+  function pieceLands(f) {
+    const b = serverPlace, B = b.blocks;
+    for (const [id, p, poseOf] of [
+      [PLAYER, player.p, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose],
+      [CLONE, cloneState.pos, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose],
+    ]) {
+      if (!sets.has(id) || !p) continue;
+      let hit = -1, top = -Infinity;
+      for (const k of f.ids) {
+        const o = 7 * k, x0 = B[o] / 1000, y0 = B[o + 1] / 1000, z0 = B[o + 2] / 1000, x1 = B[o + 3] / 1000, y1 = B[o + 4] / 1000, z1 = B[o + 5] / 1000;
+        if (!(x0 < p[0] + HULL && x1 > p[0] - HULL && z0 < p[2] + HULL && z1 > p[2] - HULL)) continue;
+        // (under it: its feet below the block's top where it now lies, its
+        // head above its bottom; a body riding it down is on its top)
+        if (p[1] < y1 - 0.05 && p[1] + Move.C.HEIGHT > y0) { if (hit < 0) hit = k; top = Math.max(top, y1); }
+      }
+      if (hit < 0) continue;
+      const pose = rig ? poseOf() : null;
+      if (net && pose) {
+        try { net.send(["crush", id, hit, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("crush:", e.message); }
+      }
+      // (it lies where the body stood: the body on it)
+      if (top > p[1] && Place.hits(b, p, Move.C.HEIGHT, HULL)) p[1] = top;
+    }
+  }
   // (a testing aid, read only: where the two bodies are, for a browser
   // driven by a script)
   window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, clone: cloneState.pos.slice(), place: Place.current().plan.version });
@@ -2076,9 +2187,18 @@
       let b;
       try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); return; }
       if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
-      if (placeBuilt && placeBuilt.digest === b.digest && placeBuilt.count === b.count) return;
+      // (slices 4-5: what a fight has changed of it, made so at once, no
+      // fall drawn: it fell before this page saw it)
+      if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === b.digest && placeBuilt.count === b.count) { placeChanged(msg.changes, performance.now(), false); return; }
+      serverPlace = b;
       usePlace(b);
+      placeChanged(msg.changes, performance.now(), false);
       toStart();
+    },
+    // (the arena, slices 4-5) every change a fight has made to the place,
+    // whole, whenever one more is made
+    blocks(msg) {
+      placeChanged(msg.changes, performance.now(), true);
     },
     scale(msg) {
       if (fullNote) { fullNote.remove(); fullNote = null; }
@@ -3276,12 +3396,13 @@
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
     if (!(speed >= Live.MIN_SPEED)) return;
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
-    // (items as matter, slice 2b: the server marks the weapon where it met stone)
-    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n));
-    if (st || !Live.sticks(L.row, o.end, before, axis, n)) return;
+    // (items as matter, slice 2b: the server marks the weapon where it met
+    // stone; the arena, slice 4: and judges the block it met)
+    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
+    if (st || !Live.sticks(L.row, o.end, before, axis, n, matterAt(o.block))) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
-    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand });
+    stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: L.s.yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(L.grip, windStrength(f.id, now), muscleOf(f.id))), swing: null, hand: L.hand, block: o.block });
     L.s.wy = L.s.wp = 0;
     if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
   }
@@ -3367,13 +3488,17 @@
     const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
     wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
-    // (items as matter, slice 2b: the server marks the weapon where it met stone)
-    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n));
+    // (items as matter, slice 2b: the server marks the weapon where it met
+    // stone; the arena, slice 4: and judges the block it met)
+    if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n, blockNamed(deeper.block)));
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
-    if (Live.sticks(weapon, end, v, axis, n) && !stuckBy.has(f.id)) {
-      const along = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
+    // (a point driven in sticks; slice 4: an edge cutting into timber or
+    // earth fast enough bites and lodges, held as a stuck point is)
+    const matter = matterAt(deeper.block), point = Live.sticks(weapon, end, v, axis, n, matter);
+    if ((point || Live.bites(weapon, v, axis, n, matter)) && !stuckBy.has(f.id)) {
+      const along = point ? v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2] : v[0] * n[0] + v[1] * n[1] + v[2] * n[2], grip = swing.style === "spear" || swing.style === "blade2" ? 2 : 1;
       const sh = f.bones ? shoulderAt(f.bones, swing.hand === "left" ? "left" : "right") : null;
-      stuckBy.set(f.id, { at: Live.embedAt(at, axis), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right" });
+      stuckBy.set(f.id, { at: point ? Live.embedAt(at, axis) : Live.embedAt(at, n), sh, yaw: (f.id === PLAYER ? playerRoot : cloneRoot).yaw, pullAt: null, pullMs: Live.pullMs(along, Live.push(grip, windStrength(f.id, now), muscleOf(f.id))), swing, hand: swing.hand === "left" ? "left" : "right", block: deeper.block });
       swing.pause = { from: swing.pause ? swing.pause.from : now, until: Infinity };
       if (f.id === CLONE) startPull(CLONE, now); // (the clone pulls at once)
     }
@@ -5234,6 +5359,7 @@
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
   function frame(now) {
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
+    fallingFrame(now); // (the arena, slice 5: pieces falling)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     blowsDue(performance.now()); // (blows heard once what they did has come)

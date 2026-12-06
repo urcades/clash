@@ -144,3 +144,62 @@ test("in the place, a weapon is stopped by a post, an arrow sticks in timber and
   }
   assert.equal(Rack.WALL_Z, -12, "the old room again");
 });
+
+// ---- the arena, slices 4-5: what a fight changes ----
+// A fresh build (apply changes it), and the blocks matching `f(x0, y0, z0,
+// x1, y1, z1, material)` (mm).
+const fresh = () => Place.build(Place.parse(PLAN));
+const blocksWhere = (b, f) => {
+  const out = [];
+  for (let id = b.groundCount; id < b.count; id++) if (f(...b.blocks.slice(7 * id, 7 * id + 7))) out.push(id);
+  return out;
+};
+const named = (b, name) => b.plan.materials.findIndex((m) => m.name === name);
+
+test("the plan's matter rows: what bites and what goes; the old room has none", () => {
+  const timber = Place.matterOf(arena, blocksWhere(arena, (x0, y0, z0, x1, y1, z1, m) => m === named(arena, "timber"))[0]);
+  assert.deepEqual(timber, { edge: 90, blow: 140, point: 120, wearPm: 250, most: 4, bite: 5 });
+  const cobble = Place.matterOf(arena, blocksWhere(arena, (x0, y0, z0, x1, y1, z1, m) => m === named(arena, "cobble"))[0]);
+  assert.equal(cobble.bite, 0);
+  assert.equal(Place.matterOf(Place.flat(), Place.flat().groundCount), null);
+});
+
+test("a cobble knocked out is passed through and its neighbours' faces show; only its chunks are drawn again", () => {
+  const b = fresh();
+  const seg = Place.segment(b, [0.05, 1.5, -8], [0.05, 1.5, -11]);
+  assert.equal(Place.classOf(b, seg.block), "stone");
+  const before = Place.mesh(b, { keys: new Set([Place.chunkKey(b, seg.block)]) });
+  const changed = Place.apply(b, [[seg.block, Place.GONE, 0]]);
+  assert.equal(changed.length, 1);
+  const again = Place.segment(b, [0.05, 1.5, -8], [0.05, 1.5, -11]);
+  assert.ok(again.block !== seg.block && again.t > seg.t, "the next cobble behind it");
+  const { keys } = Place.redraw(b, changed);
+  assert.ok(keys.has(Place.chunkKey(b, seg.block)) && keys.size <= 4, [...keys].join(" "));
+  const after = Place.mesh(b, { keys });
+  const faces = (m) => m.reduce((a, c) => a + c.faces, 0);
+  assert.ok(faces(after.filter((c) => c.key === before[0].key)) > faces(before), "the hole's sides drawn");
+  // put back: as the plan built it
+  Place.apply(b, []);
+  assert.equal(Place.segment(b, [0.05, 1.5, -8], [0.05, 1.5, -11]).block, seg.block);
+});
+
+test("the bridge's middle fallen: it lies on the floor, a body on it lands on it, and R puts it back", () => {
+  const b = fresh();
+  const deck = named(b, "plank"), timber = named(b, "timber");
+  const piece = blocksWhere(b, (x0, y0, z0, x1, y1, z1, m) => z0 >= 1600 && z1 <= 2800 && y0 >= 2700 && ((m === deck && x0 >= -2150 && x1 <= 1150) || (m === timber && x0 >= -1900 && x1 <= 1100)));
+  assert.equal(piece.length, 13 + 12);
+  const changed = Place.apply(b, piece.map((id) => [id, 0, 2700]));
+  assert.equal(changed.length, 25);
+  assert.equal(Place.groundAt(b, -0.4, 2.2), 0.3, "the deck now 0.3 m up");
+  // a body standing where the bridge was falls onto it
+  const s = Move.make([-0.4, 3, 2.2]);
+  const env = { hits: (p, h) => Place.hits(b, p, h, 0.4) };
+  for (let i = 0; i < 400 && !(s.ground && s.p[1] < 1); i++) Move.step(s, { yaw: 0, fwd: 0, side: 0, jump: false, boost: null }, env);
+  assert.ok(s.ground && Math.abs(s.p[1] - 0.3) < 1e-3, `${s.p}`);
+  // the fallen blocks show every face; R puts them back
+  const only = Place.mesh(b, { only: new Set(piece) });
+  assert.equal(only.length, 1);
+  assert.equal(only[0].faces, 25 * 6);
+  Place.apply(b, []);
+  assert.equal(Place.groundAt(b, -0.4, 2.2), 3);
+});

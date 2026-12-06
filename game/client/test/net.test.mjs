@@ -413,3 +413,11 @@ test("a live contact's meeting of weapons decodes as a met frame (slice 3)", () 
   assert.deepEqual(Net.decode("met\n1 2 S 400 0 0 0 1000 g 8 0 35").guard, { pushMm: 8, openMs: 0, taken: 35 });
   assert.equal(Net.decode("met\n1 2 X 400 890 0 0 1000"), null);
 });
+
+test("(the arena, slices 4-5) the place frame's changes and the blocks frame: block, level, drop", () => {
+  const p = Net.decode("place\n2 10 99\nplan 2\nchanges\n61000 4 0\n61001 0 2700\n");
+  assert.deepEqual(p.changes, [[61000, 4, 0], [61001, 0, 2700]]);
+  assert.equal(p.plan, "plan 2\n");
+  assert.deepEqual(Net.decode("blocks\n5 2 0\n"), { type: "blocks", changes: [[5, 2, 0]] });
+  assert.deepEqual(Net.decode("blocks\n"), { type: "blocks", changes: [] });
+});

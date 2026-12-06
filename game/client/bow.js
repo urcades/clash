@@ -200,7 +200,7 @@ window.Bow = (() => {
       const x = m.at[2] < 0 ? m.at[0] : -m.at[0];
       if (x >= RACK_X[0] && x <= RACK_X[1] && m.at[1] >= RACK_Y[0] && m.at[1] <= RACK_Y[1]) kind = "wood";
     }
-    return { kind, at: m.at, u: m.t, normal: m.normal };
+    return { kind, at: m.at, u: m.t, normal: m.normal, block: m.block };
   }
   // A quaternion [x, y, z, w] turning +y to unit `d` (the server's
   // shot::quat_to, unscaled).
