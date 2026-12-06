@@ -1632,10 +1632,18 @@
   }
   // A refused throw: its thing is not flown here (the server keeps it in
   // hand); a refused wind-up: none. Whether the message was the throw's.
+  // (Both name their body, `throw: body 1: <why>`: only that body's
+  // unconfirmed throw or wind-up ends, and the player's is said on screen
+  // a moment, as a refused swap.)
   function throwRefused(message) {
-    if (message.startsWith("throw: ")) { for (const [item, h] of hurled) if (!h.confirmed) hurled.delete(item); return true; }
-    if (message.startsWith("windup: ")) { throwWinds.delete(windUpAsker); return true; }
-    return false;
+    const m = /^(throw|windup): (?:body (\d+): )?(.*)$/s.exec(message);
+    if (!m) return false;
+    const body = m[2] === "2" ? CLONE : m[2] === "1" ? PLAYER : windUpAsker;
+    if (m[1] === "throw") { for (const [item, h] of hurled) if (!h.confirmed && h.by === body) hurled.delete(item); }
+    else throwWinds.delete(body);
+    console.warn(`${m[1]} refused (body ${body === CLONE ? 2 : 1}):`, m[3]);
+    if (body === PLAYER) swapError = { text: `can't throw: ${m[3]}`, until: performance.now() + Rack.SWAP_ERROR_MS };
+    return true;
   }
   // Each thrown thing drawn: in flight (flown here), lodged in a body, in a
   // shield; its draw id from Throw.DRAW on.
