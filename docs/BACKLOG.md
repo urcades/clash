@@ -579,7 +579,7 @@ Add to it as work goes; nothing here is scheduled.
   not looked into.)
 - **Keys.** Nobody has allocated keys across the unbuilt projects: a wrap key,
   suit-cycling keys, test aids. Taken since: O (wrap a wound), E (pull, take),
-  Y (throw, with a hand's button). Free letters are few (I, M, U, digits).
+  Y (throw, with a hand's button), M (mute). Free letters are few (I, U, digits).
   Test aids could move to the tuning panel.
 - Should blood loss decide a fight or mostly weaken?
 - Should a lost finger bleed as a one-minute wound?
