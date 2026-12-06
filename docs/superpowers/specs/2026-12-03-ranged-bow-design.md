@@ -797,3 +797,110 @@ passes (knob-count pins 259 -> 261); `node --test game/client/test/` 1497
 of 1498, the one the corpses timing test (load-sensitive), which passed
 on its own rerun; `swing-keys.mjs check` passes; `duel-sim.mjs 40 8` the
 same as the base, line for line. Not seen in the browser.
+
+## What was built: slice 3
+
+Section 14, server and browser. Format 62 (the `pulls` table), schema 18
+(the caps view reads arrows in a hand), 264 knobs (`lodged.leg_pm` 600,
+`lodged.arm_pm` 600, `lodged.pull_ms` 1500). New: `game/src/lodged.rs`,
+`game/client/lodged.js`.
+
+**What changed**
+
+- **Plugs.** An arrow plugs the wound it made: the wound of its part
+  whose middle is nearest its track, within 3 cells (as near as a new
+  wound merges into an old one). It is worked out from the arrow's place
+  each time; the wound row is unchanged. While in, that wound drains a
+  step less, exactly as one more roll would make it (a muscle wound
+  drains nothing; an artery half). It cannot be wrapped, and the clone
+  does not try. The wounds line ends in `1` for a plugged wound.
+- **Hinders.**
+  - A hand (or its fingers): it cannot grasp (the caps view), so it lets
+    go of what it holds, as a hand that does not work.
+  - An upper arm or forearm: a blow from that hand (both, for a weapon in
+    two hands) starts at 600 of its force, clicked or live; a guard in
+    that hand holds 600 of its load; no bow is drawn while either arm has
+    one (the server refuses the nock; the browser does not start it).
+  - A thigh or shin: the walk at 600 of its pace, no run or dash; both
+    legs half that again (300). The browser's, for both bodies by one
+    rule (`Lodged.moveInput`). Jumping is still allowed.
+- **Pulling.** Plain E held, no click, with an arrow in you that a working
+  hand reaches (not a hand on the same arm). The ring that shows a wrap
+  shows the pull; the hint says "hold E: pull the arrow out". A slow walk
+  (the wrap's), no attack or block (either ends it), a blow ends it (the
+  server's `interrupt`, as for a wrap). After `lodged.pull_ms` the server
+  takes the arrow that hinders most (a hand, then a leg, then an arm),
+  then the one whose wound drains most. It goes to the quiver of the bow
+  you hold or carry on your back, if there is room; else it lies at your
+  feet. One arrow a hold: let E go to pull the next. While an arrow is in
+  you, plain E does nothing else; E + a click still takes and puts.
+- **Torn.** A blow whose path (up to where it stopped) crosses a lodged
+  shaft snaps it where it crossed. The head keeps the rows from the tip
+  to there (at least its two steel rows); the rest falls as debris from
+  where the shaft was. The wound it plugs becomes grave: an artery's
+  class (it never clots and takes two rolls), draining at least its
+  part's artery run (the upper arm's for the trunk and the head). A wound
+  already that bad, the neck or the heart is unchanged. The head still
+  plugs, hinders and can be pulled; a snapped head is never torn again,
+  never goes back in a quiver, and is not fetched.
+- **From the fallen.** E held by an arrow in a fallen body (the clone
+  dead or out, a corpse, a cut-off piece) pulls it out at once, one a
+  hold, at the ordinary E hold, as a roll is taken. It goes to your
+  quiver or lies at your feet. When a lying arrow is nearer, E fetches
+  that instead.
+- **The clone** is plugged, hindered (it limps, its blows and guard
+  weaken, a hand lets go) and torn by the same code. It does not pull.
+- The wounds and pain frames now also follow the items, so a pull shows
+  at once.
+
+**What to try with the real keys**
+
+- No key puts an arrow in you. Two ways: let the clone shoot you when it
+  can (slice 4), or in the console of a second socket send its loose and
+  shot lines (what was done here). Then hold E: the ring fills over 1.5 s
+  and the arrow comes out; the wound bleeds again.
+- `clone.aid` 1000, shoot the clone's thigh and watch it limp with
+  `clone.aid` 2000; shoot its sword arm and trade blows; shoot its hand:
+  it drops what it held.
+- Cut across an arrow standing out of the clone with a sword: the shaft
+  falls, a stub stays. Its blood runs faster.
+- Kill the clone with arrows in it; stand by the corpse and hold E.
+
+**What deviates, and the calls**
+
+- **(call)** "Half that again" for two legs is read as half of 600: 300.
+- **(call)** A torn wound becomes an artery wound. In the drain model a
+  "level" is a roll's step; tearing a muscle wound only by a step would
+  still leave it closed while the head plugs it, so "grave" is taken as
+  the artery's class, as the bleeding design's grave was.
+- **(call)** Plugging is one step per wound, however many arrows are in
+  it.
+- **(call)** The pull from a fallen body takes the ordinary E hold, not
+  `lodged.pull_ms`.
+- A blow that crosses a shaft standing out of the body without touching
+  the body sends nothing from the browser (its contact test does not know
+  the shafts), so nothing is torn. The server tears on any strike it is
+  sent, contact or not. A blow that touches the body and crosses the
+  shaft does tear it.
+- A pulled arrow lies where the browser says (the player's feet): the
+  server does not know where the player stands.
+
+**Not checked**
+
+- The browser ran about 1 frame a second (the pane was hidden), so
+  nothing was judged by feel. Arrows were put in the player from a second
+  socket (the clone's loose and shot lines), aimed at a body in the
+  default pose, not where the player stood.
+- Seen: the hint "hold E: pull the arrow out" with an arrow in the
+  player's thigh; with E held the pull finished and the wounds frame
+  showed the wound unplugged and bleeding (by the frames, twice). The ring
+  was not caught on a frame at 1.5 s; with `lodged.pull_ms` set to 10 s
+  the overlay had a ring's pixels round the middle (counted, not looked
+  at). A corpse with two arrows in it: E held beside it pulled the arrow
+  out of its head (its wound unplugged) and the arrow was no longer drawn
+  in the head.
+- Not seen: the limp, an arm's weaker blow and guard (tested on the
+  server: a blow at 600), a hand letting go in play, a shaft snapping and
+  falling (tested on the server only), the clone limping.
+- Several arrows put in the player bled it out in the browser (it fainted;
+  R).
