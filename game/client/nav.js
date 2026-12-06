@@ -506,7 +506,9 @@ window.Nav = (() => {
     if (jump && !s.air && wet.depth < 1) { s.air = true; s.vy = o.jumpSpeed * wet.wade; }
     if (!s.air) {
       const ground = g === null ? from[1] : g;
-      if (ground >= from[1] - 1e-6 && ground <= from[1] + o.step + 1e-6) { p[1] = ground; s.vy = 0; return p; }
+      // (a step down, as Move's wading feet: they follow it)
+      const low = g !== null && g < from[1] - 1e-6 && from[1] - g <= o.step + 1e-6;
+      if (low || (ground >= from[1] - 1e-6 && ground <= from[1] + o.step + 1e-6)) { p[1] = ground; s.vy = 0; return p; }
       s.air = true;
       s.vy = 0;
     }

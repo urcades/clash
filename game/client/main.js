@@ -443,7 +443,7 @@
   const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
   function placeClone(from, dt, jump) {
     cloneFeet.pos = cloneState.pos;
-    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, navOpts());
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]) });
   }
   // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
   // a frame once the place is known (navGrow), so no frame stalls; its way
@@ -501,6 +501,62 @@
     } catch (e) {
       console.warn("fall:", e.message);
     }
+  }
+  // (hazards, slice 2) the water (Water): the place's basins at the levels
+  // the server's `water` frame gives (kept, `waterMsg` at `waterAt`, and
+  // put on the place again whenever it changes), the `water.*` knobs, each
+  // body's density (the `float` frame). One rule for both bodies' feet:
+  // the player's through env.water (Move), the clone's through its step's
+  // opts.water (Nav.stepBody). `waterHow`: what each body's feet go by
+  // this frame (floats: lighter than water, wind left, not gasping, not
+  // locked; head: how high its head is over its feet, low when down).
+  let water = null, waterMsg = null, waterAt = 0;
+  const waterKnobs = { ...Water.DEFAULTS }, densityOf = new Map();
+  const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
+  Place.listen((b) => { water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); });
+  function wetAt(p, how) {
+    if (!water) return Water.DRY;
+    const b = Place.current();
+    return Water.body(water, p, b ? Place.groundAt(b, p[0], p[2], p[1] + 0.05) : null, performance.now(), how, waterKnobs);
+  }
+  env.water = (p) => wetAt(p, waterHow[PLAYER]);
+  // a swing begun with the water over its shoulders is slower (its times
+  // × this; the server's blow is as it was: a seam)
+  const swingDrag = (feet, now) => (water ? Water.stretch(water, feet, now, waterKnobs) : 1);
+  function setWaterHow(id, w, locked, down, now) {
+    const h = waterHow[id];
+    h.floats = Water.floats(densityOf.get(id)) && w.wind > 0 && !Wind.gasping(w, now) && !locked;
+    h.head = locked || down ? 0.3 : 1.62;
+  }
+  // the water drawn (Render's frame.water): its surfaces now, and the
+  // screen tinted while the eye is under (its buffer kept between frames)
+  let waterVerts = null;
+  const UNDER_TINT = [0.1, 0.22, 0.25, 0.55];
+  function waterFrame(eye, now) {
+    if (!water) return null;
+    const s = Water.surfaces(water, now, waterKnobs, waterVerts);
+    waterVerts = s.data;
+    return { data: s.data, count: s.count, time: now / 1000, under: eye && Water.under(water, eye, now, waterKnobs) ? UNDER_TINT : null };
+  }
+  // `wet` lines: while a body is in water or stands on ice, a few a second
+  // (WET_MS), where its feet are and whether its head is under with no
+  // wind left (or locked): the server drowns it by its levels and weighs
+  // the ice by them; one more when it leaves (its head up)
+  const WET_MS = 250, wetSent = new Map();
+  function sendWet(id, p, w, locked, now) {
+    if (!net || !water) return;
+    const b = Place.current();
+    const how = wetAt(p, waterHow[id]);
+    const onIce = !!b && Place.footing(b, p, HULL) === "ice";
+    const was = wetSent.get(id);
+    if (how.depth <= 0 && !onIce) {
+      if (was) { wetSent.delete(id); net.send(`wet ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} 0`); }
+      return;
+    }
+    if (was && now - was.at < WET_MS) return;
+    const drowning = how.under && (w.wind <= 0 || locked);
+    wetSent.set(id, { at: now });
+    net.send(`wet ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${drowning ? 1 : 0}`);
   }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
@@ -1254,7 +1310,8 @@
       if (f.done) continue;
       const { F, bodies, solids } = of(f.by || PLAYER);
       if (now - f.born > 15000) { f.done = true; continue; }
-      for (const seg of Bow.fly(f.s, dt, c)) {
+      // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
+      for (const seg of Bow.fly(f.s, dt, c, Water.flight(water, now, waterKnobs), waterKnobs.arrow)) {
         const a = Bow.blade(seg.from.p, seg.from.v), b = Bow.blade(seg.to.p, seg.to.v);
         let hit = null;
         for (const v of bodies) {
@@ -1647,7 +1704,7 @@
       const reach = Cut.reach(h.row, voxelMm || 25, h.f.shape === "point");
       const c = Throw.dragPerM(k, h.f.fig);
       let t = h.f.t;
-      for (const seg of Bow.fly(h.f.s, dt, c)) {
+      for (const seg of Bow.fly(h.f.s, dt, c, Water.flight(water, now, waterKnobs), waterKnobs.arrow)) { // (hazards, slice 2: as an arrow's)
         const step = dt / Math.max(1, Math.ceil((Math.max(1, Math.hypot(...h.f.s.v) + 9.81 * dt) * dt) / Bow.STEP_M));
         const A = hurledAt(h, seg.from.p, seg.from.v, t), B = hurledAt(h, seg.to.p, seg.to.v, t + step);
         let hit = null;
@@ -2321,6 +2378,19 @@
     organs(msg) {
       Organs.take(organsState, msg.organs, performance.now());
     },
+    water(msg) {
+      // (hazards, slice 2) the basins' levels and the sluice, kept for when
+      // the place changes; the drawing follows them (Render.setWater)
+      waterMsg = msg;
+      waterAt = performance.now();
+      if (water) Water.set(water, msg, waterAt);
+      Panel.setSluice(panel, msg.shut);
+    },
+    float(msg) {
+      // (hazards, slice 2) each body's density: under water's, it floats
+      densityOf.clear();
+      for (const [id, d] of msg.floats) densityOf.set(id, d);
+    },
     pain(msg) {
       // (blood, slice 3) each body's pain: a flinch breaks its windup and
       // pushes it back as a parry does (not opened); the ` menu's grit
@@ -2606,6 +2676,7 @@
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
+        else if (key.startsWith("water.")) Water.knob(waterKnobs, key, value); // (hazards, slice 2)
         else if (key.startsWith("wind.")) {
           Wind.knob(windKnobs, key, value);
           mindKnobs.cloneRest = windKnobs.clone_rest; // (when the clone rests: Mind.decide)
@@ -3081,7 +3152,7 @@
     // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
     // (tired, its windup is slower: Wind.tired, R6; the pressed hand's swing)
-    const s = Bout.begin(f, Pain.tired(Wind.tired(held, windStrength(f.id, now), windKnobs), Pain.wear(painState, f.id, now, painKnobs()), painKnobs()), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
+    const s = Bout.begin(f, Pain.tired(Wind.tired(Water.slowed(held, swingDrag(player.p, now)), windStrength(f.id, now), windKnobs), Pain.wear(painState, f.id, now, painKnobs()), painKnobs()), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
     if (!s) return null;
     // (the model it stains, Paint: the item swung, none for a bare fist)
     const c = held.bare ? null : wears(f.id) ? carriedBy(f.id) : carriedBy(f.id, held.hand);
@@ -3112,7 +3183,7 @@
     // (crouched, over a downed player: the finishing blow, the
     // body sunk further into it, Crouch.dropFor)
     const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, Attack.style(held.row, held.grip), kind);
-    const s = Bout.begin(fc, Pain.tired(Wind.tired(held, windStrength(CLONE, now), windKnobs), Pain.wear(painState, CLONE, now, painKnobs()), painKnobs()), kind, variant, now, charging, { height: Crouch.aimHeight(order.height + cloneAimShake(now), cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
+    const s = Bout.begin(fc, Pain.tired(Wind.tired(Water.slowed(held, swingDrag(cloneState.pos, now)), windStrength(CLONE, now), windKnobs), Pain.wear(painState, CLONE, now, painKnobs()), painKnobs()), kind, variant, now, charging, { height: Crouch.aimHeight(order.height + cloneAimShake(now), cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
       s.model = c ? c.model : held.weapon;
@@ -5416,6 +5487,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
+    setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
     const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
@@ -5433,7 +5505,9 @@
     // it is brought back)
     placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
     // (the arena, slice 2: a landing is judged by the server: landed, Fall)
-    landed(PLAYER, playerFallState, player.p, player.ground, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
+    // (hazards, slice 2: afloat, deep water caught it: a landing too)
+    landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
+    sendWet(PLAYER, player.p, playerWind, fp.locked, now);
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows
     if (Input.over(input)) {
@@ -5609,7 +5683,7 @@
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else {
       bowWind(frameMs, now); // (the bow, ranged slice 1: a held draw costs wind, and no wind comes back while it is held)
-      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up }, now, windKnobs);
+      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under }, now, windKnobs);
     }
     // and how it breathes, shown on the body (Motion.angles, the carried
     // weapon's sag, the first-person eye: Wind.breath); locked, not at all
@@ -5822,7 +5896,7 @@
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
+    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up, swimming: !!cloneFeet.swim, under: wetAt(cloneState.pos, waterHow[CLONE]).under }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
@@ -6179,9 +6253,11 @@
         // high ground, against yours from cover to cover: cloneGoal)
         const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
         const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        setWaterHow(CLONE, cloneWind, fc.locked, clonePose.down, now);
         placeClone(cloneFrom, dt, routed && routed.jump);
         // (the arena, slice 2: its landing by the player's rule: landed)
         landed(CLONE, cloneFallState, cloneState.pos, !cloneFeet.air, !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
+        sendWet(CLONE, cloneState.pos, cloneWind, fc.locked, now);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a
@@ -6473,7 +6549,7 @@
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Blood.drops(blood),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons,
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now),
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);

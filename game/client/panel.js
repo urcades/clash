@@ -138,6 +138,7 @@ window.Panel = (() => {
     const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map(), grit: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
+    addWater(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -303,6 +304,25 @@ window.Panel = (() => {
     panel.bodies.appendChild(buttons);
   }
 
+  // Hazards, slice 2: the mill's sluice (test aid until slice 4's lever):
+  // one button, `sluice 1` shuts it (the race drains, the undercroft
+  // floods), `sluice 0` opens it; its label follows the `water` frame
+  // (setSluice).
+  function addWater(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "the water (test aid)"));
+    const b = make("button", "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", "shut the sluice");
+    b.type = "button";
+    panel.sluiceShut = false;
+    b.addEventListener("click", () => panel.send(`sluice ${panel.sluiceShut ? 0 : 1}`));
+    panel.sluice = b;
+    panel.bodies.appendChild(b);
+  }
+  function setSluice(panel, shut) {
+    if (!panel || !panel.sluice) return;
+    panel.sluiceShut = !!shut;
+    panel.sluice.textContent = shut ? "open the sluice (shut now)" : "shut the sluice (open now)";
+  }
+
   // Blood, slice 1: which bodies are undead, as the `blood` frame says (a
   // Map body → { pm, undead }); the checkboxes follow it.
   function updateBlood(panel, blood) {
@@ -348,5 +368,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updatePain, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, updatePain, setSluice, error, setOpen };
 })();

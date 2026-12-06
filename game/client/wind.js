@@ -26,7 +26,8 @@
 //   Wind.dashEnded(w, now, knobs): a gasp a dash left due starts
 //   Wind.step(w, frameMs, doing, now, knobs): this frame's trickle or
 //     recovery, by what the body is doing ({ running, air, dashing,
-//     holding, swinging, guarding })
+//     holding, swinging, guarding, swimming (afloat), under (its head
+//     under water) })
 //   Wind.gasping(w, now) → boolean
 //   Wind.strength(w, now, knobs) → t (0..1): 1 at or above the fresh mark,
 //     falling to 0 at empty, 0 while gasping
@@ -90,6 +91,7 @@ window.Wind = (() => {
     rest_ms: 1400, fresh: 500, gasp_ms: 1000,
     dash_floor: 0.5, force_floor: 0.6, windup: 1.4, guard_floor: 0.6, raise: 1.4, jump_floor: 0.6,
     lung_gain: 25, lungs_floor: 0.15, clone_rest: 250, clone_ready: 700, show: false,
+    swim_per_s: 30, under_per_s: 70,
   });
   // How each knob's tuning value is read (the stored units of the stage's
   // rulings): wind amounts plain, per-second rates in thousandths a second,
@@ -104,6 +106,7 @@ window.Wind = (() => {
     "wind.guard_floor_pm": ["guard_floor", 1000], "wind.raise_pm": ["raise", 1000], "wind.jump_floor_pm": ["jump_floor", 1000],
     "wind.lung_gain": ["lung_gain", 1], "wind.lungs_floor_pm": ["lungs_floor", 1000],
     "wind.clone_rest": ["clone_rest", 1], "wind.clone_ready": ["clone_ready", 1],
+    "wind.swim_per_s": ["swim_per_s", 1000], "wind.under_per_s": ["under_per_s", 1000],
   };
 
   function knob(knobs, key, value) {
@@ -200,7 +203,10 @@ window.Wind = (() => {
     const dt = Math.min(MAX_FRAME_MS, Math.max(0, num(frameMs))) / 1000;
     if (!(dt > 0)) return w;
     const d = doing || {};
-    const trickle0 = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)) * dt;
+    // (hazards, slice 2) afloat, swimming or treading, and the head under
+    // water (held breath) trickle too
+    const trickle0 = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)
+      + (d.swimming ? k(knobs, "swim_per_s") : 0) + (d.under ? k(knobs, "under_per_s") : 0)) * dt;
     const trickle = w.endurance === undefined ? trickle0 : trickle0 / endOf(w);
     if (trickle > 0) {
       w.wind = Math.max(0, w.wind - trickle);

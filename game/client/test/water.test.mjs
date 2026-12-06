@@ -7,8 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./load.mjs";
 
-load(["place.js", "movement.js", "nav.js", "water.js", "bow.js"]);
-const { Place, Move, Nav, Water, Bow } = window;
+load(["place.js", "movement.js", "nav.js", "water.js", "bow.js", "net.js"]);
+const { Place, Move, Nav, Water, Bow, Net } = window;
 const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../models/place.txt"), "utf8");
 const arena = Place.build(Place.parse(PLAN));
 const TICK_MS = Move.C.TICK * 1000;
@@ -131,8 +131,14 @@ test("the clone's step takes the same rule: slower wading, carried east, afloat 
   assert.ok(c.swim && Math.abs(c.pos[1] - (-2.9 - Water.DEFAULTS.float)) < 0.05, `${c.pos}`);
   // heavy: down to the bed, slowly
   const h = { pos: [6.4, -2.9, 5.8], vy: 0, air: false };
-  for (let i = 0; i < 30; i++) { const from = h.pos.slice(); Nav.stepBody(h, arena, from, dt, false, o(false)); }
-  assert.ok(h.pos[1] > -2.9 - 0.8 * 0.5 - 0.05, `sinks no faster than the sink: ${h.pos[1]}`);
+  // (it falls as on land until the water is over its chest, then sinks)
+  let vmax = 0;
+  for (let i = 0; i < 60; i++) {
+    const from = h.pos.slice();
+    Nav.stepBody(h, arena, from, dt, false, o(false));
+    if (from[1] < -2.9 - Water.CHEST - 0.3) vmax = Math.max(vmax, (from[1] - h.pos[1]) / dt);
+  }
+  assert.ok(vmax > 0 && vmax <= Water.DEFAULTS.sink + 1e-6, `sinks no faster than the sink: ${vmax}`);
   for (let i = 0; i < 400; i++) { const from = h.pos.slice(); Nav.stepBody(h, arena, from, dt, false, o(false)); }
   assert.ok(Math.abs(h.pos[1] - -5.3) < 0.01 && !h.air, `${h.pos}`);
   // swimming west out of the cistern onto the floor
@@ -174,4 +180,43 @@ test("the default body floats; a body as dense as water does not", () => {
   assert.equal(Water.floats(1000), false);
   assert.equal(Water.floats(1412), false);
   assert.equal(Water.floats(undefined), true, "until the server says, it floats");
+});
+
+test("the water and float frames decode", () => {
+  assert.deepEqual(Net.decode("water\nsluice 1\n0 -300 -1300\n3 -4000 -2900\n"), { type: "water", shut: true, levels: [{ basin: 0, level: -300, toward: -1300 }, { basin: 3, level: -4000, toward: -2900 }] });
+  assert.equal(Net.decode("water\nsluice x\n"), null);
+  const f = Net.decode("float\n1 981\n2 1412\n");
+  assert.equal(f.type, "float");
+  assert.deepEqual([...f.floats], [[1, 981], [2, 1412]]);
+});
+
+test("down the ford's steps into the race, both bodies' feet follow the steps: no longer in the air than dry", () => {
+  const w = W();
+  const o = (water) => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: 1.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED, ...(water ? { water: (p) => Water.body(w, p, bedAt(p), 0, { floats: true }) } : {}) });
+  const walk = (water) => {
+    const c = { pos: [0, 0, 20.4], vy: 0, air: false };
+    let air = 0, low = 0;
+    for (let i = 0; i < 180; i++) {
+      const from = c.pos.slice();
+      c.pos[2] += 2 / 60;
+      Nav.stepBody(c, arena, from, 1 / 60, false, o(water));
+      if (c.air) air++;
+      low = Math.min(low, c.pos[1]);
+    }
+    return { air, low };
+  };
+  const dry = walk(false), wet = walk(true);
+  assert.ok(wet.air <= dry.air, `${wet.air} ticks in the air wet, ${dry.air} dry`);
+  assert.ok(wet.low < -1, `down in the race: ${wet.low}`);
+  const move = (env) => {
+    const s = Move.make([0, 0, 20.4]);
+    let off = 0;
+    for (let t = 0; t < 3000; t += TICK_MS) {
+      Move.advance(s, TICK_MS, keys({ fwd: 1, yaw: Math.PI, walk: true }), env);
+      if (!s.ground) off++;
+    }
+    return off;
+  };
+  const offDry = move({ hits: (p, h) => Place.hits(arena, p, h, HULL) }), offWet = move(envOf(w));
+  assert.ok(offWet <= offDry + 2, `the player's off its feet ${offWet} ticks wet, ${offDry} dry`);
 });

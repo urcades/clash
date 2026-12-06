@@ -409,6 +409,10 @@ window.Move = (() => {
         const dest = [s.p[0] + s.v[0] * dt, s.p[1], s.p[2] + s.v[2] * dt];
         if (!env.hits(dest, C.HEIGHT)) s.p = dest;
         else stepMove(s, dt, env);
+        // its feet follow a step down (a stair, the bed's unevenness) as on
+        // land: the water slows a fall, not a walk down the ford's steps
+        const kept = s.p.slice();
+        if (sweep(s, 1, -C.STEP - C.GROUND_PROBE, env) === 0) s.p = kept;
       }
     }
     if (!s.ground && !wet.afloat) {

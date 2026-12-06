@@ -26,7 +26,8 @@
 //     place's top under it at `bed` (m), stands in the water: { depth (of
 //     water over its feet), wade (its step's share), afloat (it floats
 //     there), floatY (its feet afloat), level, flow ([vx, vz] m/s, the push
-//     on it), swim (its speed afloat, m/s), sink (m/s), under (its head
+//     on it), swim (its speed afloat, m/s), sink (m/s, the most it falls:
+//     Infinity until the water is over its chest), under (its head
 //     under) } — DRY where there is none. o: { floats (its density under
 //     water's, its wind not gone, not down), head (m above its feet) }
 //   Water.stretch(W, feet, now, k) → a swing's times × this (1 dry): the
@@ -34,6 +35,8 @@
 //     (Weapons.swingFor's) with its windup, active and recover × f
 //   Water.flight(W, now, k) → (p) => under water, for Bow.fly's `wet`
 //   Water.floats(densityKgM3) → whether a body that dense floats
+//   Water.surfaces(W, now, k, out) → { data, count }: the wet basins'
+//     surfaces for Render's frame.water
 window.Water = (() => {
   // the knobs' start values (the server's tuning.rs), in m, m/s and shares
   const DEFAULTS = Object.freeze({
@@ -146,7 +149,9 @@ window.Water = (() => {
     const head = Number.isFinite(o.head) ? o.head : 1.62;
     return {
       depth, wade, afloat, floatY: a.level - k.float, level: a.level,
-      flow: [a.flow[0] * push, a.flow[1] * push], swim: RUN * k.swim, sink: k.sink, under: p[1] + head < a.level,
+      // (a fall is slowed to the sink once the water is over its chest;
+      // shallower, it falls as on land, onto the bed or the ford's steps)
+      flow: [a.flow[0] * push, a.flow[1] * push], swim: RUN * k.swim, sink: depth >= CHEST ? k.sink : Infinity, under: p[1] + head < a.level,
     };
   }
 
@@ -164,9 +169,29 @@ window.Water = (() => {
   const flight = (W, now, k = DEFAULTS) => (W ? (p) => under(W, p, now, k) : null);
   const floats = (d) => !(Number(d) >= KG_M3);
 
+  // the surfaces to draw (Render's frame.water): a quad (two triangles,
+  // 5 floats a vertex: x, y, z, the current's vx, vz at its middle) for
+  // each wet basin at its level, into `out` (grown when short) → { data,
+  // count (vertices) }
+  function surfaces(W, now, k = DEFAULTS, out = null) {
+    const n = W ? W.basins.length : 0;
+    let data = out && out.length >= n * 30 ? out : new Float32Array(Math.max(30, n * 30));
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const bs = W.basins[i], lv = level(W, i, now, k);
+      if (!(lv > bs.bottom + 1e-6)) continue;
+      const [x0, z0, x1, z1] = bs.at, f = flowAt(W, (x0 + x1) / 2, (z0 + z1) / 2);
+      for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z0], [x1, z1], [x0, z1]]) {
+        data.set([x, lv, z, f[0], f[1]], count * 5);
+        count++;
+      }
+    }
+    return { data, count };
+  }
+
   let now0 = null;
   const use = (W) => { now0 = W; };
   const current = () => now0;
 
-  return { DEFAULTS, knob, CHEST, WAIST, SHOULDER, DRY, make, set, level, at, surface, under, body, stretch, slowed, flight, floats, use, current };
+  return { DEFAULTS, knob, CHEST, WAIST, SHOULDER, DRY, make, set, level, at, surface, under, body, stretch, slowed, flight, floats, surfaces, use, current };
 })();

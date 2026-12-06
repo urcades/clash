@@ -104,8 +104,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js"]);
-const { Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
+load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js"]);
+const { Water, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
 // clone's map of it (Nav), for the arena scenarios (ARENA_SCENARIOS); every
@@ -116,11 +116,14 @@ export function arenaPlace() {
   if (!ARENA) {
     const text = fs.readFileSync(new URL("../../models/place.txt", import.meta.url), "utf8");
     const b = Place.build(Place.parse(text));
-    ARENA = { b, nav: Nav.build(b, NAV_OPTS()) };
+    ARENA = { b, nav: Nav.build(b, NAV_OPTS()), water: Water.make(b) };
   }
   return ARENA;
 }
 const NAV_OPTS = () => ({ hull: 0.4, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
+// (hazards, slice 2) the step in the arena takes the water's rule, as the
+// page's: the plan's levels (the sluice open), both bodies floating
+const WET_OPTS = (AR) => ({ ...NAV_OPTS(), water: (p) => Water.body(AR.water, p, Place.groundAt(AR.b, p[0], p[2], p[1] + 0.05), 0, { floats: true }) });
 const SAFE_DROP = Nav.safeDrop(2400, 2); // (its legs whole: the fall.give_mm knob's default)
 
 // ---- the live weapon (see the header) ----
@@ -758,7 +761,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         if (dd > 1e-6) { P.pos[0] += (dx / dd) * m; P.pos[2] += (dz / dd) * m; }
         return r;
       });
-      Nav.stepBody(pFeet, AR.b, pFrom, dt, !!P.jump, NAV_OPTS());
+      Nav.stepBody(pFeet, AR.b, pFrom, dt, !!P.jump, WET_OPTS(AR));
       P.jump = false;
     } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario])(P, C, now, dt);
     const ps = pswing(now);
@@ -1141,9 +1144,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     if (AR) {
       cFeet.pos = C.pos;
       const wasAir = cFeet.air;
-      Nav.stepBody(cFeet, AR.b, cFrom, dt, !!(routed && routed.jump), NAV_OPTS());
+      Nav.stepBody(cFeet, AR.b, cFrom, dt, !!(routed && routed.jump), WET_OPTS(AR));
       if (!wasAir && cFeet.air) ast.airFrom = cFrom[1];
-      if (wasAir && !cFeet.air && ast.airFrom !== null && ast.airFrom - C.pos[1] > Move.C.STEP) ast.drops.push(ast.airFrom - C.pos[1]);
+      if (wasAir && !cFeet.air && ast.airFrom !== null && ast.airFrom - C.pos[1] > Move.C.STEP) { ast.drops.push(ast.airFrom - C.pos[1]); if (process.env.DROPLOG) console.error("drop", (ast.airFrom - C.pos[1]).toFixed(2), C.pos.map((v) => v.toFixed(2)).join(",")); }
       ast.maxY = Math.max(ast.maxY, C.pos[1]);
       if (ast.meetS === null && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 3) { ast.meetS = now / 1000; ast.meetAt = [C.pos[0], C.pos[2]]; }
     }

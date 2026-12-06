@@ -41,6 +41,11 @@
 // (Place.mesh's `only` chunk), lift (m: how far above where it will lie it
 // is drawn) }, updated by key ({ key, lift } moves one; a key left out is
 // dropped). A block's level (Place.mesh's info) darkens and cracks it.
+// (Hazards, slice 2) `frame.water` (optional) is `{ data, count, time,
+// under }`: the water's surfaces, `count` vertices of 5 floats (x, y, z,
+// the current's vx, vz: Water.surfaces), drawn translucent after the
+// solid things with ripples drifting at `time` (s); `under` ([r, g, b, a]
+// or null): the eye is under water, the screen tinted so, last.
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -433,6 +438,48 @@ void main() {
   // first; each pixel's view ray, from the camera, is taken to where it
   // meets the floor's plane (below the horizon) or far away (above it), and
   // murked there as the world is. Nothing is drawn where the murk is 0.
+  // (hazards, slice 2) The water's surfaces: one quad a wet basin at its
+  // level (Water.surfaces lays them out: x, y, z, then the current's vx,
+  // vz), translucent, ripples drifting with the current; drawn after what
+  // is solid, both faces (seen from under too), writing no depth.
+  const WATER_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aFlow;
+uniform mat4 uViewProj;
+out vec3 vWorld;
+out vec2 vFlow;
+void main() {
+  vWorld = aPos;
+  vFlow = aFlow;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}`;
+  const WATER_FS = `#version 300 es
+precision highp float;
+${MURK}
+in vec3 vWorld;
+in vec2 vFlow;
+uniform float uTime;
+uniform vec3 uEye;
+out vec4 outColor;
+void main() {
+  vec2 q = vWorld.xz - vFlow * uTime;
+  float r = sin(q.x * 3.1 + uTime * 1.3) * sin(q.y * 2.7 - uTime * 1.1) + 0.5 * sin((q.x + q.y) * 5.3 + uTime * 2.0);
+  vec3 base = vec3(0.16, 0.30, 0.34);
+  vec3 c = base + vec3(0.05, 0.07, 0.07) * r;
+  float edge = abs(normalize(uEye - vWorld).y);
+  float a = mix(0.85, 0.55, edge);
+  outColor = vec4(murked(c, vWorld), a);
+}`;
+  // Under the water, the eye sees through it: the screen tinted.
+  const TINT_FS = `#version 300 es
+precision mediump float;
+in vec2 vNdc;
+uniform vec4 uTint;
+out vec4 outColor;
+void main() {
+  outColor = uTint;
+}`;
+
   const SKY_VS = `#version 300 es
 out vec2 vNdc;
 void main() {
@@ -536,6 +583,17 @@ void main() {
     const drop = program(gl, DROP_VS, DROP_FS, "blood drop", warnOptional);
     const sky = program(gl, SKY_VS, SKY_FS, "murked sky", warnOptional);
     const ribbon = program(gl, RIBBON_VS, RIBBON_FS, "ribbon", warnOptional);
+    const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
+    const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
+    // the water's surfaces: 5 floats a vertex (x, y, z, vx, vz)
+    const waterVao = gl.createVertexArray(), waterBuf = gl.createBuffer();
+    gl.bindVertexArray(waterVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, waterBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+    gl.bindVertexArray(null);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -618,6 +676,8 @@ void main() {
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
+      water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), vao: waterVao, buf: waterBuf }, // null: no water drawn
+      tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
         ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], lift: gl.getUniformLocation(walls, "uLift"),
@@ -1015,6 +1075,27 @@ void main() {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
+    const wt = frame.water;
+    if (r.water && wt && wt.count > 0) {
+      // (hazards, slice 2) the water's surfaces, after what is solid
+      const p = r.water, eye = window.Mat.invert(frame.view);
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1f(p.time, wt.time || 0);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.bindVertexArray(p.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, wt.data.subarray(0, wt.count * 5), gl.DYNAMIC_DRAW);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.CULL_FACE);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, wt.count);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+    }
     const rb = frame.ribbons;
     if (r.ribbon && rb && rb.count > 0) {
       const p = r.ribbon;
@@ -1036,6 +1117,20 @@ void main() {
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
     }
+    if (r.tint && wt && wt.under) {
+      // (hazards, slice 2) the eye under water: the screen tinted
+      gl.useProgram(r.tint.prog);
+      gl.uniform4f(r.tint.color, wt.under[0], wt.under[1], wt.under[2], wt.under[3]);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.bindVertexArray(r.tint.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -1045,7 +1140,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS };
 
   return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, SHADERS, RIBBON_FLOATS };
 })();

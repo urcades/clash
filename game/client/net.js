@@ -387,6 +387,29 @@ window.Net = (() => {
       }
       return { type: "organs", organs };
     }
+    if (kind === "water") {
+      // (hazards, slice 2) `sluice <0|1>` (1 shut), then one `<basin>
+      // <level_mm> <toward_mm>` line per basin of the plan; the levels as
+      // the server had them when it sent the frame
+      const lines = rest.split("\n").filter((l) => l.trim() !== "");
+      const head = /^sluice ([01])$/.exec((lines[0] || "").trim());
+      if (!head) return null;
+      const levels = [];
+      for (const line of lines.slice(1)) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[0] >= 0) levels.push({ basin: n[0], level: n[1], toward: n[2] });
+      }
+      return { type: "water", shut: head[1] === "1", levels };
+    }
+    if (kind === "float") {
+      // (hazards, slice 2) one `<body> <density kg/m³>` line per body
+      const floats = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 2 && n[1] > 0) floats.set(n[0], n[1]);
+      }
+      return { type: "float", floats };
+    }
     if (kind === "pain") {
       // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
       // <crash_ms> <grit>` line per body
