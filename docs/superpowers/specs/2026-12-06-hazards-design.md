@@ -602,3 +602,195 @@ sword, and sees the clone pull the lever while they are under the gate.
   - *The clone* (5): `Water.body` tells it depth, swimming and drowning,
     and the density frame tells it whether its armour sinks it. Nav's
     map can take the water's wade share as a cost.
+
+## What was built: slice 3 (fire)
+
+- **First, the respawn fix** (`place::Built::standing_top`,
+  `respawn.rs`). A respawned clone was set down at the lowest top under
+  its anchor (the undercroft's floor, y −2.8 m, under the keep). Now it
+  stands on the highest top at its anchor with 2 m clear over it. The
+  first spawn and `R` were already right: the page puts a body at the
+  anchor from 50 m above, and `R` clears the stance so the page does so.
+- **What burns: data rows** (the plan, version 5). `burn <material>
+  <catch> <heat> <burn_ms> <leaves> <smoke>`: timber (700, 120, 30 s
+  a 100 mm), plank (500, 120, 40 s), rope (250, 80, 20 s), cloth (150,
+  100, 20 s), coal (900, 200, never used up), oil (40, 400, 20 s a litre).
+  Stone, iron, earth, ice and spikes have no row and do not burn. `room
+  <name> <box> <vent_pm> <up>`: the undercroft, the tower's four floors
+  (each rising into the next) and the mill's three. `lit <part>`: the two
+  braziers' coal and the chandelier's four candles burn from the start.
+  Both parsers (place.rs, place.js) read them. The digest covers blocks
+  only, so it did not move.
+- **Fire on the place** (`game/src/fire.rs`, `step`). The server ticks it
+  every 250 ms (a thread per connection, `fire::tick`; at most 8 steps
+  caught up; one transaction a step; a `fire_clock` row keeps the last
+  step, so two pages do not tick twice). Each source (a burning block, a
+  lit part, a lit thing lying or stuck) heats the burnable blocks joined
+  to it, twice as much to those over it within 500 mm (fire climbs).
+  Heat cools by `fire.cool_pm` a second. Past its material's catch point
+  a block catches (oil on it: oil's catch point). Burning, it uses its
+  fuel (oil first), is marked levels 1..3 as it goes (char), and then:
+  timber, plank, rope and cloth go (`leaves` 0), and what they held falls
+  by the slice-5 settle and crush code. A burnt rope drops the chandelier.
+  Coal never runs out. Ice by a fire melts at `fire.melt`. Under water
+  nothing catches and a burning block goes out (`water::level_at`, read
+  before any write in the step).
+- **Smoke**: each burning block's material smokes into the room over its
+  top (per mille of the room, by its volume). A room vents by its
+  `vent_pm` and rises into the room over it by `fire.rise_pm` a second.
+  Drawn as drifting grey puffs and, with the eye in it, a haze over the
+  screen. A head in thick smoke (`fire.thick_pm`) spends
+  `wind.smoke_per_s`. Out of wind there, it chokes by the existing breath
+  rule (a `breaths` row, marked in `choking`; it faints and dies by
+  `breath.*`; out of the smoke the smoke's breath goes).
+- **Fire you carry**:
+  - Torches: an item and a weapon row (a weak club, 342 g, wood haft and
+    a cloth head). Four burn in sconces from the start (rack places
+    38..41, at the plan's `torch-*` anchors), lit for ever until water
+    takes them. Taken with E as from the rack. Lit, one burns
+    `fire.torch_ms` (10 minutes).
+  - E by a fire (within `fire.reach_mm` of the chest: a burning block or
+    a sconce's torch) with something in hand: the offer reads "hold E:
+    light the torch", "light an arrow (drawn)" or "heat the <weapon>". It
+    sends `light 1 <hand>` (the server answers `lit <body> torch|arrow
+    N|hot`, or refuses). An arrow is lit only on a drawn bow (the first
+    in the quiver, the one the page looses next), for `fire.arrow_ms`.
+    A weapon is heated to `fire.hot` and cools by `fire.item_cool_s` a
+    second; it burns while over `fire.burns_at`.
+  - A lit thing or a hot weapon that meets a block heats it past
+    catching (a struck block, `stone.rs`; a thrown thing or an arrow that
+    meets one, `matter::thing_meets`). One that strikes a body chars
+    `fire.touch` voxels on up to two parts it touched, catches cloth or
+    oil there, and heats metal there (`strike.rs`, after the blow's pain).
+    A lit thing lying or stuck is a source as a burning block is.
+  - Oil pots: an item and a weapon row (held by the neck, about 0.9 kg).
+    Six stand on the tower's top-floor shelves (rack places 42..47).
+    Thrown with Y (the existing throw), a pot that lands breaks
+    (`fire::break_pot`): `fire.pot_ml` spills over the tops within
+    `fire.spill_mm` (by nearness; covered tops and tops under water take
+    none) and bodies within that reach are splashed. A pot that strikes a
+    body splashes it and breaks where it falls. Oil on a block catches at
+    oil's catch point (40) and burns hot (400) and fast.
+- **Fire on a body** (`fire::heat`, one rule for both bodies). The page
+  sends `heat <body> <x y z> <flags>` 4 a second while a body is within
+  3 m of a fire, aflame or oiled, or with smoke at its head (and one
+  more on leaving); flags: 1 lying, 2 out of wind or locked. The server
+  holds the position to its own `held` places and works it out:
+  - The flames touch the parts at their height (bands: feet and legs to
+    600 mm, hips and hands to 1100, the trunk and arms to 1500, the neck
+    and head over; lying, every part). Each part touched chars
+    `fire.char_per_s` voxels a second: its intact skin first, then fat,
+    then muscle (`VoxelState::Charred`, appended last; drawn dark). A
+    charred voxel is not intact, so it counts as lost by every rule that
+    counts what is intact (strength, the legs, the lungs): the
+    capabilities follow by the existing rules. It does not bleed. Each
+    voxel charred is `fire.pain` pain by `pain::take`. No bars.
+  - Worn cloth where the flames touch catches. Aflame, a part chars
+    `fire.burn_per_s` a second and its cloth burns away at
+    `fire.cloth_per_s` voxels a second (the piece goes when it has none
+    left). The flames climb to the next part with cloth on it at
+    `fire.spread_per_min` parts a minute. Bare skin keeps no flame: with
+    no cloth left and no oil, a part goes out.
+  - Oiled (splashed), every part is fuel: it catches from any flame and
+    burns until `fire.oil_ms` has passed since it caught.
+  - Worn mail and plate heat by `fire.metal_per_s` in the flames (to
+    `fire.hot`) and cool out of them; over `fire.metal_burns` they char
+    the skin under them as a flame does.
+  - Water over the feet past `fire.douse_mm` puts it all out, cools the
+    held things, and soaks the body (`fire.soak_ms`: it does not catch).
+    Lying for `fire.roll_ms` puts the flames out.
+  - Aflame, a body spends `wind.flame_per_s`. A head aflame chokes as in
+    thick smoke.
+- **Drawn** (`game/client/fire.js`, Render's `frame.fire`): round points,
+  sized in metres, no textures. A burning block has up to 6 flickering
+  flames rising off its top and a glow; a lit thing a few flames at its
+  tip wherever it is drawn (hand, sconce, floor); a hot weapon's tip a
+  small glow; a body aflame flames up its height. Flames and glows are
+  added (light), the smoke blended over them, murked where the eyes do
+  not see. Two draw calls and one buffer upload each a frame. A charred
+  voxel is mixed 85% toward a near-black brown.
+- **Knobs** (27 new, 335 in all): `fire.cool_pm`, `fire.rise_pm`,
+  `fire.melt`, `fire.item_heat`, `fire.hot`, `fire.item_cool_s`,
+  `fire.burns_at`, `fire.torch_ms`, `fire.arrow_ms`, `fire.reach_mm`,
+  `fire.pot_ml`, `fire.spill_mm`, `fire.douse_mm`, `fire.roll_ms`,
+  `fire.char_per_s`, `fire.burn_per_s`, `fire.cloth_per_s`,
+  `fire.spread_per_min`, `fire.metal_per_s`, `fire.metal_burns`,
+  `fire.oil_ms`, `fire.soak_ms`, `fire.thick_pm`, `fire.touch`,
+  `fire.pain`, `wind.smoke_per_s`, `wind.flame_per_s`. FORMAT_VERSION 69
+  (the `fires`, `smoke`, `item_fire`, `burning`, `choking` and
+  `fire_clock` tables; the charred state; rack places 48).
+- **The duel simulator** leaves the torches and pots out of the clone's
+  rack (they are nobody's rack), and the clone's "at the rack" test
+  (`pace.js`) takes its span from the racks only, not the sconces and
+  shelves. Without that the corner and circling rows moved. With it the
+  sim (`duel-sim.mjs 40 8`) is the same as before slice 3, line for
+  line, flat rows and arena rows alike.
+- **Planned counts that moved** (no pinned fixture): FORMAT_VERSION 69,
+  knobs 335, plan format 5, rack places 48 (and 52 rack body ids), attacks
+  56, weapon rows 25, page files 63; the rack strings in `server.rs` and
+  the place counts in `rack.test.mjs` and `second-row.test.mjs`.
+- **Frame time**: not measured (the test page ran in a hidden pane,
+  where frames are held to about one a second). Building the fire's
+  points costs about 0.015 ms a frame with 167 blocks burning.
+- **Test aid** (the ` panel, "fire (test aid)"): "set alight what you
+  face (or stand on)" sends `kindle <block>` for the block the player
+  faces within 2.5 m, else the one under its feet. What does not burn
+  does not catch.
+- **Calls and deviations**:
+  - Torches and pots live on rack places of their own (38..47), so E
+    takes them by the rack's code and `R` puts them back. They are
+    nobody's rack; the clone's gear does not choose them.
+  - Lit parts (the braziers, the candles) are never used up and are not
+    stored: the plan says they burn. They burn contained: they light what
+    is put to them (E) and burn a body in their flame, but they do not
+    heat the blocks round them and make no smoke. (At first they did, and
+    the tower's floors caught from the brazier on their own and spread to
+    the keep within a minute; a still arena now stays still.) Water over
+    one puts it out while it is there.
+  - Timber and plank burn through and go (nothing is left as char). The
+    marks on the way (levels 1..3) are the char.
+  - Smoke is per room, not per cell: one figure a room. In the open there
+    is none.
+  - A body's fire goes by height bands and parts, from the page's held
+    position, not by voxel contact with the flames.
+  - Heat lines are counted per connection (like the ice's load): two
+    pages open would burn twice as fast.
+  - The fire tick runs in a thread per connection, guarded by the stored
+    clock, so it never steps twice for the same time. The `fire` frame is
+    sent on connect (after `float`) and then only when it differs, so a
+    still arena sends nothing. A hot weapon's cooling sends a frame each
+    step while it is hot.
+  - A kindled block is set a quarter past its catch point, so one step's
+    cooling does not take it back under.
+  - The torch is one-handed only (no two-handed rows): two hands on a
+    300 g club changed nothing and broke the rule that two hands are
+    quicker.
+  - The pot's clay is not its own part (leather stands in for oil and
+    clay together), so the parts do not overlap.
+- **Not done, and not checked**:
+  - Oil on water does not float and burn: oil spilt on water is lost (a
+    seam: `spill` skips wet tops; a floating pool would be a basin's
+    second level).
+  - A pot struck on its shelf does not break there (only thrown pots
+    break). A pot dropped (put down) does not break.
+  - Smoke does not block the clone's sight, and the clone does not cough
+    (the retching). The clone does not seek fire, light anything, throw
+    pots or avoid flames (slice 5's mind). It burns, chokes and puts
+    itself out in water by the same rule as the player when it happens
+    to be there.
+  - Charred voxels do not regrow differently from other wounds (they are
+    made whole with the body after a kill, as every wound is).
+  - A heated plate is not shed by a rule of its own (dropping exists).
+  - No sound for fire.
+  - No embers on burning faces: the flames are points over the block's
+    top, not on each face.
+- **Seams for slices 4 and 5**:
+  - *Mechanisms* (4): `fire::kindle(tx, block, now)` sets a block
+    alight; `fire::spill(tx, at, ml, radius, now)` pours oil (a tipped
+    cauldron, a trap). A burnt rope already drops what it holds through
+    `matter::settle`, as a cut one will.
+  - *The clone* (5): the `fire` frame tells it which blocks burn, the
+    smoke by room (`Fire.smokeAt`), whether it is aflame (`Fire.aflame`)
+    and what is lit; `Fire.near` says whether a fire is in reach to light
+    from. Nav's map can take burning blocks as a cost, and Senses can
+    take a room's smoke as a haze.
