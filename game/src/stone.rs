@@ -163,8 +163,12 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> R
         }
         match block {
             // (the block by what the weapon brought: the force model's, as
-            // a clash's blow, before the wear's shares)
-            Some(id) => crate::matter::strike(tx, id, want, brought, m.surface, now_ms),
+            // a clash's blow, before the wear's shares; hazards, slice 3: a
+            // lit torch or a hot weapon kindles it)
+            Some(id) => {
+                crate::fire::met_block(tx, m.body, m.hand, id, now_ms)?;
+                crate::matter::strike(tx, id, want, brought, m.surface, now_ms)
+            }
             None => Ok(crate::matter::Hit::default()),
         }
     })

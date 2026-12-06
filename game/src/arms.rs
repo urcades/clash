@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 52] = [
+const ATTACKS: [(&str, &str, Attack); 56] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -228,6 +228,12 @@ const ATTACKS: [(&str, &str, Attack); 52] = [
     // points, never clicked (its buttons draw); read where it meets a blow
     (crate::shot::BOW, "light", attack(40, 200, 160, 260)),
     (crate::shot::BOW, "heavy", attack(90, 380, 190, 420)),
+    // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
+    // a bonk (it is for throwing)
+    (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
+    (crate::fire::TORCH, "heavy", attack(260, 420, 200, 480)),
+    (crate::fire::POT, "light", attack(60, 220, 160, 300)),
+    (crate::fire::POT, "heavy", attack(200, 440, 200, 500)),
 ];
 
 /// The bow (ranged, slice 1): each bow row's draw weight and speed
@@ -246,7 +252,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 19] = {
+pub const THROWS: [(&str, u8); 21] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -268,6 +274,9 @@ pub const THROWS: [(&str, u8); 19] = {
         ("kite-shield", FLAT),
         ("buckler", FLAT),
         (crate::shot::BOW, TUMBLE),
+        // (hazards, slice 3) end over end
+        (crate::fire::TORCH, TUMBLE),
+        (crate::fire::POT, TUMBLE),
     ]
 };
 
@@ -367,7 +376,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 23] {
+fn weapons() -> [(&'static str, Weapon); 25] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -871,6 +880,27 @@ fn weapons() -> [(&'static str, Weapon); 23] {
             ),
         ),
         (
+            // (hazards, slice 3) a torch: a short wooden club, its head a
+            // pitch-soaked rag (cloth) that burns; a weak club. 342 g.
+            // Lit, it lights what it touches (`fire`)
+            crate::fire::TORCH,
+            parts(
+                weapon(100, 500, 1, 250, vec![zone(0, 380, Blunt, 12, 1900), zone(380, 500, Blunt, 25, 1800)]),
+                vec![part("haft", -150, 380, 26, 26, "wood"), part("head", 380, 500, 50, 50, "cloth")],
+            ),
+        ),
+        (
+            // (hazards, slice 3) an oil pot: held by its rag-stopped neck
+            // (cloth), its belly near a litre of oil (leather stands in for
+            // the oil and the thin clay round it). About 0.9 kg. Thrown, it
+            // breaks where it lands and spills its oil (`fire::break_pot`)
+            crate::fire::POT,
+            parts(
+                weapon(60, 160, 1, 250, vec![zone(0, 160, Blunt, 70, 2500)]),
+                vec![part("neck", -60, 0, 40, 40, "cloth"), part("belly", 0, 160, 100, 60, "leather")],
+            ),
+        ),
+        (
             // a bare hand, smaller and softer than a gloved one; never an
             // item, so never on the rack
             BARE,
@@ -1305,12 +1335,14 @@ mod tests {
                     "machete",
                     "morning-star",
                     "obsidian",
+                    "oil-pot",
                     "rapier",
                     "round-shield",
                     "scimitar",
                     "sledgehammer",
                     "spear",
                     "spear-1h",
+                    "torch",
                     "zweihander"
                 ]
             );
@@ -1904,9 +1936,12 @@ mod tests {
     /// Format 67: hazards, slice 1 (the place grows: a plan change).
     /// Format 68: hazards, slice 2 (the `water`, `sluice` and `drowning`
     /// tables; the plan's `fill` lines).
+    /// Format 69: hazards, slice 3 (fire: the `fires`, `smoke`,
+    /// `item_fire`, `burning`, `choking` and `fire_clock` tables; a charred
+    /// voxel; the torches and oil pots on rack places 38..47).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 68);
+        assert_eq!(FORMAT_VERSION, 69);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2207,8 +2242,9 @@ mod tests {
         };
         assert_eq!(zones.len(), 2);
         let Json::Obj(a) = attacks else { panic!() };
-        // (slice 2b: the obsidian blade's light and heavy; the bow's)
-        assert_eq!(a.len(), 52);
+        // (slice 2b: the obsidian blade's light and heavy; the bow's;
+        // hazards, slice 3: the torch's two and the oil pot's two)
+        assert_eq!(a.len(), 56);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2504,8 +2540,9 @@ mod tests {
         db.read(|r| {
             let rows: Vec<(String, Weapon)> = r.weapons.iter().map(|w| w.unwrap()).collect();
             // (slice 2b: and the obsidian blade; the bow, ranged slice 1:
-            // and the bow and the arrow)
-            assert_eq!(rows.len(), 23);
+            // and the bow and the arrow; hazards, slice 3: the torch and
+            // the oil pot)
+            assert_eq!(rows.len(), 25);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2604,8 +2641,9 @@ mod tests {
                     assert_eq!(attack(w, a), None, "{w}/{a}");
                 }
             }
-            // (slice 2b: and the obsidian blade's two; the bow's two)
-            assert_eq!(r.attacks.len().unwrap(), 52);
+            // (slice 2b: and the obsidian blade's two; the bow's two;
+            // hazards, slice 3: the torch's two, the oil pot's two)
+            assert_eq!(r.attacks.len().unwrap(), 56);
         });
     }
 }

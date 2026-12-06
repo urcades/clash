@@ -452,6 +452,8 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
         let share = r.throws.get(&row.weapon)?.map_or(1000, |t| i64::from(t.blow_pm));
         let force = crate::clash::swung(grams, i64::from(l.speed_mm_s), i64::MAX, 1000) * share / 1000;
         drop(r);
+        // (hazards, slice 3: a lit thing kindles what it meets)
+        crate::fire::thing_met(tx, item, block, now_ms)?;
         strike(tx, block, want, force, surface, now_ms)
     })
     .map_err(refusal)

@@ -75,6 +75,12 @@ pub fn eye_of(t: Tissue) -> Option<u8> {
 pub enum VoxelState {
     Intact,
     Crushed,
+    /// Hazards, slice 3: burnt (skin, then the fat and muscle under it):
+    /// not intact, so it counts as lost by every rule that counts what is
+    /// intact (strength, the legs' give, the lungs); it does not bleed and
+    /// is drawn dark. Appended last: the wire and the browser index states
+    /// by position.
+    Charred,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -412,8 +418,10 @@ pub type ItemId = u32;
 /// rack's second row of nine the same way (the player's 18..27, the
 /// clone's 27..36; place 27 + p holds what place 18 + p does). Either
 /// fighter takes from either. The bow (ranged, slice 1): place 36 the
-/// player's bow, 37 the clone's.
-pub const RACK_PLACES: u8 = 38;
+/// player's bow, 37 the clone's. Hazards, slice 3: 38..42 the sconces'
+/// torches, 42..48 the oil pots on the tower's shelves (`fire::SCONCES`,
+/// `fire::SHELVES`), placed at the plan's anchors.
+pub const RACK_PLACES: u8 = 48;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -492,6 +500,43 @@ pub struct BlockState {
 impl BlockState {
     /// The level of a block no longer there.
     pub const GONE: u8 = 4;
+}
+
+/// Hazards, slice 3 (`fire`): one block's fire (a `fires` row): its heat
+/// (whole units, the `burn` rows'), whether it burns, the fuel it has left
+/// (ms) and had when it caught, and the oil spilt on it (ml). A block with
+/// no row is cold, unlit and dry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct FireRow {
+    pub heat: i32,
+    pub lit: bool,
+    pub fuel_ms: i32,
+    pub full_ms: i32,
+    pub oil_ml: i32,
+}
+
+/// Hazards, slice 3: an item's fire (an `item_fire` row): a torch or an
+/// arrow lit until `lit_until` (server `now_ms`; 0 unlit), a weapon's heat
+/// (whole units) as it was at `at_ms` (it cools from then), and whether it
+/// is splashed with oil.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct ItemFire {
+    pub lit_until: u64,
+    pub heat: i32,
+    pub at_ms: u64,
+}
+
+/// Hazards, slice 3: a body's fire (a `burning` row): the parts aflame
+/// (bits by `PartIx`), each part's metal heat (what it wears, whole
+/// units), when it was splashed with oil and when it was soaked (server
+/// `now_ms`, 0 never), and since when it has lain down (0 standing).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct BodyFire {
+    pub aflame: u16,
+    pub metal: [i32; 16],
+    pub oiled_ms: u64,
+    pub soaked_ms: u64,
+    pub lying_ms: u64,
 }
 
 /// Hazards, slice 2 (`water`): a basin's level on its way (a `water`
@@ -865,6 +910,21 @@ pub struct Arena {
     /// its `breaths` row is the water's, and goes when its head comes up
     /// (`water::surface`).
     pub drowning: Table<BodyId, u64>,
+    /// Hazards, slice 3 (`fire`): each block's fire, by number (a block
+    /// with no row is cold and dry); `R` clears it.
+    pub fires: Table<u32, FireRow>,
+    /// Each smoke room's smoke (per mille: 1000 as thick as smoke gets),
+    /// by its index in the plan's rooms; no row clear.
+    pub smoke: Table<u32, i32>,
+    /// Lit torches and arrows, hot weapons ([`ItemFire`]).
+    pub item_fire: Table<ItemId, ItemFire>,
+    /// Bodies afire, oiled, soaked, or with hot metal on them.
+    pub burning: Table<BodyId, BodyFire>,
+    /// A body choking in smoke -> since when: its `breaths` row is the
+    /// smoke's, as `drowning`'s is the water's.
+    pub choking: Table<BodyId, u64>,
+    /// When the fire last ticked (server `now_ms`), under key 0.
+    pub fire_clock: Table<u8, u64>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1226,8 +1286,12 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// numbers moved), and the new materials and their matter rows. 68:
 /// hazards, slice 2 (water and ice): the `water`, `sluice` and `drowning`
 /// tables, and the cistern's sill raised to its level (a plan change: the
-/// blocks' numbers moved).
-pub const FORMAT_VERSION: u64 = 68;
+/// blocks' numbers moved). 69: hazards, slice 3 (fire): `VoxelState::
+/// Charred`, the `fires`, `smoke`, `item_fire`, `burning`, `choking` and
+/// `fire_clock` tables, the `torch` and `oil-pot` weapons and their rows,
+/// and ten more rack places (38..48: the sconces' torches and the shelves'
+/// pots).
+pub const FORMAT_VERSION: u64 = 69;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

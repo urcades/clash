@@ -43,6 +43,7 @@ pub mod throw;
 pub mod tuning;
 pub mod voxels;
 pub mod water;
+pub mod fire;
 pub mod wear;
 pub mod wield;
 pub mod wire;

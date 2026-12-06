@@ -640,6 +640,56 @@ pub const KNOBS: &[Knob] = &[
     knob("wind.under_per_s", 70000, 0, 1000000),
     // the weight × time that cracks a block of ice over water a level (kg·s)
     knob("ice.crack_kgs", 150000, 1000, 100000000),
+    // (hazards, slice 3: fire, `fire.rs` and the browser's Fire) the share
+    // of its heat a block not burning loses a second (per mille); the share
+    // of a room's smoke that rises into the room over it a second (per
+    // mille); the heat at which ice next to a fire melts; the heat a lit
+    // torch or arrow lying gives the blocks it touches, a second
+    knob("fire.cool_pm", 100000, 0, 1000000),
+    knob("fire.rise_pm", 60000, 0, 1000000),
+    knob("fire.melt", 600000, 1000, 100000000),
+    knob("fire.item_heat", 200000, 0, 10000000),
+    // a weapon's heat taken from the fire; the heat it loses a second; the
+    // heat over which it burns flesh; how long a lit torch and a lit arrow
+    // burn (ms); how far from a fire a body lights what it holds (mm, to
+    // its chest)
+    knob("fire.hot", 1000000, 0, 100000000),
+    knob("fire.item_cool_s", 40000, 0, 10000000),
+    knob("fire.burns_at", 300000, 0, 100000000),
+    knob("fire.torch_ms", 600000000, 1000000, 100000000000),
+    knob("fire.arrow_ms", 10000000, 1000000, 600000000),
+    knob("fire.reach_mm", 1500000, 100000, 5000000),
+    // a pot's oil (ml) and how far it spills (mm)
+    knob("fire.pot_ml", 1000000, 0, 10000000),
+    knob("fire.spill_mm", 800000, 100000, 5000000),
+    // the water over a body's feet that puts it out (mm); how long lying
+    // puts its flames out (ms); voxels charred a second on a part the
+    // flames touch, on a part aflame; cloth voxels burnt away a second on
+    // a part aflame
+    knob("fire.douse_mm", 600000, 0, 3000000),
+    knob("fire.roll_ms", 3000000, 0, 60000000),
+    knob("fire.char_per_s", 3000, 0, 1000000),
+    knob("fire.burn_per_s", 6000, 0, 1000000),
+    knob("fire.cloth_per_s", 20000, 0, 1000000),
+    // how fast flames climb from a part aflame to the next with cloth or oil
+    // on it (parts a minute)
+    knob("fire.spread_per_min", 30000, 0, 6000000),
+    // the heat a second mail or plate gains in the flames, and the heat at
+    // which it chars the skin under it; how long oil on a body burns (ms);
+    // how long a soaked body does not catch (ms)
+    knob("fire.metal_per_s", 60000, 0, 10000000),
+    knob("fire.metal_burns", 300000, 1000, 100000000),
+    knob("fire.oil_ms", 8000000, 0, 600000000),
+    knob("fire.soak_ms", 10000000, 0, 600000000),
+    // the smoke (per mille) in which a head chokes; voxels a hot weapon or a
+    // lit torch chars where it touches; the pain of a voxel charred
+    knob("fire.thick_pm", 400000, 0, 1000000),
+    knob("fire.touch", 4000, 0, 1000000),
+    knob("fire.pain", 3000, 0, 1000000),
+    // the wind a head in thick smoke spends a second, and a body aflame
+    // (`wind.*`, the browser's Wind)
+    knob("wind.smoke_per_s", 25000, 0, 1000000),
+    knob("wind.flame_per_s", 60000, 0, 1000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -744,7 +794,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 308);
+        assert_eq!(KNOBS.len(), 335);
     }
 
     #[test]
@@ -1028,7 +1078,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 308);
+        assert_eq!(effective(&db).unwrap().len(), 335);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1047,7 +1097,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 308);
+        assert_eq!(all.len(), 335);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1112,7 +1162,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 308);
+        assert_eq!(all.len(), 335);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

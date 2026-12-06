@@ -241,6 +241,10 @@ pub fn split_with(
                     // on; crushed bone and anything else crushed does not
                     (VoxelState::Crushed, Tissue::Muscle | Tissue::Artery) => true,
                     (VoxelState::Crushed, _) => false,
+                    // (hazards, slice 3) charred muscle still holds, as
+                    // crushed does; nothing else charred
+                    (VoxelState::Charred, Tissue::Muscle | Tissue::Artery) => true,
+                    (VoxelState::Charred, _) => false,
                 }
         })
         .collect();

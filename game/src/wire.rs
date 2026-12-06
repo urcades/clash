@@ -1029,6 +1029,16 @@ pub enum ClientMsg {
     /// Hazards, slice 2, a test aid (the ` menu; slice 4's lever): the
     /// mill's sluice shut (true) or open.
     Sluice(bool),
+    /// Hazards, slice 3: where a body near fire, afire or in smoke stands
+    /// (feet, mm) and its flags (`fire::LYING`, `fire::CHOKING`):
+    /// `fire::heat`.
+    Heat(BodyId, [i32; 3], u8),
+    /// Hazards, slice 3: a body puts what it holds in a hand (0 left, 1
+    /// right) to a fire: `fire::light`.
+    Light(BodyId, u8),
+    /// Hazards, slice 3, a test aid (the ` menu): the block named set
+    /// alight (`fire::kindle`).
+    Kindle(u32),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1703,6 +1713,22 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             };
             Ok(ClientMsg::Wet(fighter(body)?, [n(x)?, n(y)?, n(z)?], under))
         }
+        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>`; `light
+        // <body> <hand>`; `kindle <block>`
+        ["heat", body, x, y, z, flags] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a heat line is `heat <body> <x> <y> <z> <flags>` (mm)".to_string());
+            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 3).ok_or("a heat line's flags are 0..=3")?;
+            Ok(ClientMsg::Heat(fighter(body)?, [n(x)?, n(y)?, n(z)?], flags))
+        }
+        ["light", body, hand] => {
+            let hand = match *hand {
+                "0" => 0,
+                "1" => 1,
+                _ => return Err("a light line is `light <body> <0|1>`".into()),
+            };
+            Ok(ClientMsg::Light(fighter(body)?, hand))
+        }
+        ["kindle", block] => Ok(ClientMsg::Kindle(block.parse().map_err(|_| "a kindle line is `kindle <block>`")?)),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
         ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(
@@ -1802,8 +1828,9 @@ mod tests {
     /// each rack's second row after the first rows.
     #[test]
     fn the_rack_frame_has_thirty_six_lines() {
-        // (the bow, ranged slice 1: and the two bows' places, 36 and 37)
-        assert_eq!(RACK_PLACES, 38);
+        // (the bow, ranged slice 1: and the two bows' places, 36 and 37;
+        // hazards, slice 3: the torches' and the oil pots', 38..47)
+        assert_eq!(RACK_PLACES, 48);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -1814,7 +1841,7 @@ mod tests {
         places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 38, "{text:?}");
+        assert_eq!(lines.len(), 1 + 48, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
@@ -1824,7 +1851,8 @@ mod tests {
         assert_eq!(lines[19], "18 - -");
         assert_eq!(lines[36], "35 37 axe");
         assert_eq!(lines[37], "36 - -");
-        assert_eq!(*lines.last().unwrap(), format!("37 {} bow", crate::shot::FIRST + 1));
+        assert_eq!(lines[38], format!("37 {} bow", crate::shot::FIRST + 1));
+        assert_eq!(*lines.last().unwrap(), "47 - -");
     }
 
     #[test]

@@ -164,7 +164,10 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         crate::items::restore(tx, id, weapon)?;
     }
     // (the bow, ranged slice 1: both bows home, ten arrows each)
-    crate::shot::seed(tx)
+    crate::shot::seed(tx)?;
+    // (hazards, slice 3: the torches on their sconces, lit, and the oil
+    // pots on their shelves)
+    crate::fire::seed(tx)
 }
 
 /// Write a fresh body in one transaction, replacing any rows it had.
@@ -762,6 +765,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // (hazards, slice 2: the water at its plan levels, the sluice open)
         tx.water.clear()?;
         tx.sluice.clear()?;
+        // (hazards, slice 3: nothing burning, no smoke)
+        crate::fire::clear(tx)?;
         tx.stance.clear()?;
         tx.clashes.clear()?;
         tx.guards.clear()?;
@@ -1040,6 +1045,17 @@ fn remove_body(
     // (blood, slice 3: its pain goes with it)
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;
+    }
+    // (hazards, slice 3: its fire, and its choking with the breath the
+    // smoke took)
+    if r.burning.get(&body)?.is_some() {
+        tx.burning.remove(&body)?;
+    }
+    if let Some(since) = r.choking.get(&body)? {
+        tx.choking.remove(&body)?;
+        if r.breaths.get(&body)? == Some(since) {
+            tx.breaths.remove(&body)?;
+        }
     }
     // (hazards, slice 2: and its drowning, with the breath the water took)
     if r.drowning.get(&body)?.is_some() {
