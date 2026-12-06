@@ -35,7 +35,7 @@ pub const HULL_MM: i32 = 400;
 /// (a step taken between two reports); deeper, it is held out sideways.
 pub const STEP_MM: i32 = 500;
 /// The block a [`Built::digest`] is pinned at (the page's test pins the same).
-pub const DIGEST: u32 = 698_065_344;
+pub const DIGEST: u32 = 1_943_984_728;
 
 /// A material row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +47,23 @@ pub struct Material {
     pub rgb: [i32; 3],
     pub vary: i32,
     pub density: i32,
+}
+
+/// A `matter` row (slices 4-5): how a material's blocks take what meets
+/// them (see the plan's header).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Matter {
+    /// Whole units of force that take a block one level for each 100 mm
+    /// of its depth along the blow: by an edge, a blunt face, a point.
+    pub edge: i32,
+    pub blow: i32,
+    pub point: i32,
+    /// What of the weapon's force marks the weapon, per mille of a stone's.
+    pub wear_pm: i32,
+    /// The highest level it reaches (`BlockState::GONE`: it goes).
+    pub most: u8,
+    /// mm/s into it at which an edge bites and lodges, a point sticks.
+    pub bite_mm_s: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +106,8 @@ pub struct Plan {
     pub dips: Vec<[i32; 6]>,
     pub parts: Vec<Part>,
     pub anchors: Vec<(String, [i32; 4])>,
+    /// By material (its index): its `matter` row, None without one.
+    pub matter: Vec<Option<Matter>>,
 }
 
 /// One block: x0 y0 z0 x1 y1 z1 (mm) and its material.
@@ -105,6 +124,8 @@ pub struct Built {
     cols: Cols,
     /// The ground: heights by cell (None where a part stands in it).
     pub heights: Vec<Option<i32>>,
+    /// The ground: each cell's block number (None where a part stands in it).
+    ground_ids: Vec<Option<u32>>,
     gw: i32,
     gd: i32,
 }
@@ -273,6 +294,18 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 });
             }
             "anchor" => plan.anchors.push((w.get(1).copied().unwrap_or("").into(), ints(2, 4)?.try_into().unwrap())),
+            "matter" => {
+                if w.len() != 8 {
+                    return Err(bad("matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>"));
+                }
+                let m = usize::from(mat(w[1])?);
+                let v = ints(2, 6)?;
+                if v.iter().any(|&x| x < 0) || v[4] > i32::from(crate::schema::BlockState::GONE) {
+                    return Err(bad("a matter row's numbers are 0 or more, its most at most 4"));
+                }
+                plan.matter.resize(plan.matter.len().max(m + 1), None);
+                plan.matter[m] = Some(Matter { edge: v[0], blow: v[1], point: v[2], wear_pm: v[3], most: v[4] as u8, bite_mm_s: v[5] });
+            }
             other => return Err(bad(&format!("unknown line {other}"))),
         }
     }
@@ -315,6 +348,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     let cuts: Vec<[i32; 6]> = plan.parts.iter().filter(|p| p.cut).map(|p| p.b).collect();
     let mut blocks: Vec<Block> = Vec::new();
     let mut heights = vec![None; (gw * gd) as usize];
+    let mut ground_ids = vec![None; (gw * gd) as usize];
     for j in 0..gd {
         for i in 0..gw {
             let (cx, cz) = (fx0 + i * cell + cell / 2, fz0 + j * cell + cell / 2);
@@ -340,6 +374,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
             let h = (floor_div(h, i64::from(Q)) * i64::from(Q)) as i32;
             let patch = noise(cx, cz, fx0, fz0, g.patch, 1000, g.seed + 1) + 1000 < 2 * g.share2;
             heights[(j * gw + i) as usize] = Some(h);
+            ground_ids[(j * gw + i) as usize] = Some(blocks.len() as u32);
             let m = if patch { g.material2 } else { g.material };
             blocks.push([cx - cell / 2, g.bottom, cz - cell / 2, cx + cell / 2, h, cz + cell / 2, i32::from(m)]);
         }
@@ -394,7 +429,9 @@ pub fn build(plan: Plan) -> Result<Built, String> {
         ids.extend(l);
         start.push(ids.len() as u32);
     }
-    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, gw, gd })
+    let mut plan = plan;
+    plan.matter.resize(plan.materials.len(), None);
+    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, ground_ids, gw, gd })
 }
 
 /// The arena's plan, built once.
@@ -405,8 +442,9 @@ pub fn get() -> &'static Built {
 
 /// The `place` frame: the plan's version, its blocks' count and digest,
 /// then the plan's text as written (the page builds it), then `changes`
-/// and one `<block> <state>` line per changed block (none yet).
-pub fn frame(changes: &[(u32, u8)]) -> String {
+/// and one `<block> <level> <drop_mm>` line per changed block (slices
+/// 4-5, `matter`).
+pub fn frame(changes: &[(u32, crate::schema::BlockState)]) -> String {
     let b = get();
     let mut out = format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest);
     out.push_str(PLAN);
@@ -414,13 +452,61 @@ pub fn frame(changes: &[(u32, u8)]) -> String {
         out.push('\n');
     }
     out.push_str("changes\n");
-    for (block, state) in changes {
-        out.push_str(&format!("{block} {state}\n"));
+    out.push_str(&changes_lines(changes));
+    out
+}
+
+/// One `<block> <level> <drop_mm>` line per changed block: the `place`
+/// frame's tail and the `blocks` frame's body.
+pub fn changes_lines(changes: &[(u32, crate::schema::BlockState)]) -> String {
+    let mut out = String::new();
+    for (block, s) in changes {
+        out.push_str(&format!("{block} {} {}\n", s.level, s.drop_mm));
     }
     out
 }
 
 impl Built {
+    /// Calls `f` with the number of each block whose footprint may meet
+    /// the box [x0, x1] × [z0, z1] (mm): the ground's columns there, then
+    /// the parts' blocks in those index columns (a block in several is
+    /// seen once per column: `f` must not mind). Where a block lies after
+    /// a fall does not move it from its column (a fall is straight down).
+    pub fn near_ids(&self, x0: i32, z0: i32, x1: i32, z1: i32, mut f: impl FnMut(u32)) {
+        let [fx0, _, fz0, ..] = self.plan.field;
+        let cell = self.plan.ground.as_ref().map_or(250, |g| g.cell);
+        let (i0, i1) = (((x0 - fx0).div_euclid(cell)).max(0), ((x1 - fx0).div_euclid(cell)).min(self.gw - 1));
+        let (j0, j1) = (((z0 - fz0).div_euclid(cell)).max(0), ((z1 - fz0).div_euclid(cell)).min(self.gd - 1));
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                if let Some(id) = self.ground_ids[(j * self.gw + i) as usize] {
+                    f(id);
+                }
+            }
+        }
+        let c = &self.cols;
+        let (a0, a1) = ((x0.div_euclid(COL) - c.x0).max(0), (x1.div_euclid(COL) - c.x0).min(c.w - 1));
+        let (b0, b1) = ((z0.div_euclid(COL) - c.z0).max(0), (z1.div_euclid(COL) - c.z0).min(c.d - 1));
+        for b in b0..=b1 {
+            for a in a0..=a1 {
+                let k = (b * c.w + a) as usize;
+                for &id in &c.ids[c.start[k] as usize..c.start[k + 1] as usize] {
+                    f(id);
+                }
+            }
+        }
+    }
+
+    /// Block `id`'s box as the plan built it (mm) and its material.
+    pub fn block(&self, id: u32) -> Option<Block> {
+        self.blocks.get(id as usize).copied()
+    }
+
+    /// Material `m`'s `matter` row, if it has one.
+    pub fn matter(&self, m: i32) -> Option<Matter> {
+        usize::try_from(m).ok().and_then(|m| self.plan.matter.get(m).copied().flatten())
+    }
+
     /// Calls `f` with each block whose footprint may hold (x, z) or meet
     /// the box [x0, x1] × [z0, z1] (mm): the ground's columns there, then
     /// the parts' blocks in those index columns (a block in several is
@@ -640,7 +726,7 @@ mod tests {
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {
         let b = get();
-        assert_eq!((b.blocks.len(), b.ground_count), (73_380, 59_084));
+        assert_eq!((b.blocks.len(), b.ground_count), (73_580, 59_084));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
     }
 

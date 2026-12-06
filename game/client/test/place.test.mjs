@@ -14,9 +14,9 @@ const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.ur
 const arena = Place.build(Place.parse(PLAN));
 
 test("the plan builds the server's blocks: its count and digest pinned with place.rs", () => {
-  assert.equal(arena.count, 73380);
+  assert.equal(arena.count, 73580);
   assert.equal(arena.groundCount, 59084);
-  assert.equal(arena.digest, 698065344, "a plan change is a format bump: pin the new digest here and in place.rs");
+  assert.equal(arena.digest, 1943984728, "a plan change is a format bump: pin the new digest here and in place.rs");
   const flat = Place.flat();
   assert.deepEqual([flat.count, flat.digest], [9788, 4144291625]);
 });

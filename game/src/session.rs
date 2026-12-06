@@ -206,6 +206,12 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
             l.pose.pos_mm = held.body(l.body, l.pose.pos_mm, now, rise, per_s);
             ClientMsg::Fall(l)
         }
+        // (the arena, slice 5: a crush's body held as any report)
+        ClientMsg::Crush(mut c) => {
+            let (rise, per_s) = knobs();
+            c.pose.pos_mm = held.body(c.body, c.pose.pos_mm, now_ms(), rise, per_s);
+            ClientMsg::Crush(c)
+        }
         ClientMsg::Spawn(s) => {
             held.forget(Some(bodies::CLONE));
             ClientMsg::Spawn(s)
@@ -306,6 +312,13 @@ fn forward_frame(
             }
         }
     });
+}
+
+/// The arena, slices 4-5: the `blocks` frame, every changed block of the
+/// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
+fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    let changes = r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(format!("blocks\n{}", crate::place::changes_lines(&changes)))
 }
 
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
@@ -616,6 +629,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // (items as matter: an item's voxels, and where items lie, for a
         // browser that asks)
         let item_voxels_sub = (r.item_voxels.subscribe(), r.items.subscribe());
+        // (the arena, slices 4-5: what a fight has changed of the place)
+        let blocks_sub = r.place_changes.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -628,7 +643,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub, organs_sub, item_voxels_sub,
+                pain_sub, organs_sub, item_voxels_sub, blocks_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -668,6 +683,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             pain_sub,
             organs_sub,
             item_voxels_sub,
+            blocks_sub,
         ),
         knobs,
         arms_json,
@@ -696,6 +712,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // it: before anything that stands or lies in it
     let changes = db.read(|r| r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()).unwrap_or_default();
     out.text(&crate::place::frame(&changes));
+    let blocks_now = format!("blocks\n{}", crate::place::changes_lines(&changes));
     out.text(&format!("anatomy\n{}", anatomy::anatomy_json().to_string()));
     out.text(&wire::tuning(&knobs));
     out.text(&wire::arms(&arms_json));
@@ -793,6 +810,17 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         rack_now,
         rack_frame,
         "the rack",
+    );
+    // (the arena, slices 4-5: every change to the place, whole, each time
+    // the table commits; both pages are sent it)
+    forward_frame(
+        blocks_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        blocks_now,
+        blocks_frame,
+        "the place",
     );
     forward_frame(
         breaks_sub,
@@ -973,6 +1001,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // (the arena, slice 1) where this connection last put each body: the
     // places it reports are held to what the place allows
     let mut held = crate::place::Held::default();
+    // (the arena, slice 5) each (fall, body) a `crush` has struck already
+    let mut crushed: std::collections::HashSet<(u64, BodyId)> = std::collections::HashSet::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -984,7 +1014,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
-                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall"),
+                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush"),
             ) => Some(word),
             _ => None,
         };
@@ -998,9 +1028,40 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 })
                 .map_err(|e| e.to_string()),
             // (items as matter, slice 2b: a weapon met stone)
+            // (the arena, slice 4: the block it met, held to where this
+            // connection last held the body)
             Ok(ClientMsg::Stone(m)) => {
                 if stone_rate.allow(Instant::now()) {
-                    crate::stone::meet(&db, &m, now_ms())
+                    let at = held.seen(m.body).map(|(p, _)| p);
+                    crate::stone::meet(&db, &m, at, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the arena, slice 4: a thing in flight met a block; counted
+            // with the stone lines)
+            Ok(ClientMsg::Meets(item, block, surface, variant)) => {
+                if stone_rate.allow(Instant::now()) {
+                    crate::matter::thing_meets(&db, item, block, surface, &variant, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the arena, slice 5: a falling piece landed on a body; once a
+            // body for a fall, counted with the falls; no reply, the
+            // frames show what it did)
+            Ok(ClientMsg::Crush(c)) => {
+                let key = db.read(|r| r.place_changes.get(&c.block)).ok().flatten().map(|s| (s.since_ms, c.body));
+                if key.is_some_and(|k| crushed.contains(&k)) {
+                    Err(format!("body {} was struck by that piece already", c.body))
+                } else if fall_rate.allow(Instant::now()) {
+                    let r = crate::matter::crush(&db, &c, now_ms()).map(|_| ());
+                    if r.is_ok()
+                        && let Some(k) = key
+                    {
+                        crushed.insert(k);
+                    }
+                    r
                 } else {
                     Err("slow down".into())
                 }

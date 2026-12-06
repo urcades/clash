@@ -9,7 +9,16 @@
 //! the drive of the attack it swung), as a clash's blow is, with no roll,
 //! × `wear.stone_pm` (stone gives nothing back, as a weapon does).
 //! One transaction per meeting; what comes off is debris, and the piece
-//! limit holds. The arena itself takes no mark in this slice.
+//! limit holds.
+//!
+//! The arena, slice 4 (weapons meet matter): the line may name the block
+//! the weapon met. Then the item is marked by that block's material (its
+//! `matter` row's `wear_pm` of a stone's: timber and earth mark it less),
+//! and the block takes the meeting by its material in the same
+//! transaction (`matter::strike`: marked, knocked out or cut through, and
+//! what that lets fall, fallen). A block further than `matter.reach_mm`
+//! from where the body was last held is not taken: the meeting is a
+//! stone's, as before. A line naming no block is exactly as before.
 
 use fold3::schema::Db;
 
@@ -23,15 +32,16 @@ use crate::wield::{self, Hand};
 /// At most this many `stone` lines a second per connection.
 pub const PER_SECOND: u32 = 8;
 
-/// The surfaces a `stone` line names: 0 the floor, 1..=4 the walls (as
-/// paint numbers them).
-pub const SURFACES: u8 = 5;
+/// The surfaces a `stone` line names: 0 the floor (a top), 1..=4 the walls
+/// (as paint numbers them), 5 an underside (the arena, slice 4).
+pub const SURFACES: u8 = 6;
 
 /// One meeting with stone, as the `stone` line says it: whose weapon, in
 /// which hand (0 left, 1 right), the attack it swung (`None`: a live
 /// weapon, in no attack), where along its blade it met (0 its base, 1000
 /// its tip), how nearly along its own axis it travelled (× 1000), how fast
-/// that point went into the stone (mm/s), and which surface.
+/// that point went into the stone (mm/s), which surface, and (the arena,
+/// slice 4) the block it met, if the page names one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
     pub body: BodyId,
@@ -41,6 +51,7 @@ pub struct Meeting {
     pub axis_cos_pm: i32,
     pub speed_mm_s: i32,
     pub surface: u8,
+    pub block: Option<u32>,
 }
 
 /// Which way a surface faces into the arena, a unit vector × 1000 (what
@@ -51,21 +62,31 @@ fn normal(surface: u8) -> [i32; 3] {
         2 => [1000, 0, 0],
         3 => [0, 0, -1000],
         4 => [0, 0, 1000],
+        5 => [0, -1000, 0],
         _ => [0, 1000, 0],
     }
 }
 
 /// Mark the item `m.body` holds in `m.hand` where it met stone (see the
-/// module), in one transaction. A hand holding nothing, or an item with no
-/// voxels (the gloves), is nothing to mark: no error.
-pub fn meet(db: &Db<Arena>, m: &Meeting, now_ms: u64) -> Result<(), String> {
+/// module), in one transaction; with a block named (the arena, slice 4),
+/// the block takes it too, unless it is out of reach of `at` (where the
+/// body was last held, feet, mm; None: not seen, not held to it). A hand
+/// holding nothing, or an item with no voxels (the gloves), is nothing to
+/// mark: no error. Returns what the block took (none without one).
+pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> Result<crate::matter::Hit, String> {
     if m.body != PLAYER && m.body != CLONE {
         return Err(format!("only the player's or the clone's weapon meets stone, not body {}", m.body));
+    }
+    let b = crate::place::get();
+    if let Some(id) = m.block
+        && b.block(id).is_none()
+    {
+        return Err(format!("there is no block {id}"));
     }
     db.write(|tx| {
         let r = tx.read();
         let Some(item) = tx.holds.get(&(m.body, m.hand))? else {
-            return Ok(());
+            return Ok(crate::matter::Hit::default());
         };
         let held = wield::held_by(tx, m.body)?;
         let Some(holding) = held
@@ -73,10 +94,10 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, now_ms: u64) -> Result<(), String> {
             .find(|h| h.grip >= 2 || h.hand == Hand::of(m.hand))
             .cloned()
         else {
-            return Ok(());
+            return Ok(crate::matter::Hit::default());
         };
         let Some(own) = r.weapons.get(&holding.name)? else {
-            return Ok(());
+            return Ok(crate::matter::Hit::default());
         };
         let shape = &holding.weapon;
         let ck = clash::Knobs::read(&r)?;
@@ -107,8 +128,16 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, now_ms: u64) -> Result<(), String> {
             _ => Want::Face,
         };
         let wk = wear::Knobs::read(&r)?;
-        // (stone gives nothing back: `wear.stone_pm` of what it brought)
+        // (the arena, slice 4: the block it met, its material's row, if it
+        // is within reach of where the body was held)
+        let reach = crate::matter::Knobs::read(&r)?.reach_mm;
+        let block = m.block.filter(|&id| at.is_none_or(|p| crate::matter::within_reach(b, id, p, reach)));
+        let matter = block.and_then(|id| b.block(id)).and_then(|k| b.matter(k[6]));
+        let brought = force;
+        // (stone gives nothing back: `wear.stone_pm` of what it brought; a
+        // block by its material's share of that)
         let force = i64::try_from(i128::from(force) * i128::from(wk.stone_pm) / 1000).unwrap_or(i64::MAX);
+        let force = matter.map_or(force, |mt| i64::try_from(i128::from(force) * i128::from(mt.wear_pm) / 1000).unwrap_or(i64::MAX));
         let side = Side {
             item,
             holder: m.body,
@@ -124,6 +153,7 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, now_ms: u64) -> Result<(), String> {
         }
         let material = |i: u8| mats.get(usize::from(i)).cloned().flatten();
         let max_pieces = usize::try_from(crate::tuning::value_in(&r, "sever.max_pieces")? / 1000).unwrap_or(0);
+        drop(r);
         if crate::damage::mark(tx, &side, &material, &wk)? > 0 {
             let v = side.dir.map(|d| i32::try_from(i64::from(d) * wk.debris_mm_s / 1_000_000).unwrap_or(0));
             let made = crate::damage::come_apart(tx, item, m.body, now_ms, [v[0], v[1], v[2], 0, 0, 0], &wk)?;
@@ -131,7 +161,12 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, now_ms: u64) -> Result<(), String> {
                 crate::strike::limit_pieces(tx, max_pieces, &made, made.len())?;
             }
         }
-        Ok(())
+        match block {
+            // (the block by what the weapon brought: the force model's, as
+            // a clash's blow, before the wear's shares)
+            Some(id) => crate::matter::strike(tx, id, want, brought, m.surface, now_ms),
+            None => Ok(crate::matter::Hit::default()),
+        }
     })
     .map_err(|e| e.to_string())
 }
@@ -157,6 +192,7 @@ mod tests {
             axis_cos_pm,
             speed_mm_s,
             surface: 1,
+            block: None,
         }
     }
 
@@ -169,15 +205,15 @@ mod tests {
     #[test]
     fn a_swing_into_stone_marks_its_edge() {
         let db = arena();
-        meet(&db, &meeting(500, 700, 0), 1000).unwrap();
+        meet(&db, &meeting(500, 700, 0), None, 1000).unwrap();
         assert_eq!(worn(&db, 1), 0, "a slow touch");
         let before = db.read(|r| items::voxels_of(r, 1)).unwrap().len();
-        meet(&db, &meeting(12_000, 700, 0), 2000).unwrap();
+        meet(&db, &meeting(12_000, 700, 0), None, 2000).unwrap();
         let after = db.read(|r| items::voxels_of(r, 1)).unwrap();
         assert!(worn(&db, 1) > 0 || after.len() < before, "the edge is marked");
         // the left hand holds nothing
-        meet(&db, &Meeting { hand: bodies::LEFT, ..meeting(12_000, 700, 0) }, 3000).unwrap();
-        assert!(meet(&db, &Meeting { body: 7, ..meeting(1, 1, 1) }, 0).is_err());
+        meet(&db, &Meeting { hand: bodies::LEFT, ..meeting(12_000, 700, 0) }, None, 3000).unwrap();
+        assert!(meet(&db, &Meeting { body: 7, ..meeting(1, 1, 1) }, None, 0).is_err());
     }
 
     /// Struck at stone again and again at one place, a blade wears on: the
@@ -187,7 +223,7 @@ mod tests {
         let db = arena();
         let before = db.read(|r| items::voxels_of(r, 1)).unwrap().len();
         for n in 0..12 {
-            meet(&db, &meeting(15_000, 700, 0), 1000 + 100 * n).unwrap();
+            meet(&db, &meeting(15_000, 700, 0), None, 1000 + 100 * n).unwrap();
         }
         let after = db.read(|r| items::voxels_of(r, 1)).unwrap().len();
         assert!(after < before, "{after} of {before}");

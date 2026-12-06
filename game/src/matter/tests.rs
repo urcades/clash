@@ -1,0 +1,233 @@
+//! The arena, slices 4-5: blocks taking meetings by their material, and
+//! pieces falling.
+
+use super::*;
+use crate::bodies::{self, CLONE, PLAYER};
+use crate::stone::{self, Meeting};
+
+const T0: u64 = 1_000_000;
+
+fn arena() -> Db<Arena> {
+    let db = crate::schema::memory();
+    bodies::ensure_spawned_without_shield(&db).unwrap();
+    crate::arms::seed(&db).unwrap();
+    db
+}
+
+/// The block holding point `p` (mm), the highest-topped if several.
+fn block_at(p: [i32; 3]) -> u32 {
+    let b = crate::place::get();
+    let mut best = None;
+    b.near_ids(p[0], p[2], p[0], p[2], |id| {
+        let k = b.block(id).unwrap();
+        if p[0] >= k[0] && p[0] < k[3] && p[1] >= k[1] && p[1] < k[4] && p[2] >= k[2] && p[2] < k[5] {
+            best = Some(id);
+        }
+    });
+    best.unwrap_or_else(|| panic!("no block at {p:?}"))
+}
+
+fn swing(body: BodyId, attack: &str, along: i32, cos: i32, speed: i32, surface: u8, block: u32) -> Meeting {
+    Meeting { body, hand: bodies::RIGHT, attack: Some(attack.into()), along_pm: along, axis_cos_pm: cos, speed_mm_s: speed, surface, block: Some(block) }
+}
+
+/// A heavy blow into the face of a block: the meeting's line as the page
+/// sends it, by `body`'s weapon in its right hand.
+fn meet(db: &Db<Arena>, body: BodyId, attack: &str, along: i32, cos: i32, speed: i32, surface: u8, block: u32, now: u64) -> Hit {
+    stone::meet(db, &swing(body, attack, along, cos, speed, surface, block), None, now).unwrap()
+}
+
+fn state(db: &Db<Arena>, id: u32) -> BlockState {
+    db.read(|r| r.place_changes.get(&id)).unwrap().unwrap_or_default()
+}
+
+/// The item's voxels marked or gone, against its model's.
+fn worn(db: &Db<Arena>, item: ItemId) -> usize {
+    let v = db.read(|r| crate::items::voxels_of(r, item)).unwrap();
+    let whole = db.read(|r| r.items.get(&item)).unwrap().and_then(|row| crate::items::model(&row.weapon)).map_or(0, |m| m.voxels.len());
+    v.iter().filter(|v| v.mark > 0 || v.state > 0).count() + whole.saturating_sub(v.len())
+}
+
+/// The player's right hand given `weapon` (a new item); its id.
+fn arm(db: &Db<Arena>, weapon: &str) -> ItemId {
+    crate::items::give(db, PLAYER, bodies::RIGHT, weapon, 0).unwrap();
+    db.read(|r| r.holds.get(&(PLAYER, bodies::RIGHT))).unwrap().unwrap()
+}
+
+/// The south wall's cobble at the player's rack, struck on its face
+/// toward the keep's middle (+z, surface 4).
+const COBBLE: [i32; 3] = [200, 1500, -9500];
+
+#[test]
+fn a_missed_mace_blow_knocks_a_cobble_out_of_a_wall_and_barely_marks_the_head() {
+    let db = arena();
+    let mace = arm(&db, "mace");
+    let cobble = block_at(COBBLE);
+    let h = meet(&db, PLAYER, "heavy", 1000, 0, 12_000, 4, cobble, T0);
+    assert_eq!((h.was, h.now), (0, 2), "cracked: {h:?}");
+    let h = meet(&db, PLAYER, "heavy", 1000, 0, 12_000, 4, cobble, T0 + 1000);
+    assert_eq!(h.now, BlockState::GONE, "knocked out");
+    assert!(h.pieces.is_empty(), "a wall holds round a cobble knocked out: {h:?}");
+    assert_eq!(state(&db, cobble).level, BlockState::GONE);
+    assert!(worn(&db, mace) <= 3, "the head is barely marked: {}", worn(&db, mace));
+    // gone, it takes nothing more
+    let h = meet(&db, PLAYER, "heavy", 1000, 0, 12_000, 4, cobble, T0 + 2000);
+    assert_eq!((h.was, h.now), (BlockState::GONE, BlockState::GONE));
+}
+
+#[test]
+fn a_sword_chips_stone_and_is_notched_and_a_light_cut_does_nothing() {
+    let db = arena();
+    arm(&db, "broadsword");
+    let cobble = block_at(COBBLE);
+    assert_eq!(meet(&db, PLAYER, "light", 700, 0, 9000, 4, cobble, T0).now, 0);
+    assert_eq!(meet(&db, PLAYER, "heavy", 700, 0, 12_000, 4, cobble, T0 + 1000).now, 1, "chipped");
+    // the field's ashlar walls and the keep's floor flags are not cut
+    let wall = block_at([0, 1500, 32_500]);
+    assert_eq!(meet(&db, PLAYER, "heavy", 700, 0, 12_000, 3, wall, T0 + 2000).now, 0);
+}
+
+#[test]
+fn the_floor_cracks_but_never_goes_and_the_earth_takes_nothing() {
+    let db = arena();
+    arm(&db, "mace");
+    let flag = block_at([0, -50, 0]);
+    for n in 0..6 {
+        meet(&db, PLAYER, "heavy", 1000, 0, 12_000, 0, flag, T0 + n * 1000);
+    }
+    assert_eq!(state(&db, flag).level, 3, "cracked, still there");
+    let earth = block_at([0, -200, -20_000]);
+    assert_eq!(meet(&db, PLAYER, "heavy", 1000, 0, 12_000, 0, earth, T0).now, 0);
+}
+
+#[test]
+fn a_sword_cuts_through_a_gallery_post_and_the_beam_holds_what_is_above() {
+    let db = arena();
+    arm(&db, "broadsword");
+    let course = block_at([-7500, 1000, 1600]);
+    let h = meet(&db, PLAYER, "heavy", 700, 0, 12_000, 1, course, T0);
+    assert_eq!(h.now, 2, "cut into");
+    let h = meet(&db, PLAYER, "heavy", 700, 0, 12_000, 1, course, T0 + 1000);
+    assert_eq!(h.now, BlockState::GONE, "cut through");
+    assert!(h.pieces.is_empty(), "the post's top hangs from the gallery's beam: {h:?}");
+}
+
+#[test]
+fn a_free_standing_post_cut_through_drops_its_top_onto_its_stub() {
+    let db = arena();
+    arm(&db, "broadsword");
+    let course = block_at([-8300, 1000, -1900]);
+    meet(&db, PLAYER, "heavy", 700, 0, 12_000, 1, course, T0);
+    let h = meet(&db, PLAYER, "heavy", 700, 0, 12_000, 1, course, T0 + 1000);
+    assert_eq!(h.pieces.len(), 1, "{h:?}");
+    let p = &h.pieces[0];
+    assert_eq!((p.blocks.len(), p.drop_mm), (5, 300), "{p:?}");
+    // (timber at 600 kg/m³: 1.5 m of a 200 mm post, 36 kg)
+    assert_eq!(p.mass_g, 36_000);
+    for id in &p.blocks {
+        assert_eq!(state(&db, *id).drop_mm, 300);
+    }
+}
+
+/// The bridge's blocks across x at `x` (mm): its plank and both beams.
+fn bridge_across(x: i32) -> [u32; 3] {
+    [block_at([x, 2970, 2200]), block_at([x, 2800, 1700]), block_at([x, 2800, 2700])]
+}
+
+/// The bridge cut through just inside its two pairs of posts by the
+/// player's sword (a plank from above, each beam from the side): what
+/// fell.
+fn cut_the_bridge(db: &Db<Arena>) -> Vec<Piece> {
+    arm(db, "broadsword");
+    let mut fell = Vec::new();
+    let mut t = T0;
+    for x in [-2300, 1200] {
+        let [plank, b1, b2] = bridge_across(x);
+        fell.extend(meet(db, PLAYER, "heavy", 700, 0, 12_000, 0, plank, t).pieces);
+        for beam in [b1, b2] {
+            for _ in 0..2 {
+                t += 700;
+                fell.extend(meet(db, PLAYER, "heavy", 700, 0, 12_000, 3, beam, t).pieces);
+            }
+        }
+        t += 700;
+    }
+    fell
+}
+
+#[test]
+fn the_plank_bridge_cut_through_on_both_sides_of_its_middle_falls_and_lies_on_the_floor() {
+    let db = arena();
+    let fell = cut_the_bridge(&db);
+    assert_eq!(fell.len(), 1, "{fell:?}");
+    let p = &fell[0];
+    assert_eq!(p.drop_mm, 2700, "onto the floor flags");
+    assert!(p.blocks.len() >= 20, "{p:?}");
+    // its middle now lies on the floor: a top at 0.3 m where the bridge was
+    let b = crate::place::get();
+    let ch = db.read(read).unwrap();
+    let mid = block_at([-400, 2970, 2200]);
+    assert_eq!(box_of(b, &ch, mid).map(|bx| bx[4]), Some(300));
+    assert!(p.blocks.contains(&mid));
+    // the rest of the bridge holds: the posts' spans are still there
+    let end = block_at([-4000, 2970, 2200]);
+    assert_eq!(state(&db, end), BlockState::default());
+}
+
+#[test]
+fn the_fallen_bridge_lands_on_the_clone_under_it_as_a_blow() {
+    let db = arena();
+    let fell = cut_the_bridge(&db);
+    let mid = fell[0].blocks[0];
+    let since = state(&db, mid).since_ms;
+    let crush = |p: [i32; 3], now: u64| Crush { body: CLONE, block: mid, pose: Pose::rest(p, 0) };
+    // not under it, too late, a block that did not fall: refused
+    assert!(super::crush(&db, &crush([-400, 0, 6000], since + 100), since + 100).is_err());
+    assert!(super::crush(&db, &crush([-400, 0, 2200], since + CRUSH_MS + 1), since + CRUSH_MS + 1).is_err());
+    assert!(super::crush(&db, &Crush { block: block_at([-4000, 2970, 2200]), ..crush([-400, 0, 2200], since) }, since + 100).is_err());
+    let before: Vec<_> = db.read(|r| r.voxels.iter().collect::<fold3::Result<Vec<_>>>()).unwrap();
+    let units = db.read(|r| judge_crush(r, &crush([-400, 0, 2200], since + 100), since + 100)).unwrap().unwrap().0;
+    assert!(units > 0, "{units}");
+    let s = super::crush(&db, &crush([-400, 0, 2200], since + 100), since + 100).unwrap();
+    assert!(s.is_some());
+    let after: Vec<_> = db.read(|r| r.voxels.iter().collect::<fold3::Result<Vec<_>>>()).unwrap();
+    assert_ne!(before, after, "the clone is hurt");
+}
+
+#[test]
+fn r_puts_the_place_back() {
+    let db = arena();
+    cut_the_bridge(&db);
+    assert!(db.read(|r| r.place_changes.len()).unwrap() > 0);
+    bodies::reset(&db).unwrap();
+    assert_eq!(db.read(|r| r.place_changes.len()).unwrap(), 0);
+}
+
+#[test]
+fn a_block_out_of_reach_of_the_body_is_not_taken_but_the_weapon_is_marked_as_by_stone() {
+    let db = arena();
+    arm(&db, "mace");
+    let cobble = block_at(COBBLE);
+    let m = swing(PLAYER, "heavy", 1000, 0, 12_000, 4, cobble);
+    assert_eq!(stone::meet(&db, &m, Some([0, 0, 20_000]), T0).unwrap(), Hit::default());
+    assert_eq!(state(&db, cobble), BlockState::default());
+    assert_eq!(stone::meet(&db, &m, Some([200, 0, -8800]), T0).unwrap().now, 2, "within reach");
+}
+
+#[test]
+fn a_thrown_mace_breaks_a_plank_and_barely_chips_a_cobble() {
+    let db = arena();
+    let cobble = block_at(COBBLE);
+    let plank = block_at([-400, 2970, 2200]);
+    // (the seed's mace, 3, in flight at 15 m/s)
+    db.write(|tx| {
+        let row = tx.items.get(&3)?.unwrap();
+        tx.items.upsert(3, crate::schema::ItemRow { at: Place::Flying { by: PLAYER }, ..row })?;
+        tx.loosed.upsert(3, crate::schema::Loosed { by: PLAYER, at_ms: T0, speed_mm_s: 15_000, from: [0, 1500, -5000], vel: [0, 0, -15_000] })
+    })
+    .unwrap();
+    assert_eq!(thing_meets(&db, 3, cobble, 4, "blunt", T0).unwrap().now, 0, "less than a swung blow");
+    let h = thing_meets(&db, 3, plank, 0, "blunt", T0).unwrap();
+    assert!(h.now >= 2, "{h:?}");
+    assert!(thing_meets(&db, 1, cobble, 4, "blunt", T0).is_err(), "the sword is not in flight");
+}

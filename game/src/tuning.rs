@@ -587,6 +587,13 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.high_mm", 1500000, 0, 10000000),
     knob("clone.losing_pm", 150000, 0, 1000000),
     knob("clone.cover_ms", 1500000, 0, 20000000),
+    // (the arena, slices 4-5: weapons meet matter, pieces fall, `matter.rs`)
+    // how much of a falling piece's momentum lands on a body under it (per
+    // mille, as `fall.blow_pm` for a falling body); how far from a body's
+    // middle a block its weapon met may be (mm: past it the meeting marks
+    // the weapon, not the block)
+    knob("matter.blow_pm", 100000, 0, 1000000),
+    knob("matter.reach_mm", 3000000, 0, 10000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -691,7 +698,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 287);
+        assert_eq!(KNOBS.len(), 289);
     }
 
     #[test]
@@ -975,7 +982,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 287);
+        assert_eq!(effective(&db).unwrap().len(), 289);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -994,7 +1001,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 287);
+        assert_eq!(all.len(), 289);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1059,7 +1066,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 287);
+        assert_eq!(all.len(), 289);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

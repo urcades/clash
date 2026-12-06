@@ -40,7 +40,19 @@
 #       (thick 0) or a tread `thick` deep; each step tiled as a box
 #   anchor <name> <x> <y> <z> <yaw_mrad>
 #       a named place: the starts, the racks' wall, the stands' wall
-plan 1
+#   matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>
+#       (slices 4-5) how a material's blocks take what meets them: the
+#       force (whole units, as a clash's blow) that takes a block one level
+#       for each 100 mm of its depth along the blow, by an edge, a blunt
+#       face and a point (0: never); what of the weapon's force marks the
+#       weapon, per mille of a stone's (`wear.stone_pm`); the highest level
+#       it reaches (4: it goes, knocked out or cut through; 3: marked only);
+#       and the speed into it (mm/s) at which a clicked swing's edge bites
+#       and lodges (0: an edge never lodges, nor does a point stick: it
+#       skids or stops; a point sticks as fast as it ever did). A material
+#       with no matter line meets as the old room's walls did. The ground's
+#       columns never go.
+plan 2
 field -32000 -1500 -32000 32000 12000 32000
 
 material grass  earth  grass  84 118 56    18 1300
@@ -51,6 +63,15 @@ material ashlar stone  ashlar 152 144 130  9  2500
 material rock   stone  rock   110 106 100  14 2700
 material timber timber grain  102 72 46    12 600
 material plank  timber grain  138 102 64   14 600
+
+matter grass  0    0    0    100  0 3500
+matter earth  0    0    0    100  0 3500
+matter flag   1600 200  1600 1000 3 0
+matter cobble 120  110  150  1000 4 0
+matter ashlar 2500 260  2500 1000 4 0
+matter rock   3000 300  3000 1000 3 0
+matter timber 90   140  120  250  4 5000
+matter plank  80   120  100  250  4 4000
 
 ground 250 -1500 4000 150 7 grass earth 3000 280
 # the keep stands on level ground, its floor flags 100 mm deep on it
@@ -114,45 +135,45 @@ stair platform-ramp ashlar -7000 0 5600 -3000 7000 px 20 50 0 200 1000 1400 0
 
 # The timber gallery, 3 m up on posts along the west wall: a deck of
 # planks on beams, a rail, a wooden stair up from the south.
-box gallery-post-i1 timber -7600 0 -1500 -7400 2700 -1300 200 2700 200 0 0
-box gallery-post-i2 timber -7600 0 1500 -7400 2700 1700 200 2700 200 0 0
-box gallery-post-i3 timber -7600 0 4500 -7400 2700 4700 200 2700 200 0 0
-box gallery-post-i4 timber -7600 0 7200 -7400 2700 7400 200 2700 200 0 0
-box gallery-post-o1 timber -9400 0 -1500 -9200 2700 -1300 200 2700 200 0 0
-box gallery-post-o2 timber -9400 0 1500 -9200 2700 1700 200 2700 200 0 0
-box gallery-post-o3 timber -9400 0 4500 -9200 2700 4700 200 2700 200 0 0
-box gallery-post-o4 timber -9400 0 7200 -9200 2700 7400 200 2700 200 0 0
-box gallery-beam-i timber -7600 2700 -1500 -7400 2940 7400 200 240 3000 0 0
-box gallery-beam-o timber -9400 2700 -1500 -9200 2940 7400 200 240 3000 0 0
+box gallery-post-i1 timber -7600 0 -1500 -7400 2700 -1300 200 300 200 0 0
+box gallery-post-i2 timber -7600 0 1500 -7400 2700 1700 200 300 200 0 0
+box gallery-post-i3 timber -7600 0 4500 -7400 2700 4700 200 300 200 0 0
+box gallery-post-i4 timber -7600 0 7200 -7400 2700 7400 200 300 200 0 0
+box gallery-post-o1 timber -9400 0 -1500 -9200 2700 -1300 200 300 200 0 0
+box gallery-post-o2 timber -9400 0 1500 -9200 2700 1700 200 300 200 0 0
+box gallery-post-o3 timber -9400 0 4500 -9200 2700 4700 200 300 200 0 0
+box gallery-post-o4 timber -9400 0 7200 -9200 2700 7400 200 300 200 0 0
+box gallery-beam-i timber -7600 2700 -1500 -7400 2940 7400 200 240 500 0 0
+box gallery-beam-o timber -9400 2700 -1500 -9200 2940 7400 200 240 500 0 0
 box gallery-deck plank -9400 2940 -1500 -7400 3000 7400 2000 60 250 0 0
 # the rail: posts and a top rail along the inner edge (open where the
 # bridge leaves), the north end and the south end east of the stair
-box gallery-rail-post1 timber -7500 3000 -1500 -7400 3900 -1400 100 900 100 0 0
-box gallery-rail-post2 timber -7500 3000 0 -7400 3900 100 100 900 100 0 0
-box gallery-rail-post3 timber -7500 3000 1500 -7400 3900 1600 100 900 100 0 0
-box gallery-rail-post4 timber -7500 3000 2800 -7400 3900 2900 100 900 100 0 0
-box gallery-rail-post5 timber -7500 3000 4500 -7400 3900 4600 100 900 100 0 0
-box gallery-rail-post6 timber -7500 3000 6000 -7400 3900 6100 100 900 100 0 0
-box gallery-rail-post7 timber -7500 3000 7300 -7400 3900 7400 100 900 100 0 0
+box gallery-rail-post1 timber -7500 3000 -1500 -7400 3900 -1400 100 300 100 0 0
+box gallery-rail-post2 timber -7500 3000 0 -7400 3900 100 100 300 100 0 0
+box gallery-rail-post3 timber -7500 3000 1500 -7400 3900 1600 100 300 100 0 0
+box gallery-rail-post4 timber -7500 3000 2800 -7400 3900 2900 100 300 100 0 0
+box gallery-rail-post5 timber -7500 3000 4500 -7400 3900 4600 100 300 100 0 0
+box gallery-rail-post6 timber -7500 3000 6000 -7400 3900 6100 100 300 100 0 0
+box gallery-rail-post7 timber -7500 3000 7300 -7400 3900 7400 100 300 100 0 0
 box gallery-rail-1 timber -7500 3900 -1500 -7400 4000 1600 100 100 2000 0 0
 box gallery-rail-2 timber -7500 3900 2800 -7400 4000 7400 100 100 2000 0 0
 box gallery-rail-north timber -9400 3900 7300 -7500 4000 7400 2000 100 100 0 0
 box gallery-rail-south timber -8200 3900 -1500 -7500 4000 -1400 2000 100 100 0 0
-box gallery-rail-north-post timber -9400 3000 7300 -9300 3900 7400 100 900 100 0 0
-box gallery-rail-south-post timber -8200 3000 -1500 -8100 3900 -1400 100 900 100 0 0
+box gallery-rail-north-post timber -9400 3000 7300 -9300 3900 7400 100 300 100 0 0
+box gallery-rail-south-post timber -8200 3000 -1500 -8100 3900 -1400 100 300 100 0 0
 stair gallery-stair plank -9400 0 -6000 -8200 -1500 pz 15 200 60 1200 60 300 0
-box gallery-stair-post1 timber -8400 0 -2000 -8200 2700 -1800 200 2700 200 0 0
-box gallery-stair-post2 timber -9400 0 -4000 -9200 1400 -3800 200 1400 200 0 0
-box gallery-stair-post3 timber -8400 0 -4000 -8200 1400 -3800 200 1400 200 0 0
+box gallery-stair-post1 timber -8400 0 -2000 -8200 2700 -1800 200 300 200 0 0
+box gallery-stair-post2 timber -9400 0 -4000 -9200 1400 -3800 200 300 200 0 0
+box gallery-stair-post3 timber -8400 0 -4000 -8200 1400 -3800 200 300 200 0 0
 
 # The plank bridge from the gallery to the upper floor, 3 m up, on two
 # pairs of posts; no rail.
-box bridge-post1 timber -2600 0 1600 -2400 2700 1800 200 2700 200 0 0
-box bridge-post2 timber -2600 0 2600 -2400 2700 2800 200 2700 200 0 0
-box bridge-post3 timber 1400 0 1600 1600 2700 1800 200 2700 200 0 0
-box bridge-post4 timber 1400 0 2600 1600 2700 2800 200 2700 200 0 0
-box bridge-beam1 timber -7400 2700 1600 5000 2940 1800 3000 240 200 0 0
-box bridge-beam2 timber -7400 2700 2600 5000 2940 2800 3000 240 200 0 0
+box bridge-post1 timber -2600 0 1600 -2400 2700 1800 200 300 200 0 0
+box bridge-post2 timber -2600 0 2600 -2400 2700 2800 200 300 200 0 0
+box bridge-post3 timber 1400 0 1600 1600 2700 1800 200 300 200 0 0
+box bridge-post4 timber 1400 0 2600 1600 2700 2800 200 300 200 0 0
+box bridge-beam1 timber -7400 2700 1600 5000 2940 1800 500 240 200 0 0
+box bridge-beam2 timber -7400 2700 2600 5000 2940 2800 500 240 200 0 0
 box bridge-deck plank -7400 2940 1600 5000 3000 2800 250 60 1200 0 0
 
 # ---- lone pieces in the field ----

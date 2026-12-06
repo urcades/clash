@@ -41,6 +41,7 @@
 //   material(b, block) → the material row; classOf(b, block)
 window.Place = (() => {
   const Q = 25; // mm: ground heights are rounded down to this
+  const GONE = 4; // (slices 4-5) a block's level when it is no longer there
   const COL = 1000; // mm: the index's columns
   const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
   const CLASSES = ["earth", "stone", "timber"];
@@ -80,7 +81,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map() };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -132,6 +133,13 @@ window.Place = (() => {
           break;
         }
         case "anchor": plan.anchors.set(w[1], ints(2, 4)); break;
+        case "matter": {
+          if (w.length !== 8) bad("matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>");
+          const m = mat(w[1]), [edge, blow, point, wearPm, most, biteMmS] = ints(2, 6);
+          if (![edge, blow, point, wearPm, most, biteMmS].every((v) => v >= 0) || most > GONE) bad("a matter row's numbers are 0 or more, its most at most 4");
+          plan.matter[m] = { edge, blow, point, wearPm, most, bite: biteMmS / 1000 };
+          break;
+        }
         default: bad(`unknown line ${w[0]}`);
       }
     });
@@ -224,6 +232,10 @@ window.Place = (() => {
       cols: { x0: cx0, z0: cz0, w: cw, d: cd, start: fill, ids, top: colTop },
       half: Math.min(fx1, -fx0, fz1, -fz0) / 1000, field: plan.field.map((v) => v / 1000), anchors,
       mark: new Int32Array(count), stamp: 0,
+      // (slices 4-5: what a fight has done to each block: its level, 0
+      // whole .. GONE; how far it has fallen, mm; the blocks as the plan
+      // built them, for a fallen one put back)
+      level: new Uint8Array(count), drop: new Int32Array(count), orig: null,
     };
   }
 
@@ -243,6 +255,7 @@ window.Place = (() => {
           const id = C.ids[q];
           if (b.mark[id] === s) continue;
           b.mark[id] = s;
+          if (b.level[id] >= GONE) continue;
           if (f(id) === true) return true;
         }
       }
@@ -257,7 +270,7 @@ window.Place = (() => {
     const j0 = Math.max(0, Math.floor((z0 - gz0) / c)), j1 = Math.min(g.d - 1, Math.floor((z1 - gz0) / c));
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const id = g.index[j * g.w + i];
-      if (id >= 0 && g.top[j * g.w + i] > lim && f(id) === true) return true;
+      if (id >= 0 && g.top[j * g.w + i] > lim && b.level[id] < GONE && f(id) === true) return true;
     }
     return false;
   }
@@ -365,7 +378,7 @@ window.Place = (() => {
       // (x and z from the low face up to the high one, y strictly inside)
       if (!(p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && p[1] > lo(b, id, 1) && p[1] < hi(b, id, 1))) return;
       const e = exit(b, id, p);
-      if (!best || e.depth > best.depth) best = e;
+      if (!best || e.depth > best.depth) best = { ...e, block: id };
     };
     nearGround(b, p[0], p[2], p[0], p[2], test, p[1]);
     near(b, p[0], p[2], p[0], p[2], test, p[1]);
@@ -376,8 +389,8 @@ window.Place = (() => {
   // less its distance to the nearest face it is straight in front of
   // (within NEAR). The normal points into the surface; "floor" for a top.
   function outPoint(b, p) {
-    let best = { depth: -Infinity, normal: [0, -1, 0], surface: "floor" };
-    const take = (depth, n) => { if (depth > best.depth) best = { depth, normal: n, surface: n[1] < -0.5 ? "floor" : "wall" }; };
+    let best = { depth: -Infinity, normal: [0, -1, 0], surface: "floor", block: -1 };
+    const take = (depth, n, id) => { if (depth > best.depth) best = { depth, normal: n, surface: n[1] < -0.5 ? "floor" : "wall", block: id }; };
     const test = (id) => {
       let inside = 0, out = -1, gap = 0, side = 0;
       for (let k = 0; k < 3; k++) {
@@ -387,11 +400,11 @@ window.Place = (() => {
       }
       if (inside === 3) {
         const e = exit(b, id, p);
-        take(SKIN + e.depth, e.normal.map((v) => -v || 0));
+        take(SKIN + e.depth, e.normal.map((v) => -v || 0), id);
       } else if (inside === 2 && gap <= NEAR) {
         const n = [0, 0, 0];
         n[out] = side;
-        take(SKIN - gap, n);
+        take(SKIN - gap, n, id);
       }
     };
     nearGround(b, p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, test, p[1] - NEAR);
@@ -399,7 +412,7 @@ window.Place = (() => {
     if (best.depth === -Infinity) {
       // far from everything: the ground under it (or the field's bottom)
       const g = groundAt(b, p[0], p[2], p[1]);
-      best = { depth: SKIN - (p[1] - (g === null ? b.field[1] : g)), normal: [0, -1, 0], surface: "floor" };
+      best = { depth: SKIN - (p[1] - (g === null ? b.field[1] : g)), normal: [0, -1, 0], surface: "floor", block: -1 };
     }
     return best;
   }
@@ -415,22 +428,103 @@ window.Place = (() => {
   }
   const material = (b, id) => b.plan.materials[b.blocks[7 * id + 6]];
   const classOf = (b, id) => (id === null || id === undefined || id < 0 ? null : material(b, id).cls);
+  // (slices 4-5) block id's material's `matter` row, or null: a place
+  // without matter rows (the old room) meets as its walls always did
+  const matterOf = (b, id) => (id === null || id === undefined || id < 0 || id >= b.count ? null : b.plan.matter[b.blocks[7 * id + 6]] || null);
+
+  // ---- what a fight changes (slices 4-5) ----
+  // The changes the server keeps (`place_changes`: the `place` frame's
+  // tail, the `blocks` frame), each [block, level, drop mm], all of them:
+  // b's blocks made so (a block at GONE is passed over by every query; a
+  // fallen one lies `drop` lower, in its own column, so the index holds).
+  // Returns what changed: [{ id, level, drop, was: { level, drop } }].
+  function apply(b, list) {
+    if (!b.orig) b.orig = b.blocks.slice();
+    const want = new Map();
+    for (const [id, level, drop] of list || []) if (id >= 0 && id < b.count) want.set(id, [level | 0, drop | 0]);
+    const ids = new Set(want.keys());
+    for (const id of b.changedIds || []) ids.add(id);
+    const out = [];
+    for (const id of ids) {
+      const [level, drop] = want.get(id) || [0, 0];
+      if (b.level[id] === level && b.drop[id] === drop) continue;
+      out.push({ id, level, drop, was: { level: b.level[id], drop: b.drop[id] } });
+      b.level[id] = level;
+      b.drop[id] = drop;
+      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop;
+      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop;
+    }
+    b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
+    return out;
+  }
+  // The chunk a block is drawn in (by its low corner: a fall keeps it).
+  const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / CHUNK)},${Math.floor(b.blocks[7 * id + 2] / CHUNK)}`;
+  // The blocks still there that touch or overlap the box `bx` (mm: x0 y0
+  // z0 x1 y1 z1), other than `not`.
+  function touching(b, bx, not = -1) {
+    const out = [], B = b.blocks;
+    const test = (id) => {
+      if (id === not) return;
+      const o = 7 * id;
+      let flat = 0;
+      for (let k = 0; k < 3; k++) {
+        const lo = Math.max(bx[k], B[o + k]), hi = Math.min(bx[3 + k], B[o + 3 + k]);
+        if (hi < lo) return;
+        if (hi === lo) flat++;
+      }
+      if (flat <= 1) out.push(id);
+    };
+    const m = 0.001, x0 = bx[0] / 1000 - m, z0 = bx[2] / 1000 - m, x1 = bx[3] / 1000 + m, z1 = bx[5] / 1000 + m;
+    nearGround(b, x0, z0, x1, z1, test);
+    near(b, x0, z0, x1, z1, test);
+    return out;
+  }
+  // What a list of changes (apply's) asks to be drawn again: the chunks of
+  // the blocks and of those they touched or now touch (a face a gone block
+  // covered shows), and the box (m: x0 z0 x1 z1) they span, for the clone's
+  // map (Nav.touch).
+  function redraw(b, changes) {
+    const keys = new Set();
+    let box = null;
+    const grow = (x0, z0, x1, z1) => { box = box ? [Math.min(box[0], x0), Math.min(box[1], z0), Math.max(box[2], x1), Math.max(box[3], z1)] : [x0, z0, x1, z1]; };
+    for (const c of changes) {
+      const o = 7 * c.id, orig = b.orig || b.blocks;
+      keys.add(chunkKey(b, c.id));
+      const was = [orig[o], orig[o + 1] - c.was.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.was.drop, orig[o + 5]];
+      const now = [orig[o], orig[o + 1] - c.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.drop, orig[o + 5]];
+      for (const bx of [was, now]) for (const n of touching(b, bx, c.id)) keys.add(chunkKey(b, n));
+      grow(orig[o] / 1000, orig[o + 2] / 1000, orig[o + 3] / 1000, orig[o + 5] / 1000);
+    }
+    return { keys, box };
+  }
 
   // ---- drawing ----
   // The faces to draw, in chunks of CHUNK mm (by a block's low corner),
   // built once: { key, pos (Float32Array, metres, 4 corners a face), uv
   // (Uint16Array, 4 a corner: u, v within the block's face and the face's
   // width and height, mm), info (Uint8Array, 4 a corner: the face's
-  // normal 0..5 (+x −x +y −y +z −z), material, the block's shade, 0),
-  // index (Uint32Array, 6 a face), faces }. A face inside its own part's
-  // box is not drawn, nor a part's bottom where it stands on or in the
-  // ground, nor a face out past the field looking away from it; a ground
-  // column's side only where it stands above the next one.
+  // normal 0..5 (+x −x +y −y +z −z), material, the block's shade, its
+  // level 0..3), index (Uint32Array, 6 a face), faces }. A face inside its
+  // own part's box is not drawn, nor a part's bottom where it stands on or
+  // in the ground, nor a face out past the field looking away from it; a
+  // ground column's side only where it stands above the next one. (Slices
+  // 4-5: a gone block is not drawn; a block that touched one shows every
+  // face, as does a fallen one.) `opts`: { keys (a Set of chunk keys: only
+  // those chunks), skip (a Set of blocks not drawn: a piece drawn falling),
+  // only (a Set of blocks: just those, every face, in one chunk "only") }.
   const CHUNK = 8000;
-  function mesh(b) {
+  function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
+    const { keys = null, skip = null, only = null } = opts;
+    // (the blocks a gone or fallen block touched, as the plan built them)
+    const open = new Set();
+    for (const id of b.changedIds || []) {
+      if (!(b.level[id] >= GONE || b.drop[id])) continue;
+      const o = 7 * id, orig = b.orig || B;
+      for (const n of touching(b, [orig[o], orig[o + 1], orig[o + 2], orig[o + 3], orig[o + 4], orig[o + 5]], id)) open.add(n);
+    }
     const chunkOf = (id) => {
-      const key = `${Math.floor(B[7 * id] / CHUNK)},${Math.floor(B[7 * id + 2] / CHUNK)}`;
+      const key = only ? "only" : chunkKey(b, id);
       let c = chunks.get(key);
       if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], faces: 0 }));
       return c;
@@ -449,40 +543,54 @@ window.Place = (() => {
       // ((u × v)·n: −x on an x face, −y on a y face, +z on a z face)
       const flip = k === 2 ? side < 0 : side > 0;
       if (flip) corners = corners.reverse();
-      const base = 4 * c.faces, normal = k * 2 + (side > 0 ? 0 : 1);
+      const base = 4 * c.faces, normal = k * 2 + (side > 0 ? 0 : 1), level = Math.min(3, b.level[id]);
       for (const [cu, cv] of corners) {
         const p = [0, 0, 0];
         p[k] = plane; p[ua] = cu; p[va] = cv;
         c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
         c.uv.push(cu - lo[ua], cv - lo[va], w, h);
-        c.info.push(normal, m, shade, 0);
+        c.info.push(normal, m, shade, level);
       }
       c.faces++;
       return base;
     };
-    // ground columns
-    for (let j = 0; j < g.d; j++) {
-      for (let i = 0; i < g.w; i++) {
-        const id = g.index[j * g.w + i];
-        if (id < 0) continue;
-        const h = g.heights[j * g.w + i];
-        face(id, 1, 1);
-        for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
-          if (ni < 0 || nj < 0 || ni >= g.w || nj >= g.d) continue;
-          const nh = g.heights[nj * g.w + ni];
-          if (nh === null || nh >= h) continue;
-          face(id, k, side, nh, h);
-        }
+    // ground columns (only those of the chunks asked for)
+    const column = (i, j) => {
+      const id = g.index[j * g.w + i];
+      if (id < 0 || b.level[id] >= GONE) return;
+      const h = g.heights[j * g.w + i];
+      face(id, 1, 1);
+      for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
+        if (ni < 0 || nj < 0 || ni >= g.w || nj >= g.d) continue;
+        const nh = g.heights[nj * g.w + ni];
+        if (nh === null || nh >= h) continue;
+        face(id, k, side, nh, h);
+      }
+    };
+    if (only) {
+      // (no ground: a piece is the parts' blocks)
+    } else if (!keys) {
+      for (let j = 0; j < g.d; j++) for (let i = 0; i < g.w; i++) column(i, j);
+    } else {
+      for (const key of keys) {
+        const [cx, cz] = key.split(",").map(Number);
+        // (a cell or so either side; each column is checked by its own key)
+        const i0 = Math.max(0, Math.floor((cx * CHUNK - g.x0) / g.cell) - 1), i1 = Math.min(g.w - 1, Math.floor(((cx + 1) * CHUNK - g.x0) / g.cell) + 1);
+        const j0 = Math.max(0, Math.floor((cz * CHUNK - g.z0) / g.cell) - 1), j1 = Math.min(g.d - 1, Math.floor(((cz + 1) * CHUNK - g.z0) / g.cell) + 1);
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (chunkKey(b, g.index[j * g.w + i]) === key) column(i, j);
       }
     }
     // the parts' blocks
     for (let id = b.groundCount; id < b.count; id++) {
-      const o = 7 * id, box = b.boxes[b.owner[id]].box;
+      if (b.level[id] >= GONE) continue;
+      if (only ? !only.has(id) : skip && skip.has(id)) continue;
+      if (keys && !only && !keys.has(chunkKey(b, id))) continue;
+      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = only || b.drop[id] || open.has(id);
       for (let k = 0; k < 3; k++) {
         for (const side of [-1, 1]) {
           const plane = B[o + (side > 0 ? 3 : 0) + k];
-          if (side > 0 ? plane < box[3 + k] : plane > box[k]) continue; // inside its part
-          if (k === 1 && side < 0 && box[1] <= 0) continue; // its bottom, on or in the ground
+          if (!bare && (side > 0 ? plane < box[3 + k] : plane > box[k])) continue; // inside its part
+          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only) continue; // its bottom, on or in the ground
           if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
           face(id, k, side);
         }
@@ -494,6 +602,8 @@ window.Place = (() => {
       for (let q = 0; q < c.faces; q++) index.set([4 * q, 4 * q + 1, 4 * q + 2, 4 * q, 4 * q + 2, 4 * q + 3], 6 * q);
       out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), index, faces: c.faces });
     }
+    // (a chunk asked for with nothing left in it: empty, so its old faces go)
+    if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), index: new Uint32Array(0), faces: 0 });
     return out;
   }
 
@@ -526,8 +636,9 @@ window.Place = (() => {
   }
 
   return {
-    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT,
+    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, enter, segment, ray, pen, outPoint, anchor, material, classOf,
+    near, nearGround, hits, groundAt, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    apply, chunkKey, touching, redraw,
   };
 })();
