@@ -550,6 +550,24 @@ pub struct WaterRow {
     pub at_ms: u64,
 }
 
+/// Hazards, slice 4 (`mechs`): a mechanism's motion, from which its pose
+/// at any time is worked out (`mech::pose_at`): mode 0, linear: `from`
+/// (mm or mrad) at `since_ms`, moving at `rate` a second while the time is
+/// between `start_ms` and `stop_ms` (a stall moves the start on; the
+/// wheel's stop is when the race runs dry), held between the plan's lo
+/// and hi; mode 1, falling from `from` from `start_ms` under gravity, to
+/// lo; mode 2, swinging: `from` the swing's size (mrad) at `start_ms`,
+/// dying away, `rate` the way it swings (a yaw, mrad).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct MechRow {
+    pub from: i32,
+    pub since_ms: u64,
+    pub rate: i32,
+    pub start_ms: u64,
+    pub stop_ms: u64,
+    pub mode: u8,
+}
+
 /// The bow (ranged, slice 1): a body's draw (a `draws` row): when it began
 /// (server `now_ms`; 0 not drawing) and when its next arrow is nocked (it
 /// may not draw before).
@@ -925,6 +943,10 @@ pub struct Arena {
     pub choking: Table<BodyId, u64>,
     /// When the fire last ticked (server `now_ms`), under key 0.
     pub fire_clock: Table<u8, u64>,
+    /// Hazards, slice 4 (`mech`): each mechanism's motion, by its index in
+    /// the plan ([`MechRow`]; no row: at its start pose, still, or the
+    /// wheel turning with the sluice open); `R` clears it.
+    pub mechs: Table<u32, MechRow>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1290,8 +1312,10 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// Charred`, the `fires`, `smoke`, `item_fire`, `burning`, `choking` and
 /// `fire_clock` tables, the `torch` and `oil-pot` weapons and their rows,
 /// and ten more rack places (38..48: the sconces' torches and the shelves'
-/// pots).
-pub const FORMAT_VERSION: u64 = 69;
+/// pots). 70: hazards, slice 4 (mechanisms): the `mechs` table ([`MechRow`]),
+/// and doors, a trap, the windlass's pawl and its rope and two levers in
+/// the plan (a plan change: blocks appended at the plan's end).
+pub const FORMAT_VERSION: u64 = 70;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

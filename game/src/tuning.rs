@@ -690,6 +690,43 @@ pub const KNOBS: &[Knob] = &[
     // (`wind.*`, the browser's Wind)
     knob("wind.smoke_per_s", 25000, 0, 1000000),
     knob("wind.flame_per_s", 60000, 0, 1000000),
+    // (hazards, slice 4: mechanisms, `mech.rs` and the browser's Mech) how
+    // fast the mill's wheel turns while the race runs (mrad/s), and the
+    // water over the race's bed it needs to turn (mm); how fast the lift
+    // goes, the windlass winds the portcullis, the sluice's gate moves
+    // (mm/s); how fast a door and a lever swing (mrad/s); how far from the
+    // chest E reaches a thing (mm)
+    knob("mech.wheel_mrad_s", 700000, 0, 20000000),
+    knob("mech.wheel_mm", 300000, 0, 3000000),
+    knob("mech.lift_mm_s", 500000, 0, 5000000),
+    knob("mech.wind_mm_s", 300000, 0, 5000000),
+    knob("mech.gate_mm_s", 400000, 0, 5000000),
+    knob("mech.door_mrad_s", 2500000, 0, 20000000),
+    knob("mech.lever_mrad_s", 5000000, 0, 50000000),
+    knob("mech.reach_mm", 1600000, 100000, 5000000),
+    // what drives a part (the mill's water; a hand: the windlass, a door,
+    // the gate) and what holds one that catches (a body; a weapon jammed in
+    // it): a part whose drive is no more than what holds it stalls, for
+    // `mech.stall_ms` each time; a stronger one strikes the body (whole
+    // units each step: the gears' teeth, a driven part pressing)
+    knob("mech.mill_drive", 4000000, 0, 100000000),
+    knob("mech.hand_drive", 600000, 0, 100000000),
+    knob("mech.body_hold", 1000000, 0, 100000000),
+    knob("mech.blade_hold", 2000000, 0, 100000000),
+    knob("mech.grind", 2500000, 0, 100000000),
+    knob("mech.press", 1500000, 0, 100000000),
+    knob("mech.stall_ms", 1000000, 0, 60000000),
+    // a hung thing's swing: the time it takes to die away to a third (ms);
+    // how much a push (E, or a blow) adds (mrad); the least speed at which
+    // it strikes what it swings into (mm/s), and the share of its swing it
+    // keeps after (per mille)
+    knob("mech.swing_ms", 12000000, 100000, 600000000),
+    knob("mech.push_mrad", 250000, 0, 2000000),
+    knob("mech.swing_hit_mm_s", 1200000, 0, 20000000),
+    knob("mech.swing_keep_pm", 400000, 0, 1000000),
+    // how long after a part last moved the page's word that it caught a
+    // body is still taken (ms)
+    knob("mech.late_ms", 800000, 0, 10000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -794,7 +831,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 335);
+        assert_eq!(KNOBS.len(), 355);
     }
 
     #[test]
@@ -1078,7 +1115,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 335);
+        assert_eq!(effective(&db).unwrap().len(), 355);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1097,7 +1134,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 335);
+        assert_eq!(all.len(), 355);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1162,7 +1199,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 335);
+        assert_eq!(all.len(), 355);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

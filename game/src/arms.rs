@@ -1939,9 +1939,11 @@ mod tests {
     /// Format 69: hazards, slice 3 (fire: the `fires`, `smoke`,
     /// `item_fire`, `burning`, `choking` and `fire_clock` tables; a charred
     /// voxel; the torches and oil pots on rack places 38..47).
+    /// Format 70: hazards, slice 4 (mechanisms: the `mechs` table; doors,
+    /// a trap, a pawl and its rope, levers in the plan: a plan change).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 69);
+        assert_eq!(FORMAT_VERSION, 70);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

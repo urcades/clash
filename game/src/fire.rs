@@ -284,6 +284,8 @@ fn go(tx: &mut ArenaWrite<'_>, b: &Built, ch: &mut Changes, id: u32, now_ms: u64
     ch.insert(id, state);
     tx.place_changes.upsert(id, state)?;
     matter::settle(tx, b, ch, &bx, id, now_ms)?;
+    // (hazards, slice 4: a rope that held a mechanism up, burnt through)
+    crate::mech::block_gone(tx, id, now_ms)?;
     Ok(())
 }
 

@@ -167,6 +167,8 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> R
             // lit torch or a hot weapon kindles it)
             Some(id) => {
                 crate::fire::met_block(tx, m.body, m.hand, id, now_ms)?;
+                // (hazards, slice 4: a hung thing struck swings away)
+                crate::mech::pushed(tx, id, m.surface, now_ms)?;
                 crate::matter::strike(tx, id, want, brought, m.surface, now_ms)
             }
             None => Ok(crate::matter::Hit::default()),

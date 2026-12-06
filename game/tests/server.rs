@@ -236,6 +236,9 @@ fn initial(c: &mut Client) -> State {
     // (hazards, slice 3: then the fire: the sconces' torches lit)
     let fire = c.text();
     assert!(fire.starts_with("fire\n"), "{fire:?}");
+    // (hazards, slice 4: then the mechanisms' motions)
+    let mech = c.text();
+    assert!(mech.starts_with("mech\n"), "{mech:?}");
     State {
         scale,
         place,
@@ -1139,7 +1142,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 335);
+    assert_eq!(s.tuning.len() - 1, 355);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

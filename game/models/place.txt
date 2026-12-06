@@ -85,6 +85,32 @@
 #   lit <part>
 #       (hazards, slice 3) a part burning from the start, never used up
 #       (braziers' coal, the chandelier's candles); water puts it out
+#   mech <name> <kind> <parts> <px> <py> <pz> <axis> <lo> <hi> <start> <driver> <ratio_pm>
+#       (hazards, slice 4) a mechanism: the blocks of its parts (names,
+#       split by commas) moved together by a pose the server keeps
+#       (game/src/mech.rs). kind: turn (a turning about the axis through
+#       the pivot, mrad, without end: the wheel, the gears, the windlass's
+#       drum), slide (raised or lowered, mm: the lift, the portcullis, the
+#       sluice gate, the murder hole's weight), hinge (a turning between lo
+#       and hi, mrad: doors, the trap, levers; a hinge past half way from
+#       lo is open, and no longer in the way), swing (a pendulum hung from
+#       the pivot; hi its most swing, mrad). lo..hi: the poses it may take
+#       (0: as built); start: its pose at the start. driver: `-` (its own),
+#       `water` (it turns while the race runs), or a mechanism whose pose
+#       turns it (turn: × ratio_pm / 1000) or which it moves with (slide:
+#       only while that one turns)
+#   use <thing> <action> <target>
+#       (hazards, slice 4) what E does at a thing (a mechanism, or a part
+#       by name): sluice (shuts or opens the sluice), lift (sends the lift
+#       up or down), drop (trips the portcullis's pawl), wind (winds the
+#       portcullis up or lets it down), door (opens or shuts it), push
+#       (sets a hung thing swinging)
+#   hold <mechanism> <part>
+#       (hazards, slice 4) a part that holds a mechanism up: when any block
+#       of it goes (cut through, burnt) the mechanism falls
+#   plate <part> <targets>
+#       (hazards, slice 4) a pressure plate: a body's weight on it trips
+#       the mechanisms named (a hinge opens, a slide falls)
 #
 # (Hazards, slice 1) Two materials are known by name: feet on `ice` hold
 # by `move.ICE_GRIP` (Move's grip); a body falling onto `spikes` blocks is
@@ -95,7 +121,7 @@
 # the cleat holds it and the whole of it hangs over the drop. Its run down
 # to the cleat is one block, so a cut there takes the run whole and leaves
 # no stub under the rest for it to fall onto.
-plan 5
+plan 6
 field -32000 -6000 -32000 32000 16000 32000
 
 material grass  earth  grass  84 118 56    18 1300
@@ -379,8 +405,9 @@ box uc-sconce iron -100 -1000 3200 100 -850 3350 200 150 150 0 0
 # ---- the gatehouse, its causeway and its ditch (the south approach) ----
 # A stone gatehouse before the keep's south breach (x −10 .. −4, z −15 ..
 # −10), its passage x −8 .. −6 under a slab at 3 m (the roof 3.4 m up),
-# with a murder hole over the passage (z −12.6 .. −12) and a weight by
-# it; an iron portcullis at the passage's outer end held up by a chain on
+# with a murder hole over the passage (z −12.6 .. −12) and a weight on
+# a trap over it (slice 4: the plate in the passage opens the trap); an
+# iron portcullis at the passage's outer end held up by a chain on
 # a windlass (fixed up until slice 4), a pressure plate in the passage. A
 # ladder up its east side to the roof. Before it a ditch 1.9 m deep,
 # spiked, crossed by a stone causeway.
@@ -404,7 +431,7 @@ box portcullis-chain iron -7020 4460 -14320 -6980 4800 -14280 40 340 40 0 0
 box windlass-post-w timber -8300 3400 -14400 -8100 5000 -14200 200 400 200 0 0
 box windlass-post-e timber -5900 3400 -14400 -5700 5000 -14200 200 400 200 0 0
 box windlass-drum timber -8100 4800 -14400 -5900 5000 -14200 1100 200 200 0 0
-box murder-weight rock -7400 3400 -11900 -6600 3900 -11300 800 500 600 0 0
+box murder-weight rock -7400 3400 -12600 -6600 3900 -12000 800 500 600 0 0
 stair gate-ladder plank -4000 -100 -14100 -3000 -10600 pz 14 250 60 1000 60 250 0
 box gate-banner cloth -5600 1200 -15020 -4600 3200 -15000 1000 500 20 0 0
 # the causeway and the ditch's spikes (iron points on timber beds)
@@ -701,3 +728,58 @@ lit chandelier-candle-1
 lit chandelier-candle-2
 lit chandelier-candle-3
 lit chandelier-candle-4
+
+# ---- (hazards, slice 4) the mechanisms ----
+# Doors in the openings (open at the start: swung out of the way), the
+# trap under the murder hole's weight, the windlass's pawl and the rope
+# that holds it in, and levers: the portcullis's on the gatehouse roof,
+# the mill's by the lift (the sluice's stands on the bank already).
+box door-mill timber -21000 0 14050 -19600 2400 14250 700 600 200 0 0
+box door-tower-s timber 16000 0 8200 17400 2400 8400 700 600 200 0 0
+box door-tower-w timber 10200 0 14000 10400 2400 15400 200 600 700 0 0
+box murder-trap plank -8000 3340 -12600 -6000 3400 -12000 1000 60 600 0 0
+box windlass-pawl timber -6100 4900 -14200 -5900 5100 -14100 200 200 100 0 0
+box pawl-rope rope -6020 3400 -14140 -5980 4900 -14100 40 1500 40 0 0
+box portcullis-lever timber -5550 3400 -13850 -5450 4500 -13750 100 550 100 0 0
+box mill-lever timber -17000 0 18750 -16900 1100 18850 100 550 100 0 0
+# The mill: the wheel turns while the race runs, the great gear with it on
+# its shaft, the pinion against it the other way and faster; the lift goes
+# up or down by the mill's lever (or a pull on its rope) while the wheel
+# turns.
+mech mill-wheel turn mill-wheel,mill-wheel-spoke,mill-wheel-paddle,mill-shaft -20000 1400 21600 z 0 0 0 water 1000
+mech mill-gear turn mill-gear -20000 1400 19800 z 0 0 0 mill-wheel 1000
+mech mill-pinion turn mill-pinion,mill-pinion-shaft -18200 1400 19800 z 0 0 0 mill-wheel -2400
+mech mill-lift slide mill-lift 0 0 0 y 0 5900 0 mill-wheel 0
+# the sluice's gate, down when the sluice is shut
+mech sluice-gate slide sluice-gate 0 0 0 y -2300 0 0 - 0
+# the gatehouse: the portcullis on its chain, the windlass's drum turning
+# with it (100 mm across: 10 mrad a mm), the murder hole's weight and trap
+mech portcullis slide portcullis-bars,portcullis-band1,portcullis-band2,portcullis-band3 0 0 0 y -2200 0 0 - 0
+mech windlass turn windlass-drum -7000 4900 -14300 x 0 0 0 portcullis 10000
+mech murder-weight slide murder-weight 0 0 0 y -3400 0 0 - 0
+mech murder-trap hinge murder-trap -7000 3370 -12600 x 0 1571 0 - 0
+# doors, open at the start
+mech door-mill hinge door-mill -21000 0 14150 y 0 1571 1571 - 0
+mech door-tower-s hinge door-tower-s 16000 0 8300 y 0 -1571 -1571 - 0
+mech door-tower-w hinge door-tower-w 10300 0 14000 y 0 1571 1571 - 0
+# levers: a post tilting on its foot
+mech sluice-lever hinge sluice-lever -25550 0 20250 z 0 600 0 - 0
+mech mill-lever hinge mill-lever -16950 0 18800 z 0 600 0 - 0
+mech portcullis-lever hinge portcullis-lever -5500 3400 -13800 z 0 600 0 - 0
+# hung things: each swings on its rope or chain from its beam
+mech chandelier swing chandelier-ring-s,chandelier-ring-n,chandelier-ring-w,chandelier-ring-e,chandelier-cross-x,chandelier-cross-z,chandelier-cross-z2,chandelier-candle-1,chandelier-candle-2,chandelier-candle-3,chandelier-candle-4,chandelier-rope 15000 12000 13000 y 0 800 0 - 0
+mech cage swing cage-floor,cage-bars,cage-top,cage-rope -17500 8000 23000 y 0 800 0 - 0
+mech counterweight swing counterweight,counterweight-chain 15900 12000 12000 y 0 600 0 - 0
+use sluice-lever sluice sluice-gate
+use mill-lever lift mill-lift
+use mill-lift-rope lift mill-lift
+use portcullis-lever drop portcullis
+use windlass wind portcullis
+use door-mill door door-mill
+use door-tower-s door door-tower-s
+use door-tower-w door door-tower-w
+use chandelier push chandelier
+use cage push cage
+use counterweight push counterweight
+hold portcullis pawl-rope
+plate gate-plate murder-trap,murder-weight

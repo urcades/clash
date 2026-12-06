@@ -117,34 +117,43 @@ pub fn shut(r: &ArenaRead<'_>) -> fold3::Result<bool> {
 
 /// The mill's sluice shut (or opened) at `now_ms`: each basin moves from
 /// where it is toward its level for that (its `fill` line's shut, its
-/// plan level open). One transaction.
+/// plan level open). One transaction ([`sluice_in`]).
 pub fn set_sluice(db: &Db<Arena>, to_shut: bool, now_ms: u64) -> Result<(), String> {
-    db.write(|tx| {
-        let r = tx.read();
-        let b = crate::place::get();
-        let k = Knobs::read(&r)?;
-        for (i, basin) in b.plan.basins.iter().enumerate() {
-            let key = i as u32;
-            let row = r.water.get(&key)?;
-            let at = level_now(basin, row, now_ms, k.fill_mm_s);
-            let toward = if to_shut { basin.shut } else { basin.level };
-            if at == basin.level && toward == basin.level {
-                if row.is_some() {
-                    tx.water.remove(&key)?;
-                }
-            } else {
-                tx.water.upsert(key, WaterRow { from_mm: at, toward_mm: toward, at_ms: now_ms })?;
+    db.write(|tx| sluice_in(tx, to_shut, now_ms)).map_err(|e| format!("could not move the sluice: {e}"))
+}
+
+/// [`set_sluice`] in `tx`; (hazards, slice 4) the mill follows in the same
+/// transaction (`mech::sluice_moved`: the wheel, the lift, the gate, the
+/// lever).
+pub fn sluice_in(tx: &mut ArenaWrite<'_>, to_shut: bool, now_ms: u64) -> fold3::Result<()> {
+    let r = tx.read();
+    let b = crate::place::get();
+    let k = Knobs::read(&r)?;
+    let mut rows = Vec::new();
+    for (i, basin) in b.plan.basins.iter().enumerate() {
+        let key = i as u32;
+        let row = r.water.get(&key)?;
+        let at = level_now(basin, row, now_ms, k.fill_mm_s);
+        let toward = if to_shut { basin.shut } else { basin.level };
+        rows.push((key, row.is_some(), at, toward, basin.level));
+    }
+    let had = r.sluice.get(&MILL)?.is_some();
+    drop(r);
+    for (key, had_row, at, toward, level) in rows {
+        if at == level && toward == level {
+            if had_row {
+                tx.water.remove(&key)?;
             }
-        }
-        if to_shut {
-            tx.sluice.upsert(MILL, true)
-        } else if r.sluice.get(&MILL)?.is_some() {
-            tx.sluice.remove(&MILL).map(|_| ())
         } else {
-            Ok(())
+            tx.water.upsert(key, WaterRow { from_mm: at, toward_mm: toward, at_ms: now_ms })?;
         }
-    })
-    .map_err(|e| format!("could not move the sluice: {e}"))
+    }
+    if to_shut {
+        tx.sluice.upsert(MILL, true)?;
+    } else if had {
+        tx.sluice.remove(&MILL)?;
+    }
+    crate::mech::sluice_moved(tx, to_shut, now_ms)
 }
 
 /// The `water` frame at `now_ms`: `sluice <0|1>`, then one line per basin

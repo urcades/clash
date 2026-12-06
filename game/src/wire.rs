@@ -1039,6 +1039,14 @@ pub enum ClientMsg {
     /// Hazards, slice 3, a test aid (the ` menu): the block named set
     /// alight (`fire::kindle`).
     Kindle(u32),
+    /// Hazards, slice 4: a body does what E does at the plan's `use` thing
+    /// named by its number (`mech::use_thing`).
+    Use(BodyId, u16),
+    /// Hazards, slice 4: a body stands on a pressure plate (feet, mm):
+    /// `mech::plate`.
+    Plate(BodyId, [i32; 3]),
+    /// Hazards, slice 4: a body caught by a moving part (`mech::caught`).
+    Caught(Box<crate::mech::Caught>),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1411,6 +1419,25 @@ fn parse_crush(line: &str) -> Result<ClientMsg, String> {
     Ok(ClientMsg::Crush(Box::new(crate::matter::Crush { body, block, pose })))
 }
 
+/// (Hazards, slice 4) `caught <body> <mech> <block> <what> <pose>`: a body
+/// caught by a moving part (`mech::Caught`).
+fn parse_caught(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(6 + crate::pose::POSE_INTS).collect();
+    if words.len() != 5 + crate::pose::POSE_INTS {
+        return Err(format!("a caught line is `caught <body> <mech> <block> <what> <pose>`, {} words", 5 + crate::pose::POSE_INTS));
+    }
+    let body = fighter(words[1])?;
+    let mech: u16 = words[2].parse().map_err(|_| format!("{:?} is not a mechanism", clip(words[2])))?;
+    let block: u32 = words[3].parse().map_err(|_| format!("{:?} is not a block", clip(words[3])))?;
+    let what: u8 = words[4].parse().ok().filter(|w| *w <= 2).ok_or("a caught line's what is 0, 1 or 2")?;
+    let ints = words[5..]
+        .iter()
+        .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pose = crate::pose::parse_pose(&ints)?;
+    Ok(ClientMsg::Caught(Box::new(crate::mech::Caught { body, mech, block, what, pose })))
+}
+
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
 /// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
 /// they are usable is `bodies::set_stance`'s to say.
@@ -1729,6 +1756,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Light(fighter(body)?, hand))
         }
         ["kindle", block] => Ok(ClientMsg::Kindle(block.parse().map_err(|_| "a kindle line is `kindle <block>`")?)),
+        // (hazards, slice 4) `use <body> <thing>`; `plate <body> <x> <y>
+        // <z>`; `caught <body> <mech> <block> <what> <pose>`
+        ["use", body, thing] => Ok(ClientMsg::Use(fighter(body)?, thing.parse().map_err(|_| "a use line is `use <body> <thing>`")?)),
+        ["plate", body, x, y, z] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a plate line is `plate <body> <x> <y> <z>` (mm)".to_string());
+            Ok(ClientMsg::Plate(fighter(body)?, [n(x)?, n(y)?, n(z)?]))
+        }
+        ["caught", ..] => parse_caught(line),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
         ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(

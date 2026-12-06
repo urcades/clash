@@ -767,6 +767,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.sluice.clear()?;
         // (hazards, slice 3: nothing burning, no smoke)
         crate::fire::clear(tx)?;
+        // (hazards, slice 4: every mechanism at its start)
+        crate::mech::clear(tx)?;
         tx.stance.clear()?;
         tx.clashes.clear()?;
         tx.guards.clear()?;

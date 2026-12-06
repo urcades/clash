@@ -20,6 +20,7 @@ pub mod guard;
 pub mod items;
 pub mod live;
 pub mod matter;
+pub mod mech;
 pub mod lodged;
 pub mod page;
 pub mod organs;
