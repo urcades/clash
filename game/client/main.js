@@ -431,37 +431,59 @@
   // stance is kept by the server), and whether this connection's `stance`
   // frame has come (until then a sword never placed waits for it).
   const cloneState = Clone.create();
-  // (the arena, slice 1) how fast the clone falls (m/s, down): it walked
-  // off an edge, or stands over nothing
-  let cloneFall = 0;
-  // The clone's step held by the place, by the player's rules (Move's): it
-  // goes where its hull fits lifted by a step (up a stair, a ramp, the
-  // ground's unevenness), sliding along what stops it (one axis at a time),
-  // and stands on the highest top under its hull, falling to it under
-  // gravity when that is below it. Its mind does not know the place yet
-  // (slice 3): it may walk into a wall and stay there. `from`: where it
-  // stood before this frame's step.
-  function placeClone(from, dt) {
-    const b = Place.current(), p = cloneState.pos, H = Move.C.HEIGHT, up = Move.C.STEP;
-    const fits = (x, z, y) => !Place.hits(b, [x, y + up, z], H - up, HULL);
-    if (!fits(from[0], from[2], from[1])) {
-      // (already in something, a stance kept from before: it walks out as it likes)
-    } else if (!fits(p[0], p[2], from[1])) {
-      if (fits(p[0], from[2], from[1])) p[2] = from[2];
-      else if (fits(from[0], p[2], from[1])) p[0] = from[0];
-      else { p[0] = from[0]; p[2] = from[2]; }
+  // (the arena, slice 1) the clone's step held by the place, by the
+  // player's rules (Move's): it goes where its hull fits lifted by a step
+  // (up a stair, a ramp, the ground's unevenness), sliding along what stops
+  // it (one axis at a time), and stands on the highest top under its hull,
+  // falling to it under gravity when that is below it. (slice 3) It jumps
+  // when its way says so (Move's jump), and the step is Nav's (stepBody),
+  // the duel simulator's too. `from`: where it stood before this frame's
+  // step. `cloneFeet.air`: in the air (jumping or falling).
+  const cloneFeet = { pos: cloneState.pos, vy: 0, air: false };
+  const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
+  function placeClone(from, dt, jump) {
+    cloneFeet.pos = cloneState.pos;
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, navOpts());
+  }
+  // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
+  // a frame once the place is known (navGrow), so no frame stalls; its way
+  // (cloneRouter); its high ground with a bow and its cover from yours,
+  // looked for at most each SPOT_MS (cloneSpot)
+  let nav = null, cloneRouter = Nav.router(), cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
+  const NAV_MS = 3, SPOT_MS = 1000;
+  Place.listen((b) => { nav = Nav.create(b, navOpts()); cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null }; });
+  function cloneGoal(decision, now) {
+    const nk = Nav.knobs(tuningValues);
+    if (!nk.on) return null;
+    const b = Place.current(), me = cloneState.pos, you = player.p, g = decision.goal;
+    const caps = cloneRec.caps ? cloneRec.caps.caps : null;
+    const legs = caps === null ? 2 : ((caps >> 2) & 1) + ((caps >> 3) & 1);
+    const blood = (id) => (bloodOf.get(id) ? bloodOf.get(id).pm : 1000);
+    const maxDrop = Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(CLONE), yours: blood(PLAYER) }, nk);
+    // (the bow: the high ground; against your bow: cover, then the next)
+    const dist = Math.hypot(you[0] - me[0], you[2] - me[2]);
+    const bowMine = !!(arms && holds && Bow.held(holds, arms, CLONE)), bowYours = !!(arms && holds && Bow.held(holds, arms, PLAYER));
+    const kind = decision.mode === "regear" || decision.mode === "flee" ? null : bowMine && dist > 5 ? "high" : bowYours && !bowMine && dist > 6 ? "cover" : null;
+    if (kind !== cloneSpot.kind) cloneSpot = { at: -Infinity, spot: null, kind, since: null };
+    let goal = [g[0], Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1]) ?? me[1]), g[1]];
+    let face;
+    if (kind && nav && nav.done) {
+      const s = cloneSpot, at = s.spot && Math.hypot(s.spot.x - me[0], s.spot.z - me[2]) < 0.6 && Math.abs(s.spot.y - me[1]) < 0.4;
+      if (at && s.since === null) s.since = now;
+      const done = kind === "cover" && at && now - s.since >= nk.coverMs;
+      if ((!s.spot && now - s.at >= SPOT_MS) || done) {
+        s.at = now; s.since = null;
+        s.spot = kind === "high" ? Nav.highGround(nav, me, you, { maxDrop }, nk) : Nav.nextCover(nav, me, you, { maxDrop });
+      }
+      if (s.spot) {
+        goal = [s.spot.x, s.spot.y, s.spot.z];
+        face = Math.atan2(me[0] - you[0], me[2] - you[2]);
+      }
     }
-    // the highest top under its hull, no higher than a step above it
-    let ground = null;
-    for (const [dx, dz] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const g = Place.groundAt(b, p[0] + dx * (HULL - 0.01), p[2] + dz * (HULL - 0.01), from[1] + up);
-      if (g !== null && (ground === null || g > ground)) ground = g;
-    }
-    if (ground === null) ground = from[1];
-    if (ground >= from[1] - 1e-6) { p[1] = ground; cloneFall = 0; return; }
-    cloneFall += Move.C.sv_gravity * dt;
-    p[1] = Math.max(ground, from[1] - cloneFall * dt);
-    if (p[1] <= ground + 1e-6) cloneFall = 0;
+    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop }, now);
+    // (going its way round, well off you: it faces where it goes)
+    if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
+    return face === undefined ? r : { ...r, face };
   }
   // (the arena, slice 2) falls: one tracker for each body, by the same
   // rule (Fall); a landing that came down more than a step goes to the
@@ -3617,7 +3639,7 @@
       const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && !(cloneFall > 0), !!cloneState.dash, hasFootOf(cloneRec));
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && !cloneFeet.air, !!cloneState.dash, hasFootOf(cloneRec));
       smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
       // lying: where it lies on the floor, as it slides or rolls
       const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < p[1] + 0.4);
@@ -3876,6 +3898,8 @@
       grips: (w) => (arms ? Weapons.grips(arms, w, CLONE) : [1]),
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!fc.swing, pending: !!cloneTake || now - kitLineAt < KIT_LINE_MS, regearMs,
+      // (the arena, slice 3: in the arena a new clone walks in to its rack first)
+      walkIn: Place.current() !== Place.flat(),
       // (the bow, slice 4)
       bowHeld: !!(arms && Bow.held(holds, arms, CLONE)), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
     };
@@ -5131,7 +5155,7 @@
     gripNote = null;
     gripPending = null;
     Clone.reset(cloneState); // and the clone stands at home (its stance forgotten)
-    cloneFall = 0;
+    cloneFeet.vy = 0; cloneFeet.air = false; cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
     playerFallState = Fall.create(); // (the arena, slice 2: no fall carried over)
     cloneFallState = Fall.create();
     toStart(); // (the arena, slice 1: and the player at its own start)
@@ -5209,6 +5233,7 @@
   // state keeps the gait's phase and the planted feet from it)
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
   function frame(now) {
+    if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     blowsDue(performance.now()); // (blows heard once what they did has come)
@@ -6021,10 +6046,16 @@
         // Overhead's over_turn; within its own swing at its old rate, so a
         // slash is not swept wider by a spin: clone fix 3)
         // (T's dash order, either mode: R4, R5)
-        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: decision.goal, face: decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
-        placeClone(cloneFrom, dt);
+        // (the arena, slice 3: its goal by its way over the place, Nav.route:
+        // straight when it can walk there on one level, else the next
+        // waypoint, a jump at its edge; never down more than its legs take,
+        // unless it flees or you are below and it is losing; with a bow the
+        // high ground, against yours from cover to cover: cloneGoal)
+        const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        placeClone(cloneFrom, dt, routed && routed.jump);
         // (the arena, slice 2: its landing by the player's rule: landed)
-        landed(CLONE, cloneFallState, cloneState.pos, !(cloneFall > 0), !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
+        landed(CLONE, cloneFallState, cloneState.pos, !cloneFeet.air, !!cloneGuard.push, cloneStands, () => Clone.target(cloneState, cloneAngles, cloneRoot).pose);
         cloneDashOrder = undefined;
         cloneRan = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
         // its test dashes paid for as the player's (at its burden's cost; a

@@ -269,7 +269,7 @@ window.Ward = (() => {
           r.committed = true;
           r.answered = "parry";
         } else if (p.act === "strike") {
-          const a = d.attack && d.attack.kind === "light" ? d.attack : { kind: "light", holdMs: 0, height: num(you.chest, me.pos[1] + 1.3), hand: me.hand === "left" ? "left" : "right" };
+          const a = d.attack && d.attack.kind === "light" ? d.attack : { kind: "light", holdMs: 0, height: num(you.chest, me.pos[1] + 1.3) - me.pos[1], hand: me.hand === "left" ? "left" : "right" };
           out = { ...out, attack: a };
           say = `read a ${word(s)}, striking first`;
         } else if (p.act === "late") say = `read a ${lv} ${word(s)}, too late`;
