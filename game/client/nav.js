@@ -41,7 +41,7 @@
 //     (0..2) of 2, less SAFE_PAD.
 window.Nav = (() => {
   const CELL = 0.5; // m: the map's grid
-  const LEVELS = 4; // places one above another in a column, at most
+  const LEVELS = 6; // places one above another in a column, at most (hazards: the tower's five floors)
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   const JUMP_COST = 1.5; // m of way a jump up counts as, more than its length
   const DROP_COST = 0.5; // m of way a drop counts as, and as much again per metre down

@@ -38,8 +38,20 @@
 #       `steps` equal steps over the footprint, climbing along dir (px, nx,
 #       pz, nz); step i's top at y0 + rise × (i + 1), solid down to y0
 #       (thick 0) or a tread `thick` deep; each step tiled as a box
+#       cut 2 (hazards): as 1, and its underside is drawn (a cellar's ceiling)
+#   grid <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <px> <pz> <bx> <by> <bz>
+#       (hazards) separate blocks bx × (y0..y1 tiled by by) × bz, one every
+#       px along x and pz along z from the low corner, cut at the box's
+#       edges: stakes, a grate's bars
 #   anchor <name> <x> <y> <z> <yaw_mrad>
-#       a named place: the starts, the racks' wall, the stands' wall
+#       a named place: the starts, the racks' wall, the stands' wall; (hazards)
+#       braziers, torches, oil pots, levers and the like, for later slices
+#   basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>
+#       (hazards) a body of water: its footprint, its bottom, the level it
+#       rests at and the highest it fills (dry until slice 2: data only)
+#   flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>
+#       (hazards) a stretch of the stream's course: the way it runs
+#       (thousandths, x and z) and how fast (data for slice 2)
 #   matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>
 #       (slices 4-5) how a material's blocks take what meets them: the
 #       force (whole units, as a clash's blow) that takes a block one level
@@ -52,8 +64,16 @@
 #       skids or stops; a point sticks as fast as it ever did). A material
 #       with no matter line meets as the old room's walls did. The ground's
 #       columns never go.
-plan 2
-field -32000 -1500 -32000 32000 12000 32000
+#
+# (Hazards, slice 1) Two materials are known by name: feet on `ice` hold
+# by `move.ICE_GRIP` (Move's grip); a body falling onto `spikes` blocks is
+# struck by their points (game/src/fall.rs). Water and oil are rows for the
+# later slices (no block of them is built). Ropes are blocks: what a rope
+# alone holds falls when it is cut (slice 5's pieces). A rope run over a
+# beam to a cleat keeps a hair (1 mm) off the beam and off any floor, so
+# the cleat holds it and the whole of it hangs over the drop.
+plan 3
+field -32000 -6000 -32000 32000 16000 32000
 
 material grass  earth  grass  84 118 56    18 1300
 material earth  earth  earth  116 92 62    14 1600
@@ -63,6 +83,14 @@ material ashlar stone  ashlar 152 144 130  9  2500
 material rock   stone  rock   110 106 100  14 2700
 material timber timber grain  102 72 46    12 600
 material plank  timber grain  138 102 64   14 600
+material ice    stone  ice    196 222 232  6  917
+material iron   stone  iron   70 68 66     10 7800
+material rope   timber rope   150 126 86   10 500
+material cloth  timber cloth  128 34 30    12 300
+material coal   stone  coal   38 34 32     20 1350
+material spikes stone  iron   92 84 78     12 7800
+material water  earth  water  52 86 104    0  1000
+material oil    earth  water  92 74 28     0  900
 
 matter grass  0    0    0    100  0 3500
 matter earth  0    0    0    100  0 3500
@@ -72,12 +100,34 @@ matter ashlar 2500 260  2500 1000 4 0
 matter rock   3000 300  3000 1000 3 0
 matter timber 90   140  120  250  4 5000
 matter plank  80   120  100  250  4 4000
+matter ice    400  150  300  300  4 0
+matter iron   0    0    0    1200 0 0
+matter rope   25   0    0    20   4 0
+matter cloth  20   0    40   20   4 0
+matter coal   0    200  0    500  4 0
+matter spikes 0    0    0    1200 0 0
 
-ground 250 -1500 4000 150 7 grass earth 3000 280
+ground 250 -6000 4000 150 7 grass earth 3000 280
 # the keep stands on level ground, its floor flags 100 mm deep on it
 flat -10000 -10000 10000 10000 -100 4000
+# (hazards) level ground for the stream, the mill, the tower and the gate
+flat -32000 19000 32000 26000 -100 2000
+flat -31000 5000 -9000 11000 -100 2000
+flat -31000 5000 -25000 21000 -100 2000
+flat -26000 11000 -14000 21000 -100 2000
+flat 8000 6000 22000 20000 -100 2000
+flat -17000 -23000 2000 -10000 -100 3000
 # a hollow below the upper floor's outer face: the 4 m drop
 dip 10000 -6000 13000 1000 1000 2000
+# (hazards) the stream's channels, 1.2 m deep, sharp-sided: the race
+# along the north (z 21 .. 24) from the west wall to the east, and the
+# bypass from it at x −29, south and then east to the keep's west wall
+dip -32000 21000 32000 24000 1200 1
+dip -29000 9000 -27000 21000 1200 1
+dip -29000 7000 -10000 9000 1200 1
+# the gatehouse's ditch, 1.9 m deep, either side of the causeway
+dip -14000 -21000 -8500 -16000 1900 1
+dip -5500 -21000 -1000 -16000 1900 1
 
 # ---- the field's walls, 6 m: nothing thrown leaves ----
 box wall-s ashlar -33000 -600 -33000 33000 6000 -32000 1000 500 1000 1 0
@@ -86,8 +136,16 @@ box wall-w ashlar -33000 -600 -32000 -32000 6000 32000 1000 500 1000 1 0
 box wall-e ashlar 32000 -600 -32000 33000 6000 32000 1000 500 1000 1 0
 
 # ---- the keep: 20 × 20 m at the middle ----
-# its ground floor: flags on the level ground
-box floor flag -9400 -100 -9400 9400 0 9400 500 100 500 2 1
+# its ground floor: flags on the level ground; (hazards) open over the
+# undercroft's stair (x −6.8 .. −2.4, z 3.2 .. 4.8) and broken under the
+# platform's east end (x 1.4 .. 3, z 5.6 .. 7)
+box floor flag -9400 -100 -9400 9400 0 3200 500 100 500 2 1
+box floor-m1 flag -9400 -100 3200 -6800 0 4800 500 100 500 2 1
+box floor-m2 flag -2400 -100 3200 9400 0 4800 500 100 500 2 1
+box floor-n1 flag -9400 -100 4800 1400 0 9400 500 100 500 2 1
+box floor-n2 flag 1400 -100 4800 3000 0 5600 500 100 500 2 1
+box floor-n3 flag 1400 -100 7000 3000 0 9400 500 100 500 2 1
+box floor-n4 flag 3000 -100 4800 9400 0 9400 500 100 500 2 1
 
 # its outer walls, cobble, 600 deep, broken: 2 to 4 m, with gaps.
 # The south wall (the player's side): the player's rack on its inner face
@@ -130,7 +188,9 @@ stair upper-stair ashlar 500 0 -6500 5000 -5000 px 15 200 0 300 200 1500 0
 
 # The raised platform, 1 m up, at the north side: jumped onto, or the ramp
 # from the west.
-box platform ashlar -3000 0 5200 3000 1000 7400 1000 500 1100 1 0
+box platform ashlar -3000 0 5200 1400 1000 7400 1000 500 1100 1 0
+box platform-s ashlar 1400 0 5200 3000 1000 5600 1000 500 400 1 0
+box platform-n ashlar 1400 0 7000 3000 1000 7400 1000 500 400 1 0
 stair platform-ramp ashlar -7000 0 5600 -3000 7000 px 20 50 0 200 1000 1400 0
 
 # The timber gallery, 3 m up on posts along the west wall: a deck of
@@ -195,6 +255,356 @@ box column-stump ashlar -16200 -600 15500 -15200 1400 16500 1000 500 1000 1 1
 box column-drums ashlar -15000 0 15600 -9600 800 16400 900 800 800 0 0
 box column-capital ashlar -9400 0 15400 -8200 600 16600 1200 600 1200 0 0
 
+# ==== (hazards, slice 1) the place grown ====
+
+# ---- the stream: dry until slice 2 ----
+# It comes in at the west wall through a grated culvert (z 21 .. 24), runs
+# east as the mill race past the mill's wheel, and leaves by a grated
+# culvert in the east wall. At x −29 the bypass leaves it southward behind
+# a weir (its bed as deep; the levels are slice 2's), turns east along
+# z 7 .. 9 and goes under the keep's west wall by a shaft and a culvert
+# into the undercroft's channel; the undercroft drains through a grate in
+# its east wall. Crossed by the fords (stone steps both banks, x −2 .. 2
+# and x 22 .. 24), the mill's footbridge (x −15.5 .. −14.5) and the
+# bypass's plank bridge (x −20.5 .. −19.5), or waded.
+box culvert-w-back ashlar -33000 -1500 20600 -32000 -600 24400 1000 500 1000 0 0
+grid culvert-w-grate iron -32000 -1300 21000 -31960 300 24000 1000 150 40 400 40
+box culvert-e-back ashlar 32000 -1500 20600 33000 -600 24400 1000 500 1000 0 0
+grid culvert-e-grate iron 31960 -1300 21000 32000 300 24000 1000 150 40 400 40
+stair ford-s ashlar -2000 -1500 21000 2000 22250 nz 5 280 0 1000 280 250 1
+stair ford-n ashlar -2000 -1500 22750 2000 24000 pz 5 280 0 1000 280 250 1
+stair ford-e-s ashlar 22000 -1500 21000 24000 22250 nz 5 280 0 1000 280 250 1
+stair ford-e-n ashlar 22000 -1500 22750 24000 24000 pz 5 280 0 1000 280 250 1
+# the mill's footbridge over the race
+box mill-bridge-abut-s ashlar -15600 -600 20400 -14400 100 21000 600 350 600 0 1
+box mill-bridge-abut-n ashlar -15600 -600 24000 -14400 100 24600 600 350 600 0 1
+box mill-bridge-beam1 timber -15500 -140 21000 -15300 100 24000 200 240 500 0 0
+box mill-bridge-beam2 timber -14700 -140 21000 -14500 100 24000 200 240 500 0 0
+box mill-bridge-deck plank -15500 100 20400 -14500 160 24600 1000 60 250 0 0
+# the plank bridge over the bypass
+box bypass-bridge-abut-s ashlar -20600 -600 6400 -19400 100 7000 600 350 600 0 1
+box bypass-bridge-abut-n ashlar -20600 -600 9000 -19400 100 9600 600 350 600 0 1
+box bypass-bridge-beam1 timber -20500 -140 7000 -20300 100 9000 200 240 500 0 0
+box bypass-bridge-beam2 timber -19700 -140 7000 -19500 100 9000 200 240 500 0 0
+box bypass-bridge-deck plank -20500 100 6400 -19500 160 9600 1000 60 250 0 0
+# the sluice at the race's head (x −26.6): a timber gate in a frame,
+# raised (still until slice 4; its lever on the south bank)
+box sluice-post-s timber -26700 -1300 20600 -26300 2500 21000 400 300 400 0 1
+box sluice-post-n timber -26700 -1300 24000 -26300 2500 24400 400 300 400 0 1
+box sluice-beam timber -26700 2500 20600 -26300 2800 24400 400 300 1000 0 0
+box sluice-gate timber -26600 1000 21000 -26400 2500 24000 200 500 1000 0 0
+box sluice-lever timber -25600 0 20200 -25500 1100 20300 100 550 100 0 0
+# the bypass's culvert under the keep's west wall: a grate at the end of
+# its channel, a shaft down, a culvert into the undercroft's channel
+grid culvert-k-grate iron -10540 -1300 7000 -10500 300 9000 1000 150 40 400 40
+box culvert-k-s1 ashlar -10400 -4400 6400 -10000 -100 7000 400 500 600 0 1
+box culvert-k-s2 ashlar -10000 -4400 6400 -9000 -600 7000 1000 500 600 0 1
+box culvert-k-n1 ashlar -10400 -4400 9000 -10000 -100 9600 400 500 600 0 1
+box culvert-k-n2 ashlar -10000 -4400 9000 -9000 -600 9600 1000 500 600 0 1
+box culvert-k-bed ashlar -10400 -4400 7000 -8400 -4000 9000 1000 400 1000 0 1
+box culvert-k-roof ashlar -10000 -2900 7000 -8400 -600 9000 800 500 1000 0 1
+
+# ---- the undercroft: cellars under the keep's north side ----
+# Its floor at −2.8 m, its vault under the keep's floor (−0.4 m); reached
+# by a stone stair from the keep's floor (down westward, x −2.4 .. −6.6)
+# and through the broken floor under the platform's east end. The stream
+# runs through it in a channel along its north wall (z 7 .. 9, bed −4 m);
+# the cistern (x 4.4 .. 8.4, z 3.2 .. 6.6, 2.5 m deep) fills from it over
+# a sill; ice lies on the cistern's still south end; a spiked pit in its
+# west corner (x −8.4 .. −6.6, z 5 .. 7).
+box uc-wall-s ashlar -9000 -5400 2600 9000 -100 3200 1000 600 600 1 1
+box uc-wall-n ashlar -9000 -5400 9000 9000 -100 9600 1000 600 600 1 1
+box uc-wall-w ashlar -9000 -5400 3200 -8400 -100 7000 600 600 1000 1 1
+box uc-wall-e ashlar 8400 -5400 3200 9000 -100 7000 600 600 1000 1 1
+box uc-wall-e2 ashlar 8400 -2900 7000 9000 -100 9000 600 600 1000 1 1
+grid uc-grate-e iron 8400 -4000 7000 8440 -2900 9000 1000 150 40 550 40
+box uc-culvert-e-back ashlar 9000 -4400 7000 9600 -2900 9000 600 500 1000 0 1
+box uc-culvert-e-bed ashlar 8400 -4400 7000 9000 -4000 9000 600 400 1000 0 1
+box uc-vault ashlar -8400 -400 3200 -6800 -100 9000 1000 300 1000 0 2
+box uc-vault-m ashlar -6800 -400 4800 -2400 -100 9000 1000 300 1000 0 2
+box uc-vault-e ashlar -2400 -400 3200 1400 -100 9000 1000 300 1000 0 2
+box uc-vault-h1 ashlar 1400 -400 3200 3000 -100 5600 1000 300 1000 0 2
+box uc-vault-h2 ashlar 1400 -400 7000 3000 -100 9000 1000 300 1000 0 2
+box uc-vault-f ashlar 3000 -400 3200 8400 -100 9000 1000 300 1000 0 2
+box uc-floor-1 ashlar -8400 -4400 3200 4000 -2800 5000 1000 800 1000 0 1
+box uc-floor-2 ashlar -6600 -4400 5000 4000 -2800 7000 1000 800 1000 0 1
+box uc-channel-bed ashlar -8400 -4400 7000 8400 -4000 9000 1000 400 1000 0 1
+stair uc-stair ashlar -6600 -2800 3400 -2400 4600 px 14 200 0 300 200 1200 0
+# the cistern: its bed, its west wall up to the floor, its sill to the channel
+box uc-cistern-bed ashlar 4400 -5400 3200 8400 -5300 6600 1000 100 1000 0 1
+box uc-cistern-w ashlar 4000 -5400 3200 4400 -2800 7000 400 600 1000 1 1
+box uc-cistern-sill ashlar 4400 -5400 6600 8400 -4000 7000 1000 700 400 1 1
+box uc-ice ice 4400 -2950 3200 8400 -2850 4600 1000 100 700 0 0
+# the spiked pit: its bed 1.5 m under the floor, iron spikes on timber
+box uc-pit-bed timber -8400 -4400 5000 -6600 -4300 7000 600 100 1000 0 1
+grid uc-pit-spikes spikes -8350 -4300 5050 -6600 -4000 7000 300 300 50 300 50
+box uc-sconce iron -100 -1000 3200 100 -850 3350 200 150 150 0 0
+
+# ---- the gatehouse, its causeway and its ditch (the south approach) ----
+# A stone gatehouse before the keep's south breach (x −10 .. −4, z −15 ..
+# −10), its passage x −8 .. −6 under a slab at 3 m (the roof 3.4 m up),
+# with a murder hole over the passage (z −12.6 .. −12) and a weight by
+# it; an iron portcullis at the passage's outer end held up by a chain on
+# a windlass (fixed up until slice 4), a pressure plate in the passage. A
+# ladder up its east side to the roof. Before it a ditch 1.9 m deep,
+# spiked, crossed by a stone causeway.
+box gate-w ashlar -10000 -600 -15000 -8000 3400 -10000 1000 500 1000 1 1
+box gate-e ashlar -6000 -600 -15000 -4000 3400 -10000 1000 500 1000 1 1
+box gate-slab-1 ashlar -8000 3000 -15000 -6000 3400 -14400 1000 400 600 0 0
+box gate-slab-2 ashlar -8000 3000 -14200 -6000 3400 -12600 1000 400 800 0 0
+box gate-slab-3 ashlar -8000 3000 -12000 -6000 3400 -10000 1000 400 1000 0 0
+box gate-parapet ashlar -10000 3400 -15000 -4000 4200 -14600 1000 400 400 1 0
+box gate-floor-1 flag -8000 -100 -15000 -6000 0 -12800 500 100 500 2 1
+box gate-plate iron -7500 -100 -12800 -6500 0 -11800 1000 100 1000 0 1
+box gate-floor-2 flag -8000 -100 -11800 -6000 0 -10000 500 100 500 2 1
+box gate-floor-3 flag -8000 -100 -12800 -7500 0 -11800 500 100 500 0 1
+box gate-floor-4 flag -6500 -100 -12800 -6000 0 -11800 500 100 500 0 1
+# the portcullis, raised: iron bars and bands through a slot in the slab
+grid portcullis-bars iron -7950 2200 -14360 -6000 4400 -14240 200 1000 60 1100 120
+box portcullis-band1 iron -8000 2200 -14360 -6000 2260 -14240 2000 60 120 0 0
+box portcullis-band2 iron -8000 3500 -14360 -6000 3560 -14240 2000 60 120 0 0
+box portcullis-band3 iron -8000 4400 -14360 -6000 4460 -14240 2000 60 120 0 0
+box portcullis-chain iron -7020 4460 -14320 -6980 4800 -14280 40 340 40 0 0
+box windlass-post-w timber -8300 3400 -14400 -8100 5000 -14200 200 400 200 0 0
+box windlass-post-e timber -5900 3400 -14400 -5700 5000 -14200 200 400 200 0 0
+box windlass-drum timber -8100 4800 -14400 -5900 5000 -14200 1100 200 200 0 0
+box murder-weight rock -7400 3400 -11900 -6600 3900 -11300 800 500 600 0 0
+stair gate-ladder plank -4000 -100 -14100 -3000 -10600 pz 14 250 60 1000 60 250 0
+box gate-banner cloth -5600 1200 -15020 -4600 3200 -15000 1000 500 20 0 0
+# the causeway and the ditch's spikes (iron points on timber beds)
+box causeway ashlar -8500 -2000 -21000 -5500 0 -15000 1000 500 1000 1 1
+box ditch-bed-w timber -14000 -2000 -21000 -8500 -1900 -16000 1000 100 1000 0 1
+grid ditch-spikes-w spikes -13850 -1900 -20850 -8500 -1600 -16000 300 300 50 300 50
+box ditch-bed-e timber -5500 -2000 -21000 -1000 -1900 -16000 1000 100 1000 0 1
+grid ditch-spikes-e spikes -5350 -1900 -20850 -1000 -1600 -16000 300 300 50 300 50
+# ice: a frozen puddle on the gatehouse's north side, in its shade
+box gate-ice ice -8000 0 -9400 -5800 30 -7900 1100 30 750 0 0
+
+# ---- in the keep (hazards) ----
+# a row of spikes on the floor under the bridge's west span
+box bridge-spike-bed timber -6400 0 1700 -3200 100 2700 800 100 1000 0 0
+grid bridge-spikes spikes -6350 100 1750 -3200 400 2700 300 300 50 300 50
+# a brazier (iron on a leg, coal in its bowl) and two torch sconces
+box brazier-keep-leg iron -6550 0 -3550 -6450 750 -3450 100 750 100 0 0
+box brazier-keep-bowl iron -6800 750 -3800 -6200 900 -3200 600 150 600 0 0
+box brazier-keep-coal coal -6700 900 -3700 -6300 980 -3300 400 80 400 0 0
+box keep-sconce-n iron 4900 1800 9250 5100 1950 9400 200 150 150 0 0
+box keep-sconce-e iron 9250 1800 5400 9400 1950 5600 150 150 200 0 0
+
+# ---- the tower, at the keep's north-east corner ----
+# 10 × 10 m (x 10 .. 20, z 8 .. 18), stone walls to a parapet at 13 m,
+# doors south (x 16 .. 17.4) and west (z 14 .. 15.4). Four floors at 3 m
+# apart (3, 6, 9 and the roof at 12 m), plank decks round an open shaft
+# (x 13.8 .. 16.2, z 11.8 .. 14.2), joined by ladders (walked as stairs:
+# 12 treads of 250 mm over 3 m) that turn round it. Over the shaft, two
+# beams on the roof: from one an iron chandelier hangs on a rope that runs
+# over the beam and down the shaft's west side to a cleat on the third
+# floor; from the other a stone counterweight hangs on an iron chain.
+box tower-s1 ashlar 10000 -600 8000 16000 13000 8600 1000 500 600 1 1
+box tower-s2 ashlar 17400 -600 8000 20000 13000 8600 1000 500 600 1 1
+box tower-s3 ashlar 16000 2400 8000 17400 13000 8600 1000 500 600 1 1
+box tower-s4 ashlar 16000 -600 8000 17400 0 8600 1000 600 600 0 1
+box tower-w1 ashlar 10000 -600 8600 10600 13000 14000 600 500 1000 1 1
+box tower-w2 ashlar 10000 -600 15400 10600 13000 17400 600 500 1000 1 1
+box tower-w3 ashlar 10000 2400 14000 10600 13000 15400 600 500 1000 1 1
+box tower-w4 ashlar 10000 -600 14000 10600 0 15400 600 600 1000 0 1
+box tower-n ashlar 10000 -600 17400 20000 13000 18000 1000 500 600 1 1
+box tower-e ashlar 19400 -600 8600 20000 13000 17400 600 500 1000 1 1
+box tower-floor flag 10600 -100 8600 19400 0 17400 500 100 500 2 1
+# the first floor (3 m): open over the first ladder (south-west)
+box tower-f1-s1 plank 14600 2940 8600 19400 3000 10200 2000 60 250 0 0
+box tower-f1-s2 plank 10600 2940 10200 19400 3000 11800 2000 60 250 0 0
+box tower-f1-n plank 10600 2940 14200 19400 3000 17400 2000 60 250 0 0
+box tower-f1-w plank 10600 2940 11800 13800 3000 14200 2000 60 250 0 0
+box tower-f1-e plank 16200 2940 11800 19400 3000 14200 2000 60 250 0 0
+# the second (6 m): open over the second ladder (north-east)
+box tower-f2-s plank 10600 5940 8600 19400 6000 11800 2000 60 250 0 0
+box tower-f2-n1 plank 10600 5940 14200 19400 6000 15800 2000 60 250 0 0
+box tower-f2-n2 plank 10600 5940 15800 15400 6000 17400 2000 60 250 0 0
+box tower-f2-w plank 10600 5940 11800 13800 6000 14200 2000 60 250 0 0
+box tower-f2-e plank 16200 5940 11800 19400 6000 14200 2000 60 250 0 0
+# the third (9 m): open over the third ladder (south-east)
+box tower-f3-s1 plank 10600 8940 8600 15400 9000 10200 2000 60 250 0 0
+box tower-f3-s2 plank 10600 8940 10200 19400 9000 11800 2000 60 250 0 0
+box tower-f3-n plank 10600 8940 14200 19400 9000 17400 2000 60 250 0 0
+box tower-f3-w plank 10600 8940 11800 13800 9000 14200 2000 60 250 0 0
+box tower-f3-e plank 16200 8940 11800 19400 9000 14200 2000 60 250 0 0
+# the roof (12 m): open over the fourth ladder (north-west)
+box tower-roof-s plank 10600 11940 8600 19400 12000 11800 2000 60 250 0 0
+box tower-roof-n1 plank 10600 11940 14200 19400 12000 15800 2000 60 250 0 0
+box tower-roof-n2 plank 14600 11940 15800 19400 12000 17400 2000 60 250 0 0
+box tower-roof-w plank 10600 11940 11800 13800 12000 14200 2000 60 250 0 0
+box tower-roof-e plank 16200 11940 11800 19400 12000 14200 2000 60 250 0 0
+stair tower-ladder-0 plank 11600 0 8600 14600 9600 px 12 250 60 250 60 1000 0
+stair tower-ladder-1 plank 15400 3000 16400 18400 17400 nx 12 250 60 250 60 1000 0
+stair tower-ladder-2 plank 15400 6000 8600 18400 9600 nx 12 250 60 250 60 1000 0
+stair tower-ladder-3 plank 11600 9000 16400 14600 17400 px 12 250 60 250 60 1000 0
+# the beams over the shaft, on the roof's deck
+box tower-beam-a timber 13200 12000 12900 16800 12300 13100 600 300 200 0 0
+box tower-beam-b timber 13200 12000 11900 16800 12300 12100 600 300 200 0 0
+# the chandelier: an iron ring and cross at 6.9 m, four candles; its rope
+# up to under beam a, over it westward and down to the cleat
+box chandelier-ring-s iron 14400 6900 12400 15600 6950 12450 1200 50 50 0 0
+box chandelier-ring-n iron 14400 6900 13550 15600 6950 13600 1200 50 50 0 0
+box chandelier-ring-w iron 14400 6900 12450 14450 6950 13550 50 50 1100 0 0
+box chandelier-ring-e iron 15550 6900 12450 15600 6950 13550 50 50 1100 0 0
+box chandelier-cross-x iron 14450 6900 12975 15550 6950 13025 1100 50 50 0 0
+box chandelier-cross-z iron 14975 6900 12450 15025 6950 12975 50 50 525 0 0
+box chandelier-cross-z2 iron 14975 6900 13025 15025 6950 13550 50 50 525 0 0
+box chandelier-candle-1 cloth 14400 6950 12400 14450 7070 12450 50 120 50 0 0
+box chandelier-candle-2 cloth 15550 6950 12400 15600 7070 12450 50 120 50 0 0
+box chandelier-candle-3 cloth 14400 6950 13550 14450 7070 13600 50 120 50 0 0
+box chandelier-candle-4 cloth 15550 6950 13550 15600 7070 13600 50 120 50 0 0
+box chandelier-rope rope 14980 6950 12980 15020 11999 13020 40 500 40 0 0
+box chandelier-rope-over rope 13820 11959 12980 14980 11999 13020 500 40 40 0 0
+box chandelier-rope-down rope 13820 9500 12980 13860 11959 13020 40 500 40 0 0
+box chandelier-cleat timber 13620 9000 12900 13820 10000 13100 200 500 200 0 0
+# the counterweight: a stone on an iron chain from beam b, 2 m up
+box counterweight rock 15650 2000 11850 16150 2600 12150 500 600 300 0 0
+box counterweight-chain iron 15880 2600 11980 15920 12000 12020 40 300 40 0 0
+# oil shelves on the second floor's east side (pots: slice 3), a brazier
+# on the roof, a torch sconce on the first floor, a banner on the south face
+box tower-shelf-post-1 timber 18900 6000 12200 19400 8000 12300 500 500 100 0 0
+box tower-shelf-post-2 timber 18900 6000 13700 19400 8000 13800 500 500 100 0 0
+box tower-shelf-1 plank 18900 6600 12300 19400 6640 13700 500 40 1400 0 0
+box tower-shelf-2 plank 18900 7200 12300 19400 7240 13700 500 40 1400 0 0
+box tower-shelf-3 plank 18900 7800 12300 19400 7840 13700 500 40 1400 0 0
+box brazier-tower-leg iron 18450 12000 9450 18550 12750 9550 100 750 100 0 0
+box brazier-tower-bowl iron 18200 12750 9200 18800 12900 9800 600 150 600 0 0
+box brazier-tower-coal coal 18300 12900 9300 18700 12980 9700 400 80 400 0 0
+box tower-sconce iron 19250 4800 12900 19400 4950 13100 150 150 200 0 0
+box tower-banner cloth 14000 6500 7980 15200 10000 8000 1200 500 20 0 0
+
+# ---- the mill, on the race's south bank north-west of the keep ----
+# A stone footing (to 1 m) and timber walls to 8 m (x −24 .. −16, z 14 ..
+# 21), a door south (x −21 .. −19.6), floors at 3 and 6 m joined by
+# ladders, a loading door in the north wall at the top floor. Its
+# undershot wheel (4 m across) stands in the race on a shaft through the
+# north wall that turns the great gear and a pinion inside (all still
+# until slice 4); a lift (a timber platform on a rope) in its south-east
+# corner. A hoist beam out over the race from the top of the north wall:
+# from it a cage hangs on a rope that runs back along under the beam and
+# down the wall's face to a cleat by the loading door.
+box mill-foot-s1 ashlar -24000 -600 14000 -21000 1000 14600 1000 400 600 1 1
+box mill-foot-s2 ashlar -19600 -600 14000 -16000 1000 14600 1000 400 600 1 1
+box mill-foot-s3 ashlar -21000 -600 14000 -19600 0 14600 1000 600 600 0 1
+box mill-foot-n ashlar -24000 -600 20400 -16000 1000 21000 1000 400 600 1 1
+box mill-foot-w ashlar -24000 -600 14600 -23400 1000 20400 600 400 1000 1 1
+box mill-foot-e ashlar -16600 -600 14600 -16000 1000 20400 600 400 1000 1 1
+box mill-floor flag -23400 -100 14600 -16600 0 20400 500 100 500 2 1
+box mill-wall-s1 timber -24000 1000 14000 -21000 8000 14300 1000 500 300 0 0
+box mill-wall-s2 timber -19600 1000 14000 -16000 8000 14300 1000 500 300 0 0
+box mill-wall-s3 timber -21000 2400 14000 -19600 8000 14300 1000 500 300 0 0
+box mill-wall-n1 timber -24000 1000 20700 -18600 8000 21000 1000 500 300 0 0
+box mill-wall-n2 timber -17200 1000 20700 -16000 8000 21000 1000 500 300 0 0
+box mill-wall-n3 timber -18600 1000 20700 -17200 6000 21000 1000 500 300 0 0
+box mill-wall-w timber -24000 1000 14300 -23700 8000 20700 300 500 1000 0 0
+box mill-wall-e timber -16300 1000 14300 -16000 8000 20700 300 500 1000 0 0
+# floors: the first (3 m) open over the first ladder and the lift; the
+# second (6 m) open over the second ladder and the lift
+box mill-f1-a plank -23700 2940 14300 -20600 3000 20700 2000 60 250 0 0
+box mill-f1-b plank -20600 2940 16200 -18200 3000 20700 2000 60 250 0 0
+box mill-f1-c plank -18200 2940 18400 -16300 3000 20700 1900 60 250 0 0
+box mill-f2-a plank -22200 5940 14300 -16300 6000 16800 2000 60 250 0 0
+box mill-f2-b plank -22200 5940 16800 -18200 6000 18400 2000 60 250 0 0
+box mill-f2-c plank -22200 5940 18400 -16300 6000 20700 2000 60 250 0 0
+box mill-f2-d plank -23700 5940 18800 -22200 6000 20700 1500 60 250 0 0
+stair mill-ladder-0 plank -20600 0 14600 -17600 15600 nx 12 250 60 250 60 1000 0
+stair mill-ladder-1 plank -23700 3000 15800 -22700 18800 pz 12 250 60 1000 60 250 0
+# the lift: its platform on the floor, its rope up to a beam across the walls' tops
+box mill-lift timber -18000 0 17000 -16800 100 18200 1200 100 1200 0 0
+box mill-lift-rope rope -17420 100 17580 -17380 8000 17620 40 500 40 0 0
+box mill-lift-beam timber -24000 8000 17500 -16000 8250 17700 1000 250 200 0 0
+# the wheel's shaft through the north wall, the pinion's shaft
+box mill-shaft timber -20150 1250 19600 -19850 1550 21200 300 300 400 0 0
+box mill-pinion-shaft timber -18300 1300 19000 -18100 1500 20400 200 200 400 0 0
+box mill-wheel timber -20600 -600 21200 -19400 -400 22000 500 200 800 0 0
+box mill-wheel timber -21050 -400 21200 -18950 -200 22000 500 200 800 0 0
+box mill-wheel timber -21300 -200 21200 -20800 0 22000 500 200 800 0 0
+box mill-wheel timber -19200 -200 21200 -18700 0 22000 500 200 800 0 0
+box mill-wheel timber -21500 0 21200 -21100 200 22000 500 200 800 0 0
+box mill-wheel timber -18900 0 21200 -18500 200 22000 500 200 800 0 0
+box mill-wheel timber -21650 200 21200 -21300 400 22000 500 200 800 0 0
+box mill-wheel timber -18700 200 21200 -18350 400 22000 500 200 800 0 0
+box mill-wheel timber -21800 400 21200 -21450 600 22000 500 200 800 0 0
+box mill-wheel timber -18550 400 21200 -18200 600 22000 500 200 800 0 0
+box mill-wheel timber -21850 600 21200 -21550 800 22000 500 200 800 0 0
+box mill-wheel timber -18450 600 21200 -18150 800 22000 500 200 800 0 0
+box mill-wheel timber -21950 800 21200 -21600 1000 22000 500 200 800 0 0
+box mill-wheel timber -18400 800 21200 -18050 1000 22000 500 200 800 0 0
+box mill-wheel timber -22000 1000 21200 -21650 1200 22000 500 200 800 0 0
+box mill-wheel timber -18350 1000 21200 -18000 1200 22000 500 200 800 0 0
+box mill-wheel timber -22000 1200 21200 -21700 1400 22000 500 200 800 0 0
+box mill-wheel timber -18300 1200 21200 -18000 1400 22000 500 200 800 0 0
+box mill-wheel timber -22000 1400 21200 -21700 1600 22000 500 200 800 0 0
+box mill-wheel timber -18300 1400 21200 -18000 1600 22000 500 200 800 0 0
+box mill-wheel timber -22000 1600 21200 -21650 1800 22000 500 200 800 0 0
+box mill-wheel timber -18350 1600 21200 -18000 1800 22000 500 200 800 0 0
+box mill-wheel timber -21950 1800 21200 -21600 2000 22000 500 200 800 0 0
+box mill-wheel timber -18400 1800 21200 -18050 2000 22000 500 200 800 0 0
+box mill-wheel timber -21850 2000 21200 -21550 2200 22000 500 200 800 0 0
+box mill-wheel timber -18450 2000 21200 -18150 2200 22000 500 200 800 0 0
+box mill-wheel timber -21800 2200 21200 -21450 2400 22000 500 200 800 0 0
+box mill-wheel timber -18550 2200 21200 -18200 2400 22000 500 200 800 0 0
+box mill-wheel timber -21650 2400 21200 -21300 2600 22000 500 200 800 0 0
+box mill-wheel timber -18700 2400 21200 -18350 2600 22000 500 200 800 0 0
+box mill-wheel timber -21500 2600 21200 -21100 2800 22000 500 200 800 0 0
+box mill-wheel timber -18900 2600 21200 -18500 2800 22000 500 200 800 0 0
+box mill-wheel timber -21300 2800 21200 -20800 3000 22000 500 200 800 0 0
+box mill-wheel timber -19200 2800 21200 -18700 3000 22000 500 200 800 0 0
+box mill-wheel timber -21050 3000 21200 -18950 3200 22000 500 200 800 0 0
+box mill-wheel timber -20600 3200 21200 -19400 3400 22000 500 200 800 0 0
+box mill-wheel-spoke timber -20100 -300 21500 -19900 3100 21700 200 500 200 0 0
+box mill-wheel-spoke timber -21700 1300 21500 -18300 1500 21700 500 200 200 0 0
+box mill-wheel-paddle timber -20050 3400 21200 -19950 3700 22000 100 300 800 0 0
+box mill-wheel-paddle timber -20050 -900 21200 -19950 -600 22000 100 300 800 0 0
+box mill-wheel-paddle timber -18000 1350 21200 -17700 1450 22000 300 100 800 0 0
+box mill-wheel-paddle timber -22300 1350 21200 -22000 1450 22000 300 100 800 0 0
+box mill-wheel-paddle timber -18750 2650 21200 -18450 2950 22000 300 300 800 0 0
+box mill-wheel-paddle timber -18750 -150 21200 -18450 150 22000 300 300 800 0 0
+box mill-wheel-paddle timber -21550 2650 21200 -21250 2950 22000 300 300 800 0 0
+box mill-wheel-paddle timber -21550 -150 21200 -21250 150 22000 300 300 800 0 0
+box mill-gear timber -20500 200 19600 -19500 400 20000 400 200 400 0 0
+box mill-gear timber -20900 400 19600 -19100 600 20000 400 200 400 0 0
+box mill-gear timber -20950 600 19600 -19050 800 20000 400 200 400 0 0
+box mill-gear timber -21200 800 19600 -18800 1000 20000 400 200 400 0 0
+box mill-gear timber -21150 1000 19600 -18850 1200 20000 400 200 400 0 0
+box mill-gear timber -21300 1200 19600 -18700 1400 20000 400 200 400 0 0
+box mill-gear timber -21200 1400 19600 -18800 1600 20000 400 200 400 0 0
+box mill-gear timber -21250 1600 19600 -18750 1800 20000 400 200 400 0 0
+box mill-gear timber -21100 1800 19600 -18900 2000 20000 400 200 400 0 0
+box mill-gear timber -21050 2000 19600 -18950 2200 20000 400 200 400 0 0
+box mill-gear timber -20800 2200 19600 -19200 2400 20000 400 200 400 0 0
+box mill-gear timber -20600 2400 19600 -19400 2600 20000 400 200 400 0 0
+box mill-pinion timber -18450 1000 19600 -17950 1200 20000 400 200 400 0 0
+box mill-pinion timber -18700 1200 19600 -17700 1400 20000 400 200 400 0 0
+box mill-pinion timber -18600 1400 19600 -17800 1600 20000 400 200 400 0 0
+box mill-pinion timber -18550 1600 19600 -17850 1800 20000 400 200 400 0 0
+# the hoist beam and the cage over the race
+box mill-hoist timber -17600 8000 20400 -17400 8250 23500 200 250 500 0 0
+box cage-floor timber -18000 4000 22500 -17000 4060 23500 1000 60 1000 0 0
+grid cage-bars iron -18000 4060 22500 -17000 5340 23500 300 300 40 640 40
+box cage-top iron -18000 5340 22500 -17000 5400 23500 1000 60 1000 0 0
+box cage-rope rope -17520 5400 22980 -17480 7999 23020 40 500 40 0 0
+box cage-rope-over rope -17520 7959 21020 -17480 7999 22980 40 40 500 0 0
+box cage-rope-along rope -17520 7959 21020 -16980 7999 21060 540 40 40 0 0
+box cage-rope-down rope -17020 6600 21020 -16980 7959 21060 40 500 40 0 0
+box cage-cleat timber -16980 6600 20950 -16800 6800 21100 180 200 150 0 0
+
+# ---- (hazards) the water, laid out: dry until slice 2 ----
+basin race -32000 21000 32000 24000 -1300 -300 -100
+basin bypass-ns -29000 9000 -27000 21000 -1300 -1300 -100
+basin bypass-ew -29000 7000 -10000 9000 -1300 -1300 -100
+basin uc-channel -10400 7000 8400 9000 -4000 -4000 -2800
+basin cistern 4400 3200 8400 6600 -5300 -2900 -2800
+basin uc-pit -8400 5000 -6600 7000 -4300 -4300 -2800
+basin ditch-w -14000 -21000 -8500 -16000 -2000 -2000 -100
+basin ditch-e -5500 -21000 -1000 -16000 -2000 -2000 -100
+flow race -32000 21000 32000 24000 1000 0 900
+flow bypass-ns -29000 9000 -27000 21000 0 -1000 600
+flow bypass-ew -29000 7000 -10400 9000 1000 0 600
+flow uc-channel -10400 7000 8400 9000 1000 0 500
+
 # ---- named places ----
 # the starts: you at the −z edge facing +z, the clone at the +z edge
 anchor player 0 0 -27500 3142
@@ -204,3 +614,25 @@ anchor clone 0 0 27500 0
 # centred at z (the clone's through the middle, on the east)
 anchor rack 0 0 -9400 0
 anchor stand -9400 0 -7600 0
+# (hazards) for the later slices: fire (braziers, torch sconces, the
+# chandelier's candles, oil pots on the tower's shelves) and the
+# mechanisms (levers, the plate, the murder hole, the windlass)
+anchor brazier-keep -6500 980 -3500 0
+anchor brazier-tower 18500 12980 9500 0
+anchor torch-keep-n 5000 1950 9250 0
+anchor torch-keep-e 9250 1950 5500 1571
+anchor torch-undercroft 0 -850 3350 3142
+anchor torch-tower 19250 4950 13000 1571
+anchor candles 15000 7070 13000 0
+anchor oil-1 19150 6640 12700 0
+anchor oil-2 19150 6640 13300 0
+anchor oil-3 19150 7240 12700 0
+anchor oil-4 19150 7240 13300 0
+anchor oil-5 19150 7840 12700 0
+anchor oil-6 19150 7840 13300 0
+anchor lever-sluice -25550 1100 20250 0
+anchor lever-portcullis -5500 3400 -13800 0
+anchor windlass -7000 4900 -14300 0
+anchor gate-plate -7000 0 -12300 0
+anchor murder-hole -7000 3400 -12300 0
+anchor lift -17400 100 17600 0

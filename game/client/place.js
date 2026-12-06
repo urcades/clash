@@ -53,7 +53,7 @@ window.Place = (() => {
   const COL = 1000; // mm: the index's columns
   const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
   const CLASSES = ["earth", "stone", "timber"];
-  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain"];
+  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water"];
 
   const floorDiv = (a, b) => Math.floor(a / b);
   // the plan's hash (u32): the same in place.rs
@@ -89,7 +89,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -127,7 +127,30 @@ window.Place = (() => {
           if (w.length !== 14) bad("box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>");
           const [x0, y0, z0, x1, y1, z1, bx, by, bz, bond, cut] = ints(3, 11);
           if (!(x1 > x0 && y1 > y0 && z1 > z0 && bx > 0 && by > 0 && bz > 0)) bad("an empty box or block");
-          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut });
+          // (cut 2, hazards slice 1: a ceiling over a cellar, its underside drawn)
+          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut, ceiling: cut === 2 });
+          break;
+        }
+        case "grid": {
+          // (hazards, slice 1) separate blocks every px, pz: stakes, bars
+          if (w.length !== 14) bad("grid <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <px> <pz> <bx> <by> <bz>");
+          const [x0, y0, z0, x1, y1, z1, px, pz, bx, by, bz] = ints(3, 11);
+          if (!(x1 > x0 && y1 > y0 && z1 > z0 && px > 0 && pz > 0 && bx > 0 && by > 0 && bz > 0)) bad("an empty grid, pitch or block");
+          plan.parts.push({ kind: "grid", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], pitch: [px, pz], block: [bx, by, bz], bond: 0, cut: false });
+          break;
+        }
+        case "basin": {
+          if (w.length !== 9) bad("basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>");
+          const [x0, z0, x1, z1, bottom, level, brim] = ints(2, 7);
+          if (!(x1 > x0 && z1 > z0 && bottom <= level && level <= brim)) bad("a basin's footprint, and its bottom <= level <= brim");
+          plan.basins.push({ name: w[1], at: [x0, z0, x1, z1], bottom, level, brim });
+          break;
+        }
+        case "flow": {
+          if (w.length !== 9) bad("flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>");
+          const [x0, z0, x1, z1, dx, dz, speed] = ints(2, 7);
+          if (!(x1 > x0 && z1 > z0 && speed >= 0)) bad("a flow's footprint, and its speed 0 or more");
+          plan.flows.push({ name: w[1], at: [x0, z0, x1, z1], dir: [dx, dz], speed });
           break;
         }
         case "stair": {
@@ -158,6 +181,11 @@ window.Place = (() => {
   // A part's boxes: a box itself, a stair's steps (each [x0 y0 z0 x1 y1 z1]).
   function boxesOf(part) {
     if (part.kind === "box") return [part.box];
+    if (part.kind === "grid") {
+      const [x0, y0, z0, x1, y1, z1] = part.box, [px, pz] = part.pitch, [bx, , bz] = part.block, out = [];
+      for (let za = z0; za < z1; za += pz) for (let xa = x0; xa < x1; xa += px) out.push([xa, y0, za, Math.min(xa + bx, x1), y1, Math.min(za + bz, z1)]);
+      return out;
+    }
     const [x0, y0, z0, x1, , z1] = part.box, [axis, sign] = DIRS[part.dir];
     const lo = axis === 0 ? x0 : z0, hi = axis === 0 ? x1 : z1, len = (hi - lo) / part.steps, out = [];
     for (let i = 0; i < part.steps; i++) {
@@ -598,7 +626,7 @@ window.Place = (() => {
         for (const side of [-1, 1]) {
           const plane = B[o + (side > 0 ? 3 : 0) + k];
           if (!bare && (side > 0 ? plane < box[3 + k] : plane > box[k])) continue; // inside its part
-          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only) continue; // its bottom, on or in the ground
+          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only && !b.plan.parts[b.boxes[b.owner[id]].part].ceiling) continue; // its bottom, on or in the ground (not a cellar's ceiling)
           if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
           face(id, k, side);
         }

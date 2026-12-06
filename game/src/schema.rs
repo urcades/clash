@@ -1197,8 +1197,11 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// none). 66: the arena, slices 4-5 (weapons meet matter, pieces fall):
 /// the `place_changes` row is a [`BlockState`] (it was a bare `u8`, never
 /// written), and the plan's posts and beams are laid in shorter blocks
-/// (a plan change: the blocks' numbers moved).
-pub const FORMAT_VERSION: u64 = 66;
+/// (a plan change: the blocks' numbers moved). 67: hazards, slice 1
+/// (the place grows): the stream's channel, the mill, the gatehouse, the
+/// undercroft and the tower in the plan (a plan change: the blocks'
+/// numbers moved), and the new materials and their matter rows.
+pub const FORMAT_VERSION: u64 = 67;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

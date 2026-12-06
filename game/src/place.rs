@@ -35,7 +35,7 @@ pub const HULL_MM: i32 = 400;
 /// (a step taken between two reports); deeper, it is held out sideways.
 pub const STEP_MM: i32 = 500;
 /// The block a [`Built::digest`] is pinned at (the page's test pins the same).
-pub const DIGEST: u32 = 1_943_984_728;
+pub const DIGEST: u32 = 1_258_731_445;
 
 /// A material row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +83,33 @@ pub struct Ground {
 pub enum Shape {
     Box { bond: i32 },
     Stair { dir: (usize, i32), steps: i32, rise: i32, thick: i32 },
+    /// (Hazards, slice 1) separate blocks on a grid: stakes, a grate's
+    /// bars; one every `pitch` mm along x and z from the box's low corner.
+    Grid { pitch: (i32, i32) },
+}
+
+/// (Hazards, slice 1) A body of water laid out in the plan (dry until
+/// slice 2): its footprint, its bottom, the level it rests at, and its
+/// brim (the highest it fills), mm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basin {
+    pub name: String,
+    /// x0 z0 x1 z1
+    pub at: [i32; 4],
+    pub bottom: i32,
+    pub level: i32,
+    pub brim: i32,
+}
+
+/// (Hazards, slice 1) A stretch of the stream's course: its footprint, the
+/// way the water runs (a direction in thousandths, x and z) and its speed
+/// (mm/s). Data for slice 2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flow {
+    pub name: String,
+    pub at: [i32; 4],
+    pub dir: [i32; 2],
+    pub speed_mm_s: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +135,9 @@ pub struct Plan {
     pub anchors: Vec<(String, [i32; 4])>,
     /// By material (its index): its `matter` row, None without one.
     pub matter: Vec<Option<Matter>>,
+    /// (Hazards, slice 1) the water's basins and the stream's course.
+    pub basins: Vec<Basin>,
+    pub flows: Vec<Flow>,
 }
 
 /// One block: x0 y0 z0 x1 y1 z1 (mm) and its material.
@@ -293,6 +323,43 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     cut: s[6] != 0,
                 });
             }
+            "grid" => {
+                if w.len() != 14 {
+                    return Err(bad("grid <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <px> <pz> <bx> <by> <bz>"));
+                }
+                let v = ints(3, 11)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2] && v[6] > 0 && v[7] > 0 && v[8] > 0 && v[9] > 0 && v[10] > 0) {
+                    return Err(bad("an empty grid, pitch or block"));
+                }
+                plan.parts.push(Part {
+                    name: w[1].into(),
+                    material: mat(w[2])?,
+                    b: [v[0], v[1], v[2], v[3], v[4], v[5]],
+                    block: [v[8], v[9], v[10]],
+                    shape: Shape::Grid { pitch: (v[6], v[7]) },
+                    cut: false,
+                });
+            }
+            "basin" => {
+                if w.len() != 9 {
+                    return Err(bad("basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[2] > v[0] && v[3] > v[1] && v[4] <= v[5] && v[5] <= v[6]) {
+                    return Err(bad("a basin's footprint, and its bottom <= level <= brim"));
+                }
+                plan.basins.push(Basin { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], bottom: v[4], level: v[5], brim: v[6] });
+            }
+            "flow" => {
+                if w.len() != 9 {
+                    return Err(bad("flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[2] > v[0] && v[3] > v[1] && v[6] >= 0) {
+                    return Err(bad("a flow's footprint, and its speed 0 or more"));
+                }
+                plan.flows.push(Flow { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], dir: [v[4], v[5]], speed_mm_s: v[6] });
+            }
             "anchor" => plan.anchors.push((w.get(1).copied().unwrap_or("").into(), ints(2, 4)?.try_into().unwrap())),
             "matter" => {
                 if w.len() != 8 {
@@ -331,6 +398,21 @@ pub fn boxes_of(part: &Part) -> Vec<[i32; 6]> {
                     if axis == 0 { [a, bottom, z0, a + len, top, z1] } else { [x0, bottom, a, x1, top, a + len] }
                 })
                 .collect()
+        }
+        Shape::Grid { pitch: (px, pz) } => {
+            let (y0, y1) = (part.b[1], part.b[4]);
+            let [bx, _, bz] = part.block;
+            let mut out = Vec::new();
+            let mut za = z0;
+            while za < z1 {
+                let mut xa = x0;
+                while xa < x1 {
+                    out.push([xa, y0, za, (xa + bx).min(x1), y1, (za + bz).min(z1)]);
+                    xa += px;
+                }
+                za += pz;
+            }
+            out
         }
     }
 }
@@ -387,7 +469,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
             let long_x = x1 - x0 >= z1 - z0;
             let bond = match part.shape {
                 Shape::Box { bond } => bond,
-                Shape::Stair { .. } => 0,
+                Shape::Stair { .. } | Shape::Grid { .. } => 0,
             };
             for (k, (ya, yb)) in tile(y0, y1, by, false).into_iter().enumerate() {
                 let shift_course = bond == 1 && k % 2 == 1;
@@ -726,7 +808,7 @@ mod tests {
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {
         let b = get();
-        assert_eq!((b.blocks.len(), b.ground_count), (73_580, 59_084));
+        assert_eq!((b.blocks.len(), b.ground_count), (75_273, 54_720));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
     }
 
