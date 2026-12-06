@@ -1529,8 +1529,10 @@
     }
     const w = throwWinds.get(PLAYER);
     if (!w) return;
-    if (!Input.throwHeld(input) || !holds.get(`${PLAYER}:${w.hand}`) || holds.get(`${PLAYER}:${w.hand}`).item !== w.item) { throwLetDown(PLAYER); return; }
-    if (Input.attackHeld(input, w.hand === 0 ? "left" : "right")) return;
+    if (!holds.get(`${PLAYER}:${w.hand}`) || holds.get(`${PLAYER}:${w.hand}`).item !== w.item) { throwLetDown(PLAYER); return; }
+    // (Y let go while the button is held lets it down; both let go within
+    // a frame throws)
+    if (Input.attackHeld(input, w.hand === 0 ? "left" : "right")) { if (!Input.throwHeld(input)) throwLetDown(PLAYER); return; }
     const dir = bowAim(standEye || player.p);
     throwLaunch(PLAYER, bowFrom(dir), dir, player.v, now);
   }
