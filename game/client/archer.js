@@ -34,6 +34,8 @@
 //     (m/s: the player's seen pace, at least their walk), youReach (m),
 //     sees (its senses see the player now), swinging, wrapping, locked,
 //     struck (a blow landed on it since the last frame) }
+//   Archer.weave(a, now, rng, M, ux, uz, dist, weaveM) → its weaving goal
+//     closing on your bow (below); the Thrower's sidestep too
 //
 // Facing your bow (it holds none): from the fight, while farther than its
 // striking distance and CLOSE_PAD, it closes at its fastest (it runs),
@@ -175,6 +177,16 @@ window.Archer = (() => {
     return { at: [you.pos[0], shielded ? you.pos[1] + LEGS : chest, you.pos[2]], legs: shielded };
   }
 
+  // Its weaving goal (memory `a.weave`), from `M` ([x, z]) toward you along
+  // `ux, uz` (unit), `dist` m off: AHEAD_M on (at most `dist`) and `weaveM`
+  // to one side, the side changing every WEAVE_MS (drawn from `rng`). The
+  // Thrower's sidestep from your wind-up is this too (throwing, slice 2).
+  function weave(a, now, rng, M, ux, uz, dist, weaveM) {
+    if (!a.weave || now >= a.weave.until) a.weave = { sign: a.weave ? -a.weave.sign : rng() < 0.5 ? -1 : 1, until: now + WEAVE_MS[0] + (WEAVE_MS[1] - WEAVE_MS[0]) * rng() };
+    const side = a.weave.sign * weaveM, ahead = Math.min(AHEAD_M, dist);
+    return [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
+  }
+
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
     const lines = [];
     const letDown = () => { if (a.draw) { lines.push("letdown 2"); a.draw = null; a.letdowns++; } };
@@ -300,14 +312,12 @@ window.Archer = (() => {
     // ---- facing your bow: closing, weaving, behind its shield ----
     const stand = (Number.isFinite(me.reach) ? me.reach : 1) + radii;
     if (ctx.youBow && fight && dist > stand + CLOSE_PAD) {
-      if (!a.weave || now >= a.weave.until) a.weave = { sign: a.weave ? -a.weave.sign : rng() < 0.5 ? -1 : 1, until: now + WEAVE_MS[0] + (WEAVE_MS[1] - WEAVE_MS[0]) * rng() };
-      const side = a.weave.sign * knobs.weaveM, ahead = Math.min(AHEAD_M, dist);
-      const goal = [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
+      const goal = weave(a, now, rng, M, ux, uz, dist, knobs.weaveM);
       const guard = !!ctx.shield && !!look.drawing;
       return { decision: { ...d, goal, face: yawTo(M, P), run: !guard, pace: null, intent: "in" }, guard, lines, say: guard ? "your draw: in behind its shield" : "your bow: closing, weaving", loose: null, drawing: null };
     }
     return { decision: d, guard: ctx.guard, lines, say: null, loose: null, drawing: null };
   }
 
-  return { create, reset, knobs, aim, arc, spread, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S };
+  return { create, reset, knobs, aim, arc, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S };
 })();

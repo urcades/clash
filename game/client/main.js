@@ -470,6 +470,9 @@
   // memory; when it last looked for a blow on it; its own pace, m/s)
   const arch = Archer.create();
   let archerSeenAt = -Infinity, cloneVel = [0, 0, 0], clonePrevAt = null;
+  // (throwing, slice 2: the clone throws, Thrower, over Archer: its memory)
+  const thr = Thrower.create();
+  let throwerSeenAt = -Infinity;
   let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -1481,8 +1484,10 @@
     if (!t || throwWinds.has(body)) return false;
     if (!net || !net.send(`windup ${bodyWord(body)} ${hand}`)) return false;
     throwWinds.set(body, { ...t, hand, since: now });
+    windUpAsker = body; // (slice 2: a refusal is the last asker's)
     return true;
   }
+  let windUpAsker = PLAYER;
   // `body` lets its wind-up down (Y let go first, block, locked).
   function throwLetDown(body) {
     if (!throwWinds.has(body)) return;
@@ -1629,7 +1634,7 @@
   // hand); a refused wind-up: none. Whether the message was the throw's.
   function throwRefused(message) {
     if (message.startsWith("throw: ")) { for (const [item, h] of hurled) if (!h.confirmed) hurled.delete(item); return true; }
-    if (message.startsWith("windup: ")) { throwWinds.delete(PLAYER); return true; }
+    if (message.startsWith("windup: ")) { throwWinds.delete(windUpAsker); return true; }
     return false;
   }
   // Each thrown thing drawn: in flight (flown here), lodged in a body, in a
@@ -3812,6 +3817,35 @@
     flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE });
     Bow.loosed(bowShows.get(CLONE), now);
   }
+  // What the clone's Thrower works with (throwing, slice 2: Thrower.decide's
+  // ctx): what each hand holds and how it flies, what is stowed, its
+  // wind-up, its muscle and an arrow in a throwing arm, a thing of the
+  // player's in flight.
+  function throwerCtx(view, geared, now) {
+    if (!arms || !holds) return null;
+    const hd = (n) => {
+      const h = holds.get(`${CLONE}:${n}`);
+      if (!h || !h.weapon || !arms.weapons[h.weapon]) return null;
+      const o = holds.get(`${CLONE}:${1 - n}`);
+      return { item: h.item, weapon: h.weapon, row: arms.weapons[h.weapon], shape: Throw.shapeOf(arms, h.weapon), hands: o && o.item === h.item ? 2 : 1 };
+    };
+    const st = stowed.get(CLONE), w = throwWinds.get(CLONE), k = throwKnobs();
+    const struck = cloneHitAt > throwerSeenAt;
+    throwerSeenAt = now;
+    const mine = { right: hd(1), left: hd(0) };
+    const p = Thrower.pick({ mine, stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null });
+    const hit = Lodged.inBody(arrowsBy, CLONE).map((a) => Lodged.armOf(a.part)).filter((a) => a !== null);
+    const throwing = p ? (p.hands >= 2 ? [0, 1] : [p.hand]) : [];
+    let incoming = false;
+    for (const [, h] of hurled) if (h.by === PLAYER && !h.done) incoming = true;
+    return {
+      guard: geared.guard, bow: !!Bow.held(holds, arms, CLONE), winding: w ? { hand: w.hand, item: w.item, since: w.since } : null, mine,
+      stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null, throwK: k, muscle: muscleOf(CLONE), armPm: hit.some((a) => throwing.includes(a)) ? k.armPm : 1000,
+      wind: cloneWind.wind, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
+      swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck, pulling: !!arch.pull,
+      shield: Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield"), incoming,
+    };
+  }
   const cloneWounds = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   function dressCtx(now) {
     const worn = new Array(16).fill(0);
@@ -3872,7 +3906,7 @@
     const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
     for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
     // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}) };
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}), ...(throwWinds.has(PLAYER) ? { winding: true } : {}) }; // (throwing, slice 2: and a wind-up)
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -4953,6 +4987,7 @@
     throwWinds.clear();
     for (const body of [PLAYER, CLONE]) bowShows.set(body, Bow.showNew()); // (slice 1b)
     Archer.reset(arch); // (slice 4: its draw and its fetch forgotten)
+    Thrower.reset(thr); // (throwing, slice 2)
     bowPosed.clear();
     bowWorld.clear();
     bowDraw = null;
@@ -5319,6 +5354,8 @@
       Gear.reset(kit);
       Dress.reset(dress);
       Archer.reset(arch); // (the bow, slice 4)
+      Thrower.reset(thr); // (throwing, slice 2: a new clone winds nothing up)
+      throwWinds.delete(CLONE);
       dressWounds = cloneWounds();
       cloneDonRefused = false;
       sensesPrime = false;
@@ -5379,6 +5416,20 @@
         const k = bowKnobs(), b = Bow.held(holds, arms, CLONE), share = b ? Bow.sharePm(k, b.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) : 0;
         if (b) Wind.spend(cloneWind, Bow.holdCost(k, b.row.draw_pm, muscleOf(CLONE), share, frameMs / 1000), now, windKnobs);
       }
+      // (throwing, slice 2: Thrower, over Archer: it throws its spear, a
+      // dagger, or its weapon with another stowed when you keep 4 to 10 m
+      // off, by the player's wind-up and throw; it sidesteps your wind-up;
+      // after a throw it draws what it has stowed)
+      const cw0 = throwWinds.get(CLONE);
+      if (cw0 && (!holds.get(`${CLONE}:${cw0.hand}`) || holds.get(`${CLONE}:${cw0.hand}`).item !== cw0.item)) throwLetDown(CLONE);
+      const thrown = Thrower.decide(thr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? throwerCtx(seen, geared, now) : null, Thrower.knobs(tuningValues), ak, now, Math.random);
+      if (thrown.letDown) throwLetDown(CLONE);
+      if (thrown.windup !== null) throwWindUp(CLONE, thrown.windup, now);
+      if (thrown.throw) throwLaunch(CLONE, thrown.throw.from, thrown.throw.dir, cloneVel, now);
+      if (thrown.line && net) net.send(thrown.line);
+      geared.decision = thrown.decision;
+      geared.guard = thrown.guard;
+      if (thrown.say) geared.say = geared.say ? `${geared.say} · ${thrown.say}` : thrown.say;
     }
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
@@ -5481,7 +5532,7 @@
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging, guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's)
+    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
