@@ -2063,7 +2063,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2103,7 +2103,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None)
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2152,7 +2152,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
         if req.charge_pm != 0 {
             return Err("a throw has no charge".into());
         }
-        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow));
+        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None);
     }
     if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
         return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
@@ -2160,11 +2160,63 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
     if req.charge_pm != 0 {
         return Err("a shot has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow))
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None)
+}
+
+/// The arena, slice 2: the word a landing's `strikes` row (and a death
+/// by it) keeps as its weapon, attack and cause.
+pub const FALL: &str = "fall";
+
+/// The arena, slice 2: what a body lands on, as a blow
+/// ([`apply_landing`]): the place's face as a blunt weapon row (no stored
+/// row: [`crate::fall::ground`]) and the blow's starting momentum, whole
+/// units ([`crate::fall::units`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ground {
+    pub weapon: Weapon,
+    pub units: i32,
+}
+
+/// The arena, slice 2: body `body`, posed at its landing by `pose`, lands
+/// on the place: `ground`'s face meets it along `path` (over `span_ms`),
+/// with `ground.units` of momentum. One strike, one transaction, by the
+/// carving every blow takes (the body as its own one target, the attacker
+/// named as itself): its voxels crushed, bruised and broken as a blunt
+/// blow does, its armour taking its share, and its pain, breaks, wounds,
+/// caps and death following as for any blow. As a shot it is quiet (no
+/// roll, no cadence, no guard lowered) and none of a striker's own
+/// checks are made (a clashed, opened, flinched or retching body still
+/// lands); it meets no weapon, grows no muscle and leaves the body's
+/// `clashes` row as it is. Its `strikes` row keeps [`FALL`] as weapon and
+/// attack, and the cadence passes over it.
+pub fn apply_landing(
+    db: &Db<Arena>,
+    body: BodyId,
+    pose: Pose,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+) -> Result<Struck, String> {
+    let req = Request {
+        attacker: body,
+        weapon: FALL.into(),
+        attack: FALL.into(),
+        variant: "blunt".into(),
+        speed_mm_s: 0,
+        charge_pm: 0,
+        span_ms: span_ms.clamp(1, MAX_SPAN_MS),
+        path,
+        targets: vec![Target { body, at: Placement::Posed(pose) }],
+        weapons: Vec::new(),
+        hand: None,
+    };
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground))
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
-/// [`apply_shot`].
+/// [`apply_shot`], or with `fall` [`apply_landing`].
+#[allow(clippy::too_many_arguments)]
 fn apply_as(
     db: &Db<Arena>,
     req: &Request,
@@ -2173,10 +2225,16 @@ fn apply_as(
     roll_pm: i32,
     live: bool,
     shot: Option<ItemId>,
+    fall: Option<&Ground>,
 ) -> Result<Struck, String> {
-    check(req)?;
-    // (a live contact or a shot: no roll, no cadence, no guard lowered)
-    let quiet = live || shot.is_some();
+    check(req, fall.is_some())?;
+    // (a live contact, a shot or a landing: no roll, no cadence, no guard
+    // lowered)
+    let quiet = live || shot.is_some() || fall.is_some();
+    // (the striker's own checks: a swing's and a live contact's; an arrow
+    // in flight flies on, and a landing is the place's blow, not the
+    // body's)
+    let own = shot.is_none() && fall.is_none();
     // (throwing, slice 1: a shot whose item is a thrown thing, not an
     // arrow; and whether a point leads it)
     let thrown = shot.is_some() && req.weapon != crate::shot::ARROW;
@@ -2202,7 +2260,7 @@ fn apply_as(
         }
         // a swing a clash stopped does not land (an arrow in flight flies
         // on, whatever its archer is doing now)
-        if shot.is_none()
+        if own
             && r.clashes
                 .get(&req.attacker)?
                 .is_some_and(|s| now_ms < s.until_ms)
@@ -2210,7 +2268,7 @@ fn apply_as(
             return refuse("clashed".into());
         }
         // a body knocked open cannot strike until it ends
-        if shot.is_none()
+        if own
             && r.guards
                 .get(&req.attacker)?
                 .is_some_and(|g| now_ms < g.open_until_ms)
@@ -2218,11 +2276,11 @@ fn apply_as(
             return refuse("opened".into());
         }
         // (blood, slice 3) nor a body a blow's pain flinched
-        if shot.is_none() && crate::pain::flinched(&r, req.attacker, now_ms)? {
+        if own && crate::pain::flinched(&r, req.attacker, now_ms)? {
             return refuse("flinched".into());
         }
         // (blood, slice 4) nor a body retching
-        if shot.is_none() && crate::organs::retching(&r, req.attacker, now_ms)? {
+        if own && crate::organs::retching(&r, req.attacker, now_ms)? {
             return refuse("retching".into());
         }
         // (stage 3E) a line aimed at an enemy since made anew: the clone
@@ -2295,13 +2353,25 @@ fn apply_as(
                 }
             }
         }
-        let Some(weapon) = r.weapons.get(&req.weapon)? else {
-            return refuse(format!("there is no weapon {:?}", req.weapon));
+        // (the arena, slice 2: a landing's weapon is the place it lands on,
+        // no row)
+        let weapon = match fall {
+            Some(g) => g.weapon.clone(),
+            None => match r.weapons.get(&req.weapon)? {
+                Some(w) => w,
+                None => return refuse(format!("there is no weapon {:?}", req.weapon)),
+            },
         };
         // the striking item, from the named hand or found by its name
         // (the bow: a shot's is its arrow, in flight, loosed by the
         // attacker)
-        let striking = if let Some(arrow) = shot {
+        let striking = if fall.is_some() {
+            Striking {
+                item: None,
+                hands: Vec::new(),
+                grip: 1,
+            }
+        } else if let Some(arrow) = shot {
             let in_flight = r.items.get(&arrow)?.is_some_and(|i| {
                 i.weapon == req.weapon && i.at == (Place::Flying { by: req.attacker })
             });
@@ -2321,14 +2391,14 @@ fn apply_as(
                 Err(why) => return refuse(why),
             }
         };
-        if shot.is_none()
+        if own
             && let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)?
         {
             return refuse(why);
         }
         // a hand putting an item away or drawing one does not strike until
         // the move is made (stage 3D-4); the other hand is free
-        if shot.is_none()
+        if own
             && let Some(m) = r.moves.get(&req.attacker)?
             && now_ms < m.until_ms
             && (m.hand >= 2 || striking.hands.contains(&m.hand))
@@ -2395,7 +2465,10 @@ fn apply_as(
         let weapon = if thrown && req.variant == "blunt" { crate::throw::blunted(&weapon) } else { weapon };
         // (a live contact: its blow from the path's own speed, the gap
         // since its last on these bodies, no cadence)
-        let judged = if live {
+        let judged = if let Some(g) = fall {
+            // (the arena, slice 2: the landing's, judged by `crate::fall`)
+            Some(g.units)
+        } else if live {
             Some(live_blow(&r, req, &weapon, grip, now_ms)?)
         } else if thrown {
             thrown_units
@@ -2450,7 +2523,10 @@ fn apply_as(
         let wk = WindKnobs::read(&r)?;
         let mut knobs = knobs_in(&r)?;
         // and a tired attacker's with less (stage 3C)
-        knobs.force_pm = if quiet {
+        knobs.force_pm = if fall.is_some() {
+            // (a landing is as hard on an opened body as on any)
+            1000
+        } else if quiet {
             opened_force(&r, &posed, now_ms, &pk)?
         } else {
             // (slice 4: a thrust, driven by the legs, keeps most of its
@@ -2491,7 +2567,7 @@ fn apply_as(
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
-        if shot.is_none() {
+        if own {
             let hands: Vec<u8> = if !striking.hands.is_empty() {
                 striking.hands.clone()
             } else {
@@ -2563,7 +2639,8 @@ fn apply_as(
         };
         // the first struck weapon the blade meets, and the clash there:
         // what it did, and the defender's `clashes` deadline if it gets one
-        let met = first_weapon_met(tx, req, &posed, &weapon)?;
+        // (a landing meets no weapon: the body's own are not in its way)
+        let met = if fall.is_some() { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
         // (the force model, slice 3: a live path that meets a held weapon
         // is a meeting of weapons, resolved below as any clash is; one
         // meeting per approach: the met body's own live contact on this
@@ -3434,7 +3511,7 @@ fn apply_as(
         // (stats and builds, slice 3: a blow that landed or met a weapon
         // grows the striker's muscle, and the muscle of the body whose
         // weapon met it; only in a life, `growth::grow`)
-        if outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some() {
+        if fall.is_none() && (outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some()) {
             crate::growth::blow(tx, req.attacker)?;
         }
         if let Some((c, ..)) = &clash {
@@ -3442,7 +3519,7 @@ fn apply_as(
         }
         // the attacker's own clash has run out (it struck); a swing a clash
         // stopped, the defender's or this one, waits out its recovery
-        if tx.read().clashes.get(&req.attacker)?.is_some() {
+        if fall.is_none() && tx.read().clashes.get(&req.attacker)?.is_some() {
             tx.clashes.remove(&req.attacker)?;
         }
         let mut opened_until = None;
@@ -5804,7 +5881,7 @@ pub(crate) fn limit_pieces(
 }
 
 /// The checks on a request that need no database.
-fn check(req: &Request) -> Result<(), String> {
+fn check(req: &Request, landing: bool) -> Result<(), String> {
     if !(1..=MAX_TARGETS).contains(&req.targets.len()) {
         return Err(format!(
             "a strike names 1..={MAX_TARGETS} bodies, not {}",
@@ -5812,7 +5889,9 @@ fn check(req: &Request) -> Result<(), String> {
         ));
     }
     for (i, t) in req.targets.iter().enumerate() {
-        if t.body == req.attacker {
+        // (the arena, slice 2: a landing's one target is the body that
+        // lands)
+        if t.body == req.attacker && !landing {
             return Err(format!("body {} cannot strike itself", req.attacker));
         }
         if req.targets[..i].iter().any(|u| u.body == t.body) {
@@ -5931,7 +6010,7 @@ fn ready_at(
         let (_, last) = row?;
         // (a live contact is no swing: the cadence passes over it; nor is
         // a shot, the bow's)
-        if last.attacker != attacker || last.attack == crate::live::ATTACK || last.attack == crate::shot::ATTACK || last.attack == crate::throw::ATTACK {
+        if last.attacker != attacker || last.attack == crate::live::ATTACK || last.attack == crate::shot::ATTACK || last.attack == crate::throw::ATTACK || last.attack == FALL {
             continue;
         }
         // a row deleted since counts as no recovery

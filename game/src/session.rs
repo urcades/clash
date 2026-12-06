@@ -192,6 +192,20 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
             stance.pos_mm = held.body(body, stance.pos_mm, now_ms(), rise, per_s);
             ClientMsg::Stance(body, stance)
         }
+        // (the arena, slice 2: a landing's place held as any report, and
+        // the top it fell from no higher than the body was last seen plus
+        // the rise a report may make since)
+        ClientMsg::Fall(mut l) => {
+            let (rise, per_s) = knobs();
+            let now = now_ms();
+            if let Some((was, t)) = held.seen(l.body) {
+                let dt = i64::try_from(now.saturating_sub(t)).unwrap_or(i64::MAX / 2_000_000);
+                let most = i64::from(was[1]) + rise + per_s.saturating_mul(dt) / 1000;
+                l.top_mm = i32::try_from(i64::from(l.top_mm).min(most)).unwrap_or(l.top_mm);
+            }
+            l.pose.pos_mm = held.body(l.body, l.pose.pos_mm, now, rise, per_s);
+            ClientMsg::Fall(l)
+        }
         ClientMsg::Spawn(s) => {
             held.forget(Some(bodies::CLONE));
             ClientMsg::Spawn(s)
@@ -944,6 +958,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
+    let mut fall_rate = Rate::per_second(crate::fall::PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
@@ -1066,6 +1081,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
                     paint::apply(&db, &entries, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the arena, slice 2: a landing, struck by the place; no reply,
+            // the frames show what it did)
+            Ok(ClientMsg::Fall(l)) => {
+                if fall_rate.allow(Instant::now()) {
+                    crate::fall::land(&db, &l, now_ms()).map(|_| ())
                 } else {
                     Err("slow down".into())
                 }

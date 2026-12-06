@@ -1016,6 +1016,8 @@ pub enum ClientMsg {
     Paint(Vec<Entry>),
     /// Where a body stands, not yet checked.
     Stance(BodyId, Stance),
+    /// The arena, slice 2: a body landed (`crate::fall`), not yet checked.
+    Fall(Box<crate::fall::Landing>),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1346,6 +1348,31 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
     })
 }
 
+/// The arena, slice 2: `fall <body> <top_mm> <feet> <pose>`: body 1 or
+/// 2, the highest its feet were in the fall (mm, an `i32`), 1 if it came
+/// down on its feet else 0, and its pose at the landing (`POSE_INTS`
+/// integers, as a strike's posed target). Whether the fall is what the
+/// place allows is `fall::judge`'s to say.
+fn parse_fall(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(5 + crate::pose::POSE_INTS).collect();
+    if words.len() != 4 + crate::pose::POSE_INTS {
+        return Err(format!("a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words", 4 + crate::pose::POSE_INTS));
+    }
+    let body = fighter(words[1])?;
+    let top_mm: i32 = words[2].parse().map_err(|_| format!("top {:?} is not an integer in range", clip(words[2])))?;
+    let feet = match words[3] {
+        "0" => false,
+        "1" => true,
+        w => return Err(format!("feet {:?} is not 0 or 1", clip(w))),
+    };
+    let ints = words[4..]
+        .iter()
+        .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pose = crate::pose::parse_pose(&ints)?;
+    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose })))
+}
+
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
 /// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
 /// they are usable is `bodies::set_stance`'s to say.
@@ -1446,6 +1473,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["rest", ..] => parse_rest(line),
         ["paint", ..] => parse_paint(line),
         ["stance", ..] => parse_stance(line),
+        ["fall", ..] => parse_fall(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
         ["stow" | "draw", ..] => parse_sheathe(&words),
@@ -3015,6 +3043,30 @@ mod tests {
             "death\n1 2 broadsword light slash brain edged 0 255 0\n"
         );
         assert_eq!(death(&[]), "death\n");
+    }
+
+    #[test]
+    fn parses_a_fall_line() {
+        let pose = vec!["0"; crate::pose::POSE_INTS];
+        let mut words = pose.clone();
+        words[0] = "500";
+        let line = format!("fall 2 3000 1 {}", words.join(" "));
+        match parse(&line) {
+            Ok(ClientMsg::Fall(l)) => {
+                assert_eq!((l.body, l.top_mm, l.feet, l.pose.pos_mm), (CLONE, 3000, true, [500, 0, 0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            "fall".to_string(),
+            format!("fall 3 3000 1 {}", pose.join(" ")),
+            format!("fall 1 3000 2 {}", pose.join(" ")),
+            format!("fall 1 high 0 {}", pose.join(" ")),
+            format!("fall 1 3000 0 {}", pose[1..].join(" ")),
+            format!("fall 1 3000 0 {} 0", pose.join(" ")),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

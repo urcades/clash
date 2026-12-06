@@ -606,6 +606,11 @@ impl Held {
         p
     }
 
+    /// Where `body` was last held and when (mm, ms), if it has been seen.
+    pub fn seen(&self, body: crate::schema::BodyId) -> Option<([i32; 3], u64)> {
+        self.seen.get(&body).copied()
+    }
+
     /// Forget `body` (a new clone, `R`): its next report is taken whole.
     pub fn forget(&mut self, body: Option<crate::schema::BodyId>) {
         match body {
