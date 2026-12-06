@@ -56,7 +56,7 @@ table).
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; not built: throwing knives, a strap, javelins, crossbow, longbow, firearms |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
-| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); slices 1 to 3 built 2026-12-06 on `arena`, not merged (the place walked; falls; the clone's map and way on it); slices 4 and 5 to come; hazards next, moving surfaces later |
+| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built 2026-12-06 on `arena`, not merged (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); slices 1 to 3 deployed (generation 14); hazards next, moving surfaces later |
 | 11 | Readout and bodies on the ground | nothing | not designed |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
@@ -566,6 +566,19 @@ Add to it as work goes; nothing here is scheduled.
     into the gut); `fall.blow_pm` is the knob.
   - The clone's map is not yet told when blocks change (`Nav.touch` waits for
     slice 5).
+- Left after arena slices 4 and 5 (2026-12-06, on `arena`):
+  - Knocked-out blocks vanish rather than lying as rubble; pieces fall
+    straight down and never topple; no structural stress (set aside).
+  - The server holds, rests and lands bodies by the original plan, not the
+    changes; the page says where a body stands on a changed place.
+  - Whether a weapon lodges in a block is the page's call; the server judges
+    the block and the wear. Edge bites only in clicked swings. The place does
+    not mark thrown things.
+  - A crush death reads as a fall.
+  - The clone knows nothing of breaking: it does not cut the bridge, nor keep
+    out from under a piece. The duel simulator's place never breaks.
+  - Cutting the bridge down takes about ten sword heavies (a plank in one, each
+    beam in two at both ends): to tune by play.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
