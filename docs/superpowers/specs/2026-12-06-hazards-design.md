@@ -320,3 +320,177 @@ sword, and sees the clone pull the lever while they are under the gate.
 - The clone planning around hazards (luring, setting fires ahead).
 - A deliberate shove; climbing (ropes and chains climbed).
 - General heat (a forge, metal glowing, tempering) beyond a hot weapon.
+
+## What was built: slice 1 (the place grows)
+
+- **The plan grows**: `game/models/place.txt` (plan 3). The same ground
+  and the same ruin at the middle, with more round it. 76,079 blocks
+  (55,516 earth columns, 20,563 part blocks), about 110,000 faces in the
+  same 100 chunks (the arena had 73,580 blocks and 100,000 faces). The
+  page builds it in about 50 ms; the clone's map in about 720 ms (grown 3 ms
+  a frame, about 18,750 places). Format 67 (`SCHEMA_VERSION` 18).
+- **New plan lines**: `grid` (bars at a pitch: grates, the portcullis, the
+  cage, spikes), `basin` (a still water's box, bottom, level and brim) and
+  `flow` (a stretch of the course and its way and speed), both kept in the
+  plan and used by nothing yet. A part with cut 2 is a ceiling: its
+  underside is drawn (the undercroft's vault). Both sides parse them and
+  pin the same digest.
+- **New materials**, each with a `matter` row: ice (stone, 917 kg/m³,
+  chips and cracks), iron (no edge, blow or point bites), rope (an edge
+  cuts it), cloth (an edge or a point), coal (a blow breaks it), spikes
+  (iron points). Water and oil are rows only: no block is made of them.
+  The shader takes 24 materials and draws ice (pale, streaked), iron (dark,
+  rust spots), rope (twist), cloth (weave), coal and water.
+- **The layout** (x and z in metres, the keep is −10 .. 10 both ways):
+  - *The stream* (dry): the race, 3 m wide and 1.2 m deep, along
+    z 21 .. 24 from the west wall to the east, each end a grated culvert.
+    Fords of stone steps at x −2 .. 2 and x 22 .. 24; the mill's
+    footbridge (x −15.5 .. −14.5) and the bypass's plank bridge (x −20.5 ..
+    −19.5). The sluice at x −26.6 (a timber gate in a frame, raised, and its
+    lever on the south bank). The bypass leaves at x −29, runs south to
+    z 9, east along z 7 .. 9, through a grate and a shaft under the keep's
+    west wall and into the undercroft's channel, which leaves by a grate in
+    its east wall. Basins: race (bed −1.3, level −0.3), bypass, the
+    undercroft's channel (bed −4.0), the cistern (bed −5.3, level −2.9),
+    the pit, the two halves of the ditch. Flows: the race east at 0.9 m/s,
+    the bypass and the channel at 0.5 to 0.6 m/s.
+  - *The mill* (x −24 .. −16, z 14 .. 21): a stone footing to 1 m, timber
+    walls to 8 m, a door south (x −21 .. −19.6) and a loading door high in
+    the east of the north wall (6 to 8 m). Floors at 3 and 6 m, ladders
+    along the south and the west walls, a lift platform in the south-east
+    corner on its rope to a beam. The wheel (4 m across, its axle at
+    (−20, 1.4), in the race at z 21.2 .. 22), its shaft, a great gear and a
+    pinion, all blocks, still. A hoist beam out over the race from the north
+    wall's top (8 m); the cage (1 × 1 × 1.4 m, iron bars on a timber floor,
+    its floor at 4 m) hangs from it over the race.
+  - *The gatehouse* (x −10 .. −4, z −15 .. −10, its roof at 3.4 m) on the
+    keep's south side, its passage x −8 .. −6. The portcullis (iron bars,
+    up, in a slot), its chain and the windlass on the roof, a weight over
+    the murder hole, the pressure plate in the passage (iron, flush), a
+    banner, a ladder up the east side to the roof. The causeway (x −8.5 ..
+    −5.5) crosses the ditch (z −21 .. −16, 1.9 m deep, x −14 .. −8.5 and
+    −5.5 .. −1), whose bottom is timber beds set with iron spikes. A frozen
+    puddle north of the gate (x −8 .. −5.8, z −9.4 .. −7.9).
+  - *The undercroft* (x −8.4 .. 8.4, z 3.2 .. 9, its floor at −2.8 m, a
+    vault under the keep's floor): a stone stair of 14 steps down from an
+    opening in the keep's floor (x −6.8 .. −2.4, z 3.2 .. 4.8); the broken
+    floor under the platform's east end (x 1.4 .. 3, z 5.6 .. 7), a 2.8 m
+    drop; the cistern (x 4.4 .. 8.4, z 3.2 .. 6.6, 2.5 m deep) with ice on
+    its still end (z 3.2 .. 4.6, its top at −2.85); the spiked pit (x −8.4
+    .. −6.6, z 5 .. 7, its bed at −4.3); the channel along the north wall
+    (z 7 .. 9).
+  - *The tower* (x 10 .. 20, z 8 .. 18, against the keep's north-east
+    corner, walls to 13 m): doors south and west, floors at 3, 6, 9 and the
+    roof at 12 m round an open shaft (x 13.8 .. 16.2, z 11.8 .. 14.2),
+    ladders turning round it. Two beams over the shaft at 12 m: from one
+    the iron chandelier (its ring at 6.9 m, four cloth candles) on a rope
+    over the beam and down to a cleat on the third floor; from the other a
+    stone counterweight (at 2 m) on an iron chain. Oil shelves on the
+    second floor's east wall; a brazier on the roof, a sconce, a banner.
+  - *In the keep*: a row of spikes on the floor under the bridge's west
+    span (x −6.4 .. −3.2, z 1.7 .. 2.7, points to 0.4 m); a brazier (iron
+    leg and bowl, coal) at (−6.5, −3.5); two sconces.
+  - Anchors for the later slices: the braziers, torches, candles, the six
+    oil pots, the sluice's and the portcullis's levers, the windlass, the
+    plate, the murder hole, the lift.
+  - The old cart moved south out of the tower's ground floor (it is now at
+    z −13.8 .. −10.1) and the fallen column 0.8 m east, clear of the mill.
+- **Ladders are stairs**: treads of 250 mm rising 250 mm (12 to a floor of
+    3 m), 1 m wide, with a metre clear before the bottom tread. Move walks
+    them as any stair; the clone's map links them as walks. A steeper run
+    (250 up in 200) was too steep for the map's walk link and too narrow
+    for its footing rule.
+- **Spikes** (`fall.rs`, the server, both bodies): a body landing with
+  blocks of the material named `spikes` under its lowest voxels (within a
+  voxel of the lowest; their tops no higher than its feet) is struck by
+  their points, not by the slab. The legs keep `spikes.give_pm` of their
+  give (250 per mille); the blow is the fall's as ever, divided evenly
+  over the points met, at most `spikes.most` (4), the nearest the middle
+  first. Each point is a pointed piercing zone (a thrust by
+  `force::is_thrust`, the strike's variant `point`) of contact area
+  `spikes.area` (45, a spear's point) as thick as the spike, rising
+  0.4 m through the body at that spike, each its own strike and its own
+  transaction. A 2.4 m drop onto the keep's floor costs nothing on the
+  feet; onto a point it goes into the foot. Spikes stand 300 mm apart,
+  so a foot can come down between them and a body is often met by one.
+- **Ice** (the page; the clone's step too): `Place.footing` names the
+  material under the feet (the block topped within 50 mm under them, the
+  hull's middle first). On ice Move's ground friction and the stride's push
+  are × `move.ICE_GRIP` (150 per mille): a run takes about four times as
+  far to stop, a turn carries on, a dash slides on after it. The clone's
+  step (`Nav.stepBody`) on ice holds its velocity to change by at most
+  Move's push × the grip a second, so it slides the same way; off ice its
+  step is as before. The duel simulator steps by the same code.
+- **Hung things** need no new code: a rope is blocks, joined only to its
+  cleat (its run over the beam keeps 1 mm off it and off the floors), so
+  slice 5's settle drops what it held when it is cut. A rope's run down to
+  its cleat is one block, so a cut there leaves no stub for the rest to
+  fall onto. Cut at the cleat, the chandelier drops 6.9 m down the shaft
+  to the tower's floor; the cage drops 5.3 m into the race's dry bed. A
+  chain is iron: an edge does nothing to it. What falls lands on a body
+  under it as slice 5's crush.
+- **The clone's map**: six levels a column (the tower's five floors and
+  the ground). It finds its way to the tower's roof, the mill's top floor
+  and its loading door, the gatehouse's roof, down the undercroft's stair
+  (or by the broken floor), onto the ice, over the fords, and to its rack.
+  `Nav.nodeAt` now looks a ring farther out while the level it found is
+  more than a step under the feet: over the undercroft the floor beside it
+  wins (a new clone at its rack stood "in the cellar" and never set off).
+- **Knobs**: four new, 293 in all (`move.ICE_GRIP`, `spikes.give_pm`,
+  `spikes.area`, `spikes.most`).
+- **The duel simulator** (`node game/client/tools/duel-sim.mjs 40 8`): the
+  flat room's rows are unchanged. The arena's:
+
+  | arena scenario | took (s) | met (s) | max y | worst drop | blows/min | land % |
+  |---|---|---|---|---|---|---|
+  | walkin | 7.4 (a spear) | 14.9 | 0.1 | none | 12.6 | 81 |
+  | meet | - | 9.1, at (−4.2, −6.2) | 0.1 | none | 16.3 | 99 |
+  | upper | - | 9.2 | 3.0 | none | 16.9 | 100 |
+  | hollow | - | 12.1 | 3.0 | 0.4 m | 6.9 | 91 |
+  | hollowlosing | - | 4.8 | 3.0 | 3.0 m | 16.1 | 92 |
+
+  Its choices: with a bow the upper floor in 3.5 s from the keep's north,
+  10.3 s from the field; against your bow behind the keep's north wall in
+  1.8 s, unseen 20 s of 20. The map built in 716 ms.
+- **Frame time**: not measured at 60 frames a second: the browser pane
+  was in the background (its frames came three a second). The work of one
+  frame there, CPU and GPU (`gl.finish`), in the field: median 4.6 ms, p95
+  18.7 ms; a background frame runs several ticks of catch-up, so these are
+  upper bounds. The faces drawn rose by about 9%.
+- **Calls made here**: the tower stands outside the keep against its
+  north-east corner (not on it), so the keep's floor and racks stay as they
+  were; the stream does not pass under the keep: the race runs along the
+  north and the bypass goes into the undercroft (so shutting the sluice
+  floods it, as section 6 has it); ladders are stairs; the knock-down on
+  ice is not built (there is no knock-down that comes and goes: down is
+  only a body with no leg to stand on, or out), so a push on ice slides
+  further and no more; the doors are openings until slice 4; the cistern
+  is dry and its ice is a slab over the empty basin (it falls in if it is
+  broken).
+- **Not done** (and not checked): spikes struck only by a fall, not by a
+  body walking or knocked onto them along the ground; the clone does not
+  avoid spikes, ice or hanging weights (slice 5); the oil, braziers,
+  candles and torches are inert; the wheel, gears, sluice, portcullis,
+  lift and plate do not move; a swinging weight does not swing. The new
+  places were walked with Move and the map in node, and the page was
+  looked at once (the ditch and the gatehouse); the tower, the mill and
+  the undercroft have not been looked at in the page. The map keeps a
+  place 0.1 m under the keep's floor over the vault (its top is at −0.1
+  and a body lifted a step fits); it is harmless so far.
+- **Seams for slices 2-5**:
+  - *Water* (2): `Plan.basins` and `Plan.flows` (both sides) are the
+    levels and the current to start from; the levels are data in the plan,
+    the server will keep their changes as it keeps `place_changes`. The
+    material rows `water` and `oil` and the `water` pattern (12) are
+    there for drawing a level. The ice's matter row (chips, cracks) is the
+    start of ice breaking; `Place.footing` is where a foot in water or on
+    oil can be told.
+  - *Fire* (3): the anchors (braziers, torches, candles, oil-1 .. 6);
+    cloth and rope are timber-class (they will burn); coal under the
+    braziers' bowls.
+  - *Mechanisms* (4): the wheel, gears, sluice gate, portcullis, lift and
+    the trap's place are named parts in the plan, each a group of blocks to
+    pose; the levers, windlass, plate and murder hole are anchors. The
+    portcullis is iron (`grid portcullis-bars`), held by an iron chain.
+  - *The clone* (5): `Place.footing` tells it ice; the spikes, the hung
+    things and the gears are found by material and part name.
