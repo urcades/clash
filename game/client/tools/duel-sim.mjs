@@ -635,7 +635,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   // and its own rack, or with `nearPlayers` (the slice-8 layout) in front of the player's)
   const rackside = BS ? !!BS.rackside : scenario === "rackguard" || scenario === "rackswap" || scenario === "rackplate" || scenario === "rackheavy";
   const suits = suit > 0 ? Blade.suitPieces(suit) : null; // (slice 3b: the player's pieces)
-  const rack = new Map([...Rack.SPAWN()].filter(([p]) => racks > 1 || p < Rack.PER).map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
+  const rack = new Map([...Rack.SPAWN()].filter(([p]) => (racks > 1 || p < Rack.PER) && !Rack.isFire(p)) /* (hazards, slice 3: the torches and pots are not the clone's rack) */.map(([p, v]) => [p, v && { ...v, item: v.item + 200 }]));
   const places = new Map(Rack.places().map((p) => [p.place, p.pos]));
   // (the bow, slice 4: its own bow, place 37, marked `bow`; the player's, 36, not its to take, as main.js)
   const rackList = () => [...rack].filter(([p, v]) => v && !(SIM_BOW && p === 2 * Rack.ROW)).map(([place, v]) => ({ place, item: v.item, weapon: v.weapon, row: ARMS.weapons[v.weapon] || null, pos: places.get(place), ...(ARMS.bows && ARMS.bows[v.weapon] ? { bow: true } : {}) }));
