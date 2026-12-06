@@ -35,7 +35,7 @@ pub const HULL_MM: i32 = 400;
 /// (a step taken between two reports); deeper, it is held out sideways.
 pub const STEP_MM: i32 = 500;
 /// The block a [`Built::digest`] is pinned at (the page's test pins the same).
-pub const DIGEST: u32 = 1_067_954_183;
+pub const DIGEST: u32 = 3_657_802_057;
 
 /// A material row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -808,7 +808,7 @@ mod tests {
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {
         let b = get();
-        assert_eq!((b.blocks.len(), b.ground_count), (75_263, 54_716));
+        assert_eq!((b.blocks.len(), b.ground_count), (76_079, 55_516));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
     }
 

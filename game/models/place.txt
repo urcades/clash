@@ -280,14 +280,14 @@ stair ford-n ashlar -2000 -1500 22750 2000 24000 pz 5 280 0 1000 280 250 1
 stair ford-e-s ashlar 22000 -1500 21000 24000 22250 nz 5 280 0 1000 280 250 1
 stair ford-e-n ashlar 22000 -1500 22750 24000 24000 pz 5 280 0 1000 280 250 1
 # the mill's footbridge over the race
-box mill-bridge-abut-s ashlar -15600 -600 20400 -14400 100 21000 600 350 600 0 1
-box mill-bridge-abut-n ashlar -15600 -600 24000 -14400 100 24600 600 350 600 0 1
+box mill-bridge-abut-s ashlar -15600 -1300 20400 -14400 100 21000 600 350 600 0 1
+box mill-bridge-abut-n ashlar -15600 -1300 24000 -14400 100 24600 600 350 600 0 1
 box mill-bridge-beam1 timber -15500 -140 21000 -15300 100 24000 200 240 500 0 0
 box mill-bridge-beam2 timber -14700 -140 21000 -14500 100 24000 200 240 500 0 0
 box mill-bridge-deck plank -15500 100 20400 -14500 160 24600 1000 60 250 0 0
 # the plank bridge over the bypass
-box bypass-bridge-abut-s ashlar -20600 -600 6400 -19400 100 7000 600 350 600 0 1
-box bypass-bridge-abut-n ashlar -20600 -600 9000 -19400 100 9600 600 350 600 0 1
+box bypass-bridge-abut-s ashlar -20600 -1300 6400 -19400 100 7000 600 350 600 0 1
+box bypass-bridge-abut-n ashlar -20600 -1300 9000 -19400 100 9600 600 350 600 0 1
 box bypass-bridge-beam1 timber -20500 -140 7000 -20300 100 9000 200 240 500 0 0
 box bypass-bridge-beam2 timber -19700 -140 7000 -19500 100 9000 200 240 500 0 0
 box bypass-bridge-deck plank -20500 100 6400 -19500 160 9600 1000 60 250 0 0
@@ -377,9 +377,9 @@ stair gate-ladder plank -4000 -100 -14100 -3000 -10600 pz 14 250 60 1000 60 250 
 box gate-banner cloth -5600 1200 -15020 -4600 3200 -15000 1000 500 20 0 0
 # the causeway and the ditch's spikes (iron points on timber beds)
 box causeway ashlar -8500 -2000 -21000 -5500 0 -15000 1000 500 1000 1 1
-box ditch-bed-w timber -14000 -2000 -21000 -8500 -1900 -16000 1000 100 1000 0 1
+box ditch-bed-w timber -14000 -2000 -21000 -8500 -1900 -16000 1000 100 1000 0 0
 grid ditch-spikes-w spikes -13850 -1900 -20850 -8500 -1600 -16000 300 300 50 300 50
-box ditch-bed-e timber -5500 -2000 -21000 -1000 -1900 -16000 1000 100 1000 0 1
+box ditch-bed-e timber -5500 -2000 -21000 -1000 -1900 -16000 1000 100 1000 0 0
 grid ditch-spikes-e spikes -5350 -1900 -20850 -1000 -1600 -16000 300 300 50 300 50
 # ice: a frozen puddle on the gatehouse's north side, in its shade
 box gate-ice ice -8000 0 -9400 -5800 30 -7900 1100 30 750 0 0
