@@ -17,12 +17,15 @@ pub const MAX_ENTRIES: usize = 256;
 pub const MAX_PER_SECOND: u32 = 20;
 /// The strongest paint.
 pub const MAX_STRENGTH: u8 = 3;
-/// Floor cells and wall cells along a wall lie in `-ARENA_CELLS..ARENA_CELLS`.
-pub const ARENA_CELLS: i16 = 600;
-/// Wall cells lie `0..WALL_CELLS` up.
-pub const WALL_CELLS: i16 = 200;
+/// Floor cells and wall cells along a wall lie in `-ARENA_CELLS..ARENA_CELLS`
+/// (the arena, slice 1: the 64 m field).
+pub const ARENA_CELLS: i16 = 1600;
+/// Wall cells lie `0..WALL_CELLS` up (the field's 6 m walls).
+pub const WALL_CELLS: i16 = 300;
 
-/// The floor; walls are 1 (+x), 2 (−x), 3 (+z), 4 (−z).
+/// The floor: whatever top a drop met there (the arena, slice 1: the
+/// ground, a floor, a deck, a wall's top; one cell for the column); walls
+/// are the field's four, 1 (+x), 2 (−x), 3 (+z), 4 (−z).
 pub const FLOOR: u8 = 0;
 pub const LAST_WALL: u8 = 4;
 
@@ -315,14 +318,14 @@ mod tests {
     fn arena_cells_outside_the_arena_are_skipped() {
         let db = arena();
         let outside = [
-            (0, 600, 0),
-            (0, -601, 0),
-            (0, 0, 600),
-            (0, 0, -601),
+            (0, 1600, 0),
+            (0, -1601, 0),
+            (0, 0, 1600),
+            (0, 0, -1601),
             (1, 0, -1),
-            (2, 0, 200),
-            (4, 600, 5),
-            (3, -601, 5),
+            (2, 0, 300),
+            (4, 1600, 5),
+            (3, -1601, 5),
             (5, 0, 0),
             (255, 0, 0),
         ];
@@ -330,10 +333,10 @@ mod tests {
         assert_eq!(apply(&db, &entries, 1).unwrap(), 0);
         assert!(arena_paint(&db).is_empty());
         let edges = [
-            (0, -600, -600),
-            (0, 599, 599),
-            (1, -600, 0),
-            (2, 599, 199),
+            (0, -1600, -1600),
+            (0, 1599, 1599),
+            (1, -1600, 0),
+            (2, 1599, 299),
             (4, 0, 0),
         ];
         let entries: Vec<Entry> = edges.iter().map(|&c| Entry::Arena(c, 1)).collect();

@@ -818,6 +818,11 @@ pub struct Arena {
     /// its body's `draws` row and its flight its `loosed` row, as an
     /// arrow's.
     pub throws: Table<String, ThrowRow>,
+    /// The arena (project 10): what a fight has changed of the place's
+    /// plan, by block number (`place`; ground columns first, then the
+    /// parts' blocks, in the plan's order) -> its state. None is changed
+    /// yet (slice 1); `R` clears it.
+    pub place_changes: Table<u32, u8>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1167,8 +1172,11 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// 1: each thrown weapon's shape); a thrown item may be `Flying`,
 /// `Lodged` or `InShield` as an arrow is. 64: throwing, slice 3 (the bow
 /// thrown): the `throws` row's `blow_pm`, the bow's `throws` row,
-/// `Place::Carried` (a body's arrows with no bow).
-pub const FORMAT_VERSION: u64 = 64;
+/// `Place::Carried` (a body's arrows with no bow). 65: the arena, slice 1
+/// (the ruin in the field): the `place_changes` table, a 64 m room (the
+/// racks, the arrows lying and the paint where the old 24 m room had
+/// none).
+pub const FORMAT_VERSION: u64 = 65;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

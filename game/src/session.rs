@@ -156,6 +156,54 @@ fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     Ok(wire::paint(&body, &arena))
 }
 
+/// The arena, slice 1: the places a message reports held to what the place
+/// allows (`place::hold`), as a body's speed is held: a strike's and a
+/// live contact's posed bodies, a shot's, a stance. A new clone (`spawn`)
+/// and `R` start the memory afresh.
+fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) -> ClientMsg {
+    let knobs = || {
+        db.read(|r| -> fold3::Result<(i64, i64)> { Ok((tuning::value_in(r, "place.rise_mm")? / 1000, tuning::value_in(r, "place.rise_mm_s")? / 1000)) })
+            .unwrap_or((1300, 6000))
+    };
+    let mut poses = |req: &mut strike::Request| {
+        let (rise, per_s) = knobs();
+        let now = now_ms();
+        for t in &mut req.targets {
+            if let strike::Placement::Posed(pose) = &mut t.at {
+                pose.pos_mm = held.body(t.body, pose.pos_mm, now, rise, per_s);
+            }
+        }
+    };
+    match msg {
+        ClientMsg::Strike(mut req, w) => {
+            poses(&mut req);
+            ClientMsg::Strike(req, w)
+        }
+        ClientMsg::Live(mut req, w) => {
+            poses(&mut req);
+            ClientMsg::Live(req, w)
+        }
+        ClientMsg::Shot(arrow, mut req, w) => {
+            poses(&mut req);
+            ClientMsg::Shot(arrow, req, w)
+        }
+        ClientMsg::Stance(body, mut stance) => {
+            let (rise, per_s) = knobs();
+            stance.pos_mm = held.body(body, stance.pos_mm, now_ms(), rise, per_s);
+            ClientMsg::Stance(body, stance)
+        }
+        ClientMsg::Spawn(s) => {
+            held.forget(Some(bodies::CLONE));
+            ClientMsg::Spawn(s)
+        }
+        ClientMsg::Reset => {
+            held.forget(None);
+            ClientMsg::Reset
+        }
+        other => other,
+    }
+}
+
 /// What a forwarding thread waits on: one subscription, or two.
 trait Wake: Send + 'static {
     /// Wait up to `POLL` for a commit; `Ok(true)` if any came (and take
@@ -630,6 +678,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     };
 
     out.text(&wire::scale(crate::voxels::VOXEL_MM));
+    // (the arena, slice 1) the place's plan and what a fight has changed of
+    // it: before anything that stands or lies in it
+    let changes = db.read(|r| r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()).unwrap_or_default();
+    out.text(&crate::place::frame(&changes));
     out.text(&format!("anatomy\n{}", anatomy::anatomy_json().to_string()));
     out.text(&wire::tuning(&knobs));
     out.text(&wire::arms(&arms_json));
@@ -903,6 +955,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut grow_rate = Rate::per_second(4);
     // (blood, slice 1: the browser pulses about four times a second)
     let mut pulse_rate = Rate::per_second(8);
+    // (the arena, slice 1) where this connection last put each body: the
+    // places it reports are held to what the place allows
+    let mut held = crate::place::Held::default();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -918,7 +973,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             ) => Some(word),
             _ => None,
         };
-        let result = match wire::parse(&line) {
+        let result = match wire::parse(&line).map(|m| hold_places(m, &mut held, &db)) {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
             Ok(ClientMsg::Life) => db

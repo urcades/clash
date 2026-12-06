@@ -3836,7 +3836,7 @@ fn shot_fate(
     stick: i64,
 ) -> crate::shot::Fate {
     let (Some(first), Some(last)) = (path.first(), path.last()) else {
-        return crate::shot::Fate::Lying { at: crate::shot::lying([0, 0], [0.0, 0.0, 1.0]) };
+        return crate::shot::Fate::Lying { at: crate::shot::lying([0, 0], [0.0, 0.0, 1.0], 1000) };
     };
     let travel: V3 = [0, 1, 2].map(|i| f64::from(last.tip[i]) - f64::from(first.tip[i]));
     let find = |key: &VoxelKey| {
@@ -3874,7 +3874,7 @@ fn shot_fate(
         .and_then(|(k, _)| find(k))
         .map_or(last.tip, |(p, _)| p.world_mm);
     crate::shot::Fate::Lying {
-        at: crate::shot::lying([under[0] as i32, under[2] as i32], travel),
+        at: crate::shot::lying([under[0] as i32, under[2] as i32], travel, under[1] as i32),
     }
 }
 

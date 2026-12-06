@@ -29,6 +29,9 @@ pub const KNOBS: &[Knob] = &[
     knob("move.sv_friction", 4000, 0, 50000),
     knob("move.sv_stopspeed", 2500, 0, 20000),
     knob("move.JUMP_HEIGHT", 1200, 100, 10000),
+    // (the arena, slice 1) the most a body steps up in its stride (m ×
+    // 1000: 0.3 m); higher needs a jump, and past the jump a stair
+    knob("move.STEP", 300, 0, 2000),
     // the dash (stage 3C): a short, low step with no cooldown
     knob("move.BOOST_SPEED", 12500, 1000, 200000),
     knob("move.BOOST_MS", 200000, 20000, 2000000),
@@ -560,6 +563,11 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.throw_near_mm", 4000000, 0, 24000000),
     knob("clone.throw_far_mm", 10000000, 0, 24000000),
     knob("clone.throw_wait_ms", 1500000, 0, 20000000),
+    // (the arena, slice 1) the most a body's reported place may rise
+    // between two reports: a jump's height with room, and a stair run up
+    // (mm, mm/s); past it the server holds it under (`place::hold`)
+    knob("place.rise_mm", 1300000, 0, 20000000),
+    knob("place.rise_mm_s", 6000000, 0, 100000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -664,7 +672,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 276);
+        assert_eq!(KNOBS.len(), 279);
     }
 
     #[test]
@@ -948,7 +956,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 276);
+        assert_eq!(effective(&db).unwrap().len(), 279);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -967,7 +975,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 276);
+        assert_eq!(all.len(), 279);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1032,7 +1040,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 276);
+        assert_eq!(all.len(), 279);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

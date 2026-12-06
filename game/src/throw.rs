@@ -302,8 +302,7 @@ pub fn throw(db: &Db<Arena>, t: &Throw, now_ms: u64) -> Result<(ItemId, i32), St
     if !(900.0..=1100.0).contains(&len) {
         return Err("a throw's way is a unit vector × 1000".into());
     }
-    let room = crate::shot::ROOM_MM;
-    if t.from[0].abs() > room || t.from[2].abs() > room || !(-500..=5000).contains(&t.from[1]) {
+    if !crate::place::get().in_room(t.from, 500) {
         return Err("a throw is from inside the room".into());
     }
     db.write(|tx| {
@@ -385,8 +384,7 @@ pub fn land(db: &Db<Arena>, item: ItemId, at: [i32; 7], stuck: bool, now_ms: u64
     if arrow {
         return crate::shot::land(db, item, at);
     }
-    let room = crate::shot::ROOM_MM;
-    if at[0].abs() > room || at[2].abs() > room || !(-1000..=5000).contains(&at[1]) {
+    if !crate::place::get().in_room([at[0], at[1], at[2]], 1000) {
         return Err("a thing lands inside the room".into());
     }
     if at[3..].iter().all(|&c| c == 0) {
@@ -412,11 +410,14 @@ pub fn lying_at(at: [f64; 3], travel: [f64; 3]) -> [i32; 7] {
         d = [0.0, 0.0, 1.0];
     }
     let q = crate::shot::quat_to(d);
-    let room = f64::from(crate::shot::ROOM_MM);
+    // (the arena, slice 1: inside the field, at least 100 mm over the
+    // place's top under it, at most 4 m over it)
+    let (x, ground, z) = crate::place::rest_on(at[0] as i32, at[2] as i32, at[1] as i32);
+    let y = (at[1] as i32).clamp(ground + 100, ground + 4000);
     [
-        at[0].clamp(-room, room) as i32,
-        at[1].clamp(100.0, 4000.0) as i32,
-        at[2].clamp(-room, room) as i32,
+        x,
+        y,
+        z,
         q[0],
         q[1],
         q[2],

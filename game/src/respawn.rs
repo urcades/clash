@@ -362,7 +362,8 @@ pub fn spawn_suited(
         tx.stance.upsert(
             CLONE,
             Stance {
-                pos_mm: [x, 0, z],
+                // (the arena, slice 1: on the place where it stands)
+                pos_mm: crate::place::hold(crate::place::get(), [x, i32::MIN / 2, z], None, 0),
                 yaw_mrad,
                 pitch_mrad: 0,
                 roll_mrad: 0,
@@ -491,7 +492,7 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
             Err(e) => Some(Err(e)),
         })
         .collect::<fold3::Result<_>>()?;
-    let [x, _, z] = corpse.pos_mm;
+    let [x, cy, z] = corpse.pos_mm;
     for (i, item) in items.into_iter().enumerate() {
         let id = bodies::put_on_floor(tx, item, CLONE, now_ms, [0; 6])?;
         let Some(row) = tx.pieces.get(&id)? else {
@@ -502,7 +503,8 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
         tx.pieces.upsert(
             id,
             PieceRow {
-                at: [x.saturating_add(along), ITEM_DROP_MM, z, qx, qy, qz, qw],
+                // (the arena, slice 1: above the place where it lies)
+                at: [x.saturating_add(along), crate::place::rest_on(x.saturating_add(along), z, cy.saturating_add(500)).1.saturating_add(ITEM_DROP_MM), z, qx, qy, qz, qw],
                 ..row
             },
         )?;
@@ -512,7 +514,7 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
     for (i, (_, arrow)) in crate::shot::carried(&tx.read(), CLONE)?.into_iter().enumerate() {
         let Some(row) = tx.items.get(&arrow)? else { continue };
         let along = (i as i32).saturating_mul(ITEM_SPREAD_MM / 5);
-        let at = crate::shot::lying([x.saturating_add(along), z.saturating_add(ITEM_SPREAD_MM)], [1.0, 0.0, 0.0]);
+        let at = crate::shot::lying([x.saturating_add(along), z.saturating_add(ITEM_SPREAD_MM)], [1.0, 0.0, 0.0], corpse.pos_mm[1].saturating_add(500));
         tx.items.upsert(arrow, ItemRow { at: Place::Stuck { at }, ..row })?;
     }
     Ok(())

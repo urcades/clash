@@ -758,6 +758,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
             remove_loose(tx, id)?;
         }
         tx.paint_arena.clear()?;
+        tx.place_changes.clear()?;
         tx.stance.clear()?;
         tx.clashes.clear()?;
         tx.guards.clear()?;
