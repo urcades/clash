@@ -223,6 +223,10 @@ pub fn random_loadout_for(
     })
 }
 
+/// mm free over the top a new clone is stood on (a body's height, and
+/// some): a roof's top is taken only when nothing is over it.
+const STAND_CLEAR_MM: i32 = 2_000;
+
 /// Where a corpse's items are put down, mm above the floor: they fall from
 /// there in the browser and come to rest.
 const ITEM_DROP_MM: i32 = 600;
@@ -363,7 +367,12 @@ pub fn spawn_suited(
             CLONE,
             Stance {
                 // (the arena, slice 1: on the place where it stands)
-                pos_mm: crate::place::hold(crate::place::get(), [x, i32::MIN / 2, z], None, 0),
+                // (hazards 3: from above, on the highest top a body fits on,
+                // not the undercroft's floor under the keep's)
+                pos_mm: {
+                    let b = crate::place::get();
+                    crate::place::hold(b, [x, b.standing_top(x, z, STAND_CLEAR_MM), z], None, 0)
+                },
                 yaw_mrad,
                 pitch_mrad: 0,
                 roll_mrad: 0,

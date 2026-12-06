@@ -664,6 +664,31 @@ impl Built {
         best
     }
 
+    /// Where a body set down at (x, z) from above stands (feet, mm): the
+    /// highest top there with `clear` mm free over it (a body fits), the
+    /// field's bottom over nothing. A respawn's place: not the cellar's
+    /// floor under the keep's (the lowest top), and not inside a roof.
+    pub fn standing_top(&self, x: i32, z: i32, clear: i32) -> i32 {
+        let mut tops = Vec::new();
+        self.near(x, z, x, z, |b| {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] {
+                tops.push(b[4]);
+            }
+        });
+        tops.sort_unstable_by(|a, b| b.cmp(a));
+        tops.dedup();
+        for t in tops {
+            let y = self.surface_above(x, z, t);
+            if y != t {
+                continue;
+            }
+            if (1..=clear).step_by(100).chain([clear]).all(|d| !self.solid([x, y + d, z])) {
+                return y;
+            }
+        }
+        self.plan.field[1]
+    }
+
     /// The top of the place under (x, z): the highest top there; the
     /// field's bottom over nothing.
     pub fn top(&self, x: i32, z: i32) -> i32 {
@@ -853,6 +878,21 @@ mod tests {
         for (x, z) in [(0, -27_500), (0, 27_500), (20_000, -20_000)] {
             assert!(b.top(x, z).abs() <= 150, "the field is level within a step: ({x}, {z})");
         }
+    }
+
+    /// (hazards 3) A body set down from above stands on the keep's floor
+    /// over the undercroft, not in the cellar; in the open on the ground;
+    /// and on the undercroft's floor only where nothing is over it.
+    #[test]
+    fn a_body_set_down_stands_on_the_highest_top_it_fits_on() {
+        let b = get();
+        assert_eq!(b.standing_top(0, 4000, 2000), 0);
+        assert_eq!(b.standing_top(-5000, -5000, 2000), 0);
+        let (x, z) = (0, 27_500);
+        assert_eq!(b.standing_top(x, z, 2000), b.top(x, z));
+        // under the keep's floor, a body does not fit on the cellar's floor
+        // from above: the keep's floor is where it stands
+        assert!(b.lowest_top(0, 4000).unwrap() < -2000);
     }
 
     #[test]
