@@ -196,3 +196,8 @@ test("against_your_bow_it_dresses_plate_on_its_chest_and_legs", () => {
   assert.deepEqual(Dress.arrows((k, s) => s === 2), [0, 0, 2, 2, 0, 0, 0, 2, 2, 0]);
   assert.deepEqual(Dress.pick({ youBow: true }), all);
 });
+
+test("you_down_it_aims_at_your_body_where_it_lies", () => {
+  const t = Archer.target(view(9, { down: true, centre: [0.2, 0.15, -9] }).other);
+  assert.deepEqual(t.at, [0.2, 0.15, -9]);
+});

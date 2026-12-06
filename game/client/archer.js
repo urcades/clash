@@ -52,7 +52,8 @@
 // draw (Bow.capPm: what its muscle reaches) it looses: aimed by the arc
 // (Archer.aim, its drag and gravity) at your chest as it sees it, led by
 // your seen pace for the flight, off by the spread `aimRad` (it can miss);
-// at your thighs when your chest is behind a raised shield. Out of wind it
+// at your thighs when your chest is behind a raised shield; at the middle
+// of your body where it lies when you are down. Out of wind it
 // lets the draw down.
 // Arrows: with its quiver empty it fetches the nearest lying arrow (it
 // walks there, stands FETCH_HOLD_MS, as E is held, and sends `fetch 2`) and
@@ -168,6 +169,8 @@ window.Archer = (() => {
   // thighs behind a raised shield; the world point (m).
   function target(you) {
     const look = you.look || {}, shielded = !!(you.hands && you.hands.shield) && look.guard !== null && look.guard !== undefined;
+    // (down: the middle of its body where it lies, as seen)
+    if (you.down && Array.isArray(you.centre)) return { at: you.centre.slice(), legs: false };
     const chest = Number.isFinite(you.chest) && you.chest > 0.5 && you.chest < 2.2 ? you.chest : you.pos[1] + CHEST;
     return { at: [you.pos[0], shielded ? you.pos[1] + LEGS : chest, you.pos[2]], legs: shielded };
   }
@@ -256,7 +259,7 @@ window.Archer = (() => {
       // the draw: once nocked, standing, seeing or remembering you
       const muscle = num(ctx.muscle, 1000), drawPm = num(ctx.bow.row.draw_pm, 1000);
       if (a.draw && (ctx.hindered || ctx.wind <= 0 || backing || ctx.swinging)) letDown();
-      if (!a.draw && !backing && quiver.length && !ctx.hindered && now >= a.readyAt && ctx.wind > 0 && ctx.sees !== false && dist <= knobs.farM + 1 && !ctx.swinging) {
+      if (!a.draw && !backing && quiver.length && !ctx.hindered && now >= a.readyAt && ctx.wind > 0 && ctx.sees !== false && you.alive !== false && dist <= knobs.farM + 1 && !ctx.swinging) { // (not at the dead)
         a.draw = { since: now, arrow: quiver[0] };
         lines.push("nock 2");
       }
