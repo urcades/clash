@@ -456,3 +456,43 @@ run, failed once more alone, then passed three times alone and in its
 file's full run: the known flake); `node --test game/client/test/` 1537,
 all pass but the corpses timing test, which passed on its own rerun;
 `swing-keys.mjs check` passes. No pin moved.
+
+## 9. Throwing the bow (slice 3)
+
+**Status:** proposed 2026-12-06, waiting for the owner's approval.
+
+Asked after slice 2's play: throwing is also a quick way to be rid of a
+weapon, and the bow could not be thrown.
+
+- **(owner)** **The bow is thrown, and lands as a blow, a weak one**: "it
+  should definitely be a blow, but probably a highly ineffectual one, like
+  throwing a stick at someone".
+- **(owner)** **The arrows stay with you** ("b"): throwing the bow does not
+  throw its arrows. You cannot shoot until you hold a bow again. This is a
+  step towards the owner's aim that every item, accessory, weapon and
+  piece of armour or clothing is a physical thing that has to be paired
+  and arranged to be used.
+- **(call) The shape.** The bow is end over end, like a sword: one row in
+  the `throws` table.
+- **(call) Why the blow is weak.** By the plain rule a 598 g bow at its throw
+  speed hits about like a sword landing flat, harder than a stick. A bow's
+  limbs are long, thin and springy, so most of the blow goes into bending
+  them. The `throws` row gets a second fact, the **share of the blow that
+  lands** (`blow_pm`): 1000 for everything thrown today, about 150 for the
+  bow, so it bruises at most. It is a data row, tuned so a bow to a bare
+  head leaves a bruise and never a break.
+- **(call) Where the arrows go.** Each body gets its own quiver place
+  (`Place::Carried { body, slot }`): when it throws its bow, the arrows in
+  the bow's slots move there. When the body next holds a bow, its carried
+  arrows fill that bow's empty slots; any that do not fit stay carried.
+  Arrows lodged, stuck or on the floor are fetched to the held bow as now,
+  or to the body's own quiver when it holds none. R brings every arrow to
+  its own bow, as now. A format bump moves the stored arena aside.
+- **(call) The clone, 1:1.** It throws its bow by the same code. When it
+  changes over inside 5 m (today it stows the bow, Q), it throws the bow at
+  you instead, if its stowed weapon is free to draw. Its arrows stay with
+  it, and it goes back for the bow when it wants to shoot again (the
+  Archer's Gear score already sends it for a bow).
+- **Not in this slice:** a quiver as its own item to wear, take off or pick
+  up; arrows dropped as loose items. These are the later "physical items"
+  work, which goes in the backlog's side list.
