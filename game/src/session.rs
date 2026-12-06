@@ -534,7 +534,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // the lung share in the caps frame moves with the intact counts
         let intact_sub = r.intact.subscribe();
         let pieces_sub = r.pieces.subscribe();
-        let wounds_sub = r.wounds.subscribe();
+        // (the bow, slice 3: and `items`: an arrow lodged in a wound, or
+        // pulled from it, changes its line)
+        let wounds_sub = (r.wounds.subscribe(), r.items.subscribe());
         // `holds` names each item's weapon, so it follows `items` too
         let holds_sub = (r.holds.subscribe(), r.items.subscribe());
         let items_sub = r.items.subscribe();
@@ -544,7 +546,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // (blood, slice 1) the frame names who is undead, from `profiles`
         let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
         // (slice 3) pain follows its rows and the wounds (their ache)
-        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe());
+        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe());
         // (slice 4) retching and breath follow their rows and the wounds
         let organs_sub = (r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe());
         // a body's figures are kept in `tuning`, its weight in `baseline`

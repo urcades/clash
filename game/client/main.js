@@ -1295,8 +1295,7 @@
   // quiver (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
   function bowFetch(dt, target) {
     if (Bow.carried(holds, stowed, arms, PLAYER, backs) === null) return false;
-    // (slice 3: a snapped head is not fetched: it is not shot again)
-    const near = Bow.nearest(new Map([...arrowsBy].filter(([id]) => !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
+    const near = fetchNear();
     if (!near || (target && target.d < near.d)) return false;
     swapOffer = { text: "hold E: the arrow back in the quiver", take: true };
     putOffer = null;
@@ -1324,6 +1323,9 @@
     // (E still held after a pull: nothing else takes it, one arrow a hold)
     return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
   }
+  // The nearest arrow lying or stuck within reach to fetch, { arrow, d },
+  // or null (slice 3: a snapped head is not fetched: it is not shot again).
+  const fetchNear = () => Bow.nearest(new Map([...arrowsBy].filter(([id]) => !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
   // (slice 3) E by an arrow lodged in a fallen body (the clone dead or out,
   // a corpse, a piece) within reach, nearer than what the rack or the floor
   // offers: held, it comes out (`pull-from 1 <arrow> <x> <z>`), one a hold,
@@ -1340,6 +1342,9 @@
       if (d <= Rack.ITEM_REACH && (!near || d < near.d)) near = { arrow, d };
     }
     if (!near || (target && target.d < near.d)) return false;
+    // (an arrow lying nearer is fetched instead, with a bow carried)
+    const lying = Bow.carried(holds, stowed, arms, PLAYER, backs) === null ? null : fetchNear();
+    if (lying && lying.d < near.d) return false;
     swapOffer = { text: "hold E: pull the arrow out", take: true };
     putOffer = null;
     const eHeld = !fp.locked && input.held.has("KeyE");
@@ -4109,9 +4114,9 @@
     // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
     if (standFrame(dt, swapTarget)) return;
     // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
-    if (bowFetch(dt, swapTarget)) return;
-    // (slice 3: one out of a fallen body, when nearer)
+    // (slice 3: one out of a fallen body, when nearer than all these)
     if (fallenPull(dt, swapTarget)) return;
+    if (bowFetch(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
