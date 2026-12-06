@@ -47,7 +47,7 @@ clever clone, the second rack and finishing blows.
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
-| 7 | Ranged | weapon variety; blood for lodged items | the bow redesigned and approved 2026-12-03 (`docs/superpowers/specs/2026-12-03-ranged-bow-design.md`), four slices, building on `bow`; throwing after |
+| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing next, designed first |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | not designed |
@@ -483,6 +483,19 @@ Add to it as work goes; nothing here is scheduled.
     mid-fight reads as lost pieces.
   - The clone walks back from its stand (its first blow about 10 s later).
   - Armour weighs nothing in the duel simulator.
+- Left after the bow was built (merged 2026-12-05):
+  - A blow that crosses only the part of a lodged shaft sticking out does not
+    snap it (the browser's contact test does not know shafts).
+  - A skidding arrow drops rather than flying on deflected; arrows do not
+    mark or hole a shield; an arrow in a shield is drawn only while the
+    shield is in a hand and cannot be fetched (R brings it back).
+  - The bow on the back is not solid; no move animation for the change-over;
+    the stave's limbs do not bend; the full draw stops about 4 cm short of
+    the jaw (the rig's arms); no sounds.
+  - The clone stands still to draw, never answers your bow with its own, and
+    its "you keep away" reason (8 m, 2.5 s) is constants, not knobs.
+  - The duel simulator's wounds for arrows are a stand-in (a torso or head
+    hit fells).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
