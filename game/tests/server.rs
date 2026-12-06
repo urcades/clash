@@ -3172,3 +3172,19 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert!(a.quiet());
     assert!(quiet.quiet());
 }
+
+/// Hazards, slice 4: E at a mechanism, a pressure plate and a catch over
+/// the socket: refusals labelled `use:`, `plate:`, `caught:`.
+#[test]
+fn mechanism_lines_are_labelled_when_refused() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    for line in ["use 1 0", "use 1 999", "use", "plate 1 0 0 0", "plate 1 x", "caught 1 0 0 0"] {
+        a.send(line);
+        let label = line.split_whitespace().next().unwrap();
+        let t = a.text();
+        assert!(t.starts_with(&format!("error\n{label}: ")), "{line}: {t:?}");
+    }
+}

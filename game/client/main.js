@@ -667,6 +667,97 @@
     const at = hit || under;
     if (at && at.block !== undefined && at.block !== null) net.send(`kindle ${at.block}`);
   }
+  // (hazards, slice 4) the mechanisms (Mech): the server's `mech` frame
+  // kept (`mechMsg` at `mechAt`, put on the place again whenever it
+  // changes) and moved on every frame by the same rule (mechFrame): the
+  // place made so for both bodies (one rule: the player's Move and the
+  // clone's Nav.stepBody meet the blocks where they are), a body on the
+  // rising lift carried, `caught` and `plate` lines sent for either body,
+  // the clone's map told where a part started or stopped. Each part drawn
+  // by itself where it is (Render.setMoving; its mesh built again when its
+  // blocks change: mechMeshes).
+  let mech = null, mechMsg = null, mechAt = 0, mechDirty = true;
+  const mechModels = [];
+  Place.listen((b) => {
+    mech = b.mechBlocks ? Mech.make(b) : null;
+    if (mech && mechMsg) Mech.set(mech, mechMsg, mechAt);
+    if (mech) Object.assign(mech.knobs, mechKnobs);
+    mechDirty = true;
+  });
+  const mechKnobs = { ...Mech.DEFAULTS };
+  // each mechanism's part drawn by itself (a part come loose is the place's)
+  function mechMeshes(ids) {
+    const b = Place.current();
+    if (!mech || !b || mech.b !== b) return;
+    const list = [];
+    b.plan.mechs.forEach((d, i) => {
+      if (ids && !ids.has(i)) return;
+      const key = `mech${i}`;
+      if (b.mechLoose[i]) { list.push({ key, mesh: { key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), index: new Uint32Array(0), faces: 0 }, model: null }); return; }
+      const blocks = new Set(b.mechBlocks[i].filter((id) => b.level[id] < Place.GONE));
+      mech.meshed[i] = mech.raised[i];
+      list.push({ key, mesh: blocks.size ? Place.mesh(b, { only: blocks, whole: true })[0] || null : null, model: Mech.model(mech, i, performance.now()) });
+    });
+    // (the others kept as they were)
+    const keep = ids ? b.plan.mechs.map((d, i) => i).filter((i) => !ids.has(i)).map((i) => ({ key: `mech${i}` })) : [];
+    Render.setMoving(renderer, list.concat(keep));
+  }
+  // (the place's changes) a mechanism whose blocks changed drawn again; a
+  // hung thing cut down or a block of it knocked out comes loose: the
+  // place's, drawn in its chunks, swinging no more
+  function mechChanged(changes) {
+    const b = Place.current();
+    if (!mech || !b || mech.b !== b) return null;
+    const touched = new Set(), loose = new Set();
+    for (const c of changes) {
+      const i = b.mechOf[c.id];
+      if (i < 0) continue;
+      touched.add(i);
+      if (!b.mechLoose[i] && b.plan.mechs[i].kind === "swing" && (c.level >= Place.GONE || c.drop !== 0)) loose.add(i);
+    }
+    const keys = new Set();
+    for (const i of loose) {
+      b.mechLoose[i] = 1;
+      for (const id of b.mechBlocks[i]) keys.add(Place.chunkKey(b, id));
+    }
+    if (touched.size) mechMeshes(touched);
+    return keys;
+  }
+  // This frame's mechanisms (Mech.step) for both bodies, and what they send.
+  function mechFrame(now) {
+    const b = Place.current();
+    if (!mech || !b || mech.b !== b || !b.plan.mechs.length) return;
+    if (mechDirty) { mechDirty = false; mechMeshes(null); }
+    const stuck = (id) => { const s = stuckBy.get(id); return s ? { block: s.block, hand: s.hand } : null; };
+    const bodies = [{ id: PLAYER, p: player.p, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(PLAYER) }];
+    if (sets.has(CLONE) && cloneState.pos) bodies.push({ id: CLONE, p: cloneState.pos, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(CLONE) });
+    const r = Mech.step(mech, now, bodies);
+    if (nav) for (const a of r.touched) Nav.touch(nav, a[0], a[1], a[2], a[3]);
+    // each part where it is now (the meshes as they were built)
+    const list = [];
+    b.plan.mechs.forEach((d, i) => {
+      if (b.mechLoose[i]) return;
+      mechModels[i] = Mech.model(mech, i, now, mechModels[i]);
+      list.push({ key: `mech${i}`, model: mechModels[i] });
+    });
+    Render.setMoving(renderer, list);
+    if (!net || !onServerPlace()) return;
+    for (const c of r.caught) {
+      const pose = c.body === PLAYER ? Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose : Clone.target(cloneState, cloneAngles, cloneRoot).pose;
+      const p = c.body === PLAYER ? player.p : cloneState.pos;
+      if (!rig || !pose) continue;
+      try { net.send(["caught", c.body, c.mech, c.block, c.what, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("caught:", e.message); }
+    }
+    for (const pl of r.plates) net.send(`plate ${pl.body} ${pl.pos[0]} ${pl.pos[1]} ${pl.pos[2]}`);
+  }
+  // E at a mechanism (a lever, a door, the windlass, a hung thing) within
+  // reach: what is offered, { use, text, d } or null (the server says
+  // whether it was in reach: `use 1 <thing>`)
+  function mechOffer() {
+    const b = Place.current();
+    if (!mech || !b || mech.b !== b || !onServerPlace()) return null;
+    return Mech.offer(mech, player.p, performance.now());
+  }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
   // The clone's mind (Mind): `fighting` (P switches it; the arena starts
   // fighting and R keeps it), its memory, and its knobs (clone.light,
@@ -2273,6 +2364,7 @@
       }
     }
     const { keys, box } = Place.redraw(b, changes);
+    for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
     if (nav && box) Nav.touch(nav, box[0] - 0.5, box[1] - 0.5, box[2] + 0.5, box[3] + 0.5);
     // (a weapon lodged in a block now gone is free: its swing runs on)
@@ -2499,6 +2591,12 @@
     fire(msg) {
       // (hazards, slice 3) what burns, smokes, is lit or hot, or aflame
       Fire.set(fire, msg);
+    },
+    mech(msg) {
+      // (hazards, slice 4) each mechanism's motion, moved on from now
+      mechMsg = msg;
+      mechAt = performance.now();
+      if (mech) Mech.set(mech, msg, mechAt);
     },
     lit(msg) {
       // (hazards, slice 3) a `light` answered: the torch caught, an arrow
@@ -2799,6 +2897,11 @@
         else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
         else if (key === "fire.thick_pm") fireKnobs.thick = Math.max(0, value / 1e6);
         else if (key === "fire.burns_at") fireKnobs.burnsAt = Math.max(0, value / 1000);
+        else if (key === "mech.wheel_mrad_s" || key === "mech.swing_ms" || key === "mech.reach_mm") { // (hazards, slice 4)
+          if (key === "mech.reach_mm") mechKnobs.reach = Math.max(0, value / 1e6);
+          else mechKnobs[key.slice(5)] = Math.max(0, value / 1000);
+          if (mech) Object.assign(mech.knobs, mechKnobs);
+        }
         else if (key.startsWith("wind.")) {
           Wind.knob(windKnobs, key, value);
           mindKnobs.cloneRest = windKnobs.clone_rest; // (when the clone rests: Mind.decide)
@@ -2866,7 +2969,8 @@
         return console.warn("spawn refused:", msg.message);
       }
       Sheathe.refused(playerQ, msg.message, performance.now()); // (Q's next step dropped, or asked again)
-      if (/^(swap|put|grip|stow|draw):/.test(msg.message)) return;
+      if (/^(swap|put|grip|stow|draw|use):/.test(msg.message)) return;
+      if (/^(plate|caught):/.test(msg.message)) return console.debug("mechanism:", msg.message); // (hazards, slice 4)
       // (a refused guard line: that body's record down a moment; the console only)
       if (/^guard:/.test(msg.message)) {
         Guard.refused(guards, msg.message, performance.now());
@@ -4881,6 +4985,20 @@
     if (Rack.hold(holdE, eHeld, dt, true, `light:${offer.hand}`, null) && net) net.send(`light 1 ${offer.hand}`);
     return true;
   }
+  // (hazards, slice 4) This frame by a mechanism (mechOffer), unless what
+  // the rack or the floor offers is nearer: holding E sends `use 1
+  // <thing>`. Whether it had E this frame.
+  function mechUseFrame(dt, rackTarget) {
+    if (fp.locked || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
+    const offer = mechOffer();
+    if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
+    swapTarget = null;
+    putOffer = null;
+    swapOffer = { text: offer.text, take: true };
+    const eHeld = input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, `use:${offer.use}`, null) && net) net.send(`use ${PLAYER} ${offer.use}`);
+    return true;
+  }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   function floorItems() {
@@ -4913,6 +5031,9 @@
     // (slice 3: one out of a fallen body, when nearer than all these)
     if (fallenPull(dt, swapTarget)) return;
     if (bowFetch(dt, swapTarget)) return;
+    // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
+    // nothing nearer to take: holding E works it
+    if (mechUseFrame(dt, swapTarget)) return;
     // (hazards, slice 3) by a fire, with a torch, a bow or a weapon in hand
     // and nothing nearer to take: holding E lights or heats it
     if (can && lightFrame(dt, swapTarget)) return;
@@ -5569,6 +5690,7 @@
   function frame(now) {
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
+    mechFrame(now); // (hazards, slice 4: the mechanisms)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
     blowsDue(performance.now()); // (blows heard once what they did has come)

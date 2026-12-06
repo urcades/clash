@@ -41,6 +41,11 @@
 // (Place.mesh's `only` chunk), lift (m: how far above where it will lie it
 // is drawn) }, updated by key ({ key, lift } moves one; a key left out is
 // dropped). A block's level (Place.mesh's info) darkens and cracks it.
+// (Hazards, slice 4) `setMoving(r, list)` the mechanisms' parts, each
+// { key, mesh (Place.mesh's `only` chunk: sent once, or again when its
+// blocks change), model (Float32Array(16), column-major: the built place
+// to where the part is now) }, updated by key as setFalling's; their
+// patterns keep to the part (its built place), their light to the world.
 // (Hazards, slice 2) `frame.water` (optional) is `{ data, count, time,
 // under }`: the water's surfaces, `count` vertices of 5 floats (x, y, z,
 // the current's vx, vz: Water.surfaces), drawn translucent after the
@@ -311,29 +316,36 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aUV;
 layout(location = 2) in uvec4 aInfo;
 uniform mat4 uViewProj;
-uniform vec3 uLift;
+uniform mat4 uModel;
 out vec3 vPos;
+out vec3 vLocal;
 out vec4 vUV;
 flat out vec3 vNormal;
+flat out vec3 vNormalL;
 flat out uint vMat;
 flat out float vShade;
 flat out float vHurt;
 void main() {
-  vPos = aPos + uLift;
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vPos = world.xyz;
+  vLocal = aPos;
   vUV = aUV * 0.001;
   uint n = aInfo.x;
-  vNormal = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
+  vNormalL = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
+  vNormal = normalize(mat3(uModel) * vNormalL);
   vMat = aInfo.y;
   vShade = float(aInfo.z) / 255.0;
   vHurt = float(aInfo.w);
-  gl_Position = uViewProj * vec4(aPos + uLift, 1.0);
+  gl_Position = uViewProj * world;
 }`;
   const PLACE_FS = `#version 300 es
 precision highp float;
 ${HEARD}
 in vec3 vPos;
+in vec3 vLocal;
 in vec4 vUV;
 flat in vec3 vNormal;
+flat in vec3 vNormalL;
 flat in uint vMat;
 flat in float vShade;
 flat in float vHurt;
@@ -371,7 +383,7 @@ void main() {
   float e = min(min(uv.x, wh.x - uv.x), min(uv.y, wh.y - uv.y));
   float px = max(fwidth(e), 1e-4);
   // a speckle per 50 mm voxel of the surface, in the world
-  vec3 cellP = floor(vPos * 20.0 + vNormal * 0.5);
+  vec3 cellP = floor(vLocal * 20.0 + vNormalL * 0.5);
   float speck = h21(cellP.xz + cellP.y * 17.0);
   vec3 c = base * tone;
   if (pattern == 0) {
@@ -391,11 +403,11 @@ void main() {
     float round = smoothstep(0.55, 1.15, length(q));
     c *= (0.86 + 0.28 * speck) * mix(1.0, 0.72, round) * mix(0.45, 1.0, smoothstep(0.016 - px, 0.016 + px, e));
   } else if (pattern == 5) {
-    float crack = h21(floor(vPos.xz * 6.0) + floor(vPos.y * 6.0));
+    float crack = h21(floor(vLocal.xz * 6.0) + floor(vLocal.y * 6.0));
     c *= (0.8 + 0.3 * speck) * (crack > 0.9 ? 0.75 : 1.0);
   } else if (pattern == 7) {
     // (hazards) ice: pale, glossy, a few white streaks
-    float streak = h21(floor(vPos.xz * 4.0 + vPos.y * 3.0));
+    float streak = h21(floor(vLocal.xz * 4.0 + vLocal.y * 3.0));
     c *= (0.94 + 0.08 * speck) * (streak > 0.85 ? 1.12 : 1.0);
   } else if (pattern == 8) {
     // iron: dark, rust spots, a lighter rim at its edges
@@ -407,7 +419,7 @@ void main() {
     c *= 0.8 + 0.25 * (0.5 + 0.5 * sin((along + across) * 600.0));
   } else if (pattern == 10) {
     // cloth: a fine weave
-    vec2 w = floor(vPos.xz * 200.0 + vPos.y * 200.0);
+    vec2 w = floor(vLocal.xz * 200.0 + vLocal.y * 200.0);
     c *= 0.88 + 0.16 * mod(w.x + w.y, 2.0);
   } else if (pattern == 11) {
     // coal: black lumps
@@ -736,7 +748,7 @@ void main() {
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], lift: gl.getUniformLocation(walls, "uLift"),
+        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
@@ -820,9 +832,10 @@ void main() {
   function setPlace(r, meshes, materials, field) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
-    for (const c of a.chunks.concat(a.falling)) dropChunk(gl, c);
+    for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
     a.chunks = meshes.map((m) => uploadChunk(gl, m));
     a.falling = [];
+    a.moving = [];
     placeMaterials(a, materials, field);
   }
   function dropChunk(gl, c) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
@@ -845,6 +858,19 @@ void main() {
     }
     for (const c of a.falling) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
     a.falling = keep;
+  }
+  // (hazards, slice 4) the mechanisms' parts drawn where they are now
+  // (see the header): each { key, mesh (once, or again when its blocks
+  // change), model (a column-major 4×4: built place → where it is drawn) }
+  function setMoving(r, list) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena, keep = [];
+    for (const f of list) {
+      const was = a.moving.find((c) => c.key === f.key);
+      if (f.mesh) { if (was) dropChunk(gl, was); keep.push({ ...uploadChunk(gl, { ...f.mesh, key: f.key }), model: f.model }); } else if (was) keep.push({ ...was, model: f.model || was.model });
+    }
+    for (const c of a.moving) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
+    a.moving = keep;
   }
   function uploadChunk(gl, m) {
     const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
@@ -1000,6 +1026,8 @@ void main() {
     gl.uniform4f(p.outline, c[0], c[1], c[2], noise.outline);
   }
 
+  const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const LIFTED = new Float32Array(IDENTITY);
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -1044,7 +1072,7 @@ void main() {
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
-      gl.uniform3f(r.arena.lift, 0, 0, 0);
+      gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
       for (const c of r.arena.chunks) {
         if (!c.count) continue;
         gl.bindVertexArray(c.vao);
@@ -1053,7 +1081,15 @@ void main() {
       // (slice 5) the pieces falling, each lifted above where it will lie
       for (const c of r.arena.falling) {
         if (!c.count) continue;
-        gl.uniform3f(r.arena.lift, 0, c.lift, 0);
+        LIFTED[13] = c.lift;
+        gl.uniformMatrix4fv(r.arena.model, false, LIFTED);
+        gl.bindVertexArray(c.vao);
+        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+      }
+      // (hazards, slice 4) the mechanisms' parts, each where it is now
+      for (const c of r.arena.moving) {
+        if (!c.count || !c.model) continue;
+        gl.uniformMatrix4fv(r.arena.model, false, c.model);
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
@@ -1224,5 +1260,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, SHADERS, RIBBON_FLOATS };
 })();

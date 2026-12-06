@@ -229,6 +229,10 @@ window.Rack = (() => {
     // line too often, or for a body gone: harmless
     if (/^light:/.test(message)) return /^light: slow down/.test(message) ? "hidden" : "swap";
     if (/^heat:/.test(message)) return "hidden";
+    // (hazards, slice 4) a refused E at a mechanism: as a refused swap; a
+    // plate or a catch the server did not take: harmless
+    if (/^use:/.test(message)) return /^use: slow down/.test(message) ? "hidden" : "swap";
+    if (/^(plate|caught):/.test(message)) return "hidden";
     return "shown";
   }
 

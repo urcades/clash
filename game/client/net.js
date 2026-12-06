@@ -416,6 +416,17 @@ window.Net = (() => {
       }
       return { type: "fire", blocks, smoke, items, bodies };
     }
+    if (kind === "mech") {
+      // (hazards, slice 4) one `<mech> <from> <rate> <start_rel_ms>
+      // <stop_rel_ms> <mode>` line per mechanism with a motion of its own
+      // (times from when the frame was sent; stop −1: never)
+      const rows = [];
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 6 && n[0] >= 0 && n[5] >= 0 && n[5] <= 2) rows.push({ mech: n[0], from: n[1], rate: n[2], start: n[3], stop: n[4], mode: n[5] });
+      }
+      return { type: "mech", rows };
+    }
     if (kind === "lit") {
       // (hazards, slice 3) the answer to a `light`: `<body> torch`, `<body>
       // arrow <item>` or `<body> hot`

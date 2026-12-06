@@ -305,7 +305,8 @@ window.Panel = (() => {
     panel.bodies.appendChild(buttons);
   }
 
-  // Hazards, slice 2: the mill's sluice (test aid until slice 4's lever):
+  // Hazards, slice 2: the mill's sluice (a test aid; slice 4's lever by
+  // the race does the same with E, and both go through the same line's code):
   // one button, `sluice 1` shuts it (the race drains, the undercroft
   // floods), `sluice 0` opens it; its label follows the `water` frame
   // (setSluice).

@@ -688,11 +688,14 @@ window.Place = (() => {
   // 4-5: a gone block is not drawn; a block that touched one shows every
   // face, as does a fallen one.) `opts`: { keys (a Set of chunk keys: only
   // those chunks), skip (a Set of blocks not drawn: a piece drawn falling),
-  // only (a Set of blocks: just those, every face, in one chunk "only") }.
+  // only (a Set of blocks: just those, every face, in one chunk "only"),
+  // whole (with only: a mechanism's part, its faces inside the part left
+  // out) }. (Hazards, slice 4: a mechanism's blocks are not in the chunks
+  // unless it has come loose: they are drawn moving, by themselves.)
   const CHUNK = 8000;
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
-    const { keys = null, skip = null, only = null } = opts;
+    const { keys = null, skip = null, only = null, whole = false } = opts;
     // (the blocks a gone or fallen block touched, as the plan built them)
     const open = new Set();
     for (const id of b.changedIds || []) {
@@ -763,7 +766,9 @@ window.Place = (() => {
       if (only ? !only.has(id) : skip && skip.has(id)) continue;
       if (!only && b.mechOf && b.mechOf[id] >= 0 && !b.mechLoose[b.mechOf[id]]) continue; // (hazards, slice 4: drawn moving, by itself)
       if (keys && !only && !keys.has(chunkKey(b, id))) continue;
-      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = only || b.drop[id] || open.has(id);
+      // (`whole`, with `only`: a mechanism's part, drawn by itself, its
+      // blocks' faces inside the part left out as the place's are)
+      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = (only && !whole) || b.drop[id] || open.has(id);
       for (let k = 0; k < 3; k++) {
         for (const side of [-1, 1]) {
           const plane = B[o + (side > 0 ? 3 : 0) + k];
