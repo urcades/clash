@@ -83,7 +83,7 @@ window.Net = (() => {
       if (!isObj(arms) || !isObj(arms.weapons) || !isObj(arms.attacks)) return null;
       // (the bow, ranged slice 1: and each bow row's draw weight and speed,
       // when the server sends them)
-      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}) };
+      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}), ...(isObj(arms.throws) ? { throws: arms.throws } : {}) };
     }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck" || kind === "lived") {
@@ -107,6 +107,11 @@ window.Net = (() => {
     if (kind === "loosed") {
       const n = ints(rest);
       return n && n.length === 2 ? { type: "loosed", arrow: n[0], speed: n[1] } : null;
+    }
+    // (throwing, slice 1) `thrown`: `<item> <mm/s>`, the speed it left at
+    if (kind === "thrown") {
+      const n = ints(rest);
+      return n && n.length === 2 ? { type: "thrown", item: n[0], speed: n[1] } : null;
     }
     // (`met`, the force model's slice 3: a live contact's meeting of
     // weapons, the clash figures under its own word)
