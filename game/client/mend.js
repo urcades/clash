@@ -27,7 +27,7 @@ window.Mend = (() => {
   // Whether these wounds are worth a roll.
   function wants(ctx, knobs) {
     if (!ctx || ctx.down || !(ctx.rolls > 0) || !(ctx.hands > 0)) return false;
-    const open = (ctx.wounds || []).filter((w) => w.drain > 0 && !w.core);
+    const open = (ctx.wounds || []).filter((w) => w.drain > 0 && !w.core && !w.plugged); // (the bow, slice 3: not one an arrow plugs)
     if (!open.length) return false;
     if (ctx.force) return true;
     return open.some((w) => w.artery || w.drain >= knobs.wrapUl) || (ctx.woozy > 0);

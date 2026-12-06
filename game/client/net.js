@@ -394,6 +394,9 @@ window.Net = (() => {
         if (n.length >= 18) w.rolls = n[17];
         // (slice 4: whether it spilled the intestines)
         if (n.length >= 19) w.spilled = n[18] !== 0;
+        // (the bow, slice 3: whether an arrow is lodged in it: its drain a
+        // step lower, and it cannot be wrapped)
+        if (n.length >= 20) w.plugged = n[19] !== 0;
         wounds.set(`${body}:${seq}`, w);
       }
       return { type: "wounds", wounds };

@@ -719,4 +719,16 @@ mod tests {
         assert!(matches!(place(&db, arrow), Place::Stuck { .. }));
         assert!(crate::shot::fetch(&db, PLAYER, arrow).is_err(), "a head is not shot again");
     }
+
+    #[test]
+    fn the_pull_lines_parse() {
+        use crate::wire::{ClientMsg, WRAP_DONE, WRAP_START, WRAP_STOP, parse};
+        assert_eq!(parse("pull 1"), Ok(ClientMsg::Pull(PLAYER, WRAP_START, [0, 0])));
+        assert_eq!(parse("pull-stop 2"), Ok(ClientMsg::Pull(CLONE, WRAP_STOP, [0, 0])));
+        assert_eq!(parse("pull-done 1 -1200 3400"), Ok(ClientMsg::Pull(PLAYER, WRAP_DONE, [-1200, 3400])));
+        assert_eq!(parse("pull-from 1 2097154 5 -6"), Ok(ClientMsg::PullFrom(PLAYER, 2_097_154, [5, -6])));
+        for bad in ["pull 3", "pull-done 1 0", "pull-done 1 0 99999", "pull-from 1 x 0 0"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
 }

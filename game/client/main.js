@@ -900,6 +900,12 @@
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
   const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  // (the bow, slice 3) the player's pull of an arrow out of itself (plain E
+  // held: Lodged.frame), at wrapping's costs: a slow walk; and its limp
+  // with an arrow in a thigh or shin (Lodged.moveInput, the clone's too)
+  const pullState = Lodged.create();
+  const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
+  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
   // (Guard.parried with no open time: not the parry's opened state).
@@ -1076,7 +1082,9 @@
   function bowRefused(message) {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
-    return /^(letdown|shot|land|fetch): /.test(message);
+    // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
+    if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
+    return /^(letdown|shot|land|fetch|pull-stop|pull-from): /.test(message);
   }
   function bowLetDown() {
     if (!bowDraw) return;
@@ -1109,7 +1117,7 @@
     if (!bow) { bowLetDown(); return; }
     const k = bowKnobs();
     if (inp.pressed) {
-      if (!bowDraw && now >= bowReadyAt && !fp.swing) {
+      if (!bowDraw && now >= bowReadyAt && !fp.swing && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
         const q = Bow.quiver(arrowsBy, bow.item);
         if (q.length && net && net.send("nock 1")) bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow };
       }
@@ -1287,13 +1295,62 @@
   // quiver (`fetch 1 <arrow>`). Whether E was the arrow's this frame.
   function bowFetch(dt, target) {
     if (Bow.carried(holds, stowed, arms, PLAYER, backs) === null) return false;
-    const near = Bow.nearest(arrowsBy, player.p, Rack.ITEM_REACH);
+    // (slice 3: a snapped head is not fetched: it is not shot again)
+    const near = Bow.nearest(new Map([...arrowsBy].filter(([id]) => !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
     if (!near || (target && target.d < near.d)) return false;
     swapOffer = { text: "hold E: the arrow back in the quiver", take: true };
     putOffer = null;
     const eHeld = !fp.locked && input.held.has("KeyE");
     if (Rack.hold(holdE, eHeld, dt, true, `arrow:${near.arrow}`, null) && net) net.send(`fetch 1 ${near.arrow}`);
     return true;
+  }
+  // (the bow, slice 3) This frame of the player's pull of an arrow out of
+  // itself: plain E held (no click) with one in it that a working hand
+  // reaches (Lodged.pullable), started, finished or stopped as Lodged.frame
+  // says; an attack, a block or a lock abandons it. Whether E was the
+  // pull's this frame (nothing else takes plain E then).
+  function pullFrame(take) {
+    const can = !fp.locked && !input.panel && Lodged.pullable(arrowsBy, PLAYER, fp.grasp);
+    if (!can && pullState.since === null && !pullState.spent) return false;
+    const eHeld = !fp.locked && input.held.has("KeyE") && (take === null || take === undefined);
+    if (can) {
+      swapTarget = null;
+      putOffer = null;
+      swapOffer = { text: "hold E: pull the arrow out", take: true };
+    }
+    const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
+    const line = Lodged.frame(pullState, { held: eHeld, can, abandon, now: performance.now(), ms: Lodged.knobs(tuningValues).pullMs, drop: [player.p[0] * 1000, player.p[2] * 1000] });
+    if (line && net) net.send(line);
+    // (E still held after a pull: nothing else takes it, one arrow a hold)
+    return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
+  }
+  // (slice 3) E by an arrow lodged in a fallen body (the clone dead or out,
+  // a corpse, a piece) within reach, nearer than what the rack or the floor
+  // offers: held, it comes out (`pull-from 1 <arrow> <x> <z>`), one a hold,
+  // as a roll is taken. Whether E was the arrow's this frame.
+  function fallenPull(dt, target) {
+    let near = null;
+    for (const [arrow, a] of arrowsBy) {
+      if (!a || a.kind !== "lodged" || a.body === PLAYER) continue;
+      if (a.body === CLONE && !cloneFallen()) continue;
+      if (a.body !== CLONE && a.body < Pieces.FIRST_LOOSE) continue;
+      const at = lodgedAt(a, null);
+      if (!at) continue;
+      const d = Math.hypot(at.p[0] - player.p[0], at.p[2] - player.p[2]);
+      if (d <= Rack.ITEM_REACH && (!near || d < near.d)) near = { arrow, d };
+    }
+    if (!near || (target && target.d < near.d)) return false;
+    swapOffer = { text: "hold E: pull the arrow out", take: true };
+    putOffer = null;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (Rack.hold(holdE, eHeld, dt, true, `lodged:${near.arrow}`, null) && net) net.send(`pull-from 1 ${near.arrow} ${Math.round(player.p[0] * 1000)} ${Math.round(player.p[2] * 1000)}`);
+    return true;
+  }
+  // Whether the clone has fallen: dead, or not conscious (its caps).
+  function cloneFallen() {
+    if (deaths.has(CLONE)) return true;
+    const c = cloneRec && cloneRec.caps ? cloneRec.caps.caps : null;
+    return c !== null && Mortal.locks(Mortal.state(c));
   }
   // The hit mark (shot.mark): while drawing, a small fixed-size mark where
   // the arrow loosed now would first meet a body, a held weapon, the floor
@@ -3811,7 +3868,8 @@
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
-    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)));
+    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
+      ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs); // (the bow, slice 3: the same ring for a pull)
     Hud.draw(hud, { width, height, points, lines, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
@@ -4041,6 +4099,8 @@
   // that hand; with nothing in reach it puts that hand's item down
   // (Rack.putLine: on its rack place near the rack, else at the feet).
   function swapFrame(dt, take, moving) {
+    // (the bow, slice 3: plain E with an arrow in the player pulls it)
+    if (pullFrame(take)) return;
     // (none while locked: no target, no hint, and holding E counts nothing)
     // (nor while neither hand can grasp; a weapon the hands cannot take,
     // the spear with one, is named and not asked for: Rack.offer)
@@ -4050,6 +4110,8 @@
     if (standFrame(dt, swapTarget)) return;
     // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
     if (bowFetch(dt, swapTarget)) return;
+    // (slice 3: one out of a fallen body, when nearer)
+    if (fallenPull(dt, swapTarget)) return;
     // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
     if (swapTarget && swapTarget.weapon === Belt.ROLL) {
       const eHeldRoll = !fp.locked && input.held.has("KeyE");
@@ -4749,7 +4811,7 @@
     // run's cap following its burdened speeds; Move.burden)
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(wrapping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -5071,10 +5133,12 @@
     // tired, slower: Wind.moveInput's boostScale);
     // their `down` also ends one running (as Move's), for Clone.step below
     // (blood, slice 1: woozy, it neither dashes nor runs: Stage.moveInput)
-    const cloneDashAsk = Wind.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
+    // (the bow, slice 3: an arrow in a leg, it limps: no dash, Lodged.moveInput)
+    const cloneLegs = Lodged.legs(arrowsBy, CLONE), lodgedK = Lodged.knobs(tuningValues);
+    const cloneDashAsk = Wind.moveInput(Lodged.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -5439,9 +5503,10 @@
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
         // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
         const cloneWoozy = woozyOf(CLONE);
-        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0);
+        const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0) && !(cloneLegs > 0); // (slice 3: limping, no run)
         const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
-        const walk0 = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
+        const walk0w = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
+        const walk0 = cloneLegs > 0 ? Math.min(walk0w, Lodged.limpCap(cloneWalkK, cloneLegs, lodgedK.legPm)) : walk0w; // (slice 3: the limp)
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
         // (the force model, slice 1: near the player's live weapon, held
         // where it would walk onto it, it creeps and does not dash in: Live.wary)
