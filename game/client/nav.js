@@ -222,11 +222,15 @@ window.Nav = (() => {
     return i >= 0 && j >= 0 && i < nav.w && j < nav.d ? j * nav.w + i : -1;
   };
   // the node a body at p stands on: its column's level at or under its feet
-  // (a step's slack), else the nearest level; else in a column round it
+  // (a step's slack), else the nearest level; else in a column round it.
+  // (hazards) While what was found is more than a step under its feet, a
+  // ring farther out is looked in too (a cellar's level under its feet
+  // loses to the floor's beside it)
   function nodeAt(nav, p) {
     let best = -1, bd = Infinity;
     const i0 = Math.floor((p[0] - nav.x0) / CELL), j0 = Math.floor((p[2] - nav.z0) / CELL);
-    for (let r = 0; r <= 3 && best < 0; r++) {
+    const off = () => nav.y[best] < p[1] - nav.o.step - 0.05;
+    for (let r = 0; r <= 3 && (best < 0 || off()); r++) {
       for (let j = j0 - r; j <= j0 + r; j++) for (let i = i0 - r; i <= i0 + r; i++) {
         if (Math.max(Math.abs(i - i0), Math.abs(j - j0)) !== r || i < 0 || j < 0 || i >= nav.w || j >= nav.d) continue;
         const k = j * nav.w + i;

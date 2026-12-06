@@ -139,3 +139,12 @@ test("on_the_undercrofts_ice_the_step_slides_and_off_it_stops_as_asked", () => {
   assert.ok(go([4.6, -2.85, 3.9]) > 0.3, "it slides on after it stops asking");
   assert.ok(Math.abs(go([-2, 0, -2])) < 1e-9, "on the keep's floor it stops at once");
 });
+
+// (hazards) a body on the keep's floor over the undercroft stands on the
+// floor's level, not the cellar's under its feet
+test("over_the_undercroft_the_floor_is_where_it_stands", () => {
+  const n = Nav.nodeAt(nav, [0.3, 0, 7.82]);
+  assert.ok(n >= 0 && Math.abs(Nav.nodeXYZ(nav, n)[1]) < 0.15, JSON.stringify(Nav.nodeXYZ(nav, n)));
+  const w = Nav.find(nav, [0.3, 0, 7.82], [0, 0, -2], 2.2);
+  assert.ok(w && Math.abs(end(w).z + 2) < 0.6 && Math.max(...w.map((p) => Math.abs(p.y))) < 0.15, JSON.stringify(w && end(w)));
+});
