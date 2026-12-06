@@ -16,7 +16,10 @@ Where the detail lives:
 Built so far: the arena and voxel bodies, cutting and severing, six weapons and
 the rack, cameras, eyes, the mortal player, grips, clash, block and parry, dash
 and wind, two hands, materials and weight, shields, sheathing, the respawn, the
-clever clone, the second rack and finishing blows.
+clever clone, the second rack and finishing blows; since the reshape: sound,
+more weapons, the force model, stats, blood, pain and the insides, items as
+matter and the armour stand, the bow and throwing (projects 1 to 7, see the
+table).
 
 ---
 
@@ -53,7 +56,7 @@ clever clone, the second rack and finishing blows.
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; not built: throwing knives, a strap, javelins, crossbow, longbow, firearms |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
-| 10 | The arena | nothing | not designed |
+| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); slice 1 built 2026-12-06 on `arena`, not merged (the clone does not yet find its way); hazards next, moving surfaces later |
 | 11 | Readout and bodies on the ground | nothing | not designed |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
@@ -268,6 +271,11 @@ should definitely be a real physical property" (owner, 3D session).
   assault rifle. The interest is how very fast projectiles should be modelled
   against voxel bodies and materials, not the theme.
 
+Built: the bow (`specs/2026-12-03-ranged-bow-design.md`, merged 2026-12-05)
+and throwing (`specs/2026-12-05-throwing-design.md`, merged 2026-12-06).
+The rest above (throwing knives, the crossbow, the longbow, firearms) is not
+designed; leftovers of both parts are in the side list.
+
 Absorbs: `specs/2026-11-15-projectile-weapons-design.md`.
 
 ### 8. Creatures
@@ -301,8 +309,12 @@ pain exist, because both should drive it:
 ### 10. The arena
 
 Vertical areas, moving surfaces, destructible items, hazards that hurt you
-nearby, cover; walls and floor as real materials. Not discussed further in this
-pass.
+nearby, cover; walls and floor as real materials.
+
+Designed 2026-12-06 (`specs/2026-12-06-arena-design.md`): the field and the
+ruin, heights and falls, weapons meeting the place's matter, pieces falling.
+Hazards are the next arena project; moving surfaces, climbing and structural
+stress later (side list).
 
 Absorbs: FEEDBACK 2026-11-15 idea 7.
 
@@ -381,8 +393,8 @@ Add to it as work goes; nothing here is scheduled.
   the katana is.
 - Items as matter (project 6): sharpness, and weapons that dull, chip or
   break. Design approved, no plan.
-- The arena (project 10) and the readout and bodies on the ground (project
-  11). Neither is designed.
+- The readout and bodies on the ground (project 11): not designed. (The
+  arena, project 10, was designed and started 2026-12-06.)
 
 **Come up since:**
 
@@ -509,6 +521,42 @@ Add to it as work goes; nothing here is scheduled.
     its "you keep away" reason (8 m, 2.5 s) is constants, not knobs.
   - The duel simulator's wounds for arrows are a stand-in (a torso or head
     hit fells).
+- Left after throwing was built (merged 2026-12-06):
+  - No wind-up pose (the arm does not draw back; only the ring shows it), no
+    streak behind a thrown thing, no sounds. The thing is still drawn in the
+    hand for a moment after the throw, until the server's holds arrive.
+  - Holding a wind-up does not spend wind.
+  - A thrown thing in a shield cannot be taken out (R brings it back), as an
+    arrow in a shield.
+  - Carried arrows are not drawn (the E offer names the count); the carried
+    quiver has no size limit; a fetch with a bow whose quiver is full is
+    refused.
+  - The clone: stands to wind up and throws only at a full wind-up; never
+    throws a shield, nor at you when you are down, nor while pulling; does not
+    insist on what it threw; its draw retry (1 s) and give-up (5 s) are
+    constants, not knobs. It throws its bow early only when you come in on it.
+  - The duel simulator's throws are stand-ins (a point always lodges; an edge
+    or a blunt face falls at the body's feet).
+  - Never seen at a real frame rate by a builder: the flight, a dagger or spear
+    lodging from a throw, the clone's sidestep from a real wind-up, a thrown
+    bow hitting a body. No feel yet for the wind-up time, speeds, spin, or the
+    clone's 1.5 s wait and 4 to 10 m band.
+- Arena leftovers set aside by its design (2026-12-06): climbing and more
+  involved traversal (the owner: "definitely want to support climbing or
+  more involved traversal at some point"); structural stress ("c later for
+  sure"); hazards, the next arena project (fire, spikes, a pit: "b is the
+  desired experience"); moving surfaces; several or generated arenas; a
+  deliberate shove off a ledge; loose pieces of the place as improvised
+  weapons.
+- Left after arena slice 1 (2026-12-06, on `arena`):
+  - The jump reaches 1.2 m for every body (bodies are all one height), not
+    waist height by each body's own; nothing in the plan is climbable between
+    1.2 m and 2 m.
+  - Blood under the gallery or bridge also shows on the deck above it (one
+    paint cell per column).
+  - The overhead view's camera ignores height.
+  - A dotted line into the sky shows in some views (also in the old build).
+  - The duel simulator still uses the old 24 m room until slice 3.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
@@ -521,8 +569,9 @@ Add to it as work goes; nothing here is scheduled.
 - **Ticks:** would a tick-based model of time help anything? (Owner's question,
   not looked into.)
 - **Keys.** Nobody has allocated keys across the unbuilt projects: a wrap key,
-  a throw modifier, a pull key, suit-cycling keys, test aids. Free letters are
-  few (I, M, O, U, Y, digits). Test aids could move to the tuning panel.
+  suit-cycling keys, test aids. Taken since: O (wrap a wound), E (pull, take),
+  Y (throw, with a hand's button). Free letters are few (I, M, U, digits).
+  Test aids could move to the tuning panel.
 - Should blood loss decide a fight or mostly weaken?
 - Should a lost finger bleed as a one-minute wound?
 - Should the sword's thrust be a true puncture in flesh?
