@@ -139,3 +139,11 @@ test("the_report_tells_each_harm_what_it_did_and_what_killed", () => {
   assert.equal(words({ cause: "fall", part: 14, what: 2, weapon: "-", reached: 1 << 3, broke: (1 << 4) | 2, severed: 0, stopped: 1 << 3 }), "A hard fall on the right leg: broke the shin; the right leg gave way.");
   assert.equal(words({ cause: "fire", part: 2, what: 4, weapon: "-", reached: 1, broke: 0, severed: 0, stopped: 0 }), "Burned on the chest.");
 });
+
+// (bodies, slice 5: a roll put back on the belt from TAB is not dropped)
+test("a_roll_belted_is_not_dropped", () => {
+  const a = Readout.snap({ hands: ["roll", null], belted: 2 }), b = Readout.snap({ hands: [null, null], belted: 3 });
+  assert.deepEqual(Readout.changes(a, b).filter((e) => e.kind === "drop"), []);
+  const c = Readout.snap({ hands: [null, null], belted: 2 });
+  assert.equal(Readout.changes(a, c).filter((e) => e.kind === "drop").length, 1);
+});

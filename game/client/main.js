@@ -983,6 +983,19 @@
     closeChooser(performance.now());
   }
   Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
+  // (the readout and bodies, slice 5) the TAB paper doll: its screen
+  // (Doll.create), the player's strap (taking armour off or putting it on:
+  // Doll.strapFrame, `strapAsk` the drag's { what, target } until it is
+  // done, stopped or refused), the lines a drag queued ({ line, at }), when
+  // a strap line was last sent by each body (whose a refusal is), the
+  // loose armour pieces (the floor frame's `shed`: item → piece), the
+  // player's dressed set's version (the doll redrawn when it changes), and
+  // the clone's shedding (its strap; the pieces it took off, until the
+  // floor frame says so)
+  const doll = Doll.create();
+  const strapState = Doll.strapCreate(), cloneStrap = Doll.strapCreate(), cloneShedDone = new Set();
+  let strapAsk = null, dollQueue = [], playerStrapAt = -Infinity, cloneStrapAt = -Infinity, shedBy = new Map(), dollSetVer = 0, dollDrawnAt = -Infinity, cloneShedWant = null;
+  Doll.mount(doll, { onDrop: dollDrop });
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -1300,7 +1313,7 @@
   const wrapState = Belt.create();
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
-  const wrapping = (sample) => (wrapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
+  const wrapping = (sample) => (wrapState.since === null && strapState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Number.isFinite(tuningValues["bandage.walk_pm"]) ? tuningValues["bandage.walk_pm"] / 1000 : 400));
   // (the bow, slice 3) the player's pull of an arrow out of itself (plain E
   // held: Lodged.frame), at wrapping's costs: a slow walk; and its limp
   // with an arrow in a thigh or shin (Lodged.moveInput, the clone's too)
@@ -1326,8 +1339,36 @@
     const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
     const can = !fp.locked && !input.panel && hands > 0 && (wrapState.since !== null || Down.allows(downOf(PLAYER).state, "wrap")) && Belt.canWrap(woundList(), belts.get(PLAYER), PLAYER);
     const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
-    const line = Belt.frame(wrapState, { held: input.held.has("KeyO"), can, abandon, now, ms: Belt.wrapMs(tuningValues, hands) });
+    // (slice 5: the doll's mouse held on a wound wraps that one)
+    const dh = input.tab && doll.hold && doll.hold.kind === "wrap" ? doll.hold : null;
+    const line = Belt.frame(wrapState, { held: dh ? true : input.held.has("KeyO"), can, abandon, now, ms: Belt.wrapMs(tuningValues, hands), pick: dh ? dh.seq : undefined });
     if (line && net) net.send(line);
+  }
+  // (slice 5) This frame of the player's strap (a worn piece dragged to the
+  // feet, a loose one onto the doll): it runs while the doll is open, as
+  // the wrap does while O is held, and stops with an attack, a block, a
+  // lock, the doll closed or the posture's no.
+  function strapFrame(now) {
+    const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    const can = !fp.locked && !input.panel && hands > 0 && (strapState.since !== null || Down.allows(downOf(PLAYER).state, "wrap"));
+    const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
+    const line = Doll.strapFrame(strapState, { held: input.tab && strapAsk !== null, can, abandon, now, ms: Doll.strapMs(tuningValues, hands), body: PLAYER, what: strapAsk ? strapAsk.what : null, target: strapAsk ? strapAsk.target : null });
+    if (!line) return;
+    if (net) net.send(line);
+    playerStrapAt = now;
+    if (/-(done|stop)\b/.test(line)) strapAsk = null;
+  }
+  // (slice 5) This frame of the clone's strap: while its hazard layer says
+  // its armour sinks it (Hazard's `shed`), it takes the heaviest kind off,
+  // by the player's rule and lines.
+  function cloneStrapFrame(now) {
+    const caps = cloneRec.caps ? cloneRec.caps.caps : 0;
+    const hands = (caps & 1) + ((caps >> 1) & 1);
+    const line = Doll.strapFrame(cloneStrap, { held: cloneShedWant !== null, can: !fc.locked && hands > 0, abandon: !!fc.swing, now, ms: Doll.strapMs(tuningValues, hands), body: CLONE, what: Doll.STRIP, target: cloneShedWant });
+    if (!line) return;
+    if (net) net.send(line);
+    cloneStrapAt = now;
+    if (/-done\b/.test(line)) cloneShedDone.add(cloneStrap.target);
   }
   const bandsShown = new Map([[PLAYER, "[]"], [CLONE, "[]"]]);
   const beltBones = Array.from({ length: 10 }, () => new Float32Array(16));
@@ -1729,14 +1770,16 @@
   function pullFrame(take) {
     const can = !fp.locked && !input.panel && Lodged.pullable(arrowsBy, PLAYER, fp.grasp);
     if (!can && pullState.since === null && !pullState.spent) return false;
-    const eHeld = !fp.locked && input.held.has("KeyE") && (take === null || take === undefined);
+    // (slice 5: the doll's mouse held on an arrow pulls that one)
+    const dh = input.tab && doll.hold && doll.hold.kind === "pull" ? doll.hold : null;
+    const eHeld = !fp.locked && (!!dh || input.held.has("KeyE")) && (take === null || take === undefined);
     if (can) {
       swapTarget = null;
       putOffer = null;
       swapOffer = { text: "hold E: pull the arrow out", take: true };
     }
     const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
-    const line = Lodged.frame(pullState, { held: eHeld, can, abandon, now: performance.now(), ms: Lodged.knobs(tuningValues).pullMs, drop: [player.p[0] * 1000, player.p[2] * 1000] });
+    const line = Lodged.frame(pullState, { held: eHeld, can, abandon, now: performance.now(), ms: Lodged.knobs(tuningValues).pullMs, drop: [player.p[0] * 1000, player.p[2] * 1000], pick: dh ? dh.arrow : undefined });
     if (line && net) net.send(line);
     // (E still held after a pull: nothing else takes it, one arrow a hold)
     return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
@@ -2743,6 +2786,7 @@
       bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       throwFloor(msg.arrows || new Map()); // (throwing, slice 1: and each thrown thing)
       standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
+      shedBy = msg.shed || new Map(); // (bodies, slice 5: the loose armour pieces)
       // (slice 3a-1: a body whose armour changed is dressed anew)
       const was = armourBy;
       armourBy = msg.armour || new Map();
@@ -3015,6 +3059,7 @@
     },
     error(msg) {
       if (msg.message.startsWith(Room.FULL)) return showFull(msg.message.slice(Room.FULL.length).trim());
+      if (dollRefused(msg.message)) return; // (bodies, slice 5)
       if (bowRefused(msg.message)) return; // (the bow, ranged slice 1)
       if (throwRefused(msg.message)) return; // (throwing, slice 1)
       // a strike's refusal (`strike: …`, e.g. too soon after the last) is
@@ -3352,11 +3397,21 @@
     const key = `${item}:${rows}`, had = itemModels.get(key);
     if (had && had.ver === known.ver) return had;
     const metres = (voxelMm || 25) / 1000, set = Voxels.create(), points = [], cells = [];
+    // (bodies, slice 5: an armour piece's cells are its parts', in each
+    // part's own frame: lying loose it is drawn as worn, the parts at
+    // their rest-pose origins, about its middle)
+    const parted = !!origins && known.cells.some((v) => v.part);
+    const at = (v) => (parted ? [0, 1, 2].map((k) => (origins[v.part] || [0, 0, 0])[k] + [v.x, v.y, v.z][k]) : [v.x, v.y, v.z]);
+    const mid = [0, 0, 0];
+    if (parted && known.cells.length) {
+      for (const v of known.cells) at(v).forEach((x, k) => (mid[k] += x));
+      for (let k = 0; k < 3; k++) mid[k] = Math.round(mid[k] / known.cells.length);
+    }
     for (const v of known.cells) {
-      const y = v.y + rows;
-      cells.push({ part: 0, x: v.x, y, z: v.z, rgb: v.rgb });
-      Voxels.put(set, 0, v.x, y, v.z, 0, 0, v.rgb);
-      points.push(v.x * metres, y * metres, v.z * metres);
+      const p = at(v), x = p[0] - mid[0], y = p[1] - mid[1] + rows, z = p[2] - mid[2];
+      cells.push({ part: 0, x, y, z, rgb: v.rgb });
+      Voxels.put(set, 0, x, y, z, 0, 0, v.rgb);
+      points.push(x * metres, y * metres, z * metres);
     }
     const m = { ver: known.ver, cells, set, points: Float32Array.from(points) };
     itemModels.set(key, m);
@@ -4659,6 +4714,9 @@
       heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
       swinging: !!fc.swing, fighting, mode: decision.mode, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
       maxDrop: cloneMaxDrop(decision, nk),
+      // (bodies, slice 5: the armour it would take off to float, the
+      // heaviest kind first; none while it floats)
+      shed: floats ? null : Doll.heaviest((armourBy.get(CLONE) || []).filter((a) => !cloneShedDone.has(a.piece)), (id) => (itemCells.get(id) || {}).cells),
       goalY: g ? (Math.hypot(g[0] - player.p[0], g[1] - player.p[2]) < 4 ? player.p[1] : (Place.groundAt(b, g[0], g[1]) ?? cloneState.pos[1])) : NaN,
     }, Hazard.knobs(tuningValues), now);
   }
@@ -6023,7 +6081,7 @@
       bloodPm: bloodOf.get(id) ? bloodOf.get(id).pm : 1000, woozyPm: stageKnobs.woozy, faintPm: stageKnobs.faint,
       aflame: Fire.aflame(fire, id) !== 0,
       under: !!(pos && wetAt(pos, waterHow[id]).under),
-      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null,
+      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null, belted: (belts.get(id) || []).length,
       posture: downOf(id).state,
       eyes: rec.caps ? [Sight.status(sightState, id, rec.caps.caps, 0, now), Sight.status(sightState, id, rec.caps.caps, 1, now)] : null,
     });
@@ -6036,8 +6094,14 @@
       if (!capsKnown || now < readFrom) continue;
       for (const ev of Readout.changes(prev, next)) readoutEvent(id, ev, now);
     }
-    // (the report closes with Escape or TAB, or any attack)
-    if (Input.takeClose(input) || input.down.size > 0) reportShown = null;
+    // (the report closes with Escape or TAB, or any attack; slice 5: a
+    // TAB that closes it opens no doll)
+    if (Input.takeClose(input) && reportShown) {
+      reportShown = null;
+      Input.setTab(input, false);
+    }
+    if (input.down.size > 0) reportShown = null;
+    dollFrame(now);
   }
   // Where the player's eyes are, and whether they see the world point `p`:
   // an eye that sees, `p` in its field (Senses.field's, the player's own,
@@ -6089,6 +6153,92 @@
     return { columns: reportShown.report.columns, alpha: Math.min(1, left / 1000) };
   }
   window.duelReport = () => lastFight; // (the last fight's report, for the console; slice 5's TAB page)
+
+  // ---- the TAB paper doll (bodies, slice 5) ----
+  // Opened and closed with input.tab (Doll.setOpen lets the pointer lock
+  // go; Input asks it back as TAB closes it), and drawn from dollView at
+  // most every DOLL_MS while open.
+  const DOLL_MS = 50;
+  function dollFrame(now) {
+    if (doll.open !== input.tab) {
+      Doll.setOpen(doll, input.tab);
+      dollDrawnAt = -Infinity;
+      if (!input.tab) strapAsk = null; // (closed: a strap under way stops, strapFrame)
+    }
+    if (!doll.open || now - dollDrawnAt < DOLL_MS) return;
+    dollDrawnAt = now;
+    try {
+      Doll.draw(doll, dollView(now), now);
+    } catch (e) {
+      logOnce("doll", e);
+    }
+  }
+  // What the doll shows of the player now.
+  function dollView(now) {
+    const hand = (h) => { const x = holds && holds.get(`${PLAYER}:${h}`); return x && x.weapon ? { item: x.item, weapon: x.weapon } : null; };
+    const bow = Bow.carried(holds, stowed, arms, PLAYER, backs);
+    const feet = [];
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== Pieces.ITEM || piece.placed === false) continue;
+      const item = floorItem.get(piece.id), at = piece.sim ? piece.sim.c : piece.at;
+      if (item === undefined || !shedBy.has(item) || !at) continue;
+      if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
+      feet.push({ id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+    }
+    const caps = playerRec.caps;
+    const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
+      : wrapState.since !== null ? "Wrapping a wound…" : pullState.since !== null ? "Pulling an arrow…" : null;
+    return {
+      figures: bodyFigures.get(PLAYER),
+      snap: readoutSnap(PLAYER, now),
+      gasping: !!(playerWind && playerWind.capacity > 0 && playerWind.wind / playerWind.capacity < 0.25),
+      oiled: false,
+      wounds: woundList().filter((w) => w.body === PLAYER),
+      breaks: breaks.filter((b) => b.body === PLAYER),
+      arrows: Lodged.inBody(arrowsBy, PLAYER),
+      parts: caps ? caps.parts : null, caps: caps ? caps.caps : null,
+      grasp: { left: fp.grasp.left, right: fp.grasp.right },
+      holds: [hand(0), hand(1)],
+      stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null,
+      belt: belts.get(PLAYER) || [],
+      quiver: (bow !== null ? Bow.quiver(arrowsBy, bow).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length,
+      armour: armourBy.get(PLAYER) || [],
+      feet,
+      busy,
+      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: Voxels.look(bodyFigures.get(PLAYER)), setKey: dollSetVer,
+      lastFight,
+    };
+  }
+  // A drag on the doll's screen let go (Doll.act): its lines queued (a
+  // draw then a put waits out the draw), a strap begun, or a refusal said.
+  function dollDrop(from, to) {
+    const now = performance.now();
+    const r = Doll.act(from, to, dollView(now), stowMs);
+    if (!r) return;
+    if (r.refuse) { doll.msg = r.refuse; return; }
+    doll.msg = null;
+    for (const l of r.lines) dollQueue.push({ line: l.line, at: now + l.after });
+    if (r.strap) strapAsk = r.strap;
+  }
+  // A server refusal of a line the doll sent (strap, belt, unbelt; and while
+  // it is open, a wrap, pull, stow, draw, grip or put): said in felt words
+  // on its screen. A strap's of the clone's, the console's only. Whether
+  // it was a strap, belt or unbelt line's (nothing else to do with it).
+  function dollRefused(message) {
+    const m = /^(strip|wear|belt|unbelt)(-done|-stop)?:/.exec(message);
+    if (m && (m[1] === "strip" || m[1] === "wear") && cloneStrapAt > playerStrapAt && performance.now() - cloneStrapAt < 1000) {
+      cloneStrap.since = null;
+      console.warn("clone strap refused:", message);
+      return true;
+    }
+    if (m) {
+      if (m[1] === "strip" || m[1] === "wear") { strapAsk = null; strapState.since = null; }
+      doll.msg = Doll.refusalWords(message);
+      return true;
+    }
+    if (doll.open && /^(wrap|pull|stow|draw|grip|put)(-done|-stop)?:/.test(message)) doll.msg = Doll.refusalWords(message);
+    return false;
+  }
 
   function resetHere() {
     Object.assign(respawn, Respawn.create(), { reset: true }); // (no new clone asked for; R's stands at home)
@@ -6392,6 +6542,13 @@
         sheatheSent(line, sheatheAsked);
       }
     }
+    // (bodies, slice 5: the doll's drags, sent as their keys send them)
+    while (dollQueue.length && dollQueue[0].at <= now) {
+      const { line } = dollQueue.shift();
+      if (!(net && net.send(line))) { doll.msg = "Not connected."; dollQueue = []; break; }
+      const sheathe = /^(stow|draw) 1 ([01])$/.exec(line);
+      if (sheathe) sheatheSent(line, sheathe[2] === "0" ? "left" : "right");
+    }
     if (Input.takeLoadout(input) && !fp.locked) cloneLoadout(now); // (a testing aid: N, the clone's next loadout)
     // Q: the held weapon's other grip, asked for (the `holds` frame confirms
     // it), or why not on the HUD (Hands.gripPress)
@@ -6608,8 +6765,10 @@
     // off breaking ice; out from under a falling part), takes a chance (a
     // rope cut over you, by its blade as any blow; a lever over your head,
     // E held as yours is: `use 2 <thing>`), and waits out of danger)
+    cloneShedWant = null;
     if (hazard && fighting && !chooser.open && Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) === 0 && cloneState.pos) {
       const hz = hazardFrame(seen, geared.decision, now, frameMs / 1000);
+      if (hz && Number.isInteger(hz.shed)) cloneShedWant = hz.shed; // (slice 5: its armour off, cloneStrapFrame)
       if (hz) {
         geared.decision = hz.decision;
         if (hz.say) geared.say = geared.say ? `${geared.say} · ${hz.say}` : hz.say;
@@ -6789,6 +6948,7 @@
           // (blood, slice 1: and pales with blood lost, Stage.pallor)
           const pale = id === PLAYER || id === CLONE ? paleOf(id) : 0;
           if (id === PLAYER || id === CLONE) paleShown.set(id, pale);
+          if (id === PLAYER) dollSetVer++; // (slice 5: the doll drawn anew)
           const shade = Voxels.look(bodyFigures.get(id));
           // (slice 2: and its bands)
           const bands = id === PLAYER || id === CLONE ? Belt.bands(woundList(), id) : [];
@@ -7335,6 +7495,8 @@
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
+      strapFrame(now); // (bodies, slice 5)
+      cloneStrapFrame(now);
       // (blood, slice 3) a surge's crash: its wind to nothing
       for (const id of Pain.crashes(painState, now)) { const w = windOf(id); if (w) w.wind = 0; }
     }

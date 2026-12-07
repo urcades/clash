@@ -100,7 +100,7 @@ window.Doll = (() => {
     let what = size >= 9 ? "a deep wound" : size >= 4 ? "a wound" : "a small wound";
     if (w.core) what = "a wound to the heart";
     let bleed = "";
-    if (w.drain > 0) bleed = w.artery ? ", blood pumping" : w.drain > 40000 ? ", bleeding hard" : ", bleeding";
+    if (w.drain > 0) bleed = w.artery || w.cls >= 1 ? ", blood pumping" : w.drain > 40000 ? ", bleeding hard" : ", bleeding";
     else if (w.rolls > 0) bleed = ", wrapped";
     else bleed = ", closed";
     if (w.rolls > 0 && w.drain > 0) bleed += " through the bands";
@@ -163,7 +163,7 @@ window.Doll = (() => {
       if (!w.cell) continue;
       const open = w.drain > 0 || w.rolls > 0 || w.severed;
       if (!open) continue;
-      out.push({ kind: "wound", seq: w.seq, part: w.part, at: at(w.part, w.cell), pumps: w.drain > 0 && !!w.artery, bleeds: w.drain > 0, wrapped: w.rolls > 0, can: wrappable(w, view.grasp) && (view.belt || []).length > 0, words: woundWords(w) });
+      out.push({ kind: "wound", seq: w.seq, part: w.part, at: at(w.part, w.cell), pumps: w.drain > 0 && (!!w.artery || w.cls >= 1), bleeds: w.drain > 0, wrapped: w.rolls > 0, can: wrappable(w, view.grasp) && (view.belt || []).length > 0, words: woundWords(w) });
     }
     for (const a of view.arrows || []) {
       if (!a.cell) continue;
@@ -372,7 +372,7 @@ window.Doll = (() => {
     document.body.appendChild(root);
     s.dom = { root, tabBody, tabFight, left, mid, right, canvas, tip, feet, msg, fight, hint, ghost };
     s.handlers = handlers || {};
-    tabBody.addEventListener("click", () => { s.page = "body"; s.drawnKey = null; draw(s, s.view, performance.now()); });
+    tabBody.addEventListener("click", () => { s.page = "body"; s.bodyKey = null; draw(s, s.view, performance.now()); });
     tabFight.addEventListener("click", () => { s.page = "fight"; s.drawnKey = null; draw(s, s.view, performance.now()); });
     // the doll: a mark held (wrap, pull), else a drag turns it
     let turning = null;
@@ -452,14 +452,27 @@ window.Doll = (() => {
 
   function drawBody(s, view, now) {
     const d = s.dom, g = gear(view);
+    const hurts = [];
+    for (let p = 0; p < 16; p++) { const w = partWords(p, view); if (w.length) hurts.push(`${cap(PARTS[p])}: ${w.join("; ")}.`); }
+    const words = [build(view.figures), state(view.snap, view)];
+    // (the words and lists are made anew only when they change: a drag or
+    // a hover begun on them is kept)
+    const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null]);
+    if (key !== s.bodyKey) {
+      s.bodyKey = key;
+      drawLists(s, view, g, words, hurts);
+    }
+    drawDoll(s, view, now);
+  }
+
+  function drawLists(s, view, g, words, hurts) {
+    const d = s.dom;
     // left: you, in words
     d.left.textContent = "";
     d.left.append(el("div", CSS.head, "You"));
-    d.left.append(el("div", "", cap(build(view.figures).join(", ")) + "."));
+    d.left.append(el("div", "", cap(words[0].join(", ")) + "."));
     d.left.append(el("div", CSS.head, "Now"));
-    d.left.append(el("div", "", cap(state(view.snap, view).join(", ")) + "."));
-    const hurts = [];
-    for (let p = 0; p < 16; p++) { const w = partWords(p, view); if (w.length) hurts.push(`${cap(PARTS[p])}: ${w.join("; ")}.`); }
+    d.left.append(el("div", "", cap(words[1].join(", ")) + "."));
     d.left.append(el("div", CSS.head, "Where it hurts"));
     if (!hurts.length) d.left.append(el("div", "opacity:0.6;", "Nowhere."));
     for (const h of hurts) d.left.append(el("div", "margin:2px 0;", h));
@@ -507,7 +520,6 @@ window.Doll = (() => {
       d.feet.append(it);
     }
     d.msg.textContent = s.msg || "";
-    drawDoll(s, view, now);
   }
 
   function drawDoll(s, view, now) {
@@ -575,8 +587,11 @@ window.Doll = (() => {
 
   function drawFight(s, view) {
     const d = s.dom;
-    d.fight.textContent = "";
     const rep = view.lastFight;
+    const key = JSON.stringify(rep && rep.columns ? rep.columns : null);
+    if (key === s.fightKey) return;
+    s.fightKey = key;
+    d.fight.textContent = "";
     if (!rep || !rep.columns || !rep.columns.length) { d.fight.append(el("div", "opacity:0.6;text-align:center;margin-top:40px;", "No fight has ended yet.")); return; }
     const row = el("div", "display:flex;gap:40px;justify-content:center;");
     for (const col of rep.columns) {
@@ -607,6 +622,8 @@ window.Doll = (() => {
 
   function setOpen(s, open) {
     s.open = !!open;
+    s.bodyKey = null;
+    s.fightKey = null;
     s.hold = null;
     s.drag = null;
     if (!open) s.msg = null;

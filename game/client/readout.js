@@ -118,6 +118,7 @@ window.Readout = (() => {
       hands: [o.hands ? o.hands[0] || null : null, o.hands ? o.hands[1] || null : null], stowed: o.stowed || null,
       posture: Number.isInteger(o.posture) ? o.posture : STANDING,
       eyes: [o.eyes ? o.eyes[0] || "fine" : "fine", o.eyes ? o.eyes[1] || "fine" : "fine"],
+      belted: Number.isInteger(o.belted) ? o.belted : 0, // (slice 5: the rolls on the belt: a roll put back on it is not dropped)
     };
   }
 
@@ -171,6 +172,7 @@ window.Readout = (() => {
       if (was === now) continue;
       if (was && !now) {
         if (next.stowed === was && prev.stowed !== was) out.push({ kind: "stow", hand: h, weapon: was });
+        else if (was === "roll" && next.belted > prev.belted) continue; // (slice 5: belted)
         else if (!next.hands.includes(was)) out.push({ kind: "drop", hand: h, weapon: was });
       } else if (now && !prev.hands.includes(now)) out.push({ kind: "take", hand: h, weapon: now, drawn: prev.stowed === now });
     }

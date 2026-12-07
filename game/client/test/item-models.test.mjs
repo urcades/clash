@@ -112,8 +112,8 @@ test("net_decodes_an_items_voxels_and_the_floor", () => {
   const gone = new ArrayBuffer(9), g = new DataView(gone);
   g.setUint8(0, 5); g.setUint32(1, 9, true);
   assert.deepEqual(Net.decode(gone), { type: "itemVoxels", item: 9, voxels: [] });
-  assert.deepEqual(Net.decode("floor\n1000 3\n1002 40\n"), { type: "floor", items: new Map([[1000, 3], [1002, 40]]), armour: new Map(), stand: new Map(), arrows: new Map() });
-  assert.deepEqual(Net.decode("floor\n"), { type: "floor", items: new Map(), armour: new Map(), stand: new Map(), arrows: new Map() });
+  assert.deepEqual(Net.decode("floor\n1000 3\n1002 40\n"), { type: "floor", items: new Map([[1000, 3], [1002, 40]]), armour: new Map(), stand: new Map(), arrows: new Map(), shed: new Map() }); // (bodies, slice 5: and the loose armour pieces)
+  assert.deepEqual(Net.decode("floor\n"), { type: "floor", items: new Map(), armour: new Map(), stand: new Map(), arrows: new Map(), shed: new Map() }); // (bodies, slice 5: and the loose armour pieces)
   // (slice 3a-1: the armour worn, after the floor's lines)
   assert.deepEqual(Net.decode("floor\n1000 3\narmour\n1 50 2\n1 51 0\n2 60 3\n").armour,
     new Map([[1, [{ item: 50, piece: 2 }, { item: 51, piece: 0 }]], [2, [{ item: 60, piece: 3 }]]]));
