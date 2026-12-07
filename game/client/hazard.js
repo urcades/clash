@@ -309,7 +309,8 @@ window.Hazard = (() => {
   }
   // What it does to save itself now, or null: out from under a moving
   // part; out of deep water (putting down what sinks it when it does not
-  // float); to water when it burns, else off the fire; out of smoke; off
+  // float); to water when it burns, else off the fire it stands in, else
+  // it lies down and rolls (`roll`, slice 2 of the bodies); out of smoke; off
   // breaking ice.
   function save(H, st, c, k, now) {
     const b = H.b, me = c.me, v = H.v;
@@ -334,15 +335,20 @@ window.Hazard = (() => {
         if (s || drop) return { kind: "water", goal: s ? s.goal : null, straight: s ? s.straight : false, run: true, drop, say: drop ? "puts down what sinks it" : s.say };
       }
     }
-    // aflame
+    // aflame (the readout and bodies, slice 2): to water within
+    // `clone.douse_mm`; else, on the burning block, off it first; else it
+    // lies down and rolls (`roll`: main's Down asks crouch and a dash, then
+    // dashes while down, by the player's rule) until the flames are out
     if (c.aflame) {
       const s = keep("fire", () => {
         const w = waterNear(H, me, k.douseM, k.douse);
         if (w) return { goal: w, straight: true, say: "to the water, burning" };
+        if (!byFire(H, me[0], me[1], me[2])) return null;
         const off = nearestBy(H, c, 12, (n) => !byFire(H, n.x, n.y, n.z) && !(v.fire && window.Fire.smokeAt(v.fire, b, [n.x, n.y + 1.6, n.z]) >= k.leaveSmoke));
         return off ? { goal: off, say: "off the fire, burning" } : null;
       });
       if (s) return { kind: "fire", goal: s.goal, straight: s.straight, run: true, say: s.say };
+      return { kind: "fire", goal: null, roll: true, say: "lies down and rolls, burning" };
     }
     // smoke at its head
     if (v.fire && window.Fire && window.Fire.smokeAt(v.fire, b, [me[0], me[1] + 1.6, me[2]]) >= k.leaveSmoke) {
@@ -471,7 +477,7 @@ window.Hazard = (() => {
       st.chance = null;
       st.wait = null;
       const g = s.goal;
-      const d = { ...decision, attack: null, dash: false, dashIn: false, run: !!s.run, pace: undefined, mode: decision.mode };
+      const d = { ...decision, attack: null, dash: false, dashIn: false, run: !!s.run, pace: undefined, mode: decision.mode, roll: !!s.roll };
       if (g) { d.goal = [g[0], g[2]]; d.goalY = g[1]; d.straight = !!s.straight; d.face = Math.atan2(me[0] - g[0], me[2] - g[2]); }
       return { decision: d, use: null, drop: s.drop || null, say: s.say, kind: s.kind };
     }

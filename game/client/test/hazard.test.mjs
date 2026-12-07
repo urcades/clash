@@ -115,3 +115,16 @@ test("you_under_the_portcullis_it_holds_e_at_its_lever_as_you_would", () => {
   assert.ok(used !== null, "it used the lever");
   assert.equal(b.plan.uses[used].action, "drop");
 });
+
+test("aflame_with_no_water_near_and_off_the_fire_it_lies_down_and_rolls", () => {
+  // (the readout and bodies, slice 2: hazard's save step 3)
+  const H = fresh(), k = Hazard.knobs({ "clone.douse_mm": 1000000 });
+  const r = Hazard.decide(Hazard.create(), H, { goal: [2, 13], attack: { kind: "light" } }, ctx(H, [5, 0, 17], [2, 0, 13], { aflame: true }), k, 0);
+  assert.equal(r.kind, "fire");
+  assert.equal(r.decision.roll, true);
+  assert.equal(r.decision.attack, null);
+  assert.equal(r.say, "lies down and rolls, burning");
+  // not burning: no roll asked
+  const calm = Hazard.decide(Hazard.create(), H, { goal: [2, 13] }, ctx(H, [5, 0, 17], [2, 0, 13]), k, 0);
+  assert.ok(!calm.decision.roll);
+});
