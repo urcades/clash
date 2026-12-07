@@ -2139,8 +2139,8 @@ mod tests {
         // (the bow, ranged slice 1: and the two bows' places, 36 and 37;
         // hazards, slice 3: the torches' and the oil pots', 38..47;
         // weapons, batch 2: the third row's, 48..57; firearms,
-        // slice 1: the guns', 58 and 59)
-        assert_eq!(RACK_PLACES, 60);
+        // slice 1: the guns', 58 and 59; slice 3: 60..63)
+        assert_eq!(RACK_PLACES, 64);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -2162,7 +2162,7 @@ mod tests {
         assert_eq!(lines[36], "35 37 axe");
         assert_eq!(lines[37], "36 - -");
         assert_eq!(lines[38], format!("37 {} bow", crate::shot::FIRST + 1));
-        assert_eq!(*lines.last().unwrap(), "59 - -");
+        assert_eq!(*lines.last().unwrap(), "63 - -");
     }
 
     #[test]

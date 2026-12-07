@@ -349,7 +349,7 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
         fire_at(round, now).unwrap();
     }
     reload_start(&db, PLAYER, now).unwrap();
-    reload_stop(&db, PLAYER).unwrap();
+    reload_stop(&db, PLAYER, now + 10).unwrap();
     assert!(reload_done(&db, PLAYER, now + 5000).is_err());
     assert_eq!(loaded(&db).len(), 12);
     // R

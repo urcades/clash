@@ -1548,7 +1548,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Reload(body, step)) => match step {
                 wire::WRAP_START => crate::gun::reload_start(&db, body, now_ms()),
                 wire::WRAP_DONE => crate::gun::reload_done(&db, body, now_ms()),
-                _ => crate::gun::reload_stop(&db, body),
+                _ => crate::gun::reload_stop(&db, body, now_ms()),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
