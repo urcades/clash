@@ -1,6 +1,6 @@
 # Transcript: building the voxel duel
 
-The working conversation between the owner and Claude, 2026-11-14 to 2026-12-07. It keeps what each said in the chat. Left out: tool calls and their output, the builders' reports, automatic notices, and attached images. Email addresses are removed home-folder paths shortened, and sign-in links and codes removed. From 2026-11-20 21:38 on it was drawn from the session logs, so the short notes Claude wrote while working are kept, run together with its reply.
+The working conversation between the owner and Claude, 2026-11-14 to 2026-12-07. It keeps what each said in the chat. Left out: tool calls and their output, the builders' reports, automatic notices, and attached images. Email addresses are removed, home-folder paths shortened, and sign-in links and codes removed. From 2026-11-20 21:38 on it was drawn from the session logs, so the short notes Claude wrote while working are kept, run together with its reply.
 
 ---
 
