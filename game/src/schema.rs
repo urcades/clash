@@ -822,10 +822,16 @@ pub struct Arena {
     /// Blood on a body voxel: strength 1..=3. A row goes with its voxel
     /// (removed with it, re-keyed when it moves to a piece).
     pub paint_body: Table<VoxelKey, u8>,
-    /// Blood on a 20 mm cell of the arena, keyed (surface, u, v): surface
-    /// 0 the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside`
-    /// gives the ranges). Strength 1..=3.
+    /// Blood on a 20 mm cell of the field's walls, keyed (surface, u, v):
+    /// 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside` gives the ranges;
+    /// surface 0, the old floor, is no longer kept: bodies, slice 3).
+    /// Strength 1..=3.
     pub paint_arena: Table<(u8, i16, i16), u8>,
+    /// (Bodies, slice 3: blood kept by face) Blood on a 20 mm cell of a
+    /// block's face, keyed (block, face 0..=5: +x −x +y −y +z −z, u, v),
+    /// u and v from the face's low corner (`paint::face_centre`).
+    /// Strength 1..=3. A block knocked out loses its rows.
+    pub paint_place: Table<(u32, u8, i16, i16), u8>,
     /// (body, hand: 0 left, 1 right) -> the item that hand holds.
     pub holds: Table<(BodyId, u8), ItemId>,
     /// Where a body the browser moves stands (only the clone, for now).
@@ -988,6 +994,10 @@ pub struct Arena {
     /// there are none), so the cell limit is checked without a scan.
     #[view]
     pub paint_cells: MapView<u8, i64>,
+    /// (Bodies, slice 3) How many `paint_place` rows there are, under key
+    /// 0 (absent when none): counted with `paint_cells` against the limit.
+    #[view]
+    pub paint_faces: MapView<u8, i64>,
 }
 
 impl Declare for Arena {
@@ -1001,6 +1011,8 @@ impl Declare for Arena {
         );
         b.paint_cells
             .define(&b.paint_arena.key_by_with(|_, _| 0u8).count());
+        b.paint_faces
+            .define(&b.paint_place.key_by_with(|_, _| 0u8).count());
         declare_caps(b);
     }
 }
@@ -1263,7 +1275,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 19;
+pub const SCHEMA_VERSION: u64 = 20;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1320,8 +1332,11 @@ pub const SCHEMA_VERSION: u64 = 19;
 /// and doors, a trap, the windlass's pawl and its rope and two levers in
 /// the plan (a plan change: blocks appended at the plan's end). 71: the
 /// readout and bodies, slice 1 (ragdolls): the `wakes` table (a knock-out
-/// and a breath faint end), a piece's rest keeping its folded pose.
-pub const FORMAT_VERSION: u64 = 71;
+/// and a breath faint end), a piece's rest keeping its folded pose. 72:
+/// the readout and bodies, slice 3 (blood in the world): the
+/// `paint_place` table (blood by block face); `paint_arena` keeps the
+/// field's walls only.
+pub const FORMAT_VERSION: u64 = 72;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

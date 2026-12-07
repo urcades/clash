@@ -113,8 +113,18 @@ pub const KNOBS: &[Knob] = &[
     // read by the browser only: the least peak rate of a fresh wound,
     // drops per second
     knob("blood.min_rate", 10000, 0, 100000),
-    // the most painted cells the arena's floor and walls keep
+    // the most painted cells the place's faces and the field's walls keep
     knob("blood.max_cells", 60000000, 0, 120000000),
+    // (bodies, slice 3: blood in the world) read by the browser only: how
+    // often a full wet cell on a side face runs a cell down (ms), how long
+    // blood hangs under an underside before it drips (ms), how old blood
+    // is when it goes tacky and when dry (s), and how often water washes a
+    // level off (ms; half that in running water)
+    knob("blood.run_ms", 120000, 10000, 10000000),
+    knob("blood.hang_ms", 1500000, 0, 60000000),
+    knob("blood.tacky_s", 60000, 0, 3600000),
+    knob("blood.dry_s", 300000, 0, 36000000),
+    knob("blood.wash_ms", 2000000, 100000, 60000000),
     // read by the browser only: whether the clone turns and backs away
     // (0 off, 1000 on), and how near the player must come for it to back
     // away (mm)
@@ -677,6 +687,11 @@ pub const KNOBS: &[Knob] = &[
     // the speed an arrow or a thrown thing keeps entering water (per mille)
     knob("water.drag_pm", 2000000, 1000000, 10000000),
     knob("water.arrow_pm", 150000, 0, 1000000),
+    // (bodies, slice 3) read by the browser only: how long blood in the
+    // water takes to fade (s, to e⁻¹), and how many drops redden a metre
+    // of depth by two-thirds (the water's tint, Dye)
+    knob("water.clear_s", 180000, 1000, 3600000),
+    knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
     // and a head under water (`wind.*`, the browser's Wind: whole-body
     // thousandths a second)
@@ -905,7 +920,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 396);
+        assert_eq!(KNOBS.len(), 403);
     }
 
     #[test]
@@ -1189,7 +1204,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 396);
+        assert_eq!(effective(&db).unwrap().len(), 403);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1208,7 +1223,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 396);
+        assert_eq!(all.len(), 403);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1273,7 +1288,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 396);
+        assert_eq!(all.len(), 403);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

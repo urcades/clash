@@ -191,6 +191,8 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
     // (hazards, slice 4: a rope that held a mechanism up, cut through)
     if now >= BlockState::GONE {
         crate::mech::block_gone(tx, id, now_ms)?;
+        // (bodies, slice 3: its faces' blood goes with it)
+        crate::paint::block_gone(tx, id)?;
     }
     Ok(Hit { was: cur.level, now, pieces })
 }

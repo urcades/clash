@@ -446,7 +446,7 @@ fn paint_is_sent_on_connect() {
     };
     db.write(|tx| {
         tx.paint_body.upsert(key.clone(), 2)?;
-        tx.paint_arena.upsert((0, -600, 5), 3)?;
+        tx.paint_place.upsert((600, 2, 5, 9), 3)?;
         tx.paint_arena.upsert((3, 300, 199), 1)
     })
     .unwrap();
@@ -456,8 +456,8 @@ fn paint_is_sent_on_connect() {
         [
             3, 3, 0, 0, 0, // kind, count
             0, 2, 0, 0, 0, 7, 0xFF, 3, 2, 2, // body 2
-            1, 0, 0xA8, 0xFD, 5, 0, 3, // floor (-600, 5)
             1, 3, 0x2C, 0x01, 199, 0, 1, // +z wall (300, 199)
+            2, 0x58, 0x02, 0, 0, 2, 5, 0, 9, 0, 3, // block 600's top (5, 9) (bodies, slice 3)
         ]
     );
 }
@@ -477,7 +477,7 @@ fn paint_is_stored_quietly_and_malformed_lines_are_refused() {
     initial(&mut b);
     let key = db.read(|r| r.voxels.iter().next().unwrap().unwrap().0);
     a.send(&format!(
-        "paint 2 b {} {} {} {} {} 2 a 0 4 -4 1",
+        "paint 2 b {} {} {} {} {} 2 a 1 4 4 1",
         key.body, key.part, key.x, key.y, key.z
     ));
     assert!(a.quiet());
@@ -506,7 +506,7 @@ fn too_many_paint_messages_are_refused() {
     let mut a = Client::connect(start(db.clone()));
     initial(&mut a);
     for u in 0..25 {
-        a.send(&format!("paint 1 a 0 {u} 0 1"));
+        a.send(&format!("paint 1 a 1 {u} 0 1"));
     }
     let mut refused = 0;
     while !a.quiet() {
@@ -1149,7 +1149,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 396);
+    assert_eq!(s.tuning.len() - 1, 403);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

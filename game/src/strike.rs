@@ -17982,6 +17982,7 @@ mod apply_tests {
         wounds: Vec<((BodyId, u32), schema::Wound)>,
         paint_body: Vec<(VoxelKey, u8)>,
         paint_arena: Vec<((u8, i16, i16), u8)>,
+        paint_place: Vec<((u32, u8, i16, i16), u8)>,
         holds: Vec<((BodyId, u8), schema::ItemId)>,
         items: Vec<(schema::ItemId, schema::ItemRow)>,
         stance: Vec<(BodyId, schema::Stance)>,
@@ -17998,6 +17999,7 @@ mod apply_tests {
                 wounds: r.wounds.iter().collect::<fold3::Result<_>>()?,
                 paint_body: r.paint_body.iter().collect::<fold3::Result<_>>()?,
                 paint_arena: r.paint_arena.iter().collect::<fold3::Result<_>>()?,
+                paint_place: r.paint_place.iter().collect::<fold3::Result<_>>()?,
                 holds: r.holds.iter().collect::<fold3::Result<_>>()?,
                 items: r.items.iter().collect::<fold3::Result<_>>()?,
                 stance: r.stance.iter().collect::<fold3::Result<_>>()?,
@@ -18036,7 +18038,8 @@ mod apply_tests {
             .flat_map(|&b| voxels_of(&db, b).into_keys().take(40))
             .map(|k| crate::paint::Entry::Body(k, 2))
             .collect();
-        entries.extend((0..30).map(|u| crate::paint::Entry::Arena((0, u, -u), 3)));
+        entries.extend((0..30).map(|u| crate::paint::Entry::Arena((1, u, u), 3)));
+        entries.extend((0..30).map(|u| crate::paint::Entry::Face((0, 2, u % 5, u / 5), 2)));
         crate::paint::apply(&db, &entries, T0).unwrap();
         let stance = schema::Stance {
             pos_mm: [200, 0, -3000],
@@ -18048,6 +18051,7 @@ mod apply_tests {
         bodies::set_stance(&db, CLONE, stance).unwrap();
         let before = kept(&db);
         assert!(!before.wounds.is_empty() && before.paint_body.len() == 80);
+        assert_eq!((before.paint_arena.len(), before.paint_place.len()), (30, 30));
         assert_eq!(before.holds.len(), 1);
         db.close().unwrap();
 

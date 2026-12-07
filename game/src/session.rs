@@ -153,7 +153,8 @@ fn stance_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     let body = r.paint_body.iter().collect::<fold3::Result<Vec<_>>>()?;
     let arena = r.paint_arena.iter().collect::<fold3::Result<Vec<_>>>()?;
-    Ok(wire::paint(&body, &arena))
+    let faces = r.paint_place.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::paint(&body, &arena, &faces))
 }
 
 /// The arena, slice 1: the places a message reports held to what the place

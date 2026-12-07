@@ -292,6 +292,8 @@ fn go(tx: &mut ArenaWrite<'_>, b: &Built, ch: &mut Changes, id: u32, now_ms: u64
     matter::settle(tx, b, ch, &bx, id, now_ms)?;
     // (hazards, slice 4: a rope that held a mechanism up, burnt through)
     crate::mech::block_gone(tx, id, now_ms)?;
+    // (bodies, slice 3: its faces' blood goes with it)
+    crate::paint::block_gone(tx, id)?;
     Ok(())
 }
 

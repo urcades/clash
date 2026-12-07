@@ -3,7 +3,7 @@
 
 use crate::bodies::{CLONE, PLAYER};
 use crate::clash::{Clash, WeaponState};
-use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
+use crate::paint::{ArenaCell, Entry, FaceCell, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::{PutTo, Take};
 use crate::schema::{
@@ -577,12 +577,13 @@ pub fn stance(rows: &[(BodyId, Stance)]) -> String {
 
 /// Frame 3, the `paint` frame, sent on connect after `wounds`: kind 3,
 /// `count u32`, then each spot, body paint first: `0 u32 body, u8 part, i8
-/// x, i8 y, i8 z, u8 s` or `1 u8 surface, i16 u, i16 v, u8 s`, little
-/// endian.
-pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + 10 * body.len() + 7 * arena.len());
+/// x, i8 y, i8 z, u8 s`, `1 u8 surface, i16 u, i16 v, u8 s` (a field wall)
+/// or (bodies, slice 3) `2 u32 block, u8 face, i16 u, i16 v, u8 s` (a
+/// block's face), little endian.
+pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)], faces: &[(FaceCell, u8)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + 10 * body.len() + 7 * arena.len() + 11 * faces.len());
     out.push(3);
-    out.extend(((body.len() + arena.len()) as u32).to_le_bytes());
+    out.extend(((body.len() + arena.len() + faces.len()) as u32).to_le_bytes());
     for (key, s) in body {
         for (axis, c) in [("x", key.x), ("y", key.y), ("z", key.z)] {
             debug_assert!(
@@ -607,21 +608,33 @@ pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)]) -> Vec<u8> {
         out.extend(v.to_le_bytes());
         out.push(*s);
     }
+    for ((block, face, u, v), s) in faces {
+        out.push(2);
+        out.extend(block.to_le_bytes());
+        out.push(*face);
+        out.extend(u.to_le_bytes());
+        out.extend(v.to_le_bytes());
+        out.push(*s);
+    }
     out
 }
 
-/// The most words a `paint` line can have: `paint`, `m`, and `m` body
-/// entries of seven words.
-const MAX_PAINT_WORDS: usize = 2 + 7 * MAX_ENTRIES;
+/// The most words a `paint` line can have: `paint`, `m`, and `m` entries
+/// of at most eleven words (`w b`, bodies slice 3).
+const MAX_PAINT_WORDS: usize = 2 + 11 * MAX_ENTRIES;
 /// The longest a `paint` line can be: every word at most 11 characters
 /// and a separator.
 const MAX_PAINT_BYTES: usize = MAX_PAINT_WORDS * 12;
 
 /// `paint <m>` then `m` entries (at most `MAX_ENTRIES`), each `b <body>
-/// <part> <x> <y> <z> <s>` (a body voxel) or `a <surface> <u> <v> <s>` (an
-/// arena cell). Every number must fit its type (body u32, part, surface
-/// and s u8, the rest i16). Whether a spot is kept is `paint::apply`'s to
-/// say. Bounded before anything is allocated from the line.
+/// <part> <x> <y> <z> <s>` (a body voxel), `a <surface> <u> <v> <s>` (a
+/// field wall's cell), (bodies, slice 3) `f <block> <face> <u> <v> <s>` (a
+/// block face's cell), `w b <body> <part> <x> <y> <z> <s> <wx> <wy> <wz>`
+/// (a body voxel washed down to s at world place w, mm) or `w f <block>
+/// <face> <u> <v> <s>` (a face cell washed down). Every number must fit
+/// its type (body and block u32, part, surface, face and s u8, w i32, the
+/// rest i16). Whether a spot is kept is `paint::apply`'s to say. Bounded
+/// before anything is allocated from the line.
 fn parse_paint(line: &str) -> Result<ClientMsg, String> {
     if line.len() > MAX_PAINT_BYTES {
         return Err(format!(
@@ -646,24 +659,42 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
             "a paint line has at most {MAX_ENTRIES} entries, not {m}"
         ));
     }
+    let voxel = |body: &str, part: &str, x: &str, y: &str, z: &str| -> Result<VoxelKey, String> {
+        Ok(VoxelKey {
+            body: num(body, "body")?,
+            part: num(part, "part")?,
+            x: num(x, "x")?,
+            y: num(y, "y")?,
+            z: num(z, "z")?,
+        })
+    };
+    let face = |block: &str, face: &str, u: &str, v: &str| -> Result<FaceCell, String> {
+        Ok((num(block, "block")?, num(face, "face")?, num(u, "u")?, num(v, "v")?))
+    };
     let mut entries = Vec::with_capacity(m);
     let mut rest = &words[2..];
     for _ in 0..m {
         match rest {
             ["b", body, part, x, y, z, s, tail @ ..] => {
-                let key = VoxelKey {
-                    body: num(body, "body")?,
-                    part: num(part, "part")?,
-                    x: num(x, "x")?,
-                    y: num(y, "y")?,
-                    z: num(z, "z")?,
-                };
-                entries.push(Entry::Body(key, num(s, "strength")?));
+                entries.push(Entry::Body(voxel(body, part, x, y, z)?, num(s, "strength")?));
                 rest = tail;
             }
             ["a", surface, u, v, s, tail @ ..] => {
                 let cell = (num(surface, "surface")?, num(u, "u")?, num(v, "v")?);
                 entries.push(Entry::Arena(cell, num(s, "strength")?));
+                rest = tail;
+            }
+            ["f", block, f, u, v, s, tail @ ..] => {
+                entries.push(Entry::Face(face(block, f, u, v)?, num(s, "strength")?));
+                rest = tail;
+            }
+            ["w", "b", body, part, x, y, z, s, wx, wy, wz, tail @ ..] => {
+                let at = [num(wx, "x")?, num(wy, "y")?, num(wz, "z")?];
+                entries.push(Entry::WashBody(voxel(body, part, x, y, z)?, num(s, "strength")?, at));
+                rest = tail;
+            }
+            ["w", "f", block, f, u, v, s, tail @ ..] => {
+                entries.push(Entry::WashFace(face(block, f, u, v)?, num(s, "strength")?));
                 rest = tail;
             }
             _ => return Err(format!("{m} paint entries do not fit the line")),
@@ -3356,10 +3387,43 @@ mod tests {
                 Entry::Arena((4, 12, 199), 9),
             ]
         );
+        // (bodies, slice 3) a face cell, and washes of a body voxel and a face cell
+        let ClientMsg::Paint(e) =
+            parse("paint 3 f 70000 2 15 -1 3 w b 2 5 -3 7 0 1 -1200 300 4500 w f 70000 3 0 9 0").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            e,
+            vec![
+                Entry::Face((70000, 2, 15, -1), 3),
+                Entry::WashBody(
+                    VoxelKey {
+                        body: 2,
+                        part: 5,
+                        x: -3,
+                        y: 7,
+                        z: 0
+                    },
+                    1,
+                    [-1200, 300, 4500]
+                ),
+                Entry::WashFace((70000, 3, 0, 9), 0),
+            ]
+        );
         assert_eq!(parse("paint 0"), Ok(ClientMsg::Paint(vec![])));
         let most = format!(
             "paint 256 {}",
             "b 4294967295 255 -32768 32767 0 255 ".repeat(256)
+        );
+        assert!(most.len() <= MAX_PAINT_BYTES);
+        let ClientMsg::Paint(e) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.len(), 256);
+        let most = format!(
+            "paint 256 {}",
+            "w b 4294967295 255 -32768 32767 0 255 -2147483648 -2147483648 -2147483648 ".repeat(256)
         );
         assert!(most.len() <= MAX_PAINT_BYTES);
         let ClientMsg::Paint(e) = parse(&most).unwrap() else {
@@ -3389,6 +3453,13 @@ mod tests {
             "paint 1 b -1 5 1 1 1 1".into(),
             "paint 1 b 2 256 1 1 1 1".into(),
             "paint 1 b 2 5 1 1 1 -1".into(),
+            "paint 1 f 1 2 3 4".into(),
+            "paint 1 f -1 2 3 4 1".into(),
+            "paint 1 f 1 256 3 4 1".into(),
+            "paint 1 w f 1 2 3 4".into(),
+            "paint 1 w b 2 5 1 1 1 1 0 0".into(),
+            "paint 1 w b 2 5 1 1 1 1 0 0 2147483648".into(),
+            "paint 1 w x 1 2 3 4 1".into(),
             "paint 99999999999999999999".into(),
             format!("paint 257 {}", "a 0 1 1 1 ".repeat(257)),
             format!("paint 1 {}", "a 0 1 1 1 ".repeat(100_000)),
@@ -3400,7 +3471,7 @@ mod tests {
 
     #[test]
     fn paint_frame_layout() {
-        assert_eq!(paint(&[], &[]), [3, 0, 0, 0, 0]);
+        assert_eq!(paint(&[], &[], &[]), [3, 0, 0, 0, 0]);
         let key = VoxelKey {
             body: 1000,
             part: 4,
@@ -3409,11 +3480,12 @@ mod tests {
             z: 1,
         };
         assert_eq!(
-            paint(&[(key, 3)], &[((2, -3, 260), 1)]),
+            paint(&[(key, 3)], &[((2, -3, 260), 1)], &[((300, 2, 5, -2), 2)]),
             [
-                3, 2, 0, 0, 0, // kind, count
+                3, 3, 0, 0, 0, // kind, count
                 0, 0xE8, 0x03, 0, 0, 4, 0xFE, 5, 1, 3, // body
-                1, 2, 0xFD, 0xFF, 0x04, 0x01, 1, // arena
+                1, 2, 0xFD, 0xFF, 0x04, 0x01, 1, // arena (a wall)
+                2, 0x2C, 0x01, 0, 0, 2, 5, 0, 0xFE, 0xFF, 2, // a face (bodies, slice 3)
             ]
         );
     }

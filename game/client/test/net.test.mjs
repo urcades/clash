@@ -244,14 +244,17 @@ test("decodes_wounds", () => {
 
 test("decodes_paint_and_ignores_unknown_binary_kinds", () => {
   // kind 3, count 2; a body entry (tag 0: body 2 u32, part 5, x -1, y 7, z 2, s 3); an arena entry
-  // (tag 1: surface 0, u -300 i16, v 12 i16, s 1)
-  const bytes = [3, 2, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0xff, 7, 2, 3, 1, 0, 0xd4, 0xfe, 12, 0, 1];
+  // (tag 1: surface 0, u -300 i16, v 12 i16, s 1); (bodies, slice 3) a face entry (tag 2: block
+  // 300 u32, face 2, u 5 i16, v -2 i16, s 2)
+  const bytes = [3, 3, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0xff, 7, 2, 3, 1, 0, 0xd4, 0xfe, 12, 0, 1, 2, 0x2c, 1, 0, 0, 2, 5, 0, 0xfe, 0xff, 2];
   const m = Net.decode(buf(bytes));
   assert.equal(m.type, "paint");
   assert.deepEqual(m.entries, [
     { kind: "body", body: 2, part: 5, x: -1, y: 7, z: 2, s: 3 },
     { kind: "arena", surface: 0, u: -300, v: 12, s: 1 },
+    { kind: "face", block: 300, face: 2, u: 5, v: -2, s: 2 },
   ]);
+  assert.equal(Net.decode(buf(bytes.slice(0, bytes.length - 1))), null); // a face entry cut short
   assert.deepEqual(Net.decode(buf([3, 0, 0, 0, 0])).entries, []);
   assert.equal(Net.decode(buf(bytes.slice(0, 12))), null); // truncated
   assert.equal(Net.decode(buf([3, 1, 0, 0, 0, 9, 0, 0])), null); // an unknown tag

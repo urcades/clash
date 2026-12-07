@@ -499,9 +499,10 @@ window.Net = (() => {
   }
 
   // A `paint` frame (binary kind 3): count u32, then per entry a tag u8:
-  // 0 a body voxel (body u32, part u8, x i8, y i8, z i8, strength u8), 1 an
-  // arena cell (surface u8, u i16, v i16, strength u8). Null if it is cut
-  // short or has an unknown tag.
+  // 0 a body voxel (body u32, part u8, x i8, y i8, z i8, strength u8), 1 a
+  // field wall's cell (surface u8, u i16, v i16, strength u8), (bodies,
+  // slice 3) 2 a block face's cell (block u32, face u8, u i16, v i16,
+  // strength u8). Null if it is cut short or has an unknown tag.
   function decodePaint(view) {
     if (view.byteLength < 5) return null;
     const count = view.getUint32(1, true), entries = [];
@@ -518,6 +519,9 @@ window.Net = (() => {
       } else if (tag === 1 && at + 7 <= view.byteLength) {
         entries.push({ kind: "arena", surface: view.getUint8(at + 1), u: view.getInt16(at + 2, true), v: view.getInt16(at + 4, true), s: view.getUint8(at + 6) });
         at += 7;
+      } else if (tag === 2 && at + 11 <= view.byteLength) {
+        entries.push({ kind: "face", block: view.getUint32(at + 1, true), face: view.getUint8(at + 5), u: view.getInt16(at + 6, true), v: view.getInt16(at + 8, true), s: view.getUint8(at + 10) });
+        at += 11;
       } else return null;
     }
     return { type: "paint", entries };

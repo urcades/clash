@@ -785,6 +785,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
             remove_loose(tx, id)?;
         }
         tx.paint_arena.clear()?;
+        tx.paint_place.clear()?;
         tx.place_changes.clear()?;
         // (hazards, slice 2: the water at its plan levels, the sluice open)
         tx.water.clear()?;
