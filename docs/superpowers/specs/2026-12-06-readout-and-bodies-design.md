@@ -1149,3 +1149,128 @@ Where this differs from the sections above, this wins.
   sentences.
 - Slice 5: the TAB doll's mouse actions are reaches and wraps, so they go
   through the same `Down.allows` and `Postures::gate`.
+
+## What was built: slice 3 (blood in the world)
+
+On `bodies`, after slice 2. The page's paint, the server's store, the
+water's tint.
+
+### What was built
+
+- **Paint by block face (6.2).** A painted cell is (block, face 0..5,
+  u, v), 20 mm cells from the face's low corner, on every face of the
+  place: tops, sides and undersides. The floor texture is gone; the four
+  field walls keep their own texture (surfaces 1..4). Drawing: one R8
+  atlas (4096², 16 × 16-cell tiles of 0.32 m, 65,535 slots) and an R32UI
+  directory (each face → its tile list, a tile allocated the first time
+  paint lands in it). The mesh carries each corner's block number, so the
+  shader finds its face's tile itself: no chunk is rebuilt when paint
+  lands (the design's "rebuild the chunk once" was not needed). A cell's
+  byte is its level and its look. The gallery bug is fixed: a drop paints
+  the top it met, at its height (`Place.topAt`), so blood under the deck
+  is on the ground only.
+- **Runs, pools, drips (6.3).** Tops: a full cell passes its overflow to
+  its lowest neighbour, across to the next block's top (down a little
+  step preferred), and off an edge with nothing beyond it drips: a real
+  drop (`Blood.drip`) that falls and lands where it lands. Sides: a full
+  wet cell runs a cell down every `blood.run_ms`; at the face's foot it
+  goes onto the top it meets there, or drips; a cell covered by a
+  neighbouring block stops it. Undersides: a cell at 2 or more hangs and
+  drips after `blood.hang_ms`. Bodies: a wet run that reaches a voxel with
+  nothing of its body below it drips (a lying body bleeds into a pool).
+- **Wet, tacky, dry (6.4).** Each wet cell and body voxel keeps when it was
+  bled (page only); tacky after `blood.tacky_s`, dry after `blood.dry_s`.
+  Three colours (bright, darker, dark brown) and a little wet shine. Only
+  wet runs and drips; only wet and tacky smears or loads a sole. Paint
+  loaded on connect is dry.
+- **Smears and tracks on any face (6.5).** `smear`, `plant` and `print`
+  take a surface: the tops near a height, a field wall, or a side face
+  `{ k, side, plane }`. Feet print and smear on the top under them (a
+  deck's or the ground's). A ragdoll (a limp body, a corpse, a piece)
+  smears the top it lies on and the block side or field wall it rubs; a
+  body down, crawling, rolling or rising smears where it lies; one rule
+  for both bodies (`smearDown`; the clone's old `LYING_PATCH` is this
+  rule). Whatever lies or drags in wet or tacky blood takes some up:
+  its voxels there rise a level, up to 2 (`Paint.pickup`).
+- **Blood in water (6.6).** `dye.js`: a 0.5 m grid over the field, wet
+  only inside a basin's footprint where `Water.at` says there is water
+  (read every 0.5 s). A drop that falls into water adds itself to its
+  cell (`Blood.waterHit`); a wound under the surface bleeds its drops
+  straight into the water (they start under the level). Running water
+  carries it (an upwind step along the flow boxes), it spreads a little,
+  what is carried past the water's edge (the culvert, the field's edge)
+  is gone, and all of it fades over `water.clear_s`. A cell that goes
+  dry loses its blood. Drawn by the water's shader, mixed toward blood by
+  1 − e^(−blood / (depth × `water.dye_drops`)); the eye under red water
+  sees red.
+- **Washing (6.7).** Every `blood.wash_ms` / 2, painted body voxels
+  (both bodies, corpses, pieces) and face cells under a basin's water lose
+  a level: in running water every time, in still water every other. What
+  is lost goes into the dye where it was. The server hears `w b` / `w f`.
+- **Server.** `paint_place: Table<(u32, u8, i16, i16), u8>` (blood by
+  face) with a count view `paint_faces`; `paint_arena` keeps the walls
+  only (surface 0 is skipped). The `paint` line's new entries: `f
+  <block> <face> <u> <v> <s>`, `w b <body> <part> <x> <y> <z> <s> <wx>
+  <wy> <wz>` and `w f <block> <face> <u> <v> <s>`. A face entry is kept
+  only if its block is there and the cell on its face. A wash lowers a
+  spot only where `water::level_at` is over it (50 mm slack). The `paint`
+  frame's new tag 2 carries face cells. A block knocked out or burnt
+  through loses its faces' rows (`paint::block_gone`, from `matter.rs`
+  and `fire.rs`). `R` clears them. Format 72, schema 20.
+
+### Knobs (7 new; 403 in all)
+
+`blood.run_ms` 120, `blood.hang_ms` 1500, `blood.tacky_s` 60,
+`blood.dry_s` 300, `blood.wash_ms` 2000, `water.clear_s` 180,
+`water.dye_drops` 400. All read by the page only.
+
+### Calls made in the build
+
+- No chunk rebuild: the mesh's per-corner block number and the face
+  directory let the shader find a face's tile (design said a chunk would
+  be rebuilt once per new tile).
+- A `w b` entry carries the voxel's world place (mm), which the design's
+  line did not have: the server cannot place a body's voxels, so it checks
+  the water at the place the page says, as it trusts the pose. A page
+  could wash its own body's blood anywhere it claims is water; only looks
+  are at stake.
+- A wound under the water is not a separate drain: its drops start under
+  the level and go into the dye at once, so the tint follows the bleeding
+  as the drops do (`blood.rate` and the wound's own flow).
+- Format 72 and schema 20, not reusing slice 1's 71: a try-out store at
+  71 is moved aside rather than read wrongly.
+- The tops are found per 20 mm world cell (smears' contacts) and resolved
+  to face cells; a pool's overflow prefers a neighbour lower by at least
+  5 mm, so blood runs down the ground's small steps.
+- Blood that drips off an edge is a drop in the air, counted against
+  `blood.max_drops`, so a pool's overflow is seen falling.
+- Wet cells and voxels keep their age on the page only; a reload makes
+  everything dry (as the design guessed).
+- The page's console has `duelBlood()` (the blood, paint, dye and water
+  states, and the cost measure) for looking in, alongside `duelProbe()`.
+
+### Not done in slice 3
+
+- A block moved by a mechanism (a door, the trap) or one that fell
+  (`drop_mm`) keeps its paint keyed by its block, but the page paints and
+  draws it at the plan's place: blood landing on a fallen block's face
+  may miss. Its stored rows are kept.
+- A walking body brushing a block's side (not a field wall) does not
+  smear it; only ragdolls and pieces do.
+- A body's own pick-up is by distance to the contact, not per ragdoll
+  bone.
+- Rain (side list, with weather).
+- Not checked by eye in a real fight: the page was loaded (port 8099),
+  paint dropped on the ground and a wall's face from the console, seen,
+  stored, and seen again dry after a reload. Runs, drips and the water's
+  colour were checked in tests and numbers, not by eye (the pane ran at
+  about 1.5 frames a second).
+
+### Seams left for slices 4 and 5
+
+- Slice 4: `Paint.wash` returns what each wash took and where; the felt
+  log could say "washed" or "the water reddens", and `Dye.at` tells how
+  red the water is where a body is (the seen log).
+- Slice 5: armour stripped or worn changes which voxels show paint;
+  `Paint.pickup` and `wash` work on whatever is placed, so loose armour
+  pieces take and lose blood as pieces do.
