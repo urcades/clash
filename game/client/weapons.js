@@ -298,6 +298,18 @@ window.Weapons = (() => {
       }
       for (let y = low + 1; y <= d.n - 2; y++) d.put(-4, y, 0, WRAP_PALE);
     },
+    // (firearms, slice 1) the pistol, its barrel along the length (the
+    // look, in the gun pose): a steel slide from behind the hand to the
+    // muzzle, offset to the edge side of the hand; the dark grip under it
+    // in the hand, its butt past the fist; a small trigger guard ahead of
+    // the grip, under the slide
+    pistol: (d) => {
+      d.run(-d.g, d.n - 2, () => [20, 60], STEEL);
+      d.span(d.n - 1, 20, 60, IRON);
+      d.run(-d.g, 0, () => [-60, 20], WRAP);
+      d.span(1, 0, 20, IRON);
+      d.span(2, -20, 20, IRON);
+    },
     // (the bow) an arrow: a wooden shaft, the steel point its last two
     // rows, the fletching (drawn only) three vanes near its tail
     arrow: (d) => {

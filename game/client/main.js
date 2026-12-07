@@ -2031,10 +2031,40 @@
     const dt = Math.max(0, Math.min(100, now - (st.t || now)));
     st.t = now;
     const want = gun && can && !(body === PLAYER && gunReload.since !== null) ? 1 : 0;
-    st.w = want > st.w ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS);
+    st.can = can;
+    st.held = !!gun;
+    st.w = want ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS); // (at 1 it stays: not eased down while wanted)
+    st.look = null;
     if (!gun || !(st.w > 0) || !rig) return;
     const kick = body === PLAYER ? Gun.kickAt(gunRecoil, now, muscleOf(PLAYER), gunHands(PLAYER, gun)) : 0;
     Gun.pose(rig, angles, Bow.toBody(look, yaw), gun.hand ? "right" : "left", kick, st.w);
+    st.look = look.slice();
+    st.kick = kick;
+    st.item = gun.item;
+    st.side = gun.hand ? "right" : "left";
+  }
+  // (for the console and the browser checks: the gun's state)
+  window.duelGun = () => ({ shows: [...gunShows].map(([b, st]) => ({ b, w: st.w, can: st.can, held: st.held, look: st.look })), swing: !!fp.swing, reload: gunReload.since, recoil: { ...gunRecoil } });
+  // Body `body`'s gun drawn in the pose (bones `bones`, world): its matrix
+  // into `out` in place of the hand's carry, the grip in the palm, the
+  // barrel (the model's y) along the look, lifted by the kick, the slide
+  // (the model's −x) up. Whether it did (item `item` is the gun posed, the
+  // pose shown at least half on).
+  const GUN_GRIP = [0.5, -1, 0];
+  function gunMatrix(body, item, bones, out) {
+    const st = gunShows.get(body);
+    if (!st || !st.look || st.item !== item || !(st.w >= 0.5) || !rig || !out) return false;
+    const palm = Bow.palmAt(rig, bones, st.side);
+    if (!palm) return false;
+    const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((c) => c / l); };
+    const lk = st.look, flat = unit([-lk[0] * lk[1], 1 - lk[1] * lk[1], -lk[2] * lk[1]]);
+    const Y = unit(lk.map((c, k) => c + flat[k] * 0.5 * (st.kick || 0)));
+    const upY = flat[0] * Y[0] + flat[1] * Y[1] + flat[2] * Y[2], U = unit(flat.map((c, k) => c - Y[k] * upY));
+    const X = U.map((c) => -c), Z = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
+    const m = (voxelMm || 25) / 1000, g = GUN_GRIP;
+    const T = [0, 1, 2].map((r) => palm[r] - (g[0] * X[r] + g[1] * Y[r] + g[2] * Z[r]) * m);
+    out.set([X[0], X[1], X[2], 0, Y[0], Y[1], Y[2], 0, Z[0], Z[1], Z[2], 0, T[0], T[1], T[2], 1]);
+    return true;
   }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
@@ -3219,7 +3249,7 @@
       // last good rows stay
       const held = Weapons.held(holds, PLAYER), id = held && held.weapon;
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
-      arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials, bows: msg.bows || {}, throws: msg.throws || {} }; // (materials: the hint's weight, 3D-2) (bows: the bow, ranged slice 1)
+      arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials, bows: msg.bows || {}, throws: msg.throws || {}, guns: msg.guns || {} }; // (firearms, slice 1: guns, kept) // (materials: the hint's weight, 3D-2) (bows: the bow, ranged slice 1)
       modelsDirty = true;
       // (the weapon lab, slice 1: the ` menu's lab weapons)
       Panel.setLab(panel, Object.entries(msg.weapons).filter(([, w]) => w && w.lab).map(([id]) => id).sort());
@@ -7447,12 +7477,14 @@
         }
         if (weapon && showItem(SWORD, mainHeld.id, main.model, modelRows(main), false)) {
           noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand)));
+          gunMatrix(PLAYER, mainHeld.id, bones, swordBones); // (firearms: the gun along the look)
           if (!bowShown(PLAYER)) bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE }); // (a bow in the pose: bowDrawPosed)
         }
         bowDrawPosed(bodies, PLAYER, bones, playerPose.yaw);
         const off = playerPair ? carriedBy(PLAYER, "left") : null;
         if (off && off.row && showItem(PLAYER_OFF, off.held.id, off.model, modelRows(off), true)) {
           noteHeld(PLAYER, off, Attack.itemMatrix(rig, bones, off.row, (voxelMm || 25) / 1000, playerOffBones, off.held.hand));
+          gunMatrix(PLAYER, off.held.id, bones, playerOffBones); // (firearms: the gun along the look)
           bodies.push({ id: PLAYER_OFF, bones: playerOffBones, rest: swordRest, hide: NO_HIDE });
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
@@ -7661,6 +7693,8 @@
         if (coff) noteHeld(CLONE, coff, null);
         followHeld(CLONE, cloneBones);
         const rc = cc && lastHeld.get(CLONE)[cc.held.hand], ro = coff && lastHeld.get(CLONE)[coff.held.hand];
+        if (rc && rc.at) gunMatrix(CLONE, cc.held.id, cloneBones, rc.bones); // (firearms: the gun along the look)
+        if (ro && ro.at) gunMatrix(CLONE, coff.held.id, cloneBones, ro.bones);
         if (rc && rc.at && showItem(CLONE_SWORD, cc.held.id, cc.model, modelRows(cc), false) && !bowShown(CLONE)) bodies.push({ id: CLONE_SWORD, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
         bowDrawPosed(bodies, CLONE, cloneBones, clonePose.yaw); // (slice 1b)
         if (ro && ro.at && showItem(CLONE_OFF, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });

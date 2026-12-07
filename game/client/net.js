@@ -104,7 +104,7 @@ window.Net = (() => {
       if (!isObj(arms) || !isObj(arms.weapons) || !isObj(arms.attacks)) return null;
       // (the bow, ranged slice 1: and each bow row's draw weight and speed,
       // when the server sends them)
-      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}), ...(isObj(arms.throws) ? { throws: arms.throws } : {}) };
+      return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}), ...(isObj(arms.throws) ? { throws: arms.throws } : {}), ...(isObj(arms.guns) ? { guns: arms.guns } : {}) }; // (firearms, slice 1: the guns' rows)
     }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck" || kind === "lived") {
