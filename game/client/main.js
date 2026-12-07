@@ -656,7 +656,7 @@
     if (id === PLAYER_OFF) return held(`${PLAYER}:0`);
     if (id === CLONE_SWORD) return held(`${CLONE}:1`);
     if (id === CLONE_OFF) return held(`${CLONE}:0`);
-    for (let p = Rack.FIRE_FIRST; p < Rack.COUNT; p++) if (Rack.bodyOf(p) === id) return rack.get(p) || null;
+    for (let p = Rack.FIRE_FIRST; p < Rack.COUNT; p++) if (Rack.bodyOf(p) === id) return rack.get(p) || null; // (and the third row's)
     const it = floorItem && floorItem.get(id);
     return it !== undefined && it !== null ? { item: typeof it === "object" ? it.item : it, weapon: null } : null;
   }
@@ -1293,7 +1293,7 @@
   // and the gloves' small pair, voxel sets; and the matrices it is drawn
   // with (the bar's, then one per place).
   let rackModels = null;
-  const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackBarAt3 = new Float32Array(16), rackBarAt4 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
+  const rackBarAt = new Float32Array(16), rackBarAt2 = new Float32Array(16), rackBarAt3 = new Float32Array(16), rackBarAt4 = new Float32Array(16), rackBarAt5 = new Float32Array(16), rackBarAt6 = new Float32Array(16), rackAt = Array.from({ length: Rack.COUNT }, () => new Float32Array(16));
   // The swap (Rack): what the player would take now (or null), holding E,
   // and a refused swap's words shown a moment ({ text, until } or null).
   let swapTarget = null, swapError = null;
@@ -3494,11 +3494,13 @@
       for (const v of cells) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
       return set;
     };
-    rackModels = { bar: setOf(Rack.bar(voxelMm)), gloves: setOf(Rack.gloves(voxelMm)), pair: setOf(Weapons.gloves(voxelMm)) };
+    rackModels = { bar: setOf(Rack.bar(voxelMm)), bar3: setOf(Rack.bar(voxelMm, true)), gloves: setOf(Rack.gloves(voxelMm)), pair: setOf(Weapons.gloves(voxelMm)) };
     Rack.barMatrix(voxelMm, rackBarAt);
     Rack.barMatrix(voxelMm, rackBarAt2, 1); // (the clone's rack, on the +z wall: stage 3E-5)
     Rack.barMatrix(voxelMm, rackBarAt3, 0, 1); // (each rack's second row)
     Rack.barMatrix(voxelMm, rackBarAt4, 1, 1);
+    Rack.barMatrix(voxelMm, rackBarAt5, 0, 2); // (weapons, batch 2: each rack's third row)
+    Rack.barMatrix(voxelMm, rackBarAt6, 1, 2);
     {
       // (blood, slice 2: a bandage roll, the browser's own model: the server
       // has no weapon row for it)
@@ -5538,6 +5540,8 @@
     if (showRackModel(Rack.BAR2, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR2, bones: rackBarAt2, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR3, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR3, bones: rackBarAt3, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR4, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR4, bones: rackBarAt4, rest: swordRest, hide: NO_HIDE });
+    if (showRackModel(Rack.BAR5, "rack:bar3", rackModels.bar3)) bodies.push({ id: Rack.BAR5, bones: rackBarAt5, rest: swordRest, hide: NO_HIDE });
+    if (showRackModel(Rack.BAR6, "rack:bar3", rackModels.bar3)) bodies.push({ id: Rack.BAR6, bones: rackBarAt6, rest: swordRest, hide: NO_HIDE });
     // (a place whose weapon some hand holds is drawn empty; an emptied
     // place's body is freed)
     const hung = Rack.shown(rack, holds), on = new Set(hung.map((s) => s.body));

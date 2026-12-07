@@ -123,6 +123,7 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> R
         let along_mm = f64::from(m.along_pm.clamp(0, 1000)) * f64::from(shape.length_mm) / 1000.0;
         let thrust = i64::from(m.axis_cos_pm) >= ck.thrust_cos;
         let want = match shape.zone_at(along_mm.round() as i32) {
+            Some(z) if z.is_pick() => if thrust { Want::Face } else { Want::Point },
             Some(z) if thrust && (z.pointed || z.contact == Contact::Piercing) => Want::Point,
             Some(z) if z.contact == Contact::Edged => Want::Edge,
             _ => Want::Face,

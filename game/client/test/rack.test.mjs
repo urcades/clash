@@ -11,7 +11,7 @@ const { Rack, Input, Net, Pieces, Paint, Weapons } = window;
 // (the server's spawn rack: nine places from stage 3D-3b, the round
 // shield's place 6 empty while the clone holds it, the kite on place 7, the
 // buckler on place 8)
-const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n";
+const SPAWN_RACK = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n";
 // (stage 3E-5: the clone's rack, places 9..17, as the shown list has it)
 const CLONE_SHOWN = ["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, i) => ({ place: 9 + i, body: 120 + i, weapon }));
 // (the second row: the player's places 18..26, bodies 132..140, then the clone's 27..35, bodies 141..149)
@@ -19,9 +19,12 @@ const SECOND = ["scimitar", "falchion", "machete", "katana", "rapier", "zweihand
 // (the bow, ranged slice 1: then the bows, places 36 and 37, bodies 150 and 151)
 // (hazards, slice 3: then the sconces' torches and the shelves' oil pots, places 38..47, bodies 170..179)
 const FIRE_SHOWN = Array.from({ length: 10 }, (_, i) => ({ place: 38 + i, body: 170 + i, weapon: i < 4 ? "torch" : "oil-pot" }));
-// (firearms, slice 1: then the guns, places 48 and 49, bodies 180 and 181)
-const GUN_SHOWN = [{ place: 48, body: 180, weapon: "pistol" }, { place: 49, body: 181, weapon: "pistol" }];
-const SECOND_SHOWN = [...[...SECOND, ...SECOND].map((weapon, i) => ({ place: 18 + i, body: 132 + i, weapon })), { place: 36, body: 150, weapon: "bow" }, { place: 37, body: 151, weapon: "bow" }, ...FIRE_SHOWN, ...GUN_SHOWN];
+// (weapons, batch 2: then the third row, places 48..57, bodies 180..189)
+const THIRD = ["epee", "ice-pick", "pickaxe", "glaive", "colossal-sword"];
+const THIRD_SHOWN = [...THIRD, ...THIRD].map((weapon, i) => ({ place: 48 + i, body: 180 + i, weapon }));
+// (firearms, slice 1: then the guns, places 58 and 59, bodies 192 and 193)
+const GUN_SHOWN = [{ place: 58, body: 192, weapon: "pistol" }, { place: 59, body: 193, weapon: "pistol" }];
+const SECOND_SHOWN = [...[...SECOND, ...SECOND].map((weapon, i) => ({ place: 18 + i, body: 132 + i, weapon })), { place: 36, body: 150, weapon: "bow" }, { place: 37, body: 151, weapon: "bow" }, ...FIRE_SHOWN, ...THIRD_SHOWN, ...GUN_SHOWN];
 const decode = (text) => Net.decode(text);
 // The player standing `back` metres out from place `p`, facing it (or
 // turned `turn` radians away).
@@ -617,8 +620,9 @@ test("the_rack_has_nine_places", () => {
   // (stage 3D-3b: the buckler's place 8; eight from stage 3D-3; stage
   // 3E-5: nine more, the clone's rack; the second row: eighteen more)
   // (the bow, ranged slice 1: and the two bows'; hazards, slice 3: and
-  // the four torches' and six oil pots'; firearms, slice 1: and the two guns')
-  assert.equal(Rack.COUNT, 50);
+  // the four torches' and six oil pots'; weapons, batch 2: and the third
+  // row's ten; firearms, slice 1: and the two guns')
+  assert.equal(Rack.COUNT, 60);
   assert.equal(Rack.ROW, 18);
   assert.equal(Rack.PER, 9);
   assert.equal(PLACES.length, 9);

@@ -94,9 +94,9 @@ test("the_second_row_hangs_beside_the_first", () => {
   const all = Rack.places();
   // (the bow, ranged slice 1: and the two bows' places, 36 and 37, last)
   // (and the sconces' and the oil pots' places, 38..47, after them: hazards, slice 3)
-  // (and the guns', 48 and 49: firearms, slice 1)
-  assert.equal(all.length, 50);
-  assert.equal(Rack.COUNT, 50);
+  // (and the third row's, 48..57: weapons, batch 2) (and the guns', 58 and 59: firearms, slice 1)
+  assert.equal(all.length, 60);
+  assert.equal(Rack.COUNT, 60);
   for (const [i, want] of [[36, [-3.6, 1.75, -11.92]], [37, [3.6, 1.75, 11.92]]]) for (let k = 0; k < 3; k++) assert.ok(Math.abs(all[i].pos[k] - want[k]) < 1e-9, `${i}`);
   // the first row as before: the player's 0..8, the clone's 9..17
   for (let p = 0; p < 9; p++) {
@@ -116,8 +116,8 @@ test("the_second_row_hangs_beside_the_first", () => {
   }
   // the second row's places 0.6 m apart, clear of the first row's last place (2.4 m) by a place's spacing
   assert.ok(Math.abs(all[18].pos[0] - 3.0) < 1e-9 && Math.abs(all[26].pos[0] - 7.8) < 1e-9);
-  const ids = new Set([Rack.BAR, Rack.BAR2, Rack.BAR3, Rack.BAR4, ...all.map((p) => Rack.bodyOf(p.place))]);
-  assert.equal(ids.size, 54, "every body its own id"); // (hazards, slice 3: the fire places' ten) // (the bow, ranged slice 1: the bows' 150 and 151) // (firearms, slice 1: the guns' 180 and 181)
+  const ids = new Set([Rack.BAR, Rack.BAR2, Rack.BAR3, Rack.BAR4, Rack.BAR5, Rack.BAR6, ...all.map((p) => Rack.bodyOf(p.place))]);
+  assert.equal(ids.size, 66, "every body its own id"); // (weapons, batch 2: the third row's ten and its two bars) // (hazards, slice 3: the fire places' ten) // (the bow, ranged slice 1: the bows' 150 and 151) (firearms, slice 1: the guns' 192 and 193)
   assert.ok(Math.max(...ids) < 1000, "under the pieces' ids");
   // each spawn weapon hangs off the floor and under the 4 m wall's top, each
   // model inside its own place's 0.6 m along the wall

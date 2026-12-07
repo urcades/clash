@@ -314,3 +314,42 @@ that and from the materials, not from figures per gun.
 - No new key unless the owner chooses one (section 6.6's reload).
 - Every clone change is proven with the headless duel simulator.
 - Never re-record an "unchanged" pin without the owner.
+
+## 10. What was built: slice 1 (the pistol and the round in a body)
+
+- **The things.** `pistol` (one hand, 15 rounds, 30 spare, 360 m/s, a
+  shot per 120 ms at most, 60 mrad of kick) and `round` (a 9.6 g steel
+  slug, pointed, `ROUND_PIERCE_PM` 400) are weapon rows; the gun's own row
+  is `gun::GUNS`, sent in the arms frame's `guns` block. Each fighter's
+  pistol hangs on its own rack's wall at the first row's height, past the
+  third row's end (places 58 and 59, ids from `gun::FIRST` = 1 << 23); its
+  rounds are items at `Place::Quiver { bow: gun, slot }`, slots under the
+  magazine loaded, the rest spare. Format 79.
+- **Firing.** A press of the gun hand's button sends `fire <body> <round>
+  <from> <dir> <velocity>`; the server checks the cycle, the reload and
+  that the round is loaded, and the round flies as an arrow does (its own
+  mass, a quarter of the arrow's drag for its mass) and is judged by the
+  shot path. Drawn as a pale tracer, 3 m long; no hit mark.
+- **Into the body (section 6.1, toned down).** The carve bores the track;
+  on top of it every bored voxel takes `shot.tissue_drag_pm` × the
+  tissue's density of the round's speed, and the energy lost tears the
+  nearest intact voxels of that part (crushed, one per `shot.cavity_j`),
+  ramped in over `shot.neck_mm`, so the entry is small and the way on
+  wider. A round that falls to `force.fast_mm_s` inside is spent and
+  stays (lodged); one that goes through lies past where it left. In the
+  browser blood sprays out of the exit.
+- **Armour (6.5).** Rounds meet plate at `gun.plate_pm`; cloth, mail and
+  light plate are passed, heavy plate stops a pistol round, and a round
+  plate stopped bruises the body behind where it met.
+- **Measured at 10 m** (`gun::tests`): a bare chest, a lung bored and
+  about 18 voxels torn, alive and awake, through; the head, dead; a slow
+  round (70 m/s) spent inside.
+- **Recoil, reload, sound.** The kick throws the look up and aside by
+  turns and settles over a time set by muscle (two hands steadier); the
+  hand kicks with it. E held reloads (`gun.reload_ms`, walk only, the
+  ring shows it). A shot is a new `shot` noise, heard 40 m off; an empty
+  gun clicks.
+- **Not yet.** Rounds don't meet the place's matter (slice 2: blocks,
+  spall, ricochets), nor shred bone into fragments; no spent case; the
+  clone doesn't take up or shoot a gun (slice 4); a round lying or lodged
+  is not drawn (too small for a voxel) and is not fetched.

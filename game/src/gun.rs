@@ -38,7 +38,7 @@ pub const ROUND: &str = "round";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns: the player's and the clone's.
-pub const PLACES: [u8; 2] = [48, 49];
+pub const PLACES: [u8; 2] = [58, 59];
 /// The most the shooter's own motion may add to a round, mm/s (a run).
 pub const RUN_MOST_MM_S: i64 = 8000;
 
@@ -104,7 +104,7 @@ impl Knobs {
 }
 
 /// Every gun's and round's row as a fresh arena has them: the player's
-/// gun at [`FIRST`] on place 48, the clone's at `FIRST + 1` on place 49,
+/// gun at [`FIRST`] on place 58, the clone's at `FIRST + 1` on place 59,
 /// each with its magazine loaded and its spares (the player's rounds
 /// first, then the clone's).
 pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {

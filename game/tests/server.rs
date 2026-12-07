@@ -522,14 +522,14 @@ fn too_many_paint_messages_are_refused() {
 
 /// The holds and the rack of [`spawned`]: the clone's round shield put
 /// back on its place, 6.
-const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n";
+const SWORDS: &str = "holds\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n";
 
-const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n";
+const RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n";
 
 /// The holds and the rack after a reset: the spawn, the clone's round
 /// shield in its left hand (stage 3D-3).
-const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n";
-const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n";
+const SPAWN_HOLDS: &str = "holds\n1 1 1 broadsword\n2 0 8 round-shield\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n";
+const SPAWN_RACK: &str = "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n";
 
 #[test]
 fn holds_layout() {
@@ -588,16 +588,16 @@ fn breaks_are_sent_on_connect_and_when_they_change() {
 fn rack_layout() {
     assert_eq!(
         wire::rack(&std::array::from_fn(|_| None)),
-        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n6 - -\n7 - -\n8 - -\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n36 - -\n37 - -\n38 - -\n39 - -\n40 - -\n41 - -\n42 - -\n43 - -\n44 - -\n45 - -\n46 - -\n47 - -\n48 - -\n49 - -\n"
+        "rack\n0 - -\n1 - -\n2 - -\n3 - -\n4 - -\n5 - -\n6 - -\n7 - -\n8 - -\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n36 - -\n37 - -\n38 - -\n39 - -\n40 - -\n41 - -\n42 - -\n43 - -\n44 - -\n45 - -\n46 - -\n47 - -\n48 - -\n49 - -\n50 - -\n51 - -\n52 - -\n53 - -\n54 - -\n55 - -\n56 - -\n57 - -\n58 - -\n59 - -\n"
     );
-    let mut places: [Option<(u32, String)>; 50] = std::array::from_fn(|_| None);
+    let mut places: [Option<(u32, String)>; 60] = std::array::from_fn(|_| None);
     places[2] = Some((4, "morning-star".into()));
     places[5] = Some((7, "gloves".into()));
     places[7] = Some((9, "kite-shield".into()));
     places[8] = Some((10, "buckler".into()));
     assert_eq!(
         wire::rack(&places),
-        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n36 - -\n37 - -\n38 - -\n39 - -\n40 - -\n41 - -\n42 - -\n43 - -\n44 - -\n45 - -\n46 - -\n47 - -\n48 - -\n49 - -\n"
+        "rack\n0 - -\n1 - -\n2 4 morning-star\n3 - -\n4 - -\n5 7 gloves\n6 - -\n7 9 kite-shield\n8 10 buckler\n9 - -\n10 - -\n11 - -\n12 - -\n13 - -\n14 - -\n15 - -\n16 - -\n17 - -\n18 - -\n19 - -\n20 - -\n21 - -\n22 - -\n23 - -\n24 - -\n25 - -\n26 - -\n27 - -\n28 - -\n29 - -\n30 - -\n31 - -\n32 - -\n33 - -\n34 - -\n35 - -\n36 - -\n37 - -\n38 - -\n39 - -\n40 - -\n41 - -\n42 - -\n43 - -\n44 - -\n45 - -\n46 - -\n47 - -\n48 - -\n49 - -\n50 - -\n51 - -\n52 - -\n53 - -\n54 - -\n55 - -\n56 - -\n57 - -\n58 - -\n59 - -\n"
     );
 }
 
@@ -617,9 +617,9 @@ fn the_rack_frame_has_thirty_six_places() {
     let first = initial(&mut Client::connect(addr));
     let lines: Vec<&str> = first.rack.lines().collect();
     // (the bow, ranged slice 1: and the two bows, places 36 and 37;
-    // hazards, slice 3: the torches and the oil pots, 38..47)
-    // (firearms, slice 1: and the guns, 48 and 49)
-    assert_eq!(lines.len(), 1 + 50, "{:?}", first.rack);
+    // hazards, slice 3: the torches and the oil pots, 38..47; weapons,
+    // batch 2: the third row, 48..57; firearms, slice 1: the guns, 58, 59)
+    assert_eq!(lines.len(), 1 + 60, "{:?}", first.rack);
     assert_eq!(lines[7], "6 - -");
     assert_eq!(lines[8], "7 9 kite-shield");
     assert_eq!(lines[9], "8 10 buckler");
@@ -628,7 +628,8 @@ fn the_rack_frame_has_thirty_six_places() {
     assert_eq!(lines[19], "18 20 scimitar");
     assert_eq!(lines[36], "35 37 axe");
     assert_eq!(lines[38], "37 2097153 bow");
-    assert_eq!(*lines.last().unwrap(), "49 8388609 pistol");
+    assert_eq!(lines[48], "47 4194313 oil-pot");
+    assert_eq!(*lines.last().unwrap(), "59 8388609 pistol");
     assert_eq!(
         (first.holds.as_str(), first.rack.as_str()),
         (SPAWN_HOLDS, SPAWN_RACK)
@@ -639,7 +640,7 @@ fn the_rack_frame_has_thirty_six_places() {
     assert!(
         fresh
             .rack
-            .ends_with("\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n")
+            .ends_with("\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n")
     );
 }
 
@@ -659,7 +660,7 @@ fn the_rack_is_sent_on_connect_and_when_it_changes() {
     .unwrap();
     assert_eq!(
         a.text(),
-        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n"
+        "rack\n0 3 mace\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n"
     );
     bodies::reset(&db).unwrap();
     let got = frames_until(
@@ -680,14 +681,14 @@ fn holds_are_sent_on_connect_and_when_they_change() {
     initial(&mut b);
     db.write(|tx| tx.holds.remove(&(2, 1))).unwrap();
     for c in [&mut a, &mut b] {
-        assert_eq!(c.text(), "holds\n1 1 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
+        assert_eq!(c.text(), "holds\n1 1 1 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n");
     }
     assert_eq!(
         initial(&mut Client::connect(addr)).holds,
-        "holds\n1 1 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"
+        "holds\n1 1 1 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n"
     );
     db.write(|tx| tx.holds.remove(&(1, 1))).unwrap();
-    assert_eq!(a.text(), "holds\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
+    assert_eq!(a.text(), "holds\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n");
     bodies::reset(&db).unwrap();
     let got = frames_until(
         &mut a,
@@ -709,7 +710,7 @@ fn holds_follow_the_items_table() {
             .map(|_| ())
     })
     .unwrap();
-    assert_eq!(a.text(), "holds\n1 1 1 broadsword\n2 1 2 dagger\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n");
+    assert_eq!(a.text(), "holds\n1 1 1 broadsword\n2 1 2 dagger\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n");
     assert!(a.quiet());
 }
 
@@ -758,8 +759,8 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 1 3 mace\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
-            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n",
+            "holds\n1 1 3 mace\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
+            "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n",
         ],
     );
     // the spear: both hands
@@ -767,8 +768,8 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n",
+            "holds\n1 0 5 spear\n1 1 5 spear\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 - -\n4 6 dagger\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n",
         ],
     );
     // the gloves: worn on both hands
@@ -776,8 +777,8 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
-            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n",
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
+            "rack\n0 1 broadsword\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n",
         ],
     );
     // the clone's sword dropped (as a strike that frees its hand does)
@@ -803,7 +804,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 7 gloves\n1 1 7 gloves\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
+            "holds\n1 0 7 gloves\n1 1 7 gloves\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
             "pieces\n1000 2 2 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -814,7 +815,7 @@ fn swaps_send_holds_rack_and_pieces() {
     gets(
         &mut a,
         &[
-            "holds\n1 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
+            "holds\n1 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
             "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -824,10 +825,10 @@ fn swaps_send_holds_rack_and_pieces() {
     initial(&mut b);
     b.send("swap rack 1 1");
     let want = [
-        "holds\n1 1 3 mace\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
+        "holds\n1 1 3 mace\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
         "pieces\n1001 2 1 T gloves 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n\
          1002 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
-        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n",
+        "rack\n0 1 broadsword\n1 - -\n2 4 morning-star\n3 5 spear\n4 6 dagger\n5 - -\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n",
     ];
     gets(&mut a, &want);
     gets(&mut b, &want);
@@ -914,7 +915,7 @@ fn swap_refusals_are_labelled() {
     initial(&mut a);
     for (line, why) in [
         // (the bow, ranged slice 1: 36 and 37 are the bows')
-        ("swap rack 48", "there is no rack place 48"),
+        ("swap rack 60", "there is no rack place 60"),
         (
             "swap",
             "a swap line is `swap rack <place>` or `swap floor <item body id>`",
@@ -952,8 +953,8 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
     gets(
         &mut a,
         &[
-            "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
-            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 8388608 pistol\n49 8388609 pistol\n",
+            "holds\n1 0 6 dagger\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
+            "rack\n0 - -\n1 3 mace\n2 4 morning-star\n3 5 spear\n4 - -\n5 7 gloves\n6 8 round-shield\n7 9 kite-shield\n8 10 buckler\n9 11 broadsword\n10 12 mace\n11 13 morning-star\n12 14 spear\n13 15 dagger\n14 16 gloves\n15 17 round-shield\n16 18 kite-shield\n17 19 buckler\n18 20 scimitar\n19 21 falchion\n20 22 machete\n21 23 katana\n22 24 rapier\n23 25 zweihander\n24 26 executioners-sword\n25 27 sledgehammer\n26 28 axe\n27 29 scimitar\n28 30 falchion\n29 31 machete\n30 32 katana\n31 33 rapier\n32 34 zweihander\n33 35 executioners-sword\n34 36 sledgehammer\n35 37 axe\n36 2097152 bow\n37 2097153 bow\n38 4194304 torch\n39 4194305 torch\n40 4194306 torch\n41 4194307 torch\n42 4194308 oil-pot\n43 4194309 oil-pot\n44 4194310 oil-pot\n45 4194311 oil-pot\n46 4194312 oil-pot\n47 4194313 oil-pot\n48 38 epee\n49 39 ice-pick\n50 40 pickaxe\n51 41 glaive\n52 42 colossal-sword\n53 43 epee\n54 44 ice-pick\n55 45 pickaxe\n56 46 glaive\n57 47 colossal-sword\n58 8388608 pistol\n59 8388609 pistol\n",
         ],
     );
     a.send("put 0 home");
@@ -963,7 +964,7 @@ fn a_take_into_the_left_hand_shows_both_items_in_the_holds_frame() {
     gets(
         &mut a,
         &[
-            "holds\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n",
+            "holds\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n",
             "pieces\n1000 2 1 T broadsword 0 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n",
         ],
     );
@@ -983,10 +984,10 @@ fn a_stow_and_a_draw_show_in_the_holds_frame() {
     a.send("stow 1");
     gets(
         &mut a,
-        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n"],
     );
     a.send("draw 0");
-    gets(&mut a, &["holds\n1 0 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"]);
+    gets(&mut a, &["holds\n1 0 1 broadsword\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n"]);
     a.send("draw 1");
     assert_eq!(a.text(), "error\ndraw: nothing is stowed");
     a.send("stow 1");
@@ -1006,7 +1007,7 @@ fn a_draw_waits_for_the_stow_to_be_made() {
     a.send("stow 1");
     gets(
         &mut a,
-        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
+        &["holds\n2 1 2 broadsword\n1 stowed 1 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n"],
     );
     a.send("draw 0");
     let t = a.text();
@@ -1060,7 +1061,7 @@ fn a_grip_change_sends_holds() {
     a.send("grip 2");
     gets(
         &mut a,
-        &["holds\n1 0 1 broadsword\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 38 0\n1 belt 39 1\n1 belt 40 2\n2 belt 43 0\n2 belt 44 1\n2 belt 45 2\n"],
+        &["holds\n1 0 1 broadsword\n1 1 1 broadsword\n2 1 2 broadsword\n1 belt 48 0\n1 belt 49 1\n1 belt 50 2\n2 belt 53 0\n2 belt 54 1\n2 belt 55 2\n"],
     );
     a.send("grip 2");
     assert!(a.quiet());
@@ -1153,7 +1154,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 427);
+    assert_eq!(s.tuning.len() - 1, 432);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1299,7 +1300,9 @@ fn the_arms_frame_names_each_weapons_weight() {
     assert!(json.contains("\"iron\":{\"density\":7700,"));
     assert!(json.contains("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}"));
     // (the bow, ranged slice 1: the bows' draw weights and speeds, last)
-    assert!(json.ends_with(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000}}}"));
+    assert!(json.contains(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000}}"));
+    // (firearms, slice 1: then the guns' rows, last)
+    assert!(json.ends_with(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60}}}"));
 }
 
 #[test]
@@ -3206,7 +3209,8 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
     // (bodies, slice 5: and a `shed` line, no loose armour pieces here)
     assert!(floor.contains("\nshed\narrows\n"), "{floor}");
-    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20);
+    // (firearms, slice 1: and each pistol's 45 rounds, 15 loaded and 30 spare)
+    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20 + 90);
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

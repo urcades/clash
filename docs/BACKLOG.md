@@ -49,7 +49,7 @@ on the ground (project 11), creatures (project 8; see the table).
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
-| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; the rest listed |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (format 78), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project next (owner, 2026-12-07) |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
@@ -98,9 +98,14 @@ Left for later, by the owner's agreement:
 - **Drawn against hit.** The looks are drawing only: a blow lands along the
   straight centre line, so a curved tip or an axe's beard is drawn a little
   off where it hits. Waits for items as matter (6).
-- **Not yet built:** épée, ice pick, pickaxe (the shape rule would read the
-  last two as one-handed spears), glaive, and the rows below that need other
-  projects.
+- **Batch 2, built 2026-12-07:** épée, ice pick, pickaxe, glaive and the
+  colossal sword, on a third row past the bow (save format 78), with two
+  rule changes: a short point (the ice pick) is a dagger's shape, and a
+  pick head drives its point on the swing. Merged 2026-12-07; the owner
+  judged the looks good, not yet played. Left: the flail, its own project
+  (owner, 2026-12-07); the clone choosing the new weapons; the duel
+  simulator's rows for them; porting them into the weapon lab's format
+  when that exists (project 13).
 
 | Group | Weapons | Needs |
 |---|---|---|

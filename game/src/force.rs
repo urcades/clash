@@ -74,9 +74,9 @@ pub const SPEAR_HEAVY_STROKE_MM: i64 = 482;
 /// to the impact, milliradians (swing-physics.mjs: 2.2485 rad, 129°).
 /// With the arm's push it sets the unit conversion ([`units_per_kns`]).
 pub const REFERENCE_HEAVY_ARC_MRAD: i64 = 2248;
-/// A weapon shorter than this with one pointed edged zone is a dagger
-/// (as the browser's `Attack.style` has it): not derived.
-pub const SHORT_MM: i32 = 400;
+/// A weapon shorter than this with one pointed zone is a dagger (as the
+/// browser's `Attack.style` has it): not derived.
+pub use crate::schema::SHORT_MM;
 
 /// How a weapon's clicked blow is driven.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,17 +97,11 @@ pub fn family(weapon: &Weapon) -> Option<Family> {
     if weapon.plate.is_some() || weapon.zones.iter().any(|z| z.soft) || weapon.parts.is_empty() {
         return None;
     }
-    let last = weapon.zones.last()?;
-    if last.pointed && last.contact == Contact::Piercing {
-        return Some(Family::Thrust);
-    }
-    if weapon.zones.len() == 1
-        && last.pointed
-        && last.contact == Contact::Edged
-        && weapon.length_mm > 0
-        && weapon.length_mm < SHORT_MM
-    {
+    if weapon.is_short_point() {
         return None;
+    }
+    if weapon.is_spear_point() {
+        return Some(Family::Thrust);
     }
     if weapon.zones.len() > 1 && weapon.zones[0].contact == Contact::Blunt {
         return Some(Family::Hafted);
@@ -329,17 +323,7 @@ pub fn is_thrust(weapon: &Weapon, variant: &str) -> bool {
     if variant == "stab" || variant == "lunge" {
         return true;
     }
-    let Some(last) = weapon.zones.last() else {
-        return false;
-    };
-    if last.pointed && last.contact == Contact::Piercing {
-        return true;
-    }
-    weapon.zones.len() == 1
-        && last.pointed
-        && last.contact == Contact::Edged
-        && weapon.length_mm > 0
-        && weapon.length_mm < SHORT_MM
+    weapon.is_spear_point() || weapon.is_short_point()
 }
 
 /// How `weapon`'s `attack` row is read (see [`effective`]).
@@ -636,8 +620,10 @@ mod tests {
         // the blades' and hafted heads' rows and the spear's one-handed
         // (slice 2b: and the obsidian blade's two; the bow, ranged slice
         // 1: and the bow's two; hazards, slice 3: the torch's two and the
-        // oil pot's two)
-        assert_eq!(seen, 30, "{seen}");
+        // oil pot's two; weapons, batch 2: the épée's, the pickaxe's, the
+        // glaive's and the colossal sword's two; firearms, slice 1: the
+        // pistol's two)
+        assert_eq!(seen, 40, "{seen}");
     }
 
     #[test]
@@ -691,8 +677,11 @@ mod tests {
         hafted.sort();
         none.sort();
         thrust.sort();
-        assert_eq!(hafted, ["axe", "mace", "morning-star", "sledgehammer", "torch"]);
-        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "kite-shield", "round-shield"]);
+        // (weapons, batch 2: the glaive's blade and the pickaxe's pick head
+        // on their hafts; the ice pick a dagger's shape, a short point)
+        assert_eq!(hafted, ["axe", "glaive", "mace", "morning-star", "pickaxe", "sledgehammer", "torch"]);
+        // (firearms, slice 1: the round, a short point)
+        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "ice-pick", "kite-shield", "round", "round-shield"]);
         // (the bow, ranged slice 1: the arrow's point leads it, as the
         // spear's; it is never clicked)
         assert_eq!(thrust, ["arrow", "spear", "spear-1h"]);

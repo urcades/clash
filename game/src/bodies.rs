@@ -39,8 +39,12 @@ pub const SPAWN_HOLDS: [((BodyId, u8), ItemId); 3] = [
 /// place 9 + p the copy of place p's, every one hanging at spawn. The
 /// second row (the nine second-row weapons): the player's on places
 /// 18..27 (items 20..28), the clone's on 27..36 (items 29..37), place
-/// 27 + p a copy of place 18 + p's, all hanging at spawn.
-pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 37] = [
+/// 27 + p a copy of place 18 + p's, all hanging at spawn. The third row
+/// (weapons, batch 2: the épée, the ice pick, the pickaxe, the glaive and
+/// the colossal sword): the player's on places 48..53 (items 38..42), the
+/// clone's on 53..58 (items 43..47), after the torches' and pots' places,
+/// so no place moves.
+pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 47] = [
     (
         1,
         "broadsword",
@@ -102,6 +106,16 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 37] = [
     (35, "executioners-sword", 33, Place::Rack(33)),
     (36, "sledgehammer", 34, Place::Rack(34)),
     (37, "axe", 35, Place::Rack(35)),
+    (38, "epee", 48, Place::Rack(48)),
+    (39, "ice-pick", 49, Place::Rack(49)),
+    (40, "pickaxe", 50, Place::Rack(50)),
+    (41, "glaive", 51, Place::Rack(51)),
+    (42, "colossal-sword", 52, Place::Rack(52)),
+    (43, "epee", 53, Place::Rack(53)),
+    (44, "ice-pick", 54, Place::Rack(54)),
+    (45, "pickaxe", 55, Place::Rack(55)),
+    (46, "glaive", 56, Place::Rack(56)),
+    (47, "colossal-sword", 57, Place::Rack(57)),
 ];
 
 /// The clone's round shield (item 8) put home on rack place 6 and the
@@ -1375,9 +1389,14 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 // (the bow, ranged slice 1: an arrow in a quiver, in flight,
                 // in the room or in a body)
                 Place::Quiver { bow, slot } => {
-                    assert!(slot < crate::shot::QUIVER, "item {id}");
                     assert!(items.iter().any(|(i, _)| *i == bow), "item {id}: no bow {bow}");
-                    assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    // (firearms, slice 1: or a round in its gun, loaded or spare)
+                    if crate::gun::is_round(&row.weapon) {
+                        assert!(crate::gun::is_gun(&items.iter().find(|(i, _)| *i == bow).unwrap().1.weapon), "item {id}: {bow} no gun");
+                    } else {
+                        assert!(slot < crate::shot::QUIVER, "item {id}");
+                        assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    }
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 Place::OnBack { body } => {
@@ -1616,11 +1635,21 @@ mod tests {
             (33, "executioners-sword"),
             (34, "sledgehammer"),
             (35, "axe"),
+            (48, "epee"),
+            (49, "ice-pick"),
+            (50, "pickaxe"),
+            (51, "glaive"),
+            (52, "colossal-sword"),
+            (53, "epee"),
+            (54, "ice-pick"),
+            (55, "pickaxe"),
+            (56, "glaive"),
+            (57, "colossal-sword"),
         ]
         .map(|(p, w)| (p, w.to_string()))
         .to_vec();
         assert_eq!(items_of(&db), spawn_items());
-        assert_eq!(items_of(&db).len(), 37);
+        assert_eq!(items_of(&db).len(), 47);
         assert_eq!(
             rack(&db),
             want_rack,

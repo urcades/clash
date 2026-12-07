@@ -1542,8 +1542,12 @@ fn meetings_in(
             let d = travel(instant, t);
             let thrusting = travel_cos(instant, d) >= thrust;
             // a point pierces on a thrust; a piercing zone that is not
-            // thrusting strikes blunt; anything else meets as it is
+            // thrusting strikes blunt; anything else meets as it is. A pick
+            // head (weapons, batch 2) the other way round: its point
+            // stands across the haft, driven by the swing
             let contact = match (zone.contact, thrusting) {
+                (Contact::Piercing, false) if zone.is_pick() => Contact::Piercing,
+                (Contact::Piercing, true) if zone.is_pick() => Contact::Blunt,
                 (Contact::Piercing, true) => Contact::Piercing,
                 (Contact::Piercing, false) => Contact::Blunt,
                 (_, true) if zone.pointed => Contact::Piercing,
@@ -5239,6 +5243,7 @@ fn wear_sides_of(
     let zone = weapon.zone_at(blade_mm.round() as i32);
     let thrust = i64::from(m.axis_cos_pm) >= thrust_cos;
     let want = match zone {
+        Some(z) if z.is_pick() => if thrust { Want::Face } else { Want::Point },
         Some(z) if thrust && (z.pointed || z.contact == Contact::Piercing) => Want::Point,
         Some(z) if z.contact == Contact::Edged => Want::Edge,
         _ => Want::Face,
@@ -7300,6 +7305,49 @@ mod carve_tests {
         assert!((1..30).contains(&shallow), "{shallow}");
         println!("dagger point {deep}, plain point {shallow}");
         assert!(deep >= 2 * shallow - 1 || deep == 30, "{deep} vs {shallow}");
+    }
+
+    /// Weapons, batch 2: a pick head drives its point on the swing and
+    /// lands blunt on a thrust, the other way round from a spear's head;
+    /// the ice pick, a short piercing point, pierces on the stab and taps
+    /// blunt on a cut.
+    #[test]
+    fn a_pick_pierces_on_the_swing_and_the_ice_pick_on_the_stab() {
+        let placed = block(-4..=4, 0..=29, -4..=4, Tissue::Muscle);
+        let with = |id: &str| {
+            let arms = Arms {
+                sword: weapon_named(id),
+                ..Arms::new()
+            };
+            let a = Attack {
+                base_momentum: 600,
+                ..arms.heavy.clone()
+            };
+            (arms, a)
+        };
+        // a weapon of `length` lying along x, its tip at x = −40, brought
+        // straight down through the block
+        let down = |length: f32| -> Vec<Sample> {
+            (0..41)
+                .map(|i| {
+                    let y = 700.0 - 700.0 * i as f32 / 40.0;
+                    Sample {
+                        base: [length - 40.0, y, 0.0],
+                        tip: [-40.0, y, 0.0],
+                    }
+                })
+                .collect()
+        };
+        let (pick, a) = with("pickaxe");
+        let swung = pick.cut(&placed, &down(900.0), &a, 0);
+        assert!(swung.contacts.contains(&Contact::Piercing), "{:?}", swung.contacts);
+        let thrust = pick.cut(&placed, &thrust_down(0.0, 900.0, 700.0, 0.0), &a, 0);
+        assert!(!thrust.contacts.contains(&Contact::Piercing), "{:?}", thrust.contacts);
+        let (ice, a) = with("ice-pick");
+        let stab = ice.cut(&placed, &thrust_down(0.0, 200.0, 700.0, 0.0), &a, 0);
+        assert!(!stab.contacts.is_empty() && stab.contacts.iter().all(|c| *c == Contact::Piercing), "{:?}", stab.contacts);
+        let cut = ice.cut(&placed, &down(200.0), &a, 0);
+        assert!(!cut.contacts.contains(&Contact::Piercing), "{:?}", cut.contacts);
     }
 
     #[test]
