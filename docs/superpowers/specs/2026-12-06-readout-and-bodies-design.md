@@ -1274,3 +1274,165 @@ water's tint.
 - Slice 5: armour stripped or worn changes which voxels show paint;
   `Paint.pickup` and `wash` work on whatever is placed, so loose armour
   pieces take and lose blood as pieces do.
+
+## What was built: slice 4 (the logs and the report)
+
+On `bodies`, after slice 3. The server keeps what was done to each body
+in a life; the page tells it in two logs while it happens, and in a
+report after a death.
+
+### What was built
+
+- **The `harms` table (server, `harms.rs`).** Keyed (body, seq): one row
+  per thing done to a body in its life. A row holds when (ms), by whom
+  (0: nothing), the weapon, attack and variant, the cause (blow, fall,
+  spikes, fire, water, smoke, blood, breath), the part (255: none), what
+  it was (cut, crush, pierce, burn), the tissues it reached (a bit mask in
+  the tissue order, organs included), what it broke (segment and level),
+  the parts it severed, and the caps the body had before it. Written by:
+  each struck body of a strike (`strike.rs`: the parts reached or bruised
+  and those newly broken, one row each, the severed parts on the first; a
+  fall is cause fall, or spikes for a `point` variant); fire (once per
+  part in a life) and the start of choking (`fire.rs`); each submersion
+  (`water.rs`, on the head); a faint from blood (`blood.rs`) or from
+  breath (`organs.rs`). Only the two fighters keep rows, and only while
+  alive; at most `harms.max` rows a body. A new body clears its rows; on a
+  respawn the dead clone's rows move to its corpse and the player's are
+  cleared.
+- **The death's how.** A death row has `how`: for a suffocation, drowned
+  (a drowning row), smoke (choking), cord (a harm on the neck that
+  reached the nerve), else lungs. The `death` frame adds the word only
+  when there is one, so older lines read as before. The death screen says
+  "Drowned", "Choked on smoke", "Suffocated, the cord in the neck cut",
+  "Suffocated, the lungs gone".
+- **The report frame.** The page sends `report` on a new death of either
+  fighter; the server answers `report` with a `d` line per death and an
+  `h` line per harm (seq, how long ago, by, weapon, attack, variant,
+  cause word, part, what, reached, broke, severed, stopped). `stopped`
+  (the caps a harm took) is worked out when the frame is made: the caps
+  had before the next harm (or now) against this one's, given to the harm
+  of that strike whose part holds the cap; a dead body's last strike gets
+  none of it (the death says that), and ALIVE is never told.
+- **Your log (felt).** Bottom left, over the wind bars: what your body
+  felt, in its words, at most `log.lines` lines, each fading after
+  `log.fade_s`; the same line again within `log.join_ms` is joined
+  ("Two cuts to your left forearm."). Made by diffing your body's state
+  each frame (wounds, breaks, caps, breath, fire, water, blood, surge,
+  hands, posture) and by your strike replies.
+- **The clone's log (seen or heard).** Top left. It replaces the
+  condition list (`Hud.conditions` is gone). A change in the clone is told
+  as seen only when it is in your field of view (your own sight: a shut
+  or lost eye narrows it) and its chest or feet are in line of sight from
+  your eye; otherwise as heard, only if it is within the sound's reach
+  (blows and cries 8 m, falls and drops 5 m, gasps and retching 3 m), with
+  "behind you" when it is behind. What is inside it (its caps) is never
+  told; only what shows.
+- **The after-fight report.** On any death of either fighter, two
+  columns, "You" and "The clone": a line per harm (like harms in a row
+  joined: "Three blows to the head by the mace"), then how it ended.
+  Drawn under the death screen when you died, else high on the view.
+  Closed by Escape, TAB or any attack key, or after `report.show_s`.
+  The last one is kept (`lastFight`; `duelReport()` in the console).
+- **No numbers.** Counts are words (two, three, ... many); no health,
+  no hit marks.
+
+### The words
+
+Your log:
+
+- "A cut across your left forearm." / "Two cuts to your left forearm."
+- "Something stabs into your hips." "A blow to the head. The world rings."
+- "Blood pumps from your left forearm." "An arrow sinks into your right leg."
+- "Something cracks in your right shin." "Your right forearm snaps."
+- "Your right hand won't close." "Your left leg won't bear you."
+  "Your left eye goes dark." "Everything goes black." "You come to."
+- "You double over, retching." "You can't breathe." "You are burning."
+  "Water in your throat." "You feel light-headed." "You feel faint."
+- "Your legs give. You drop to a knee." "You go down." "You are on your feet."
+- "You wrapped your left forearm." "You pulled the arrow from your left forearm."
+
+The clone's log:
+
+- Seen: "Your sword bites its right leg." "Blood spurts from its neck."
+  "Its right arm hangs wrong." "Its left eye swells shut." "Its left hand
+  comes off." "It gasps for air." "It drops its sword." "It drops to a
+  knee." "It falls and lies still." "It tries to get up." "It flinches."
+  "It wraps its left forearm."
+- Heard: "You hear it cry out behind you." "You hear blows land."
+  "You hear it fall." "You hear it gasping." "You hear something drop."
+
+A report (a drowning after a mace fight):
+
+```
+You                                          The clone
+A cut to the left forearm by the sword:      Three blows to the head by the mace:
+opened the artery; the left hand stopped     to the bone.
+closing.                                     A blow to the head by the mace: into
+Lived.                                       the brain; knocked senseless.
+                                             Went under the water twice.
+                                             Blacked out for want of air.
+                                             Drowned.
+```
+
+Other lines: "A hard fall on the right leg: broke the shin; the right leg
+gave way." "Burned on the chest." "A cut to the left forearm by the axe:
+through the muscle, took off the left forearm; the left hand stopped
+closing." A body nothing was done to: "Untouched."
+
+### Knobs (5 new; 408 in all)
+
+`harms.max` 400 (rows a body keeps in a life), `log.fade_s` 8,
+`log.lines` 6, `log.join_ms` 1000, `report.show_s` 15. The last four are
+read by the page only.
+
+### Calls made in the build
+
+- A life is not stored: a body's rows are its life's. Rows are cleared
+  for a new body, and the killer's at the next spawn; the corpse takes
+  the clone's rows (so slice 5's corpse page can read them).
+- Organs are folded into the `reached` tissue mask (artery, stomach,
+  intestine, liver, spleen, eyes as their own bits) instead of a separate
+  organ column.
+- `stopped` is worked out from the `had` snapshots when the report is
+  made, because the caps view cannot be read inside the transaction that
+  writes the harm. A knock-out is the one cap set at the time (CONSCIOUS).
+- Fire writes one harm per part in a life (not one per tick); every
+  submersion is a harm ("twice" in the report).
+- "Severed" means at least a third of the part's spawn voxels went off in
+  the piece.
+- No harm for a blow the armour held all of (nothing reached): the felt
+  log still says the blow; the report does not.
+- The death frame's how word is only sent when there is one.
+- Escape and TAB close the report. TAB is not bound otherwise yet; its
+  default (focus moving) is stopped while the panel is closed.
+- The sight check's eye: your eye's place (standing), with the clone's
+  chest and feet points at 1.6 m standing and 0.35 m down.
+- A flinch is told only in the clone's log (yours is felt by the view's
+  shake).
+- The clone's eyes (swollen shut, lost) are in its seen log.
+- What a connect or a reload brings is not news: the logs start
+  `READ_SETTLE_MS` (1.5 s) after the first caps frame.
+- Counts moved with the plan: knobs 403 → 408, the page's files 68 → 69
+  (`readout.js`), format 73, schema 21. The condition list's tests were
+  removed with it (`hud.test.mjs`, `breaks.test.mjs`).
+
+### Not done in slice 4
+
+- No TAB page (slice 5): the report shows once, then lives in
+  `lastFight`.
+- The water's tint and washing are not told (slice 3's seam).
+- Heard lines have no direction other than "behind you".
+- A harm's attacker is the strike's; a fall after a shove is told as a
+  fall, not as the shove.
+- Not checked by eye in a real fight: the page was loaded on 8099, a
+  felt line was seen ("You double over, retching."), no console errors.
+  The seen and heard logs and the report were checked in tests, not by
+  eye.
+
+### Seams left for slice 5
+
+- `lastFight` (`duelReport()`): the TAB "Last fight" page draws it with
+  `Hud`'s report drawing; `Input.takeClose` already takes TAB.
+- The corpse keeps its harms: a corpse page can ask `report` for it.
+- `Readout.harmWords` makes one harm's words; slice 5's armour can add
+  "the armour held" lines when rows say so.
