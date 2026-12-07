@@ -818,7 +818,7 @@
   // full charge time is strike.charge_ms, `charging`'s). Passive, the clone
   // is today's: Clone.step with `cloneKnobs`.
   // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
-  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
+  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
   let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
   // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
@@ -5686,7 +5686,7 @@
     const limp = !stand[0] || broken("left") ? "left" : !stand[1] || broken("right") ? "right" : null;
     const foot = n === 0 ? "left" : n === 1 ? "right" : undefined, landing = now - (airAt.get(id) ?? -Infinity) < LANDING_MS;
     if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]), foot, limp, landing, dashing: !!player.boost, crouched: playerCrouch.drop > 0 };
-    return { speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0 };
+    return { running: cloneRan, speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0 }; // (its own word: its walk, 2.8 m/s since fix-ups call 6, is over the voice's RUN_SPEED)
   }
   // The facts of swing `s` begun, at `now`, for its sound (SoundEvents):
   // its weapon, heavy or light, held to charge, its windup and charge.

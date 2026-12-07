@@ -324,7 +324,7 @@ function liveMeeting(A, aBlade, aPrev, B, bBlade, bPrev, now, dt, tr, out) {
 }
 
 export const KNOBS = Object.freeze({
-  light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6,
+  light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8,
   cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready,
   mind: 1, skill: 5, bold: 0.4, fear: 0.6, fleeRun: 1, senses: 1, react: 1, eyeOut: (100 * Math.PI) / 180, eyeIn: (60 * Math.PI) / 180,
   memoryMs: 3000, hear: 1, blade: 1, read: 1, guard: 1, parry: 1, pace: 1, gear: 1, regearMs: 20000,

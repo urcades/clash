@@ -130,10 +130,11 @@ pub const KNOBS: &[Knob] = &[
     // away (mm)
     knob("clone.evade", 1000, 0, 1000),
     knob("clone.evade_range_mm", 1800000, 0, 20000000),
-    // read by the browser only: how the clone fights. Its walk (mm/s), the
-    // share of its swings that are light, heavy, charged (per mille), and
-    // how long it pauses between swings, between the least and the most
-    knob("clone.walk_mm_s", 1600000, 0, 8000000),
+    // read by the browser only: how the clone fights. Its walk (mm/s; the
+    // player's walk since fix-ups, call 6: 2.8 m/s, was 1.6), the share of
+    // its swings that are light, heavy, charged (per mille), and how long
+    // it pauses between swings, between the least and the most
+    knob("clone.walk_mm_s", 2800000, 0, 8000000),
     knob("clone.light", 600, 0, 1000),
     knob("clone.heavy", 250, 0, 1000),
     knob("clone.charged", 150, 0, 1000),
@@ -1162,7 +1163,7 @@ mod tests {
     #[test]
     fn clone_fight_knobs_are_seeded() {
         let want = [
-            ("clone.walk_mm_s", 1600000, 8000000),
+            ("clone.walk_mm_s", 2800000, 8000000),
             ("clone.light", 600, 1000),
             ("clone.heavy", 250, 1000),
             ("clone.charged", 150, 1000),

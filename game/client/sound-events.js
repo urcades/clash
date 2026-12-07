@@ -47,7 +47,7 @@ window.SoundEvents = (() => {
   const FALLS = ["dead", "unconscious", "legless"];
   const DEATH_STYLES = ["cut", "rattle"];
   // (horizontal m/s above which a body's steps are a run when the call site
-  // does not say: the clone's standing walk is 1.6, a run several times it;
+  // does not say (both bodies say: the clone's walk is the player's 2.8);
   // the voice's reading only, not a rule of the game)
   const RUN_SPEED = 2.5;
   // a `pieces` line's kind (Pieces.BODY, the limb kind, Pieces.ITEM) as what fell
