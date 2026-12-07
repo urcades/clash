@@ -195,6 +195,9 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
         // (the arena, slice 2: a landing's place held as any report, and
         // the top it fell from no higher than the body was last seen plus
         // the rise a report may make since)
+        // (bodies, slice 1: a piece's landing is placed by its transform;
+        // its drop is held by the place alone)
+        ClientMsg::Fall(l) if l.at.is_some() => ClientMsg::Fall(l),
         ClientMsg::Fall(mut l) => {
             let (rise, per_s) = knobs();
             let now = now_ms();
@@ -1240,7 +1243,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 fire_seen.clear();
                 bodies::reset(&db).map_err(|e| e.to_string())
             }
-            Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
+            Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
                     paint::apply(&db, &entries, now_ms()).map(|_| ())

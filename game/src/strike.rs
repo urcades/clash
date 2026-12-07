@@ -1889,6 +1889,10 @@ pub struct Target {
 pub enum Placement {
     Posed(Pose),
     Rigid([i32; 7]),
+    /// (Bodies, slice 1) a ragdoll piece moving: its root bone's transform
+    /// and its folded pose now (the angles below its root), in place of
+    /// the frozen pose the server keeps.
+    Folded([i32; 7], Pose),
 }
 
 /// The most bodies one strike may name.
@@ -2198,6 +2202,20 @@ pub fn apply_landing(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
+    apply_landing_at(db, body, Placement::Posed(pose), path, span_ms, ground, now_ms)
+}
+
+/// (Bodies, slice 1) [`apply_landing`] for a body placed by `at`: a whole
+/// body posed, or a piece by its transform and folded pose.
+pub fn apply_landing_at(
+    db: &Db<Arena>,
+    body: BodyId,
+    at: Placement,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -2208,7 +2226,7 @@ pub fn apply_landing(
         charge_pm: 0,
         span_ms: span_ms.clamp(1, MAX_SPAN_MS),
         path,
-        targets: vec![Target { body, at: Placement::Posed(pose) }],
+        targets: vec![Target { body, at }],
         weapons: Vec::new(),
         hand: None,
     };
@@ -2256,7 +2274,8 @@ fn apply_as(
         if !r.bodies.contains(&req.attacker)? {
             return refuse(format!("there is no body {}", req.attacker));
         }
-        if r.pieces.get(&req.attacker)?.is_some() {
+        // (bodies, slice 1: a piece lands, the place's blow on it)
+        if fall.is_none() && r.pieces.get(&req.attacker)?.is_some() {
             return refuse(format!("body {} is loose and cannot strike", req.attacker));
         }
         // a swing a clash stopped does not land (an arrow in flight flies
@@ -2325,7 +2344,7 @@ fn apply_as(
                 (Placement::Posed(_), Some(_)) => {
                     return refuse(format!("body {} is a piece: send its transform", t.body));
                 }
-                (Placement::Rigid(_), None) => {
+                (Placement::Rigid(_) | Placement::Folded(..), None) => {
                     let what = if r.bodies.contains(&t.body)? {
                         "is not a piece"
                     } else {
@@ -2333,8 +2352,13 @@ fn apply_as(
                     };
                     return refuse(format!("body {} {what}", t.body));
                 }
-                (Placement::Rigid(at), Some(row)) => {
-                    let Some(frozen) = Pose::from_ints(&row.frozen) else {
+                (Placement::Rigid(_) | Placement::Folded(..), Some(row)) => {
+                    let (at, frozen) = match &t.at {
+                        Placement::Folded(at, folded) => (at, Some(*folded)),
+                        Placement::Rigid(at) => (at, Pose::from_ints(&row.frozen)),
+                        Placement::Posed(_) => unreachable!(),
+                    };
+                    let Some(frozen) = frozen else {
                         return refuse(format!("piece {} has no usable pose", t.body));
                     };
                     let frozen = frozen.clamped();
@@ -2346,7 +2370,7 @@ fn apply_as(
                         pose::place_with(&r, t.body, &bones)?,
                         bones,
                         Origin {
-                            frozen: row.frozen.clone(),
+                            frozen: if matches!(t.at, Placement::Folded(..)) { frozen.ints() } else { row.frozen.clone() },
                             at: *at,
                             anchor: Anchor::Largest,
                         },
@@ -5919,6 +5943,10 @@ fn check(req: &Request, landing: bool) -> Result<(), String> {
         match &t.at {
             Placement::Posed(pose) => pose::check(pose)?,
             Placement::Rigid(at) => check_rigid(at)?,
+            Placement::Folded(at, pose) => {
+                check_rigid(at)?;
+                pose::check(pose)?;
+            }
         }
     }
     if req
@@ -10495,7 +10523,7 @@ mod apply_tests {
     fn pose_of(r: &mut Request) -> &mut Pose {
         match &mut r.targets[0].at {
             Placement::Posed(p) => p,
-            Placement::Rigid(_) => panic!("not posed"),
+            Placement::Rigid(_) | Placement::Folded(..) => panic!("not posed"),
         }
     }
 
@@ -10984,6 +11012,53 @@ mod apply_tests {
             .collect();
         let s = apply(&db, &rigid(away, shifted), T0, 1000).unwrap();
         assert_eq!(gone(&db), cut, "{s:?}");
+    }
+
+    /// (Bodies, slice 1) A ragdoll piece moving is struck by the folded
+    /// pose it sends, not the one the server keeps: sent as kept, it is cut
+    /// where `Rigid` cuts it; sent moved, the same sweep misses it.
+    #[test]
+    fn a_folded_piece_is_struck_by_the_pose_it_sends() {
+        let (_, path) = row_sweep(&arena(), &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let folded = |pose: Pose| Request {
+            targets: vec![Target { body: PIECE, at: Placement::Folded(STILL, pose) }],
+            ..heavy(path.clone())
+        };
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let s = apply(&db, &folded(clone_pose()), T0, 1000).unwrap();
+        let db2 = arena();
+        forearm_piece(&db2, clone_pose().ints(), STILL);
+        let r = apply(&db2, &Request { targets: vec![Target { body: PIECE, at: Placement::Rigid(STILL) }], ..heavy(path.clone()) }, T0, 1000).unwrap();
+        assert!(s.removed > 0 && s.removed == r.removed, "{s:?} {r:?}");
+
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let mut moved = clone_pose();
+        moved.pos_mm[0] += 3000;
+        let s = apply(&db, &folded(moved), T0, 1000).unwrap();
+        assert_eq!((s.removed, s.crushed), (0, 0));
+    }
+
+    /// (Bodies, slice 1) A piece lands: the place's blow on it is struck
+    /// by the same rule as a body's, placed by its transform and pose, the
+    /// piece the attacker and the target. An item does not land.
+    #[test]
+    fn a_piece_lands_and_is_struck_by_the_place() {
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL) };
+        let j = db.read(|r| crate::fall::judge(r, &l)).unwrap().unwrap();
+        assert!(!j.feet && j.units > 0, "{j:?}");
+        let s = crate::fall::land(&db, &l, T0).unwrap().expect("it lands");
+        assert!(s.crushed + s.removed > 0 || !strikes(&db).is_empty(), "{s:?}");
+        assert_eq!(strikes(&db)[0].targets, vec![PIECE]);
+        // a whole body's landing line naming a piece, or a piece's naming
+        // a whole body, is refused
+        let wrong = crate::fall::Landing { at: None, ..l.clone() };
+        assert!(db.read(|r| crate::fall::judge(r, &wrong)).unwrap().is_err());
+        let wrong = crate::fall::Landing { body: CLONE, ..l };
+        assert!(db.read(|r| crate::fall::judge(r, &wrong)).unwrap().is_err());
     }
 
     /// A piece's kind of target must match: a piece named by a pose, or a
@@ -13997,7 +14072,7 @@ mod apply_tests {
         let req = req(&db);
         let pose = match &req.targets[0].at {
             Placement::Posed(p) => *p,
-            Placement::Rigid(_) => unreachable!(),
+            Placement::Rigid(_) | Placement::Folded(..) => unreachable!(),
         };
         let world = db
             .read(|r| pose::place(r, CLONE, &pose))
@@ -21413,7 +21488,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let (_, holding, _, m) =
@@ -23468,7 +23543,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             Ok(first_weapon_met(tx, req, &posed, &w)?.map(|(_, h, s, m)| (h, s, m)))
@@ -24128,7 +24203,7 @@ mod apply_tests {
                             .iter()
                             .filter_map(|t| match &t.at {
                                 Placement::Posed(p) => Some((t.body, p.clamped())),
-                                Placement::Rigid(_) => None,
+                                Placement::Rigid(_) | Placement::Folded(..) => None,
                             })
                             .collect();
                         let pk = parry::Knobs::read(&r)?;
@@ -24233,7 +24308,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 let ck = clash::Knobs::read(&r)?;
@@ -24390,7 +24465,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 // a blow on an opened body starts with more, and a tired
@@ -24570,7 +24645,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
@@ -25377,7 +25452,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let knobs = knobs_in(&r)?;
@@ -25844,7 +25919,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let struck = struck_of(req);

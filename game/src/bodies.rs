@@ -12,6 +12,7 @@ use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, Contact, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind,
     PartIx, PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, is_loose,
 };
+use crate::pose::Pose;
 use crate::{caps, paint, strike, voxels, wounds};
 
 pub const PLAYER: BodyId = 1;
@@ -517,18 +518,38 @@ pub(crate) fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result
 /// `pieces` row, a zero quaternion or a position beyond
 /// `pose::MAX_POS_MM`. A rest already stored is not written again.
 pub fn set_rest(db: &Db<Arena>, id: BodyId, at: [i32; 7]) -> Result<(), String> {
+    set_rest_posed(db, id, at, None)
+}
+
+/// (Bodies, slice 1) [`set_rest`] with the folded pose a ragdoll came to
+/// rest in: stored as `frozen`, clamped inside the joints' limits (as
+/// `Pose::clamped`), its position checked as a pose's is. Refused for an
+/// item (items stay rigid) or a pose out of range.
+pub fn set_rest_posed(db: &Db<Arena>, id: BodyId, at: [i32; 7], pose: Option<&Pose>) -> Result<(), String> {
     strike::check_rigid(&at)?;
+    let frozen = match pose {
+        Some(p) => {
+            crate::pose::check(p)?;
+            Some(p.clamped().ints())
+        }
+        None => None,
+    };
     db.write(|tx| {
         let Some(row) = tx.pieces.get(&id)? else {
             return Err(fold3::Error::reject(NotLoose(id)));
         };
-        if row.rested && row.at == at {
+        if frozen.is_some() && row.kind == Kind::Item {
+            return Err(fold3::Error::reject(NotLoose(id)));
+        }
+        let frozen = frozen.clone().unwrap_or_else(|| row.frozen.clone());
+        if row.rested && row.at == at && row.frozen == frozen {
             return Ok(());
         }
         tx.pieces.upsert(
             id,
             PieceRow {
                 at,
+                frozen,
                 rested: true,
                 ..row
             },
@@ -2082,6 +2103,35 @@ mod tests {
         set_rest(&db, item, here).unwrap();
         let row = db.read(|r| r.pieces.get(&item)).unwrap().unwrap();
         assert!(row.rested && row.at == here);
+    }
+
+    /// (Bodies, slice 1) A ragdoll's rest stores its folded pose as the
+    /// piece's frozen ints, clamped inside the joints' limits; a pose out of
+    /// range, or one for an item, is refused with nothing written; a rest
+    /// without a pose keeps the frozen pose it had.
+    #[test]
+    fn a_rest_keeps_the_folded_pose() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let id = moving_piece(&db, Kind::Piece);
+        let here = [10, 20, 30, 0, 0, 0, 10000];
+        let mut folded = Pose::rest([100, 200, 300], 500);
+        folded.angles_cdeg[0] = 3000;
+        folded.angles_cdeg[3] = 99_999; // past its limit: clamped
+        set_rest_posed(&db, id, here, Some(&folded)).unwrap();
+        let row = db.read(|r| r.pieces.get(&id)).unwrap().unwrap();
+        assert_eq!(row.frozen, folded.clamped().ints());
+        assert!(row.frozen[7 + 3] < 99_999);
+        assert!(row.rested && row.at == here);
+        set_rest(&db, id, here).unwrap();
+        assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap().unwrap().frozen, folded.clamped().ints());
+
+        let before = db.read(|r| r.pieces.get(&id)).unwrap();
+        let far = Pose { pos_mm: [200_000, 0, 0], ..folded };
+        assert!(set_rest_posed(&db, id, here, Some(&far)).is_err());
+        assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap(), before);
+        let item = moving_piece(&db, Kind::Item);
+        assert!(set_rest_posed(&db, item, here, Some(&folded)).is_err());
     }
 
     #[derive(Debug)]

@@ -670,8 +670,9 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 /// The words of a `strike` line before the sample count: `strike`,
 /// attacker, weapon, attack, variant, speed, charge, span.
 const STRIKE_HEAD: usize = 8;
-/// The most words one target can take: body, tag, a pose.
-const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
+/// The most words one target can take: body, tag, a transform and a pose
+/// (a folded piece, bodies slice 1).
+const MAX_TARGET_WORDS: usize = 2 + 7 + POSE_INTS;
 /// The most words the tails can take: the weapons tail, `w`, `m`, and
 /// `m` entries of at most eleven words (`<body> V <hand> <attack>
 /// <charge_pm>` and six velocity words, stage 3D-2); the wind tail (stage
@@ -693,7 +694,9 @@ const MAX_STRIKE_BYTES: usize =
 /// `strike <attacker> <weapon> <attack> <variant> <speed_mm_s> <charge_pm>
 /// <span_ms> <n> <6n sample ints> <k>` then k targets, each `<body> A
 /// <POSE_INTS pose ints>` (an articulated body) or `<body> R <7 transform
-/// ints>` (a piece: position mm, quaternion × 10000, not zero), and then
+/// ints>` (a piece: position mm, quaternion × 10000, not zero), or (bodies,
+/// slice 1) `<body> F <7 transform ints> <POSE_INTS pose ints>` (a ragdoll
+/// piece moving, by its folded pose now), and then
 /// optionally the weapons tail: `w <m>` and `m` (0..=`MAX_TARGETS`)
 /// entries, each `<body> C` (its weapon carried) or `<body> S <attack>
 /// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
@@ -781,7 +784,8 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
         let count = match *tag {
             "A" => POSE_INTS,
             "R" => 7,
-            _ => return Err(format!("target tag {:?} is not A or R", clip(tag))),
+            "F" => 7 + POSE_INTS,
+            _ => return Err(format!("target tag {:?} is not A, R or F", clip(tag))),
         };
         if tail.len() < count {
             return Err(format!("target {body} needs {count} integers"));
@@ -799,7 +803,11 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
                     .map_err(|_| format!("transform value {v} is out of range"))?;
             }
             check_rigid(&at)?;
-            Placement::Rigid(at)
+            if *tag == "F" {
+                Placement::Folded(at, parse_pose(&ints[7..])?)
+            } else {
+                Placement::Rigid(at)
+            }
         };
         targets.push(Target { body, at });
         rest = &tail[count..];
@@ -1011,7 +1019,7 @@ pub enum ClientMsg {
     Reset,
     /// A loose body came to rest: its id and transform (position mm,
     /// quaternion × 10000), not yet checked.
-    Rest(BodyId, [i32; 7]),
+    Rest(BodyId, [i32; 7], Option<Box<crate::pose::Pose>>),
     /// Spots of blood, not yet checked.
     Paint(Vec<Entry>),
     /// Where a body stands, not yet checked.
@@ -1383,23 +1391,43 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
 /// integers, as a strike's posed target). Whether the fall is what the
 /// place allows is `fall::judge`'s to say.
 fn parse_fall(line: &str) -> Result<ClientMsg, String> {
-    let words: Vec<&str> = line.split_whitespace().take(5 + crate::pose::POSE_INTS).collect();
-    if words.len() != 4 + crate::pose::POSE_INTS {
-        return Err(format!("a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words", 4 + crate::pose::POSE_INTS));
+    // (bodies, slice 1) a piece's landing adds its transform: `<at 7>`
+    let words: Vec<&str> = line.split_whitespace().take(12 + crate::pose::POSE_INTS).collect();
+    let piece = words.len() == 11 + crate::pose::POSE_INTS;
+    if words.len() != 4 + crate::pose::POSE_INTS && !piece {
+        return Err(format!(
+            "a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words, and a piece's `<at 7>` after",
+            4 + crate::pose::POSE_INTS
+        ));
     }
-    let body = fighter(words[1])?;
+    let body = if piece {
+        words[1].parse::<BodyId>().map_err(|_| format!("body {:?} is not an id", clip(words[1])))?
+    } else {
+        fighter(words[1])?
+    };
     let top_mm: i32 = words[2].parse().map_err(|_| format!("top {:?} is not an integer in range", clip(words[2])))?;
     let feet = match words[3] {
         "0" => false,
         "1" => true,
         w => return Err(format!("feet {:?} is not 0 or 1", clip(w))),
     };
-    let ints = words[4..]
+    let end = 4 + crate::pose::POSE_INTS;
+    let ints = words[4..end]
         .iter()
         .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
         .collect::<Result<Vec<_>, _>>()?;
     let pose = crate::pose::parse_pose(&ints)?;
-    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose })))
+    let at = if piece {
+        let mut at = [0i32; 7];
+        for (v, w) in at.iter_mut().zip(&words[end..]) {
+            *v = w.parse().map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
+        }
+        crate::strike::check_rigid(&at)?;
+        Some(at)
+    } else {
+        None
+    };
+    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose, at })))
 }
 
 /// `crush <body> <block> <pose>`: a falling piece (the one block `block`
@@ -1478,13 +1506,17 @@ fn parse_stance(line: &str) -> Result<ClientMsg, String> {
 /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: nine words, every one
 /// after `rest` an integer (the id a `BodyId`, the rest `i32`).
 fn parse_rest(line: &str) -> Result<ClientMsg, String> {
-    let words: Vec<&str> = line.split_whitespace().take(10).collect();
-    let [_, id, at @ ..] = words.as_slice() else {
-        return Err("a rest line is `rest <id>` and 7 integers".into());
+    // (bodies, slice 1) `rest <id> <at 7>`, or with a pose: `<n> <n ints>`,
+    // n 0 or `POSE_INTS` (a ragdoll's folded pose)
+    const SHAPE: &str = "a rest line is `rest <id>`, 7 integers, and maybe `<n>` and n pose integers";
+    let words: Vec<&str> = line.split_whitespace().take(11 + crate::pose::POSE_INTS).collect();
+    let [_, id, rest @ ..] = words.as_slice() else {
+        return Err(SHAPE.into());
     };
-    if at.len() != 7 {
-        return Err("a rest line is `rest <id>` and 7 integers".into());
+    if rest.len() < 7 {
+        return Err(SHAPE.into());
     }
+    let (at, tail) = rest.split_at(7);
     let id: BodyId = id
         .parse()
         .map_err(|_| format!("body {:?} is not an id", clip(id)))?;
@@ -1494,7 +1526,18 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
             .parse()
             .map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
     }
-    Ok(ClientMsg::Rest(id, out))
+    let pose = match tail {
+        [] | ["0"] => None,
+        [n, ints @ ..] if *n == crate::pose::POSE_INTS.to_string() && ints.len() == crate::pose::POSE_INTS => {
+            let ints = ints
+                .iter()
+                .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Box::new(crate::pose::parse_pose(&ints)?))
+        }
+        _ => return Err(SHAPE.into()),
+    };
+    Ok(ClientMsg::Rest(id, out, pose))
 }
 
 /// Body 1 or 2, by its word.
@@ -2874,6 +2917,26 @@ mod tests {
         assert!(parse(&line(beyond, "2", &two(), &clone_target())).is_err());
     }
 
+    /// (Bodies, slice 1) `rest <id> <at 7> <n> <n pose ints>`: a ragdoll's
+    /// rest carries its folded pose; n is 0 or `POSE_INTS`, nothing else.
+    #[test]
+    fn parses_a_rest_line_with_a_pose() {
+        let ints: Vec<String> = (0..POSE_INTS).map(|i| (i as i32 * 10).to_string()).collect();
+        let line = format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {}", ints.join(" "));
+        let Ok(ClientMsg::Rest(1000, at, Some(pose))) = parse(&line) else { panic!("{line}") };
+        assert_eq!(at, [1, 2, 3, 0, 0, 0, 10000]);
+        assert_eq!(pose.ints(), (0..POSE_INTS).map(|i| i as i32 * 10).collect::<Vec<_>>());
+        assert_eq!(parse("rest 1000 1 2 3 0 0 0 10000 0"), Ok(ClientMsg::Rest(1000, [1, 2, 3, 0, 0, 0, 10000], None)));
+        for bad in [
+            format!("rest 1000 1 2 3 0 0 0 10000 {} {}", POSE_INTS - 1, ints[1..].join(" ")),
+            format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {}", ints[1..].join(" ")),
+            format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {} 7", ints.join(" ")),
+            "rest 1000 1 2 3 0 0 0 10000 1 5".into(),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
     /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: integers only, exactly
     /// that many. Whether the transform is usable is `bodies::set_rest`'s
     /// to say.
@@ -2881,11 +2944,11 @@ mod tests {
     fn parses_a_rest_line() {
         assert_eq!(
             parse("rest 1000 10 -20 30 0 7071 0 7071"),
-            Ok(ClientMsg::Rest(1000, [10, -20, 30, 0, 7071, 0, 7071]))
+            Ok(ClientMsg::Rest(1000, [10, -20, 30, 0, 7071, 0, 7071], None))
         );
         assert_eq!(
             parse("  rest\t1001 0 0 0 0 0 0 0 "),
-            Ok(ClientMsg::Rest(1001, [0; 7]))
+            Ok(ClientMsg::Rest(1001, [0; 7], None))
         );
         for bad in [
             "rest",
@@ -3198,8 +3261,15 @@ mod tests {
             format!("fall 1 high 0 {}", pose.join(" ")),
             format!("fall 1 3000 0 {}", pose[1..].join(" ")),
             format!("fall 1 3000 0 {} 0", pose.join(" ")),
+            // (bodies, slice 1) a piece's transform: seven, its quaternion not zero
+            format!("fall 1000 3000 0 {} 0 0 0 0 0 0 0", pose.join(" ")),
+            format!("fall 1000 3000 0 {} 0 0 0 0 0 0", pose.join(" ")),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
+        }
+        match parse(&format!("fall 1000 3000 0 {} 5 6 7 0 0 0 10000", words.join(" "))) {
+            Ok(ClientMsg::Fall(l)) => assert_eq!((l.body, l.at), (1000, Some([5, 6, 7, 0, 0, 0, 10000]))),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -3853,7 +3923,7 @@ mod tests {
     }
 
     /// The tail's word limit is the eleven-word entry's, and the longest
-    /// line (eight posed bodies, the most samples, eight travelling items
+    /// line (eight folded pieces, bodies slice 1, the most samples, eight travelling items
     /// with the longest names and the widest numbers, eight winds, a hand
     /// and an enemy) fits the new limits and parses.
     #[test]
@@ -3864,7 +3934,7 @@ mod tests {
         );
         assert_eq!(MAX_TAIL_WORDS, 113); // (111 before the enemy tail, stage 3E)
         let eight: Vec<String> = (2..10)
-            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .map(|b| format!("{b} F 0 0 0 0 0 0 10000 {}", words(&pose_ints())))
             .collect();
         let travels: Vec<String> = (2..10)
             .map(|b| {
