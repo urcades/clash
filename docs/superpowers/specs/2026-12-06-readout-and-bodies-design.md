@@ -1,0 +1,909 @@
+# Readout and bodies on the ground
+
+**Status:** proposed, 2026-12-06. Not yet approved by the owner.
+
+Project 11 in `docs/BACKLOG.md`. It takes in FEEDBACK 2026-11-15 ideas 1
+(blood runs down any steep surface), 2 (ground pieces become ragdolls) and
+4 (a status and damage log per fighter), the TAB stats view from project 4,
+and three fix-ups: "hits on a lying body report torso", "blood under the
+gallery or bridge also shows on the deck above it", and the clone that
+cannot roll out of fire (hazards slice 5).
+
+Lines marked **(owner)** are the owner's answers from the design
+conversation of 2026-12-06. Lines marked **(call)** are calls the main
+session made and stated to the owner, who did not object. Lines marked
+**(guess)** are this design's own, for the owner to check.
+
+## 1. What the owner asked for
+
+1. **Ragdolls, B: the living too.**
+   - **(owner)** Corpses and severed parts become jointed and limp: they
+     flop as they land, fold over edges, and can be hit, kicked or knocked
+     into water or onto spikes.
+   - **(owner)** A living body goes limp when it faints, is knocked out or
+     falls badly, and gets up if it can.
+2. **Readout, C.**
+   - **(owner)** The one shared log splits into two logs, one per fighter,
+     in plain words. Yours says what you felt. The clone's says only what
+     could be seen happening to it, never its insides.
+   - **(owner)** An after-fight report on any death: each wound, what it
+     did, and what killed. It covers both fighters, closes with a key or
+     after a while, and stays reachable in TAB.
+   - **(owner)** A live TAB view of your own body as felt: no bars, no
+     numbers. "I think a tab menu as a general-purpose paper doll
+     equipment management ui is where we want to go anyways, so we might
+     as well start somewhere."
+3. **TAB, C. The game keeps running while TAB is open.**
+   - **(owner)** A paper doll of your body as felt: where it hurts, what
+     bleeds, what won't work. It also shows your stats, and what you hold,
+     wear and carry.
+   - **(owner)** With the mouse: take armour off and put it on; move
+     weapons between hand, belt and sheath; drop things; click a wound to
+     bandage that one; pull out a chosen lodged arrow.
+   - **(owner)** Each action takes the same time and follows the same body
+     rules as in the world: a hand that can't grip can't do it.
+4. **Blood, C.** **(owner)** "I think it'd be good for blood to splatter
+   aplenty, but to be subject to environmental dynamics - if a
+   player/opponent is cut or bled in water, the water should start to take
+   on the color of blood. But water also washes off surface blood - rain
+   (if implemented) would also wash blood away."
+   - Blood runs with gravity on any surface. On a lying body it runs
+     world-down, not along the body's own down.
+   - On walls, blocks and ledges it runs down, pools on floors and drips
+     off edges.
+   - Fix the bug where blood under the gallery or bridge also shows on the
+     deck above (one paint cell per column).
+   - Blood darkens and dries over time.
+   - Feet and dragged or limp bodies smear it and leave tracks.
+   - Bleeding in water tints the water. Running water carries the tint
+     downstream, and still water holds it.
+   - Water washes blood off bodies and blocks that go into it.
+   - Rain is not built; rain should wash blood (side list, with weather).
+5. **Getting up, C.**
+   - **(owner)** Once the body can rise, any movement key starts getting
+     up. It takes time, slower when more hurt, and can be interrupted.
+   - **(owner)** While down, you can roll or crawl a little if your limbs
+     work.
+   - **(owner)** You can lie down at will: to roll out a fire, duck, or
+     play dead.
+   - **(guess, owner's own guess)** The key: crouch held plus dash. TAB is
+     now taken by this project; I, U and the digits stay free.
+   - **(owner)** The clone gets up, lies down and rolls by the same rules,
+     1:1. It rolls out of fire, which hazards slice 5 left it unable to do.
+6. **Calls by the main session:**
+   - **(call)** A limp body takes real blows from what it tumbles into,
+     through the existing landing and strike code.
+   - **(call)** A blow on a lying body is aimed by where it lands. This
+     fixes "hits on a lying body report torso".
+   - **(call)** The living push limp bodies by walking into, kicking or
+     hitting them.
+7. **Build, C: all in one go,** played as a whole at the end, in about
+   five slices (section 10).
+
+## 2. Goals and non-goals
+
+Goals
+- Bodies on the ground behave as bodies: jointed, limp, heavy, pushed,
+  struck, drowned and burned by the same rules as the standing.
+- A living body can be down and come back up, by the same code for both.
+- Blood is matter in the world: it lands where it lands, runs down, pools,
+  dries, is smeared and is washed.
+- The player learns what happened to them through their body, and what
+  happened to the clone through their eyes, in words.
+- A first TAB screen: the body as felt, and its gear, worked by the mouse.
+
+Non-goals
+- A general physics engine. Ragdolls collide with the place and are pushed
+  by the living; ragdolls do not collide with each other (section 3.6).
+- Carrying or dragging a body by hand, rain, a full inventory (side list).
+- Any number or bar on screen for the body.
+
+## 3. Ragdolls
+
+### 3.1 Today
+
+- `game/client/pieces.js` moves each corpse, severed part and loose item as
+  **one rigid body**: a record `{ id, kind, origin, bornMs, item, rested,
+  live, at, vel, frozen }`, where `at` is position plus a quaternion and
+  `frozen` is the source body's 42 pose ints at the cut. Its voxels are
+  drawn by `bones()` = the piece's transform × `Rig.matrices(frozen)`.
+- `substep` integrates at 1/240 s (at most 24 a frame) and pushes the
+  piece's corner points (up to 578 directions) out of blocks with
+  `Place.pen`. It sleeps after 0.4 s still and sends one line,
+  `rest <id> <x y z mm> <qx qy qz qw ×10000>`.
+- Pieces touch only the place. Only the player's feet nudge them
+  (`nudge`). They do not hurt or get hurt when they land:
+  `fall::judge_at` refuses any piece ("body {} cannot land").
+- A dead or fainted body is not physical: `Clone.posture` gives
+  `CRUMPLED`, and `motion.js` eases to a fixed slack pose on the front, the
+  back or a side (`fallOf`), over `STUMBLE_S` 1 s. When the clone's
+  successor spawns, `respawn.rs` `lay_corpse` copies the dead clone into a
+  `pieces` row of `Kind::Body`, rested at `STILL`, frozen in the drawn
+  pose.
+- The server already strikes pieces and corpses voxel by voxel
+  (`Placement::Rigid`) and lying living bodies by their sent pose
+  (`Placement::Posed`).
+
+### 3.2 The model: the rig's own bones, jointed
+
+- **A ragdoll is the rig's 18 bones** (`rig.js`: the 16 parts plus the two
+  shins), each a rigid body with its own voxels (each voxel belongs to one
+  bone: `Cut.boneOf`, server `rig::bone_of`).
+- **Each bone's mass** is the mass of its voxels (the server's tissue
+  masses, sent with the body; plus worn armour on that part, and a held
+  item on the hand). **Each bone's contact points** are `Motion.hull`'s
+  extreme voxel corners for that bone (a few per bone, about 16; the hull
+  already used to lay bodies on the floor).
+- **Joints are the rig's joints with the rig's limits** (`rig.js` `TYPES`,
+  the server's `rig::limits()`): waist, neck, head, shoulder, elbow, wrist,
+  knuckles, hip, knee, ankle, each with its own degrees of freedom and
+  ranges. **(guess)** A dead body uses the same limits as a living one:
+  they are the body's, not the will's. Joints are soft near the limit and
+  damped, so a body flops and settles instead of snapping.
+- **The solver (guess):** position-based, as `pieces.js` is velocity-based
+  today. Each substep: move each bone; hold each joint's pivot together;
+  then turn each child bone so that its angles to its parent, read in the
+  joint's own order, fall inside the limits (read, clamp, rebuild); then
+  push contact corners out of blocks with `Place.pen`, with
+  `pieces.js`'s restitution and friction. At 1/120 s, 2 substeps a frame,
+  6 iterations.
+- **What is drawn is what the server judges.** After each frame's step the
+  page reads the pose back as pose ints (section 3.4) and draws from
+  `Rig.matrices` of those ints. So the voxels drawn, hit-tested by
+  `cut.js`, and placed by the server are the same, to the int.
+
+### 3.3 Severed parts: joints from what was cut
+
+- `sever::split_with` decides a piece by voxel connectivity, not by bones.
+  A forearm cut gives one piece holding lower-arm, hand and finger voxels,
+  with their part ids. This stays.
+- **A piece's joints are the rig's joints between two bones it holds**,
+  where structural voxels (the same rule as `split_with`'s) still join
+  the two bones across the joint. A cut through the wrist that leaves only
+  skin joins nothing there: the hand is its own piece already.
+- **A piece's root is its bone nearest the hips** in the rig's tree (the
+  lower arm for a forearm with its hand). Its `at` is that bone's frame.
+  Joints below it move; angles above it stay frozen and do not matter.
+  **(guess)** This is chosen so that a joint's angle never moves the root,
+  which keeps the `at × matrices(pose)` rule `pieces.js` and `pose.rs`
+  already share.
+- **A broken bone becomes a joint.** A bone broken to level 2 (`breaks`)
+  already hangs on the page by `BREAK_BONES` pendulum bones in `rig.js`.
+  In a ragdoll the break is a loose hinge with a wide range, like those.
+  **(guess)** The break bones stay page-only, as today: the server places
+  the voxels of a broken limb by the rig's bones, as it does now.
+- A piece of one bone (a hand alone, a head) is a rigid body, exactly as
+  today.
+- Items (`Kind::Item`) stay rigid.
+
+### 3.4 Pose ints carry a ragdoll's pose
+
+- `pose.rs` already has the form: 42 ints, position (mm), yaw (mrad),
+  lift (mm), pitch and roll (mrad), then 35 joint angles in centidegrees in
+  `rig::JOINT_ORDER`. `Pose::clamped` keeps the angles inside the limits.
+- **A living or dead whole body's ragdoll pose is its pose ints**: the
+  hips bone's frame gives position, yaw, pitch and roll (lift 0); each
+  joint's relative turn gives its angles.
+- **A piece's pose is `at` plus its pose ints**: `at` is the root bone's
+  frame, `frozen` is the pose ints with the angles below the root as they
+  are now.
+- **The rest line grows** (format bump): `rest <id> <at 7> <n> <n pose
+  ints>`. The server checks the pose with `Pose::clamped` (refusing one
+  that is out of range), keeps the position inside the place, and stores
+  the ints in `PieceRow.frozen`, with `at` and `rested`. **No floats are
+  stored**; nothing new is stored while a ragdoll moves.
+- The `pieces` frame already carries `frozen`, so a reload lays every
+  corpse and part where it came to rest, in its own folded pose.
+- A corpse is made at death, not at the successor's spawn: the dying clone
+  goes limp as a ragdoll (section 4), and `lay_corpse` copies its last
+  sent pose. **(guess)** `Respawn.line` sends the ragdoll's pose ints as
+  it sends the drawn pose today.
+
+### 3.5 Landing, blows and what a tumble does
+
+- **(call)** A limp body takes real blows from what it tumbles into.
+  Each bone keeps the speed of its last contact. When a bone meets a block
+  faster than `rag.blow_speed` (knob, **guess** 3 m/s, about a 0.45 m
+  drop), the page sends a landing for that body:
+  - a living body: the existing `fall <body> <top mm> <feet 0> <pose
+    ints>` line, with `top` the height its centre fell from;
+  - a corpse or a part: the same line, now accepted for pieces.
+    `fall::judge_at` today refuses pieces; it is changed to place a piece
+    by `Placement::Rigid` with its pose, as strikes do, and judge it by the
+    same rule: the momentum of the drop, `fall.blow_pm`'s share, a blunt
+    slab under the lowest voxels, spikes and water by their own variants.
+  - At most one landing per body per `rag.land_ms` (**guess** 300 ms); the
+    server caps the drop by what the place allows, as it does now.
+- So a corpse knocked onto the spikes is pierced by them, a severed arm
+  thrown off the tower breaks its bones, and a fainting body that falls
+  down the stair is hurt by each step it hits hard enough.
+- **Water:** a ragdoll in a basin floats or sinks by its density
+  (`water.rs`, the clone's floating rule: fat floats, bone and muscle sink,
+  worn mass drags), bone by bone, and is carried by the flow boxes. This
+  closes "items and pieces do not float" for bodies and parts. A limp
+  living body face down in water drowns by the existing breath rule.
+- **Fire:** a limp body burns as any body does (`fire.rs`, the lying
+  height); a corpse's cloth burns. **(guess)** Fire on a corpse chars it
+  (`fire::heat` for its parts) and is sent as today for the living.
+
+### 3.6 Pushed, kicked and hit
+
+- **(call)** The living push limp bodies. Each frame, each living body's
+  hull (both bodies, not only the player, as `nudge` is today) pushes
+  any ragdoll bone it overlaps out, and gives it a share of the walker's
+  speed (`rag.push_share`, **guess** 0.5, `nudge`'s figure). A walker is
+  slowed by the mass it pushes (**guess** by the pushed mass over its own,
+  capped), so a walk into a corpse shoves it and does not pass through it.
+- **Kicks:** there is no kick move. The stomp (fists and gloves, attack
+  while crouched) and every blow that lands on a ragdoll give the struck
+  bone an impulse: the `struck` reply's momentum left (`momentum`) along
+  the blow's direction, × `rag.blow_share` (**guess** 1.0). A heavy mace
+  blow throws a severed arm; a sword's thrust turns a corpse over.
+- **Strikes** on a ragdoll are struck by its pose now, exactly as a piece
+  is struck "by its transform now" (main.js): the strike line gains the
+  pose ints for a piece that has them.
+- Ragdolls do not collide with each other or with loose items
+  (**guess**: the cost; side list). A ragdoll lying on another sinks
+  through it.
+
+### 3.7 Cost at 60 fps
+
+- A ragdoll in motion: 18 bones × about 16 corners × 2 substeps = about
+  600 `Place.pen` calls a frame, plus 6 iterations of 17 joints. Today one
+  moving piece can cost up to 24 substeps × 578 corners. A ragdoll is
+  cheaper than a rigid corpse is today. **(guess)** `pieces.js` moves to
+  the same 1/120 s step for rigid pieces with fewer corners, with
+  `pieces.js`'s 578-direction hull kept for pieces of one bone only.
+- At rest a ragdoll costs nothing a frame (as now): it is not placed
+  again, and its voxels' world positions are worked out once when it sleeps
+  (blood runs need them, section 6.3).
+- **At most `rag.awake_max` ragdolls move at once** (**guess** 6). Past
+  that, the oldest moving ones are put to sleep where they are (they send
+  their rest). Wakes come from a blow, a push, a change of voxels, or the
+  block under them going.
+- Measure: the builder logs the frame time with 6 ragdolls tumbling down
+  the tower stair, on the grown place with fire and water drawn.
+
+### 3.8 The clone's Nav and the duel simulator
+
+- **Nav** (`nav.js`) maps only blocks. Ragdolls stay out of it: the clone
+  walks into a corpse and pushes it, as you do (section 3.6). **(guess)**
+  Its way is not blocked, only slowed, so no map change is needed.
+- **Hazard** (`hazard.js`) costs no ragdolls.
+- **The duel simulator** does not run ragdoll physics. A limp or down body
+  in the sim is its pose from `tools/lying-body.mjs` (the four fixed
+  falls), as the `downed` scenario does now, with section 4's timers (how
+  long limp, how long to rise). Corpses and parts are not in the sim.
+- **The lying aim (call).** "Hits on a lying body report torso" comes from
+  the clone's aim, not the server: `blade.js` `downed` aims the neck at 0.6
+  of the way from the body's box centre to the head, which falls on upper
+  torso voxels. The fix aims at the bones where they lie: each target
+  (head, neck, chest, hips, a limb) is that bone's place by
+  `Rig.matrices` of the lying body's pose. The sim's `bladeToLying` tally
+  stays the judge. The `struck` reply gains the parts it reached (section
+  7.2), so the server says which part a blow met.
+
+## 4. The states a living body passes through
+
+### 4.1 Today
+
+- The server's caps bits: grasp L and R, stand L and R, conscious, alive,
+  two eyes (`caps.rs`). `Mortal.state` reads alive, unconscious, dead.
+- `Clone.posture` gives STANDING 0, KNEELING 1, SITTING 2, DRAGGING 3 by
+  the legs, CRUMPLED 4 when not conscious or dead. Speeds 1.6, 0.45, 0.3,
+  0.2, 0 m/s. The server stores a posture only for the clone (`stance`
+  line, `bodies::set_stance`).
+- A faint (blood below `bleed.faint_pm`, or 8 s without breath) writes a
+  `down` row, clears CONSCIOUS, lets go of what is held, and never wakes:
+  R is the only way out. Pain never knocks a body down. A push off a ledge
+  lands upright bodies on the back for damage only, then they stand.
+- Fire on a body goes out after `fire.roll_ms` (3 s) with the `heat`
+  line's LYING flag, but only a body with no working leg or no
+  consciousness sends that flag, so no one can choose it.
+
+### 4.2 The states
+
+The postures grow from five to nine. The numbers stay where they are for
+0 to 3, so the stored clone stance keeps its meaning.
+
+| # | State | How in | How out | Moves |
+|---|---|---|---|---|
+| 0 | standing | rising done | going limp, lying down | as now |
+| 1-3 | kneeling, sitting, dragging | by the legs, as now | as now | as now |
+| 4 | **limp** | faint, knock-out, death, a bad fall | still and aware: down | none; a ragdoll |
+| 5 | **down** | limp ends; lying down at will; a rise interrupted | rising, rolling, crawling | none |
+| 6 | **rolling** | dash while down | the roll ends: down | a turn over, about 0.7 m |
+| 7 | **crawling** | crouch held and a move key while down | let go: down | `crawl` speed |
+| 8 | **rising** | a move key while down, if it can rise | done: standing (or kneeling); a blow: down | none |
+
+- **Limp is the ragdoll.** The body's pose is the ragdoll's (section 3)
+  and it is sent as pose ints, as the crumpled pose is today. CRUMPLED (4)
+  becomes limp: the fixed crumpled pose of `motion.js` is kept for the
+  duel simulator and as the shape "down" settles toward.
+- **Down is the lying body under its own control**: from the ragdoll's
+  rest, the body eases over `STUMBLE_S` into a lying pose on its back,
+  front or side, whichever the ragdoll came to rest nearest (motion.js
+  already has the three; **guess**). A body down has its weight on the
+  ground and can be stood over.
+
+### 4.3 What sends a body limp
+
+- **A faint** (blood or breath, as today): limp until it wakes.
+  - **(guess)** A breath faint wakes when breath comes back for
+    `down.wake_ms` (**guess** 4 s): pulled out of water, smoke cleared. The
+    `down` row is cleared then. A blood faint wakes only if the blood
+    left rises back over the faint line, which nothing does yet, so it
+    still does not wake. (The backlog lists "waking from a faint" as a
+    call nobody ruled on; this is that call.)
+- **A knock-out (new):** a blunt blow to the head whose blow on the brain
+  passes `down.ko` (**guess**: a share of what crushes brain voxels, so a
+  knock-out comes just below brain damage) clears CONSCIOUS for
+  `down.ko_ms` × its share past the line (**guess** 3 to 12 s). It writes a
+  `down` row of a new kind, KNOCKED, with the time it ends; `caps` reads
+  it as a faint. It lets go of what the hands hold, as a faint does.
+  Waking is a strike-free check in `blood::settle`'s pulse.
+- **Death:** limp, for good.
+- **A bad fall (new):** a landing judged off the feet, or on the feet with
+  a drop past `fall.give_mm` × legs (the legs could not take it), or a
+  landing whose blow broke a leg bone. The body goes limp for
+  `down.fall_ms` (**guess** 600 ms) while the ragdoll settles, then is
+  down. It keeps what it holds (**guess**: it is awake). Today's "lands on
+  its back for the damage, then stands" goes: a body pushed off a ledge
+  now lands and lies.
+- **Not in this project:** knock-downs from a blow's push on flat ground,
+  or a slip on ice (side list). These would move swing pins and the
+  force model's tuning.
+
+### 4.4 What it takes to rise (owner: C)
+
+- **It can rise** when it is alive, conscious, not limp, has at least one
+  leg that stands (STAND_L or STAND_R), and a hand or both legs to push
+  with. A body with one leg rises to kneeling; with none it stays down and
+  can only crawl (dragging, as today).
+- **Any move key starts the rise** (**owner**). It takes `rise.ms`
+  (**guess** 1200 ms) × (1 + how hurt), where how hurt is the pain's wear
+  (`pain.rs`), plus `rise.wind_pm` for a body that is gasping or woozy
+  (**guess** up to × 3 in all). Rising spends `rise.wind` of wind
+  (**guess** a dash's worth). Out of wind, it cannot start.
+- **It can be interrupted.** A blow that flinches the body (`pain.flinch`),
+  a landing, or the body going limp puts it back down; the time spent is
+  lost. While rising it cannot swing, guard or use E.
+- Drawn as a blend from the lying pose through kneeling to standing, by
+  the existing posture blend in `motion.js`.
+
+### 4.5 Lying down, rolling and crawling
+
+- **Lying down at will** (**owner**; the key is a guess, marked as the
+  owner's own guess): crouch held plus a dash (the double tap of a move
+  key). The body drops toward that side: limp for a moment as a ragdoll,
+  then down. It spends a dash's wind. It can be used to roll out a fire,
+  to duck under a blow or a swinging weight, or to play dead.
+- **Rolling:** while down, a dash (double tap) rolls the body over once
+  toward that side (about 0.7 m, `roll.ms` **guess** 500 ms), spending a
+  dash's wind. It needs a working arm or leg on the far side (the side it
+  rolls over). It is a short ragdoll throw with a turn, so it can roll off
+  a ledge into water or onto spikes.
+- **Crawling:** while down, a move key with crouch held crawls at
+  `crawl.speed` (**guess** 0.25 m/s), the dragging pose, if one arm or one
+  leg works. Without crouch, the same key rises (section 4.4).
+- **Fire:** the `heat` line's LYING flag now comes from any down state
+  (5 to 8). Rolling adds a new ROLLING flag, and a roll counts as
+  `fire.roll_ms` / `fire.roll_pm` (**guess**: each roll counts as 1 s of
+  lying), so three rolls put out a burning body.
+
+### 4.6 What a body can do while down
+
+| | down | rolling, crawling, rising | limp |
+|---|---|---|---|
+| swing | a light blow per hand, from the ground (below) | no | no |
+| heavy | no | no | no |
+| guard (F) | yes, what is held held across the body; no parry | no | no |
+| E (take from the floor in reach, pull, light) | yes, in reach of a hand | no | no |
+| E on levers, doors, the stand | no (**guess**: out of reach) | no | no |
+| wrap (O) | yes | no | no |
+| throw (Y) | no (**guess**) | no | no |
+
+- **The ground blow (guess).** A new swing variant `ground` per weapon
+  kind, as `crouch-plunge`, `rim-down` and `stomp` were made for the
+  finishing blow: a short arc of the hand, in the lying body's frame,
+  aimed by the look. Its speed and reach are less than a standing light
+  blow by the force model (the body has no legs and waist behind it). It
+  is judged by the server as any blow.
+- **The server knows the posture.** Today it stores only the clone's
+  stance. The player's page now sends the same `stance 1 …` line on each
+  change of state, and the server refuses a strike from limp, rolling,
+  crawling or rising, a heavy from down, a guard from anything but
+  standing to down, and E and throw lines as in the table. **(guess)** The
+  server trusts the page's posture as it trusts the pose it sends; the
+  caps still decide what the body can do.
+
+### 4.7 The clone, 1:1 (owner)
+
+- **The same states by the same code**: its caps, faints, knock-outs and
+  bad falls make it limp; it rises with a move it wants to make, by the
+  same time; it crawls and rolls by the same lines.
+- **It gets up** when its mind wants to go anywhere and it can rise.
+  `feet.js` (helpless, re-arm) and `cower.js` (cower, plead) run on a down
+  body as they run on a kneeling one now; when it cannot rise it crawls to
+  a weapon (re-arm) or away (flee).
+- **It rolls out of fire** (**owner**): `hazard.js` save step 3 becomes:
+  water within `clone.douse_mm`, else lie down and roll, else off the fire.
+  Lying in fire is worse than walking out of it when the fire is under
+  it: **(guess)** it walks off the burning block first, then lies and rolls.
+- **It lies down to duck**: not in its mind in this project (**guess**:
+  the mind has no reason for it yet; side list). Nor does it play dead.
+- **Against a lying player** who can now swing and guard from the
+  ground, `feet.js` `downed` keeps out of a ground blow's reach and the
+  finishing-blow aim uses the bone places (section 3.8). The comment "a
+  lying body swings nothing" becomes wrong and goes.
+- **Every clone change is proven with the duel simulator**, which gains
+  the states and their timers (rise, roll, crawl) as stand-ins.
+
+## 5. The two logs and the after-fight report
+
+### 5.1 Today
+
+- The page has no event log. The "one shared log" is the server's
+  `strikes` events (the last 256, `schema.rs`), which hold no parts or
+  tissues and are never sent.
+- The HUD's top left lists the clone's conditions (`Hud.conditions`:
+  "dead", "unconscious", eyes, a part disabled or damaged, a bone cracked
+  or broken). Some of that is inside the clone.
+- The death screen says how you died (`Mortal.cause`, `Mortal.screen`).
+- No list of a life's wounds exists. The `wounds` table holds the open
+  wounds only, merged within `MERGE_CELLS` and capped at 16; `by` and
+  `weapon` are not sent. `Suffocated` cannot tell drowning, smoke, lungs
+  and a cut cord apart.
+- What reaches the page per body: `struck`, `caps`, `wounds`, `breaks`,
+  `eyes`, `blood`, `pain`, `organs`, `death`, `holds`, `fire`, `water`,
+  and the noises (`noiseAt`: swing, blow, step, fall, drop, clash,
+  breath).
+
+### 5.2 What the server keeps: harms (new)
+
+- **A new table, `harms`**: one row per thing done to a body in a life,
+  appended in the same transaction that did it, never merged:
+  `(body, life, seq) → { at_ms, by, weapon, attack, variant, cause (blow,
+  fall, spikes, fire, water, smoke, blood, breath), part, what (cut,
+  crush, pierce, burn), reached (skin, fat, muscle, bone, artery, organ
+  bits), broke (bone segment and level), severed (the part freed, if any),
+  organ (which), stopped (caps bits lost by it) }`. All ints.
+- Written by `strike.rs` (blows, falls and spikes go through it), `fire.rs`
+  (a burn that chars a part, once per part per catching), `water.rs` and
+  `organs.rs` (breath lost under water or in smoke), `blood.rs` (a faint
+  from blood).
+- **A life** is from spawn, R, or a growth re-form to death. Kept while the
+  body or its corpse is kept; the player's last life and each corpse's
+  only.
+- **The death row gains `how`**: drowned, smoke, lungs, cord for
+  `Suffocated` (the row's cause stays as is).
+- **The `struck` reply gains the parts reached**: a tail ` w <part>…` of
+  the parts whose voxels the blow removed or crushed, first touched first.
+  This tells the logs where a blow landed, and fixes the "torso" report
+  for good.
+
+### 5.3 Your log: what you felt
+
+- Built on the page from your own body's frames: `struck` (with parts),
+  `wounds` (new or grown), `breaks`, `caps` (a hand, a leg, an eye
+  lost), `pain` (flinch, surge, crash), `organs` (retching, no breath),
+  `blood` (woozy, near a faint), `fire`, `water`, falls, and your own
+  gear's lines.
+- **In plain words, as sensation, no numbers.** Each line names the part
+  and what it felt like, by the size and kind of wound and what it
+  reached:
+  - "A cut across your left forearm." "It is bleeding hard." (an artery:
+    "Blood pumps from your left forearm.")
+  - "Something cracks in your right shin." "Your right hand won't close."
+  - "A blow to the head. The world rings." "Your breath is short."
+  - "You are burning." "Water in your throat." "You feel faint."
+  - Your own deeds: "You wrapped your left forearm." "You pulled the
+    arrow from your thigh."
+- Lines that say the same thing within a second are joined ("Two cuts to
+  your left forearm.").
+- Drawn at the bottom left, the newest at the bottom, the last six lines,
+  each fading after `log.fade_s` (**guess** 8 s).
+
+### 5.4 The clone's log: what could be seen
+
+- **Only from what shows**: the clone's drawn body and what you can see
+  and hear of it. Never its blood left, pain, organs, wind, broken bones
+  inside the flesh, or consciousness as such.
+- Seen events, each with its source:
+  - a blow landing and where (`struck` parts on its outer voxels): "Your
+    blade bites its right thigh."
+  - a part cut off (`pieces`): "Its left hand comes off."
+  - a wound that spurts or pours (the drops drawn): "Blood spurts from its
+    neck."
+  - a hand that drops what it held (`holds`): "It drops its sword."
+  - a limb that hangs wrong (a level 2 break draws the pendulum bones):
+    "Its arm hangs wrong."
+  - limping, kneeling, dragging (its posture); it goes limp: "It falls and
+    lies still." (not "it fainted"; dead or fainted look the same until it
+    moves)
+  - flinching, doubling over (retching), gasping (breath noises), screams
+  - burning, under water, swimming
+  - its gear: wrapping a wound, pulling an arrow, drawing, putting on a
+    piece.
+- **Only when you could see or hear it (guess).** Sight: your eyes work,
+  the clone is in your field of view (`senses.js`'s 100° each side, your
+  own here) and `Place.ray` finds nothing between. Hearing: by the noise's
+  reach, as the clone hears you. What you only heard is said as heard:
+  "You hear it cry out behind you."
+- The HUD's top-left list (`Hud.conditions`) goes; this log replaces it.
+  Drawn at the top left in the same way as yours.
+
+### 5.5 The after-fight report (owner: C)
+
+- **On any death**, either body's, the page asks for the `report` (new
+  frame: both bodies' harms for the life that just ended, and the death
+  row). The server sends it once.
+- **It covers both fighters**, in two columns, yours on the left:
+  - each harm in order, one line each: where, by what, what it did
+    ("A cut to the left forearm by the sword: through the muscle, opened
+    the artery; the hand stopped closing.")
+  - **what killed**, last, in the death screen's words, now telling
+    drowning from smoke ("Drowned.", "Choked on smoke.").
+- **Both columns say everything**: the fight is over, so the clone's
+  insides are told here (**guess**: the owner asked for "each wound, what
+  it did, and what killed" for both fighters; the logs keep the felt and
+  seen rule while fighting).
+- Words, no numbers, except a count of blows when they repeat
+  ("Three blows to the head by the mace.").
+- **It closes with a key or after a while**: TAB, Escape or any attack
+  closes it; it fades after `report.show_s` (**guess** 15 s). It does not
+  pause: the next clone comes in after `spawn.delay_ms` as now.
+- **It stays in TAB**: the last report is a page of the TAB screen,
+  "Last fight", until the next death replaces it.
+- The death screen ("YOU DIED / cause / press R") stays; the report sits
+  under it.
+
+## 6. Blood in the world
+
+### 6.1 Today
+
+- Drops are page-only particles (`blood.js`): up to 3000, 3 s life,
+  spat by class (drip, spurt, spray) from each wound's place.
+- Paint (`paint.js`) is levels 0 to 3, no drying:
+  - **the floor**: one 3200 × 3200 grid of 20 mm cells over the field,
+    keyed by (x, z) alone;
+  - **the field's four walls**: 300 cells up each;
+  - **body voxels**: a level plus a page-only wetness per voxel.
+- `arenaHit` paints the floor cell under any drop that hits a top face,
+  and sends a drop that hits the side or underside of a block to the
+  ground at its foot. The shader (`render.js` `paintAt`) draws the floor
+  texel on **every** upward face at that x, z. Both halves make the
+  gallery bug: blood on the ground under a deck shows on the deck, and
+  blood on the deck shows on the ground.
+- Bodies: `run` already moves wet paint to the voxel below in **world y**
+  on the posed body, so it works on a lying body; with nothing below, the
+  voxel dries.
+- Smears and prints (`smear`, `plant`, `print`) move paint on the floor
+  and walls only, in 2D. A sole loads from painted cells and prints for 6
+  steps.
+- The server stores `paint_body` (body, part, voxel → level) and
+  `paint_arena` ((surface, u, v) → level), raised only, capped at
+  `blood.max_cells`, sent once on connect.
+
+### 6.2 Paint on block faces
+
+- **A painted cell is keyed by its face**: (block number, face 0 to 5, u,
+  v), u and v in 20 mm cells from the face's low corner. Block numbers are
+  the place's own (ground columns first, then parts), already what the
+  server's `place_changes` key on. A fallen block's paint goes with it; a
+  block knocked out loses its paint.
+- **The ground floor texture goes.** The earth is ground columns (blocks),
+  so it is painted like every other top. The four field walls keep their
+  surfaces 1 to 4.
+- **Server:** `paint_arena` becomes `paint_place: Table<(u32, u8, i16, i16),
+  u8>` for faces, with the walls as before. The value is the level (2
+  bits). Same cap. The `paint` line's `a` entries for the floor become
+  `f <block> <face> <u> <v> <s>`.
+- **Drawing (guess):** a paint atlas, one R8 texture (4096 × 4096) of
+  tiles of 16 × 16 cells (0.32 m), allocated to a face the first time a
+  drop lands in that tile. A chunk whose face gains a tile is rebuilt once,
+  with the painted faces split into tile-sized quads carrying their tile's
+  place in the atlas; later paint in that tile is a `texSubImage` of the
+  cells, as today. 65,536 tiles, far past the cell cap.
+- **The fix:** each drop paints the face it hit, at its height. Nothing is
+  shared by a column.
+
+### 6.3 Running, pooling, dripping
+
+- **On a side face**: a wet cell past level 2 runs down the face (the
+  walls' `WALL_WALK` rule, now on every side face), one cell per
+  `blood.run_ms`. At the face's bottom edge it goes on to the top face
+  below it if one meets it there, else it **drips**: a drop leaves the
+  edge and falls (a real drop in `blood.js`, landing where it lands).
+- **On a top face**: a full cell passes its overflow to its lowest
+  neighbour cell (as the floor does now with `POOL_WALK`), across to the
+  next block's top at the same height. At an edge with a drop beyond it,
+  the overflow drips off. So blood pools on the floor, runs off a ledge,
+  and drips from the deck onto the ground below.
+- **On an underside**: a cell hangs, then drips after `blood.hang_ms`
+  (**guess** 1.5 s).
+- **On a body, standing, lying or limp**: `run` stays (world-down on the
+  posed body). New: a run that reaches a voxel with nothing below it
+  drips instead of drying, so a lying body bleeds into a pool under it. A
+  ragdoll at rest has its voxels' world places worked out once (section
+  3.7), so its runs cost no placing.
+- **Drops from a wound on a lying body** leave along the wound's outward
+  normal as now, and fall with gravity; the wound's own trickle runs
+  world-down over the body.
+
+### 6.4 Drying and darkening
+
+- **(guess)** Each cell's look has an age: wet (bright, runs, smears),
+  tacky after `blood.tacky_s` (**guess** 60 s: darker, still smears, no
+  longer runs), dry after `blood.dry_s` (**guess** 5 min: dark brown, no
+  longer smears or loads a sole). Ages live on the page, in a byte beside
+  the level.
+- The server stores only the level; paint loaded on connect is dry, as
+  today. **(guess)** No time is stored per cell: a reload ends the wet
+  phase, which is rare and harmless.
+
+### 6.5 Smears and tracks
+
+- `smear`, `plant` and `print` work on any face a contact is on: a foot on
+  a deck, a ragdoll bone on a stair, a crawling body on the floor. The
+  contact's face is the block under it (`Place.groundAt` gives the block
+  as well as the top).
+- **Only wet and tacky blood smears or loads a sole.** Dry blood stays.
+- **Dragged and limp bodies smear**: each ragdoll bone in contact and
+  moving lays a smear along its way and picks up paint onto its touching
+  voxels (raising their body paint). A crawling or rolling body does the
+  same with its touching hull. The clone's lying patch (`LYING_PATCH`) is
+  this rule now.
+- Tracks are sole prints, as today, on any top face.
+
+### 6.6 Blood in water
+
+- **The tint is a look (guess)**, kept by the page and not stored, as
+  wet paint is not. A reload clears it.
+- **A dye grid**: one cell per 0.5 m over every water cell of every basin,
+  holding an amount of blood. Drawn by `WATER_FS` mixing the water's
+  colour toward blood by the cell's amount over its depth (a small R8
+  texture over the field's water cells).
+- **What adds dye:**
+  - a drop that lands in water adds its blood to its cell instead of
+    painting;
+  - a wound under the water's level adds its drain (the `wounds` frame's
+    `drain`) to its cell at that rate, instead of spitting drops;
+  - blood washed off a body or a block adds what it took (6.7).
+- **Running water carries it**: each frame the dye moves along the flow
+  boxes' direction at their speed (a simple upwind step), spreads a little,
+  and leaves by the culvert. Still basins (no flow box: the cistern, the
+  ditch) only spread it slowly. All of it fades over `water.clear_s`
+  (**guess** 3 min in still water; in the stream it is carried out long
+  before).
+- About 2,000 water cells at 0.5 m: a cheap step.
+
+### 6.7 Water washes blood off
+
+- **Bodies:** a body voxel under a basin's level loses one paint level
+  every `blood.wash_ms` (**guess** 2 s; half that in a flow box), and its
+  part's paint goes into the dye. A ragdoll in water washes the same way.
+  This is the place where `fire::douse` already washes oil off.
+- **Blocks:** a painted face below a basin's level (the level rises over
+  it when the sluice floods the undercroft, or it lies in the stream bed)
+  washes the same way.
+- **Server:** paint is raised only today (`paint::apply`). A new entry
+  kind lowers it: `w b <body> <part> <x> <y> <z> <s>` and `w f <block>
+  <face> <u> <v> <s>`. The server takes a lowering only where water is:
+  the voxel's or face's place below `level_now` of a basin. Smears stay
+  page-only, as today.
+- **Rain** is not built (side list, with weather).
+
+## 7. TAB: the paper doll
+
+### 7.1 Today
+
+- TAB is not bound. The HUD is a 2D `overlay` canvas over the world
+  (`pointer-events:none`). The tuning panel (`` ` ``) and the chooser are
+  DOM overlays; the chooser draws bodies from their voxels into canvases,
+  is clickable, releases pointer lock and holds play.
+- Equipment lines today, with time:
+
+  | Action | Line | Time | Who chooses |
+  |---|---|---|---|
+  | wrap a wound | `wrap 1`, `wrap-done 1`, `wrap-stop 1` | 2.5 s with two hands, 4 s with one | the server: the worst reachable wound |
+  | pull an arrow | `pull 1`, `pull-done 1 <x> <z>`, `pull-stop 1` | 1.5 s | the server: `next_pull` by rank |
+  | stow, draw | `stow 1 <h>`, `draw 1 <h>` | 0.5 s busy | one sheath place (and the bow's back) |
+  | two hands | `grip 1 <n>` | | |
+  | put down | `put 1 <h> feet` | at once | |
+  | take | `swap 1 floor <id> [hand]` | | |
+  | armour | `don 1 <suit> <piece>` | 0.5 s hold at the stand | toggles at your own stand only |
+
+### 7.2 The screen
+
+- **TAB opens and closes it.** The game keeps running (**owner**): the
+  clone fights on, wounds bleed, fire burns. Pointer lock is released;
+  look stops; the mouse works the screen.
+- **(guess)** The keys still move you (WASD, run, dash, crouch, guard),
+  so you can back off while you look. Attacks are off while it is open
+  (the mouse is the screen's, and Z and G with it), and E, O and Y are
+  off: the screen's own actions do those.
+- **A DOM overlay** like the chooser, drawn on its precedent: no library.
+- **Layout (guess):**
+  - **Middle: the doll.** Your body drawn from its own voxels (front and
+    back, turnable by dragging), as you are now: cut parts gone, armour
+    on, held things in the hands. On it, as felt, no bars and no numbers:
+    - **where it hurts**: parts with wounds or breaks glow warm, by how
+      bad the wound is in words on hover ("deep cut", "crushed");
+    - **what bleeds**: each open wound is a mark at its place; one that
+      pumps (artery) pulses; a wrapped wound shows its bands;
+    - **what won't work**: a part whose bit is off in `caps`' part bits is
+      greyed, with its words ("won't close", "won't bear weight",
+      "blind");
+    - **lodged arrows and thrown things**: drawn where they are;
+    - **burning, soaked, oiled**: as words on the part.
+  - **Left: you, in words**: your build in words, not figures ("lean,
+    strong, long-winded": frame, muscle, fat, endurance, speed from the
+    `figures` frame), and the state of the whole ("short of breath",
+    "faint", "in a fury" for a surge). **(guess)** The debug figures line
+    at the bottom edge stays until the arena's debugging aids go.
+  - **Right: what you hold, wear and carry**: left hand, right hand, the
+    sheath (and the bow on the back), the belt (its rolls), the quiver (its
+    count), and each worn armour piece by place.
+  - **Tabs along the top**: "Body" (the above) and "Last fight" (the
+    report, section 5.5).
+
+### 7.3 The mouse actions
+
+Each action sends the same line the key sends, takes the same time, and is
+refused by the same rules (**owner**). A refusal is said in the felt words
+("Your right hand won't close.").
+
+- **Bandage a chosen wound:** hold the mouse on a wound's mark. Sends
+  `wrap 1 <seq>` (new optional word: the wound's seq). The server checks
+  it as it checks its own pick: open, not the heart, not plugged, needs a
+  roll, and reached by a grasping hand not on that wound's own arm
+  (`bandage::reaches`). Letting go before the time sends `wrap-stop 1`.
+  The clone's `wrap 2` is unchanged (it lets the server choose).
+- **Pull a chosen arrow:** hold the mouse on the arrow. Sends `pull 1
+  <arrow>` (new optional word). Same checks as `next_pull`'s choice (a
+  free grasping hand), same 1.5 s.
+- **Weapons between hand and sheath:** drag a held weapon onto the sheath
+  (`stow 1 <h>`), the sheathed one onto a hand (`draw 1 <h>`); drag a
+  weapon onto both hands (`grip 1 <n>`). The 0.5 s move as in the world.
+  **(guess)** The "belt" holds rolls; there is no weapon place on the belt
+  yet, so a weapon cannot be put on it (a hip loop is in the side list).
+  Rolls can be taken from the belt into a hand and back (new: `unbelt 1
+  <slot> <h>`, `belt 1 <h>`; **guess** 0.5 s each).
+- **Drop:** drag a held thing off the doll: `put 1 <h> feet`. A sheathed
+  thing is drawn and then put (two lines, the two times).
+- **Take armour off (new):** drag a worn piece off the doll. New line
+  `strip <body> <suit> <piece>`: the piece comes off and lies at your feet
+  as a loose item. Time `armour.strap_ms` per piece (**guess** 2 s, pairs
+  together; × 1.6 with one grasping hand, as a one-handed wrap; refused
+  with none). A blow stops it, as it stops a wrap.
+- **Put armour on (new):** drag a loose piece lying in reach (shown under
+  the doll as "at your feet") onto the doll: `wear <body> <item>`, the same
+  time. At your own stand, `don` stays as it is.
+- **Loose armour pieces** are new items: a `Kind::Item` piece carrying the
+  armour piece's voxels, picked up by either body (`wear`) and taken off
+  by either (`strip`). This is the "pieces lying on the floor, picked up by
+  either body; time to strap a piece on" leftover of the armour stand.
+- **(guess) The clone gets `strip` and `wear` too**, 1:1, and uses `strip`
+  in one place this project: sinking in water, after it has put down what
+  it holds, it sheds its heaviest pieces (`hazard.js` save step 2). In
+  plate in the cistern it can now come up.
+
+### 7.4 What the server adds for TAB
+
+- `wrap <body> [<seq>]`, `pull <body> [<arrow>]`: optional words.
+- `strip`, `wear`, `belt`, `unbelt`: new lines, each its own transaction,
+  sharing `swap_rate` (4/s) as the other gear lines do, with a `busy`
+  until time like `stow`.
+- Loose armour pieces in `pieces` and `items`.
+
+## 8. Constraints
+
+- **One rule for both bodies**: the clone goes limp, rises, rolls, crawls,
+  strips and wraps by the player's code and lines. Every new capability is
+  the clone's too, proven in the duel simulator.
+- **No health bars**, no numbers or bars for the body anywhere, the TAB
+  screen and the report included.
+- **No swing pin moves on flat ground for standing fighters.** The new
+  `ground` swing variants are new rows; `swing-keys.mjs check` stays
+  byte-identical for every existing swing. No pinned fixture is
+  re-recorded without the owner's word; the duel simulator's `downed` and
+  arena rows may move (a lying body now swings back) and are reported.
+- **The server is the authority** for damage, landings, rests, wrap,
+  pull, strip and wear, and for paint and its washing. One transaction
+  per strike or line. **No floats stored**: ragdoll poses are pose ints,
+  paint is levels, harms are ints.
+- **Format bump**: `FORMAT_VERSION` 70 → 71 (pieces' rest poses, paint by
+  face, harms, the new `down` kind, loose armour) moves the stored arena
+  aside; `SCHEMA_VERSION` 18 → 19.
+- **Keys**: TAB is taken. Crouch plus dash lies down (a guess). Free after
+  this project: I, U and the digits.
+- **New numbers are tuning knobs** (`rag.*`, `down.*`, `rise.*`, `roll.*`,
+  `crawl.*`, `blood.*`, `water.clear_s`, `log.*`, `report.*`,
+  `armour.strap_ms`) or data rows (the ground swing variants).
+- **60 fps** on the grown place with six ragdolls moving, the paint atlas
+  and the dye drawn, measured in a visible window.
+- New client files (`ragdoll.js`, `down.js`, `readout.js`, `doll.js`, a
+  guess at names) are added to `game/src/page.rs` `FILES`. `main.js` is
+  loaded by no test: after changing it, the client suite and a page load.
+
+## 9. Done means
+
+On the try-out copy the owner:
+
+- kills the clone on the tower stair and watches the body tumble down it,
+  fold over the steps and come to rest; kicks it into the stream and sees
+  it carried off, the water reddening downstream of it;
+- cuts off the clone's forearm and sees it flop at the wrist as it lands;
+  knocks it onto the spikes with a mace blow;
+- faints from a blow to the head, wakes, and gets up with W, slowly;
+- is knocked off the gallery, lands badly, lies there, and crawls out of
+  the clone's way with one leg gone;
+- catches fire, lies down with crouch and dash, rolls three times and is
+  out; sees the clone, burning on dry ground, do the same;
+- sees blood run down a column, pool on the deck, drip off its edge onto
+  the floor below, and not show on the deck from below; walks through it
+  and leaves tracks that stop once it is dry;
+- reads their own log ("Blood pumps from your left forearm.") and the
+  clone's ("It drops its sword."), never seeing the clone's insides
+  before it dies;
+- after a death, reads both fighters' wounds and what killed, and finds
+  it again under TAB;
+- opens TAB mid-fight, sees where it hurts, clicks the bleeding forearm to
+  wrap it, pulls the arrow from the thigh rather than the shoulder, takes
+  off a plate piece and drops the mace, while the clone comes on.
+
+## 10. Build
+
+On its own branch, `bodies`, built in one go and given to the owner as a
+whole at the end (**owner: C**). Each slice is committed and tested in
+order, so a problem is found where it starts:
+
+1. **Ragdolls, dead and living**: the jointed solver; corpses and parts;
+   the rest line with poses; landings for pieces; pushes and blows; the
+   living limp on faint, knock-out, death and a bad fall (with today's
+   rise in its place until slice 2); the lying aim and the `struck` parts;
+   the format bump.
+2. **Getting up, lying down, rolling and crawling**: the states, the
+   player's stance line, what the server refuses by posture, the ground
+   blows, fire's roll; the clone's rise, crawl and roll, and the sim's
+   timers.
+3. **Blood in the world**: paint by face and the atlas, runs, pools, drips,
+   drying, smears and tracks on any face, the dye, washing.
+4. **The two logs and the after-fight report**: harms, the death's `how`,
+   the felt and seen logs, the report.
+5. **The TAB paper doll**: the screen, the doll, the mouse actions, the new
+   lines (`wrap`/`pull` choices, `strip`, `wear`, `belt`, `unbelt`), loose
+   armour; the clone's shedding in water.
+
+## 11. Side list (set aside here)
+
+- **Rain**, with weather: rain should wash blood off bodies and the place.
+- **Carrying and dragging a body by hand** (a corpse, a fainted fighter);
+  carrying a severed part as an item or weapon.
+- Ragdolls colliding with each other and with loose items; corpses piling.
+- Knock-downs on flat ground from a blow's push, a slip on ice, a shove.
+- The clone lying down to duck, or playing dead; the clone seeing through
+  a played-dead player (it treats a lying player as down, by its caps).
+- A weapon place on the belt (a hip loop) and a quiver as its own item to
+  wear (the throwing leftover).
+- Blood tint stored on the server; dried blood that flakes; blood on
+  weapons stored (it is page-only now); blood on items lying in water.
+- Smell, flies, and a corpse that changes over time.
+- A blood faint that wakes (with healing over time, which was set aside).
+- A full inventory and containers beyond the TAB's hands, sheath, belt,
+  quiver and armour.
+- TAB for the clone's body (an inspect of the dead), beyond the report.
+
+## 12. Open questions for the owner
+
+1. The lie-down key: crouch held plus dash (your guess), and crouch held
+   plus a move key to crawl so that a bare move key rises. Keep these?
+2. With TAB open, should you still move with the keys (this design), or
+   stand still?
+3. Your stats in TAB: in words ("lean, strong"), as this design has it, or
+   the figures?
+4. The after-fight report tells the clone's insides too (the fight is
+   over). Right, or should its column also keep to what was seen?
+5. Waking: a breath faint and a knock-out wake; a blood faint still does
+   not. Right?
