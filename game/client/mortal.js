@@ -118,17 +118,23 @@ window.Mortal = (() => {
   }
 
   // How a death is worded, from a decoded `death` entry (null: "").
-  function cause(death) {
+  // (creatures 5, design 11.3) `killer` (optional): who struck it in words
+  // (Creature.who: "orc", "woman", "skeleton"): the weapon is then theirs,
+  // "Decapitated by the orc's axe"; not told, "a" weapon, as before.
+  function cause(death, killer = null) {
     if (!death) return "";
     const id = typeof death.weapon === "string" ? death.weapon : "";
-    const w = id === "" ? "weapon" : Object.hasOwn(NAMES, id) ? NAMES[id] : id;
+    const name = id === "" ? "weapon" : Object.hasOwn(NAMES, id) ? NAMES[id] : id;
+    // ("a sword", or "the orc's sword": the article goes with the name)
+    const w = killer ? `${killer}'s ${name}` : name;
+    const a = killer ? "the" : "a";
     const piercing = death.contact === "piercing", edged = death.contact === "edged", blunt = death.contact === "blunt";
-    if (death.cause === "head") return `Decapitated by a ${w}`;
+    if (death.cause === "head") return `Decapitated by ${a} ${w}`;
     if (death.cause === "brain") {
-      if (piercing && death.eye) return `${w[0].toUpperCase()}${w.slice(1)} thrust through the eye`;
-      if (piercing) return `Brain pierced by a ${w}`;
-      if (edged) return `Brain cut by a ${w}`;
-      if (blunt) return `Skull crushed by a ${w}`;
+      if (piercing && death.eye) return killer ? `The ${w} thrust through the eye` : `${w[0].toUpperCase()}${w.slice(1)} thrust through the eye`;
+      if (piercing) return `Brain pierced by ${a} ${w}`;
+      if (edged) return `Brain cut by ${a} ${w}`;
+      if (blunt) return `Skull crushed by ${a} ${w}`;
     }
     // (blood, slice 1) the blood ran out: the worst wound, its part and
     // its weapon; cut in half in a strike
@@ -136,9 +142,9 @@ window.Mortal = (() => {
       const place = PLACES[death.part];
       if (death.weapon === "-" || !id) return place ? `Bled out from a wound to the ${place}` : "Bled out";
       const what = death.inner ? "blow" : "wound";
-      return place ? `Bled out from a ${w} ${what} to the ${place}` : `Bled out from a ${w} ${what}`;
+      return place ? `Bled out from ${a} ${w} ${what} to the ${place}` : `Bled out from ${a} ${w} ${what}`;
     }
-    if (death.cause === "halved") return `Cut in half by a ${w}`;
+    if (death.cause === "halved") return `Cut in half by ${a} ${w}`;
     if (death.cause === "suffocated") {
       // (bodies, slice 4: how, when the server says)
       if (death.how === "drowned") return "Drowned";
@@ -148,16 +154,16 @@ window.Mortal = (() => {
       return "Suffocated";
     }
     if (death.cause === "heart") {
-      if (piercing) return `Heart pierced by a ${w}`;
-      if (edged) return `Heart cut by a ${w}`;
-      if (blunt) return `Chest crushed by a ${w}`;
+      if (piercing) return `Heart pierced by ${a} ${w}`;
+      if (edged) return `Heart cut by ${a} ${w}`;
+      if (blunt) return `Chest crushed by ${a} ${w}`;
     }
-    return `Killed by a ${w}`;
+    return `Killed by ${a} ${w}`;
   }
 
   // What the HUD draws over the view; null when alive.
-  function screen(st, death) {
-    if (st === "dead") return { title: "YOU DIED", sub: cause(death), hint: "press R", dim: 0.55, murk: false };
+  function screen(st, death, killer = null) {
+    if (st === "dead") return { title: "YOU DIED", sub: cause(death, killer), hint: "press R", dim: 0.55, murk: false };
     if (st === "unconscious") return { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true };
     return null;
   }
