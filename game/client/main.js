@@ -7258,7 +7258,7 @@
         const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
-          eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow; // (going down from a crouch: from the crouched eye)
+          eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerPose.crouch; // (going down from a crouch: from the crouched eye)
           const stand = firstEye(eye, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
@@ -7269,7 +7269,7 @@
       } else if (!input.third) {
         // (crouched or dashing, the eye as far down as the body; breathing
         // hard, it sinks a little breathing out: Motion.eyeBreath)
-        eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
+        eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerPose.crouch; // (fix-ups 4.5: the body's drop as posed, sunk into a finishing blow or risen into a stomp: Crouch.posed)
         eye = firstEye(eye, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)
