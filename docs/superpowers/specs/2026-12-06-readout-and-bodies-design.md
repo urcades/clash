@@ -907,3 +907,109 @@ order, so a problem is found where it starts:
    over). Right, or should its column also keep to what was seen?
 5. Waking: a breath faint and a knock-out wake; a blood faint still does
    not. Right?
+
+## What was built: slice 1 (ragdolls)
+
+Where this differs from the sections above, this wins.
+
+### What was built
+
+- **`ragdoll.js`** (new, in `page.rs` FILES): one rigid body per rig bone
+  that has voxels, held at the rig's joints inside the rig's limits; a
+  position solver at `rag.step_hz` with `rag.iterations` passes; contact
+  points are each bone's corners along the 14 cube directions, pushed out
+  of the place by a new `Place.penAmong` (the blocks near the body found
+  once a frame); field walls; water floats each bone by its density and
+  carries it with the flow; friction; sleep when still. It reads back as
+  the 42 pose ints (a whole body) or as a piece's `at` and frozen ints
+  (below the root bone moved, above it as frozen), and the page draws from
+  those ints, so what is drawn is what the server judges.
+- **Corpses and parts**: `pieces.js` makes a ragdoll for any piece of more
+  than one bone (one bone stays the rigid piece of today; items stay
+  rigid). A loaded piece starts asleep; a fresh one starts with the
+  piece's speed. At rest it sends `rest <id> <at 7> 42 <pose ints>`; the
+  server clamps the pose (`Pose::clamped`), refuses one out of range,
+  refuses poses for items, and stores it in `frozen`.
+- **Strikes on a ragdoll** go by its pose now: a new target tag `F`
+  (`at 7` + 42 ints) after `R`. `Placement::Folded`.
+- **Landings for pieces**: `fall <id> <top> <feet> <42 pose> <at 7>`;
+  the server judges a piece by its place and pose, as a strike would.
+  At most one per `rag.land_ms`.
+- **Blows and pushes**: each `struck`/`lived` reply's momentum left, ×
+  `rag.blow_share`, pushes the struck bone (ragdolls) or the piece (rigid
+  pieces too). Both living bodies push ragdolls they overlap at
+  `rag.push_share` of their speed, and are slowed by 80 / (80 + kg
+  pushed).
+- **The living go limp** on a faint, a knock-out, death, and a bad fall
+  (a landing on no feet, or a drop past `fall.give_mm`; limp for
+  `down.fall_ms`). While limp, the body is the ragdoll; its pose ints and
+  root are what is drawn and sent, and a hard meeting sends today's
+  living `fall` line. When it ends, today's rise takes over from the lying
+  pose (`Motion.settle`). A dying clone's corpse is laid from its last
+  ragdoll pose (the respawn line already sends the drawn pose).
+- **Knock-outs and waking** (server): a blunt blow that crushes or dents
+  head bone, with brain counted × `down.ko_brain`, past `down.ko`
+  voxels, knocks out for `down.ko_ms`, up to `down.ko_most_ms` at twice
+  the line. A new `wakes` table holds when a downed body wakes; `pulse`
+  wakes it (a knock-out on time; a breath faint `down.wake_ms` after it
+  breathes again; a blood faint never).
+- **`struck` names the parts reached**: ` w <n> <body> <part>…` at the
+  end of `struck` and `lived`, the parts a blow removed, crushed or dented
+  first, else the parts it bruised, first touched first. `net.js` decodes
+  it as `reached`.
+- **The lying aim**: the clone's finishing blows on a lying body aim at
+  the chest's and hips' own bones where they lie, and the neck half way
+  from the old spot toward the neck bone (the neck alone is thin: the
+  blows missed it by a centimetre). `lying-body.mjs` and `bout.js` carry
+  the parts (`parts`).
+- Format 71, schema 19.
+
+### Knobs (15 new; 386 in all)
+
+`rag.blow_speed` 3 m/s, `rag.land_ms` 300, `rag.push_share` 0.5,
+`rag.blow_share` 1.0, `rag.awake_max` 6, `rag.joint_damp` 6,
+`rag.iterations` 6, `rag.step_hz` 120, `rag.water_drag` 2,
+`down.fall_ms` 600, `down.ko` 10 voxels, `down.ko_brain` 5,
+`down.ko_ms` 3000, `down.ko_most_ms` 12000, `down.wake_ms` 4000.
+
+### Calls made in the build
+
+- The knock-out's proxy: crushed or dented skull bone plus 5 × brain,
+  under blunt contact only. A knock-out is a faint row with a wake time,
+  not a new kind of down.
+- A breath faint's wake is scheduled in `pulse` once breath is back.
+- `reached` falls back to bruised parts when nothing was removed,
+  crushed or dented; parts go as body/part pairs. `Struck`'s Debug leaves
+  `reached` out, so the pinned fingerprints do not move.
+- A ragdoll's fall `top` is its lowest point plus how far its mass centre
+  dropped. The fall line rate is unchanged.
+- Rigid pieces take blow impulses too (the same rule).
+- A walker is slowed by 80 / (80 + kg pushed) (80 kg a walker).
+- Yaw snaps to the lying body's at the rise.
+- Ragdolls do not meet each other or items (as the design guessed).
+- Joints in a piece are the rig's joints between bones it holds; a bone
+  with no parent in the piece is welded to its nearest ancestor that is.
+  The "structural voxels across the joint" test of 3.3 is not made.
+
+### Not done in slice 1
+
+- Broken bones as loose hinges in a ragdoll (3.3): breaks are drawn as
+  before, not simulated.
+- Fire on a corpse (3.5), blood from ragdolls (slice 3).
+- `rag.awake_max` puts the oldest moving pieces to sleep; the limp living
+  are not counted in it.
+- The 6-on-the-stair measure was made in node, not in the page with
+  fire and water drawn.
+
+### Seams left for slices 2 to 5
+
+- Slice 2: `limpFrame` in `main.js` is the one place a limp body ends; the
+  rise is `Motion.settle(s, CRUMPLED, …)` there, to be replaced by the
+  get-up. `wakes` and `blood::wake` already end a down; the stance line
+  and refusals by posture hang on the same rows.
+- Slice 3: `Ragdoll.bones(rd)` gives each bone's world frame a frame;
+  a sleeping ragdoll's voxels can be placed once for runs and pools.
+- Slice 4: `reached` and the knock-out are where harms and the death's
+  `how` begin.
+- Slice 5: pieces carry their pose; armour shed from a body would use the
+  same rest line.
