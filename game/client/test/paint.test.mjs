@@ -6,6 +6,10 @@ load(["voxels.js", "paint.js", "sight.js", "noise.js", "render.js"]);
 const { Paint, Voxels, Render } = window;
 
 const floor = (u, v) => ({ kind: "floor", surface: 0, u, v });
+// (bodies, slice 3: blood kept by face) the face cell a world floor cell
+// (u, v) stands for: the top under it, as sent ({ kind, block, face, u, v })
+const topOf = (s, u, v) => ({ kind: "face", ...Paint.faceOf(Paint.topCell(s, (u + 0.5) * 0.02, (v + 0.5) * 0.02)) });
+const sameCell = (e, c) => e.kind === "face" && e.block === c.block && e.face === c.face && e.u === c.u && e.v === c.v;
 const body = (b, part, x, y, z) => ({ kind: "body", body: b, part, x, y, z });
 
 // Steps `state` for `seconds` at 60 fps; returns every batch handed out.
@@ -28,13 +32,15 @@ test("a_landing_paints_its_cell", () => {
   assert.equal(Paint.arenaLevel(s, 1, -10, 50), 0);
   Paint.land(s, body(2, 1, 0, 3, -2));
   assert.equal(Paint.bodyLevel(s, 2, Paint.key(1, 0, 3, -2)), 1);
-  // the texels say so too
+  // the texels say so too: the top's tile, with its place in the atlas
   const t = Paint.takeTexels(s);
-  assert.ok(t.floor.includes((-4 + Paint.CELLS) * Paint.SIDE + 3 + Paint.CELLS));
+  assert.equal(t.tiles.length, 1);
+  assert.ok(t.tiles[0].slot > 0 && t.tiles[0].cells.some((b) => (b & 3) === 1));
   // outside the arena: nothing
   Paint.land(s, floor(Paint.CELLS, 0));
   Paint.land(s, { kind: "wall", surface: 1, u: 0, v: Paint.WALL_UP });
-  assert.equal(Paint.takeTexels(s).floor.length, 0);
+  const after = Paint.takeTexels(s);
+  assert.equal(after.tiles.length + after.walls.length, 0);
 });
 
 test("more_blood_raises_the_level_to_three_and_no_further", () => {
@@ -136,8 +142,8 @@ test("batches_are_at_most_256_and_ten_a_second", () => {
   const all = batches.concat(rest);
   assert.equal(all.reduce((a, b) => a + b.arena.length, 0), 3000);
   assert.equal(all.reduce((a, b) => a + b.body.length, 0), 300);
-  const l = Paint.line({ body: [{ body: 2, part: 3, x: -1, y: 2, z: 0, s: 2 }], arena: [{ surface: 0, u: -5, v: 7, s: 1 }] });
-  assert.equal(l, "paint 2 b 2 3 -1 2 0 2 a 0 -5 7 1");
+  const l = Paint.line({ body: [{ body: 2, part: 3, x: -1, y: 2, z: 0, s: 2 }], arena: [{ kind: "face", block: 40, face: 2, u: 5, v: 7, s: 1 }, { kind: "wall", surface: 3, u: -5, v: 7, s: 1 }] });
+  assert.equal(l, "paint 3 b 2 3 -1 2 0 2 f 40 2 5 7 1 a 3 -5 7 1");
   assert.equal(Paint.line({ body: [], arena: [] }), null);
 });
 
@@ -156,7 +162,7 @@ test("load_then_clear", () => {
   assert.equal(Paint.arenaLevel(s, 0, 9, 9), 1);
   assert.equal(Paint.bodyLevel(s, Paint.BLADE, Paint.key(0, 0, 5, 0)), 3, "a reload of paint keeps the blade's");
   const sent = run(s, 1).flatMap((b) => [...b.body, ...b.arena]);
-  assert.deepEqual(sent, [{ surface: 0, u: 9, v: 9, s: 1 }], "loaded paint is not sent back; what waited is");
+  assert.deepEqual(sent, [{ ...topOf(s, 9, 9), s: 1 }], "loaded paint is not sent back; what waited is");
   assert.ok(Paint.takeTexels(s).full);
   Paint.takeTints(s);
   Paint.clear(s);
@@ -292,7 +298,9 @@ test("nothing_is_taken_while_it_cannot_be_sent", () => {
   const all = [];
   for (let i = 0; i < 200; i++) { const x = Paint.step(big, 0.1, new Map()); all.push(...x.arena); }
   assert.equal(all.length, 4096);
-  assert.ok(!all.some((e) => e.v === 0 && e.u < -500 + 904), "the oldest went");
+  const oldest = [];
+  for (let u = 0; u < 904; u++) oldest.push(topOf(big, u - 500, 0));
+  assert.ok(!all.some((e) => oldest.some((c) => sameCell(e, c))), "the oldest went");
 });
 
 test("a_waiting_spot_follows_its_voxel_to_a_piece", () => {
@@ -341,10 +349,10 @@ test("a_raised_spot_is_the_newest_in_the_queue", () => {
   const all = [];
   for (let i = 0; i < 200; i++) all.push(...Paint.step(s, 0.1, new Map()).arena);
   assert.equal(all.length, 4096);
-  const first = all.find((e) => e.u === 0 && e.v === 0);
+  const first = all.find((e) => sameCell(e, topOf(s, 0, 0)));
   assert.ok(first && first.s === 3, "the raised spot is still waiting, at its new level (a wet cell goes to solid)");
-  assert.ok(!all.some((e) => e.u === -499 && e.v === 1), "the second spot, now the oldest, went");
-  assert.ok(all.some((e) => e.u === -498 && e.v === 1), "and only it");
+  assert.ok(!all.some((e) => sameCell(e, topOf(s, -499, 1))), "the second spot, now the oldest, went");
+  assert.ok(all.some((e) => sameCell(e, topOf(s, -498, 1))), "and only it");
 });
 
 test("a_body_made_anew_in_play_loses_its_unsent_spots_and_a_reconnect_keeps_them", () => {
@@ -442,11 +450,13 @@ function total(s, surface, u0, u1, v0, v1) {
   for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) t += Paint.arenaLevel(s, surface, u, v);
   return t;
 }
-// Sets cells of a box to `level` (as loaded paint: dry, not sent).
-function fill(s, surface, u0, u1, v0, v1, level) {
+// Sets cells of a box to `level` (as loaded paint, not sent; wet, as
+// fresh blood: only wet and tacky paint smears, bodies slice 3; `look` 2
+// for dry).
+function fill(s, surface, u0, u1, v0, v1, level, look = 0) {
   const entries = [];
   for (let u = u0; u <= u1; u++) for (let v = v0; v <= v1; v++) entries.push({ kind: surface ? "wall" : "floor", surface, u, v, s: level });
-  Paint.load(s, entries);
+  Paint.load(s, entries, { look });
 }
 // A box of cells as flat u, v pairs.
 function box(u0, u1, v0, v1) {
@@ -548,7 +558,7 @@ test("clean_floor_is_left_alone", () => {
   Paint.takeTexels(s);
   const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
   assert.deepEqual([r.changed, r.painted], [0, 0]);
-  assert.equal(Paint.takeTexels(s).floor.length, 0);
+  assert.equal(Paint.takeTexels(s).tiles.length, 0);
   assert.equal(run(s, 0.5).length, 0); // nothing to send
   // and a planted foot with a clean sole prints nothing
   const sole = Paint.sole();
@@ -561,12 +571,12 @@ test("smeared_cells_are_drawn_and_sent_as_landings_are", () => {
   fill(s, 0, 0, 4, 0, 11, 3);
   Paint.takeTexels(s);
   const r = Paint.smearFloor(s, box(0, 4, 0, 11), [0, 1]);
-  assert.equal(Paint.takeTexels(s).floor.length, r.changed);
+  assert.ok(Paint.takeTexels(s).tiles.length > 0);
   const sent = run(s, 1).flatMap((b) => b.arena);
   assert.equal(sent.length, r.changed);
-  assert.equal(sent.find((e) => e.u === 2 && e.v === 12).s, 3);
-  assert.equal(sent.find((e) => e.u === 2 && e.v === 11).s, 2);
-  assert.ok(Paint.line({ body: [], arena: sent }).startsWith(`paint ${sent.length} a 0 `));
+  assert.equal(sent.find((e) => sameCell(e, topOf(s, 2, 12))).s, 3);
+  assert.equal(sent.find((e) => sameCell(e, topOf(s, 2, 11))).s, 2);
+  assert.ok(Paint.line({ body: [], arena: sent }).startsWith(`paint ${sent.length} f `));
 });
 
 test("a_smear_changes_a_bounded_number_of_cells", () => {
@@ -629,7 +639,7 @@ test("smears_and_prints_are_the_same_under_a_seed", () => {
     const sole = Paint.sole();
     Paint.plant(s, sole, box(0, 4, 0, 11), [0.6, 0.8]);
     for (let k = 1; k <= 6; k++) Paint.plant(s, sole, Paint.rect(0.05, 0.3 * k, 0.6, 0.8, 0.1, 0.24), [0.6, 0.8]);
-    return Array.from(s.floor);
+    return Array.from(s.tiles.values()).flatMap((t) => [t.key, ...t.cells]);
   };
   assert.deepEqual(go(9), go(9));
   assert.notDeepEqual(go(9), go(10)); // (the partial prints are picked by the seed)

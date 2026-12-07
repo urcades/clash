@@ -555,7 +555,10 @@
   // the water a ragdoll's bone is in at (x, z): { level, flow } or null
   const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
-  Place.listen((b) => { water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); });
+  // (the readout and bodies, slice 3) the blood in the water (Dye), made with it
+  let dye = null;
+  const dyeKnobs = { ...Dye.DEFAULTS };
+  Place.listen((b) => { water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); dye = Dye.make(b, water); });
   function wetAt(p, how) {
     if (!water) return Water.DRY;
     const b = Place.current();
@@ -578,8 +581,12 @@
     if (!water) return null;
     const s = Water.surfaces(water, now, waterKnobs, waterVerts);
     waterVerts = s.data;
-    return { data: s.data, count: s.count, time: now / 1000, under: eye && Water.under(water, eye, now, waterKnobs) ? UNDER_TINT : null };
+    // (slice 3) the blood in it drawn, and the eye under it sees it reddened
+    const under = eye && Water.under(water, eye, now, waterKnobs), red = under && dye ? Dye.at(dye, eye[0], eye[2]) : 0;
+    const tint = !under ? null : red > 0 ? UNDER_TINT.map((c, i) => (i < 3 ? c + (UNDER_BLOOD[i] - c) * red : Math.min(0.8, c + 0.2 * red))) : UNDER_TINT;
+    return { data: s.data, count: s.count, time: now / 1000, under: tint, dye: dye ? Dye.texture(dye) : null };
   }
+  const UNDER_BLOOD = [0.3, 0.03, 0.035];
   // `wet` lines: while a body is in water or stands on ice, a few a second
   // (WET_MS), where its feet are and whether its head is under with no
   // wind left (or locked): the server drowns it by its levels and weighs
@@ -2397,6 +2404,7 @@
     if (!b || Place.current() !== b) return;
     const changes = Place.apply(b, list || []);
     if (!changes.length) return;
+    Paint.placeChanged(paint, changes); // (bodies, slice 3: a block gone takes its paint)
     if (animate) {
       const byDrop = new Map();
       for (const c of changes) {
@@ -2944,7 +2952,7 @@
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
-        else if (key.startsWith("water.")) Water.knob(waterKnobs, key, value); // (hazards, slice 2)
+        else if (key.startsWith("water.")) { if (!Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
@@ -4035,15 +4043,28 @@
   // bleed new ones; the landings are painted, paint runs, and the next
   // batch of new paint goes to the server.
   const bloodGrids = new Map(); // body id → its drop grid while it lies unmoved (Blood.hitter)
+  // (the readout and bodies, slice 3) the water's level at (x, z) for the
+  // drops (m, or null), and how wet a point is for washing (0 dry, 1 still
+  // water, 2 running)
+  const waterLevelAt = (x, z) => { const a = water ? Water.at(water, x, z, performance.now(), waterKnobs) : null; return a ? a.level : null; };
+  const washAt = (x, y, z) => {
+    const a = water ? Water.at(water, x, z, performance.now(), waterKnobs) : null;
+    return !a || !(y < a.level) ? 0 : a.flow[0] || a.flow[1] ? 2 : 1;
+  };
+  let paintBasins = null; // the water whose basins Paint washes in
+  const bloodCost = { ms: 0, frames: 0, upload: 0 }; // (slice 3) the measure: paint, dye and their uploads
   function bloodFrame(dt, now, posed) {
+    const t0 = performance.now();
     const metres = (voxelMm || 25) / 1000;
     const placed = placedAll();
     // (`stamp`: a body placed again gets a new one, so a resting corpse's
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
-    Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids));
+    Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
     Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
     for (const l of Blood.takeLandings(blood)) {
+      // (slice 3) a drop into water reddens it; the rest paint
+      if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
       Paint.land(paint, l);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
     }
@@ -4051,9 +4072,19 @@
     for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
     // nothing is taken from the queue while the socket is closed; a batch
     // that still fails to go waits again
-    const batch = Paint.step(paint, dt, running, !!net && net.connected());
+    const batch = Paint.step(paint, dt, running, !!net && net.connected(), bloodKnobs);
+    // (slice 3) runs off edges, undersides and bodies' lowest wet voxels drip
+    for (const p of Paint.takeDrips(paint)) Blood.drip(blood, p, bloodKnobs.max_drops);
+    // (slice 3) water washes blood off bodies and blocks into itself
+    if (water) {
+      if (paintBasins !== water) { paintBasins = water; Paint.setBasins(paint, water.basins.map((bs) => bs.at)); }
+      for (const [x, z, n] of Paint.wash(paint, dt, washAt, running)) Dye.add(dye, x, z, n);
+      Dye.step(dye, water, now, dt, waterKnobs, dyeKnobs);
+    }
     const line = Paint.line(batch);
     if (line && !net.send(line)) Paint.putBack(paint, batch);
+    bloodCost.ms += performance.now() - t0;
+    bloodCost.frames++;
   }
 
   // ---- smears (see the header) ----
@@ -4066,20 +4097,21 @@
   const wallAt = () => Place.current().half, WALL_REACH = 0.45;
   const BODY_WALL = { w: 0.2, h: 0.3, y: 1.2 }; // metres: the patch of wall a body brushes (a shoulder's), its middle's height
   const PIECE_PATCH = 0.04, LYING_PATCH = 0.12; // metres: the radius of floor a piece, a lying body, touches
-  // id (a body's or a piece's) → { soles, lands (each foot's landings counted, last frame), prev (its place), slide, wall, surface, lie }
+  // id (a body's or a piece's) → { soles, lands (each foot's landings counted, last frame), prev (its place), slide, wall, surface, lie, side, sideKey }
   const smearers = new Map();
   function smearer(id) {
     let r = smearers.get(id);
-    if (!r) smearers.set(id, (r = { soles: [Paint.sole(), Paint.sole()], lands: [null, null], prev: null, slide: Paint.track(), wall: Paint.track(), surface: 0, lie: Paint.track() }));
+    if (!r) smearers.set(id, (r = { soles: [Paint.sole(), Paint.sole()], lands: [null, null], prev: null, slide: Paint.track(), wall: Paint.track(), surface: 0, lie: Paint.track(), side: Paint.track(), sideKey: "" }));
     return r;
   }
   // The feet of body `id` (walker record `walker`, drawn by `bones`, at
   // `pos` facing `yaw`, moving at `vel`): a foot newly planted smears and
-  // prints; `sliding` (a boost on the floor) smears under both feet.
+  // prints; `sliding` (a boost on the floor) smears under both feet. (Slice
+  // 3) On the top under its feet, a deck's or the ground's.
   function smearFeet(id, walker, bones, pos, yaw, vel, grounded, sliding, hasFoot) {
     const r = smearer(id), fx = -Math.sin(yaw), fz = -Math.cos(yaw), sp = Math.hypot(vel[0], vel[2]);
     const dir = sp > STILL_SPEED ? [vel[0] / sp, vel[2] / sp] : [fx, fz];
-    const slide = Paint.moved(r.slide, pos[0], pos[2], grounded && sliding, SMEAR_STEP);
+    const slide = Paint.moved(r.slide, pos[0], pos[2], grounded && sliding, SMEAR_STEP), on = { y: pos[1] };
     for (let n = 0; n < 2; n++) {
       // (a landing counted since the last frame: a slow frame may hold a whole step)
       const f = walker && walker.feet && walker.feet[n], lands = (f && f.lands) || 0, planted = r.lands[n] !== null && lands !== r.lands[n];
@@ -4088,8 +4120,8 @@
       const b = 16 * footBones[n];
       if (bones[b + 13] > pos[1] + FOOT_DOWN) continue;
       const cells = Paint.rect(bones[b + 12] + fx * FOOT_AHEAD, bones[b + 14] + fz * FOOT_AHEAD, fx, fz, FOOT_W, FOOT_L);
-      if (planted) Paint.plant(paint, r.soles[n], cells, dir);
-      else if (Paint.smearFloor(paint, cells, slide).painted >= Paint.LOAD_MIN) r.soles[n].load = Paint.PRINT_STEPS;
+      if (planted) Paint.plant(paint, r.soles[n], cells, dir, on);
+      else if (Paint.smearFloor(paint, cells, slide, on).painted >= Paint.LOAD_MIN) { r.soles[n].load = Paint.PRINT_STEPS; r.soles[n].look = 0; }
     }
   }
   // Something of record `r` at (x, y, z) beside a wall (`near`: touching
@@ -4107,35 +4139,79 @@
   // Whether a body (record `rec`) still has its foot n (0 left, 1 right).
   const SIDES = ["left", "right"];
   const hasFootOf = (rec) => (n) => !rec.legs || !rec.legs[SIDES[n]] || rec.legs[SIDES[n]].foot > 0;
+  // (slice 3) body or piece `id`'s voxels as placed this frame, for Paint.pickup
+  function placedView(id) {
+    const e = id === PLAYER ? playerBody : cuttable.get(id);
+    return e && e.placed && e.shape && e.rigid ? { world: e.rigid.world, shape: e.shape } : null;
+  }
+  const PICKUP_REACH = 0.05; // m: how far past its patch a lying body's voxels take up what it lies in
+  // (slice 3) Something of record `r` (body or piece `id`) lying on a top at
+  // `at` (world) in a patch of `radius` m: as it moves, it smears what it
+  // lies in, and its voxels there take some up. `on` false: it has left
+  // the top.
+  function smearLying(r, id, at, radius, on) {
+    const d = Paint.moved(r.lie, on ? at[0] : 0, on ? at[2] : 0, on, SMEAR_STEP);
+    if (!d) return;
+    const res = Paint.smearFloor(paint, Paint.patch(at[0], at[2], radius), d, { y: at[1] });
+    if (res.painted) Paint.pickup(paint, id, placedView(id), at, radius + PICKUP_REACH, res.look ?? 0);
+  }
+  // (slice 3) A ragdoll's contacts this step (`touch`, `touchAt`: Ragdoll's
+  // ways, 0 a top, 1..4 a face looking −x, +x, −z, +z): on a top it smears
+  // as it lies (smearLying); against the field's walls it smears them;
+  // against a block's side it smears that face.
+  const FIELD_WALL_NEAR = 0.06; // m: a contact this near the field's edge is on its wall
+  function smearTouch(r, id, touch, touchAt, radius) {
+    const at = touch & 1 ? touchAt[0] : null;
+    smearLying(r, id, at, radius, !!at);
+    let way = 0;
+    for (let w = 1; w <= 4 && !way; w++) if (touch & (1 << w)) way = w;
+    const t = way ? touchAt[way] : null, k = way <= 2 ? 0 : 2;
+    if (t && Math.abs(t[k]) >= wallAt() - FIELD_WALL_NEAR) {
+      // (pieces stop a little short of the drawn walls: touching is brushing)
+      smearWallAt(r, t[0], t[1], t[2], true, pieceWall);
+      r.sideKey = "";
+      return;
+    }
+    r.wall.at = null;
+    if (!t) { r.side.at = null; r.sideKey = ""; return; }
+    // a block's side face: (k, side, plane), cells along its u (z or x) and v (up)
+    const face = { k, side: way === 2 || way === 4 ? 1 : -1, plane: t[k] }, key = `${k} ${face.side} ${Math.round(t[k] * 50)}`;
+    if (key !== r.sideKey) { r.sideKey = key; r.side.at = null; }
+    const u = k === 0 ? t[2] : t[0], d = Paint.moved(r.side, u, t[1], true, SMEAR_STEP);
+    if (d) Paint.smear(paint, face, Paint.patch(u, t[1], radius), d);
+  }
+  // (slice 3) Body `id` (at `p`) on the ground, one rule for both bodies:
+  // limp, its ragdoll's contacts smear (smearTouch); down, crawling, rolling
+  // or rising (or the clone dead, `dead`), where it lies on the top under it.
+  function smearDown(id, p, dead) {
+    const r = smearer(id), L = limps.get(id);
+    if (L && L.rd && !L.rd.asleep) { smearTouch(r, id, L.rd.touch | 0, L.rd.touchAt, LYING_PATCH); return; }
+    const e = id === PLAYER ? playerBody : cuttable.get(id);
+    const lying = !!((dead || Down.lying(downOf(id))) && e && e.placed && e.centre[1] < p[1] + 0.4);
+    smearLying(r, id, lying ? [e.centre[0], p[1], e.centre[2]] : null, LYING_PATCH, lying);
+  }
   // This frame's smears: the player's and the clone's feet and walls, the
-  // lying clone, and the moving pieces (`listed`) on the floor and walls.
+  // bodies on the ground, and the moving pieces (`listed`) on the tops,
+  // walls and block sides.
   function smearFrame(dt, posed, listed) {
     if (posed && playerPose.pos) {
-      const p = playerRoot.pos, r = smearer(PLAYER);
-      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground, !!player.boost, hasFootOf(playerRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      const p = playerRoot.pos, r = smearer(PLAYER), down = Down.lying(downOf(PLAYER));
+      smearFeet(PLAYER, playerPose.feet, posed.bones, p, playerRoot.yaw, player.v, player.ground && !down, !!player.boost, hasFootOf(playerRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearDown(PLAYER, player.p, false);
     }
     if (sets.has(CLONE) && cloneBones) {
-      const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0];
+      const p = cloneState.pos, r = smearer(CLONE), vel = [0, 0, 0], down = !!clonePose.down || Down.lying(downOf(CLONE));
       if (r.prev && dt > 0) for (let k = 0; k < 3; k++) vel[k] = (p[k] - r.prev[k]) / dt;
       r.prev = p.slice();
-      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !clonePose.down && !cloneFeet.air, !!cloneState.dash, hasFootOf(cloneRec));
-      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !clonePose.down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
-      // lying: where it lies on the floor, as it slides or rolls
-      const cv = cuttable.get(CLONE), lying = !!(clonePose.down && cv && cv.placed && cv.centre[1] < p[1] + 0.4);
-      const d = Paint.moved(r.lie, lying ? cv.centre[0] : 0, lying ? cv.centre[2] : 0, lying, SMEAR_STEP);
-      if (d) Paint.smearFloor(paint, Paint.patch(cv.centre[0], cv.centre[2], LYING_PATCH), d);
+      smearFeet(CLONE, clonePose.feet, cloneBones, p, clonePose.yaw, vel, !down && !cloneFeet.air, !!cloneState.dash, hasFootOf(cloneRec));
+      smearWallAt(r, p[0], p[1] + BODY_WALL.y, p[2], !down && Math.min(wallAt() - Math.abs(p[0]), wallAt() - Math.abs(p[2])) <= WALL_REACH, bodyWall);
+      smearDown(CLONE, p, !!clonePose.down);
     }
     for (const piece of listed) {
       const sim = piece.sim, r = smearer(piece.id);
-      const touch = sim && !sim.asleep ? sim.touch | 0 : 0, at = touch & 1 ? sim.touchAt[0] : null;
-      const d = Paint.moved(r.lie, at ? at[0] : 0, at ? at[2] : 0, !!at, SMEAR_STEP);
-      if (d) Paint.smearFloor(paint, Paint.patch(at[0], at[2], PIECE_PATCH), d);
-      let wall = null;
-      for (let w = 1; w <= 4 && !wall; w++) if (touch & (1 << w)) wall = sim.touchAt[w];
-      // (pieces stop a little short of the drawn walls: touching is brushing)
-      if (wall) smearWallAt(r, wall[0], wall[1], wall[2], true, pieceWall);
-      else r.wall.at = null;
+      const touch = sim && !sim.asleep ? sim.touch | 0 : 0;
+      smearTouch(r, piece.id, touch, sim ? sim.touchAt : [], PIECE_PATCH);
     }
     if (smearers.size > listed.length + 2) {
       const live = new Set(listed.map((pc) => pc.id));
@@ -4162,7 +4238,7 @@
     for (const k of keys) {
       const i = d.index.get(k);
       if (i === undefined) continue; // hidden: kept in the paint, shown if a cut opens it
-      changes.push({ i, rgb: Paint.tint([c[3 * i], c[3 * i + 1], c[3 * i + 2]], Paint.bodyLevel(paint, id, k)) });
+      changes.push({ i, rgb: Paint.tint([c[3 * i], c[3 * i + 1], c[3 * i + 2]], Paint.bodyLevel(paint, id, k), Paint.bodyLook(paint, id, k)) });
     }
     Render.tintBody(renderer, id, changes);
   }
@@ -4170,8 +4246,10 @@
   // This frame's paint on screen: the tints that changed and the arena's
   // changed cells.
   function paintFrame() {
+    const t0 = performance.now();
     for (const [id, keys] of Paint.takeTints(paint)) tintBody(id, keys);
-    Render.paintArena(renderer, Paint.takeTexels(paint), paint.floor, paint.walls);
+    bloodCost.upload += Render.paintArena(renderer, Paint.takeTexels(paint), paint.walls) || 0;
+    bloodCost.ms += performance.now() - t0;
   }
 
   // The stretch of the weapon inside the bodies the strike named, painted
