@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { rig } from "../tools/record-strike-lines.mjs";
 import { load } from "./load.mjs";
 
-load(["bow.js", "gun.js"]);
+load(["bow.js", "gun.js", "net.js"]);
 const { Gun, Bow, Rig } = window;
 const near = (a, b, eps) => assert.ok(Math.abs(a - b) <= eps, `${a} vs ${b}`);
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -118,4 +118,11 @@ test("the_pose_eases_in_and_the_kick_lifts_the_hand", () => {
   const p0 = at(none), p5 = at(half), p1 = at(full), pk = at(kicked);
   assert.ok(dist(p0, p5) > 0.02 && dist(p5, p1) > 0.02, "between");
   assert.ok(pk[1] > p1[1], "the kick lifts it");
+});
+
+test("the_arms_frame_keeps_the_guns_rows", () => {
+  // (the deployed build fired nothing: the browser dropped the `guns` block,
+  // so no gun was ever held and a click swung the pistol as a club)
+  const msg = window.Net.decode(`arms\n${JSON.stringify({ weapons: {}, attacks: {}, materials: {}, guns: { pistol: PISTOL } })}`);
+  assert.deepEqual(msg.guns, { pistol: PISTOL });
 });
