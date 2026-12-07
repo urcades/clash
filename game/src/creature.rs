@@ -572,9 +572,18 @@ pub fn dress(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Res
     }
 }
 
-/// The draw's weights by kind (design 9.2), each a knob: slice 5 adds the
-/// undead's, the skeleton's and the automaton's.
-pub const WEIGHTS: [(u8, &str); 2] = [(HUMAN, "spawn.human"), (ORC, "spawn.orc")];
+/// The draw's weights by kind (design 9.2), each a knob: (slice 5) the
+/// undead's, the skeleton's and the automaton's with the human's and the
+/// orc's. At the defaults (50, 26, 8, 8, 8) half are human (half of them
+/// women, `spawn.female_pm`), a quarter orcs, and one in twelve or so each
+/// of the rarer three; the undead a woman by the same share.
+pub const WEIGHTS: [(u8, &str); 5] = [
+    (HUMAN, "spawn.human"),
+    (ORC, "spawn.orc"),
+    (UNDEAD, "spawn.undead"),
+    (SKELETON, "spawn.skeleton"),
+    (AUTOMATON, "spawn.automaton"),
+];
 
 /// A xorshift step of its own (as `build`'s), so the draw takes nothing
 /// from the session's rolls.
@@ -981,6 +990,46 @@ mod tests {
         crate::blood::set_left(&db, clone, 0, 1000).unwrap();
         db.read(|r| {
             assert_eq!(r.deaths.get(&clone)?.map(|d| d.cause), Some(crate::schema::Cause::Bled));
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+    }
+
+    /// Slice 5: the mix at its default weights (50, 26, 8, 8, 8): about
+    /// half human, a quarter orcs, one in twelve each of the undead, the
+    /// skeleton and the automaton; the undead a woman half the time, the
+    /// others always male; every kind drawn; a weight of 0 never.
+    #[test]
+    fn the_mix_draws_every_kind_by_its_weight() {
+        let db = crate::schema::memory();
+        let mut n = [0usize; 5];
+        let mut undead_women = 0;
+        db.read(|r| {
+            for seed in 0..10_000u64 {
+                let (kind, form) = draw(r, seed.wrapping_mul(0x9E37_79B9) ^ 0x51)?;
+                n[usize::from(kind)] += 1;
+                if kind == UNDEAD && form == crate::sculpt::FEMALE {
+                    undead_women += 1;
+                }
+                if !row(kind).forms {
+                    assert_eq!(form, crate::sculpt::MALE, "{kind}");
+                }
+            }
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        eprintln!("the mix of 10000: {n:?}, undead women {undead_women}");
+        assert!((4700..5300).contains(&n[0]), "{n:?}");
+        assert!((2400..2800).contains(&n[1]), "{n:?}");
+        for k in 2..5 {
+            assert!((650..950).contains(&n[k]), "{n:?}");
+        }
+        assert!(undead_women * 10 > n[2] * 4 && undead_women * 10 < n[2] * 6, "{undead_women} of {}", n[2]);
+        crate::tuning::set(&db, "spawn.skeleton", 0).unwrap();
+        db.read(|r| {
+            for seed in 0..2000u64 {
+                assert_ne!(draw(r, seed)?.0, SKELETON);
+            }
             Ok::<_, fold3::Error>(())
         })
         .unwrap();

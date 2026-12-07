@@ -354,8 +354,8 @@ pub const KNOBS: &[Knob] = &[
     knob("spawn.female_pm", 500000, 0, 1000000),
     knob("spawn.pin", 0, 0, 6000),
     // creatures, slice 1b (`creature::WEIGHTS`): the draw's weights by
-    // kind (slice 5 adds the undead's, the skeleton's and the
-    // automaton's); the orc's grit is rolled between its own two (per
+    // kind (slice 5: the undead's, the skeleton's and the automaton's
+    // after the orc's knobs); the orc's grit is rolled between its own two (per
     // mille), and its figures are one of its builds' each moved by up to
     // `orc.spread_pm` (per mille) of itself
     knob("spawn.human", 50000, 0, 1000000),
@@ -363,6 +363,12 @@ pub const KNOBS: &[Knob] = &[
     knob("orc.grit_min_pm", 1300000, 500000, 3000000),
     knob("orc.grit_max_pm", 2000000, 500000, 3000000),
     knob("orc.spread_pm", 100000, 0, 1000000),
+    // creatures, slice 5 (design 9.2, open question 5 as guessed): the
+    // rarer kinds' weights in the draw, beside `spawn.human` and
+    // `spawn.orc`
+    knob("spawn.undead", 8000, 0, 1000000),
+    knob("spawn.skeleton", 8000, 0, 1000000),
+    knob("spawn.automaton", 8000, 0, 1000000),
     // creatures, slice 2 (the undead; `spawn.pin` 4 pins one): what its
     // wounds drain, of what a man's would (per mille): they ooze, never
     // spurt
@@ -972,7 +978,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 424);
+        assert_eq!(KNOBS.len(), 427);
     }
 
     #[test]
@@ -1256,7 +1262,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 424);
+        assert_eq!(effective(&db).unwrap().len(), 427);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1275,7 +1281,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 424);
+        assert_eq!(all.len(), 427);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1340,7 +1346,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 424);
+        assert_eq!(all.len(), 427);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
