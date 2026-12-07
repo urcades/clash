@@ -953,7 +953,9 @@
   document.body.appendChild(statsReadout);
   const showStats = () => {
     const f = bodyFigures.get(PLAYER) || {};
-    const n = (v) => (Number(v) > 0 ? Number(v) : 1000);
+    // (creatures 5: a figure of 0 is told as 0, a skeleton's or an
+    // automaton's fat; only a figure not told is the default's 1000)
+    const n = (v) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : 1000);
     const kg = ((Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G) / 1000).toFixed(1);
     statsReadout.textContent = `frame ${n(f.frame)}  muscle ${n(f.muscle)}  fat ${n(f.fat)}  endurance ${n(f.endurance)}  speed ${n(f.speed)}  ${kg} kg`;
   };
