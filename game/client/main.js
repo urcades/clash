@@ -504,15 +504,22 @@
   // (game/src/fall.rs). Nothing is shown: the body's state shows the hurt.
   let playerFallState = Fall.create(), cloneFallState = Fall.create();
   function landed(body, s, p, grounded, pushing, stands, poseOf) {
+    // (bodies, slice 1: limp, its ragdoll lands for it)
+    if (limps.has(body)) { Fall.step(s, p[1], true, false); return; }
     const l = Fall.step(s, p[1], grounded, pushing);
     if (!Fall.worth(l, Move.C.STEP) || !net || !rig) return;
     const pose = poseOf();
     if (!pose) return;
+    const feet = stands && !l.pushed;
     try {
-      net.send(Fall.line(body, l, stands && !l.pushed, { ...pose, pos: p.slice() }));
+      net.send(Fall.line(body, l, feet, { ...pose, pos: p.slice() }));
     } catch (e) {
       console.warn("fall:", e.message);
     }
+    // (bodies, slice 1) a bad fall: off its feet, or past what its legs
+    // give (fall.give_mm, sound legs): limp a while, then down
+    const give = Number(tuningValues["fall.give_mm"]) / 1e6;
+    if (!feet || (Number.isFinite(give) && l.drop > give)) fallLimp.set(body, performance.now() + downKnobs.fallMs);
   }
   // (hazards, slice 2) the water (Water): the place's basins at the levels
   // the server's `water` frame gives (kept, `waterMsg` at `waterAt`, and
@@ -524,6 +531,11 @@
   // locked; head: how high its head is over its feet, low when down).
   let water = null, waterMsg = null, waterAt = 0;
   const waterKnobs = { ...Water.DEFAULTS }, densityOf = new Map();
+  // (the readout and bodies, slice 1) ragdolls' knobs (rag.*), and how long
+  // a bad fall leaves a body limp (down.fall_ms, ms)
+  const ragKnobs = { ...Ragdoll.DEFAULTS }, downKnobs = { fallMs: 600 };
+  // the water a ragdoll's bone is in at (x, z): { level, flow } or null
+  const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
   Place.listen((b) => { water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); });
   function wetAt(p, how) {
@@ -2796,6 +2808,7 @@
       const facts = { by: c.by, weapon: c.weapon, charge: 0, blunt: c.blunt, own: c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(c.weapon) };
       const waits = blowStruck(c, msg, facts, now);
       noiseAt("blow", c.at, Noise.blowReach(0, c.blunt), 0, 1, facts, !waits);
+      ragBlow(c, msg); // (bodies, slice 1)
       if (c.targets.has(CLONE)) {
         const felt = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now);
         flinch = felt || flinch;
@@ -2850,6 +2863,7 @@
         // reply: blowStruck; heard at once when nothing waits for them)
         const waits = blowStruck(c, msg, facts, now);
         noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, facts, !waits);
+        ragBlow(c, msg); // (bodies, slice 1)
       }
       // the clone leans from the blow; the player only learns which way it
       // would fall (no hit indicator)
@@ -2906,6 +2920,8 @@
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("water.")) Water.knob(waterKnobs, key, value); // (hazards, slice 2)
+        else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
+        else if (key === "down.fall_ms") downKnobs.fallMs = Math.max(0, value / 1000);
         else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
         else if (key === "fire.thick_pm") fireKnobs.thick = Math.max(0, value / 1e6);
         else if (key === "fire.burns_at") fireKnobs.burnsAt = Math.max(0, value / 1000);
@@ -4229,7 +4245,8 @@
     if (v.id === CLONE) return Clone.target(cloneState, cloneAngles, cloneRoot);
     if (v.id === PLAYER) return playerTarget();
     const rec = pieces.pieces.get(v.id);
-    return rec && (rec.kind === 1 || rec.kind === Pieces.BODY) ? { body: v.id, at: rec.at } : null; // (a corpse, stage 3E, is cut as a piece is)
+    // (bodies, slice 1: a ragdoll by its folded pose now)
+    return rec && (rec.kind === 1 || rec.kind === Pieces.BODY) ? { body: v.id, ...Pieces.target(rec) } : null; // (a corpse, stage 3E, is cut as a piece is)
   }
 
   // The player as a strike target (the clone's and H's): its pose as it is
@@ -4422,6 +4439,20 @@
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), wounds, regearing: !!(kit.trip || kit.two),
     };
   }
+  // (Bodies, slice 1) Where a lying body's neck, chest and hips are: each
+  // bone's own placed voxels' middle (null: not placed).
+  function lyingParts(entry) {
+    if (!entry || !entry.placed || !entry.rigid || !entry.rigid.world || !rig) return null;
+    const r = entry.rigid, want = { neck: neckBone, chest: torsoBone, hips: rig.bones.findIndex((b) => b.id === "hips") }, out = {};
+    for (const [k, b] of Object.entries(want)) {
+      if (!(b >= 0)) continue;
+      const m = [0, 0, 0];
+      let n = 0;
+      for (let i = 0; i < r.count; i++) if (r.bone[i] === b) { m[0] += r.world[3 * i]; m[1] += r.world[3 * i + 1]; m[2] += r.world[3 * i + 2]; n++; }
+      if (n) out[k] = [m[0] / n, m[1] / n, m[2] / n];
+    }
+    return out;
+  }
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
@@ -4435,6 +4466,7 @@
       radius: Move.BODY_RADIUS, chest, top: playerBody && playerBody.placed ? playerBody.top : null,
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
+      parts: standing ? null : lyingParts(playerBody), // (bodies, slice 1: the lying aim)
       look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
     // (a weapon it can take up lies on the floor: not one still falling)
@@ -4849,6 +4881,122 @@
   }
   // Whether the player lies crumpled (or is going to): no swing then.
   const crumpled = () => !!playerPose.posture && playerPose.posture.to === Clone.CRUMPLED;
+
+  // (The readout and bodies, slice 1) A living body goes limp: a ragdoll
+  // (Ragdoll) made from its own voxels where it was last drawn, moving on
+  // with its speed, while its posture is crumpled (a faint, a knock-out,
+  // death: not conscious) or for `down.fall_ms` after a bad fall (landed:
+  // off its feet, or a drop past the legs' give). One rule for both bodies.
+  // Limp, the ragdoll's pose (its pose ints) is drawn, struck and sent in
+  // place of the posture's, its feet kept under its hips; a bone meeting
+  // the place faster than `rag.blow_speed` is a landing (a `fall` line,
+  // once per `rag.land_ms`); its own fall tracker waits. When it ends the
+  // body is put down crumpled the way it lies, and today's rise blends up
+  // from the pose last drawn (slice 2 brings getting up).
+  // limps: body → { rd, rigid, lastLand }; fallLimp: body → until (ms)
+  const limps = new Map(), fallLimp = new Map();
+  const limpRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+  function limpFrame(id, goal, p, s, angles, root, entry, lastBones, vel, dt, now) {
+    let L = limps.get(id);
+    const want = goal === Clone.CRUMPLED || fallLimp.get(id) > now;
+    if (!want) {
+      if (L) {
+        limps.delete(id);
+        // down, the way it lies; the rise (today's) blends from the pose
+        // last drawn (`angles` still the ragdoll's)
+        Motion.settle(s, Clone.CRUMPLED, Motion.fallOfTilt(angles.pitch || 0, angles.roll || 0));
+      }
+      fallLimp.delete(id);
+      return false;
+    }
+    const rigid = entry && entry.rigid;
+    if (!rig || !rigid || !rigid.count || !lastBones) return false;
+    const metres = (voxelMm || 25) / 1000;
+    if (!L || L.rigid !== rigid) {
+      // (made again when its voxels change: from where it lies, moving on)
+      const from = L ? Ragdoll.bones(L.rd, lastBones, new Float32Array(lastBones.length)) : lastBones;
+      const rd = Ragdoll.make(rig, rigid, metres / 2, from, { density: densityOf.get(id), voxelM: metres });
+      if (!rd) return false;
+      if (L) Ragdoll.wake(rd);
+      else Ragdoll.start(rd, [vel[0] || 0, vel[1] || 0, vel[2] || 0, 0, 0, 0]);
+      L = { rd, rigid, lastLand: L ? L.lastLand : -Infinity };
+      limps.set(id, L);
+    }
+    const rd = L.rd;
+    if (rd.asleep && goal !== Clone.CRUMPLED) Ragdoll.wake(rd);
+    const out = Ragdoll.step(rd, dt, { gravity: Move.C.sv_gravity, place: Place.current(), water: ragWater }, ragKnobs);
+    const ints = Ragdoll.pose(rd, null);
+    if (out.blow && !(now - L.lastLand < ragKnobs.landMs) && net) {
+      // a landing: its top the lowest point now plus how far its mass
+      // centre fell since the last
+      L.lastLand = now;
+      const c = Ragdoll.centre(rd), top = Ragdoll.lowest(rd) + Math.max(0, rd.top - c[1]);
+      rd.top = c[1];
+      net.send(["fall", id, Math.round(top * 1000), 0, ...ints].join(" "));
+    }
+    const P = Pieces.pose(rig, ints);
+    for (const key in rig.joints) if (angles[key] && P.angles[key]) angles[key].set(P.angles[key]);
+    angles.lift = 0;
+    angles.pitch = P.root.pitch;
+    angles.roll = P.root.roll;
+    // its feet under its hips: its place moved so its posture's root would
+    // be the ragdoll's
+    Motion.root(s, angles, limpRoot);
+    p[0] += P.root.pos[0] - limpRoot.pos[0];
+    p[2] += P.root.pos[2] - limpRoot.pos[2];
+    root.pos[0] = P.root.pos[0]; root.pos[1] = P.root.pos[1]; root.pos[2] = P.root.pos[2];
+    root.yaw = P.root.yaw; root.pitch = P.root.pitch; root.roll = P.root.roll; root.lift = 0;
+    return true;
+  }
+  // A body's velocity this frame (m/s) from where it was (walkerWas).
+  function velOf(id, p, dt) {
+    const was = walkerWas.get(id);
+    return was && dt > 0 ? [(p[0] - was[0]) / dt, (p[1] - was[1]) / dt, (p[2] - was[2]) / dt] : [0, 0, 0];
+  }
+
+  // (The readout and bodies, slice 1) A blow that landed (`c`: its place,
+  // travel and targets; `msg` the reply) pushes each ragdoll it struck, a
+  // piece or a body gone limp: the momentum the bodies took (`absorbed`,
+  // Live.UNITS_PER_NS a kg·m/s) along its travel, × `rag.blow_share`.
+  function ragBlow(c, msg) {
+    if (!c || !c.at || !c.travel || !c.targets || !(msg.absorbed > 0)) return;
+    const len = Math.hypot(c.travel[0], c.travel[1] || 0, c.travel[2]);
+    if (!(len > 0)) return;
+    const n = (msg.absorbed / Live.UNITS_PER_NS) * ragKnobs.blowShare / len;
+    const j = [c.travel[0] * n, (c.travel[1] || 0) * n, c.travel[2] * n];
+    const metres = (voxelMm || 25) / 1000;
+    for (const id of c.targets) {
+      if (id >= Pieces.FIRST_LOOSE) {
+        const rec = pieces.pieces.get(id);
+        Pieces.blow(pieces, id, c.at, j, metres ** 3 * (densityOf.get(rec ? rec.origin : CLONE) || 1000));
+      } else if (limps.has(id)) Ragdoll.impulse(limps.get(id).rd, c.at, j);
+    }
+  }
+
+  // (The readout and bodies, slice 1) Both walkers push the ragdolls their
+  // hulls meet (Pieces.nudge: out of the hull, `rag.push_share` of the
+  // walker's speed) and are slowed by what they push: this frame's move
+  // × own / (own + pushed) (WALKER_KG, a guess). One rule for both bodies;
+  // a body itself limp pushes nothing.
+  const WALKER_KG = 80;
+  const walkerWas = new Map();
+  function walkerPushes(dt) {
+    const walkers = [[PLAYER, player.p], [CLONE, sets.has(CLONE) ? cloneState.pos : null]];
+    for (const [id, p] of walkers) {
+      const was = walkerWas.get(id);
+      if (!p || limps.has(id) || !(dt > 0)) { walkerWas.set(id, p ? p.slice() : null); continue; }
+      if (was) {
+        const vel = [(p[0] - was[0]) / dt, 0, (p[2] - was[2]) / dt];
+        const kg = Pieces.nudge(pieces, p, vel, { radius: Move.BODY_RADIUS, height: 1.8, share: ragKnobs.pushShare });
+        if (kg > 0) {
+          const k = WALKER_KG / (WALKER_KG + kg);
+          p[0] = was[0] + (p[0] - was[0]) * k;
+          p[2] = was[2] + (p[2] - was[2]) * k;
+        }
+      }
+      walkerWas.set(id, p.slice());
+    }
+  }
 
   // Aims the clone's look at `target` (world) from its head at `from`.
   function lookAt(s, from, target) {
@@ -5586,6 +5734,8 @@
     Rig.clearBreaks(cloneRec.brk);
     cloneRec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
     cloneRec.downAt = 0;
+    limps.delete(CLONE); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
+    fallLimp.delete(CLONE);
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true;
     Clone.restore(cloneState, { pos: at.pos.map((v) => v * 1000), yaw: at.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING });
@@ -5648,6 +5798,8 @@
     cloneFeet.vy = 0; cloneFeet.air = false; cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
     playerFallState = Fall.create(); // (the arena, slice 2: no fall carried over)
     cloneFallState = Fall.create();
+    limps.clear(); // (bodies, slice 1: no one limp)
+    fallLimp.clear();
     toStart(); // (the arena, slice 1: and the player at its own start)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -6433,6 +6585,8 @@
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
       Motion.root(playerPose, angles, playerRoot);
+      // (bodies, slice 1: limp, the ragdoll's pose in its place)
+      if (limpFrame(PLAYER, playerGoal, player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
@@ -6662,6 +6816,8 @@
         }
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
+        // (bodies, slice 1: limp, the ragdoll's pose in its place)
+        limpFrame(CLONE, posture, cloneState.pos, clonePose, cloneAngles, cloneRoot, cuttable.get(CLONE), cloneBones, velOf(CLONE, cloneState.pos, dt), dt, now);
         // the stance keeps the tilt of the posture it is settling into (so
         // a reload during the fall comes back lying the way it fell)
         const cp = clonePose.posture;
@@ -6730,8 +6886,10 @@
         const model = piece.kind === Pieces.ITEM && !piece.shape && (itemModel(floorItem.get(piece.id)) || models.get(piece.item));
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
       }
-      Pieces.nudge(pieces, player.p, player.v);
-      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l));
+      // (bodies, slice 1: both walkers push the ragdolls out of their way,
+      // and are slowed by what they push)
+      walkerPushes(Math.min(0.1, frameMs / 1000));
+      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now, place: Place.current(), water: ragWater, rag: ragKnobs })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l));
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {
@@ -6765,7 +6923,10 @@
           }
           // new voxels: its shape, from where they are under the frozen pose
           piece.shapeOf = v.rigid;
-          Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);
+          // (bodies, slice 1: of more than one bone, a ragdoll)
+          if (!Pieces.setBody(rig, piece, v.rigid, metres / 2, { density: densityOf.get(piece.origin), voxelM: metres })) {
+            Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);
+          }
         }
         const bones = Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length)));
         // (a piece asleep lies where it was last placed: placed again only
