@@ -210,8 +210,13 @@ impl Build {
 
     /// What shapes the body: its make (kind, form) and the figures that
     /// shape it (frame, muscle, fat).
+    ///
+    /// (creatures, slice 1b) The kind there is the kind whose fill it is
+    /// (`creature::KindRow::fill`): an orc is shaped as a man of its
+    /// figures, so it shares his voxels, his suits and his spawn rows.
     pub fn shape_key(&self) -> [i32; 5] {
-        [i32::from(self.kind), i32::from(self.form), self.frame, self.muscle, self.fat]
+        let fill = crate::creature::row(self.kind).fill;
+        [i32::from(fill), i32::from(self.form), self.frame, self.muscle, self.fat]
     }
 
     pub fn is_default_shape(&self) -> bool {
@@ -506,14 +511,30 @@ pub fn voxel_mg(tissue: Tissue) -> i64 {
     density * 8
 }
 
-/// The weight of a body of these voxels, grams.
-pub fn weight_g(tissues: impl IntoIterator<Item = Tissue>) -> i64 {
-    tissues.into_iter().map(voxel_mg).sum::<i64>() / 1000
+/// [`voxel_mg`] for a body of kind `kind` (creatures, slice 1b): its
+/// row's own density where it has one (the orc's denser muscle), else the
+/// human's. Exactly [`voxel_mg`] for a human.
+pub fn kind_voxel_mg(kind: u8, tissue: Tissue) -> i64 {
+    match crate::creature::row(kind).densities.iter().find(|(t, _)| *t == tissue) {
+        Some((_, density)) => density * 8,
+        None => voxel_mg(tissue),
+    }
 }
 
-/// The weight of a body of `build`'s shape, whole, grams.
+/// The weight of a body of these voxels, grams.
+pub fn weight_g(tissues: impl IntoIterator<Item = Tissue>) -> i64 {
+    kind_weight_g(crate::creature::HUMAN, tissues)
+}
+
+/// [`weight_g`] for a body of kind `kind` (creatures, slice 1b).
+pub fn kind_weight_g(kind: u8, tissues: impl IntoIterator<Item = Tissue>) -> i64 {
+    tissues.into_iter().map(|t| kind_voxel_mg(kind, t)).sum::<i64>() / 1000
+}
+
+/// The weight of a body of `build`'s make, whole, grams (its kind's
+/// densities: creatures, slice 1b).
 pub fn build_weight_g(build: &Build) -> i64 {
-    weight_g(crate::voxels::fills_for(build).iter().flatten().map(|(_, t)| *t))
+    kind_weight_g(build.kind, crate::voxels::fills_for(build).iter().flatten().map(|(_, t)| *t))
 }
 
 /// The default body's weight, whole, grams.
@@ -533,9 +554,11 @@ pub fn body_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
         y: c,
         z: c,
     };
+    // (creatures, slice 1b: at its kind's densities)
+    let kind = crate::creature::of(r, body)?;
     let mut mg = 0i64;
     for row in r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)) {
-        mg += voxel_mg(row?.1.tissue);
+        mg += kind_voxel_mg(kind, row?.1.tissue);
     }
     Ok(mg / 1000)
 }
@@ -544,11 +567,12 @@ pub fn body_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
 /// it was made of) by tissue, grams. The default body's weight with none.
 pub fn spawn_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     use crate::schema::PartIx;
+    let kind = crate::creature::of(r, body)?;
     let mut mg = 0i64;
     let mut any = false;
     for row in r.baseline.range((body, 0, Tissue::Skin)..=(body, PartIx::MAX, Tissue::LAST)) {
         let ((_, _, t), n) = row?;
-        mg += voxel_mg(t) * i64::from(n);
+        mg += kind_voxel_mg(kind, t) * i64::from(n);
         any = true;
     }
     Ok(if any { mg / 1000 } else { default_weight_g() })
@@ -615,6 +639,38 @@ mod tests {
         assert_eq!(DEFAULT.push_pm(), 1000);
         assert_eq!(DEFAULT.shape(), crate::sculpt::Shape::DEFAULT);
         assert_eq!(share_g(2000, default_weight_g()), 2000);
+    }
+
+    /// Creatures, slice 1b: an orc is shaped as a man of its figures (the
+    /// same voxels, the same cached fill) and weighs more by its denser
+    /// muscle; a body's weight now reads its kind from its profile; a
+    /// man's is as before. (`--nocapture` prints the orc's builds' weights.)
+    #[test]
+    fn an_orc_is_a_man_s_shape_at_its_own_densities() {
+        use crate::creature::ORC;
+        for (name, b) in NAMED {
+            let orc = Build { kind: ORC, ..b };
+            assert_eq!(orc.shape_key(), b.shape_key(), "{name}");
+            assert!(std::sync::Arc::ptr_eq(&crate::voxels::fills_for(&orc), &crate::voxels::fills_for(&b)));
+            let (wm, wo) = (build_weight_g(&b), build_weight_g(&orc));
+            assert!(wo > wm, "{name}: {wo} {wm}");
+            eprintln!("{name}: a man {wm} g, an orc {wo} g");
+        }
+        assert_eq!(kind_voxel_mg(ORC, Tissue::Muscle), 1150 * 8);
+        assert_eq!(kind_voxel_mg(ORC, Tissue::Bone), voxel_mg(Tissue::Bone));
+        assert_eq!(kind_voxel_mg(crate::creature::HUMAN, Tissue::Muscle), voxel_mg(Tissue::Muscle));
+        assert!(DEFAULT.in_form(0).is_default_shape() && Build { kind: ORC, ..DEFAULT }.is_default_shape());
+        // (a body's weight by its profile's kind)
+        let db = crate::schema::memory();
+        let clone = crate::bodies::CLONE;
+        crate::bodies::spawn(&db, clone, "clone").unwrap();
+        let w = |db: &Db<Arena>| db.read(|r| Ok::<_, fold3::Error>((body_weight_g(r, clone)?, spawn_weight_g(r, clone)?))).unwrap();
+        let man = w(&db);
+        assert_eq!(man.1, default_weight_g());
+        db.write(|tx| tx.profiles.upsert(clone, crate::schema::Profile { kind: ORC, ..Default::default() })).unwrap();
+        let orc = w(&db);
+        assert!(orc.0 > man.0 && orc.1 > man.1, "{orc:?} {man:?}");
+        assert_eq!(orc.1, build_weight_g(&Build { kind: ORC, ..DEFAULT }));
     }
 
     /// The browser holds the default body's weight (movement.js

@@ -358,9 +358,11 @@ pub fn spawn_suited(
         let lo = crate::tuning::value_in(&tx.read(), "bleed.clot_min_pm")? / 1000;
         let hi = crate::tuning::value_in(&tx.read(), "bleed.clot_max_pm")? / 1000;
         let clotting = crate::bandage::roll_clotting(now_ms, lo as u16, hi as u16);
-        // (slice 3: and its grit)
-        let glo = crate::tuning::value_in(&tx.read(), "pain.grit_min_pm")? / 1000;
-        let ghi = crate::tuning::value_in(&tx.read(), "pain.grit_top_pm")? / 1000;
+        // (slice 3: and its grit; creatures 1b: between its kind's knobs,
+        // an orc's higher)
+        let (gmin, gtop) = crate::creature::row(build.kind).grit;
+        let glo = crate::tuning::value_in(&tx.read(), gmin)? / 1000;
+        let ghi = crate::tuning::value_in(&tx.read(), gtop)? / 1000;
         let grit = crate::bandage::roll_clotting(now_ms.rotate_left(17), glo as u16, ghi as u16);
         let p = tx.profiles.get(&CLONE)?.unwrap_or_default();
         tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, grit, ..p })?;
@@ -680,6 +682,46 @@ mod tests {
         })
         .unwrap();
         assert_eq!(crate::build::read(&db, CLONE).unwrap(), crate::build::DEFAULT);
+    }
+
+    /// Creatures, slice 1b: an orc pinned in the draw comes in as an orc
+    /// (its kind kept on its profile, one of its builds' figures, its grit
+    /// between the orc's knobs, a full belt: it bandages as a man does);
+    /// its corpse keeps its kind when the next clone, a man, comes in.
+    #[test]
+    fn a_pinned_orc_comes_in_and_its_corpse_stays_an_orc() {
+        let db = arena();
+        crate::tuning::set(&db, "spawn.pin", 3000).unwrap();
+        let s = Spawn { at_mm: [0, 4000], yaw_mrad: 0, corpse: lying() };
+        let orc = db.read(|r| crate::creature::drawn(r, 41, &crate::build::roll(41))).unwrap();
+        assert_eq!(orc.kind, crate::creature::ORC);
+        kill(&db, T0);
+        spawn_built(&db, &s, &starting_loadout(), &orc, T0 + DELAY).unwrap();
+        let (lo, hi) = db
+            .read(|r| Ok::<_, fold3::Error>((crate::tuning::value_in(r, "orc.grit_min_pm")? / 1000, crate::tuning::value_in(r, "orc.grit_max_pm")? / 1000)))
+            .unwrap();
+        db.read(|r| {
+            let p = r.profiles.get(&CLONE)?.unwrap();
+            assert_eq!((p.kind, p.form), (crate::creature::ORC, crate::sculpt::MALE));
+            assert!((lo..=hi).contains(&i64::from(p.grit)), "{}", p.grit);
+            assert_eq!(crate::build::of(r, CLONE)?, orc.clamped());
+            assert!(!crate::bandage::belt_of(r, CLONE)?.is_empty());
+            assert_eq!(crate::build::kind_rows(r)?, vec![(CLONE, crate::creature::ORC, 0)]);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        kill(&db, T0 + 10 * DELAY);
+        crate::tuning::set(&db, "spawn.pin", 1000).unwrap();
+        let man = db.read(|r| crate::creature::drawn(r, 42, &crate::build::DEFAULT)).unwrap();
+        spawn_built(&db, &s, &starting_loadout(), &man, T0 + 11 * DELAY).unwrap();
+        db.read(|r| {
+            assert_eq!(crate::creature::of(r, CLONE)?, crate::creature::HUMAN);
+            let rows = crate::build::kind_rows(r)?;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert!(rows[0].0 >= crate::schema::FIRST_PIECE && rows[0].1 == crate::creature::ORC, "{rows:?}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {

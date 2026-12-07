@@ -853,6 +853,11 @@ pub struct Arena {
     /// The stored-format marker; see `FORMAT_VERSION`.
     pub format: Cell<u64>,
     pub materials: Table<Tissue, Material>,
+    /// Creatures, slice 1b: a kind's matter where it differs from the
+    /// human's `materials` (the orc's hide and muscle), by (kind, tissue);
+    /// seeded from `creature::ROWS` by `arms::seed`. The strike judges a
+    /// body's voxel by its kind's row first, else `materials`.
+    pub kind_materials: Table<(u8, Tissue), Material>,
     /// What items are made of, by name ([`ItemMaterial`]).
     pub item_materials: Table<String, ItemMaterial>,
     pub weapons: Table<String, Weapon>,
@@ -1337,7 +1342,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 23;
+pub const SCHEMA_VERSION: u64 = 24;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1401,8 +1406,9 @@ pub const SCHEMA_VERSION: u64 = 23;
 /// the report): the `harms` table, the death row's `how`. 74: the readout
 /// and bodies, slice 5 (the TAB paper doll): the `straps` and `shed`
 /// tables (armour taken off and put on, loose armour pieces). 75:
-/// creatures, slice 1a: the profile's `kind` and `form`.
-pub const FORMAT_VERSION: u64 = 75;
+/// creatures, slice 1a: the profile's `kind` and `form`. 76: creatures,
+/// slice 1b: the `kind_materials` table (the orc's hide and muscle).
+pub const FORMAT_VERSION: u64 = 76;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

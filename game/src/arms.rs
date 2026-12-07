@@ -961,6 +961,14 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
                 tx.materials.upsert(tissue, m)?;
             }
         }
+        // (creatures, slice 1b: each kind's own matter, where it differs)
+        for row in &crate::creature::ROWS {
+            for (tissue, m) in row.materials {
+                if !tx.read().kind_materials.contains(&(row.kind, *tissue))? {
+                    tx.kind_materials.upsert((row.kind, *tissue), m.clone())?;
+                }
+            }
+        }
         for (name, m) in ITEM_MATERIALS {
             let name = name.to_string();
             if !tx.read().item_materials.contains(&name)? {
@@ -1237,6 +1245,14 @@ mod tests {
                     absorb_pm: 200
                 })
             );
+            // (creatures, slice 1b: the orc's own matter, and only where it
+            // differs from a man's: the human's table is untouched)
+            let orc = crate::creature::ORC;
+            assert_eq!(r.kind_materials.get(&(orc, Skin)).unwrap(), Some(crate::creature::ORC_HIDE));
+            assert_eq!(r.kind_materials.get(&(orc, Muscle)).unwrap(), Some(crate::creature::ORC_MUSCLE));
+            assert_eq!(r.kind_materials.get(&(orc, Artery)).unwrap(), Some(crate::creature::ORC_MUSCLE));
+            assert_eq!(r.kind_materials.get(&(orc, Bone)).unwrap(), None);
+            assert_eq!(r.kind_materials.iter().count(), 3);
         });
     }
 
@@ -1946,10 +1962,11 @@ mod tests {
     /// Format 73: the readout and bodies, slice 4 (the `harms` table; the
     /// death row's `how`). Format 74: slice 5 (the `straps` and `shed`
     /// tables). Format 75: creatures, slice 1a (the profile's `kind` and
-    /// `form`).
+    /// `form`). Format 76: creatures, slice 1b (the `kind_materials`
+    /// table).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 75);
+        assert_eq!(FORMAT_VERSION, 76);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1961,10 +1978,10 @@ mod tests {
     /// `paint_faces` view (bodies, slice 3) with 20, the `harms` table
     /// (bodies, slice 4) with 21, the `straps` and `shed` tables (bodies,
     /// slice 5) with 22, the profile's kind and form (creatures, slice 1a)
-    /// with 23.
+    /// with 23, the `kind_materials` table (creatures, slice 1b) with 24.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 23);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 24);
     }
 
     #[test]
