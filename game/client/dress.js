@@ -36,6 +36,8 @@
 // gauntlets and boots) is not offered. Heavy plate is so taken only where
 // light plate would not stop it.
 //
+// (creatures 5) Never for a kind whose flags (the view's `self.kind`,
+// Creature.mind's) say it does not dress: the skeleton, the automaton.
 // When it goes: a new clone (Dress.reset) seen bare, with pieces hanging on
 // its stand, within START_MS. A clone that wears anything (the menu
 // dressed it, or its respawn rolled a suit at clone.stand 0) does not go
@@ -205,6 +207,9 @@ window.Dress = (() => {
   function decide(st, view, d, ctx, knobs, now) {
     const off = { decision: d, line: null, say: null, dressing: false };
     if (!on(knobs) || !ctx || !view || !view.self || !view.other) return off;
+    // (creatures 5: a kind that wears nothing from the stand, the skeleton,
+    // or is bolted in its own plates, the automaton, never goes)
+    if (view.self.kind && view.self.kind.dresses === false) { st.phase = "done"; return off; }
     if (st.at === null) st.at = now;
     const worn = ctx.worn || [], hanging = ctx.hanging || [];
     const back = () => st.phase === "back";

@@ -31,7 +31,8 @@
 //     float), shed (bodies, slice 5: the armour piece it would take off
 //     to float, or null; the result's `shed` when it should), edge
 //     ({ hand } or null: a held edge), swinging, fighting,
-//     mode, offer (p → Mech.offer's for feet p, or null), dt (s) }.
+//     mode, offer (p → Mech.offer's for feet p, or null), dt (s), kind
+//     (creatures 5: its kind's flags, Creature.mind's; null: a man's) }.
 //     The decision may carry `goalY` (the height of its goal: a goal on a
 //     floor above another) and `straight` (walk straight there, no map:
 //     swimming).
@@ -324,27 +325,44 @@ window.Hazard = (() => {
       st.save = { kind, at: now, goal: g ? g.goal : null, straight: g ? !!g.straight : false, say: g ? g.say : null };
       return g ? st.save : null;
     };
+    // (creatures 5, design 10.2: its kind's flags, ctx.kind (Creature.mind's;
+    // not told: a man's). "none": it does not save itself (the undead and
+    // the skeleton feel nothing and cannot drown); "walk": the automaton
+    // walks off a fire, never to water, and walks the bottom out of deep
+    // water, putting nothing down and shedding nothing; no breath, no smoke)
+    const kf = c.kind || null, waterHow = (kf && kf.water) || "save", fireHow = (kf && kf.fire) || "save", breathes = !(kf && kf.breathes === false);
     // deep water
-    if (v.water && window.Water) {
+    if (v.water && window.Water && waterHow !== "none") {
       const bed = P().groundAt(b, me[0], me[2], me[1] + 0.05);
       const w = window.Water.body(v.water, me, bed, now, { floats: v.floats !== false, head: 1.62 }, v.waterK || window.Water.DEFAULTS);
       if (w.depth > 0 && (w.afloat || w.depth >= CHEST * 0.9 || w.under)) {
         const s = keep("water", () => {
           const out = bankOut(H, me, w.level, c) || (c.nav ? nearestBy(H, c, 30, (n) => !wet(H, n.x, n.y, n.z) || wet(H, n.x, n.y, n.z).depth < 0.5) : null);
-          return out ? { goal: out, straight: w.afloat, say: "out of the water" } : null;
+          return out ? { goal: out, straight: waterHow === "walk" ? false : w.afloat, say: waterHow === "walk" ? "walks the bottom out" : "out of the water" } : null;
         });
+        if (waterHow === "walk") { if (s) return { kind: "water", goal: s.goal, straight: false, run: false, drop: null, shed: null, say: s.say }; }
+        else {
         const drop = !w.afloat && (w.under || w.depth >= CHEST) && c.heavy ? c.heavy.hand : null;
         // (bodies, slice 5: nothing in hand sinks it, its armour does: it
         // takes off a piece, the heaviest first, as TAB's strip does)
         const shed = !drop && !w.afloat && (w.under || w.depth >= CHEST) && Number.isInteger(c.shed) ? c.shed : null;
         if (s || drop || shed !== null) return { kind: "water", goal: s ? s.goal : null, straight: s ? s.straight : false, run: true, drop, shed, say: drop ? "puts down what sinks it" : shed !== null ? "sheds its armour" : s.say };
+        }
       }
     }
     // aflame (the readout and bodies, slice 2): to water within
     // `clone.douse_mm`; else, on the burning block, off it first; else it
     // lies down and rolls (`roll`: main's Down asks crouch and a dash, then
     // dashes while down, by the player's rule) until the flames are out
-    if (c.aflame) {
+    if (c.aflame && fireHow === "walk") {
+      const s = keep("fire", () => {
+        if (!byFire(H, me[0], me[1], me[2])) return null;
+        const off = nearestBy(H, c, 12, (n) => !byFire(H, n.x, n.y, n.z));
+        return off ? { goal: off, say: "walks off the fire, burning" } : null;
+      });
+      if (s) return { kind: "fire", goal: s.goal, straight: s.straight, run: false, say: s.say };
+    }
+    if (c.aflame && fireHow === "save") {
       const s = keep("fire", () => {
         const w = waterNear(H, me, k.douseM, k.douse);
         if (w) return { goal: w, straight: true, say: "to the water, burning" };
@@ -356,7 +374,7 @@ window.Hazard = (() => {
       return { kind: "fire", goal: null, roll: true, say: "lies down and rolls, burning" };
     }
     // smoke at its head
-    if (v.fire && window.Fire && window.Fire.smokeAt(v.fire, b, [me[0], me[1] + 1.6, me[2]]) >= k.leaveSmoke) {
+    if (breathes && v.fire && window.Fire && window.Fire.smokeAt(v.fire, b, [me[0], me[1] + 1.6, me[2]]) >= k.leaveSmoke) {
       const s = keep("smoke", () => {
         const out = nearestBy(H, c, 30, (n) => window.Fire.smokeAt(v.fire, b, [n.x, n.y + 1.6, n.z]) < k.leaveSmoke / 2 && !byFire(H, n.x, n.y, n.z));
         return out ? { goal: out, say: "out of the smoke" } : null;

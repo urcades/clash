@@ -34,13 +34,38 @@
 //     slot: its linkage, pump, tank, gear train), `oil` (its drops are oil:
 //     near black, landing in Paint's oil look, never drying), `slows`
 //
-// Slice 5 adds every kind's slot names for the readout (section 11).
+//   (slice 5, design 10.2) the flags the clone's mind reads, every one
+//   "as a man" on the human's row (so a man's clone is today's):
+//     `fears` (Feet goes "evade" and "helpless" for hurt; Cower flees,
+//     cowers and pleads), `bandages` (Mend wraps), `dresses` (Dress goes
+//     to its stand: not a skeleton, which wears nothing made for a man,
+//     nor an automaton, bolted in its works plate), `breathes` (Hazard
+//     leaves smoke), `fire` and `water`: how Hazard saves it, "save" (a
+//     man's: to water, off the fire, rolling; out of deep water, putting
+//     down or shedding what sinks it), "walk" (the automaton's: it walks
+//     off the fire, never to water; it walks the bottom out of deep water
+//     and never sheds) or "none" (the undead's and the skeleton's: it
+//     feels nothing and cannot drown)
+//   (slice 5, design 11) the readout's words: `words` { slot → the
+//     tissue's word in the report and the seen log }, `cut` (a cut seen:
+//     "opens", the undead's flesh "opens", a skeleton's bone "is scored",
+//     an automaton's plate "is scored"), `fluid` words (`drips`: "bleeds",
+//     "Dark blood oozes", "Oil spurts"), `ended` { cause → how it ended }
+//   Creature.mind(kind) → { fears, bandages, dresses, breathes, fire,
+//     water }: the flags alone, what Bout.view's `self.kind` carries
+//   Creature.word(kind, slot) → the slot's word for the kind, or null (a
+//     man's, the readout's own)
+//   Creature.who(kind, form) → "man", "woman", "orc", "undead woman", …;
+//     Creature.a(kind, form) → the same with its article ("You face an
+//     orc.", the death screen's killer)
 window.Creature = (() => {
   const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4;
   // tissue slots (the server's Tissue order, Voxels.COLORS')
   const SKIN = 0, MUSCLE = 2, BONE = 3, NERVE = 4, BRAIN = 5, HEART = 6, LUNG = 7, GUT = 8, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
   // a living body's flags
-  const LIVING = { muscle: null, sore: true, tires: true, dark: false, ooze: null, fears: true, bandages: true, fluid: true, bone: null, core: null, glow: null, slots: null, oil: false, slows: null };
+  const LIVING = { muscle: null, sore: true, tires: true, dark: false, ooze: null, fears: true, bandages: true, fluid: true, bone: null, core: null, glow: null, slots: null, oil: false, slows: null, dresses: true, breathes: true, fire: "save", water: "save", words: null, ended: null };
+  // (slice 5) the flags of a thing that feels nothing and cannot drown
+  const DEATHLESS = { fears: false, bandages: false, breathes: false, fire: "none", water: "none" };
   // (slice 3, design 7.2) the skeleton's core and the lights in its
   // sockets: a pale blue-white, unlit
   const CORE = [150, 220, 255];
@@ -55,18 +80,29 @@ window.Creature = (() => {
     // sore red by its cuts (dead flesh does not redden); its blood dark and
     // oozing (`undead.ooze_pm`), never pulsing; it never tires (open
     // question 1, as guessed); it neither fears nor bandages
-    [UNDEAD]: { kind: UNDEAD, name: "undead", a: "an undead", hide: false, skin: [150, 158, 132], muscle: [110, 52, 48], eyes: [196, 196, 182], scar: [176, 180, 162], sore: false, tires: false, dark: true, ooze: "undead.ooze_pm", fears: false, bandages: false, fluid: true, bone: null, core: null, glow: null },
+    [UNDEAD]: { kind: UNDEAD, name: "undead", a: "an undead", hide: false, skin: [150, 158, 132], muscle: [110, 52, 48], eyes: [196, 196, 182], scar: [176, 180, 162], sore: false, tires: false, dark: true, ooze: "undead.ooze_pm", fluid: true, bone: null, core: null, glow: null, slots: null, oil: false, slows: null, dresses: true, ...DEATHLESS,
+      words: null, ended: { brain: "Its skull was crushed.", head: "Its head came off." } },
     // (design 7.2) old bone, a little yellowed (its joints' caps drawn as
     // its bone, so `skin` is the bone too); its core and its eyes glow; no
     // fluid, so no drops; no sore red; it never tires (open question 1, as
     // guessed); it neither fears nor bandages
-    [SKELETON]: { kind: SKELETON, name: "skeleton", a: "a skeleton", hide: false, skin: [226, 218, 196], muscle: null, eyes: CORE, scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: false, bone: [226, 218, 196], core: CORE, glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: null, oil: false, slows: null },
+    // (slice 5) it wears nothing made for a man (no stand); it neither
+    // fears, bandages, breathes nor saves itself from fire or water
+    [SKELETON]: { kind: SKELETON, name: "skeleton", a: "a skeleton", hide: false, skin: [226, 218, 196], muscle: null, eyes: CORE, scar: null, sore: false, tires: false, dark: false, ooze: null, fluid: false, bone: [226, 218, 196], core: CORE, glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: null, oil: false, slows: null, dresses: false, ...DEATHLESS,
+      words: { [BONE]: "bone", [BRAIN]: "core", [SKIN]: "bone", [EYE_LEFT]: "eye light", [EYE_RIGHT]: "eye light" },
+      ended: { brain: "The light behind its ribs went out." } },
     // (design 8.2) a dark iron frame (its joints' caps drawn as its frame),
     // brass works and oil lines, its core brass with a warm glow and its
     // lenses lit the same; its oil near black, never drying (Paint's oil
     // look); it slows below `auto.slow_pm` of its oil; it never tires (it
     // runs down by its oil: open question 1), fears or bandages
-    [AUTOMATON]: { kind: AUTOMATON, name: "automaton", a: "an automaton", hide: false, skin: [78, 80, 88], muscle: [160, 128, 70], eyes: [255, 196, 96], scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: true, bone: [78, 80, 88], core: [230, 170, 70], glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: { [NERVE]: [120, 96, 56], [HEART]: [138, 104, 58], [LUNG]: [96, 92, 84], [GUT]: [150, 120, 64] }, oil: true, slows: "auto.slow_pm" },
+    [AUTOMATON]: { kind: AUTOMATON, name: "automaton", a: "an automaton", hide: false, skin: [78, 80, 88], muscle: [160, 128, 70], eyes: [255, 196, 96], scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: true, bone: [78, 80, 88], core: [230, 170, 70], glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: { [NERVE]: [120, 96, 56], [HEART]: [138, 104, 58], [LUNG]: [96, 92, 84], [GUT]: [150, 120, 64] }, oil: true, slows: "auto.slow_pm",
+      // (slice 5) bolted in its works plate (no stand); it walks out of
+      // fire (its oil burns), not to water, and walks the bottom out of
+      // deep water, never shedding
+      dresses: false, fears: false, bandages: false, breathes: false, fire: "walk", water: "walk",
+      words: { [BONE]: "frame", [MUSCLE]: "works", [NERVE]: "linkage", [BRAIN]: "core", [HEART]: "pump", [LUNG]: "oil tank", [GUT]: "gear train", [ARTERY]: "oil line", [EYE_LEFT]: "lens", [EYE_RIGHT]: "lens" },
+      ended: { brain: "Its core was smashed.", bled: "Its oil ran out. It seized." } },
   };
   const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"]];
   const row = (kind) => ROWS[kind] || ROWS[HUMAN];
@@ -105,5 +141,16 @@ window.Creature = (() => {
     if (!(line > 0) || pm >= line) return 0;
     return Math.min(1, Math.max(0, (line - pm) / line));
   }
-  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, KINDS, row, palette, scar, oozeOf, glow, slowOf };
+  // (slice 5) the flags the clone's mind reads (Bout.view's `self.kind`)
+  function mind(kind) {
+    const r = row(kind);
+    return { kind: r.kind, fears: r.fears !== false, bandages: r.bandages !== false, dresses: r.dresses !== false, breathes: r.breathes !== false, fire: r.fire || "save", water: r.water || "save" };
+  }
+  // (slice 5) who a body of `kind` and `form` (1 a woman) is in words:
+  // "woman" for a human or undead woman ("an undead woman"), else its
+  // kind's name; `a` with its article
+  const who = (kind, form = 0) => (form === 1 ? (row(kind).kind === UNDEAD ? "undead woman" : "woman") : row(kind).name);
+  const a = (kind, form = 0) => { const w = who(kind, form); return `${/^[aeiou]/.test(w) ? "an" : "a"} ${w}`; };
+  const word = (kind, slot) => (row(kind).words && row(kind).words[slot]) || null;
+  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, KINDS, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
 })();

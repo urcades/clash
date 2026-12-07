@@ -6,7 +6,8 @@
 //     ctx: { wounds (the clone's: [{ drain, artery, core }]), rolls (on its
 //       belt), hands (that grasp), woozy (Stage.depth), wrapMs, struck (a
 //       blow landed on it since the last frame), force (the ` menu's "wrap
-//       now"), down (it cannot act: dead, unconscious) }
+//       now"), down (it cannot act: dead, unconscious), bandages (creatures
+//       5: false for a kind that takes none: it never wraps) }
 //     knobs: { wrapUl (µl/s: a wound draining past this is worth a roll),
 //       range (m: it backs off till the player is this far), retryMs }
 //
@@ -28,7 +29,8 @@ window.Mend = (() => {
 
   // Whether these wounds are worth a roll.
   function wants(ctx, knobs) {
-    if (!ctx || ctx.down || !(ctx.rolls > 0) || !(ctx.hands > 0)) return false;
+    // (creatures 5: never, for a kind that takes no bandage, ctx.bandages false)
+    if (!ctx || ctx.down || ctx.bandages === false || !(ctx.rolls > 0) || !(ctx.hands > 0)) return false;
     const open = (ctx.wounds || []).filter((w) => w.drain > 0 && !w.core && !w.plugged); // (the bow, slice 3: not one an arrow plugs)
     if (!open.length) return false;
     if (ctx.force) return true;

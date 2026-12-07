@@ -2426,6 +2426,7 @@
     return {
       wounds: woundList().filter((w) => w.body === CLONE), rolls: (belts.get(CLONE) || []).length, hands,
       woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked || !Down.allows(downOf(CLONE).state, "wrap"), // (slice 2: limp, rolling, crawling or rising, no wrap)
+      bandages: Creature.mind(kindOf(CLONE)).bandages, // (creatures 5: a kind that takes none never wraps)
     };
   }
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
@@ -4695,7 +4696,7 @@
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
     // (its weapon hand's item, read by Bout.view from what it holds: 3D-1)
-    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity, body: cloneBody() };
+    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity, body: cloneBody(), kind: Creature.mind(kindOf(CLONE)) }; // (creatures 5: its kind's flags, for its mind's layers)
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       id: PLAYER, yaw: bodyYaw(), // (what it holds measures its reach; where it faces: the feet's)
@@ -4761,6 +4762,7 @@
       heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
       swinging: !!fc.swing, fighting, mode: decision.mode, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
       maxDrop: cloneMaxDrop(decision, nk),
+      kind: Creature.mind(kindOf(CLONE)), // (creatures 5: how its kind saves itself, if at all)
       // (bodies, slice 5: the armour it would take off to float, the
       // heaviest kind first; none while it floats)
       shed: floats ? null : Doll.heaviest((armourBy.get(CLONE) || []).filter((a) => !cloneShedDone.has(a.piece)), (id) => (itemCells.get(id) || {}).cells),
@@ -6176,10 +6178,10 @@
         readoutEvent(id, ev, now);
       }
     }
-    // (creatures 1b) a new opponent that is not a human, named the first
-    // time you see it: "You face an orc."
-    if (!cloneNamed && capsKnown && now >= readFrom && kindOf(CLONE) !== Creature.HUMAN && !deaths.has(CLONE) && cloneInSight(now)) {
-      Readout.push(seenLog, Readout.seen({ kind: "met", a: Creature.row(kindOf(CLONE)).a }, formOf(CLONE)), now, readoutKnobs);
+    // (creatures 1b) a new opponent, named the first time you see it: "You
+    // face an orc." (creatures 5: every kind, "You face a woman.")
+    if (!cloneNamed && capsKnown && now >= readFrom && !deaths.has(CLONE) && cloneInSight(now)) {
+      Readout.push(seenLog, Readout.seen({ kind: "met", a: Creature.a(kindOf(CLONE), formOf(CLONE)) }, formOf(CLONE)), now, readoutKnobs);
       cloneNamed = true;
     }
     // (the report closes with Escape or TAB, or any attack; slice 5: a
@@ -7642,7 +7644,10 @@
     const firstPerson = !Input.over(input) && !input.third;
     const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
     // (dead, nothing is murked: the screen dims the world instead)
-    const screen = Mortal.screen(playerState, deaths.get(PLAYER) || null);
+    // (creatures 5: killed by the clone, the death screen names its kind,
+    // "Decapitated by the orc's axe")
+    const myDeath = deaths.get(PLAYER) || null;
+    const screen = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
     const blind = screen && !screen.murk
       ? null
       : headBone >= 0
