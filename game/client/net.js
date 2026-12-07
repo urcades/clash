@@ -387,6 +387,62 @@ window.Net = (() => {
       }
       return { type: "organs", organs };
     }
+    if (kind === "water") {
+      // (hazards, slice 2) `sluice <0|1>` (1 shut), then one `<basin>
+      // <level_mm> <toward_mm>` line per basin of the plan; the levels as
+      // the server had them when it sent the frame
+      const lines = rest.split("\n").filter((l) => l.trim() !== "");
+      const head = /^sluice ([01])$/.exec((lines[0] || "").trim());
+      if (!head) return null;
+      const levels = [];
+      for (const line of lines.slice(1)) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[0] >= 0) levels.push({ basin: n[0], level: n[1], toward: n[2] });
+      }
+      return { type: "water", shut: head[1] === "1", levels };
+    }
+    if (kind === "fire") {
+      // (hazards, slice 3) what burns, smokes or is hot: `b <block> <heat>
+      // <lit 0|1> <oil_ml>`, `s <room> <smoke per mille>`, `i <item> <lit
+      // 0|1> <heat>`, `o <body> <aflame bits> <oiled 0|1> <hottest metal>`
+      const blocks = new Map(), smoke = new Map(), items = new Map(), bodies = new Map();
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/), n = ints(w.slice(1).join(" "));
+        if (!n) continue;
+        if (w[0] === "b" && n.length === 4 && n[0] >= 0) blocks.set(n[0], { heat: n[1], lit: n[2] === 1, oil: n[3] });
+        else if (w[0] === "s" && n.length === 2 && n[0] >= 0) smoke.set(n[0], n[1]);
+        else if (w[0] === "i" && n.length === 3 && n[0] >= 0) items.set(n[0], { lit: n[1] === 1, heat: n[2] });
+        else if (w[0] === "o" && n.length === 4 && n[0] >= 0) bodies.set(n[0], { aflame: n[1], oiled: n[2] === 1, metal: n[3] });
+      }
+      return { type: "fire", blocks, smoke, items, bodies };
+    }
+    if (kind === "mech") {
+      // (hazards, slice 4) one `<mech> <from> <rate> <start_rel_ms>
+      // <stop_rel_ms> <mode>` line per mechanism with a motion of its own
+      // (times from when the frame was sent; stop −1: never)
+      const rows = [];
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 6 && n[0] >= 0 && n[5] >= 0 && n[5] <= 2) rows.push({ mech: n[0], from: n[1], rate: n[2], start: n[3], stop: n[4], mode: n[5] });
+      }
+      return { type: "mech", rows };
+    }
+    if (kind === "lit") {
+      // (hazards, slice 3) the answer to a `light`: `<body> torch`, `<body>
+      // arrow <item>` or `<body> hot`
+      const w = rest.trim().split(/\s+/), body = Number(w[0]);
+      if (!Number.isInteger(body) || !["torch", "arrow", "hot"].includes(w[1])) return null;
+      return { type: "lit", body, what: w[1], item: w[1] === "arrow" ? Number(w[2]) : null };
+    }
+    if (kind === "float") {
+      // (hazards, slice 2) one `<body> <density kg/m³>` line per body
+      const floats = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 2 && n[1] > 0) floats.set(n[0], n[1]);
+      }
+      return { type: "float", floats };
+    }
     if (kind === "pain") {
       // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
       // <crash_ms> <grit>` line per body

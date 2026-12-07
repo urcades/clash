@@ -188,6 +188,10 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
         (true, Some(bx)) => settle(tx, b, &mut ch, &bx, id, now_ms)?,
         _ => Vec::new(),
     };
+    // (hazards, slice 4: a rope that held a mechanism up, cut through)
+    if now >= BlockState::GONE {
+        crate::mech::block_gone(tx, id, now_ms)?;
+    }
     Ok(Hit { was: cur.level, now, pieces })
 }
 
@@ -452,6 +456,8 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
         let share = r.throws.get(&row.weapon)?.map_or(1000, |t| i64::from(t.blow_pm));
         let force = crate::clash::swung(grams, i64::from(l.speed_mm_s), i64::MAX, 1000) * share / 1000;
         drop(r);
+        // (hazards, slice 3: a lit thing kindles what it meets)
+        crate::fire::thing_met(tx, item, block, now_ms)?;
         strike(tx, block, want, force, surface, now_ms)
     })
     .map_err(refusal)

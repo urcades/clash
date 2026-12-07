@@ -30,7 +30,14 @@
 //     a step on the ground, none in the air, sliding along one axis at a
 //     time), on the highest top under its hull, a jump started when asked on
 //     the ground (Move's speed for its height), falling under gravity off an
-//     edge; s.vy (m/s, up) and s.air kept.
+//     edge; s.vy (m/s, up) and s.air kept. (Hazards, slice 1) On ice its
+//     feet hold as Move's do (Move.grip): its velocity (s.slide, m/s, x and
+//     z) changes toward its step's by at most Move's push (sv_accelerate ×
+//     sv_maxspeed) × the grip a second, so it slides; off ice its step is
+//     as asked. (Hazards, slice 2) With opts.water (p → Water.body's for
+//     feet at p) in water it goes by Move's water rule (`wade`): wading
+//     slower by depth, afloat at the swim's speed with its feet at the
+//     float's place (s.swim), sinking slowly, the current carrying it.
 //   Nav.spot(nav, from, maxCost, maxDrop, score) → the best place
 //     reachable within maxCost (m of way) by score(node, cost) (higher is
 //     better; -Infinity: not this one), as { x, y, z, cost, score }, or null.
@@ -39,9 +46,17 @@
 //   Nav.safeDrop(giveMm, legs) → the most a body drops unhurt (m): the
 //     legs' give (the `fall.give_mm` knob, fall.rs) by its standing legs
 //     (0..2) of 2, less SAFE_PAD.
+//   (Hazards, slice 5) Danger: find, spot, clear and route take a
+//     `danger(x, y, z)` (opts.danger for route and clear): what standing
+//     at a place costs, in m of way for each metre walked there (Hazard's:
+//     spikes, ice, deep water, fire, smoke, under hung weights, moving
+//     parts). A way pays it (len × danger at the place it steps onto): a
+//     cost, not a wall, so a hazard is still crossed when the way round is
+//     dearer. A straight walk is not clear where it steps into more danger
+//     than it starts in, so the way is asked for. None: as before.
 window.Nav = (() => {
   const CELL = 0.5; // m: the map's grid
-  const LEVELS = 4; // places one above another in a column, at most
+  const LEVELS = 6; // places one above another in a column, at most (hazards: the tower's five floors)
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
   const JUMP_COST = 1.5; // m of way a jump up counts as, more than its length
   const DROP_COST = 0.5; // m of way a drop counts as, and as much again per metre down
@@ -218,11 +233,18 @@ window.Nav = (() => {
     return i >= 0 && j >= 0 && i < nav.w && j < nav.d ? j * nav.w + i : -1;
   };
   // the node a body at p stands on: its column's level at or under its feet
-  // (a step's slack), else the nearest level; else in a column round it
+  // (a step's slack), else the nearest level; else in a column round it.
+  // (hazards) While what was found is more than a step under its feet, a
+  // ring farther out is looked in too (a cellar's level under its feet
+  // loses to the floor's beside it)
   function nodeAt(nav, p) {
     let best = -1, bd = Infinity;
     const i0 = Math.floor((p[0] - nav.x0) / CELL), j0 = Math.floor((p[2] - nav.z0) / CELL);
-    for (let r = 0; r <= 3 && best < 0; r++) {
+    // (hazards, slice 5: a node well over its feet is off too, as one well
+    // under: a body on a thing no node stands on, ice over water, takes the
+    // nearest node at its height over the floor above it)
+    const off = () => nav.y[best] < p[1] - nav.o.step - 0.05 || nav.y[best] > p[1] + nav.o.step + 0.05;
+    for (let r = 0; r <= 3 && (best < 0 || off()); r++) {
       for (let j = j0 - r; j <= j0 + r; j++) for (let i = i0 - r; i <= i0 + r; i++) {
         if (Math.max(Math.abs(i - i0), Math.abs(j - j0)) !== r || i < 0 || j < 0 || i >= nav.w || j >= nav.d) continue;
         const k = j * nav.w + i;
@@ -253,7 +275,7 @@ window.Nav = (() => {
   let heap = null, gs = null, from = null, seen = null, shut = null, via = null, STAMP = 0;
   function scratch(n) {
     if (!gs || gs.length < n) {
-      gs = new Float32Array(n); from = new Int32Array(n); seen = new Uint32Array(n); shut = new Uint32Array(n); via = new Uint8Array(n);
+      gs = new Float32Array(n); from = new Int32Array(n); seen = new Uint32Array(n); shut = new Uint32Array(n); via = new Uint8Array(n); dcache = new Float32Array(n); dstamp = new Uint32Array(n);
       heap = { f: new Float32Array(n * 2), v: new Int32Array(n * 2), n: 0 };
     }
   }
@@ -276,12 +298,23 @@ window.Nav = (() => {
     heap.f[i] = f; heap.v[i] = v;
     return top;
   }
-  // the cost of node a's link d to b, or Infinity past maxDrop
-  function cost(nav, a, b, d, maxDrop) {
+  // the cost of node a's link d to b, or Infinity past maxDrop; (hazards,
+  // slice 5) and the danger at b, its length's worth (DANGER: the search's,
+  // each node's worked out once a search: dcache)
+  let DANGER = null, dcache = null, dstamp = null;
+  function dangerAt(nav, v, stamp) {
+    if (dstamp[v] === stamp) return dcache[v];
+    const k = (v / LEVELS) | 0, d = DANGER(cx(nav, k % nav.w), nav.y[v], cz(nav, (k / nav.w) | 0));
+    dstamp[v] = stamp;
+    dcache[v] = d > 0 ? d : 0;
+    return dcache[v];
+  }
+  function cost(nav, a, b, d, maxDrop, stamp) {
     const dh = nav.y[b] - nav.y[a], len = d < 4 ? CELL : CELL * Math.SQRT2, kind = linkKind(nav, a, d);
-    if (kind === 1) return len + JUMP_COST;
-    if (kind === 2) return -dh > maxDrop ? Infinity : len + DROP_COST * (1 - dh);
-    return len;
+    const risk = DANGER ? len * dangerAt(nav, b, stamp) : 0;
+    if (kind === 1) return len + JUMP_COST + risk;
+    if (kind === 2) return -dh > maxDrop ? Infinity : len + DROP_COST * (1 - dh) + risk;
+    return len + risk;
   }
 
   // Dijkstra/A* from node s; `goal` a node (A*) or -1 (all within maxCost);
@@ -306,7 +339,7 @@ window.Nav = (() => {
       for (let d = 0; d < 8; d++) {
         const u = step(nav, v, d);
         if (u < 0 || shut[u] === stamp) continue;
-        const g = gs[v] + cost(nav, v, u, d, maxDrop);
+        const g = gs[v] + cost(nav, v, u, d, maxDrop, stamp);
         if (!(g <= maxCost)) continue;
         if (seen[u] !== stamp || g < gs[u]) { seen[u] = stamp; gs[u] = g; from[u] = v; via[u] = linkKind(nav, v, d); push(g + h(u), u); }
       }
@@ -314,26 +347,30 @@ window.Nav = (() => {
     return best;
   }
 
-  function find(nav, a, c, maxDrop = Infinity, budget = 20000) {
+  function find(nav, a, c, maxDrop = Infinity, budget = 20000, danger = null) {
     if (!nav.done) return null;
     const s = nodeAt(nav, a), g = nodeAt(nav, c);
     if (s < 0 || g < 0) return null;
+    DANGER = danger;
     const end = search(nav, s, g, maxDrop, budget, Infinity, null);
+    DANGER = null;
     const out = [];
     for (let v = end; v >= 0; v = from[v]) out.push(v);
     out.reverse();
     return out.map((v, i) => { const p = nodeXYZ(nav, v); return { x: p[0], y: p[1], z: p[2], kind: i === 0 ? "walk" : KINDS[via[v]], node: v }; });
   }
 
-  function spot(nav, a, maxCost, maxDrop, score, budget = 12000) {
+  function spot(nav, a, maxCost, maxDrop, score, budget = 12000, danger = null) {
     if (!nav.done) return null;
     const s = nodeAt(nav, a);
     if (s < 0) return null;
     let best = null;
+    DANGER = danger;
     search(nav, s, -1, maxDrop, budget, maxCost, (v, g) => {
       const p = nodeXYZ(nav, v), sc = score({ x: p[0], y: p[1], z: p[2] }, g);
       if (sc > -Infinity && (!best || sc > best.score)) best = { x: p[0], y: p[1], z: p[2], cost: g, score: sc };
     });
+    DANGER = null;
     return best;
   }
 
@@ -341,12 +378,15 @@ window.Nav = (() => {
   function clear(b, a, c, opts, hull = LINE_HULL) {
     const o = opt(opts), Pl = P();
     const dx = c[0] - a[0], dz = c[2] - a[2], len = Math.hypot(dx, dz), n = Math.max(1, Math.ceil(len / LINE_STEP));
+    // (hazards, slice 5: no further into danger than where it starts)
+    const risk = typeof o.danger === "function" ? o.danger : null, r0 = risk ? risk(a[0], a[1], a[2]) + 1e-6 : 0;
     let y = a[1];
     for (let q = 1; q <= n; q++) {
       const x = a[0] + (dx * q) / n, z = a[2] + (dz * q) / n;
       const g = Pl.groundAt(b, x, z, y, o.step);
       if (g === null || g < y - o.step - 1e-6) return false;
       if (Pl.hits(b, [x, g + o.step, z], o.height - o.step, hull)) return false;
+      if (risk && risk(x, g, z) > r0) return false;
       y = g;
     }
     return Math.abs(y - (Number.isFinite(c[1]) ? c[1] : y)) <= o.step + 0.05 || !Number.isFinite(c[1]);
@@ -368,7 +408,7 @@ window.Nav = (() => {
     if (r.way) for (let i = Math.max(0, r.at - 1); i < Math.min(r.way.length, r.at + 3); i++) if (Math.hypot(r.way[i].x - pos[0], r.way[i].z - pos[2]) < STRAY) stray = false;
     if (!r.way || moved || stray || maxDrop !== r.maxDrop || now - r.foundAt >= REPATH_MS) {
       const to = Number.isFinite(g3[1]) ? g3 : [goal[0], pos[1], goal[2]];
-      r.way = find(nav, pos, to, maxDrop, o.budget || 20000);
+      r.way = find(nav, pos, to, maxDrop, o.budget || 20000, typeof o.danger === "function" ? o.danger : null);
       r.at = 1; r.goal = to; r.foundAt = now; r.maxDrop = maxDrop; r.direct = false;
       if (!r.way || r.way.length < 2) { r.way = null; return direct; }
     }
@@ -404,7 +444,23 @@ window.Nav = (() => {
 
   // ---- the walker's feet ----
   function stepBody(s, b, from, dt, jump, opts) {
-    const o = opt(opts), Pl = P(), p = s.pos, H = o.height, up = s.air ? 0 : o.step;
+    const o = opt(opts), Pl = P(), p = s.pos, H = o.height;
+    // (hazards, slice 2) in water: Water.body's rule, as Move's
+    const wet = o.water ? o.water(from) : null;
+    if (wet && wet.depth > 0) return wade(s, b, from, dt, jump, o, wet);
+    s.swim = false;
+    const up = s.air ? 0 : o.step;
+    // (hazards) on ice the step is held to what the feet's hold can change
+    const M = window.Move;
+    const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull)) : 1;
+    if (hold < 1 && dt > 0) {
+      const want = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt], v = s.slide || want;
+      const most = M.C.sv_accelerate * M.C.sv_maxspeed * hold * dt;
+      const dv = [want[0] - v[0], want[1] - v[1]], n = Math.hypot(dv[0], dv[1]);
+      const k = n > most ? most / n : 1;
+      p[0] = from[0] + (v[0] + dv[0] * k) * dt;
+      p[2] = from[2] + (v[1] + dv[1] * k) * dt;
+    }
     const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
     if (!fitsAt(from[0], from[2], from[1])) {
       // (already in something, a stance kept from before: it walks out as it likes)
@@ -422,6 +478,7 @@ window.Nav = (() => {
       }
       return g;
     };
+    if (dt > 0) s.slide = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt];
     if (jump && !s.air) { s.air = true; s.vy = o.jumpSpeed; }
     if (!s.air) {
       let ground = groundUnder(from[1], o.step);
@@ -435,6 +492,64 @@ window.Nav = (() => {
     if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
     const ground = groundUnder(Math.max(from[1], y), 0);
     if (s.vy <= 0 && ground !== null && y <= ground + 1e-6) { y = ground; s.vy = 0; s.air = false; }
+    p[1] = y;
+    return p;
+  }
+
+  // (hazards, slice 2) The walker's feet in water (`wet`: Water.body's
+  // for its feet at `from`), by Move's water rule: wading, its step × the
+  // wade, no jump past the waist; afloat, its step held to the swim's
+  // speed, its feet drawn to the float's place, no gravity, hauled out
+  // onto a bank a step over the water; sinking, its fall held to the
+  // sink; the current carrying it. s.swim while afloat (s.air false: a
+  // fall into the water lands there, for Fall).
+  function wade(s, b, from, dt, jump, o, wet) {
+    const Pl = P(), p = s.pos, H = o.height;
+    const dx = p[0] - from[0], dz = p[2] - from[2], sp = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+    const k = wet.afloat ? (sp > wet.swim ? wet.swim / sp : 1) : wet.wade;
+    p[0] = from[0] + dx * k + wet.flow[0] * dt;
+    p[2] = from[2] + dz * k + wet.flow[1] * dt;
+    s.slide = null;
+    const up = wet.afloat ? Math.max(o.step, wet.level + o.step - from[1]) : s.air ? 0 : o.step;
+    const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
+    if (fitsAt(from[0], from[2], from[1]) && !fitsAt(p[0], p[2], from[1])) {
+      if (fitsAt(p[0], from[2], from[1])) p[2] = from[2];
+      else if (fitsAt(from[0], p[2], from[1])) p[0] = from[0];
+      else { p[0] = from[0]; p[2] = from[2]; }
+    }
+    let g = null;
+    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), from[1] + up);
+      if (t !== null && (g === null || t > g)) g = t;
+    }
+    if (wet.afloat) {
+      const vy = Math.max(-wet.sink, Math.min(1.5, (wet.floatY - from[1]) * 4));
+      let y = from[1] + vy * dt;
+      s.air = false;
+      s.vy = 0;
+      if (g !== null && g >= y - 1e-6) { y = g; s.swim = false; } else s.swim = true;
+      p[1] = y;
+      return p;
+    }
+    s.swim = false;
+    if (jump && !s.air && wet.depth < 1) { s.air = true; s.vy = o.jumpSpeed * wet.wade; }
+    if (!s.air) {
+      const ground = g === null ? from[1] : g;
+      // (a step down, as Move's wading feet: they follow it)
+      const low = g !== null && g < from[1] - 1e-6 && from[1] - g <= o.step + 1e-6;
+      if (low || (ground >= from[1] - 1e-6 && ground <= from[1] + o.step + 1e-6)) { p[1] = ground; s.vy = 0; return p; }
+      s.air = true;
+      s.vy = 0;
+    }
+    s.vy = Math.max(-wet.sink, s.vy - o.gravity * dt);
+    let y = from[1] + s.vy * dt;
+    if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
+    let under = null;
+    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), Math.max(from[1], y));
+      if (t !== null && (under === null || t > under)) under = t;
+    }
+    if (s.vy <= 0 && under !== null && y <= under + 1e-6) { y = under; s.vy = 0; s.air = false; }
     p[1] = y;
     return p;
   }

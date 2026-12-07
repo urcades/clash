@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./load.mjs";
 
-load(["nav.js"]);
+load(["movement.js", "nav.js"]);
 const { Place, Nav } = window;
 const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../../models/place.txt"), "utf8");
 const arena = Place.build(Place.parse(PLAN));
@@ -116,4 +116,35 @@ test("with_a_bow_the_high_ground_and_against_yours_cover", () => {
   assert.ok(!Place.segment(arena, [hg.x, hg.y + 1.5, hg.z], [0, 1.4, -4]), "it sees you from there");
   const cv = Nav.nextCover(nav, [0, 0, 20], [0, 0, -4]);
   assert.ok(cv && Nav.covered(arena, [0, 1.6, -4], [cv.x, cv.y, cv.z]) && Math.hypot(cv.x, cv.z + 4) < 22.5, JSON.stringify(cv));
+});
+
+// (hazards, slice 1) the clone's step on ice holds as Move's feet do
+test("on_the_undercrofts_ice_the_step_slides_and_off_it_stops_as_asked", () => {
+  assert.equal(Place.footing(arena, [5, -2.85, 3.9]), "ice");
+  assert.notEqual(Place.footing(arena, [0, 0, 0]), "ice");
+  const go = (start) => {
+    const s = { pos: start.slice(), vy: 0, air: false };
+    for (let f = 0; f < 30; f++) {
+      const from = s.pos.slice();
+      s.pos[0] += 4 / 60;
+      Nav.stepBody(s, arena, from, 1 / 60, false, {});
+    }
+    const x0 = s.pos[0];
+    for (let f = 0; f < 30; f++) {
+      const from = s.pos.slice();
+      Nav.stepBody(s, arena, from, 1 / 60, false, {});
+    }
+    return s.pos[0] - x0;
+  };
+  assert.ok(go([4.6, -2.85, 3.9]) > 0.3, "it slides on after it stops asking");
+  assert.ok(Math.abs(go([-2, 0, -2])) < 1e-9, "on the keep's floor it stops at once");
+});
+
+// (hazards) a body on the keep's floor over the undercroft stands on the
+// floor's level, not the cellar's under its feet
+test("over_the_undercroft_the_floor_is_where_it_stands", () => {
+  const n = Nav.nodeAt(nav, [0.3, 0, 7.82]);
+  assert.ok(n >= 0 && Math.abs(Nav.nodeXYZ(nav, n)[1]) < 0.15, JSON.stringify(Nav.nodeXYZ(nav, n)));
+  const w = Nav.find(nav, [0.3, 0, 7.82], [0, 0, -2], 2.2);
+  assert.ok(w && Math.abs(end(w).z + 2) < 0.6 && Math.max(...w.map((p) => Math.abs(p.y))) < 0.15, JSON.stringify(w && end(w)));
 });

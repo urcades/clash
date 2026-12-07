@@ -248,10 +248,11 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 /// in flight gone. A row already right is not written again.
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let want = spawn_rows();
+    // (hazards, slice 3: the torches and pots above are `fire::seed`'s)
     let have: Vec<ItemId> = tx
         .read()
         .items
-        .range(FIRST..)
+        .range(FIRST..crate::fire::FIRST)
         .map(|row| row.map(|(k, _)| k))
         .collect::<fold3::Result<_>>()?;
     for id in have {
@@ -1706,7 +1707,7 @@ mod arena_tests {
         loose(&db, &a_loose(FIRST + 2, 1000), T0 + 900).unwrap();
         bodies::reset(&db).unwrap();
         let rows: Vec<(ItemId, ItemRow)> = db
-            .read(|r| r.items.range(FIRST..).collect::<fold3::Result<_>>())
+            .read(|r| r.items.range(FIRST..crate::fire::FIRST).collect::<fold3::Result<_>>())
             .unwrap();
         assert_eq!(rows, spawn_rows());
         assert!(db.read(|r| -> fold3::Result<bool> { Ok(r.draws.is_empty()? && r.loosed.is_empty()?) }).unwrap());
@@ -1732,7 +1733,9 @@ mod arena_tests {
                 Ok(out)
             })
             .unwrap();
-        assert_eq!(rack, [(36, BOW.to_string()), (37, BOW.to_string())]);
+        // (hazards, slice 3: the torches and pots after, 38..47)
+        assert_eq!(rack[..2], [(36, BOW.to_string()), (37, BOW.to_string())]);
+        assert_eq!(rack.len(), 12);
         assert_eq!(db.read(|r| quiver(r, FIRST)).unwrap().len(), 10);
         assert_eq!(db.read(|r| quiver(r, FIRST + 1)).unwrap().len(), 10);
     }

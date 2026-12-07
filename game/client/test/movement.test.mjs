@@ -452,3 +452,40 @@ test("a_shield_burdens_the_feet_at_a_quarter", async () => {
   const walk = Move.C.sv_maxspeed * Move.C.WALK;
   nearB(walk * got[0][1], 2.8 * 0.866, "round: walk", 1e-3);
 });
+
+// (hazards, slice 1) ice: the feet hold by ICE_GRIP, friction and push
+test("on_ice_a_run_slides_far_and_turns_slowly", () => {
+  const ice = { ...floor, footing: () => "ice" };
+  const stopAt = (env) => {
+    const s = fresh();
+    run(s, 3000, keys({ fwd: 1 }), env);
+    const z0 = s.p[2];
+    run(s, 4000, keys({}), env);
+    return Math.abs(s.p[2] - z0);
+  };
+  const dry = stopAt(floor), wet = stopAt(ice);
+  assert.ok(wet > 4 * dry, `ice ${wet} floor ${dry}`);
+  // full speed ahead, then a turn to the right: on ice the run carries on
+  const turn = (env) => {
+    const s = fresh();
+    run(s, 3000, keys({ fwd: 1 }), env);
+    run(s, 300, keys({ side: 1 }), env);
+    return Math.abs(s.v[2]) / speed(s);
+  };
+  assert.ok(turn(ice) > 0.6 && turn(floor) < 0.3, `ice ${turn(ice)} floor ${turn(floor)}`);
+  assert.equal(Move.grip("ice"), Move.C.ICE_GRIP);
+  assert.equal(Move.grip("flag"), 1);
+  assert.equal(Move.grip(null), 1);
+});
+
+test("on_ice_a_dash_slides_on_after_it", () => {
+  const ice = { ...floor, footing: () => "ice" };
+  const after = (env) => {
+    const s = fresh();
+    run(s, 100, keys({}), env);
+    run(s, Move.C.TICK * 1000, keys({ boost: "KeyW" }), env);
+    run(s, 3000, keys({}), env);
+    return Math.hypot(s.p[0], s.p[2]);
+  };
+  assert.ok(after(ice) > 2 * after(floor), `ice ${after(ice)} floor ${after(floor)}`);
+});

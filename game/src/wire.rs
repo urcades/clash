@@ -1023,6 +1023,30 @@ pub enum ClientMsg {
     Meets(ItemId, u32, u8, String),
     /// The arena, slice 5: a falling piece landed on a body (`matter::crush`).
     Crush(Box<crate::matter::Crush>),
+    /// Hazards, slice 2: where a body in water or on ice stands (feet, mm),
+    /// and whether its head is under with its wind gone (`water::wet`).
+    Wet(BodyId, [i32; 3], bool),
+    /// Hazards, slice 2, a test aid (the ` menu; slice 4's lever): the
+    /// mill's sluice shut (true) or open.
+    Sluice(bool),
+    /// Hazards, slice 3: where a body near fire, afire or in smoke stands
+    /// (feet, mm) and its flags (`fire::LYING`, `fire::CHOKING`):
+    /// `fire::heat`.
+    Heat(BodyId, [i32; 3], u8),
+    /// Hazards, slice 3: a body puts what it holds in a hand (0 left, 1
+    /// right) to a fire: `fire::light`.
+    Light(BodyId, u8),
+    /// Hazards, slice 3, a test aid (the ` menu): the block named set
+    /// alight (`fire::kindle`).
+    Kindle(u32),
+    /// Hazards, slice 4: a body does what E does at the plan's `use` thing
+    /// named by its number (`mech::use_thing`).
+    Use(BodyId, u16),
+    /// Hazards, slice 4: a body stands on a pressure plate (feet, mm):
+    /// `mech::plate`.
+    Plate(BodyId, [i32; 3]),
+    /// Hazards, slice 4: a body caught by a moving part (`mech::caught`).
+    Caught(Box<crate::mech::Caught>),
     /// A body (the player or the clone) takes what is at a rack place or on
     /// the floor, into the hand named (0 left, 1 right) or, with none, as
     /// `rack::swap` chooses; not yet checked.
@@ -1395,6 +1419,25 @@ fn parse_crush(line: &str) -> Result<ClientMsg, String> {
     Ok(ClientMsg::Crush(Box::new(crate::matter::Crush { body, block, pose })))
 }
 
+/// (Hazards, slice 4) `caught <body> <mech> <block> <what> <pose>`: a body
+/// caught by a moving part (`mech::Caught`).
+fn parse_caught(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().take(6 + crate::pose::POSE_INTS).collect();
+    if words.len() != 5 + crate::pose::POSE_INTS {
+        return Err(format!("a caught line is `caught <body> <mech> <block> <what> <pose>`, {} words", 5 + crate::pose::POSE_INTS));
+    }
+    let body = fighter(words[1])?;
+    let mech: u16 = words[2].parse().map_err(|_| format!("{:?} is not a mechanism", clip(words[2])))?;
+    let block: u32 = words[3].parse().map_err(|_| format!("{:?} is not a block", clip(words[3])))?;
+    let what: u8 = words[4].parse().ok().filter(|w| *w <= 2).ok_or("a caught line's what is 0, 1 or 2")?;
+    let ints = words[5..]
+        .iter()
+        .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pose = crate::pose::parse_pose(&ints)?;
+    Ok(ClientMsg::Caught(Box::new(crate::mech::Caught { body, mech, block, what, pose })))
+}
+
 /// `stance <body> <x> <y> <z> <yaw> <pitch> <roll> <posture>`: nine words,
 /// the body a `BodyId`, the six values `i32`, the posture a `u8`. Whether
 /// they are usable is `bodies::set_stance`'s to say.
@@ -1687,6 +1730,42 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
         ["retch", body] => Ok(ClientMsg::Retch(fighter(body)?)),
         ["suffocate", body] => Ok(ClientMsg::Suffocate(fighter(body)?)),
+        // (hazards, slice 2) `wet <body> <x> <y> <z> <0|1>`; `sluice <0|1>`
+        ["wet", body, x, y, z, under] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a wet line is `wet <body> <x> <y> <z> <0|1>` (mm)".to_string());
+            let under = match *under {
+                "0" => false,
+                "1" => true,
+                _ => return Err("a wet line ends 0 (breathing) or 1 (drowning)".into()),
+            };
+            Ok(ClientMsg::Wet(fighter(body)?, [n(x)?, n(y)?, n(z)?], under))
+        }
+        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>`; `light
+        // <body> <hand>`; `kindle <block>`
+        ["heat", body, x, y, z, flags] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a heat line is `heat <body> <x> <y> <z> <flags>` (mm)".to_string());
+            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 3).ok_or("a heat line's flags are 0..=3")?;
+            Ok(ClientMsg::Heat(fighter(body)?, [n(x)?, n(y)?, n(z)?], flags))
+        }
+        ["light", body, hand] => {
+            let hand = match *hand {
+                "0" => 0,
+                "1" => 1,
+                _ => return Err("a light line is `light <body> <0|1>`".into()),
+            };
+            Ok(ClientMsg::Light(fighter(body)?, hand))
+        }
+        ["kindle", block] => Ok(ClientMsg::Kindle(block.parse().map_err(|_| "a kindle line is `kindle <block>`")?)),
+        // (hazards, slice 4) `use <body> <thing>`; `plate <body> <x> <y>
+        // <z>`; `caught <body> <mech> <block> <what> <pose>`
+        ["use", body, thing] => Ok(ClientMsg::Use(fighter(body)?, thing.parse().map_err(|_| "a use line is `use <body> <thing>`")?)),
+        ["plate", body, x, y, z] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a plate line is `plate <body> <x> <y> <z>` (mm)".to_string());
+            Ok(ClientMsg::Plate(fighter(body)?, [n(x)?, n(y)?, n(z)?]))
+        }
+        ["caught", ..] => parse_caught(line),
+        ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
+        ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(
             fighter(body)?,
             pm.parse().ok().filter(|v| (500..=3000).contains(v)).ok_or("a grit line is `grit <body> <500..=3000>`")?,
@@ -1784,8 +1863,9 @@ mod tests {
     /// each rack's second row after the first rows.
     #[test]
     fn the_rack_frame_has_thirty_six_lines() {
-        // (the bow, ranged slice 1: and the two bows' places, 36 and 37)
-        assert_eq!(RACK_PLACES, 38);
+        // (the bow, ranged slice 1: and the two bows' places, 36 and 37;
+        // hazards, slice 3: the torches' and the oil pots', 38..47)
+        assert_eq!(RACK_PLACES, 48);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -1796,7 +1876,7 @@ mod tests {
         places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 38, "{text:?}");
+        assert_eq!(lines.len(), 1 + 48, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
@@ -1806,7 +1886,8 @@ mod tests {
         assert_eq!(lines[19], "18 - -");
         assert_eq!(lines[36], "35 37 axe");
         assert_eq!(lines[37], "36 - -");
-        assert_eq!(*lines.last().unwrap(), format!("37 {} bow", crate::shot::FIRST + 1));
+        assert_eq!(lines[38], format!("37 {} bow", crate::shot::FIRST + 1));
+        assert_eq!(*lines.last().unwrap(), "47 - -");
     }
 
     #[test]

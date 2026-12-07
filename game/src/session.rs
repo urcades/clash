@@ -206,6 +206,26 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
             l.pose.pos_mm = held.body(l.body, l.pose.pos_mm, now, rise, per_s);
             ClientMsg::Fall(l)
         }
+        // (hazards, slice 3: a body by fire's place held as any report)
+        ClientMsg::Heat(body, pos, flags) => {
+            let (rise, per_s) = knobs();
+            ClientMsg::Heat(body, held.body(body, pos, now_ms(), rise, per_s), flags)
+        }
+        // (hazards, slice 2: a wet body's place held as any report)
+        ClientMsg::Wet(body, pos, under) => {
+            let (rise, per_s) = knobs();
+            ClientMsg::Wet(body, held.body(body, pos, now_ms(), rise, per_s), under)
+        }
+        // (hazards, slice 4: a body on a plate, or caught, held as any report)
+        ClientMsg::Plate(body, pos) => {
+            let (rise, per_s) = knobs();
+            ClientMsg::Plate(body, held.body(body, pos, now_ms(), rise, per_s))
+        }
+        ClientMsg::Caught(mut c) => {
+            let (rise, per_s) = knobs();
+            c.pose.pos_mm = held.body(c.body, c.pose.pos_mm, now_ms(), rise, per_s);
+            ClientMsg::Caught(c)
+        }
         // (the arena, slice 5: a crush's body held as any report)
         ClientMsg::Crush(mut c) => {
             let (rise, per_s) = knobs();
@@ -316,6 +336,16 @@ fn forward_frame(
 
 /// The arena, slices 4-5: the `blocks` frame, every changed block of the
 /// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
+/// (Hazards, slice 2) the `water` frame now (`water::frame`).
+fn water_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    crate::water::frame(r, now_ms())
+}
+
+/// (Hazards, slice 4) the `mech` frame now (`mech::frame`).
+fn mech_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    crate::mech::frame(r, now_ms())
+}
+
 fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let changes = r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(format!("blocks\n{}", crate::place::changes_lines(&changes)))
@@ -631,6 +661,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let item_voxels_sub = (r.item_voxels.subscribe(), r.items.subscribe());
         // (the arena, slices 4-5: what a fight has changed of the place)
         let blocks_sub = r.place_changes.subscribe();
+        // (hazards, slice 2: the water's levels and the sluice; each body's
+        // density, by what it is made of, holds and wears)
+        let water_sub = (r.water.subscribe(), r.sluice.subscribe());
+        let float_sub = (r.items.subscribe(), r.intact.subscribe());
+        // (hazards, slice 4: the mechanisms' motions)
+        let mech_sub = r.mechs.subscribe();
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -643,7 +679,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             (
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub, organs_sub, item_voxels_sub, blocks_sub,
+                pain_sub, organs_sub, item_voxels_sub, blocks_sub, water_sub, float_sub, mech_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -662,6 +698,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             blood_frame(r)?,
             pain_frame(r)?,
             organs_frame(r)?,
+            water_frame(r)?,
+            crate::water::float_frame(r)?,
         ))
     });
     let (
@@ -684,6 +722,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             organs_sub,
             item_voxels_sub,
             blocks_sub,
+            water_sub,
+            float_sub,
+            mech_sub,
         ),
         knobs,
         arms_json,
@@ -702,6 +743,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blood_now,
         pain_now,
         organs_now,
+        water_now,
+        float_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -744,6 +787,18 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&pain_now);
     // (slice 4) retching and breath; sent again whenever they change
     out.text(&organs_now);
+    // (hazards, slice 2) the water's levels and each body's density; each
+    // sent again whenever it changes
+    out.text(&water_now);
+    out.text(&float_now);
+    // (hazards, slice 3) what burns, smokes, is lit or hot; sent again by
+    // the fire's thread whenever it differs
+    let fire_now = db.read(|r| crate::fire::frame(r, now_ms())).unwrap_or_else(|_| "fire\n".to_string());
+    out.text(&fire_now);
+    // (hazards, slice 4) the mechanisms' motions; sent again whenever one
+    // changes (the page moves them on between)
+    let mech_now = db.read(mech_frame).unwrap_or_else(|_| "mech\n".to_string());
+    out.text(&mech_now);
     // each standing body's figures and weight (stats and builds), only
     // when one is not the default body (the browser takes no frame for
     // all default); sent again whenever they change (a respawn, `R`)
@@ -822,6 +877,38 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         blocks_frame,
         "the place",
     );
+    // (hazards, slice 2: the levels when the sluice moves; the densities
+    // when what a body holds or is made of changes)
+    forward_frame(water_sub, db.clone(), out.clone(), closed.clone(), water_now, water_frame, "the water");
+    // (hazards, slice 3) the fire: ticked by the server a step at a time
+    // (`fire::tick`, from its clock, so two pages on one arena do not tick
+    // it twice), and its frame sent when it differs from the last sent
+    {
+        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
+        let mut last = fire_now;
+        std::thread::spawn(move || {
+            while !closed.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(crate::fire::STEP_MS));
+                if db.read(crate::fire::active).unwrap_or(false)
+                    && let Err(e) = crate::fire::tick(&db, now_ms())
+                {
+                    error(&out, &e);
+                }
+                match db.read(|r| crate::fire::frame(r, now_ms())) {
+                    Ok(frame) if frame == last => {}
+                    Ok(frame) => {
+                        if !out.text(&frame) {
+                            return;
+                        }
+                        last = frame;
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+    }
+    forward_frame(float_sub, db.clone(), out.clone(), closed.clone(), float_now, crate::water::float_frame, "the floats");
+    forward_frame(mech_sub, db.clone(), out.clone(), closed.clone(), mech_now, mech_frame, "the mechanisms");
     forward_frame(
         breaks_sub,
         db.clone(),
@@ -1003,6 +1090,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut held = crate::place::Held::default();
     // (the arena, slice 5) each (fall, body) a `crush` has struck already
     let mut crushed: std::collections::HashSet<(u64, BodyId)> = std::collections::HashSet::new();
+    // (hazards, slice 2) the weight this connection has seen on the ice
+    let mut ice_load = crate::water::Load::default();
+    let mut fire_seen = crate::fire::Seen::default();
+    let mut heat_rate = Rate::per_second(crate::fire::PER_SECOND);
+    let mut wet_rate = Rate::per_second(crate::water::PER_SECOND);
+    // (hazards, slice 4) E at things, plates, and bodies caught; when each
+    // (mechanism, body) was last struck, and each fall that struck a body
+    let mut mech_rate = Rate::per_second(crate::mech::PER_SECOND);
+    let mut caught_at: std::collections::HashMap<(u16, BodyId), u64> = std::collections::HashMap::new();
+    let mut fell_on: std::collections::HashSet<(u16, u64, BodyId)> = std::collections::HashSet::new();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -1014,7 +1111,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
-                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush"),
+                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
+                | "heat" | "light" | "kindle" | "use" | "plate" | "caught"),
             ) => Some(word),
             _ => None,
         };
@@ -1137,7 +1235,11 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&wire::lived(&s));
                 })
             }
-            Ok(ClientMsg::Reset) => bodies::reset(&db).map_err(|e| e.to_string()),
+            Ok(ClientMsg::Reset) => {
+                ice_load.clear();
+                fire_seen.clear();
+                bodies::reset(&db).map_err(|e| e.to_string())
+            }
             Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
@@ -1252,6 +1354,81 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (hazards, slice 2) a body in water or on ice: its drowning
+            // held to the levels, its weight on the ice; and the sluice
+            Ok(ClientMsg::Wet(body, pos, under)) => {
+                if wet_rate.allow(Instant::now()) {
+                    crate::water::wet(&db, body, pos, under, now_ms(), &mut ice_load)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Sluice(shut)) => crate::water::set_sluice(&db, shut, now_ms()),
+            // (hazards, slice 4) E at a thing, from where the body was held
+            Ok(ClientMsg::Use(body, thing)) => {
+                if mech_rate.allow(Instant::now()) {
+                    let at = held.seen(body).map(|(p, _)| p);
+                    crate::mech::use_thing(&db, body, usize::from(thing), at, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Plate(body, pos)) => {
+                if mech_rate.allow(Instant::now()) {
+                    crate::mech::plate(&db, body, pos, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (a part strikes a body at most once a step; a fall or a
+            // swing's pass once)
+            Ok(ClientMsg::Caught(c)) => {
+                let now = now_ms();
+                let row = db.read(|r| r.mechs.get(&u32::from(c.mech))).ok().flatten();
+                let once = row.filter(|r| r.mode != crate::mech::LINEAR).map(|r| (c.mech, r.start_ms, c.body));
+                let soon = caught_at.get(&(c.mech, c.body)).is_some_and(|&t| now.saturating_sub(t) + 50 < crate::mech::STEP_MS);
+                if once.is_some_and(|k| fell_on.contains(&k)) || soon {
+                    Err(format!("body {} was caught by that already", c.body))
+                } else if mech_rate.allow(Instant::now()) {
+                    caught_at.insert((c.mech, c.body), now);
+                    let r = crate::mech::caught(&db, &c, now).map(|o| {
+                        if matches!(o, crate::mech::Outcome::Struck(_))
+                            && let Some(k) = once
+                        {
+                            fell_on.insert(k);
+                        }
+                    });
+                    r
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (hazards, slice 3) a body by fire, afire or in smoke; lighting
+            // what a hand holds at a fire (answered `lit <body> <what>`);
+            // the test aid that sets a block alight
+            Ok(ClientMsg::Heat(body, pos, flags)) => {
+                if heat_rate.allow(Instant::now()) {
+                    crate::fire::heat(&db, body, pos, flags, now_ms(), &mut fire_seen)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Light(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    let at = held.seen(body).map(|(p, _)| p);
+                    crate::fire::light(&db, body, hand, at, now_ms()).map(|lit| {
+                        let what = match lit {
+                            crate::fire::Lit::Torch => "torch".to_string(),
+                            crate::fire::Lit::Arrow(a) => format!("arrow {a}"),
+                            crate::fire::Lit::Hot => "hot".to_string(),
+                        };
+                        out.text(&format!("lit\n{body} {what}"));
+                    })
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Kindle(block)) => db.write(|tx| crate::fire::kindle(tx, block, now_ms())).map_err(|e| e.to_string()),
             // (blood, slice 1) both bodies' blood brought up to now
             Ok(ClientMsg::Pulse) => {
                 if pulse_rate.allow(Instant::now()) {
@@ -1306,7 +1483,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (throwing, slice 1: a thrown thing at rest in the room; the
             // wind-up; the throw, answered with the item and the speed it
             // left at: `thrown <item> <mm/s>`)
-            Ok(ClientMsg::Landed(item, at, stuck)) => crate::throw::land(&db, item, at, stuck, now_ms()),
+            // (hazards, slice 3: an oil pot breaks where it lands, and
+            // splashes the bodies near, where this connection holds them)
+            Ok(ClientMsg::Landed(item, at, stuck)) => {
+                if crate::fire::is_pot(&db, item) {
+                    let near: Vec<(BodyId, [i32; 3])> = [bodies::PLAYER, bodies::CLONE].into_iter().filter_map(|b| held.seen(b).map(|(p, _)| (b, p))).collect();
+                    crate::fire::break_pot(&db, item, [at[0], at[1], at[2]], &near, now_ms())
+                } else {
+                    crate::throw::land(&db, item, at, stuck, now_ms())
+                }
+            }
             // (a refused wind-up or throw names its body first, `body <id>:
             // <why>`, so the page can tell the player's from the clone's)
             Ok(ClientMsg::WindUp(body, hand)) => crate::throw::wind_up(&db, body, hand, now_ms()).map_err(|why| format!("body {body}: {why}")),

@@ -138,6 +138,8 @@ window.Panel = (() => {
     const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map(), grit: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
+    addWater(panel);
+    addFire(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -303,6 +305,36 @@ window.Panel = (() => {
     panel.bodies.appendChild(buttons);
   }
 
+  // Hazards, slice 2: the mill's sluice (a test aid; slice 4's lever by
+  // the race does the same with E, and both go through the same line's code):
+  // one button, `sluice 1` shuts it (the race drains, the undercroft
+  // floods), `sluice 0` opens it; its label follows the `water` frame
+  // (setSluice).
+  function addWater(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "the water (test aid)"));
+    const b = make("button", "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", "shut the sluice");
+    b.type = "button";
+    panel.sluiceShut = false;
+    b.addEventListener("click", () => panel.send(`sluice ${panel.sluiceShut ? 0 : 1}`));
+    panel.sluice = b;
+    panel.bodies.appendChild(b);
+  }
+  // Hazards, slice 3: fire (test aid): one button sets alight the block
+  // the player faces or stands on (`panel.onKindle`, the page's: a
+  // `kindle <block>` line; what does not burn does not catch)
+  function addFire(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "fire (test aid)"));
+    const b = make("button", "padding:2px 6px;background:#3a2a1e;color:#e8eaed;border:1px solid #6a5040;border-radius:3px;font:inherit;cursor:pointer;", "set alight what you face (or stand on)");
+    b.type = "button";
+    b.addEventListener("click", () => { if (panel.onKindle) panel.onKindle(); });
+    panel.bodies.appendChild(b);
+  }
+  function setSluice(panel, shut) {
+    if (!panel || !panel.sluice) return;
+    panel.sluiceShut = !!shut;
+    panel.sluice.textContent = shut ? "open the sluice (shut now)" : "shut the sluice (open now)";
+  }
+
   // Blood, slice 1: which bodies are undead, as the `blood` frame says (a
   // Map body → { pm, undead }); the checkboxes follow it.
   function updateBlood(panel, blood) {
@@ -348,5 +380,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updatePain, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, updatePain, setSluice, error, setOpen };
 })();

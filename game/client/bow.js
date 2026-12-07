@@ -152,14 +152,20 @@ window.Bow = (() => {
     return { p: [s.p[0] + v[0] * dt, s.p[1] + v[1] * dt, s.p[2] + v[2] * dt], v };
   }
   // The flight of state `s` over `dt` s, in steps of at most STEP_M:
-  // [{ from, to (states) }].
-  function fly(s, dt, c) {
+  // [{ from, to (states) }]. (Hazards, slice 2) With `wet` (p => whether
+  // p is under water: Water.flight), a step that goes in keeps `keep` of
+  // its speed (Water's `arrow` knob), and under water the drag is
+  // WATER_DRAG times the air's (at least WATER_DRAG_MIN a metre).
+  const WATER_DRAG = 60, WATER_DRAG_MIN = 0.5;
+  function fly(s, dt, c, wet, keep = 1) {
     const sp = Math.max(1, Math.hypot(s.v[0], s.v[1], s.v[2]) + G * dt);
     const n = Math.max(1, Math.ceil((sp * dt) / STEP_M));
     const out = [];
     let cur = s;
     for (let i = 0; i < n; i++) {
-      const next = step(cur, dt / n, c);
+      const inside = !!wet && wet(cur.p);
+      const next = step(cur, dt / n, inside ? Math.max(WATER_DRAG_MIN, c * WATER_DRAG) : c);
+      if (wet && !inside && wet(next.p)) next.v = next.v.map((x) => x * Math.max(0, Math.min(1, keep)));
       out.push({ from: cur, to: next });
       cur = next;
     }

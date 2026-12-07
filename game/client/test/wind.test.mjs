@@ -59,6 +59,7 @@ test("costs_are_the_knobs", () => {
     "wind.block": 320, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1400000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
     "wind.dash_floor_pm": 500, "wind.force_floor_pm": 600, "wind.windup_pm": 1400, "wind.guard_floor_pm": 600, "wind.raise_pm": 1400, "wind.jump_floor_pm": 600,
     "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
+    "wind.swim_per_s": 30000, "wind.under_per_s": 70000, "wind.smoke_per_s": 25000, "wind.flame_per_s": 60000,
   };
   const back = {};
   for (const [key, value] of Object.entries(stored)) assert.equal(Wind.knob(back, key, value), true, key);
@@ -620,4 +621,12 @@ test("swung_pays_the_swings_cost", () => {
   near(w.wind, 1000 - 70 * 2 * 0.4, "paid once");
   Wind.swung(w, s, "recover", s, 10, k);
   near(w.wind, 1000 - 70 * 2 * 0.4, "not twice");
+});
+
+test("afloat and with the head under water the wind trickles (hazards, slice 2)", () => {
+  const k = knobs(), w = Wind.create();
+  Wind.step(w, 100, { swimming: true }, 0, k);
+  assert.equal(w.wind, 1000 - 3);
+  Wind.step(w, 100, { swimming: true, under: true }, 100, k);
+  assert.equal(w.wind, 1000 - 3 - 10);
 });

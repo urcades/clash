@@ -53,7 +53,10 @@ window.Place = (() => {
   const COL = 1000; // mm: the index's columns
   const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
   const CLASSES = ["earth", "stone", "timber"];
-  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain"];
+  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water"];
+  // (hazards, slice 4) the mechanisms' kinds and what E does at things
+  const MECH_KINDS = ["turn", "slide", "hinge", "swing"];
+  const USE_ACTIONS = ["sluice", "lift", "drop", "wind", "door", "push"];
 
   const floorDiv = (a, b) => Math.floor(a / b);
   // the plan's hash (u32): the same in place.rs
@@ -89,7 +92,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -127,7 +130,39 @@ window.Place = (() => {
           if (w.length !== 14) bad("box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>");
           const [x0, y0, z0, x1, y1, z1, bx, by, bz, bond, cut] = ints(3, 11);
           if (!(x1 > x0 && y1 > y0 && z1 > z0 && bx > 0 && by > 0 && bz > 0)) bad("an empty box or block");
-          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut });
+          // (cut 2, hazards slice 1: a ceiling over a cellar, its underside drawn)
+          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut, ceiling: cut === 2 });
+          break;
+        }
+        case "grid": {
+          // (hazards, slice 1) separate blocks every px, pz: stakes, bars
+          if (w.length !== 14) bad("grid <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <px> <pz> <bx> <by> <bz>");
+          const [x0, y0, z0, x1, y1, z1, px, pz, bx, by, bz] = ints(3, 11);
+          if (!(x1 > x0 && y1 > y0 && z1 > z0 && px > 0 && pz > 0 && bx > 0 && by > 0 && bz > 0)) bad("an empty grid, pitch or block");
+          plan.parts.push({ kind: "grid", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], pitch: [px, pz], block: [bx, by, bz], bond: 0, cut: false });
+          break;
+        }
+        case "basin": {
+          if (w.length !== 9) bad("basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>");
+          const [x0, z0, x1, z1, bottom, level, brim] = ints(2, 7);
+          if (!(x1 > x0 && z1 > z0 && bottom <= level && level <= brim)) bad("a basin's footprint, and its bottom <= level <= brim");
+          plan.basins.push({ name: w[1], at: [x0, z0, x1, z1], bottom, level, brim, shut: level });
+          break;
+        }
+        case "fill": {
+          // (hazards, slice 2) the level a basin goes to with the sluice shut
+          if (w.length !== 3) bad("fill <basin> <level>");
+          const [level] = ints(2, 1), basin = plan.basins.find((x) => x.name === w[1]);
+          if (!basin) bad(`no basin ${w[1]}`);
+          if (!(basin.bottom <= level && level <= basin.brim)) bad("a fill's level between its basin's bottom and brim");
+          basin.shut = level;
+          break;
+        }
+        case "flow": {
+          if (w.length !== 9) bad("flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>");
+          const [x0, z0, x1, z1, dx, dz, speed] = ints(2, 7);
+          if (!(x1 > x0 && z1 > z0 && speed >= 0)) bad("a flow's footprint, and its speed 0 or more");
+          plan.flows.push({ name: w[1], at: [x0, z0, x1, z1], dir: [dx, dz], speed });
           break;
         }
         case "stair": {
@@ -148,16 +183,85 @@ window.Place = (() => {
           plan.matter[m] = { edge, blow, point, wearPm, most, bite: biteMmS / 1000 };
           break;
         }
+        // (hazards, slice 3) fire: how a material burns, the rooms that
+        // hold smoke (each rising into another, found when all are read),
+        // the parts burning from the start; the server's (game/src/fire.rs)
+        case "burn": {
+          if (w.length !== 7) bad("burn <material> <catch> <heat> <burn_ms> <leaves> <smoke>");
+          const m = mat(w[1]), [ctch, heat, burnMs, leaves, smoke] = ints(2, 5);
+          if (![ctch, heat, burnMs, leaves, smoke].every((v) => v >= 0) || ctch === 0 || leaves >= GONE) bad("a burn row's numbers are 0 or more, its catch more than 0, its leaves under 4");
+          plan.burn[m] = { catch: ctch, heat, burnMs, leaves, smoke };
+          break;
+        }
+        case "room": {
+          if (w.length !== 10) bad("room <name> <x0> <y0> <z0> <x1> <y1> <z1> <vent_pm> <up>");
+          const [x0, y0, z0, x1, y1, z1, vent] = ints(2, 7);
+          if (!(x1 > x0 && y1 > y0 && z1 > z0 && vent >= 0 && vent <= 1000)) bad("a room's box, and its vent 0..1000");
+          plan.rooms.push({ name: w[1], box: [x0, y0, z0, x1, y1, z1], vent, upName: w[9], up: null });
+          break;
+        }
+        case "lit": {
+          if (w.length !== 2) bad("lit <part>");
+          plan.lit.push(w[1]);
+          break;
+        }
+        // (hazards, slice 4) the mechanisms (the server's: game/src/mech.rs);
+        // names (drivers, targets) found when all are read
+        case "mech": {
+          if (w.length !== 13) bad("mech <name> <kind> <parts> <px> <py> <pz> <axis> <lo> <hi> <start> <driver> <ratio_pm>");
+          if (!MECH_KINDS.includes(w[2])) bad(`kind ${w[2]}`);
+          const axis = ["x", "y", "z"].indexOf(w[7]);
+          if (axis < 0) bad(`axis ${w[7]}`);
+          const pivot = ints(4, 3), [lo, hi, start] = ints(8, 3), [ratio] = ints(12, 1);
+          if (lo > hi && w[2] !== "hinge") bad("a mech's lo at most its hi");
+          plan.mechs.push({ name: w[1], kind: w[2], parts: w[3].split(","), pivot, axis, lo, hi, start, driverName: w[11], driver: null, ratio });
+          break;
+        }
+        case "use": {
+          if (w.length !== 4) bad("use <thing> <action> <target>");
+          if (!USE_ACTIONS.includes(w[2])) bad(`action ${w[2]}`);
+          plan.uses.push({ thing: w[1], action: w[2], targetName: w[3], target: -1 });
+          break;
+        }
+        case "hold": {
+          if (w.length !== 3) bad("hold <mechanism> <part>");
+          plan.holds.push({ mechName: w[1], mech: -1, part: w[2] });
+          break;
+        }
+        case "plate": {
+          if (w.length !== 3) bad("plate <part> <targets>");
+          plan.plates.push({ part: w[1], targetNames: w[2].split(","), targets: [] });
+          break;
+        }
         default: bad(`unknown line ${w[0]}`);
       }
     });
     if (plan.version === null || !plan.field || !plan.ground || !plan.materials.length) throw new Error("place: a plan needs plan, field, material and ground lines");
+    for (const r of plan.rooms) {
+      if (r.upName === "-") continue;
+      r.up = plan.rooms.findIndex((o) => o.name === r.upName);
+      if (r.up < 0) throw new Error(`place: room ${r.name}: no room ${r.upName}`);
+    }
+    const mechIndex = (name) => {
+      const i = plan.mechs.findIndex((m) => m.name === name);
+      if (i < 0) throw new Error(`place: no mechanism ${name}`);
+      return i;
+    };
+    for (const m of plan.mechs) m.driver = m.driverName === "-" ? "own" : m.driverName === "water" ? "water" : mechIndex(m.driverName);
+    for (const u of plan.uses) u.target = mechIndex(u.targetName);
+    for (const h of plan.holds) h.mech = mechIndex(h.mechName);
+    for (const p of plan.plates) p.targets = p.targetNames.map(mechIndex);
     return plan;
   }
 
   // A part's boxes: a box itself, a stair's steps (each [x0 y0 z0 x1 y1 z1]).
   function boxesOf(part) {
     if (part.kind === "box") return [part.box];
+    if (part.kind === "grid") {
+      const [x0, y0, z0, x1, y1, z1] = part.box, [px, pz] = part.pitch, [bx, , bz] = part.block, out = [];
+      for (let za = z0; za < z1; za += pz) for (let xa = x0; xa < x1; xa += px) out.push([xa, y0, za, Math.min(xa + bx, x1), y1, Math.min(za + bz, z1)]);
+      return out;
+    }
     const [x0, y0, z0, x1, , z1] = part.box, [axis, sign] = DIRS[part.dir];
     const lo = axis === 0 ? x0 : z0, hi = axis === 0 ? x1 : z1, len = (hi - lo) / part.steps, out = [];
     for (let i = 0; i < part.steps; i++) {
@@ -234,6 +338,30 @@ window.Place = (() => {
     for (let b = groundCount; b < count; b++) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
     const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
+    // (hazards, slice 4) each part's blocks by name; each block's mechanism
+    // (−1 none); each mechanism's, use's, hold's and plate's blocks
+    const byPart = new Map();
+    for (let id = groundCount; id < count; id++) {
+      const name = plan.parts[boxes[owner[id]].part].name;
+      if (!byPart.has(name)) byPart.set(name, []);
+      byPart.get(name).push(id);
+    }
+    const partBlocks = (name) => { if (!byPart.has(name)) throw new Error(`place: no part ${name}`); return byPart.get(name); };
+    const mechOf = new Int16Array(count).fill(-1);
+    const mechBlocks = plan.mechs.map((m, i) => {
+      const ids = [];
+      for (const p of m.parts) ids.push(...partBlocks(p));
+      for (const id of ids) {
+        if (mechOf[id] >= 0) throw new Error(`place: mech ${m.name}: a block is in two mechanisms`);
+        mechOf[id] = i;
+      }
+      return ids;
+    });
+    const thing = (name) => { const i = plan.mechs.findIndex((m) => m.name === name); return i >= 0 ? mechBlocks[i] : partBlocks(name); };
+    const useBlocks = plan.uses.map((u) => thing(u.thing)), holdBlocks = plan.holds.map((h) => partBlocks(h.part)), plateBlocks = plan.plates.map((p) => partBlocks(p.part));
+    // a hinge started past half way is open: not in the way
+    const off = new Uint8Array(count);
+    plan.mechs.forEach((m, i) => { if (m.kind === "hinge" && hingeOpen(m, m.start)) for (const id of mechBlocks[i]) off[id] = 1; });
     return {
       plan, blocks, count, groundCount, owner: Int32Array.from(owner), boxes, digest, groundCell: Int32Array.from(groundCell),
       ground: { x0: fx0, z0: fz0, cell, w: gw, d: gd, heights, index: groundIndex, bottom: G.bottom, top: groundTop },
@@ -244,7 +372,30 @@ window.Place = (() => {
       // whole .. GONE; how far it has fallen, mm; the blocks as the plan
       // built them, for a fallen one put back)
       level: new Uint8Array(count), drop: new Int32Array(count), orig: null,
+      // (hazards, slice 4) the mechanisms: which block moves with which;
+      // a block out of the way (an open door: passed over by every query,
+      // as a gone one); how far a mechanism has raised a block (mm, + up)
+      mechOf, mechBlocks, useBlocks, holdBlocks, plateBlocks, off, raised: new Int32Array(count), mechLoose: new Uint8Array(plan.mechs.length),
     };
+  }
+  // (hazards, slice 4) Whether hinge `m` at `pose` (mrad) is open: past half way from lo.
+  function hingeOpen(m, pose) {
+    return Math.abs(pose - m.lo) * 2 > Math.abs(m.hi - m.lo);
+  }
+  // Blocks `ids` raised `mm` (+ up) from where the plan and a fight put them
+  // (a mechanism's slide: Move, Nav and the weapons meet them there).
+  function raise(b, ids, mm) {
+    if (!b.orig) b.orig = b.blocks.slice();
+    for (const id of ids) {
+      if (b.raised[id] === mm) continue;
+      b.raised[id] = mm;
+      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - b.drop[id] + mm;
+      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - b.drop[id] + mm;
+    }
+  }
+  // Blocks `ids` out of the way (an open door) or back in it.
+  function setOff(b, ids, on) {
+    for (const id of ids) b.off[id] = on ? 1 : 0;
   }
 
   // ---- what is near ----
@@ -263,7 +414,7 @@ window.Place = (() => {
           const id = C.ids[q];
           if (b.mark[id] === s) continue;
           b.mark[id] = s;
-          if (b.level[id] >= GONE) continue;
+          if (b.level[id] >= GONE || b.off[id]) continue;
           if (f(id) === true) return true;
         }
       }
@@ -304,6 +455,24 @@ window.Place = (() => {
     nearGround(b, x, z, x, z, test);
     near(b, x, z, x, z, test);
     return best;
+  }
+
+  // (Hazards, slice 1) The name of the material feet at p stand on: the
+  // block topped within 50 mm under them, under the hull's middle if one
+  // is there, else any under the hull (r); null standing on nothing.
+  function footing(b, p, r = 0.4) {
+    let mid = null, any = null, midTop = -Infinity, anyTop = -Infinity;
+    const test = (id) => {
+      const top = hi(b, id, 1);
+      if (top > p[1] + 0.01 || top < p[1] - 0.05) return;
+      if (!(p[0] + r > lo(b, id, 0) && p[0] - r < hi(b, id, 0) && p[2] + r > lo(b, id, 2) && p[2] - r < hi(b, id, 2))) return;
+      if (top > anyTop) { anyTop = top; any = id; }
+      if (p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && top > midTop) { midTop = top; mid = id; }
+    };
+    nearGround(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    near(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    const id = mid !== null ? mid : any;
+    return id === null ? null : material(b, id).name;
   }
 
   // ---- lines ----
@@ -459,8 +628,8 @@ window.Place = (() => {
       out.push({ id, level, drop, was: { level: b.level[id], drop: b.drop[id] } });
       b.level[id] = level;
       b.drop[id] = drop;
-      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop;
-      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop;
+      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop + b.raised[id];
+      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + b.raised[id];
     }
     b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
     return out;
@@ -519,11 +688,14 @@ window.Place = (() => {
   // 4-5: a gone block is not drawn; a block that touched one shows every
   // face, as does a fallen one.) `opts`: { keys (a Set of chunk keys: only
   // those chunks), skip (a Set of blocks not drawn: a piece drawn falling),
-  // only (a Set of blocks: just those, every face, in one chunk "only") }.
+  // only (a Set of blocks: just those, every face, in one chunk "only"),
+  // whole (with only: a mechanism's part, its faces inside the part left
+  // out) }. (Hazards, slice 4: a mechanism's blocks are not in the chunks
+  // unless it has come loose: they are drawn moving, by themselves.)
   const CHUNK = 8000;
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
-    const { keys = null, skip = null, only = null } = opts;
+    const { keys = null, skip = null, only = null, whole = false } = opts;
     // (the blocks a gone or fallen block touched, as the plan built them)
     const open = new Set();
     for (const id of b.changedIds || []) {
@@ -592,13 +764,16 @@ window.Place = (() => {
     for (let id = b.groundCount; id < b.count; id++) {
       if (b.level[id] >= GONE) continue;
       if (only ? !only.has(id) : skip && skip.has(id)) continue;
+      if (!only && b.mechOf && b.mechOf[id] >= 0 && !b.mechLoose[b.mechOf[id]]) continue; // (hazards, slice 4: drawn moving, by itself)
       if (keys && !only && !keys.has(chunkKey(b, id))) continue;
-      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = only || b.drop[id] || open.has(id);
+      // (`whole`, with `only`: a mechanism's part, drawn by itself, its
+      // blocks' faces inside the part left out as the place's are)
+      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = (only && !whole) || b.drop[id] || open.has(id);
       for (let k = 0; k < 3; k++) {
         for (const side of [-1, 1]) {
           const plane = B[o + (side > 0 ? 3 : 0) + k];
           if (!bare && (side > 0 ? plane < box[3 + k] : plane > box[k])) continue; // inside its part
-          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only) continue; // its bottom, on or in the ground
+          if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only && !b.plan.parts[b.boxes[b.owner[id]].part].ceiling) continue; // its bottom, on or in the ground (not a cellar's ceiling)
           if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
           face(id, k, side);
         }
@@ -644,9 +819,9 @@ window.Place = (() => {
   }
 
   return {
-    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE,
+    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, groundAt, footing, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();

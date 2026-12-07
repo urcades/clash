@@ -14,9 +14,9 @@ const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.ur
 const arena = Place.build(Place.parse(PLAN));
 
 test("the plan builds the server's blocks: its count and digest pinned with place.rs", () => {
-  assert.equal(arena.count, 73580);
-  assert.equal(arena.groundCount, 59084);
-  assert.equal(arena.digest, 1943984728, "a plan change is a format bump: pin the new digest here and in place.rs");
+  assert.equal(arena.count, 76120);
+  assert.equal(arena.groundCount, 55516);
+  assert.equal(arena.digest, 1141317881, "a plan change is a format bump: pin the new digest here and in place.rs");
   const flat = Place.flat();
   assert.deepEqual([flat.count, flat.digest], [9788, 4144291625]);
 });
@@ -104,7 +104,8 @@ function walk(s, x, z, { jump = false, ticks = 2000 } = {}) {
 test("the ways in and up: the breaches walked, the ramp walked, the platform jumped onto, the upper floor not", () => {
   const start = Place.anchor(arena, "player").pos;
   let s = Move.make(start);
-  assert.ok(walk(s, -7, -12) && walk(s, -7, -7), "in by the south breach");
+  // (hazards) the gatehouse's ditch lies across the straight way: by the causeway
+  assert.ok(walk(s, -7, -24) && walk(s, -7, -12) && walk(s, -7, -7), "in by the causeway, the gatehouse and the south breach");
   assert.ok(walk(s, 8, 3.7) && walk(s, 12, 3.7) && walk(s, 8, 3.7), "out and in by the east breach");
   assert.ok(walk(s, 7, 8.5) && walk(s, 7, 12) && walk(s, 7, 8), "out and in by the north breach");
   // the ramp onto the platform

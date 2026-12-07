@@ -2202,7 +2202,8 @@ pub fn apply_landing(
         attacker: body,
         weapon: FALL.into(),
         attack: FALL.into(),
-        variant: "blunt".into(),
+        // (hazards, slice 1: a spike's point leads, a thrust)
+        variant: if crate::force::is_thrust(&ground.weapon, "") { "point" } else { "blunt" }.into(),
         speed_mm_s: 0,
         charge_pm: 0,
         span_ms: span_ms.clamp(1, MAX_SPAN_MS),
@@ -3421,6 +3422,24 @@ fn apply_as(
             }
             b.serious |= limb_off.contains(body);
             crate::pain::take(tx, *body, b, now_ms, &pk3)?;
+        }
+        // (hazards, slice 3) a burning thing that struck (a lit torch, a hot
+        // weapon, a lit arrow or a thrown torch) burns each body where it
+        // touched; a thrown oil pot splashes it and breaks
+        let burner = match shot {
+            Some(item) => Some(item),
+            None => tx.holds.get(&(req.attacker, req.hand.unwrap_or(crate::bodies::RIGHT)))?,
+        };
+        if let Some(item) = burner {
+            for body in &struck_bodies {
+                let parts: Vec<PartIx> = outcome.effects.iter().filter(|(k, _)| k.body == *body).map(|(k, _)| k.part).collect();
+                if !parts.is_empty() {
+                    crate::fire::touch(tx, item, *body, &parts, now_ms)?;
+                }
+            }
+            if shot.is_some() {
+                crate::fire::shatter(tx, item, now_ms)?;
+            }
         }
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk

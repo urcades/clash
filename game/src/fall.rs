@@ -33,6 +33,20 @@
 //!   contact area `fall.area`, rising from under the lowest voxels
 //!   (across both feet on the feet) through the body: the strike carving
 //!   every blow takes ([`crate::strike::apply_landing`]), one transaction.
+//! - **Onto spikes** (hazards, slice 1): where blocks of the material named
+//!   [`SPIKES`] stand under the body's lowest voxels, the place's face is
+//!   their points. The legs give only `spikes.give_pm` of their give (a
+//!   foot cannot spread onto points); the blow is divided evenly over the
+//!   points it meets, at most `spikes.most` of them (nearest the middle of
+//!   the lowest voxels first), and each is a thrust: a pointed piercing
+//!   zone of contact area `spikes.area` rising through the body at that
+//!   point ([`spikes_under`], [`spike`]), each its own transaction. The
+//!   same for both bodies.
+//! - **Into water** (hazards, slice 2): each metre of water over the
+//!   landing's top (the server's level there, `water.rs`) takes
+//!   `water.catch_pm` per mille of a metre off the drop; and ice over water
+//!   under the body takes the blow as a block takes a blunt face
+//!   (`water::ice_blow`).
 
 use fold3::schema::Db;
 
@@ -56,6 +70,26 @@ const REACH_STEP_MM: i32 = 500;
 pub const G_MM_S2: f64 = 9810.0;
 /// The most `fall` lines one connection may send in a second.
 pub const PER_SECOND: u32 = 4;
+
+/// (Hazards, slice 1) The material whose blocks are points, known by name.
+pub const SPIKES: &str = "spikes";
+/// mm: the most of a spike's height that is its point, as a weapon.
+const POINT_MM: i32 = 300;
+
+/// The `spikes.*` knobs, natural units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpikeKnobs {
+    pub give_pm: i64,
+    pub area: i64,
+    pub most: i64,
+}
+
+impl SpikeKnobs {
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<SpikeKnobs> {
+        let get = |k: &str| tuning::value_in(r, k).map(|v| v / 1000);
+        Ok(SpikeKnobs { give_pm: get("spikes.give_pm")?, area: get("spikes.area")?, most: get("spikes.most")? })
+    }
+}
 
 /// The `fall.*` knobs, natural units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +272,85 @@ pub fn ground(length_mm: i32, area: i64) -> Weapon {
     }
 }
 
+/// A spike's point as a weapon row `length_mm` long: one pointed piercing
+/// zone (a thrust, [`crate::force::is_thrust`]), as thick as the spike, of
+/// contact area `area`.
+pub fn spike(length_mm: i32, half_thickness_mm: i32, area: i64) -> Weapon {
+    let mut w = ground(length_mm, area);
+    let z = &mut w.zones[0];
+    z.contact = Contact::Piercing;
+    z.pointed = true;
+    z.half_thickness_mm = half_thickness_mm.max(1);
+    w
+}
+
+/// The spikes a body posed as `placed`, landing on `land` (mm) with its
+/// feet at `feet_y`, comes down on: the blocks of [`SPIKES`] under one of
+/// its lowest voxels (those within a voxel of the lowest), their tops no
+/// higher than its feet and no deeper than [`DEPTH_MM`] under the landing,
+/// nearest the middle of those voxels first.
+pub fn spikes_under(b: &crate::place::Built, placed: &[Placed], land: i32, feet_y: i32) -> Vec<[i32; 6]> {
+    let Some(m) = b.plan.materials.iter().position(|m| m.name == SPIKES) else {
+        return Vec::new();
+    };
+    let low = placed.iter().map(|p| p.world_mm[1]).fold(f32::INFINITY, f32::min);
+    if !low.is_finite() {
+        return Vec::new();
+    }
+    let v = crate::voxels::VOXEL_MM as f32;
+    let patch: Vec<[f32; 3]> = placed.iter().filter(|p| p.world_mm[1] <= low + v).map(|p| p.world_mm).collect();
+    let n = patch.len() as f32;
+    let c = [patch.iter().map(|p| p[0]).sum::<f32>() / n, patch.iter().map(|p| p[2]).sum::<f32>() / n];
+    let (mut x0, mut z0, mut x1, mut z1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in &patch {
+        x0 = x0.min(p[0] - v / 2.0);
+        x1 = x1.max(p[0] + v / 2.0);
+        z0 = z0.min(p[2] - v / 2.0);
+        z1 = z1.max(p[2] + v / 2.0);
+    }
+    let mut found: Vec<[i32; 6]> = Vec::new();
+    b.near_ids(x0.floor() as i32, z0.floor() as i32, x1.ceil() as i32, z1.ceil() as i32, |id| {
+        let Some(k) = b.block(id) else { return };
+        if usize::try_from(k[6]).ok() != Some(m) || k[4] > feet_y + 60 || k[4] < land - DEPTH_MM {
+            return;
+        }
+        let bx = [k[0], k[1], k[2], k[3], k[4], k[5]];
+        let under = patch.iter().any(|p| {
+            (p[0] + v / 2.0) > k[0] as f32 && (p[0] - v / 2.0) < k[3] as f32 && (p[2] + v / 2.0) > k[2] as f32 && (p[2] - v / 2.0) < k[5] as f32
+        });
+        if under && !found.contains(&bx) {
+            found.push(bx);
+        }
+    });
+    let d = |k: &[i32; 6]| {
+        let (x, z) = ((k[0] + k[3]) as f32 / 2.0 - c[0], (k[2] + k[5]) as f32 / 2.0 - c[1]);
+        x * x + z * z
+    };
+    found.sort_by(|a, b| d(a).total_cmp(&d(b)).then(a.cmp(b)));
+    found
+}
+
+/// A spike's rise into a body: its point, under the lowest voxels at the
+/// spike's middle, rising [`DEPTH_MM`] in [`SAMPLES`] samples, its base
+/// the point's length under it. With that length.
+pub fn spike_path(placed: &[Placed], k: &[i32; 6]) -> Option<(Vec<Sample>, i32)> {
+    let low = placed.iter().map(|p| p.world_mm[1]).fold(f32::INFINITY, f32::min);
+    if !low.is_finite() {
+        return None;
+    }
+    let v = crate::voxels::VOXEL_MM as f32;
+    let length = (k[4] - k[1]).clamp(1, POINT_MM);
+    let (x, z) = ((k[0] + k[3]) as f32 / 2.0, (k[2] + k[5]) as f32 / 2.0);
+    let y0 = low - v / 2.0 - 5.0;
+    let path = (0..SAMPLES)
+        .map(|i| {
+            let y = y0 + DEPTH_MM as f32 * i as f32 / (SAMPLES - 1) as f32;
+            Sample { base: [x, y - length as f32, z], tip: [x, y, z] }
+        })
+        .collect();
+    Some((path, length))
+}
+
 /// Whether `pose` stands upright (its root tilted less than 45°).
 fn upright(pose: &Pose) -> bool {
     pose.pitch_mrad.abs() < 785 && pose.roll_mrad.abs() < 785
@@ -294,10 +407,32 @@ pub struct Judged {
     pub path: Vec<Sample>,
     pub span_ms: i32,
     pub ground: Weapon,
+    /// (Hazards, slice 1) onto spikes: each point's rise and weapon, the
+    /// blow's units each (`units` is then the whole, divided over them).
+    pub points: Vec<(Vec<Sample>, Weapon)>,
+    pub units_each: i32,
 }
 
-/// Judge `l` as `r` holds the arena (see the module's header).
+/// Judge `l` as `r` holds the arena (see the module's header), the water
+/// as it stands at the plan's levels or its rows' start.
 pub fn judge(r: &ArenaRead<'_>, l: &Landing) -> fold3::Result<Result<Judged, String>> {
+    judge_at(r, l, 0)
+}
+
+/// (Hazards, slice 2) The water over a landing's top `land` at (x, z) at
+/// `now_ms` (mm, 0 or more), and the drop it leaves of `drop`: each metre
+/// of it takes `water.catch_pm` per mille of a metre.
+pub fn caught(r: &ArenaRead<'_>, x: i32, z: i32, land: i32, drop: i64, now_ms: u64) -> fold3::Result<(i64, i64)> {
+    let depth = crate::water::level_at(r, x, z, now_ms)?.map_or(0, |l| i64::from(l) - i64::from(land)).max(0);
+    if depth == 0 {
+        return Ok((0, drop));
+    }
+    let k = crate::water::Knobs::read(r)?;
+    Ok((depth, (drop - depth * k.catch_pm.max(0) / 1000).max(0)))
+}
+
+/// [`judge`] at `now_ms` (the water's levels then).
+pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Result<Judged, String>> {
     if !r.bodies.contains(&l.body)? || r.pieces.get(&l.body)?.is_some() {
         return Ok(Err(format!("body {} cannot land", l.body)));
     }
@@ -307,32 +442,60 @@ pub fn judge(r: &ArenaRead<'_>, l: &Landing) -> fold3::Result<Result<Judged, Str
     let land = landing_y(b, pose.pos_mm);
     let bound = highest_from(b, pose.pos_mm[0], pose.pos_mm[2], k.reach_mm, k.rise_mm);
     let drop = drop_mm(l.top_mm, bound, land);
+    // (hazards, slice 2: deep water catches it)
+    let (_, drop) = caught(r, pose.pos_mm[0], pose.pos_mm[2], land, drop, now_ms)?;
     let (_, held) = caps::read(r, l.body)?;
     let has = |c: u8| held & (1 << c) != 0;
     let feet = l.feet && has(caps::ALIVE) && has(caps::CONSCIOUS) && (has(caps::STAND_LEFT) || has(caps::STAND_RIGHT));
-    let give = if feet { k.give_mm * legs_pm(r, l.body)? / 1000 } else { 0 };
+    let mut give = if feet { k.give_mm * legs_pm(r, l.body)? / 1000 } else { 0 };
     let mass = mass_g(r, l.body)?;
-    let units = units(mass, drop, give, k.blow_pm);
     let pose = if !feet && upright(&pose) { on_back(&pose) } else { pose };
     let placed = pose::place(r, l.body, &pose)?;
     let Some((path, length)) = slab_path(&placed, pose.yaw_mrad) else {
         return Ok(Err(format!("body {} has nothing to land on", l.body)));
     };
+    // (hazards, slice 1) onto spikes: the legs give less, and the points
+    // take the blow between them
+    let sk = SpikeKnobs::read(r)?;
+    let mut under = spikes_under(b, &placed, land, pose.pos_mm[1]);
+    under.truncate(usize::try_from(sk.most.max(1)).unwrap_or(1));
+    if !under.is_empty() {
+        give = give * sk.give_pm.clamp(0, 1000) / 1000;
+    }
+    let units = units(mass, drop, give, k.blow_pm);
+    let points: Vec<(Vec<Sample>, Weapon)> = under
+        .iter()
+        .filter_map(|bx| spike_path(&placed, bx).map(|(p, len)| (p, spike(len, (bx[3] - bx[0]).min(bx[5] - bx[2]) / 2, sk.area))))
+        .collect();
+    let units_each = if points.is_empty() { 0 } else { (units + points.len() as i32 / 2) / points.len() as i32 };
     let speed = speed_mm_s(drop, give).max(1);
     let span_ms = i32::try_from(i64::from(DEPTH_MM) * 1000 / speed).unwrap_or(1).clamp(1, crate::strike::MAX_SPAN_MS);
-    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area) }))
+    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each }))
 }
 
 /// `l` lands: judged ([`judge`]) and, when anything lands, struck
 /// ([`crate::strike::apply_landing`]) in one transaction. `None` when the
-/// legs (or a short drop) took it all.
+/// legs (or a short drop) took it all. Onto spikes, each point is struck
+/// in turn, each its own transaction; the last point's strike is returned.
 pub fn land(db: &Db<Arena>, l: &Landing, now_ms: u64) -> Result<Option<Struck>, String> {
-    let j = db.read(|r| judge(r, l)).map_err(|e| format!("could not judge the landing: {e}"))??;
+    let j = db.read(|r| judge_at(r, l, now_ms)).map_err(|e| format!("could not judge the landing: {e}"))??;
     if j.units <= 0 {
         return Ok(None);
     }
-    let g = Ground { weapon: j.ground, units: j.units };
-    crate::strike::apply_landing(db, l.body, j.pose, j.path, j.span_ms, &g, now_ms).map(Some)
+    // (hazards, slice 2: ice over water under it takes the blow too)
+    crate::water::ice_blow(db, j.pose.pos_mm, j.units, now_ms)?;
+    if j.points.is_empty() {
+        let g = Ground { weapon: j.ground, units: j.units };
+        return crate::strike::apply_landing(db, l.body, j.pose, j.path, j.span_ms, &g, now_ms).map(Some);
+    }
+    let mut last = None;
+    if j.units_each > 0 {
+        for (path, weapon) in j.points {
+            let g = Ground { weapon, units: j.units_each };
+            last = Some(crate::strike::apply_landing(db, l.body, j.pose, path, j.span_ms, &g, now_ms)?);
+        }
+    }
+    Ok(last)
 }
 
 #[cfg(test)]
@@ -482,6 +645,48 @@ mod tests {
         assert_eq!((rows[0].attacker, rows[0].weapon.as_str(), rows[0].attack.as_str()), (CLONE, crate::strike::FALL, crate::strike::FALL));
         // nothing lands: no strike
         assert!(land(&db, &landing(1000, true), 1_000_100).unwrap().is_none());
+    }
+
+    /// (Hazards, slice 1) The clone landing on the spikes under the keep's
+    /// bridge (their tops at 0.4 m, 300 mm apart), from `top`, on its feet
+    /// or not: its right foot over a point.
+    fn on_spikes(top: i32, feet: bool) -> Landing {
+        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([-4700, 400, 2200], 0) }
+    }
+
+    #[test]
+    fn a_body_landing_on_spikes_is_struck_by_their_points_as_thrusts() {
+        let db = arena();
+        let j = db.read(|r| judge(r, &on_spikes(2400, true))).unwrap().unwrap();
+        let most = db.read(|r| SpikeKnobs::read(r)).unwrap().most as usize;
+        assert!(!j.points.is_empty() && j.points.len() <= most, "{}", j.points.len());
+        for (_, w) in &j.points {
+            assert!(crate::force::is_thrust(w, ""));
+        }
+        // the same drop onto the floor the legs take whole; onto points they
+        // cannot spread, and it lands
+        assert_eq!(db.read(|r| judge(r, &landing(2400, true))).unwrap().unwrap().units, 0);
+        assert!(j.units > 0 && j.units_each > 0, "{j:?}");
+        assert_eq!(j.units_each, (j.units + j.points.len() as i32 / 2) / j.points.len() as i32);
+        let o = outcome(&db, &on_spikes(2400, true));
+        assert!(o.1 > 0, "the points go into the feet: {o:?}");
+        assert!(o.5.iter().all(|&p| p == LEFT_FOOT || p == RIGHT_FOOT), "{o:?}");
+        let rows: Vec<crate::schema::Strike> = db.read(|r| r.strikes.iter().map(|row| row.map(|(_, s)| s)).collect::<fold3::Result<_>>()).unwrap();
+        assert_eq!(rows.len(), j.points.len(), "a strike a point");
+    }
+
+    #[test]
+    fn spikes_hurt_more_than_the_floor_from_the_same_height() {
+        let floor = outcome(&unbounded(), &landing(3000, false));
+        let spikes = outcome(&unbounded(), &on_spikes(3400, false));
+        assert!(spikes.1 > floor.1, "spikes {spikes:?} floor {floor:?}");
+    }
+
+    #[test]
+    fn no_spikes_under_a_body_on_the_floor() {
+        let db = arena();
+        let j = db.read(|r| judge(r, &landing(3000, true))).unwrap().unwrap();
+        assert!(j.points.is_empty());
     }
 
     #[test]

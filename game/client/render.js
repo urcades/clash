@@ -41,6 +41,21 @@
 // (Place.mesh's `only` chunk), lift (m: how far above where it will lie it
 // is drawn) }, updated by key ({ key, lift } moves one; a key left out is
 // dropped). A block's level (Place.mesh's info) darkens and cracks it.
+// (Hazards, slice 4) `setMoving(r, list)` the mechanisms' parts, each
+// { key, mesh (Place.mesh's `only` chunk: sent once, or again when its
+// blocks change), model (Float32Array(16), column-major: the built place
+// to where the part is now) }, updated by key as setFalling's; their
+// patterns keep to the part (its built place), their light to the world.
+// (Hazards, slice 2) `frame.water` (optional) is `{ data, count, time,
+// under }`: the water's surfaces, `count` vertices of 5 floats (x, y, z,
+// the current's vx, vz: Water.surfaces), drawn translucent after the
+// solid things with ripples drifting at `time` (s); `under` ([r, g, b, a]
+// or null): the eye is under water, the screen tinted so, last.
+// (Hazards, slice 3) `frame.fire` (optional) is `{ flames, smoke, tint }`:
+// Fire.points' points (6 floats each: x, y, z, size m, kind 0 flame / 1
+// glow / 2 smoke, shade), the flames and glows drawn added (light), the
+// smoke over them blended; `tint` ([r, g, b, a] or null): the eye in
+// smoke, the screen hazed so, last. Round points, no textures: cheap.
 // `frame.drops` (optional) is `{ positions, shades, count }`: blood drops,
 // small unlit cubes (DROP voxels wide, axis-aligned) at world positions
 // (Float32Array × 3, metres), each one of four dark reds by its shade
@@ -82,7 +97,7 @@ window.Render = (() => {
   const HEARD = MURK + window.Noise.GLSL; // and the outlines noise shows in it (Noise)
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: the floor's side, a wall's height (Paint's)
-  const MATERIALS = 16; // the most material rows the place's shader takes
+  const MATERIALS = 24; // the most material rows the place's shader takes
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
   // step a pixel wide; q the point in the cube's own coordinates (−0.5..0.5:
@@ -301,29 +316,36 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aUV;
 layout(location = 2) in uvec4 aInfo;
 uniform mat4 uViewProj;
-uniform vec3 uLift;
+uniform mat4 uModel;
 out vec3 vPos;
+out vec3 vLocal;
 out vec4 vUV;
 flat out vec3 vNormal;
+flat out vec3 vNormalL;
 flat out uint vMat;
 flat out float vShade;
 flat out float vHurt;
 void main() {
-  vPos = aPos + uLift;
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vPos = world.xyz;
+  vLocal = aPos;
   vUV = aUV * 0.001;
   uint n = aInfo.x;
-  vNormal = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
+  vNormalL = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
+  vNormal = normalize(mat3(uModel) * vNormalL);
   vMat = aInfo.y;
   vShade = float(aInfo.z) / 255.0;
   vHurt = float(aInfo.w);
-  gl_Position = uViewProj * vec4(aPos + uLift, 1.0);
+  gl_Position = uViewProj * world;
 }`;
   const PLACE_FS = `#version 300 es
 precision highp float;
 ${HEARD}
 in vec3 vPos;
+in vec3 vLocal;
 in vec4 vUV;
 flat in vec3 vNormal;
+flat in vec3 vNormalL;
 flat in uint vMat;
 flat in float vShade;
 flat in float vHurt;
@@ -361,7 +383,7 @@ void main() {
   float e = min(min(uv.x, wh.x - uv.x), min(uv.y, wh.y - uv.y));
   float px = max(fwidth(e), 1e-4);
   // a speckle per 50 mm voxel of the surface, in the world
-  vec3 cellP = floor(vPos * 20.0 + vNormal * 0.5);
+  vec3 cellP = floor(vLocal * 20.0 + vNormalL * 0.5);
   float speck = h21(cellP.xz + cellP.y * 17.0);
   vec3 c = base * tone;
   if (pattern == 0) {
@@ -381,8 +403,30 @@ void main() {
     float round = smoothstep(0.55, 1.15, length(q));
     c *= (0.86 + 0.28 * speck) * mix(1.0, 0.72, round) * mix(0.45, 1.0, smoothstep(0.016 - px, 0.016 + px, e));
   } else if (pattern == 5) {
-    float crack = h21(floor(vPos.xz * 6.0) + floor(vPos.y * 6.0));
+    float crack = h21(floor(vLocal.xz * 6.0) + floor(vLocal.y * 6.0));
     c *= (0.8 + 0.3 * speck) * (crack > 0.9 ? 0.75 : 1.0);
+  } else if (pattern == 7) {
+    // (hazards) ice: pale, glossy, a few white streaks
+    float streak = h21(floor(vLocal.xz * 4.0 + vLocal.y * 3.0));
+    c *= (0.94 + 0.08 * speck) * (streak > 0.85 ? 1.12 : 1.0);
+  } else if (pattern == 8) {
+    // iron: dark, rust spots, a lighter rim at its edges
+    c *= (0.8 + 0.3 * speck) * mix(1.25, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
+    c = mix(c, vec3(0.42, 0.2, 0.1), speck > 0.88 ? 0.5 : 0.0);
+  } else if (pattern == 9) {
+    // rope: twisted strands along its length
+    float along = wh.x >= wh.y ? uv.x : uv.y, across = wh.x >= wh.y ? uv.y : uv.x;
+    c *= 0.8 + 0.25 * (0.5 + 0.5 * sin((along + across) * 600.0));
+  } else if (pattern == 10) {
+    // cloth: a fine weave
+    vec2 w = floor(vLocal.xz * 200.0 + vLocal.y * 200.0);
+    c *= 0.88 + 0.16 * mod(w.x + w.y, 2.0);
+  } else if (pattern == 11) {
+    // coal: black lumps
+    c *= 0.6 + 0.8 * speck * speck;
+  } else if (pattern == 12) {
+    // water and oil (later slices): flat, darker toward the edges
+    c *= 0.9 + 0.1 * smoothstep(0.0, 0.2, e);
   } else {
     // grain: stripes across the timber's length, a dark line at its edges
     float across = wh.x >= wh.y ? uv.y : uv.x;
@@ -411,6 +455,88 @@ void main() {
   // first; each pixel's view ray, from the camera, is taken to where it
   // meets the floor's plane (below the horizon) or far away (above it), and
   // murked there as the world is. Nothing is drawn where the murk is 0.
+  // (hazards, slice 2) The water's surfaces: one quad a wet basin at its
+  // level (Water.surfaces lays them out: x, y, z, then the current's vx,
+  // vz), translucent, ripples drifting with the current; drawn after what
+  // is solid, both faces (seen from under too), writing no depth.
+  const WATER_VS = `#version 300 es
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aFlow;
+uniform mat4 uViewProj;
+out vec3 vWorld;
+out vec2 vFlow;
+void main() {
+  vWorld = aPos;
+  vFlow = aFlow;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}`;
+  const WATER_FS = `#version 300 es
+precision highp float;
+${MURK}
+in vec3 vWorld;
+in vec2 vFlow;
+uniform float uTime;
+uniform vec3 uEye;
+out vec4 outColor;
+void main() {
+  vec2 q = vWorld.xz - vFlow * uTime;
+  float r = sin(q.x * 3.1 + uTime * 1.3) * sin(q.y * 2.7 - uTime * 1.1) + 0.5 * sin((q.x + q.y) * 5.3 + uTime * 2.0);
+  vec3 base = vec3(0.16, 0.30, 0.34);
+  vec3 c = base + vec3(0.05, 0.07, 0.07) * r;
+  float edge = abs(normalize(uEye - vWorld).y);
+  float a = mix(0.85, 0.55, edge);
+  outColor = vec4(murked(c, vWorld), a);
+}`;
+  // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
+  // at their edges; a flame white-yellow at its heart to red at its rim, a
+  // glow a faint orange halo, smoke a grey puff.
+  const FIRE_VS = `#version 300 es
+layout(location = 0) in vec4 aPos;
+layout(location = 1) in vec2 aKind;
+uniform mat4 uViewProj;
+uniform float uPxPerM;
+out vec3 vWorld;
+out vec2 vKind;
+void main() {
+  vWorld = aPos.xyz;
+  vKind = aKind;
+  gl_Position = uViewProj * vec4(aPos.xyz, 1.0);
+  gl_PointSize = clamp(aPos.w * uPxPerM / max(gl_Position.w, 0.05), 1.0, 512.0);
+}`;
+  const FIRE_FS = `#version 300 es
+precision highp float;
+${MURK}
+in vec3 vWorld;
+in vec2 vKind;
+out vec4 outColor;
+void main() {
+  vec2 q = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(q, q);
+  if (r > 1.0) discard;
+  float seen = murkSeen(vWorld);
+  float k = vKind.x, s = vKind.y;
+  if (k < 0.5) {
+    float heart = 1.0 - r;
+    vec3 c = mix(vec3(0.85, 0.18, 0.04), vec3(1.0, 0.85, 0.45), heart * heart);
+    outColor = vec4(c * (0.55 + 0.45 * s) * heart * seen, 1.0);
+  } else if (k < 1.5) {
+    float g = (1.0 - r) * (1.0 - r);
+    outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen, 1.0);
+  } else {
+    float a = (1.0 - r) * (0.25 + 0.45 * s);
+    outColor = vec4(mix(vec3(0.2, 0.19, 0.18), uMurk.rgb, 1.0 - seen), a);
+  }
+}`;
+  // Under the water, the eye sees through it: the screen tinted.
+  const TINT_FS = `#version 300 es
+precision mediump float;
+in vec2 vNdc;
+uniform vec4 uTint;
+out vec4 outColor;
+void main() {
+  outColor = uTint;
+}`;
+
   const SKY_VS = `#version 300 es
 out vec2 vNdc;
 void main() {
@@ -514,6 +640,27 @@ void main() {
     const drop = program(gl, DROP_VS, DROP_FS, "blood drop", warnOptional);
     const sky = program(gl, SKY_VS, SKY_FS, "murked sky", warnOptional);
     const ribbon = program(gl, RIBBON_VS, RIBBON_FS, "ribbon", warnOptional);
+    const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
+    const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
+    const fireProg = program(gl, FIRE_VS, FIRE_FS, "fire", warnOptional);
+    // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
+    const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
+    gl.bindVertexArray(fireVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fireBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 16);
+    gl.bindVertexArray(null);
+    // the water's surfaces: 5 floats a vertex (x, y, z, vx, vz)
+    const waterVao = gl.createVertexArray(), waterBuf = gl.createBuffer();
+    gl.bindVertexArray(waterVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, waterBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+    gl.bindVertexArray(null);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -596,9 +743,12 @@ void main() {
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
+      water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), vao: waterVao, buf: waterBuf }, // null: no water drawn
+      fire: fireProg && { ...murk(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
+      tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], lift: gl.getUniformLocation(walls, "uLift"),
+        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
@@ -682,9 +832,10 @@ void main() {
   function setPlace(r, meshes, materials, field) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
-    for (const c of a.chunks.concat(a.falling)) dropChunk(gl, c);
+    for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
     a.chunks = meshes.map((m) => uploadChunk(gl, m));
     a.falling = [];
+    a.moving = [];
     placeMaterials(a, materials, field);
   }
   function dropChunk(gl, c) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
@@ -707,6 +858,19 @@ void main() {
     }
     for (const c of a.falling) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
     a.falling = keep;
+  }
+  // (hazards, slice 4) the mechanisms' parts drawn where they are now
+  // (see the header): each { key, mesh (once, or again when its blocks
+  // change), model (a column-major 4×4: built place → where it is drawn) }
+  function setMoving(r, list) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena, keep = [];
+    for (const f of list) {
+      const was = a.moving.find((c) => c.key === f.key);
+      if (f.mesh) { if (was) dropChunk(gl, was); keep.push({ ...uploadChunk(gl, { ...f.mesh, key: f.key }), model: f.model }); } else if (was) keep.push({ ...was, model: f.model || was.model });
+    }
+    for (const c of a.moving) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
+    a.moving = keep;
   }
   function uploadChunk(gl, m) {
     const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
@@ -862,6 +1026,8 @@ void main() {
     gl.uniform4f(p.outline, c[0], c[1], c[2], noise.outline);
   }
 
+  const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const LIFTED = new Float32Array(IDENTITY);
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -906,7 +1072,7 @@ void main() {
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
-      gl.uniform3f(r.arena.lift, 0, 0, 0);
+      gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
       for (const c of r.arena.chunks) {
         if (!c.count) continue;
         gl.bindVertexArray(c.vao);
@@ -915,7 +1081,15 @@ void main() {
       // (slice 5) the pieces falling, each lifted above where it will lie
       for (const c of r.arena.falling) {
         if (!c.count) continue;
-        gl.uniform3f(r.arena.lift, 0, c.lift, 0);
+        LIFTED[13] = c.lift;
+        gl.uniformMatrix4fv(r.arena.model, false, LIFTED);
+        gl.bindVertexArray(c.vao);
+        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+      }
+      // (hazards, slice 4) the mechanisms' parts, each where it is now
+      for (const c of r.arena.moving) {
+        if (!c.count || !c.model) continue;
+        gl.uniformMatrix4fv(r.arena.model, false, c.model);
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
@@ -993,6 +1167,27 @@ void main() {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
+    const wt = frame.water;
+    if (r.water && wt && wt.count > 0) {
+      // (hazards, slice 2) the water's surfaces, after what is solid
+      const p = r.water, eye = window.Mat.invert(frame.view);
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1f(p.time, wt.time || 0);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.bindVertexArray(p.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, wt.data.subarray(0, wt.count * 5), gl.DYNAMIC_DRAW);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.CULL_FACE);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, wt.count);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+    }
     const rb = frame.ribbons;
     if (r.ribbon && rb && rb.count > 0) {
       const p = r.ribbon;
@@ -1014,6 +1209,46 @@ void main() {
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
     }
+    const fr = frame.fire;
+    if (r.fire && fr && ((fr.flames && fr.flames.count > 0) || (fr.smoke && fr.smoke.count > 0))) {
+      // (hazards, slice 3) the flames added, then the smoke blended over
+      const p = r.fire;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1f(p.pxPerM, (frame.proj[5] * r.canvas.height) / 2);
+      gl.bindVertexArray(p.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      if (fr.flames && fr.flames.count > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, fr.flames.data.subarray(0, fr.flames.count * 6), gl.DYNAMIC_DRAW);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.drawArrays(gl.POINTS, 0, fr.flames.count);
+      }
+      if (fr.smoke && fr.smoke.count > 0) {
+        gl.bufferData(gl.ARRAY_BUFFER, fr.smoke.data.subarray(0, fr.smoke.count * 6), gl.DYNAMIC_DRAW);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.drawArrays(gl.POINTS, 0, fr.smoke.count);
+      }
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    const haze = (wt && wt.under) || (fr && fr.tint);
+    if (r.tint && haze) {
+      // (hazards, slice 2) the eye under water: the screen tinted
+      gl.useProgram(r.tint.prog);
+      gl.uniform4f(r.tint.color, haze[0], haze[1], haze[2], haze[3]);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.bindVertexArray(r.tint.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.BLEND);
+    }
     gl.bindVertexArray(null);
   }
 
@@ -1023,7 +1258,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, SHADERS, RIBBON_FLOATS };
 })();

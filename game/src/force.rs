@@ -635,8 +635,9 @@ mod tests {
         }
         // the blades' and hafted heads' rows and the spear's one-handed
         // (slice 2b: and the obsidian blade's two; the bow, ranged slice
-        // 1: and the bow's two)
-        assert_eq!(seen, 26, "{seen}");
+        // 1: and the bow's two; hazards, slice 3: the torch's two and the
+        // oil pot's two)
+        assert_eq!(seen, 30, "{seen}");
     }
 
     #[test]
@@ -690,7 +691,7 @@ mod tests {
         hafted.sort();
         none.sort();
         thrust.sort();
-        assert_eq!(hafted, ["axe", "mace", "morning-star", "sledgehammer"]);
+        assert_eq!(hafted, ["axe", "mace", "morning-star", "sledgehammer", "torch"]);
         assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "kite-shield", "round-shield"]);
         // (the bow, ranged slice 1: the arrow's point leads it, as the
         // spear's; it is never clicked)

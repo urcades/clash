@@ -35,7 +35,7 @@ pub const HULL_MM: i32 = 400;
 /// (a step taken between two reports); deeper, it is held out sideways.
 pub const STEP_MM: i32 = 500;
 /// The block a [`Built::digest`] is pinned at (the page's test pins the same).
-pub const DIGEST: u32 = 1_943_984_728;
+pub const DIGEST: u32 = 1_141_317_881;
 
 /// A material row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +66,35 @@ pub struct Matter {
     pub bite_mm_s: i32,
 }
 
+/// (Hazards, slice 3) A `burn` row: how a material's blocks take fire
+/// (see the plan's header). A material with no row does not burn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Burn {
+    /// The heat at which a block of it catches.
+    pub catch: i32,
+    /// The heat a burning block gives each block touching it, a second.
+    pub heat: i32,
+    /// How long a block burns, ms for each 100 mm of its least side (0:
+    /// it is never used up). For oil: ms a litre burns.
+    pub burn_ms: i32,
+    /// The level a block burnt through is left at (1..3: char; 0: it goes).
+    pub leaves: u8,
+    /// The smoke a burning block gives a second, per mille of a room of
+    /// 100 m³.
+    pub smoke: i32,
+}
+
+/// (Hazards, slice 3) A room that holds smoke: its box (mm), the share of
+/// its smoke that leaves a second (per mille) and the room its smoke rises
+/// into (its index; None: the open air).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub name: String,
+    pub b: [i32; 6],
+    pub vent_pm: i32,
+    pub up: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ground {
     pub cell: i32,
@@ -83,6 +112,35 @@ pub struct Ground {
 pub enum Shape {
     Box { bond: i32 },
     Stair { dir: (usize, i32), steps: i32, rise: i32, thick: i32 },
+    /// (Hazards, slice 1) separate blocks on a grid: stakes, a grate's
+    /// bars; one every `pitch` mm along x and z from the box's low corner.
+    Grid { pitch: (i32, i32) },
+}
+
+/// (Hazards, slice 1) A body of water laid out in the plan: its
+/// footprint, its bottom, the level it rests at with the sluice open, and
+/// its brim (the highest it fills), mm. (Slice 2) `shut`: the level it
+/// goes to with the sluice shut (its `fill` line; `level` without one).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Basin {
+    pub name: String,
+    /// x0 z0 x1 z1
+    pub at: [i32; 4],
+    pub bottom: i32,
+    pub level: i32,
+    pub brim: i32,
+    pub shut: i32,
+}
+
+/// (Hazards, slice 1) A stretch of the stream's course: its footprint, the
+/// way the water runs (a direction in thousandths, x and z) and its speed
+/// (mm/s). Data for slice 2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flow {
+    pub name: String,
+    pub at: [i32; 4],
+    pub dir: [i32; 2],
+    pub speed_mm_s: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +166,98 @@ pub struct Plan {
     pub anchors: Vec<(String, [i32; 4])>,
     /// By material (its index): its `matter` row, None without one.
     pub matter: Vec<Option<Matter>>,
+    /// (Hazards, slice 1) the water's basins and the stream's course.
+    pub basins: Vec<Basin>,
+    pub flows: Vec<Flow>,
+    /// (Hazards, slice 3) by material (its index): its `burn` row.
+    pub burn: Vec<Option<Burn>>,
+    /// The rooms that hold smoke, and the parts burning from the start
+    /// (never used up: braziers' coal, candles).
+    pub rooms: Vec<Room>,
+    pub lit: Vec<String>,
+    /// (Hazards, slice 4) the mechanisms, what E does at things, the parts
+    /// that hold a mechanism up, the pressure plates.
+    pub mechs: Vec<MechDef>,
+    pub uses: Vec<UseDef>,
+    pub holds: Vec<HoldDef>,
+    pub plates: Vec<PlateDef>,
+}
+
+/// (Hazards, slice 4) How a mechanism moves (see the plan's header).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MechKind {
+    /// Turns about its axis without end (mrad).
+    Turn,
+    /// Raised or lowered (mm).
+    Slide,
+    /// Turns between lo and hi (mrad): doors, a trap, levers.
+    Hinge,
+    /// A pendulum hung from its pivot (mrad of swing).
+    Swing,
+}
+
+/// (Hazards, slice 4) What moves a mechanism.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Driver {
+    /// Its own pose, set by what is done to it.
+    Own,
+    /// It turns while the race runs (the mill's wheel).
+    Water,
+    /// Another mechanism (by index): a turn turns with its pose (×
+    /// ratio_pm), a slide moves only while it turns.
+    Mech(usize),
+}
+
+/// (Hazards, slice 4) A `mech` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MechDef {
+    pub name: String,
+    pub kind: MechKind,
+    pub parts: Vec<String>,
+    /// mm: what it turns about or hangs from.
+    pub pivot: [i32; 3],
+    /// 0 x, 1 y, 2 z.
+    pub axis: usize,
+    pub lo: i32,
+    pub hi: i32,
+    pub start: i32,
+    pub driver: Driver,
+    pub ratio_pm: i32,
+}
+
+/// (Hazards, slice 4) What E does at a thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Sluice,
+    Lift,
+    Drop,
+    Wind,
+    Door,
+    Push,
+}
+
+/// (Hazards, slice 4) A `use` line: the thing (a mechanism's name, or a
+/// part's), what E does there and to which mechanism.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseDef {
+    pub thing: String,
+    pub action: Action,
+    pub target: usize,
+}
+
+/// (Hazards, slice 4) A `hold` line: a part holding a mechanism up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldDef {
+    pub mech: usize,
+    pub part: String,
+}
+
+/// (Hazards, slice 4) A `plate` line: a part a body's weight trips, and
+/// the mechanisms it trips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlateDef {
+    pub part: String,
+    pub targets: Vec<usize>,
 }
 
 /// One block: x0 y0 z0 x1 y1 z1 (mm) and its material.
@@ -128,6 +278,16 @@ pub struct Built {
     ground_ids: Vec<Option<u32>>,
     gw: i32,
     gd: i32,
+    /// (Hazards, slice 3) the blocks of the plan's `lit` parts, burning
+    /// from the start and never used up.
+    pub lit: Vec<u32>,
+    /// (Hazards, slice 4) each block's mechanism (None: it does not move);
+    /// each mechanism's blocks; each `use`'s, `hold`'s and `plate`'s.
+    pub mech_of: Vec<Option<u16>>,
+    pub mech_blocks: Vec<Vec<u32>>,
+    pub use_blocks: Vec<Vec<u32>>,
+    pub hold_blocks: Vec<Vec<u32>>,
+    pub plate_blocks: Vec<Vec<u32>>,
 }
 
 struct Cols {
@@ -190,6 +350,13 @@ fn tile(lo: i32, hi: i32, size: i32, shift: bool) -> Vec<(i32, i32)> {
 /// Read a plan (see the file's header).
 pub fn parse(text: &str) -> Result<Plan, String> {
     let mut plan = Plan::default();
+    // (hazards, slice 3) each room's `up`, named, found when all are read
+    let mut ups: Vec<String> = Vec::new();
+    // (hazards, slice 4) names found when all are read
+    let mut mech_drivers: Vec<String> = Vec::new();
+    let mut use_targets: Vec<String> = Vec::new();
+    let mut hold_mechs: Vec<String> = Vec::new();
+    let mut plate_targets: Vec<Vec<String>> = Vec::new();
     let mut have = (false, false);
     for (n, raw) in text.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -293,6 +460,57 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     cut: s[6] != 0,
                 });
             }
+            "grid" => {
+                if w.len() != 14 {
+                    return Err(bad("grid <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <px> <pz> <bx> <by> <bz>"));
+                }
+                let v = ints(3, 11)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2] && v[6] > 0 && v[7] > 0 && v[8] > 0 && v[9] > 0 && v[10] > 0) {
+                    return Err(bad("an empty grid, pitch or block"));
+                }
+                plan.parts.push(Part {
+                    name: w[1].into(),
+                    material: mat(w[2])?,
+                    b: [v[0], v[1], v[2], v[3], v[4], v[5]],
+                    block: [v[8], v[9], v[10]],
+                    shape: Shape::Grid { pitch: (v[6], v[7]) },
+                    cut: false,
+                });
+            }
+            "basin" => {
+                if w.len() != 9 {
+                    return Err(bad("basin <name> <x0> <z0> <x1> <z1> <bottom> <level> <brim>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[2] > v[0] && v[3] > v[1] && v[4] <= v[5] && v[5] <= v[6]) {
+                    return Err(bad("a basin's footprint, and its bottom <= level <= brim"));
+                }
+                plan.basins.push(Basin { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], bottom: v[4], level: v[5], brim: v[6], shut: v[5] });
+            }
+            // (hazards, slice 2) the level a basin goes to with the sluice shut
+            "fill" => {
+                if w.len() != 3 {
+                    return Err(bad("fill <basin> <level>"));
+                }
+                let v = ints(2, 1)?;
+                let Some(basin) = plan.basins.iter_mut().find(|b| b.name == w[1]) else {
+                    return Err(bad(&format!("no basin {}", w[1])));
+                };
+                if !(basin.bottom <= v[0] && v[0] <= basin.brim) {
+                    return Err(bad("a fill's level between its basin's bottom and brim"));
+                }
+                basin.shut = v[0];
+            }
+            "flow" => {
+                if w.len() != 9 {
+                    return Err(bad("flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[2] > v[0] && v[3] > v[1] && v[6] >= 0) {
+                    return Err(bad("a flow's footprint, and its speed 0 or more"));
+                }
+                plan.flows.push(Flow { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], dir: [v[4], v[5]], speed_mm_s: v[6] });
+            }
             "anchor" => plan.anchors.push((w.get(1).copied().unwrap_or("").into(), ints(2, 4)?.try_into().unwrap())),
             "matter" => {
                 if w.len() != 8 {
@@ -306,11 +524,129 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 plan.matter.resize(plan.matter.len().max(m + 1), None);
                 plan.matter[m] = Some(Matter { edge: v[0], blow: v[1], point: v[2], wear_pm: v[3], most: v[4] as u8, bite_mm_s: v[5] });
             }
+            // (hazards, slice 3) fire: how a material burns, the rooms
+            // that hold smoke, the parts burning from the start
+            "burn" => {
+                if w.len() != 7 {
+                    return Err(bad("burn <material> <catch> <heat> <burn_ms> <leaves> <smoke>"));
+                }
+                let m = usize::from(mat(w[1])?);
+                let v = ints(2, 5)?;
+                if v.iter().any(|&x| x < 0) || v[0] == 0 || v[3] >= i32::from(crate::schema::BlockState::GONE) {
+                    return Err(bad("a burn row's numbers are 0 or more, its catch more than 0, its leaves under 4"));
+                }
+                plan.burn.resize(plan.burn.len().max(m + 1), None);
+                plan.burn[m] = Some(Burn { catch: v[0], heat: v[1], burn_ms: v[2], leaves: v[3] as u8, smoke: v[4] });
+            }
+            "room" => {
+                if w.len() != 10 {
+                    return Err(bad("room <name> <x0> <y0> <z0> <x1> <y1> <z1> <vent_pm> <up>"));
+                }
+                let v = ints(2, 7)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2] && (0..=1000).contains(&v[6])) {
+                    return Err(bad("a room's box, and its vent 0..1000"));
+                }
+                ups.push(w[9].to_string());
+                plan.rooms.push(Room { name: w[1].into(), b: [v[0], v[1], v[2], v[3], v[4], v[5]], vent_pm: v[6], up: None });
+            }
+            "lit" => {
+                if w.len() != 2 {
+                    return Err(bad("lit <part>"));
+                }
+                plan.lit.push(w[1].into());
+            }
+            // (hazards, slice 4) the mechanisms; their names (drivers,
+            // targets) are found when all are read
+            "mech" => {
+                if w.len() != 13 {
+                    return Err(bad("mech <name> <kind> <parts> <px> <py> <pz> <axis> <lo> <hi> <start> <driver> <ratio_pm>"));
+                }
+                let kind = match w[2] {
+                    "turn" => MechKind::Turn,
+                    "slide" => MechKind::Slide,
+                    "hinge" => MechKind::Hinge,
+                    "swing" => MechKind::Swing,
+                    k => return Err(bad(&format!("kind {k}"))),
+                };
+                let axis = ["x", "y", "z"].iter().position(|a| *a == w[7]).ok_or_else(|| bad(&format!("axis {}", w[7])))?;
+                let p = ints(4, 3)?;
+                let v = ints(8, 3)?;
+                let ratio = ints(12, 1)?[0];
+                if v[0] > v[1] && kind != MechKind::Hinge {
+                    return Err(bad("a mech's lo at most its hi"));
+                }
+                mech_drivers.push(w[11].to_string());
+                plan.mechs.push(MechDef {
+                    name: w[1].into(),
+                    kind,
+                    parts: w[3].split(',').map(String::from).collect(),
+                    pivot: [p[0], p[1], p[2]],
+                    axis,
+                    lo: v[0],
+                    hi: v[1],
+                    start: v[2],
+                    driver: Driver::Own,
+                    ratio_pm: ratio,
+                });
+            }
+            "use" => {
+                if w.len() != 4 {
+                    return Err(bad("use <thing> <action> <target>"));
+                }
+                let action = match w[2] {
+                    "sluice" => Action::Sluice,
+                    "lift" => Action::Lift,
+                    "drop" => Action::Drop,
+                    "wind" => Action::Wind,
+                    "door" => Action::Door,
+                    "push" => Action::Push,
+                    a => return Err(bad(&format!("action {a}"))),
+                };
+                use_targets.push(w[3].to_string());
+                plan.uses.push(UseDef { thing: w[1].into(), action, target: 0 });
+            }
+            "hold" => {
+                if w.len() != 3 {
+                    return Err(bad("hold <mechanism> <part>"));
+                }
+                hold_mechs.push(w[1].to_string());
+                plan.holds.push(HoldDef { mech: 0, part: w[2].into() });
+            }
+            "plate" => {
+                if w.len() != 3 {
+                    return Err(bad("plate <part> <targets>"));
+                }
+                plate_targets.push(w[2].split(',').map(String::from).collect());
+                plan.plates.push(PlateDef { part: w[1].into(), targets: Vec::new() });
+            }
             other => return Err(bad(&format!("unknown line {other}"))),
         }
     }
     if !(have.0 && have.1) || plan.materials.is_empty() {
         return Err("a plan needs plan, field, material and ground lines".into());
+    }
+    for (i, up) in ups.iter().enumerate() {
+        if up != "-" {
+            let to = plan.rooms.iter().position(|r| r.name == *up).ok_or_else(|| format!("room {}: no room {up}", plan.rooms[i].name))?;
+            plan.rooms[i].up = Some(to);
+        }
+    }
+    let mech_index = |plan: &Plan, name: &str| plan.mechs.iter().position(|m| m.name == name).ok_or_else(|| format!("no mechanism {name}"));
+    for (i, d) in mech_drivers.iter().enumerate() {
+        plan.mechs[i].driver = match d.as_str() {
+            "-" => Driver::Own,
+            "water" => Driver::Water,
+            name => Driver::Mech(mech_index(&plan, name)?),
+        };
+    }
+    for (i, t) in use_targets.iter().enumerate() {
+        plan.uses[i].target = mech_index(&plan, t)?;
+    }
+    for (i, m) in hold_mechs.iter().enumerate() {
+        plan.holds[i].mech = mech_index(&plan, m)?;
+    }
+    for (i, ts) in plate_targets.iter().enumerate() {
+        plan.plates[i].targets = ts.iter().map(|t| mech_index(&plan, t)).collect::<Result<_, _>>()?;
     }
     Ok(plan)
 }
@@ -332,7 +668,49 @@ pub fn boxes_of(part: &Part) -> Vec<[i32; 6]> {
                 })
                 .collect()
         }
+        Shape::Grid { pitch: (px, pz) } => {
+            let (y0, y1) = (part.b[1], part.b[4]);
+            let [bx, _, bz] = part.block;
+            let mut out = Vec::new();
+            let mut za = z0;
+            while za < z1 {
+                let mut xa = x0;
+                while xa < x1 {
+                    out.push([xa, y0, za, (xa + bx).min(x1), y1, (za + bz).min(z1)]);
+                    xa += px;
+                }
+                za += pz;
+            }
+            out
+        }
     }
+}
+
+/// (Hazards, slice 4) Whether hinge `d` at `pose` (mrad) is open: past
+/// half way from its lo (no longer in the way; the page's `hingeOpen`).
+pub fn hinge_open(d: &MechDef, pose: f64) -> bool {
+    (pose - f64::from(d.lo)).abs() * 2.0 > f64::from((d.hi - d.lo).abs())
+}
+
+/// How many blocks a part is tiled into (as [`build`] tiles it).
+fn block_count(part: &Part) -> u32 {
+    let [bx, by, bz] = part.block;
+    let bond = match part.shape {
+        Shape::Box { bond } => bond,
+        _ => 0,
+    };
+    let mut n = 0u32;
+    for [x0, y0, z0, x1, y1, z1] in boxes_of(part) {
+        let long_x = x1 - x0 >= z1 - z0;
+        for (k, _) in tile(y0, y1, by, false).into_iter().enumerate() {
+            let shift_course = bond == 1 && k % 2 == 1;
+            for (jz, _) in tile(z0, z1, bz, shift_course && !long_x).into_iter().enumerate() {
+                let shift_x = (shift_course && long_x) || (bond == 2 && jz % 2 == 1);
+                n += tile(x0, x1, bx, shift_x).len() as u32;
+            }
+        }
+    }
+    n
 }
 
 /// Build a plan's blocks (the same blocks, in the same order, as
@@ -381,19 +759,24 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     }
     let ground_count = blocks.len();
     let mut owner = Vec::new();
+    let mut lit = Vec::new();
     for part in &plan.parts {
         let [bx, by, bz] = part.block;
+        let lit_part = plan.lit.iter().any(|n| *n == part.name);
         for [x0, y0, z0, x1, y1, z1] in boxes_of(part) {
             let long_x = x1 - x0 >= z1 - z0;
             let bond = match part.shape {
                 Shape::Box { bond } => bond,
-                Shape::Stair { .. } => 0,
+                Shape::Stair { .. } | Shape::Grid { .. } => 0,
             };
             for (k, (ya, yb)) in tile(y0, y1, by, false).into_iter().enumerate() {
                 let shift_course = bond == 1 && k % 2 == 1;
                 for (jz, (za, zb)) in tile(z0, z1, bz, shift_course && !long_x).into_iter().enumerate() {
                     let shift_x = (shift_course && long_x) || (bond == 2 && jz % 2 == 1);
                     for (xa, xb) in tile(x0, x1, bx, shift_x) {
+                        if lit_part {
+                            lit.push(blocks.len() as u32);
+                        }
                         blocks.push([xa, ya, za, xb, yb, zb, i32::from(part.material)]);
                         owner.push([x0, y0, z0, x1, y1, z1]);
                     }
@@ -431,7 +814,67 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     }
     let mut plan = plan;
     plan.matter.resize(plan.materials.len(), None);
-    Ok(Built { plan, blocks, ground_count, digest, owner, cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids }, heights, ground_ids, gw, gd })
+    plan.burn.resize(plan.materials.len(), None);
+    if let Some(n) = plan.lit.iter().find(|n| !plan.parts.iter().any(|p| p.name == **n)) {
+        return Err(format!("lit: no part {n}"));
+    }
+    // (hazards, slice 4) each part's blocks, by name, for the mechanisms
+    let mut by_part: std::collections::HashMap<&str, Vec<u32>> = std::collections::HashMap::new();
+    {
+        let mut id = ground_count as u32;
+        for part in &plan.parts {
+            let n = block_count(part);
+            by_part.entry(part.name.as_str()).or_default().extend(id..id + n);
+            id += n;
+        }
+        if id as usize != blocks.len() {
+            return Err("the parts' blocks were miscounted".into());
+        }
+    }
+    let part_blocks = |name: &str| by_part.get(name).cloned().ok_or_else(|| format!("no part {name}"));
+    let mut mech_of: Vec<Option<u16>> = vec![None; blocks.len()];
+    let mut mech_blocks = Vec::new();
+    for (i, m) in plan.mechs.iter().enumerate() {
+        let mut ids = Vec::new();
+        for p in &m.parts {
+            ids.extend(part_blocks(p).map_err(|e| format!("mech {}: {e}", m.name))?);
+        }
+        for &id in &ids {
+            if mech_of[id as usize].is_some() {
+                return Err(format!("mech {}: a block is in two mechanisms", m.name));
+            }
+            mech_of[id as usize] = Some(i as u16);
+        }
+        mech_blocks.push(ids);
+    }
+    let thing = |name: &str| -> Result<Vec<u32>, String> {
+        match plan.mechs.iter().position(|m| m.name == name) {
+            Some(i) => Ok(mech_blocks[i].clone()),
+            None => part_blocks(name),
+        }
+    };
+    let use_blocks = plan.uses.iter().map(|u| thing(&u.thing).map_err(|e| format!("use {}: {e}", u.thing))).collect::<Result<Vec<_>, _>>()?;
+    let hold_blocks = plan.holds.iter().map(|h| part_blocks(&h.part).map_err(|e| format!("hold: {e}"))).collect::<Result<Vec<_>, _>>()?;
+    let plate_blocks = plan.plates.iter().map(|p| part_blocks(&p.part).map_err(|e| format!("plate: {e}"))).collect::<Result<Vec<_>, _>>()?;
+    drop(by_part);
+    Ok(Built {
+        plan,
+        blocks,
+        ground_count,
+        digest,
+        owner,
+        cols: Cols { x0: cx0, z0: cz0, w: cw, d: cd, start, ids },
+        heights,
+        ground_ids,
+        gw,
+        gd,
+        lit,
+        mech_of,
+        mech_blocks,
+        use_blocks,
+        hold_blocks,
+        plate_blocks,
+    })
 }
 
 /// The arena's plan, built once.
@@ -497,9 +940,26 @@ impl Built {
         }
     }
 
+    /// (Hazards, slice 4) Whether block `id` is part of a mechanism that
+    /// leaves where it was built (a slide, a hinge, a swing; a turning
+    /// part keeps to the round it was built in).
+    pub fn mobile(&self, id: u32) -> bool {
+        self.mech_of.get(id as usize).copied().flatten().is_some_and(|m| self.plan.mechs[usize::from(m)].kind != MechKind::Turn)
+    }
+
     /// Block `id`'s box as the plan built it (mm) and its material.
     pub fn block(&self, id: u32) -> Option<Block> {
         self.blocks.get(id as usize).copied()
+    }
+
+    /// (Hazards, slice 3) Material `m`'s `burn` row, if it burns.
+    pub fn burn(&self, m: i32) -> Option<Burn> {
+        usize::try_from(m).ok().and_then(|i| self.plan.burn.get(i).copied().flatten())
+    }
+
+    /// (Hazards, slice 3) The room whose box holds `p` (mm), if any.
+    pub fn room_at(&self, p: [i32; 3]) -> Option<usize> {
+        self.plan.rooms.iter().position(|r| (0..3).all(|k| p[k] >= r.b[k] && p[k] < r.b[3 + k]))
     }
 
     /// Material `m`'s `matter` row, if it has one.
@@ -538,6 +998,11 @@ impl Built {
             for a in a0..=a1 {
                 let k = (b * c.w + a) as usize;
                 for &id in &c.ids[c.start[k] as usize..c.start[k + 1] as usize] {
+                    // (hazards, slice 4: a part that leaves where it was
+                    // built, a door, the lift, the portcullis, is not held to)
+                    if self.mobile(id) {
+                        continue;
+                    }
                     f(&self.blocks[id as usize], Some(self.owner[id as usize - self.ground_count]));
                 }
             }
@@ -564,6 +1029,31 @@ impl Built {
             }
         });
         best
+    }
+
+    /// Where a body set down at (x, z) from above stands (feet, mm): the
+    /// highest top there with `clear` mm free over it (a body fits), the
+    /// field's bottom over nothing. A respawn's place: not the cellar's
+    /// floor under the keep's (the lowest top), and not inside a roof.
+    pub fn standing_top(&self, x: i32, z: i32, clear: i32) -> i32 {
+        let mut tops = Vec::new();
+        self.near(x, z, x, z, |b| {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] {
+                tops.push(b[4]);
+            }
+        });
+        tops.sort_unstable_by(|a, b| b.cmp(a));
+        tops.dedup();
+        for t in tops {
+            let y = self.surface_above(x, z, t);
+            if y != t {
+                continue;
+            }
+            if (1..=clear).step_by(100).chain([clear]).all(|d| !self.solid([x, y + d, z])) {
+                return y;
+            }
+        }
+        self.plan.field[1]
     }
 
     /// The top of the place under (x, z): the highest top there; the
@@ -726,7 +1216,7 @@ mod tests {
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {
         let b = get();
-        assert_eq!((b.blocks.len(), b.ground_count), (73_580, 59_084));
+        assert_eq!((b.blocks.len(), b.ground_count), (76_120, 55_516));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
     }
 
@@ -755,6 +1245,21 @@ mod tests {
         for (x, z) in [(0, -27_500), (0, 27_500), (20_000, -20_000)] {
             assert!(b.top(x, z).abs() <= 150, "the field is level within a step: ({x}, {z})");
         }
+    }
+
+    /// (hazards 3) A body set down from above stands on the keep's floor
+    /// over the undercroft, not in the cellar; in the open on the ground;
+    /// and on the undercroft's floor only where nothing is over it.
+    #[test]
+    fn a_body_set_down_stands_on_the_highest_top_it_fits_on() {
+        let b = get();
+        assert_eq!(b.standing_top(0, 4000, 2000), 0);
+        assert_eq!(b.standing_top(-5000, -5000, 2000), 0);
+        let (x, z) = (0, 27_500);
+        assert_eq!(b.standing_top(x, z, 2000), b.top(x, z));
+        // under the keep's floor, a body does not fit on the cellar's floor
+        // from above: the keep's floor is where it stands
+        assert!(b.lowest_top(0, 4000).unwrap() < -2000);
     }
 
     #[test]

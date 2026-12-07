@@ -38,6 +38,9 @@ pub const KNOBS: &[Knob] = &[
     knob("move.BOOST_EXIT", 6000, 0, 100000),
     knob("move.BOOST_COOLDOWN", 0, 0, 30000000),
     knob("move.TAP_MS", 250000, 50000, 1000000),
+    // (hazards, slice 1) how well feet hold on ice, per mille of their hold
+    // on anything else: the friction and the push of the stride on it
+    knob("move.ICE_GRIP", 150, 0, 1000),
     knob("cam.fov_deg", 90000, 40000, 130000),
     knob("cam.third_back", 3000, 500, 10000),
     knob("cam.third_up", 600, -1000, 5000),
@@ -594,6 +597,163 @@ pub const KNOBS: &[Knob] = &[
     // the weapon, not the block)
     knob("matter.blow_pm", 100000, 0, 1000000),
     knob("matter.reach_mm", 3000000, 0, 10000000),
+    // (hazards, slice 1: spikes, `fall.rs`) how much of the legs' give is
+    // left on points (per mille: a foot cannot spread onto them); a
+    // point's contact area, as a weapon zone's; the most points a landing
+    // is divided over (the body rests on a few)
+    knob("spikes.give_pm", 250000, 0, 1000000),
+    knob("spikes.area", 45000, 1000, 10000000),
+    knob("spikes.most", 4000, 1000, 64000),
+    // (hazards, slice 2: water and ice, `water.rs` and the browser's Water)
+    // how fast a basin's level moves when the sluice moves (mm/s); how much
+    // of a fall each metre of water over the landing takes (per mille of a
+    // metre); how deep the water over a body's feet must be for the server
+    // to take its head as under (mm)
+    knob("water.fill_mm_s", 50000, 1000, 10000000),
+    knob("water.catch_pm", 3000000, 0, 20000000),
+    knob("water.under_mm", 300000, 0, 3000000),
+    // the breath a body holds (ml, by the share of its lungs intact): room
+    // without weight. The voxel body's tissues are denser than flesh (its
+    // skin a 20 mm shell); this is set so the default body, bare with its
+    // sword and shield, floats, just
+    knob("water.air_ml", 9000000, 0, 40000000),
+    // the speed a body keeps wading with the water at its chest, and walking
+    // the bottom with it over its head (per mille of its step); a swimmer's
+    // most speed (per mille of the run); how fast a sinking body goes down
+    // (mm/s); how deep a floating body's feet hang under the surface (mm);
+    // the share of the current a body standing chest deep is pushed by (per
+    // mille; a floating body the whole of it)
+    knob("water.wade_pm", 400000, 0, 1000000),
+    knob("water.bottom_pm", 250000, 0, 1000000),
+    knob("water.swim_pm", 180000, 0, 1000000),
+    knob("water.sink_mm_s", 800000, 0, 10000000),
+    knob("water.float_mm", 1350000, 0, 3000000),
+    knob("water.push_pm", 400000, 0, 1000000),
+    // a swing's times with the shoulders under (per mille: 1000 as dry);
+    // the speed an arrow or a thrown thing keeps entering water (per mille)
+    knob("water.drag_pm", 2000000, 1000000, 10000000),
+    knob("water.arrow_pm", 150000, 0, 1000000),
+    // the wind a body afloat spends a second, swimming or treading water,
+    // and a head under water (`wind.*`, the browser's Wind: whole-body
+    // thousandths a second)
+    knob("wind.swim_per_s", 30000, 0, 1000000),
+    knob("wind.under_per_s", 70000, 0, 1000000),
+    // the weight × time that cracks a block of ice over water a level (kg·s)
+    knob("ice.crack_kgs", 150000, 1000, 100000000),
+    // (hazards, slice 3: fire, `fire.rs` and the browser's Fire) the share
+    // of its heat a block not burning loses a second (per mille); the share
+    // of a room's smoke that rises into the room over it a second (per
+    // mille); the heat at which ice next to a fire melts; the heat a lit
+    // torch or arrow lying gives the blocks it touches, a second
+    knob("fire.cool_pm", 100000, 0, 1000000),
+    knob("fire.rise_pm", 60000, 0, 1000000),
+    knob("fire.melt", 600000, 1000, 100000000),
+    knob("fire.item_heat", 200000, 0, 10000000),
+    // a weapon's heat taken from the fire; the heat it loses a second; the
+    // heat over which it burns flesh; how long a lit torch and a lit arrow
+    // burn (ms); how far from a fire a body lights what it holds (mm, to
+    // its chest)
+    knob("fire.hot", 1000000, 0, 100000000),
+    knob("fire.item_cool_s", 40000, 0, 10000000),
+    knob("fire.burns_at", 300000, 0, 100000000),
+    knob("fire.torch_ms", 600000000, 1000000, 100000000000),
+    knob("fire.arrow_ms", 10000000, 1000000, 600000000),
+    knob("fire.reach_mm", 1500000, 100000, 5000000),
+    // a pot's oil (ml) and how far it spills (mm)
+    knob("fire.pot_ml", 1000000, 0, 10000000),
+    knob("fire.spill_mm", 800000, 100000, 5000000),
+    // the water over a body's feet that puts it out (mm); how long lying
+    // puts its flames out (ms); voxels charred a second on a part the
+    // flames touch, on a part aflame; cloth voxels burnt away a second on
+    // a part aflame
+    knob("fire.douse_mm", 600000, 0, 3000000),
+    knob("fire.roll_ms", 3000000, 0, 60000000),
+    knob("fire.char_per_s", 3000, 0, 1000000),
+    knob("fire.burn_per_s", 6000, 0, 1000000),
+    knob("fire.cloth_per_s", 20000, 0, 1000000),
+    // how fast flames climb from a part aflame to the next with cloth or oil
+    // on it (parts a minute)
+    knob("fire.spread_per_min", 30000, 0, 6000000),
+    // the heat a second mail or plate gains in the flames, and the heat at
+    // which it chars the skin under it; how long oil on a body burns (ms);
+    // how long a soaked body does not catch (ms)
+    knob("fire.metal_per_s", 60000, 0, 10000000),
+    knob("fire.metal_burns", 300000, 1000, 100000000),
+    knob("fire.oil_ms", 8000000, 0, 600000000),
+    knob("fire.soak_ms", 10000000, 0, 600000000),
+    // the smoke (per mille) in which a head chokes; voxels a hot weapon or a
+    // lit torch chars where it touches; the pain of a voxel charred
+    knob("fire.thick_pm", 400000, 0, 1000000),
+    knob("fire.touch", 4000, 0, 1000000),
+    knob("fire.pain", 3000, 0, 1000000),
+    // the wind a head in thick smoke spends a second, and a body aflame
+    // (`wind.*`, the browser's Wind)
+    knob("wind.smoke_per_s", 25000, 0, 1000000),
+    knob("wind.flame_per_s", 60000, 0, 1000000),
+    // (hazards, slice 4: mechanisms, `mech.rs` and the browser's Mech) how
+    // fast the mill's wheel turns while the race runs (mrad/s), and the
+    // water over the race's bed it needs to turn (mm); how fast the lift
+    // goes, the windlass winds the portcullis, the sluice's gate moves
+    // (mm/s); how fast a door and a lever swing (mrad/s); how far from the
+    // chest E reaches a thing (mm)
+    knob("mech.wheel_mrad_s", 700000, 0, 20000000),
+    knob("mech.wheel_mm", 300000, 0, 3000000),
+    knob("mech.lift_mm_s", 500000, 0, 5000000),
+    knob("mech.wind_mm_s", 300000, 0, 5000000),
+    knob("mech.gate_mm_s", 400000, 0, 5000000),
+    knob("mech.door_mrad_s", 2500000, 0, 20000000),
+    knob("mech.lever_mrad_s", 5000000, 0, 50000000),
+    knob("mech.reach_mm", 1600000, 100000, 5000000),
+    // what drives a part (the mill's water; a hand: the windlass, a door,
+    // the gate) and what holds one that catches (a body; a weapon jammed in
+    // it): a part whose drive is no more than what holds it stalls, for
+    // `mech.stall_ms` each time; a stronger one strikes the body (whole
+    // units each step: the gears' teeth, a driven part pressing)
+    knob("mech.mill_drive", 4000000, 0, 100000000),
+    knob("mech.hand_drive", 600000, 0, 100000000),
+    knob("mech.body_hold", 1000000, 0, 100000000),
+    knob("mech.blade_hold", 2000000, 0, 100000000),
+    knob("mech.grind", 2500000, 0, 100000000),
+    knob("mech.press", 1500000, 0, 100000000),
+    knob("mech.stall_ms", 1000000, 0, 60000000),
+    // a hung thing's swing: the time it takes to die away to a third (ms);
+    // how much a push (E, or a blow) adds (mrad); the least speed at which
+    // it strikes what it swings into (mm/s), and the share of its swing it
+    // keeps after (per mille)
+    knob("mech.swing_ms", 12000000, 100000, 600000000),
+    knob("mech.push_mrad", 250000, 0, 2000000),
+    knob("mech.swing_hit_mm_s", 1200000, 0, 20000000),
+    knob("mech.swing_keep_pm", 400000, 0, 1000000),
+    // how long after a part last moved the page's word that it caught a
+    // body is still taken (ms)
+    knob("mech.late_ms", 800000, 0, 10000000),
+    // (hazards, slice 5: the clone in the living place, the browser's
+    // Hazard) on or off; what its way weighs a metre on each danger, over
+    // the metre itself (spikes, ice, ice over water, a burning block, thick
+    // smoke at its head, deep water it sinks in, deep water it swims, the
+    // ground under a hung or raised thing, a moving part's path); a goal
+    // dearer a metre than refuse it waits by instead
+    knob("clone.hazards", 1000, 0, 1000),
+    knob("clone.spikes_cost", 20000, 0, 1000000),
+    knob("clone.ice_cost", 3000, 0, 1000000),
+    knob("clone.thin_ice_cost", 10000, 0, 1000000),
+    knob("clone.fire_cost", 30000, 0, 1000000),
+    knob("clone.smoke_cost", 20000, 0, 1000000),
+    knob("clone.sink_cost", 40000, 0, 1000000),
+    knob("clone.swim_cost", 6000, 0, 1000000),
+    knob("clone.under_cost", 4000, 0, 1000000),
+    knob("clone.gear_cost", 30000, 0, 1000000),
+    knob("clone.refuse_cost", 10000, 0, 1000000),
+    // the smoke at its head it leaves (per mille); how far it goes for
+    // water when it burns (mm)
+    knob("clone.smoke_leave_pm", 200000, 0, 1000000),
+    knob("clone.douse_mm", 15000000, 0, 60000000),
+    // its chances (a rope cut or a lever pulled over you) on or off; how
+    // far out of its way it goes for one (mm of way), and at most one this
+    // often (ms)
+    knob("clone.chance", 1000, 0, 1000),
+    knob("clone.chance_mm", 8000000, 0, 40000000),
+    knob("clone.chance_ms", 8000000, 0, 120000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -698,7 +858,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 289);
+        assert_eq!(KNOBS.len(), 371);
     }
 
     #[test]
@@ -982,7 +1142,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 289);
+        assert_eq!(effective(&db).unwrap().len(), 371);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1001,7 +1161,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 289);
+        assert_eq!(all.len(), 371);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1066,7 +1226,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 289);
+        assert_eq!(all.len(), 371);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
