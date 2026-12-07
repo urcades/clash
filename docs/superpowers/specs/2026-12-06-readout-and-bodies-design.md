@@ -1,6 +1,6 @@
 # Readout and bodies on the ground
 
-**Status:** proposed, 2026-12-06. Not yet approved by the owner.
+**Status:** approved by the owner 2026-12-06 ("I approve"), with the open questions' guesses as they stand. Building on `bodies`, all five slices in one go.
 
 Project 11 in `docs/BACKLOG.md`. It takes in FEEDBACK 2026-11-15 ideas 1
 (blood runs down any steep surface), 2 (ground pieces become ragdolls) and
