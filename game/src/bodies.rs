@@ -778,12 +778,24 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // body after removing the piece's, against 2 ms the other way
         // round); piece ids sort after both bodies.
         // (every body back to the default figures: stats and builds)
-        crate::build::clear_all(tx)?;
         let d = crate::build::DEFAULT;
-        clear_body(tx, PLAYER, &d)?;
-        clear_body(tx, CLONE, &d)?;
-        fill_body(tx, PLAYER, "player", &d)?;
-        fill_body(tx, CLONE, "clone", &d)?;
+        // (creatures, slice 3: a body whose kind has voxels of its own, the
+        // skeleton, is made of them: its kind is kept by `R`, as the
+        // undead's is, so its voxels must be its kind's)
+        let made = |body: BodyId| -> fold3::Result<crate::build::Build> {
+            let kind = crate::creature::of(&r, body)?;
+            Ok(if crate::creature::row(kind).fill == crate::creature::HUMAN {
+                d
+            } else {
+                crate::creature::held(crate::build::Build { kind, ..d })
+            })
+        };
+        let (dp, dc) = (made(PLAYER)?, made(CLONE)?);
+        crate::build::clear_all(tx)?;
+        clear_body(tx, PLAYER, &dp)?;
+        clear_body(tx, CLONE, &dc)?;
+        fill_body(tx, PLAYER, "player", &dp)?;
+        fill_body(tx, CLONE, "clone", &dc)?;
         // items are put back whole by `seed_holds` below
         for id in loose {
             remove_loose(tx, id)?;
@@ -815,8 +827,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // the belts' items; the first clone after `R` has none)
         // (the armour stand, 6d: each stand filled anew, the clone's too)
         tx.suits.remove(&CLONE)?;
-        crate::armour::dress(tx, PLAYER, &d)?;
-        crate::armour::dress(tx, CLONE, &d)
+        crate::creature::dress(tx, PLAYER, &dp)?;
+        crate::creature::dress(tx, CLONE, &dc)
     })
 }
 
@@ -997,7 +1009,12 @@ fn fill_body(
     // (creatures, slice 2) what it owes of each to stay alive, by its kind
     crate::creature::write_vitals(tx, body, build.kind, organs[0], organs[1])?;
     // (blood, slice 1) full blood at every spawn, from its weight
-    crate::blood::fill(tx, body, crate::build::build_weight_g(build))?;
+    // (creatures, slice 3: none for a kind without a fluid, the skeleton)
+    if crate::creature::row(build.kind).fluid {
+        crate::blood::fill(tx, body, crate::build::build_weight_g(build))?;
+    } else {
+        crate::blood::none(tx, body)?;
+    }
     strike::write_signal(tx, body, [true; 16])
 }
 

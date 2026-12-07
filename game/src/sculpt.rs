@@ -679,6 +679,17 @@ pub fn brain(p: Point) -> bool {
     brain_sdf(fold(p)) <= 0.0
 }
 
+/// (creatures, slice 3) The skeleton's core (design 7.2): an ellipsoid
+/// behind its ribs, at the heart's place a little back, touching the front
+/// of the spine so the signal can leave it. Its voxels are the Brain slot.
+pub const CORE_AT: Point = [0.0, 1300.0, -10.0];
+pub const CORE_R: Point = [46.0, 50.0, 40.0];
+
+/// Whether `p` is inside the skeleton's core ([`CORE_AT`], [`CORE_R`]).
+pub fn core(p: Point) -> bool {
+    ellipsoid(fold(p), CORE_AT, CORE_R) <= 0.0
+}
+
 pub fn heart(p: Point) -> bool {
     ellipsoid(fold(p), [0.0, 1300.0, 10.0], [44.0, 48.0, 36.0]) <= 0.0
 }

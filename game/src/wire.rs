@@ -1852,7 +1852,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 .ok()
                 .filter(|k| crate::creature::settable(*k))
                 .map(|k| ClientMsg::Kind(body, k))
-                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a man's voxels (0, 1, 2)".into())
+                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 3)".into())
         }
         [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
             let step = match *word {
@@ -1998,7 +1998,9 @@ mod tests {
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
         assert!(parse("kind 3 2").is_err());
-        assert!(parse("kind 2 3").is_err(), "the skeleton has no row yet");
+        // (slice 3: the skeleton has a row; the automaton not yet)
+        assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
+        assert!(parse("kind 2 4").is_err(), "the automaton has no row yet");
         assert!(parse("kind 2 x").is_err());
         assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
     }

@@ -20,8 +20,12 @@
 //! [`KindRow::clots`], [`KindRow::feels`], [`KindRow::breathes`],
 //! [`KindRow::halved_ends`]), the vital slots (the `vitals` table,
 //! [`write_vitals`]: what keeps a body of the kind alive), the ooze of its
-//! wounds and the speed its figures are held to. Slices 3 to 5 add the
-//! skeleton's and the automaton's rows and what the signal floods through.
+//! wounds and the speed its figures are held to. Slice 3 (the skeleton)
+//! gives a kind its own fill (`voxels::skeleton`, its own `shape_key`
+//! slot), whether it has a fluid at all ([`KindRow::fluid`]), what its
+//! signal floods through ([`KindRow::signal`]), whether its head off ends
+//! it, what its voxels hold by in the structural walk and the figures it
+//! holds ([`held`]). Slices 4 and 5 add the automaton's row.
 //!
 //! Every lookup takes a body id ([`of`]), never "the clone" (a seam for
 //! mobs).
@@ -29,23 +33,25 @@
 use crate::build::Build;
 use crate::schema::{ArenaRead, ArenaWrite, BodyId, Material, Tissue};
 
-/// The kinds (design 3.2). Built: the human (slice 1a), the orc (1b) and
-/// the undead (2).
+/// The kinds (design 3.2). Built: the human (slice 1a), the orc (1b), the
+/// undead (2) and the skeleton (3).
 pub const HUMAN: u8 = 0;
 pub const ORC: u8 = 1;
 pub const UNDEAD: u8 = 2;
-/// Reserved for slices 3 and 4: no row yet ([`row`] reads them as human).
+/// Slice 3.
 pub const SKELETON: u8 = 3;
+/// Reserved for slice 4: no row yet ([`row`] reads it as human).
 pub const AUTOMATON: u8 = 4;
 
 /// What `spawn.pin` asks for: 0 the mix; 1 a man; 2 a woman; 3 an orc;
-/// 4 (slice 2) an undead (slices 3 and 4 add 5 a skeleton, 6 an
+/// 4 (slice 2) an undead; 5 (slice 3) a skeleton (slice 4 adds 6 an
 /// automaton).
 pub const PIN_MIX: i64 = 0;
 pub const PIN_MAN: i64 = 1;
 pub const PIN_WOMAN: i64 = 2;
 pub const PIN_ORC: i64 = 3;
 pub const PIN_UNDEAD: i64 = 4;
+pub const PIN_SKELETON: i64 = 5;
 
 /// One kind's row (design 3.3).
 #[derive(Debug)]
@@ -101,6 +107,30 @@ pub struct KindRow {
     /// The range its speed figure is held to at spawn (per mille); none:
     /// as rolled.
     pub speed: Option<(i32, i32)>,
+    /// Slice 3: whether its head off is how it ended (`record_deaths`'
+    /// `Head`): a kind whose brain is in its head; not the skeleton, whose
+    /// core is in its chest (beheaded, it fights on).
+    pub head_ends: bool,
+    /// Slice 3 (design 3.3, 7.3): whether it has a fluid at all: a pool
+    /// (its `blood` row, filled at spawn) and wounds that drain. None: no
+    /// row, so `blood::settle` leaves it alone, and its wounds drain
+    /// nothing (the skeleton).
+    pub fluid: bool,
+    /// The tissue its signal floods through from the Brain slot (design
+    /// 3.7): Nerve, or Bone for the skeleton (`strike::signal_through`).
+    pub signal: Tissue,
+    /// The knob (whole neighbours, in thousandths) a voxel of it holds by
+    /// in the structural walk (`sever::split_with`'s `bridge_min`): none,
+    /// `sever.bridge_min`. (Slice 3: the skeleton's bone is held by bone
+    /// alone, with no flesh round it, so one bone neighbour holds it,
+    /// `skeleton.bridge_min`; else its thin bones and the bridges at its
+    /// joints would fall apart at the first blow.)
+    pub holds_by: Option<&'static str>,
+    /// The muscle and fat figures it is held to at spawn, whatever was
+    /// rolled (design 7.3: the skeleton's push is "magic", 1000; it has no
+    /// fat, 0); none: as rolled.
+    pub muscle: Option<i32>,
+    pub fat: Option<i32>,
 }
 
 const fn material(shear_y: i32, shear_f: i32, impact_y: i32, impact_f: i32, absorb_pm: i32) -> Material {
@@ -122,7 +152,7 @@ const LIVING: (bool, bool, bool, bool, bool, &[Tissue], bool) =
     (true, true, true, true, true, &[Tissue::Brain, Tissue::Heart], true);
 
 /// The kinds' rows, by kind number.
-pub const ROWS: [KindRow; 3] = [
+pub const ROWS: [KindRow; 4] = [
     KindRow {
         kind: HUMAN,
         name: "man",
@@ -141,6 +171,12 @@ pub const ROWS: [KindRow; 3] = [
         halved_ends: LIVING.6,
         ooze: None,
         speed: None,
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: None,
+        fat: None,
     },
     KindRow {
         kind: ORC,
@@ -163,6 +199,12 @@ pub const ROWS: [KindRow; 3] = [
         halved_ends: LIVING.6,
         ooze: None,
         speed: None,
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: None,
+        fat: None,
     },
     // (design 6; owner: "it ends only when the brain is destroyed or the
     // head comes off") a dead man's body, his sculpt and matter: it bleeds
@@ -187,6 +229,44 @@ pub const ROWS: [KindRow; 3] = [
         halved_ends: false,
         ooze: Some("undead.ooze_pm"),
         speed: Some((800, 950)),
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: None,
+        fat: None,
+    },
+    // (design 7; owner: "ended by destroying a chest core") bone alone,
+    // its own fill (`voxels::skeleton`): the core in its chest is its only
+    // vital (the Brain slot), its signal runs through its bone, it has no
+    // fluid, feels nothing, does not breathe or tire, takes no bandage and
+    // fights on cut in two or beheaded; frame and speed rolled as a man's,
+    // its push 1000 ("magic stands in for strength"), no fat; a man's
+    // bone, at bone's weight, so it is light
+    KindRow {
+        kind: SKELETON,
+        name: "skeleton",
+        fill: SKELETON,
+        forms: false,
+        builds: &[],
+        grit: ("pain.grit_min_pm", "pain.grit_top_pm"),
+        materials: &[],
+        densities: &[],
+        faints: false,
+        dries: false,
+        clots: false,
+        feels: false,
+        breathes: false,
+        vitals: &[Tissue::Brain],
+        halved_ends: false,
+        ooze: None,
+        speed: None,
+        head_ends: false,
+        fluid: false,
+        signal: Tissue::Bone,
+        holds_by: Some("skeleton.bridge_min"),
+        muscle: Some(1000),
+        fat: Some(0),
     },
 ];
 
@@ -261,21 +341,34 @@ pub fn rewrite_vitals(tx: &mut ArenaWrite<'_>, body: BodyId, kind: u8) -> fold3:
 }
 
 /// The kinds a `kind` line may set on a standing body (a test aid, the `
-/// menu): those whose fill is a man's, so its voxels stay as they are.
+/// menu): every kind with a row.
 pub fn settable(kind: u8) -> bool {
-    ROWS.iter().any(|r| r.kind == kind && r.fill == HUMAN)
+    ROWS.iter().any(|r| r.kind == kind)
 }
 
 /// Make standing body `body` (1 or 2) kind `kind` (a test aid: the `
-/// menu's kind pin, the `kind` and `undead` lines): its profile's kind,
-/// its form kept, and its `vitals` rewritten for the kind. Its voxels,
-/// blood and wounds stay as they are.
+/// menu's kind pin, the `kind` and `undead` lines). A kind of the same
+/// fill (a man's, an orc's, an undead's voxels): its profile's kind, its
+/// form kept, and its `vitals` rewritten for the kind; its voxels, blood
+/// and wounds stay as they are. (Slice 3) A kind of another fill (to or
+/// from a skeleton): the body made anew of the kind, whole, in its figures
+/// (those the kind holds held, [`held`]; its form kept if the kind takes
+/// one), with the belt and the suit a body of the kind spawns with.
 pub fn set_kind(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, kind: u8) -> Result<(), String> {
     if !settable(kind) {
         return Err(format!("no kind {kind} to set"));
     }
     db.write(|tx| {
         let p = tx.profiles.get(&body)?.unwrap_or_default();
+        if tx.read().bodies.contains(&body)? && row(p.kind).fill != row(kind).fill {
+            let was = crate::growth::formed(&tx.read(), body)?;
+            let form = if row(kind).forms { was.form } else { crate::sculpt::MALE };
+            let build = held(Build { kind, form, ..was });
+            let name = tx.read().bodies.get(&body)?.map_or_else(|| "body".to_string(), |b| b.name);
+            crate::bodies::remake(tx, body, &name, &build)?;
+            crate::bandage::stock(tx, body, if row(kind).clots { crate::bandage::START } else { 0 })?;
+            return dress(tx, body, &build);
+        }
         if p.kind != kind {
             tx.profiles.upsert(body, crate::schema::Profile { kind, ..p })?;
         }
@@ -285,6 +378,22 @@ pub fn set_kind(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, kind
         Ok(())
     })
     .map_err(|e| format!("could not set the kind: {e}"))
+}
+
+/// Whether a body of kind `kind` wears a suit made for it (slice 3: only a
+/// kind of a man's fill; plate made for a skeleton is on the side list).
+pub fn suited(kind: u8) -> bool {
+    row(kind).fill == HUMAN
+}
+
+/// Dress `body` made of `build` in its suit (`armour::dress`), or (a kind
+/// that wears none, [`suited`]) in nothing.
+pub fn dress(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Result<()> {
+    if suited(build.kind) {
+        crate::armour::dress(tx, body, build)
+    } else {
+        crate::armour::set_suit_built(tx, body, [crate::armour::NONE; crate::armour::PIECES], build)
+    }
 }
 
 /// The draw's weights by kind (design 9.2), each a knob: slice 5 adds the
@@ -332,6 +441,7 @@ pub fn kind_of(seed: u64, pin: i64, weights: &[(u8, i64)]) -> u8 {
         PIN_MAN | PIN_WOMAN => HUMAN,
         PIN_ORC => ORC,
         PIN_UNDEAD => UNDEAD,
+        PIN_SKELETON => SKELETON,
         _ => {
             let total: i64 = weights.iter().map(|(_, w)| (*w).max(0)).sum();
             if total <= 0 {
@@ -401,7 +511,14 @@ pub fn drawn(r: &ArenaRead<'_>, seed: u64, build: &Build) -> fold3::Result<Build
     if let Some((lo, hi)) = row.speed {
         figures.speed = figures.speed.clamp(lo, hi);
     }
-    Ok(Build { kind, form, ..figures })
+    Ok(held(Build { kind, form, ..figures }))
+}
+
+/// `build` with the figures its kind holds (slice 3: the skeleton's muscle
+/// and fat, [`KindRow::muscle`], [`KindRow::fat`]).
+pub fn held(build: Build) -> Build {
+    let r = row(build.kind);
+    Build { muscle: r.muscle.unwrap_or(build.muscle), fat: r.fat.unwrap_or(build.fat), ..build }
 }
 
 #[cfg(test)]
@@ -525,7 +642,82 @@ mod tests {
         assert!(h.faints && h.dries && h.clots && h.feels && h.breathes && h.halved_ends && h.ooze.is_none());
         assert_eq!(vitals_of(HUMAN, 100, 40), [(Tissue::Brain, -95_000), (Tissue::Heart, -20_000)]);
         assert_eq!(vitals_of(UNDEAD, 100, 40), [(Tissue::Brain, -95_000), (Tissue::Heart, 0)]);
-        assert!(settable(UNDEAD) && settable(ORC) && !settable(SKELETON));
+        assert!(settable(UNDEAD) && settable(ORC) && settable(SKELETON) && !settable(AUTOMATON));
+    }
+
+    /// Slice 3: the pin 5000 gives a skeleton, always male, its frame,
+    /// endurance and speed a man's roll, its muscle 1000 and fat 0; its
+    /// row: no fluid, its signal through bone, its core (the Brain slot)
+    /// its only vital, not ended cut in two or beheaded, its own fill.
+    /// Set on a standing man (the ` menu's pin), it is made anew as a
+    /// skeleton: no blood row, no belt, no suit, its vitals its core's;
+    /// set back, a man again with his blood.
+    #[test]
+    fn the_pin_draws_a_skeleton_of_bone_and_a_core() {
+        assert!((0..500u64).all(|s| kind_of(s, PIN_SKELETON, &[(HUMAN, 1), (ORC, 1)]) == SKELETON));
+        let db = crate::schema::memory();
+        crate::tuning::set(&db, "spawn.pin", 5000).unwrap();
+        crate::tuning::set(&db, "spawn.female_pm", 1_000_000).unwrap();
+        db.read(|r| {
+            for seed in 0..100u64 {
+                let man = crate::build::roll(seed);
+                let s = drawn(r, seed, &man)?;
+                assert_eq!((s.kind, s.form), (SKELETON, crate::sculpt::MALE));
+                assert_eq!((s.frame, s.endurance, s.speed), (man.frame, man.endurance, man.speed));
+                assert_eq!((s.muscle, s.fat), (1000, 0));
+            }
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let k = row(SKELETON);
+        assert!(!k.fluid && !k.faints && !k.dries && !k.clots && !k.feels && !k.breathes && !k.halved_ends && !k.head_ends);
+        assert_eq!((k.signal, k.fill, k.vitals), (Tissue::Bone, SKELETON, &[Tissue::Brain][..]));
+        assert!(crate::tuning::KNOBS.iter().any(|x| Some(x.key) == k.holds_by));
+        assert!(!suited(SKELETON) && suited(UNDEAD) && suited(ORC));
+        for r in &ROWS[..3] {
+            assert!(r.fluid && r.head_ends && r.signal == Tissue::Nerve && r.holds_by.is_none() && r.muscle.is_none(), "{}", r.name);
+        }
+        assert_eq!(vitals_of(SKELETON, 40, 0), [(Tissue::Brain, -38_000), (Tissue::Heart, 0)]);
+
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        let clone = crate::bodies::CLONE;
+        let man_voxels = db.read(|r| Ok::<_, fold3::Error>(r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == clone).count())).unwrap();
+        set_kind(&db, clone, SKELETON).unwrap();
+        db.read(|r| {
+            assert_eq!(of(r, clone)?, SKELETON);
+            assert_eq!(r.blood.get(&clone)?, None);
+            assert_eq!(r.suits.get(&clone)?, None);
+            assert!(crate::bandage::belt_of(r, clone)?.is_empty());
+            assert_eq!(r.vitals.get(&(clone, Tissue::Heart))?, Some(0));
+            let b = crate::build::of(r, clone)?;
+            assert_eq!((b.kind, b.muscle, b.fat), (SKELETON, 1000, 0));
+            let n = r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == clone).count();
+            assert_eq!(n, crate::voxels::fills_for(&b).iter().map(Vec::len).sum::<usize>());
+            assert!(n * 5 < man_voxels, "{n} of {man_voxels}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        // (`R` keeps its kind, so it is made of its own voxels)
+        crate::bodies::reset(&db).unwrap();
+        db.read(|r| {
+            assert_eq!(of(r, clone)?, SKELETON);
+            assert_eq!(r.blood.get(&clone)?, None);
+            let b = crate::build::of(r, clone)?;
+            assert_eq!(b, crate::growth::formed(r, clone)?);
+            let n = r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == clone).count();
+            assert_eq!(n, crate::voxels::fills_for(&b).iter().map(Vec::len).sum::<usize>());
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        set_kind(&db, clone, HUMAN).unwrap();
+        db.read(|r| {
+            assert_eq!(of(r, clone)?, HUMAN);
+            assert!(r.blood.get(&clone)?.is_some());
+            assert!(r.vitals.get(&(clone, Tissue::Heart))? < Some(0));
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 
     /// The rows: the human's is today's (no matter or weight of its own,
@@ -536,7 +728,7 @@ mod tests {
         let h = row(HUMAN);
         assert!(h.materials.is_empty() && h.densities.is_empty() && h.builds.is_empty());
         assert_eq!(h.grit, ("pain.grit_min_pm", "pain.grit_top_pm"));
-        assert_eq!(row(SKELETON).kind, HUMAN, "no row yet: as a human");
+        assert_eq!(row(AUTOMATON).kind, HUMAN, "no row yet: as a human");
         for r in &ROWS {
             assert_eq!(row(r.fill).kind, r.fill);
             for n in r.builds {

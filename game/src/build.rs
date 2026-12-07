@@ -372,7 +372,9 @@ pub fn of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
         }
     }
     let p = r.profiles.get(&body)?.unwrap_or_default();
-    Ok(Build { kind: p.kind, form: p.form, ..DEFAULT }.with_values(v))
+    // (creatures, slice 3: the figures its kind holds, held: a skeleton's
+    // muscle and fat, whatever is stored)
+    Ok(crate::creature::held(Build { kind: p.kind, form: p.form, ..DEFAULT }.with_values(v)))
 }
 
 /// [`of`], in its own read.

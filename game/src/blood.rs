@@ -290,6 +290,22 @@ pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId, weight_g: i64) -> fold3::Resu
     Ok(())
 }
 
+/// (Creatures, slice 3) `body` spawned of a kind without a fluid (the
+/// skeleton): no `blood` row (so [`settle`] leaves it alone and the `blood`
+/// frame does not name it), standing and awake, as [`fill`] leaves a body.
+pub fn none(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    if tx.blood.get(&body)?.is_some() {
+        tx.blood.remove(&body)?;
+    }
+    if tx.down.get(&body)?.is_some() {
+        tx.down.remove(&body)?;
+    }
+    if tx.wakes.get(&body)?.is_some() {
+        tx.wakes.remove(&body)?;
+    }
+    Ok(())
+}
+
 /// The test arena's stub (owner: "a debug arena style mechanic", not a
 /// game rule): at the re-form after a kill the killer's blood is full
 /// again and every wound it has stops draining (a stump included: the

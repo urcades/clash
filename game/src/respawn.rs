@@ -371,7 +371,10 @@ pub fn spawn_suited(
         tx.profiles.upsert(CLONE, crate::schema::Profile { clotting, grit, ..p })?;
         // (slice 3a-1: and its suit, after its loadout's and its belt's
         // items)
-        crate::armour::set_suit_built(tx, CLONE, *suit, &build)?;
+        // (creatures, slice 3: none for a kind that wears no suit made for
+        // a man, the skeleton)
+        let suit = if crate::creature::suited(build.kind) { *suit } else { [crate::armour::NONE; crate::armour::PIECES] };
+        crate::armour::set_suit_built(tx, CLONE, suit, &build)?;
         tx.stance.upsert(
             CLONE,
             Stance {

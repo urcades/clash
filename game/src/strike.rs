@@ -72,8 +72,18 @@ pub fn body_cells(
 /// reached; a part without nerve takes its rig parent's signal. A part
 /// with no voxel in `cells` has none.
 pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
+    signal_through(cells, Tissue::Nerve)
+}
+
+/// [`signal_of`] for a body whose signal floods through `through` besides
+/// the Brain slot (creatures, slice 3, design 3.7: Nerve for every kind but
+/// the skeleton; Bone for it, from its core). A part has signal when one of
+/// its `through` voxels was reached; for Nerve a part without nerve
+/// (`Part::nerve`) takes its rig parent's, as before; for Bone every part
+/// holds bone at spawn (`voxels::skeleton`), so each answers for itself.
+pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue) -> [bool; 16] {
     let conducts = |v: &VoxelRow| {
-        v.state == VoxelState::Intact && matches!(v.tissue, Tissue::Nerve | Tissue::Brain)
+        v.state == VoxelState::Intact && (v.tissue == through || v.tissue == Tissue::Brain)
     };
     // conducting cell -> index into `cells`
     let at: HashMap<[i32; 3], usize> = cells
@@ -112,7 +122,7 @@ pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
 
     let mut own = [false; 16];
     for (i, (k, v, _)) in cells.iter().enumerate() {
-        if reached[i] && v.tissue == Tissue::Nerve {
+        if reached[i] && v.tissue == through {
             if let Some(s) = own.get_mut(k.part as usize) {
                 *s = true;
             }
@@ -126,7 +136,7 @@ pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
     }
     std::array::from_fn(|ix| {
         let mut p = ix;
-        while !PARTS[p].nerve {
+        while through == Tissue::Nerve && !PARTS[p].nerve {
             p = PARTS[p].rig_parent.expect("the rig root holds nerve") as usize;
         }
         present[ix] && own[p]
@@ -3322,7 +3332,9 @@ fn apply_as(
                     .iter()
                     .map(|&i| (cells[i].key.clone(), cells[i].row.clone(), cells[i].at))
                     .collect();
-                write_signal(tx, *body, signal_of(&kept))?;
+                // (creatures, slice 3: through its kind's tissue)
+                let through = crate::creature::row_in(tx, *body)?.signal;
+                write_signal(tx, *body, signal_through(&kept, through))?;
             }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
@@ -5128,8 +5140,11 @@ impl Blow<'_> {
             // comes before the head, which a cut through the trunk frees too
             // (creatures, slice 2: for a kind it ends; the undead's upper
             // half fights on, and dies only as its brain or head says)
-            let halved = self.halved.contains(&body) && crate::creature::row_in(tx, body)?.halved_ends;
-            let head = !halved && 2 * head_off > head_before;
+            let kind = crate::creature::row_in(tx, body)?;
+            let halved = self.halved.contains(&body) && kind.halved_ends;
+            // (creatures, slice 3: a head off is the cause only for a kind
+            // whose brain is in it; a skeleton's core is in its chest)
+            let head = !halved && kind.head_ends && 2 * head_off > head_before;
             if halved {
                 tx.down.upsert(body, crate::blood::DEAD)?;
                 crate::blood::let_go(tx, body, self.now_ms)?;
@@ -5314,10 +5329,16 @@ impl Freed<'_> {
         // skin holds in a row nothing has been taken from (against the
         // body's own shape at spawn: stats and builds)
         let whole = sever::whole_rows_for(cells, &crate::growth::formed(&tx.read(), self.body)?);
+        // (creatures, slice 3: a kind may hold by its own number, the
+        // skeleton's bone by one bone neighbour)
+        let bridge_min = match crate::creature::row_in(tx, self.body)?.holds_by {
+            Some(key) => u32::try_from(crate::tuning::value_in(&tx.read(), key)?.max(0) / 1000).unwrap_or(u32::MAX),
+            None => knobs.bridge_min,
+        };
         let split = sever::split_with(
             cells,
             self.origin.anchor,
-            knobs.bridge_min,
+            bridge_min,
             knobs.crumb_max,
             &|c| whole.contains(&(c.key.part, c.key.y)),
         );
@@ -6544,6 +6565,67 @@ mod tests {
             }
         }
         assert_eq!(signal_of(&cells), [false; 16]);
+    }
+
+    /// Creatures, slice 3: the player made a skeleton, its cells.
+    fn fresh_skeleton() -> Cells {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        crate::creature::set_kind(&db, PLAYER, crate::creature::SKELETON).unwrap();
+        db.read(|r| body_cells(r, PLAYER)).unwrap()
+    }
+
+    /// Creatures, slice 3 (design 3.7, 7.3): a skeleton's signal floods
+    /// from its core through intact bone. Whole, every part has it (and
+    /// none through nerve: it has none). Crushing the bone at the top of
+    /// its forearm (the elbow) stops the forearm, the hand and the fingers;
+    /// its head off, the rest goes on; its spine cut below the core, the
+    /// hips and legs stop and the rest goes on; its core gone, nothing.
+    #[test]
+    fn a_skeletons_signal_runs_through_its_bone_from_its_core() {
+        let cells = fresh_skeleton();
+        assert_eq!(signal_through(&cells, Tissue::Bone), [true; 16]);
+        assert_eq!(signal_of(&cells), [false; 16], "no nerve");
+        let bone_rows = |part: PartIx| {
+            let mut rows: Vec<i32> = cells.iter().filter(|(k, v, _)| k.part == part && v.tissue == Tissue::Bone).map(|(_, _, c)| c[1]).collect();
+            rows.sort();
+            rows.dedup();
+            rows
+        };
+        // the elbow crushed
+        let top = *bone_rows(LOWER_LEFT_ARM).last().unwrap();
+        let mut elbow = cells.clone();
+        for (k, v, c) in &mut elbow {
+            if k.part == LOWER_LEFT_ARM && v.tissue == Tissue::Bone && c[1] == top {
+                v.state = VoxelState::Crushed;
+            }
+        }
+        let s = signal_through(&elbow, Tissue::Bone);
+        for part in [LOWER_LEFT_ARM, LEFT_HAND, LEFT_FINGERS] {
+            assert!(!s[part as usize], "part {part}");
+        }
+        assert_eq!(s.iter().filter(|&&on| on).count(), 13);
+        // beheaded
+        let mut headless = cells.clone();
+        headless.retain(|(k, _, _)| k.part != HEAD);
+        let s = signal_through(&headless, Tissue::Bone);
+        assert!(!s[HEAD as usize]);
+        assert_eq!(s.iter().filter(|&&on| on).count(), 15);
+        // the spine cut at the bottom of the chest
+        let low = bone_rows(TORSO)[0];
+        let mut cut = cells.clone();
+        cut.retain(|(k, _, c)| !(k.part == TORSO && c[1] == low));
+        let s = signal_through(&cut, Tissue::Bone);
+        for part in [HIPS, LEFT_LEG, RIGHT_LEG, LEFT_FOOT, crate::anatomy::RIGHT_FOOT] {
+            assert!(!s[part as usize], "part {part}");
+        }
+        for part in [HEAD, NECK, TORSO, UPPER_LEFT_ARM, LEFT_FINGERS, crate::anatomy::RIGHT_FINGERS] {
+            assert!(s[part as usize], "part {part}");
+        }
+        // the core gone
+        let mut coreless = cells.clone();
+        coreless.retain(|(_, v, _)| v.tissue != Tissue::Brain);
+        assert_eq!(signal_through(&coreless, Tissue::Bone), [false; 16]);
     }
 
     fn signal_rows(db: &fold3::schema::Db<schema::Arena>, body: BodyId) -> Vec<bool> {
@@ -11930,6 +12012,61 @@ mod apply_tests {
         let (_, req) = forearm(&db);
         apply(&db, &req, T0, 1000).unwrap();
         assert_eq!(db.read(|r| r.profiles.get(&PIECE)).unwrap(), None);
+    }
+
+    /// Creatures, slice 3 (design 7.3). On a skeleton clone: it has no
+    /// blood row, no belt and no suit, and owes nothing for a heart. At
+    /// its elbow (the row just under the joint, where the bone is
+    /// thickest) a light sword cut marks the bone and frees nothing; a
+    /// charged mace crushes the bone through and the forearm falls away
+    /// as a piece of a skeleton, the arm below without signal, its wounds
+    /// draining nothing, the skeleton alive. (Code's reality, reported:
+    /// a sword's heavy cuts the same bone through, and lower down the
+    /// forearm's bone is two voxels across, so any blow that crushes or
+    /// cuts those two frees it: the rules do not make maces beat swords
+    /// there.)
+    #[test]
+    fn a_skeletons_forearm_falls_to_a_charged_mace_at_the_elbow() {
+        use crate::creature::SKELETON;
+        let skeleton = |weapon: &str| {
+            let db = arena();
+            crate::creature::set_kind(&db, CLONE, SKELETON).unwrap();
+            holding(&db, weapon);
+            db
+        };
+        let elbow = body_pivot(LOWER_LEFT_ARM)[1] - 10;
+        let db = skeleton("broadsword");
+        db.read(|r| {
+            assert_eq!(r.blood.get(&CLONE)?, None);
+            assert_eq!(r.suits.get(&CLONE)?, None);
+            assert!(crate::bandage::belt_of(r, CLONE)?.is_empty());
+            assert_eq!(r.vitals.get(&(CLONE, Tissue::Heart))?, Some(0));
+            assert!(r.vitals.get(&(CLONE, Tissue::Brain))?.unwrap() < 0);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
+        let sword = apply(&db, &light(path), T0, 1000).unwrap();
+        assert!(sword.pieces.is_empty() && sword.crushed + sword.removed > 0, "{sword:?}");
+        let db = skeleton("mace");
+        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
+        let mace = apply(&db, &charged(Request { weapon: "mace".into(), ..heavy(path) }, 1000), T0, 1000).unwrap();
+        assert_eq!((mace.pieces.clone(), mace.removed), (vec![PIECE], 0), "{mace:?}");
+        db.read(|r| {
+            assert_eq!(crate::creature::of(r, PIECE)?, SKELETON);
+            let mut wounds = 0;
+            for row in r.wounds.iter() {
+                let (_, w) = row?;
+                assert_eq!(w.drain, 0, "{w:?}");
+                wounds += 1;
+            }
+            assert!(wounds > 0);
+            assert_eq!(r.signal.get(&(CLONE, LEFT_HAND))?, Some(false));
+            assert_eq!(r.signal.get(&(CLONE, UPPER_LEFT_ARM))?, Some(true));
+            assert!(r.deaths.get(&CLONE)?.is_none());
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 
     /// The forearm row's sweep frees what lies beyond it: the rest of the
@@ -20000,6 +20137,21 @@ mod apply_tests {
         assert_eq!(cause_and_contact(&d).0, Brain);
         let d = record_directly_as("broadsword", 1000, &[Tissue::Brain], &edged, UNDEAD, true);
         assert_eq!(cause_and_contact(&d).0, Head);
+    }
+
+    /// Creatures, slice 3 (owner: the skeleton is ended by destroying a
+    /// chest core): cut in two, its head off or (it has none) its heart,
+    /// it goes on; its core taken ends it, a Brain death.
+    #[test]
+    fn a_skeleton_ends_only_by_its_core() {
+        use crate::creature::SKELETON;
+        use schema::Cause::Brain;
+        let edged = [(Tissue::Bone, Contact::Edged)];
+        assert!(record_directly_as("broadsword", 0, &[], &edged, SKELETON, true).is_empty(), "halved");
+        assert!(record_directly_as("broadsword", 1000, &[], &edged, SKELETON, false).is_empty(), "beheaded");
+        assert!(record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, SKELETON, false).is_empty());
+        let d = record_directly_as("broadsword", 1000, &[Tissue::Brain], &edged, SKELETON, true);
+        assert_eq!(cause_and_contact(&d).0, Brain);
     }
 
     fn cause_and_contact(d: &[(BodyId, schema::Death)]) -> (schema::Cause, Contact) {

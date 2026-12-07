@@ -102,7 +102,8 @@ pub fn formed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
             *slot = i32::try_from(x).unwrap_or(*slot);
         }
     }
-    Ok(b)
+    // (creatures, slice 3: as its kind holds them)
+    Ok(crate::creature::held(b))
 }
 
 /// The rows of `body`'s life: its base, tallies and formed shape.
@@ -409,7 +410,8 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
             (k.clone(), row.clone(), [o[0] + i32::from(k.x), o[1] + i32::from(k.y), o[2] + i32::from(k.z)])
         })
         .collect();
-    crate::strike::write_signal(tx, body, crate::strike::signal_of(&placed))?;
+    let through = crate::creature::row_in(tx, body)?.signal;
+    crate::strike::write_signal(tx, body, crate::strike::signal_through(&placed, through))?;
     // breaks against the new shape's bones
     let cells: Vec<(VoxelKey, VoxelRow)> = keep.into_iter().collect();
     crate::breaks::recompute_from_as(tx, body, 0..16u8, &cells, partly, true, &now)?;

@@ -527,12 +527,19 @@ impl Ledger {
 
     /// Write what changed: a wound gone is removed, a changed one written
     /// over, a new one added.
+    ///
+    /// (Creatures, slice 3) A body of a kind without a fluid (the
+    /// skeleton, and a piece of one) drains nothing from any wound.
     pub fn write(self, tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         for (body, book) in self.books {
             for seq in book.before.keys().filter(|s| !book.now.contains_key(s)) {
                 tx.wounds.remove(&(body, *seq))?;
             }
-            for (seq, w) in book.now {
+            let dry = !crate::creature::row_in(tx, body)?.fluid;
+            for (seq, mut w) in book.now {
+                if dry {
+                    w.drain = 0;
+                }
                 if book.before.get(&seq) != Some(&w) {
                     tx.wounds.upsert((body, seq), w)?;
                 }
