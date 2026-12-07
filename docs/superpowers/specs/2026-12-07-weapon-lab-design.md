@@ -288,6 +288,31 @@ Damage then needs no shares: a lost voxel takes its own mass and its own
   the target's wound or mark and the weapon's own nicks, prints both as text
   (section 8), and resets on the next test.
 
+(As built in slice 4: `game/src/lab/bench.rs`, served at `/lab/bench` and
+driven by the page's `test [target] [attack] [place] [cut|stab] [strength‰]`
+command and a row of target buttons. Each test makes an arena of its own in
+memory, gives the design (saved or not) to the player's right hand, strikes
+once and drops the arena, so a test never touches a real one. Targets: `body`
+(the clone, bare), `cloth`, `mail`, `light-plate`, `heavy-plate` (the clone in
+that suit, its own sword and shield put down), `stone` (the floor, through
+`stone::meet`) and `post` (the plan's first timber block, a gallery post,
+through `stone::meet` naming the block, so `matter::strike` takes it). Body
+places: forearm, upper-arm, chest, belly, thigh, neck. The chest and belly
+are cut by a blade sweeping front to back through the row (it may meet the
+hanging arms too, as such a cut would); a limb is cut from its outer side, the
+blade stopping 10 mm past the limb so the body beside it is spared; a stab
+drives the point in along the body's facing. The blow lands mid-way along the
+first edged zone (a cut) or at the end of the first pointed one (a stab).
+Strength is the player's muscle per mille on a body, and the share of the
+attack's usual speed (12, 8 or 6 m/s for heavy, light or a stab) on stone and
+timber. The report is lines of text plus the figures behind them: armour
+voxels gone and dented, body voxels cut and crushed, force and absorbed, each
+wound (part, size, bleed class, artery, severed, on the piece cut off),
+broken bones, the post's level before and after, and the weapon's own voxels
+chipped off and nicked, by zone. A design not saved is tested by lending its
+model to `items::model` on the test's thread only; each distinct model is kept
+once, so testing the same design again costs nothing new.)
+
 ## 11. The port of today's weapons (a distinct, last step)
 
 - **(owner)** Every old-style weapon becomes a lab file, and the parts lists

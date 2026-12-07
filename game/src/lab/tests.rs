@@ -1,5 +1,5 @@
 use super::*;
-use crate::{arms, bodies, schema};
+use crate::{arms, bodies, items, schema};
 
 fn falchion() -> &'static Built {
     shipped().iter().find(|b| b.name == "lab-falchion").unwrap()
@@ -302,4 +302,84 @@ fn a_readout_warns_of_what_may_not_be_meant() {
     let text = FILES[0].1;
     let j = readout(text).unwrap().to_string();
     assert!(j.contains("\"warnings\":[]"), "{j}");
+}
+
+// ---------------------------------------------------------------------
+// Slice 4: the test bench
+
+fn bench(text: &str, target: &str, attack: &str, place: &str, way: &str, strength_pm: i32) -> Result<String, String> {
+    let t = bench::Test { target: target.into(), attack: attack.into(), place: place.into(), way: way.into(), strength_pm };
+    bench::run(text, &t).map(|j| j.to_string())
+}
+
+fn figure(j: &str, key: &str) -> i64 {
+    let at = j.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("{key} in {j}")) + key.len() + 3;
+    j[at..].split(|c| c == ',' || c == '}').next().unwrap().parse().unwrap()
+}
+
+fn falchion_text() -> &'static str {
+    FILES.iter().find(|(n, _)| n.ends_with("lab-falchion.txt")).unwrap().1
+}
+
+/// A heavy cut cuts the bare chest and wounds it; the same cut on heavy
+/// plate reaches no flesh, dents the plate and nicks the blade.
+#[test]
+fn the_bench_cuts_bare_flesh_and_plate_turns_the_blade() {
+    let f = falchion_text();
+    let bare = bench(f, "body", "heavy", "chest", "", 1000).unwrap();
+    assert!(figure(&bare, "removed") > 0 && figure(&bare, "wounds") > 0, "{bare}");
+    assert!(bare.contains("wound on the torso"), "{bare}");
+    let plate = bench(f, "heavy-plate", "heavy", "chest", "", 1000).unwrap();
+    assert_eq!(figure(&plate, "removed"), 0, "{plate}");
+    assert!(figure(&plate, "armour_marked") > 0, "{plate}");
+    assert!(figure(&plate, "weapon_gone") + figure(&plate, "weapon_marked") > 0, "{plate}");
+    // the bench leaves nothing behind it: the design under test is gone
+    assert!(items::model("lab-falchion").is_some());
+    assert!(bench::model_under_test("lab-falchion").is_none());
+}
+
+/// A limb is cut through from its outer side, the body beside it spared;
+/// a weaker arm cuts less deep.
+#[test]
+fn the_bench_cuts_a_limb_alone_and_strength_counts() {
+    let f = falchion_text();
+    let arm = bench(f, "body", "heavy", "forearm", "", 1000).unwrap();
+    assert!(arm.contains("lower-left-arm") && !arm.contains("hips") && !arm.contains("torso"), "{arm}");
+    let strong = bench(f, "body", "light", "thigh", "", 1000).unwrap();
+    let weak = bench(f, "body", "light", "thigh", "", 200).unwrap();
+    assert!(figure(&weak, "force") < figure(&strong, "force"), "{weak} vs {strong}");
+}
+
+/// Stone marks the blade; a timber post takes the blow.
+#[test]
+fn the_bench_meets_stone_and_timber() {
+    let f = falchion_text();
+    let stone = bench(f, "stone", "heavy", "", "", 1000).unwrap();
+    assert!(figure(&stone, "weapon_marked") + figure(&stone, "weapon_gone") > 0, "{stone}");
+    let post = bench(f, "post", "heavy", "", "", 1000).unwrap();
+    assert!(figure(&post, "post_now") > figure(&post, "post_was"), "{post}");
+}
+
+/// A design not saved is tested as it stands (the axe, under its own name);
+/// a stab is a stab.
+#[test]
+fn the_bench_tests_an_unsaved_design() {
+    let a = axe("t-bench-axe", 12);
+    let j = bench(&a, "body", "heavy", "upper-arm", "", 1000).unwrap();
+    assert!(j.contains("t-bench-axe heavy (cut)"), "{j}");
+    assert!(figure(&j, "removed") + figure(&j, "crushed") > 0, "{j}");
+    assert!(items::model("t-bench-axe").is_none());
+    let stab = bench(falchion_text(), "body", "heavy", "belly", "stab", 1000).unwrap();
+    assert!(stab.contains("(stab)") && figure(&stab, "removed") > 0, "{stab}");
+}
+
+#[test]
+fn the_bench_refuses_what_it_cannot_test() {
+    let f = falchion_text();
+    assert!(bench(f, "dragon", "heavy", "chest", "", 1000).unwrap_err().contains("no target"));
+    assert!(bench(f, "body", "lunge", "chest", "", 1000).unwrap_err().contains("no attack"));
+    assert!(bench(f, "body", "heavy", "elbow", "", 1000).unwrap_err().contains("no place"));
+    assert!(bench(f, "body", "heavy", "chest", "smash", 1000).unwrap_err().contains("cut or stab"));
+    assert!(bench(f, "body", "heavy", "chest", "", 9000).unwrap_err().contains("strength"));
+    assert!(bench("clash-weapon 1\nname x\n", "body", "heavy", "chest", "", 1000).is_err());
 }

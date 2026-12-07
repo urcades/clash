@@ -789,7 +789,7 @@ pub fn load_saved(dir: &str) -> Vec<String> {
 
 /// The rows a lab weapon `b` puts in an arena: its weapon row, attack rows
 /// and throw.
-fn write_rows(tx: &mut crate::schema::ArenaWrite<'_>, b: &Built) -> fold3::Result<()> {
+pub(crate) fn write_rows(tx: &mut crate::schema::ArenaWrite<'_>, b: &Built) -> fold3::Result<()> {
     tx.weapons.upsert(b.name.clone(), b.row.clone())?;
     for (attack, a) in &b.attacks {
         tx.attacks.upsert((b.name.clone(), attack.clone()), a.clone())?;
@@ -1070,8 +1070,13 @@ pub fn list_json() -> paperdoll::Json {
         ("materials".into(), Json::Arr(materials)),
         ("designs".into(), Json::Arr(designs.iter().map(|d| s(d)).collect())),
         ("weapons".into(), Json::Arr(weapons)),
+        // (slice 4: what the test bench strikes, and where on a body)
+        ("targets".into(), Json::Arr(bench::TARGETS.iter().map(|t| s(t)).collect())),
+        ("places".into(), Json::Arr(bench::places().iter().map(|(p, _, _)| s(p)).collect())),
     ])
 }
+
+pub mod bench;
 
 #[cfg(test)]
 mod tests;

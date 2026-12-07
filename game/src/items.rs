@@ -114,6 +114,7 @@ pub fn model(weapon: &str) -> Option<&'static Model> {
         .iter()
         .find(|m| m.weapon == weapon)
         // (the weapon lab, slice 2: and the designs saved from the lab)
+        .or_else(|| crate::lab::bench::model_under_test(weapon))
         .or_else(|| crate::lab::saved_model(weapon))
 }
 

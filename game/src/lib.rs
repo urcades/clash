@@ -172,6 +172,27 @@ fn lab_route(req: &Request) -> Option<Response> {
             Ok(j) => json_response(j),
             Err(e) => refused(e),
         },
+        // (slice 4: the test bench: one blow on a still target)
+        "/lab/bench" => {
+            let d = lab::bench::Test::default();
+            let p = |k: &str, d: String| req.param(k).filter(|v| !v.is_empty()).map_or(d, str::to_string);
+            let strength = match req.param("strength").filter(|v| !v.is_empty()).map(str::parse::<i32>) {
+                None => Ok(d.strength_pm),
+                Some(Ok(n)) => Ok(n),
+                Some(Err(_)) => Err("strength is a whole number, per mille".to_string()),
+            };
+            let t = strength.map(|strength_pm| lab::bench::Test {
+                target: p("target", d.target.clone()),
+                attack: p("attack", d.attack.clone()),
+                place: p("place", d.place.clone()),
+                way: p("way", d.way.clone()),
+                strength_pm,
+            });
+            match t.and_then(|t| lab::bench::run(req.param("text").unwrap_or(""), &t)) {
+                Ok(j) => json_response(j),
+                Err(e) => refused(e),
+            }
+        }
         "/lab/save" => {
             if req.method != "POST" {
                 return Some(Response { status: "405 Method Not Allowed", ..Response::text("POST a design\n".into()) });

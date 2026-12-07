@@ -35,6 +35,7 @@
     view: "look",
     camera: { yaw: 0.6, pitch: 0.35, dist: 60, target: [0, 10, 0] },
     readout: null,
+    bench: null,
     refusal: null,
     hover: null,
     framed: false,
@@ -179,6 +180,7 @@
     "edges <zone> [both|+x|-x]       the outermost voxels of each of its rows made edges, the rest plain",
     "tool <add|remove|paint> | view <look|purpose|zone|material>",
     "readout | save | export | try   read it; keep it; download it; save it and take it into the arena",
+    "test [target] [attack] [place] [cut|stab] [strength‰]   one blow on a still target (body, a suit, stone, post); what it did to the target and the weapon",
     "list | frame | camera <yaw> <pitch> <dist> | help",
   ].join("\n");
 
@@ -306,6 +308,20 @@
         const r = await readout(false);
         return describe(r);
       }
+      case "test": {
+        const t = { target: "", attack: "", place: "", way: "", strength: "" };
+        for (const w of rest) {
+          if (state.list.targets.includes(w)) t.target = w;
+          else if (state.list.places.includes(w)) t.place = w;
+          else if (w === "cut" || w === "stab") t.way = w;
+          else if (/^\d+$/.test(w)) t.strength = w;
+          else t.attack = w;
+        }
+        const extra = Object.entries(t).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
+        const r = await post("/lab/bench", extra);
+        state.bench = r.lines.join("\n"); side();
+        return state.bench;
+      }
       case "save": {
         const r = await post("/lab/save");
         state.readout = r; state.refusal = null; side();
@@ -328,8 +344,8 @@
     }
   }
 
-  async function post(path) {
-    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `text=${encodeURIComponent(text())}` });
+  async function post(path, extra = "") {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `text=${encodeURIComponent(text())}${extra}` });
     const body = await r.text();
     if (!r.ok) throw new Error(body.trim());
     return JSON.parse(body);
@@ -400,6 +416,7 @@
 
   let readTimer = null;
   function changed() {
+    state.bench = null;
     draw();
     ui();
     clearTimeout(readTimer);
@@ -493,6 +510,7 @@
       row("mirror", button(`x ${state.mirror.x ? "on" : "off"}`, `mirror x ${state.mirror.x ? "off" : "on"}`, state.mirror.x), button(`z ${state.mirror.z ? "on" : "off"}`, `mirror z ${state.mirror.z ? "off" : "on"}`, state.mirror.z)),
       row("view", ...["look", "purpose", "zone", "material"].map((v) => button(v, `view ${v}`, state.view === v)), button("frame", "frame")),
       row("", button("readout", "readout"), button("save", "save"), button("export", "export"), button("try it", "try")),
+      row("test bench: a heavy blow on the chest (or the test command for more)", ...state.list.targets.map((t) => button(t, `test ${t}`))),
     );
   }
   function pickFile() {
@@ -511,6 +529,7 @@
       sheet.style.color = "#cfd3d8";
       sheet.textContent = describe(state.readout);
     } else sheet.textContent = "";
+    if (state.bench) sheet.textContent += `\n\nlast test:\n${state.bench}`;
     if (state.hover) sheet.textContent += `\n\nunder the pointer: ${state.hover.join(" ")}`;
   }
 
