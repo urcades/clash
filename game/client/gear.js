@@ -4,7 +4,8 @@
 // not got through), puts the shield on its back to take its weapon in two
 // hands at a downed or knocked-open player and draws it again after, and
 // with two weapons strikes with the hand its trials favour. Pure but for
-// its own small memory `g`; chance from nowhere (it is deterministic).
+// its own small memory `g`; its only chance is the pick at the rack, drawn
+// from `rng` (its mind's, so the simulator repeats; none: the best).
 //
 //   Gear.create() → g;  Gear.reset(g);  Gear.on(knobs) (clone.gear)
 //   Gear.score(ctx, weapon, hand, grip, s, youReach) → how well that item
@@ -15,7 +16,7 @@
 //     that meet a part their guard (and shield) does not cover
 //   Gear.blow(g, result) → its blow judged: "guarded" (met the guard or a
 //     parry), "missed" (touched nothing) or "landed"
-//   Gear.decide(g, view, d, ctx, knobs, now) → { decision, guard, line, say }
+//   Gear.decide(g, view, d, ctx, knobs, now, rng) → { decision, guard, line, say }
 //     off: `d` itself, ctx.guard, no line.
 //     `line`: a wire line to send now (`stow 2 <h>`, `draw 2 <h>`,
 //     `grip 2 <n>`), or null. A take at the rack goes as the feet's
@@ -41,7 +42,11 @@
 // within their reach of it there at the pace they have been seen moving
 // (at least their walk: ctx.youSpeed). (The way back to the measure is not
 // counted: it comes back facing them with the new weapon in hand.) What it takes is
-// the rack item whose score beats what it holds by MARGIN. On the way it
+// a rack item whose score beats what it holds by MARGIN: the best, or (fix-
+// ups, call 1) any of those within knobs.pickMargin (gear.pick_margin_pm,
+// PICK_MARGIN by default) of the best, drawn at random (`rng`), so the
+// spear's reach does not win every trip. `g.picks` keeps each pick and
+// what it was drawn from (the simulator's report). On the way it
 // turns its back (the player may punish that); it gives up after TRIP_MS
 // or when the item is gone.
 // The shield: with a shield and a weapon, out-reached (the player's reach
@@ -112,8 +117,13 @@ window.Gear = (() => {
   const FAR_M = 8, FAR_MS = 2500; // the player this far, this long: a reason to go (a bow on the rack)
 
   const on = (k) => !!k && k.gear > 0;
-  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null });
-  const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows });
+  // the pick's margin (fix-ups, call 1: gear.pick_margin_pm, as a score:
+  // per mille of one): the rack items scoring within it of the best are
+  // picked among at random; 0, the best
+  const PICK_MARGIN = 0.2;
+  const pickMargin = (k) => (k && Number.isFinite(k.pickMargin) ? Math.max(0, k.pickMargin) : PICK_MARGIN);
+  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null, picks: [] });
+  const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows, picks: g.picks });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
   const isWeapon = (e) => !!e && !!e.row && !["shield", "fists"].includes(window.Weapons.style(e.row));
@@ -210,7 +220,7 @@ window.Gear = (() => {
   }
 
   // The best rack item for its weapon hand, or null; with the time it would take.
-  function choose(g, view, ctx, h, now, onlyBow = false, margin = MARGIN) {
+  function choose(g, view, ctx, h, now, onlyBow = false, margin = MARGIN, rng = null) {
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
     const s = guardSeen(view, g.knobs), youReach = Number.isFinite(you.reach) ? you.reach : 0;
     g.judged = null;
@@ -218,6 +228,7 @@ window.Gear = (() => {
     const other = ctx.mine[h.weaponHand === "right" ? "left" : "right"];
     const keep = window.Feet ? window.Feet.RACK_KEEP : 0.9, reachR = window.Rack ? window.Rack.REACH : 1.6;
     let best = null;
+    const pool = []; // (each weapon that would do, the best place of each)
     for (const r of ctx.rack || []) {
       if (!r.bow && (onlyBow || !isWeapon(r) || (cur && r.weapon === cur.weapon))) continue;
       // (the bow: both hands, never against a bow: see the header)
@@ -239,13 +250,22 @@ window.Gear = (() => {
       if (!g.judged || sc > g.judged.score || (sc === g.judged.score && trip < g.judged.trip)) g.judged = { place: r.place, weapon: r.weapon, score: sc, trip, round: trip + back, yours };
       if (trip > yours && margin === MARGIN) continue; // (the walk-in's first trip is made whatever the time: you are far off)
       // (the same weapon on both racks: the nearer)
+      const it = { ...r, score: sc, was: cs, stand, reachR: onFloor ? (window.Rack ? window.Rack.ITEM_REACH : 1.2) : reachR, hand: h.weaponHand, trip, yours };
+      const same = pool.findIndex((x) => x.weapon === r.weapon);
+      if (same < 0) pool.push(it);
+      else if (sc > pool[same].score || (sc === pool[same].score && trip < pool[same].trip)) pool[same] = it;
       if (best && (sc < best.score || (sc === best.score && trip >= best.trip))) continue;
-      best = { ...r, score: sc, was: cs, stand, reachR: onFloor ? (window.Rack ? window.Rack.ITEM_REACH : 1.2) : reachR, hand: h.weaponHand, trip, yours };
+      best = it;
     }
+    // (fix-ups, call 1: not always the best: any weapon within the pick's
+    // margin of it, drawn by its mind's chance; none: the best, as before)
+    const near = best ? pool.filter((x) => x.score >= best.score - pickMargin(g.knobs)) : [];
+    if (near.length > 1 && typeof rng === "function") best = near[Math.min(near.length - 1, Math.floor(rng() * near.length))];
+    if (best) g.picks.push({ weapon: best.weapon, of: pool.map((x) => [x.weapon, Math.round(x.score * 1000) / 1000]), near: near.length });
     return best;
   }
 
-  function decide(g, view, d, ctx, knobs, now) {
+  function decide(g, view, d, ctx, knobs, now, rng = null) {
     const off = { decision: d, guard: ctx ? ctx.guard : false, line: null, say: null };
     if (!on(knobs) || !ctx || !view || !view.self || !view.other) return off;
     const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
@@ -329,7 +349,7 @@ window.Gear = (() => {
       // (the arena, slice 3: a new clone in the arena walks in from its
       // edge to its rack first, for anything there better than its plain
       // sword at all; ctx.walkIn)
-      const best = why ? choose(g, view, ctx, h, now, why === "you keep away", why === "to arm" ? 1e-9 : MARGIN) : null;
+      const best = why ? choose(g, view, ctx, h, now, why === "you keep away", why === "to arm" ? 1e-9 : MARGIN, rng) : null;
       g.first = false;
       if (best) {
         g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now, ...(best.floor !== undefined && best.floor !== null ? { floor: best.floor } : {}) };
@@ -411,5 +431,5 @@ window.Gear = (() => {
     return { decision: out, guard, line, say };
   }
 
-  return { create, reset, on, decide, blow, score, bowScore, BOW_W, FAR_M, FAR_MS, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, blow, score, bowScore, BOW_W, FAR_M, FAR_MS, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, PICK_MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();

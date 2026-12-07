@@ -183,6 +183,10 @@ pub const KNOBS: &[Knob] = &[
     // exactly the clone before it; its least time between changes of weapon
     knob("clone.gear", 1000, 0, 1000),
     knob("clone.regear_ms", 20000, 0, 120000),
+    // fix-ups, call 1 (browser, gear.js): the rack items scoring within
+    // this of the best (per mille of a score) are picked among at random,
+    // so the spear does not win every trip; 0: the best, as before
+    knob("gear.pick_margin_pm", 200, 0, 1000),
     // items as matter, slice 3b: the clone reads the armour it faces (0:
     // exactly the clone before it), and what a blow that would not get
     // through the piece it is aimed at counts in a weapon's score, of one
@@ -978,7 +982,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 427);
+        assert_eq!(KNOBS.len(), 428);
     }
 
     #[test]
@@ -1218,6 +1222,7 @@ mod tests {
             ("clone.run_mm_s", 6000000, 0, 8000000),
             ("clone.gear", 1000, 0, 1000),
             ("clone.regear_ms", 20000, 0, 120000),
+            ("gear.pick_margin_pm", 200, 0, 1000),
             ("clone.armour", 1000, 0, 1000),
             ("clone.unfit_pm", 200, 0, 1000),
             ("clone.stand", 1000, 0, 1000),
@@ -1262,7 +1267,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 427);
+        assert_eq!(effective(&db).unwrap().len(), 428);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1281,7 +1286,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 427);
+        assert_eq!(all.len(), 428);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1346,7 +1351,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 427);
+        assert_eq!(all.len(), 428);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

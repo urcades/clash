@@ -44,3 +44,33 @@ test("after_two_blows_into_the_guard_close_enough_it_shoves_with_the_shield", ()
   assert.equal(out.decision.attack.hand, "left");
   assert.equal(g.guardStops, 0);
 });
+
+// (fix-ups, call 1: the spear won every trip to the rack) It picks at
+// random among the rack items scoring within gear.pick_margin_pm of the
+// best, drawn from its mind's chance; with no chance, or no margin, the best.
+test("at_the_rack_it_picks_among_the_items_near_the_best", () => {
+  const reach = { broadsword: 1.3, spear: 1.9, zweihander: 1.85, rapier: 1.65 };
+  const rack = ["spear", "zweihander", "rapier"].map((weapon, i) => ({ place: 3 + i, item: 20 + i, weapon, row: row("blade"), pos: [i, 1, -3] }));
+  const pick = (knobs, rng) => {
+    const g = Gear.create();
+    for (let i = 0; i < Gear.STOPPED_N; i++) Gear.blow(g, "missed"); // (it is not getting through)
+    const out = Gear.decide(g, view(), d, ctx({ rack, reach: (w) => reach[w], youSpeed: 0.1 }), { gear: 1, ...knobs }, 100000, rng);
+    assert.equal(out.decision.mode, "regear", out.say);
+    return g.trip.weapon;
+  };
+  // the scores: the reach over theirs, half a point a metre (spear 0.3, zweihander 0.275, rapier 0.175)
+  assert.equal(pick({ pickMargin: 0 }, () => 0.99), "spear");
+  assert.equal(pick({ pickMargin: 0.05 }), "spear", "no chance: the best");
+  assert.equal(pick({ pickMargin: 0.05 }, () => 0.99), "zweihander");
+  assert.equal(pick({ pickMargin: 0.05 }, () => 0), "spear");
+  // the default margin takes in the rapier too; each is drawn
+  assert.equal(Gear.PICK_MARGIN, 0.2);
+  const seen = new Set([0, 0.4, 0.8].map((x) => pick({}, () => x)));
+  assert.deepEqual([...seen].sort(), ["rapier", "spear", "zweihander"]);
+  // what was picked, and what from, kept for the simulator
+  const g = Gear.create();
+  for (let i = 0; i < Gear.STOPPED_N; i++) Gear.blow(g, "missed");
+  Gear.decide(g, view(), d, ctx({ rack, reach: (w) => reach[w], youSpeed: 0.1 }), { gear: 1 }, 100000, () => 0.5);
+  assert.equal(g.picks.length, 1);
+  assert.equal(g.picks[0].near, 3);
+});
