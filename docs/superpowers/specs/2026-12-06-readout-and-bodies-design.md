@@ -1436,3 +1436,191 @@ read by the page only.
 - The corpse keeps its harms: a corpse page can ask `report` for it.
 - `Readout.harmWords` makes one harm's words; slice 5's armour can add
   "the armour held" lines when rows say so.
+
+## What was built: slice 5 (the TAB paper doll)
+
+Branch `bodies`. TAB opens a screen over the game; the game keeps
+running. Everything it does goes through server lines the server checks
+by the same rules as in the world.
+
+### What was built
+
+- **The screen** (`game/client/doll.js`, new; the page's files 69 → 70).
+  It is a DOM overlay on a dark backing. Two tabs, "Body" and "Last
+  fight". TAB opens and closes it; Escape closes it. If the after-fight
+  report is showing, TAB closes the report and does not open the doll.
+- **While it is open** you still move: W A S D, Shift, Space, F and C
+  work. The hands' buttons and keys do not attack, and E, O and Y are let
+  go and not taken. Opening it lets go of a held attack. The pointer lock
+  is let go, and TAB asks for it back on close. Losing the lock to the
+  doll lets go of nothing.
+- **Body page, left column: you, in words.**
+  - Your build: "middling of frame, lean, strong, long-winded, quick".
+  - Your state: "steady", "short of breath", "faint", "in a fury",
+    "burning", "under water", and the like.
+  - "Where it hurts": one line per part, for example "Right forearm: a
+    deep wound, blood pumping; won't close."
+  - What you are doing: "Taking armour off…", "Wrapping a wound…".
+  - No numbers anywhere.
+- **Body page, middle: the doll.**
+  - It is drawn from your own voxels, armour and plate shell included,
+    lit like the chooser's bodies. Drag it to turn it.
+  - A hurt part is tinted warm and pulses. A part that won't work is
+    greyed.
+  - Each open wound is a red mark: it pulses when it pumps, and has a
+    cream ring when wrapped. Each lodged arrow is drawn as a shaft. A mark
+    on the far side is dimmer.
+  - Hovering names the part and its words.
+  - Under the doll is an "At your feet" box. It lists the loose armour
+    pieces within reach (`Rack.ITEM_REACH`) and is where things are
+    dropped.
+- **Body page, right column: your gear.** Hands (each says "won't close"
+  when it can't), the sheath (and the bow on your back), the belt's rolls,
+  the quiver in words ("a few arrows"), and every worn piece by suit and
+  name.
+- **Mouse actions.** Each sends the line its key sends in the world and
+  takes the same time:
+  - Hold the button on a wound to wrap that one (`wrap 1 <seq>` …
+    `wrap-done 1 <seq>`), at `Belt.wrapMs`. The wrap stops when you let
+    go, move off the wound, attack or block, as with O.
+  - Hold the button on an arrow to pull that one (`pull 1 <arrow>` …
+    `pull-done 1 <x> <z> <arrow>`), as with E.
+  - Drag between hands and sheath: `stow 1 <h>`, `draw 1 <h>` (the move
+    plays as Q's does). A held thing dragged onto the other hand sends
+    `grip 1 2` (both hands), or `grip 1 1` when it is already in both.
+  - Drag a held thing to your feet: `put 1 <h> feet`. Dragging the sheath
+    there draws, then puts down after `stow.move_ms`.
+  - A roll goes from hand to belt with `belt 1 <h>` (new) and from belt to
+    hand with `unbelt 1 <slot> <h>` (new). Both are busy moves at
+    `stow.move_ms`.
+  - Drag a worn piece to your feet: `strip 1 <piece>` … `strip-done 1
+    <piece>` (new). It takes the piece's kind off together (a pair is
+    taken off as one) and leaves them lying at your feet.
+  - Drag a loose piece from your feet onto the doll: `wear 1 <loose
+    body>` … `wear-done 1 <loose body>` (new).
+  - A strip or wear takes `armour.strap_ms` (2 s), × `bandage.one_hand_pm`
+    (1.6) with one working hand. It slows you to the wrap's walk, and it
+    stops if you attack, block, close the screen or take a blow (as the
+    wrap does).
+- **Refusals in felt words** on the screen: "Your left hand won't
+  close.", "The belt is full.", "You wear one already.", "No hand reaches
+  it.", "You have no roll left.", and so on (`Doll.refusalWords`).
+- **Last fight page.** It shows `lastFight` (`Readout.report`'s two
+  columns, each with its "how it ended" line), or "No fight has ended
+  yet."
+- **The server** (`game/src/strap.rs`, new):
+  - The `straps` table (a body's strap under way: since, what, target)
+    and the `shed` table (a loose armour item → its piece). Format 74,
+    schema 22.
+  - `strip`, `wear`, `belt` and `unbelt` lines, with their done and stop
+    lines, and their labels.
+  - Posture gate: a strip or wear needs what a wrap needs; belt and
+    unbelt need a reach.
+  - Wrap and pull now take an optional chosen wound or arrow. "That wound
+    cannot be wrapped" and "arrow N is not in it" are refused.
+  - A blow interrupts a strap as it does a wrap.
+  - The floor frame adds a `shed` block after `stand`; the client reads
+    it into `shed`.
+  - A loose piece is drawn whole on the floor: its cells are put at their
+    parts' rest-pose origins and centred (`itemModel`).
+- **The clone sheds plate in water.**
+  - Trigger: Hazard's water branch. If the clone is not afloat, is deep
+    or under, and has nothing in hand that sinks it, Hazard returns
+    `shed` (its heaviest worn kind, by voxels × stuff: `Doll.heaviest`).
+  - main.js runs the clone's strap by the player's own state machine
+    (`Doll.strapFrame`, `strip 2 <piece>`), one kind after another.
+  - It says "sheds its armour". What it holds goes first, as before.
+- **The readout** no longer tells a roll put back on the belt as dropped
+  (the snap's `belted`).
+
+### Knobs (1 new; 409 in all)
+
+- `armour.strap_ms` 2000 ms: one piece's kind on or off, with two hands.
+
+### Calls made in the build
+
+- The accepted guesses:
+  - keys still move you, and attacks, E, O and Y are off;
+  - stats in words;
+  - 2 s a piece, × 1.6 with one hand;
+  - the clone sheds plate in water.
+- A "piece" is a kind. A strip takes the pair (both vambraces, both
+  boots) as the server's `armour::KINDS` has them. Wear puts on one loose
+  piece. Taking off was easier to make one step than two; wearing a pair
+  is two drags.
+- A strap runs while the screen is open and stops when it closes. It
+  does not need the button held: a drag is a one-time ask.
+- A refused strap or wear ends it. You drag again; it is not retried.
+- The clone's refusals are told from the player's by which body sent a
+  strap line last (as the stand's `don` refusals are).
+- The server does not check reach for `wear` (it does not for a take
+  either). The page offers only pieces within `Rack.ITEM_REACH`.
+- Dragging a one-handed thing onto the other hand asks for both hands
+  (`grip`). It does not move it to the other hand; the server has no line
+  for that.
+- Wounds pump on an artery or a spurting class, like the readout's SPURT.
+- The DOM lists are rebuilt only when their words change, so a drag
+  begun on them survives. The doll's canvas is redrawn at 20 Hz.
+- Counts that moved by plan:
+  - knobs 408 → 409;
+  - page files 69 → 70;
+  - format 73 → 74, schema 21 → 22;
+  - `item-models.test.mjs`'s floor decode now expects an empty `shed`
+    map;
+  - the session test that reads the `stand` block now ends it at `shed`.
+- No fixture was re-recorded, and no swing pin moved.
+
+### The clone in the cistern in plate: what it does and doesn't fix
+
+- The server's strap test measures it (`shedding_plate_heaviest_first_
+  floats_the_clone`). Shedding heaviest kind first, it takes 9 of the 10
+  kinds before the clone floats:
+  - light plate: 1202 → 988 kg/m³;
+  - heavy plate: 1437 → 993 kg/m³.
+- At 2 s a kind that is about 18 s. In the sim (cisternplate) it now
+  comes up afloat at about 18 s and gets out every time (8 of 8). It is
+  out of wind for about 8.3 s on the way.
+- The server faints a body at `breath.faint_ms` (8 s out of wind) and the
+  sim does not model the faint. On the server it is therefore a near
+  thing, and the clone may still faint and drown before the last kind is
+  off.
+- `armour.strap_ms` at about 1.5 s or lower would make it safe. It was
+  left at the accepted 2 s for the owner to set.
+
+### Not done in slice 5
+
+- Weapons lying at your feet are not listed. You take them with E, as
+  before. Only loose armour is listed.
+- No "the armour held" lines in the report.
+- No corpse page.
+- No keyboard use of the screen. It is mouse only; TAB is the only new
+  key.
+- Not checked by eye:
+  - wrapping or pulling from the doll with a real wound or arrow (the
+    lines are tested, the page was not);
+  - the Last fight page with a real fight in it;
+  - the clone shedding in the real cistern.
+- Checked on 8099:
+  - TAB opens and closes the screen;
+  - a helmet stripped lies at your feet, and dragged back on, is worn;
+  - the sword stowed by a drag;
+  - a roll unbelted to the left hand and belted back;
+  - "No fight has ended yet."
+- The console shows `Guard.hand: no parts or materials to weigh "roll"`
+  when a roll is in hand: Guard has no weight row for a roll. It was not
+  changed.
+
+## What is left after project 11
+
+- The cistern in plate: set `armour.strap_ms` so the clone comes up
+  before it faints, or let it start shedding sooner, as it wades in.
+- Wrapping and pulling from the doll, and the Last fight page, played
+  with real wounds and a real fight.
+- Weapons and other things at your feet listed in TAB, so they can be
+  taken by mouse (a `take` by the doll).
+- Wearing a pair in one drag; a per-piece strap time (a helmet quicker
+  than a cuirass) as a data row.
+- "The armour held" lines in the report; a corpse's report page.
+- Guard's weight row for a roll.
+- Water's tint and washing in the logs (slice 3's seam), and heard lines
+  with a direction other than "behind you".
