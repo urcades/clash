@@ -55,6 +55,8 @@
 //   Ragdoll.push(rd, foot, r, h, vel, share) → kg pushed: a walker (feet at
 //     `foot`, radius r, height h, moving at vel m/s) pushes the bodies its
 //     upright cylinder overlaps out of it, with `share` of its speed
+//   Ragdoll.bones(rd, base, out) → the bone matrices to draw it with
+//   Ragdoll.lowest(rd) → its lowest contact point's height (m)
 //   Ragdoll.wake(rd), Ragdoll.sleep(rd), Ragdoll.mass(rd), Ragdoll.centre(rd)
 window.Ragdoll = (() => {
   const DEG = Math.PI / 180;
@@ -293,7 +295,7 @@ window.Ragdoll = (() => {
     }
     const rd = {
       rig, bodies, joints, ofBone, root, rootBody: ofBone[root], half, density, asleep: false, still: 0, landed: false,
-      top: -Infinity, lastLand: -Infinity, pending: null, mass: 0, frozen: o.frozen || null, touch: 0, touchAt: [],
+      top: -Infinity, lastLand: -Infinity, pending: null, mass: 0, frozen: o.frozen || null, touch: 0, touchAt: [null, null, null, null, null, null],
     };
     rd.mass = bodies.reduce((s, B) => s + B.m, 0);
     rd.top = centre(rd)[1];
@@ -547,8 +549,12 @@ window.Ragdoll = (() => {
           const vx = B.v[0] + B.w[1] * r[2] - B.w[2] * r[1], vy = B.v[1] + B.w[2] * r[0] - B.w[0] * r[2], vz = B.v[2] + B.w[0] * r[1] - B.w[1] * r[0];
           const into = -(vx * nx + vy * ny + vz * nz);
           if (into > blowAt && (!out.blow || into > out.blow.speed)) out.blow = { speed: into, at: Array.from(c.s), bone: B.lead };
-          rd.touch |= ny > 0.5 ? 1 : 2;
-          if (ny > 0.5) { const t = rd.touchAt || (rd.touchAt = [0, 0, 0]); t[0] = c.s[0]; t[1] = c.s[1]; t[2] = c.s[2]; }
+          // (the way it was pushed, as pieces.js numbers them: 0 up off a
+          // top, 1..4 off a face looking −x, +x, −z, +z, 5 down; and where)
+          const way = ny > 0.5 ? 0 : nx < -0.5 ? 1 : nx > 0.5 ? 2 : nz < -0.5 ? 3 : nz > 0.5 ? 4 : 5;
+          rd.touch |= 1 << way;
+          const t = rd.touchAt[way] || (rd.touchAt[way] = [0, 0, 0]);
+          t[0] = c.s[0]; t[1] = c.s[1]; t[2] = c.s[2];
         }
       }
       if (nc) out.touched = true;
@@ -757,9 +763,28 @@ window.Ragdoll = (() => {
   function lift(rd, dy) {
     for (const B of rd.bodies) B.x[1] += dy;
   }
+  // The lowest contact point's height (m).
+  function lowest(rd) {
+    let lo = Infinity;
+    for (const B of rd.bodies) for (let o = 0; o < B.pts.length; o += 3) lo = Math.min(lo, B.x[1] + rotTo(B.q, B.pts[o], B.pts[o + 1], B.pts[o + 2], S.r)[1]);
+    return lo;
+  }
+  // The bone matrices to draw it with (16 per rig bone, into `out`): its
+  // own bones where they are, any other as `base` has it (null: left as
+  // `out` had it).
+  function bones(rd, base, out) {
+    const nb = rd.rig.bones.length;
+    out = out || new Float32Array(16 * nb);
+    for (let b = 0; b < nb; b++) {
+      const m = boneMatrix(rd, b);
+      if (m) out.set(m, 16 * b);
+      else if (base) out.set(base.subarray(16 * b, 16 * b + 16), 16 * b);
+    }
+    return out;
+  }
 
   return {
-    DEFAULTS, knob, make, start, step, wake, sleep, mass, centre, impulse, push, pose, pieceAt, snap, sunk, lift, boneMatrix,
+    DEFAULTS, knob, make, start, step, wake, sleep, mass, centre, impulse, push, pose, pieceAt, snap, sunk, lift, lowest, bones, boneMatrix,
     anglesOf, turnOf, euler, quatOfM,
   };
 })();

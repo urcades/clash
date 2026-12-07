@@ -697,9 +697,12 @@ window.Cut = (() => {
       } else {
         const at = t.at, q = at.slice(3, 7), len = Math.hypot(...q);
         if (!(len > 0)) throw new Error(`strike: body ${t.body}: the quaternion is zero`);
-        words.push("R");
+        // (bodies, slice 1: a ragdoll piece by its folded pose now, F)
+        const folded = t.folded && t.folded.length >= 42;
+        words.push(folded ? "F" : "R");
         for (let k = 0; k < 3; k++) words.push(int(at[k] * 1000, "position"));
         for (let k = 0; k < 4; k++) words.push(int((q[k] / len) * 10000, "quaternion"));
+        if (folded) for (let k = 0; k < 42; k++) words.push(int(t.folded[k], "pose"));
       }
     }
     const tail = [];
