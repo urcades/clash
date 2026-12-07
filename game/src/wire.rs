@@ -453,7 +453,7 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
         // (blood, slice 1: then the part a bled death's wound was in, 255
         // none, and whether it was inner)
         out.push_str(&format!(
-            "{body} {} {} {} {} {cause} {} {} {} {}\n",
+            "{body} {} {} {} {} {cause} {} {} {} {}",
             d.attacker,
             d.weapon,
             d.attack,
@@ -463,6 +463,11 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
             d.part,
             u8::from(d.inner)
         ));
+        // (bodies, slice 4: how a suffocation came, when it is known)
+        if d.how != 0 {
+            out.push_str(&format!(" {}", crate::harms::HOWS.get(usize::from(d.how)).unwrap_or(&"-")));
+        }
+        out.push('\n');
     }
     out
 }
@@ -1016,6 +1021,9 @@ pub enum ClientMsg {
     /// Stats and builds, slice 2: whether a life is in progress (replied
     /// `life 1`, or `life 0`: the player must choose a body).
     Life,
+    /// (Bodies, slice 4) The after-fight report (replied to this page
+    /// only: `harms::report`).
+    Report,
     /// The six named bodies to choose from (replied: their voxels and
     /// their figures, [`lineup`] and [`lineup_names`]).
     Lineup,
@@ -1637,6 +1645,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
         ["life"] => Ok(ClientMsg::Life),
+        ["report"] => Ok(ClientMsg::Report),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["items"] => Ok(ClientMsg::Items),
         ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {
@@ -2145,6 +2154,7 @@ mod tests {
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
         // (stats and builds, slice 2)
         assert_eq!(parse("life"), Ok(ClientMsg::Life));
+        assert_eq!(parse("report"), Ok(ClientMsg::Report));
         assert_eq!(parse("lineup"), Ok(ClientMsg::Lineup));
         assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into())));
         assert!(parse("choose").is_err());
@@ -3280,11 +3290,15 @@ mod tests {
                     at_ms: 5,
                     part: crate::schema::NO_PART,
                     inner: false,
+                    how: 0,
                 }
             )]),
             "death\n1 2 broadsword light slash brain edged 0 255 0\n"
         );
         assert_eq!(death(&[]), "death\n");
+        // (bodies, slice 4: a suffocation says how)
+        let drowned = Death { attacker: 0, weapon: "-".into(), attack: "-".into(), variant: "-".into(), cause: Cause::Suffocated, contact: Contact::Edged, eye: false, at_ms: 5, part: crate::schema::NO_PART, inner: false, how: crate::harms::HOW_DROWNED };
+        assert_eq!(death(&[(2, drowned)]), "death\n2 0 - - - suffocated edged 0 255 0 drowned\n");
     }
 
     #[test]

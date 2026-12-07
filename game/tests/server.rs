@@ -1149,7 +1149,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 403);
+    assert_eq!(s.tuning.len() - 1, 408);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -2660,6 +2660,30 @@ fn a_kill_sends_death() {
     assert_eq!(next_death(&mut a), NECK_DEATH);
 }
 
+/// (Bodies, slice 4) After a kill the page asks for the report: the
+/// clone's death and its harms (the neck, by the broadsword), to this page.
+#[test]
+fn a_kill_then_the_report() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&neck_strike(&db));
+    next_death(&mut a);
+    a.send("report");
+    let mut text = String::new();
+    for _ in 0..40 {
+        if let Frame::Text(t) = a.frame()
+            && t.starts_with("report\n")
+        {
+            text = t;
+            break;
+        }
+    }
+    assert!(text.contains("d 2 head - 1 broadsword edged 0 255 0\n"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("h 2 0 ") && l.contains(" 1 broadsword heavy sweep blow 1 ")), "{text}");
+}
+
 #[test]
 fn death_survives_a_reconnect() {
     let db = spawned();
@@ -3045,6 +3069,7 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
                 at_ms: 0,
                 part: duel::schema::NO_PART,
                 inner: false,
+                how: 0,
             },
         )
     })

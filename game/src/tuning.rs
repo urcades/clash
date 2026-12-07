@@ -816,6 +816,16 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.chance", 1000, 0, 1000),
     knob("clone.chance_mm", 8000000, 0, 40000000),
     knob("clone.chance_ms", 8000000, 0, 120000000),
+    // (bodies, slice 4: the logs and the report) the most harms one body
+    // keeps in a life; read by the browser only: how long a log's line
+    // shows (s), how many lines each log shows, how near (ms) two lines
+    // that say the same thing are to be joined, and how long the
+    // after-fight report shows (s)
+    knob("harms.max", 400000, 0, 4000000),
+    knob("log.fade_s", 8000, 1000, 600000),
+    knob("log.lines", 6000, 1000, 20000),
+    knob("log.join_ms", 1000000, 0, 10000000),
+    knob("report.show_s", 15000, 1000, 600000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -920,7 +930,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 403);
+        assert_eq!(KNOBS.len(), 408);
     }
 
     #[test]
@@ -1204,7 +1214,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 403);
+        assert_eq!(effective(&db).unwrap().len(), 408);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1223,7 +1233,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 403);
+        assert_eq!(all.len(), 408);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1288,7 +1298,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 403);
+        assert_eq!(all.len(), 408);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

@@ -1067,6 +1067,7 @@ mod tests {
                     at_ms: 0,
                     part: schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })
@@ -1123,6 +1124,7 @@ mod tests {
                     at_ms: 0,
                     part: schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })

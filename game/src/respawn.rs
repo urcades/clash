@@ -329,6 +329,10 @@ pub fn spawn_suited(
         }
         let id = bodies::new_body(tx)?;
         lay_corpse(tx, id, &corpse, now_ms)?;
+        // (bodies, slice 4: its harms go with its corpse; for its killer
+        // the next fight is a new life)
+        crate::harms::move_to(tx, CLONE, id)?;
+        crate::harms::clear(tx, bodies::PLAYER)?;
         // (slice 3a-1: its armour stays on the corpse)
         crate::armour::to_corpse(tx, CLONE, id)?;
         // (the bow, ranged slice 1: and the arrows in it)
@@ -616,6 +620,7 @@ mod tests {
                     at_ms,
                     part: crate::schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })
@@ -947,6 +952,8 @@ mod tests {
                 put("signal", format!("{:?}", r.signal.range((CLONE, 0)..=(CLONE, PartIx::MAX)).collect::<fold3::Result<Vec<_>>>()?));
                 put("shut", format!("{:?} {:?}", r.shut.get(&(CLONE, 0))?, r.shut.get(&(CLONE, 1))?));
                 put("deaths", format!("{:?}", r.deaths.get(&CLONE)?));
+                // (bodies, slice 4: and its harms, its last life's gone with its corpse)
+                put("harms", format!("{:?}", r.harms.range((CLONE, 0)..=(CLONE, u32::MAX)).collect::<fold3::Result<Vec<_>>>()?));
                 put("guards", format!("{:?}", r.guards.get(&CLONE)?));
                 put("clashes", format!("{:?}", r.clashes.get(&CLONE)?));
                 put("moves", format!("{:?}", r.moves.get(&CLONE)?));
@@ -999,6 +1006,9 @@ mod tests {
             tx.draws.upsert(CLONE, schema::Draw { since_ms: T0, ready_ms: T0 + 500 })?;
             tx.wraps.upsert(CLONE, T0)?;
             tx.pulls.upsert(CLONE, T0)?;
+            // (bodies, slice 4: a harm in its life, and one in its killer's)
+            crate::harms::push(tx, CLONE, crate::harms::new(T0, PLAYER, "mace", crate::harms::BLOW))?;
+            crate::harms::push(tx, PLAYER, crate::harms::new(T0, CLONE, "mace", crate::harms::BLOW))?;
             tx.down.upsert(CLONE, crate::blood::FAINT)
         })
         .unwrap();
@@ -1006,6 +1016,14 @@ mod tests {
         assert_ne!(rows(&db), fresh, "hurt before");
         ask(&db, T0 + DELAY).unwrap();
         assert_eq!(rows(&db), fresh);
+        // (its harms are its corpse's; its killer's next fight begins anew)
+        let (corpse, player) = db
+            .read(|r| -> fold3::Result<_> {
+                let corpse = r.harms.iter().filter_map(|x| x.ok()).filter(|((b, _), _)| crate::schema::is_loose(*b)).count();
+                Ok((corpse, r.harms.range((PLAYER, 0)..=(PLAYER, u32::MAX)).count()))
+            })
+            .unwrap();
+        assert_eq!((corpse, player), (1, 0));
     }
 
     /// The owner's "clones die immediately upon spawning": a clone whose
@@ -1257,6 +1275,7 @@ mod loadout_tests {
                         at_ms: t,
                         part: crate::schema::NO_PART,
                         inner: false,
+                        how: 0,
                     },
                 )
             })

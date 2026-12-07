@@ -737,10 +737,41 @@ pub struct Death {
     /// other causes, and for a bled death with no wound left to name.
     pub part: PartIx,
     pub inner: bool,
+    /// (Bodies, slice 4) How a [`Cause::Suffocated`] death came: the
+    /// `harms::HOW_*` codes (drowned, smoke, lungs, cord); 0 for the other
+    /// causes.
+    pub how: u8,
 }
 
 /// [`Death::part`] when no part is named.
 pub const NO_PART: PartIx = PartIx::MAX;
+
+/// (Bodies, slice 4) One thing done to a body in a life (a `harms` row,
+/// `harms`): when (server `now_ms`), by whom and with what (as the strike
+/// named them; `-` when no weapon), what did it (`cause`, the `harms::`
+/// causes: a blow, a fall, spikes, fire, water, smoke, blood, breath), the
+/// part (`NO_PART`: the whole body), how (`what`: cut, crush, pierce, burn;
+/// 0 none), the tissues it reached (a bit per [`Tissue`], by its place in
+/// the enum), a bone it broke (`broke`: segment << 4 | level, 0 none), the
+/// parts it freed (`severed`, a bit per part), the body's capability bits
+/// as they were before it (`had`), and those it is known to have stopped
+/// when written (`stopped`: a knock-out, a faint). All ints.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Harm {
+    pub at_ms: u64,
+    pub by: BodyId,
+    pub weapon: String,
+    pub attack: String,
+    pub variant: String,
+    pub cause: u8,
+    pub part: PartIx,
+    pub what: u8,
+    pub reached: u32,
+    pub broke: u8,
+    pub severed: u16,
+    pub had: u16,
+    pub stopped: u16,
+}
 
 /// A body's retching (blood, slice 4; a `retches` row): since when, a wave
 /// every `every_ms` lasting `organs::Knobs::retch_ms`, for as long as wound
@@ -886,6 +917,11 @@ pub struct Arena {
     /// knock-out's end, or a breath faint's once its breath is back
     /// (`blood::wake`). Present only with a `down` row of `blood::FAINT`.
     pub wakes: Table<BodyId, u64>,
+    /// (Bodies, slice 4) (body, seq) -> one thing done to it in its life
+    /// ([`Harm`]), appended in the transaction that did it, never merged.
+    /// A new life clears a body's rows (`bodies::remove_body`, and the
+    /// killer's at the next clone's spawn); a corpse takes its clone's.
+    pub harms: Table<(BodyId, u32), Harm>,
     /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
     /// player, 2 the clone); kept through `R` and respawns, as tuning is.
     pub profiles: Table<BodyId, Profile>,
@@ -1275,7 +1311,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 20;
+pub const SCHEMA_VERSION: u64 = 21;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1335,8 +1371,9 @@ pub const SCHEMA_VERSION: u64 = 20;
 /// and a breath faint end), a piece's rest keeping its folded pose. 72:
 /// the readout and bodies, slice 3 (blood in the world): the
 /// `paint_place` table (blood by block face); `paint_arena` keeps the
-/// field's walls only.
-pub const FORMAT_VERSION: u64 = 72;
+/// field's walls only. 73: the readout and bodies, slice 4 (the logs and
+/// the report): the `harms` table, the death row's `how`.
+pub const FORMAT_VERSION: u64 = 73;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -800,6 +800,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.moves.clear()?;
         tx.wraps.clear()?;
         tx.pulls.clear()?;
+        // (bodies, slice 4: every life begins again)
+        tx.harms.clear()?;
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;
@@ -1107,6 +1109,8 @@ fn remove_body(
     if r.pulls.get(&body)?.is_some() {
         tx.pulls.remove(&body)?;
     }
+    // (bodies, slice 4: its harms: a new body on the id is a new life)
+    crate::harms::clear(tx, body)?;
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
     paint::remove_all(tx, body)

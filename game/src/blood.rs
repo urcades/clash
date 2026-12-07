@@ -394,6 +394,12 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     }
     tx.down.upsert(body, level)?;
     let_go(tx, body, now_ms)?;
+    // (bodies, slice 4) the blood lost felled it: a harm, its waking stopped
+    if had < FAINT {
+        let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::BLOOD);
+        h.stopped = 1 << crate::caps::CONSCIOUS;
+        crate::harms::push(tx, body, h)?;
+    }
     if level >= DEAD {
         let w = worst(wounds.values());
         tx.deaths.upsert(body, bled(w, now_ms))?;
@@ -420,6 +426,7 @@ pub fn bled(w: Option<&Wound>, now_ms: u64) -> Death {
         at_ms: now_ms,
         part: w.map_or(crate::schema::NO_PART, |w| w.part),
         inner: w.is_some_and(|w| w.inner),
+        how: 0,
     }
 }
 

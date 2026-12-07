@@ -1064,7 +1064,16 @@ fn douse(tx: &mut ArenaWrite<'_>, body: BodyId, row: &mut BodyFire, now_ms: u64)
 fn burn_parts(tx: &mut ArenaWrite<'_>, body: BodyId, per: &[(PartIx, i64)], k: &Knobs, now_ms: u64) -> fold3::Result<i64> {
     let mut charred = 0;
     for &(part, n) in per {
-        charred += char_part(tx, body, part, n)?;
+        let done = char_part(tx, body, part, n)?;
+        charred += done;
+        // (bodies, slice 4) a part the fire chars, once in a life
+        if done > 0 && !crate::harms::has(tx, body, crate::harms::FIRE, part)? {
+            let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::FIRE);
+            h.part = part;
+            h.what = crate::harms::BURN;
+            h.reached = crate::harms::bit(Tissue::Skin);
+            crate::harms::push(tx, body, h)?;
+        }
     }
     if charred > 0 {
         let pk = crate::pain::Knobs::read(&tx.read())?;
@@ -1204,6 +1213,8 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
             if tx.read().breaths.get(&body)?.is_none() && !tx.read().profiles.get(&body)?.unwrap_or_default().undead {
                 crate::organs::start(tx, body, now_ms)?;
                 tx.choking.upsert(body, now_ms)?;
+                // (bodies, slice 4) smoke stopped its breath
+                crate::harms::push(tx, body, crate::harms::new(now_ms, 0, "-", crate::harms::SMOKE))?;
             }
         } else if let Some(since) = tx.read().choking.get(&body)? {
             tx.choking.remove(&body)?;

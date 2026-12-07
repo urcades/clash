@@ -1140,6 +1140,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&format!("life {}", u8::from(on)));
                 })
                 .map_err(|e| e.to_string()),
+            // (bodies, slice 4: the after-fight report, to this page)
+            Ok(ClientMsg::Report) => crate::harms::read_report(&db, now_ms()).map(|text| {
+                out.text(&text);
+            }),
             // (items as matter, slice 2b: a weapon met stone)
             // (the arena, slice 4: the block it met, held to where this
             // connection last held the body)
