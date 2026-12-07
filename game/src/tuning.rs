@@ -727,6 +727,33 @@ pub const KNOBS: &[Knob] = &[
     // how long after a part last moved the page's word that it caught a
     // body is still taken (ms)
     knob("mech.late_ms", 800000, 0, 10000000),
+    // (hazards, slice 5: the clone in the living place, the browser's
+    // Hazard) on or off; what its way weighs a metre on each danger, over
+    // the metre itself (spikes, ice, ice over water, a burning block, thick
+    // smoke at its head, deep water it sinks in, deep water it swims, the
+    // ground under a hung or raised thing, a moving part's path); a goal
+    // dearer a metre than refuse it waits by instead
+    knob("clone.hazards", 1000, 0, 1000),
+    knob("clone.spikes_cost", 20000, 0, 1000000),
+    knob("clone.ice_cost", 3000, 0, 1000000),
+    knob("clone.thin_ice_cost", 10000, 0, 1000000),
+    knob("clone.fire_cost", 30000, 0, 1000000),
+    knob("clone.smoke_cost", 20000, 0, 1000000),
+    knob("clone.sink_cost", 40000, 0, 1000000),
+    knob("clone.swim_cost", 6000, 0, 1000000),
+    knob("clone.under_cost", 4000, 0, 1000000),
+    knob("clone.gear_cost", 30000, 0, 1000000),
+    knob("clone.refuse_cost", 10000, 0, 1000000),
+    // the smoke at its head it leaves (per mille); how far it goes for
+    // water when it burns (mm)
+    knob("clone.smoke_leave_pm", 200000, 0, 1000000),
+    knob("clone.douse_mm", 15000000, 0, 60000000),
+    // its chances (a rope cut or a lever pulled over you) on or off; how
+    // far out of its way it goes for one (mm of way), and at most one this
+    // often (ms)
+    knob("clone.chance", 1000, 0, 1000),
+    knob("clone.chance_mm", 8000000, 0, 40000000),
+    knob("clone.chance_ms", 8000000, 0, 120000000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -831,7 +858,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 355);
+        assert_eq!(KNOBS.len(), 371);
     }
 
     #[test]
@@ -1115,7 +1142,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 355);
+        assert_eq!(effective(&db).unwrap().len(), 371);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1134,7 +1161,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 355);
+        assert_eq!(all.len(), 371);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1199,7 +1226,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 355);
+        assert_eq!(all.len(), 371);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
