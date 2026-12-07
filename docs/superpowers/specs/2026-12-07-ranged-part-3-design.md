@@ -1,6 +1,6 @@
 # Ranged, part 3: the rest of the ranged weapons
 
-**Status:** draft, 2026-12-07, for the owner's answers. Not approved.
+**Status:** draft, 2026-12-07, revised after the owner's first answers. Not approved.
 
 Project 7 in `docs/BACKLOG.md`, after the bow
 (`2026-12-03-ranged-bow-design.md`) and throwing
@@ -115,106 +115,156 @@ That is the experiment the owner asked for, so section 6 is its heart.
 
 ## 6. Firearms
 
-### 6.1 The fast round in a body (the core change)
+**(owner, 2026-12-07)** Firearms come first: "I want to experiment with the
+extremes of these additional weapons first. I do want high-velocity
+projectiles like bullets to manifest more interesting dynamics than simply
+boring 1 voxel holes into things, we should think about environmental
+damage, shredding/percussive damage, entry/exit wounds, bullets bounding
+off surfaces, etc."
 
-**(ask: the main question for the owner)** How a very fast, very small
-thing wounds. Three ways:
+**(owner, 2026-12-07)** Energy into the body, not a plain
+fast point and not authored round types.
 
-- **(a) Energy into the body (recommended).** Above `force.fast_mm_s`,
-  flesh drags on what passes through it, as air does but far more: each
-  voxel crossed takes a share of the round's speed by that tissue's density
-  (`shot.tissue_drag_pm`), so it loses energy fast at high speed and slowly
-  at low. The energy it loses in a voxel is not lost: it tears the tissue
-  round the track, crushing the nearest intact voxels (organs and vessels
-  first, as the brain's wound channel already does for arrows), one voxel
-  per `shot.cavity_j` joules. So a pistol round makes a track with a little
-  ragged tissue round it and often stops inside or barely exits; a rifle
-  round dumps most of its energy in the first 15 to 20 cm and leaves a
-  wound cavity several voxels wide; a crossbow bolt at 65 m/s crushes
-  almost nothing extra. One rule, no figures per gun, and it is how real
-  wound ballistics are usually described (the permanent track plus the
-  stretch cavity). Every melee pin holds: nothing in melee is above 40 m/s.
-  The arrow's brain wound channel (`shot.brain`) stays as it is, so no
-  arrow pin moves.
-- **(b) Just a very fast point.** No change. A one-voxel line straight
-  through anything, most of its force spent in the wall behind. Simple and
-  honest to the current rule, but every gun wounds like a thin arrow; the
-  rifle is no deadlier than the pistol, it only passes through more.
-- **(c) Authored round types.** A row per round: full metal jacket goes
-  through, a hollow point widens, a rifle round tumbles after 10 cm. More
-  real, but it is per-weapon authoring, which the owner set aside for the
-  bow.
+The whole section rests on one idea: **a round is energy looking for
+somewhere to go.** Wherever it slows down (in flesh, bone, timber, stone,
+plate) the energy it loses does damage there, and whatever breaks off can
+fly on as a fragment of its own. Every dynamic the owner names comes from
+that and from the materials, not from figures per gun.
 
-### 6.2 The round against armour and bone
+### 6.1 Energy into the body
 
-- **(call)** The round meets armour by the angle rule and the point rules,
-  but not with the arrow's `shot.plate_pm` share (a bodkin's narrow cutting
-  point): a round nose meets plate's full point threshold (400 units light,
-  800 heavy, today's figures), or a bullet share of it tuned so the table
-  below holds. Plate is a real fight for a round.
+- **(call) Drag in matter.** Above `force.fast_mm_s`, whatever a round
+  passes through drags on it as air does, but far harder: each voxel takes
+  a share of its speed by the material's density (`shot.tissue_drag_pm`,
+  scaled per material). Fast, it sheds energy quickly; slow, it barely does.
+- **(call) The cavity.** The energy a round loses in a voxel tears what is
+  round it: the nearest intact voxels are crushed (vessels and organs
+  first, as the brain's wound channel does for arrows), one per
+  `shot.cavity_j` joules. A pistol round leaves a track with a ragged edge;
+  a rifle round dumps most of its energy in the first 15 to 20 cm and
+  leaves a cavity several voxels wide.
+- **(call) Entry and exit.** The entry is small: the round has not yet
+  slowed much where it goes in. The cavity widens along the track as it
+  sheds energy, so where it leaves, the exit is ragged and wider. Both are
+  real wounds on the skin's surface (the wound rows as built), so they
+  bleed by the bleeding rules and the paper doll shows both. A round with
+  nothing left stops inside (no exit) and stays lodged as an arrow head
+  does, though it cannot be pulled (too small).
+- **(call) Blood out the back.** An exit throws blood and tissue on along
+  the round's line, painting the floor or the wall behind (the world's
+  blood, as built). A rifle exit paints a spray metres long.
+
+### 6.2 Shredding: bone and fragments
+
+- **(call) Bone shatters.** A round that meets bone breaks it (the breaks as
+  built) and loses much of its speed there. The bone it destroys becomes
+  **fragments**: a few small, fast secondary points that fly on from the
+  break, fanned round the round's line, and wound what lies near by the
+  same cavity rule. A rifle round through a femur shreds the thigh round
+  it.
+- **(call) The round breaks up.** A rifle round (light, very fast) that
+  slows hard in flesh breaks into two or three pieces, each flying on as
+  its own fragment. Pistol and revolver rounds stay whole.
+- **(call) Fragments are real, but few.** Each is flown by the browser and
+  judged by the server like any shot, capped at `shot.fragments` (start 4)
+  per hit, so a burst does not flood the page. They fall below
+  `force.fast_mm_s` within a short way and then do nothing more.
+
+### 6.3 Percussion
+
+- **(call)** A hit's pain is by the energy the body takes, not only the
+  voxels lost: a rifle round in the shoulder flinches and staggers by the
+  pain rules as built (a sharp spike flinches). A round through a hand
+  that holds a weapon knocks it loose by the grip rules.
+- **(call)** The push itself stays physical: a round's momentum is small
+  (a pistol's is under an arrow's), so no one is thrown off their feet.
+  What drops a body is what the round destroyed, and its pain.
+
+### 6.4 Rounds and the place
+
+- **(call) Through cover.** Matter drags as flesh does, by its own
+  density, and its matter row (arena slice 4) takes the lost energy as
+  levels. A plank is shot through, splintered, and the round goes on
+  slower; a timber post stops a pistol round and is chewed by a rifle; a
+  cobble is chipped and cracked, and enough rounds knock it out (a wall
+  shot down block by block). Earth swallows a round. Bodies hiding behind
+  a plank are not safe.
+- **(call) Spall.** Stone and plate that stop a round throw chips back
+  out of the face, as fragments (6.2): standing close to a wall being shot
+  can hurt.
+- **(call) Ricochets.** A round meeting a hard face (stone, flag, plate, a
+  steel blade, an iron shield face) at a shallow angle (under
+  `shot.ricochet_pm` of square on, start 300, about 70° off) glances off:
+  it keeps a share of its speed, leaves along the reflected line with a
+  little scatter, and is flattened (it tears a wider cavity in what it
+  hits next). Soft faces (earth, grass, timber, flesh) never ricochet.
+  The same rule replaces the arrow's "it skids and drops" only for rounds.
+- **(call) Marks.** Every hit leaves a mark on the block: a chip on stone, a
+  hole through plank, a dent in plate. They stay until R.
+
+### 6.5 Armour
+
+- **(call)** A round meets armour by the angle rule (with the ricochet
+  above, not the arrow's skid) and plate's full point threshold, not the
+  arrow's narrow-point share: a round nose has to push through.
+- **(call)** A round that plate stops still hands it energy: the plate
+  dents inward and the body behind takes a blow (by the energy the plate
+  took, as a bruise to a cracked rib). Plate saves the life and hurts.
 - **(call) What the numbers should reproduce** (for the builder to tune
-  `shot.tissue_drag_pm`, `shot.cavity_j` and the plate threshold toward):
+  `shot.tissue_drag_pm`, `shot.cavity_j` and the round's share of plate's
+  threshold toward):
 
 | Shot, 10 m | What should happen |
 |---|---|
-| Pistol, bare chest | Through the ribs into a lung, a track with a ragged edge; often stops inside, sometimes exits |
-| Pistol, bare head | Through the skull: dead |
+| Pistol, bare chest | Into a lung, a ragged track; sometimes stops inside, sometimes exits with a wider wound |
+| Pistol, bare head | Through the skull: dead; bone fragments in the brain |
 | Pistol, mail | Through, a little shallower |
 | Pistol, light plate square on | Through, shallow |
-| Pistol, heavy plate | Stopped: a dent, and the blow behind it as a bruise (momentum, not energy) |
+| Pistol, heavy plate | Stopped: a dent, a bruise behind |
 | Revolver, heavy plate square on | Just through |
-| Rifle, bare chest | A cavity several voxels wide; lung and whatever lies near the track destroyed; exits |
+| Rifle, bare chest | A cavity several voxels wide, lung destroyed, a wide exit, blood sprayed behind |
+| Rifle, thigh | Femur shattered, fragments through the thigh; the leg useless |
 | Rifle, any plate square on | Through |
-| Any round, round or kite shield | Through (wood; the kite's thin iron face too) |
-| Any round off square on plate past the skid | Skids, a mark |
-| Rifle, thigh | Femur broken |
+| Any round, round or kite shield | Through |
+| Any round, plate or stone at 70° or more off square | Ricochets |
+| Pistol, plank / timber post / cobble | Through / stopped in it / chips it |
+| Rifle, plank / timber post / cobble | Through / through, splintered / cracks it |
 
-- **(call)** A round stopped by plate hands its momentum to the body behind
-  as a blunt blow (small: a pistol round's momentum is under the arrow's).
+### 6.6 The guns
 
-### 6.3 The guns
-
-- **(ask)** Which guns. The backlog names three; "basic firearms" may mean
-  fewer. **(call)** All three, as rows of one gun kind:
+- **(call)** Three, as rows of one gun kind:
   - **Pistol** (semi-automatic): one hand, 15 rounds, a shot per press.
-  - **Revolver**: one hand, 6 rounds, a shot per press, a heavier round.
+  - **Revolver**: one hand, 6 heavier rounds, a shot per press.
   - **Rifle** (automatic): two hands, 30 rounds, a shot per press, or held
     for about 12 a second.
 - One-handed guns leave the other hand free: a pistol and a shield, or a
   pistol and a dagger.
-- **(call) Aim.** The gun points along the look. No crosshair; the bow's hit
-  mark is not shown either (at these speeds it would be a laser dot). In
-  first person the gun is drawn at the eye line so its sights are the aim.
-- **(call) Recoil: the gun sets the speed, the body sets the control.** Each
-  shot gives the gun a kick (the round's momentum and the powder's, as an
-  impulse on the hands). It throws the look up and a little aside, and the
-  look settles back over a time set by muscle. One hand settles slower than
-  two. The rifle held down climbs. A weak body sprays.
+- **(call) Aim.** The gun points along the look. No crosshair and no hit
+  mark (at these speeds it would be a laser dot). In first person the gun
+  sits at the eye line so its sights are the aim.
+- **(call) Recoil: the gun sets the speed, the body sets the control.**
+  Each shot kicks the look up and a little aside; it settles over a time
+  set by muscle. One hand settles slower than two; held, the rifle climbs;
+  a weak body sprays.
 - **(call) Rounds are real items.** A gun's rounds are in it (slots, as a
-  quiver's); spare rounds are carried by the body (the carried quiver
-  place); a gun taken from the rack comes loaded with two more loads
-  carried. A round fired is spent: it is not fetched again (an arrow broken
-  is not shot again). The spent case flies out as a loose piece.
-- **(ask)** Which key reloads. `R` restores the arena. **(call)** Hold E
-  with a gun in hand and nothing to pull or fetch nearer: the pistol and
-  rifle take a fresh load in `gun.reload_ms` (2000); the revolver loads one
-  round at a time (500 each, a press of a button stops it ready to fire).
-  While reloading: walk, no attack or block.
-- **(call)** Swung, a gun is a small club (the pistol and revolver light,
-  the rifle a stock blow). It can be thrown (end over end).
+  quiver's); spare rounds are carried (the carried quiver place); a gun
+  from the rack comes loaded with two more loads carried. A round fired is
+  spent. The spent case flies out as a loose piece.
+- **(call) Reload: hold E** with a gun in hand and nothing nearer to pull
+  or fetch. Pistol and rifle: a fresh load in `gun.reload_ms` (2000). The
+  revolver: a round at a time, 500 ms each; a press stops it, ready to
+  fire. Walk only while reloading; no attack or block.
+- **(call)** Swung, a gun is a small club; thrown, it tumbles.
 - **(call) Sound.** A shot is the loudest noise in the game; the clone
-  hears it across the field (its hearing as built).
+  hears it across the field.
 
-### 6.4 Flight
+### 6.7 Flight
 
-- **(call)** The bow's flight, stepped as finely, under gravity and drag (a
-  round keeps most of its speed across the field: little drop). A rifle
-  round crosses the 64 m field in under a tenth of a second, so it is drawn
-  as a bright tracer streak along its path, the bow's streak, longer.
-- **(call)** A round that leaves a body flies on with what it has left, and
-  can hit what is behind it, including the other side of the room. A round
-  that meets stone may ricochet at a shallow angle; else it stops, a mark on
-  the wall.
+- **(call)** The bow's flight, stepped as finely, under gravity and drag.
+  A rifle round crosses the field in under a tenth of a second, so it is
+  drawn as a bright tracer streak along the path it really flew (the bow's
+  streak, longer). A round goes on after a body or a plank with what it has
+  left, and can hit whatever is behind.
 
 ## 7. The clone, 1:1
 
@@ -232,20 +282,20 @@ thing wounds. Three ways:
 
 ## 8. Build, in playable slices
 
-1. **The longbow and the crossbow.** Rows, the stave, the crossbow and its
-   bolts, spanning; the clone uses both.
-2. **Knives and javelins.** The strap, the carrier, draw-and-throw; the
-   clone uses both.
-3. **The fast round.** Section 6.1 and 6.2 with the pistol alone: the
-   tissue drag, the cavity, plate and the stopped round's blow, the shot,
-   recoil, reload, rounds as items; tests for the table above.
-4. **The revolver and the rifle.** Rows, automatic fire, the tracer, the
-   ricochet.
-5. **The clone with guns.**
+**(owner, 2026-12-07)** Firearms first.
 
-**(ask)** The order. **(call)** As above: the two bows are small and
-familiar, so they come first. Firearms could equally come first if the
-owner wants the experiment soonest; slice 3 does not depend on 1 or 2.
+1. **The pistol and the round in a body.** The gun, its rounds, the shot,
+   recoil and reload; drag in flesh, the cavity, entry and exit, blood out
+   the back; armour and the blow behind plate. Section 6.5's body rows as
+   tests. The clone stands or walks by `clone.aid`.
+2. **Shredding and the place.** Bone fragments and break-up; rounds
+   through and into blocks, spall, ricochets, marks.
+3. **The revolver and the rifle.** Rows, automatic fire, the tracer.
+4. **The clone with guns.** Choosing, shooting in controlled bursts with
+   recoil in its aim, reloading out of reach; facing guns (weaving,
+   shields, heavy plate).
+5. **The longbow and the crossbow**, then 6. **knives and javelins**, each
+   with the clone.
 
 ## 9. Constraints
 
@@ -254,6 +304,6 @@ owner wants the experiment soonest; slice 3 does not depend on 1 or 2.
   `force.fast_mm_s` or apply to new items only).
 - New numbers are knobs (`shot.*`, `xbow.*`, `gun.*`, `clone.*`) or item
   data rows (mass, speed, draw weight, magazine).
-- No new key unless the owner chooses one (section 6.3's reload).
+- No new key unless the owner chooses one (section 6.6's reload).
 - Every clone change is proven with the headless duel simulator.
 - Never re-record an "unchanged" pin without the owner.
