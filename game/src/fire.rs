@@ -47,7 +47,8 @@
 //!   its cloth burns away and the flame spreads to the next parts with
 //!   cloth or oil on them; bare skin does not keep a flame); mail and plate
 //!   heat and burn the skin under them; burns add pain (`pain::take`, by
-//!   `fire.pain` a voxel). Lying `fire.roll_ms` puts the flames out; water
+//!   `fire.pain` a voxel). Lying `fire.roll_ms` puts the flames out (rolling counts
+//!   `fire.roll_pm` / 1000 as much); water
 //!   (`fire.douse_mm` over the feet) puts them out and soaks the body, which
 //!   does not catch for `fire.soak_ms`; a head in thick smoke
 //!   (`fire.thick_pm`) or aflame with no wind left chokes, by the
@@ -96,6 +97,9 @@ pub const PER_SECOND: u32 = 16;
 /// The `heat` line's flags.
 pub const LYING: u8 = 1;
 pub const CHOKING: u8 = 2;
+/// (the readout and bodies, slice 2) rolling on the ground: its time
+/// counts `fire.roll_pm` / 1000 times toward `fire.roll_ms` (with LYING).
+pub const ROLLING: u8 = 4;
 
 /// The `fire.*` knobs the server reads, natural units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +118,7 @@ pub struct Knobs {
     pub spill_mm: i64,
     pub douse_mm: i64,
     pub roll_ms: i64,
+    pub roll_pm: i64,
     pub char_per_s: i64,
     pub burn_per_s: i64,
     pub cloth_per_s: i64,
@@ -145,6 +150,7 @@ impl Knobs {
             spill_mm: get("fire.spill_mm")?,
             douse_mm: get("fire.douse_mm")?,
             roll_ms: get("fire.roll_ms")?,
+            roll_pm: get("fire.roll_pm")?,
             char_per_s: get("fire.char_per_s")?,
             burn_per_s: get("fire.burn_per_s")?,
             cloth_per_s: get("fire.cloth_per_s")?,
@@ -1123,6 +1129,12 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
             if lying {
                 if row.lying_ms == 0 {
                     row.lying_ms = now_ms.max(1);
+                }
+                // (slice 2 of the bodies: a roll's time counts the more,
+                // the time it lay brought forward by its extra share)
+                if flags & ROLLING != 0 {
+                    let extra = u64::try_from(dt.saturating_mul((k.roll_pm - 1000).max(0)) / 1000).unwrap_or(0);
+                    row.lying_ms = row.lying_ms.saturating_sub(extra).max(1);
                 }
                 if row.aflame != 0 && i64::try_from(now_ms.saturating_sub(row.lying_ms)).unwrap_or(0) >= k.roll_ms {
                     row.aflame = 0;

@@ -571,24 +571,27 @@ pub const CRUMPLED: u8 = 4;
 /// The most `stance` messages one connection may send in a second.
 pub const STANCES_PER_SECOND: u32 = 5;
 
-/// Store where `body` stands. Only the clone's stance is kept. The
+/// Store where `body` stands. Only the clone's stance is kept; the
+/// player's is checked and not stored (the readout and bodies, slice 2:
+/// its posture is the connection's, `down::Postures`). The
 /// position is checked as a pose's is (each coordinate within
 /// ±`pose::MAX_POS_MM`); the angles, any `i32`, are wrapped into one turn
-/// about 0, as a pose's are; the posture must be `STANDING..=CRUMPLED`.
-/// Refused, with nothing written, otherwise. A stance already stored is
-/// not written again.
+/// about 0, as a pose's are; the posture must be `STANDING..=`
+/// [`crate::down::RISING`]. Refused, with nothing written, otherwise. A
+/// stance already stored is not written again.
 pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), String> {
-    if body != CLONE {
-        return Err(format!(
-            "only the clone's stance is kept, not body {body}'s"
-        ));
+    if body != CLONE && body != PLAYER {
+        return Err(format!("body {body} has no stance"));
     }
-    if stance.posture > CRUMPLED {
-        return Err(format!("posture {} is not 0..={CRUMPLED}", stance.posture));
+    if stance.posture > crate::down::RISING {
+        return Err(format!("posture {} is not 0..={}", stance.posture, crate::down::RISING));
     }
     let mut pose = crate::pose::Pose::rest(stance.pos_mm, stance.yaw_mrad);
     (pose.pitch_mrad, pose.roll_mrad) = (stance.pitch_mrad, stance.roll_mrad);
     crate::pose::check(&pose)?;
+    if body == PLAYER {
+        return Ok(());
+    }
     let pose = pose.clamped();
     let stance = Stance {
         yaw_mrad: pose.yaw_mrad,
@@ -1432,11 +1435,14 @@ mod tests {
             posture,
         };
         assert!(stances(&db).is_empty());
+        // (the readout and bodies, slice 2: the player's is checked, not kept)
+        set_stance(&db, PLAYER, at(crate::down::DOWN)).unwrap();
+        assert!(stances(&db).is_empty());
         for (why, body, s) in [
-            ("the player", PLAYER, at(STANDING)),
             ("an unknown body", 7, at(STANDING)),
             ("a piece id", 1000, at(STANDING)),
-            ("posture 5", CLONE, at(5)),
+            ("posture 9", CLONE, at(9)),
+            ("the player's posture 9", PLAYER, at(9)),
             (
                 "too far",
                 CLONE,
@@ -1449,6 +1455,8 @@ mod tests {
             assert!(set_stance(&db, body, s).is_err(), "{why}");
             assert!(stances(&db).is_empty(), "{why}");
         }
+        set_stance(&db, CLONE, at(crate::down::RISING)).unwrap();
+        assert_eq!(stances(&db), vec![(CLONE, at(crate::down::RISING))]);
         set_stance(&db, CLONE, at(KNEELING)).unwrap();
         assert_eq!(stances(&db), vec![(CLONE, at(KNEELING))]);
         // the same again writes nothing

@@ -2637,6 +2637,11 @@ fn apply_as(
                 req.hand.map_or_else(|| vec![bodies::LEFT, bodies::RIGHT], |h| vec![h])
             };
             knobs.force_pm = scaled(knobs.force_pm, crate::lodged::arm_pm(&r, req.attacker, &hands)?);
+            // (the readout and bodies, slice 2: a blow swung from the
+            // ground has no legs or waist behind it)
+            if req.variant == crate::down::GROUND {
+                knobs.force_pm = scaled(knobs.force_pm, crate::tuning::value_in(&r, "ground.blow_pm")? / 1000);
+            }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
@@ -27267,6 +27272,25 @@ mod apply_tests {
     }
 
     /// Every key of `player-strike-lines.json`, in order.
+    /// The readout and bodies, slice 2: the ground blow (`down::GROUND`)
+    /// starts with `ground.blow_pm` of the force the same path's light
+    /// blow would (no legs or waist behind it).
+    #[test]
+    fn a_ground_blow_starts_with_its_share_of_the_force() {
+        let key = "sword-light|0";
+        let reply = |variant: &str| {
+            let db = arena();
+            arm_for_player_line(&db, key);
+            let mut req = player_line(key);
+            req.variant = variant.into();
+            apply(&db, &req, T0, 1000).unwrap()
+        };
+        let light = reply("slash");
+        let ground = reply(crate::down::GROUND);
+        assert!(light.momentum > 0, "{light:?}");
+        assert!(ground.momentum < light.momentum, "{ground:?} {light:?}");
+    }
+
     fn player_keys() -> Vec<String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("client/test/fixtures/player-strike-lines.json");

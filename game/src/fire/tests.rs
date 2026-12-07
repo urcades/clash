@@ -265,3 +265,29 @@ fn the_braziers_and_candles_do_not_set_the_place_alight() {
     let gone = db.read(|r| Ok::<_, fold3::Error>(r.place_changes.iter().count())).unwrap();
     assert_eq!(gone, 0);
 }
+
+/// The readout and bodies, slice 2: rolling (`ROLLING` with `LYING`)
+/// counts `fire.roll_pm` / 1000 as much as lying still: three half-second
+/// rolls and the lying between them put out what lying alone takes
+/// `fire.roll_ms` to.
+#[test]
+fn rolling_puts_flames_out_sooner_than_lying_still() {
+    let out_after = |flags: u8| {
+        let db = arena();
+        crate::armour::choose(&db, PLAYER, crate::armour::CLOTH).unwrap();
+        db.write(|tx| tx.burning.upsert(PLAYER, BodyFire { aflame: 1 << anatomy::TORSO, ..BodyFire::default() })).unwrap();
+        let mut seen = Seen::default();
+        let away = [-4800, 0, -2000];
+        for i in 0..40u64 {
+            heat(&db, PLAYER, away, flags, 100_000 + i * 250, &mut seen).unwrap();
+            if db.read(|r| r.burning.get(&PLAYER)).unwrap().map_or(0, |f| f.aflame) == 0 {
+                return i * 250;
+            }
+        }
+        u64::MAX
+    };
+    let lying = out_after(LYING);
+    let rolling = out_after(LYING | ROLLING);
+    assert!(lying >= 3000 && lying < 4000, "lying still: {lying} ms");
+    assert!(rolling < 2000, "rolling: {rolling} ms");
+}

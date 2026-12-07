@@ -13,6 +13,7 @@ pub mod build;
 pub mod caps;
 pub mod clash;
 pub mod damage;
+pub mod down;
 pub mod fall;
 pub mod force;
 pub mod growth;

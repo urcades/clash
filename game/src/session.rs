@@ -1103,6 +1103,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut mech_rate = Rate::per_second(crate::mech::PER_SECOND);
     let mut caught_at: std::collections::HashMap<(u16, BodyId), u64> = std::collections::HashMap::new();
     let mut fell_on: std::collections::HashSet<(u16, u64, BodyId)> = std::collections::HashSet::new();
+    // (the readout and bodies, slice 2) each body's posture as this page
+    // last said it: what it may do by it (`down::Postures::gate`)
+    let mut postures = crate::down::Postures::default();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -1119,7 +1122,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             ) => Some(word),
             _ => None,
         };
-        let result = match wire::parse(&line).map(|m| hold_places(m, &mut held, &db)) {
+        let parsed = wire::parse(&line).map(|m| hold_places(m, &mut held, &db));
+        let parsed = parsed.and_then(|m| match postures.gate(&m) {
+            Some(why) => Err(why),
+            None => Ok(m),
+        });
+        let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
             Ok(ClientMsg::Life) => db
@@ -1241,6 +1249,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Reset) => {
                 ice_load.clear();
                 fire_seen.clear();
+                postures.forget(None);
                 bodies::reset(&db).map_err(|e| e.to_string())
             }
             Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
@@ -1262,7 +1271,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Stance(body, stance)) => {
                 if stance_rate.allow(Instant::now()) {
-                    bodies::set_stance(&db, body, stance)
+                    let posture = stance.posture;
+                    bodies::set_stance(&db, body, stance).map(|()| postures.set(body, posture))
                 } else {
                     Err("slow down".into())
                 }
@@ -1334,6 +1344,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // a new clone after a kill (stage 3E), asked for by the browser
             // once the dead one has lain for `spawn.delay_ms`
             Ok(ClientMsg::Spawn(spawn)) => {
+                postures.forget(Some(bodies::CLONE));
                 if spawn_rate.allow(Instant::now()) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)

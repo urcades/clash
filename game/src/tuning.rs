@@ -608,6 +608,22 @@ pub const KNOBS: &[Knob] = &[
     knob("down.ko_ms", 3000000, 0, 60000000),
     knob("down.ko_most_ms", 12000000, 0, 120000000),
     knob("down.wake_ms", 4000000, 0, 60000000),
+    // (bodies, slice 2: down and up, the browser's) how long lying down at
+    // will leaves a body limp before it is down (ms); a rise's time (ms)
+    // × (1 + the pain's wear), plus `rise.wind_pm` gasping or woozy, at
+    // most × `rise.most_pm`; the wind a rise spends; a roll's time (ms) and
+    // way (mm); the crawl's pace (mm/s)
+    knob("down.lie_ms", 900000, 0, 10000000),
+    knob("rise.ms", 1200000, 0, 20000000),
+    knob("rise.wind_pm", 1000000, 0, 10000000),
+    knob("rise.most_pm", 3000000, 1000000, 20000000),
+    knob("rise.wind", 180000, 0, 1000000),
+    knob("roll.ms", 500000, 100000, 5000000),
+    knob("roll.mm", 700000, 0, 3000000),
+    knob("crawl.speed_mm_s", 250000, 0, 2000000),
+    // (the server's) the ground blow's force, per mille of the light's
+    // (it swings from the ground: no legs or waist behind it)
+    knob("ground.blow_pm", 500000, 0, 1000000),
     // (the arena, slice 3: the clone on the place, the browser's Nav) its
     // way over the place on or off; how far above you a place must be to be
     // high ground for its bow (mm); how much less blood than you (per mille)
@@ -696,6 +712,9 @@ pub const KNOBS: &[Knob] = &[
     // a part aflame
     knob("fire.douse_mm", 600000, 0, 3000000),
     knob("fire.roll_ms", 3000000, 0, 60000000),
+    // (bodies, slice 2) rolling counts this many thousandths as much as
+    // lying toward `fire.roll_ms` (2000: a 500 ms roll counts a second)
+    knob("fire.roll_pm", 2000000, 1000000, 20000000),
     knob("fire.char_per_s", 3000, 0, 1000000),
     knob("fire.burn_per_s", 6000, 0, 1000000),
     knob("fire.cloth_per_s", 20000, 0, 1000000),
@@ -886,7 +905,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 386);
+        assert_eq!(KNOBS.len(), 396);
     }
 
     #[test]
@@ -1170,7 +1189,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 386);
+        assert_eq!(effective(&db).unwrap().len(), 396);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1189,7 +1208,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 386);
+        assert_eq!(all.len(), 396);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1254,7 +1273,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 386);
+        assert_eq!(all.len(), 396);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
