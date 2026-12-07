@@ -962,6 +962,19 @@ mod tests {
                 }
                 put("caps", format!("{caps:?}"));
                 put("lungs", format!("{}", crate::session::lungs_pm(r, CLONE)?));
+                // (every other row a body has: its breath, retching, draw,
+                // wrap, pull, fire, choking, drowning, blood, faint, pain)
+                put("breaths", format!("{:?}", r.breaths.get(&CLONE)?));
+                put("retches", format!("{:?}", r.retches.get(&CLONE)?));
+                put("draws", format!("{:?}", r.draws.get(&CLONE)?));
+                put("wraps", format!("{:?}", r.wraps.get(&CLONE)?));
+                put("pulls", format!("{:?}", r.pulls.get(&CLONE)?));
+                put("burning", format!("{:?}", r.burning.get(&CLONE)?));
+                put("choking", format!("{:?}", r.choking.get(&CLONE)?));
+                put("drowning", format!("{:?}", r.drowning.get(&CLONE)?));
+                put("blood", format!("{:?}", r.blood.get(&CLONE)?));
+                put("down", format!("{:?}", r.down.get(&CLONE)?));
+                put("pains", format!("{:?}", r.pains.get(&CLONE)?));
                 Ok(out)
             })
             .unwrap()
@@ -978,13 +991,65 @@ mod tests {
             tx.wounds.upsert(
                 (CLONE, 4),
                 Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0, spilled: false },
-            )
+            )?;
+            // its breath stopped by a cut cord (no water, no smoke), a
+            // retch, a draw, a wrap and a pull under way, a faint
+            crate::organs::start(tx, CLONE, T0)?;
+            tx.retches.upsert(CLONE, schema::Retch { since_ms: T0, every_ms: 1000, seq: crate::organs::AID })?;
+            tx.draws.upsert(CLONE, schema::Draw { since_ms: T0, ready_ms: T0 + 500 })?;
+            tx.wraps.upsert(CLONE, T0)?;
+            tx.pulls.upsert(CLONE, T0)?;
+            tx.down.upsert(CLONE, crate::blood::FAINT)
         })
         .unwrap();
         kill(&db, T0);
         assert_ne!(rows(&db), fresh, "hurt before");
         ask(&db, T0 + DELAY).unwrap();
         assert_eq!(rows(&db), fresh);
+    }
+
+    /// The owner's "clones die immediately upon spawning": a clone whose
+    /// breath stopped (its cord cut in the neck, or both lungs gone) dies
+    /// of it, or of anything else; the new clone breathes. Before, the
+    /// dead one's `breaths` row stayed on body 2, and the first pulse
+    /// after the spawn found the new clone breathless since before it was
+    /// made, past `breath.dead_ms`: it died at once, suffocated.
+    #[test]
+    fn a_clone_that_died_breathless_is_followed_by_one_that_breathes() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| crate::organs::start(tx, CLONE, T0)).unwrap();
+        crate::blood::pulse(&db, &[CLONE], T0 + k.dead_ms).unwrap();
+        let cause = db.read(|r| r.deaths.get(&CLONE)).unwrap().map(|d| d.cause);
+        assert_eq!(cause, Some(Cause::Suffocated));
+        let at = T0 + k.dead_ms + DELAY;
+        ask(&db, at).unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], at + 100).unwrap();
+        let death = db.read(|r| r.deaths.get(&CLONE)).unwrap();
+        assert_eq!(death, None, "the new clone died at once");
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), None);
+        assert!(alive(&db, CLONE));
+        // and a minute on, still breathing
+        crate::blood::pulse(&db, &[PLAYER, CLONE], at + 60_000).unwrap();
+        assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), None);
+    }
+
+    /// One rule for both bodies: `R` gives the player its breath back too.
+    #[test]
+    fn r_gives_a_breathless_body_its_breath_back() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| {
+            crate::organs::start(tx, PLAYER, T0)?;
+            crate::organs::start(tx, CLONE, T0)
+        })
+        .unwrap();
+        bodies::reset(&db).unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], T0 + k.dead_ms + 1).unwrap();
+        for body in [PLAYER, CLONE] {
+            assert_eq!(db.read(|r| r.breaths.get(&body)).unwrap(), None);
+            assert_eq!(db.read(|r| r.deaths.get(&body)).unwrap(), None);
+        }
     }
 
     /// Three kills in a row: three corpses, every item in one place, and
