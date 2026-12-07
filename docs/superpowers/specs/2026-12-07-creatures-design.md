@@ -1665,3 +1665,156 @@ mouse). The figures line still said fat 1000 after the pin (as in 3).
   clone is `strap::start(.., PRY, pry_target(..))` like its strips.
 - Words: `Creature.row(kind)` is where the readout's slot names go (its
   `slots` colours already name nerve, heart, lung and gut).
+
+## What was built: slice 5 (the mix and the mind)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+### The mix (`creature.rs`, `tuning.rs`)
+
+- `WEIGHTS` holds all five kinds: `spawn.human` 50, `spawn.orc` 26 and
+  (new) `spawn.undead`, `spawn.skeleton`, `spawn.automaton` 8 each (open
+  question 5 as guessed). The kind is drawn from the spawn's one draw, as
+  before; a human or an undead is a woman `spawn.female_pm` of the time.
+  Over 10000 draws: about 5000 human, 2600 orc, 800 of each rarer kind.
+- `spawn.pin` stays 0 by default (1 man ... 6 automaton).
+- **Code's reality:** the suits and belts by kind were already laid in
+  slices 2 to 4 (`respawn::spawn_suited`, `creature::dress`, the belt only
+  for a kind that clots); nothing new was needed there.
+- Knobs 424 to 427. No format or schema bump (FORMAT 77, SCHEMA 25).
+
+### The mind by kind (design 10.2)
+
+- `Creature.mind(kind)` gives the flags: `fears`, `bandages`, `dresses`,
+  `breathes`, `fire` and `water` ("save", "walk" or "none"). `main.js`
+  puts them on the clone's view (`Bout.view`'s `self.kind`) and on the
+  hazard layer's ctx; a man, a woman and an orc have a man's flags, so
+  their clone is today's exactly.
+- **Feet:** a kind that does not fear (undead, skeleton, automaton) is
+  never careful for being hurt and never helpless: with no hand that
+  grasps, or disarmed with nothing to take, it comes on; off its feet it
+  is the plain mind's (it crawls to you and swings), never cowering or
+  pleading. So Cower never flees, cowers or pleads for it.
+- **Mend:** `ctx.bandages` false: it never wraps.
+- **Dress (the leftover from slices 3 and 4):** a skeleton (nothing made
+  for a man) and an automaton (bolted) never go to the stand. The undead
+  still does (it wears a man's suit). The clone of any kind came out and
+  fought in the page check.
+- **Hazard:** the undead and the skeleton do not save themselves from
+  fire, water or smoke (their map still costs spikes and drops). The
+  automaton walks off a fire (never to water, never rolling), walks the
+  bottom out of deep water and never puts down or sheds; no breath, so no
+  smoke.
+- **Senses:** no change was needed: a headless skeleton has no eye caps,
+  so `Sight.blind` gives the blind rule already.
+
+### The words (design 11)
+
+- **The seen log:** "You face a man." / "a woman" / "an undead woman" for
+  every new opponent (`Creature.a`), not only the rarer kinds. An
+  undead's blood "Dark blood oozes from its left leg."; a part off "Its
+  left forearm comes off. It keeps coming." (legs: "It drags itself after
+  you."). A skeleton: no blood lines; "Bone splinters in its right arm."
+  (a break), "Its left forearm falls away.", "Its skull flies off. It
+  turns toward the sound.", its eye lights going out. An automaton: "Oil
+  spurts from ...", "Its right arm locks." (a jam), "Its right arm bends."
+  (a broken frame), "It is leaking oil. It slows." (past the woozy line),
+  its lenses going dark. Heard: "You hear bone clatter." (a skeleton's
+  blows and falls), "You hear metal ring." (an automaton's blows),
+  "You hear grinding." (a jam).
+- **(call)** Not built: "It does not stop.", "It gropes blindly.", "Its
+  ribs give.", "The light behind its ribs flickers.", "Your sword glances
+  off its plate.", "Its plate dents.", "Its breastplate tears away.": the
+  page's events carry no tissues or plates for the seen log (only the
+  report has them).
+- **The report:** a kind's slot words (`Creature.row().words`): "into the
+  core", "into the pump", "opened an oil line", "cut the linkage", "to the
+  frame", "crushed the frame", "jammed the forearm"; its end
+  (`ended`): undead "Its skull was crushed." / "Its head came off.",
+  skeleton "The light behind its ribs went out.", automaton "Its core was
+  smashed." / "Its oil ran out. It seized.". A man's and an orc's as
+  before.
+- **The death screen:** `Mortal.cause(death, killer)`: killed by the
+  clone it names its kind: "Decapitated by the orc's axe", "Bled out from
+  the skeleton's sword wound to the left thigh". Not told (drowned,
+  smoke, a fall): as before.
+
+### Leftovers fixed (each its own commit)
+
+- The figures line said "fat 1000" for a fat of 0: its `n()` took 0 for
+  "not told". Now 0 is shown as 0.
+- The TAB doll's red in the automaton: the doll was drawn in the human
+  palette (`Voxels.look` without the kind's `kindLook`); now in the
+  kind's palette, and drawn again when the kind changes. Seen iron and
+  brass throughout in the page check.
+- The skeleton keeps the humans' shared bones (owner): unchanged.
+
+### The duel simulator (`DUEL_SIM_KIND=1`, `CREATURE_ROWS`)
+
+- 40 s × 8 seeds. Whole, against the still / across / circling players
+  (blows a minute, land %): man 21.9/100, 23.3/64, 16.9/79; woman the
+  same (the sim has no sculpt); undead 21.6/100, 23.3/73, 13.3/89;
+  skeleton 21.9/100, 22.9/66, 18.2/84; automaton 21.0/95, 24.0/66,
+  2.3/67 (its slow walk cannot keep up with a circling player, as the
+  pudgy orc's 1.5).
+- `undeadlegs` (crawling, the player still then backing off at 0.15 m/s
+  after 15 s): reaches you at 7.3 s, 28.5 blows a minute, never feared.
+- `undeadhurt` (no hands, nothing to take): reaches you at 2.1 s and comes
+  on with its fists (15.9 a minute, 40 of 85 landed); a man so is
+  helpless all 40 s.
+- `headless` (blind, the player stepping and swinging, 1.8 m off): hears
+  87 noises, 20 blind swings, 99 of 160 blows land; against a still,
+  silent player: no blow at all.
+- `oil` (full to dry over 40 s): blows a minute by tenths of oil used
+  15 19 26 24 17 24 19 21 11 0; metres a minute walked 53 43 44 44 44 41
+  33 25 17 3; it seizes at 40 s; never wraps or flees.
+- `jam elbow`: its sword dropped at its feet, it takes it up in the left
+  hand at once (8 of 8) and lands 110 of 112. `jam knee` (on one knee):
+  34.9 a minute, 182 of 186 (its blade is posed from a standing root: a
+  stand-in).
+- `sink` (the automaton in the cistern): it walks the bottom to the bank
+  and stands under the water at its wall: **out 0 of 8** (the cistern's
+  sides are walls, no slope out); it never sheds or puts down. The man in
+  heavy plate (`cisternplate`) sheds nine kinds and floats out at 18 s.
+- Without `DUEL_SIM_KIND` every row is as before: the 40 s × 8 table was
+  diffed against the slice-4 sim and is the same.
+
+### The page check (port 8099)
+
+The clone was pinned undead, skeleton and automaton in turn (the `
+panel's kind buttons): each came up to the player and fought ("fight"
+mode, no stand trip for the skeleton and the automaton; the undead went
+to its stand first, as a man does). The log said "You hear a blow land."
+by the undead and "You hear bone clatter." by the skeleton. The player
+pinned automaton: the figures line said "frame 1100 muscle 2000 fat 0
+... 125.6 kg", and the TAB doll was iron and brass, no red.
+**Not seen:** the browser pane ran at about 1 frame a second (hidden or
+covered), so the clone's map of the place (grown 3 ms a frame) never
+finished and the clone stood stuck in the ditch on its way to the stand,
+for any kind; the check grew the map and moved the player to the clone
+from the console (a temporary debug hook, not committed). At that frame
+rate its senses kept the player as "memory", so its blows were few. The
+death screen's killer and the report's words were checked by unit test
+only.
+
+### Not done in 5
+
+- `skeletonpush`: the duel simulator has no push of blows or shoves on a
+  body; a skeleton thrown by its lightness was not measured.
+- The seen log's lines that need tissues or plates (see the call above).
+- The clone does not pry (the player can); the page still does not lock
+  a jammed limb at its angle.
+- The automaton cannot leave the cistern: the cistern has no slope out
+  (a place question, not a mind one).
+- A crawling or kneeling clone's blows in the sim are posed from a
+  standing root.
+
+### What is left after project 8
+
+- The owner's playtest of slices 2 to 5 as a whole (design 16), and the
+  open questions 1 to 5 as guessed.
+- The side list (section 17): parts that stay alive, the rarer kinds as
+  women, plate for a skeleton, rust, repair, an undead that rises.
+- Mobs (the next project, answer 3): the seams in section 13 are
+  as they were; every kind lookup takes a body id.
+- Merge `creatures` to `main` on the owner's word.
