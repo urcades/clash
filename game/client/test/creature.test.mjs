@@ -74,7 +74,7 @@ test("an_undead_is_grey_green_dull_and_never_sore", () => {
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 800), 0.3);
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 500000 }, 800), 0.5);
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 0), 0, "dry: no more drops");
-  assert.deepEqual(Creature.KINDS.map(([k]) => k), [0, 1, 2, 3]);
+  assert.deepEqual(Creature.KINDS.map(([k]) => k), [0, 1, 2, 3, 4]);
   // a cut skin: skin voxels beside an open muscle voxel (the cut face)
   const set = () => {
     const s = Voxels.create();
@@ -126,4 +126,33 @@ test("a_skeleton_is_bone_with_a_glowing_core_and_eyes", () => {
   assert.deepEqual(rgbAt(r2, 3), [150, 220, 255]);
   const plain = Voxels.exposed(set(), null, null, undefined, { palette: p });
   assert.deepEqual(Array.from(plain.colors), Array.from(r2.colors), "the glow changes only the light");
+});
+
+// Creatures, slice 4 (design 8.2, 8.3): the automaton drawn as a dark iron
+// frame with brass works, its core and lenses lit; its drops oil; it slows
+// below its oil's line, in step with what is left; it never tires, fears
+// or bandages.
+test("an_automaton_is_iron_and_brass_and_slows_as_its_oil_runs_out", () => {
+  const A = Creature.AUTOMATON, BONE = 3, BRAIN = 5, NERVE = 4, GUT = 8;
+  const p = Creature.palette(A, Voxels.COLORS);
+  assert.deepEqual(p[BONE], [78, 80, 88]);
+  assert.deepEqual(p[MUSCLE], [160, 128, 70]);
+  assert.deepEqual(p[BRAIN], [230, 170, 70]);
+  assert.deepEqual(p[NERVE], [120, 96, 56]);
+  assert.deepEqual(p[GUT], [150, 120, 64]);
+  assert.deepEqual(p[SKIN], p[BONE], "its caps are its frame");
+  const r = Creature.row(A);
+  assert.equal(r.a, "an automaton");
+  assert.ok(r.oil && r.fluid && !r.tires && !r.fears && !r.bandages && !r.sore && !r.dark);
+  assert.equal(Creature.oozeOf(A, {}, 800), null, "it leaks as a man bleeds");
+  assert.deepEqual(Creature.glow(A), [BRAIN, 10, 11]);
+  const t = { "auto.slow_pm": 500000 };
+  assert.equal(Creature.slowOf(A, t, 900), 0);
+  assert.equal(Creature.slowOf(A, t, 500), 0);
+  assert.equal(Creature.slowOf(A, t, 250), 0.5);
+  assert.equal(Creature.slowOf(A, t, 0), 1);
+  for (const k of [Creature.HUMAN, Creature.ORC, Creature.UNDEAD, Creature.SKELETON]) {
+    assert.equal(Creature.slowOf(k, t, 100), 0);
+    assert.ok(!Creature.row(k).oil);
+  }
 });

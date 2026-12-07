@@ -38,8 +38,9 @@
 window.Doll = (() => {
   const PARTS = ["head", "neck", "chest", "hips", "left upper arm", "left forearm", "left hand", "left fingers", "right upper arm", "right forearm", "right hand", "right fingers", "left leg", "left foot", "right leg", "right foot"];
   const PIECES = ["helmet", "gorget", "cuirass", "fauld", "left upper arm", "right upper arm", "left forearm", "right forearm", "left gauntlet", "right gauntlet", "left thigh", "right thigh", "left shin", "right shin", "left boot", "right boot"];
-  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate"];
-  const SUIT_WORDS = ["", "padded", "mail", "light plate", "heavy plate"];
+  // (creatures, slice 4: the automaton's works plate, bolted on)
+  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
+  const SUIT_WORDS = ["", "padded", "mail", "light plate", "heavy plate", "works plate"];
   // the pieces taken together (the server's armour::KINDS)
   const KINDS = [[0], [1], [2], [3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]];
   const kindOf = (p) => KINDS.find((k) => k.includes(p)) || [p];
@@ -120,7 +121,8 @@ window.Doll = (() => {
   function partWords(part, view) {
     const out = [];
     for (const w of view.wounds || []) if (w.part === part) out.push(woundWords(w));
-    for (const b of view.breaks || []) if (b.part === part) out.push(b.level >= 2 ? `${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}broken` : `${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}cracked`);
+    // (creatures, slice 4: a level 3 is a jammed joint, a machine's)
+    for (const b of view.breaks || []) if (b.part === part) out.push(`${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}${b.level === 3 ? "jammed" : b.level >= 2 ? "broken" : "cracked"}`);
     for (const a of view.arrows || []) if (a.part === part) out.push("an arrow in it");
     if (Number.isInteger(view.parts) && !((view.parts >> part) & 1)) out.push(wontWords(part));
     if (part === 0 && Number.isInteger(view.caps)) {
@@ -239,6 +241,7 @@ window.Doll = (() => {
     const m = String(message || "");
     const hand = /hand ([01])/.exec(m), side = hand ? (hand[1] === "0" ? "left" : "right") : null;
     if (/no hand will close|no hand to|has no hand/.test(m)) return "Your hands won't close.";
+    if (/bolted/.test(m)) return "Its plates are bolted on.";
     if (side && /(will not close|cannot grasp|won't close)/.test(m)) return `Your ${side} hand won't close.`;
     if (side && /is full/.test(m)) return `Your ${side} hand is full.`;
     if (side && /holds nothing/.test(m)) return `Your ${side} hand holds nothing.`;

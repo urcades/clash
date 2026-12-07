@@ -72,7 +72,9 @@ window.Paint = (() => {
   const LEVELS = [0, 0.45, 0.75, 1.0]; // how far toward blood red, by level
   const BLOOD = [107, 8, 10]; // (0.42, 0.03, 0.04) × 255: wet
   // (slice 3) the looks as blood dries: wet, tacky (darker), dry (brown)
-  const LOOKS = [BLOOD, [74, 8, 9], [52, 20, 12]];
+  // (creatures, slice 4) look 3: oil, near black, never drying
+  const LOOKS = [BLOOD, [74, 8, 9], [52, 20, 12], [20, 18, 16]];
+  const OIL = 3;
   // (the arena, slice 1: the 64 m field and its 6 m walls; the server's paint::ARENA_CELLS, WALL_CELLS)
   const CELLS = 1600, WALL_UP = 300, SIDE = 2 * CELLS;
   const RUN_S = 0.08, WALL_S = 0.2, RUN_CAP = 400, MAX_TICKS = 3;
@@ -427,10 +429,11 @@ window.Paint = (() => {
 
   // A drop landed (Blood's landing). `look` (creatures, slice 2): the look
   // it lands with, 0 wet (a man's blood), 1 tacky (the undead's dark
-  // blood), for the cells it wets as it lands and pools.
+  // blood), (slice 4) 3 oil (an automaton's: it never dries), for the
+  // cells it wets as it lands and pools.
   let landLook = 0;
   function land(state, l, look = 0) {
-    landLook = look === 1 ? 1 : 0;
+    landLook = look === 1 || look === OIL ? look : 0;
     try { landAs(state, l); } finally { landLook = 0; }
   }
   function landAs(state, l) {
@@ -1456,9 +1459,9 @@ window.Paint = (() => {
   }
 
   // `rgb` painted at `level` (0..3), (slice 3) in look `look` (0 wet, 1
-  // tacky, 2 dry; wet when not given).
+  // tacky, 2 dry, 3 oil; wet when not given).
   function tint(rgb, level, look = 0) {
-    const f = LEVELS[Math.max(0, Math.min(3, level | 0))], to = LOOKS[Math.max(0, Math.min(2, look | 0))];
+    const f = LEVELS[Math.max(0, Math.min(3, level | 0))], to = LOOKS[Math.max(0, Math.min(3, look | 0))];
     return [0, 1, 2].map((c) => Math.round(rgb[c] + (to[c] - rgb[c]) * f));
   }
 

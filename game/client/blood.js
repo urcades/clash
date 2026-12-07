@@ -52,6 +52,7 @@ window.Blood = (() => {
   const MAX_LANDINGS = 6000;
   const SHADES = 4;
   const DARK_SHADE = 3; // (creatures, slice 2) the darkest red: an oozing wound's drops
+  const OIL_SHADE = 4; // (creatures, slice 4) oil: an automaton's drops, near black (render.js)
   const FIRST_LOOSE = 1000; // body ids from here are pieces
   // the arena, as drops meet it: the place's blocks (Place, the arena,
   // slice 1); paint cells of CELL_MM: the floor's (any top's: one cell for
@@ -246,7 +247,9 @@ window.Blood = (() => {
   // `k`: the knobs. Each drop leaves at a random moment within the frame.
   // `oozeOf(body)` (optional; creatures, slice 2): an oozing body's share
   // of a man's drops (0..1), or null for one that bleeds as a man does.
-  function emit(state, dt, nowMs, placeWound, k, oozeOf) {
+  // `oilOf(body)` (optional; creatures, slice 4): whether its drops are
+  // oil (OIL_SHADE), thrown as blood is.
+  function emit(state, dt, nowMs, placeWound, k, oozeOf, oilOf) {
     dt = Math.min(MAX_DT, Math.max(0, dt));
     const cap = Math.max(0, Math.floor(k.max_drops));
     const rnd = state.random;
@@ -289,6 +292,7 @@ window.Blood = (() => {
         state.age[i] = back;
         state.from[i] = w.body;
         state.shade[i] = oozing ? (rnd(), DARK_SHADE) : Math.floor(rnd() * SHADES);
+        if (oilOf && oilOf(w.body)) state.shade[i] = OIL_SHADE;
       }
     }
   }

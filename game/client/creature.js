@@ -26,15 +26,21 @@
 //     as a man does (Blood.emit)
 //   Creature.glow(kind) → the tissue slots it draws glowing, or null
 //   Creature.KINDS → [[kind, name]] the kinds the ` menu can pin on a body
+//   (slice 4) Creature.slowOf(kind, tuning, pm) → how deep into its slowing
+//     a body of `kind` with fluid `pm` (thousandths of full) is: 0 at or
+//     above its line (`slows`, the automaton's `auto.slow_pm`) to 1 at
+//     none left; 0 for a kind that does not slow
+//   (slice 4) the automaton's row: `slots` (a colour per further tissue
+//     slot: its linkage, pump, tank, gear train), `oil` (its drops are oil:
+//     near black, landing in Paint's oil look, never drying), `slows`
 //
-// Slices 4 and 5 add the automaton's row here, and every kind's slot names
-// for the readout (section 11).
+// Slice 5 adds every kind's slot names for the readout (section 11).
 window.Creature = (() => {
-  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3;
+  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4;
   // tissue slots (the server's Tissue order, Voxels.COLORS')
-  const SKIN = 0, MUSCLE = 2, BONE = 3, BRAIN = 5, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
+  const SKIN = 0, MUSCLE = 2, BONE = 3, NERVE = 4, BRAIN = 5, HEART = 6, LUNG = 7, GUT = 8, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
   // a living body's flags
-  const LIVING = { muscle: null, sore: true, tires: true, dark: false, ooze: null, fears: true, bandages: true, fluid: true, bone: null, core: null, glow: null };
+  const LIVING = { muscle: null, sore: true, tires: true, dark: false, ooze: null, fears: true, bandages: true, fluid: true, bone: null, core: null, glow: null, slots: null, oil: false, slows: null };
   // (slice 3, design 7.2) the skeleton's core and the lights in its
   // sockets: a pale blue-white, unlit
   const CORE = [150, 220, 255];
@@ -54,9 +60,15 @@ window.Creature = (() => {
     // its bone, so `skin` is the bone too); its core and its eyes glow; no
     // fluid, so no drops; no sore red; it never tires (open question 1, as
     // guessed); it neither fears nor bandages
-    [SKELETON]: { kind: SKELETON, name: "skeleton", a: "a skeleton", hide: false, skin: [226, 218, 196], muscle: null, eyes: CORE, scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: false, bone: [226, 218, 196], core: CORE, glow: [BRAIN, EYE_LEFT, EYE_RIGHT] },
+    [SKELETON]: { kind: SKELETON, name: "skeleton", a: "a skeleton", hide: false, skin: [226, 218, 196], muscle: null, eyes: CORE, scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: false, bone: [226, 218, 196], core: CORE, glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: null, oil: false, slows: null },
+    // (design 8.2) a dark iron frame (its joints' caps drawn as its frame),
+    // brass works and oil lines, its core brass with a warm glow and its
+    // lenses lit the same; its oil near black, never drying (Paint's oil
+    // look); it slows below `auto.slow_pm` of its oil; it never tires (it
+    // runs down by its oil: open question 1), fears or bandages
+    [AUTOMATON]: { kind: AUTOMATON, name: "automaton", a: "an automaton", hide: false, skin: [78, 80, 88], muscle: [160, 128, 70], eyes: [255, 196, 96], scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: true, bone: [78, 80, 88], core: [230, 170, 70], glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: { [NERVE]: [120, 96, 56], [HEART]: [138, 104, 58], [LUNG]: [96, 92, 84], [GUT]: [150, 120, 64] }, oil: true, slows: "auto.slow_pm" },
   };
-  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"]];
+  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"]];
   const row = (kind) => ROWS[kind] || ROWS[HUMAN];
   // The palette a body of `kind` is drawn in: `base` (Voxels.COLORS) with
   // the kind's own colours over it; null for a kind with none (drawn in
@@ -70,6 +82,7 @@ window.Creature = (() => {
     if (r.core) out[BRAIN] = r.core.slice();
     if (r.muscle) { out[MUSCLE] = r.muscle.slice(); out[ARTERY] = r.muscle.slice(); }
     if (r.eyes) { out[EYE_LEFT] = r.eyes.slice(); out[EYE_RIGHT] = r.eyes.slice(); }
+    if (r.slots) for (const [slot, rgb] of Object.entries(r.slots)) out[Number(slot)] = rgb.slice();
     return out;
   }
   const scar = (kind) => (row(kind).scar ? row(kind).scar.slice() : null);
@@ -84,5 +97,13 @@ window.Creature = (() => {
     return Math.min(1, Math.max(0, v));
   }
   const glow = (kind) => (row(kind).glow ? row(kind).glow.slice() : null);
-  return { HUMAN, ORC, UNDEAD, SKELETON, KINDS, row, palette, scar, oozeOf, glow };
+  // (slice 4) how deep into its slowing: 0 at its line, 1 at none left
+  function slowOf(kind, tuning, pm) {
+    const key = row(kind).slows;
+    if (!key || !Number.isFinite(pm)) return 0;
+    const line = tuning && Number.isFinite(Number(tuning[key])) ? Number(tuning[key]) / 1000 : 500;
+    if (!(line > 0) || pm >= line) return 0;
+    return Math.min(1, Math.max(0, (line - pm) / line));
+  }
+  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, KINDS, row, palette, scar, oozeOf, glow, slowOf };
 })();

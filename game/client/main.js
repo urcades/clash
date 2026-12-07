@@ -905,6 +905,10 @@
   // How deep into woozy body `id` is (0 fine or undead), and its pallor
   // in steps of PALE_STEP (a step reshades the body).
   const woozyOf = (id) => { const b = bloodOf.get(id); return b && !Pain.surging(painState, id, performance.now()) ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
+  // (creatures, slice 4) how slowed body `id` moves: its woozy depth, or
+  // (an automaton) how far below its oil's slowing line it is, the deeper
+  // (Creature.slowOf); used only for its pace, never its view or its wind
+  const paceOf = (id) => Math.max(woozyOf(id), Creature.slowOf(kindOf(id), tuningValues, (bloodOf.get(id) || {}).pm));
   const PALE_STEP = 0.04;
   const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
   // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
@@ -4180,11 +4184,13 @@
     Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
     // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
-    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf);
+    // (slice 4: an automaton's drops are oil, near black, and land in
+    // Paint's oil look, never drying)
+    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf, (id) => Creature.row(kindOf(id)).oil);
     for (const l of Blood.takeLandings(blood)) {
       // (slice 3) a drop into water reddens it; the rest paint
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
-      Paint.land(paint, l, l.from !== undefined && Creature.row(kindOf(l.from)).dark ? 1 : 0);
+      Paint.land(paint, l, l.from === undefined ? 0 : Creature.row(kindOf(l.from)).oil ? 3 : Creature.row(kindOf(l.from)).dark ? 1 : 0);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
     }
     const running = new Map();
@@ -5463,6 +5469,35 @@
       bodies.push({ id: m.draw, bones: Stand.matrix(m, standAt[i]), rest: swordRest, hide: NO_HIDE });
     });
   }
+  // (creatures, slice 4) This frame of the player's pry: E held looking at
+  // a plate of an automaton within reach (Pry.target) pries it off, started,
+  // finished or stopped as Pry.frame says (an attack, a block or a lock
+  // stops it). Whether E was the pry's this frame.
+  const pryState = Pry.create();
+  function pryFrame(rackTarget) {
+    const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    const ok = !fp.locked && hands > 0 && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    const worn = (armourBy.get(CLONE) || []).map((a) => a.piece);
+    const cp = Math.cos(input.pitch);
+    const dir = Input.over(input) ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    // (standing, down or seized: a seized one's plates come off too)
+    const aim = ok && kindOf(CLONE) === Creature.AUTOMATON
+      ? Pry.target({ eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, feet: cloneState.pos, yaw: cloneState.yaw, worn })
+      : null;
+    const live = aim && !(rackTarget && rackTarget.d <= aim.d) ? aim : null;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    const now = performance.now();
+    if (live) {
+      swapTarget = null;
+      putOffer = null;
+      swapOffer = { text: `hold E: pry off its ${Doll.pieceWord(live.piece, 0)}`, take: true };
+    }
+    // (the server's time: no blade is assumed; it refuses a done too soon)
+    const need = Pry.ms(tuningValues, hands, false);
+    const line = Pry.frame(pryState, { held: eHeld, can: !!live, abandon: !!fp.swing || !!(playerGuard && playerGuard.up), now, ms: need, body: PLAYER, target: CLONE, piece: live ? live.piece : null });
+    if (line && net) net.send(line);
+    return !!live || pryState.since !== null;
+  }
   // (the armour stand, 6d) This frame at the player's own stand: the piece
   // aimed at (Stand.target, the camera's look; overhead, the next one
   // down), unless what the rack or the floor offers is nearer; holding E
@@ -5541,6 +5576,9 @@
     const st = downOf(PLAYER).state;
     const can = !fp.locked && Down.allows(st, "reach") && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems()) : null;
+    // (creatures, slice 4: an automaton's plate under the look, pried with
+    // E held, when nothing on the rack or the floor is nearer)
+    if (pryFrame(swapTarget)) return;
     // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
     if (standFrame(dt, swapTarget)) return;
     // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
@@ -6499,7 +6537,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -6908,7 +6946,7 @@
     const cloneDashAsk = Wind.moveInput(Lodged.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), paceOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -7295,7 +7333,7 @@
         // (slice 4: its walk and run × its burden's step, Move.burden, as the player's)
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
         // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
-        const cloneWoozy = woozyOf(CLONE);
+        const cloneWoozy = paceOf(CLONE);
         const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0) && !(cloneLegs > 0); // (slice 3: limping, no run)
         const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
         const walk0w = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
