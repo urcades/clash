@@ -561,5 +561,6 @@ On `fixups`, 2026-12-07.
   rest carve as deep. Accepted: a near-miss that rings off its carried sword
   is fair. No change.
 - **`Clone.SPEEDS[0]`** (the passive clone's backing away, and the fallback
-  walk) stays 1.6 m/s until the owner says whether to re-record
-  `step_without_a_goal_is_todays` at 2.8.
+  walk; `Down.speeds` too) is 2.8 m/s (owner: "Yes, 2.8").
+  `step_without_a_goal_is_todays` was re-recorded on that word, and the
+  backing-away test's stop allows 0.7 m past the range (0.4 at 1.6 m/s).
