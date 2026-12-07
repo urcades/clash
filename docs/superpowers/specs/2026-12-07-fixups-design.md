@@ -1,6 +1,6 @@
 # Fix-ups (project 12): design
 
-Status: drafted 2026-12-07 for the owner's approval. Branch `fixups`.
+Status: approved 2026-12-07 ("I approve"). Building on `fixups`.
 
 ## 1. What the owner asked for
 
