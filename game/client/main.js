@@ -3231,10 +3231,19 @@
   // The broken bones, now: each body's hinges are remade with its voxels.
   function showBreaks(list) {
     breaks = list;
+    ribsShown();
     for (const [id, m] of mortals) {
       Rig.setBreaks(m.brk, list, id);
       const set = sets.get(id);
       if (set) set.dirty = true;
+    }
+  }
+  // (fix-ups, call 5) each fighter's broken ribs (the torso's breaks, as
+  // shown) slow its wind's return (Wind.setRibs)
+  function ribsShown() {
+    for (const id of [PLAYER, CLONE]) {
+      const w = windOf(id);
+      if (w) Wind.setRibs(w, breaks.filter((b) => b.body === id && b.part === 2 && (b.level | 0) >= 2).length);
     }
   }
   // Body `body`'s caps line `entry`, shown now: the player's also say
@@ -6118,6 +6127,7 @@
     Blood.dropBody(blood, CLONE);
     Respawn.forgetHeld(waiting, CLONE);
     breaks = breaks.filter((b) => b.body !== CLONE);
+    ribsShown();
     Rig.clearBreaks(cloneRec.brk);
     cloneRec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
     cloneRec.downAt = 0;
@@ -6414,6 +6424,7 @@
     carryFor.clear();
     rewear();
     breaks = []; // and every break (its frame follows)
+    ribsShown();
     waiting.breaks = waiting.wholeAt = null;
     Rig.clearBreaks(cloneRec.brk);
     const cs = sets.get(CLONE);
