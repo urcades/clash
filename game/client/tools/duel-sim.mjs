@@ -238,7 +238,10 @@ function liveBlade(L, held, pos, yaw, strength, idle, dt, pitch = 0, now = 0, ou
 }
 // A live contact of `L`'s blade on the body at `pos` facing `yaw` (moved
 // `moved` since the last frame): counted into `out` ({ n, hurt, moving }).
-function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
+// (creatures, slice 1b: `skin`, the body's skin's shear and impact yield:
+// a man's 20 and 15 (arms::MATERIALS), an orc's hide 32 and 22
+// (creature::ORC_HIDE); `out.hurtMan` counts what would have hurt a man's)
+function liveContact(L, blade, pos, yaw, now, dt, out, mover, skin = MAN_SKIN) {
   const tr = L.tr;
   if (!blade) { Live.keep(tr, null, null); return; }
   const rel = Live.relative(tr, L.row, blade, pos, dt);
@@ -250,9 +253,13 @@ function liveContact(L, blade, pos, yaw, now, dt, out, mover) {
   const d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), l = Math.hypot(...d), axis = d.map((x) => x / l);
   const zones = L.row.zones || [], blunt = zones.length && zones[zones.length - 1].contact === "blunt";
   out.n++;
-  if (Live.momentum(L.fig, L.fig.head, rel.v, axis) >= (blunt ? 15 : 20)) out.hurt++;
+  const m = Live.momentum(L.fig, L.fig.head, rel.v, axis);
+  if (m >= (blunt ? skin.impact : skin.shear)) out.hurt++;
+  if (m >= (blunt ? MAN_SKIN.impact : MAN_SKIN.shear)) out.hurtMan = (out.hurtMan || 0) + 1;
   if (mover) out.moving++;
 }
+
+const MAN_SKIN = { shear: 20, impact: 15 }, ORC_HIDE = { shear: 32, impact: 22 };
 
 // A meeting of the two live weapons (the force model, slice 3), as main.js
 // and the server have it: between last frame's blades and this frame's
@@ -658,7 +665,7 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null } = {}) {
   const K = { ...KNOBS, ...knobs };
   // (the arena, slice 3: an ARENA_SCENARIOS entry plays in the arena: its
   // racks by the plan's anchors, both bodies on its heights, the clone's
@@ -1440,7 +1447,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       pPrev = pBlade; cPrev = cBlade;
       const cMoving = Math.hypot(C.pos[0] - cMovedAt[0], C.pos[2] - cMovedAt[2]) > 0.002;
       cMovedAt = C.pos.slice();
-      liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving);
+      liveContact(pLive, pBlade, C.pos, C.yaw, now, dt, live.onClone, cMoving, kind === "orc" ? ORC_HIDE : MAN_SKIN);
       liveContact(cLive, cBlade, P.pos, P.yaw, now, dt, live.onPlayer, false);
     }
     const ran = runs && moved.speed > walkK + 0.05;
@@ -1702,6 +1709,40 @@ export const HAZARD_SCENARIOS = {
   gate: { P: [-7, 0, -14.3], C: [-5, 3.4, -11.6], move: standAt, fresh: true, compare: true,
     say: (rs) => `took the chance ${countOf(rs, (r) => r.hazards.chances.includes("use"))}, pulled the lever ${countOf(rs, (r) => r.hazards.used !== null)} (mean ${sec(meanOf(rs, (r) => r.hazards.used ?? NaN))}), the portcullis caught you ${countOf(rs, (r) => r.hazards.caught !== null)}` },
 };
+// (creatures, slice 1b: DUEL_SIM_KIND=1 runs CREATURE_SCENARIOS, the
+// design's `orc` rows) The clone as an orc: a man's mind and a man's
+// swings, in one of its three builds (creature.rs: muscled, herculean or
+// pudgy; the figures without the draw's spread, its weight at its denser
+// muscle, build::build_weight_g), against the still, strafing and circling
+// players, beside a default man. What is modelled of its hide: the
+// player's live weapon on it hurts only past the hide's yield (shear 32,
+// impact 22; a man's 20, 15). The player's clicked blows are not resolved
+// here: the strike test `a_sword_bites_less_deep_into_an_orc` and
+// `the_strike_judges_an_orc_by_its_own_matter` measure those.
+export const ORC_BUILDS = {
+  muscled: { ...BUILDS.muscled, weight: 81041 },
+  herculean: { ...BUILDS.herculean, weight: 155093 },
+  pudgy: { ...BUILDS.pudgy, weight: 109619 },
+};
+export const CREATURE_SCENARIOS = {
+  man: { kind: null, build: null },
+  "orc muscled": { kind: "orc", build: ORC_BUILDS.muscled },
+  "orc herculean": { kind: "orc", build: ORC_BUILDS.herculean },
+  "orc pudgy": { kind: "orc", build: ORC_BUILDS.pudgy },
+};
+export function creatureTable(seconds = 40, seeds = [1, 2, 3], players = ["still", "across", "circling"]) {
+  const out = ["body           player     blows/min land%  firstLand(s,worst) live on it (n, hurt, would hurt a man)"];
+  for (const [name, c] of Object.entries(CREATURE_SCENARIOS)) for (const sc of players) {
+    const rs = seeds.map((seed) => simulate({ scenario: sc, seed, seconds, build: c.build, kind: c.kind }));
+    const bpm = rs.reduce((x, r) => x + r.blowsPerMin, 0) / rs.length;
+    const land = rs.reduce((x, r) => x + r.landed, 0) / Math.max(1, rs.reduce((x, r) => x + r.landed + r.missed + r.guarded + r.turned, 0));
+    const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
+    const n = rs.reduce((x, r) => x + r.live.onClone.n, 0), hurt = rs.reduce((x, r) => x + r.live.onClone.hurt, 0), man = rs.reduce((x, r) => x + (r.live.onClone.hurtMan || 0), 0);
+    out.push(`${name.padEnd(14)} ${sc.padEnd(9)} ${bpm.toFixed(1).padStart(10)} ${(100 * land).toFixed(0).padStart(5)} ${f2(firsts.length ? Math.max(...firsts) : null).padStart(18)}   ${n}, ${hurt}, ${man}`);
+  }
+  return out.join("\n");
+}
+
 export function hazardTable(seconds = 40, seeds = [1, 2, 3]) {
   const out = ["hazards (slice 5): the clone in the living place, its hazard layer on (and off: clone.hazards 0)"];
   for (const [name, A] of Object.entries(HAZARD_SCENARIOS)) {
@@ -1763,6 +1804,10 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_THROWER === "0" ? { thrower: 0 } : {};
   console.log(throwTable(seconds, seeds, SIM_THROW, knobs, process.argv[5] ? BUILDS[process.argv[5]] : null));
+} else if (import.meta.url === `file://${process.argv[1]}` && process.env.DUEL_SIM_KIND === "1") {
+  // (creatures, slice 1b: the creature rows)
+  const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
+  console.log(creatureTable(seconds, seeds));
 } else if (import.meta.url === `file://${process.argv[1]}` && SIM_BOW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_ARCHER === "0" ? { archer: 0 } : {};
