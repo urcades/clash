@@ -74,7 +74,7 @@ test("an_undead_is_grey_green_dull_and_never_sore", () => {
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 800), 0.3);
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 500000 }, 800), 0.5);
   assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 0), 0, "dry: no more drops");
-  assert.deepEqual(Creature.KINDS.map(([k]) => k), [0, 1, 2]);
+  assert.deepEqual(Creature.KINDS.map(([k]) => k), [0, 1, 2, 3]);
   // a cut skin: skin voxels beside an open muscle voxel (the cut face)
   const set = () => {
     const s = Voxels.create();
@@ -87,4 +87,43 @@ test("an_undead_is_grey_green_dull_and_never_sore", () => {
   const dead = Voxels.exposed(set(), origins, null, undefined, { ...plain, sore: false });
   const near = (r) => rgbAt(r, 2);
   assert.ok(near(sore)[0] - near(sore)[1] > near(dead)[0] - near(dead)[1], `sore ${near(sore)} dead ${near(dead)}`);
+});
+
+// Creatures, slice 3 (design 7.2): the skeleton drawn in old bone, its
+// joints' caps as its bone; its core and its eyes a pale blue-white that
+// glows (Voxels.GLOW: drawn unlit by the voxel shader) while intact; no
+// fluid, so no drops; it never tires, fears or bandages. Other kinds glow
+// nothing.
+test("a_skeleton_is_bone_with_a_glowing_core_and_eyes", () => {
+  const S = Creature.SKELETON, BONE = 3, BRAIN = 5;
+  const p = Creature.palette(S, Voxels.COLORS);
+  assert.deepEqual(p[BRAIN], [150, 220, 255]);
+  assert.deepEqual(p[10], [150, 220, 255]);
+  assert.deepEqual(p[11], [150, 220, 255]);
+  assert.deepEqual(p[SKIN], p[BONE], "its caps are its bone");
+  const r = Creature.row(S);
+  assert.equal(r.a, "a skeleton");
+  assert.ok(!r.fluid && !r.sore && !r.tires && !r.fears && !r.bandages && !r.dark);
+  assert.equal(Creature.oozeOf(S, {}, undefined), 0, "no fluid: no drops");
+  assert.deepEqual(Creature.glow(S), [BRAIN, 10, 11]);
+  for (const k of [Creature.HUMAN, Creature.ORC, Creature.UNDEAD]) assert.equal(Creature.glow(k), null);
+  // a bone, a core voxel and a crushed core voxel
+  const set = () => {
+    const s = Voxels.create();
+    Voxels.put(s, 0, 0, 0, 0, BONE, 0, null, 0);
+    Voxels.put(s, 0, 3, 0, 0, BRAIN, 0, null, 0);
+    Voxels.put(s, 0, 6, 0, 0, BRAIN, 1, null, 0);
+    return s;
+  };
+  const look = { palette: p, glow: Creature.glow(S) };
+  const r2 = Voxels.exposed(set(), null, null, undefined, look);
+  const aoAt = (x) => {
+    for (let i = 0; i < r2.count; i++) if (r2.positions[3 * i] === x && r2.positions[3 * i + 1] === 0 && r2.positions[3 * i + 2] === 0) return r2.ao[i];
+    return null;
+  };
+  assert.equal(aoAt(3), Voxels.GLOW, "the core glows");
+  assert.ok(aoAt(0) > Voxels.GLOW && aoAt(6) > Voxels.GLOW, "bone and a crushed core do not");
+  assert.deepEqual(rgbAt(r2, 3), [150, 220, 255]);
+  const plain = Voxels.exposed(set(), null, null, undefined, { palette: p });
+  assert.deepEqual(Array.from(plain.colors), Array.from(r2.colors), "the glow changes only the light");
 });

@@ -71,7 +71,8 @@ window.Panel = (() => {
   const undeadLine = (body, on) => `undead ${body} ${on ? 1 : 0}`;
   // Creatures, slice 2: the kind pin per body (the undead switch's place):
   // a body made of a kind with a man's voxels (Creature.KINDS: man, orc,
-  // undead), its wounds and blood as they are.
+  // undead), its wounds and blood as they are; (slice 3) to or from the
+  // skeleton, a kind of its own voxels, the body is made anew, whole.
   const kindLine = (body, kind) => `kind ${body} ${kind | 0}`;
   // Blood, slice 2: a body's clotting figure (per mille, 500..2000) and
   // its belt's roll count (0..5); `clone-wrap` is the browser's own (the

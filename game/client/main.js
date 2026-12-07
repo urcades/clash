@@ -933,7 +933,8 @@
   function kindLook(id, look) {
     const kind = kindOf(id), palette = Creature.palette(kind, Voxels.COLORS);
     // (slice 2: and whether the skin by its cuts reddens)
-    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore } : look;
+    // (slice 3: and the slots it draws glowing, the skeleton's core and eyes)
+    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore, glow: Creature.glow(kind) } : look;
   }
   // (creatures 1b) whether this clone's life has been named in the seen log
   // ("You face an orc."): once, when first seen; again after it dies

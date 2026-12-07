@@ -27,6 +27,9 @@ window.Voxels = (() => {
   const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
   const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
   const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
+  // (creatures, slice 3) the ao a glowing voxel is given: never an ao the
+  // floor allows, so the voxel shader knows it (render.js: unlit)
+  const GLOW = 0;
   // Skin near a cut: mixed toward SORE by SORE_MIX[d − 1] at Chebyshev
   // distance d (1..3) from a cut face (a non-skin voxel with an open face).
   const SORE = [115, 26, 26], SORE_MIX = [0.6, 0.4, 0.2];
@@ -198,8 +201,14 @@ window.Voxels = (() => {
   // without them it is drawn in COLORS and SCAR_RGB, exactly as before.
   // (creatures, slice 2) `look.sore` false: no sore red by its cuts (the
   // undead's dead flesh does not redden).
+  // (creatures, slice 3) `look.glow` (a list of tissue indices): an intact
+  // voxel of one glows, its colour as the palette has it, unlit by the
+  // light and the creases (its ao GLOW, below AO_FLOOR's least, so the
+  // voxel shader draws it at its own colour): the skeleton's core and the
+  // lights in its sockets. A crushed one is drawn as any crushed voxel.
   function exposed(set, origins, skin, wear, look) {
     const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
+    const glows = look && Array.isArray(look.glow) && look.glow.length ? look.glow : null;
     const soreOff = !!look && look.sore === false;
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
@@ -253,7 +262,7 @@ window.Voxels = (() => {
         colors[3 * i + c] = k;
         normals[3 * i + c] = Math.round(s.normal[c] * 127);
       }
-      ao[i] = s.ao;
+      ao[i] = glows && !s.cap && v.state !== CRUSHED && glows.includes(v.tissue) ? GLOW : s.ao;
       const dent = v.state === CRUSHED ? dentStep(v.mark) : null;
       if (dent) {
         const len = Math.hypot(dent[0], dent[1], dent[2]);
@@ -498,5 +507,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

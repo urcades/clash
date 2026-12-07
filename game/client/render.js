@@ -201,7 +201,9 @@ ${CUBE_EDGE}void main() {
   float len = length(m);
   vec3 n = len > 1e-4 ? m / len : face;
   float diffuse = 0.5 + 0.5 * dot(n, light);
-  float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
+  // (creatures, slice 3) an ao of 0 (Voxels.GLOW, below its floor) is a
+  // glow: drawn at its own colour, unlit
+  float shade = vAo < 0.05 ? 1.0 : (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
   vec3 c = min(vColor * shade, vec3(1.0));
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
