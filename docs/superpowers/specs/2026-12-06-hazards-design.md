@@ -981,3 +981,154 @@ sword, and sees the clone pull the lever while they are under the gate.
     lift.
   - Traps by the clone: the portcullis lever, the plate and the
     windlass are `use` lines, the same for both bodies.
+
+## What was built: slice 5 (the clone and the sim)
+
+- **Nav weighs danger** (`nav.js`). `find`, `spot`, `route` and `clear`
+  take an optional `danger(x, y, z)`: the m of way that each metre walked
+  at a place costs. It is a cost and not a wall: a hazard is still
+  crossed when the way round costs more. It is worked out once per node
+  per search.
+  - A straight walk is not clear where it steps into more danger than it
+    starts in, so the way is asked for instead.
+  - With no danger, Nav is as before, with one exception. `nodeAt` now
+    passes over a node well above the feet, as it already did for one
+    well below. A body on ice over the cistern, which has no node, used
+    to take the keep's floor 2.75 m above as its place. A body in the
+    hollow used to take the floor over it.
+- **Hazard** (`game/client/hazard.js`, new, in `page.rs` FILES after
+  `nav.js`; 64 files became 65). The clone in the living place, as a
+  layer over the Thrower in `main.js` and in the sim.
+  - **Its costs**, read from the plan:
+    - spikes and ice by their matter (ice over a basin is thin ice);
+    - deep water: swimming, or sinking when it does not float or is out
+      of wind;
+    - wading: 1/wade − 1;
+    - burning blocks (`Fire.burning`, a 1 m grid each frame);
+    - smoke at its head, scaled up to thick;
+    - the ground under the hung things (chandelier, cage) and under a
+      raised or held slide (portcullis, the murder-hole trap's plate);
+    - the paths of moving parts (gears, the lift, other slides).
+  - **Saving itself** (`save`), first match wins:
+    1. Out from under a part that is falling, lowering or turning,
+       straight out of its box.
+    2. Out of deep water. It swims straight to the nearest bank whose
+       whole hull is dry and not on the ice, without crossing the ice;
+       otherwise its way to the nearest shallow place. Sinking, it puts
+       down what it holds (`put 2 <hand> feet`, the player's line).
+    3. Aflame: straight to water deep enough to put it out (`fire.douse_mm`
+       under its whole hull, within `clone.douse_mm`); otherwise off the
+       fire and out of the smoke.
+    4. Out of smoke past `clone.smoke_leave_pm` at its head.
+    5. Off ice over water.
+
+    While saving itself it makes no blow, dash or run (it runs only when
+    the save says so). On any ice it neither runs nor dashes.
+  - **Chances** (`chance`), at most one every `clone.chance_ms`, within
+    `clone.chance_mm` of way, while it fights and you are not near it on
+    its own floor:
+    - **Cut a rope** over you: the chandelier's, the cage's, or the
+      portcullis's pawl rope, with an edged weapon in hand. It goes to a
+      place 0.4 to 1 m from the rope, not under what the rope holds,
+      faces it, and swings a heavy blow at the rope's height. The blow
+      goes through `Bout.give`, the swing and the stone line, as any
+      blow does. It gives up after 3 swings.
+    - **Pull a drop lever** over you (the portcullis lever). It goes in
+      reach and holds E for 0.5 s by `Mech.offer` at its own feet, then
+      sends `use 2 <thing>`, the player's line.
+    - It gives up when the chance closes, when you come near, or when
+      the time runs out.
+  - **Waiting**: when the mind's goal costs more than `clone.refuse_cost`
+    a metre (you standing in fire or on the spikes), it waits at the
+    nearest place within half that, as near your goal as it can.
+- **Knobs** (16; the count went from 355 to 371 in `tuning.rs` and
+  `tests/server.rs`, a planned change). Costs are in m of way per metre:
+  - `clone.hazards` 1000
+  - `clone.spikes_cost` 20000, `clone.ice_cost` 3000,
+    `clone.thin_ice_cost` 10000
+  - `clone.fire_cost` 30000, `clone.smoke_cost` 20000
+  - `clone.sink_cost` 40000, `clone.swim_cost` 6000
+  - `clone.under_cost` 4000, `clone.gear_cost` 30000,
+    `clone.refuse_cost` 10000
+  - `clone.smoke_leave_pm` 200000, `clone.douse_mm` 15000000
+  - `clone.chance` 1000, `clone.chance_mm` 8000000,
+    `clone.chance_ms` 8000000
+- **The sim** (`duel-sim.mjs`). In the arena it now does each frame:
+  - keeps a Fire and a Mech (`Mech.step` for both bodies; a body caught
+    is counted);
+  - reads the water with the clone's floating;
+  - gives its wind the swimming, under-water and smoke drains;
+  - routes with the danger.
+
+  Also:
+  - An edged swing that meets a rope's block cuts it. A hung piece falls
+    by the least gap and comes loose; a slide gets a fall row. A drop
+    lever's `use` drops the portcullis.
+  - Breaks go through `placeChanged`, which calls `Nav.touch`. This closes
+    the arena leftover "Nav.touch is not called by breaks in the sim".
+  - `hazardTable` runs each scenario with the layer on, and off
+    (`clone.hazards 0`) where that compares.
+
+  `node game/client/tools/duel-sim.mjs 40 8` (8 seeds, 40 s):
+
+  | scenario | layer on | layer off (`clone.hazards 0`) |
+  |---|---|---|
+  | cistern | out of the water 8 of 8 at 1.2 s; 0.1 s on the ice | out 8 of 8 at 0.9 s; 1.6 s on the ice |
+  | cistern in plate | puts down its sword 8 of 8, never out; head under 40 s | — |
+  | spikes | 0.1 s on the spikes; met you at 2.6 s | 1.2 s on the spikes; met you at 2.1 s |
+  | gate ice | 1.5 s on the ice | the same |
+  | smoke (you in the burning tower room) | out at 2.4 s, then waits on the ground floor; 0 s by the fire | 40 s in thick smoke, 23 s by the fire |
+  | aflame | put out in the race 8 of 8 at 1.6 s | 0 of 8 |
+  | chandelier | cuts the rope 8 of 8 at 1.4 s; it falls on you 8 of 8 | 0 of 8 |
+  | gate (you under the portcullis) | pulls the lever 8 of 8 at 1.5 s; caught 8 of 8 | 0 of 8 |
+
+  - The cistern in plate stays under because it has no way to climb a
+    2.4 m wall. The gate ice has no dry way: the ice fills the passage.
+- **The rows that moved.** The old room's rows (lines 1–719) are the
+  same line for line. The arena's rows moved:
+
+  | row | meet (s), before → after | other changes |
+  |---|---|---|
+  | walkin | — | blows/min 12.9 → 13.1, land 68 → 72 % |
+  | meet | 8.9 → 8.7 | — |
+  | hollow | 12.1 → 18.6 | — |
+  | hollowlosing | 4.8 → 10.7 | — |
+  | the bow's spot | first reached 10.3 → 9.0 s | — |
+
+  The hollow rows moved because of the `nodeAt` fix. Before, 4 of 8
+  seeds "met" at 1.2 s by standing on the floor over you, since your
+  place was taken as that floor. Now it walks round and down to you. The
+  small moves in the other rows come from the same fix, from its way's
+  costs (it keeps off the keep's spikes and the hung things' ground) and
+  from the mechanisms now stepping in the sim. Turned off
+  (`clone.hazards 0`), the meet row is 8.8 s.
+- **Calls and deviations**:
+  - **No roll.** A body has no lie-down of its own will, so aflame the
+    clone does not roll. It goes for water, or else off the fire.
+  - **Armour stays on.** No line sheds armour. Sinking, it puts down only
+    what it holds, and that does not make it float. In plate in the
+    cistern it drowns. That is the physics of the place, not a bug.
+  - **No trap chance.** The trap is worked only by the plate, so the
+    clone takes no chance with it. The pawl rope is a rope chance, and
+    the portcullis lever is the lever chance.
+  - **No torch or oil-pot chances.** Lighting a torch or arrow at a
+    brazier and throwing an oil pot at you on timber or oil were not
+    built.
+  - Smoke does not blind the clone's senses.
+  - **Its ways out ignore danger in their bound.** The search's cost
+    counts the danger, so the reach of a way out is kept by distance
+    (`most` m) and not by cost.
+  - **Ice zones are wider.** Each is grown 0.3 m. A way off the ice wants
+    0.4 m more, so its slide does not carry it back on.
+  - **Chances are judged on its own floor.** It gives a chance up for
+    "you came" only when you are within reach and on its floor. You,
+    under the chandelier, are near on the map only.
+- **Not done, and not checked**:
+  - Not tried with the real keys. The page loaded on 8099 with no
+    console errors, and `Hazard.decide` ran each frame. The pane was
+    hidden, so the clone's saves and chances were not watched in the
+    browser; the sim and `hazard.test.mjs` are the checks.
+  - The server's answer to the clone's `use 2` and `put 2 … feet` was not
+    watched: the lines are the player's, and the sim models them.
+  - Smoke does not block its sight. Its chances do not count the risk to
+    itself beyond its way's costs.
