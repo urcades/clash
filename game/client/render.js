@@ -300,11 +300,15 @@ out vec3 vWorld;
 out vec3 vCorner;
 void main() {
   vCorner = aCorner;
-  // (creatures, slice 4: shade 4 is oil, near black)
-  const vec3 reds[5] = vec3[5](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07));
+  // (creatures, slice 4: shade 4 is oil, near black) (firearms, slice 2:
+  // Gun's debris: 5 stone chips, 6 timber splinters, 7 earth, 8 a spark)
+  const vec3 reds[9] = vec3[9](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
+    vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
-  vColor = reds[int(clamp(aShade, 0.0, 4.0))] * face;
-  vWorld = aPos + aCorner * uSize;
+  vColor = reds[int(clamp(aShade, 0.0, 8.0))] * face;
+  // (the debris: chips and splinters bigger than a drop, a spark a little)
+  float big = aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
+  vWorld = aPos + aCorner * uSize * big;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
   const DROP_FS = `#version 300 es

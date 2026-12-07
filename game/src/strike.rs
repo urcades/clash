@@ -3039,6 +3039,8 @@ fn apply_as(
                 hollow_pm: crate::tuning::value_in(&r, "gun.hollow_pm")?,
                 head_pm: crate::tuning::value_in(&r, "shot.head_cavity_pm")?,
                 exit_pm: crate::tuning::value_in(&r, "shot.exit_pm")?,
+                fragments: crate::tuning::value_in(&r, "shot.fragments")?,
+                fragment_pm: crate::tuning::value_in(&r, "shot.fragment_pm")?,
             };
             let mass_g = crate::arms::weight_in(&r, &weapon)?;
             let speed = path_speed(&req.path, req.span_ms);
@@ -4241,6 +4243,11 @@ struct CavityKnobs {
     /// Through and out: this per mille of the energy it leaves with blows
     /// the tissue round the exit apart.
     exit_pm: i64,
+    /// (Slice 2) Bone it breaks flies on as at most this many fragments...
+    fragments: i64,
+    /// ...tearing this per mille of what the bone took from it (over
+    /// 1000: the bone's own mass flung on).
+    fragment_pm: i64,
 }
 
 /// The fastest the tip goes over a step of `path` (over `span_ms`), mm/s.
@@ -4306,6 +4313,7 @@ fn round_cavity(
     let fast = k.fast_mm_s as f64 / 1000.0;
     let mut pool_mj = 0.0f64;
     let mut cut: Option<usize> = None;
+    let mut shattered = false;
     let mut crush: Vec<(usize, VoxelKey)> = Vec::new();
     let mut touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).collect();
     let voxel_mm = f64::from(crate::voxels::VOXEL_MM);
@@ -4318,8 +4326,38 @@ fn round_cavity(
         let t = tissue[&key].row.tissue;
         let take = (drag_pm.max(0) * round_density_pm(t)) as f64 / 1e6;
         let after = (v * (1.0 - take.min(1.0))).max(0.0);
-        pool_mj += 0.5 * m * (v * v - after * after) * 1000.0;
+        let lost = 0.5 * m * (v * v - after * after) * 1000.0;
+        pool_mj += lost;
         v = after;
+        // (slice 2, the design's 6.2: the first bone it breaks flies on as
+        // fragments, each tearing round the track a little further on: a
+        // fan of wounds ahead of the break)
+        if t == Tissue::Bone && !shattered && k.fragments > 0 && k.fragment_pm > 0 {
+            shattered = true;
+            let f = k.fragments.min(8) as usize;
+            // (on top of the cavity's own tearing: shards of bone are
+            // missiles of their own, the bone's mass flung on: what the
+            // bone took, × fragment_pm per mille, shared out by turns)
+            let carried = lost * k.fragment_pm.max(0) as f64 / 1000.0;
+            let cost = if key.part == crate::anatomy::HEAD { (k.cavity_mj.max(1) * k.head_pm.max(1) / 1000).max(1) } else { k.cavity_mj.max(1) } as f64;
+            let mut left = (carried / cost).floor() as usize;
+            let mut stuck = 0;
+            while left > 0 && stuck < f {
+                stuck = 0;
+                for j in 0..f {
+                    if left == 0 {
+                        break;
+                    }
+                    let at = bored[(n + 1 + j).min(bored.len() - 1)];
+                    let anchor = outcome.effects[at].0.clone();
+                    if tear(placed_bodies, &anchor, 4, 1, &mut touched, &mut crush, at) == 1 {
+                        left -= 1;
+                    } else {
+                        stuck += 1;
+                    }
+                }
+            }
+        }
         let depth = (n as f64 + 1.0) * voxel_mm;
         let share = if k.neck_mm <= 0 { 1.0 } else { (depth / k.neck_mm as f64).min(1.0) };
         // (realistic guns: the head's voxels tear for less, and further

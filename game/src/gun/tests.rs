@@ -216,6 +216,17 @@ fn round_probe() {
     }
 }
 
+/// Section 6.2 (slice 2): a round through the femur breaks it and the
+/// bone flies on as fragments, tearing the thigh round the track further
+/// on: more torn than the same shot with no fragments.
+#[test]
+fn a_round_through_the_femur_shreds_the_thigh_round_it() {
+    let with = hit(thigh(), FORE, AT_10);
+    let without = hit_on(thigh(), FORE, AT_10, &|db: &Db<Arena>| crate::tuning::set(db, "shot.fragments", 0).unwrap());
+    assert!(with.removed.iter().any(|(_, t)| *t == Tissue::Bone), "the femur is broken");
+    assert!(with.crushed.len() > without.crushed.len() + 4, "fragments: {} torn, without: {}", with.crushed.len(), without.crushed.len());
+}
+
 /// Where `h` crushed, split by depth along `axis` past `entry`: (the first
 /// `mm`, the rest).
 fn crushed_by_depth(h: &Hit, entry: [f64; 3], axis: [f64; 3], mm: f64) -> (usize, usize) {
