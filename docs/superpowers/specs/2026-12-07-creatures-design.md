@@ -1011,3 +1011,104 @@ Slices 2 to 5 go in one go and are played as a whole at the end.
 4. Should the clone's log say "she" and "her" for a woman?
 5. The mix: half human (half of them women), a quarter orcs, and the
    undead, skeleton and automaton about one in twelve each. Right?
+
+## What was built: slice 1a (the woman)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+### The make
+
+- `schema::Profile` gained `kind: u8` and `form: u8` (0, 0: a male human,
+  no row as before). `FORMAT_VERSION` 75, `SCHEMA_VERSION` 23 (bumped in
+  step though no view changed).
+- **(call)** `build::Build` carries `kind` and `form` too, with the profile
+  as their store: `build::of` reads them, `write_make` writes them only
+  when they differ, `shape_key()` is `[kind, form, frame, muscle, fat]`.
+  So `choose`, `set_body` (it keeps the make, only the figures change),
+  `growth`, `bodies::write_body` and the corpse (`respawn::lay_corpse`
+  copies the profile row) all keep the form without new plumbing.
+  `undead` stays its own field for now; it moves into `kind` in a later
+  slice.
+- `creature.rs` (new): `HUMAN`, `draw(r, seed)` and `drawn(r, seed,
+  build)`. The form comes from the spawn's one draw (`seed ^` its own
+  constant), never a second roll. Knobs: `spawn.female_pm` (500000, so
+  500 per mille) and `spawn.pin` (0 the mix, 1000 a man, 2000 a woman:
+  stored in thousandths like every knob). KNOBS 409 → 411. The other
+  kinds' weights are not added yet.
+- The page learns each body's form from a new `kind` frame
+  (`kind\n<body> <kind> <form>\n`, only bodies with a non-0/0 profile).
+
+### The sculpt (`sculpt.rs`, the `FEMALE_*` consts)
+
+The man's literals are untouched (`the_default_build_is_todays_body`
+holds); the woman's numbers sit beside them through `by_form`.
+
+- Chest x 140; girdle 44/36; trapezius 26/22; deltoid 56/54; abdomen x
+  110; neck 56/48; arms × 0.92 (floored at `ARM_LEAST`).
+- **(call)** Hips as fixed adds on the man's grown radii, not new radii:
+  pelvis + [28, 0, 6], glutes 10 further out and + [12, 6, 10], thigh top
+  + 6 (taper to the man's knee). Fat lays on hips, glutes and thighs at
+  `wf` 1.0, the belly at 0.7.
+- **(call)** Breasts moved and enlarged from the guess (at [62, 1282, 92]
+  r [56, 54, 46] they did not show past the pectoral): at [64, 1272, 106],
+  r [60, 62, 56], fat `wf` 0.6, smooth union 24. Their voxels below the
+  skin are Fat (`sculpt::breast`, read in `voxels::tissue_at`).
+- **(call)** Her extra flesh is clipped out of the arm's column (|x| ≥ 190
+  mm, y < 1000 mm): there she is no wider than the man of her build, so
+  her hands hang as clear of her hips as his do.
+- **(call) She is heavier, not lighter:** the default woman is 8693
+  voxels, 77.4 kg; the default man 8614, 76.7 kg. The hips and breasts
+  outweigh the narrower shoulders and arms. Left so; trim the hips if
+  she should weigh less.
+- Tests (`voxels::women`): every woman is whole per part, skin outside,
+  mirrored, no pits; nerve, bone and organs whole; hands clear and thighs
+  apart. **(call)** The hand-clearance and piece-count tests compare her
+  with the man of the same build, not with zero: the herculean and pudgy
+  men already have hip and calf flesh labelled hand or fingers (`part_at`
+  gives |x| ≥ 196 below the armpit to the arm). That quirk is the man's
+  and was not touched.
+
+### Armour fit
+
+- `strap::fits(r, body, item)`, checked in `wearable`: placed on the
+  wearer by `armour::origins()`, **(call)** a cloth or mail voxel may lie
+  only on the wearer's Skin (it is flush, in place of the skin); a plate
+  voxel may lie on nothing of the wearer. A piece with no stored voxels
+  fits. Refused with "the <item> doesn't fit body <n>"; the doll says
+  "It doesn't fit." A man's light-plate cuirass and his cloth are refused
+  on the default woman; her own go back on; his go back on him.
+- Suits made for her (the chooser's, the spawn's, her stand's) are cut
+  from her fills, so plate is shaped to her.
+
+### The chooser and the words
+
+- **(call)** One row at a time, titled "Choose a body: the men" / "the
+  women"; ↑/↓ or W/S switch rows (no new letter keys); the row stays
+  while the page lives. Columns are scaled over all twelve bodies. The
+  `lineup` reply lists six men then six women (13 lines; a woman's line
+  ends `female`).
+- `choose <name> [female]`.
+- TAB's words start "A woman, ..." for a woman only (a man's are as
+  before).
+- The seen and heard logs say she, her, herself for a woman clone
+  (`Readout.seen(ev, form)`, `heard(ev, behind, form)`); **(call)** the
+  report's column is titled "The clone, a woman". This answers open
+  question 4 with yes, for the owner to overrule.
+
+### Not done in 1a
+
+- The orc and the other kinds, their weights and flags; `undead` folded
+  into `kind`.
+- A rig, height or face of her own (side list).
+- The duel simulator does not draw women yet; its rows are the man's.
+- Tests that respawn do not pin `spawn.pin` 1000; they pass with the mix
+  as it is (none asserts on the new opponent's flesh).
+
+### Seams for 1b to 5
+
+- `Profile.kind`, `Build.kind` and `shape_key`'s first slot are ready for
+  the orc; `sculpt::Shape` takes a kind the same way it takes `form`.
+- `creature::draw` is where the kind weights go; `spawn.pin`'s values
+  above 2000 are free for the other kinds.
+- `strap::fits` is the one fit check for orc armour and automaton plates.
+- `Readout.formed` is where an orc's or a thing's pronouns go.
