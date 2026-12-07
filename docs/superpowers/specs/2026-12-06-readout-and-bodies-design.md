@@ -1013,3 +1013,139 @@ Where this differs from the sections above, this wins.
   `how` begin.
 - Slice 5: pieces carry their pose; armour shed from a body would use the
   same rest line.
+
+## What was built: slice 2 (down and up)
+
+Where this differs from the sections above, this wins.
+
+### What was built
+
+- **`down.js`** (new, in `page.rs` FILES, after `ragdoll.js`): the states
+  on the ground, one rule for both bodies. Postures 0..3 by the legs as
+  before; 4 limp, 5 down, 6 rolling, 7 crawling, 8 rising. `Down.step`
+  takes what the body asks (a move, crouch, a dash and its direction) and
+  what it has (`Down.able`: a leg that stands and a hand or both legs to
+  push with to rise, to kneeling on one leg; an arm or a leg to crawl; an
+  arm or a leg on that side to roll), and answers the state, the wind it
+  spends and the ragdoll throw. `Down.allows` is the table of 4.6, kept the
+  same as the server's.
+- **The keys**, with no new letter: C and a dash (double tap) lies down
+  (limp for `down.lie_ms`, then down); down, a dash rolls toward that side
+  (a short ragdoll throw over `roll.ms`, about `roll.mm` along the floor);
+  C and a move key crawls at `crawl.speed_mm_s` in the dragging pose; a
+  move key alone rises over `rise.ms` × (1 + the pain's wear, +
+  `rise.wind_pm` gasping or woozy, at most × `rise.most_pm`). A flinch or
+  a landing while rising puts it back down. Out of wind (none, or
+  gasping) it neither lies down, rolls nor rises; a move key then crawls.
+- **Limp ends down**, not standing: the ragdoll's rest eases into the
+  lying pose the way it lies (`Motion.lay`), and the yaw is the ragdoll's
+  (the player's camera turns with it, not in overhead). A faint, a
+  knock-out or death is limp until it wakes; a bad fall for
+  `down.fall_ms`. The rise blends over its own time (`Motion.posture`'s
+  new span).
+- **The server learns each body's posture** (`down.rs`): the player's
+  page now sends `stance 1 … <posture>` on each change of state (checked,
+  not stored); the clone's stance stores 0..8. Each connection keeps the
+  postures it was told (`Postures`) and refuses by them: a swing from
+  limp, rolling, crawling or rising; any but a light `ground` blow from
+  down; the `ground` blow from the feet; a guard, a reach (the floor, a
+  pull, a light, a stow or draw, a put-down, a roll picked up, an arrow
+  fetched) or a wrap begun from limp, rolling, crawling or rising; the
+  rack, the armour stand, a lever or a door, a don, a throw's wind-up or a
+  nock from anything but 0..3. A guard press from down only raises the
+  guard: no parry from the ground. Each body has its own stance rate (5 a
+  second), so the player's lines do not crowd out the clone's.
+- **The ground blow**: a new variant `ground` for every weapon kind
+  (`Attack.variant` gives it first when the body is down), a fixed short
+  arc of the hand from raised to struck (`GROUND_KEYS`), its force ×
+  `ground.blow_pm` on the server. No swing pin moved.
+- **Fire**: the `heat` line's LYING flag now comes from any state on the
+  ground (4 to 8); a new ROLLING flag (4) makes rolling time count ×
+  `fire.roll_pm` toward `fire.roll_ms`, so with the start values a roll
+  counts one second and three put a body out. The heat line takes flags
+  0..7.
+- **The clone, 1:1**: the same `Down.step` through the same `downFrame`;
+  its mind asks as the player's keys do. It rises whenever it can (unless
+  it is rolling out a fire), crawls when it cannot and wants to go
+  somewhere, crawls at the crawl's pace (`Clone.step`'s `crawl`). It
+  swings, guards, wraps and throws only as the table allows (a heavy
+  asked from down becomes a light one, the ground blow); its gear, its
+  dressing and its takes wait while it is off its feet.
+- **It rolls out of fire**: `hazard.js` save step 3 is now water within
+  `clone.douse_mm`; else, standing in the burning block, off it first;
+  else it lies down and rolls (`roll` on the decision: main asks crouch
+  and a dash, then dashes while down, toward its right or the side that
+  works) until the flames are out.
+- **The duel simulator** has the states as stand-ins (`Down.step` itself,
+  the server's lying and rolling rule for the flames) and a new hazard
+  row, `aflamedry`: aflame with no water within 1 m.
+
+- **Counts that moved by plan**: knobs 386 → 396 (the tuning tests and
+  `tests/server.rs`), page files 66 → 67. The server test
+  `stance_is_stored_checked_and_reset` now takes the player's stance (and
+  checks it refuses a wind-up from down) and refuses posture 9, not 5.
+  No pinned fixture or swing pin was re-recorded.
+- **The simulator** (40 s, 8 seeds): no existing row moved; the new
+  `aflamedry` row: on, rolled out 8 of 8 (mean 2.0 s, 3 rolls); off,
+  aflame the whole 40 s.
+
+### Knobs (10 new; 396 in all)
+
+`down.lie_ms` 900, `rise.ms` 1200, `rise.wind_pm` 1000, `rise.most_pm`
+3000, `rise.wind` 180, `roll.ms` 500, `roll.mm` 700,
+`crawl.speed_mm_s` 250, `ground.blow_pm` 500, `fire.roll_pm` 2000.
+(`down.fall_ms` from slice 1 is now read by `down.js`.)
+
+### Calls made in the build
+
+- The player's posture is the connection's, not stored: a reload starts
+  standing and the page says again. The clone's is stored; one stored
+  limp, rolling, crawling or rising comes back down.
+- The server trusts the posture the page says, as it trusts the pose.
+- Rise wind is its own knob, `rise.wind` (180, a dash's worth); lying down
+  and a roll spend a dash's wind (`Wind.cost("dash")`).
+- Out of wind, or unable to rise, a bare move key crawls if it can.
+- A roll goes toward the side the dash names in the body's own frame by
+  its shoulders as last drawn; it needs an arm or a leg on that side.
+- Lying down is a ragdoll throw toward the dash's side (1.2 m/s and a tip
+  of 2.5 rad/s: fixed guesses in `main.js`, not knobs); a roll is a
+  ragdoll throw across the body's length, a half turn over `roll.ms`.
+- Choosing a body (the chooser's lock) does not go limp; only the caps'
+  lock (dead, out) does.
+- The ground blow's pose is a fixed arc, not aimed by the look, and not
+  seen in the page (the clone was never near enough in the check).
+- No parry from the ground is the server's: a `guard N 2` from a body
+  down is taken as a plain raise.
+- The clone rises whenever it can, not only when its mind wants to go
+  somewhere (a body lying still for no reason looked wrong in the
+  design's terms "it gets up").
+- The clone's gear, dressing and takes wait while it is off its feet:
+  stricter than the server's table, which lets a body that is down reach
+  the floor.
+- In `feet.js` `downed`, the wait over a lying player who has no blow in
+  reach still stands at the clone's striking distance; it does not yet
+  keep out of the player's ground blow. The old comment ("a lying body
+  swings nothing") is reworded.
+
+### Not done in slice 2
+
+- `feet.js` keeping out of a lying player's ground blow, and `cower.js`
+  on a down clone (it cowers as before, by `lying`).
+- The clone does not lie down to duck or play dead (side list, as the
+  design says).
+- The ground blow is not aimed by the look, nor checked by eye.
+- The player's first-person eye while rolling and crawling was not
+  looked at (the page was checked hidden: states and lines only).
+- The duel simulator's player does not swing back from the ground in
+  `downed`.
+
+### Seams left for slices 3 to 5
+
+- Slice 3: a crawling or rolling body (`Down.rolling`, state 7) is where
+  smears are laid; `downFrame` is the one place each frame's state is
+  known for both bodies.
+- Slice 4: `Down.step`'s answer (`was`, `state`) is each change of state
+  for the felt and seen logs; refusals come back as `down::refuses`'s
+  sentences.
+- Slice 5: the TAB doll's mouse actions are reaches and wraps, so they go
+  through the same `Down.allows` and `Postures::gate`.
