@@ -489,6 +489,7 @@ pub fn build(d: &Design) -> Result<Built, String> {
         plate: None,
         parry_ms: template_row.parry_ms,
     };
+    held_by_template(&d.template, &row)?;
     let model = Model {
         weapon: d.name.clone(),
         centre0_mm: VOXEL_MM / 2 - base_grid,
@@ -520,6 +521,101 @@ pub fn build(d: &Design) -> Result<Built, String> {
         attacks: crate::arms::seed_attacks_of(reference),
         throw: crate::arms::THROWS.iter().find(|(w, _)| *w == reference).map(|(_, s)| *s),
     })
+}
+
+/// The shortest grip one hand holds, mm (the seed's shortest is the
+/// dagger's 100).
+pub const ONE_HAND_GRIP_MM: i32 = 80;
+/// The shortest grip two hands hold, mm (the seed's shortest two-handed
+/// grips are the sledgehammer's and the pickaxe's 150).
+pub const TWO_HAND_GRIP_MM: i32 = 140;
+
+/// Slice 3: refused unless the template can hold the design and will swing
+/// it as it says. The game reads how a weapon is swung from its shape (the
+/// force model's family, the page's swing style), so a template whose shape
+/// the game would read as another's is refused, with what to change:
+///
+/// - `spear`: a spear's point (`Weapon::is_spear_point`: it thrusts);
+/// - `dagger`: a short point (`Weapon::is_short_point`: it stabs);
+/// - `hafted`: a blunt first zone and a head beyond it (a pick head too);
+/// - `sword`, `great-sword`: neither of those shapes (a blade);
+///
+/// and the grip long enough for its hands: [`ONE_HAND_GRIP_MM`], or
+/// [`TWO_HAND_GRIP_MM`] for a two-handed template.
+pub fn held_by_template(template: &str, row: &Weapon) -> Result<(), String> {
+    let (grip_mm, length_mm, hands) = (row.grip_mm, row.length_mm, row.hands);
+    let stabs = row.is_short_point();
+    let thrusts = row.is_spear_point();
+    let hafted = !stabs && !thrusts && row.zones.len() > 1 && row.zones[0].contact == Contact::Blunt;
+    let short = crate::schema::SHORT_MM;
+    match template {
+        "spear" if !thrusts => {
+            return Err(format!(
+                "the spear template thrusts: its last zone must be `piercing pointed` (a spearhead; with no spikes, which make a pick), the weapon {short} mm or longer"
+            ));
+        }
+        "dagger" if !stabs => {
+            return Err(format!(
+                "the dagger template stabs: one `pointed` zone, edged or piercing, shorter than {short} mm (this is {length_mm} mm, {} zones)",
+                row.zones.len()
+            ));
+        }
+        "hafted" if !hafted => {
+            return Err("the hafted template swings a head on a haft: a `blunt` first zone (the haft), then the head's zone, and no spearhead".into());
+        }
+        "sword" | "great-sword" if thrusts => {
+            return Err(format!("a {template} does not thrust: its last zone is a spearhead; use the spear template, or make it edged"));
+        }
+        "sword" | "great-sword" if stabs => {
+            return Err(format!("this shape is a dagger's (one pointed zone under {short} mm): use the dagger template, or make it longer"));
+        }
+        "sword" | "great-sword" if hafted => {
+            return Err(format!("a blunt first zone and a head make a hafted weapon: use the hafted template, or make the {template}'s first zone edged"));
+        }
+        _ => {}
+    }
+    let need = if hands >= 2 { TWO_HAND_GRIP_MM } else { ONE_HAND_GRIP_MM };
+    if grip_mm < need {
+        return Err(format!(
+            "the grip is {grip_mm} mm; {} hold{} at least {need} mm ({} grip voxels in a row)",
+            if hands >= 2 { "two hands" } else { "one hand" },
+            if hands >= 2 { "" } else { "s" },
+            (need + VOXEL_MM - 1) / VOXEL_MM
+        ));
+    }
+    Ok(())
+}
+
+/// Slice 3: what about a design that builds may not be what was meant,
+/// said without refusing it.
+pub fn warnings(d: &Design, b: &Built, weight_g: i64, reference_g: i64) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, spec) in d.zones.iter().enumerate() {
+        let mine = || b.model.voxels.iter().filter(|v| usize::from(v.zone) == i);
+        if spec.contact == Contact::Edged && !mine().any(|v| v.purpose == EDGE) {
+            out.push(format!("zone {} is edged but has no `edge` voxels: nothing on it is sharp to wear down (give it edges)", spec.name));
+        }
+        if spec.pointed && !mine().any(|v| v.purpose == POINT) {
+            out.push(format!("zone {} is pointed but has no `point` voxel: its point cannot be lost (mark its tip)", spec.name));
+        }
+        if spec.contact == Contact::Blunt && b.row.zones.get(i).is_some_and(|z| z.to_mm == b.row.length_mm) && b.row.zones.len() > 1 && !mine().any(|v| v.purpose == FACE) {
+            out.push(format!("zone {} is a blunt head with no `face` voxels: mark where it strikes", spec.name));
+        }
+    }
+    if reference_g > 0 {
+        let reference = reference(&b.template).unwrap_or("");
+        if weight_g * 2 > reference_g * 5 {
+            out.push(format!("{:.1} kg is over two and a half times the {reference} it moves like ({:.1} kg): it will be very slow", weight_g as f64 / 1000.0, reference_g as f64 / 1000.0));
+        } else if weight_g * 5 < reference_g * 2 {
+            out.push(format!("{:.1} kg is under two fifths of the {reference} it moves like ({:.1} kg): it will hit lightly", weight_g as f64 / 1000.0, reference_g as f64 / 1000.0));
+        }
+    }
+    match d.template.as_str() {
+        "sword" if b.row.length_mm > 1100 => out.push(format!("{} mm is long for one hand: the great-sword template may suit it", b.row.length_mm)),
+        "great-sword" if b.row.length_mm < 700 => out.push(format!("{} mm is short for two hands: the sword template may suit it", b.row.length_mm)),
+        _ => {}
+    }
+    out
 }
 
 /// Refused unless every voxel is joined to a grip voxel, through voxels
@@ -755,7 +851,8 @@ pub fn seed_one(db: &fold3::schema::Db<crate::schema::Arena>, weapon: &str) -> R
 /// template's, as JSON, or why it cannot be built.
 pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
     use paperdoll::Json;
-    let b = parse(text).and_then(|d| build(&d))?;
+    let design = parse(text)?;
+    let b = build(&design)?;
     let reference = reference(&b.template).unwrap_or("broadsword");
     let db = crate::schema::memory();
     crate::arms::seed(&db).map_err(|e| e.to_string())?;
@@ -810,7 +907,7 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
             .row
             .zones
             .iter()
-            .zip(parse(text).map(|d| d.zones).unwrap_or_default())
+            .zip(design.zones.iter().cloned())
             .map(|(z, spec)| {
                 Json::Obj(vec![
                     ("name".into(), s(&spec.name)),
@@ -823,8 +920,11 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
                 ])
             })
             .collect();
+        let reference_g = crate::arms::seed_row(reference).map_or(0, |r| crate::arms::weight_g(&r, &mat));
+        let warned = warnings(&design, &b, weight, reference_g);
         Ok(Json::Obj(vec![
             ("name".into(), s(&b.name)),
+            ("warnings".into(), Json::Arr(warned.iter().map(|w| s(w)).collect())),
             ("template".into(), s(&b.template)),
             ("borrows".into(), s(reference)),
             ("voxels".into(), int(b.model.voxels.len() as i64)),
@@ -876,12 +976,16 @@ pub fn starting_point(weapon: &str) -> Option<String> {
     } else {
         &|v| behind(v)
     };
-    let template = match (crate::force::family(&row), row.hands) {
-        (Some(crate::force::Family::Thrust), _) => "spear",
-        (Some(crate::force::Family::Hafted), _) => "hafted",
-        (None, _) if row.zones.len() == 1 && row.zones[0].pointed => "dagger",
-        (_, 2) => "great-sword",
-        _ => "sword",
+    let template = if row.is_short_point() {
+        "dagger"
+    } else if row.is_spear_point() {
+        "spear"
+    } else if row.zones.len() > 1 && row.zones[0].contact == crate::schema::Contact::Blunt {
+        "hafted"
+    } else if row.hands >= 2 {
+        "great-sword"
+    } else {
+        "sword"
     };
     let mut out = format!(
         "clash-weapon 1\n# Opened in the lab from the game's {weapon}: its voxels, each at its\n# part's thickness (at most 20 mm). Its weight is now its voxels'.\nname my-{weapon}\nvoxel_mm 20\ntemplate {template}\n"

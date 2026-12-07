@@ -101,39 +101,39 @@ fn refused(body: &str) -> String {
 
 #[test]
 fn a_small_design_builds() {
-    let d = parse(&format!("{HEAD}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).unwrap();
+    let d = parse(&format!("{HEAD}voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).unwrap();
     let b = build(&d).unwrap();
-    assert_eq!((b.row.grip_mm, b.row.length_mm), (20, 20));
+    assert_eq!((b.row.grip_mm, b.row.length_mm), (80, 20));
     assert_eq!(b.row.parts.len(), 2);
 }
 
 #[test]
 fn what_is_refused_says_why() {
     assert!(refused("voxel 0 0 0 steel 3 edge blade\n").contains("grip"));
-    assert!(refused("voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\nvoxel 0 5 0 steel 3 edge blade\n").contains("not joined"));
-    assert!(refused("voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 30 edge blade\n").contains("fill"));
-    assert!(refused("voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 bronze 3 edge blade\n").contains("bronze"));
+    assert!(refused("voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\nvoxel 0 5 0 steel 3 edge blade\n").contains("not joined"));
+    assert!(refused("voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 30 edge blade\n").contains("fill"));
+    assert!(refused("voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 bronze 3 edge blade\n").contains("bronze"));
     assert!(refused("voxel 0 0 0 wood 20 grip -\nvoxel 0 -1 0 steel 3 edge blade\n").contains("not behind"));
-    assert!(refused("voxel 0 -1 0 wood 20 grip -\n").contains("zone blade has no voxels"));
-    assert!(refused("voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 slice blade\n").contains("purpose"));
+    assert!(refused("voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\n").contains("zone blade has no voxels"));
+    assert!(refused("voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 slice blade\n").contains("purpose"));
     let other = HEAD.replace("template sword", "template halberd");
-    assert!(parse(&format!("{other}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).and_then(|d| build(&d)).unwrap_err().contains("template"));
+    assert!(parse(&format!("{other}voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).and_then(|d| build(&d)).unwrap_err().contains("template"));
     let soft = HEAD.replace("material steel 7850", "material steel 7000");
-    assert!(parse(&format!("{soft}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).and_then(|d| build(&d)).unwrap_err().contains("differ"));
+    assert!(parse(&format!("{soft}voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 steel 3 edge blade\n")).and_then(|d| build(&d)).unwrap_err().contains("differ"));
 }
 
 #[test]
 fn zones_follow_one_another_from_the_grip() {
-    let two = HEAD.replace(
+    let two = HEAD.replace("template sword", "template hafted").replace(
         "zone blade edged\n",
         "material iron 7700 320 480 240 420 60 900 0 4000 850\nzone haft blunt\nzone head blunt area 1700\n",
     );
-    let ok = format!("{two}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 wood 20 plain haft\nvoxel 0 1 0 wood 20 plain -\nvoxel 0 2 0 iron 20 face head\nvoxel 1 2 0 iron 20 face head\n");
+    let ok = format!("{two}voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 wood 20 plain haft\nvoxel 0 1 0 wood 20 plain -\nvoxel 0 2 0 iron 20 face head\nvoxel 1 2 0 iron 20 face head\n");
     let b = build(&parse(&ok).unwrap()).unwrap();
     let spans: Vec<(i32, i32, i32)> = b.row.zones.iter().map(|z| (z.from_mm, z.to_mm, z.contact_area)).collect();
     assert_eq!(spans, vec![(0, 40, 1900), (40, 60, 1700)]);
     assert_eq!(crate::force::family(&b.row), Some(crate::force::Family::Hafted));
-    let bad = format!("{two}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 iron 20 face head\nvoxel 0 1 0 wood 20 plain haft\n");
+    let bad = format!("{two}voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 iron 20 face head\nvoxel 0 1 0 wood 20 plain haft\n");
     assert!(build(&parse(&bad).unwrap()).unwrap_err().contains("from the grip outward"));
 }
 
@@ -148,7 +148,7 @@ fn axe(name: &str, head_fill: i32) -> String {
          material wood 700 60 95 30 85 300 0 0 1000 850\n\
          material iron 7700 320 480 240 420 60 900 0 4000 850\n\
          zone haft blunt\nzone head edged\n\
-         voxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\n\
+         voxel 0 -4 0 wood 20 grip -\nvoxel 0 -3 0 wood 20 grip -\nvoxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\n\
          voxel 0 0 0 wood 20 plain haft\nvoxel 0 1 0 wood 20 plain haft\n\
          voxel 0 2 0 wood 20 plain head\nvoxel 1 2 0 iron {head_fill} plain head\nvoxel 2 2 0 iron 4 edge head\n"
     )
@@ -184,7 +184,7 @@ fn a_saved_design_is_given_and_a_later_save_remakes_its_items() {
     remember(&axe(name, 20).replace("voxel 2 2 0 iron 4 edge head\n", "voxel 2 2 0 iron 4 edge head\nvoxel 2 3 0 iron 4 edge head\n"), None).unwrap();
     seed_one(&db, name).unwrap();
     let n = db.read(|r| crate::items::voxels_of(r, held)).unwrap().len();
-    assert_eq!(n, 8, "remade as the design now is");
+    assert_eq!(n, 10, "remade as the design now is");
     crate::items::each_item_whole(&db);
     // the game's own names are not a design's
     assert!(check(&axe("broadsword", 12)).unwrap_err().contains("taken"));
@@ -218,4 +218,88 @@ fn every_weapon_the_lab_lists_opens_and_reads() {
     assert_eq!(unjoined, ["epee", "morning-star", "rapier"]);
     assert!(starting_point("lab-falchion").unwrap().contains("name lab-falchion"));
     assert!(starting_point("round-shield").is_none());
+}
+
+
+// ---------------------------------------------------------------------
+// Slice 3
+
+fn built(template: &str, zones: &str, body: &str) -> Result<Built, String> {
+    let text = format!(
+        "clash-weapon 1\nname t\nvoxel_mm 20\ntemplate {template}\nmaterial steel 7850 400 600 300 500 50 1000 0 4000 850\nmaterial wood 700 60 95 30 85 300 0 0 1000 850\n{zones}{body}"
+    );
+    parse(&text).and_then(|d| build(&d))
+}
+
+/// A grip of `n` voxels, then `rows` rows of one zone's voxels.
+fn shaft(n: i16, rows: i16, zone: &str, purpose: &str) -> String {
+    let mut out = String::new();
+    for y in -n..0 {
+        out += &format!("voxel 0 {y} 0 wood 20 grip -\n");
+    }
+    for y in 0..rows {
+        out += &format!("voxel 0 {y} 0 steel 3 {purpose} {zone}\n");
+    }
+    out
+}
+
+#[test]
+fn each_template_refuses_a_shape_the_game_would_swing_as_another() {
+    let blade = "zone b edged\n";
+    let spearhead = "zone b piercing pointed\n";
+    let stab = "zone b edged pointed\n";
+    // a spear needs a spearhead
+    assert!(built("spear", blade, &shaft(8, 30, "b", "edge")).unwrap_err().contains("spearhead"));
+    assert!(built("spear", spearhead, &shaft(8, 30, "b", "point")).is_ok());
+    // a dagger is short, edged and pointed
+    assert!(built("dagger", blade, &shaft(5, 10, "b", "edge")).unwrap_err().contains("stabs"));
+    assert!(built("dagger", stab, &shaft(5, 25, "b", "edge")).unwrap_err().contains("stabs"));
+    assert!(built("dagger", stab, &shaft(5, 10, "b", "edge")).is_ok());
+    // a sword is neither, and says which template it is
+    assert!(built("sword", spearhead, &shaft(5, 30, "b", "point")).unwrap_err().contains("spear template"));
+    assert!(built("sword", stab, &shaft(5, 10, "b", "edge")).unwrap_err().contains("dagger template"));
+    // a hafted weapon is a haft and a head
+    assert!(built("hafted", blade, &shaft(5, 30, "b", "edge")).unwrap_err().contains("haft"));
+    let mut axe = shaft(5, 20, "h", "plain");
+    axe += "voxel 0 20 0 steel 20 face k\nvoxel 1 20 0 steel 20 face k\n";
+    assert!(built("hafted", "zone h blunt\nzone k blunt\n", &axe).is_ok());
+    assert!(built("sword", "zone h blunt\nzone k blunt\n", &axe).unwrap_err().contains("hafted template"));
+}
+
+#[test]
+fn the_grip_must_hold_the_templates_hands() {
+    let blade = "zone b edged\n";
+    assert!(built("sword", blade, &shaft(3, 30, "b", "edge")).unwrap_err().contains("at least 80 mm"));
+    assert!(built("sword", blade, &shaft(4, 30, "b", "edge")).is_ok());
+    assert!(built("great-sword", blade, &shaft(6, 50, "b", "edge")).unwrap_err().contains("two hands hold at least 140 mm"));
+    assert!(built("great-sword", blade, &shaft(7, 50, "b", "edge")).is_ok());
+    // every game weapon that is not a shield holds by its own template's rule
+    for w in ["broadsword", "zweihander", "mace", "sledgehammer", "spear", "dagger", "katana", "axe"] {
+        let text = starting_point(w).unwrap();
+        build(&parse(&text).unwrap()).unwrap_or_else(|e| panic!("{w}: {e}"));
+    }
+}
+
+#[test]
+fn a_readout_warns_of_what_may_not_be_meant() {
+    let warned = |template: &str, zones: &str, body: &str| -> String {
+        let text = format!(
+            "clash-weapon 1\nname t-warn\nvoxel_mm 20\ntemplate {template}\nmaterial steel 7850 400 600 300 500 50 1000 0 4000 850\nmaterial wood 700 60 95 30 85 300 0 0 1000 850\n{zones}{body}"
+        );
+        readout(&text).unwrap().to_string()
+    };
+    // an edged zone with no edge voxels
+    let j = warned("sword", "zone b edged\n", &shaft(5, 40, "b", "plain"));
+    assert!(j.contains("has no `edge` voxels"), "{j}");
+    // the same, edged, and light beside the broadsword
+    let j = warned("sword", "zone b edged\n", &shaft(5, 40, "b", "edge"));
+    assert!(!j.contains("has no `edge` voxels"), "{j}");
+    assert!(j.contains("under two fifths of the broadsword"), "{j}");
+    // too long for one hand
+    let j = warned("sword", "zone b edged\n", &shaft(5, 60, "b", "edge"));
+    assert!(j.contains("long for one hand"), "{j}");
+    // the falchion as shipped has nothing to warn of
+    let text = FILES[0].1;
+    let j = readout(text).unwrap().to_string();
+    assert!(j.contains("\"warnings\":[]"), "{j}");
 }

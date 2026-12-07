@@ -352,6 +352,7 @@
       `grip ${r.grip_mm} mm, reach ${r.length_mm} mm, ${r.hands === 2 ? "two hands" : "one hand"}, template ${r.template} (borrows the ${r.borrows}'s handling), driven as ${r.driven}`,
     ];
     for (const z of r.zones) lines.push(`zone ${z.name}: ${z.contact}${z.pointed ? ", pointed" : ""}, ${z.from_mm}..${z.to_mm} mm, half thickness ${z.half_thickness_mm} mm, area ${z.area}`);
+    for (const w of r.warnings || []) lines.push(`warning: ${w}`);
     for (const b of r.blows) {
       const f = (a) => (a ? `force ${a.force}, ${a.windup_ms}/${a.active_ms}/${a.recover_ms} ms` : "none");
       lines.push(`${b.attack}: ${f(b.design)}  (the ${r.borrows}: ${f(b.template)})`);

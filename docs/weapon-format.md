@@ -102,9 +102,18 @@ then scales each blow's force and timing by the design's own matter.
 | `spear` | spear |
 | `dagger` | dagger |
 
-How a blow is driven (cut, hafted head, thrust) follows from the zones, as
-for every weapon: a pointed piercing last zone thrusts; a blunt first zone
-followed by others is a head on a haft; anything else is a blade.
+How a weapon is swung follows from its zones, as for every weapon of this
+game, and each template takes only its own shape:
+
+- `dagger`: one pointed zone, edged or piercing, the weapon under 400 mm (it
+  stabs);
+- `spear`: a pointed, piercing last zone with no spikes (spikes make a pick
+  head), not a dagger's shape (it thrusts);
+- `hafted`: a blunt first zone (the haft) and a head beyond it;
+- `sword`, `great-sword`: none of those (a blade).
+
+The grip must be at least 80 mm long for a one-handed template and 140 mm
+for a two-handed one (`great-sword`, `spear`).
 
 ## An example
 

@@ -156,6 +156,20 @@ Damage then needs no shares: a lost voxel takes its own mass and its own
 - The template is checked against the shape and warns, without refusing,
   when they disagree (a "dagger" 900 mm long; a "spear" with no point).
 
+- (As built in slice 3:) the game decides how any weapon is swung from its
+  shape (the force model's family, the page's swing style: a short point
+  stabs, a spear's point thrusts, a blunt first zone and a head is a hafted
+  weapon, else a blade). So the template does not override the shape: each
+  template refuses a shape the game would swing as another one, and says
+  which template it is or what to change. The hands go where the game puts
+  them for every weapon, by the grip's length, which must be at least
+  80 mm for one hand and 140 mm for two (the seed's shortest are the
+  dagger's 100 and the sledgehammer's 150). The readout warns, without
+  refusing, of an edged zone with no edge voxels, a pointed zone with no
+  point voxel, a hafted head with no face voxels, a weight under two fifths
+  or over two and a half times the template weapon's, and a length odd for
+  the hands.
+
 ## 7. The lab page
 
 - `/lab` on the game server, plain JS on the voxel renderer, no build step.
