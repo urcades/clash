@@ -553,3 +553,13 @@ On `fixups`, 2026-12-07.
   word to merge.
 - Item 1 stays out by the owner's word. Whatever turns up in play goes to
   the backlog's side list.
+
+## The owner's later calls
+
+- **Item 11 (A, 2026-12-07):** at 1.35 to 1.6 m two thirds of cuts meet the
+  clone's carried sword, but nearly all would have missed the body and the
+  rest carve as deep. Accepted: a near-miss that rings off its carried sword
+  is fair. No change.
+- **`Clone.SPEEDS[0]`** (the passive clone's backing away, and the fallback
+  walk) stays 1.6 m/s until the owner says whether to re-record
+  `step_without_a_goal_is_todays` at 2.8.
