@@ -1,0 +1,160 @@
+// Firearms (ranged, part 3, slice 1: the pistol and the round in a body;
+// the design is docs/superpowers/specs/2026-12-07-ranged-part-3-design.md,
+// section 6). Pure functions of their arguments; main.js keeps the state.
+//
+// - The things: a gun is a weapon row with a `guns` row in the arms frame
+//   (its round, muzzle speed mm/s, magazine, spares, cycle ms and kick
+//   mrad: game/src/gun.rs GUNS). Its rounds are real items (ids from
+//   FIRST), in the gun's slots as a quiver's arrows: the `floor` frame's
+//   `arrows` block names each `quiver` with the gun as its bow; slots under
+//   `mag` are loaded, the rest its spares.
+// - Firing: a press of the gun hand's button fires the first loaded round
+//   (`fire 1 <round> <from> <dir> <velocity>`), at the gun's cycle at most.
+//   The round flies as an arrow does (Bow.fly), its own mass and drag, and
+//   meets bodies and the room by the bow's tests.
+// - Recoil (the gun sets the kick, the body the control): each shot throws
+//   the look up by kick_mrad × the default body's muscle over the body's,
+//   more with one hand than two, and a little aside; it settles back over
+//   SETTLE_MS × the same share (recoil, kickAt).
+// - Reload: E held with the gun in hand and room in the magazine and spare
+//   rounds, gun.reload_ms (`reload 1 0`, `reload 1 1`, `reload 1 2` to
+//   stop); the ring shows it.
+// - The pose: the gun arm straight out along the look at the eye line, the
+//   hand laid along the look so the gun points where the eye does (pose).
+window.Gun = (() => {
+  const FIRST = 1 << 23;
+  // the speed the drag knob is stated for: an arrow's REF_KG; a round's
+  // drag is its own mass's by the same rule, × ROUND_DRAG (a small,
+  // dense, pointed slug keeps its speed better for its mass than a
+  // fletched shaft)
+  const ROUND_DRAG = 0.25;
+  // the look's kick: how far aside, as a share of up; how long it settles
+  // (ms, for the default body with one hand); two hands × TWO_HANDS
+  const ASIDE = 0.25, SETTLE_MS = 260, TWO_HANDS = 0.55;
+  // the gun arm reaches this share of its length; the muzzle sits this far
+  // under the eye line (m), the palm this far ahead of the eye at most
+  const REACH_SHARE = 0.92, BELOW_EYE = 0.07;
+  // the tracer: its length (m), how long it fades once the round stops (ms)
+  const TRACER_M = 3, TRACER_MS = 80;
+  const TRACER_RGB = [255, 232, 170];
+  // the muzzle flash, ms
+  const FLASH_MS = 45;
+
+  const num = (v, or) => (Number.isFinite(Number(v)) ? Number(v) : or);
+  function knobs(values) {
+    const v = values || {};
+    return { reloadMs: num(v["gun.reload_ms"], 2000000) / 1000 };
+  }
+  // The gun row of weapon `weapon` (arms.guns), or null.
+  const rowOf = (arms, weapon) => (arms && arms.guns && arms.guns[weapon]) || null;
+  // The gun body `body` holds (Net's holds: "body:hand" → { item, weapon };
+  // the right hand first): { item, weapon, hand (0 left, 1 right), row },
+  // or null.
+  function held(holds, arms, body) {
+    for (const hand of [1, 0]) {
+      const h = holds && holds.get(`${body}:${hand}`);
+      const row = h && rowOf(arms, h.weapon);
+      if (row) return { item: h.item, weapon: h.weapon, hand, row };
+    }
+    return null;
+  }
+  // The rounds in gun `gun` (the arrows map): { loaded, spare }, each
+  // [{ round, slot }] by slot, for magazine `mag`.
+  function rounds(arrows, gun, mag) {
+    const loaded = [], spare = [];
+    for (const [round, a] of arrows || []) {
+      if (!a || a.kind !== "quiver" || a.bow !== gun) continue;
+      (a.slot < mag ? loaded : spare).push({ round, slot: a.slot });
+    }
+    loaded.sort((a, b) => a.slot - b.slot);
+    spare.sort((a, b) => a.slot - b.slot);
+    return { loaded, spare };
+  }
+  // Whether a reload can start: room in the magazine and a spare round.
+  const canReload = (r, mag) => r.loaded.length < mag && r.spare.length > 0;
+  // A round's mass (kg), its row's weight (Bow.massKg's way).
+  function roundKg(arms, round) {
+    const w = arms && arms.weapons && arms.weapons[round], g = w && Number(w.weight_g);
+    return g > 0 ? g / 1000 : 0.008;
+  }
+  // A round's drag a metre (Bow.fly's `c`) by the bow's knobs `bk`.
+  const dragPerM = (bk, kg) => window.Bow.dragPerM(bk, kg) * ROUND_DRAG;
+  // The velocity a round leaves at (m/s): the gun's speed along `dir`, plus
+  // the shooter's own (held to a run, the server's RUN_MOST).
+  function leaving(dir, speedMs, body) {
+    const v = body || [0, 0, 0], l = Math.hypot(v[0], v[1], v[2]), most = 8;
+    const k = l > most ? most / l : 1;
+    return [0, 1, 2].map((i) => dir[i] * speedMs + v[i] * k);
+  }
+
+  // ---- recoil ----
+  // { up, aside (rad, the look's offset now), at (ms of the last shot) }
+  const recoilNew = () => ({ up: 0, aside: 0, at: -Infinity, side: 1 });
+  // How long a body of `musclePm` settles with `hands` on the gun (ms).
+  const settleMs = (musclePm, hands) => SETTLE_MS * (1000 / Math.max(100, musclePm)) * (hands >= 2 ? TWO_HANDS : 1);
+  // A shot at `now`: the look is thrown up by the row's kick (× 1000 ÷
+  // muscle, × TWO_HANDS with two), and aside, alternating. Returns the
+  // change to the look (rad: { up, aside }) to add to the pitch and yaw.
+  function shot(st, row, musclePm, hands, now) {
+    const k = ((Number(row.kick_mrad) || 0) / 1000) * (1000 / Math.max(100, musclePm)) * (hands >= 2 ? TWO_HANDS : 1);
+    st.side = -st.side;
+    const d = { up: k, aside: k * ASIDE * st.side };
+    st.up += d.up;
+    st.aside += d.aside;
+    st.at = now;
+    return d;
+  }
+  // The look settles back toward where it was aimed: this frame's change
+  // (rad: { up, aside }, to add), `dt` ms on, for `musclePm` and `hands`.
+  function settle(st, musclePm, hands, dt) {
+    const T = settleMs(musclePm, hands), f = Math.min(1, Math.max(0, dt) / Math.max(1, T / 3));
+    const d = { up: -st.up * f, aside: -st.aside * f };
+    st.up += d.up;
+    st.aside += d.aside;
+    return d;
+  }
+  // How far into the kick the gun hand is (0..1, 1 at the shot), for the
+  // pose: a fast rise, a slower fall over the settle.
+  function kickAt(st, now, musclePm, hands) {
+    const u = (now - st.at) / settleMs(musclePm, hands);
+    if (!(u >= 0) || u >= 1) return 0;
+    return u < 0.12 ? u / 0.12 : 1 - (u - 0.12) / 0.88;
+  }
+
+  // ---- the pose ----
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+  // The gun pose on angle set `angles` (rig `rig`), in place, `w` (0..1)
+  // of the way from the pose it had: the gun arm (`side`, "right" or
+  // "left") straight along the look `d` (unit, the body's frame) at the
+  // eye line, the hand laid along it, lifted and drawn back by the kick
+  // `kick` (0..1). Returns { palm, miss } (the body's frame) or null.
+  function pose(rig, angles, d, side, kick, w = 1) {
+    const B = window.Bow, A = B.armsOf(rig);
+    if (!A || !window.Ik || !window.Rig) return null;
+    const ids = side === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand"] : ["upper-right-arm", "lower-right-arm", "right-hand"];
+    if (!ids.every((id) => angles[id])) return null;
+    const was = {};
+    for (const id of ids) was[id] = Array.from(angles[id]);
+    const m = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
+    const o = 16 * A.head, H = [m[o + 12], m[o + 13], m[o + 14]];
+    const eye = add(H, [0, -BELOW_EYE, 0]);
+    const L = A[side], S = [m[16 * L.arm + 12], m[16 * L.arm + 13], m[16 * L.arm + 14]];
+    const ln = B.line(eye, d, S, REACH_SHARE * L.l, 0);
+    const up = ln.up;
+    // (the kick: up and back, the hand turned up with it)
+    const T = add(add(ln.grip, up, 0.05 * kick), d, -0.06 * kick);
+    const along = add(d, up, 0.6 * kick);
+    const al = Math.hypot(...along);
+    const Rp = [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[16 * L.parent + i]);
+    const miss = B.armOnto(rig, A, side, angles, Rp, S, T, along.map((x) => x / al));
+    if (w < 1) for (const id of ids) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
+    return { palm: T, miss };
+  }
+
+  return {
+    FIRST, ROUND_DRAG, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
+    knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
+    recoilNew, settleMs, shot, settle, kickAt, pose,
+  };
+})();

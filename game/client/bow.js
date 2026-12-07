@@ -173,9 +173,10 @@ window.Bow = (() => {
   }
   // The arrow as a blade (Bout.firstTouch's): its tail and tip (m) for a
   // tip at `p` flying along `v`.
-  function blade(p, v) {
+  // (firearms, slice 1: a round's own short `len`)
+  function blade(p, v, len = LENGTH_M) {
     const l = Math.hypot(v[0], v[1], v[2]) || 1;
-    return { base: [p[0] - (v[0] / l) * LENGTH_M, p[1] - (v[1] / l) * LENGTH_M, p[2] - (v[2] / l) * LENGTH_M], tip: p.slice(), thrust: true };
+    return { base: [p[0] - (v[0] / l) * len, p[1] - (v[1] / l) * len, p[2] - (v[2] / l) * len], tip: p.slice(), thrust: true };
   }
   // Its velocity as it leaves: the look `dir` (unit) at the bow's speed
   // × the share, plus the archer's own `body` velocity (m/s), held to

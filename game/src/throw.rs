@@ -380,7 +380,7 @@ pub fn land(db: &Db<Arena>, item: ItemId, at: [i32; 7], stuck: bool, now_ms: u64
     let arrow = db
         .read(|r| r.items.get(&item))
         .map_err(|e| e.to_string())?
-        .is_none_or(|row| row.weapon == crate::shot::ARROW);
+        .is_none_or(|row| row.weapon == crate::shot::ARROW || crate::gun::is_round(&row.weapon));
     if arrow {
         return crate::shot::land(db, item, at);
     }

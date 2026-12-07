@@ -436,6 +436,25 @@ window.Blood = (() => {
     state.shade[i] = Math.floor(rnd() * SHADES);
   }
 
+  // (firearms, slice 1) An exit wound's spray: `n` drops thrown from world
+  // point p along unit `d` at about `speed` m/s, spread in a cone of
+  // `spread` (the sideways share of the speed); at most `cap` drops in the
+  // air. Drawn and landed as any other drop.
+  function spray(state, p, d, n, speed, spread, cap) {
+    if (!(cap > 0) || !(n > 0)) return;
+    const rnd = state.random;
+    for (let c = 0; c < n; c++) {
+      const i = slot(state, Math.floor(cap)), j = 3 * i, s = speed * (0.4 + 0.6 * rnd());
+      for (let k = 0; k < 3; k++) {
+        state.pos[j + k] = p[k];
+        state.vel[j + k] = d[k] * s + (rnd() - 0.5) * 2 * spread * s;
+      }
+      state.age[i] = 0;
+      state.from[i] = -1;
+      state.shade[i] = Math.floor(rnd() * SHADES);
+    }
+  }
+
   // Bodies as drops meet them, for one frame: `bodies` are { id, centre,
   // radius (their bounding sphere), world (voxel centres placed this
   // frame, flat), count, voxels (the voxel { part, x, y, z } at each
@@ -579,6 +598,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip,
+    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip, spray,
   };
 })();

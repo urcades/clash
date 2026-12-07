@@ -50,6 +50,7 @@ pub mod tuning;
 pub mod voxels;
 pub mod water;
 pub mod fire;
+pub mod gun;
 pub mod wear;
 pub mod wield;
 pub mod wire;

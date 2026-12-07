@@ -67,9 +67,14 @@ window.Rack = (() => {
   const FIRE_RISE = 1.6; // (m) the most a fire place may be over or under a body's middle, reached
   // (weapons, batch 2) the third row's places, after the fire places
   const THIRD = 5, THIRD_FIRST = FIRE_FIRST + FIRE_ANCHORS.length;
-  const COUNT = THIRD_FIRST + 2 * THIRD;
   const isFire = (place) => place >= FIRE_FIRST && place < THIRD_FIRST;
-  const isThird = (place) => place >= THIRD_FIRST && place < COUNT;
+  const isThird = (place) => place >= THIRD_FIRST && place < THIRD_FIRST + 2 * THIRD;
+  // (firearms, slice 1) the guns' places after the third row's (the
+  // server's gun::PLACES): the player's pistol at GUN_FIRST on its rack,
+  // the clone's at GUN_FIRST + 1 on its; drawn as GUN_BODY + 0, 1 (192, 193: past the third row's bars)
+  const GUN_FIRST = THIRD_FIRST + 2 * THIRD, GUN_ITEM = 1 << 23, GUN_BODY = 192, GUN_X = 6.5;
+  const isGun = (place) => place === GUN_FIRST || place === GUN_FIRST + 1;
+  const COUNT = GUN_FIRST + 2;
   let anchors = null; // the place's anchors (mm), for the fire places
   const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
   // (m) the third row's height, its places' spacing and its middle's x on
@@ -98,7 +103,7 @@ window.Rack = (() => {
   // places' 170..179)
   const BAR5 = 190, BAR6 = 191, THIRD_BODY = 180;
   // The body a rack place's weapon is drawn as.
-  const bodyOf = (place) => (place < ROW ? FIRST + place : isThird(place) ? THIRD_BODY + place - THIRD_FIRST : place >= FIRE_FIRST ? FIRE_BODY + place - FIRE_FIRST : FIRST2 + place - ROW);
+  const bodyOf = (place) => (place < ROW ? FIRST + place : isGun(place) ? GUN_BODY + place - GUN_FIRST : isThird(place) ? THIRD_BODY + place - THIRD_FIRST : place >= FIRE_FIRST ? FIRE_BODY + place - FIRE_FIRST : FIRST2 + place - ROW);
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
   const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
@@ -127,7 +132,10 @@ window.Rack = (() => {
         return i < THIRD
           ? { place: THIRD_FIRST + i, pos: [x, HEIGHT3, WALL_Z + OUT], yaw: Math.PI }
           : { place: THIRD_FIRST + i, pos: [-x, HEIGHT3, -WALL_Z - OUT], yaw: 0 };
-      })];
+      }),
+      // (firearms, slice 1: each gun on its rack's wall at the first row's
+      // height, past the third row's end)
+      { place: GUN_FIRST, pos: [-GUN_X, HEIGHT, WALL_Z + OUT], yaw: Math.PI }, { place: GUN_FIRST + 1, pos: [GUN_X, HEIGHT, -WALL_Z - OUT], yaw: 0 }];
   };
   const PLACES = layout();
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
@@ -135,7 +143,7 @@ window.Rack = (() => {
   // rack's wall (z), and the way into the room from it (+1 or −1).
   // (the bow, slice 4: the bows' places, 36 the player's and 37 the clone's)
   // (weapons, batch 2: the third row's, the clone's from THIRD_FIRST + THIRD)
-  const rackOf = (place) => (isThird(place) ? (place - THIRD_FIRST >= THIRD ? 1 : 0) : place >= FIRE_FIRST ? 0 : place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
+  const rackOf = (place) => (isGun(place) ? place - GUN_FIRST : isThird(place) ? (place - THIRD_FIRST >= THIRD ? 1 : 0) : place >= FIRE_FIRST ? 0 : place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].
@@ -173,7 +181,9 @@ window.Rack = (() => {
     [2 * ROW, { item: BOW_FIRST, weapon: "bow" }], [2 * ROW + 1, { item: BOW_FIRST + 1, weapon: "bow" }],
     // (hazards, slice 3: the torches and the pots)
     ...FIRE_ANCHORS.map((name, i) => [FIRE_FIRST + i, { item: FIRE_ITEM + i, weapon: name.startsWith("torch") ? "torch" : "oil-pot" }]),
-    ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + q, { item: 38 + q, weapon }]), ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + THIRD + q, { item: 43 + q, weapon }])]);
+    ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + q, { item: 38 + q, weapon }]), ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + THIRD + q, { item: 43 + q, weapon }]),
+    // (firearms, slice 1: the pistols, ids from game/src/gun.rs FIRST)
+    [GUN_FIRST, { item: GUN_ITEM, weapon: "pistol" }], [GUN_FIRST + 1, { item: GUN_ITEM + 1, weapon: "pistol" }]]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -557,6 +567,6 @@ window.Rack = (() => {
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
     ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND, FIRE_FIRST, FIRE_ANCHORS, isFire,
-    THIRD, THIRD_FIRST, THIRD_ROW, BAR5, BAR6, THIRD_BODY, isThird,
+    THIRD, THIRD_FIRST, THIRD_ROW, BAR5, BAR6, THIRD_BODY, isThird, GUN_FIRST, isGun,
   };
 })();
