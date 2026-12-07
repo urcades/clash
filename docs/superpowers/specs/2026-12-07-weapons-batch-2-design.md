@@ -1,8 +1,9 @@
 # Weapon variety, batch 2: the rest of the melee weapons
 
 **Status:** drafted 2026-12-07; the flail set aside as its own project by
-the owner the same day; built on branch `claude/project-thread-taj9fe`,
-awaiting the owner's play (see section 9).
+the owner the same day; built (see section 9), the looks approved and
+merged to `main` on the owner's word ("These look good, I think they're
+ready to merge"), 2026-12-07; not yet played.
 
 Project 2 (weapon variety), after the first batch of nine (built
 2026-11-18). The backlog's remaining melee list: the épée, the ice pick,
