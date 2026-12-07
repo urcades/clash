@@ -383,3 +383,99 @@ fn the_bench_refuses_what_it_cannot_test() {
     assert!(bench(f, "body", "heavy", "chest", "", 9000).unwrap_err().contains("strength"));
     assert!(bench("clash-weapon 1\nname x\n", "body", "heavy", "chest", "", 1000).is_err());
 }
+
+/// Slice 5 survey: each old weapon's parts, their grams, their voxels, and
+/// the fill each needs to keep its weight
+/// (`cargo test -p duel --release port_survey -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn port_survey() {
+    let mut names: Vec<&str> = arms::weapon_ids();
+    names.sort();
+    names.dedup();
+    for w in names {
+        let row = arms::seed_row(w).unwrap();
+        let Some(model) = items::model(w) else { println!("{w}: no model"); continue };
+        if model.voxels.is_empty() { println!("{w}: no voxels"); continue }
+        let mut line = format!("{w} (plate {}):", row.plate.is_some());
+        for (i, p) in row.parts.iter().enumerate() {
+            let n = model.voxels.iter().filter(|v| v.part == Some(i as u8)).count();
+            let m = arms::seed_item_material(&p.material).unwrap();
+            let g = arms::part_g(p, m.density);
+            let fill = if n == 0 { f64::NAN } else { g as f64 * 1e6 / (400.0 * n as f64 * f64::from(m.density)) };
+            line += &format!(" [{} {} {}g n{} fill {:.1}]", p.name, p.material, g, n, fill);
+        }
+        let none = model.voxels.iter().filter(|v| v.part.is_none()).count();
+        println!("{line} unparted {none}");
+    }
+}
+
+/// Slice 5: each old weapon beside its port, every figure the force model
+/// reads and every attack's effective row, the references ported too
+/// (`cargo test -p duel --release port_compare -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn port_compare() {
+    let db = schema::memory();
+    arms::seed(&db).unwrap();
+    let names: Vec<&str> = arms::weapon_ids().into_iter().filter(|w| port_text(w).is_some()).collect();
+    let snapshot = |db: &fold3::schema::Db<schema::Arena>| {
+        db.read(|r| -> fold3::Result<Vec<(String, Option<crate::force::Matter>, Vec<(String, Option<Attack>)>)>> {
+            let mut out = Vec::new();
+            for w in &names {
+                let row = r.weapons.get(&w.to_string())?.unwrap();
+                let m = crate::force::matter_in(r, &row)?;
+                let mut atts = Vec::new();
+                for (a, _) in arms::seed_attacks_of(w) {
+                    atts.push((a.clone(), crate::force::effective(r, w, &a)?));
+                }
+                out.push((w.to_string(), m, atts));
+            }
+            Ok(out)
+        })
+        .unwrap()
+    };
+    let before = snapshot(&db);
+    let mut built_info = Vec::new();
+    for w in &names {
+        let text = port_text(w).unwrap();
+        let b = match parse(&text).and_then(|d| build(&d)) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("{w}: does not build: {e}");
+                continue;
+            }
+        };
+        let old = arms::seed_row(w).unwrap();
+        let new = Weapon { parts: b.row.parts.clone(), zones: b.row.zones.clone(), grip_mm: b.row.grip_mm, length_mm: b.row.length_mm, ..old.clone() };
+        built_info.push((w.to_string(), old.clone(), new.clone()));
+        db.write(|tx| tx.weapons.upsert(w.to_string(), new.clone()).map(|_| ())).unwrap();
+    }
+    let after = snapshot(&db);
+    for ((w, m0, a0), (_, m1, a1)) in before.iter().zip(after.iter()) {
+        let (Some(m0), Some(m1)) = (m0, m1) else { println!("{w}: no matter"); continue };
+        let pct = |a: i64, b: i64| if a == 0 { 0.0 } else { (b - a) as f64 * 100.0 / a as f64 };
+        let mut line = format!(
+            "{w}: mass {}->{} ({:+.1}%), turn {:+.1}%, head {}->{}",
+            m0.mass_g, m1.mass_g, pct(m0.mass_g, m1.mass_g), pct(m0.turn, m1.turn), m0.head_mm, m1.head_mm
+        );
+        if let Some((_, old, new)) = built_info.iter().find(|(n, _, _)| n == w) {
+            line += &format!(" | grip {}->{} length {}->{}", old.grip_mm, new.grip_mm, old.length_mm, new.length_mm);
+            for (zo, zn) in old.zones.iter().zip(new.zones.iter()) {
+                if zo != zn {
+                    line += &format!(" | zone {}..{} h{} a{} -> {}..{} h{} a{}", zo.from_mm, zo.to_mm, zo.half_thickness_mm, zo.contact_area, zn.from_mm, zn.to_mm, zn.half_thickness_mm, zn.contact_area);
+                }
+            }
+            if old.zones.len() != new.zones.len() {
+                line += &format!(" | zones {} -> {}", old.zones.len(), new.zones.len());
+            }
+        }
+        println!("{line}");
+        for ((a, x), (_, y)) in a0.iter().zip(a1.iter()) {
+            if x != y {
+                let f = |o: &Option<Attack>| o.as_ref().map_or("-".to_string(), |a| format!("{} {}/{}/{}", a.base_momentum, a.windup_ms, a.active_ms, a.recover_ms));
+                println!("    {a}: {} -> {}", f(x), f(y));
+            }
+        }
+    }
+}

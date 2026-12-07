@@ -1114,6 +1114,12 @@ fn weapons() -> [(&'static str, Weapon); 32] {
     ]
 }
 
+/// Every seed weapon's id (the weapon lab's port survey).
+#[cfg(test)]
+pub(crate) fn weapon_ids() -> Vec<&'static str> {
+    weapons().iter().map(|(w, _)| *w).collect()
+}
+
 /// A seed weapon row by its id, as [`seed`] writes it (for tests).
 #[cfg(test)]
 pub(crate) fn seed_weapon(id: &str) -> Option<Weapon> {

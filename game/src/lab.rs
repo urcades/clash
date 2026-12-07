@@ -943,11 +943,10 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
 }
 
 /// An existing weapon written as a lab design, as a starting point: its
-/// model's voxels, each at its part's thickness as its fill (at most 20),
-/// the voxels behind the base on its grip, shaft or haft marked `grip`
+/// model's voxels, filled so that each part's voxels weigh what the part
+/// does ([`port_fills`]), the voxels behind the base on its grip, shaft or haft marked `grip`
 /// (else those of wood or leather, else all of them), and its zones named
-/// in order. Its matter is the voxels', not its parts list's, so it weighs
-/// what its voxels do. `None` for a weapon with no model, a shield, or a
+/// in order. `None` for a weapon with no model, a shield, or a
 /// lab weapon (open its own file).
 pub fn starting_point(weapon: &str) -> Option<String> {
     if let Some(s) = saved().read().ok()?.get(weapon) {
@@ -956,6 +955,16 @@ pub fn starting_point(weapon: &str) -> Option<String> {
     if let Some(i) = FILES.iter().position(|(p, _)| p.ends_with(&format!("/{weapon}.txt"))) {
         return Some(FILES[i].1.to_string());
     }
+    from_seed(weapon, &format!("my-{weapon}"), "# Opened in the lab from the game's {weapon}: its voxels, filled so each\n# part weighs what it did (at most 20 mm a voxel).\n")
+}
+
+/// (Slice 5, the port) an old weapon's own file: [`starting_point`]'s
+/// design under the weapon's own name.
+pub fn port_text(weapon: &str) -> Option<String> {
+    from_seed(weapon, weapon, "# Ported from the game's parts list and model (the weapon lab, slice 5):\n# each part's voxels filled to weigh what the part did.\n")
+}
+
+fn from_seed(weapon: &str, name: &str, header: &str) -> Option<String> {
     let row = crate::arms::seed_row(weapon)?;
     if row.plate.is_some() {
         return None;
@@ -987,9 +996,8 @@ pub fn starting_point(weapon: &str) -> Option<String> {
     } else {
         "sword"
     };
-    let mut out = format!(
-        "clash-weapon 1\n# Opened in the lab from the game's {weapon}: its voxels, each at its\n# part's thickness (at most 20 mm). Its weight is now its voxels'.\nname my-{weapon}\nvoxel_mm 20\ntemplate {template}\n"
-    );
+    let header = header.replace("{weapon}", weapon);
+    let mut out = format!("clash-weapon 1\n{header}name {name}\nvoxel_mm 20\ntemplate {template}\n");
     let mut used: Vec<&str> = model.voxels.iter().filter_map(|v| MATERIALS.get(usize::from(v.material)).copied()).collect();
     used.sort();
     used.dedup();
@@ -1016,9 +1024,9 @@ pub fn starting_point(weapon: &str) -> Option<String> {
         }
         out += &format!(" area {}\n", z.contact_area);
     }
-    for v in &model.voxels {
+    let fills = port_fills(&row, model);
+    for (v, fill) in model.voxels.iter().zip(fills) {
         let material = MATERIALS.get(usize::from(v.material))?;
-        let fill = v.part.and_then(|p| row.parts.get(usize::from(p))).map_or(20, |p| p.thickness_mm.clamp(1, 20));
         let purpose = if rule(v) { "grip" } else { crate::items::PURPOSES[usize::from(v.purpose)] };
         let zone = if v.zone == NO_ZONE || behind(v) { "-".to_string() } else { format!("z{}", v.zone) };
         out += &format!(
@@ -1027,6 +1035,41 @@ pub fn starting_point(weapon: &str) -> Option<String> {
         );
     }
     Some(out)
+}
+
+/// Each of `model`'s voxels' fill (mm, 1..=20) such that each part's
+/// voxels weigh what the part does (`arms::part_g`): its whole millimetres
+/// shared out, the plain and face voxels nearest the part's middle taking
+/// the odd ones, so edges and points stay the thinnest. A part too heavy
+/// for its voxels at 20 mm (a thick grip drawn one voxel wide) is held at
+/// 20; one too light for them at 1 mm is held at 1.
+pub fn port_fills(row: &Weapon, model: &Model) -> Vec<i32> {
+    let mut fills = vec![20; model.voxels.len()];
+    for (pi, p) in row.parts.iter().enumerate() {
+        let mine: Vec<usize> = (0..model.voxels.len()).filter(|&i| model.voxels[i].part == Some(pi as u8)).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let Some(m) = crate::arms::seed_item_material(&p.material) else { continue };
+        let mm3 = crate::arms::part_g(p, m.density) as f64 * 1e6 / f64::from(m.density.max(1));
+        let n = mine.len() as i64;
+        let total = ((mm3 / f64::from(VOXEL_MM * VOXEL_MM)).round() as i64).clamp(n, 20 * n);
+        let (base, extra) = (total / n, total % n);
+        let mid_x = mine.iter().map(|&i| f64::from(model.voxels[i].x)).sum::<f64>() / n as f64;
+        let mut order = mine.clone();
+        order.sort_by(|&a, &b| {
+            let key = |i: usize| {
+                let v = &model.voxels[i];
+                let sharp = v.purpose == EDGE || v.purpose == POINT;
+                (sharp, ((f64::from(v.x) - mid_x).abs() * 1000.0) as i64, v.y, v.z)
+            };
+            key(a).cmp(&key(b))
+        });
+        for (k, &i) in order.iter().enumerate() {
+            fills[i] = (base + i64::from((k as i64) < extra)) as i32;
+        }
+    }
+    fills
 }
 
 /// What the lab page lists: templates, the materials in full, the shipped
