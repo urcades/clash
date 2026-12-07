@@ -34,7 +34,13 @@ use fold3::schema::Db;
 
 use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, Tissue};
 
-/// A body's figures, per mille of the default body's.
+/// A body's figures, per mille of the default body's, and (creatures,
+/// slice 1a) its make: its `kind` and `form`, the sculpt's other two
+/// numbers. The figures are kept in `tuning` (below); the make is the
+/// body's `profiles` row's (`Profile::kind`, `Profile::form`), read with
+/// them by [`of`] and written with its voxels by `bodies::remake`. So a
+/// build passed to [`crate::voxels::fills_for`] is the whole make, and
+/// every reader of a body's spawn voxels reads its form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Build {
     pub frame: i32,
@@ -42,6 +48,10 @@ pub struct Build {
     pub fat: i32,
     pub endurance: i32,
     pub speed: i32,
+    /// Creatures: the kind (`crate::creature::HUMAN` ...), 0 today's.
+    pub kind: u8,
+    /// Creatures 1a: the form (`crate::sculpt::MALE`, `FEMALE`).
+    pub form: u8,
 }
 
 /// The default body: today's body, voxel for voxel, and today's fight.
@@ -51,6 +61,8 @@ pub const DEFAULT: Build = Build {
     fat: 1000,
     endurance: 1000,
     speed: 1000,
+    kind: 0,
+    form: 0,
 };
 
 /// The ranges, per mille, `(least, most)`. The default 1000 is the
@@ -90,6 +102,8 @@ pub const NAMED: [(&str, Build); 6] = [
             fat: 500,
             endurance: 1300,
             speed: 1120,
+            kind: 0,
+            form: 0,
         },
     ),
     (
@@ -100,6 +114,8 @@ pub const NAMED: [(&str, Build); 6] = [
             fat: 50,
             endurance: 700,
             speed: 1150,
+            kind: 0,
+            form: 0,
         },
     ),
     (
@@ -110,6 +126,8 @@ pub const NAMED: [(&str, Build); 6] = [
             fat: 500,
             endurance: 1150,
             speed: 1060,
+            kind: 0,
+            form: 0,
         },
     ),
     (
@@ -120,6 +138,8 @@ pub const NAMED: [(&str, Build); 6] = [
             fat: 500,
             endurance: 800,
             speed: 950,
+            kind: 0,
+            form: 0,
         },
     ),
     (
@@ -130,6 +150,8 @@ pub const NAMED: [(&str, Build); 6] = [
             fat: 2000,
             endurance: 750,
             speed: 880,
+            kind: 0,
+            form: 0,
         },
     ),
 ];
@@ -145,17 +167,35 @@ impl Build {
         [self.frame, self.muscle, self.fat, self.endurance, self.speed]
     }
 
+    /// Figures `v` of the default make (a man). [`Build::with_values`]
+    /// keeps a body's make.
     pub fn from_values(v: [i32; 5]) -> Build {
+        DEFAULT.with_values(v)
+    }
+
+    /// Figures `v`, this build's make kept.
+    pub fn with_values(&self, v: [i32; 5]) -> Build {
         Build {
             frame: v[0],
             muscle: v[1],
             fat: v[2],
             endurance: v[3],
             speed: v[4],
+            ..*self
         }
     }
 
-    /// Each figure held to its range.
+    /// This build in form `form` (creatures 1a).
+    pub fn in_form(&self, form: u8) -> Build {
+        Build { form, ..*self }
+    }
+
+    /// Whether the figures are the default body's, whatever the make.
+    pub fn default_figures(&self) -> bool {
+        self.values() == DEFAULT.values()
+    }
+
+    /// Each figure held to its range (the make kept).
     pub fn clamped(&self) -> Build {
         let c = |v: i32, (lo, hi): (i32, i32)| v.clamp(lo, hi);
         Build {
@@ -164,12 +204,14 @@ impl Build {
             fat: c(self.fat, FAT),
             endurance: c(self.endurance, ENDURANCE),
             speed: c(self.speed, SPEED),
+            ..*self
         }
     }
 
-    /// The figures that shape the body.
-    pub fn shape_key(&self) -> [i32; 3] {
-        [self.frame, self.muscle, self.fat]
+    /// What shapes the body: its make (kind, form) and the figures that
+    /// shape it (frame, muscle, fat).
+    pub fn shape_key(&self) -> [i32; 5] {
+        [i32::from(self.kind), i32::from(self.form), self.frame, self.muscle, self.fat]
     }
 
     pub fn is_default_shape(&self) -> bool {
@@ -185,6 +227,7 @@ impl Build {
             frame: f64::from(self.frame) / 1000.0,
             muscle: (f64::from(self.muscle.max(1)) / 1000.0).powf(MUSCLE_LOOK),
             fat: f64::from(self.fat) / 1000.0,
+            form: self.form,
         }
     }
 
@@ -300,6 +343,7 @@ pub fn roll(seed: u64) -> Build {
         fat: draw(&mut seed, FAT, false),
         endurance: draw(&mut seed, ENDURANCE, true),
         speed: draw(&mut seed, SPEED, true),
+        ..DEFAULT
     }
 }
 
@@ -313,7 +357,8 @@ pub fn is_figure_key(k: &str) -> bool {
     k.starts_with("body.")
 }
 
-/// `body`'s figures as `r` holds them: the default for a body with none.
+/// `body`'s figures as `r` holds them: the default for a body with none;
+/// with its make (creatures 1a), from its `profiles` row.
 pub fn of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
     let mut v = DEFAULT.values();
     for (i, name) in NAMES.iter().enumerate() {
@@ -321,7 +366,8 @@ pub fn of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
             v[i] = i32::try_from(x).unwrap_or(v[i]);
         }
     }
-    Ok(Build::from_values(v))
+    let p = r.profiles.get(&body)?.unwrap_or_default();
+    Ok(Build { kind: p.kind, form: p.form, ..DEFAULT }.with_values(v))
 }
 
 /// [`of`], in its own read.
@@ -330,10 +376,11 @@ pub fn read(db: &Db<Arena>, body: BodyId) -> fold3::Result<Build> {
 }
 
 /// Keep `build` as `body`'s figures (nothing stored for the default).
+/// Only the figures: its make is kept with its voxels ([`write_make`]).
 pub fn write(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Result<()> {
     for (name, v) in NAMES.iter().zip(build.values()) {
         let k = key(body, name);
-        if *build == DEFAULT {
+        if build.default_figures() {
             if tx.read().tuning.get(&k)?.is_some() {
                 tx.tuning.remove(&k)?;
             }
@@ -342,6 +389,18 @@ pub fn write(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Res
         }
     }
     Ok(())
+}
+
+/// Keep `build`'s make (creatures 1a: its kind and form) as `body`'s, in
+/// its `profiles` row, read with this transaction's writes: no row is
+/// written for a man with none (no row is the ordinary body).
+pub fn write_make(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Result<()> {
+    let had = tx.profiles.get(&body)?;
+    let p = had.unwrap_or_default();
+    if (p.kind, p.form) == (build.kind, build.form) {
+        return Ok(());
+    }
+    tx.profiles.upsert(body, crate::schema::Profile { kind: build.kind, form: build.form, ..p })
 }
 
 /// Every body back to the default figures (`R`: `bodies::reset`).
@@ -380,11 +439,12 @@ pub fn life_in_progress(r: &ArenaRead<'_>) -> fold3::Result<bool> {
 /// and paint gone; what it holds stays held); endurance and speed alone
 /// only change its figures.
 pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), String> {
-    let build = build.clamped();
     db.write(|tx| {
         // (the shape it was made in: slice 3's growth may have moved its
         // figures ahead of its voxels)
         let was = crate::growth::formed(&tx.read(), body)?;
+        // (creatures 1a: the figures change, never the make)
+        let build = was.with_values(build.clamped().values());
         if was.shape_key() == build.shape_key() {
             return write(tx, body, &build);
         }
@@ -398,12 +458,17 @@ pub fn set_body(db: &Db<Arena>, body: BodyId, build: &Build) -> Result<(), Strin
     .map_err(|e| e.to_string())
 }
 
-/// The player chooses the named body `name` for this life: it is made in
-/// that build (whole: a fresh life) and the life is marked in progress.
-pub fn choose(db: &Db<Arena>, name: &str) -> Result<(), String> {
+/// The player chooses the named body `name` in form `form` (creatures 1a:
+/// `sculpt::MALE` or `FEMALE`) for this life: it is made in that build
+/// (whole: a fresh life) and the life is marked in progress.
+pub fn choose(db: &Db<Arena>, name: &str, form: u8) -> Result<(), String> {
     let Some(build) = named(name) else {
         return Err(format!("there is no body {name:?}"));
     };
+    if form > crate::sculpt::FEMALE {
+        return Err(format!("there is no form {form}"));
+    }
+    let build = build.in_form(form);
     let player = crate::bodies::PLAYER;
     db.write(|tx| {
         let pname = tx.read().bodies.get(&player)?.map_or_else(|| "player".to_string(), |b| b.name);
@@ -496,6 +561,19 @@ pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, Build, i64)>>
     for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
         if r.bodies.contains(&body)? {
             out.push((body, of(r, body)?, spawn_weight_g(r, body)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The `kind` frame's rows (creatures 1a): every body that has a body row
+/// and is not a male human, with its kind and form.
+pub fn kind_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, u8, u8)>> {
+    let mut out = Vec::new();
+    for row in r.profiles.iter() {
+        let (body, p) = row?;
+        if (p.kind, p.form) != (0, 0) && r.bodies.contains(&body)? {
+            out.push((body, p.kind, p.form));
         }
     }
     Ok(out)
@@ -665,8 +743,8 @@ mod tests {
         let voxels = |body| db.read(|r| Ok::<_, fold3::Error>(r.voxels.iter().filter(|v| v.as_ref().unwrap().0.body == body).count())).unwrap();
         let before = voxels(player);
         assert!(!db.read(life_in_progress).unwrap());
-        assert!(choose(&db, "nobody").is_err());
-        choose(&db, "herculean").unwrap();
+        assert!(choose(&db, "nobody", 0).is_err());
+        choose(&db, "herculean", 0).unwrap();
         assert!(db.read(life_in_progress).unwrap());
         assert_eq!(read(&db, player).unwrap(), named("herculean").unwrap());
         assert_eq!(voxels(player), 16900);
@@ -675,7 +753,7 @@ mod tests {
         assert_eq!(read(&db, player).unwrap(), DEFAULT);
         assert_eq!(voxels(player), before);
         // choosing the default body is today's body
-        choose(&db, "default").unwrap();
+        choose(&db, "default", 0).unwrap();
         assert_eq!(voxels(player), before);
         // the ` menu: the clone made pudgy keeps its sword; its speed alone
         // changes no voxel

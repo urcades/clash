@@ -509,6 +509,10 @@ pub(crate) fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result
     if tx.read().pieces.get(&id)?.is_some() {
         tx.pieces.remove(&id)?;
     }
+    // (creatures 1a: a corpse's make goes with it)
+    if tx.profiles.get(&id)?.is_some() {
+        tx.profiles.remove(&id)?;
+    }
     Ok(())
 }
 
@@ -874,6 +878,8 @@ fn write_body(
     build: &crate::build::Build,
 ) -> fold3::Result<()> {
     clear_body(tx, body, build)?;
+    // (creatures 1a: made as its make: its kind and form kept with it)
+    crate::build::write_make(tx, body, build)?;
     fill_body(tx, body, name, build)
 }
 

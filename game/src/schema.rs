@@ -214,6 +214,11 @@ pub struct Profile {
     /// `pain.threshold` (1000 ordinary; `pain::wear_pm`): invisible, rolled
     /// for each opponent, grown through use, settable in the ` menu.
     pub grit: u16,
+    /// Creatures, slice 1a: the body's kind (`creature::HUMAN`, ...; 0 the
+    /// human) and form (`sculpt::MALE` 0, `sculpt::FEMALE` 1): its make,
+    /// read with its figures by `build::of`. No row is a male human.
+    pub kind: u8,
+    pub form: u8,
 }
 
 impl Default for Profile {
@@ -222,6 +227,8 @@ impl Default for Profile {
             undead: false,
             clotting: 1000,
             grit: 1000,
+            kind: 0,
+            form: 0,
         }
     }
 }
@@ -1330,7 +1337,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 22;
+pub const SCHEMA_VERSION: u64 = 23;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1393,8 +1400,9 @@ pub const SCHEMA_VERSION: u64 = 22;
 /// field's walls only. 73: the readout and bodies, slice 4 (the logs and
 /// the report): the `harms` table, the death row's `how`. 74: the readout
 /// and bodies, slice 5 (the TAB paper doll): the `straps` and `shed`
-/// tables (armour taken off and put on, loose armour pieces).
-pub const FORMAT_VERSION: u64 = 74;
+/// tables (armour taken off and put on, loose armour pieces). 75:
+/// creatures, slice 1a: the profile's `kind` and `form`.
+pub const FORMAT_VERSION: u64 = 75;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -347,6 +347,11 @@ pub const KNOBS: &[Knob] = &[
     // for (thousandths of a ms); the browser reads it and asks once that
     // long has passed, the server refuses a `spawn` sooner
     knob("spawn.delay_ms", 3000000, 0, 600000000),
+    // creatures, slice 1a (`creature::draw`): how often a new opponent is
+    // a woman (thousandths), and a pin for testing: 0 the mix, 1 a man, 2
+    // a woman (thousandths: 1000, 2000)
+    knob("spawn.female_pm", 500000, 0, 1000000),
+    knob("spawn.pin", 0, 0, 2000),
     // blood, slice 1 (`blood.rs`): blood per kilogram at spawn (ml/kg);
     // the woozy and faint lines (thousandths of full); the most time one
     // settle counts (ms); what one opened voxel lets out, by tissue
@@ -934,7 +939,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 409);
+        assert_eq!(KNOBS.len(), 411);
     }
 
     #[test]
@@ -1218,7 +1223,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 409);
+        assert_eq!(effective(&db).unwrap().len(), 411);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1237,7 +1242,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 409);
+        assert_eq!(all.len(), 411);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1302,7 +1307,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 409);
+        assert_eq!(all.len(), 411);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

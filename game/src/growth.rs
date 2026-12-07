@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn effort_raises_its_figure_at_once_within_the_caps() {
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         for _ in 0..10 {
             db.write(|tx| blow(tx, PLAYER)).unwrap();
         }
@@ -444,7 +444,7 @@ mod tests {
         // muscle +5% (10 blows), endurance +4% + 1%, speed +0.4% + 0.6%
         assert_eq!((f.frame, f.muscle, f.fat, f.endurance, f.speed), (1000, 1050, 1000, 1050, 1010), "{f:?}");
         let shape = db.read(|r| formed(r, PLAYER)).unwrap();
-        assert_eq!(shape.shape_key(), [1000, 1000, 1000]);
+        assert_eq!(shape.shape_key(), [0, 0, 1000, 1000, 1000]);
         // the caps: muscle at most +60%, speed +15%
         for _ in 0..200 {
             db.write(|tx| blow(tx, PLAYER)).unwrap();
@@ -456,7 +456,7 @@ mod tests {
         db.write(|tx| blow(tx, CLONE)).unwrap();
         assert_eq!(figures(&db, CLONE).muscle, 1005);
         // a fresh life: none of it
-        build::choose(&db, "slight").unwrap();
+        build::choose(&db, "slight", 0).unwrap();
         assert_eq!(figures(&db, PLAYER), build::named("slight").unwrap());
         db.read(|r| assert_eq!(tally(r, PLAYER).unwrap(), [0; 5]));
     }
@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn the_reform_keeps_wounds_lost_limbs_and_held_items() {
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         // the player's left hand and fingers gone, a crushed torso voxel
         let (hand, fingers, torso) = (crate::anatomy::LEFT_HAND, crate::anatomy::LEFT_FINGERS, crate::anatomy::TORSO);
         let mut crushed_key = None;
@@ -523,7 +523,7 @@ mod tests {
     fn cut_flesh_grows_back_as_scar() {
         use crate::schema::{SCAR, Wound};
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         // nothing lost, nothing grown: not touched
         assert!(!db.write(|tx| reform(tx, PLAYER)).unwrap());
         let (torso, hand) = (crate::anatomy::TORSO, crate::anatomy::LEFT_HAND);

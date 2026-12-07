@@ -331,14 +331,25 @@ pub fn lineup(index: u32, fills: &[crate::voxels::Fill; 16]) -> Vec<u8> {
 }
 
 /// The `lineup` text frame: one `<index> <name> <frame> <muscle> <fat>
-/// <endurance> <speed> <weight_g>` line per named body.
+/// <endurance> <speed> <weight_g>` line per named body; (creatures 1a)
+/// the six men at 0-5, then the six women at 6-11, each woman's line
+/// ending ` female` ([`lineup_builds`]).
 pub fn lineup_names() -> String {
     let mut out = String::from("lineup\n");
-    for (i, (name, b)) in crate::build::NAMED.iter().enumerate() {
+    for (i, (name, b)) in lineup_builds().iter().enumerate() {
         let [f, m, fat, e, sp] = b.values();
-        out.push_str(&format!("{i} {name} {f} {m} {fat} {e} {sp} {}\n", crate::build::build_weight_g(b)));
+        let form = if b.form == crate::sculpt::FEMALE { " female" } else { "" };
+        out.push_str(&format!("{i} {name} {f} {m} {fat} {e} {sp} {}{form}\n", crate::build::build_weight_g(b)));
     }
     out
+}
+
+/// The chooser's bodies, by lineup index (creatures 1a): the named builds
+/// as men, then as women.
+pub fn lineup_builds() -> Vec<(&'static str, crate::build::Build)> {
+    let men = crate::build::NAMED.iter().map(|(n, b)| (*n, *b));
+    let women = crate::build::NAMED.iter().map(|(n, b)| (*n, b.in_form(crate::sculpt::FEMALE)));
+    men.chain(women).collect()
 }
 
 /// The `figures` text frame (stats and builds): one line per standing
@@ -492,6 +503,18 @@ pub fn blood(rows: &[(BodyId, i64, bool, u16)]) -> String {
     let mut out = String::from("blood\n");
     for (body, pm, undead, clotting) in rows {
         out.push_str(&format!("{body} {pm} {} {clotting}\n", u8::from(*undead)));
+    }
+    out
+}
+
+/// The `kind` text frame (creatures, slice 1a): one `<body> <kind>
+/// <form>` line per standing body and corpse that is not a male human
+/// (no line is one: the frame is `kind` bare in a fight of two men). Sent
+/// on connect and whenever a body's make changes.
+pub fn kinds(rows: &[(BodyId, u8, u8)]) -> String {
+    let mut out = String::from("kind\n");
+    for (body, kind, form) in rows {
+        out.push_str(&format!("{body} {kind} {form}\n"));
     }
     out
 }
@@ -1035,11 +1058,13 @@ pub enum ClientMsg {
     /// (Bodies, slice 4) The after-fight report (replied to this page
     /// only: `harms::report`).
     Report,
-    /// The six named bodies to choose from (replied: their voxels and
-    /// their figures, [`lineup`] and [`lineup_names`]).
+    /// The named bodies to choose from, the six men and (creatures 1a) the
+    /// six women (replied: their voxels and their figures, [`lineup`] and
+    /// [`lineup_names`]).
     Lineup,
-    /// The player chooses a named body for this life.
-    Choose(String),
+    /// The player chooses a named body for this life, in a form (creatures
+    /// 1a: `choose <name> [female]`, `sculpt::MALE` without the word).
+    Choose(String, u8),
     /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
     /// obsidian blade in hand 0 (left) or 1 (right).
     Obsidian(BodyId, u8),
@@ -1771,8 +1796,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("an obsidian line is `obsidian <body> <0|1>`".into()),
             }
         }
-        ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
-        ["choose", ..] => Err("a choose line is `choose <body>`".into()),
+        ["choose", name] => Ok(ClientMsg::Choose(name.to_string(), crate::sculpt::MALE)),
+        ["choose", name, "female"] => Ok(ClientMsg::Choose(name.to_string(), crate::sculpt::FEMALE)),
+        ["choose", ..] => Err("a choose line is `choose <body> [female]`".into()),
         ["figures", body, f, m, fat, e, sp] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| format!("{w:?} is not an integer"));
             let body = match *body {
@@ -2226,8 +2252,12 @@ mod tests {
         assert_eq!(parse("life"), Ok(ClientMsg::Life));
         assert_eq!(parse("report"), Ok(ClientMsg::Report));
         assert_eq!(parse("lineup"), Ok(ClientMsg::Lineup));
-        assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into())));
+        assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into(), 0)));
         assert!(parse("choose").is_err());
+        // (creatures 1a: the woman)
+        assert_eq!(parse("choose pudgy female"), Ok(ClientMsg::Choose("pudgy".into(), 1)));
+        assert!(parse("choose pudgy male").is_err());
+        assert!(parse("choose pudgy female 2").is_err());
         assert_eq!(parse("figures 2 1200 7200 500 800 950"), Ok(ClientMsg::Figures(CLONE, [1200, 7200, 500, 800, 950])));
         assert!(parse("figures 3 1 1 1 1 1").is_err());
         assert!(parse("figures 1 x 1 1 1 1").is_err());
@@ -2237,7 +2267,10 @@ mod tests {
         assert!(parse("grow 3 0 0 0 0").is_err());
         let l = lineup_names();
         assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
-        assert_eq!(l.lines().count(), 7);
+        // (creatures 1a: the six men, then the six women)
+        assert_eq!(l.lines().count(), 13);
+        assert!(l.lines().nth(7).unwrap().starts_with("6 default 1000 1000 1000 1000 1000 "), "{l}");
+        assert!(l.lines().nth(7).unwrap().ends_with(" female"), "{l}");
         let b = lineup(4, &crate::voxels::fills_for(&crate::build::named("herculean").unwrap()));
         assert_eq!((b[0], b.len()), (4, 9 + VOXEL_RECORD * 16900));
     }

@@ -441,7 +441,18 @@ fn lay_corpse(tx: &mut ArenaWrite<'_>, id: BodyId, frozen: &Pose, now_ms: u64) -
         .collect::<fold3::Result<_>>()?;
     let wounds = crate::wounds::of(&r, CLONE)?;
     let figures = crate::growth::formed(&r, CLONE)?;
+    let profile = r.profiles.get(&CLONE)?;
     crate::build::write(tx, id, &figures)?;
+    // (creatures 1a: and its profile, its make with it, so a blow on the
+    // corpse is judged by what it was, as every reader of a body's spawn
+    // voxels reads its make)
+    match profile {
+        Some(p) => tx.profiles.upsert(id, p)?,
+        None if tx.profiles.get(&id)?.is_some() => {
+            tx.profiles.remove(&id)?;
+        }
+        None => {}
+    }
     let mut count = [0u32; 16];
     for (k, row) in voxels {
         if let Some(n) = count.get_mut(k.part as usize) {
@@ -649,7 +660,7 @@ mod tests {
     #[test]
     fn the_killer_reforms_in_the_pause_after_a_kill() {
         let db = arena();
-        crate::build::choose(&db, "default").unwrap();
+        crate::build::choose(&db, "default", 0).unwrap();
         let count = |db: &Db<Arena>| voxels_of(db, PLAYER).len();
         let before = count(&db);
         for _ in 0..80 {

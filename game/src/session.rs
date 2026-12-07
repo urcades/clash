@@ -387,7 +387,7 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
 /// what it was made as (its body, suit, piece and that body's shape).
-type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 3])>;
+type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
 /// The armour stand (6d): add to `sends` the voxels of every piece on a
 /// stand that has none stored, made new ([`crate::armour::fresh`]), where
@@ -597,6 +597,11 @@ fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::figures(&crate::build::frame_rows(r)?))
 }
 
+/// The `kind` frame (creatures 1a): each body's kind and form.
+fn kind_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::kinds(&crate::build::kind_rows(r)?))
+}
+
 /// The `blood` frame (blood, slice 1).
 fn blood_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::blood(&crate::blood::frame_rows(r)?))
@@ -673,6 +678,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let float_sub = (r.items.subscribe(), r.intact.subscribe());
         // (hazards, slice 4: the mechanisms' motions)
         let mech_sub = r.mechs.subscribe();
+        // (creatures 1a: each body's make, from `profiles`; a corpse's
+        // comes and goes with its body row)
+        let kind_sub = (r.profiles.subscribe(), r.bodies.subscribe());
         let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
         for body in r.bodies.iter() {
             by_body.insert(body?.0, Vec::new());
@@ -686,6 +694,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
                 holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
                 pain_sub, organs_sub, item_voxels_sub, blocks_sub, water_sub, float_sub, mech_sub,
+                kind_sub,
             ),
             tuning::effective_in(r)?,
             arms::arms_json(r)?.to_string(),
@@ -706,6 +715,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             organs_frame(r)?,
             water_frame(r)?,
             crate::water::float_frame(r)?,
+            kind_frame(r)?,
         ))
     });
     let (
@@ -731,6 +741,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             water_sub,
             float_sub,
             mech_sub,
+            kind_sub,
         ),
         knobs,
         arms_json,
@@ -751,6 +762,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         organs_now,
         water_now,
         float_now,
+        kind_now,
     ) = match setup {
         Ok(s) => s,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -787,6 +799,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     out.text(&eyes_now);
     // the blow that killed each dead body; sent again whenever it changes
     out.text(&death_now);
+    // (creatures 1a) each body's kind and form; sent again whenever it
+    // changes
+    out.text(&kind_now);
     // each body's blood left (blood, slice 1); sent again whenever it moves
     out.text(&blood_now);
     // each body's pain (slice 3); sent again whenever it changes
@@ -950,6 +965,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         figures_now,
         figures_frame,
         "figures",
+    );
+    forward_frame(
+        kind_sub,
+        db.clone(),
+        out.clone(),
+        closed.clone(),
+        kind_now,
+        kind_frame,
+        "kind",
     );
     forward_frame(
         blood_sub,
@@ -1219,12 +1243,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Lineup) => {
                 out.text(&wire::lineup_names());
-                for (i, (_, b)) in crate::build::NAMED.iter().enumerate() {
+                for (i, (_, b)) in wire::lineup_builds().iter().enumerate() {
                     out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
                 }
                 Ok(())
             }
-            Ok(ClientMsg::Choose(name)) => crate::build::choose(&db, &name),
+            Ok(ClientMsg::Choose(name, form)) => crate::build::choose(&db, &name, form),
             Ok(ClientMsg::Grow(body, report)) => {
                 if grow_rate.allow(Instant::now()) {
                     crate::growth::effort(&db, body, report)
@@ -1371,9 +1395,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     // it are as before; a great weapon its push unlocks
                     // may be drawn in one hand, 1c)
                     let build = crate::build::roll(seed ^ 0x5741_7453_0000_0001);
-                    db.read(|r| crate::respawn::random_loadout_for(r, seed, &build))
-                        .map_err(|e| format!("could not draw a loadout: {e}"))
-                        .and_then(|loadout| {
+                    // (creatures 1a: and its make, a woman by
+                    // `spawn.female_pm` or `spawn.pin`, from the same draw)
+                    db.read(|r| crate::creature::drawn(r, seed, &build))
+                        .map_err(|e| format!("could not draw a make: {e}"))
+                        .and_then(|build| {
+                            let loadout = db
+                                .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
+                                .map_err(|e| format!("could not draw a loadout: {e}"))?;
                             // (items as matter, slice 3a-1: its armour,
                             // piece kind by piece kind, from the same draw;
                             // the armour stand, 6d slice 2: none while

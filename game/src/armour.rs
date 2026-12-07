@@ -621,7 +621,7 @@ pub fn kind_of(piece: u8) -> &'static [u8] {
 /// [`whole`]), made once per shape and suit.
 fn whole_built(build: &crate::build::Build, suit: u8) -> std::sync::Arc<Vec<(u8, Stuff, Vec<Cell>)>> {
     use std::sync::{Arc, Mutex, OnceLock};
-    type Made = HashMap<([i32; 3], u8), Arc<Vec<(u8, Stuff, Vec<Cell>)>>>;
+    type Made = HashMap<([i32; 5], u8), Arc<Vec<(u8, Stuff, Vec<Cell>)>>>;
     static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
     let key = (build.shape_key(), suit);
     let made = MADE.get_or_init(Default::default);
@@ -1037,7 +1037,7 @@ mod tests {
         let db = arena();
         choose(&db, PLAYER, HEAVY_PLATE).unwrap();
         let default = wearing(&db, PLAYER);
-        crate::build::choose(&db, "herculean").unwrap();
+        crate::build::choose(&db, "herculean", 0).unwrap();
         let big = wearing(&db, PLAYER);
         assert_eq!(big.len(), default.len());
         let n = |w: &[(u8, String, usize)]| w.iter().map(|x| x.2).sum::<usize>();
