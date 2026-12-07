@@ -1020,11 +1020,12 @@ mod tests {
             let left = r.holds.get(&(CLONE, LEFT))?.unwrap();
             // (stage 3E-5: past the clone's rack's copies, 11..20, too;
             // and the second row's, 20..38; blood, slice 2: and the belts'
-            // rolls of the spawn, 38..41 and 43..46)
-            assert_eq!((right, left), (46, 47));
-            assert_eq!(r.items.get(&46)?.unwrap().weapon, "broadsword");
-            assert_eq!(r.items.get(&47)?.unwrap().weapon, "round-shield");
-            assert_eq!(r.items.get(&46)?.unwrap().home, -1);
+            // rolls of the spawn, 38..41 and 43..46; weapons, batch 2:
+            // the third row's, 38..48, so the rolls 48..51 and 53..56)
+            assert_eq!((right, left), (56, 57));
+            assert_eq!(r.items.get(&56)?.unwrap().weapon, "broadsword");
+            assert_eq!(r.items.get(&57)?.unwrap().weapon, "round-shield");
+            assert_eq!(r.items.get(&56)?.unwrap().home, -1);
             Ok(())
         })
         .unwrap();

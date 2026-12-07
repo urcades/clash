@@ -62,6 +62,12 @@ const SECOND = {
   // (the bow, ranged slice 1: the bow and its arrows)
   bow: row(60, 750, 2, 250, [zone(0, 750, "blunt", 12, 1900)]),
   arrow: row(0, 750, 1, 0, [zone(0, 700, "blunt", 4, 100), zone(700, 750, "piercing", 2, 200, { pointed: true, pierce_pm: 250 })]),
+  // (weapons, batch 2: the third row's five)
+  epee: row(110, 900, 1, 1000, [zone(0, 900, "edged", 1, 15, { pointed: true, pierce_pm: 400 })]),
+  "ice-pick": row(100, 200, 1, 200, [zone(0, 200, "piercing", 3, 10, { pointed: true, pierce_pm: 250 })]),
+  pickaxe: row(150, 900, 2, 250, [zone(0, 840, "blunt", 15, 1900), zone(840, 900, "piercing", 60, 200, { pointed: true, spikes: 1, pierce_pm: 300 })]),
+  glaive: row(400, 1650, 2, 250, [zone(0, 1200, "blunt", 15, 1900), zone(1200, 1650, "edged", 2, 50, { pointed: true })]),
+  "colossal-sword": row(450, 1700, 2, 1000, [zone(0, 1700, "edged", 4, 90)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 
