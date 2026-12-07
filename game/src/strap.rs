@@ -12,7 +12,9 @@
 //!   piece kept in `shed`.
 //! - **Putting one on** ([`WEAR`]): a loose piece, the same time; refused
 //!   when the body wears that piece already. It keeps its voxels (made for
-//!   the body it was first made for, damage and all).
+//!   the body it was first made for, damage and all). (Creatures 1a: and
+//!   refused when it does not fit, [`fits`]: too big hangs loose, too small
+//!   is "It doesn't fit.")
 //! - A blow, or a strike of its own, ends either as it ends a wrap
 //!   (`bandage::interrupt`).
 //! - **The belt** ([`belt`], [`unbelt`]): a roll from a hand to the belt's
@@ -96,7 +98,46 @@ fn wearable(tx: &ArenaWrite<'_>, body: BodyId, id: BodyId) -> fold3::Result<(Ite
     if armour::worn(tx, body)?.iter().any(|(_, p)| *p == piece) {
         return refuse(format!("body {body} wears a {} already", PIECE_NAMES[piece as usize]));
     }
+    if !fits(&r, body, item)? {
+        return refuse(format!("the {} doesn't fit body {body}", PIECE_NAMES[piece as usize]));
+    }
     Ok((item, piece))
+}
+
+/// Creatures 1a (design 4.5): whether armour item `item`, put on `body`,
+/// fits: none of its voxels takes the place of one of the body's own as
+/// it is now. Cloth and mail lie in place of the skin, so theirs may lie
+/// on its skin and nowhere else of it; plate lies outside the skin, so
+/// on nothing of it. Too big is allowed (it hangs loose); too small is
+/// not: a man's cuirass on a woman puts her breast inside its plate. A
+/// piece with no voxels of its own (never worn) fits. The same check for
+/// every body and every piece.
+pub fn fits(r: &ArenaRead<'_>, body: BodyId, item: ItemId) -> fold3::Result<bool> {
+    use crate::schema::{Tissue, VoxelKey};
+    let piece = crate::items::voxels_of(r, item)?;
+    if piece.is_empty() {
+        return Ok(true);
+    }
+    let og = armour::origins();
+    let world = |part: usize, c: [i16; 3]| -> [i32; 3] { [0, 1, 2].map(|i| og[part][i] + i32::from(c[i])) };
+    let at = |part: crate::schema::PartIx, c: i16| VoxelKey { body, part, x: c, y: c, z: c };
+    let mut own: std::collections::HashMap<[i32; 3], Tissue> = std::collections::HashMap::new();
+    for row in r.voxels.range(at(0, i16::MIN)..=at(crate::schema::PartIx::MAX, i16::MAX)) {
+        let (k, v) = row?;
+        own.insert(world(k.part as usize, [k.x, k.y, k.z]), v.tissue);
+    }
+    let flush = |material: u8| matches!(crate::items::MATERIALS.get(material as usize), Some(&"mail") | Some(&"cloth"));
+    for v in &piece {
+        if usize::from(v.part) >= og.len() {
+            continue;
+        }
+        if let Some(t) = own.get(&world(v.part as usize, [v.x, v.y, v.z]))
+            && !(flush(v.material) && *t == Tissue::Skin)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `body` can do `what` at `target` now; its working hands.
@@ -329,6 +370,47 @@ mod tests {
         start(&db, PLAYER, WEAR, id2, 6000).unwrap();
         finish(&db, PLAYER, WEAR, id2, 8000).unwrap();
         assert!(worn(&db, PLAYER).contains(&p2));
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// Creatures 1a: a woman's own cuirass goes back on; a man's does not
+    /// fit her (her breast inside its plate), nor his cloth jack (her
+    /// breast and hips inside it); hers hangs loose on him.
+    #[test]
+    fn a_piece_too_small_does_not_fit() {
+        let db = spawned();
+        crate::build::choose(&db, "default", crate::sculpt::FEMALE).unwrap();
+        armour::choose(&db, PLAYER, LIGHT_PLATE).unwrap();
+        armour::choose(&db, CLONE, LIGHT_PLATE).unwrap();
+        let strip = |body, at| {
+            start(&db, body, STRIP, u32::from(CUIRASS), at).unwrap();
+            finish(&db, body, STRIP, u32::from(CUIRASS), at + 2000).unwrap();
+            let l = loose(&db);
+            l.iter().find(|(id, ..)| db.read(|r| r.pieces.get(id)).unwrap().is_some_and(|p| p.origin == body)).map(|(id, ..)| *id)
+        };
+        let hers = strip(PLAYER, 0);
+        let his = strip(CLONE, 0);
+        let (Some(hers), Some(his)) = (hers, his) else {
+            // (the loose piece's origin is the body it was shed by)
+            panic!("{:?}", loose(&db));
+        };
+        let refused = start(&db, PLAYER, WEAR, his, 3000).unwrap_err();
+        assert!(refused.contains("doesn't fit"), "{refused}");
+        start(&db, PLAYER, WEAR, hers, 3000).unwrap();
+        finish(&db, PLAYER, WEAR, hers, 5000).unwrap();
+        assert!(worn(&db, PLAYER).contains(&CUIRASS));
+        // and a man's own goes back on him
+        start(&db, CLONE, WEAR, his, 6000).unwrap();
+        finish(&db, CLONE, WEAR, his, 8000).unwrap();
+        assert!(worn(&db, CLONE).contains(&CUIRASS));
+        // cloth: a man's jack does not fit her either
+        armour::choose(&db, PLAYER, crate::armour::CLOTH).unwrap();
+        armour::choose(&db, CLONE, crate::armour::CLOTH).unwrap();
+        let hers = strip(PLAYER, 10_000).unwrap();
+        let his = strip(CLONE, 10_000).unwrap();
+        assert!(start(&db, PLAYER, WEAR, his, 13_000).unwrap_err().contains("doesn't fit"));
+        start(&db, PLAYER, WEAR, hers, 13_000).unwrap();
+        finish(&db, PLAYER, WEAR, hers, 15_000).unwrap();
         crate::bodies::each_item_in_one_place(&db);
     }
 
