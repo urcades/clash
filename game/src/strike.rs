@@ -23895,11 +23895,17 @@ mod apply_tests {
     /// meet the clone's carried sword, where, with what outcome, and what
     /// it carves against what it carves at a clone holding nothing
     /// (`cargo test -p duel how_often -- --ignored --nocapture`).
+    /// (Fix-ups, item 11: `CARRIED_LINES` names another file of lines in
+    /// the same form, keyed `<case>|...`, such as the long-range ones of
+    /// the fix-ups' measure; its lines are counted, not pinned.)
     #[test]
     #[ignore]
     fn how_often_a_normal_cut_clips_the_carried_sword() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("client/test/fixtures/player-strike-lines.json");
+        let other = std::env::var("CARRIED_LINES").ok();
+        let path = other.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("client/test/fixtures/player-strike-lines.json")
+        });
         let text = std::fs::read_to_string(path).unwrap();
         let lines: Vec<(String, String)> = text
             .lines()
@@ -23908,12 +23914,15 @@ mod apply_tests {
                 (q.len() >= 4).then(|| (q[1].to_string(), q[3].to_string()))
             })
             .collect();
-        assert_eq!(lines.len(), 14);
+        if other.is_none() {
+            assert_eq!(lines.len(), 14);
+        }
         // the player holds the line's weapon, as the recording had it
         let arm = |db: &Db<Arena>, key: &str| {
             let case = key.split('|').next().unwrap();
             match case {
                 "spear-light" => holding(db, "spear"),
+                "mace-light" | "mace-heavy" => holding(db, "mace"),
                 "dagger-light" => holding(db, "dagger"),
                 "mace-light-2h" => {
                     holding(db, "mace");
