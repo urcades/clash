@@ -465,3 +465,91 @@ On `fixups`, 2026-12-07.
   breaks); the clone's mind does not read its own broken ribs beyond the
   slower wind.
 - A rib's wind cost and ache last the life: nothing mends a bone yet.
+
+## What was built: slice 5
+
+On `fixups`, 2026-12-07.
+
+- **4.7, steps by direction.** The walker (`game/client/motion.js`, one
+  for both bodies) now steps along the travel (`s.travel`, the body
+  frame), not always along the front. The player's travel comes from its
+  velocity, the clone's from its move, as before; nothing else changed in
+  `main.js` or `clone.js`.
+  - **Back:** a step back. The foot lands behind its rest place and the
+    ground carries it forward under the body. The steps are a fifth
+    shorter (`BACK_STRIDE` 0.8). The foot lands on the toes and leaves on
+    the heel (its own pitch keys, `PITCH_BACK`, gentler than the forward
+    walk's). The chest leans a little back instead of forward.
+  - **Sideways, walking:** a shuffle. The steps are shorter and quicker
+    (a cycle of at most `SIDE_CYCLE` 0.5 m), and the feet are flat and set
+    wider apart. The trailing foot closes in toward the leading one and
+    never crosses it: the ankles stay at least about 0.11 m apart across.
+    The arms swing less (`SIDE_ARMS`).
+  - **Sideways, running:** a gallop. The trailing foot lands a fifth of a
+    cycle before the leading one (`GALLOP_PHASE`), so the two do not meet
+    in the air, and the cycle can be longer (`GALLOP_CYCLE` 1.0 m).
+  - **Between:** a blend. Diagonal steps go along the diagonal.
+  - **Turning:** the steps' direction follows the travel at `TURN_RATE`
+    (10 a second) along a straight line, not round the circle. A reversal
+    (ahead to back, left to right) passes through short steps in place
+    and never through a sideways step. A standing foot is carried by the
+    travel itself, so it holds on the floor however fast the travel
+    turns. A standing foot lifts early when the body steps away from
+    where it was put down: when it is about to over-reach (now even with
+    the other foot up, off straight ahead), when it is carried in toward
+    the midline past its step's own reach (`IN_MOST` 0.1 m at most), or
+    when it comes within `CROSS_GAP` (0.09 m) across of the other,
+    swinging foot.
+  - **Dashing:** the legs keep stepping straight ahead, as before, under
+    the dash's own lean.
+- **Straight ahead, unchanged.** Every new term is exactly zero or one
+  for the travel [0, 1]. A 3000-frame forward run (speeds 0 to 8 m/s,
+  four frame rates, a dash) poses byte-identical to the last commit's.
+  No pinned fixture moved, and the swing-key pins pass.
+- **Footfalls follow the new steps.** The sound and the soles' paint count
+  the walker's landings (`lands`), and a shuffle lands more often. At
+  2.8 m/s sideways that is about 5 landings a foot a second, against 2
+  straight ahead.
+- **Measured** (`gait.test.mjs`, three new tests; 120 frames a second):
+  - Walking steadily left, right, back, ahead-left and back-right at 0.5,
+    1.4, 2.8, 5 and 8 m/s: the planted soles drift at most 35 mm
+    (diagonals; sideways and back at most 18 mm; straight ahead already
+    drifts up to 15). No sole goes more than 2.2 mm into the floor. The
+    ankles are never nearer than 107 mm across while side by side.
+  - The player's own movement (`Move`), walking and running at 60 and 144
+    frames a second, through ahead, left, right, back, the diagonals and
+    stops: a standing sole drifts at most 37 mm walking and 29 mm running.
+    No sole goes more than 3.3 mm into the floor. Walking, no leg joint
+    turns faster than 14° per 1/120 s, against 14° straight ahead.
+- **No knobs.** The new numbers are constants in `motion.js`, beside the
+  gait's own (`STANCE_MAX`, the pitch keys), which were never knobs
+  either.
+
+### Not done in 5
+
+- Not played with the real keys. The page was loaded once on 8099 (third
+  person, the player only). Strafing left and backing up showed the
+  shuffle and the step back, with no console errors. Screenshots were
+  taken. The clone was not seen stepping across in a fight; it uses the
+  same walker and the same travel as before.
+- Running across is quick: the gallop's cycle of at most 1 m gives up to
+  about 8 landings a foot a second at 8 m/s, and the legs then turn up to
+  about 35° per 1/120 s (straight ahead, 14°). A real body cannot run
+  sideways at 8 m/s. If it looks frantic, the fix is a longer
+  `GALLOP_CYCLE` or a cap on the speed across. The speed cap would be a
+  movement change, so it was not made here.
+- Feet still turn with the body when it turns on the spot or turns while
+  walking: they are planted in the body's frame, as before. Only the
+  direction of travel is new.
+- The hips do not turn toward the travel. The pelvis stays square to the
+  facing, and only the chest's counter-turn and the arms' swing are
+  scaled down across.
+- Hard turns at full run still show short slides of a few centimetres
+  as a foot lands. The new turning test bounds them at 5 cm.
+
+### What is left after project 12
+
+- The owner's play of the whole branch (slices 1 to 5) on 8096, then the
+  word to merge.
+- Item 1 stays out by the owner's word. Whatever turns up in play goes to
+  the backlog's side list.
