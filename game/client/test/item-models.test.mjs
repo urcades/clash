@@ -68,6 +68,8 @@ const SECOND = {
   pickaxe: row(150, 900, 2, 250, [zone(0, 840, "blunt", 15, 1900), zone(840, 900, "piercing", 60, 200, { pointed: true, spikes: 1, pierce_pm: 300 })]),
   glaive: row(400, 1650, 2, 250, [zone(0, 1200, "blunt", 15, 1900), zone(1200, 1650, "edged", 2, 50, { pointed: true })]),
   "colossal-sword": row(450, 1700, 2, 1000, [zone(0, 1700, "edged", 4, 90)]),
+  // (firearms, slice 1: the pistol; its round has no model: too small to draw)
+  pistol: row(40, 150, 1, 300, [zone(0, 150, "blunt", 10, 600)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 

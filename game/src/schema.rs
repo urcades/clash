@@ -1463,7 +1463,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 79: firearms (ranged part 3, slice 1): the `pistol` and `round`
 /// weapons and their rows, two more rack places (58, 59: the guns), a
 /// gun's rounds at `Place::Quiver`.
-pub const FORMAT_VERSION: u64 = 79;
+/// 80: the pistol's voxel model (firearms, slice 1 fix: it had none, and
+/// was drawn as a bar).
+pub const FORMAT_VERSION: u64 = 80;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

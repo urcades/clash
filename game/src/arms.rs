@@ -2190,7 +2190,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 79);
+        assert_eq!(FORMAT_VERSION, 80); // (80: the pistol's model)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
