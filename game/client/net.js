@@ -390,10 +390,14 @@ window.Net = (() => {
       const bodies = [];
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length !== 8) continue;
-        const n = ints([w[0], ...w.slice(2)].join(" "));
+        // (creatures 1a: a woman's line ends ` female`)
+        const female = w.length === 9 && w[8] === "female";
+        if (w.length !== 8 && !female) continue;
+        const n = ints([w[0], ...w.slice(2, 8)].join(" "));
         if (!n || !/^[a-z-]+$/.test(w[1])) continue;
-        bodies.push({ index: n[0], name: w[1], figures: { frame: n[1], muscle: n[2], fat: n[3], endurance: n[4], speed: n[5], weight: n[6] } });
+        const b = { index: n[0], name: w[1], figures: { frame: n[1], muscle: n[2], fat: n[3], endurance: n[4], speed: n[5], weight: n[6] } };
+        if (female) b.form = 1;
+        bodies.push(b);
       }
       return { type: "lineup", bodies };
     }
@@ -491,6 +495,16 @@ window.Net = (() => {
         if (n && n.length === 7 && n.slice(1).every((v) => v >= 0)) pain.set(n[0], { pain: n[1], wearPm: n[2], flinchMs: n[3], surgeMs: n[4], crashMs: n[5], grit: n[6] });
       }
       return { type: "pain", pain };
+    }
+    if (kind === "kind") {
+      // (creatures 1a) one `<body> <kind> <form>` line per body that is not
+      // a male human (form 1: a woman)
+      const kinds = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3 && n[1] >= 0 && n[2] >= 0) kinds.set(n[0], { kind: n[1], form: n[2] });
+      }
+      return { type: "kind", kinds };
     }
     if (kind === "blood") {
       // (blood, slice 1) one `<body> <left_pm> <undead>` line per body

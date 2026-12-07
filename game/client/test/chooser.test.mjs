@@ -85,3 +85,38 @@ test("after_a_body_the_keys_choose_a_suit", () => {
   assert.equal(Chooser.key(s, "Escape"), null);
   assert.equal(s.step, "body");
 });
+
+// Creatures, slice 1a: two rows, the men and the women; ↑/↓ or W/S move
+// between them, the place along the row kept; a pick is the body's lineup
+// index, and a woman's line ends ` female`.
+test("two_rows_the_men_and_the_women", () => {
+  const m = Net.decode("lineup\n0 default 1000 1000 1000 1000 1000 76705\n6 default 1000 1000 1000 1000 1000 77413 female\n7 slight 850 600 500 1300 1120 60000 female\n6 x 1 1 1 1 1 1 male\n");
+  assert.equal(m.bodies.length, 3);
+  assert.equal(m.bodies[0].form, undefined);
+  assert.equal(m.bodies[1].form, 1);
+  const s = Chooser.create();
+  const names = ["default", "slight", "emaciated", "muscled", "herculean", "pudgy"];
+  Chooser.lineup(s, [...names.map((name, index) => ({ index, name, figures: { weight: 1 } })), ...names.map((name, i) => ({ index: 6 + i, name, form: 1, figures: { weight: 1 } }))]);
+  assert.equal(s.row, 0);
+  assert.deepEqual(Chooser.shown(s).map((b) => b.index), [0, 1, 2, 3, 4, 5]);
+  Chooser.key(s, "ArrowRight");
+  assert.equal(Chooser.key(s, "ArrowDown"), null);
+  assert.equal(s.row, 1);
+  assert.deepEqual(Chooser.shown(s).map((b) => b.index), [6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(Chooser.key(s, "Enter"), { pick: 7 }, "the same place along the row");
+  assert.deepEqual(Chooser.key(s, "Digit6"), { pick: 11 });
+  assert.equal(Chooser.chooseLine(Chooser.byIndex(s, 11)), "choose pudgy female");
+  assert.equal(Chooser.chooseLine(Chooser.byIndex(s, 4)), "choose herculean");
+  Chooser.key(s, "KeyW");
+  assert.equal(s.row, 0);
+  Chooser.key(s, "KeyS"); Chooser.key(s, "ArrowUp");
+  assert.equal(s.row, 0);
+  assert.deepEqual(Chooser.key(s, "Digit1"), { pick: 0 });
+});
+
+test("the_kind_frame_is_read", () => {
+  const k = Net.decode("kind\n2 0 1\n1003 0 1\nbad\n");
+  assert.equal(k.type, "kind");
+  assert.deepEqual([...k.kinds], [[2, { kind: 0, form: 1 }], [1003, { kind: 0, form: 1 }]]);
+  assert.equal(Net.decode("kind\n").kinds.size, 0);
+});

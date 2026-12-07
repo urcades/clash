@@ -21,6 +21,12 @@
 //   Chooser.mount(s, { origins, onPick, onSuit }) / Chooser.draw(s) /
 //     Chooser.setOpen(s, open): the DOM overlay (browser only)
 //
+// Creatures, slice 1a: two rows of six, the men and the women (a lineup
+// body's `form`, 1 a woman; none a man). One row shows at a time; ↑/↓ or
+// W/S move between them (`row`, kept while the page lives, so the row
+// shown first is the one last chosen); ←/→, A/D and 1–6 move and pick
+// within the row; Chooser.key's { pick } is the body's lineup index.
+//
 // Items as matter, slice 3a-1: after a body is picked, the suit (`step`
 // "suit"): none, padded cloth, mail, light plate, heavy plate (SUITS), the
 // last one picked selected to start (`suit`, kept while the page lives);
@@ -29,7 +35,13 @@
 // { suit: index }.
 window.Chooser = (() => {
   const SUITS = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
-  const create = () => ({ open: false, bodies: [], sel: 0, asked: false, dom: null, drawn: false, step: "body", suit: 0 });
+  const create = () => ({ open: false, bodies: [], sel: 0, row: 0, asked: false, dom: null, drawn: false, step: "body", suit: 0 });
+  const ROWS = ["men", "women"];
+  // (creatures 1a) a body's row: its form; the rows that have bodies; the
+  // bodies of the row shown, in lineup order
+  const formOf = (b) => (b && b.form === 1 ? 1 : 0);
+  const rows = (s) => [0, 1].filter((r) => s.bodies.some((b) => formOf(b) === r));
+  const shown = (s) => s.bodies.filter((b) => formOf(b) === s.row);
 
   function lineup(s, bodies) {
     const had = new Map(s.bodies.map((b) => [b.index, b.voxels]));
@@ -55,15 +67,29 @@ window.Chooser = (() => {
       if (code === "Escape" || code === "Backspace") { s.step = "body"; return null; }
       return null;
     }
-    const n = s.bodies.length;
+    // (creatures 1a: ↑/↓ or W/S to the other row, the same place along it)
+    const have = rows(s);
+    if (code === "ArrowUp" || code === "KeyW" || code === "ArrowDown" || code === "KeyS") {
+      const at = have.indexOf(s.row), step = code === "ArrowUp" || code === "KeyW" ? have.length - 1 : 1;
+      if (have.length > 1) { s.row = have[(Math.max(0, at) + step) % have.length]; s.drawn = false; }
+      return null;
+    }
+    if (!have.includes(s.row) && have.length) s.row = have[0];
+    const row = shown(s), n = row.length;
     if (!n) return null;
+    if (s.sel >= n) s.sel = n - 1;
+    const pick = () => ({ pick: row[s.sel].index });
     if (code === "ArrowLeft" || code === "KeyA") { s.sel = (s.sel + n - 1) % n; return null; }
     if (code === "ArrowRight" || code === "KeyD") { s.sel = (s.sel + 1) % n; return null; }
     const digit = /^Digit([1-9])$/.exec(code);
-    if (digit && Number(digit[1]) <= n) { s.sel = Number(digit[1]) - 1; return { pick: s.sel }; }
-    if (code === "Enter" || code === "Space" || code === "NumpadEnter") return { pick: s.sel };
+    if (digit && Number(digit[1]) <= n) { s.sel = Number(digit[1]) - 1; return pick(); }
+    if (code === "Enter" || code === "Space" || code === "NumpadEnter") return pick();
     return null;
   }
+  // The lineup body of index `index` (a pick's), or null.
+  const byIndex = (s, index) => s.bodies.find((b) => b.index === index) || null;
+  // The line that chooses body `b`: `choose <name>`, ` female` for a woman.
+  const chooseLine = (b) => `choose ${b.name}${formOf(b) === 1 ? " female" : ""}`;
 
   // The front view (the body faces +z, the viewer; its left, +x, on the
   // viewer's right): every exposed voxel at its body-space cell with its
@@ -101,7 +127,7 @@ window.Chooser = (() => {
     ];
   }
 
-  const api = { create, lineup, body, ready, key, project, text, SUITS };
+  const api = { create, lineup, body, ready, key, project, text, byIndex, chooseLine, shown, SUITS, ROWS };
   if (typeof document === "undefined") return api;
 
   // The overlay: a dark full-window layer, a title, one column per body
@@ -115,7 +141,7 @@ window.Chooser = (() => {
     title.textContent = "Choose a body";
     const hint = document.createElement("div");
     hint.style.cssText = "opacity:0.7;margin-bottom:16px;";
-    hint.textContent = "← → or A D to look along the row · 1–6 or Enter to choose · or click a body";
+    hint.textContent = "← → or A D to look along the row · ↑ ↓ or W S: men or women · 1–6 or Enter to choose · or click a body";
     const row = document.createElement("div");
     row.style.cssText = "display:flex;gap:0;align-items:flex-end;justify-content:center;width:100vw;box-sizing:border-box;padding:0 6px;";
     root.append(title, hint, row);
@@ -156,7 +182,7 @@ window.Chooser = (() => {
   function columns(s) {
     const d = s.dom;
     d.row.textContent = "";
-    d.cols = s.bodies.map((b, i) => {
+    d.cols = shown(s).map((b, i) => {
       const col = document.createElement("div");
       col.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer;padding:8px 2px;border-radius:6px;border:2px solid transparent;flex:1 1 0;min-width:0;box-sizing:border-box;overflow:hidden;";
       const canvas = document.createElement("canvas");
@@ -164,7 +190,7 @@ window.Chooser = (() => {
       label.style.cssText = "text-align:center;white-space:pre-wrap;font-size:12px;font-variant-numeric:tabular-nums;margin-top:6px;max-width:100%;";
       col.append(canvas, label);
       col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
-      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); if (s.onPick) s.onPick(i); });
+      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); if (s.onPick) s.onPick(b.index); });
       d.row.appendChild(col);
       return { col, canvas, label };
     });
@@ -173,16 +199,19 @@ window.Chooser = (() => {
   function draw(s) {
     const d = s.dom;
     if (!d || !s.open) return;
-    if (d.cols.length !== s.bodies.length) { columns(s); s.drawn = false; }
+    const row = shown(s);
+    if (d.cols.length !== row.length || d.row.dataset.form !== String(s.row)) { columns(s); d.row.dataset.form = String(s.row); s.drawn = false; }
     if (!s.drawn && ready(s) && s.origins) {
       // one scale for all, so sizes compare: the tallest fits 60% of the
-      // window's height, the widest a sixth of its width
-      const views = s.bodies.map((b) => project(b.voxels, s.origins, window.Voxels.look(b.figures)));
-      const tall = Math.max(...views.map((v) => v.hi[1] - v.lo[1] + 1));
-      const wide = Math.max(...views.map((v) => v.hi[0] - v.lo[0] + 1));
+      // window's height, the widest a sixth of its width (creatures 1a:
+      // over both rows, so a woman and a man compare too)
+      const all = s.bodies.map((b) => project(b.voxels, s.origins, window.Voxels.look(b.figures)));
+      const views = row.map((b) => all[s.bodies.indexOf(b)]);
+      const tall = Math.max(...all.map((v) => v.hi[1] - v.lo[1] + 1));
+      const wide = Math.max(...all.map((v) => v.hi[0] - v.lo[0] + 1));
       // (the title and the labels keep about 250 px of the height)
-      const px = Math.max(1, Math.floor(Math.min(Math.max(window.innerHeight * 0.35, window.innerHeight - 250) / (tall + 1), (window.innerWidth / s.bodies.length - 24) / wide)));
-      const floor = Math.min(...views.map((v) => v.lo[1]));
+      const px = Math.max(1, Math.floor(Math.min(Math.max(window.innerHeight * 0.35, window.innerHeight - 250) / (tall + 1), (window.innerWidth / Math.max(1, row.length) - 24) / wide)));
+      const floor = Math.min(...all.map((v) => v.lo[1]));
       views.forEach((v, i) => {
         const c = d.cols[i].canvas;
         c.width = wide * px; c.height = (tall + 1) * px;
@@ -199,16 +228,16 @@ window.Chooser = (() => {
     }
     d.cols.forEach((c, i) => {
       // (a figure and its number never part when a narrow column wraps the line)
-      c.label.textContent = text(s.bodies[i]).map((l) => l.replace(/([a-z]+) (\d)/g, "$1\u00a0$2")).join("\n");
+      c.label.textContent = text(row[i]).map((l) => l.replace(/([a-z]+) (\d)/g, "$1\u00a0$2")).join("\n");
       c.col.style.borderColor = i === s.sel ? "#e8c46a" : "transparent";
       c.col.style.background = i === s.sel ? "rgba(232,196,106,0.08)" : "transparent";
     });
     d.hint.textContent = s.step === "suit"
       ? "← → or A D to look along the suits · 1–5 or Enter to choose · or click a suit · Esc: back to the bodies"
       : ready(s)
-        ? "← → or A D to look along the row · 1–6 or Enter to choose · or click a body"
+        ? `← → or A D to look along the row · ${rows(s).length > 1 ? "↑ ↓ or W S: men or women · " : ""}1–6 or Enter to choose · or click a body`
         : "bringing the bodies…";
-    d.title.textContent = s.step === "suit" ? "Choose a suit" : "Choose a body";
+    d.title.textContent = s.step === "suit" ? "Choose a suit" : rows(s).length > 1 ? `Choose a body: the ${ROWS[s.row]}` : "Choose a body";
     d.suits.style.display = s.step === "suit" ? "flex" : "none";
     d.suitButtons.forEach((b, i) => {
       b.style.borderColor = i === s.suit ? "#e8c46a" : "#3a3d44";

@@ -918,6 +918,11 @@
   // its weight, speed and muscle its feet (Move.burden), and its swings'
   // timing follows its push (Weapons.setSwing, the server's swing_pm).
   let bodyFigures = new Map();
+  // (creatures 1a) each body's kind and form as the server's kind frame
+  // last said (Map body → { kind, form }); none: a male human. The seen
+  // log and the report say "she" and "her" of a woman.
+  let bodyKinds = new Map();
+  const formOf = (id) => (bodyKinds.get(id) || { form: 0 }).form;
   // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
   // debugging"; stats stay invisible in the eventual game): the player's
   // figures and weight as numbers along the lower centre edge. Remove with
@@ -970,9 +975,10 @@
     sensesPrime = true;
   }
   function pickBody(i) {
-    const b = chooser.bodies[i];
+    const b = Chooser.byIndex(chooser, i);
     if (!b) return;
-    if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    // (creatures 1a: `choose <name> female` for a woman)
+    if (!(net && net.send(Chooser.chooseLine(b)))) { Panel.error(panel, "not connected: no body was chosen"); return; }
     // (items as matter, slice 3a-1: then its suit)
     chooser.step = "suit";
     Chooser.draw(chooser);
@@ -2728,6 +2734,9 @@
       }
       for (const id of [PLAYER, CLONE]) setLungsOf(id);
     },
+    kind(msg) {
+      bodyKinds = msg.kinds;
+    },
     blood(msg) {
       // (blood, slice 1) each body's blood left: its pallor, its wind store
       // and its woozy pace follow; the ` menu's undead switches too
@@ -2837,7 +2846,8 @@
     // (bodies, slice 4) the after-fight report: shown now, and kept as the
     // last fight's
     report(msg) {
-      lastFight = Readout.report(msg);
+      // (creatures 1a: a woman's column named so)
+      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) });
       reportShown = { report: lastFight, at: performance.now() };
     },
     eyes(msg) {
@@ -6129,11 +6139,11 @@
     const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
     const look = playerSight(chest, now);
     if (look.sees || playerSight(feet, now).sees) {
-      Readout.push(seenLog, Readout.seen(ev), now, readoutKnobs);
+      Readout.push(seenLog, Readout.seen(ev, formOf(CLONE)), now, readoutKnobs);
       return;
     }
     const far = Math.hypot(at[0] - player.p[0], at[1] - player.p[1], at[2] - player.p[2]);
-    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind), now, readoutKnobs);
+    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind, formOf(CLONE)), now, readoutKnobs);
   }
   // A strike's or a live contact's reply `msg` (its `reached` parts) by
   // body `by` with `weapon` and `contact`: a blow on each body it reached.
@@ -6190,6 +6200,7 @@
       : wrapState.since !== null ? "Wrapping a wound…" : pullState.since !== null ? "Pulling an arrow…" : null;
     return {
       figures: bodyFigures.get(PLAYER),
+      form: formOf(PLAYER), // (creatures 1a: "a woman, ..." on TAB)
       snap: readoutSnap(PLAYER, now),
       gasping: !!(playerWind && playerWind.capacity > 0 && playerWind.wind / playerWind.capacity < 0.25),
       oiled: false,

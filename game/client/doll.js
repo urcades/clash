@@ -244,6 +244,7 @@ window.Doll = (() => {
     if (side && /holds nothing/.test(m)) return `Your ${side} hand holds nothing.`;
     if (/still (stowing|drawing|recovering)/.test(m)) return "Not yet: your hands are busy.";
     if (/belt is full/.test(m)) return "The belt is full.";
+    if (/doesn't fit|does not fit/.test(m)) return "It doesn't fit."; // (creatures 1a)
     if (/already/.test(m)) return /stowed/.test(m) ? "Something is in the sheath already." : "You wear one already.";
     if (/cannot be wrapped|no wound it can wrap|no roll/.test(m)) return /no roll/.test(m) ? "You have no roll left." : "That can't be wrapped.";
     if (/no hand reaches/.test(m)) return "No hand reaches it.";
@@ -454,7 +455,8 @@ window.Doll = (() => {
     const d = s.dom, g = gear(view);
     const hurts = [];
     for (let p = 0; p < 16; p++) { const w = partWords(p, view); if (w.length) hurts.push(`${cap(PARTS[p])}: ${w.join("; ")}.`); }
-    const words = [build(view.figures), state(view.snap, view)];
+    // (creatures 1a: a woman's words start with what she is)
+    const words = [(view.form === 1 ? ["a woman"] : []).concat(build(view.figures)), state(view.snap, view)];
     // (the words and lists are made anew only when they change: a drag or
     // a hover begun on them is kept)
     const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null]);

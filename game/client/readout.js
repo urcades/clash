@@ -20,8 +20,9 @@
 //   Readout.create() → a log; push(log, line, now, k); shown(log, now, k)
 //   Readout.snap(o) → a body's state; changes(prev, next) → events
 //   Readout.blow(o) → the event of a blow that reached a body's parts
-//   Readout.felt(ev) / seen(ev) / heard(ev, behind) → a line or null
-//   Readout.report(msg, names) → { columns: [{ title, lines, killed }] }
+//   Readout.felt(ev) / seen(ev, form) / heard(ev, behind, form) → a line
+//     or null (creatures 1a: `form` 1, a woman, is "she" and "her")
+//   Readout.report(msg, names, forms) → { columns: [{ title, lines, killed }] }
 //
 // A line is { key, one, many } (`many(n)` the words for n of it, or null:
 // never joined). Parts are the server's anatomy order.
@@ -250,7 +251,24 @@ window.Readout = (() => {
 
   // ---- the clone's words: what you saw ----
 
-  function seen(ev) {
+  // (creatures 1a) a line's words for a woman: "it" "she" or "her", "its"
+  // "her", "itself" "herself"; the line as it is for any other body. The
+  // clone's lines name it only so: "It" begins a sentence as its subject,
+  // a lower-case "it" is always the object ("You hear it fall").
+  function she(text) {
+    return text
+      .replace(/\bItself\b/g, "Herself").replace(/\bitself\b/g, "herself")
+      .replace(/\bIts\b/g, "Her").replace(/\bits\b/g, "her")
+      .replace(/\bIt\b/g, "She").replace(/\bit\b/g, "her");
+  }
+  function formed(line, form) {
+    if (!line || form !== 1) return line;
+    const many = line.many;
+    return { ...line, one: she(line.one), many: many ? (n) => she(many(n)) : many };
+  }
+
+  const seen = (ev, form = 0) => formed(seenIt(ev), form);
+  function seenIt(ev) {
     switch (ev.kind) {
       case "blow": {
         const p = ev.parts[0];
@@ -307,7 +325,8 @@ window.Readout = (() => {
   }
 
   // What you only heard of it (`behind`: it was out of your field of view).
-  function heard(ev, behind) {
+  const heard = (ev, behind, form = 0) => formed(heardIt(ev, behind), form);
+  function heardIt(ev, behind) {
     const where = behind ? " behind you" : "";
     switch (ev.kind) {
       case "blow": return ev.own || ev.by ? { key: "heard:blow", one: `You hear a blow land${where}.`, many: (n) => `You hear blows land${where}.` } : null;
@@ -412,7 +431,9 @@ window.Readout = (() => {
   // part, what, reached, broke, severed, stopped }] }); `names` ({ body →
   // title }). Harms that read the same one after another are joined, with
   // their count.
-  function report(msg, names = { 1: "You", 2: "The clone" }) {
+  // (creatures 1a: `forms` { body → form }: a woman's column is named so;
+  // its lines name no one)
+  function report(msg, names = { 1: "You", 2: "The clone" }, forms = {}) {
     const columns = [];
     for (const body of [1, 2]) {
       const harms = (msg.harms || []).filter((h) => h.body === body).sort((a, b) => a.seq - b.seq);
@@ -430,7 +451,8 @@ window.Readout = (() => {
         }
       }
       if (!lines.length) lines.push("Untouched.");
-      columns.push({ body, title: names[body] || `Body ${body}`, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
+      const title = names[body] || `Body ${body}`;
+      columns.push({ body, title: forms[body] === 1 && body !== 1 ? `${title}, a woman` : title, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
     }
     return { columns };
   }

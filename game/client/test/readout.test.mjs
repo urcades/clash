@@ -147,3 +147,22 @@ test("a_roll_belted_is_not_dropped", () => {
   const c = Readout.snap({ hands: [null, null], belted: 2 });
   assert.equal(Readout.changes(a, c).filter((e) => e.kind === "drop").length, 1);
 });
+
+// Creatures, slice 1a: the clone's log says "she" and "her" of a woman,
+// and the report names her column; a man's words are as they were.
+test("a_woman_is_she_and_her", () => {
+  const cut = Readout.blow({ target: 2, by: 1, weapon: "broadsword", contact: "edged", parts: [12], own: true });
+  assert.equal(Readout.seen(cut).one, "Your sword bites its left leg.");
+  assert.equal(Readout.seen(cut, 1).one, "Your sword bites her left leg.");
+  assert.equal(Readout.seen(cut, 1).many(2), "Two cuts to her left leg.");
+  assert.equal(Readout.seen({ kind: "posture", from: 0, to: 1 }, 1).one, "She drops to a knee.");
+  assert.equal(Readout.seen({ kind: "posture", from: 0, to: 3 }, 1).one, "She drags herself along.");
+  assert.equal(Readout.seen({ kind: "wound", part: 5, severed: true }, 1).one, "Her left forearm comes off.");
+  assert.equal(Readout.seen({ kind: "drop", weapon: "broadsword" }, 1).one, "She drops her sword.");
+  assert.equal(Readout.heard({ kind: "flinch" }, true, 1).one, "You hear her cry out behind you.");
+  assert.equal(Readout.heard({ kind: "posture", from: 0, to: 4 }, false, 1).one, "You hear her fall.");
+  assert.equal(Readout.heard({ kind: "posture", from: 0, to: 4 }, false).one, "You hear it fall.");
+  const r = Readout.report({ deaths: new Map(), harms: [] }, undefined, { 2: 1 });
+  assert.deepEqual(r.columns.map((c) => c.title), ["You", "The clone, a woman"]);
+  assert.deepEqual(Readout.report({ deaths: new Map(), harms: [] }).columns.map((c) => c.title), ["You", "The clone"]);
+});
