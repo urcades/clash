@@ -589,6 +589,19 @@ pub const KNOBS: &[Knob] = &[
     knob("shot.letdown_ms", 400000, 0, 5000000),
     knob("shot.recoil_ms", 250000, 0, 5000000),
     knob("shot.tremble_ms", 2000000, 0, 60000000),
+    // (firearms, ranged part 3, slice 1) a round in matter: each voxel it
+    // bores takes tissue_drag_pm per mille of its speed (× the tissue's
+    // density over muscle's; above force.fast_mm_s only), and the energy
+    // it loses tears the tissue round its track, a voxel crushed for each
+    // cavity_j joules (thousandths), the tearing growing to its whole over
+    // the first neck_mm of the track (a small entry, a wider way on); a
+    // round's point needs plate_pm of what any point needs against plate
+    // (a round nose, not a bodkin); a reload takes reload_ms
+    knob("shot.tissue_drag_pm", 60, 0, 1000),
+    knob("shot.cavity_j", 25000, 1, 10000000),
+    knob("shot.neck_mm", 60000, 0, 1000000),
+    knob("gun.plate_pm", 1500, 1, 10000),
+    knob("gun.reload_ms", 2000000, 0, 20000000),
     // (slice 3, lodged) an arrow in a body hinders the part it is in: in a
     // thigh or shin the body walks at leg_pm of its pace with no run or
     // dash, both legs half that again (the browser's); in an upper arm or

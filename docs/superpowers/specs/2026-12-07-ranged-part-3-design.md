@@ -1,6 +1,6 @@
 # Ranged, part 3: the rest of the ranged weapons
 
-**Status:** draft, 2026-12-07, revised after the owner's first answers. Not approved.
+**Status:** approved by the owner 2026-12-07 ("Approve, build slice 1"), firearms first.
 
 Project 7 in `docs/BACKLOG.md`, after the bow
 (`2026-12-03-ranged-bow-design.md`) and throwing

@@ -775,7 +775,11 @@ pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
     for row in r.items.iter() {
         let (id, i) = row?;
         if i.weapon != ARROW {
-            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. }) {
+            // (firearms, slice 1: and a gun's rounds, loaded or spare, as
+            // a quiver's arrows)
+            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. })
+                || (matches!(i.at, Place::Quiver { .. }) && crate::gun::is_round(&i.weapon))
+            {
                 out.push((id, i.at));
             }
             continue;

@@ -1146,7 +1146,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
-                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
+                | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
                 | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt"),
@@ -1535,6 +1535,21 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Loose(l)) => crate::shot::loose(&db, &l, now_ms()).map(|speed| {
                 out.text(&format!("loosed\n{} {speed}", l.arrow));
             }),
+            // (firearms, slice 1: a shot answered with the round and the
+            // speed it left at: `fired <round> <mm/s>`)
+            Ok(ClientMsg::Fire(f)) => {
+                let body = f.body;
+                crate::gun::fire(&db, &f, now_ms())
+                    .map(|speed| {
+                        out.text(&format!("fired\n{} {speed}", f.round));
+                    })
+                    .map_err(|why| format!("body {body}: {why}"))
+            }
+            Ok(ClientMsg::Reload(body, step)) => match step {
+                wire::WRAP_START => crate::gun::reload_start(&db, body, now_ms()),
+                wire::WRAP_DONE => crate::gun::reload_done(&db, body, now_ms()),
+                _ => crate::gun::reload_stop(&db, body),
+            },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
                     out.text(&wire::shot(arrow, &s));

@@ -958,7 +958,21 @@ window.Sound = (() => {
     noise(v, { dur, freq: [[0, f], [dur, f * 1.4]], q: 0.6, gain: 0.06 * vary(0.2), attack: dur * 0.35 });
     noise(v, { dur: dur * 0.8, type: "highpass", freq: 2600, q: 0.5, gain: 0.018 * vary(0.2), attack: dur * 0.3 });
   }
-  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat };
+  // (firearms, slice 1) A gun fired: a hard crack (the round outruns its
+  // sound: a sharp high snap), the muzzle's low boom under it, and a short
+  // tail of the room; a dry click when nothing was loaded.
+  function shot(v, d) {
+    if (d.empty) {
+      tone(v, { dur: 0.012, type: "triangle", freq: 1800 * vary(0.08), gain: 0.05 * vary(0.2), attack: 0.001 });
+      return;
+    }
+    const fast = Math.max(0.5, Math.min(1.5, (d.speed || 350) / 350));
+    noise(v, { dur: 0.03 * vary(0.15), type: "highpass", freq: 2200 * fast * vary(0.08), q: 0.6, gain: 0.5 * vary(0.1), attack: 0.0005 });
+    noise(v, { dur: 0.14 * vary(0.15), freq: [[0, 900 * vary(0.1)], [0.14, 220]], q: 0.7, gain: 0.45 * vary(0.1), attack: 0.001 });
+    tone(v, { dur: 0.18 * vary(0.1), freq: 120 * vary(0.08), to: 45, gain: 0.5 * vary(0.1), attack: 0.001 });
+    noise(v, { delay: 0.04, dur: 0.45 * vary(0.2), freq: [[0, 700], [0.45, 250]], q: 0.5, gain: 0.08 * vary(0.2), attack: 0.02 });
+  }
+  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot };
   // (extra layers) the background kinds, which give way first; and what is
   // the listener's own, heard past the muffle: its heartbeat, the player's voice
   const BACKGROUND = new Set(["drip", "rustle", "scrape", "heartbeat"]);

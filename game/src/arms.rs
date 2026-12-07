@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 56] = [
+const ATTACKS: [(&str, &str, Attack); 58] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -228,6 +228,9 @@ const ATTACKS: [(&str, &str, Attack); 56] = [
     // points, never clicked (its buttons draw); read where it meets a blow
     (crate::shot::BOW, "light", attack(40, 200, 160, 260)),
     (crate::shot::BOW, "heavy", attack(90, 380, 190, 420)),
+    // (firearms, slice 1) the pistol swung: a small steel club
+    (crate::gun::PISTOL, "light", attack(70, 160, 140, 240)),
+    (crate::gun::PISTOL, "heavy", attack(200, 360, 170, 400)),
     // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
     // a bonk (it is for throwing)
     (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
@@ -252,7 +255,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 21] = {
+pub const THROWS: [(&str, u8); 22] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -277,6 +280,8 @@ pub const THROWS: [(&str, u8); 21] = {
         // (hazards, slice 3) end over end
         (crate::fire::TORCH, TUMBLE),
         (crate::fire::POT, TUMBLE),
+        // (firearms, slice 1) end over end
+        (crate::gun::PISTOL, TUMBLE),
     ]
 };
 
@@ -287,6 +292,30 @@ pub const THROWS: [(&str, u8); 21] = {
 /// ineffectual"), a bruise at most, never a break (tuned so a full-speed
 /// bow to a bare head bruises and breaks nothing: 150 bruised nothing,
 /// 200 a few voxels; crushing begins above 600).
+/// Firearms, slice 1: what of a point's piercing cost a round's nose pays,
+/// per mille (blunter than an arrow's bodkin, `shot::ARROW_PIERCE_PM`).
+pub const ROUND_PIERCE_PM: i32 = 400;
+
+/// Firearms, slice 1: the `arms` frame's `guns` object ([`crate::gun::GUNS`]).
+fn guns_frame() -> Vec<(String, Json)> {
+    crate::gun::GUNS
+        .iter()
+        .map(|(id, g)| {
+            (
+                id.to_string(),
+                obj(vec![
+                    ("round", Json::Str(g.round.into())),
+                    ("speed_mm_s", Json::Int(g.speed_mm_s.into())),
+                    ("mag", Json::Int(g.mag.into())),
+                    ("spare", Json::Int(g.spare.into())),
+                    ("cycle_ms", Json::Int(g.cycle_ms.into())),
+                    ("kick_mrad", Json::Int(g.kick_mrad.into())),
+                ]),
+            )
+        })
+        .collect()
+}
+
 pub const THROW_BLOWS: [(&str, i32); 1] = [(crate::shot::BOW, 200)];
 
 /// The share of `weapon`'s thrown blow that lands, per mille
@@ -376,7 +405,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 25] {
+fn weapons() -> [(&'static str, Weapon); 27] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -880,6 +909,29 @@ fn weapons() -> [(&'static str, Weapon); 25] {
             ),
         ),
         (
+            // (firearms, slice 1) a semi-automatic pistol, held in one
+            // hand: its grip behind the hand, its steel slide and barrel
+            // 150 mm ahead of it along the look; swung, a small blunt club.
+            // Its muzzle speed, magazine and cycle are its `GUNS` row
+            // ([`crate::gun::GUNS`]). About 640 g
+            crate::gun::PISTOL,
+            parts(
+                weapon(40, 150, 1, 300, vec![zone(0, 150, Blunt, 10, 600)]),
+                vec![part("grip", -100, 0, 30, 25, "wood"), part("slide", 0, 150, 28, 18, "steel")],
+            ),
+        ),
+        (
+            // (firearms, slice 1) a pistol round: a 9 mm steel slug 13 mm
+            // long, about 8 g; its round nose a piercing point that pays
+            // the whole of a point's cost (not an arrow's keen bodkin).
+            // Never held: it leaves the gun
+            crate::gun::ROUND,
+            parts(
+                weapon(0, 13, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 13, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 13, 9, 9, "steel")],
+            ),
+        ),
+        (
             // (hazards, slice 3) a torch: a short wooden club, its head a
             // pitch-soaked rag (cloth) that burns; a weak club. 342 g.
             // Lit, it lights what it touches (`fire`)
@@ -1192,6 +1244,9 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             ]),
         ));
     }
+    // (firearms, slice 1: each gun row's round, speed, magazine, cycle and
+    // kick)
+    let guns = guns_frame();
     // (throwing, slice 1: each thrown weapon's shape, by name)
     let mut throws = Vec::new();
     for row in r.throws.iter() {
@@ -1204,6 +1259,7 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
         ("materials", Json::Obj(materials)),
         ("throws", Json::Obj(throws)),
         ("bows", Json::Obj(bows)),
+        ("guns", Json::Obj(guns)),
     ]))
 }
 #[cfg(test)]
@@ -1384,7 +1440,7 @@ mod tests {
                 // spear-1h is a shape row only: its attacks are the spear's
                 // (the bow, ranged slice 1: an arrow has none: a shot is
                 // its own)
-                if id == "spear-1h" || id == crate::shot::ARROW {
+                if id == "spear-1h" || id == crate::shot::ARROW || id == crate::gun::ROUND {
                     continue;
                 }
                 for attack in ["light", "heavy"] {
@@ -1799,7 +1855,7 @@ mod tests {
                 let (id, w) = row.unwrap();
                 // (the bow, ranged slice 1: an arrow is never held, so has
                 // no grip)
-                if matches!(id.as_str(), "gloves" | crate::shot::ARROW) || w.plate.is_some() || id == BARE {
+                if matches!(id.as_str(), "gloves" | crate::shot::ARROW | crate::gun::ROUND) || w.plate.is_some() || id == BARE {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -1846,7 +1902,7 @@ mod tests {
         let keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
         // (the bow, ranged slice 1: and the bows' draw weights and speeds;
         // throwing, slice 1: before them, each thrown weapon's shape)
-        assert_eq!(keys, ["weapons", "attacks", "materials", "throws", "bows"]);
+        assert_eq!(keys, ["weapons", "attacks", "materials", "throws", "bows", "guns"]);
         assert_eq!(member(member(&json, "throws"), "dagger"), &Json::Str("point".into()));
         assert_eq!(member(member(&json, "throws"), "axe"), &Json::Str("tumble".into()));
         assert_eq!(member(member(&json, "throws"), "buckler"), &Json::Str("flat".into()));

@@ -2197,7 +2197,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
 /// its line stops an edge or a blunt face; it stays in a body as an arrow
 /// does (a point), else falls to the floor as a dropped item.
 pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, now_ms: u64) -> Result<Struck, String> {
-    if req.weapon != crate::shot::ARROW {
+    if req.weapon != crate::shot::ARROW && !crate::gun::is_round(&req.weapon) {
         if req.attack != crate::throw::ATTACK || !crate::throw::VARIANTS.contains(&req.variant.as_str()) {
             return Err(format!(
                 "a shot's weapon is {:?}; a thrown thing's attack is {:?}, its variant edge, point or blunt",
@@ -2308,9 +2308,12 @@ fn apply_as(
     let own = shot.is_none() && fall.is_none();
     // (throwing, slice 1: a shot whose item is a thrown thing, not an
     // arrow; and whether a point leads it)
-    let thrown = shot.is_some() && req.weapon != crate::shot::ARROW;
-    let arrow_shot = shot.is_some() && !thrown;
-    let point_led = arrow_shot || (thrown && req.variant == "point");
+    // (firearms, slice 1: a round is neither: a shot of its own, its point
+    // leading)
+    let round_shot = shot.is_some() && crate::gun::is_round(&req.weapon);
+    let thrown = shot.is_some() && req.weapon != crate::shot::ARROW && !round_shot;
+    let arrow_shot = shot.is_some() && !thrown && !round_shot;
+    let point_led = arrow_shot || round_shot || (thrown && req.variant == "point");
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
         // (blood, slice 1) the bodies' blood is brought up to now first:
@@ -2680,7 +2683,10 @@ fn apply_as(
             && let Some(w) = worn.as_mut()
         {
             let k = crate::shot::Knobs::read(&r)?;
-            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm: k.plate_pm });
+            // (firearms, slice 1: a round's nose needs `gun.plate_pm` of
+            // what any point needs against plate, not an arrow's share)
+            let plate_pm = if round_shot { crate::tuning::value_in(&r, "gun.plate_pm")? } else { k.plate_pm };
+            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm });
         }
         // (the owner's spear through plate: a piercing head, fully charged,
         // in both hands, its point fresh)
@@ -2985,6 +2991,29 @@ fn apply_as(
             let brain = crate::shot::Knobs::read(&r)?.brain;
             wound_channel(&mut outcome, &placed_bodies, brain);
         }
+        // (firearms, slice 1: a round sheds its energy in what it bores
+        // and tears the tissue round its track; spent, it stops there; one
+        // that plate stopped hands the body behind a blow)
+        let mut round_stopped = false;
+        if round_shot {
+            let ck = CavityKnobs {
+                fast_mm_s: crate::shot::Knobs::read(&r)?.fast_mm_s,
+                drag_pm: crate::tuning::value_in(&r, "shot.tissue_drag_pm")?,
+                cavity_mj: crate::tuning::value_in(&r, "shot.cavity_j")?,
+                neck_mm: crate::tuning::value_in(&r, "shot.neck_mm")? / 1000,
+            };
+            let mass_g = crate::arms::weight_in(&r, &weapon)?;
+            let speed = path_speed(&req.path, req.span_ms);
+            round_stopped = round_cavity(&mut outcome, &placed_bodies, mass_g, speed, &ck);
+            if outcome.stopped_pm >= 0 {
+                // (halted in what it met: nothing goes on)
+                outcome.left = 0;
+                round_stopped = true;
+            }
+            if let Some(w) = &worn {
+                behind_plate(&mut outcome, &placed_bodies, &armoured, w, mass_g, speed);
+            }
+        }
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
@@ -3035,6 +3064,9 @@ fn apply_as(
             let stick = crate::shot::Knobs::read(&r)?.stick_voxels;
             let fate = match in_shield.take() {
                 Some(f) => f,
+                // (firearms, slice 1: a round stays only where it was
+                // spent; one that went through lies past where it left)
+                None if round_shot && !round_stopped && outcome.stopped_pm < 0 => shot_fate(&placed_bodies, &outcome, &req.path, i64::MAX),
                 None => shot_fate(&placed_bodies, &outcome, &req.path, stick),
             };
             match fate {
@@ -4104,6 +4136,188 @@ fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, B
             outcome.effects.push((key, Effect::Crushed));
             outcome.contacts.push(Contact::Piercing);
         }
+    }
+}
+
+/// Firearms, slice 1: the knobs of a round's way through a body
+/// ([`round_cavity`]).
+#[derive(Clone, Copy, Debug)]
+struct CavityKnobs {
+    /// mm/s: above this a round drags in matter; at or under it, spent.
+    fast_mm_s: i64,
+    /// Per mille of its speed a muscle voxel takes from it.
+    drag_pm: i64,
+    /// Thousandths of a joule its loss crushes a voxel for.
+    cavity_mj: i64,
+    /// mm of track over which its tearing grows to its whole.
+    neck_mm: i64,
+}
+
+/// The fastest the tip goes over a step of `path` (over `span_ms`), mm/s.
+fn path_speed(path: &[Sample], span_ms: i32) -> i64 {
+    if path.len() < 2 {
+        return 0;
+    }
+    let dt = f64::from(span_ms.max(1)) / 1000.0 / (path.len() - 1) as f64;
+    path.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0].tip, w[1].tip);
+            ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt() as f64 / dt
+        })
+        .fold(0.0, f64::max) as i64
+}
+
+/// How dense a tissue is against a round, per mille of muscle's: the lungs
+/// mostly air, fat a little lighter, bone nearly twice.
+fn round_density_pm(t: Tissue) -> i64 {
+    match t {
+        Tissue::Lung => 400,
+        Tissue::Fat => 900,
+        Tissue::Bone => 1900,
+        Tissue::Armor => 0,
+        _ => 1000,
+    }
+}
+
+/// Firearms, slice 1 (the design's section 6.1, energy into the body): a
+/// round of `mass_g` that met the bodies at `speed` (mm/s) walks the
+/// voxels its point bored (`outcome`'s removed piercing effects, in the
+/// order bored). Each takes `drag_pm` per mille of its speed, by the
+/// tissue's density ([`round_density_pm`]); the energy lost goes to a pool
+/// that tears the tissue round the track, one voxel crushed (the nearest
+/// intact, within three cells, of the bored voxel's part) per `cavity_mj`,
+/// and only the share of the pool the track's depth allows (growing to the
+/// whole over `neck_mm`: a small entry, a wider way on). At or under
+/// `fast_mm_s` it is spent: the voxels bored after are given back. Returns
+/// whether it was spent in a body (its `left` then 0).
+fn round_cavity(
+    outcome: &mut Outcome,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    mass_g: i64,
+    speed_mm_s: i64,
+    k: &CavityKnobs,
+) -> bool {
+    let tissue: HashMap<&VoxelKey, &Placed> = placed_bodies.iter().flat_map(|(_, placed, ..)| placed.iter().map(|p| (&p.key, p))).collect();
+    let bored: Vec<usize> = (0..outcome.effects.len())
+        .filter(|&i| {
+            let (key, e) = &outcome.effects[i];
+            *e == Effect::Removed && outcome.contacts[i] == Contact::Piercing && tissue.contains_key(key)
+        })
+        .collect();
+    if bored.is_empty() || speed_mm_s <= 0 {
+        return false;
+    }
+    let m = mass_g.max(1) as f64 / 1000.0;
+    let mut v = speed_mm_s as f64 / 1000.0;
+    let fast = k.fast_mm_s as f64 / 1000.0;
+    let mut pool_mj = 0.0f64;
+    let mut cut: Option<usize> = None;
+    let mut crush: Vec<(usize, VoxelKey)> = Vec::new();
+    let mut touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).collect();
+    let voxel_mm = f64::from(crate::voxels::VOXEL_MM);
+    for (n, &i) in bored.iter().enumerate() {
+        if v <= fast {
+            cut = Some(n);
+            break;
+        }
+        let key = outcome.effects[i].0.clone();
+        let t = tissue[&key].row.tissue;
+        let take = (k.drag_pm.max(0) * round_density_pm(t)) as f64 / 1e6;
+        let after = (v * (1.0 - take.min(1.0))).max(0.0);
+        pool_mj += 0.5 * m * (v * v - after * after) * 1000.0;
+        v = after;
+        let depth = (n as f64 + 1.0) * voxel_mm;
+        let share = if k.neck_mm <= 0 { 1.0 } else { (depth / k.neck_mm as f64).min(1.0) };
+        let want = ((pool_mj * share) / k.cavity_mj.max(1) as f64).floor() as usize;
+        if want == 0 {
+            continue;
+        }
+        let at = &tissue[&key];
+        let mut near: Vec<(i32, bool, VoxelKey)> = placed_bodies
+            .iter()
+            .filter(|(b, ..)| *b == key.body)
+            .flat_map(|(_, placed, ..)| placed.iter())
+            .filter(|p| p.key.part == key.part && p.row.state == VoxelState::Intact && !touched.contains(&p.key))
+            .filter_map(|p| {
+                let d = [p.key.x - key.x, p.key.y - key.y, p.key.z - key.z].map(i32::from);
+                let cheb = d[0].abs().max(d[1].abs()).max(d[2].abs());
+                (cheb <= 3).then(|| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], !crate::wounds::bleeds(p.row.tissue), p.key.clone()))
+            })
+            .collect();
+        let _ = at;
+        near.sort();
+        let got = near.len().min(want);
+        for (_, _, key) in near.into_iter().take(got) {
+            touched.insert(key.clone());
+            crush.push((i, key));
+        }
+        pool_mj -= got as f64 * k.cavity_mj.max(1) as f64;
+    }
+    // (spent: the voxels after it are not bored)
+    let stopped = match cut {
+        Some(n) => {
+            let gone: HashSet<usize> = bored[n..].iter().copied().collect();
+            let mut keep_e = Vec::with_capacity(outcome.effects.len());
+            let mut keep_c = Vec::with_capacity(outcome.contacts.len());
+            for (j, (e, c)) in outcome.effects.drain(..).zip(outcome.contacts.drain(..)).enumerate() {
+                if !gone.contains(&j) {
+                    keep_e.push(e);
+                    keep_c.push(c);
+                }
+            }
+            outcome.effects = keep_e;
+            outcome.contacts = keep_c;
+            outcome.left = 0;
+            true
+        }
+        None => false,
+    };
+    for (_, key) in crush {
+        outcome.effects.push((key, Effect::Crushed));
+        outcome.contacts.push(Contact::Piercing);
+    }
+    stopped
+}
+
+/// Firearms, slice 1 (the design's section 6.5): a round plate stopped
+/// (it met armour and bored no voxel of the body behind it) still hands
+/// the body its momentum: the body's voxels nearest the armour it met,
+/// within two cells, are bruised, more and deeper the harder it came
+/// (whole units of momentum, not of its force: what plate takes is its
+/// energy, what the body behind takes is its push).
+fn behind_plate(
+    outcome: &mut Outcome,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    armoured: &[Option<Vec<Placed>>],
+    _worn: &Worn,
+    mass_g: i64,
+    speed_mm_s: i64,
+) {
+    if outcome.armour.is_empty() || outcome.effects.iter().any(|(_, e)| *e == Effect::Removed) {
+        return;
+    }
+    let &(g, j, _) = &outcome.armour[0];
+    let Some((_, placed, ..)) = placed_bodies.get(g) else { return };
+    let Some(Some(all)) = armoured.get(g) else { return };
+    let Some(cell) = all.get(placed.len() + j) else { return };
+    let units = mass_g * speed_mm_s / 1000 * crate::force::units_per_kns() / 1_000_000;
+    let level = u8::try_from((units / 40).clamp(1, 3)).unwrap_or(1);
+    let count = usize::try_from((units / 15).clamp(2, 9)).unwrap_or(2);
+    let at = cell.world_mm;
+    let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
+    let mut near: Vec<(i64, VoxelKey)> = placed
+        .iter()
+        .filter(|p| p.row.state == VoxelState::Intact && !touched.contains(&p.key))
+        .map(|p| {
+            let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], p.key.clone())
+        })
+        .filter(|(d2, _)| *d2 <= 2 * 2 * i64::from(crate::voxels::VOXEL_MM).pow(2) * 3)
+        .collect();
+    near.sort();
+    for (_, key) in near.into_iter().take(count) {
+        outcome.effects.push((key, Effect::Bruised(level)));
+        outcome.contacts.push(Contact::Blunt);
     }
 }
 

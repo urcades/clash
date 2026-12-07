@@ -424,7 +424,7 @@ pub type ItemId = u32;
 /// player's bow, 37 the clone's. Hazards, slice 3: 38..42 the sconces'
 /// torches, 42..48 the oil pots on the tower's shelves (`fire::SCONCES`,
 /// `fire::SHELVES`), placed at the plan's anchors.
-pub const RACK_PLACES: u8 = 48;
+pub const RACK_PLACES: u8 = 50;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -1415,8 +1415,10 @@ pub const SCHEMA_VERSION: u64 = 25;
 /// creatures, slice 1a: the profile's `kind` and `form`. 76: creatures,
 /// slice 1b: the `kind_materials` table (the orc's hide and muscle). 77:
 /// creatures, slice 2 (the undead): the `vitals` table; the profile's
-/// `undead` switch gone into its kind.
-pub const FORMAT_VERSION: u64 = 77;
+/// `undead` switch gone into its kind. 78: firearms (ranged part 3,
+/// slice 1): the `pistol` and `round` weapons and their rows, two more
+/// rack places (48, 49: the guns), a gun's rounds at `Place::Quiver`.
+pub const FORMAT_VERSION: u64 = 78;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

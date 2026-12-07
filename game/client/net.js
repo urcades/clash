@@ -139,6 +139,11 @@ window.Net = (() => {
       const n = ints(rest);
       return n && n.length === 2 ? { type: "loosed", arrow: n[0], speed: n[1] } : null;
     }
+    // (firearms, slice 1) `fired`: `<round> <mm/s>`, the speed it left at
+    if (kind === "fired") {
+      const n = ints(rest);
+      return n && n.length === 2 ? { type: "fired", round: n[0], speed: n[1] } : null;
+    }
     // (throwing, slice 1) `thrown`: `<item> <mm/s>`, the speed it left at
     if (kind === "thrown") {
       const n = ints(rest);

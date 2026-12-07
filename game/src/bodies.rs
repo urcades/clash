@@ -168,7 +168,9 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     crate::shot::seed(tx)?;
     // (hazards, slice 3: the torches on their sconces, lit, and the oil
     // pots on their shelves)
-    crate::fire::seed(tx)
+    crate::fire::seed(tx)?;
+    // (firearms, slice 1: both guns home, loaded, with their spares)
+    crate::gun::seed(tx)
 }
 
 /// Write a fresh body in one transaction, replacing any rows it had.

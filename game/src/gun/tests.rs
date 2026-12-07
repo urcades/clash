@@ -1,0 +1,353 @@
+use super::*;
+use crate::pose::Pose;
+use crate::schema::{Tissue, VoxelKey, VoxelRow};
+use crate::strike::{Placement, Request, Sample, Target, Winds};
+use std::collections::BTreeMap;
+
+const T0: u64 = 1_000_000;
+/// The pistol's round at 10 m (the drag's few per mille gone).
+const AT_10: i64 = 352_000;
+const FORE: [f64; 3] = [0.0, 0.0, 1.0];
+
+fn arena() -> Db<Arena> {
+    let db = crate::schema::memory();
+    bodies::ensure_spawned_without_shield(&db).unwrap();
+    crate::arms::seed(&db).unwrap();
+    db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+    db
+}
+
+fn clone_pose() -> Pose {
+    Pose::rest([0, 0, -1500], 0)
+}
+
+/// The player's gun's first round, fired `ago_ms` before T0 from `from` at
+/// `speed` (mm/s) along `axis`.
+fn fired(db: &Db<Arena>, from: [f64; 3], axis: [f64; 3], speed: i64, ago_ms: u64) -> ItemId {
+    let round = FIRST + 2;
+    db.write(|tx| {
+        bodies::move_item(tx, round, Place::Flying { by: PLAYER })?;
+        tx.loosed.upsert(
+            round,
+            Loosed {
+                by: PLAYER,
+                at_ms: T0 - ago_ms,
+                speed_mm_s: speed as i32,
+                from: from.map(|c| c as i32),
+                vel: axis.map(|c| (c * speed as f64) as i32),
+            },
+        )
+    })
+    .unwrap();
+    round
+}
+
+/// The shot line of a round whose tip runs from `before` mm short of
+/// `entry` to `after` mm past it along `axis`, at `speed` mm/s.
+fn shot_req(entry: [f64; 3], axis: [f64; 3], speed: i64, before: f64, after: f64) -> Request {
+    let n = 41;
+    let path: Vec<Sample> = (0..n)
+        .map(|i| {
+            let s = -before + (before + after) * i as f64 / (n - 1) as f64;
+            let tip = [0, 1, 2].map(|k| (entry[k] + axis[k] * s) as f32);
+            let base = [0, 1, 2].map(|k| tip[k] - (axis[k] * 13.0) as f32);
+            Sample { base, tip }
+        })
+        .collect();
+    let span_ms = ((before + after) / speed as f64 * 1000.0).max(1.0).round() as i32;
+    Request {
+        attacker: PLAYER,
+        weapon: ROUND.into(),
+        attack: crate::shot::ATTACK.into(),
+        variant: crate::shot::VARIANT.into(),
+        speed_mm_s: 0,
+        charge_pm: 0,
+        span_ms,
+        path,
+        targets: vec![Target { body: CLONE, at: Placement::Posed(clone_pose()) }],
+        weapons: Vec::new(),
+        hand: None,
+    }
+}
+
+fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
+    db.read(|r| {
+        let lo = VoxelKey { body: CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
+        let hi = VoxelKey { body: CLONE, part: 255, x: i16::MAX, y: i16::MAX, z: i16::MAX };
+        r.voxels.range(lo..=hi).collect::<fold3::Result<_>>()
+    })
+    .unwrap()
+}
+
+/// What a round did to the clone.
+#[derive(Debug)]
+struct Hit {
+    momentum: i32,
+    left: i32,
+    /// Removed voxels: world place (as posed before) and tissue.
+    removed: Vec<([f32; 3], Tissue)>,
+    /// Crushed voxels: world place and tissue.
+    crushed: Vec<([f32; 3], Tissue)>,
+    /// Bruised voxels.
+    bruised: Vec<([f32; 3], Tissue)>,
+    round: Place,
+    dead: bool,
+    conscious: bool,
+    wounds: usize,
+}
+
+fn hit_on(entry: [f64; 3], axis: [f64; 3], speed: i64, setup: &dyn Fn(&Db<Arena>)) -> Hit {
+    let db = arena();
+    setup(&db);
+    for kv in std::env::var("PROBE_KNOBS").unwrap_or_default().split(',').filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap();
+        crate::tuning::set(&db, k, v.parse().unwrap()).unwrap();
+    }
+    let from = [0, 1, 2].map(|k| entry[k] - axis[k] * 10_000.0);
+    let round = fired(&db, from, axis, speed, 40);
+    let before = voxels(&db);
+    let world: BTreeMap<VoxelKey, [f32; 3]> =
+        db.read(|r| crate::pose::place(r, CLONE, &clone_pose())).unwrap().into_iter().map(|p| (p.key, p.world_mm)).collect();
+    let req = shot_req(entry, axis, speed, 100.0, 700.0);
+    let s = crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+    let after = voxels(&db);
+    let mut removed = Vec::new();
+    let mut crushed = Vec::new();
+    let mut bruised = Vec::new();
+    for (k, v) in &before {
+        let w = world.get(k).copied().unwrap_or([0.0; 3]);
+        match after.get(k) {
+            None => removed.push((w, v.tissue)),
+            Some(a) if a.state != v.state => crushed.push((w, v.tissue)),
+            Some(a) if a.mark != v.mark => bruised.push((w, v.tissue)),
+            _ => {}
+        }
+    }
+    let (round, dead, conscious, wounds) = db
+        .read(|r| -> fold3::Result<(Place, bool, bool, usize)> {
+            let (_, caps) = crate::caps::read(r, CLONE)?;
+            let wounds = r.wounds.iter().filter(|w| matches!(w, Ok((k, _)) if k.0 == CLONE)).count();
+            Ok((r.items.get(&round)?.unwrap().at, r.deaths.get(&CLONE)?.is_some(), caps & (1 << crate::caps::CONSCIOUS) != 0, wounds))
+        })
+        .unwrap();
+    Hit { momentum: s.momentum, left: s.momentum - s.absorbed, removed, crushed, bruised, round, dead, conscious, wounds }
+}
+
+fn hit(entry: [f64; 3], axis: [f64; 3], speed: i64) -> Hit {
+    hit_on(entry, axis, speed, &|_| {})
+}
+
+const CHEST: [f64; 3] = [60.0, 1310.0, -1640.0];
+
+fn organ(t: Tissue) -> bool {
+    matches!(t, Tissue::Lung | Tissue::Heart | Tissue::Liver | Tissue::Stomach | Tissue::Spleen | Tissue::Intestine)
+}
+
+fn summary(name: &str, h: &Hit) {
+    let count = |v: &[([f32; 3], Tissue)], f: &dyn Fn(Tissue) -> bool| v.iter().filter(|(_, t)| f(*t)).count();
+    println!(
+        "{name}: momentum {} left {} removed {} (organ {}, bone {}) crushed {} (organ {}) bruised {} wounds {} dead {} conscious {} round {:?}",
+        h.momentum,
+        h.left,
+        h.removed.len(),
+        count(&h.removed, &organ),
+        count(&h.removed, &|t| t == Tissue::Bone),
+        h.crushed.len(),
+        count(&h.crushed, &organ),
+        h.bruised.len(),
+        h.wounds,
+        h.dead,
+        h.conscious,
+        h.round
+    );
+}
+
+#[test]
+fn the_pistol_is_a_gun_and_its_round_a_round() {
+    assert!(is_gun(PISTOL));
+    assert!(is_round(ROUND));
+    assert!(!is_gun(ROUND));
+}
+
+/// The middle (x, y) of the front of the clone's `part` (its voxels of
+/// `pick`), and the z just in front of its skin there.
+fn front_of(part: u8, pick: impl Fn(&VoxelKey) -> bool) -> [f64; 3] {
+    let db = arena();
+    let placed: Vec<crate::pose::Placed> = db.read(|r| crate::pose::place(r, CLONE, &clone_pose())).unwrap();
+    let mine: Vec<&crate::pose::Placed> = placed.iter().filter(|p| p.key.part == part && pick(&p.key)).collect();
+    let n = mine.len() as f64;
+    let x = mine.iter().map(|p| f64::from(p.world_mm[0])).sum::<f64>() / n;
+    let y = mine.iter().map(|p| f64::from(p.world_mm[1])).sum::<f64>() / n;
+    let z = mine
+        .iter()
+        .filter(|p| (f64::from(p.world_mm[0]) - x).abs() < 30.0 && (f64::from(p.world_mm[1]) - y).abs() < 30.0)
+        .map(|p| f64::from(p.world_mm[2]))
+        .fold(f64::INFINITY, f64::min);
+    [x, y, z - 15.0]
+}
+
+fn thigh() -> [f64; 3] {
+    use crate::anatomy::LEFT_LEG;
+    front_of(LEFT_LEG, |k| crate::rig::bone_of(LEFT_LEG, k.y) == LEFT_LEG as usize)
+}
+
+fn head() -> [f64; 3] {
+    front_of(crate::anatomy::HEAD, |_| true)
+}
+
+fn suited(suit: u8) -> impl Fn(&Db<Arena>) {
+    move |db: &Db<Arena>| crate::armour::choose(db, CLONE, suit).unwrap()
+}
+
+/// What a pistol round does, printed (run with `--ignored --nocapture`).
+#[test]
+#[ignore]
+fn round_probe() {
+    use crate::armour::{CLOTH, HEAVY_PLATE, LIGHT_PLATE, MAIL};
+    summary("pistol, bare chest", &hit(CHEST, FORE, AT_10));
+    summary("pistol, bare head", &hit(head(), FORE, AT_10));
+    summary("pistol, bare thigh", &hit(thigh(), FORE, AT_10));
+    for (name, suit) in [("cloth", CLOTH), ("mail", MAIL), ("light plate", LIGHT_PLATE), ("heavy plate", HEAVY_PLATE)] {
+        summary(&format!("pistol, {name} chest"), &hit_on(CHEST, FORE, AT_10, &suited(suit)));
+    }
+}
+
+/// Where `h` crushed, split by depth along `axis` past `entry`: (the first
+/// `mm`, the rest).
+fn crushed_by_depth(h: &Hit, entry: [f64; 3], axis: [f64; 3], mm: f64) -> (usize, usize) {
+    let depth = |w: &[f32; 3]| (0..3).map(|k| (f64::from(w[k]) - entry[k]) * axis[k]).sum::<f64>();
+    let near = h.crushed.iter().filter(|(w, _)| depth(w) < mm).count();
+    (near, h.crushed.len() - near)
+}
+
+/// Section 6.1 and 6.5, toned down for duels: a pistol round into the bare
+/// chest at 10 m bores into a lung and tears the tissue round its track;
+/// the body bleeds but is alive and awake; the round goes out of the back
+/// and lies there.
+#[test]
+fn a_pistol_round_into_the_bare_chest_tears_a_lung_and_goes_through() {
+    let h = hit(CHEST, FORE, AT_10);
+    summary("pistol, bare chest", &h);
+    assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "into a lung");
+    assert!(h.crushed.len() >= 8, "a torn track: {}", h.crushed.len());
+    assert!(h.crushed.iter().any(|(_, t)| organ(*t)), "the cavity reaches an organ");
+    assert!(!h.dead && h.conscious, "toned down: still fighting");
+    assert!(h.wounds >= 1, "a wound");
+    assert!(matches!(h.round, Place::Stuck { .. }), "through, lying: {:?}", h.round);
+}
+
+/// Section 6.1: the entry is small and the track widens on: fewer voxels
+/// torn in the first 60 mm (the neck) than after it.
+#[test]
+fn the_entry_is_small_and_the_way_on_wider() {
+    let h = hit(CHEST, FORE, AT_10);
+    let (near, far) = crushed_by_depth(&h, CHEST, FORE, 60.0);
+    println!("crushed in the first 60 mm {near}, after {far}");
+    assert!(near < far, "{near} near the entry, {far} beyond");
+}
+
+/// Section 6.1: a slow round sheds its speed in the flesh and is spent
+/// inside: it stays in, and nothing past where it stopped is bored.
+#[test]
+fn a_slow_round_is_spent_inside_and_stays() {
+    let fast = hit(CHEST, FORE, AT_10);
+    let slow = hit(CHEST, FORE, 70_000);
+    summary("round at 70 m/s, bare chest", &slow);
+    assert!(matches!(slow.round, Place::Lodged { body: CLONE, .. }), "{:?}", slow.round);
+    assert_eq!(slow.left, 0, "spent");
+    assert!(slow.removed.len() < fast.removed.len(), "{} bored against {}", slow.removed.len(), fast.removed.len());
+}
+
+/// Section 6.5: a pistol round into the bare head kills (the brain's rules
+/// are not toned down).
+#[test]
+fn a_pistol_round_into_the_head_kills() {
+    let h = hit(head(), FORE, AT_10);
+    summary("pistol, bare head", &h);
+    assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Brain), "into the brain");
+    assert!(h.dead, "dead");
+}
+
+/// Section 6.5: cloth, mail and light plate let a pistol round through
+/// into a lung; heavy plate stops it, and the body behind is bruised and
+/// nothing more.
+#[test]
+fn a_pistol_round_passes_mail_and_light_plate_and_heavy_plate_stops_it() {
+    use crate::armour::{CLOTH, HEAVY_PLATE, LIGHT_PLATE, MAIL};
+    for (name, suit) in [("cloth", CLOTH), ("mail", MAIL), ("light plate", LIGHT_PLATE)] {
+        let h = hit_on(CHEST, FORE, AT_10, &suited(suit));
+        summary(&format!("pistol, {name}"), &h);
+        assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "{name}: into a lung");
+    }
+    let h = hit_on(CHEST, FORE, AT_10, &suited(HEAVY_PLATE));
+    summary("pistol, heavy plate", &h);
+    assert!(h.removed.is_empty() && h.crushed.is_empty(), "heavy plate stops it");
+    assert!(!h.bruised.is_empty(), "a bruise behind the plate");
+    assert!(!h.dead && h.conscious);
+}
+
+/// Section 6.6: the pistol fires its loaded rounds one at a time at its
+/// cycle, from a hand that holds it; a reload takes `gun.reload_ms` and
+/// fills the magazine from the spares; `R` puts it all back.
+#[test]
+fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
+    let db = arena();
+    let gun = FIRST;
+    db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        bodies::move_item(tx, gun, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    let loaded = |db: &Db<Arena>| -> Vec<ItemId> {
+        db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < 15).map(|(_, id)| id).collect()
+    };
+    let fire_at = |round: ItemId, now: u64| {
+        fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, now)
+    };
+    let first = loaded(&db)[0];
+    assert_eq!(fire_at(first, T0), Ok(360_000));
+    assert!(matches!(db.read(|r| r.items.get(&first)).unwrap().unwrap().at, Place::Flying { by: PLAYER }));
+    // (not again within its cycle, and not a round already gone)
+    let second = loaded(&db)[0];
+    assert!(fire_at(second, T0 + 50).unwrap_err().contains("fires again"));
+    assert!(fire_at(first, T0 + 500).unwrap_err().contains("not loaded"));
+    let mut now = T0 + 200;
+    for round in loaded(&db) {
+        assert!(fire_at(round, now).is_ok());
+        now += 200;
+    }
+    assert!(loaded(&db).is_empty());
+    // (a spare is not fired from the pouch)
+    let spare = db.read(|r| rounds(r, gun)).unwrap()[0].1;
+    assert!(fire_at(spare, now).unwrap_err().contains("not loaded"));
+    // the reload
+    reload_start(&db, PLAYER, now).unwrap();
+    assert!(fire_at(spare, now + 10).unwrap_err().contains("reloading"));
+    assert!(reload_done(&db, PLAYER, now + 500).unwrap_err().contains("done in"));
+    reload_done(&db, PLAYER, now + 2000).unwrap();
+    assert_eq!(loaded(&db).len(), 15);
+    assert_eq!(db.read(|r| rounds(r, gun)).unwrap().len(), 30);
+    // (stopped, nothing moves)
+    for round in loaded(&db).into_iter().take(3) {
+        now += 3000;
+        fire_at(round, now).unwrap();
+    }
+    reload_start(&db, PLAYER, now).unwrap();
+    reload_stop(&db, PLAYER).unwrap();
+    assert!(reload_done(&db, PLAYER, now + 5000).is_err());
+    assert_eq!(loaded(&db).len(), 12);
+    // R
+    crate::bodies::reset(&db).unwrap();
+    assert_eq!(db.read(|r| rounds(r, gun)).unwrap().len(), 45);
+}
+
+/// Section 6.6: no gun, no shot; and a gun is not fired from a hand that
+/// does not hold it.
+#[test]
+fn no_gun_no_shot() {
+    let db = arena();
+    let round = FIRST + 2;
+    let e = fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, T0).unwrap_err();
+    assert!(e.contains("not holding a gun"), "{e}");
+    assert!(reload_start(&db, PLAYER, T0).unwrap_err().contains("not holding a gun"));
+}
