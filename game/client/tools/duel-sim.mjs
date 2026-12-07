@@ -97,6 +97,14 @@
 // the bow's: a point in the torso or the head "fells". Things lying or
 // stuck are floor items the clone may take up (its feet's ordinary re-arm).
 // DUEL_SIM_THROWER=0 runs with the Thrower off, for a before/after.)
+// (creatures, slice 5: DUEL_SIM_KIND=1 adds, after the orc rows, the woman
+// and the rarer kinds whole, and CREATURE_ROWS: the design's undeadlegs,
+// undeadhurt, headless, oil, jam and sink rows, each its kind's flags
+// (Creature.mind, on its view and its hazard layer, as main.js) and
+// stand-ins (simulate's `creature`). For the headless rows the player
+// makes noise: its steps (each 0.6 m) and its swings, heard at
+// Noise.KINDS' reaches (Senses.hear). Without DUEL_SIM_KIND every row is
+// as before.)
 import { rig, PLAYER, CLONE } from "./record-strike-lines.mjs";
 import { ARMS as AUTHORED } from "./record-clash-lines.mjs";
 import { derivedArms } from "./force-rows.mjs";
@@ -104,8 +112,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js"]);
-const { Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js"]);
+const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
 // clone's map of it (Nav), for the arena scenarios (ARENA_SCENARIOS); every
@@ -665,8 +673,22 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null, creature = null } = {}) {
   const K = { ...KNOBS, ...knobs };
+  // (creatures, slice 5: `kind` a kind's name; its flags (Creature.mind)
+  // on the clone's view and its hazard layer, as main.js gives them; a
+  // man's and an orc's are today's. `creature` (CREATURE_ROWS'): its
+  // stand-ins, { posture (Down's: 1 on a knee, 7 crawling, held all the
+  // while), disarm (no hand grasps, nothing held), blind (its eyes gone:
+  // Senses' blind rule), noise (the player's steps and swings heard at
+  // Noise.KINDS' reaches), oilS (its oil running from full to dry over
+  // this many s: its pace by Creature.slowOf, stopped dry), jam ("elbow":
+  // its right hand gone, its sword dropped at its feet; "knee": on one
+  // knee) })
+  const KIND_ID = { man: 0, woman: 0, orc: 1, undead: 2, skeleton: 3, automaton: 4 };
+  const kindFlags = kind && Object.hasOwn(KIND_ID, kind) ? Creature.mind(KIND_ID[kind]) : null;
+  const cr = creature || {};
+  const crx = { modes: {}, blind: { turns: 0, swings: 0, heard: 0 }, oil: { blows: new Array(10).fill(0), dist: new Array(10).fill(0), frames: new Array(10).fill(0), seizedS: null }, took: null, firstNear: null };
   // (the arena, slice 3: an ARENA_SCENARIOS entry plays in the arena: its
   // racks by the plan's anchors, both bodies on its heights, the clone's
   // goals by its way, Nav, as main.js; put back to the old room after)
@@ -743,6 +765,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
+  // (creatures 5: a kind that never tires, as main.js's Wind.setTireless)
+  if (kind && Object.hasOwn(KIND_ID, kind) && Creature.row(KIND_ID[kind]).tires === false) Wind.setTireless(wind, true);
   let mind = Mind.rested(0, K, rng);
   const feet = Feet.create(), senses = Senses.create(), ward = Ward.create(), pace = Pace.create();
   const guard = { up: false, upAt: -Infinity, downAt: -Infinity, risen: 0 };
@@ -750,7 +774,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const wst = { sum: 0, min: Infinity, gasps: 0, gasping: false, gaspMs: 0 }; // (slice 4: how winded it gets)
   const st = { frames: 0, blows: 0, landed: 0, guarded: 0, missed: 0, turned: 0, firstBlowAt: null, firstLandAt: null, firstInReachAt: null, modes: {}, guardMs: 0, says: {}, why: {}, couldMs: 0, gaps: [], dist: [], misses: [], log: [] };
   const add = (o, k, v) => { o[k] = (o[k] || 0) + v; };
-  const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null });
+  const self = (now) => ({ pos: C.pos, yaw: C.yaw, posture: Number.isInteger(cr.posture) ? cr.posture : 0, caps: null, holds, arms: ARMS, radius: Move.BODY_RADIUS, wind: wind.wind, capacity: wind.capacity, body: null, kind: kindFlags });
   const pswing = (now) => (P.swing && now - P.swing.t0 < P.swing.windup + P.swing.active + P.swing.recover ? P.swing : null);
   let lastBlowAt = null;
   // (stats and builds, 1b: the clone's arm holds a met weapon by √ of its
@@ -825,10 +849,17 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   };
   // an arrow loosed by `by` from `from` at `v`
   const loose = (by, arrow, from, v, now) => { arrows.set(arrow, { kind: "flying" }); flights.push({ arrow, by, s: { p: from.slice(), v: v.slice() }, born: now }); bst.shots[by === CLONE ? "clone" : "player"]++; };
+  // (creatures 5: disarmed, its hands gone; a jammed elbow drops its sword at its feet)
+  if (cr.disarm) { holds.delete(`${CLONE}:0`); holds.delete(`${CLONE}:1`); fc.grasp.left = false; fc.grasp.right = false; }
+  if (cr.jam === "elbow") { const w = holds.get(`${CLONE}:1`); holds.delete(`${CLONE}:1`); fc.grasp.right = false; if (w) floor.set(800, { weapon: w.weapon, at: [C.pos[0] + 0.35, 0, C.pos[2] + 0.2] }); }
+  let heardStepAt = P.pos.slice(), heardSwing = null;
   let cVel = [0, 0], cPrevPos = C.pos.slice();
   const cVelSeen = [[0, 0]];
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
+    // (creatures 5: what is left of an automaton's oil, per mille; its tenth used)
+    const oilPm = cr.oilS ? Math.max(0, 1000 * (1 - now / (cr.oilS * 1000))) : null, tenth = oilPm === null ? -1 : Math.min(9, Math.floor((1000 - oilPm) / 100));
+    if (oilPm === 0 && crx.oil.seizedS === null) crx.oil.seizedS = now / 1000;
     if (AR) {
       // (the arena: the player walks its scripted way over the place, Nav)
       const pFrom = P.pos.slice();
@@ -848,7 +879,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       for (const a of mr.touched) Nav.touch(AR.nav, a[0], a[1], a[2], a[3]);
       if (!AR.nav.done) Nav.grow(AR.nav);
       for (const c of mr.caught) if (c.body === PLAYER && hz.caught === null) hz.caught = { at: now / 1000, mech: AR.b.plan.mechs[c.mech].name };
-    } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario])(P, C, now, dt);
+    } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario] || CREATURE_MOVES[scenario])(P, C, now, dt);
     const ps = pswing(now);
     if (holds.get(`${PLAYER}:1`).weapon !== P.weapon) holds.set(`${PLAYER}:1`, { item: 91, weapon: P.weapon });
     if ((BS && BS.shield) || (TS && TS.shield)) P.guard = 0; // (the bow, slice 4: its shield raised mid all the while)
@@ -865,10 +896,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     };
     // (throwing, slice 2: the things lying or stuck on the floor are items it may take up)
     // (throwing, slice 3: and in bow duels, the bow it threw)
-    const items = TS || BS ? [...floor].map(([id, it]) => ({ id, pos: it.at, row: ARMS.weapons[it.weapon] || null, rowId: it.weapon })) : [];
+    const items = TS || BS || cr.jam ? [...floor].map(([id, it]) => ({ id, pos: it.at, row: ARMS.weapons[it.weapon] || null, rowId: it.weapon })) : [];
     const truth = Bout.view(fc, true, self(now), you, items, rig, rackside ? rack : null);
     if (!primed) { Senses.prime(senses, truth.other, now); Ward.reset(ward); Pace.reset(pace); primed = true; }
-    const seen = Senses.perceive(senses, truth, { left: 0, right: 0 }, K, now, rng);
+    // (creatures 5: headless, it hears the player's steps and swings, Noise.KINDS' reaches)
+    if (cr.noise) {
+      if (Math.hypot(P.pos[0] - heardStepAt[0], P.pos[2] - heardStepAt[2]) >= 0.6) { heardStepAt = P.pos.slice(); if (Senses.hear(senses, { kind: "step", pos: P.pos.slice(), reach: 2, t: now, by: PLAYER }, { id: CLONE, pos: C.pos }, K, rng)) crx.blind.heard++; }
+      if (P.swing && P.swing !== heardSwing) { heardSwing = P.swing; if (Senses.hear(senses, { kind: "swing", pos: P.pos.slice(), reach: 2.5, t: now, by: PLAYER }, { id: CLONE, pos: C.pos }, K, rng)) crx.blind.heard++; }
+    }
+    const seen = Senses.perceive(senses, truth, cr.blind ? { left: 1, right: 1 } : { left: 0, right: 0 }, K, now, rng);
     const fed = Feet.decide(feet, mind, seen, Pace.knobs(K), now, rng);
     const steered = Senses.steer(senses, fed, seen, mind, now);
     const hs = Guard.hands(ARMS, holds, CLONE), rows = Weapons.items(holds, CLONE, ARMS).filter((e) => hs.includes(e.hand)).map((e) => ARMS.weapons[e.weapon]);
@@ -1031,7 +1067,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const heavyHand = cFloats ? undefined : [1, 0].find((n) => holds.get(`${CLONE}:${n}`));
       const hd0 = Hazard.decide(hst, AR.hazard, d, {
         nav: AR.nav, me: C.pos, yaw: C.yaw, you: senses.belief ? seen.other.pos : P.pos, youDown: P.down, reach: truth.self.reach, hull: 0.4, step: Move.C.STEP, height: Move.C.HEIGHT,
-        aflame: cAflame, shed: cFloats || cPlate <= 0 ? null : 2, heavy: heavyHand === undefined ? null : { hand: heavyHand === 1 ? "right" : "left" }, edge: edgeHand === undefined ? null : { hand: edgeHand === 1 ? "right" : "left" },
+        aflame: cAflame, kind: kindFlags, shed: cFloats || cPlate <= 0 ? null : 2, heavy: heavyHand === undefined ? null : { hand: heavyHand === 1 ? "right" : "left" }, edge: edgeHand === undefined ? null : { hand: edgeHand === 1 ? "right" : "left" },
         swinging: !!fc.swing, fighting: true, mode: d.mode, offer: (p) => Mech.offer(AR.mech, p, now), dt, maxDrop: SAFE_DROP,
         goalY: d.goal ? (Math.hypot(d.goal[0] - P.pos[0], d.goal[1] - P.pos[2]) < 4 ? P.pos[1] : (Place.groundAt(AR.b, d.goal[0], d.goal[1]) ?? C.pos[1])) : NaN,
       }, HK, now);
@@ -1101,13 +1137,14 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       } });
     }
     // (throwing, slice 2: a thing lying or stuck on the floor taken up, as the server's floor take: both hands for a two-handed one)
-    if ((TS || BS) && d.take !== null && d.take !== undefined && d.takeFrom !== "rack" && floor.has(d.take) && !acts.length) {
+    if ((TS || BS || cr.jam) && d.take !== null && d.take !== undefined && d.takeFrom !== "rack" && floor.has(d.take) && !acts.length) {
       const id = d.take, it = floor.get(id), n = d.takeHand === "left" ? 0 : 1;
       if (Math.hypot(it.at[0] - C.pos[0], it.at[2] - C.pos[2]) <= Rack.ITEM_REACH + 0.2) acts.push({ at: now + 300, run: () => {
         if (!floor.has(id)) return;
         const v = { item: id, weapon: it.weapon }, two = Number((ARMS.weapons[it.weapon] || {}).hands) >= 2;
         if (two && (holds.get(`${CLONE}:0`) || holds.get(`${CLONE}:1`))) return;
         if (!two && holds.get(`${CLONE}:${n}`)) return;
+        if (cr.jam && crx.took === null) crx.took = { at: now / 1000, hand: n === 0 ? "left" : "right" };
         floor.delete(id);
         if (two) { holds.set(`${CLONE}:1`, v); holds.set(`${CLONE}:0`, v); } else holds.set(`${CLONE}:${n}`, v);
         tst.picked++;
@@ -1151,6 +1188,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       else if (gated(d.attack)) why = "gate:guard wanted";
       if (why) add(st.why, why.replace(/\(.*?\)|\d+/g, ""), frameMs);
     }
+    // (creatures 5: dry, it has seized: no blow)
+    if (oilPm === 0) d = { ...d, attack: null, dash: false, run: false };
+    if (tenth >= 0) crx.oil.frames[tenth]++;
+    add(crx.modes, d.mode || "fight", frameMs);
     // the attack, as main.js gives it
     if (d.attack && !gated(d.attack) && !fc.swing) {
       const a = d.attack, held = Weapons.swingFor(ARMS, holds, CLONE, a.kind, a.hand === "left" ? "left" : "right") || Weapons.swingFor(ARMS, holds, CLONE, a.kind);
@@ -1168,6 +1209,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const drop = crouched ? Crouch.dropFor(variant, CROUCH.drop) : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
         fc.swing = { t0: now, kind: a.kind, variant, style, windPm: held.def.wind_pm, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
         st.blows++;
+        if (tenth >= 0) crx.oil.blows[tenth]++;
+        if (cr.blind && senses.belief && senses.belief.kind === "blind") crx.blind.swings++;
         if (P.down) gst.blowsDown++;
         if (st.firstBlowAt === null) st.firstBlowAt = now;
         if (lastBlowAt !== null) st.gaps.push(now - lastBlowAt);
@@ -1265,7 +1308,9 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const runs = !!d.run && !Wind.gasping(wind, now) && runK > walkK && !((SIM_BOW || SIM_THROW) && guard.up) && !limpN; // (bow duels: guarding, it walks, Guard.moveInput)
     const walk0 = runs ? walkK + (runK - walkK) * strength : Number.isFinite(d.pace) ? Math.min(walkK, d.pace) : walkK;
     const walk1 = wary ? Math.min(walk0, Live.CREEP) : walk0;
-    const walk = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
+    const walk2 = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
+    // (creatures 5: an automaton's oil running out: its pace by Creature.slowOf (auto.slow_pm 500), stopped dry)
+    const walk = oilPm === null ? walk2 : walk2 * (1 - Creature.slowOf(Creature.AUTOMATON, { "auto.slow_pm": 500000 }, oilPm)) * (oilPm > 0 ? 1 : 0);
     // (the arena, slice 3: its goal by its way over the place, as main.js's cloneGoal)
     const cFrom = C.pos.slice();
     let routed = null;
@@ -1281,8 +1326,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     }
     const goalNow = routed && routed.goal ? routed.goal : d.goal;
     const faceNow = routed && routed.routed && Math.hypot(P.pos[0] - C.pos[0], P.pos[2] - C.pos[2]) > 6 ? Math.atan2(C.pos[0] - goalNow[0], C.pos[2] - goalNow[1]) : d.face;
-    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, cDown.state, { goal: goalNow, face: faceNow, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
+    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, Number.isInteger(cr.posture) ? cr.posture : cDown.state, { goal: goalNow, face: faceNow, walk, crawl: DK.crawlSpeed, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
+    if (tenth >= 0) crx.oil.dist[tenth] += Math.hypot(C.pos[0] - cFrom[0], C.pos[2] - cFrom[2]);
+    if (crx.firstNear === null && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) <= 1.2) crx.firstNear = now / 1000;
     // (the bodies do not pass through each other: the clone is held off the
     // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
     {
@@ -1484,6 +1531,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   if (AR) Place.use(Place.flat());
   return {
     hazards: AR ? hz : null,
+    creature: crx, // (creatures 5)
     arena: AR ? { ...ast, end: C.pos.slice(), you: P.pos.slice(), holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" ") } : null,
     loadout, scenario, seed, seconds,
     blowsPerMin: st.blows / min, landShare: st.blows ? st.landed / Math.max(1, st.landed + st.missed + st.guarded + st.turned) : 0,
@@ -1729,7 +1777,65 @@ export const CREATURE_SCENARIOS = {
   "orc muscled": { kind: "orc", build: ORC_BUILDS.muscled },
   "orc herculean": { kind: "orc", build: ORC_BUILDS.herculean },
   "orc pudgy": { kind: "orc", build: ORC_BUILDS.pudgy },
+  // (creatures 5: a woman (her figures a man's default: the sim has no
+  // sculpt, so she fights as a man here); the rarer kinds whole, at their
+  // held figures and weights (creature.rs `held`; the undead's speed the
+  // middle of its 800..950; a skeleton 16.1 kg, an automaton 125.6 kg, as
+  // the page check weighed them), tireless, with their kinds' flags)
+  woman: { kind: "woman", build: null },
+  undead: { kind: "undead", build: { frame: 1000, muscle: 1000, fat: 1000, endurance: 1000, speed: 875, weight: 76705 } },
+  skeleton: { kind: "skeleton", build: { frame: 1000, muscle: 1000, fat: 0, endurance: 1000, speed: 1000, weight: 16100 } },
+  automaton: { kind: "automaton", build: { frame: 1100, muscle: 2000, fat: 0, endurance: 1000, speed: 900, weight: 125600 } },
 };
+// (creatures, slice 5: the design's 12.2 rows, each a kind's flags and
+// stand-ins on the scripted players; `creature` is simulate's. Not
+// modelled: the server (a blow's harm, a part off, the jam itself); a
+// crawling or kneeling clone's blade is posed from a standing root, so its
+// landings are a stand-in for the ground blow; `skeletonpush` is not
+// here: the sim has no push of blows or shoves on a body)
+const backOffAfter = (ms, v) => (P, C, t, dt) => { turnTo(P, yawFacing(P.pos, C.pos), dt); if (t >= ms) { const dx = P.pos[0] - C.pos[0], dz = P.pos[2] - C.pos[2], d = Math.hypot(dx, dz) || 1; P.pos[0] += (dx / d) * v * dt; P.pos[2] += (dz / d) * v * dt; } };
+// (a player who steps across slowly and swings every 2 s: noise a headless clone may hear)
+const stepSwing = (P, C, t, dt) => { strafe(P, C, t, dt, Move.C.sv_maxspeed * Move.C.WALK / 2); SCENARIOS.swing(P, C, t, 0); };
+const CREATURE_MOVES = { creatureBackoff: backOffAfter(15000, 0.15), stepSwing };
+const FEARS = ["helpless", "flee", "cower", "plead", "evade"];
+export const CREATURE_ROWS = {
+  undeadlegs: { kind: "undead", creature: { posture: 7 }, scenario: "creatureBackoff", start: 3, compare: { kind: null, creature: { posture: 7 } } },
+  undeadhurt: { kind: "undead", creature: { disarm: true }, scenario: "still", compare: { kind: null, creature: { disarm: true } } },
+  // (its head taken mid-fight: 1.8 m off, within a step's and a swing's hearing)
+  headless: { kind: "skeleton", creature: { blind: true, noise: true }, scenario: "stepSwing", start: 1.8 },
+  "headless still": { kind: "skeleton", creature: { blind: true, noise: true }, scenario: "still", start: 1.8 },
+  oil: { kind: "automaton", creature: { oilS: 40 }, scenario: "still", seconds: 44 },
+  "jam elbow": { kind: "automaton", creature: { jam: "elbow" }, scenario: "still" },
+  "jam knee": { kind: "automaton", creature: { posture: 1 }, scenario: "still" },
+};
+export function creatureRows(seconds = 40, seeds = [1, 2, 3]) {
+  const out = ["creature rows (design 12.2): the kind's flags and stand-ins; `vs` the same stand-in as a man"];
+  const row = (name, R, kind, creature) => {
+    const rs = seeds.map((seed) => simulate({ scenario: R.scenario, seed, seconds: R.seconds || seconds, kind, creature, start: R.start || 3.5, build: kind && CREATURE_SCENARIOS[kind] ? CREATURE_SCENARIOS[kind].build : null }));
+    const bpm = meanOf(rs, (r) => r.blowsPerMin), landed = rs.reduce((x, r) => x + r.landed, 0), blows = rs.reduce((x, r) => x + r.blows, 0);
+    const fear = meanOf(rs, (r) => FEARS.reduce((x, m) => x + (r.creature.modes[m] || 0), 0) / 1000);
+    const firsts = rs.map((r) => r.firstLandS).filter((x) => x !== null);
+    let line = `${name.padEnd(16)} ${(kind || "man").padEnd(9)} blows/min ${bpm.toFixed(1).padStart(5)}, landed ${landed} of ${blows}, first landed ${firsts.length ? `${Math.max(...firsts).toFixed(1)} s (worst)` : "never"}, reached you ${countOf(rs, (r) => r.creature.firstNear !== null)} (mean ${sec(meanOf(rs, (r) => r.creature.firstNear ?? NaN))}), feared/helpless ${fear.toFixed(1)} s`;
+    if (creature.blind) line += `, heard ${meanOf(rs, (r) => r.creature.blind.heard).toFixed(1)}, blind swings ${meanOf(rs, (r) => r.creature.blind.swings).toFixed(1)}`;
+    if (creature.jam === "elbow") line += `, took its sword up ${countOf(rs, (r) => r.creature.took !== null)} (${[...new Set(rs.filter((r) => r.creature.took).map((r) => r.creature.took.hand))].join(",") || "-"} hand, mean ${sec(meanOf(rs, (r) => r.creature.took ? r.creature.took.at : NaN))})`;
+    out.push(line);
+    if (creature.oilS) {
+      const per = (k) => Array.from({ length: 10 }, (_, i) => meanOf(rs, (r) => r.creature.oil[k][i] / Math.max(1, r.creature.oil.frames[i]) * 3600));
+      out.push(`    by tenths of oil used: blows/min ${per("blows").map((x) => x.toFixed(0)).join(" ")}; m/min walked ${per("dist").map((x) => x.toFixed(0)).join(" ")}; seized at ${sec(meanOf(rs, (r) => r.creature.oil.seizedS ?? NaN))}`);
+    }
+  };
+  for (const [name, R] of Object.entries(CREATURE_ROWS)) {
+    row(name, R, R.kind, R.creature);
+    if (R.compare) row(`  vs`, R, R.compare.kind, R.compare.creature);
+  }
+  // (sink: the automaton dropped in the cistern beside the man in heavy plate, `cisternplate`)
+  const A = HAZARD_SCENARIOS.cisternplate;
+  for (const [label, kind, plate] of [["sink", "automaton", 0], ["  vs cisternplate", null, A.plate]]) {
+    const rs = seeds.map((seed) => simulate({ scenario: "still", seed, seconds, kind, arena: { ...A, plate }, loadout: "sword" }));
+    out.push(`${label.padEnd(16)} ${(kind || "man").padEnd(9)} out of the water ${countOf(rs, (r) => r.hazards.outS !== null)} (mean ${sec(meanOf(rs, (r) => r.hazards.outS))}), plate shed ${meanOf(rs, (r) => r.hazards.shed).toFixed(1)}, put down its sword ${countOf(rs, (r) => r.hazards.dropped > 0)}, head under ${sec(meanOf(rs, (r) => r.hazards.underS))}`);
+  }
+  return out.join("\n");
+}
 export function creatureTable(seconds = 40, seeds = [1, 2, 3], players = ["still", "across", "circling"]) {
   const out = ["body           player     blows/min land%  firstLand(s,worst) live on it (n, hurt, would hurt a man)"];
   for (const [name, c] of Object.entries(CREATURE_SCENARIOS)) for (const sc of players) {
@@ -1808,6 +1914,8 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
   // (creatures, slice 1b: the creature rows)
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   console.log(creatureTable(seconds, seeds));
+  console.log("");
+  console.log(creatureRows(seconds, seeds)); // (creatures 5)
 } else if (import.meta.url === `file://${process.argv[1]}` && SIM_BOW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_ARCHER === "0" ? { archer: 0 } : {};
