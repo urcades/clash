@@ -10,7 +10,8 @@
 //   lying(fall) → { centre, head, top, chest, pts (Float32Array, x y z per
 //     voxel, body frame: pos at the origin, yaw 0), part (Uint8Array: rig
 //     part index), names (rig part ids), half (m: half a voxel) }  (cached)
-//   place(body, pos, yaw) → { centre, head, top, chest } in the world
+//   place(body, pos, yaw) → { centre, head, top, chest, parts: { neck,
+//     chest, hips } (each bone's voxels' middle: the lying aim) } in the world
 //   bladeToLying(body, pos, yaw, p0, p1) → { d (m; <= 0 touches), part, y }
 //     the blade p0-p1 (world) against those voxels
 import fs from "node:fs";
@@ -45,9 +46,18 @@ export function lying(fall = "forward") {
   const at = (i) => [bones[16 * i + 12], bones[16 * i + 13], bones[16 * i + 14]];
   const part = new Uint8Array(rigid.count);
   for (let i = 0; i < rigid.count; i++) part[i] = rigid.bone[i];
+  // (bodies, slice 1) where the neck, chest and hips lie: each bone's own
+  // voxels' middle, as main.js's mindView reads them (the lying aim)
+  const middle = (b) => {
+    const m = [0, 0, 0];
+    let n = 0;
+    for (let i = 0; i < rigid.count; i++) if (rigid.bone[i] === b) { for (let k = 0; k < 3; k++) m[k] += w[3 * i + k]; n++; }
+    return n ? m.map((v) => v / n) : null;
+  };
+  const parts = { neck: middle(bi("neck")), chest: middle(bi("torso")), hips: middle(bi("hips")) };
   const body = {
     fall, centre: [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2), head: at(bi("head")), top: hi[1] + half,
-    chest: Bout.chestOf(bones, bi("torso"), bi("neck")), pts: Float32Array.from(w.subarray(0, 3 * rigid.count)), part, names: rig.parts.map((p) => p.id), half, lo, hi,
+    chest: Bout.chestOf(bones, bi("torso"), bi("neck")), pts: Float32Array.from(w.subarray(0, 3 * rigid.count)), part, names: rig.parts.map((p) => p.id), half, lo, hi, parts,
   };
   cache.set(fall, body);
   return body;
@@ -60,7 +70,9 @@ const toWorld = (q, pos, yaw) => {
   return [pos[0] + q[0] * c + q[2] * s, q[1] + (pos[1] || 0), pos[2] - q[0] * s + q[2] * c];
 };
 export function place(body, pos, yaw) {
-  return { centre: toWorld(body.centre, pos, yaw), head: toWorld(body.head, pos, yaw), top: body.top + (pos[1] || 0), chest: body.chest + (pos[1] || 0) };
+  const parts = {};
+  for (const [k, v] of Object.entries(body.parts || {})) if (v) parts[k] = toWorld(v, pos, yaw);
+  return { centre: toWorld(body.centre, pos, yaw), head: toWorld(body.head, pos, yaw), top: body.top + (pos[1] || 0), chest: body.chest + (pos[1] || 0), parts };
 }
 
 export function bladeToLying(body, pos, yaw, p0, p1) {

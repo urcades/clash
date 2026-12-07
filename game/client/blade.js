@@ -394,6 +394,12 @@ window.Blade = (() => {
   // A lying player (6.4): it stands beside the body (across it, not at its
   // head or feet), and strikes down into it, the neck and head first, then
   // the chest; nothing it holds reaches: null (it stands off).
+  // (Bodies, slice 1) Each aimed at where that part lies: `you.parts` { neck,
+  // chest, hips } (each bone's own voxels' middle), when told; else, as
+  // before, along the line from the body's middle to its head.
+  // (the neck is thin: half way from the old spot toward its bone)
+  const NECK_W = 0.5;
+  const OK3 = (p) => Array.isArray(p) && p.length >= 3 && p.every(Number.isFinite);
   function downed(view, knobs, rng, strikeAt) {
     const me = view.self, you = view.other;
     if (!me.blade || !me.blade.row || !me.blade.rig || !Array.isArray(you.centre)) return null;
@@ -412,10 +418,13 @@ window.Blade = (() => {
     const drop = Number.isFinite(knobs.crouchDrop) ? knobs.crouchDrop : window.Crouch ? window.Crouch.DEFAULTS.drop : 0.3;
     const radii = me.radius + you.radius;
     const clear = me.radius + window.Mortal.HEAD_MARGIN + window.Mind.HEAD_SLACK;
+    const lies = you.parts || {};
+    // (where along the floor from the bone; how high, as before)
+    const on = (p, at, w = 1) => (OK3(p) ? [at[0] + (p[0] - at[0]) * w, at[1], at[2] + (p[2] - at[2]) * w] : at);
     const spots = [
-      ...(head ? [{ part: "neck", at: [c[0] + ax * 0.6 * al, (head[1] + c[1]) / 2, c[2] + az * 0.6 * al], say: "your neck" }] : []),
-      { part: "chest", at: [c[0] + ax * 0.25 * al, c[1], c[2] + az * 0.25 * al], say: "your chest" },
-      { part: "hips", at: c, say: "your body" },
+      ...(head ? [{ part: "neck", at: on(lies.neck, [c[0] + ax * 0.6 * al, (head[1] + c[1]) / 2, c[2] + az * 0.6 * al], NECK_W), say: "your neck" }] : []),
+      { part: "chest", at: on(lies.chest, [c[0] + ax * 0.25 * al, c[1], c[2] + az * 0.25 * al]), say: "your chest" },
+      { part: "hips", at: on(lies.hips, c), say: "your body" },
     ];
     const found = [];
     for (const sp of spots) {
