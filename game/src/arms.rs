@@ -945,6 +945,21 @@ pub(crate) fn item_material_name(i: usize) -> Option<&'static str> {
     ITEM_MATERIALS.get(i).map(|(n, _)| *n)
 }
 
+/// A seed item material's row (the weapon lab checks a file's against it).
+pub(crate) fn seed_item_material(name: &str) -> Option<ItemMaterial> {
+    ITEM_MATERIALS.iter().find(|(n, _)| *n == name).map(|(_, m)| m.clone())
+}
+
+/// Every seed attack row of `weapon`, by attack name (a lab weapon's
+/// template copies its reference's).
+pub(crate) fn seed_attacks_of(weapon: &str) -> Vec<(String, Attack)> {
+    ATTACKS
+        .iter()
+        .filter(|(w, _, _)| *w == weapon)
+        .map(|(_, a, row)| (a.to_string(), row.clone()))
+        .collect()
+}
+
 /// A seed item material's density (kg/m³).
 pub(crate) fn seed_density(name: &str) -> Option<i32> {
     ITEM_MATERIALS
@@ -1129,6 +1144,10 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
         ]);
         if let Some(p) = w.plate() {
             members.push(("plate", plate_json(p)));
+        }
+        // (the weapon lab, slice 1: a lab weapon says so, and its template)
+        if let Some(t) = crate::lab::template_of(&id) {
+            members.push(("lab", Json::Str(t.into())));
         }
         // (stats and builds, 1c: a great weapon a strong enough arm may
         // hold in one hand: the push it takes, per mille of the default

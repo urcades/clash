@@ -96,7 +96,14 @@ pub struct Models {
 /// panics with the line).
 pub fn models() -> &'static Models {
     static MODELS_READ: OnceLock<Models> = OnceLock::new();
-    MODELS_READ.get_or_init(|| parse(MODELS).unwrap_or_else(|e| panic!("{MODEL_FILE}: {e}")))
+    MODELS_READ.get_or_init(|| {
+        let mut m = parse(MODELS).unwrap_or_else(|e| panic!("{MODEL_FILE}: {e}"));
+        // (the weapon lab, slice 1: and the shipped lab weapons', after the
+        // seed's, on the same grain)
+        assert_eq!(m.voxel_mm, crate::lab::VOXEL_MM, "{MODEL_FILE}: the lab's grain differs");
+        m.models.extend(crate::lab::shipped().iter().map(|b| b.model.clone()));
+        m
+    })
 }
 
 /// The seed model of weapon `weapon`, if it has one (the bare fist and the

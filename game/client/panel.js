@@ -299,6 +299,12 @@ window.Panel = (() => {
       b.addEventListener("click", () => panel.send(line));
       panel.bodies.appendChild(b);
     }
+    // (the weapon lab, slice 1: each lab weapon put in either hand, filled
+    // in by setLab when the arms frame names them)
+    const lab = make("div", "margin:4px 0 0;");
+    panel.bodies.appendChild(lab);
+    if (!panel.labRows) panel.labRows = new Map();
+    panel.labRows.set(body, lab);
     panel.bodyFields.set(body, { fields, weight });
   }
 
@@ -395,10 +401,27 @@ window.Panel = (() => {
     for (const key of panel.fields.keys()) if (key !== panel.editing) restore(panel, key);
   }
 
+  // The weapon lab, slice 1: the lab weapons (names, as the arms frame
+  // marks them), a button for each hand of each body.
+  function setLab(panel, names) {
+    if (!panel || !panel.labRows) return;
+    for (const [body, row] of panel.labRows) {
+      row.textContent = "";
+      for (const name of names) {
+        for (const [hand, side] of [[0, "left"], [1, "right"]]) {
+          const b = make("button", "margin-left:4px;padding:2px 6px;background:#22343a;color:#e8eaed;border:1px solid #4a6a70;border-radius:3px;font:inherit;cursor:pointer;", `${name}, ${side} hand`);
+          b.type = "button";
+          b.addEventListener("click", () => panel.send(`lab ${name} ${body} ${hand}`));
+          row.appendChild(b);
+        }
+      }
+    }
+  }
+
   function setOpen(panel, open) {
     panel.root.style.display = open ? "block" : "none";
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, error, setOpen, setLab };
 })();

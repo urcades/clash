@@ -60,7 +60,7 @@ on the ground (project 11), creatures (project 8; see the table).
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
 | 12 | Fix-ups | nothing | list below |
-| 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
+| 13 | The weapon lab | items as matter (6a) | designed and approved 2026-12-07, five slices: `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; slice 1 (voxel matter) built 2026-12-07 on `claude/project-thread-j0njwo`, not merged; the format: `docs/weapon-format.md` |
 
 The order of the table is a suggestion, not a decision.
 
@@ -390,7 +390,8 @@ about gameplay, which is what I'm focused on honing at the moment."
   that lets me or you design/model weapons… the placement of voxels, and
   assigning material/weight/whatever else to them".
 - Needs 6a (items as voxel objects with a material per voxel): built.
-- Not designed; waits while gameplay is honed.
+- Designed and approved 2026-12-07:
+  `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`.
 
 ---
 

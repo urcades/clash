@@ -1,6 +1,7 @@
 # The weapon lab: weapons designed voxel by voxel
 
-**Status:** draft for the owner, 2026-12-07. Not approved; nothing built.
+**Status:** approved by the owner 2026-12-07 ("approve"), with every call as
+written.
 
 Project 13 in `docs/BACKLOG.md`. Builds on items as matter
 (`2026-11-23-items-as-matter-design.md`, 6a to 6c) and the force model
@@ -104,9 +105,10 @@ From these, at load and after every change (all integer, as today):
 
 - **mass** = Σ 20 × 20 × fill mm³ × density;
 - **balance**: the centre of mass along the length, from the grip;
-- **turning resistance** `I` about the hand: Σ mass × distance², each voxel
-  a point at its centre (**(call)**; a rod's own `I` per voxel is too small
-  to matter at 20 mm);
+- **turning resistance** `I` about the hand: Σ mass × distance². (As
+  built in slice 1: each row's voxels of one material and fill are a
+  uniform rod, runs of identical rows joined, so the force model weighs and
+  turns them by its own rule unchanged.)
 - **reach**: the farthest voxel joined to the grip (today's rule after
   damage, now the rule always);
 - **grip length and base**: the grip voxels' extent; the base is where the
@@ -124,9 +126,13 @@ Damage then needs no shares: a lost voxel takes its own mass and its own
   are. A zone has a contact kind (edged, blunt, piercing) and its flags
   (pointed, soft, spikes, pierce per mille), as today's `Zone`.
 - **(call)** Its extent along the weapon (`from_mm`, `to_mm`) is its
-  voxels'; its half thickness is half its voxels' greatest fill; its contact
-  area is its widest row's cross-section. So only the kind and flags are
-  typed; the numbers come from the shape.
+  voxels'; its half thickness is half its voxels' greatest fill. So only
+  the kind and flags are typed; the numbers come from the shape.
+- (As built in slice 1:) the contact area (`Zone::contact_area`) turned out
+  to be a tuning figure for how a blow spreads (edged 20 to 60, blunt 1700
+  to 2500 in the seed), not a geometric area, so it is not derived: a zone
+  takes its contact's usual figure (45 edged, 1900 otherwise) or an `area`
+  it gives.
 - **(call)** Purpose and zone stay separate, as now: an edged zone's outer
   voxels are `edge`, its inner ones `plain`. The lab offers "mark edges" on a
   zone (the outermost voxels of each row, as the exporter does today), and

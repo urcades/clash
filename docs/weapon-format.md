@@ -1,0 +1,108 @@
+# The weapon file (`clash-weapon 1`)
+
+One plain-text file is one weapon, and it is everything a game on this
+engine needs to fight with it: its shape, what each voxel is made of and
+for, its hit zones, and how it is held and swung. Nothing derived (weight,
+balance, reach, zone extents) is written down; a reader derives them by the
+rules below. Read by `game/src/lab.rs`; the game ships the files in
+`game/models/weapons/` (listed in `lab::FILES`). Designed in
+`docs/superpowers/specs/2026-12-07-weapon-lab-design.md`.
+
+## Lines
+
+Blank lines are skipped, and `#` starts a comment to the end of its line.
+The first line that is not blank is the magic line; the rest may come in
+any order, except that a material or zone must come before a voxel that
+names it.
+
+```
+clash-weapon 1
+name <name>                 letters, digits and -; unique in the game
+voxel_mm 20                 the grain; this game's is 20
+template <template>         how it is held and swung (below)
+material <key> <density> <shear_y> <shear_f> <impact_y> <impact_f> <absorb_pm> <keen_pm> <shatter_pm> <point_pm> <spread_pm>
+zone <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N]
+voxel <x> <y> <z> <material> <fill> <purpose> <zone or -> [rrggbb or -]
+```
+
+### Materials
+
+Each material the file uses is given in full, so the file stands alone.
+Density is in kg/m³; the rest are the game's units (`arms::ITEM_MATERIALS`
+explains each). This game takes a file's material only if its key is one
+of its own (steel, iron, wood, leather, padding, obsidian, stone, mail,
+cloth) and every number matches; anything else is refused, for now.
+
+### Zones
+
+A zone is how a stretch of the weapon meets what it hits: its contact, and
+its flags:
+
+- `pointed`: it ends in a point that pierces on a thrust;
+- `soft`: it only ever bruises skin and fat;
+- `spikes N`: short piercing points over a blunt blow;
+- `pierce N`: per mille of the piercing cost its point pays (under 1000
+  goes deeper);
+- `area N`: the contact's spread figure (a tuning figure, not a geometric
+  area): 45 for edged, 1900 for blunt and piercing unless given.
+
+Zones are listed from the grip outward.
+
+### Voxels
+
+- `x y z`: the voxel's place on the grid. `y` runs along the weapon from
+  the pommel to the tip; `x` across its width (the edge's way); `z` across
+  its flat.
+- `material`: a key given on a `material` line.
+- `fill`: how many millimetres of the voxel's 20 mm across the flat (z) are
+  material, 1 to 20. A blade one voxel thick is in fact a few millimetres
+  thick: give it fill 3 or 4. A solid head is 20.
+- `purpose`: `edge` (cuts), `point` (pierces), `face` (a striking surface),
+  `plain`, or `grip` (where the hands go).
+- `zone`: the zone it is painted with, or `-`.
+- colour: six hex digits, or `-` (or nothing) for its material's colour.
+
+## What a reader derives
+
+- **The base** (where the business end starts, 0 mm) is the low edge of the
+  lowest row holding a voxel painted with a zone.
+- **The grip**: every `grip` voxel lies behind the base; the grip runs from
+  the lowest grip row's low edge to the base. Its length is `grip_mm`.
+- **The length** is the far edge of the farthest row from the base.
+- **Every voxel is joined** face to face, through other voxels, to a grip
+  voxel.
+- **Zones** follow one another: each runs from its own lowest row to the
+  next zone's lowest row, the first from the base and the last to the tip.
+  Every voxel in front of the base is in the zone of its row; one row may
+  not be painted with two zones.
+- **A zone's half thickness** is half the thickness across the flat of its
+  voxels (the greatest fill when it is one voxel thick, else its whole
+  extent across in voxels), rounded up.
+- **Matter**: each voxel weighs 20 × 20 × fill mm³ at its material's
+  density. This game makes the voxels of each row, of one material and
+  fill, a uniform rod of their joint width, and joins runs of identical rows
+  into one rod; the force model weighs and turns those rods (mass, balance,
+  turning resistance about the hand), each rod's grams rounded down.
+
+## Templates
+
+A template is an existing weapon whose handling a design borrows: its
+hands, speed share, parry window, throw and attack rows. The force model
+then scales each blow's force and timing by the design's own matter.
+
+| template | borrows from |
+|---|---|
+| `sword` | broadsword |
+| `great-sword` | zweihander |
+| `hafted` | mace |
+| `spear` | spear |
+| `dagger` | dagger |
+
+How a blow is driven (cut, hafted head, thrust) follows from the zones, as
+for every weapon: a pointed piercing last zone thrusts; a blunt first zone
+followed by others is a head on a haft; anything else is a blade.
+
+## An example
+
+`game/models/weapons/lab-falchion.txt`: a single-edged blade broadening
+toward its tip, on the sword template, about 1.4 kg.

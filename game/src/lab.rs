@@ -1,0 +1,593 @@
+//! The weapon lab, slice 1: weapons whose voxels carry everything
+//! (`docs/superpowers/specs/2026-12-07-weapon-lab-design.md`).
+//!
+//! A lab weapon is one plain-text file (`clash-weapon 1`, see
+//! `docs/weapon-format.md`): its template, the full rows of the materials
+//! it uses, its hit zones, and its voxels, each with a material, a fill
+//! (how many mm of its 20 mm cube across the weapon's flat are material),
+//! a purpose and a zone. Nothing derived is in the file. From it this
+//! module derives what the game reads for any weapon:
+//!
+//! - the `weapons` row: the grip, the length, the zones (their extents
+//!   from the voxels, their thickness from the fill), and the `parts`,
+//!   one uniform rod per run of rows of the same material, fill and width,
+//!   so the force model weighs exactly the voxels (20 × 20 × fill mm each
+//!   at its material's density) and turns them as rods;
+//! - the item model ([`crate::items::Model`]): its voxels, each carrying
+//!   its own part;
+//! - its attack rows and the rest of its handling (hands, speed, parry,
+//!   throw), copied from its template's reference weapon, which the force
+//!   model then scales by the weapon's own matter, as for every weapon.
+//!
+//! Existing weapons are untouched: they keep their parts lists until the
+//! port (the design's section 11).
+
+use std::sync::OnceLock;
+
+use crate::items::{EDGE, FACE, MATERIALS, Model, ModelVoxel, NO_ZONE, PLAIN, POINT};
+use crate::schema::{Attack, Contact, ItemMaterial, Part, Weapon, Zone};
+
+/// The format's first line.
+pub const MAGIC: &str = "clash-weapon";
+/// The one version this reader knows.
+pub const VERSION: i32 = 1;
+/// The grain every lab weapon is on (the body's and the items').
+pub const VOXEL_MM: i32 = 20;
+
+/// The lab weapons the game ships: `game/models/weapons/`, one file each.
+/// (A build step to list the folder is avoided: a file is added here.)
+pub const FILES: [(&str, &str); 1] = [(
+    "game/models/weapons/lab-falchion.txt",
+    include_str!("../models/weapons/lab-falchion.txt"),
+)];
+
+/// A hold-and-swing template: the existing weapon whose handling a design
+/// borrows (its hands, speed, parry window, throw and attack rows; the
+/// force model then scales the attacks by the design's matter).
+pub const TEMPLATES: [(&str, &str); 5] = [
+    ("sword", "broadsword"),
+    ("great-sword", "zweihander"),
+    ("hafted", "mace"),
+    ("spear", "spear"),
+    ("dagger", "dagger"),
+];
+
+/// The purposes a lab voxel may have: the items' four, and `grip` (where
+/// the hands go; an item voxel of purpose plain in the game).
+pub const PURPOSES: [&str; 5] = ["plain", "edge", "point", "face", "grip"];
+const GRIP: u8 = 4;
+
+/// One hit zone as the file names it: its contact and flags. Its extent
+/// and thickness come from its voxels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneSpec {
+    pub name: String,
+    pub contact: Contact,
+    pub pointed: bool,
+    pub soft: bool,
+    pub spikes: u8,
+    pub pierce_pm: i32,
+    /// The zone's contact spread figure (`Zone::contact_area`): a tuning
+    /// figure, not a geometric area; the contact's usual one unless given.
+    pub area: i32,
+}
+
+/// One voxel as the file gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabVoxel {
+    pub x: i16,
+    pub y: i16,
+    pub z: i16,
+    /// A key of the file's materials.
+    pub material: String,
+    /// mm of the 20 mm cube across the flat (z) that is material, 1..=20.
+    pub fill: i32,
+    /// An index into [`PURPOSES`].
+    pub purpose: u8,
+    /// An index into the file's zones, or none.
+    pub zone: Option<usize>,
+    pub rgb: [u8; 3],
+}
+
+/// A weapon file, read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Design {
+    pub name: String,
+    pub template: String,
+    pub materials: Vec<(String, ItemMaterial)>,
+    pub zones: Vec<ZoneSpec>,
+    pub voxels: Vec<LabVoxel>,
+}
+
+/// A design made ready for the game.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub name: String,
+    pub template: String,
+    pub row: Weapon,
+    pub model: Model,
+    /// Its attack rows (the template reference's), by attack name.
+    pub attacks: Vec<(String, Attack)>,
+    /// Its throw shape (the reference's), if it is thrown.
+    pub throw: Option<u8>,
+}
+
+/// The usual contact spread figure of each contact, the seed's commonest.
+fn usual_area(c: Contact) -> i32 {
+    match c {
+        Contact::Edged => 45,
+        Contact::Blunt | Contact::Piercing => 1900,
+    }
+}
+
+/// A material's colour when a voxel gives none.
+fn usual_rgb(material: &str) -> [u8; 3] {
+    match material {
+        "steel" => [188, 194, 204],
+        "iron" => [96, 100, 108],
+        "wood" => [122, 84, 52],
+        "leather" => [92, 60, 40],
+        "obsidian" => [30, 28, 36],
+        "stone" => [128, 124, 118],
+        _ => [160, 150, 130],
+    }
+}
+
+/// Read a weapon file. Every refusal names its line.
+pub fn parse(text: &str) -> Result<Design, String> {
+    let mut magic = false;
+    let (mut name, mut template, mut voxel_mm) = (None, None, None);
+    let mut materials: Vec<(String, ItemMaterial)> = Vec::new();
+    let mut zones: Vec<ZoneSpec> = Vec::new();
+    let mut voxels: Vec<LabVoxel> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let at = |why: String| format!("line {}: {why}", n + 1);
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let int = |s: &str| s.parse::<i32>().map_err(|_| at(format!("not a whole number: {s}")));
+        if !magic {
+            match w.as_slice() {
+                [m, v] if *m == MAGIC => {
+                    if int(v)? != VERSION {
+                        return Err(at(format!("version {v}; this reader knows {VERSION}")));
+                    }
+                    magic = true;
+                    continue;
+                }
+                _ => return Err(at(format!("the first line must be `{MAGIC} {VERSION}`"))),
+            }
+        }
+        match w.as_slice() {
+            ["name", n] => name = Some(n.to_string()),
+            ["template", t] => template = Some(t.to_string()),
+            ["voxel_mm", mm] => voxel_mm = Some(int(mm)?),
+            ["material", key, nums @ ..] => {
+                if nums.len() != 10 {
+                    return Err(at(format!(
+                        "a material is `material <key> <density> <shear_y> <shear_f> <impact_y> <impact_f> <absorb_pm> <keen_pm> <shatter_pm> <point_pm> <spread_pm>`, got {} numbers",
+                        nums.len()
+                    )));
+                }
+                let v: Vec<i32> = nums.iter().map(|s| int(s)).collect::<Result<_, _>>()?;
+                if materials.iter().any(|(k, _)| k == key) {
+                    return Err(at(format!("material {key} given twice")));
+                }
+                materials.push((
+                    key.to_string(),
+                    ItemMaterial {
+                        density: v[0],
+                        shear_y: v[1],
+                        shear_f: v[2],
+                        impact_y: v[3],
+                        impact_f: v[4],
+                        absorb_pm: v[5],
+                        keen_pm: v[6],
+                        shatter_pm: v[7],
+                        point_pm: v[8],
+                        spread_pm: v[9],
+                    },
+                ));
+            }
+            ["zone", zname, contact, flags @ ..] => {
+                if zones.iter().any(|z| z.name == *zname) {
+                    return Err(at(format!("zone {zname} given twice")));
+                }
+                let contact = match *contact {
+                    "edged" => Contact::Edged,
+                    "blunt" => Contact::Blunt,
+                    "piercing" => Contact::Piercing,
+                    c => return Err(at(format!("a zone's contact is edged, blunt or piercing, not {c}"))),
+                };
+                let mut z = ZoneSpec {
+                    name: zname.to_string(),
+                    contact,
+                    pointed: false,
+                    soft: false,
+                    spikes: 0,
+                    pierce_pm: 1000,
+                    area: usual_area(contact),
+                };
+                let mut f = flags.iter();
+                while let Some(flag) = f.next() {
+                    let mut num = |what: &str| -> Result<i32, String> {
+                        let s = f.next().ok_or_else(|| at(format!("{what} wants a number after it")))?;
+                        int(s)
+                    };
+                    match *flag {
+                        "pointed" => z.pointed = true,
+                        "soft" => z.soft = true,
+                        "spikes" => {
+                            z.spikes = u8::try_from(num("spikes")?).map_err(|_| at("spikes is 0..255".into()))?
+                        }
+                        "pierce" => z.pierce_pm = num("pierce")?,
+                        "area" => z.area = num("area")?,
+                        other => return Err(at(format!("no such zone flag: {other}"))),
+                    }
+                }
+                zones.push(z);
+            }
+            ["voxel", x, y, z, material, fill, purpose, zone, rest @ ..] => {
+                let coord = |s: &str| i16::try_from(int(s)?).map_err(|_| at(format!("out of range: {s}")));
+                if !materials.iter().any(|(k, _)| k == material) {
+                    return Err(at(format!("material {material} has no `material` line above it")));
+                }
+                let fill = int(fill)?;
+                if !(1..=VOXEL_MM).contains(&fill) {
+                    return Err(at(format!("a fill is 1..={VOXEL_MM} mm, not {fill}")));
+                }
+                let purpose = PURPOSES
+                    .iter()
+                    .position(|p| p == purpose)
+                    .ok_or_else(|| at(format!("no such purpose: {purpose} (one of {})", PURPOSES.join(", "))))?
+                    as u8;
+                let zone = match *zone {
+                    "-" => None,
+                    zn => Some(
+                        zones
+                            .iter()
+                            .position(|z| z.name == zn)
+                            .ok_or_else(|| at(format!("zone {zn} has no `zone` line above it")))?,
+                    ),
+                };
+                let rgb = match rest {
+                    [] | ["-"] => usual_rgb(material),
+                    [hex] => {
+                        let v = u32::from_str_radix(hex, 16)
+                            .ok()
+                            .filter(|_| hex.len() == 6)
+                            .ok_or_else(|| at(format!("not a colour: {hex}")))?;
+                        [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+                    }
+                    _ => return Err(at(format!("not understood: {line}"))),
+                };
+                let v = LabVoxel {
+                    x: coord(x)?,
+                    y: coord(y)?,
+                    z: coord(z)?,
+                    material: material.to_string(),
+                    fill,
+                    purpose,
+                    zone,
+                    rgb,
+                };
+                if voxels.iter().any(|o| (o.x, o.y, o.z) == (v.x, v.y, v.z)) {
+                    return Err(at(format!("a second voxel at {x} {y} {z}")));
+                }
+                voxels.push(v);
+            }
+            _ => return Err(at(format!("not understood: {line}"))),
+        }
+    }
+    if !magic {
+        return Err(format!("empty: the first line must be `{MAGIC} {VERSION}`"));
+    }
+    let name = name.ok_or("no `name` line")?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("a name is letters, digits and `-`, not {name:?}"));
+    }
+    let template = template.ok_or("no `template` line")?;
+    match voxel_mm {
+        Some(VOXEL_MM) => {}
+        Some(mm) => return Err(format!("voxel_mm is {mm}; this game's grain is {VOXEL_MM}")),
+        None => return Err("no `voxel_mm` line".into()),
+    }
+    Ok(Design {
+        name,
+        template,
+        materials,
+        zones,
+        voxels,
+    })
+}
+
+/// The template's reference weapon.
+pub fn reference(template: &str) -> Option<&'static str> {
+    TEMPLATES.iter().find(|(t, _)| *t == template).map(|(_, r)| *r)
+}
+
+/// Make a design ready for the game, or say why it cannot be.
+///
+/// - The base (where the business end starts, mm 0) is the low edge of
+///   the lowest row holding a zoned voxel; every grip voxel lies behind
+///   it, and the grip runs from the lowest grip row's low edge to the base.
+/// - Each zone runs from its own lowest row to the next zone's lowest row
+///   (the first from the base, the last to the length): zones follow one
+///   another along the weapon, as every weapon's do; a voxel in front of
+///   the base is in the zone of its row. A row holding voxels painted with
+///   two zones, or zones out of order, is refused.
+/// - The length is the far edge of the farthest row. Every voxel must be
+///   joined to a grip voxel (face to face).
+/// - A zone's half thickness is half the thickness across the flat of its
+///   voxels: the fill of a one-voxel-thick zone, else its voxels' whole
+///   extent across; rounded up.
+pub fn build(d: &Design) -> Result<Built, String> {
+    let reference =
+        reference(&d.template).ok_or_else(|| format!("no template {:?} (one of {})", d.template, template_names()))?;
+    for (key, m) in &d.materials {
+        let Some(at) = MATERIALS.iter().position(|k| k == key) else {
+            return Err(format!(
+                "material {key} is not one of this game's ({}); new materials are not taken yet",
+                MATERIALS.join(", ")
+            ));
+        };
+        let game = crate::arms::seed_item_material(MATERIALS[at]).expect("every items::MATERIALS key has a row");
+        if game != *m {
+            return Err(format!("material {key}'s numbers differ from this game's: {game:?}"));
+        }
+    }
+    if d.voxels.is_empty() {
+        return Err("no voxels".into());
+    }
+    if d.zones.is_empty() {
+        return Err("no zones: a weapon needs at least one hit zone".into());
+    }
+    let grips: Vec<&LabVoxel> = d.voxels.iter().filter(|v| v.purpose == GRIP).collect();
+    if grips.is_empty() {
+        return Err("no grip voxels: mark where the hands go with purpose `grip`".into());
+    }
+    // each zone's rows
+    let mut first_row: Vec<Option<i16>> = vec![None; d.zones.len()];
+    let mut row_zone: std::collections::BTreeMap<i16, usize> = std::collections::BTreeMap::new();
+    for v in &d.voxels {
+        let Some(z) = v.zone else { continue };
+        if v.purpose == GRIP {
+            return Err(format!("the grip voxel at {} {} {} is painted with zone {}", v.x, v.y, v.z, d.zones[z].name));
+        }
+        if let Some(&o) = row_zone.get(&v.y)
+            && o != z
+        {
+            return Err(format!("row {} holds both zone {} and zone {}", v.y, d.zones[o].name, d.zones[z].name));
+        }
+        row_zone.insert(v.y, z);
+        first_row[z] = Some(first_row[z].map_or(v.y, |r: i16| r.min(v.y)));
+    }
+    for (z, r) in first_row.iter().enumerate() {
+        if r.is_none() {
+            return Err(format!("zone {} has no voxels", d.zones[z].name));
+        }
+    }
+    let starts: Vec<i16> = first_row.iter().map(|r| r.unwrap()).collect();
+    if starts.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("zones must be listed from the grip outward, each starting past the last".into());
+    }
+    // every zoned row lies within its own zone's span
+    for (&y, &z) in &row_zone {
+        let after = starts.get(z + 1).copied().unwrap_or(i16::MAX);
+        if y < starts[z] || y >= after {
+            return Err(format!("row {y} is painted zone {} but lies in another zone's span", d.zones[z].name));
+        }
+    }
+    let base_row = starts[0];
+    let base_grid = i32::from(base_row) * VOXEL_MM;
+    let top_row = d.voxels.iter().map(|v| v.y).max().unwrap();
+    let length_mm = (i32::from(top_row) + 1) * VOXEL_MM - base_grid;
+    let low_grip = grips.iter().map(|v| v.y).min().unwrap();
+    if let Some(g) = grips.iter().find(|v| v.y >= base_row) {
+        return Err(format!("the grip voxel at {} {} {} is not behind the first zone", g.x, g.y, g.z));
+    }
+    let grip_mm = base_grid - i32::from(low_grip) * VOXEL_MM;
+    joined(d)?;
+    let row_mm = |y: i16| i32::from(y) * VOXEL_MM - base_grid; // a row's low edge from the base
+    let zone_of_row = |y: i16| -> u8 {
+        if y < base_row {
+            return NO_ZONE;
+        }
+        let z = starts.iter().rposition(|&s| s <= y).unwrap_or(0);
+        z as u8
+    };
+    // the zones
+    let mut zones = Vec::with_capacity(d.zones.len());
+    for (z, spec) in d.zones.iter().enumerate() {
+        let from_mm = row_mm(starts[z]);
+        let to_mm = starts.get(z + 1).map_or(length_mm, |&s| row_mm(s));
+        let mine: Vec<&LabVoxel> =
+            d.voxels.iter().filter(|v| v.y >= base_row && usize::from(zone_of_row(v.y)) == z).collect();
+        let (zlo, zhi) = (mine.iter().map(|v| v.z).min().unwrap_or(0), mine.iter().map(|v| v.z).max().unwrap_or(0));
+        let thick = if zlo == zhi {
+            mine.iter().map(|v| v.fill).max().unwrap_or(VOXEL_MM)
+        } else {
+            (i32::from(zhi) - i32::from(zlo) + 1) * VOXEL_MM
+        };
+        zones.push(Zone {
+            from_mm,
+            to_mm,
+            contact: spec.contact,
+            half_thickness_mm: (thick + 1) / 2,
+            contact_area: spec.area,
+            pointed: spec.pointed,
+            soft: spec.soft,
+            spikes: spec.spikes,
+            pierce_pm: spec.pierce_pm,
+        });
+    }
+    // the parts: per row, the voxels of each (material, fill) a rod of
+    // their joint width; runs of equal rows along the weapon merged
+    let mut rows: std::collections::BTreeMap<(String, i32), std::collections::BTreeMap<i16, i32>> =
+        std::collections::BTreeMap::new();
+    for v in &d.voxels {
+        *rows.entry((v.material.clone(), v.fill)).or_default().entry(v.y).or_insert(0) += 1;
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    // (material, fill, y) → part index
+    let mut part_of: std::collections::BTreeMap<(String, i32, i16), u8> = std::collections::BTreeMap::new();
+    for ((material, fill), by_row) in &rows {
+        let mut run: Option<(i16, i16, i32)> = None; // (first y, last y, count)
+        let close = |run: (i16, i16, i32), parts: &mut Vec<Part>, part_of: &mut std::collections::BTreeMap<(String, i32, i16), u8>| -> Result<(), String> {
+            let i = u8::try_from(parts.len()).map_err(|_| "more than 256 parts: too many distinct rows".to_string())?;
+            parts.push(Part {
+                name: format!("{material}-{fill}mm-{}", run.0),
+                from_mm: row_mm(run.0),
+                to_mm: row_mm(run.1) + VOXEL_MM,
+                width_mm: run.2 * VOXEL_MM,
+                thickness_mm: *fill,
+                material: material.clone(),
+            });
+            for y in run.0..=run.1 {
+                part_of.insert((material.clone(), *fill, y), i);
+            }
+            Ok(())
+        };
+        for (&y, &count) in by_row {
+            run = match run {
+                Some((a, b, c)) if b + 1 == y && c == count => Some((a, y, c)),
+                Some(r) => {
+                    close(r, &mut parts, &mut part_of)?;
+                    Some((y, y, count))
+                }
+                None => Some((y, y, count)),
+            };
+        }
+        if let Some(r) = run {
+            close(r, &mut parts, &mut part_of)?;
+        }
+    }
+    let template_row = crate::arms::seed_row(reference).ok_or_else(|| format!("no seed row {reference}"))?;
+    let row = Weapon {
+        grip_mm,
+        length_mm,
+        hands: template_row.hands,
+        speed_pm: template_row.speed_pm,
+        zones,
+        parts,
+        plate: None,
+        parry_ms: template_row.parry_ms,
+    };
+    let model = Model {
+        weapon: d.name.clone(),
+        centre0_mm: VOXEL_MM / 2 - base_grid,
+        voxels: d
+            .voxels
+            .iter()
+            .map(|v| ModelVoxel {
+                x: v.x,
+                y: v.y,
+                z: v.z,
+                material: MATERIALS.iter().position(|k| *k == v.material).unwrap() as u8,
+                purpose: match v.purpose {
+                    1 => EDGE,
+                    2 => POINT,
+                    3 => FACE,
+                    _ => PLAIN,
+                },
+                zone: zone_of_row(v.y),
+                part: part_of.get(&(v.material.clone(), v.fill, v.y)).copied(),
+                rgb: v.rgb,
+            })
+            .collect(),
+    };
+    Ok(Built {
+        name: d.name.clone(),
+        template: d.template.clone(),
+        row,
+        model,
+        attacks: crate::arms::seed_attacks_of(reference),
+        throw: crate::arms::THROWS.iter().find(|(w, _)| *w == reference).map(|(_, s)| *s),
+    })
+}
+
+/// Refused unless every voxel is joined face to face to a grip voxel.
+fn joined(d: &Design) -> Result<(), String> {
+    let at: std::collections::BTreeSet<(i16, i16, i16)> = d.voxels.iter().map(|v| (v.x, v.y, v.z)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo: Vec<(i16, i16, i16)> =
+        d.voxels.iter().filter(|v| v.purpose == GRIP).map(|v| (v.x, v.y, v.z)).collect();
+    while let Some(p) = todo.pop() {
+        if !seen.insert(p) {
+            continue;
+        }
+        let (x, y, z) = p;
+        for q in [(x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z), (x, y, z + 1), (x, y, z - 1)] {
+            if at.contains(&q) && !seen.contains(&q) {
+                todo.push(q);
+            }
+        }
+    }
+    match d.voxels.iter().find(|v| !seen.contains(&(v.x, v.y, v.z))) {
+        Some(v) => Err(format!("the voxel at {} {} {} is not joined to the grip", v.x, v.y, v.z)),
+        None => Ok(()),
+    }
+}
+
+fn template_names() -> String {
+    TEMPLATES.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ")
+}
+
+/// The shipped lab weapons, read and built once (a file that fails is a
+/// build mistake, and panics with its name and reason).
+pub fn shipped() -> &'static [Built] {
+    static BUILT: OnceLock<Vec<Built>> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let mut out: Vec<Built> = Vec::new();
+        for (path, text) in FILES {
+            let b = parse(text).and_then(|d| build(&d)).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert!(
+                crate::arms::seed_row(&b.name).is_none() && out.iter().all(|o| o.name != b.name),
+                "{path}: the name {} is taken",
+                b.name
+            );
+            out.push(b);
+        }
+        out
+    })
+}
+
+/// Write the shipped lab weapons' rows (weapon, attacks, throw) over
+/// whatever is there: their files are the truth. Kept apart from
+/// [`crate::arms::seed`], whose rows are the old weapons' and whose tests
+/// count them; the arena opener calls both.
+pub fn seed(db: &fold3::schema::Db<crate::schema::Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        for b in shipped() {
+            tx.weapons.upsert(b.name.clone(), b.row.clone())?;
+            for (attack, a) in &b.attacks {
+                tx.attacks.upsert((b.name.clone(), attack.clone()), a.clone())?;
+            }
+            if let Some(shape) = b.throw {
+                let blow_pm = crate::arms::throw_blow_pm(reference(&b.template).unwrap_or(""));
+                tx.throws.upsert(b.name.clone(), crate::schema::ThrowRow { shape, blow_pm })?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A shipped lab weapon's template, or `None` when `weapon` is not one.
+pub fn template_of(weapon: &str) -> Option<&'static str> {
+    shipped().iter().find(|b| b.name == weapon).map(|b| b.template.as_str())
+}
+
+/// A shipped lab weapon's template reference weapon.
+pub fn reference_of(weapon: &str) -> Option<&'static str> {
+    template_of(weapon).and_then(reference)
+}
+
+/// Whether `weapon` is a lab weapon.
+pub fn is_lab(weapon: &str) -> bool {
+    shipped().iter().any(|b| b.name == weapon)
+}
+
+#[cfg(test)]
+mod tests;

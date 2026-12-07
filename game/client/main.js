@@ -3099,6 +3099,8 @@
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
       arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials, bows: msg.bows || {}, throws: msg.throws || {} }; // (materials: the hint's weight, 3D-2) (bows: the bow, ranged slice 1)
       modelsDirty = true;
+      // (the weapon lab, slice 1: the ` menu's lab weapons)
+      Panel.setLab(panel, Object.entries(msg.weapons).filter(([, w]) => w && w.lab).map(([id]) => id).sort());
       // (items as matter, slice 1: each item's voxels, sent on every connect)
       if (net) net.send("items");
     },

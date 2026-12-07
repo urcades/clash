@@ -1068,6 +1068,9 @@ pub enum ClientMsg {
     /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
     /// obsidian blade in hand 0 (left) or 1 (right).
     Obsidian(BodyId, u8),
+    /// The weapon lab, slice 1: the ` menu gives body 1 or 2 a new lab
+    /// weapon (named) in hand 0 (left) or 1 (right).
+    Lab(String, BodyId, u8),
     /// Items as matter, slice 3a-1: body 1 or 2 given a whole suit
     /// (`armour::SUITS`, 0 none).
     Suit(BodyId, u8),
@@ -1792,6 +1795,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("a don line is `don <body> <1..4> <0..15>`".into()),
             }
         }
+        ["lab", weapon, body, hand] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a lab line names body 1 or 2".into()),
+            };
+            match *hand {
+                "0" => Ok(ClientMsg::Lab(weapon.to_string(), body, 0)),
+                "1" => Ok(ClientMsg::Lab(weapon.to_string(), body, 1)),
+                _ => Err("a lab line is `lab <weapon> <body> <0|1>`".into()),
+            }
+        }
         ["obsidian", body, hand] => {
             let body = match *body {
                 "1" => PLAYER,
@@ -2051,6 +2066,8 @@ mod tests {
         assert_eq!(floor(&[(1000, 3), (1002, 40)]), "floor\n1000 3\n1002 40\n");
         assert_eq!(floor(&[]), "floor\n");
         assert_eq!(parse("items"), Ok(ClientMsg::Items));
+        assert_eq!(parse("lab lab-falchion 1 1"), Ok(ClientMsg::Lab("lab-falchion".into(), PLAYER, 1)));
+        assert!(parse("lab lab-falchion 3 1").is_err());
         assert_eq!(parse("obsidian 1 0"), Ok(ClientMsg::Obsidian(PLAYER, 0)));
         assert_eq!(parse("obsidian 2 1"), Ok(ClientMsg::Obsidian(CLONE, 1)));
         assert!(parse("obsidian 3 1").is_err());

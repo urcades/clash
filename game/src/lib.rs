@@ -21,6 +21,7 @@ pub mod growth;
 pub mod guard;
 pub mod harms;
 pub mod items;
+pub mod lab;
 pub mod live;
 pub mod matter;
 pub mod mech;
