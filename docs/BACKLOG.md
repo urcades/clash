@@ -19,7 +19,8 @@ and wind, two hands, materials and weight, shields, sheathing, the respawn, the
 clever clone, the second rack and finishing blows; since the reshape: sound,
 more weapons, the force model, stats, blood, pain and the insides, items as
 matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
-and its hazards and living place (project 10, both parts; see the table).
+and its hazards and living place (project 10, both parts), readout and bodies
+on the ground (project 11; see the table).
 
 ---
 
@@ -57,7 +58,7 @@ and its hazards and living place (project 10, both parts; see the table).
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
-| 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices, building on `bodies` in one go |
+| 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
 
@@ -323,6 +324,9 @@ deployed, not yet played. Climbing, structural stress and the rest later
 Absorbs: FEEDBACK 2026-11-15 idea 7.
 
 ### 11. Readout and bodies on the ground
+
+Designed and built 2026-12-06/07 (`specs/2026-12-06-readout-and-bodies-design.md`),
+all of it below; merged and deployed, not yet played. Leftovers in the side list.
 
 - **A status and damage report per fighter,** in place of the one shared log
   (also Dwarf Fortress proposal 4, and the original design's never-built
@@ -608,6 +612,30 @@ Add to it as work goes; nothing here is scheduled.
     two chances are cutting a rope over you and dropping the portcullis.
   - The hollow sim rows slowed (meets 12.1 to 18.6 s, 4.8 to 10.7 s): the
     clone no longer "meets" from the floor above, it walks round and down.
+- Left after project 11, readout and bodies (2026-12-07, merged unplayed;
+  details in each slice's "What was built" in its design):
+  - None of it played yet; 60 fps unmeasured in a visible window, and the
+    paint atlas's GPU cost unmeasured.
+  - The cistern in plate: heavy plate floats only with 9 of 10 kinds off
+    (about 18 s at 2 s a kind) and a body faints 8 s out of wind, so the
+    clone may still drown on the server: set `armour.strap_ms` (about 1.5 s)
+    or let it shed sooner, as it wades in.
+  - Ragdolls: broken bones are not loose hinges; corpses do not burn;
+    ragdolls do not meet each other or items; the limp living are not
+    counted against `rag.awake_max`.
+  - Down: the clone does not lie down to duck or play dead; `cower.js` on a
+    down clone; the sim's player does not swing back from the ground.
+  - Blood: blocks fallen or moved by a mechanism are painted at their plan
+    place; a walking body brushing a wall does not smear it; wet and tacky
+    are the page's only (a reload dries all); no rain (it should wash blood
+    away, with weather).
+  - Logs: the water's tint and washing are not told; heard lines have no
+    direction but "behind you"; a fall after a shove is told as a fall;
+    "the armour held" lines and a corpse's report page.
+  - TAB: things at your feet other than armour are not listed (E takes
+    them); a pair takes two drags to wear; one strap time for every piece
+    (a helmet quicker than a cuirass, as a data row); Guard has no weight
+    row for a roll (a console warning).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
