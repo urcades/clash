@@ -1101,8 +1101,13 @@ holds); the woman's numbers sit beside them through `by_form`.
   into `kind`.
 - A rig, height or face of her own (side list).
 - The duel simulator does not draw women yet; its rows are the man's.
-- Tests that respawn do not pin `spawn.pin` 1000; they pass with the mix
-  as it is (none asserts on the new opponent's flesh).
+- Of the tests that respawn, only the socket test
+  `a_spawn_brings_a_new_clone_after_a_kill` pins `spawn.pin` 1000 (a
+  woman's fills are new and slow to build in a debug test, past its read
+  timeout). The others pass with the mix (none asserts on the new
+  opponent's flesh).
+- The socket tests' connect sequence reads the new `kind` frame (before
+  `blood`) and 411 tuning lines.
 
 ### Seams for 1b to 5
 
