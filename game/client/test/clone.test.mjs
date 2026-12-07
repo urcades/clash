@@ -226,7 +226,7 @@ test("it_backs_away_inside_the_range_and_not_outside", () => {
   run(s, 2, [0, 0, 4 - 2.5]);
   assert.deepEqual(s.pos, [0, 0, 4]);
   // inside: straight away from the player, at its posture's pace
-  for (const [posture, speed] of [[0, 1.6], [1, 0.45], [2, 0.3], [3, 0.2]]) {
+  for (const [posture, speed] of [[0, 2.8], [1, 0.45], [2, 0.3], [3, 0.2]]) {
     const c = known(), player = [0, 0, 3];
     const speeds = run(c, 0.5, player, posture);
     assert.ok(c.pos[2] > 4 && Math.abs(c.pos[0]) < 1e-9, `posture ${posture}: away along +z (${c.pos})`);
@@ -242,7 +242,7 @@ test("it_backs_away_inside_the_range_and_not_outside", () => {
   assert.ok(w.travel[1] < -0.99, `moving backwards (${w.travel})`);
   run(w, 5, player);
   const d = Math.hypot(w.pos[0] - player[0], w.pos[2] - player[2]);
-  assert.ok(d > 1.8 + 0.3 && d < 1.8 + 0.3 + 0.4, `stopped just past the range (${d})`);
+  assert.ok(d > 1.8 + 0.3 && d < 1.8 + 0.3 + 0.7, `stopped just past the range (${d})`); // (0.4 at 1.6 m/s; it eases out from 2.8)
   assert.equal(w.speed, 0);
 });
 
@@ -571,9 +571,10 @@ test("a_downed_clone_shuffles_at_its_posture_speed", () => {
 });
 
 test("step_without_a_goal_is_todays", () => {
-  // numbers recorded from the function before the goal mode existed (120 steps of 1/60 from home)
+  // numbers recorded from the function before the goal mode existed (120 steps of 1/60 from home);
+  // the first re-recorded 2026-12-07 on the owner's word, when the standing pace went 1.6 -> 2.8 m/s
   const recorded = [
-    [[0.4, 0, 3], 0, { pos: [-0.4555725629943678, 0, 5.138931407485911], yaw: -0.38050637711236623, speed: 0, travel: [-5.0870765933014125e-14, -1.0000000000000002] }],
+    [[0.4, 0, 3], 0, { pos: [-0.6239363362748933, 0, 5.55984084068724], yaw: -0.38050637711236396, speed: 0, travel: [-4.8593941370794825e-14, -1.0000000000000002] }],
     [[5, 0, 4], 1, { pos: [0, 0, 4], yaw: -1.5707963267948966, speed: 0, travel: [0, 1] }],
   ];
   for (const [player, posture, want] of recorded) {
@@ -596,7 +597,7 @@ test("a_missing_walk_speed_falls_back_to_standing_pace", () => {
   for (const walk of [undefined, NaN, Infinity]) {
     const s = known();
     for (let i = 0; i < 60; i++) Clone.step(s, 1 / 60, [0, 0, 0], 0, { goal: [8, 4], face: null, walk });
-    assert.ok(Number.isFinite(s.pos[0]) && s.pos[0] > 0.5 && s.speed <= 1.6 + 1e-9, `walk ${walk}: ${s.pos}`);
+    assert.ok(Number.isFinite(s.pos[0]) && s.pos[0] > 0.5 && s.speed <= 2.8 + 1e-9, `walk ${walk}: ${s.pos}`);
   }
 });
 
