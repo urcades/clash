@@ -74,3 +74,27 @@ test("at_the_rack_it_picks_among_the_items_near_the_best", () => {
   assert.equal(g.picks.length, 1);
   assert.equal(g.picks[0].near, 3);
 });
+
+// (fix-ups, 4.3) A shove that knocks the guard open is followed at once by
+// a quick blow: the weapon hand's light, uncharged, while it is open; not
+// once gear.follow_ms has passed.
+test("a_shove_that_opens_the_guard_is_followed_by_a_quick_blow", () => {
+  const shove = (g) => {
+    Gear.blow(g, "guarded"); Gear.blow(g, "guarded");
+    const out = Gear.decide(g, view({ pos: [0, 0, -0.6] }), d, ctx({ reach: () => 0.5 }), { gear: 1 }, 0);
+    assert.equal(out.decision.attack.hand, "left");
+  };
+  const opened = view({ pos: [0, 0, -0.6], look: { guard: null, opened: true } });
+  const g = Gear.create();
+  shove(g);
+  Gear.decide(g, view({ pos: [0, 0, -0.6] }), { ...d, attack: null }, ctx({ reach: () => 0.5 }), { gear: 1 }, 2000); // (the shove over)
+  const out = Gear.decide(g, opened, { ...d, attack: null }, ctx({ reach: () => 0.5 }), { gear: 1 }, 2100);
+  assert.deepEqual([out.decision.attack.hand, out.decision.attack.kind, out.decision.attack.holdMs], ["right", "light", 0]);
+  assert.equal(g.follows, 1);
+  // looked for only until follow_ms after it
+  const late = Gear.create();
+  shove(late);
+  Gear.decide(late, view({ pos: [0, 0, -0.6] }), { ...d, attack: null }, ctx({ reach: () => 0.5 }), { gear: 1, followMs: 50 }, 2000);
+  Gear.decide(late, opened, { ...d, attack: null }, ctx({ reach: () => 0.5 }), { gear: 1, followMs: 50 }, 2100);
+  assert.equal(late.follows, 0);
+});
