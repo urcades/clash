@@ -4086,6 +4086,9 @@
     bloodCost.ms += performance.now() - t0;
     bloodCost.frames++;
   }
+  // (slice 3) for looking in from the console: the blood's states and the
+  // measure (ms of paint, dye and uploads since `frames` frames ago)
+  window.duelBlood = () => ({ blood, paint, dye, water, cost: bloodCost });
 
   // ---- smears (see the header) ----
   const FOOT_W = 0.1, FOOT_L = 0.24, FOOT_AHEAD = 0.05; // metres: a sole, and how far its middle is ahead of the ankle
