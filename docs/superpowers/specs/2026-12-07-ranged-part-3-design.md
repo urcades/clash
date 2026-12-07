@@ -370,3 +370,46 @@ that and from the materials, not from figures per gun.
   spall, ricochets), nor shred bone into fragments; no spent case; the
   clone doesn't take up or shoot a gun (slice 4); a round lying or lodged
   is not drawn (too small for a voxel) and is not fetched.
+
+## 11. What was built: slice 2 (rounds and the place, bone fragments)
+
+- **A round meets the place's matter.** The page flies the round on into
+  the block it meets (`Gun.meetBlock`): it bores in, spending
+  `shot.earth_mj` / `shot.timber_mj` / `shot.stone_mj` mJ a millimetre for
+  each kg/m³ of the material's density (a 600 kg/m³ plank 3.6 J a mm, a
+  2400 kg/m³ cobble 48). With energy left past the block's far side it goes
+  through, slowed to what is left, and flies on (a pistol round through a
+  50 mm plank keeps about 80% of its speed; a 300 mm post or any stone
+  keeps it). Stone met at a glancing angle (cosine with the normal at most
+  `shot.ricochet_cos_pm`, about 70° off square) ricochets, mirrored,
+  keeping `shot.ricochet_keep_pm` of its speed; timber and earth never
+  glance.
+- **The block takes it** (`meets <round> <block> <surface> point`, once a
+  block; the server's `matter::round_strike`, by the energy it left the
+  muzzle with): timber loses a level for each twice its depth's cost, so a
+  plank goes after a few rounds (shredded); stone and earth are raised to
+  a level by how far the round bores (5 mm chips it, every 40 mm more one
+  level), never past 3: a pistol chips a cobble, a rifle cracks it, no
+  round knocks stone out.
+- **What it looks like.** A hole where it went in (and out), painted on the
+  face as a near-black cell with a chipped rim (`Paint.hole`, the oil look:
+  never dries, never runs; this page's only, not kept by the server: the
+  block's chip is). Chips (stone), splinters (timber) or dust (earth) thrown
+  back off the face and, through a plank, on out of the far side; sparks
+  off a ricochet (`Gun.throwDebris`, drawn with the blood's drops, shades 5
+  to 8, larger; they lie a few seconds). A meeting makes a blow's sound.
+- **(call) Bone fragments, on the server.** The first bone a round breaks
+  flies on as `shot.fragments` (4) shards that tear the flesh round the
+  track a little further on, `shot.fragment_pm` (2000) per mille of what the
+  bone took from the round, on top of the cavity's own tearing (the bone's
+  mass flung on). Judged in the same strike, not flown by the browser as
+  separate shots (section 6.2's wording): simpler, and nothing to flood the
+  page. Measured: a pistol round through the femur tears more than 4 more
+  voxels of the thigh than with no fragments.
+- **Checked in the browser:** a row of holes with chipped rims in the
+  ruin's wall; a glancing round off the wall flew on and met the field's
+  far wall.
+- **Not yet.** Holes are lost on a reload; a round's speed at the block is
+  the server's muzzle speed, not the speed it arrived at; no rifle yet to
+  crack stone.
+

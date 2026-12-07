@@ -126,3 +126,58 @@ test("the_arms_frame_keeps_the_guns_rows", () => {
   const msg = window.Net.decode(`arms\n${JSON.stringify({ weapons: {}, attacks: {}, materials: {}, guns: { pistol: PISTOL } })}`);
   assert.deepEqual(msg.guns, { pistol: PISTOL });
 });
+
+// (slice 2) rounds and the place: through a plank, into stone, off it
+test("a_pistol_round_goes_through_a_plank_stops_in_stone_and_glances_off_it", () => {
+  const k = Gun.knobs({}), kg = 0.008, v = [0, 0, 360];
+  // a 50 mm plank met square on its −z face at z = 1
+  const lo = [-1, 0, 1], hi = [1, 2, 1.05];
+  const through = Gun.meetBlock([0, 1, 1], v, kg, lo, hi, [0, 0, -1], "timber", 600, k);
+  assert.equal(through.kind, "through");
+  assert.equal(through.face, 5);
+  assert.equal(through.exitFace, 4);
+  near(through.exit[2], 1.05, 1e-9);
+  near(Math.hypot(...through.v), 360 * Math.sqrt(1 - (0.05 * 3600) / (0.5 * kg * 360 * 360)), 1e-6);
+  // a timber post 300 mm deep keeps it: 518 J bores about 144 mm
+  const post = Gun.meetBlock([0, 1, 1], v, kg, lo, [1, 2, 1.3], [0, 0, -1], "timber", 600, k);
+  assert.equal(post.kind, "stop");
+  near(post.bored, 518.4 / 3600, 1e-6);
+  // cobble: about 11 mm, stopped
+  const cobble = Gun.meetBlock([0, 1, 1], v, kg, lo, [1, 2, 1.3], [0, 0, -1], "stone", 2400, k);
+  assert.equal(cobble.kind, "stop");
+  near(cobble.bored, 518.4 / 48000, 1e-6);
+  // glancing (75° off square) off stone: mirrored, keeping 0.6 of its speed
+  const a = (75 * Math.PI) / 180, g = [360 * Math.sin(a), 0, 360 * Math.cos(a)];
+  const r = Gun.meetBlock([0, 1, 1], g, kg, lo, hi, [0, 0, -1], "stone", 2400, k);
+  assert.equal(r.kind, "ricochet");
+  near(r.v[0], g[0] * 0.6, 1e-9);
+  near(r.v[2], -g[2] * 0.6, 1e-9);
+  // the same angle into timber or earth does not glance
+  assert.notEqual(Gun.meetBlock([0, 1, 1], g, kg, lo, hi, [0, 0, -1], "timber", 600, k).kind, "ricochet");
+  assert.notEqual(Gun.meetBlock([0, 1, 1], g, kg, lo, hi, [0, 0, -1], "earth", 1600, k).kind, "ricochet");
+});
+
+test("debris_flies_settles_on_its_floor_and_is_gone_after_its_life", () => {
+  const st = Gun.debrisNew();
+  Gun.throwDebris(st, "stone", [0, 1, 0], [0, 0, -1], 30, 5, 0.5, 0);
+  Gun.throwDebris(st, "spark", [0, 1, 0], [1, 0, 0], 10, 9, 0.3);
+  assert.equal(st.count, 40);
+  assert.deepEqual([...new Set(st.shades.subarray(0, 40))].sort(), [Gun.SHADE.stone, Gun.SHADE.spark]);
+  for (let i = 0; i < 20; i++) Gun.debrisStep(st, 0.02);
+  for (let i = 0; i < st.count; i++) if (st.shades[i] === Gun.SHADE.stone) assert.ok(st.pos[3 * i + 1] >= 0);
+  for (let i = 0; i < 200; i++) Gun.debrisStep(st, 0.02);
+  assert.equal(st.count, 0, "all gone after 4 s");
+  // the blood's drops and the debris drawn together
+  Gun.throwDebris(st, "timber", [0, 1, 0], [0, 1, 0], 3, 1, 0.1);
+  const drops = { count: 2, positions: new Float32Array([1, 2, 3, 4, 5, 6]), shades: new Uint8Array([0, 2]) };
+  const out = Gun.withDebris(drops, st, {});
+  assert.equal(out.count, 5);
+  assert.deepEqual([...out.shades.subarray(0, 5)], [0, 2, 6, 6, 6]);
+  assert.deepEqual([...out.positions.subarray(0, 3)], [1, 2, 3]);
+});
+
+test("a_full_debris_store_reuses_its_oldest", () => {
+  const st = Gun.debrisNew();
+  Gun.throwDebris(st, "earth", [0, 0, 0], [0, 1, 0], Gun.DEBRIS_MAX + 50, 1, 0.1);
+  assert.equal(st.count, Gun.DEBRIS_MAX);
+});

@@ -282,3 +282,58 @@ fn an_iron_chain_is_not_cut() {
         assert_eq!(h.now, 0, "{h:?}");
     }
 }
+
+/// Firearms, slice 2: item 3 made a round in flight at `speed` (mm/s).
+fn round_flying(db: &Db<Arena>, speed: i32) {
+    db.write(|tx| {
+        let row = tx.items.get(&3)?.unwrap();
+        tx.items.upsert(3, crate::schema::ItemRow { at: Place::Flying { by: PLAYER }, weapon: crate::gun::ROUND.into(), ..row })?;
+        tx.loosed.upsert(3, crate::schema::Loosed { by: PLAYER, at_ms: T0, speed_mm_s: speed, from: [0, 1500, -5000], vel: [0, 0, -speed] })
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_round_chips_a_cobble_once_and_never_knocks_it_out() {
+    let db = arena();
+    let cobble = block_at(COBBLE);
+    round_flying(&db, 360_000);
+    let h = thing_meets(&db, 3, cobble, 4, "point", T0).unwrap();
+    assert_eq!((h.was, h.now), (0, 1), "the first round chips it");
+    for i in 0..40 {
+        thing_meets(&db, 3, cobble, 4, "point", T0 + i).unwrap();
+    }
+    assert_eq!(state(&db, cobble).level, 1, "a pistol's rounds only chip stone");
+    // (a rifle's: about 3.5 kJ bores 73 mm: cracks it, no further)
+    round_flying(&db, 940_000);
+    for i in 0..40 {
+        thing_meets(&db, 3, cobble, 4, "point", T0 + 100 + i).unwrap();
+    }
+    assert_eq!(state(&db, cobble).level, 2, "rounds crack stone but never knock it out");
+}
+
+#[test]
+fn rounds_shred_a_plank_through_a_few_at_a_time() {
+    let db = arena();
+    let plank = block_at([-400, 2970, 2200]);
+    round_flying(&db, 360_000);
+    let mut shots = 0;
+    while state(&db, plank).level < BlockState::GONE && shots < 50 {
+        thing_meets(&db, 3, plank, 5, "point", T0 + shots).unwrap();
+        shots += 1;
+    }
+    assert_eq!(state(&db, plank).level, BlockState::GONE, "gone after {shots}");
+    assert!((2..=12).contains(&shots), "{shots} rounds");
+}
+
+#[test]
+fn a_rounds_cost_a_millimetre_is_by_class_and_density() {
+    let m = |class: &str, density| crate::place::Material { name: "x".into(), class: class.into(), pattern: "grain".into(), rgb: [0; 3], vary: 0, density };
+    assert_eq!(round_mj_per_mm(&m("timber", 600), 1000, 6000, 20000), 3600);
+    assert_eq!(round_mj_per_mm(&m("stone", 2400), 1000, 6000, 20000), 48_000);
+    assert_eq!(round_mj_per_mm(&m("earth", 1600), 1000, 6000, 20000), 1600);
+    // a pistol's 518 J into a 50 mm plank: a level; into 300 mm of cobble: a chip
+    assert_eq!(round_levels(518_400, 3600, 50, 0), 1);
+    assert_eq!(round_levels(518_400, 48_000, 300, 0), 1);
+    assert_eq!(round_levels(518_400, 48_000, 300, 1), 0);
+}

@@ -43,7 +43,117 @@ window.Gun = (() => {
   const num = (v, or) => (Number.isFinite(Number(v)) ? Number(v) : or);
   function knobs(values) {
     const v = values || {};
-    return { reloadMs: num(v["gun.reload_ms"], 2000000) / 1000 };
+    return {
+      reloadMs: num(v["gun.reload_ms"], 2000000) / 1000,
+      // (slice 2) J a mm for each kg/m³, by class; the ricochet's cosine and keep
+      mm: { earth: num(v["shot.earth_mj"], 1000) / 1e6, timber: num(v["shot.timber_mj"], 6000) / 1e6, stone: num(v["shot.stone_mj"], 20000) / 1e6 },
+      ricochetCos: num(v["shot.ricochet_cos_pm"], 340) / 1000,
+      ricochetKeep: num(v["shot.ricochet_keep_pm"], 600) / 1000,
+    };
+  }
+
+  // ---- (slice 2) rounds and the place ----
+  // A round at `p` (m) moving `v` (m/s), `kg`, met a block (box `lo`..`hi`,
+  // m; `normal` out of the face it met; its material's class and density)
+  // with knobs `k` (knobs()): what it does.
+  //  - stone (or iron) met at a glancing angle (the flight's cosine with the
+  //    normal at most k.ricochetCos): it ricochets, mirrored off the face,
+  //    keeping k.ricochetKeep of its speed: { kind: "ricochet", v }
+  //  - else it bores in, spending k.mm[class] × density J a millimetre
+  //    (Gun's knob, as the server's matter::round_mj_per_mm): with energy
+  //    left past the block's far side it goes through, slowed to what is
+  //    left, out of the face it leaves by (`exit`, `exitFace` 0..5 as
+  //    Paint's: +x −x +y −y +z −z): { kind: "through", v, exit, exitFace,
+  //    bored }; else it stops in it: { kind: "stop", bored } (m bored).
+  // `face` is the face it met (0..5).
+  function meetBlock(p, v, kg, lo, hi, normal, cls, density, k) {
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    const axis = Math.abs(normal[0]) > 0.5 ? 0 : Math.abs(normal[1]) > 0.5 ? 1 : 2;
+    const face = 2 * axis + (normal[axis] > 0 ? 0 : 1);
+    const cos = -(d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2]);
+    if (cls !== "timber" && cls !== "earth" && cos <= k.ricochetCos) {
+      const dn = v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2];
+      return { kind: "ricochet", face, v: v.map((c, i) => (c - 2 * dn * normal[i]) * k.ricochetKeep) };
+    }
+    const perM = (k.mm[cls] ?? k.mm.stone) * Math.max(0, density) * 1000; // J a metre
+    const energy = 0.5 * kg * sp * sp;
+    // how far to its far side along d (the slab's nearest exit)
+    let far = Infinity, exitAxis = axis;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(d[a]) < 1e-9) continue;
+      const t = ((d[a] > 0 ? hi[a] : lo[a]) - p[a]) / d[a];
+      if (t < far) { far = t; exitAxis = a; }
+    }
+    far = Math.max(0, far);
+    if (!(perM > 0)) return { kind: "stop", face, bored: 0 };
+    const bored = energy / perM;
+    if (bored <= far) return { kind: "stop", face, bored };
+    const left = Math.sqrt(Math.max(0, 1 - (far * perM) / energy));
+    return { kind: "through", face, v: v.map((c) => c * left), exit: p.map((c, i) => c + d[i] * far), exitFace: 2 * exitAxis + (d[exitAxis] > 0 ? 0 : 1), bored: far };
+  }
+
+  // Debris: chips, dust and splinters thrown off where a round meets the
+  // place, and sparks off a ricochet; drawn as the blood's drops are (a
+  // small cube each, by shade: Render's drop shades 5 stone, 6 timber,
+  // 7 earth, 8 a spark). They fly under gravity and are gone after their
+  // life, or on reaching the ground under where they were thrown.
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25]; // (s: chips and splinters lie a while)
+  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8 };
+  function debrisNew() {
+    return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
+  }
+  const rand = (st) => { st.rnd ^= st.rnd << 13; st.rnd ^= st.rnd >>> 17; st.rnd ^= st.rnd << 5; return (st.rnd >>> 0) / 4294967296; };
+  // `n` bits of `kind` (stone, timber, earth, spark) thrown from `p` about
+  // unit `d` at up to `speed` m/s, spread `spread` (share of the speed),
+  // resting at `floor` (m: the ground under them, or −∞).
+  function throwDebris(st, kind, p, d, n, speed, spread, floor = -Infinity) {
+    const shade = SHADE[kind] ?? 5, life = DEBRIS_S[shade - 5] ?? 1;
+    for (let c = 0; c < n; c++) {
+      const i = st.count < DEBRIS_MAX ? st.count++ : (st.next = (st.next + 1) % DEBRIS_MAX);
+      const s = speed * (0.3 + 0.7 * rand(st));
+      for (let a = 0; a < 3; a++) {
+        st.pos[3 * i + a] = p[a];
+        st.vel[3 * i + a] = (d[a] + (rand(st) - 0.5) * 2 * spread) * s;
+      }
+      st.age[i] = 0;
+      st.life[i] = life * (0.6 + 0.8 * rand(st));
+      st.floor[i] = floor;
+      st.shades[i] = shade;
+    }
+  }
+  // A frame on: each bit falls; one past its life is dropped (the last
+  // moved into its place); one on its floor stops there (dust settles).
+  function debrisStep(st, dt) {
+    for (let i = 0; i < st.count; ) {
+      st.age[i] += dt;
+      if (st.age[i] > st.life[i]) {
+        const j = --st.count;
+        if (i !== j) {
+          for (let a = 0; a < 3; a++) { st.pos[3 * i + a] = st.pos[3 * j + a]; st.vel[3 * i + a] = st.vel[3 * j + a]; }
+          st.age[i] = st.age[j]; st.life[i] = st.life[j]; st.floor[i] = st.floor[j]; st.shades[i] = st.shades[j];
+        }
+        continue;
+      }
+      const o = 3 * i;
+      st.vel[o + 1] -= 9.81 * dt;
+      const drag = st.shades[i] === 5 + 2 ? 0.92 : 0.985; // (dust hangs a little)
+      for (let a = 0; a < 3; a++) { st.vel[o + a] *= drag; st.pos[o + a] += st.vel[o + a] * dt; }
+      if (st.pos[o + 1] < st.floor[i]) { st.pos[o + 1] = st.floor[i]; st.vel[o] = st.vel[o + 1] = st.vel[o + 2] = 0; }
+      i++;
+    }
+    if (st.next >= st.count) st.next = 0;
+  }
+  // The blood's drops (Blood.drops: { positions, shades, count }) and the
+  // debris together, for Render (`out` kept by the caller).
+  function withDebris(drops, st, out) {
+    const n = (drops ? drops.count : 0) + st.count;
+    if (!out.positions || out.positions.length < 3 * n) { out.positions = new Float32Array(3 * Math.max(64, n * 2)); out.shades = new Uint8Array(Math.max(64, n * 2)); }
+    let k = 0;
+    if (drops && drops.count) { out.positions.set(drops.positions.subarray(0, 3 * drops.count), 0); out.shades.set(drops.shades.subarray(0, drops.count), 0); k = drops.count; }
+    out.positions.set(st.pos.subarray(0, 3 * st.count), 3 * k);
+    out.shades.set(st.shades.subarray(0, st.count), k);
+    out.count = n;
+    return out;
   }
   // The gun row of weapon `weapon` (arms.guns), or null.
   const rowOf = (arms, weapon) => (arms && arms.guns && arms.guns[weapon]) || null;
@@ -156,5 +266,6 @@ window.Gun = (() => {
     FIRST, ROUND_DRAG, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose,
+    meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
 })();
