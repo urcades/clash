@@ -1568,6 +1568,8 @@ by the same rules as in the world.
   - `item-models.test.mjs`'s floor decode now expects an empty `shed`
     map;
   - the session test that reads the `stand` block now ends it at `shed`.
+  - `items_are_sent_to_a_browser_that_asks` (server.rs) counts one more
+    floor line (`shed`).
 - No fixture was re-recorded, and no swing pin moved.
 
 ### The clone in the cistern in plate: what it does and doesn't fix

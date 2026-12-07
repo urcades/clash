@@ -3197,7 +3197,9 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
     // (the bow, ranged slice 1: then the arrows, ten in each bow's quiver)
     assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
-    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 20);
+    // (bodies, slice 5: and a `shed` line, no loose armour pieces here)
+    assert!(floor.contains("\nshed\narrows\n"), "{floor}");
+    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20);
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();
