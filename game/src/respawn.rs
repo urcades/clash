@@ -1034,6 +1034,45 @@ mod tests {
         assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), None);
     }
 
+    /// The owner's exact report: "after successfully fighting 3-5 clones,
+    /// new ones that spawn in instantly die". Kills in a row, as play
+    /// makes them: the first few by the heart; then one whose cord a blow
+    /// cut (its breath stopped, `organs::start`) dies of it. Before the
+    /// fix every clone after that one died at its first pulse, suffocated,
+    /// spawn after spawn, as the dead one's `breaths` row never went (not
+    /// even with `R`).
+    #[test]
+    fn kill_after_kill_every_new_clone_lives_past_its_first_pulses() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        let mut now = T0;
+        let mut causes = Vec::new();
+        for n in 0..7 {
+            // the clone of this round: alive a while after it came
+            crate::blood::pulse(&db, &[PLAYER, CLONE], now + 100).unwrap();
+            crate::blood::pulse(&db, &[PLAYER, CLONE], now + 2000).unwrap();
+            let death = db.read(|r| r.deaths.get(&CLONE)).unwrap();
+            causes.push(death.as_ref().map(|d| d.cause));
+            if let Some(d) = &death {
+                now = d.at_ms;
+            } else {
+                if n == 3 {
+                    // a neck cut takes its cord: it lives breathless until
+                    // breath.dead_ms, then dies of it
+                    db.write(|tx| crate::organs::start(tx, CLONE, now + 2000)).unwrap();
+                    now += 2000 + k.dead_ms;
+                    crate::blood::pulse(&db, &[PLAYER, CLONE], now).unwrap();
+                } else {
+                    now += 5000;
+                    kill(&db, now);
+                }
+            }
+            now += DELAY;
+            ask(&db, now).unwrap();
+        }
+        assert_eq!(causes, vec![None; 7], "each new clone's death at its first pulses");
+    }
+
     /// One rule for both bodies: `R` gives the player its breath back too.
     #[test]
     fn r_gives_a_breathless_body_its_breath_back() {
