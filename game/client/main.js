@@ -3063,6 +3063,7 @@
         else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
         else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
         else if (key === "gear.pick_margin_pm") mindKnobs.pickMargin = Math.max(0, value) / 1000; // (fix-ups, call 1: its pick at the rack)
+        else if (key === "gear.follow_ms") mindKnobs.followMs = Math.max(0, value); // (fix-ups, 4.3: the quick blow after its shove)
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);

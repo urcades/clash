@@ -53,11 +53,14 @@
 // over its own by OUTREACH) and not striking, it raises the shield and
 // comes in to its striking distance behind it; SHOVE_AFTER blows in a row
 // stopped by the guard, its next blow is the shield's light (the shove),
-// which loads that guard. At a player down or knocked open, with a shield
-// in one hand and a weapon that has a two-handed grip in the other, it
-// stows the shield (`stow`), takes two hands (`grip 2 2`), and once the
-// player has been up and closed UP_MS, goes back to one hand and draws
-// the shield; a step not answered in STEP_MS is given up.
+// which loads that guard. (Fix-ups, 4.3) A shove that knocks the guard
+// open (look.opened, seen within knobs.followMs after it) is followed at
+// once by its weapon hand's light, uncharged, its pause not waited out.
+// At a player down or knocked open, with a shield in one hand and a
+// weapon that has a two-handed grip in the other, it stows the shield
+// (`stow`), takes two hands (`grip 2 2`), and once the player has been up
+// and closed UP_MS, goes back to one hand and draws the shield; a step not
+// answered in STEP_MS is given up.
 // Two weapons: the blow goes in the hand whose item scores better against
 // the guard as seen (ties: the hands in turn).
 // The armour it faces (items as matter, slice 3b; clone.armour, 0: as
@@ -121,9 +124,13 @@ window.Gear = (() => {
   // per mille of one): the rack items scoring within it of the best are
   // picked among at random; 0, the best
   const PICK_MARGIN = 0.2;
+  // (fix-ups, 4.3) how long (ms) after its shove it looks for your guard
+  // knocked open, for the quick blow (knobs.followMs, gear.follow_ms)
+  const FOLLOW_MS = 400;
+  const followMs = (k) => (k && Number.isFinite(k.followMs) ? Math.max(0, k.followMs) : FOLLOW_MS);
   const pickMargin = (k) => (k && Number.isFinite(k.pickMargin) ? Math.max(0, k.pickMargin) : PICK_MARGIN);
-  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null, picks: [] });
-  const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows, picks: g.picks });
+  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null, picks: [], follow: null, follows: 0 });
+  const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows, picks: g.picks, follows: g.follows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
   const isWeapon = (e) => !!e && !!e.row && !["shield", "fists"].includes(window.Weapons.style(e.row));
@@ -322,7 +329,8 @@ window.Gear = (() => {
     const openNow = !!you.down || !!(you.look && you.look.opened);
     if (openNow) g.upSince = null; else if (g.upSince === null) g.upSince = now;
     const wh = h.weaponHand || (g.two && g.two.hand);
-    if (!g.two && openNow && fight && h.shieldHand && h.weaponHand && !ctx.stowed && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2)) {
+    // (fix-ups, 4.3: not while its shove's quick blow is to come)
+    if (!g.two && openNow && fight && h.shieldHand && h.weaponHand && !g.shove && g.follow === null && !ctx.stowed && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2)) {
       g.two = { step: "stow", at: now, hand: h.weaponHand, shieldHand: h.shieldHand };
       g.stows++;
       line = `stow 2 ${HAND_N[h.shieldHand]}`;
@@ -375,6 +383,22 @@ window.Gear = (() => {
         return { decision: out, guard, line, say: say || "the shove" };
       }
       g.shove = null;
+      g.follow = now + followMs(g.knobs); // (fix-ups, 4.3: if it knocked your guard open, a quick blow at once)
+    }
+
+    // ---- after its shove: your guard knocked open, a quick blow while it is ----
+    // (fix-ups, 4.3: the light of its weapon hand, no charge, at once, its
+    // pause after the shove not waited out; looked for until FOLLOW_MS
+    // after the shove, gear.follow_ms)
+    if (g.follow !== null && now > g.follow) g.follow = null;
+    if (g.follow !== null && !!(you.look && you.look.opened) && h.weaponHand && fight && !you.down && !ctx.swinging && !ctx.pending && !g.two) {
+      const a = out.attack || { kind: "light", height: 1.3 };
+      out = { ...out, attack: { ...a, kind: "light", holdMs: 0, hand: h.weaponHand } };
+      g.follow = null;
+      g.follows++;
+      guard = false;
+      say = "your guard is open: a quick blow";
+      return { decision: out, guard, line, say };
     }
 
     // ---- the blow: which hand, the shove ----

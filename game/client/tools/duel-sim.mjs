@@ -330,6 +330,7 @@ export const KNOBS = Object.freeze({
   memoryMs: 3000, hear: 1, blade: 1, read: 1, guard: 1, parry: 1, pace: 1, gear: 1, regearMs: 20000,
   armour: 1, unfitPm: 200, // (items as matter, slice 3b: clone.armour, clone.unfit_pm)
   pickMargin: 0.2, // (fix-ups, call 1: gear.pick_margin_pm)
+  followMs: 400, // (fix-ups, 4.3: gear.follow_ms)
   // (the armour stand, slice 2: clone.stand; off here unless DUEL_SIM_STAND=1)
   stand: typeof process !== "undefined" && process.env && process.env.DUEL_SIM_STAND === "1" ? 1 : 0,
 });
@@ -367,7 +368,10 @@ function weighed(arms) {
   return { ...arms, weapons, throws: THROWS };
 }
 const ARMS = SIM_THROW || SIM_BOW ? weighed(ARMS1) : ARMS1;
-const SHOVE_OPEN_MS = 600;
+// (the server's guard.open_ms: a guard a shove loads to its most is knocked
+// open that long from the shove's touch; fix-ups 4.3, was 600 from the
+// shove's end)
+const SHOVE_OPEN_MS = 1050;
 const RUN = 6.0, RAISE_MS = 120, RAISE_G = 2900, PARRY_WINDOW = 240, PARRY_REST = 300, CROUCH = { drop: 0.3, ms: 150 };
 
 export const LOADOUTS = {
@@ -748,7 +752,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const dress = Dress.create(), cWorn = new Array(16).fill(0), cHanging = [];
   for (const s of [1, 2, 3, 4]) for (let p = 0; p < 16; p++) if (Blade.stuffOf(s, p) !== "none") cHanging.push({ suit: s, piece: p });
   const dst = { lines: 0, firstTake: null, backAt: [] };
-  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, partsDown: {}, shoveMet: 0, shoveMissed: 0 };
+  const gst = { lines: [], takes: 0, blowsDown: 0, landedDown: 0, partsDown: {}, shoveMet: 0, shoveMissed: 0, openBlows: 0, openLanded: 0 };
   const worn = loadout === "gloves";
   const dt = 1 / 60, frameMs = 1000 / 60;
   const P = { pos: [0, 0, rackside && nearPlayers ? 2 : 0], yaw: 0, swing: null, guard: null, weapon: "broadsword", openUntil: -Infinity, down: false };
@@ -1208,7 +1212,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         // (crouched: it asks its aim plus the drop, from a root the drop lower: Crouch.aimHeight)
         // (a finishing blow sinks it further: Crouch.dropFor)
         const drop = crouched ? Crouch.dropFor(variant, CROUCH.drop) : 0, height = Crouch.aimHeight(a.height ?? 1.3, drop);
-        fc.swing = { t0: now, kind: a.kind, variant, style, windPm: held.def.wind_pm, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down };
+        fc.swing = { t0: now, kind: a.kind, variant, style, windPm: held.def.wind_pm, hand: blade.hand, holdMs: a.holdMs || 0, windup: def.windup_ms, active: def.active_ms, recover: def.recover_ms, blade, height, drop, best: { d: Infinity }, target: a.target || null, paid: false, down: P.down, open: style !== "shield" && now < P.openUntil };
+        if (fc.swing.open) gst.openBlows++; // (fix-ups 4.3: a blow begun while your guard is knocked open)
         st.blows++;
         if (tenth >= 0) crx.oil.blows[tenth]++;
         if (cr.blind && senses.belief && senses.belief.kind === "blind") crx.blind.swings++;
@@ -1266,7 +1271,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           }
           s.prevWB = wb;
           const hit = s.wall ? { d: Infinity } : P.down ? bladeToLying(lying(fall), P.pos, P.yaw, wb.base, wb.tip) : bladeToBody(down(path[i].base), down(path[i].tip), [right, -fwd], Rl);
-          if (hit.d < s.best.d) s.best = hit;
+          if (hit.d < s.best.d) { s.best = hit; s.bestGuard = P.guard; } // (fix-ups 4.3: and the guard it met there, as the server judges at the touch)
+          if (hit.d <= 0 && s.metAt === undefined) s.metAt = now; // (fix-ups 4.3: when it first touched)
         }
       }
       if (now >= a0 + s.active + s.recover) {
@@ -1274,17 +1280,18 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const b = s.best;
         if (b.d <= 0) {
           const f = b.y / 1.8;
-          const sGuard = P.guard === null ? null : P.guard < -0.33 ? "low" : P.guard > 0.33 ? "high" : "mid";
+          const pg = s.bestGuard === undefined ? P.guard : s.bestGuard;
+          const sGuard = pg === null ? null : pg < -0.33 ? "low" : pg > 0.33 ? "high" : "mid";
           const g = Blade.guarded({ guard: sGuard, shield: null }, f, b.side);
           // (a shield's shove on the guard: modelled as the server's guard
-          // load at its most, the guard knocked open SHOVE_OPEN_MS)
-          if (g && s.blade.style === "shield") P.openUntil = now + SHOVE_OPEN_MS;
+          // load at its most, the guard knocked open SHOVE_OPEN_MS from its touch)
+          if (g && s.blade.style === "shield") P.openUntil = (s.metAt ?? now) + SHOVE_OPEN_MS;
           Gear.blow(kit, g ? "guarded" : "landed");
           if (s.blade.style === "shield") gst.shoveMet++;
           // (slice 3b: on a piece the blow does not get through: turned)
           const turned = !g && !!suits && !s.down && !Blade.through(s.blade.row, s.variant, suits, partMet(b.part, b.y));
           if (turned) st.turned++;
-          else if (g) st.guarded++; else { st.landed++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
+          else if (g) st.guarded++; else { st.landed++; if (s.open) gst.openLanded++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
         if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${Number.isFinite(b.y) ? b.y.toFixed(2) : "-"}`);
         if (s.wall && !(b.d <= 0)) { shy = { until: now + Live.SHY_MS, normal: s.wall.normal }; walls.shy++; }
@@ -1546,7 +1553,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     throw: SIM_THROW || SIM_BOW ? { ...tst, thrower: { throws: thr.throws, letdowns: thr.letdowns, draws: thr.draws, dodgeS: thr.dodgeMs / 1000 }, archer: { pulls: arch.pulls, pullsStopped: arch.pullsStopped }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowedEnd: stowed && stowed.weapon, floor: [...floor].map(([, it]) => it.weapon) } : null,
     bow: SIM_BOW ? { ...bst, archer: { shots: arch.shots, changes: arch.changes, fetches: arch.fetches, pulls: arch.pulls, pullsStopped: arch.pullsStopped, letdowns: arch.letdowns }, firstLand: st.firstLandAt === null ? null : st.firstLandAt / 1000, holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), back: back && back.weapon, stowedEnd: stowed && stowed.weapon } : null,
     dress: Dress.on(K) ? { took: dress.took, lines: dst.lines, firstTake: dst.firstTake, ended: dress.ended === null ? null : dress.ended / 1000, why: dress.why, broke: dress.broke, worn: Dress.KINDS.map((k) => cWorn[k[k.length - 1]]).join(""), back: { trips: dress.back.trips, took: dress.back.took, broke: dress.back.broke, why: dress.back.why.slice(), at: dst.backAt.slice() } } : null,
-    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, picks: kit.picks.slice(), holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
+    gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, follows: kit.follows, openBlows: gst.openBlows, openLanded: gst.openLanded, picks: kit.picks.slice(), holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
 }
 
