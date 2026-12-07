@@ -876,6 +876,10 @@ pub struct Arena {
     /// capability views read it as they read a lost organ. Removed with
     /// the body.
     pub down: Table<BodyId, u8>,
+    /// (Bodies, slice 1) A faint that ends -> when (server `now_ms`): a
+    /// knock-out's end, or a breath faint's once its breath is back
+    /// (`blood::wake`). Present only with a `down` row of `blood::FAINT`.
+    pub wakes: Table<BodyId, u64>,
     /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
     /// player, 2 the clone); kept through `R` and respawns, as tuning is.
     pub profiles: Table<BodyId, Profile>,
@@ -1259,7 +1263,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 18;
+pub const SCHEMA_VERSION: u64 = 19;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1314,8 +1318,10 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// and ten more rack places (38..48: the sconces' torches and the shelves'
 /// pots). 70: hazards, slice 4 (mechanisms): the `mechs` table ([`MechRow`]),
 /// and doors, a trap, the windlass's pawl and its rope and two levers in
-/// the plan (a plan change: blocks appended at the plan's end).
-pub const FORMAT_VERSION: u64 = 70;
+/// the plan (a plan change: blocks appended at the plan's end). 71: the
+/// readout and bodies, slice 1 (ragdolls): the `wakes` table (a knock-out
+/// and a breath faint end), a piece's rest keeping its folded pose.
+pub const FORMAT_VERSION: u64 = 71;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

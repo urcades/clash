@@ -1065,6 +1065,9 @@ fn remove_body(
     if r.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
     }
+    if r.wakes.get(&body)?.is_some() {
+        tx.wakes.remove(&body)?;
+    }
     // (blood, slice 3: its pain goes with it)
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;

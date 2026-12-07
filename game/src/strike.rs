@@ -3557,6 +3557,31 @@ fn apply_as(
             if cord || lungs_gone.contains(body) {
                 crate::organs::start(tx, *body, now_ms)?;
             }
+            // (bodies, slice 1) a blunt blow on the head knocks it out: the
+            // skull bone it crushed, and the brain at `down.ko_brain` each,
+            // past `down.ko`; out the longer the further past
+            let (mut skull, mut brain) = (0i64, 0i64);
+            for ((k, e), c) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body || k.part != crate::anatomy::HEAD || *c != Contact::Blunt || !matches!(e, Effect::Crushed | Effect::Dented(_)) {
+                    continue;
+                }
+                match rows[k].tissue {
+                    Tissue::Bone => skull += 1,
+                    Tissue::Brain => brain += 1,
+                    _ => {}
+                }
+            }
+            if skull + brain > 0 {
+                let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
+                let line = (v("down.ko") / 1000).max(1);
+                let blow = skull + brain * v("down.ko_brain") / 1000;
+                if blow >= line {
+                    let past = ((blow - line) * 1000 / line).min(1000);
+                    let (least, most) = (v("down.ko_ms") / 1000, v("down.ko_most_ms") / 1000);
+                    let ms = least + (most - least).max(0) * past / 1000;
+                    crate::blood::knock_out(tx, *body, now_ms + ms as u64, now_ms)?;
+                }
+            }
         }
         ledger.write(tx)?;
         // (the bow, slice 3) each torn wound, as this strike left it
@@ -13400,6 +13425,69 @@ mod apply_tests {
 
     /// The crushing club's blow across `part`'s row nearest body height
     /// `y_mm`.
+    /// (Bodies, slice 1) A heavy punch to the head crushes skull bone past
+    /// `down.ko`: the clone is knocked out (down, not conscious, a `wakes`
+    /// row a few seconds on) and wakes at it, its blood fine. A light one
+    /// only bruises the skin: nothing. An edge through the skull is a cut,
+    /// not a knock-out.
+    #[test]
+    fn a_heavy_blow_to_the_head_knocks_out_and_it_wakes() {
+        use crate::anatomy::HEAD;
+        let punch = |attack: &str, weapon: &str| {
+            let db = arena();
+            holding(&db, weapon);
+            let (_, path) = row_sweep(&db, &clone_pose(), HEAD, 1700);
+            let req = Request { weapon: weapon.into(), attack: attack.into(), ..heavy(path) };
+            apply(&db, &req, T0, 1000).unwrap();
+            db
+        };
+        let db = punch("heavy", "gloves");
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        assert_eq!(clone_caps(&db).1 & (1 << caps::CONSCIOUS), 0);
+        let until = db.read(|r| r.wakes.get(&CLONE)).unwrap().expect("a wake time");
+        assert!((T0 + 3000..=T0 + 12_000).contains(&until), "{until}");
+        crate::blood::pulse(&db, &[CLONE], until - 1).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_some(), "still out");
+        crate::blood::pulse(&db, &[CLONE], until).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none(), "awake");
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+        assert_ne!(clone_caps(&db).1 & (1 << caps::CONSCIOUS), 0);
+
+        let db = punch("light", "gloves");
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
+        let db = punch("light", "broadsword");
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+    }
+
+    /// (Bodies, slice 1) A breath faint wakes `down.wake_ms` after its
+    /// breath is back; a blood faint does not.
+    #[test]
+    fn a_breath_faint_wakes_once_it_breathes_and_a_blood_faint_does_not() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        let wake = db.read(|r| crate::tuning::value_in(r, "down.wake_ms")).unwrap() as u64 / 1000;
+        crate::organs::suffocate_now(&db, CLONE, 0).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms).unwrap();
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms + 200).unwrap();
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none(), "not breathing: no wake");
+        db.write(|tx| tx.breaths.remove(&CLONE).map(|_| ())).unwrap();
+        let back = k.faint_ms + 500;
+        crate::blood::pulse(&db, &[CLONE], back).unwrap();
+        assert_eq!(db.read(|r| r.wakes.get(&CLONE)).unwrap(), Some(back + wake));
+        crate::blood::pulse(&db, &[CLONE], back + wake).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
+
+        let db = arena();
+        crate::blood::set_left(&db, CLONE, 100, 0).unwrap();
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        for t in [1000, 60_000] {
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+        }
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+    }
+
     fn club_blow(db: &Db<Arena>, part: PartIx, y_mm: i32, at_ms: u64) -> Struck {
         let (_, path) = row_sweep(db, &clone_pose(), part, y_mm);
         let req = Request {

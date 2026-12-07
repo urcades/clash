@@ -580,6 +580,34 @@ pub const KNOBS: &[Knob] = &[
     knob("fall.blow_pm", 50000, 0, 1000000),
     knob("fall.area", 1900000, 0, 10000000),
     knob("fall.reach_mm", 6000000, 0, 32000000),
+    // (the readout and bodies, slice 1: ragdolls, read by the browser only)
+    // a bone meeting a block faster than this lands (mm/s); at most one
+    // landing a body this often (ms); the share of a walker's speed a body
+    // it pushes takes, and of a blow's momentum left a ragdoll takes (per
+    // mille); the most ragdolls moving at once; how fast a joint's spin
+    // dies (per s); the solver's passes and steps (per s); how fast water
+    // brings a body to its flow (per s)
+    knob("rag.blow_speed", 3000000, 0, 50000000),
+    knob("rag.land_ms", 300000, 0, 5000000),
+    knob("rag.push_share", 500000, 0, 1000000),
+    knob("rag.blow_share", 1000000, 0, 5000000),
+    knob("rag.awake_max", 6000, 0, 64000),
+    knob("rag.joint_damp", 6000, 0, 100000),
+    knob("rag.iterations", 6000, 1000, 32000),
+    knob("rag.step_hz", 120000, 30000, 1000000),
+    knob("rag.water_drag", 2000, 0, 100000),
+    // (bodies, slice 1: going limp, `blood::wake`) how long a bad fall
+    // leaves a body limp before it rises (ms, the browser's); a blunt blow
+    // on the head knocks it out when the skull bone it crushes plus
+    // `down.ko_brain` for each brain voxel passes `down.ko` (voxels); out
+    // for `down.ko_ms` at the line, up to `down.ko_most_ms` at twice it;
+    // a breath faint wakes this long after the breath is back (ms)
+    knob("down.fall_ms", 600000, 0, 10000000),
+    knob("down.ko", 10000, 1000, 1000000),
+    knob("down.ko_brain", 5000, 0, 100000),
+    knob("down.ko_ms", 3000000, 0, 60000000),
+    knob("down.ko_most_ms", 12000000, 0, 120000000),
+    knob("down.wake_ms", 4000000, 0, 60000000),
     // (the arena, slice 3: the clone on the place, the browser's Nav) its
     // way over the place on or off; how far above you a place must be to be
     // high ground for its bow (mm); how much less blood than you (per mille)
@@ -858,7 +886,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 371);
+        assert_eq!(KNOBS.len(), 386);
     }
 
     #[test]
@@ -1142,7 +1170,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 371);
+        assert_eq!(effective(&db).unwrap().len(), 386);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1161,7 +1189,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 371);
+        assert_eq!(all.len(), 386);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1226,7 +1254,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 371);
+        assert_eq!(all.len(), 386);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

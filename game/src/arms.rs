@@ -1941,9 +1941,10 @@ mod tests {
     /// voxel; the torches and oil pots on rack places 38..47).
     /// Format 70: hazards, slice 4 (mechanisms: the `mechs` table; doors,
     /// a trap, a pawl and its rope, levers in the plan: a plan change).
+    /// Format 71: the readout and bodies, slice 1 (the `wakes` table).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 70);
+        assert_eq!(FORMAT_VERSION, 71);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1951,10 +1952,10 @@ mod tests {
     /// the `clashes` row as a `Stopped` (stage 3D-3) with 15, `moves`
     /// (stage 3D-4) with 16, the caps view reading `down` (blood, slice 1)
     /// with 17, the caps view reading arrows lodged in a hand (the bow,
-    /// slice 3) with 18.
+    /// slice 3) with 18, the `wakes` table (bodies, slice 1) with 19.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 18);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 19);
     }
 
     #[test]
