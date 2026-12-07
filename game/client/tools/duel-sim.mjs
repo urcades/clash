@@ -380,6 +380,8 @@ export const LOADOUTS = {
   "sword+buckler": [["right", "broadsword"], ["left", "buckler"]],
   dagger: [["right", "dagger"]],
   spear: [["right", "spear"], ["left", "spear"]],
+  // (fix-ups, 4.4: the spear in one hand, the other free)
+  "spear-1h": [["right", "spear"]],
   mace: [["right", "mace"]],
   gloves: [["right", "gloves"], ["left", "gloves"]],
   // (slice 4: the lightest and heaviest blades and the hammer)

@@ -455,7 +455,7 @@ window.Attack = (() => {
     "jab-right": { start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
     "draw-thrust": { start: { light: 0.3, heavy: 0.22 }, full: 0, drop: 0 },
     "plunge": { start: { light: 0.49, heavy: 0.4 }, full: 0.3, drop: 0.45 },
-    "crouch-plunge": { family: "down", start: { light: 0.45, heavy: 0.4 }, full: 0.3, drop: 0 },
+    "crouch-plunge": { family: "drive", start: { light: 0.45, heavy: 0.4 }, full: 0.3, drop: 0, aim: 0 },
   };
 
   // The finishing blow crouched (`crouch-plunge`, SPEAR_VARIANTS family
@@ -500,6 +500,57 @@ window.Attack = (() => {
       [29.6, -10.3, 8.1, 13.1, -38.1, -19.9],
       [40, -6.2, 13.2, 6.5, -39.5, -19.9],
       [49.9, -0.7, 17.1, 0, -41.8, -19.9],
+    ],
+  };
+
+  // (fix-ups, call 3) The finishing blow crouched is now the `drive`: a
+  // thrust down into the lying body from near its feet, as the dagger's
+  // plunge with the spear's reach (the `down` paths above, the low thrust
+  // along the floor at 8°, are kept as they were found but no variant uses
+  // them). In two hands the rear palm is driven from the hip forward and
+  // down along a shaft pitched 20° down, the waist leaning in all the way:
+  // steeper the lead hand lets go, or the rear arm cannot keep the point on
+  // its line (a 30° drive needs the rear palm by the head, and misses it by
+  // 0.15 m). Posed with the down blow's drop (Crouch.BLOW_DROP) the point
+  // goes 0.17 m under the floor 1.8 m ahead: through what lies there. In one
+  // hand (below) it is steep, 41°, the point ending 0.14 m above the
+  // floor. The variant is not turned by the aim (`aim: 0`): it goes for
+  // the floor ahead, and aimed down the one-handed arm runs out of reach at
+  // its end. Found by tools/swing-keys.mjs `spear-drive` (the arm's miss
+  // along it, the lead hand's hold, the point's end); its reference arm by
+  // `spear-drive-refs`.
+  const SPEAR_DRIVE_PATHS = { drive: { from: [-0.061, 1.133, -0.509], to: [-0.027, 0.834, 0.296], pitch: -20.373, yaw: 2.431, waist: [[-34, 15.9], [23.2, 25.8]] } };
+  const SPEAR_DRIVE_REF = {
+    drive: [ // the palm and point miss at most 29 mm
+      [-60, 12.7, -41.3, 13.9, 20, -9.6],
+      [-60, 8.6, -39.3, 32, 3.8, -9.7],
+      [-60, 1.5, -35.8, 47, -11.8, 0.2],
+      [-56, -6.2, -33.5, 55.5, -24.1, 2.7],
+      [-48.6, -12.9, -31.3, 59.7, -33.9, -5],
+      [-37.5, -18, -27.6, 58.9, -40.1, -20],
+      [-26.9, -24.2, -20, 60.3, -49.6, -19.9],
+      [-8.4, -28.4, -7.6, 47.8, -50, -20],
+      [11, -27.8, 6, 34.2, -50, -20],
+      [29.6, -22.3, 18.3, 19.1, -50, -20],
+      [47.3, -12.1, 27.6, 1.2, -50, -20],
+    ],
+  };
+  // In one hand: held as the dagger's plunge holds the dagger, steeper (the
+  // palm's travel SPEAR1_REACH of the two-handed drive's).
+  const SPEAR1_DRIVE_PATHS = { drive: { from: [-0.155, 1.789, -0.424], to: [-0.073, 1.369, 0.059], pitch: -40.642, yaw: 9.605, waist: [[-25.7, -5.4], [31.4, 26.2]] } };
+  const SPEAR1_DRIVE_REF = {
+    drive: [ // the palm and point miss at most 10 mm
+      [43.4, 146.8, 18.5, 32.2, 50, 20],
+      [61.1, 148.1, 14.8, 54.2, 39.7, 15.5],
+      [71, 147.5, 20.1, 69.7, 31, 15.6],
+      [78.3, 147, 25.4, 82.2, 23.8, 14.3],
+      [84.4, 146.8, 30.4, 92.9, 17.6, 11.8],
+      [89.8, 146.8, 34.9, 102.5, 12.3, 8.5],
+      [94.8, 146.7, 39.2, 111.5, 7.7, 4.3],
+      [99.6, 146.1, 43.3, 120, 4.1, -0.8],
+      [104, 144.5, 47.9, 128.2, 1.5, -7.7],
+      [106.8, 141.2, 53.5, 136.3, -0.2, -14.6],
+      [107.4, 136, 58.5, 145, -1.9, -14.9],
     ],
   };
 
@@ -2050,8 +2101,8 @@ window.Attack = (() => {
   // the spear row's length ahead of the rear hand (metres)
   const spearLength = (weapon) => { const l = Number(weapon && (weapon.length_mm ?? weapon.blade_mm)); return l > 0 ? l / 1000 : SPEAR_LENGTH; };
   const STROKES = {
-    spear: { families: { thrust: SPEAR_PATHS, down: SPEAR_DOWN_PATHS }, refs: { thrust: SPEAR_REF, down: SPEAR_DOWN_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
-    spear1: { families: { thrust: SPEAR1_PATHS, down: SPEAR1_DOWN_PATHS }, refs: { thrust: SPEAR1_REF, down: SPEAR1_DOWN_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    spear: { families: { thrust: SPEAR_PATHS, down: SPEAR_DOWN_PATHS, drive: SPEAR_DRIVE_PATHS }, refs: { thrust: SPEAR_REF, down: SPEAR_DOWN_REF, drive: SPEAR_DRIVE_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
+    spear1: { families: { thrust: SPEAR1_PATHS, down: SPEAR1_DOWN_PATHS, drive: SPEAR1_DRIVE_PATHS }, refs: { thrust: SPEAR1_REF, down: SPEAR1_DOWN_REF, drive: SPEAR1_DRIVE_REF }, variants: SPEAR_VARIANTS, fallback: "thrust", lever: spearLength, aim: SPEAR_AIM_TURN, lowDraw: SPEAR_LOW_DRAW },
     dagger: { families: DAGGER_PATHS, refs: DAGGER_REF, variants: DAGGER_VARIANTS, fallback: "stab", lever: (w) => daggerLever(w), aim: 6, ahead: DAGGER_AHEAD },
   };
   // the dagger row's point ahead of the palm (metres): its grip and length
@@ -3862,7 +3913,7 @@ window.Attack = (() => {
   }
   const _internals = {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
-    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
+    SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_DRIVE_PATHS, SPEAR_DRIVE_REF, SPEAR1_DRIVE_PATHS, SPEAR1_DRIVE_REF, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
     ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     SHIELD_KEYS, SHIELD_KEYS_MIDDLE, SHIELD_KEYS_LONG, plateLong, heldAtMiddle, SHIELD_VARIANTS, SHIELD_SPANS,

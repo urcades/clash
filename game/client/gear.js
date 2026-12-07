@@ -60,7 +60,9 @@
 // weapon that has a two-handed grip in the other, it stows the shield
 // (`stow`), takes two hands (`grip 2 2`), and once the player has been up
 // and closed UP_MS, goes back to one hand and draws the shield; a step not
-// answered in STEP_MS is given up.
+// answered in STEP_MS is given up. (Fix-ups, 4.4)
+// The spear in one hand with the other hand free takes two hands the same
+// way over a player down (no shield to stow), and one again once it is up.
 // Two weapons: the blow goes in the hand whose item scores better against
 // the guard as seen (ties: the hands in turn).
 // The armour it faces (items as matter, slice 3b; clone.armour, 0: as
@@ -191,6 +193,12 @@ window.Gear = (() => {
     return far;
   }
 
+  // Whether the item in `hand` (ctx.mine's) swings in one hand as the
+  // one-handed spear (Attack.style "spear1"), by ctx.blade.
+  function spearInOne(ctx, hand) {
+    const m = ctx.mine[hand], b = m && ctx.blade(m.weapon, hand, 1);
+    return !!b && b.style === "spear1";
+  }
   // its weapon hand (the right first) and the other
   function hands(mine) {
     const r = mine.right, l = mine.left;
@@ -335,6 +343,12 @@ window.Gear = (() => {
       g.stows++;
       line = `stow 2 ${HAND_N[h.shieldHand]}`;
       say = "shield on its back: two hands";
+    } else if (!g.two && you.down && fight && !h.shieldHand && h.weaponHand && !ctx.mine[h.weaponHand === "right" ? "left" : "right"] && (ctx.grip || 1) !== 2 && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2) && spearInOne(ctx, h.weaponHand)) {
+      // (fix-ups, 4.4: the spear in one hand, the other free, over a lying
+      // player: two hands on it, and one again once it is up)
+      g.two = { step: "grip2", at: now, hand: h.weaponHand, shieldHand: null };
+      line = "grip 2 2";
+      say = "two hands on the spear";
     } else if (g.two) {
       const t = g.two, late = now - t.at > STEP_MS, closed = g.upSince !== null && now - g.upSince >= UP_MS;
       const step = (s, l) => { t.step = s; t.at = now; line = l; };
@@ -342,6 +356,7 @@ window.Gear = (() => {
         if (t.step === "stow" && ctx.stowed && !ctx.mine[t.shieldHand]) step(closed ? "grip1" : "grip2", closed ? null : "grip 2 2");
         else if (t.step === "grip2" && (ctx.grip === 2 || late)) step(closed || late ? "grip1" : "two", null);
         else if (t.step === "two" && closed) step("grip1", ctx.grip === 2 ? "grip 2 1" : null);
+        else if (t.step === "grip1" && (ctx.grip !== 2 || late) && !t.shieldHand) g.two = null;
         else if (t.step === "grip1" && (ctx.grip !== 2 || late)) step("draw", ctx.stowed && !ctx.mine[t.shieldHand] ? `draw 2 ${HAND_N[t.shieldHand]}` : null);
         else if (t.step === "draw" && (!ctx.stowed || late)) { g.two = null; say = ctx.stowed ? null : "shield drawn again"; }
         else if (t.step === "stow" && late) g.two = null;
