@@ -18,8 +18,8 @@ the rack, cameras, eyes, the mortal player, grips, clash, block and parry, dash
 and wind, two hands, materials and weight, shields, sheathing, the respawn, the
 clever clone, the second rack and finishing blows; since the reshape: sound,
 more weapons, the force model, stats, blood, pain and the insides, items as
-matter and the armour stand, the bow and throwing (projects 1 to 7, see the
-table).
+matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
+and its hazards and living place (project 10, both parts; see the table).
 
 ---
 
@@ -313,8 +313,12 @@ nearby, cover; walls and floor as real materials.
 
 Designed 2026-12-06 (`specs/2026-12-06-arena-design.md`): the field and the
 ruin, heights and falls, weapons meeting the place's matter, pieces falling.
-Hazards are the next arena project; moving surfaces, climbing and structural
-stress later (side list).
+Part 2, hazards and the living place, designed and built 2026-12-06
+(`specs/2026-12-06-hazards-design.md`): the ruin grown (stream, mill,
+gatehouse, undercroft, tower), spikes, ice, hung things, water, fire,
+mechanisms, and the clone weighing danger and taking chances. Merged and
+deployed, not yet played. Climbing, structural stress and the rest later
+(side list).
 
 Absorbs: FEEDBACK 2026-11-15 idea 7.
 
@@ -544,8 +548,8 @@ Add to it as work goes; nothing here is scheduled.
 - Arena leftovers set aside by its design (2026-12-06): climbing and more
   involved traversal (the owner: "definitely want to support climbing or
   more involved traversal at some point"); structural stress ("c later for
-  sure"); hazards, the next arena project (fire, spikes, a pit: "b is the
-  desired experience"); moving surfaces; several or generated arenas; a
+  sure"); hazards (fire, spikes, a pit: "b is the desired experience"; built
+  since, as the arena's part 2); moving surfaces; several or generated arenas; a
   deliberate shove off a ledge; loose pieces of the place as improvised
   weapons.
 - Left after arena slice 1 (2026-12-06, on `arena`):
@@ -579,6 +583,11 @@ Add to it as work goes; nothing here is scheduled.
     out from under a piece. The duel simulator's place never breaks.
   - Cutting the bridge down takes about ten sword heavies (a plank in one, each
     beam in two at both ends): to tune by play.
+- Set aside by the hazards design (2026-12-06): cold as a body state (chill,
+  numb hands, death in icy water); thrown water (buckets); fire spread by
+  wind; weather; day and night; the clone planning around hazards (luring,
+  setting fires ahead); climbing ropes and chains; general heat (a forge,
+  metal glowing, tempering) beyond a hot weapon.
 - Left after hazards (2026-12-06, merged unplayed; details in each slice's
   "What was built" in the hazards design):
   - None of it is played yet, and 60 fps is unmeasured in a visible window.
