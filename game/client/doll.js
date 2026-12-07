@@ -315,18 +315,44 @@ window.Doll = (() => {
     const V = window.Voxels;
     const cells = [], lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
     const c = Math.cos(yaw), s = Math.sin(yaw), L = [0.35, 0.55, 0.76];
+    // (creatures 6: under a flush shell, the automaton's, a body voxel the
+    // shell closes over on every side is drawn in the colour of the plate
+    // beside it: turned, the doll's cells leave hairline gaps, and the
+    // works would show through them)
+    let closed = null;
+    if (look && look.flush && shell && shell.voxels && shell.voxels.size) {
+      closed = new Map();
+      for (const one of [set, shell]) {
+        for (const v of one.voxels.values()) {
+          const o = origins[v.part] || [0, 0, 0];
+          closed.set(`${v.x + o[0]},${v.y + o[1]},${v.z + o[2]}`, one === shell ? v.rgb : null);
+        }
+      }
+    }
+    const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const plateOver = (x, y, z) => {
+      let rgb = null;
+      for (const [a, b, d] of SIDES) {
+        const k = `${x + a},${y + b},${z + d}`;
+        if (!closed.has(k)) return null;
+        rgb = rgb || closed.get(k);
+      }
+      return rgb;
+    };
     for (const one of [set, shell]) {
       if (!one || !one.voxels || !one.voxels.size) continue;
-      const ex = V.exposed(one, origins, null, undefined, one === set ? look : undefined);
+      // (creatures 6: a flush shell, the automaton's, shaded on its body)
+      const ex = V.exposed(one, origins, null, undefined, one === set ? look : look && look.flush ? { under: set } : undefined);
       for (let i = 0; i < ex.count; i++) {
         if (i >= ex.count - ex.caps) break;
         const part = ex.parts[i], o = origins[part] || [0, 0, 0];
         const x0 = o[0] + ex.positions[3 * i], y = o[1] + ex.positions[3 * i + 1], z0 = o[2] + ex.positions[3 * i + 2];
+        const over = closed && one === set ? plateOver(x0, y, z0) : null;
         const x = x0 * c + z0 * s, z = -x0 * s + z0 * c;
         const n0 = [0, 1, 2].map((k) => ex.normals[3 * i + k] / 127);
         const n = [n0[0] * c + n0[2] * s, n0[1], -n0[0] * s + n0[2] * c];
         const lit = (0.42 + 0.58 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2])) * (0.55 + 0.45 * (ex.ao[i] / 255));
-        const rgb = [0, 1, 2].map((k) => Math.min(255, Math.round(ex.colors[3 * i + k] * lit)));
+        const rgb = [0, 1, 2].map((k) => Math.min(255, Math.round((over ? over[k] : ex.colors[3 * i + k]) * lit)));
         cells.push({ x, y, z, rgb, part });
         lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
         lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);

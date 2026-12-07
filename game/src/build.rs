@@ -232,7 +232,8 @@ impl Build {
             frame: f64::from(self.frame) / 1000.0,
             muscle: (f64::from(self.muscle.max(1)) / 1000.0).powf(MUSCLE_LOOK),
             fat: f64::from(self.fat) / 1000.0,
-            form: self.form,
+            // (creatures 6: the automaton is a smooth doll, not a man)
+            form: if self.kind == crate::creature::AUTOMATON { crate::sculpt::DOLL } else { self.form },
         }
     }
 

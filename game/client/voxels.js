@@ -206,6 +206,10 @@ window.Voxels = (() => {
   // light and the creases (its ao GLOW, below AO_FLOOR's least, so the
   // voxel shader draws it at its own colour): the skeleton's core and the
   // lights in its sockets. A crushed one is drawn as any crushed voxel.
+  // (creatures 6) `look.under` (a voxel set, posed by the same origins):
+  // its voxels count as solid for the normals and the creases, never
+  // drawn: an automaton's flush shell is shaded as the surface of the body
+  // under it, not as a thin skin of its own.
   function exposed(set, origins, skin, wear, look) {
     const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
     const glows = look && Array.isArray(look.glow) && look.glow.length ? look.glow : null;
@@ -224,7 +228,8 @@ window.Voxels = (() => {
       groups = Array.from(byPart.values());
     }
     const shown = [], caps = [];
-    for (const group of groups) surface(group, origins, skin, shown, caps, tone);
+    const under = look && look.under && look.under.voxels && origins ? look.under : null;
+    for (const group of groups) surface(group, origins, skin, shown, caps, tone, under);
     const out = shown.concat(caps), n = out.length;
     const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
@@ -293,7 +298,7 @@ window.Voxels = (() => {
   // dense grid over their bounding box, padded so every neighbourhood lookup
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
-  function surface(group, origins, skin, shown, caps, tone) {
+  function surface(group, origins, skin, shown, caps, tone, under) {
     if (group.length === 0) return;
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
@@ -312,6 +317,17 @@ window.Voxels = (() => {
       cell[i] = bx[i] - x0 + PAD + sx * (by[i] - y0 + PAD + sy * (bz[i] - z0 + PAD));
       grid[cell[i]] = i + 1;
     }
+    // (creatures 6: what lies under, solid for the normals and creases)
+    let below = null;
+    if (under) {
+      below = new Uint8Array(sx * sy * sz);
+      for (const v of under.voxels.values()) {
+        const o = origins[v.part];
+        if (!o) continue;
+        const x = v.x + o[0] - x0 + PAD, y = v.y + o[1] - y0 + PAD, z = v.z + o[2] - z0 + PAD;
+        if (x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz) below[x + sx * (y + sy * z)] = 1;
+      }
+    }
     const delta = (x, y, z) => x + sx * (y + sy * z);
     const faces = NEIGHBOURS.map(([x, y, z]) => delta(x, y, z));
     const near = [], cube = [];
@@ -325,7 +341,8 @@ window.Voxels = (() => {
     // `part` < 0: any voxel counts as solid; otherwise only that part's.
     const solid = (c, part) => {
       const g = grid[c];
-      return g !== 0 && (part < 0 || group[g - 1].part === part);
+      if (g === 0) return part < 0 && below !== null && below[c] === 1;
+      return part < 0 || group[g - 1].part === part;
     };
     // Direction toward empty space: minus the sum of offsets to solid cells.
     const normal = (c, part) => {

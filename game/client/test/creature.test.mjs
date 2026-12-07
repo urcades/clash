@@ -128,14 +128,14 @@ test("a_skeleton_is_bone_with_a_glowing_core_and_eyes", () => {
   assert.deepEqual(Array.from(plain.colors), Array.from(r2.colors), "the glow changes only the light");
 });
 
-// Creatures, slice 4 (design 8.2, 8.3): the automaton drawn as a dark iron
-// frame with brass works, its core and lenses lit; its drops oil; it slows
+// Creatures, slice 4 (design 8.2, 8.3): the automaton drawn as an iron
+// frame (creatures 6: gunmetal) with brass works, its core and lenses lit; its drops oil; it slows
 // below its oil's line, in step with what is left; it never tires, fears
 // or bandages.
 test("an_automaton_is_iron_and_brass_and_slows_as_its_oil_runs_out", () => {
   const A = Creature.AUTOMATON, BONE = 3, BRAIN = 5, NERVE = 4, GUT = 8;
   const p = Creature.palette(A, Voxels.COLORS);
-  assert.deepEqual(p[BONE], [78, 80, 88]);
+  assert.deepEqual(p[BONE], [112, 114, 124]);
   assert.deepEqual(p[MUSCLE], [160, 128, 70]);
   assert.deepEqual(p[BRAIN], [230, 170, 70]);
   assert.deepEqual(p[NERVE], [120, 96, 56]);

@@ -106,8 +106,10 @@ impl Stuff {
             Stuff::Plate => ([190, 196, 206], [62, 64, 72], [176, 141, 72], None),
             Stuff::Mail => ([138, 142, 150], [58, 44, 34], [96, 72, 50], Some([112, 116, 124])),
             Stuff::Cloth => ([204, 194, 168], [120, 108, 86], [150, 58, 46], Some([184, 174, 148])),
-            // (design 8.2: dark iron, brass at its rims)
-            Stuff::Iron => ([84, 86, 94], [44, 44, 50], [176, 138, 70], None),
+            // (creatures 6: one smooth pale metal, its seams and edges a
+            // dark groove; design 8.2's dark iron with brass rims read as
+            // a man in armour)
+            Stuff::Iron => ([150, 154, 162], [52, 54, 62], [52, 54, 62], None),
         }
     }
 }
@@ -265,6 +267,19 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let knee2 = [knee_span[0].0 + knee_span[0].1, knee_span[1].0 + knee_span[1].1];
     let piece_at = |p: PartIx, c: [i32; 3]| piece_of(p, c[1] as i16, knee2);
     let closed = suit[HELMET as usize] == HEAVY_PLATE;
+    // (creatures 6: the works plate is the doll's own shell: its helmet
+    // covers the face but its lenses, it leaves the ball joints bare, and
+    // it has no gaps or raised details of a man's plate)
+    let shell_face = suit[HELMET as usize] == WORKS;
+    let mut eyes: HashSet<W> = HashSet::new();
+    for (p, fill) in fills.iter().enumerate() {
+        for &((x, y, z), t) in fill {
+            if matches!(t, crate::schema::Tissue::EyeLeft | crate::schema::Tissue::EyeRight) {
+                eyes.insert(world(p as PartIx, [i32::from(x), i32::from(y), i32::from(z)]));
+            }
+        }
+    }
+    let ball = |p: PartIx, c: [i32; 3]| crate::voxels::doll_ball_at(p, c);
     // the head's box (part-local)
     let (hx0, hx1) = span(anatomy::HEAD, 0);
     let (hy0, hy1) = span(anatomy::HEAD, 1);
@@ -273,6 +288,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let (hx, hz) = (f64::from(hx0 + hx1) / 2.0, f64::from(hz0 + hz1) / 2.0);
     let face = |p: PartIx, c: [i32; 3]| {
         !closed
+            && !shell_face
             && p == anatomy::HEAD
             && f64::from(c[2]) > hz
             && f64::from(c[1]) >= f64::from(hy0) + 0.12 * hh
@@ -335,10 +351,18 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         };
         from.sort_by_key(|f| rank(f.0));
         for (p, c, piece, stuff, src) in from {
+            if stuff == Stuff::Iron && eyes.contains(&src) {
+                continue;
+            }
             for n in N {
                 let at = add(c, n);
                 let w = world(p, at);
                 if body.contains_key(&w) || cover.contains_key(&w) || face(p, at) {
+                    continue;
+                }
+                // (a ball stands bare: no plate over it, and from it only
+                // into the doll's own skin beside it, where the plate meets it)
+                if stuff == Stuff::Iron && (ball(p, at) || (ball(p, c) && !crate::voxels::doll_inside(p, at))) {
                     continue;
                 }
                 if p == anatomy::HEAD && face(anatomy::HEAD, c) {
@@ -360,7 +384,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let mut gap: Vec<W> = Vec::new();
     for w in &order_in {
         let Some(c) = cover.get(w) else { continue };
-        if !plate(c) {
+        if !plate(c) || c.stuff == Stuff::Iron {
             continue;
         }
         let [x, y, z] = *w;
@@ -403,6 +427,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     for w in &order_in {
         if let Some(c) = cover.get(w)
             && plate(c)
+            && c.stuff != Stuff::Iron
             && c.piece == CUIRASS
         {
             let e = front.entry((w[0], w[1])).or_insert(w[2]);
@@ -431,7 +456,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let brow = o(anatomy::HEAD)[1] + (f64::from(hy0) + 0.68 * hh).round() as i32 + 1;
     for w in order_in.clone() {
         let Some(c) = cover.get(&w) else { continue };
-        if !plate(c) || c.piece != HELMET || w[1] != brow {
+        if !plate(c) || c.stuff == Stuff::Iron || c.piece != HELMET || w[1] != brow {
             continue;
         }
         for n in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] {
@@ -446,7 +471,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     for p in [anatomy::LEFT_LEG, anatomy::RIGHT_LEG] {
         let pts: Vec<W> = order_in
             .iter()
-            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.part == p) && (f64::from(w[1]) - knee_w(p)).abs() <= 1.0)
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.stuff != Stuff::Iron && c.part == p) && (f64::from(w[1]) - knee_w(p)).abs() <= 1.0)
             .copied()
             .collect();
         if let Some(zf) = pts.iter().map(|w| w[2]).max() {
@@ -466,7 +491,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         let e = o(fore);
         let pts: Vec<W> = order_in
             .iter()
-            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && (c.part == up || c.part == fore)) && (w[1] - e[1]).abs() <= 1)
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.stuff != Stuff::Iron && (c.part == up || c.part == fore)) && (w[1] - e[1]).abs() <= 1)
             .copied()
             .collect();
         if let Some(zb) = pts.iter().map(|w| w[2]).min() {
@@ -500,6 +525,10 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             let Some(&(np, nc)) = body.get(&nb) else { continue };
             if !surface(world(np, nc)) {
                 continue;
+            }
+            // (creatures 6: the works plate's edge at a ball joint is a seam)
+            if c.stuff == Stuff::Iron && ball(np, nc) {
+                seam = true;
             }
             match piece_of_body(&nb) {
                 None => rim = true,

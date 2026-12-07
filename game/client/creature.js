@@ -33,6 +33,8 @@
 //   (slice 4) the automaton's row: `slots` (a colour per further tissue
 //     slot: its linkage, pump, tank, gear train), `oil` (its drops are oil:
 //     near black, landing in Paint's oil look, never drying), `slows`
+//   (creatures 6) `flush`: its plate is its own shell, flush with its
+//     body, shaded as the body's surface (Voxels.exposed's `look.under`)
 //
 //   (slice 5, design 10.2) the flags the clone's mind reads, every one
 //   "as a man" on the human's row (so a man's clone is today's):
@@ -92,12 +94,14 @@ window.Creature = (() => {
     [SKELETON]: { kind: SKELETON, name: "skeleton", a: "a skeleton", hide: false, skin: [226, 218, 196], muscle: null, eyes: CORE, scar: null, sore: false, tires: false, dark: false, ooze: null, fluid: false, bone: [226, 218, 196], core: CORE, glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: null, oil: false, slows: null, dresses: false, ...DEATHLESS,
       words: { [BONE]: "bone", [BRAIN]: "core", [SKIN]: "bone", [EYE_LEFT]: "eye light", [EYE_RIGHT]: "eye light" },
       ended: { brain: "The light behind its ribs went out." } },
-    // (design 8.2) a dark iron frame (its joints' caps drawn as its frame),
+    // (design 8.2) an iron frame (its joints' caps drawn as its frame;
+    // creatures 6: a gunmetal a shade darker than its pale shell, so its
+    // ball joints read as balls, not holes),
     // brass works and oil lines, its core brass with a warm glow and its
     // lenses lit the same; its oil near black, never drying (Paint's oil
     // look); it slows below `auto.slow_pm` of its oil; it never tires (it
     // runs down by its oil: open question 1), fears or bandages
-    [AUTOMATON]: { kind: AUTOMATON, name: "automaton", a: "an automaton", hide: false, skin: [78, 80, 88], muscle: [160, 128, 70], eyes: [255, 196, 96], scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: true, bone: [78, 80, 88], core: [230, 170, 70], glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: { [NERVE]: [120, 96, 56], [HEART]: [138, 104, 58], [LUNG]: [96, 92, 84], [GUT]: [150, 120, 64] }, oil: true, slows: "auto.slow_pm",
+    [AUTOMATON]: { kind: AUTOMATON, name: "automaton", a: "an automaton", hide: false, skin: [112, 114, 124], muscle: [160, 128, 70], eyes: [255, 196, 96], scar: null, sore: false, tires: false, dark: false, ooze: null, fears: false, bandages: false, fluid: true, bone: [112, 114, 124], core: [230, 170, 70], glow: [BRAIN, EYE_LEFT, EYE_RIGHT], slots: { [NERVE]: [120, 96, 56], [HEART]: [138, 104, 58], [LUNG]: [96, 92, 84], [GUT]: [150, 120, 64] }, oil: true, slows: "auto.slow_pm", flush: true,
       // (slice 5) bolted in its works plate (no stand); it walks out of
       // fire (its oil burns), not to water, and walks the bottom out of
       // deep water, never shedding

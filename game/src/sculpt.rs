@@ -149,6 +149,11 @@ pub struct Shape {
 /// The forms (creatures 1a; `Profile::form`).
 pub const MALE: u8 = 0;
 pub const FEMALE: u8 = 1;
+/// (creatures 6, the owner after slice 5) The automaton's doll: a smooth
+/// mannequin of the man's joints and height ([`doll`]), never a stored
+/// form (a `Build`'s form stays [`MALE`]; `Build::shape` gives it the
+/// automaton). Male in every number that differs by form.
+pub const DOLL: u8 = 2;
 
 impl Shape {
     pub const DEFAULT: Shape = Shape {
@@ -279,16 +284,82 @@ const ARM_COLUMN_TOP: f64 = 1000.0;
 
 fn skin_formed(p: Point, shape: &Shape) -> f64 {
     let p = fold(p);
-    let d = smin(head(p), neck(p, shape), 22.0);
-    let d = smin(d, trunk(p, shape), 26.0);
-    let d = smin(d, arm(p, shape), 16.0);
-    let d = smin(d, leg(p, shape), 40.0);
+    let d = if shape.form == DOLL {
+        doll(p)
+    } else {
+        let d = smin(head(p), neck(p, shape), 22.0);
+        let d = smin(d, trunk(p, shape), 26.0);
+        let d = smin(d, arm(p, shape), 16.0);
+        smin(d, leg(p, shape), 40.0)
+    };
     let d = d.max(-p[1]);
     if p[1] < CROTCH {
         d.max(V / 2.0 - p[0])
     } else {
         d
     }
+}
+
+/// (creatures 6) The doll's ball joints (left side): centre and radius,
+/// mm: the head on its neck, the shoulders, elbows, wrists, hips, knees
+/// and ankles. Each a sphere a little wider than the limb either side of
+/// it, joined to them with no blend, so it reads as a ball between two
+/// shells (`voxels::automaton` makes its cells frame; the works plate
+/// leaves them bare).
+pub const DOLL_BALLS: [(Point, f64); 7] = [
+    ([0.0, 1562.0, -8.0], 50.0),
+    ([196.0, 1390.0, 0.0], 56.0),
+    ([238.0, 1126.0, -14.0], 42.0),
+    ([279.0, 890.0, 0.0], 36.0),
+    ([94.0, 900.0, 0.0], 72.0),
+    ([98.0, 502.0, 8.0], 56.0),
+    ([106.0, 92.0, -10.0], 42.0),
+];
+
+/// Whether `p` (body space, mm) is inside one of the doll's balls.
+pub fn doll_ball(p: Point) -> bool {
+    let p = fold(p);
+    DOLL_BALLS.iter().any(|&(c, r)| len(sub(p, c)) <= r)
+}
+
+/// (creatures 6) The automaton's doll (left side, folded): a mannequin
+/// of the man's joints and height with none of his muscle. An egg of a
+/// head with no nose, jaw or chin (a soft brow keeps its lenses' row on
+/// the face), a plain column of a neck, a smooth chest and belly and
+/// pelvis, plain tapered limbs, the man's paddle hands and feet; each
+/// limb meets its neighbour at a ball ([`DOLL_BALLS`]), unblended.
+fn doll(p: Point) -> f64 {
+    let cranium = ellipsoid(p, [0.0, 1688.0, -5.0], [82.0, 100.0, 94.0]);
+    let face = ellipsoid(p, [0.0, 1624.0, 22.0], [60.0, 72.0, 74.0]);
+    let brow = capsule(p, [0.0, 1690.0, 82.0], [44.0, 1688.0, 66.0], 14.0, 12.0);
+    let head = smin(smin(cranium, face, 34.0), brow, 16.0);
+    let neck = capsule(p, [0.0, 1430.0, -4.0], [0.0, 1590.0, -6.0], 46.0, 40.0);
+    let chest = ellipsoid(p, [0.0, 1296.0, 4.0], [150.0, 176.0, 118.0]);
+    let girdle = capsule(p, [0.0, 1446.0, -12.0], [170.0, 1386.0, -6.0], 52.0, 44.0);
+    let abdomen = ellipsoid(p, [0.0, 1096.0, 6.0], [122.0, 160.0, 94.0]);
+    let pelvis = ellipsoid(p, [0.0, 944.0, -6.0], [150.0, 112.0, 102.0]);
+    let seat = ellipsoid(p, [60.0, 900.0, -50.0], [80.0, 90.0, 70.0]);
+    let trunk = smin(smin(chest, girdle, 40.0), abdomen, 60.0);
+    let trunk = smin(smin(trunk, pelvis, 50.0), seat, 40.0);
+    let (s, e, w) = (at(SHOULDER), at(ELBOW), at(WRIST));
+    let upper = capsule(p, s, e, 42.0, 28.0);
+    let fore = capsule(p, e, w, 32.0, 28.0);
+    let palm = ellipsoid(p, at(PALM), [46.0, 58.0, 22.0]);
+    let fingers = ellipsoid(p, [305.0, 742.0, 0.0], [40.0, 56.0, 15.0]);
+    let thumb = capsule(p, [323.0, 867.0, 6.0], [342.0, 820.0, 10.0], 15.0, 12.0);
+    let hand = smin(smin(palm, fingers, 18.0), thumb, 10.0);
+    let (h, k, a) = (at(HIP), at(KNEE), at(ANKLE));
+    let thigh = capsule(p, h, k, 66.0, 40.0);
+    let shin = capsule(p, k, a, 40.0, 30.0);
+    let calf = ellipsoid(p, [104.0, 330.0, -14.0], [44.0, 140.0, 46.0]);
+    let shin = smin(shin, calf, 40.0);
+    let heel = capsule(p, [106.0, 48.0, -40.0], [110.0, 34.0, 120.0], 44.0, 36.0);
+    let toes = capsule(p, [110.0, 30.0, 110.0], [112.0, 26.0, 172.0], 30.0, 24.0);
+    let foot = smin(heel, toes, 16.0);
+    let balls = DOLL_BALLS.iter().map(|&(c, r)| len(sub(p, c)) - r).fold(f64::INFINITY, f64::min);
+    [smin(head, neck, 12.0), smin(trunk, neck, 20.0), upper, fore, hand, thigh, shin, foot, balls]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
 }
 
 fn head(p: Point) -> f64 {

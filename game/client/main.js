@@ -938,7 +938,8 @@
     const kind = kindOf(id), palette = Creature.palette(kind, Voxels.COLORS);
     // (slice 2: and whether the skin by its cuts reddens)
     // (slice 3: and the slots it draws glowing, the skeleton's core and eyes)
-    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore, glow: Creature.glow(kind) } : look;
+    // (creatures 6: and whether its shell is flush, shaded on its body)
+    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore, glow: Creature.glow(kind), flush: !!Creature.row(kind).flush } : look;
   }
   // (creatures 1b) whether this clone's life has been named in the seen log
   // ("You face an orc."): once, when first seen; again after it dies
@@ -7081,7 +7082,8 @@
           }
           showBody(id, set, exposed);
           if (shell) {
-            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin));
+            // (creatures 6: an automaton's shell is flush, shaded as the body's surface)
+            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin, undefined, Creature.row(kindOf(id)).flush ? { under: set } : undefined));
             shells.set(id, shell);
           } else if (shells.has(id)) {
             shells.delete(id);

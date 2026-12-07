@@ -509,6 +509,10 @@ fn skeleton(shape: &sculpt::Shape) -> [Fill; 16] {
 /// their places: the frame is the bone, the works the muscle, the linkage
 /// the nerve, the core the brain (in its head), the pump the heart, the
 /// tank the lungs, the lines the arteries.
+///
+/// (creatures 6) `shape` is the doll's (`sculpt::DOLL`); its ball joints
+/// (`sculpt::DOLL_BALLS`) are frame to their surface, skin and all, and
+/// so is the skin over a line or the linkage where it leaves a ball.
 fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
     let mut fills = generate(shape);
     let head = crate::anatomy::HEAD as usize;
@@ -518,6 +522,21 @@ fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
         .map(|(c, _)| *c)
         .collect();
     let by_eye = |c: &(i16, i16, i16)| eyes.iter().any(|e| (e.0 - c.0).abs() + (e.1 - c.1).abs() + (e.2 - c.2).abs() <= 1);
+    // (creatures 6: the skin over a ball's lines and linkage, where they
+    // pass through it to the limb, is kept as frame, so none is bare)
+    let body_cell = |ix: usize, c: &(i16, i16, i16)| {
+        let o = cell_of(body_pivot(ix as PartIx));
+        [o[0] + i32::from(c.0), o[1] + i32::from(c.1), o[2] + i32::from(c.2)]
+    };
+    let mut lines: std::collections::HashSet<Cell> = std::collections::HashSet::new();
+    for (ix, f) in fills.iter().enumerate() {
+        for (c, t) in f {
+            if matches!(t, Tissue::Nerve | Tissue::Artery) && doll_ball_at(ix as PartIx, [c.0, c.1, c.2].map(i32::from)) {
+                lines.insert(body_cell(ix, c));
+            }
+        }
+    }
+    let collar = |ix: usize, c: &(i16, i16, i16)| around(body_cell(ix, c)).iter().any(|n| lines.contains(n));
     for (ix, f) in fills.iter_mut().enumerate() {
         // (a part that is only skin and fat, the fingers: all of it frame)
         if f.iter().all(|(_, t)| matches!(t, Tissue::Skin | Tissue::Fat)) {
@@ -526,7 +545,14 @@ fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
             }
             continue;
         }
+        // (creatures 6: its ball joints are frame to their surface, skin
+        // and all, so each stands bare and whole between two plates)
+        let ball = |c: &(i16, i16, i16)| doll_ball_at(ix as PartIx, [c.0, c.1, c.2].map(i32::from));
         f.retain_mut(|(c, t)| match *t {
+            Tissue::Skin | Tissue::Fat | Tissue::Muscle if ball(c) || collar(ix, c) => {
+                *t = Tissue::Bone;
+                true
+            }
             Tissue::Skin => false,
             Tissue::Fat if ix == head && by_eye(c) => {
                 *t = Tissue::Muscle;
@@ -541,6 +567,21 @@ fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
         });
     }
     fills
+}
+
+/// (creatures 6) Whether part `part`'s cell `c` (its own frame) lies in
+/// one of the automaton's ball joints (`sculpt::DOLL_BALLS`).
+pub fn doll_ball_at(part: PartIx, c: [i32; 3]) -> bool {
+    let o = cell_of(body_pivot(part));
+    sculpt::doll_ball(centre([o[0] + c[0], o[1] + c[1], o[2] + c[2]]))
+}
+
+/// (creatures 6) Whether part `part`'s cell `c` (its own frame) lies
+/// inside the automaton's doll (`sculpt::DOLL`'s skin).
+pub fn doll_inside(part: PartIx, c: [i32; 3]) -> bool {
+    let o = cell_of(body_pivot(part));
+    let shape = sculpt::Shape { form: sculpt::DOLL, ..sculpt::Shape::DEFAULT };
+    sculpt::skin_of(centre([o[0] + c[0], o[1] + c[1], o[2] + c[2]]), &shape) <= 0.0
 }
 
 /// The body as sculpted, with its arteries, before the eyes are set in the
@@ -2282,5 +2323,70 @@ mod automatons {
         // (the man is untouched)
         assert_eq!(fills_for(&build::DEFAULT).iter().map(Vec::len).sum::<usize>(), 8614);
         assert_eq!(build::build_weight_g(&build::DEFAULT), 76705);
+    }
+
+    /// Creatures 6 (the owner, after slice 5): a smooth doll in its own
+    /// shell. Its works plate lies flush, one layer, over all of it but its
+    /// lenses and its ball joints: no part of it is bare but those; every
+    /// plate voxel touches the body (no raised ridge, brow or cop); each
+    /// ball is frame where it shows; the plate's edge at a ball is a seam.
+    #[test]
+    fn the_automaton_is_a_doll_in_a_flush_shell_with_bare_ball_joints() {
+        use std::collections::{HashMap, HashSet};
+        let b = of(&build::DEFAULT);
+        let fills = fills_for(&b);
+        let plates = crate::armour::build(&fills, &crate::armour::whole(crate::armour::WORKS));
+        assert_eq!(plates.len(), crate::armour::PIECES, "every piece has voxels");
+        let og = crate::armour::origins();
+        let w = |p: usize, c: [i32; 3]| [0, 1, 2].map(|i| og[p][i] + c[i]);
+        let mut body: HashMap<[i32; 3], (usize, [i32; 3], Tissue)> = HashMap::new();
+        for (p, f) in fills.iter().enumerate() {
+            for &((x, y, z), t) in f {
+                let c = [x, y, z].map(i32::from);
+                body.insert(w(p, c), (p, c, t));
+            }
+        }
+        let mut plate: HashSet<[i32; 3]> = HashSet::new();
+        let mut seam_by_ball = 0;
+        for (_, _, v) in plates.iter() {
+            for c in v {
+                let at = w(c.part as usize, c.at.map(i32::from));
+                assert!(!body.contains_key(&at), "a plate voxel lies on the body at {at:?}");
+                plate.insert(at);
+            }
+        }
+        const N: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+        let add = |a: [i32; 3], n: [i32; 3]| [a[0] + n[0], a[1] + n[1], a[2] + n[2]];
+        for (_, _, v) in plates.iter() {
+            for c in v {
+                let at = w(c.part as usize, c.at.map(i32::from));
+                assert!(N.iter().any(|n| body.contains_key(&add(at, *n))), "plate at {at:?} stands off the body");
+                let by_ball = N.iter().any(|n| body.get(&add(at, *n)).is_some_and(|&(p, l, _)| doll_ball_at(p as PartIx, l)));
+                if by_ball && c.rgb == [52, 54, 62] {
+                    seam_by_ball += 1;
+                }
+            }
+        }
+        let (mut bare_ball, mut bare_eye) = (0, 0);
+        for (at, &(p, l, t)) in &body {
+            let open = N.iter().any(|n| {
+                let m = add(*at, *n);
+                !body.contains_key(&m) && !plate.contains(&m)
+            });
+            if !open {
+                continue;
+            }
+            if matches!(t, Tissue::EyeLeft | Tissue::EyeRight) {
+                bare_eye += 1;
+            } else {
+                assert!(doll_ball_at(p as PartIx, l), "{t:?} of part {p} at {l:?} is bare");
+                assert_eq!(t, Tissue::Bone, "a ball shows frame");
+                bare_ball += 1;
+            }
+        }
+        eprintln!("doll: {} plate voxels, {bare_ball} ball and {bare_eye} lens voxels bare, {seam_by_ball} seam voxels at the balls", plate.len());
+        assert_eq!(bare_eye, 4, "both lenses look out");
+        assert!(bare_ball > 300, "{bare_ball}");
+        assert!(seam_by_ball > 100, "{seam_by_ball}");
     }
 }
