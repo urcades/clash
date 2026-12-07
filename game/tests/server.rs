@@ -1142,7 +1142,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 371);
+    assert_eq!(s.tuning.len() - 1, 386);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1517,7 +1517,10 @@ fn strike_round_trip() {
         changes |= is_changes_for(f, 2);
         struck.is_some() && changes && caps.is_some()
     });
+    let struck = struck.unwrap();
     let fields: Vec<i64> = struck
+        .split(" w ")
+        .next()
         .unwrap()
         .split(' ')
         .map(|w| w.parse().unwrap())
@@ -1977,7 +1980,9 @@ fn a_severing_strike_sends_the_piece() {
         .map(|l| l.split(' ').next().unwrap())
         .collect();
     assert_eq!(owners, ["2", "1000"], "{wounds}");
-    assert!(struck.unwrap().ends_with(" 1 1000"));
+    // (the parts the blow reached follow, after " w ")
+    let struck = struck.unwrap();
+    assert!(struck.split(" w ").next().unwrap().ends_with(" 1 1000"), "{struck}");
     let line = pieces.unwrap();
     let words: Vec<&str> = line.lines().nth(1).unwrap().split(' ').collect();
     // id, kind Piece, origin the clone, born, no item, not resting
