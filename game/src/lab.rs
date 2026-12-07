@@ -56,6 +56,8 @@ pub const TEMPLATES: [(&str, &str); 5] = [
 /// the hands go; an item voxel of purpose plain in the game).
 pub const PURPOSES: [&str; 5] = ["plain", "edge", "point", "face", "grip"];
 const GRIP: u8 = 4;
+const EDGE_PURPOSE: u8 = 1;
+const POINT_PURPOSE: u8 = 2;
 
 /// One hit zone as the file names it: its contact and flags. Its extent
 /// and thickness come from its voxels.
@@ -319,10 +321,11 @@ pub fn reference(template: &str) -> Option<&'static str> {
 ///   the base is in the zone of its row. A row holding voxels painted with
 ///   two zones, or zones out of order, is refused.
 /// - The length is the far edge of the farthest row. Every voxel must be
-///   joined to a grip voxel (face to face).
-/// - A zone's half thickness is half the thickness across the flat of its
-///   voxels: the fill of a one-voxel-thick zone, else its voxels' whole
-///   extent across; rounded up.
+///   joined to a grip voxel (touching face, edge or corner).
+/// - A zone's half thickness is half the thickness across the flat of what
+///   meets first (an edged zone's edge voxels, a piercing zone's point
+///   voxels, when it has them; else all its voxels): their greatest fill
+///   when one voxel thick, else their whole extent across; rounded up.
 pub fn build(d: &Design) -> Result<Built, String> {
     let reference =
         reference(&d.template).ok_or_else(|| format!("no template {:?} (one of {})", d.template, template_names()))?;
@@ -403,8 +406,19 @@ pub fn build(d: &Design) -> Result<Built, String> {
     for (z, spec) in d.zones.iter().enumerate() {
         let from_mm = row_mm(starts[z]);
         let to_mm = starts.get(z + 1).map_or(length_mm, |&s| row_mm(s));
-        let mine: Vec<&LabVoxel> =
+        let all: Vec<&LabVoxel> =
             d.voxels.iter().filter(|v| v.y >= base_row && usize::from(zone_of_row(v.y)) == z).collect();
+        // what meets first: an edged zone's edge voxels, a piercing zone's
+        // point voxels, when it has them (an axe's thin bit, not its haft)
+        let meets = match spec.contact {
+            Contact::Edged => Some(EDGE_PURPOSE),
+            Contact::Piercing => Some(POINT_PURPOSE),
+            Contact::Blunt => None,
+        };
+        let mine: Vec<&LabVoxel> = match meets {
+            Some(p) if all.iter().any(|v| v.purpose == p) => all.iter().copied().filter(|v| v.purpose == p).collect(),
+            _ => all,
+        };
         let (zlo, zhi) = (mine.iter().map(|v| v.z).min().unwrap_or(0), mine.iter().map(|v| v.z).max().unwrap_or(0));
         let thick = if zlo == zhi {
             mine.iter().map(|v| v.fill).max().unwrap_or(VOXEL_MM)
@@ -508,7 +522,8 @@ pub fn build(d: &Design) -> Result<Built, String> {
     })
 }
 
-/// Refused unless every voxel is joined face to face to a grip voxel.
+/// Refused unless every voxel is joined to a grip voxel, through voxels
+/// that touch face, edge or corner.
 fn joined(d: &Design) -> Result<(), String> {
     let at: std::collections::BTreeSet<(i16, i16, i16)> = d.voxels.iter().map(|v| (v.x, v.y, v.z)).collect();
     let mut seen = std::collections::BTreeSet::new();
@@ -519,9 +534,16 @@ fn joined(d: &Design) -> Result<(), String> {
             continue;
         }
         let (x, y, z) = p;
-        for q in [(x + 1, y, z), (x - 1, y, z), (x, y + 1, z), (x, y - 1, z), (x, y, z + 1), (x, y, z - 1)] {
-            if at.contains(&q) && !seen.contains(&q) {
-                todo.push(q);
+        // face, edge or corner: a curved blade or a spike drawn on the
+        // grid touches its neighbour along a diagonal
+        for dx in -1..=1i16 {
+            for dy in -1..=1i16 {
+                for dz in -1..=1i16 {
+                    let q = (x + dx, y + dy, z + dz);
+                    if at.contains(&q) && !seen.contains(&q) {
+                        todo.push(q);
+                    }
+                }
             }
         }
     }
@@ -561,32 +583,390 @@ pub fn shipped() -> &'static [Built] {
 pub fn seed(db: &fold3::schema::Db<crate::schema::Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         for b in shipped() {
-            tx.weapons.upsert(b.name.clone(), b.row.clone())?;
-            for (attack, a) in &b.attacks {
-                tx.attacks.upsert((b.name.clone(), attack.clone()), a.clone())?;
+            write_rows(tx, b)?;
+        }
+        Ok(())
+    })?;
+    // (slice 2: and every saved design, its stale items taken out)
+    let names: Vec<String> = saved().read().map(|s| s.keys().cloned().collect()).unwrap_or_default();
+    for n in names {
+        if let Err(e) = seed_one(db, &n) {
+            eprintln!("lab design {n}: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// A lab weapon's template (shipped or saved), or `None` when `weapon` is
+/// not one.
+pub fn template_of(weapon: &str) -> Option<String> {
+    if let Some(b) = shipped().iter().find(|b| b.name == weapon) {
+        return Some(b.template.clone());
+    }
+    saved().read().ok()?.get(weapon).map(|s| s.built.template.clone())
+}
+
+/// A lab weapon's template reference weapon.
+pub fn reference_of(weapon: &str) -> Option<&'static str> {
+    template_of(weapon).and_then(|t| reference(&t))
+}
+
+/// Whether `weapon` is a lab weapon (shipped or saved).
+pub fn is_lab(weapon: &str) -> bool {
+    template_of(weapon).is_some()
+}
+
+// ---------------------------------------------------------------------
+// Slice 2: designs saved from the lab page, the readout, and existing
+// weapons opened as a starting point.
+
+/// A design saved from the lab: its file text and what it builds to, its
+/// model kept for the life of the server (each save leaks one; a debug
+/// tool's few).
+pub struct Saved {
+    pub text: String,
+    pub built: Built,
+    pub model: &'static Model,
+}
+
+/// The saved designs, by name.
+pub fn saved() -> &'static std::sync::RwLock<std::collections::BTreeMap<String, Saved>> {
+    static SAVED: OnceLock<std::sync::RwLock<std::collections::BTreeMap<String, Saved>>> = OnceLock::new();
+    SAVED.get_or_init(Default::default)
+}
+
+/// A saved design's model (the items' lookup for a weapon the seed file
+/// has no model for).
+pub fn saved_model(weapon: &str) -> Option<&'static Model> {
+    saved().read().ok()?.get(weapon).map(|s| s.model)
+}
+
+/// Where saved designs are kept: `{data}/lab/<name>.txt`.
+pub fn designs_dir() -> std::io::Result<String> {
+    let dir = format!("{}/lab", kit::data_dir()?);
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// A design ready to be saved: read, built, and its name free (not an
+/// existing weapon's, not a shipped lab weapon's).
+pub fn check(text: &str) -> Result<Built, String> {
+    let b = parse(text).and_then(|d| build(&d))?;
+    if crate::arms::seed_row(&b.name).is_some() || shipped().iter().any(|s| s.name == b.name) {
+        return Err(format!("the name {} is taken by a weapon of the game: give the design its own", b.name));
+    }
+    Ok(b)
+}
+
+/// Keep `text` as a saved design (in memory; and in `dir` when given).
+pub fn remember(text: &str, dir: Option<&str>) -> Result<Built, String> {
+    let built = check(text)?;
+    if let Some(dir) = dir {
+        std::fs::write(format!("{dir}/{}.txt", built.name), text).map_err(|e| format!("could not save: {e}"))?;
+    }
+    let model: &'static Model = Box::leak(Box::new(built.model.clone()));
+    saved()
+        .write()
+        .map_err(|_| "the saved designs are poisoned".to_string())?
+        .insert(built.name.clone(), Saved { text: text.to_string(), built: built.clone(), model });
+    Ok(built)
+}
+
+/// Load every saved design from `dir` (a file that no longer builds is
+/// skipped and said).
+pub fn load_saved(dir: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return said };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for p in paths {
+        if p.extension().is_none_or(|x| x != "txt") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&p).unwrap_or_default();
+        if let Err(e) = remember(&text, None) {
+            said.push(format!("{}: {e}", p.display()));
+        }
+    }
+    said
+}
+
+/// The rows a lab weapon `b` puts in an arena: its weapon row, attack rows
+/// and throw.
+fn write_rows(tx: &mut crate::schema::ArenaWrite<'_>, b: &Built) -> fold3::Result<()> {
+    tx.weapons.upsert(b.name.clone(), b.row.clone())?;
+    for (attack, a) in &b.attacks {
+        tx.attacks.upsert((b.name.clone(), attack.clone()), a.clone())?;
+    }
+    if let Some(shape) = b.throw {
+        let blow_pm = crate::arms::throw_blow_pm(reference(&b.template).unwrap_or(""));
+        tx.throws.upsert(b.name.clone(), crate::schema::ThrowRow { shape, blow_pm })?;
+    }
+    Ok(())
+}
+
+/// Put saved design `weapon` in this arena as it is now: its rows written,
+/// and every item of it from an earlier save (its row changed, or its
+/// voxels are not where the design's are) remade whole as it is now.
+pub fn seed_one(db: &fold3::schema::Db<crate::schema::Arena>, weapon: &str) -> Result<(), String> {
+    let (built, model) = {
+        let s = saved().read().map_err(|_| "poisoned".to_string())?;
+        match s.get(weapon) {
+            Some(d) => (d.built.clone(), d.model),
+            None => match shipped().iter().find(|b| b.name == weapon) {
+                Some(b) => (b.clone(), crate::items::model(weapon).ok_or("no model")?),
+                None => return Err(format!("there is no lab weapon {weapon:?}")),
+            },
+        }
+    };
+    let stale = db.write(|tx| {
+        // a design whose row changed remakes every copy; else only a copy
+        // whose voxels are not where the design's are
+        let changed = tx.read().weapons.get(&weapon.to_string())?.as_ref() != Some(&built.row);
+        let mut stale = Vec::new();
+        for row in tx.read().items.iter() {
+            let (id, item) = row?;
+            if item.weapon != weapon {
+                continue;
             }
-            if let Some(shape) = b.throw {
-                let blow_pm = crate::arms::throw_blow_pm(reference(&b.template).unwrap_or(""));
-                tx.throws.upsert(b.name.clone(), crate::schema::ThrowRow { shape, blow_pm })?;
+            let voxels = crate::items::voxels_of(&tx.read(), id)?;
+            let fits = voxels.len() <= model.voxels.len()
+                && crate::items::fits(model, voxels.iter().enumerate().map(|(i, v)| (i as u16, v)));
+            if changed || !fits {
+                stale.push(id);
             }
+        }
+        write_rows(tx, &built)?;
+        Ok(stale)
+    })
+    .map_err(|e| e.to_string())?;
+    // remade whole as the design is now, wherever they are (a second
+    // transaction: it reads the row the first wrote)
+    db.write(|tx| {
+        for &id in &stale {
+            crate::items::fresh(tx, id, weapon)?;
         }
         Ok(())
     })
+    .map_err(|e| e.to_string())
 }
 
-/// A shipped lab weapon's template, or `None` when `weapon` is not one.
-pub fn template_of(weapon: &str) -> Option<&'static str> {
-    shipped().iter().find(|b| b.name == weapon).map(|b| b.template.as_str())
+/// What the lab shows of a design: its figures and its blows beside its
+/// template's, as JSON, or why it cannot be built.
+pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
+    use paperdoll::Json;
+    let b = parse(text).and_then(|d| build(&d))?;
+    let reference = reference(&b.template).unwrap_or("broadsword");
+    let db = crate::schema::memory();
+    crate::arms::seed(&db).map_err(|e| e.to_string())?;
+    let id = format!("{}", b.name);
+    // (under its own name unless that is taken: a readout of an existing
+    // weapon's starting point still reads)
+    let id = if crate::arms::seed_row(&id).is_some() { format!("lab:{id}") } else { id };
+    let mut as_id = b.clone();
+    as_id.name = id.clone();
+    db.write(|tx| write_rows(tx, &as_id)).map_err(|e| e.to_string())?;
+    let int = |v: i64| Json::Int(v);
+    let s = |v: &str| Json::Str(v.to_string());
+    db.read(|r| -> fold3::Result<Json> {
+        let mat = |n: &str| crate::arms::seed_item_material(n);
+        let weight = crate::arms::weight_g(&b.row, &mat);
+        let matter = crate::force::matter_in(r, &b.row)?;
+        let hand = crate::live::hand_mm(&b.row);
+        // balance: the centre of mass, mm from the hand toward the tip
+        let (mut gm, mut g) = (0i64, 0i64);
+        for p in &b.row.parts {
+            let pg = mat(&p.material).map_or(0, |m| crate::arms::part_g(p, m.density));
+            gm += pg * i64::from(p.from_mm + p.to_mm - 2 * hand);
+            g += pg;
+        }
+        let balance = if g > 0 { gm / (2 * g) } else { 0 };
+        let family = match crate::force::family(&b.row) {
+            Some(crate::force::Family::Swung) => "cut (a blade)",
+            Some(crate::force::Family::Hafted) => "cut (a head on a haft)",
+            Some(crate::force::Family::Thrust) => "thrust",
+            None => "its template's own rows",
+        };
+        let mut blows = Vec::new();
+        for (attack, _) in &b.attacks {
+            let mine = crate::force::effective(r, &id, attack)?;
+            let theirs = crate::force::effective(r, reference, attack)?;
+            let row = |a: Option<crate::schema::Attack>| match a {
+                Some(a) => Json::Obj(vec![
+                    ("force".into(), int(a.base_momentum.into())),
+                    ("windup_ms".into(), int(a.windup_ms.into())),
+                    ("active_ms".into(), int(a.active_ms.into())),
+                    ("recover_ms".into(), int(a.recover_ms.into())),
+                ]),
+                None => Json::Null,
+            };
+            blows.push(Json::Obj(vec![
+                ("attack".into(), s(attack)),
+                ("design".into(), row(mine)),
+                ("template".into(), row(theirs)),
+            ]));
+        }
+        let zones = b
+            .row
+            .zones
+            .iter()
+            .zip(parse(text).map(|d| d.zones).unwrap_or_default())
+            .map(|(z, spec)| {
+                Json::Obj(vec![
+                    ("name".into(), s(&spec.name)),
+                    ("contact".into(), s(crate::arms::contact_name(z.contact))),
+                    ("from_mm".into(), int(z.from_mm.into())),
+                    ("to_mm".into(), int(z.to_mm.into())),
+                    ("half_thickness_mm".into(), int(z.half_thickness_mm.into())),
+                    ("area".into(), int(z.contact_area.into())),
+                    ("pointed".into(), Json::Bool(z.pointed)),
+                ])
+            })
+            .collect();
+        Ok(Json::Obj(vec![
+            ("name".into(), s(&b.name)),
+            ("template".into(), s(&b.template)),
+            ("borrows".into(), s(reference)),
+            ("voxels".into(), int(b.model.voxels.len() as i64)),
+            ("weight_g".into(), int(weight)),
+            ("balance_mm".into(), int(balance)),
+            ("turn_g_mm2".into(), int(matter.map_or(0, |m| m.turn))),
+            ("grip_mm".into(), int(b.row.grip_mm.into())),
+            ("length_mm".into(), int(b.row.length_mm.into())),
+            ("hands".into(), int(b.row.hands.into())),
+            ("driven".into(), s(family)),
+            ("zones".into(), Json::Arr(zones)),
+            ("blows".into(), Json::Arr(blows)),
+        ]))
+    })
+    .map_err(|e| e.to_string())
 }
 
-/// A shipped lab weapon's template reference weapon.
-pub fn reference_of(weapon: &str) -> Option<&'static str> {
-    template_of(weapon).and_then(reference)
+/// An existing weapon written as a lab design, as a starting point: its
+/// model's voxels, each at its part's thickness as its fill (at most 20),
+/// the voxels behind the base on its grip, shaft or haft marked `grip`
+/// (else those of wood or leather, else all of them), and its zones named
+/// in order. Its matter is the voxels', not its parts list's, so it weighs
+/// what its voxels do. `None` for a weapon with no model, a shield, or a
+/// lab weapon (open its own file).
+pub fn starting_point(weapon: &str) -> Option<String> {
+    if let Some(s) = saved().read().ok()?.get(weapon) {
+        return Some(s.text.clone());
+    }
+    if let Some(i) = FILES.iter().position(|(p, _)| p.ends_with(&format!("/{weapon}.txt"))) {
+        return Some(FILES[i].1.to_string());
+    }
+    let row = crate::arms::seed_row(weapon)?;
+    if row.plate.is_some() {
+        return None;
+    }
+    let model = crate::items::model(weapon)?;
+    if model.voxels.is_empty() {
+        return None;
+    }
+    let vmm = crate::items::models().voxel_mm;
+    let behind = |v: &ModelVoxel| model.centre0_mm + i32::from(v.y) * vmm < 0;
+    let part_name = |v: &ModelVoxel| v.part.and_then(|p| row.parts.get(usize::from(p))).map(|p| p.name.as_str()).unwrap_or("");
+    let held = |v: &ModelVoxel| matches!(part_name(v), "grip" | "shaft" | "haft" | "handle");
+    let soft = |v: &ModelVoxel| matches!(MATERIALS.get(usize::from(v.material)).copied(), Some("wood" | "leather"));
+    let rule: &dyn Fn(&ModelVoxel) -> bool = if model.voxels.iter().any(|v| behind(v) && held(v)) {
+        &|v| behind(v) && held(v)
+    } else if model.voxels.iter().any(|v| behind(v) && soft(v)) {
+        &|v| behind(v) && soft(v)
+    } else {
+        &|v| behind(v)
+    };
+    let template = match (crate::force::family(&row), row.hands) {
+        (Some(crate::force::Family::Thrust), _) => "spear",
+        (Some(crate::force::Family::Hafted), _) => "hafted",
+        (None, _) if row.zones.len() == 1 && row.zones[0].pointed => "dagger",
+        (_, 2) => "great-sword",
+        _ => "sword",
+    };
+    let mut out = format!(
+        "clash-weapon 1\n# Opened in the lab from the game's {weapon}: its voxels, each at its\n# part's thickness (at most 20 mm). Its weight is now its voxels'.\nname my-{weapon}\nvoxel_mm 20\ntemplate {template}\n"
+    );
+    let mut used: Vec<&str> = model.voxels.iter().filter_map(|v| MATERIALS.get(usize::from(v.material)).copied()).collect();
+    used.sort();
+    used.dedup();
+    for m in used {
+        let r = crate::arms::seed_item_material(m)?;
+        out += &format!(
+            "material {m} {} {} {} {} {} {} {} {} {} {}\n",
+            r.density, r.shear_y, r.shear_f, r.impact_y, r.impact_f, r.absorb_pm, r.keen_pm, r.shatter_pm, r.point_pm, r.spread_pm
+        );
+    }
+    for (i, z) in row.zones.iter().enumerate() {
+        out += &format!("zone z{i} {}", crate::arms::contact_name(z.contact));
+        if z.pointed {
+            out += " pointed";
+        }
+        if z.soft {
+            out += " soft";
+        }
+        if z.spikes > 0 {
+            out += &format!(" spikes {}", z.spikes);
+        }
+        if z.pierce_pm != 1000 {
+            out += &format!(" pierce {}", z.pierce_pm);
+        }
+        out += &format!(" area {}\n", z.contact_area);
+    }
+    for v in &model.voxels {
+        let material = MATERIALS.get(usize::from(v.material))?;
+        let fill = v.part.and_then(|p| row.parts.get(usize::from(p))).map_or(20, |p| p.thickness_mm.clamp(1, 20));
+        let purpose = if rule(v) { "grip" } else { crate::items::PURPOSES[usize::from(v.purpose)] };
+        let zone = if v.zone == NO_ZONE || behind(v) { "-".to_string() } else { format!("z{}", v.zone) };
+        out += &format!(
+            "voxel {} {} {} {material} {fill} {purpose} {zone} {:02x}{:02x}{:02x}\n",
+            v.x, v.y, v.z, v.rgb[0], v.rgb[1], v.rgb[2]
+        );
+    }
+    Some(out)
 }
 
-/// Whether `weapon` is a lab weapon.
-pub fn is_lab(weapon: &str) -> bool {
-    shipped().iter().any(|b| b.name == weapon)
+/// What the lab page lists: templates, the materials in full, the shipped
+/// and saved designs, and the existing weapons it can open.
+pub fn list_json() -> paperdoll::Json {
+    use paperdoll::Json;
+    let s = |v: &str| Json::Str(v.to_string());
+    let mut designs: Vec<String> = shipped().iter().map(|b| b.name.clone()).collect();
+    if let Ok(saved) = saved().read() {
+        designs.extend(saved.keys().cloned());
+    }
+    let weapons: Vec<Json> = crate::bodies::SPAWN_ITEMS
+        .iter()
+        .map(|(_, w, ..)| *w)
+        .chain(["obsidian"])
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|w| crate::arms::seed_row(w).is_some_and(|r| r.plate.is_none()) && crate::items::model(w).is_some_and(|m| !m.voxels.is_empty()))
+        .map(s)
+        .collect();
+    let materials = MATERIALS
+        .iter()
+        .filter_map(|m| {
+            let r = crate::arms::seed_item_material(m)?;
+            Some(Json::Obj(vec![
+                ("key".into(), s(m)),
+                ("row".into(), s(&format!(
+                    "{} {} {} {} {} {} {} {} {} {}",
+                    r.density, r.shear_y, r.shear_f, r.impact_y, r.impact_f, r.absorb_pm, r.keen_pm, r.shatter_pm, r.point_pm, r.spread_pm
+                ))),
+                ("rgb".into(), s(&{
+                    let c = usual_rgb(m);
+                    format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+                })),
+            ]))
+        })
+        .collect();
+    Json::Obj(vec![
+        ("templates".into(), Json::Arr(TEMPLATES.iter().map(|(t, _)| s(t)).collect())),
+        ("purposes".into(), Json::Arr(PURPOSES.iter().map(|p| s(p)).collect())),
+        ("materials".into(), Json::Arr(materials)),
+        ("designs".into(), Json::Arr(designs.iter().map(|d| s(d)).collect())),
+        ("weapons".into(), Json::Arr(weapons)),
+    ])
 }
 
 #[cfg(test)]

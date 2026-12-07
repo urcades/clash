@@ -172,6 +172,15 @@ Damage then needs no shares: a lost voxel takes its own mass and its own
 - **Try it**: saves and puts the design in the player's hand in the arena
   (the backtick menu's path), opening the arena in a new tab.
 
+- (As built in slice 2:) the page draws with its own small WebGL2 view in
+  `game/client/lab.js` rather than the game's renderer, which is bound to
+  the arena; it draws each voxel at its fill across the flat. Views: look,
+  purpose, zone, material. Drag turns, right-drag moves, the wheel zooms;
+  click adds, shift-click removes, alt-click paints.
+- (As built in slice 2:) "try it" opens `/?lab=<design>`; once the player
+  has chosen a body and suit there, the design is put in their right hand.
+  The backtick menu lists every lab weapon for either hand of either body.
+
 ## 8. Driven by agents
 
 - **(owner)** Agents use the same lab, not a side door.
@@ -235,6 +244,20 @@ Damage then needs no shares: a lost voxel takes its own mass and its own
   format bump moves the stored arena aside, and lab designs with it; the
   exported files are the lasting copy, and the lab says so when a design has
   changes not yet exported.
+- (As built in slice 2:) saved designs are kept as files on the server,
+  `{data}/lab/<name>.txt` (`BOG_DATA_DIR`), read at start, so they outlive a
+  format bump and are shared by every arena; an arena takes a design's rows
+  when one is given there (`lab::seed_one`), and a save that changes a
+  design remakes its copies already in that arena. The game's own weapon
+  names (and the shipped lab weapons') are refused as design names.
+- (As built in slice 2:) any existing weapon but the shields opens as a
+  starting point: its voxels, each at its part's thickness as fill (at most
+  20 mm), the voxels on its grip, shaft or haft marked `grip`. Its weight is
+  then its voxels', which for most weapons is heavier than its parts list
+  (the drawn heads are bigger than the rods); the port (section 11) has to
+  choose fills that keep each weapon's weight. Three drawn looks have a gap
+  the lab refuses until filled: the epee's and the rapier's between hilt
+  and blade, and one of the morning star's spikes.
 
 ## 10. The test bench
 

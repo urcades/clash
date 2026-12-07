@@ -5,7 +5,8 @@ engine needs to fight with it: its shape, what each voxel is made of and
 for, its hit zones, and how it is held and swung. Nothing derived (weight,
 balance, reach, zone extents) is written down; a reader derives them by the
 rules below. Read by `game/src/lab.rs`; the game ships the files in
-`game/models/weapons/` (listed in `lab::FILES`). Designed in
+`game/models/weapons/` (listed in `lab::FILES`), and keeps designs saved
+from the lab page (`/lab`) in `{data}/lab/`. Designed in
 `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`.
 
 ## Lines
@@ -69,15 +70,18 @@ Zones are listed from the grip outward.
 - **The grip**: every `grip` voxel lies behind the base; the grip runs from
   the lowest grip row's low edge to the base. Its length is `grip_mm`.
 - **The length** is the far edge of the farthest row from the base.
-- **Every voxel is joined** face to face, through other voxels, to a grip
-  voxel.
+- **Every voxel is joined**, through other voxels, to a grip voxel; voxels
+  touching at a face, an edge or a corner are joined (a curved blade drawn
+  on the grid touches along diagonals).
 - **Zones** follow one another: each runs from its own lowest row to the
   next zone's lowest row, the first from the base and the last to the tip.
   Every voxel in front of the base is in the zone of its row; one row may
   not be painted with two zones.
-- **A zone's half thickness** is half the thickness across the flat of its
-  voxels (the greatest fill when it is one voxel thick, else its whole
-  extent across in voxels), rounded up.
+- **A zone's half thickness** is half the thickness across the flat of what
+  meets first: an edged zone's `edge` voxels, a piercing zone's `point`
+  voxels, when it has them, else all its voxels (the greatest fill when
+  they are one voxel thick, else their whole extent across in voxels),
+  rounded up.
 - **Matter**: each voxel weighs 20 × 20 × fill mm³ at its material's
   density. This game makes the voxels of each row, of one material and
   fill, a uniform rod of their joint width, and joins runs of identical rows

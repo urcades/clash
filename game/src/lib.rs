@@ -70,13 +70,19 @@ pub type Route = Box<dyn Fn(&Request, &[(String, String)]) -> Response + Send + 
 /// own arena, `arenas_app`).
 pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
     let export_db = db.clone();
-    let route: Route = Box::new(move |req, _| match req.path.as_str() {
+    let route: Route = Box::new(move |req, _| {
+        // (the weapon lab, slice 2: its page and what it asks of the server)
+        if let Some(r) = lab_route(req) {
+            return r;
+        }
+        match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
         path => match body_id(path) {
             Some(id) => export(&export_db, id),
             None => Response::not_found(),
         },
+        }
     });
     let sockets: Box<kit::Sockets> = Box::new(move |stream, req, headers| {
         if req.path != "/ws" {
@@ -96,7 +102,12 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
 /// and `/body/<n>.json?arena=<id>` exports a body from it.
 pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
-    let route: Route = Box::new(move |req, _| match req.path.as_str() {
+    let route: Route = Box::new(move |req, _| {
+        // (the weapon lab, slice 2: its page and what it asks of the server)
+        if let Some(r) = lab_route(req) {
+            return r;
+        }
+        match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
         path => match body_id(path) {
@@ -114,6 +125,7 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
             },
             None => Response::not_found(),
         },
+        }
     });
     let sockets: Box<kit::Sockets> = Box::new(move |mut stream, req, headers| {
         if req.path != "/ws" {
@@ -143,6 +155,51 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
         None
     });
     (route, sockets)
+}
+
+/// The weapon lab, slice 2: its page and what it asks of the server, or
+/// `None` for a path that is not the lab's.
+fn lab_route(req: &Request) -> Option<Response> {
+    Some(match req.path.as_str() {
+        "/lab" => page::lab_page(),
+        "/lab.js" => page::lab_js(),
+        "/lab/list" => json_response(lab::list_json()),
+        "/lab/open" => match lab::starting_point(req.param("weapon").unwrap_or("")) {
+            Some(text) => Response::text(text),
+            None => Response { status: "404 Not Found", ..Response::text("no such weapon to open\n".into()) },
+        },
+        "/lab/readout" => match lab::readout(req.param("text").unwrap_or("")) {
+            Ok(j) => json_response(j),
+            Err(e) => refused(e),
+        },
+        "/lab/save" => {
+            if req.method != "POST" {
+                return Some(Response { status: "405 Method Not Allowed", ..Response::text("POST a design\n".into()) });
+            }
+            let text = req.param("text").unwrap_or("");
+            match lab::designs_dir().map_err(|e| e.to_string()).and_then(|d| lab::remember(text, Some(&d))) {
+                Ok(_) => match lab::readout(text) {
+                    Ok(j) => json_response(j),
+                    Err(e) => refused(e),
+                },
+                Err(e) => refused(e),
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// A JSON answer.
+fn json_response(j: paperdoll::Json) -> Response {
+    Response {
+        headers: vec![("Content-Type", "application/json".into())],
+        ..Response::text(j.to_string())
+    }
+}
+
+/// A design the lab refused, and why.
+fn refused(why: String) -> Response {
+    Response { status: "422 Unprocessable Entity", ..Response::text(format!("{why}\n")) }
 }
 
 /// The body a `/body/<n>.json` path names.

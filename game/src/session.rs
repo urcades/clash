@@ -1241,7 +1241,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 if !crate::lab::is_lab(&weapon) {
                     Err(format!("there is no lab weapon {weapon:?}"))
                 } else if swap_rate.allow(Instant::now()) {
-                    crate::items::give(&db, body, hand, &weapon, now_ms())
+                    // (slice 2: a design saved from the lab is put in this
+                    // arena as it is now, and the page told its rows)
+                    crate::lab::seed_one(&db, &weapon)
+                        .and_then(|()| crate::items::give(&db, body, hand, &weapon, now_ms()))
+                        .inspect(|()| {
+                            if let Ok(j) = db.read(|r| arms::arms_json(r)) {
+                                out.text(&wire::arms(&j.to_string()));
+                            }
+                        })
                 } else {
                     Err("slow down".into())
                 }

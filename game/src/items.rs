@@ -109,7 +109,12 @@ pub fn models() -> &'static Models {
 /// The seed model of weapon `weapon`, if it has one (the bare fist and the
 /// one-handed spear's shape row have none; the gloves' has no voxels).
 pub fn model(weapon: &str) -> Option<&'static Model> {
-    models().models.iter().find(|m| m.weapon == weapon)
+    models()
+        .models
+        .iter()
+        .find(|m| m.weapon == weapon)
+        // (the weapon lab, slice 2: and the designs saved from the lab)
+        .or_else(|| crate::lab::saved_model(weapon))
 }
 
 /// Parse a models file (see `export-models.mjs` for the format).

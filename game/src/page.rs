@@ -100,3 +100,21 @@ pub fn page() -> Response {
 pub fn game_js() -> Response {
     Response::file("text/javascript; charset=utf-8", script().into_bytes())
 }
+
+/// The weapon lab, slice 2: `GET /lab`, its own page.
+pub fn lab_page() -> Response {
+    let v = fnv(LAB_JS.as_bytes());
+    Response::html(format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Weapon lab</title>\n\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
+         <style>html,body{{margin:0;height:100%;overflow:hidden;background:#15181d;color:#e8eaed;font:13px system-ui,sans-serif}}</style></head>\n\
+         <body><script src=\"/lab.js?v={v:016x}\"></script></body></html>\n"
+    ))
+}
+
+const LAB_JS: &str = include_str!("../client/lab.js");
+
+/// `GET /lab.js`.
+pub fn lab_js() -> Response {
+    Response::file("text/javascript; charset=utf-8", LAB_JS.as_bytes().to_vec())
+}

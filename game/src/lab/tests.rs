@@ -136,3 +136,86 @@ fn zones_follow_one_another_from_the_grip() {
     let bad = format!("{two}voxel 0 -1 0 wood 20 grip -\nvoxel 0 0 0 iron 20 face head\nvoxel 0 1 0 wood 20 plain haft\n");
     assert!(build(&parse(&bad).unwrap()).unwrap_err().contains("from the grip outward"));
 }
+
+// ---------------------------------------------------------------------
+// Slice 2
+
+/// A design under a test's own name (the saved designs are one map for the
+/// whole test run).
+fn axe(name: &str, head_fill: i32) -> String {
+    format!(
+        "clash-weapon 1\nname {name}\nvoxel_mm 20\ntemplate hafted\n\
+         material wood 700 60 95 30 85 300 0 0 1000 850\n\
+         material iron 7700 320 480 240 420 60 900 0 4000 850\n\
+         zone haft blunt\nzone head edged\n\
+         voxel 0 -2 0 wood 20 grip -\nvoxel 0 -1 0 wood 20 grip -\n\
+         voxel 0 0 0 wood 20 plain haft\nvoxel 0 1 0 wood 20 plain haft\n\
+         voxel 0 2 0 wood 20 plain head\nvoxel 1 2 0 iron {head_fill} plain head\nvoxel 2 2 0 iron 4 edge head\n"
+    )
+}
+
+#[test]
+fn a_readout_gives_the_figures_and_the_blows_beside_the_template() {
+    let j = readout(&axe("t-readout", 12)).unwrap().to_string();
+    for want in ["\"weight_g\":", "\"balance_mm\":", "\"borrows\":\"mace\"", "\"attack\":\"heavy\"", "\"driven\":\"cut (a head on a haft)\""] {
+        assert!(j.contains(want), "{want} in {j}");
+    }
+    // the edged head is as thick as its edge, not its haft
+    assert!(j.contains("\"name\":\"head\",\"contact\":\"edged\",\"from_mm\":40,\"to_mm\":60,\"half_thickness_mm\":2"), "{j}");
+    assert!(readout("clash-weapon 1\nname x\n").unwrap_err().contains("template"));
+}
+
+#[test]
+fn a_saved_design_is_given_and_a_later_save_remakes_its_items() {
+    let name = "t-saved-axe";
+    remember(&axe(name, 12), None).unwrap();
+    assert!(is_lab(name));
+    assert_eq!(template_of(name).as_deref(), Some("hafted"));
+    assert!(crate::items::model(name).is_some());
+    let db = schema::memory();
+    bodies::ensure_spawned(&db).unwrap();
+    arms::seed(&db).unwrap();
+    seed(&db).unwrap();
+    seed_one(&db, name).unwrap();
+    crate::items::give(&db, bodies::PLAYER, 1, name, 0).unwrap();
+    crate::items::each_item_whole(&db);
+    let held = db.read(|r| r.holds.get(&(bodies::PLAYER, 1))).unwrap().unwrap();
+    // a heavier head, then one voxel more: the item in hand is remade
+    remember(&axe(name, 20).replace("voxel 2 2 0 iron 4 edge head\n", "voxel 2 2 0 iron 4 edge head\nvoxel 2 3 0 iron 4 edge head\n"), None).unwrap();
+    seed_one(&db, name).unwrap();
+    let n = db.read(|r| crate::items::voxels_of(r, held)).unwrap().len();
+    assert_eq!(n, 8, "remade as the design now is");
+    crate::items::each_item_whole(&db);
+    // the game's own names are not a design's
+    assert!(check(&axe("broadsword", 12)).unwrap_err().contains("taken"));
+    assert!(check(&axe("lab-falchion", 12)).unwrap_err().contains("taken"));
+}
+
+#[test]
+fn every_weapon_the_lab_lists_opens_and_reads() {
+    let j = list_json().to_string();
+    let weapons: Vec<String> = match list_json() {
+        paperdoll::Json::Obj(m) => match m.into_iter().find(|(k, _)| k == "weapons").unwrap().1 {
+            paperdoll::Json::Arr(a) => a.into_iter().map(|w| if let paperdoll::Json::Str(s) = w { s } else { panic!() }).collect(),
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    assert!(weapons.len() >= 15, "{j}");
+    assert!(!weapons.iter().any(|w| w.contains("shield")), "{j}");
+    let mut unjoined = Vec::new();
+    for w in &weapons {
+        let text = starting_point(w).unwrap_or_else(|| panic!("{w} does not open"));
+        match readout(&text) {
+            Ok(_) => {}
+            // three drawn looks leave a gap (the epee's and the rapier's
+            // between hilt and blade, a morning star's spike): opened, the
+            // lab says where, to be filled in
+            Err(e) if e.contains("not joined") => unjoined.push(w.as_str()),
+            Err(e) => panic!("{w}: {e}\n{text}"),
+        }
+    }
+    assert_eq!(unjoined, ["epee", "morning-star", "rapier"]);
+    assert!(starting_point("lab-falchion").unwrap().contains("name lab-falchion"));
+    assert!(starting_point("round-shield").is_none());
+}
