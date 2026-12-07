@@ -1089,10 +1089,17 @@ fn stance_is_stored_checked_and_reset() {
     assert!(a.quiet());
     let stored = "stance\n2 300 0 -2500 1500 0 -10 1\n";
     assert_eq!(initial(&mut Client::connect(addr)).stance, stored);
+    // (the readout and bodies, slice 2: the player's stance is taken, not
+    // stored: its posture is this connection's, and refuses by it)
+    a.send("stance 1 300 0 -2500 1500 0 -10 5");
+    assert!(a.quiet());
+    a.send("windup 1 1");
+    let t = a.text();
+    assert!(t.starts_with("error
+") && t.contains("body 1: down throws nothing"), "{t}");
     for (why, line) in [
-        ("the player", "stance 1 300 0 -2500 1500 0 -10 1"),
         ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
-        ("posture 5", "stance 2 300 0 -2500 1500 0 -10 5"),
+        ("posture 9", "stance 2 300 0 -2500 1500 0 -10 9"),
         ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
     ] {
         a.send(line);
