@@ -596,6 +596,102 @@ function spearPathSearch(name, iters) {
   }
 }
 
+// ---- the spear's drive (fix-ups, call 3: the finishing blow crouched) ----
+// A local random search for the `drive` path of the spear in two hands
+// (`spear`: SPEAR_DRIVE_PATHS) or one (`spear1`: SPEAR1_DRIVE_PATHS): the
+// rear palm's start, the shaft's pitch and yaw and the waist's ends; the
+// palm runs along the shaft's own line (0.86 m in two hands, SPEAR1_REACH
+// of it in one). Scored by the arm's miss along it, the joints kept 3°
+// inside their limits, in two hands the lead hand's reach (through the draw, to s 0.5), the
+// point at full reach DRIVE_END m above the floor with the body sunk
+// BLOW_DROP, the shaft at least DRIVE_PITCH° down, the point's middle on
+// the centre line. Prints each better path to paste into attack.js (then
+// run spear-drive-refs). A seed path (JSON: { from, pitch, yaw, waist })
+// may be given after the iterations. (The committed two-handed drive was
+// found with DRIVE_PITCH=20, the one-handed with the default 30.)
+const DRIVE_END = 0.08, DRIVE_PITCH = Number(process.env.DRIVE_PITCH) || 30, DRIVE_LEN = 0.86; // (DRIVE_PITCH in the environment: another least pitch)
+function driveRows(style) {
+  return style === "spear1" ? { row: SPEAR1_ROW, paths: I.SPEAR1_DRIVE_PATHS, len: I.SPEAR1_REACH * DRIVE_LEN } : { row: SPEAR_ROW, paths: I.SPEAR_DRIVE_PATHS, len: DRIVE_LEN };
+}
+function spearDriveSearch(style, iters, seed) {
+  const { row, paths, len } = driveRows(style), L = row.length_mm / 1000, two = style !== "spear1";
+  const lerp = (a, b, t) => a + (b - a) * t, td = J.torso.dofs, n = (v) => Math.round(v * 1000) / 1000;
+  const make = (from, pitch, yaw, waist) => { const d = I.strokeDir(pitch, yaw); return { from, to: from.map((v, k) => n(v + len * d[k])), pitch, yaw, waist }; };
+  function judge(P) {
+    const W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+    const missAt = (q, s) => {
+      const D = I.pathDir(P, s), sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+      return Math.max(Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])), Math.hypot(...p.map((v, k) => v - at[k])));
+    };
+    let best = null;
+    for (let k = 0; k < 20; k++) {
+      const q = I.strokeArm(c, W(0.5), I.pathPalm(P, 0.5), I.pathDir(P, 0.5), L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 40);
+      if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
+    }
+    let err = 0, edge = 0, lead = 0;
+    for (const dir of [1, -1]) {
+      let q = best.slice();
+      for (let i = 0; i <= 10; i++) {
+        const s = 0.5 + (dir * i) / 20;
+        q = I.strokeArm(c, W(s), I.pathPalm(P, s), I.pathDir(P, s), L, q, new Array(6), 25);
+        err = Math.max(err, missAt(q, s));
+        for (let k = 0; k < 6; k++) edge += hinge(3 - Math.min(q[k] - DOFS[k].lo, DOFS[k].hi - q[k]));
+        if (two && s <= 0.5) {
+          const a = copyAngles(STAND);
+          a.torso[0] = W(s)[0]; a.torso[1] = W(s)[1];
+          a["upper-right-arm"].set(q.slice(0, 3)); a["lower-right-arm"][0] = q[3]; a["right-hand"][0] = q[4]; a["right-hand"][1] = q[5];
+          lead = Math.max(lead, Attack.twoHands(rig, a, row).miss);
+        }
+      }
+    }
+    const end = I.pathPoint(P, 1, L), mid = I.pathPoint(P, 0.745, L);
+    const score = 1000 * err + 0.5 * edge + 300 * hinge(lead - 0.02) + 300 * Math.abs(end[1] - BLOW_DROP - DRIVE_END) + 50 * hinge(P.pitch + DRIVE_PITCH) + 300 * hinge(Math.abs(mid[0] + 0.01) - 0.03);
+    return { score, err, edge, lead, end, mid };
+  }
+  const cur = seed || paths.drive;
+  let best = { P: make(cur.from, cur.pitch, cur.yaw, cur.waist) };
+  best.r = judge(best.P);
+  const show = (P, r) => `{ from: [${P.from.map(n)}], to: [${P.to.map(n)}], pitch: ${n(P.pitch)}, yaw: ${n(P.yaw)}, waist: [[${P.waist[0]}], [${P.waist[1]}]] } (arm misses ${(1000 * r.err).toFixed(0)} mm, edge ${r.edge.toFixed(1)}, lead hand ${(1000 * r.lead).toFixed(0)} mm, the point ends ${(r.end[1] - BLOW_DROP).toFixed(3)} m above the floor ${Math.hypot(r.end[0], r.end[2]).toFixed(2)} m ahead)`;
+  console.log(`spear-drive ${style}: score ${best.r.score.toFixed(1)} committed ${show(best.P, best.r)}`);
+  for (let i = 0; i < iters; i++) {
+    const b = best.P, g = (x, sd) => x + sd * (Math.random() * 2 - 1), cl = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+    const waist = [[cl(g(b.waist[0][0], 3), td[0].lo + 1, td[0].hi - 1), cl(g(b.waist[0][1], 2), td[1].lo + 1, td[1].hi - 1)], [cl(g(b.waist[1][0], 3), td[0].lo + 1, td[0].hi - 1), cl(g(b.waist[1][1], 2), td[1].lo + 1, td[1].hi - 1)]];
+    const P = make(b.from.map((v) => n(g(v, 0.03))), n(g(b.pitch, 2)), n(g(b.yaw, 2)), waist.map((w) => w.map((x) => Math.round(x * 10) / 10)));
+    const r = judge(P);
+    if (r.score < best.r.score) {
+      best = { P, r };
+      console.log(`  ${r.score.toFixed(1)}: drive: ${show(P, r)}`);
+    }
+  }
+}
+// The drive's reference arm (as spear-refs), to paste into
+// SPEAR_DRIVE_REF / SPEAR1_DRIVE_REF.
+function spearDriveRefs(style) {
+  const { row, paths } = driveRows(style), L = row.length_mm / 1000, P = paths.drive, lerp = (a, b, t) => a + (b - a) * t;
+  const W = (s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), 0];
+  const missAt = (q, s) => {
+    const D = I.pathDir(P, s), sh = I.shoulderOf(c, { torso: W(s), lift: 0 }), o = I.armSword(c, q, {}), p = Ik.apply(sh.Rw, o.p).map((v, k) => v + sh.at[k]), y = Ik.apply(sh.Rw, o.y), at = I.pathPalm(P, s);
+    return Math.hypot(...p.map((v, k) => v + L * y[k] - at[k] - L * D[k])) + Math.hypot(...p.map((v, k) => v - at[k]));
+  };
+  let best = null;
+  for (let k = 0; k < 80; k++) {
+    const q = I.strokeArm(c, W(0.5), I.pathPalm(P, 0.5), I.pathDir(P, 0.5), L, DOFS.map((d) => d.lo + Math.random() * (d.hi - d.lo)), new Array(6), 60);
+    if (!best || missAt(q, 0.5) < missAt(best, 0.5)) best = q;
+  }
+  const r = new Array(11);
+  let worst = 0;
+  for (const dir of [1, -1]) {
+    let q = best.slice();
+    for (let i = 0; i <= 50; i++) {
+      const s = 0.5 + (dir * i) / 100;
+      q = I.strokeArm(c, W(s), I.pathPalm(P, s), I.pathDir(P, s), L, q, new Array(6), 30);
+      worst = Math.max(worst, missAt(q, s));
+      if (i % 10 === 0) r[Math.round(s * 10)] = q.map((v) => Math.round(v * 10) / 10);
+    }
+  }
+  console.log(`    drive: [ // the palm and point miss at most ${(1000 * worst).toFixed(0)} mm\n${r.map((x) => `      [${x.join(", ")}],`).join("\n")}\n    ],`);
+}
+
 // ---- a blade in two hands (see the header) ----
 const TWO_ROWS = {
   broadsword: { grip_mm: 120, length_mm: 900, blade_mm: 900, hands: 1, contact: "edged", zones: [{ from_mm: 0, to_mm: 900, contact: "edged", half_thickness_mm: 2 }] },
@@ -939,6 +1035,10 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   strokeRefs(cmd.slice(0, -5));
 } else if (cmd === "spear1-path" && I.SPEAR1_PATHS[variant]) {
   spear1PathSearch(variant, Number(itersArg || 100));
+} else if (cmd === "spear-drive" && (variant === "spear" || variant === "spear1")) {
+  spearDriveSearch(variant, Number(itersArg || 300), seedFile ? JSON.parse(fs.readFileSync(seedFile, "utf8")) : null);
+} else if (cmd === "spear-drive-refs" && (variant === "spear" || variant === "spear1")) {
+  spearDriveRefs(variant);
 } else if (cmd === "spear-path" && I.SPEAR_PATHS[variant]) {
   spearPathSearch(variant, Number(itersArg || 100));
 } else if (cmd === "search" && /^fists:/.test(variant || "")) {
@@ -983,6 +1083,6 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations] | spear1-refs | spear1-path <low|level|high> [iterations]`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations] | spear1-refs | spear1-path <low|level|high> [iterations] | spear-drive <spear|spear1> [iterations] | spear-drive-refs <spear|spear1>`);
   process.exit(2);
 }

@@ -89,12 +89,19 @@ test("the_wire_names_each_pieces_suit", () => {
 test("by_the_rack_against_plate_it_changes_an_edge_for_a_blunt_head_and_lands_more", () => {
   for (const scenario of ["rackplate", "rackheavy"]) {
     const before = simulate({ loadout: "sword", scenario, seed: 1, seconds: 40, knobs: { armour: 0 } });
-    const after = simulate({ loadout: "sword", scenario, seed: 1, seconds: 40 });
+    // (fix-ups, call 1: the best pick, as this was written: no margin)
+    const after = simulate({ loadout: "sword", scenario, seed: 1, seconds: 40, knobs: { pickMargin: 0 } });
     assert.equal(before.landed, 0, `${scenario}: before, ${before.landed} landed`);
     assert.ok(after.gear.trips >= 1, `${scenario}: no trip`);
     const held = after.gear.holds.split(" ").map((h) => h.split("=")[1]);
     assert.ok(held.some((w) => ["mace", "morning-star", "sledgehammer"].includes(w)), `${scenario}: ends holding ${held}`);
     assert.ok(after.landed >= 3, `${scenario}: ${after.landed} landed against ${before.landed}`);
+    // (with the pick's margin it may take another near the best, the spear
+    // against plate on seed 1: never the sword back, and it lands more)
+    const varied = simulate({ loadout: "sword", scenario, seed: 1, seconds: 40 });
+    const kept = varied.gear.holds.split(" ").map((h) => h.split("=")[1]);
+    assert.ok(!kept.includes("broadsword"), `${scenario}: kept its sword`);
+    assert.ok(varied.landed >= 3, `${scenario}: ${varied.landed} landed with the pick's margin`);
   }
 });
 

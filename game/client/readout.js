@@ -225,6 +225,9 @@ window.Readout = (() => {
         return null;
       }
       case "break":
+        // (fix-ups, call 5) a rib, the skull
+        if (ev.part === TORSO) return { key: "rib", one: "A rib snaps. It hurts to breathe.", many: (n) => `${cap(count(n))} ribs snap. It hurts to breathe.` };
+        if (ev.part === HEAD) return ev.level >= 2 ? { key: "skull", one: "Your skull caves in." } : { key: "crack:0", one: "Something cracks in your skull." };
         return ev.level >= 2 ? { key: `snap:${ev.part}`, one: `Your ${segmentWord(ev.part, ev.segment)} snaps.` } : { key: `crack:${ev.part}`, one: `Something cracks in your ${segmentWord(ev.part, ev.segment)}.` };
       case "lost":
         if (ev.cap === GRASP_LEFT || ev.cap === GRASP_RIGHT) return { key: `grasp:${ev.cap}`, one: `Your ${ev.cap === GRASP_LEFT ? "left" : "right"} hand won't close.` };
@@ -309,6 +312,8 @@ window.Readout = (() => {
       return null;
     }
     if (ev.kind === "break") {
+      // (fix-ups, call 5) a machine's chest or head buckles
+      if ((ev.part === TORSO || ev.part === HEAD) && kind.oil) return ev.level >= 2 ? { key: `bent:${ev.part}`, one: `Its ${ev.part === TORSO ? "chest" : "head"} buckles.` } : { key: `none:${ev.part}`, one: null };
       if (ev.level >= 3 && kind.oil) return { key: `lock:${ev.part}`, one: `Its ${limbWord(ev.part)} locks.` };
       if (ev.level >= 2 && name === "skeleton") return { key: `splinter:${ev.part}`, one: `Bone splinters in its ${limbWord(ev.part)}.` };
       if (ev.level >= 2 && kind.oil) return { key: `bent:${ev.part}`, one: `Its ${limbWord(ev.part)} bends.` };
@@ -349,7 +354,11 @@ window.Readout = (() => {
         return null;
       }
       case "eye": return ev.to === "shut" ? { key: `eye:${ev.side}`, one: `Its ${ev.side} eye swells shut.` } : ev.to === "lost" ? { key: `eye:${ev.side}`, one: `Its ${ev.side} eye is gone.` } : null;
-      case "break": return ev.level >= 2 ? { key: `hangs:${ev.part}`, one: `Its ${limbWord(ev.part)} hangs wrong.` } : null;
+      case "break":
+        // (fix-ups, call 5) ribs are heard; a skull seen only caved in
+        if (ev.part === TORSO) return { key: "ribs", one: "Its ribs crack.", many: () => "Its ribs crack." };
+        if (ev.part === HEAD) return ev.level >= 2 ? { key: "skull", one: "Its skull caves in." } : null;
+        return ev.level >= 2 ? { key: `hangs:${ev.part}`, one: `Its ${limbWord(ev.part)} hangs wrong.` } : null;
       case "retch": return { key: "retch", one: "It doubles over, retching." };
       case "breathless": return { key: "gasp", one: "It gasps for air." };
       case "aflame": return { key: "fire", one: "It is burning." };
@@ -449,7 +458,11 @@ window.Readout = (() => {
         else if (has("fat") || has("skin")) what.push(h.what === 2 ? "bruised" : hide ? "into the hide" : "skin deep");
       }
       const level = h.broke & 0xf, segment = h.broke >> 4;
-      if (level) what.push(`${level >= 3 && kind && kind.oil ? "jammed" : level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
+      // (fix-ups, call 5) the torso's: how many ribs it broke; the head's:
+      // the skull cracked or crushed
+      if (level && h.part === TORSO) what.push(segment > 1 ? `broke ${count(segment)} ribs` : "broke a rib");
+      else if (level && h.part === HEAD) what.push(level >= 2 ? "crushed the skull" : "cracked the skull");
+      else if (level) what.push(`${level >= 3 && kind && kind.oil ? "jammed" : level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
       if (h.severed) {
         // the highest part it freed
         const order = [HEAD, NECK, TORSO, HIPS, 4, 8, 12, 14, 5, 9, 13, 15, 6, 10, 7, 11];

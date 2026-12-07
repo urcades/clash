@@ -375,3 +375,16 @@ test("the_spears_guard_is_low_and_forward", () => {
   assert.ok(o.hold.on && o.hold.miss < 0.03);
   console.log(`# spear guard: the shaft ${up.toFixed(1)}° up, the lead hand ${o.hold.place.toFixed(2)} m up the shaft`);
 });
+
+// (fix-ups, call 3) The finishing blow crouched is the drive: the shaft
+// pitched well down (the old low thrust along the floor was 8°), in two
+// hands and in one, not turned by the aim; through Attack.path the point
+// comes down at the floor ahead.
+test("the_spears_finishing_blow_drives_down", () => {
+  const I = Attack._internals, v = I.SPEAR_VARIANTS["crouch-plunge"];
+  assert.equal(v.family, "drive");
+  assert.equal(v.aim, 0);
+  assert.ok(I.SPEAR_DRIVE_PATHS.drive.pitch <= -20, "two hands: 20° down or more");
+  assert.ok(I.SPEAR1_DRIVE_PATHS.drive.pitch <= -40, "one hand: 40° down or more");
+  assert.ok(I.STROKES.spear.families.drive === I.SPEAR_DRIVE_PATHS && I.STROKES.spear1.families.drive === I.SPEAR1_DRIVE_PATHS);
+});

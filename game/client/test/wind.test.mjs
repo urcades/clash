@@ -58,7 +58,7 @@ test("costs_are_the_knobs", () => {
     "wind.dash": 180, "wind.light": 70, "wind.heavy": 140, "wind.charge": 100, "wind.jump": 60, "wind.hold_per_s": 40000, "wind.run_per_s": 35000,
     "wind.block": 320, "wind.regen_per_s": 160000, "wind.guard_regen_pm": 400, "wind.rest_ms": 1400000, "wind.fresh_pm": 500, "wind.gasp_ms": 1000000,
     "wind.dash_floor_pm": 500, "wind.force_floor_pm": 600, "wind.windup_pm": 1400, "wind.guard_floor_pm": 600, "wind.raise_pm": 1400, "wind.jump_floor_pm": 600,
-    "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
+    "wind.lung_gain": 25, "wind.lungs_floor_pm": 150, "wind.rib_pm": 80, "wind.ribs_floor_pm": 400, "wind.clone_rest": 250, "wind.clone_ready": 700, "wind.show": 0,
     "wind.swim_per_s": 30000, "wind.under_per_s": 70000, "wind.smoke_per_s": 25000, "wind.flame_per_s": 60000,
   };
   const back = {};
@@ -649,4 +649,31 @@ test("a_tireless_body_spends_no_wind", () => {
   Wind.setTireless(w, false);
   Wind.spend(w, Wind.cost("jump", {}, k), 0, k);
   assert.ok(w.wind < w.capacity);
+});
+
+// Fix-ups, call 5: each broken rib slows the wind's return by `rib`, never
+// below `ribs_floor` of it; a reset keeps them (they are the body's); the
+// knobs are read from the tuning frame.
+test("broken_ribs_slow_the_winds_return", () => {
+  const k = knobs();
+  const back = (ribs) => {
+    const w = Wind.setRibs(Wind.create(), ribs);
+    w.wind = 0;
+    Wind.step(w, 100, doing(), 10_000, k);
+    return w.wind;
+  };
+  const whole = back(0);
+  near(whole, k.regen_per_s * 0.1, "no ribs");
+  near(back(2), whole * (1 - 2 * k.rib), "two ribs");
+  near(back(12), whole * k.ribs_floor, "the floor");
+  assert.equal(Wind.ribsFactor(Wind.create(), k), 1);
+  const w = Wind.setRibs(Wind.create(), 3);
+  Wind.reset(w);
+  assert.equal(w.ribs, 3, "a reset keeps them");
+  Wind.setRibs(w, 0);
+  assert.equal(Wind.ribsFactor(w, k), 1);
+  const read = {};
+  assert.ok(Wind.knob(read, "wind.rib_pm", 80) && Wind.knob(read, "wind.ribs_floor_pm", 400));
+  near(read.rib, 0.08, "rib");
+  near(read.ribs_floor, 0.4, "floor");
 });

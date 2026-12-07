@@ -234,3 +234,35 @@ test("each_kind_is_told_in_its_own_words", () => {
   assert.equal(rep(Creature.UNDEAD, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Its head came off.");
   assert.equal(rep(Creature.HUMAN, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Decapitated by a axe.");
 });
+
+// Fix-ups, call 5: ribs and the skull, told as a limb's break is.
+test("ribs_and_the_skull_are_told", () => {
+  const prev = base({ breaks: [] });
+  const next = base({ breaks: [{ part: 2, segment: 3, level: 2 }, { part: 2, segment: 4, level: 2 }, { part: 0, segment: 0, level: 1 }] });
+  const evs = Readout.changes(prev, next);
+  assert.deepEqual(words(evs, Readout.felt), ["A rib snaps. It hurts to breathe.", "A rib snaps. It hurts to breathe.", "Something cracks in your skull."]);
+  const log = Readout.create();
+  for (const ev of evs) Readout.push(log, Readout.felt(ev), 1000, K);
+  assert.deepEqual(Readout.shown(log, 1000, K).map((l) => l.text), ["Two ribs snap. It hurts to breathe.", "Something cracks in your skull."]);
+  // the clone's: its ribs heard, a crack in its skull not seen
+  assert.deepEqual(words(evs, (e) => Readout.seen(e)), ["Its ribs crack.", "Its ribs crack."]);
+  const crushed = Readout.changes(next, base({ breaks: [...next.breaks.slice(0, 2), { part: 0, segment: 0, level: 2 }] }));
+  assert.deepEqual(words(crushed, Readout.felt), ["Your skull caves in."]);
+  assert.deepEqual(words(crushed, (e) => Readout.seen(e)), ["Its skull caves in."]);
+  // the report: how many ribs, the skull
+  const msg = Net.decode([
+    "report",
+    "h 2 0 8000 1 mace heavy swing blow 2 2 15 0 0 0",
+    "h 2 1 7000 1 mace heavy swing blow 2 2 15 34 0 0",
+    "h 2 2 6000 1 mace heavy swing blow 0 2 15 1 0 0",
+    "h 2 3 5000 1 mace heavy swing blow 0 2 15 2 0 0",
+    "",
+  ].join("\n"));
+  const lines = Readout.report(msg).columns[1].lines;
+  assert.deepEqual(lines, [
+    "A blow to the chest by the mace: to the bone.",
+    "A blow to the chest by the mace: crushed the muscle, broke two ribs.",
+    "A blow to the head by the mace: crushed the muscle, cracked the skull.",
+    "A blow to the head by the mace: crushed the muscle, crushed the skull.",
+  ]);
+});

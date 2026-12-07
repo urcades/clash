@@ -143,7 +143,7 @@ window.Down = (() => {
   const limp = (d) => d.state === LIMP || d.state === ROLLING;
   const lying = (d) => d.state >= LIMP;
   const rolling = (d) => d.state === ROLLING;
-  const speeds = (k) => [1.6, 0.45, 0.3, 0.2, 0, 0, 0, k.crawlSpeed, 0];
+  const speeds = (k) => [2.8, 0.45, 0.3, 0.2, 0, 0, 0, k.crawlSpeed, 0];
 
   // what each posture allows, as the server's `down::refuses` (keep them
   // the same): busy (limp, rolling, crawling, rising) nothing; down a

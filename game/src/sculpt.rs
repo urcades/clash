@@ -727,6 +727,22 @@ fn ribs(p: Point) -> f64 {
     }
 }
 
+/// (Fix-ups, call 5) Whether body-space `p` lies in a rib: in the rib
+/// cage's banded shell ([`ribs`]) and off the midline, where the shell is
+/// solid sternum and spine. Which cells are rib is the spawn fill's bone
+/// at these points (`breaks::ribs_for`).
+pub fn rib(p: Point) -> bool {
+    let q = fold(p);
+    q[0] >= 1.2 * V && ribs(q) <= 0.0
+}
+
+/// (Fix-ups, call 5) Whether body-space `p` lies in the skull's shell
+/// round the brain (not the jaw or chin).
+pub fn skull(p: Point) -> bool {
+    let q = fold(p);
+    skull_outer(q) <= 0.0 && brain_sdf(q) > 0.0
+}
+
 fn pelvis_bone(p: Point) -> f64 {
     let sacrum = capsule(p, [0.0, 1000.0, -58.0], [0.0, 912.0, -62.0], 24.0, 18.0);
     let crest = [104.0, 1010.0, -24.0];

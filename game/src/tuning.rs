@@ -88,6 +88,14 @@ pub const KNOBS: &[Knob] = &[
     // a limb bone is partly broken where a row keeps at most this share
     // of its spawn bone intact
     knob("break.partly", 500, 100, 900),
+    // (fix-ups, call 5) the skull is cracked, then crushed, when this share
+    // of its bone is crushed or gone (thousandths of a thousandth); a later
+    // blow at broken ribs drives them into this many lung voxels in all, a
+    // crushing blow on a crushed skull into this many brain voxels
+    knob("break.skull_crack_pm", 40000, 1000, 1000000),
+    knob("break.skull_crush_pm", 300000, 1000, 1000000),
+    knob("break.rib_lung", 3000, 0, 100000),
+    knob("break.skull_brain", 6000, 0, 100000),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
@@ -130,10 +138,11 @@ pub const KNOBS: &[Knob] = &[
     // away (mm)
     knob("clone.evade", 1000, 0, 1000),
     knob("clone.evade_range_mm", 1800000, 0, 20000000),
-    // read by the browser only: how the clone fights. Its walk (mm/s), the
-    // share of its swings that are light, heavy, charged (per mille), and
-    // how long it pauses between swings, between the least and the most
-    knob("clone.walk_mm_s", 1600000, 0, 8000000),
+    // read by the browser only: how the clone fights. Its walk (mm/s; the
+    // player's walk since fix-ups, call 6: 2.8 m/s, was 1.6), the share of
+    // its swings that are light, heavy, charged (per mille), and how long
+    // it pauses between swings, between the least and the most
+    knob("clone.walk_mm_s", 2800000, 0, 8000000),
     knob("clone.light", 600, 0, 1000),
     knob("clone.heavy", 250, 0, 1000),
     knob("clone.charged", 150, 0, 1000),
@@ -183,6 +192,13 @@ pub const KNOBS: &[Knob] = &[
     // exactly the clone before it; its least time between changes of weapon
     knob("clone.gear", 1000, 0, 1000),
     knob("clone.regear_ms", 20000, 0, 120000),
+    // fix-ups, call 1 (browser, gear.js): the rack items scoring within
+    // this of the best (per mille of a score) are picked among at random,
+    // so the spear does not win every trip; 0: the best, as before
+    knob("gear.pick_margin_pm", 200, 0, 1000),
+    // fix-ups, 4.3 (browser, gear.js): how long after its shove it looks
+    // for the player's guard knocked open, to follow with a quick blow (ms)
+    knob("gear.follow_ms", 400, 0, 3000),
     // items as matter, slice 3b: the clone reads the armour it faces (0:
     // exactly the clone before it), and what a blow that would not get
     // through the piece it is aimed at counts in a weapon's score, of one
@@ -335,6 +351,10 @@ pub const KNOBS: &[Knob] = &[
     knob("wind.jump_floor_pm", 600, 0, 1000),
     knob("wind.lung_gain", 25, 0, 200),
     knob("wind.lungs_floor_pm", 150, 0, 1000),
+    // (fix-ups, call 5) each broken rib slows the wind's return by this
+    // share (per mille), never below ribs_floor_pm of it
+    knob("wind.rib_pm", 80, 0, 1000),
+    knob("wind.ribs_floor_pm", 400, 0, 1000),
     knob("wind.clone_rest", 250, 0, 1000),
     knob("wind.clone_ready", 700, 0, 1000),
     knob("wind.show", 0, 0, 1000),
@@ -472,6 +492,10 @@ pub const KNOBS: &[Knob] = &[
     knob("pain.wrap", 150000, 0, 10000000),
     knob("pain.aim_mrad", 60000, 0, 1000000),
     knob("pain.recovery_pm", 500000, 0, 5000000),
+    // (fix-ups, call 5) a rib newly broken hurts this much, and each broken
+    // rib keeps an ache of this much under the pain
+    knob("pain.rib", 150000, 0, 10000000),
+    knob("pain.rib_ache", 60000, 0, 10000000),
     // adrenaline: a surge's length (ms), its push, grip and pace (per mille
     // over 1000), and the crash after it (ms; the browser's: wind to none)
     knob("adren.surge_ms", 6000000, 0, 60000000),
@@ -676,6 +700,9 @@ pub const KNOBS: &[Knob] = &[
     knob("down.fall_ms", 600000, 0, 10000000),
     knob("down.ko", 10000, 1000, 1000000),
     knob("down.ko_brain", 5000, 0, 100000),
+    // (fix-ups, call 5) with the skull cracked or crushed the line is this
+    // share of `down.ko` (thousandths of a thousandth)
+    knob("down.ko_cracked_pm", 400000, 1000, 1000000),
     knob("down.ko_ms", 3000000, 0, 60000000),
     knob("down.ko_most_ms", 12000000, 0, 120000000),
     knob("down.wake_ms", 4000000, 0, 60000000),
@@ -695,6 +722,9 @@ pub const KNOBS: &[Knob] = &[
     // (the server's) the ground blow's force, per mille of the light's
     // (it swings from the ground: no legs or waist behind it)
     knob("ground.blow_pm", 500000, 0, 1000000),
+    // fix-ups, call 2 (the server's): every foot row's stomp × this, per
+    // mille (`stomp::FEET`)
+    knob("stomp.force_pm", 1000, 0, 5000),
     // (the arena, slice 3: the clone on the place, the browser's Nav) its
     // way over the place on or off; how far above you a place must be to be
     // high ground for its bow (mm); how much less blood than you (per mille)
@@ -991,7 +1021,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 432); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms)
+        assert_eq!(KNOBS.len(), 444); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; fix-ups: 12)
     }
 
     #[test]
@@ -1097,6 +1127,9 @@ mod tests {
             ("wind.jump_floor_pm", 600, 0, 1000),
             ("wind.lung_gain", 25, 0, 200),
             ("wind.lungs_floor_pm", 150, 0, 1000),
+            // (fix-ups, call 5) per broken rib, and the floor
+            ("wind.rib_pm", 80, 0, 1000),
+            ("wind.ribs_floor_pm", 400, 0, 1000),
             ("wind.clone_rest", 250, 0, 1000),
             ("wind.clone_ready", 700, 0, 1000),
             // a switch, as clone.evade: 0 off, 1000 on
@@ -1104,7 +1137,7 @@ mod tests {
             // mm, as crouch.drop_mm
             ("dash.drop_mm", 350, 0, 600),
         ];
-        assert_eq!(want.len(), 25);
+        assert_eq!(want.len(), 27);
         for (key, default, min, max) in want {
             let k = KNOBS
                 .iter()
@@ -1171,7 +1204,7 @@ mod tests {
     #[test]
     fn clone_fight_knobs_are_seeded() {
         let want = [
-            ("clone.walk_mm_s", 1600000, 8000000),
+            ("clone.walk_mm_s", 2800000, 8000000),
             ("clone.light", 600, 1000),
             ("clone.heavy", 250, 1000),
             ("clone.charged", 150, 1000),
@@ -1231,6 +1264,8 @@ mod tests {
             ("clone.run_mm_s", 6000000, 0, 8000000),
             ("clone.gear", 1000, 0, 1000),
             ("clone.regear_ms", 20000, 0, 120000),
+            ("gear.pick_margin_pm", 200, 0, 1000),
+            ("gear.follow_ms", 400, 0, 3000),
             ("clone.armour", 1000, 0, 1000),
             ("clone.unfit_pm", 200, 0, 1000),
             ("clone.stand", 1000, 0, 1000),
@@ -1275,7 +1310,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 432);
+        assert_eq!(effective(&db).unwrap().len(), 444);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1294,7 +1329,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 432);
+        assert_eq!(all.len(), 444);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1359,7 +1394,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 432);
+        assert_eq!(all.len(), 444);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

@@ -84,6 +84,10 @@
 //     clash frame's) off, paid for
 //   Wind.refill(w, lungPm, knobs): full again, but no more than lungs of
 //     `lungPm` hold (a locked body's store)
+//   Wind.setRibs(w, n): body `w` has `n` broken ribs (fix-ups, call 5: the
+//     server's `breaks` rows on the torso); its recovery is slower by
+//     `rib_pm` of it for each, never below `ribs_floor` of it
+//   Wind.ribsFactor(w, knobs) → that share of its recovery (1 with none)
 window.Wind = (() => {
   // call 2's figures (stage 3C plan)
   const DEFAULTS = Object.freeze({
@@ -91,7 +95,7 @@ window.Wind = (() => {
     hold_per_s: 40, run_per_s: 35, block: 320, regen_per_s: 160, guard_regen: 0.4,
     rest_ms: 1400, fresh: 500, gasp_ms: 1000,
     dash_floor: 0.5, force_floor: 0.6, windup: 1.4, guard_floor: 0.6, raise: 1.4, jump_floor: 0.6,
-    lung_gain: 25, lungs_floor: 0.15, clone_rest: 250, clone_ready: 700, show: false,
+    lung_gain: 25, lungs_floor: 0.15, rib: 0.08, ribs_floor: 0.4, clone_rest: 250, clone_ready: 700, show: false,
     swim_per_s: 30, under_per_s: 70,
     smoke_per_s: 25, flame_per_s: 60,
   });
@@ -107,6 +111,7 @@ window.Wind = (() => {
     "wind.dash_floor_pm": ["dash_floor", 1000], "wind.force_floor_pm": ["force_floor", 1000], "wind.windup_pm": ["windup", 1000],
     "wind.guard_floor_pm": ["guard_floor", 1000], "wind.raise_pm": ["raise", 1000], "wind.jump_floor_pm": ["jump_floor", 1000],
     "wind.lung_gain": ["lung_gain", 1], "wind.lungs_floor_pm": ["lungs_floor", 1000],
+    "wind.rib_pm": ["rib", 1000], "wind.ribs_floor_pm": ["ribs_floor", 1000],
     "wind.clone_rest": ["clone_rest", 1], "wind.clone_ready": ["clone_ready", 1],
     "wind.swim_per_s": ["swim_per_s", 1000], "wind.under_per_s": ["under_per_s", 1000],
     "wind.smoke_per_s": ["smoke_per_s", 1000], "wind.flame_per_s": ["flame_per_s", 1000],
@@ -130,12 +135,20 @@ window.Wind = (() => {
   // of a gasp's noises have been heard)
   const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false, breath: { phase: 0, effort: 0, sag: 0, gaspU: 0, heard: 0 } });
   // (a body's endurance, setEndurance, outlasts a reset: it is the body's;
-  // so does its being tireless, setTireless)
+  // so does its being tireless, setTireless, and its broken ribs, setRibs)
   function reset(w) {
-    const e = w.endurance, t = w.tireless;
+    const e = w.endurance, t = w.tireless, r = w.ribs;
     Object.assign(w, create());
     if (e !== undefined) w.endurance = e;
     if (t) w.tireless = true;
+    if (r) w.ribs = r;
+    return w;
+  }
+  // (fix-ups, call 5) broken ribs: each slows the recovery
+  function setRibs(w, n) {
+    const r = Math.max(0, Math.floor(Number(n) || 0));
+    if (r > 0) w.ribs = r;
+    else delete w.ribs;
     return w;
   }
   // Creatures, slice 2: body `w` does not tire (the undead: it does not
@@ -231,7 +244,7 @@ window.Wind = (() => {
       return w;
     }
     if (num(now) < w.restUntil || d.running || d.air || d.dashing || d.holding || d.swinging) return w;
-    const rate0 = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1);
+    const rate0 = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1) * ribsFactor(w, knobs);
     const rate = w.endurance === undefined ? rate0 : rate0 * endOf(w);
     w.wind = Math.min(w.capacity, w.wind + rate * dt);
     return w;
@@ -244,6 +257,7 @@ window.Wind = (() => {
     if (!(fresh > 0) || w.wind >= fresh) return 1;
     return clamp01(w.wind / fresh);
   }
+  const ribsFactor = (w, knobs) => (w.ribs > 0 ? Math.max(Math.min(1, k(knobs, "ribs_floor")), 1 - k(knobs, "rib") * w.ribs) : 1);
   const scale = (t, floor) => num(floor) + (1 - num(floor)) * clamp01(t);
   const stretch = (t, most) => 1 + (num(most, 1) - 1) * (1 - clamp01(t));
 
@@ -385,5 +399,5 @@ window.Wind = (() => {
   const blocked = (w, taken, now, knobs) => spend(w, cost("block", { taken }, knobs), now, knobs);
   const refill = (w, lungPm, knobs) => setLungs(reset(w), lungPm, knobs);
 
-  return { setEndurance, setTireless, THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
+  return { setRibs, ribsFactor, setEndurance, setTireless, THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

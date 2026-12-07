@@ -96,10 +96,12 @@ test("at_a_downed_player_it_strikes_the_lying_body_again_and_again", () => {
 });
 
 // Clone fix 4: its shove is thrown from where the plate's own path meets
-// the guard, and it keeps in through it: most shoves touch.
+// the guard, and it keeps in through it: most shoves touch. (fix-ups 3: at
+// a guard its blows cannot get through, a kite shield's: the sword's middle
+// guard no longer is one, Blade.COVER)
 test("its_shield_shove_at_a_guard_touches", () => {
   for (const lo of ["sword+round", "sword+buckler"]) {
-    const rs = runs(lo, "guard", 40, [1, 2]), met = rs.reduce((x, r) => x + r.gear.shoveMet, 0), missed = rs.reduce((x, r) => x + r.gear.shoveMissed, 0);
+    const rs = runs(lo, "guardkite", 40, [1, 2]), met = rs.reduce((x, r) => x + r.gear.shoveMet, 0), missed = rs.reduce((x, r) => x + r.gear.shoveMissed, 0);
     assert.ok(met + missed >= 4, `${lo}: ${met + missed} shoves`);
     assert.ok(met >= 0.5 * (met + missed), `${lo}: ${met} of ${met + missed} shoves touched`);
   }

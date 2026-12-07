@@ -247,8 +247,10 @@ window.Rig = (() => {
 
   // The fully broken segments of `body` in the server's `breaks` list ({
   // body, part, segment, level, y } each), as the hinges are made from.
+  // (Fix-ups, call 5: a broken rib or skull, the torso's and the head's
+  // rows, does not hang.)
   function breaksOf(list, body) {
-    return (list || []).filter((b) => b.body === body && b.level === 2);
+    return (list || []).filter((b) => b.body === body && b.level === 2 && b.part !== 0 && b.part !== 2);
   }
 
   // A body's breaks as drawn: `list` (its fully broken segments) and

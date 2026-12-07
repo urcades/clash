@@ -444,18 +444,26 @@ window.Weapons = (() => {
       }
       return out;
     }
-    // the mace and the morning star: a haft to the head, a butt below the grip
-    const r = Math.max(2, Math.round(Number(last.half_thickness_mm) / voxelMm));
+    // the mace and the morning star: a haft to the head, a butt below the grip.
+    // (fix-ups, call 7) The head is drawn to about its weight's size: its
+    // outer face at the zone's half thickness from the centre line (r
+    // voxels out past the core, which is the haft's own two columns), not a
+    // voxel past it. At 20 mm a voxel of iron is 62 g, so no head that
+    // still reads as one is as light as the row's (about 1.2 kg); this is
+    // the least that does: the mace's head 60 voxels (3.7 kg of iron drawn),
+    // the star's 89 (5.5 kg), against 150 (9.2 kg) and 169 (10.4 kg) before.
+    // Its weight, zones and contact stay the row's.
+    const r = Math.max(1, Math.round(Number(last.half_thickness_mm) / voxelMm) - 1);
     for (const x of [-1, 0]) for (const z of [-1, 0, 1]) put(x, -g - 1, z, c.butt);
     if (kind === "mace") {
       bar(-g, head - 1, c.haft);
       for (let y = head; y < n; y++) {
         const end = y === head || y === n - 1, f = end ? r - 1 : r; // the flanges taper at both ends
-        for (const x of [-1, 0]) for (const z of [-1, 0, 1]) put(x, y, z, c.head);
+        for (const x of [-1, 0]) put(x, y, 0, c.head);
         for (let k = 1; k <= f; k++) {
           put(-1 - k, y, 0, c.head);
           put(k, y, 0, c.head);
-          for (const x of [-1, 0]) { put(x, y, -1 - k, c.head); put(x, y, 1 + k, c.head); }
+          for (const x of [-1, 0]) { put(x, y, -k, c.head); put(x, y, k, c.head); }
         }
       }
       return out;

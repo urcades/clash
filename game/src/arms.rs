@@ -2222,10 +2222,12 @@ mod tests {
     /// (bodies, slice 4) with 21, the `straps` and `shed` tables (bodies,
     /// slice 5) with 22, the profile's kind and form (creatures, slice 1a)
     /// with 23, the `kind_materials` table (creatures, slice 1b) with 24,
-    /// `organ_ok` reading the `vitals` table (creatures, slice 2) with 25.
+    /// `organ_ok` reading the `vitals` table (creatures, slice 2) with 25,
+    /// `part_works` passing over the ribs' and skull's breaks (fix-ups,
+    /// call 5) with 26.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 25);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 26);
     }
 
     #[test]

@@ -818,7 +818,7 @@
   // full charge time is strike.charge_ms, `charging`'s). Passive, the clone
   // is today's: Clone.step with `cloneKnobs`.
   // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
-  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 1.6, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
+  const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
   let fighting = true, mind = Mind.rested(performance.now(), mindKnobs, Math.random), modeNote = null;
   // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
@@ -3182,6 +3182,8 @@
         else if (key === "clone.regear_ms") regearMs = Math.max(0, value);
         else if (key === "clone.armour") mindKnobs.armour = value > 0 ? 1 : 0; // (items as matter, slice 3b: it reads the armour it faces)
         else if (key === "clone.unfit_pm") mindKnobs.unfitPm = Math.max(0, Math.min(1000, value));
+        else if (key === "gear.pick_margin_pm") mindKnobs.pickMargin = Math.max(0, value) / 1000; // (fix-ups, call 1: its pick at the rack)
+        else if (key === "gear.follow_ms") mindKnobs.followMs = Math.max(0, value); // (fix-ups, 4.3: the quick blow after its shove)
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
@@ -3351,10 +3353,19 @@
   // The broken bones, now: each body's hinges are remade with its voxels.
   function showBreaks(list) {
     breaks = list;
+    ribsShown();
     for (const [id, m] of mortals) {
       Rig.setBreaks(m.brk, list, id);
       const set = sets.get(id);
       if (set) set.dirty = true;
+    }
+  }
+  // (fix-ups, call 5) each fighter's broken ribs (the torso's breaks, as
+  // shown) slow its wind's return (Wind.setRibs)
+  function ribsShown() {
+    for (const id of [PLAYER, CLONE]) {
+      const w = windOf(id);
+      if (w) Wind.setRibs(w, breaks.filter((b) => b.body === id && b.part === 2 && (b.level | 0) >= 2).length);
     }
   }
   // Body `body`'s caps line `entry`, shown now: the player's also say
@@ -3687,7 +3698,10 @@
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
     // (checked before the variant is read, which keeps overhead's snapped axes)
-    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    // (fix-ups, call 2: crouched on the ground, the fists stomp, whatever
+    // the hands grasp: Attack.variant's rule, read without the keys)
+    const stomping = !!held && gripStyle(held) === "fists" && player.ground && playerCrouch.drop > 0 && downOf(f.id).state !== Down.DOWN;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip, stomping ? "stomp" : undefined)) return null;
     // (slice 2: what its posture allows, the server's table: down, a light
     // ground blow only; rolling, crawling or rising, none)
     if (!Down.allows(downOf(f.id).state, kind === "heavy" ? "heavy" : "swing")) return null;
@@ -5813,7 +5827,7 @@
     const limp = !stand[0] || broken("left") ? "left" : !stand[1] || broken("right") ? "right" : null;
     const foot = n === 0 ? "left" : n === 1 ? "right" : undefined, landing = now - (airAt.get(id) ?? -Infinity) < LANDING_MS;
     if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]), foot, limp, landing, dashing: !!player.boost, crouched: playerCrouch.drop > 0 };
-    return { speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0 };
+    return { running: cloneRan, speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0 }; // (its own word: its walk, 2.8 m/s since fix-ups call 6, is over the voice's RUN_SPEED)
   }
   // The facts of swing `s` begun, at `now`, for its sound (SoundEvents):
   // its weapon, heavy or light, held to charge, its windup and charge.
@@ -6223,6 +6237,12 @@
   // pieces): the clone's half of resetHere. The player is not touched.
   function cloneReborn(at) {
     if (fc.cut) finishCut(fc); // (what its last cut held is shown first)
+    // (fix-ups 4.6: a cut begun before the spawn, a charge held over it,
+    // holds nothing of the new clone: what it held is shown now, and the
+    // new one's voxels, sent as changes, are not kept for its blade)
+    const remade = Bout.remade(running(), CLONE);
+    applyHeld(remade.changes);
+    for (const id of remade.freed) Pieces.release(pieces, id);
     fc.swing = fc.early = fc.order = null;
     stuckBy.delete(CLONE); cloneShy = null; // (slice 5)
     fc.give = null;
@@ -6235,6 +6255,7 @@
     Blood.dropBody(blood, CLONE);
     Respawn.forgetHeld(waiting, CLONE);
     breaks = breaks.filter((b) => b.body !== CLONE);
+    ribsShown();
     Rig.clearBreaks(cloneRec.brk);
     cloneRec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
     cloneRec.downAt = 0;
@@ -6531,6 +6552,7 @@
     carryFor.clear();
     rewear();
     breaks = []; // and every break (its frame follows)
+    ribsShown();
     waiting.breaks = waiting.wholeAt = null;
     Rig.clearBreaks(cloneRec.brk);
     const cs = sets.get(CLONE);
@@ -6939,7 +6961,7 @@
     // down reach the floor)
     const cloneOnFeet = downOf(CLONE).state < Down.LIMP;
     if (dressed.line && cloneOnFeet && net && net.send(dressed.line)) cloneDonAt = now;
-    const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
+    const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now, Math.random);
     if (!dressed.dressing && dressed.say && !geared0.say) geared0.say = dressed.say;
     if (geared0.line && fighting && cloneOnFeet && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
     // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
@@ -7382,7 +7404,7 @@
         const at = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
         const k = Mortal.eyeShare(pp, eyeDown), up = Mortal.up(playerRoot.yaw, playerRoot.roll);
         if (k < 1) {
-          eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow; // (going down from a crouch: from the crouched eye)
+          eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerPose.crouch; // (going down from a crouch: from the crouched eye)
           const stand = firstEye(eye, wears(PLAYER));
           eye = stand.map((v, j) => v + (at[j] - v) * k);
           viewUp = UP.map((v, j) => v + (up[j] - v) * k);
@@ -7393,7 +7415,7 @@
       } else if (!input.third) {
         // (crouched or dashing, the eye as far down as the body; breathing
         // hard, it sinks a little breathing out: Motion.eyeBreath)
-        eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerLow;
+        eye[1] += Motion.eyeBob(playerPose) + Motion.eyeBreath(playerPose.breath) - playerPose.crouch; // (fix-ups 4.5: the body's drop as posed, sunk into a finishing blow or risen into a stomp: Crouch.posed)
         eye = firstEye(eye, wears(PLAYER));
       } else if (head >= 0) eye = [bones[16 * head + 12], bones[16 * head + 13] + EYE_ABOVE_HEAD, bones[16 * head + 14]];
       standEye = eye; // (the armour stand, 6d: where the look at a mannequin starts)

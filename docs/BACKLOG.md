@@ -20,7 +20,7 @@ clever clone, the second rack and finishing blows; since the reshape: sound,
 more weapons, the force model, stats, blood, pain and the insides, items as
 matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
 and its hazards and living place (project 10, both parts), readout and bodies
-on the ground (project 11), creatures (project 8; see the table).
+on the ground (project 11), creatures (project 8), fix-ups (project 12; see the table).
 
 ---
 
@@ -59,7 +59,7 @@ on the ground (project 11), creatures (project 8; see the table).
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
-| 12 | Fix-ups | nothing | list below |
+| 12 | Fix-ups | nothing | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-fixups-design.md`): every recorded fix-up checked and settled; five slices (small fixes: the charge held over a spawn, the camera's sink, the clone's varied pick, its 2.8 m/s walk; blows: the stomp as the foot's own, armoured like a charged morning star, the spear driving down, a blow after a shove, mace heads drawn smaller; guards read by what they turn; ribs and the skull break; steps back and across), merged and deployed 2026-12-07, not yet played; the dagger and gloves against a mover left as they are (owner) |
 | 13 | The weapon lab | items as matter (6a) | designed and approved 2026-12-07, five slices: `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; slices 1 (voxel matter), 2 (the `/lab` page), 3 (templates in full) and 4 (the test bench) built 2026-12-07 on `claude/project-thread-j0njwo`, not merged; the format: `docs/weapon-format.md` |
 
 The order of the table is a suggestion, not a decision.
@@ -350,6 +350,9 @@ all of it below; merged and deployed, not yet played. Leftovers in the side list
 Absorbs: FEEDBACK 2026-11-15 ideas 1, 2 and 4.
 
 ### 12. Fix-ups
+
+Settled 2026-12-07 by project 12 (`docs/superpowers/specs/2026-12-07-fixups-design.md`,
+its section 2 says what became of each item below). Kept for the record.
 
 From 3E:
 
@@ -649,6 +652,21 @@ Add to it as work goes; nothing here is scheduled.
     them); a pair takes two drags to wear; one strap time for every piece
     (a helmet quicker than a cuirass, as a data row); Guard has no weight
     row for a roll (a console warning).
+- Left after project 12, fix-ups (2026-12-07, merged unplayed; details in
+  each slice's "What was built" in its design):
+  - Behind a sword guard the clone now cuts at the guarding hand and forearm
+    (the sim's `guard` row went from 4 % to 100 % landed, all there): judge
+    in play.
+  - The two-handed spear's drive is 20 degrees down, not steep (steeper, the
+    lead hand lets go). The mace heads still draw heavier than they weigh
+    (3.7 and 5.5 kg of iron against about 1.2).
+  - Ribs and skull: thresholds from fixed test swings only; nothing mends a
+    bone; not measured with armour, the stomp or the clone's blows; the sim
+    and the clone's mind do not know of them. Voxels a rib or the skull
+    drives in are not in a strike reply's totals.
+  - Steps: the new step numbers are constants in `motion.js`, not knobs;
+    running across at full speed may look frantic; the pelvis does not turn
+    to the travel.
 - Left after project 8, creatures (2026-12-07, merged; details in each
   slice's "What was built" in its design):
   - Slices 2 to 5 and the doll not yet played as a whole; open questions

@@ -520,3 +520,14 @@ function turnBy(at, p) {
   const tx = 2 * (qy * p[2] - qz * p[1]), ty = 2 * (qz * p[0] - qx * p[2]), tz = 2 * (qx * p[1] - qy * p[0]);
   return [p[0] + qw * tx + (qy * tz - qz * ty) + x, p[1] + qw * ty + (qz * tx - qx * tz) + y, p[2] + qw * tz + (qx * ty - qy * tx) + z];
 }
+
+// Fix-ups, call 5: a broken rib (the torso's row) or a crushed skull (the
+// head's) does not hang; a limb's beside them still does.
+test("ribs_and_the_skull_do_not_hang", () => {
+  const list = [
+    { body: CLONE, part: ix("torso"), segment: 3, level: 2, y: 10 },
+    { body: CLONE, part: ix("head"), segment: 0, level: 2, y: 2 },
+    { body: CLONE, part: FOREARM, segment: 0, level: 2, y: -5 },
+  ];
+  assert.deepEqual(Rig.breaksOf(list, CLONE).map((b) => b.part), [FOREARM]);
+});
