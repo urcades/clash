@@ -20,7 +20,7 @@ clever clone, the second rack and finishing blows; since the reshape: sound,
 more weapons, the force model, stats, blood, pain and the insides, items as
 matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
 and its hazards and living place (project 10, both parts), readout and bodies
-on the ground (project 11; see the table).
+on the ground (project 11), creatures (project 8; see the table).
 
 ---
 
@@ -55,7 +55,7 @@ on the ground (project 11; see the table).
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; not built: throwing knives, a strap, javelins, crossbow, longbow, firearms |
-| 8 | Creatures | stats; blood for undead | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-creatures-design.md`): the woman (choosable), the orc, the undead (ended by brain or head), the skeleton (a chest core, signal through bone), the automaton (oil, pump and core, jams, plates pried off); the opponent only (the woman excepted), mostly human; mobs next, as their own project; building on `creatures` |
+| 8 | Creatures | stats; blood for undead | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-creatures-design.md`): the woman (choosable, in the draw), the orc (hide, muscle, grit), the undead (ended only by brain or head, oozing dark), the skeleton (the humans' shared bones, a chest core, signal through bone), the automaton (a smooth metal doll in a flush bolted shell that knocks and pries off; oil, jams; owner's look change after slice 5); the spawn mix (human 50, orc 26, the rest 8 each) and the mind by kind; the opponent only (the woman excepted); slice 1 deployed and played, slices 2 to 5 and the doll built, merged and deployed 2026-12-07 (generation 23), not yet played as a whole; mobs next, as their own project |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
@@ -636,6 +636,24 @@ Add to it as work goes; nothing here is scheduled.
     them); a pair takes two drags to wear; one strap time for every piece
     (a helmet quicker than a cuirass, as a data row); Guard has no weight
     row for a roll (a console warning).
+- Left after project 8, creatures (2026-12-07, merged; details in each
+  slice's "What was built" in its design):
+  - Slices 2 to 5 and the doll not yet played as a whole; open questions
+    1 to 5 taken as guessed.
+  - The skeleton keeps the humans' shared bones (owner): its forearm is 2
+    voxels across, so a sword cuts it about as well as a mace crushes it.
+  - The automaton: the clone does not pry; a jammed limb is not locked at
+    its angle on the page; the player's oil leak does not reach the floor;
+    oil stains draw as dried blood after a reload; a knocked-off plate drops
+    at its feet; no pry progress on the HUD and no reach check; it cannot
+    leave the cistern (no slope out).
+  - The orc wears a man's suit; the death screen and the new readout words
+    are seen by tests only; some seen-log lines for rare events not built.
+  - The sim: no push (`skeletonpush`), the woman is a man there, crawling
+    blows posed from a standing root.
+  - Set aside by the design (its section 17): cut-off parts that stay alive
+    (owner: later), the rarer kinds as women, plate for a skeleton, rust,
+    repair, an undead that rises.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
