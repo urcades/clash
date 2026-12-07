@@ -2102,8 +2102,9 @@ mod tests {
     #[test]
     fn the_rack_frame_has_thirty_six_lines() {
         // (the bow, ranged slice 1: and the two bows' places, 36 and 37;
-        // hazards, slice 3: the torches' and the oil pots', 38..47)
-        assert_eq!(RACK_PLACES, 48);
+        // hazards, slice 3: the torches' and the oil pots', 38..47;
+        // weapons, batch 2: the third row's, 48..57)
+        assert_eq!(RACK_PLACES, 58);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -2114,7 +2115,7 @@ mod tests {
         places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 48, "{text:?}");
+        assert_eq!(lines.len(), 1 + 58, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
@@ -2125,7 +2126,7 @@ mod tests {
         assert_eq!(lines[36], "35 37 axe");
         assert_eq!(lines[37], "36 - -");
         assert_eq!(lines[38], format!("37 {} bow", crate::shot::FIRST + 1));
-        assert_eq!(*lines.last().unwrap(), "47 - -");
+        assert_eq!(*lines.last().unwrap(), "57 - -");
     }
 
     #[test]

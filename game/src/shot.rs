@@ -1725,7 +1725,7 @@ mod arena_tests {
                 for row in r.items.iter() {
                     let (_, i) = row?;
                     if let Place::Rack(p) = i.at
-                        && p >= 36
+                        && (36..48).contains(&p)
                     {
                         out.push((p, i.weapon));
                     }

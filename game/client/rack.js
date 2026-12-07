@@ -40,6 +40,18 @@
 // (`bodyOf`). The clone's own choices (its gear, its re-arming, its keeping
 // off the racks) see only the first row (places 0..ROW): it fights as it
 // did before the second row came.
+//
+// The third row (weapons, batch 2: the épée, the ice pick, the pickaxe, the
+// glaive and the colossal sword): five more places on each rack wall, the
+// player's 48..52 and the clone's 53..57 (place 53 + q a copy of 48 + q,
+// mirrored), after the torches' and pots' places so no place moves. They
+// hang on the first row's other side, past the bow, THIRD_SPACING apart
+// (closer than the rows' 0.6 m: the keep's gate is near) and at HEIGHT3,
+// high enough that the glaive's and the colossal sword's long blades hang
+// clear of the floor; place 48 (the épée) furthest out, the colossal sword
+// nearest the bow. Their bars are BAR5 (the player's) and BAR6 (the
+// clone's), their places' bodies from THIRD_BODY. The clone's choices see
+// none of them.
 window.Rack = (() => {
   // (the bow, ranged slice 1: and the two bows' places after both rows,
   // BOWS)
@@ -53,10 +65,17 @@ window.Rack = (() => {
   const FIRE_ITEM = 1 << 22; // (the server's fire::FIRST)
   const FIRE_BODY = 170; // their drawn bodies, 170..179 (clear of the stands' 160..167)
   const FIRE_RISE = 1.6; // (m) the most a fire place may be over or under a body's middle, reached
-  const COUNT = FIRE_FIRST + FIRE_ANCHORS.length;
-  const isFire = (place) => place >= FIRE_FIRST;
+  // (weapons, batch 2) the third row's places, after the fire places
+  const THIRD = 5, THIRD_FIRST = FIRE_FIRST + FIRE_ANCHORS.length;
+  const COUNT = THIRD_FIRST + 2 * THIRD;
+  const isFire = (place) => place >= FIRE_FIRST && place < THIRD_FIRST;
+  const isThird = (place) => place >= THIRD_FIRST && place < COUNT;
   let anchors = null; // the place's anchors (mm), for the fire places
   const HEIGHT2 = 1.75, ROW_SHIFT = PER * SPACING; // (m) the second row's height, and how far along it starts
+  // (m) the third row's height, its places' spacing and its middle's x on
+  // the player's wall (the clone's at −THIRD_X): from 4.2 m out, past the
+  // bow's 3.6, to 5.92 m
+  const HEIGHT3 = 1.95, THIRD_SPACING = 0.43, THIRD_X = -(4.2 + ((THIRD - 1) / 2) * THIRD_SPACING);
   // the player's rack's wall (z: the place's `rack` anchor; the old room's
   // −z wall at −12, the arena's keep's south wall's inner face); the
   // clone's on −WALL_Z (setPlace)
@@ -74,8 +93,12 @@ window.Rack = (() => {
   const BAR2 = 129;
   // the second row's bars (the player's, the clone's) and its places' bodies (FIRST2 + 0..17: 132..149)
   const BAR3 = 130, BAR4 = 131, FIRST2 = 132;
+  // (weapons, batch 2) the third row's bars (the player's, the clone's) and
+  // its places' bodies (THIRD_BODY + 0..9: 180..189, clear of the fire
+  // places' 170..179)
+  const BAR5 = 190, BAR6 = 191, THIRD_BODY = 180;
   // The body a rack place's weapon is drawn as.
-  const bodyOf = (place) => (place < ROW ? FIRST + place : place >= FIRE_FIRST ? FIRE_BODY + place - FIRE_FIRST : FIRST2 + place - ROW);
+  const bodyOf = (place) => (place < ROW ? FIRST + place : isThird(place) ? THIRD_BODY + place - THIRD_FIRST : place >= FIRE_FIRST ? FIRE_BODY + place - FIRE_FIRST : FIRST2 + place - ROW);
   const BAR_RGB = [62, 64, 76], PEG_RGB = [44, 45, 54];
   const BAR_PAST = 0.1; // (m) how far the bar runs past the outer pegs
 
@@ -96,6 +119,14 @@ window.Rack = (() => {
       ...FIRE_ANCHORS.map((name, i) => {
         const a = anchors && anchors.get(name);
         return { place: FIRE_FIRST + i, pos: a ? [a[0] / 1000, a[1] / 1000, a[2] / 1000] : [1000, -1000, 1000], yaw: a ? a[3] / 1000 : 0 };
+      }),
+      // (weapons, batch 2) the third row: place THIRD_FIRST + q on the
+      // player's wall, THIRD_FIRST + THIRD + q its mirror on the clone's
+      ...Array.from({ length: 2 * THIRD }, (_, i) => {
+        const q = i % THIRD, x = THIRD_X + (q - (THIRD - 1) / 2) * THIRD_SPACING;
+        return i < THIRD
+          ? { place: THIRD_FIRST + i, pos: [x, HEIGHT3, WALL_Z + OUT], yaw: Math.PI }
+          : { place: THIRD_FIRST + i, pos: [-x, HEIGHT3, -WALL_Z - OUT], yaw: 0 };
       })];
   };
   const PLACES = layout();
@@ -103,7 +134,8 @@ window.Rack = (() => {
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
   // (the bow, slice 4: the bows' places, 36 the player's and 37 the clone's)
-  const rackOf = (place) => (place >= FIRE_FIRST ? 0 : place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
+  // (weapons, batch 2: the third row's, the clone's from THIRD_FIRST + THIRD)
+  const rackOf = (place) => (isThird(place) ? (place - THIRD_FIRST >= THIRD ? 1 : 0) : place >= FIRE_FIRST ? 0 : place >= 2 * ROW ? place - 2 * ROW : place % ROW >= PER ? 1 : 0);
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].
@@ -128,6 +160,9 @@ window.Rack = (() => {
   // The clone's rack (stage 3E-5): places 9..17 full, items 11..19, place
   // 9 + p a copy of place p's weapon.
   const SECOND = ["scimitar", "falchion", "machete", "katana", "rapier", "zweihander", "executioners-sword", "sledgehammer", "axe"];
+  // (weapons, batch 2) the third row's five, places 48..52 (items 38..42)
+  // and the clone's copies on 53..57 (items 43..47)
+  const THIRD_ROW = ["epee", "ice-pick", "pickaxe", "glaive", "colossal-sword"];
   const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
     [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
     [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }],
@@ -137,7 +172,8 @@ window.Rack = (() => {
     // (the bow, ranged slice 1: the bows, ids from game/src/shot.rs FIRST)
     [2 * ROW, { item: BOW_FIRST, weapon: "bow" }], [2 * ROW + 1, { item: BOW_FIRST + 1, weapon: "bow" }],
     // (hazards, slice 3: the torches and the pots)
-    ...FIRE_ANCHORS.map((name, i) => [FIRE_FIRST + i, { item: FIRE_ITEM + i, weapon: name.startsWith("torch") ? "torch" : "oil-pot" }])]);
+    ...FIRE_ANCHORS.map((name, i) => [FIRE_FIRST + i, { item: FIRE_ITEM + i, weapon: name.startsWith("torch") ? "torch" : "oil-pot" }]),
+    ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + q, { item: 38 + q, weapon }]), ...THIRD_ROW.map((weapon, q) => [THIRD_FIRST + THIRD + q, { item: 43 + q, weapon }])]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -430,12 +466,15 @@ window.Rack = (() => {
   // 3D-3b: nine places the rack's full width would pass a model's
   // −128..127 cells at 20 mm), its middle at height HEIGHT, a peg standing
   // out under it at each place.
-  function bar(voxelMm) {
+  // With `third` (weapons, batch 2), the third row's shorter bar: THIRD
+  // pegs THIRD_SPACING apart about its middle.
+  function bar(voxelMm, third = false) {
     const m = voxelMm / 1000, cells = [];
-    const half = Math.round((((PER - 1) * SPACING) / 2 + BAR_PAST) / m), tall = Math.max(2, Math.round(0.05 / m));
+    const [n, gap] = third ? [THIRD, THIRD_SPACING] : [PER, SPACING];
+    const half = Math.round((((n - 1) * gap) / 2 + BAR_PAST) / m), tall = Math.max(2, Math.round(0.05 / m));
     for (let x = -half; x < half; x++) for (let y = 0; y < tall; y++) for (let z = 0; z < 2; z++) cells.push({ part: 0, x, y, z, rgb: BAR_RGB });
-    for (const p of PLACES.slice(0, PER)) {
-      const x = Math.round(p.pos[0] / m);
+    for (let q = 0; q < n; q++) {
+      const x = Math.round(((q - (n - 1) / 2) * gap) / m);
       for (let z = 2; z < 2 + Math.max(2, Math.round(0.05 / m)); z++) cells.push({ part: 0, x, y: 0, z, rgb: PEG_RGB });
     }
     return cells;
@@ -443,14 +482,15 @@ window.Rack = (() => {
   // The bar's world matrix (column-major): its cells' origin on the wall;
   // `rack` 1 (stage 3E-5) the clone's, turned half a turn about y on the
   // +z wall (the pegs stand the same x apart either way); `row` 1 the
-  // second row's bar, ROW_SHIFT along and at HEIGHT2.
+  // second row's bar, ROW_SHIFT along and at HEIGHT2; `row` 2 (weapons,
+  // batch 2) the third row's (`bar(voxelMm, true)`), at THIRD_X and HEIGHT3.
   function barMatrix(voxelMm, out = new Float32Array(16), rack = 0, row = 0) {
     const m = voxelMm / 1000, s = rack ? -1 : 1;
     out.fill(0);
     out[5] = out[15] = 1;
     out[0] = out[10] = s;
-    out[12] = row ? s * ROW_SHIFT : 0;
-    out[13] = (row ? HEIGHT2 : HEIGHT) - m;
+    out[12] = row === 2 ? s * THIRD_X : row ? s * ROW_SHIFT : 0;
+    out[13] = (row === 2 ? HEIGHT3 : row ? HEIGHT2 : HEIGHT) - m;
     out[14] = s * (WALL_Z + m / 2);
     return out;
   }
@@ -517,5 +557,6 @@ window.Rack = (() => {
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
     ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND, FIRE_FIRST, FIRE_ANCHORS, isFire,
+    THIRD, THIRD_FIRST, THIRD_ROW, BAR5, BAR6, THIRD_BODY, isThird,
   };
 })();

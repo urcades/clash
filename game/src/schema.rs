@@ -366,6 +366,21 @@ pub struct Zone {
     pub pierce_pm: i32,
 }
 
+impl Zone {
+    /// A pick head (weapons, batch 2: the pickaxe): a pointed, piercing
+    /// zone with a spike, its point standing across the haft. It drives
+    /// its point on a swing and lands blunt on a thrust, the other way
+    /// round from a spear's head.
+    pub fn is_pick(&self) -> bool {
+        self.pointed && self.contact == Contact::Piercing && self.spikes > 0
+    }
+}
+
+/// A weapon shorter than this with one pointed zone is a dagger's shape
+/// (as the browser's `Attack.style` has it): its stabs, its carry, its
+/// stored rows (`force::family` derives none).
+pub const SHORT_MM: i32 = 400;
+
 /// A weapon's geometry, in millimetres: the grip, then `length_mm` of
 /// business end from its base, laid out as `zones` (in order, from the
 /// base). `hands` is 1 or 2. `speed_pm` is the share of the attacker's
@@ -388,6 +403,27 @@ pub struct Weapon {
 }
 
 impl Weapon {
+    /// The dagger's shape (`style` "dagger"): one pointed zone, edged or
+    /// piercing (weapons, batch 2: the ice pick), under [`SHORT_MM`] long.
+    pub fn is_short_point(&self) -> bool {
+        self.zones.len() == 1
+            && self.zones[0].pointed
+            && matches!(self.zones[0].contact, Contact::Edged | Contact::Piercing)
+            && self.length_mm > 0
+            && self.length_mm < SHORT_MM
+    }
+
+    /// A spear's point (`style` "spear" or "spear1"): a pointed, piercing
+    /// last zone driven along the length, held at the base. Not a pick
+    /// head ([`Zone::is_pick`]) and not a short point
+    /// ([`Weapon::is_short_point`]).
+    pub fn is_spear_point(&self) -> bool {
+        self.zones
+            .last()
+            .is_some_and(|z| z.pointed && z.contact == Contact::Piercing && !z.is_pick())
+            && !self.is_short_point()
+    }
+
     /// The row's plate, when it is a shield.
     pub fn plate(&self) -> Option<&Plate> {
         self.plate.as_ref()
@@ -423,8 +459,9 @@ pub type ItemId = u32;
 /// fighter takes from either. The bow (ranged, slice 1): place 36 the
 /// player's bow, 37 the clone's. Hazards, slice 3: 38..42 the sconces'
 /// torches, 42..48 the oil pots on the tower's shelves (`fire::SCONCES`,
-/// `fire::SHELVES`), placed at the plan's anchors.
-pub const RACK_PLACES: u8 = 48;
+/// `fire::SHELVES`), placed at the plan's anchors. Weapons, batch 2: the
+/// third row, 48..53 the player's five, 53..58 the clone's.
+pub const RACK_PLACES: u8 = 58;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -1416,7 +1453,10 @@ pub const SCHEMA_VERSION: u64 = 25;
 /// slice 1b: the `kind_materials` table (the orc's hide and muscle). 77:
 /// creatures, slice 2 (the undead): the `vitals` table; the profile's
 /// `undead` switch gone into its kind.
-pub const FORMAT_VERSION: u64 = 77;
+/// 78: weapons, batch 2: the épée, the ice pick, the pickaxe, the glaive
+/// and the colossal sword, and ten more rack places (48..58: the third
+/// row).
+pub const FORMAT_VERSION: u64 = 78;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

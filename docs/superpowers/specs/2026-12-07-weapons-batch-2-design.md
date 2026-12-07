@@ -1,6 +1,8 @@
 # Weapon variety, batch 2: the rest of the melee weapons
 
-**Status:** drafted 2026-12-07, awaiting the owner.
+**Status:** drafted 2026-12-07; the flail set aside as its own project by
+the owner the same day; built on branch `claude/project-thread-taj9fe`,
+awaiting the owner's play (see section 9).
 
 Project 2 (weapon variety), after the first batch of nine (built
 2026-11-18). The backlog's remaining melee list: the épée, the ice pick,
@@ -29,9 +31,9 @@ Goals
   the physics moves: every pinned "unchanged" fixture stays as it is.
 
 Non-goals
-- **(call)** The flail. It needs a weight on a simulated chain, spun up
-  for momentum: new physics, its own small project, designed with the
-  owner first (see section 7).
+- **(owner)** The flail: "Its own project after this batch" (2026-12-07).
+  It needs a weight on a simulated chain, spun up for momentum: new
+  physics, designed with the owner first (see section 7).
 - Own swings for the glaive and the colossal sword: they use the great
   weapons' two-handed swings, as the Zweihänder does (the first batch's
   leftover "the great weapons' own swings" covers them too).
@@ -44,10 +46,10 @@ Weights follow from the parts (`arms::weight_g`), as every row's do.
 
 | Weapon | Hands | Shape | About |
 |---|---|---|---|
-| Épée | 1 | a 0.90 m stiff triangular blade, a bell guard, no real edge; a keen point (`pierce_pm` 400, keener than the rapier's 450) | 0.6 kg |
-| Ice pick | 1 | a 0.20 m round steel spike on a short wooden handle; one pointed, piercing zone, the keenest point in the game (`pierce_pm` 250); a slash lands as a blunt tap | 0.15 kg |
-| Pickaxe | 2 | a 0.9 m wooden haft and a steel pick head; its point stands across the haft and lands on the swing (`pierce_pm` 300) | 2.6 kg |
-| Glaive | 2 | a 2.0 m wooden pole and a 0.5 m single-edged blade with a point | 2.3 kg |
+| Épée | 1 | a 0.90 m stiff triangular blade, a bell guard, no real edge; a keen point (`pierce_pm` 400, keener than the rapier's 450) | 0.7 kg |
+| Ice pick | 1 | a 0.20 m round steel spike on a short wooden handle; one pointed, piercing zone, as keen as the arrow's point (`pierce_pm` 250); a slash lands as a blunt tap | 0.12 kg |
+| Pickaxe | 2 | a 0.99 m wooden haft and a steel pick head 0.45 m across; its point stands across the haft and lands on the swing (`pierce_pm` 300) | 2.7 kg |
+| Glaive | 2 | a 1.7 m wooden pole and a 0.45 m single-edged blade with a point; 2.05 m ahead of the rear hand | 1.8 kg |
 | Colossal sword | 2 | **(call)** a 1.8 m blade, 0.25 m wide, of iron, thick-edged and blunt-pointed, more a slab than a blade; a 0.45 m grip | ~10 kg |
 
 - **(call) The colossal sword's weight.** 10 kg is three and a half
@@ -116,3 +118,39 @@ morning star on a chain are the same thing with different heads.
   than a mace's blow but more than a spear's thrust.
 - The colossal sword is slow to start and slow to stop, and ruinous when
   it lands.
+
+## 9. What was built (2026-12-07)
+
+- The five rows in `game/src/arms.rs` (weapons, attacks, throws), ids
+  `epee`, `ice-pick`, `pickaxe`, `glaive`, `colossal-sword`. Weights from
+  the parts: 699 g, 116 g, 2739 g, 1777 g, 10111 g.
+- **The short point** (4a): `Weapon::is_short_point` and
+  `Weapon::is_spear_point` in `schema.rs`, read by `wield`, `force` and
+  `live`; the browser's `Attack.style` and `Live.handMm` the same.
+- **The pick head** (4b): `Zone::is_pick`; `strike.rs` drives its point on
+  a swing and lands it blunt on a thrust; wear and the arena's matter
+  (`stone.rs`) read a pick's swing as a point. A test
+  (`a_pick_pierces_on_the_swing_and_the_ice_pick_on_the_stab`) pins both.
+- **The racks:** places 48..52 (the player's) and 53..57 (the clone's),
+  items 38..47, format 78. The bandage rolls of the spawn, which take the
+  next free ids, moved up by ten. In the browser the third row
+  hangs past the bow on each wall, 0.43 m apart from 4.2 m to 5.92 m out
+  (the gate is at 6 m), at 1.95 m, so the glaive and the colossal sword
+  hang clear of the floor; its own short bar.
+- **Looks:** each drawn as itself (`Weapons` LOOKS), exported into
+  `game/models/items.txt` (only the five added: a full re-export now
+  fails on the torch's rag colour, which the export tool's classes lack).
+  The pick head's pale tip is its `point` voxel, the rest of the head
+  `face`.
+- **The force model** derives the épée's, the pickaxe's, the glaive's and
+  the colossal sword's clicked rows from their matter (the pickaxe and
+  the glaive in the hafted family); the ice pick keeps its stored rows, as
+  the dagger does. A strong enough body may take the pickaxe, the glaive
+  or the colossal sword into one hand (stats 1c's unlock), as with the
+  other great weapons.
+- Not built: the clone choosing them (it keeps to the first row), the
+  duel simulator's rows for them, the flail.
+
+Tests: Rust library 1,178, server 82, arenas 4, all pass; client 1,686 of
+1,693, the 7 failing also failing before this branch (timing benchmarks
+and three pose pins, not re-recorded).

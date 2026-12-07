@@ -1083,10 +1083,14 @@ window.Attack = (() => {
     if (plateOf(weapon)) return "shield";
     const zones = zonesOf(weapon), last = zones[zones.length - 1];
     if (zones.some((z) => z.soft)) return "fists";
-    if (weapon && weapon.hands === 2 && last && last.pointed && last.contact === "piercing") return grip === 1 ? "spear1" : "spear";
-    if (weapon && Number(weapon.hands) === 1 && last && last.pointed && last.contact === "piercing") return grip === 2 ? "spear" : "spear1";
     const len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
-    if (zones.length === 1 && last && last.pointed && last.contact === "edged" && len > 0 && len < SHORT_MM) return "dagger";
+    // (weapons, batch 2) a short point, edged or piercing (the ice pick),
+    // is the dagger's; a pick head is no spear's point (the pickaxe: a
+    // hafted head, "blade2")
+    if (isShortPoint(weapon)) return "dagger";
+    const spearPoint = !!last && last.pointed && last.contact === "piercing" && !isPick(last);
+    if (weapon && weapon.hands === 2 && spearPoint) return grip === 1 ? "spear1" : "spear";
+    if (weapon && Number(weapon.hands) === 1 && spearPoint) return grip === 2 ? "spear" : "spear1";
     const g = grip === 1 || grip === 2 ? grip : weapon && Number(weapon.hands) === 2 ? 2 : grip;
     return g === 2 ? "blade2" : "blade";
   }
@@ -1098,6 +1102,16 @@ window.Attack = (() => {
   // ("side"); `paired` false or absent answers as without it. A shield
   // (style "shield") is carried as a shield, paired or not ("shield").
   const SHORT_MM = 400;
+  // (weapons, batch 2; the server's schema `Zone::is_pick` and
+  // `Weapon::is_short_point`) a pick head: a pointed, piercing zone with a
+  // spike, its point across the haft, driven by the swing; a short point:
+  // one pointed zone, edged or piercing, under SHORT_MM long (the dagger,
+  // the ice pick)
+  const isPick = (z) => !!z && !!z.pointed && z.contact === "piercing" && Number(z.spikes) > 0;
+  function isShortPoint(weapon) {
+    const zones = zonesOf(weapon), z = zones[0], len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) : NaN;
+    return zones.length === 1 && !!z && !!z.pointed && (z.contact === "edged" || z.contact === "piercing") && len > 0 && len < SHORT_MM;
+  }
   function carryOf(weapon, grip, paired) {
     const st = style(weapon, grip === 2 || grip === 1 ? grip : undefined);
     if (st === "shield") return "shield";
@@ -3863,5 +3877,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

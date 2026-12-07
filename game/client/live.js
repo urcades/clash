@@ -65,7 +65,10 @@ window.Live = (() => {
   // Where the hand is along the row (mm from its base).
   function handMm(row) {
     const z = lastZone(row);
-    return z && z.pointed && z.contact === "piercing" ? 0 : -(Number(row && row.grip_mm) || 0);
+    // (a spear's point: not a pick head nor a short point, weapons batch 2)
+    const A = window.Attack, st = A && A.style ? A.style(row) : null;
+    const spear = st ? st === "spear" || st === "spear1" : z && z.pointed && z.contact === "piercing";
+    return spear ? 0 : -(Number(row && row.grip_mm) || 0);
   }
   // The struck point: the middle of the weapon's head (its last zone), mm
   // from its base (where the blow is judged; where it sounds).

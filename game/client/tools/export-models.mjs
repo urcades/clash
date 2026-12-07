@@ -78,6 +78,7 @@ const NOT_METAL = new Set([
 // too)
 const METALS = new Set(["steel", "iron", "obsidian"]);
 const BRIGHT_EDGE = hex([226, 230, 236]);
+const PICK_POINT = hex([214, 218, 224]); // (the pale steel of a pick head's point)
 function metalColour(rgb) {
   const h = hex(rgb);
   if (METAL.has(h)) return true;
@@ -135,7 +136,7 @@ export function modelOf(id, row, voxelMm = VOXEL_MM) {
   const key = (x, y, z) => `${x},${y},${z}`;
   const filled = new Set(cells.map((v) => key(v.x, v.y, v.z)));
   const zones = row.zones || [];
-  const singleEdged = ["scimitar", "falchion", "machete", "katana", "axe"].includes(id);
+  const singleEdged = ["scimitar", "falchion", "machete", "katana", "axe", "glaive"].includes(id);
   const top = new Map(); // zone → its highest row
   cells.forEach((v) => { const z = zoneOf(v); if (z >= 0) top.set(z, Math.max(top.has(z) ? top.get(z) : -Infinity, v.y)); });
   const rowExtent = new Map(); // `${zone},${y}` → [min x, max x] of its metal voxels
@@ -153,6 +154,9 @@ export function modelOf(id, row, voxelMm = VOXEL_MM) {
     let purpose = "plain";
     if (pl) purpose = v.z === layers - 1 ? "face" : "plain";
     else if (spike && hex(v.rgb) === spike) purpose = "point";
+    // (weapons, batch 2) a pick head's point stands across its haft: its
+    // pale tip, not its top row
+    else if (zone && zone.contact === "piercing" && zone.spikes > 0) purpose = hex(v.rgb) === PICK_POINT ? "point" : metal ? "face" : "plain";
     else if (zone && (zone.pointed || zone.contact === "piercing") && v.y === top.get(z)) purpose = "point";
     else if (hex(v.rgb) === BRIGHT_EDGE) purpose = "edge"; // drawn as an edge (the axe's beard, below its edged zone)
     else if (zone && zone.contact === "edged" && metal) {

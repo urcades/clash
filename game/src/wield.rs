@@ -20,7 +20,7 @@ use crate::anatomy::{HIPS, LEFT_HAND, RIGHT_HAND, TORSO};
 use crate::bodies;
 use crate::pose::Pose;
 use crate::rig::{self, BONES};
-use crate::schema::{ArenaWrite, BodyId, Contact, Plate, Weapon};
+use crate::schema::{ArenaWrite, BodyId, Plate, Weapon};
 
 /// The middle of the palm, mm in the right hand bone's frame.
 const PALM: [f64; 3] = [-20.0, -45.0, -10.0];
@@ -370,21 +370,14 @@ fn is_fists(weapon: &Weapon) -> bool {
 /// piercing last zone (a two-handed blade's edged point, the zweihander's,
 /// is a blade's: "blade2").
 fn is_spear(weapon: &Weapon) -> bool {
-    weapon.hands == 2
-        && weapon
-            .zones
-            .last()
-            .is_some_and(|z| z.pointed && z.contact == Contact::Piercing)
+    weapon.hands == 2 && weapon.is_spear_point()
 }
 
 /// The one-handed spear's row (`style` "spear1"): one hand and a pointed,
-/// piercing last zone.
+/// piercing last zone (not a pick head, not a short point: the ice pick
+/// is a dagger's shape).
 fn is_spear1(weapon: &Weapon) -> bool {
-    weapon.hands == 1
-        && weapon
-            .zones
-            .last()
-            .is_some_and(|z| z.pointed && z.contact == Contact::Piercing)
+    weapon.hands == 1 && weapon.is_spear_point()
 }
 
 /// How far ahead of the palm (mm, along the grip) the base is: the spear's
