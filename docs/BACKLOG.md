@@ -56,7 +56,7 @@ table).
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; not built: throwing knives, a strap, javelins, crossbow, longbow, firearms |
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
-| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; hazards next, moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`), building on `hazards` |
+| 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; hazards next, moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | not designed |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
@@ -579,6 +579,26 @@ Add to it as work goes; nothing here is scheduled.
     out from under a piece. The duel simulator's place never breaks.
   - Cutting the bridge down takes about ten sword heavies (a plank in one, each
     beam in two at both ends): to tune by play.
+- Left after hazards (2026-12-06, merged unplayed; details in each slice's
+  "What was built" in the hazards design):
+  - None of it is played yet, and 60 fps is unmeasured in a visible window.
+  - Spikes strike only falls, not a walk or a push into them. No knock-down on
+    ice (the game has no temporary knock-down).
+  - One water level per basin; the current goes by flow box. Items and pieces
+    do not float; no splash, sound or wet look. Oil spilt on water is lost.
+    Ice load and fire heat are counted per open page (two pages count twice).
+  - Fire: braziers and candles burn contained; burnt timber is gone, not left
+    as charcoal; no fire sound, no embers; a pot on its shelf does not break.
+  - Mechanisms: turning parts stay solid where built and turn only in the
+    drawing; the wheel's paddles carry no one; doors cannot be barred; the
+    chandelier does not scatter its candles; a body carried up the lift shaft's
+    top is not caught.
+  - The clone: no roll when aflame (no body can lie down at will); it cannot
+    take off armour, so in plate it drowns in the cistern; it does not light
+    torches, throw oil pots or spring the trap; smoke does not blind it. Its
+    two chances are cutting a rope over you and dropping the portcullis.
+  - The hollow sim rows slowed (meets 12.1 to 18.6 s, 4.8 to 10.7 s): the
+    clone no longer "meets" from the floor above, it walks round and down.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
