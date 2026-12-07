@@ -79,9 +79,13 @@ Zones are listed from the grip outward.
   not be painted with two zones.
 - **A zone's half thickness** is half the thickness across the flat of what
   meets first: an edged zone's `edge` voxels, a piercing zone's `point`
-  voxels, when it has them, else all its voxels (the greatest fill when
-  they are one voxel thick, else their whole extent across in voxels),
-  rounded up.
+  voxels, when it has them, else all its voxels. Each x, y column of them
+  is as thick across the flat as its one voxel's fill, or, with more than
+  one, their whole extent along z in voxels. Edges and points take the
+  middle column (their usual thickness), anything else the thickest of
+  its main material, the one most of its voxels in line with the grip
+  (in the grip's x columns) are (a head's breadth, a
+  haft's own wood under a head drawn over it); halved and rounded up.
 - **Matter**: each voxel weighs 20 × 20 × fill mm³ at its material's
   density. This game makes the voxels of each row, of one material and
   fill, a uniform rod of their joint width, and joins runs of identical rows

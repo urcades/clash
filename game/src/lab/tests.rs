@@ -203,19 +203,15 @@ fn every_weapon_the_lab_lists_opens_and_reads() {
     };
     assert!(weapons.len() >= 15, "{j}");
     assert!(!weapons.iter().any(|w| w.contains("shield")), "{j}");
-    let mut unjoined = Vec::new();
+    // (slice 5: the three drawn looks that left a gap, the épée's and the
+    // rapier's between hilt and blade and a morning star's spike, are
+    // bridged, so every one opens joined)
     for w in &weapons {
         let text = starting_point(w).unwrap_or_else(|| panic!("{w} does not open"));
-        match readout(&text) {
-            Ok(_) => {}
-            // three drawn looks leave a gap (the epee's and the rapier's
-            // between hilt and blade, a morning star's spike): opened, the
-            // lab says where, to be filled in
-            Err(e) if e.contains("not joined") => unjoined.push(w.as_str()),
-            Err(e) => panic!("{w}: {e}\n{text}"),
+        if let Err(e) = readout(&text) {
+            panic!("{w}: {e}\n{text}");
         }
     }
-    assert_eq!(unjoined, ["epee", "morning-star", "rapier"]);
     assert!(starting_point("lab-falchion").unwrap().contains("name lab-falchion"));
     assert!(starting_point("round-shield").is_none());
 }
@@ -477,5 +473,55 @@ fn port_compare() {
                 println!("    {a}: {} -> {}", f(x), f(y));
             }
         }
+    }
+}
+
+#[test]
+#[ignore]
+fn port_columns() {
+    for w in ["glaive", "sledgehammer", "mace", "spear", "pickaxe", "axe"] {
+        let d = parse(&port_text(w).unwrap()).unwrap();
+        let mut cols: std::collections::BTreeMap<(String, u8), std::collections::BTreeMap<usize, usize>> = Default::default();
+        for v in &d.voxels {
+            let n = d.voxels.iter().filter(|u| u.x == v.x && u.y == v.y).count();
+            *cols.entry((format!("{:?}", v.zone), v.purpose)).or_default().entry(n).or_default() += 1;
+        }
+        println!("{w}: {cols:?}");
+    }
+}
+
+#[test]
+#[ignore]
+fn port_gaps() {
+    for w in ["epee", "rapier", "morning-star"] {
+        let d = parse(&port_text(w).unwrap()).unwrap();
+        let (x0, x1) = (d.voxels.iter().map(|v| v.x).min().unwrap(), d.voxels.iter().map(|v| v.x).max().unwrap());
+        let (y0, y1) = (d.voxels.iter().map(|v| v.y).min().unwrap(), d.voxels.iter().map(|v| v.y).max().unwrap());
+        println!("{w}: x {x0}..{x1} y {y0}..{y1}");
+        for y in (y0..=y1).rev() {
+            let mut line = format!("{y:4} ");
+            for x in x0..=x1 {
+                let zs: Vec<i16> = d.voxels.iter().filter(|v| v.x == x && v.y == y).map(|v| v.z).collect();
+                line.push(match zs.len() { 0 => '.', 1 if zs[0] == 0 => '#', 1 => if zs[0] > 0 { '+' } else { '-' }, _ => '%' });
+            }
+            println!("{line}");
+        }
+        for y in [-3i16, -2, -1, 0, 1, 2, 35, 36, 37] {
+            let row: Vec<(i16, i16)> = d.voxels.iter().filter(|v| v.y == y).map(|v| (v.x, v.z)).collect();
+            println!("  {w} y{y}: {row:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn port_parts() {
+    for w in ["rapier", "broadsword"] {
+        let old = arms::seed_row(w).unwrap();
+        let b = build(&parse(&port_text(w).unwrap()).unwrap()).unwrap();
+        println!("{w} old:");
+        for p in &old.parts { println!("  {} {}..{} w{} t{} {}", p.name, p.from_mm, p.to_mm, p.width_mm, p.thickness_mm, p.material); }
+        println!("{w} new (grip {}):", b.row.grip_mm);
+        for p in &b.row.parts { println!("  {} {}..{} w{} t{} {}", p.name, p.from_mm, p.to_mm, p.width_mm, p.thickness_mm, p.material); }
     }
 }

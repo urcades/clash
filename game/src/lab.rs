@@ -419,11 +419,40 @@ pub fn build(d: &Design) -> Result<Built, String> {
             Some(p) if all.iter().any(|v| v.purpose == p) => all.iter().copied().filter(|v| v.purpose == p).collect(),
             _ => all,
         };
-        let (zlo, zhi) = (mine.iter().map(|v| v.z).min().unwrap_or(0), mine.iter().map(|v| v.z).max().unwrap_or(0));
-        let thick = if zlo == zhi {
-            mine.iter().map(|v| v.fill).max().unwrap_or(VOXEL_MM)
+        // (slice 5) each (x, y) column of those voxels: its thickness
+        // across the flat (one voxel: its fill; more: their whole extent
+        // across, in voxels); an edge or a point the middle such column (the
+        // edge's usual thickness, a stray thicker voxel aside), a blunt
+        // zone its thickest of its main material (the head's breadth)
+        // (a blunt zone by its main material alone, the one most of its
+        // voxels in line with the grip are: a haft read by its wood, not by
+        // the steel of a head drawn beside or over it)
+        let mut by_material: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        let on_axis = |v: &LabVoxel| d.voxels.iter().any(|g| g.purpose == GRIP && g.x == v.x);
+        let axial = if mine.iter().any(|v| on_axis(v)) { mine.iter().copied().filter(|v| on_axis(v)).collect() } else { mine.clone() };
+        for v in &axial {
+            *by_material.entry(v.material.as_str()).or_default() += 1;
+        }
+        let main = by_material.iter().max_by_key(|(m, n)| (**n, std::cmp::Reverse(**m))).map(|(m, _)| *m).unwrap_or("");
+        let mut columns: std::collections::BTreeMap<(i16, i16), Vec<&LabVoxel>> = std::collections::BTreeMap::new();
+        for v in mine.iter().filter(|v| meets.is_some() || v.material == main) {
+            columns.entry((v.x, v.y)).or_default().push(v);
+        }
+        let mut across: Vec<i32> = columns
+            .values()
+            .map(|c| {
+                let (lo, hi) = (c.iter().map(|v| v.z).min().unwrap_or(0), c.iter().map(|v| v.z).max().unwrap_or(0));
+                if c.len() == 1 { c[0].fill } else { (i32::from(hi - lo) + 1) * VOXEL_MM }
+            })
+            .collect();
+        across.sort_unstable();
+        let sharp = meets.is_some_and(|p| mine.iter().all(|v| v.purpose == p));
+        let thick = if across.is_empty() {
+            VOXEL_MM
+        } else if sharp {
+            across[across.len() / 2]
         } else {
-            (i32::from(zhi) - i32::from(zlo) + 1) * VOXEL_MM
+            across[across.len() - 1]
         };
         zones.push(Zone {
             from_mm,
@@ -973,6 +1002,8 @@ fn from_seed(weapon: &str, name: &str, header: &str) -> Option<String> {
     if model.voxels.is_empty() {
         return None;
     }
+    let model = &bridged(weapon, model);
+    let model = &reparted(&row, model, crate::items::models().voxel_mm);
     let vmm = crate::items::models().voxel_mm;
     let behind = |v: &ModelVoxel| model.centre0_mm + i32::from(v.y) * vmm < 0;
     let part_name = |v: &ModelVoxel| v.part.and_then(|p| row.parts.get(usize::from(p))).map(|p| p.name.as_str()).unwrap_or("");
@@ -985,6 +1016,12 @@ fn from_seed(weapon: &str, name: &str, header: &str) -> Option<String> {
     } else {
         &|v| behind(v)
     };
+    // (slice 5) the hand holds no further back than the weapon's grip: a
+    // grip drawn longer than its figure keeps its hand where it was
+    let reach = (row.grip_mm + vmm / 2) / vmm * vmm;
+    let within = |v: &ModelVoxel| model.centre0_mm + i32::from(v.y) * vmm - vmm / 2 >= -reach;
+    let held_by = |v: &ModelVoxel| rule(v) && within(v);
+    let rule: &dyn Fn(&ModelVoxel) -> bool = if model.voxels.iter().any(held_by) { &held_by } else { rule };
     let template = if row.is_short_point() {
         "dagger"
     } else if row.is_spear_point() {
@@ -1025,10 +1062,27 @@ fn from_seed(weapon: &str, name: &str, header: &str) -> Option<String> {
         out += &format!(" area {}\n", z.contact_area);
     }
     let fills = port_fills(&row, model);
+    let part_zone = |u: &ModelVoxel| -> Option<u8> {
+        let mut counts = std::collections::BTreeMap::new();
+        for w in model.voxels.iter().filter(|w| w.part == u.part && w.zone != NO_ZONE && !behind(w)) {
+            *counts.entry(w.zone).or_insert(0) += 1;
+        }
+        counts.into_iter().max_by_key(|&(z, n)| (n, z)).map(|(z, _)| z).or(if u.zone == NO_ZONE { None } else { Some(u.zone) })
+    };
     for (v, fill) in model.voxels.iter().zip(fills) {
         let material = MATERIALS.get(usize::from(v.material))?;
         let purpose = if rule(v) { "grip" } else { crate::items::PURPOSES[usize::from(v.purpose)] };
-        let zone = if v.zone == NO_ZONE || behind(v) { "-".to_string() } else { format!("z{}", v.zone) };
+        // (a row is one zone: the furthest out of the zones its voxels'
+        // parts mostly lie in, so a blunt head drawn down over its haft
+        // starts its zone where it is drawn; an edge's zone stays where the
+        // weapon had it, an axe's beard below it)
+        let row_zone = model.voxels.iter().filter(|u| u.y == v.y && !behind(u))
+            .filter_map(|u| part_zone(u).filter(|&z| z == u.zone || row.zones.get(usize::from(z)).is_some_and(|z| z.contact == crate::schema::Contact::Blunt)))
+            .max();
+        let zone = match row_zone {
+            Some(z) if !behind(v) => format!("z{z}"),
+            _ => "-".to_string(),
+        };
         out += &format!(
             "voxel {} {} {} {material} {fill} {purpose} {zone} {:02x}{:02x}{:02x}\n",
             v.x, v.y, v.z, v.rgb[0], v.rgb[1], v.rgb[2]
@@ -1037,10 +1091,68 @@ fn from_seed(weapon: &str, name: &str, header: &str) -> Option<String> {
     Some(out)
 }
 
+/// (Slice 5) The voxels an old model lacks to be joined, each a copy of
+/// the voxel beside it at a new place: the blade's core through the épée's
+/// and the rapier's cup guards, and the morning star's side spike's root.
+const BRIDGES: [(&str, [i16; 3], [i16; 3]); 4] = [
+    ("epee", [-1, 1, 0], [-1, 2, 0]),
+    ("epee", [-1, 0, 0], [-1, 2, 0]),
+    ("rapier", [-1, 0, 0], [-1, 1, 0]),
+    ("morning-star", [2, 36, 0], [1, 36, 0]),
+];
+
+/// `model` with its [`BRIDGES`] (each where no voxel is yet).
+fn bridged(weapon: &str, model: &Model) -> Model {
+    let mut m = model.clone();
+    for (w, at, like) in BRIDGES {
+        let free = !m.voxels.iter().any(|v| [v.x, v.y, v.z] == at);
+        if w == weapon && free && let Some(src) = m.voxels.iter().find(|v| [v.x, v.y, v.z] == like).cloned() {
+            m.voxels.push(ModelVoxel { x: at[0], y: at[1], z: at[2], ..src });
+        }
+    }
+    m
+}
+
+/// (Slice 5) `model` with each voxel that lies well outside its part's
+/// rod across (further from the grip's line than half the part's width or
+/// thickness and a voxel) given to the widest part within two voxels of
+/// it along the weapon: a cup guard's ring drawn in the blade's first rows
+/// weighs as guard, not as blade, so the blade's steel stays along it.
+fn reparted(row: &Weapon, model: &Model, vmm: i32) -> Model {
+    let mut m = model.clone();
+    let grip: Vec<i16> = m.voxels.iter().filter(|v| v.part.and_then(|p| row.parts.get(usize::from(p))).is_some_and(|p| p.name == "grip")).map(|v| v.x).collect();
+    if grip.is_empty() {
+        return m;
+    }
+    let axis = f64::from(grip.iter().map(|&x| i32::from(x)).sum::<i32>()) / grip.len() as f64;
+    let centre = |v: &ModelVoxel| model.centre0_mm + i32::from(v.y) * vmm;
+    for v in &mut m.voxels {
+        let Some(p) = v.part.and_then(|p| row.parts.get(usize::from(p))) else { continue };
+        let off_x = (f64::from(v.x) - axis).abs() * f64::from(vmm);
+        let off_z = f64::from(v.z.unsigned_abs()) * f64::from(vmm);
+        if off_x <= f64::from(p.width_mm) / 2.0 + f64::from(vmm) && off_z <= f64::from(p.thickness_mm) / 2.0 + f64::from(vmm) {
+            continue;
+        }
+        let c = centre(v);
+        let wider = row
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| q.material == p.material && q.from_mm - 2 * vmm <= c && c <= q.to_mm + 2 * vmm)
+            .max_by_key(|(_, q)| q.width_mm.max(q.thickness_mm));
+        if let Some((i, q)) = wider
+            && q.width_mm.max(q.thickness_mm) > p.width_mm.max(p.thickness_mm)
+        {
+            v.part = Some(i as u8);
+        }
+    }
+    m
+}
+
 /// Each of `model`'s voxels' fill (mm, 1..=20) such that each part's
 /// voxels weigh what the part does (`arms::part_g`): its whole millimetres
-/// shared out, the plain and face voxels nearest the part's middle taking
-/// the odd ones, so edges and points stay the thinnest. A part too heavy
+/// shared out, edges and points at the even share rounded down (the
+/// thinnest), the rest evenly along the part. A part too heavy
 /// for its voxels at 20 mm (a thick grip drawn one voxel wide) is held at
 /// 20; one too light for them at 1 mm is held at 1.
 pub fn port_fills(row: &Weapon, model: &Model) -> Vec<i32> {
@@ -1054,19 +1166,26 @@ pub fn port_fills(row: &Weapon, model: &Model) -> Vec<i32> {
         let mm3 = crate::arms::part_g(p, m.density) as f64 * 1e6 / f64::from(m.density.max(1));
         let n = mine.len() as i64;
         let total = ((mm3 / f64::from(VOXEL_MM * VOXEL_MM)).round() as i64).clamp(n, 20 * n);
-        let (base, extra) = (total / n, total % n);
-        let mid_x = mine.iter().map(|&i| f64::from(model.voxels[i].x)).sum::<f64>() / n as f64;
-        let mut order = mine.clone();
-        order.sort_by(|&a, &b| {
-            let key = |i: usize| {
-                let v = &model.voxels[i];
-                let sharp = v.purpose == EDGE || v.purpose == POINT;
-                (sharp, ((f64::from(v.x) - mid_x).abs() * 1000.0) as i64, v.y, v.z)
-            };
-            key(a).cmp(&key(b))
+        // edges and points at the even share rounded down; the rest shared
+        // out evenly along the part (each voxel's running share rounded),
+        // so no end of a long blade is the heavier for rounding
+        let sharp = |i: usize| model.voxels[i].purpose == EDGE || model.voxels[i].purpose == POINT;
+        let (edges, mut rest): (Vec<usize>, Vec<usize>) = mine.iter().partition(|&&i| sharp(i));
+        let (edges, mut rest) = if rest.is_empty() { (Vec::new(), edges) } else { (edges, std::mem::take(&mut rest)) };
+        rest.sort_by_key(|&i| {
+            let v = &model.voxels[i];
+            (v.y, v.x, v.z)
         });
-        for (k, &i) in order.iter().enumerate() {
-            fills[i] = (base + i64::from((k as i64) < extra)) as i32;
+        let low = total / n;
+        for &i in &edges {
+            fills[i] = low as i32;
+        }
+        let share = total - low * edges.len() as i64;
+        let m = rest.len() as i64;
+        for (k, &i) in rest.iter().enumerate() {
+            let k = k as i64;
+            let at = |k: i64| (2 * k * share + m) / (2 * m);
+            fills[i] = (at(k + 1) - at(k)).clamp(1, 20) as i32;
         }
     }
     fills
