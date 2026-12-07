@@ -318,6 +318,71 @@ window.Weapons = (() => {
       d.run(-d.g, -1, () => [-20, 20], RAG, 1);
       d.run(0, d.n - 1, (t) => { const r = 20 + 50 * Math.sin(Math.PI * Math.min(1, 0.15 + t)); return [-r, r]; }, CLAY, 2);
     },
+    // (weapons, batch 2) the épée: a small wrapped grip and pommel, a deep
+    // bell guard open toward the blade, a stiff narrow blade to a fine point
+    epee: (d) => {
+      d.grip(WRAP, 11);
+      d.pommel(STEEL, 16);
+      for (let y = -1; y <= 1; y++) {
+        const r = 1.6 + 1.1 * (y + 1); // (a bell, widening toward the blade)
+        for (let x = -4; x <= 3; x++) for (let z = -3; z <= 3; z++) {
+          const q = Math.hypot(x + 0.5, z);
+          if (q <= r && (y === -1 || q > r - 1.2)) d.put(x, y, z, STEEL);
+        }
+      }
+      d.run(2, d.n - 2, () => [0, d.v], STEEL);
+      d.span(d.n - 1, 0, d.v, EDGE_RGB, 0);
+    },
+    // the ice pick: a turned wooden handle, a steel ferrule, a round spike
+    "ice-pick": (d) => {
+      d.run(-d.g - 1, -2, (t) => { const r = 14 - 4 * Math.abs(t - 0.4); return [-r, r]; }, WOOD);
+      d.span(-1, -10, 10, STEEL, 0);
+      d.run(0, d.n - 2, () => [0, d.v], STEEL);
+      d.span(d.n - 1, 0, d.v, EDGE_RGB, 0);
+    },
+    // a long haft and a curved steel head across it: a pick to one side
+    // (its point pale), a chisel to the other
+    pickaxe: (d) => {
+      d.run(-d.g, d.n - 1, () => [-15, 15], WOOD);
+      d.span(-d.g - 1, -18, 18, DARK_WOOD, 1);
+      const top = d.n - 1;
+      d.span(top, -30, 30, STEEL, 1);
+      d.span(top - 1, -30, 30, STEEL, 1);
+      d.span(top - 2, -20, 20, STEEL, 1);
+      for (let x = 1; x * d.v < 230; x++) {
+        const t = (x * d.v) / 230, y = top - Math.round(2 * t * t);
+        const tip = (x + 1) * d.v >= 230;
+        d.span(y, x * d.v, (x + 1) * d.v, tip ? PALE : STEEL, t < 0.5 ? 1 : 0);
+        if (t < 0.6) d.span(y - 1, x * d.v, (x + 1) * d.v, STEEL, 0);
+        d.span(y, -(x + 1) * d.v, -x * d.v, STEEL, t < 0.5 ? 1 : 0);
+        if (t > 0.8) d.span(y - 1, -(x + 1) * d.v, -x * d.v, STEEL, 0);
+      }
+    },
+    // the glaive: a long wooden pole with a dark butt, a steel socket and a
+    // broad single-edged blade, its edge swelling and sweeping up to a point
+    glaive: (d) => {
+      const butt = -Math.round(500 / d.v), blade = d.row(1200);
+      d.run(butt, blade - 2, () => [-15, 15], WOOD);
+      d.span(butt - 1, -17, 17, IRON, 1);
+      d.run(blade - 2, blade, () => [-19, 19], IRON, 1);
+      d.run(blade + 1, d.n - 1, (t) => {
+        const edge = t < 0.6 ? 24 + 46 * (t / 0.6) : 70 - 66 * ((t - 0.6) / 0.4);
+        return [-16 + 10 * t, Math.max(-16 + 10 * t + d.v, edge)];
+      }, STEEL);
+    },
+    // the colossal sword: a slab of dark iron as wide as a man's chest,
+    // a long wrapped grip, a heavy pommel and a plain bar of a guard; its
+    // end blunt, cut down at its corners
+    "colossal-sword": (d) => {
+      d.grip(WRAP, 20);
+      d.pommel(IRON, 50);
+      d.guard(140, IRON, -1, 1);
+      d.run(0, d.n - 1, (t) => {
+        const h = t > 0.94 ? 100 - 60 * ((t - 0.94) / 0.06) : 100;
+        return [-h, h];
+      }, IRON);
+      d.run(1, d.row(d.len * 0.5), () => [-d.v / 2, d.v / 2], FULLER);
+    },
     // a haft and a broad bearded blade to one side, a bright edge, a short poll behind
     axe: (d) => {
       d.run(-d.g, d.n - 1, () => [-15, 15], WOOD);

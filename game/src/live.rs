@@ -29,7 +29,7 @@
 //!
 //! These constants are plain code in this slice, not tuning knobs.
 
-use crate::schema::{Contact, Weapon};
+use crate::schema::Weapon;
 use crate::strike::Sample;
 
 /// The arm's push on a held weapon, newton-millimetres, one hand.
@@ -75,10 +75,7 @@ const G: f64 = 9.81;
 /// zone a pointed piercing one) the base itself, the rear hand; any other
 /// weapon's `grip_mm` behind it (as the browser's `Attack.blade` has it).
 pub fn hand_mm(weapon: &Weapon) -> i32 {
-    match weapon.zones.last() {
-        Some(z) if z.pointed && z.contact == Contact::Piercing => 0,
-        _ => -weapon.grip_mm,
-    }
+    if weapon.is_spear_point() { 0 } else { -weapon.grip_mm }
 }
 
 /// The struck point: the middle of the weapon's last zone, mm from its

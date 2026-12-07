@@ -68,7 +68,9 @@ test("smoke and flames spend wind (one rule for both bodies)", () => {
 
 test("the torches and the oil pots stand on places 38..47, at their anchors", () => {
   Rack.setPlace(arena);
-  assert.equal(Rack.COUNT, 48);
+  // (weapons, batch 2: the third row's ten after them, 48..57)
+  assert.equal(Rack.COUNT, 58);
+  assert.equal(Rack.isFire(48), false);
   const spawn = Rack.SPAWN();
   assert.deepEqual(spawn.get(38), { item: 1 << 22, weapon: "torch" });
   assert.deepEqual(spawn.get(47), { item: (1 << 22) + 9, weapon: "oil-pot" });
