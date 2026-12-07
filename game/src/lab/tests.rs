@@ -379,3 +379,130 @@ fn the_bench_refuses_what_it_cannot_test() {
     assert!(bench(f, "body", "heavy", "chest", "", 9000).unwrap_err().contains("strength"));
     assert!(bench("clash-weapon 1\nname x\n", "body", "heavy", "chest", "", 1000).is_err());
 }
+
+/// Slice 5, a tool: thicken a ported file's plain voxels, evenly along it,
+/// until it weighs what the weapon did before the port (the rods' grams
+/// are rounded down, which lost about 1%)
+/// (`cargo test -p duel --release port_reweigh -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn port_reweigh() {
+    const BEFORE: [(&str, i64); 12] = [
+        ("broadsword", 1169), ("dagger", 307), ("spear", 1528), ("mace", 1486), ("morning-star", 1618),
+        ("scimitar", 854), ("falchion", 895), ("machete", 547), ("rapier", 946),
+        ("axe", 901), ("epee", 699), ("obsidian", 484),
+    ];
+    let mat = |n: &str| arms::seed_item_material(n);
+    for (w, before) in BEFORE {
+        let path = format!("{}/models/weapons/{w}.txt", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let weigh = |lines: &[String]| {
+            let d = parse(&lines.join("\n")).unwrap();
+            let b = build_held(&d, Some((1, 1000, 0))).unwrap();
+            arms::weight_g(&b.row, &mat)
+        };
+        let start = weigh(&lines);
+        // the plain and face voxels in front of the grip, along the weapon
+        let mut order: Vec<usize> = (0..lines.len())
+            .filter(|&i| {
+                let f: Vec<&str> = lines[i].split_whitespace().collect();
+                f.first() == Some(&"voxel") && matches!(f[6], "plain" | "face" | "edge") && f[7] != "-" && f[5].parse::<i32>().unwrap() < 20
+            })
+            .collect();
+        order.sort_by_key(|&i| {
+            let f: Vec<i32> = lines[i].split_whitespace().skip(1).take(3).map(|v| v.parse().unwrap()).collect();
+            (f[1], f[0], f[2])
+        });
+        let n = order.len();
+        let mut k = 0;
+        let mut now = start;
+        let mut steps = 0;
+        while now < before && steps < 4 * n {
+            // every voxel in turn, a stride apart, so the added steel lies
+            // evenly along the weapon
+            let i = order[(k * 7919) % n];
+            k += 1;
+            steps += 1;
+            let mut f: Vec<String> = lines[i].split_whitespace().map(str::to_string).collect();
+            let fill: i32 = f[5].parse().unwrap();
+            if fill >= 20 {
+                continue;
+            }
+            f[5] = (fill + 1).to_string();
+            let was = std::mem::replace(&mut lines[i], f.join(" "));
+            let w2 = weigh(&lines);
+            if w2 > before + 2 {
+                lines[i] = was;
+                continue;
+            }
+            now = w2;
+        }
+        // then to the gram: one voxel a millimetre thinner or thicker, or
+        // two, wherever that lands on the weight exactly
+        let tweak = |lines: &mut Vec<String>, i: usize, by: i32| -> bool {
+            let mut f: Vec<String> = lines[i].split_whitespace().map(str::to_string).collect();
+            let fill: i32 = f[5].parse().unwrap();
+            if !(1..=20).contains(&(fill + by)) {
+                return false;
+            }
+            f[5] = (fill + by).to_string();
+            lines[i] = f.join(" ");
+            true
+        };
+        'exact: for &a in &order {
+            if now == before {
+                break;
+            }
+            for by_a in [-1, 1] {
+                let saved = lines.clone();
+                if !tweak(&mut lines, a, by_a) {
+                    continue;
+                }
+                if weigh(&lines) == before {
+                    now = before;
+                    break 'exact;
+                }
+                for &b in &order {
+                    if b == a {
+                        continue;
+                    }
+                    for by_b in [-1, 1] {
+                        let inner = lines.clone();
+                        if tweak(&mut lines, b, by_b) && weigh(&lines) == before {
+                            now = before;
+                            break 'exact;
+                        }
+                        lines = inner;
+                    }
+                }
+                lines = saved;
+            }
+        }
+        println!("{w}: {start} -> {now} (before the port {before})");
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    }
+}
+
+#[test]
+#[ignore]
+fn port_split() {
+    for (w, cuts) in [("spear", vec![-800, 1300, 1600]), ("mace", vec![-150, -120, 0, 520, 700]), ("broadsword", vec![-150, -120, -10, 0, 900])] {
+        let row = arms::seed_row(w).unwrap();
+        let mut out = Vec::new();
+        for c in cuts.windows(2) {
+            let mut g = 0;
+            for p in &row.parts {
+                let lo = p.from_mm.max(c[0]);
+                let hi = p.to_mm.min(c[1]);
+                if hi > lo {
+                    let d = arms::seed_item_material(&p.material).unwrap().density;
+                    g += arms::part_g(p, d) * i64::from(hi - lo) / i64::from(p.to_mm - p.from_mm);
+                }
+            }
+            out.push((c[0], c[1], g));
+        }
+        let lo = row.parts.iter().map(|p| p.from_mm).min();
+        println!("{w} (from {lo:?}): {out:?}");
+    }
+}

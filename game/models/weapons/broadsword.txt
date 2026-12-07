@@ -89,13 +89,13 @@ voxel 0 38 0 steel 3 edge blade bcc2cc
 voxel -1 39 0 steel 3 edge blade bcc2cc
 voxel 0 39 0 steel 3 edge blade bcc2cc
 voxel -1 40 0 steel 3 edge blade bcc2cc
-voxel 0 40 0 steel 3 edge blade bcc2cc
+voxel 0 40 0 steel 4 edge blade bcc2cc
 voxel -1 41 0 steel 2 edge blade bcc2cc
 voxel 0 41 0 steel 3 edge blade bcc2cc
 voxel -1 42 0 steel 3 edge blade bcc2cc
-voxel 0 42 0 steel 3 edge blade bcc2cc
-voxel 0 43 0 steel 3 edge blade bcc2cc
-voxel 0 44 0 steel 3 edge blade bcc2cc
+voxel 0 42 0 steel 4 edge blade bcc2cc
+voxel 0 43 0 steel 4 edge blade bcc2cc
+voxel 0 44 0 steel 4 edge blade bcc2cc
 voxel -3 -1 -1 steel 2 plain - 78603c
 voxel -3 -1 0 steel 2 plain - 78603c
 voxel -3 -1 1 steel 3 plain - 78603c
