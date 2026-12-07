@@ -193,7 +193,11 @@ window.Voxels = (() => {
   // `wear` (optional): { parts (a Set of part indices), rgb, mix }: the skin
   // of those parts mixed toward `rgb` by `mix` first (gloves on the hands).
   // `look` (optional, Voxels.look's): the body's shading (see BONE).
+  // (creatures, slice 1b) `look.palette` (Creature.palette's: a colour per
+  // tissue) draws the body in its kind's colours, `look.scar` its scar's;
+  // without them it is drawn in COLORS and SCAR_RGB, exactly as before.
   function exposed(set, origins, skin, wear, look) {
+    const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
     const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
@@ -222,8 +226,8 @@ window.Voxels = (() => {
       // A cap has a neighbouring part across the joint, so it never shows its
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
-      let rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
-      if (!s.cap && isScar(v)) rgb = SCAR_RGB;
+      let rgb = (s.cap ? colours[SKIN] : v.rgb || colours[v.tissue]) || colours[SKIN];
+      if (!s.cap && isScar(v)) rgb = scarRgb;
       else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
       // (blood, slice 1) a body short of blood pales: its skin toward PALE

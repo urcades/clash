@@ -166,3 +166,22 @@ test("a_woman_is_she_and_her", () => {
   assert.deepEqual(r.columns.map((c) => c.title), ["You", "The clone, a woman"]);
   assert.deepEqual(Readout.report({ deaths: new Map(), harms: [] }).columns.map((c) => c.title), ["You", "The clone"]);
 });
+
+// Creatures, slice 1b: an orc is named when first seen and in the report's
+// title; the report tells its skin as a hide; it is "it" as a man is.
+test("an_orc_is_named_and_cut_into_the_hide", () => {
+  const ORC = { kind: 1, name: "orc", a: "an orc", hide: true }, MAN = { kind: 0, name: "man", a: "a man", hide: false };
+  assert.equal(Readout.seen({ kind: "met", a: "an orc" }).one, "You face an orc.");
+  assert.equal(Readout.seen({ kind: "met" }), null);
+  const cut = Readout.blow({ target: 2, by: 1, weapon: "broadsword", contact: "edged", parts: [12], own: true });
+  assert.equal(Readout.seen(cut).one, "Your sword bites its left leg.");
+  const skin = { body: 2, seq: 1, agoMs: 0, by: 1, weapon: "broadsword", attack: "light", variant: "sweep", cause: "blow", part: 12, what: 1, reached: 1, broke: 0, severed: 0, stopped: 0 };
+  const msg = { deaths: new Map(), harms: [skin] };
+  const orc = Readout.report(msg, undefined, {}, { 2: ORC });
+  assert.deepEqual(orc.columns.map((c) => c.title), ["You", "The clone, an orc"]);
+  assert.deepEqual(orc.columns[1].lines, ["A cut to the left leg by the sword: into the hide."]);
+  const man = Readout.report(msg, undefined, {}, { 2: MAN });
+  assert.deepEqual(man.columns.map((c) => c.title), ["You", "The clone"]);
+  assert.deepEqual(man.columns[1].lines, ["A cut to the left leg by the sword: skin deep."]);
+  assert.deepEqual(Readout.report(msg, undefined, { 2: 1 }, { 2: MAN }).columns[1].title, "The clone, a woman");
+});

@@ -22,7 +22,11 @@
 //   Readout.blow(o) → the event of a blow that reached a body's parts
 //   Readout.felt(ev) / seen(ev, form) / heard(ev, behind, form) → a line
 //     or null (creatures 1a: `form` 1, a woman, is "she" and "her")
-//   Readout.report(msg, names, forms) → { columns: [{ title, lines, killed }] }
+//   Readout.report(msg, names, forms, kinds) → { columns: [{ title, lines, killed }] }
+//     (creatures 1b: `kinds` { body → Creature.row }: an orc's column is
+//     named so, and its skin told as a hide)
+//   Readout.seen({ kind: "met", a }) → the line when you first see a new
+//     opponent that is not a human (creatures 1b: "You face an orc.")
 //
 // A line is { key, one, many } (`many(n)` the words for n of it, or null:
 // never joined). Parts are the server's anatomy order.
@@ -270,6 +274,8 @@ window.Readout = (() => {
   const seen = (ev, form = 0) => formed(seenIt(ev), form);
   function seenIt(ev) {
     switch (ev.kind) {
+      // (creatures 1b) a new opponent of a kind of its own, first seen
+      case "met": return ev.a ? { key: "met", one: `You face ${ev.a}.` } : null;
       case "blow": {
         const p = ev.parts[0];
         if (p === undefined) return null;
@@ -355,7 +361,8 @@ window.Readout = (() => {
   const CAUSE_ONE = { blow: null, fall: "A hard fall", spikes: "Spikes", fire: "Burned", water: "Went under the water", smoke: "Breathed smoke", blood: "Fainted from loss of blood", breath: "Blacked out for want of air" };
   // A harm's words, without its count: { head (its first words, by count),
   // rest (after the head) }.
-  function harmWords(h, names) {
+  // (creatures 1b: `hide`, the body's skin is a hide: the orc's)
+  function harmWords(h, hide = false) {
     const where = h.part === 255 ? null : part(h.part), w = weaponWord(h.weapon);
     const by = w ? ` by the ${w}` : "";
     const has = (t) => ((h.reached >>> T[t]) & 1) === 1;
@@ -374,7 +381,7 @@ window.Readout = (() => {
       if (!what.length) {
         if (has("bone") && !(h.broke & 0xf)) what.push("to the bone");
         else if (has("muscle")) what.push(h.what === 2 ? "crushed the muscle" : "through the muscle");
-        else if (has("fat") || has("skin")) what.push(h.what === 2 ? "bruised" : "skin deep");
+        else if (has("fat") || has("skin")) what.push(h.what === 2 ? "bruised" : hide ? "into the hide" : "skin deep");
       }
       const level = h.broke & 0xf, segment = h.broke >> 4;
       if (level) what.push(`${level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
@@ -433,14 +440,14 @@ window.Readout = (() => {
   // their count.
   // (creatures 1a: `forms` { body → form }: a woman's column is named so;
   // its lines name no one)
-  function report(msg, names = { 1: "You", 2: "The clone" }, forms = {}) {
+  function report(msg, names = { 1: "You", 2: "The clone" }, forms = {}, kinds = {}) {
     const columns = [];
     for (const body of [1, 2]) {
       const harms = (msg.harms || []).filter((h) => h.body === body).sort((a, b) => a.seq - b.seq);
       const lines = [];
       let last = null;
       for (const h of harms) {
-        const w = harmWords(h);
+        const w = harmWords(h, !!(kinds[body] && kinds[body].hide));
         const sameAs = last && last.rest === w.rest && last.head(2) === w.head(2);
         if (sameAs) {
           last.n += 1;
@@ -451,8 +458,9 @@ window.Readout = (() => {
         }
       }
       if (!lines.length) lines.push("Untouched.");
-      const title = names[body] || `Body ${body}`;
-      columns.push({ body, title: forms[body] === 1 && body !== 1 ? `${title}, a woman` : title, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
+      const title = names[body] || `Body ${body}`, kind = body !== 1 ? kinds[body] : null;
+      const named = kind && kind.a && kind.kind ? `${title}, ${kind.a}` : forms[body] === 1 && body !== 1 ? `${title}, a woman` : title;
+      columns.push({ body, title: named, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
     }
     return { columns };
   }

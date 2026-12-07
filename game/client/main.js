@@ -923,6 +923,17 @@
   // log and the report say "she" and "her" of a woman.
   let bodyKinds = new Map();
   const formOf = (id) => (bodyKinds.get(id) || { form: 0 }).form;
+  // (creatures 1b) each body's kind (Creature's: 0 a human, 1 an orc), its
+  // row, and the look a body of it is drawn with: its palette and scar over
+  // `look` (Voxels.exposed's); a human's `look` as it is
+  const kindOf = (id) => (bodyKinds.get(id) || { kind: 0 }).kind;
+  function kindLook(id, look) {
+    const kind = kindOf(id), palette = Creature.palette(kind, Voxels.COLORS);
+    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind) } : look;
+  }
+  // (creatures 1b) whether this clone's life has been named in the seen log
+  // ("You face an orc."): once, when first seen; again after it dies
+  let cloneNamed = false;
   // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
   // debugging"; stats stay invisible in the eventual game): the player's
   // figures and weight as numbers along the lower centre edge. Remove with
@@ -2735,7 +2746,10 @@
       for (const id of [PLAYER, CLONE]) setLungsOf(id);
     },
     kind(msg) {
+      // (creatures 1b: a body whose kind changed is drawn anew in its colours)
+      const was = bodyKinds;
       bodyKinds = msg.kinds;
+      for (const [id, set] of sets) if (((was.get(id) || {}).kind | 0) !== kindOf(id)) set.dirty = true;
     },
     blood(msg) {
       // (blood, slice 1) each body's blood left: its pallor, its wind store
@@ -2847,7 +2861,8 @@
     // last fight's
     report(msg) {
       // (creatures 1a: a woman's column named so)
-      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) });
+      // (creatures 1b: an orc's column named so, its skin a hide)
+      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) }, { 2: Creature.row(kindOf(CLONE)) });
       reportShown = { report: lastFight, at: performance.now() };
     },
     eyes(msg) {
@@ -6102,7 +6117,16 @@
       const next = readoutSnap(id, now), prev = readSnaps.get(id) || null;
       readSnaps.set(id, next);
       if (!capsKnown || now < readFrom) continue;
-      for (const ev of Readout.changes(prev, next)) readoutEvent(id, ev, now);
+      for (const ev of Readout.changes(prev, next)) {
+        if (id === CLONE && ev.kind === "died") cloneNamed = false;
+        readoutEvent(id, ev, now);
+      }
+    }
+    // (creatures 1b) a new opponent that is not a human, named the first
+    // time you see it: "You face an orc."
+    if (!cloneNamed && capsKnown && now >= readFrom && kindOf(CLONE) !== Creature.HUMAN && !deaths.has(CLONE) && cloneInSight(now)) {
+      Readout.push(seenLog, Readout.seen({ kind: "met", a: Creature.row(kindOf(CLONE)).a }, formOf(CLONE)), now, readoutKnobs);
+      cloneNamed = true;
     }
     // (the report closes with Escape or TAB, or any attack; slice 5: a
     // TAB that closes it opens no doll)
@@ -6136,15 +6160,23 @@
       return;
     }
     if (id !== CLONE) return;
-    const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
-    const look = playerSight(chest, now);
-    if (look.sees || playerSight(feet, now).sees) {
+    const at = cloneState.pos;
+    const look = cloneSight(now);
+    if (look.sees) {
       Readout.push(seenLog, Readout.seen(ev, formOf(CLONE)), now, readoutKnobs);
       return;
     }
     const far = Math.hypot(at[0] - player.p[0], at[1] - player.p[1], at[2] - player.p[2]);
     if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind, formOf(CLONE)), now, readoutKnobs);
   }
+  // Whether you see the clone now (its chest or its feet in sight), and
+  // whether it is behind you (Readout's seen and heard).
+  function cloneSight(now) {
+    const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
+    const look = playerSight(chest, now);
+    return { sees: look.sees || playerSight(feet, now).sees, behind: look.behind };
+  }
+  const cloneInSight = (now) => cloneSight(now).sees;
   // A strike's or a live contact's reply `msg` (its `reached` parts) by
   // body `by` with `weapon` and `contact`: a blow on each body it reached.
   function readoutBlows(msg, by, weapon, contact, now) {
@@ -6258,6 +6290,7 @@
     readSnaps.clear();
     Readout.clear(feltLog);
     Readout.clear(seenLog);
+    cloneNamed = false; // (creatures 1b)
     reportShown = null;
     for (const f of fighters) {
       f.swing = null;
@@ -6966,7 +6999,8 @@
           if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
           // (items as matter, slice 3a-1: dressed in its armour first)
           const shell = dressSet(id, set);
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
+          // (creatures 1b: and in its kind's colours)
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade));
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
