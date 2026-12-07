@@ -6095,6 +6095,12 @@
   // pieces): the clone's half of resetHere. The player is not touched.
   function cloneReborn(at) {
     if (fc.cut) finishCut(fc); // (what its last cut held is shown first)
+    // (fix-ups 4.6: a cut begun before the spawn, a charge held over it,
+    // holds nothing of the new clone: what it held is shown now, and the
+    // new one's voxels, sent as changes, are not kept for its blade)
+    const remade = Bout.remade(running(), CLONE);
+    applyHeld(remade.changes);
+    for (const id of remade.freed) Pieces.release(pieces, id);
     fc.swing = fc.early = fc.order = null;
     stuckBy.delete(CLONE); cloneShy = null; // (slice 5)
     fc.give = null;

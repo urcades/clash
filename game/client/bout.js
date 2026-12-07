@@ -1164,6 +1164,24 @@ window.Bout = (() => {
     }
     return { still, wounds };
   }
+  // Body `body` (the clone) was made anew in play, a new body in the dead
+  // one's id (a spawn, fix-ups 4.6): a cut begun before it (a charge held
+  // over the spawn, or a strike that named the dead one) holds nothing of
+  // the new one. Each running cut of `cuts` that strikes it stops striking
+  // it (the fighter's next swing fights the new one: `f.other` is kept),
+  // and what it held is handed back to be shown now: { changes (in the
+  // order they came), freed (the pieces it freed, to start moving) }.
+  function remade(cuts, body) {
+    const out = { changes: [], freed: [] };
+    for (const c of cuts) {
+      if (!strikes(c, body)) continue;
+      out.changes.push(...window.Cut.flush(c.q));
+      out.freed.push(...window.Cut.freed(c.q));
+      if (c.other === body) c.other = null;
+      c.targets.delete(body);
+    }
+    return out;
+  }
   // The holds gate `g` (Clone.holdsGate) once a cut is over: what waited is
   // shown but for the hands of the bodies a running cut still strikes
   // (`still`, heldBodies), which keep waiting. Returns the gate.
@@ -1178,6 +1196,6 @@ window.Bout = (() => {
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
-    waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
+    waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody, remade,
   };
 })();

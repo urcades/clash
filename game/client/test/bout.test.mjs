@@ -392,6 +392,46 @@ test("a_snapshot_clears_only_its_own_body", () => {
   assert.equal(h.eyes.size, 0);
 });
 
+// (fix-ups 4.6, the owner in play: a new clone drawn with the dead one's
+// damage while a charge is held, whole again on letting go.) A swing's cut
+// is made at its press, before anything is sent, and holds what changes the
+// body it fights until its blade passes: a charge held across a respawn
+// held the new clone's voxels (the server sends them as changes) until it
+// was let go. The new clone is another body: the cuts begun before it hold
+// nothing of it, and what they held of it is shown now.
+test("a_charge_held_over_a_spawn_holds_nothing_of_the_new_clone", () => {
+  const [fp, fc] = twoCuts();
+  // the player's charge, pressed before the spawn: nothing sent yet
+  fp.cut.targets = new Set();
+  fp.cut.pending = false;
+  const piece = Pieces.FIRST_LOOSE + 4; // (the corpse, from the clone)
+  const held = [{ part: 1, x: 0, y: 0, z: 0, body: CLONE }, { part: 2, x: 1, y: 0, z: 0, body: CLONE }];
+  Cut.hold(fp.cut.q, held);
+  Cut.hold(fp.cut.q, [{ part: 0, x: 0, y: 0, z: 0, body: piece }]);
+  Cut.free(fp.cut.q, [piece]);
+  Cut.hold(fc.cut.q, [{ part: 3, x: 0, y: 0, z: 0, body: PLAYER }]);
+  assert.equal(Bout.holderOf([fp.cut, fc.cut], CLONE), fp.cut, "the bug: the charge holds the clone");
+  const out = Bout.remade([fp.cut, fc.cut], CLONE);
+  // what the charge held is shown now, in the order it came
+  assert.deepEqual(out.changes.map((c) => [c.body, c.part]), [[CLONE, 1], [CLONE, 2], [piece, 0]]);
+  assert.deepEqual(out.freed, [piece]);
+  assert.equal(fp.cut.q.held.length, 0);
+  // and the new clone's changes from now are not held
+  assert.equal(Bout.holderOf([fp.cut, fc.cut], CLONE), null);
+  assert.equal(Bout.holding(Bout.held(), [fp.cut, fc.cut], piece + 1, CLONE), false);
+  assert.deepEqual([...Bout.heldBodies([fp.cut, fc.cut])], [PLAYER]);
+  // the clone's own cut on the player keeps what it holds
+  assert.equal(fc.cut.q.held.length, 1);
+  assert.equal(Bout.holderOf([fp.cut, fc.cut], PLAYER), fc.cut);
+  // the player's next swing fights the new clone as before
+  assert.equal(fp.other, CLONE);
+  // a sent strike that named the clone lets go of it too
+  const [gp] = twoCuts();
+  Cut.hold(gp.cut.q, held);
+  assert.equal(Bout.remade([gp.cut], CLONE).changes.length, 2);
+  assert.equal(Bout.holderOf([gp.cut], CLONE), null);
+});
+
 // --- the clone swings (task 4) ---
 
 load(["hands.js"]);
