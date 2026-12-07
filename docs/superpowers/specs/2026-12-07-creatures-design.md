@@ -1368,3 +1368,151 @@ Branch `creatures`. Where this and the sections above differ, this wins.
   changes.
 - `Creature.row` carries `fears`, `bandages`, `tires`, `dark`, `ooze` and
   `sore`; slice 4's oil is another `oozeOf`-style share and look.
+
+## What was built: slice 3 (the skeleton)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+### Its row (`creature.rs`)
+
+- **`KindRow`** gained: `fluid` (it has a pool and wounds that drain),
+  `signal` (the tissue its signal floods through), `head_ends` (a head
+  off is how it ended), `holds_by` (the knob its voxels hold by in the
+  structural walk, in place of `sever.bridge_min`), and `muscle`, `fat`
+  (figures it is held to, `creature::held`). The human's, orc's and
+  undead's rows are as before on every one.
+- **The skeleton's row:** kind 3, its own fill (so its own `shape_key`
+  slot), no forms (always male), builds rolled as a man's; no fluid, no
+  faint, no death by blood, no clotting, no pain, no breath; vital slot
+  the Brain only (the core); not ended halved or beheaded; signal through
+  Bone; holds by `skeleton.bridge_min`; muscle 1000, fat 0. Matter and
+  densities a man's (bone is bone).
+- `spawn.pin` 5000 pins one (the knob's top is now 5000). No
+  `spawn.skeleton` weight yet (slice 5).
+- **(call)** `held` is applied in `drawn`, `build::of` and
+  `growth::formed`, so a skeleton's muscle and fat are 1000 and 0
+  wherever its figures are read, and its shape key turns on its frame
+  only.
+
+### Its fill (`voxels::skeleton`)
+
+- The human body of its shape, then: every cell the sculpt's bone holds
+  (`sculpt::bone_of`, at any depth, so bone under the skin and the cord's
+  cells inside the spine are kept) and the bone chains become Bone; the
+  eye cells stay; everything else goes (the skull is empty). The orbit
+  behind each eye stays bone, so each light touches its skull (no move
+  was needed).
+- **The core** (`sculpt::core`, `CORE_AT` [0, 1300, −10], `CORE_R` [46,
+  50, 40]): the Brain slot in the torso, where it is not bone. 40 voxels
+  in the default (the design's radii; it overlaps the spine).
+- **Bridges:** while any bone is not face-joined to the core, a breadth
+  first search from what is joined, through cells that were the body,
+  finds the nearest loose bone, and the path is laid as Bone, with its
+  mirror. **(call)** Nearest gap first: searching from the loose piece
+  instead laid a line from the fingertips into the ribs. About 20
+  bridges in the default (toes, rib arcs, clavicles, scapulae, the hip,
+  the knuckles); never through an eye.
+- **Weight:** default 1105 voxels, 16.1 kg (design guess 10 to 14 kg);
+  frame 800 14.0 kg, 1250 19.5 kg. A man stays 8614 voxels, 76.7 kg
+  (`the_default_build_is_todays_body` unchanged).
+- Tests (`voxels::skeletons`): for each named frame and the frame's two
+  ends: only bone, core and eyes; the core in the chest, none in the
+  skull; every part holds bone; mirrored; every bone joined to the core;
+  each eye touches its skull's bone.
+
+### What moves it and what ends it
+
+- `strike::signal_through(cells, tissue)` (`signal_of` is it with
+  Nerve). For Bone every part answers for itself (every part has bone).
+  The live strike and the re-form read the kind's tissue.
+- **(code's reality) The structural walk:** with `sever.bridge_min` 3 a
+  bone with no flesh round it does not conduct, and the first blow broke
+  a skeleton into seven pieces. A kind may hold by its own knob,
+  `skeleton.bridge_min` (1000: one structural neighbour), read per body
+  in `Freed::commit`. Crushed bone still does not hold.
+- **Deaths:** `record_deaths` writes `Head` only for a kind with
+  `head_ends`; a skeleton beheaded lives, and one whose core is taken in
+  the same blow dies `Brain` (the core). Halved: not for it.
+- **No fluid:** no `blood` row at spawn (`blood::none`: also stands it up
+  and wakes it, as `fill` does), so `settle` leaves it alone and the
+  `blood` frame does not name it; `wounds::Ledger::write` writes a drain
+  of 0 for a body (or piece) of a kind without a fluid.
+- **No suit, no belt:** `creature::suited` (only a kind of a man's fill
+  wears one); `spawn_suited`, `set_kind` and `R` dress a skeleton in
+  nothing; its belt has no rolls (it does not clot).
+- **`R`** keeps its kind (as the undead's), so it is remade of its own
+  voxels.
+- Tests: `strike::tests::a_skeletons_signal_runs_through_its_bone_from_its_core`
+  (whole; elbow crushed; beheaded; spine cut below the core; core gone),
+  `strike::apply_tests::a_skeleton_ends_only_by_its_core`,
+  `a_skeletons_forearm_falls_to_a_charged_mace_at_the_elbow`,
+  `creature::tests::the_pin_draws_a_skeleton_of_bone_and_a_core`.
+
+### Maces and swords (code's reality, for the owner)
+
+On the skeleton's forearm, strikes through one row (`row_sweep`):
+
+| row | broadsword light | heavy | charged | mace light | heavy | charged |
+|---|---|---|---|---|---|---|
+| under the elbow | marks, holds | cut off | cut off | nothing | nothing | crushed off |
+| mid-forearm | crushed off | cut off | cut off | nothing | nothing | crushed off |
+
+The dagger does as the sword. The forearm's bone is two voxels across
+mid-forearm, so whatever crushes or cuts those two frees it, and a
+sword's heavy cuts a man's forearm bone too. So the rules alone do not
+make maces beat swords here, as the owner's answer 5 hoped. Tried and
+not kept: doubling the skeleton's bone shear (`kind_materials`) stopped
+the dagger's heavy but not the broadsword's, and a stopped edge still
+crushes the two voxels. Ways open: thicker limb bones in the skeleton's
+fill; a harder shear and impact yield together; a rule of its own.
+
+### The page
+
+- `creature.js`: the skeleton's row: bone [226, 218, 196] (its joints'
+  caps drawn as its bone), core and eyes [150, 220, 255], `fluid` false
+  (`oozeOf` 0: no drops), `tires` false (open question 1 as guessed),
+  `sore`, `fears`, `bandages` false; `Creature.glow(kind)`.
+- **(call) The glow:** `Voxels.exposed`'s `look.glow` gives an intact
+  voxel of a glowing slot the ao `Voxels.GLOW` (0, which the AO floor
+  never gives), and the voxel shader draws such a voxel at its own
+  colour, unlit. A crushed core is drawn dark, as any crushed voxel.
+- **The panel's kind pin** offers the skeleton: `set_kind` to or from a
+  kind of another fill remakes the body whole (`bodies::remake`), its
+  figures kept (held), its belt and suit as its kind spawns with.
+
+### The page check (port 8099)
+
+The pin set the player and the clone to skeletons and `spawn.pin` to
+5000; the player was drawn as one (16.1 kg), its eyes and the core
+between its ribs pale blue. A fight with a skeleton clone was not seen:
+after the pin the clone went to its stand ("clone: dress") and did not
+come into view. The figures line still said fat 1000 after the pin (the
+`figures` frame was not sent again; not looked into).
+
+### Not done in 3
+
+- The readout's words for a skeleton ("Bone splinters…", "The light
+  behind its ribs…"), its slot names, the death screen's killer (slice
+  5).
+- The mind by kind (slice 5): the clone's Dress layer does not know a
+  skeleton wears nothing made for a man and may walk to its stand to try;
+  it does not know it cannot bandage.
+- The duel simulator's skeleton rows (slice 5).
+- Its sinking in water and its fire (no new code: it does not breathe,
+  so it does not drown or choke; nothing on it is Skin, Fat or Muscle, so
+  nothing chars) were not tested.
+- No format bump: no row type changed (the design's guess). Knobs 417 to
+  418 (`skeleton.bridge_min`).
+
+### Seams for 4 and 5
+
+- The automaton is a `KindRow` (its fill, `fluid` true, `dries` true,
+  `signal` Nerve, `head_ends` false: its core is in its chest), and a
+  fill step beside `voxels::skeleton` dispatched on `shape_key()[0]` in
+  `fills_for`.
+- `held` is where a kind's fixed figures go; `holds_by` where a kind's
+  own structural number goes (plates, a frame).
+- `creature::suited` and `creature::dress` are where the automaton's
+  works plate (suit 5) goes.
+- `Creature.row(kind).glow` and `Voxels.GLOW` serve any lit part (an
+  automaton's lenses).
