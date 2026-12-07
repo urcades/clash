@@ -1047,6 +1047,9 @@ window.Attack = (() => {
       else if (swing.variant === "cross" && swing.hand === "left") swing.variant = "jab";
       // a hook is the kind's fist's: hook-left the left's, hook-right the right's
       if (swing.variant === "hook-left" || swing.variant === "hook-right") swing.variant = swing.hand === "left" ? "hook-left" : "hook-right";
+      // (fix-ups, call 2: the stomp's foot is the kind's, a light the left
+      // and a heavy the right, whatever the hands grasp)
+      if (swing.variant === "stomp") swing.hand = swing.kind === "heavy" ? "right" : "left";
       swing.aimDist = FIST_SPOT;
       swing.followScale = 1;
     }
@@ -3693,7 +3696,10 @@ window.Attack = (() => {
   // "right": the right when not given).
   // With `grip` (1 or 2): two hands need both, one hand `hand`'s, whatever
   // the row's own `hands`.
-  function canSwing(weapon, kind, grasp, hand, grip) {
+  // (fix-ups, call 2) The stomp (`variant` "stomp") is the foot's blow:
+  // the hands do not matter (the server judges the legs).
+  function canSwing(weapon, kind, grasp, hand, grip, variant) {
+    if (variant === "stomp" && style(weapon) === "fists") return true;
     if (style(weapon) === "fists") return !!(grasp.left || grasp.right);
     if (grip === 2 || (grip !== 1 && Number(weapon && weapon.hands) >= 2)) return !!(grasp.left && grasp.right);
     return !!(hand === "left" ? grasp.left : grasp.right);

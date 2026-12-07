@@ -687,6 +687,9 @@ pub const KNOBS: &[Knob] = &[
     // (the server's) the ground blow's force, per mille of the light's
     // (it swings from the ground: no legs or waist behind it)
     knob("ground.blow_pm", 500000, 0, 1000000),
+    // fix-ups, call 2 (the server's): every foot row's stomp × this, per
+    // mille (`stomp::FEET`)
+    knob("stomp.force_pm", 1000, 0, 5000),
     // (the arena, slice 3: the clone on the place, the browser's Nav) its
     // way over the place on or off; how far above you a place must be to be
     // high ground for its bow (mm); how much less blood than you (per mille)
@@ -983,7 +986,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 428);
+        assert_eq!(KNOBS.len(), 429);
     }
 
     #[test]
@@ -1268,7 +1271,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 428);
+        assert_eq!(effective(&db).unwrap().len(), 429);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1287,7 +1290,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 428);
+        assert_eq!(all.len(), 429);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1352,7 +1355,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 428);
+        assert_eq!(all.len(), 429);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

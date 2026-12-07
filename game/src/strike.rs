@@ -2311,6 +2311,10 @@ fn apply_as(
     let thrown = shot.is_some() && req.weapon != crate::shot::ARROW;
     let arrow_shot = shot.is_some() && !thrown;
     let point_led = arrow_shot || (thrown && req.variant == "point");
+    // (fix-ups, call 2: the stomp is the foot's own blow, `crate::stomp`:
+    // its hands do not matter, its foot on the swing's side does)
+    let stomp = own && req.variant == crate::stomp::STOMP;
+    let stomp_side = req.hand.unwrap_or(bodies::RIGHT);
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     db.write(|tx| {
         // (blood, slice 1) the bodies' blood is brought up to now first:
@@ -2462,13 +2466,23 @@ fn apply_as(
                 // its shape's)
                 grip: if thrown { bodies::default_grip(Some(&weapon)) } else { 1 },
             }
+        } else if stomp {
+            Striking {
+                item: None,
+                hands: Vec::new(),
+                grip: 1,
+            }
         } else {
             match striking(tx, req.attacker, &req.weapon, req.hand)? {
                 Ok(s) => s,
                 Err(why) => return refuse(why),
             }
         };
-        if own
+        if stomp {
+            if let Some(why) = crate::stomp::cannot(&r, req.attacker, stomp_side)? {
+                return refuse(why);
+            }
+        } else if own
             && let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)?
         {
             return refuse(why);
@@ -2476,6 +2490,7 @@ fn apply_as(
         // a hand putting an item away or drawing one does not strike until
         // the move is made (stage 3D-4); the other hand is free
         if own
+            && !stomp
             && let Some(m) = r.moves.get(&req.attacker)?
             && now_ms < m.until_ms
             && (m.hand >= 2 || striking.hands.contains(&m.hand))
@@ -2540,6 +2555,21 @@ fn apply_as(
         };
         // (and landing flat, its edges and point meet as blunt)
         let weapon = if thrown && req.variant == "blunt" { crate::throw::blunted(&weapon) } else { weapon };
+        // (fix-ups, call 2: a stomp strikes as its foot's row, the heel's
+        // segment the page sends as long as the named row)
+        let stomped = if stomp {
+            let timing = match crate::force::effective(&r, &req.weapon, &req.attack)? {
+                Some(a) => a,
+                None => return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack)),
+            };
+            Some(crate::stomp::blow(&r, req.attacker, stomp_side, &req.attack, timing, weapon.length_mm)?)
+        } else {
+            None
+        };
+        let weapon = match &stomped {
+            Some((foot, _)) => foot.clone(),
+            None => weapon,
+        };
         // (a live contact: its blow from the path's own speed, the gap
         // since its last on these bodies, no cadence)
         let judged = if let Some(g) = fall {
@@ -2555,14 +2585,15 @@ fn apply_as(
         } else {
             None
         };
-        let attack = match judged {
-            Some(units) => Attack {
+        let attack = match (judged, stomped) {
+            (_, Some((_, a))) => a,
+            (Some(units), None) => Attack {
                 base_momentum: units,
                 windup_ms: 0,
                 active_ms: 0,
                 recover_ms: 0,
             },
-            None => match crate::force::effective(&r, &req.weapon, &req.attack)? {
+            (None, None) => match crate::force::effective(&r, &req.weapon, &req.attack)? {
                 // (stats and builds: a stronger arm swings it sooner; a
                 // heavier body behind a thrust drives it later, 1b)
                 Some(a) => {
@@ -2649,7 +2680,7 @@ fn apply_as(
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
-        if own {
+        if own && !stomp {
             let hands: Vec<u8> = if !striking.hands.is_empty() {
                 striking.hands.clone()
             } else {
@@ -13420,6 +13451,126 @@ mod apply_tests {
                 gloved.s.momentum
             );
         }
+    }
+
+    // ---- fix-ups, call 2: the stomp, the foot's own blow ----
+
+    /// A blow of `weapon` (its last zone's middle) at `part` of the clone
+    /// as [`bare_blow`] places it (the head from the front), charged
+    /// `charge`; a stomp (`weapon` the bare fist, the variant `stomp`, the
+    /// right foot) when `stomp`.
+    fn blow_at(db: &Db<Arena>, part: PartIx, weapon: &str, attack: &str, charge: i32, stomp: bool) -> Request {
+        let w = weapon_row(db, weapon);
+        let z = w.zones.last().unwrap();
+        let along = f64::from(z.from_mm + z.to_mm) / 2.0;
+        let req = if part == HEAD {
+            head_blow(db, weapon, attack, charge, HeadSide::Front)
+        } else {
+            let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+            let (site, axis, travel) = if part == LEFT_LEG {
+                let mut thigh: Vec<i16> = placed
+                    .iter()
+                    .filter(|p| p.key.part == LEFT_LEG && crate::breaks::segment_of(LEFT_LEG, p.key.y) == 0)
+                    .map(|p| p.key.y)
+                    .collect();
+                thigh.sort_unstable();
+                thigh.dedup();
+                let row = thigh[thigh.len() / 2];
+                (row_centre(&placed, LEFT_LEG, Some(row)).1, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0])
+            } else {
+                (row_centre(&placed, part, None).1, [0.0, 0.0, 1.0], [0.0, -1.0, 0.0])
+            };
+            swing_at(db, &spread_pose(), part, site, weapon, along, axis, travel, attack, charge)
+        };
+        if stomp {
+            Request { variant: crate::stomp::STOMP.into(), hand: Some(bodies::RIGHT), ..req }
+        } else {
+            req
+        }
+    }
+
+    /// The player in `suit` from head to foot.
+    fn dressed(db: &Db<Arena>, suit: u8) {
+        db.write(|tx| crate::armour::set_suit(tx, PLAYER, crate::armour::whole(suit))).unwrap();
+    }
+
+    /// A stomp is the foot's blow: a body that cannot grasp with either
+    /// hand still stomps (its punch is refused).
+    #[test]
+    fn a_stomp_needs_no_hand() {
+        let db = arena();
+        unarmed(&db);
+        db.write(|tx| {
+            tx.signal.upsert((PLAYER, LEFT_HAND), false)?;
+            tx.signal.upsert((PLAYER, RIGHT_HAND), false)
+        })
+        .unwrap();
+        let punch = bare_blow(&db, UPPER_LEFT_ARM, arms::BARE, "heavy");
+        assert!(apply(&db, &punch, T0, 1000).is_err());
+        let s = apply(&db, &blow_at(&db, UPPER_LEFT_ARM, arms::BARE, "heavy", 0, true), T0, 1000).unwrap();
+        assert!(s.momentum > 0);
+    }
+
+    /// The stomping foot must work and the other leg must stand.
+    #[test]
+    fn a_stomp_needs_its_foot_and_a_leg_to_stand_on() {
+        let db = arena();
+        unarmed(&db);
+        db.write(|tx| tx.signal.upsert((PLAYER, crate::anatomy::LEFT_FOOT), false)).unwrap();
+        let right = blow_at(&db, UPPER_LEFT_ARM, arms::BARE, "heavy", 0, true);
+        assert_eq!(apply(&db, &right, T0, 1000).unwrap_err(), "body 1 has no leg to stand on");
+        let left = Request { hand: Some(bodies::LEFT), ..right };
+        assert_eq!(apply(&db, &left, T0, 1000).unwrap_err(), "body 1 has no foot to stomp with");
+    }
+
+    /// The bare stomp lands as flesh; in plate it is far harder, the same
+    /// swing (call 2).
+    #[test]
+    fn a_plate_stomp_is_far_harder_than_a_bare_one() {
+        let bare = hit(arms::BARE, 1000, &|db: &Db<Arena>| blow_at(db, UPPER_LEFT_ARM, arms::BARE, "heavy", 0, true));
+        let db = arena();
+        dressed(&db, crate::armour::HEAVY_PLATE);
+        let plate = hit_on(db, arms::BARE, 1000, &|db: &Db<Arena>| blow_at(db, UPPER_LEFT_ARM, arms::BARE, "heavy", 0, true));
+        assert!(plate.s.momentum >= 2 * bare.s.momentum, "bare {} plate {}", bare.s.momentum, plate.s.momentum);
+        let punch = hit(arms::BARE, 1000, &|db: &Db<Arena>| blow_at(db, UPPER_LEFT_ARM, arms::BARE, "heavy", 0, false));
+        assert!(bare.s.momentum > punch.s.momentum, "stomp {} punch {}", bare.s.momentum, punch.s.momentum);
+    }
+
+    /// The owner's measure (call 2: "stomps with armor should be pretty
+    /// devastating, like a charged morning star hit"): a fully charged
+    /// heavy stomp in heavy plate against a fully charged heavy
+    /// morning-star blow, at the forearm, the upper arm, the thigh and the
+    /// head, at the middle roll: its momentum within a quarter of the
+    /// star's, and it breaks or crushes about as much (the star's spikes
+    /// open holes the heel does not). `--nocapture` prints the table.
+    #[test]
+    fn a_plate_stomp_lands_about_like_a_charged_morning_star() {
+        let mut lines = Vec::new();
+        let (mut stomp_sum, mut star_sum) = (0usize, 0usize);
+        let mut fails = Vec::new();
+        for part in BARE_PARTS {
+            let star = hit("morning-star", 1000, &|db: &Db<Arena>| blow_at(db, part, "morning-star", "heavy", 1000, false));
+            let db = arena();
+            dressed(&db, crate::armour::HEAVY_PLATE);
+            let stomp = hit_on(db, arms::BARE, 1000, &|db: &Db<Arena>| blow_at(db, part, arms::BARE, "heavy", 1000, true));
+            let row = |h: &Hit| {
+                let level = h.breaks.iter().filter(|(k, _)| k.0 == CLONE).map(|(_, b)| b.level).max().unwrap_or(0);
+                (h.s.momentum, h.crushed(None, None), h.removed(None, ALL_TISSUES), level)
+            };
+            let (a, b) = (row(&star), row(&stomp));
+            lines.push(format!("part {part:2}: star {a:?}  stomp {b:?}  (momentum, crushed, removed, break)"));
+            star_sum += a.1 + a.2;
+            stomp_sum += b.1 + b.2;
+            let ratio = b.0 as f64 / a.0.max(1) as f64;
+            if !(0.75..=1.25).contains(&ratio) || b.3 + 1 < a.3 {
+                fails.push(part);
+            }
+        }
+        lines.push(format!("crushed+removed: star {star_sum} stomp {stomp_sum}"));
+        println!("{}", lines.join("\n"));
+        assert!(fails.is_empty(), "parts {fails:?}\n{}", lines.join("\n"));
+        let ratio = stomp_sum as f64 / star_sum.max(1) as f64;
+        assert!((0.5..=2.0).contains(&ratio), "{}", lines.join("\n"));
     }
 
     /// Scan of the fist's heavy base momentum: for each value, the

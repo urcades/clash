@@ -3564,7 +3564,10 @@
     // (the fists punch with a fist that grasps: the kind's with both, else
     // the one left; a crumpled body swings nothing)
     // (checked before the variant is read, which keeps overhead's snapped axes)
-    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    // (fix-ups, call 2: crouched on the ground, the fists stomp, whatever
+    // the hands grasp: Attack.variant's rule, read without the keys)
+    const stomping = !!held && gripStyle(held) === "fists" && player.ground && playerCrouch.drop > 0 && downOf(f.id).state !== Down.DOWN;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip, stomping ? "stomp" : undefined)) return null;
     // (slice 2: what its posture allows, the server's table: down, a light
     // ground blow only; rolling, crawling or rising, none)
     if (!Down.allows(downOf(f.id).state, kind === "heavy" ? "heavy" : "swing")) return null;

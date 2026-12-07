@@ -473,7 +473,8 @@ window.Bout = (() => {
     if (!swing) return false;
     return Mortal.losesSwing({
       sent, stage: Attack.phase(swing, now).stage, held: !!held, same: !!held && held.weapon === swing.weapon,
-      can: Hands.goesOn(swing.style, swing.hand, grasp, Attack.canSwing(swing.row, swing.kind, grasp, swing.hand, swing.grip)),
+      // (fix-ups, call 2: a stomp goes on whatever the hands grasp)
+      can: Attack.isStomp(swing) || Hands.goesOn(swing.style, swing.hand, grasp, Attack.canSwing(swing.row, swing.kind, grasp, swing.hand, swing.grip)),
     });
   }
   // What the server last said is held (holds gate `g`, Clone.holdsGate's),
@@ -558,7 +559,7 @@ window.Bout = (() => {
   // the swing may use in place of `f.grasp`.
   function begin(f, held, kind, variant, now, charging, aim, rig, grasp = f.grasp) {
     const { Attack, Overhead } = window;
-    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip, variant)) return null;
     const feet = aim && Number.isFinite(aim.feet) ? aim.feet : 0;
     const state = aim && Number.isFinite(aim.height) ? { over: true, hover: { centre: [0, feet + aim.height, 0] }, feet } : aim;
     return Overhead.beginSwing(held, kind, variant, now, charging, state, rig, grasp);
