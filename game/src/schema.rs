@@ -197,14 +197,11 @@ pub struct Blood {
 }
 
 /// What kind of body a fighter is (blood, slice 1; a `profiles` row; no
-/// row is the ordinary body). Creature hook: today only `undead`, the
-/// switch in the ` menu; a creature would carry here whether it has blood
-/// and its colour and amount per kilogram, what running out does, whether
-/// it feels pain and its pain per tissue, whether it gets adrenaline, and
-/// its artery layout and organs (see `blood.rs`).
+/// row is the ordinary body). Creatures, slice 2: the old `undead` switch
+/// is the kind (`creature::UNDEAD`); what a kind bleeds, feels, breathes
+/// and dies of is its row (`creature::KindRow`), read by kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct Profile {
-    pub undead: bool,
     /// Blood, slice 2: how fast its muscle wounds clot, per mille (1000
     /// ordinary; `bandage::clot`): an invisible figure, rolled for each
     /// opponent, ordinary for the player's named bodies, settable in the `
@@ -214,14 +211,20 @@ pub struct Profile {
     /// `pain.threshold` (1000 ordinary; `pain::wear_pm`): invisible, rolled
     /// for each opponent, grown through use, settable in the ` menu.
     pub grit: u16,
+    /// Creatures, slice 1a: the body's kind (`creature::HUMAN`, ...; 0 the
+    /// human) and form (`sculpt::MALE` 0, `sculpt::FEMALE` 1): its make,
+    /// read with its figures by `build::of`. No row is a male human.
+    pub kind: u8,
+    pub form: u8,
 }
 
 impl Default for Profile {
     fn default() -> Profile {
         Profile {
-            undead: false,
             clotting: 1000,
             grit: 1000,
+            kind: 0,
+            form: 0,
         }
     }
 }
@@ -846,6 +849,11 @@ pub struct Arena {
     /// The stored-format marker; see `FORMAT_VERSION`.
     pub format: Cell<u64>,
     pub materials: Table<Tissue, Material>,
+    /// Creatures, slice 1b: a kind's matter where it differs from the
+    /// human's `materials` (the orc's hide and muscle), by (kind, tissue);
+    /// seeded from `creature::ROWS` by `arms::seed`. The strike judges a
+    /// body's voxel by its kind's row first, else `materials`.
+    pub kind_materials: Table<(u8, Tissue), Material>,
     /// What items are made of, by name ([`ItemMaterial`]).
     pub item_materials: Table<String, ItemMaterial>,
     pub weapons: Table<String, Weapon>,
@@ -936,6 +944,13 @@ pub struct Arena {
     /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
     /// player, 2 the clone); kept through `R` and respawns, as tuning is.
     pub profiles: Table<BodyId, Profile>,
+    /// Creatures, slice 2 (design 3.6): (body, Brain or Heart) -> what a
+    /// spawned body owes of that organ to stay alive, `−alive_pm × its
+    /// spawn count` for a vital slot of its kind, 0 for one that is not
+    /// (an undead's heart): summed with what it keeps by `organ_ok`.
+    /// Written with its spawn counts (`bodies::fill_body`,
+    /// `growth::reform`, `creature::set_kind`), removed with the body.
+    pub vitals: Table<(BodyId, Tissue), i64>,
     /// Blood, slice 2: a body wrapping a wound -> since when (server
     /// `now_ms`; `bandage::start`); gone when it finishes, stops, strikes or
     /// is struck.
@@ -1105,8 +1120,9 @@ const BRAIN_SOUND_PM: i64 = 270;
 ///
 /// Blood, slice 1: 500, so a body dies at once only when more than half
 /// its heart is gone; a smaller wound to the heart is the fastest clock
-/// (`blood`: the heart's drain). One limit for every body, the undead
-/// included (a view cannot read a body's profile).
+/// (`blood`: the heart's drain). Creatures, slice 2: one limit for every
+/// body whose heart is vital; the view does not read a body's kind, the
+/// spawn writes what it owes (`vitals`: 0 for an undead's heart).
 const HEART_ALIVE_PM: i64 = 500;
 
 /// A brain voxel a stopped blade or point crushed: crushed with mark 0
@@ -1117,8 +1133,8 @@ fn blade_crushed_brain(v: &VoxelRow) -> bool {
 }
 
 /// What share of an organ a body must keep, intact or crushed, to live,
-/// per mille.
-fn alive_pm(t: Tissue) -> i64 {
+/// per mille (when that organ is vital to its kind: `creature::vitals_of`).
+pub fn alive_pm(t: Tissue) -> i64 {
     match t {
         Tissue::Brain => BRAIN_ALIVE_PM,
         _ => HEART_ALIVE_PM,
@@ -1200,13 +1216,15 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| *n);
     b.organs.define(&organ_spawned.concat(&organ_left).sum());
 
-    // organ_ok: Σ(1000·kept − alive_pm·baseline) ≥ 0 per (body, organ),
-    // as bone_ok.
+    // organ_ok: Σ(vitals + 1000·kept) ≥ 0 per (body, organ), as bone_ok;
+    // (creatures, slice 2) what it owes is its `vitals` row, written at
+    // spawn by its kind: −alive_pm·baseline for a vital organ (exactly the
+    // sum this view made from `baseline` before), 0 for one that is not
     let organ_owed = b
-        .baseline
-        .filter(|k, _| is_organ(k.2))
-        .key_by_with(|k, _| (k.0, k.2))
-        .map_with(|k, n| -alive_pm(k.1) * i64::from(*n));
+        .vitals
+        .filter(|k, _| is_organ(k.1) && !is_loose(k.0))
+        .key_by_with(|k, _| *k)
+        .map(|n| *n);
     // what is still there of each, intact or crushed: taking it away
     // kills; brain crushed by a stopped blade or point (mark 0) counts as
     // taken away, brain crushed by a blunt blow (a dent code) as still
@@ -1330,7 +1348,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 22;
+pub const SCHEMA_VERSION: u64 = 25;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1393,8 +1411,12 @@ pub const SCHEMA_VERSION: u64 = 22;
 /// field's walls only. 73: the readout and bodies, slice 4 (the logs and
 /// the report): the `harms` table, the death row's `how`. 74: the readout
 /// and bodies, slice 5 (the TAB paper doll): the `straps` and `shed`
-/// tables (armour taken off and put on, loose armour pieces).
-pub const FORMAT_VERSION: u64 = 74;
+/// tables (armour taken off and put on, loose armour pieces). 75:
+/// creatures, slice 1a: the profile's `kind` and `form`. 76: creatures,
+/// slice 1b: the `kind_materials` table (the orc's hide and muscle). 77:
+/// creatures, slice 2 (the undead): the `vitals` table; the profile's
+/// `undead` switch gone into its kind.
+pub const FORMAT_VERSION: u64 = 77;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

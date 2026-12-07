@@ -242,7 +242,7 @@ pub fn float_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// `body` cannot breathe from `now_ms`, by the water: unless it could not
 /// already (its `breaths` row stays as it is) or is undead.
 pub fn drown(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
-    if tx.breaths.get(&body)?.is_some() || tx.profiles.get(&body)?.unwrap_or_default().undead {
+    if tx.breaths.get(&body)?.is_some() || !crate::creature::row_in(tx, body)?.breathes {
         return Ok(());
     }
     crate::organs::start(tx, body, now_ms)?;
@@ -473,6 +473,19 @@ mod tests {
         assert!(plate > 1000, "{plate}");
         let f = db.read(float_frame).unwrap();
         assert!(f.starts_with("float\n") && f.contains(&format!("{PLAYER} ")) && f.contains(&format!("{CLONE} {plate}\n")), "{f}");
+    }
+
+    /// Creatures, slice 4 (design 8.6): an automaton sinks, bare or plated
+    /// (its frame and works are dense; it does not breathe, so it does not
+    /// drown).
+    #[test]
+    fn an_automaton_sinks() {
+        let db = arena();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        let plated = db.read(|r| density(r, CLONE)).unwrap().unwrap();
+        println!("an automaton in its works plate: {plated} kg/m³");
+        assert!(plated > 1500, "{plated}");
+        assert!(!crate::creature::row(crate::creature::AUTOMATON).breathes);
     }
 
     #[test]

@@ -502,13 +502,21 @@ window.Feet = (() => {
     return best;
   }
 
+  // (creatures 5, design 10.2) Whether a body of its kind fears (the
+  // view's `self.kind`, Creature.mind's; not told: a man, who does). A
+  // kind that does not (the undead, the skeleton, the automaton) is never
+  // careful for being hurt and never helpless: disarmed with nothing to
+  // take, or with no hand that grasps, it comes on regardless; off its
+  // feet it is the plain mind's (a crawl to the player, the ground blow).
+  const fears = (me) => !(me && me.kind && me.kind.fears === false);
   function decide(f, m, view, knobs, now, rng) {
     const plain = window.Mind.decide(m, view, knobs, now, rng);
     if (!told(knobs)) return plain;
     const me = view && view.self, you = view && view.other;
+    if (!fears(me)) knobs = { ...knobs, fear: 0 };
     // (stage 3E-3: off its feet, awake and helpless by slice 2's rule, a
     // foe awake: it cowers or pleads where it is)
-    if (view && view.fighting && me && you && me.alive && me.awake && you.alive && you.awake && (me.posture || 0) !== 0) {
+    if (fears(me) && view && view.fighting && me && you && me.alive && me.awake && you.alive && you.awake && (me.posture || 0) !== 0) {
       const g = !!(me.grasp && (me.grasp.left || me.grasp.right));
       if (!g || (!me.armed && arsenal(view, me).length === 0 && hurt(me.body).hurt >= HELPLESS_HURT)) {
         f.phase = "hold";
@@ -540,7 +548,8 @@ window.Feet = (() => {
     const body = hurt(me.body), c = care(body.hurt, knobs);
     const strikeAt = strike(me.reach, me.radius + you.radius);
     // helpless: no hand grasps, or disarmed with nothing to take and too hurt
-    if (!grasps || (!me.armed && kit.length === 0 && body.hurt >= HELPLESS_HURT)) {
+    // (creatures 5: never, for a kind that does not fear)
+    if (fears(me) && (!grasps || (!me.armed && kit.length === 0 && body.hurt >= HELPLESS_HURT))) {
       f.phase = "hold";
       f.until = null;
       return helpless(f, plain, view, knobs, now, rng);
@@ -719,5 +728,5 @@ window.Feet = (() => {
     return { ...plain, goal: keep(b.goal), face: b.face, attack, crouch: plain.crouch, pace: null, intent: "in", mode: "fight", say: b.say, weak: 0 };
   }
 
-  return { create, decide, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, fears, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

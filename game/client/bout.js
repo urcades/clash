@@ -790,6 +790,10 @@ window.Bout = (() => {
         ...(swing ? { strikeEnd: Attack.activeEnd(swing) } : {}),
         wind: Number.isFinite(me.wind) ? me.wind : 1000, capacity: Number.isFinite(me.capacity) ? me.capacity : 1000,
         body: me.body || null,
+        // (creatures 5: its kind's flags, Creature.mind's, when told: the
+        // layers that read them (Feet, Mend, Dress, Hazard) take a body
+        // not told as a man)
+        kind: me.kind || null,
         // (stage 3E-2: what its blade trials swing, told the holds and rig)
         blade: held && me.holds && me.arms && rig ? { row: held.row, style: Attack.style(held.row, held.grip), grip: held.grip || 1, hand: held.hand === "left" ? "left" : "right", rig } : null,
       },

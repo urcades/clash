@@ -930,7 +930,9 @@ fn wearing(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Wearing> {
 /// fat, then muscle (spread over the part by a hash of the cell), in `tx`.
 /// Returns how many.
 pub fn char_part(tx: &mut ArenaWrite<'_>, body: BodyId, part: PartIx, n: i64) -> fold3::Result<i64> {
-    if n <= 0 {
+    // (creatures, slice 4: a kind that does not char, the automaton: no
+    // skin under its plate, its works do not burn; its oil does)
+    if n <= 0 || !crate::creature::row_in(tx, body)?.chars {
         return Ok(0);
     }
     let at = |c: i16| VoxelKey { body, part, x: c, y: c, z: c };
@@ -1040,6 +1042,13 @@ pub fn smoke_at(r: &ArenaRead<'_>, p: [i32; 3]) -> fold3::Result<i64> {
         Some(i) => r.smoke.get(&(i as u32))?.map_or(0, i64::from),
         None => 0,
     })
+}
+
+/// Whether `body` has a wound that drains now (creatures, slice 4: an
+/// automaton's open leak).
+fn leaking(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
+    let wounds = crate::wounds::of(r, body)?;
+    Ok(wounds.values().any(|w| crate::bandage::open_drain(w) > 0))
 }
 
 /// A body's fire put out by water at `now_ms` (and soaked), what it holds
@@ -1160,6 +1169,12 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
             if row.oiled_ms > 0 && row.aflame != 0 && since >= k.oil_ms {
                 row.oiled_ms = 0;
             }
+            // (creatures, slice 4: an oily kind with a wound that drains,
+            // the automaton leaking, is oiled while it leaks: it catches
+            // from any flame, and aflame it burns its own oil, `blood::settle`)
+            if crate::creature::row_in(tx, body)?.oily && leaking(&tx.read(), body)? {
+                row.oiled_ms = now_ms.max(1);
+            }
             let oiled = row.oiled_ms > 0;
             let soaked = row.soaked_ms > 0 && i64::try_from(now_ms.saturating_sub(row.soaked_ms)).unwrap_or(i64::MAX) < k.soak_ms;
             // (catches: cloth or oil where the flames touch it)
@@ -1210,7 +1225,7 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
         // (choking: the head in thick smoke or aflame, no wind left)
         let head_fire = row.aflame & (1 << anatomy::HEAD) != 0;
         if flags & CHOKING != 0 && (smoke >= k.thick_pm || head_fire) {
-            if tx.read().breaths.get(&body)?.is_none() && !tx.read().profiles.get(&body)?.unwrap_or_default().undead {
+            if tx.read().breaths.get(&body)?.is_none() && crate::creature::row_of(&tx.read(), body)?.breathes {
                 crate::organs::start(tx, body, now_ms)?;
                 tx.choking.upsert(body, now_ms)?;
                 // (bodies, slice 4) smoke stopped its breath

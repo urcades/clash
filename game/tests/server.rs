@@ -217,6 +217,9 @@ fn initial(c: &mut Client) -> State {
     assert!(eyes.starts_with("eyes\n"), "{eyes:?}");
     let death = c.text();
     assert!(death.starts_with("death\n"), "{death:?}");
+    // (creatures, slice 1a: each body's kind and form, then the blood)
+    let kind = c.text();
+    assert!(kind.starts_with("kind\n"), "{kind:?}");
     let blood = c.text();
     assert!(blood.starts_with("blood\n"), "{blood:?}");
     // (blood, slice 3: then each body's pain)
@@ -1149,7 +1152,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 409);
+    assert_eq!(s.tuning.len() - 1, 427);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -3044,6 +3047,9 @@ fn a_strike_naming_a_travelling_weapon_is_accepted_over_the_socket() {
 #[test]
 fn a_spawn_brings_a_new_clone_after_a_kill() {
     let db = spawned();
+    // (creatures, slice 1a: the new clone pinned a man, as before the mix;
+    // a woman's fills are new and slower to build in a debug test)
+    duel::tuning::set(&db, "spawn.pin", 1000).unwrap();
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);

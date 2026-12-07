@@ -111,7 +111,7 @@ pub fn level_at(row: &Pain, now_ms: u64, k: &Knobs) -> i64 {
 /// `body`'s pain now, with the ache its open wounds keep (µl/s × `ache`
 /// per million), as `r` holds it; 0 for the undead.
 pub fn pain_of(r: &ArenaRead<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3::Result<i64> {
-    if r.profiles.get(&body)?.unwrap_or_default().undead {
+    if !crate::creature::row_of(r, body)?.feels {
         return Ok(0);
     }
     let level = r.pains.get(&body)?.map_or(0, |p| level_at(&p, now_ms, k));
@@ -146,6 +146,17 @@ pub fn surging(row: &Pain, now_ms: u64) -> bool {
 /// `push_pm`. Exactly 1000 for a body in no pain (and for the undead), so
 /// a strike by or on it is resolved as it always was.
 pub fn fit_pm(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
+    // (creatures, slice 4: a kind that slows as its fluid runs low, the
+    // automaton, pushes at its share of what is left below its line)
+    let slow = crate::creature::slowed_pm(r, body)?;
+    if slow < 1000 {
+        return Ok(slow * fit_pm_of_pain(r, body, now_ms)? / 1000);
+    }
+    fit_pm_of_pain(r, body, now_ms)
+}
+
+/// [`fit_pm`] by pain alone.
+fn fit_pm_of_pain(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
     let row = r.pains.get(&body)?;
     if row.is_none() && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
         return Ok(1000);
@@ -183,7 +194,7 @@ pub struct Blow {
 /// undead feel none of it; a dead body is left alone.
 pub fn take(tx: &mut ArenaWrite<'_>, body: BodyId, blow: Blow, now_ms: u64, k: &Knobs) -> fold3::Result<()> {
     let profile = tx.profiles.get(&body)?.unwrap_or_default();
-    if profile.undead || tx.deaths.get(&body)?.is_some() || (blow.pain <= 0 && !blow.serious) {
+    if !crate::creature::row(profile.kind).feels || tx.deaths.get(&body)?.is_some() || (blow.pain <= 0 && !blow.serious) {
         return Ok(());
     }
     let mut row = tx.pains.get(&body)?.unwrap_or_default();

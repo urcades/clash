@@ -201,7 +201,9 @@ ${CUBE_EDGE}void main() {
   float len = length(m);
   vec3 n = len > 1e-4 ? m / len : face;
   float diffuse = 0.5 + 0.5 * dot(n, light);
-  float shade = (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
+  // (creatures, slice 3) an ao of 0 (Voxels.GLOW, below its floor) is a
+  // glow: drawn at its own colour, unlit
+  float shade = vAo < 0.05 ? 1.0 : (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
   vec3 c = min(vColor * shade, vec3(1.0));
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
@@ -298,9 +300,10 @@ out vec3 vWorld;
 out vec3 vCorner;
 void main() {
   vCorner = aCorner;
-  const vec3 reds[4] = vec3[4](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015));
+  // (creatures, slice 4: shade 4 is oil, near black)
+  const vec3 reds[5] = vec3[5](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
-  vColor = reds[int(clamp(aShade, 0.0, 3.0))] * face;
+  vColor = reds[int(clamp(aShade, 0.0, 4.0))] * face;
   vWorld = aPos + aCorner * uSize;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
@@ -468,12 +471,13 @@ void main() {
   }
   vec3 light = normalize(vec3(0.3, 0.8, 0.52));
   float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
-  int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 2);
+  int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 3);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
-  vec3 bloods[3] = vec3[3](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05));
+  // (creatures, slice 4: look 3 is oil, near black, with a sheen; it never dries)
+  vec3 bloods[4] = vec3[4](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05), vec3(0.08, 0.07, 0.065));
   c = mix(c, bloods[look], mixes[level]);
-  if (level > 0 && look == 0) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
+  if (level > 0 && (look == 0 || look == 3)) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
   outColor = vec4(sensed(min(c * shade, vec3(1.0)), vPos, edge), 1.0);

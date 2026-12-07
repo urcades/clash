@@ -35,8 +35,13 @@ pub const CLOTH: u8 = 1;
 pub const MAIL: u8 = 2;
 pub const LIGHT_PLATE: u8 = 3;
 pub const HEAVY_PLATE: u8 = 4;
+/// (Creatures, slice 4, design 8.4) the automaton's own plates: light
+/// plate's one-layer shell, of iron, dark with brass rims, made from its
+/// own fills and bolted on. Never on a stand of a body of another kind,
+/// never in a clone's roll.
+pub const WORKS: u8 = 5;
 /// The suits' names, by index (an armour item's weapon name; the wire's).
-pub const SUITS: [&str; 5] = ["none", "cloth", "mail", "light-plate", "heavy-plate"];
+pub const SUITS: [&str; 6] = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
 
 /// The sixteen pieces, by index.
 pub const HELMET: u8 = 0;
@@ -69,6 +74,8 @@ pub enum Stuff {
     Plate,
     Mail,
     Cloth,
+    /// (creatures, slice 4) the works plate's iron
+    Iron,
 }
 
 impl Stuff {
@@ -78,6 +85,19 @@ impl Stuff {
             Stuff::Plate => "steel",
             Stuff::Mail => "mail",
             Stuff::Cloth => "cloth",
+            Stuff::Iron => "iron",
+        }
+    }
+    /// Whether it is a shell outside the skin (plate, steel or iron).
+    pub fn plate(self) -> bool {
+        matches!(self, Stuff::Plate | Stuff::Iron)
+    }
+    /// The colour of its shaped details (ridge, brow, cops): brighter
+    /// steel; brass on the works plate.
+    fn hi(self) -> [u8; 3] {
+        match self {
+            Stuff::Iron => [196, 156, 82],
+            _ => HI,
         }
     }
     /// (base, seam, rim, alternate) colours, as the mock-up's.
@@ -86,6 +106,10 @@ impl Stuff {
             Stuff::Plate => ([190, 196, 206], [62, 64, 72], [176, 141, 72], None),
             Stuff::Mail => ([138, 142, 150], [58, 44, 34], [96, 72, 50], Some([112, 116, 124])),
             Stuff::Cloth => ([204, 194, 168], [120, 108, 86], [150, 58, 46], Some([184, 174, 148])),
+            // (creatures 6: one smooth pale metal, its seams and edges a
+            // dark groove; design 8.2's dark iron with brass rims read as
+            // a man in armour)
+            Stuff::Iron => ([150, 154, 162], [52, 54, 62], [52, 54, 62], None),
         }
     }
 }
@@ -103,6 +127,7 @@ pub fn spec(suit: u8, piece: u8) -> Option<(Stuff, u8)> {
     let leg = (THIGH_LEFT..=SHIN_RIGHT).contains(&piece);
     match suit {
         LIGHT_PLATE => Some((Stuff::Plate, 1)),
+        WORKS => Some((Stuff::Iron, 1)),
         HEAVY_PLATE => Some((Stuff::Plate, 2)),
         MAIL if arm_or_body => Some((Stuff::Mail, 0)),
         MAIL | CLOTH if leg => Some((Stuff::Cloth, 0)),
@@ -242,6 +267,19 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let knee2 = [knee_span[0].0 + knee_span[0].1, knee_span[1].0 + knee_span[1].1];
     let piece_at = |p: PartIx, c: [i32; 3]| piece_of(p, c[1] as i16, knee2);
     let closed = suit[HELMET as usize] == HEAVY_PLATE;
+    // (creatures 6: the works plate is the doll's own shell: its helmet
+    // covers the face but its lenses, it leaves the ball joints bare, and
+    // it has no gaps or raised details of a man's plate)
+    let shell_face = suit[HELMET as usize] == WORKS;
+    let mut eyes: HashSet<W> = HashSet::new();
+    for (p, fill) in fills.iter().enumerate() {
+        for &((x, y, z), t) in fill {
+            if matches!(t, crate::schema::Tissue::EyeLeft | crate::schema::Tissue::EyeRight) {
+                eyes.insert(world(p as PartIx, [i32::from(x), i32::from(y), i32::from(z)]));
+            }
+        }
+    }
+    let ball = |p: PartIx, c: [i32; 3]| crate::voxels::doll_ball_at(p, c);
     // the head's box (part-local)
     let (hx0, hx1) = span(anatomy::HEAD, 0);
     let (hy0, hy1) = span(anatomy::HEAD, 1);
@@ -250,6 +288,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let (hx, hz) = (f64::from(hx0 + hx1) / 2.0, f64::from(hz0 + hz1) / 2.0);
     let face = |p: PartIx, c: [i32; 3]| {
         !closed
+            && !shell_face
             && p == anatomy::HEAD
             && f64::from(c[2]) > hz
             && f64::from(c[1]) >= f64::from(hy0) + 0.12 * hh
@@ -312,10 +351,18 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         };
         from.sort_by_key(|f| rank(f.0));
         for (p, c, piece, stuff, src) in from {
+            if stuff == Stuff::Iron && eyes.contains(&src) {
+                continue;
+            }
             for n in N {
                 let at = add(c, n);
                 let w = world(p, at);
                 if body.contains_key(&w) || cover.contains_key(&w) || face(p, at) {
+                    continue;
+                }
+                // (a ball stands bare: no plate over it, and from it only
+                // into the doll's own skin beside it, where the plate meets it)
+                if stuff == Stuff::Iron && (ball(p, at) || (ball(p, c) && !crate::voxels::doll_inside(p, at))) {
                     continue;
                 }
                 if p == anatomy::HEAD && face(anatomy::HEAD, c) {
@@ -326,7 +373,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             }
         }
     }
-    let plate = |c: &Cover| c.stuff == Stuff::Plate;
+    let plate = |c: &Cover| c.stuff.plate();
     let o = |p: PartIx| og[p as usize];
     // the plate gaps: the armpits, the inner elbows (front), the backs of the knees
     let mid = |p: PartIx, axis: usize| -> f64 {
@@ -337,7 +384,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let mut gap: Vec<W> = Vec::new();
     for w in &order_in {
         let Some(c) = cover.get(w) else { continue };
-        if !plate(c) {
+        if !plate(c) || c.stuff == Stuff::Iron {
             continue;
         }
         let [x, y, z] = *w;
@@ -380,6 +427,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     for w in &order_in {
         if let Some(c) = cover.get(w)
             && plate(c)
+            && c.stuff != Stuff::Iron
             && c.piece == CUIRASS
         {
             let e = front.entry((w[0], w[1])).or_insert(w[2]);
@@ -408,7 +456,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let brow = o(anatomy::HEAD)[1] + (f64::from(hy0) + 0.68 * hh).round() as i32 + 1;
     for w in order_in.clone() {
         let Some(c) = cover.get(&w) else { continue };
-        if !plate(c) || c.piece != HELMET || w[1] != brow {
+        if !plate(c) || c.stuff == Stuff::Iron || c.piece != HELMET || w[1] != brow {
             continue;
         }
         for n in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] {
@@ -423,7 +471,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     for p in [anatomy::LEFT_LEG, anatomy::RIGHT_LEG] {
         let pts: Vec<W> = order_in
             .iter()
-            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.part == p) && (f64::from(w[1]) - knee_w(p)).abs() <= 1.0)
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.stuff != Stuff::Iron && c.part == p) && (f64::from(w[1]) - knee_w(p)).abs() <= 1.0)
             .copied()
             .collect();
         if let Some(zf) = pts.iter().map(|w| w[2]).max() {
@@ -443,7 +491,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         let e = o(fore);
         let pts: Vec<W> = order_in
             .iter()
-            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && (c.part == up || c.part == fore)) && (w[1] - e[1]).abs() <= 1)
+            .filter(|w| cover.get(*w).is_some_and(|c| plate(c) && c.stuff != Stuff::Iron && (c.part == up || c.part == fore)) && (w[1] - e[1]).abs() <= 1)
             .copied()
             .collect();
         if let Some(zb) = pts.iter().map(|w| w[2]).min() {
@@ -478,6 +526,10 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             if !surface(world(np, nc)) {
                 continue;
             }
+            // (creatures 6: the works plate's edge at a ball joint is a seam)
+            if c.stuff == Stuff::Iron && ball(np, nc) {
+                seam = true;
+            }
             match piece_of_body(&nb) {
                 None => rim = true,
                 Some(_) if gap_src.contains(&nb) => rim = true,
@@ -495,7 +547,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             _ => base,
         };
         if c.hi {
-            rgb = HI;
+            rgb = c.stuff.hi();
         }
         if rim {
             rgb = rim_rgb;
@@ -517,7 +569,8 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         let at = local(p, w);
         let piece = piece_at(p, at);
         if let Some(e) = out.get_mut(&piece) {
-            e.1.push(cell(p, at, HI));
+            let hi = e.0.hi();
+            e.1.push(cell(p, at, hi));
         }
     }
     let mut pieces: Vec<(u8, Stuff, Vec<Cell>)> = out.into_iter().map(|(p, (s, v))| (p, s, v)).filter(|(_, _, v)| !v.is_empty()).collect();
@@ -621,7 +674,7 @@ pub fn kind_of(piece: u8) -> &'static [u8] {
 /// [`whole`]), made once per shape and suit.
 fn whole_built(build: &crate::build::Build, suit: u8) -> std::sync::Arc<Vec<(u8, Stuff, Vec<Cell>)>> {
     use std::sync::{Arc, Mutex, OnceLock};
-    type Made = HashMap<([i32; 3], u8), Arc<Vec<(u8, Stuff, Vec<Cell>)>>>;
+    type Made = HashMap<([i32; 5], u8), Arc<Vec<(u8, Stuff, Vec<Cell>)>>>;
     static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
     let key = (build.shape_key(), suit);
     let made = MADE.get_or_init(Default::default);
@@ -695,10 +748,15 @@ fn stand_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8,
 /// piece).
 pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u8, u8), ItemId>> {
     undress(tx, body)?;
+    // (creatures, slice 4: a kind with a suit of its own, the automaton's
+    // works plate, has it hung too, to be worn at once; no other body's
+    // stand holds it)
+    let own = crate::creature::row_in(tx, body)?.suit;
     let mut hung = HashMap::new();
     for (id, suit, piece) in stand_of(tx, body)? {
         let worn = tx.read().item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_some();
-        if worn || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
+        let foreign = suit == WORKS && own != Some(WORKS);
+        if worn || foreign || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
             tx.items.remove(&id)?;
             crate::items::forget(tx, id)?;
         } else {
@@ -706,7 +764,7 @@ pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u
         }
     }
     let mut next = STAND_FIRST;
-    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE].into_iter().chain(own) {
         for piece in 0..PIECES as u8 {
             if spec(suit, piece).is_none() || hung.contains_key(&(suit, piece)) {
                 continue;
@@ -810,6 +868,11 @@ pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8,
     }
     db.write(|tx| {
         let r = tx.read();
+        // (creatures, slice 4: an automaton's plates are bolted on, and
+        // its own are on no stand)
+        if suit == WORKS || crate::creature::row_of(&r, body)?.bolted {
+            return refuse("Its plates are bolted on.".to_string());
+        }
         let (_, alive) = crate::caps::read(&r, body)?;
         if alive & (1 << crate::caps::ALIVE) == 0 {
             return refuse(format!("body {body} is dead"));
@@ -945,6 +1008,10 @@ pub fn choose(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: 
     if usize::from(suit) >= SUITS.len() {
         return Err(format!("there is no suit {suit}"));
     }
+    // (creatures, slice 4: the works plate is an automaton's own, bolted on)
+    if suit == WORKS {
+        return Err("Its plates are bolted on.".into());
+    }
     db.write(|tx| set_suit(tx, body, whole(suit))).map_err(|e| e.to_string())
 }
 
@@ -1037,7 +1104,7 @@ mod tests {
         let db = arena();
         choose(&db, PLAYER, HEAVY_PLATE).unwrap();
         let default = wearing(&db, PLAYER);
-        crate::build::choose(&db, "herculean").unwrap();
+        crate::build::choose(&db, "herculean", 0).unwrap();
         let big = wearing(&db, PLAYER);
         assert_eq!(big.len(), default.len());
         let n = |w: &[(u8, String, usize)]| w.iter().map(|x| x.2).sum::<usize>();

@@ -905,6 +905,10 @@
   // How deep into woozy body `id` is (0 fine or undead), and its pallor
   // in steps of PALE_STEP (a step reshades the body).
   const woozyOf = (id) => { const b = bloodOf.get(id); return b && !Pain.surging(painState, id, performance.now()) ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
+  // (creatures, slice 4) how slowed body `id` moves: its woozy depth, or
+  // (an automaton) how far below its oil's slowing line it is, the deeper
+  // (Creature.slowOf); used only for its pace, never its view or its wind
+  const paceOf = (id) => Math.max(woozyOf(id), Creature.slowOf(kindOf(id), tuningValues, (bloodOf.get(id) || {}).pm));
   const PALE_STEP = 0.04;
   const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
   // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
@@ -918,6 +922,28 @@
   // its weight, speed and muscle its feet (Move.burden), and its swings'
   // timing follows its push (Weapons.setSwing, the server's swing_pm).
   let bodyFigures = new Map();
+  // (creatures 1a) each body's kind and form as the server's kind frame
+  // last said (Map body → { kind, form }); none: a male human. The seen
+  // log and the report say "she" and "her" of a woman.
+  let bodyKinds = new Map();
+  const formOf = (id) => (bodyKinds.get(id) || { form: 0 }).form;
+  // (creatures 1b) each body's kind (Creature's: 0 a human, 1 an orc), its
+  // row, and the look a body of it is drawn with: its palette and scar over
+  // `look` (Voxels.exposed's); a human's `look` as it is
+  const kindOf = (id) => (bodyKinds.get(id) || { kind: 0 }).kind;
+  // (creatures, slice 2) body `id`'s wounds' share of a man's drops, or
+  // null for one that bleeds as a man does (Blood.emit)
+  const oozeOf = (id) => Creature.oozeOf(kindOf(id), tuningValues, (bloodOf.get(id) || {}).pm);
+  function kindLook(id, look) {
+    const kind = kindOf(id), palette = Creature.palette(kind, Voxels.COLORS);
+    // (slice 2: and whether the skin by its cuts reddens)
+    // (slice 3: and the slots it draws glowing, the skeleton's core and eyes)
+    // (creatures 6: and whether its shell is flush, shaded on its body)
+    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore, glow: Creature.glow(kind), flush: !!Creature.row(kind).flush } : look;
+  }
+  // (creatures 1b) whether this clone's life has been named in the seen log
+  // ("You face an orc."): once, when first seen; again after it dies
+  let cloneNamed = false;
   // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
   // debugging"; stats stay invisible in the eventual game): the player's
   // figures and weight as numbers along the lower centre edge. Remove with
@@ -928,7 +954,9 @@
   document.body.appendChild(statsReadout);
   const showStats = () => {
     const f = bodyFigures.get(PLAYER) || {};
-    const n = (v) => (Number(v) > 0 ? Number(v) : 1000);
+    // (creatures 5: a figure of 0 is told as 0, a skeleton's or an
+    // automaton's fat; only a figure not told is the default's 1000)
+    const n = (v) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : 1000);
     const kg = ((Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G) / 1000).toFixed(1);
     statsReadout.textContent = `frame ${n(f.frame)}  muscle ${n(f.muscle)}  fat ${n(f.fat)}  endurance ${n(f.endurance)}  speed ${n(f.speed)}  ${kg} kg`;
   };
@@ -970,9 +998,10 @@
     sensesPrime = true;
   }
   function pickBody(i) {
-    const b = chooser.bodies[i];
+    const b = Chooser.byIndex(chooser, i);
     if (!b) return;
-    if (!(net && net.send(`choose ${b.name}`))) { Panel.error(panel, "not connected: no body was chosen"); return; }
+    // (creatures 1a: `choose <name> female` for a woman)
+    if (!(net && net.send(Chooser.chooseLine(b)))) { Panel.error(panel, "not connected: no body was chosen"); return; }
     // (items as matter, slice 3a-1: then its suit)
     chooser.step = "suit";
     Chooser.draw(chooser);
@@ -2398,6 +2427,7 @@
     return {
       wounds: woundList().filter((w) => w.body === CLONE), rolls: (belts.get(CLONE) || []).length, hands,
       woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked || !Down.allows(downOf(CLONE).state, "wrap"), // (slice 2: limp, rolling, crawling or rising, no wrap)
+      bandages: Creature.mind(kindOf(CLONE)).bandages, // (creatures 5: a kind that takes none never wraps)
     };
   }
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
@@ -2728,6 +2758,19 @@
       }
       for (const id of [PLAYER, CLONE]) setLungsOf(id);
     },
+    kind(msg) {
+      // (creatures 1b: a body whose kind changed is drawn anew in its colours)
+      const was = bodyKinds;
+      bodyKinds = msg.kinds;
+      for (const [id, set] of sets) if (((was.get(id) || {}).kind | 0) !== kindOf(id)) set.dirty = true;
+      // (slice 2: a kind that does not tire, the undead, spends no wind;
+      // the ` menu's kind pin follows the frame)
+      for (const id of [PLAYER, CLONE]) {
+        const w = windOf(id), tireless = !Creature.row(kindOf(id)).tires;
+        if (w && !!w.tireless !== tireless) { Wind.setTireless(w, tireless); setLungsOf(id); }
+      }
+      Panel.updateKinds(panel, bodyKinds);
+    },
     blood(msg) {
       // (blood, slice 1) each body's blood left: its pallor, its wind store
       // and its woozy pace follow; the ` menu's undead switches too
@@ -2837,7 +2880,9 @@
     // (bodies, slice 4) the after-fight report: shown now, and kept as the
     // last fight's
     report(msg) {
-      lastFight = Readout.report(msg);
+      // (creatures 1a: a woman's column named so)
+      // (creatures 1b: an orc's column named so, its skin a hide)
+      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) }, { 1: Creature.row(kindOf(PLAYER)), 2: Creature.row(kindOf(CLONE)) });
       reportShown = { report: lastFight, at: performance.now() };
     },
     eyes(msg) {
@@ -4141,11 +4186,15 @@
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
     Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
-    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
+    // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
+    // and its drops land dark: Creature.oozeOf, Paint's tacky look)
+    // (slice 4: an automaton's drops are oil, near black, and land in
+    // Paint's oil look, never drying)
+    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf, (id) => Creature.row(kindOf(id)).oil);
     for (const l of Blood.takeLandings(blood)) {
       // (slice 3) a drop into water reddens it; the rest paint
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
-      Paint.land(paint, l);
+      Paint.land(paint, l, l.from === undefined ? 0 : Creature.row(kindOf(l.from)).oil ? 3 : Creature.row(kindOf(l.from)).dark ? 1 : 0);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
     }
     const running = new Map();
@@ -4648,7 +4697,7 @@
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
     // (its weapon hand's item, read by Bout.view from what it holds: 3D-1)
-    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity, body: cloneBody() };
+    const me = { pos: st.pos, yaw: st.yaw, posture: st.posture, caps: cloneCaps, holds: holds || new Map(), arms, radius: Move.BODY_RADIUS, wind: cloneWind.wind, capacity: cloneWind.capacity, body: cloneBody(), kind: Creature.mind(kindOf(CLONE)) }; // (creatures 5: its kind's flags, for its mind's layers)
     const you = {
       pos: player.p, posture: standing ? Clone.STANDING : playerPose.posture.to, caps: playerRec.caps ? playerRec.caps.caps : null,
       id: PLAYER, yaw: bodyYaw(), // (what it holds measures its reach; where it faces: the feet's)
@@ -4714,6 +4763,7 @@
       heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
       swinging: !!fc.swing, fighting, mode: decision.mode, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
       maxDrop: cloneMaxDrop(decision, nk),
+      kind: Creature.mind(kindOf(CLONE)), // (creatures 5: how its kind saves itself, if at all)
       // (bodies, slice 5: the armour it would take off to float, the
       // heaviest kind first; none while it floats)
       shed: floats ? null : Doll.heaviest((armourBy.get(CLONE) || []).filter((a) => !cloneShedDone.has(a.piece)), (id) => (itemCells.get(id) || {}).cells),
@@ -5424,6 +5474,35 @@
       bodies.push({ id: m.draw, bones: Stand.matrix(m, standAt[i]), rest: swordRest, hide: NO_HIDE });
     });
   }
+  // (creatures, slice 4) This frame of the player's pry: E held looking at
+  // a plate of an automaton within reach (Pry.target) pries it off, started,
+  // finished or stopped as Pry.frame says (an attack, a block or a lock
+  // stops it). Whether E was the pry's this frame.
+  const pryState = Pry.create();
+  function pryFrame(rackTarget) {
+    const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    const ok = !fp.locked && hands > 0 && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    const worn = (armourBy.get(CLONE) || []).map((a) => a.piece);
+    const cp = Math.cos(input.pitch);
+    const dir = Input.over(input) ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    // (standing, down or seized: a seized one's plates come off too)
+    const aim = ok && kindOf(CLONE) === Creature.AUTOMATON
+      ? Pry.target({ eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, feet: cloneState.pos, yaw: cloneState.yaw, worn })
+      : null;
+    const live = aim && !(rackTarget && rackTarget.d <= aim.d) ? aim : null;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    const now = performance.now();
+    if (live) {
+      swapTarget = null;
+      putOffer = null;
+      swapOffer = { text: `hold E: pry off its ${Doll.pieceWord(live.piece, 0)}`, take: true };
+    }
+    // (the server's time: no blade is assumed; it refuses a done too soon)
+    const need = Pry.ms(tuningValues, hands, false);
+    const line = Pry.frame(pryState, { held: eHeld, can: !!live, abandon: !!fp.swing || !!(playerGuard && playerGuard.up), now, ms: need, body: PLAYER, target: CLONE, piece: live ? live.piece : null });
+    if (line && net) net.send(line);
+    return !!live || pryState.since !== null;
+  }
   // (the armour stand, 6d) This frame at the player's own stand: the piece
   // aimed at (Stand.target, the camera's look; overhead, the next one
   // down), unless what the rack or the floor offers is nearer; holding E
@@ -5502,6 +5581,9 @@
     const st = downOf(PLAYER).state;
     const can = !fp.locked && Down.allows(st, "reach") && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems()) : null;
+    // (creatures, slice 4: an automaton's plate under the look, pried with
+    // E held, when nothing on the rack or the floor is nearer)
+    if (pryFrame(swapTarget)) return;
     // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
     if (standFrame(dt, swapTarget)) return;
     // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
@@ -6092,7 +6174,16 @@
       const next = readoutSnap(id, now), prev = readSnaps.get(id) || null;
       readSnaps.set(id, next);
       if (!capsKnown || now < readFrom) continue;
-      for (const ev of Readout.changes(prev, next)) readoutEvent(id, ev, now);
+      for (const ev of Readout.changes(prev, next)) {
+        if (id === CLONE && ev.kind === "died") cloneNamed = false;
+        readoutEvent(id, ev, now);
+      }
+    }
+    // (creatures 1b) a new opponent, named the first time you see it: "You
+    // face an orc." (creatures 5: every kind, "You face a woman.")
+    if (!cloneNamed && capsKnown && now >= readFrom && !deaths.has(CLONE) && cloneInSight(now)) {
+      Readout.push(seenLog, Readout.seen({ kind: "met", a: Creature.a(kindOf(CLONE), formOf(CLONE)) }, formOf(CLONE)), now, readoutKnobs);
+      cloneNamed = true;
     }
     // (the report closes with Escape or TAB, or any attack; slice 5: a
     // TAB that closes it opens no doll)
@@ -6126,15 +6217,23 @@
       return;
     }
     if (id !== CLONE) return;
-    const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
-    const look = playerSight(chest, now);
-    if (look.sees || playerSight(feet, now).sees) {
-      Readout.push(seenLog, Readout.seen(ev), now, readoutKnobs);
+    const at = cloneState.pos;
+    const look = cloneSight(now);
+    if (look.sees) {
+      Readout.push(seenLog, Readout.seen(ev, formOf(CLONE), Creature.row(kindOf(CLONE))), now, readoutKnobs); // (creatures 5: in its kind's words)
       return;
     }
     const far = Math.hypot(at[0] - player.p[0], at[1] - player.p[1], at[2] - player.p[2]);
-    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind), now, readoutKnobs);
+    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind, formOf(CLONE), Creature.row(kindOf(CLONE))), now, readoutKnobs);
   }
+  // Whether you see the clone now (its chest or its feet in sight), and
+  // whether it is behind you (Readout's seen and heard).
+  function cloneSight(now) {
+    const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
+    const look = playerSight(chest, now);
+    return { sees: look.sees || playerSight(feet, now).sees, behind: look.behind };
+  }
+  const cloneInSight = (now) => cloneSight(now).sees;
   // A strike's or a live contact's reply `msg` (its `reached` parts) by
   // body `by` with `weapon` and `contact`: a blow on each body it reached.
   function readoutBlows(msg, by, weapon, contact, now) {
@@ -6190,6 +6289,7 @@
       : wrapState.since !== null ? "Wrapping a wound…" : pullState.since !== null ? "Pulling an arrow…" : null;
     return {
       figures: bodyFigures.get(PLAYER),
+      form: formOf(PLAYER), // (creatures 1a: "a woman, ..." on TAB)
       snap: readoutSnap(PLAYER, now),
       gasping: !!(playerWind && playerWind.capacity > 0 && playerWind.wind / playerWind.capacity < 0.25),
       oiled: false,
@@ -6205,7 +6305,7 @@
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,
-      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: Voxels.look(bodyFigures.get(PLAYER)), setKey: dollSetVer,
+      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
       lastFight,
     };
   }
@@ -6247,6 +6347,7 @@
     readSnaps.clear();
     Readout.clear(feltLog);
     Readout.clear(seenLog);
+    cloneNamed = false; // (creatures 1b)
     reportShown = null;
     for (const f of fighters) {
       f.swing = null;
@@ -6441,7 +6542,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -6850,7 +6951,7 @@
     const cloneDashAsk = Wind.moveInput(Lodged.moveInput(Stage.moveInput(Mortal.moveInput(Guard.moveInput(Crouch.moveInput(
       { yaw: cloneState.yaw, fwd: 0, side: 0, jump: false, walk: true, boost: cloneDashAsked || (fighting && decision.dash) ? "KeyS" : null }, cloneCrouch.drop > 0, crouchKnobs),
       { guarding: cloneGuard.up, opened: cloneOpened }, crouchKnobs.speed),
-      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), woozyOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
+      fc.locked ? Clone.CRUMPLED : cloneStands ? Clone.STANDING : Math.max(Clone.KNEELING, cloneState.posture), Clone.SPEEDS), paceOf(CLONE), mindKnobs.walk), mindKnobs.walk, cloneLegs, lodgedK.legPm), cloneWind, now, windKnobs, windSpeeds);
     // (stage 3E-4: its mind's dash in is toward the player, scaled to stop
     // at its striking distance, a tired dash shorter still)
     // (slice 4: its dash × its burden's, Move.burden; a paced dash was
@@ -6955,7 +7056,8 @@
           if (id === PLAYER || id === CLONE) bandsShown.set(id, JSON.stringify(bands));
           // (items as matter, slice 3a-1: dressed in its armour first)
           const shell = dressSet(id, set);
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade);
+          // (creatures 1b: and in its kind's colours)
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade));
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -6980,7 +7082,8 @@
           }
           showBody(id, set, exposed);
           if (shell) {
-            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin));
+            // (creatures 6: an automaton's shell is flush, shaded as the body's surface)
+            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin, undefined, Creature.row(kindOf(id)).flush ? { under: set } : undefined));
             shells.set(id, shell);
           } else if (shells.has(id)) {
             shells.delete(id);
@@ -7236,7 +7339,7 @@
         // (slice 4: its walk and run × its burden's step, Move.burden, as the player's)
         const cloneStep = burdenOf(CLONE).step, cloneWalkK = mindKnobs.walk * cloneStep, cloneRunK = cloneRunSpeed * cloneStep;
         // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
-        const cloneWoozy = woozyOf(CLONE);
+        const cloneWoozy = paceOf(CLONE);
         const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0) && !(cloneLegs > 0); // (slice 3: limping, no run)
         const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
         const walk0w = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
@@ -7543,7 +7646,10 @@
     const firstPerson = !Input.over(input) && !input.third;
     const headBone = !firstPerson && posed && head >= 0 ? 16 * head : -1;
     // (dead, nothing is murked: the screen dims the world instead)
-    const screen = Mortal.screen(playerState, deaths.get(PLAYER) || null);
+    // (creatures 5: killed by the clone, the death screen names its kind,
+    // "Decapitated by the orc's axe")
+    const myDeath = deaths.get(PLAYER) || null;
+    const screen = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
     const blind = screen && !screen.murk
       ? null
       : headBone >= 0

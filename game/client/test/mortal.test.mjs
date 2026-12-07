@@ -244,3 +244,15 @@ test("the_bare_fist_wording_for_heart_head_and_the_default", () => {
   assert.equal(c("head", "blunt"), "Decapitated by a punch");
   assert.equal(c("other", "blunt"), "Killed by a punch");
 });
+
+// (creatures 5, design 11.3) The death screen names the killer's kind when
+// told it: the weapon is theirs; not told, as before.
+test("the_death_screen_names_the_killers_kind", () => {
+  assert.equal(Mortal.cause({ cause: "head", weapon: "axe" }, "orc"), "Decapitated by the orc's axe");
+  assert.equal(Mortal.cause({ cause: "bled", weapon: "broadsword", part: null }, "skeleton"), "Bled out from the skeleton's sword wound");
+  assert.equal(Mortal.cause({ cause: "brain", contact: "piercing", eye: true, weapon: "dagger" }, "woman"), "The woman's dagger thrust through the eye");
+  assert.equal(Mortal.cause({ cause: "brain", contact: "blunt", weapon: "fist" }, "automaton"), "Skull crushed by the automaton's punch");
+  assert.equal(Mortal.cause({ cause: "suffocated", how: "drowned" }, "undead"), "Drowned");
+  assert.equal(Mortal.screen("dead", { cause: "head", weapon: "spear" }, "undead woman").sub, "Decapitated by the undead woman's spear");
+  assert.equal(Mortal.cause({ cause: "head", weapon: "spear" }), "Decapitated by a spear");
+});

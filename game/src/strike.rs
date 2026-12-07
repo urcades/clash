@@ -72,8 +72,18 @@ pub fn body_cells(
 /// reached; a part without nerve takes its rig parent's signal. A part
 /// with no voxel in `cells` has none.
 pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
+    signal_through(cells, Tissue::Nerve)
+}
+
+/// [`signal_of`] for a body whose signal floods through `through` besides
+/// the Brain slot (creatures, slice 3, design 3.7: Nerve for every kind but
+/// the skeleton; Bone for it, from its core). A part has signal when one of
+/// its `through` voxels was reached; for Nerve a part without nerve
+/// (`Part::nerve`) takes its rig parent's, as before; for Bone every part
+/// holds bone at spawn (`voxels::skeleton`), so each answers for itself.
+pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue) -> [bool; 16] {
     let conducts = |v: &VoxelRow| {
-        v.state == VoxelState::Intact && matches!(v.tissue, Tissue::Nerve | Tissue::Brain)
+        v.state == VoxelState::Intact && (v.tissue == through || v.tissue == Tissue::Brain)
     };
     // conducting cell -> index into `cells`
     let at: HashMap<[i32; 3], usize> = cells
@@ -112,7 +122,7 @@ pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
 
     let mut own = [false; 16];
     for (i, (k, v, _)) in cells.iter().enumerate() {
-        if reached[i] && v.tissue == Tissue::Nerve {
+        if reached[i] && v.tissue == through {
             if let Some(s) = own.get_mut(k.part as usize) {
                 *s = true;
             }
@@ -126,7 +136,7 @@ pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
     }
     std::array::from_fn(|ix| {
         let mut p = ix;
-        while !PARTS[p].nerve {
+        while through == Tissue::Nerve && !PARTS[p].nerve {
             p = PARTS[p].rig_parent.expect("the rig root holds nerve") as usize;
         }
         present[ix] && own[p]
@@ -538,8 +548,8 @@ pub fn resolve_bodies(
     knobs: &Knobs,
 ) -> Outcome {
     resolve_halted(
-        groups, path, weapon, attack, materials, speed_mm_s, roll_pm, charge_pm, knobs, None, None,
-        None,
+        groups, path, weapon, attack, &|_, t| materials(t), speed_mm_s, roll_pm, charge_pm, knobs,
+        None, None, None,
     )
     .0
 }
@@ -603,6 +613,10 @@ pub(crate) struct Halt {
 /// only good to throw away (the clash never happened: resolve without it).
 /// With no halt it is [`resolve_bodies`] and the flag is false.
 ///
+/// Creatures, slice 1b: `materials` is each body's own: a voxel is judged
+/// by `materials(its body, its tissue)` (the strike gives a body its
+/// kind's matter, `kind_materials`, before the human's).
+///
 /// Items as matter, slice 2a: `keen`, when given, says how keen the edge
 /// is at a place along the weapon (mm from its base), per mille: an edged
 /// voxel there needs its shear × 1000 / keen and costs × 1000 / keen (at
@@ -615,7 +629,7 @@ pub(crate) fn resolve_halted(
     path: &[Sample],
     weapon: &Weapon,
     attack: &Attack,
-    materials: &dyn Fn(Tissue) -> Material,
+    materials: &dyn Fn(BodyId, Tissue) -> Material,
     speed_mm_s: i32,
     roll_pm: i32,
     charge_pm: i32,
@@ -974,7 +988,7 @@ pub(crate) fn resolve_halted(
                 .parts_met_in
                 .push((part, instants[instant].interval));
         }
-        let mat = materials(p.row.tissue);
+        let mat = materials(p.key.body, p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
         // (slice 3a-2: an edge armour turned spreads along the edge in
         // contact: a bar, `armour.bar_area`)
@@ -1075,7 +1089,7 @@ pub(crate) fn resolve_halted(
                         };
                         let Some(&j) = by_key[g].get(&key) else { break };
                         let q = &groups[g].0[j];
-                        let qm = materials(q.row.tissue);
+                        let qm = materials(q.key.body, q.row.tissue);
                         if q.row.tissue == Tissue::Bone
                             || gone.contains(&(g, j))
                             || done.contains(&(g, j))
@@ -2580,6 +2594,11 @@ fn apply_as(
         }
         let materials: HashMap<Tissue, Material> =
             r.materials.iter().collect::<fold3::Result<_>>()?;
+        // (creatures, slice 1b: each struck body's kind, and the kinds' own
+        // matter: a voxel of an orc is judged by its hide and muscle; a
+        // man's exactly as before)
+        let kind_materials: HashMap<(u8, Tissue), Material> =
+            r.kind_materials.iter().collect::<fold3::Result<_>>()?;
         let lives = lives_before(&r, req)?;
         // a blow on an opened body starts with more (stage 3B-3)
         let pk = parry::Knobs::read(&r)?;
@@ -2689,13 +2708,24 @@ fn apply_as(
         };
         let keen_at = |along_mm: i32| worn_edge.as_ref().map_or(1000, |w| w.at(along_mm));
         let keen: Option<&dyn Fn(i32) -> i64> = if worn_edge.is_some() { Some(&keen_at) } else { None };
+        let mut kinds: HashMap<BodyId, u8> = HashMap::new();
+        for (body, ..) in &placed_bodies {
+            kinds.insert(*body, crate::creature::of(&r, *body)?);
+        }
+        let material_of = |body: BodyId, t: Tissue| -> Material {
+            kinds
+                .get(&body)
+                .and_then(|k| kind_materials.get(&(*k, t)))
+                .unwrap_or(&materials[&t])
+                .clone()
+        };
         let carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
                 &req.path,
                 &weapon,
                 &attack,
-                &|t| materials[&t].clone(),
+                &material_of,
                 req.speed_mm_s,
                 roll_pm,
                 charge_pm,
@@ -2958,6 +2988,7 @@ fn apply_as(
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
+        let mut torn: HashMap<ItemId, usize> = HashMap::new();
         if let Some(w) = &worn {
             for &(g, j, hit) in &outcome.armour {
                 let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
@@ -2975,6 +3006,9 @@ fn apply_as(
                     ArmourHit::Removed => {
                         tx.item_voxels.remove(&key)?;
                     }
+                }
+                if !matches!(hit, ArmourHit::Marked(_)) && v.state != crate::items::PUSHED {
+                    *torn.entry(cell.item).or_insert(0) += 1;
                 }
             }
             if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
@@ -3089,6 +3123,10 @@ fn apply_as(
             }
             struck.push((*body, placed, bones, origin, cut, keeps_signal, cells));
         }
+        // (creatures, slice 4, design 8.4) a bolted plate (the works
+        // plate) the blow took off or pushed in more than `auto.knock_pm`
+        // of tears away: it lies loose at its wearer's feet
+        knock_off(tx, &torn, now_ms)?;
         let mut pieces = Vec::new();
         // per struck body, how many voxels of each part it keeps
         let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
@@ -3302,7 +3340,9 @@ fn apply_as(
                     .iter()
                     .map(|&i| (cells[i].key.clone(), cells[i].row.clone(), cells[i].at))
                     .collect();
-                write_signal(tx, *body, signal_of(&kept))?;
+                // (creatures, slice 3: through its kind's tissue)
+                let through = crate::creature::row_in(tx, *body)?.signal;
+                write_signal(tx, *body, signal_through(&kept, through))?;
             }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
@@ -3318,6 +3358,32 @@ fn apply_as(
                 .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
                 .collect();
             breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            // (creatures, slice 4, design 8.5) a blunt blow that crushed a
+            // machine's frame at a joint jams the segment the joint turns
+            // (one not already broken through)
+            if !crate::schema::is_loose(*body) && crate::creature::row_in(tx, *body)?.jams {
+                let crushed: Vec<(PartIx, [i16; 3])> = outcome
+                    .effects
+                    .iter()
+                    .zip(&outcome.contacts)
+                    .filter(|((k, e), c)| {
+                        k.body == *body
+                            && **c == Contact::Blunt
+                            && matches!(e, Effect::Crushed | Effect::Dented(_))
+                            && rows.get(k).is_some_and(|r| r.tissue == Tissue::Bone)
+                    })
+                    .map(|((k, _), _)| (k.part, [k.x, k.y, k.z]))
+                    .collect();
+                if !crushed.is_empty() {
+                    let jam_mm = crate::tuning::value_in(&tx.read(), "auto.jam_mm")? / 1000;
+                    for (part, segment) in breaks::jams(&crushed, jam_mm) {
+                        let key = (*body, part, segment);
+                        if tx.breaks.get(&key)?.is_none_or(|b| b.level < breaks::FULLY) {
+                            tx.breaks.upsert(key, crate::schema::Break { level: breaks::JAMMED, y: 0 })?;
+                        }
+                    }
+                }
+            }
             if !crate::schema::is_loose(*body) {
                 let soft = weapon.zones.iter().all(|z| z.soft);
                 let blunt = Blunt {
@@ -4865,7 +4931,8 @@ fn place_armour(
                     world_mm,
                 });
                 let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
-                let plate = crate::items::MATERIALS.get(usize::from(v.material)) == Some(&"steel");
+                // (creatures, slice 4: the works plate's iron is plate too)
+                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron"));
                 mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate });
                 any = true;
             }
@@ -5106,8 +5173,13 @@ impl Blow<'_> {
             // (blood, slice 1) cut in half is a death in the strike too: a
             // `down` row says so to the views, and the body lets go; it
             // comes before the head, which a cut through the trunk frees too
-            let halved = self.halved.contains(&body);
-            let head = !halved && 2 * head_off > head_before;
+            // (creatures, slice 2: for a kind it ends; the undead's upper
+            // half fights on, and dies only as its brain or head says)
+            let kind = crate::creature::row_in(tx, body)?;
+            let halved = self.halved.contains(&body) && kind.halved_ends;
+            // (creatures, slice 3: a head off is the cause only for a kind
+            // whose brain is in it; a skeleton's core is in its chest)
+            let head = !halved && kind.head_ends && 2 * head_off > head_before;
             if halved {
                 tx.down.upsert(body, crate::blood::DEAD)?;
                 crate::blood::let_go(tx, body, self.now_ms)?;
@@ -5292,10 +5364,16 @@ impl Freed<'_> {
         // skin holds in a row nothing has been taken from (against the
         // body's own shape at spawn: stats and builds)
         let whole = sever::whole_rows_for(cells, &crate::growth::formed(&tx.read(), self.body)?);
+        // (creatures, slice 3: a kind may hold by its own number, the
+        // skeleton's bone by one bone neighbour)
+        let bridge_min = match crate::creature::row_in(tx, self.body)?.holds_by {
+            Some(key) => u32::try_from(crate::tuning::value_in(&tx.read(), key)?.max(0) / 1000).unwrap_or(u32::MAX),
+            None => knobs.bridge_min,
+        };
         let split = sever::split_with(
             cells,
             self.origin.anchor,
-            knobs.bridge_min,
+            bridge_min,
             knobs.crumb_max,
             &|c| whole.contains(&(c.key.part, c.key.y)),
         );
@@ -5370,6 +5448,14 @@ impl Freed<'_> {
                     root,
                 },
             )?;
+            // (creatures, slice 1b: a piece is of its body's kind, so a
+            // blow on it is judged by that kind's matter and the page draws
+            // it in that kind's colours; only the kind: a man's piece has
+            // no row, as before)
+            let kind = crate::creature::of(&tx.read(), self.body)?;
+            if kind != crate::creature::HUMAN {
+                tx.profiles.upsert(id, crate::schema::Profile { kind, ..Default::default() })?;
+            }
             let vel = start_velocity(blade, left, &world_of(group), &rest, knobs);
             tx.pieces.upsert(
                 id,
@@ -5696,6 +5782,37 @@ impl Blunt<'_> {
 
 /// The blade tip's velocity over path interval `interval` (samples `k` and
 /// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
+/// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
+/// → how many of its voxels this blow took off or pushed in) that lost
+/// more than `auto.knock_pm` of the voxels it had (as committed, before
+/// the blow) is torn off: it lies loose at its wearer's feet (its
+/// piece kept in `shed`, the wearer's suit row without it). The same rule
+/// on any wearer: it is the plate's, bolted to a frame.
+fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, now_ms: u64) -> fold3::Result<()> {
+    if torn.is_empty() {
+        return Ok(());
+    }
+    let knock = (crate::tuning::value_in(&tx.read(), "auto.knock_pm")? / 1000).clamp(0, 1000) as usize;
+    let works = crate::armour::SUITS[crate::armour::WORKS as usize];
+    let mut items: Vec<(&ItemId, &usize)> = torn.iter().collect();
+    items.sort();
+    for (&item, &n) in items {
+        let Some(row) = tx.items.get(&item)? else { continue };
+        let Place::Armour { body, piece } = row.at else { continue };
+        if row.weapon != works {
+            continue;
+        }
+        let had = tx.read().item_voxels.range((item, 0)..=(item, u16::MAX)).count();
+        if had == 0 || n * 1000 <= knock * had {
+            continue;
+        }
+        crate::bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;
+        tx.shed.upsert(item, piece)?;
+        crate::strap::set_piece(tx, body, piece, crate::armour::NONE)?;
+    }
+    Ok(())
+}
+
 fn blade_velocity(path: &[Sample], span_ms: i32, interval: usize) -> V3 {
     if path.len() < 2 {
         return [0.0; 3];
@@ -6516,6 +6633,67 @@ mod tests {
         assert_eq!(signal_of(&cells), [false; 16]);
     }
 
+    /// Creatures, slice 3: the player made a skeleton, its cells.
+    fn fresh_skeleton() -> Cells {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        crate::creature::set_kind(&db, PLAYER, crate::creature::SKELETON).unwrap();
+        db.read(|r| body_cells(r, PLAYER)).unwrap()
+    }
+
+    /// Creatures, slice 3 (design 3.7, 7.3): a skeleton's signal floods
+    /// from its core through intact bone. Whole, every part has it (and
+    /// none through nerve: it has none). Crushing the bone at the top of
+    /// its forearm (the elbow) stops the forearm, the hand and the fingers;
+    /// its head off, the rest goes on; its spine cut below the core, the
+    /// hips and legs stop and the rest goes on; its core gone, nothing.
+    #[test]
+    fn a_skeletons_signal_runs_through_its_bone_from_its_core() {
+        let cells = fresh_skeleton();
+        assert_eq!(signal_through(&cells, Tissue::Bone), [true; 16]);
+        assert_eq!(signal_of(&cells), [false; 16], "no nerve");
+        let bone_rows = |part: PartIx| {
+            let mut rows: Vec<i32> = cells.iter().filter(|(k, v, _)| k.part == part && v.tissue == Tissue::Bone).map(|(_, _, c)| c[1]).collect();
+            rows.sort();
+            rows.dedup();
+            rows
+        };
+        // the elbow crushed
+        let top = *bone_rows(LOWER_LEFT_ARM).last().unwrap();
+        let mut elbow = cells.clone();
+        for (k, v, c) in &mut elbow {
+            if k.part == LOWER_LEFT_ARM && v.tissue == Tissue::Bone && c[1] == top {
+                v.state = VoxelState::Crushed;
+            }
+        }
+        let s = signal_through(&elbow, Tissue::Bone);
+        for part in [LOWER_LEFT_ARM, LEFT_HAND, LEFT_FINGERS] {
+            assert!(!s[part as usize], "part {part}");
+        }
+        assert_eq!(s.iter().filter(|&&on| on).count(), 13);
+        // beheaded
+        let mut headless = cells.clone();
+        headless.retain(|(k, _, _)| k.part != HEAD);
+        let s = signal_through(&headless, Tissue::Bone);
+        assert!(!s[HEAD as usize]);
+        assert_eq!(s.iter().filter(|&&on| on).count(), 15);
+        // the spine cut at the bottom of the chest
+        let low = bone_rows(TORSO)[0];
+        let mut cut = cells.clone();
+        cut.retain(|(k, _, c)| !(k.part == TORSO && c[1] == low));
+        let s = signal_through(&cut, Tissue::Bone);
+        for part in [HIPS, LEFT_LEG, RIGHT_LEG, LEFT_FOOT, crate::anatomy::RIGHT_FOOT] {
+            assert!(!s[part as usize], "part {part}");
+        }
+        for part in [HEAD, NECK, TORSO, UPPER_LEFT_ARM, LEFT_FINGERS, crate::anatomy::RIGHT_FINGERS] {
+            assert!(s[part as usize], "part {part}");
+        }
+        // the core gone
+        let mut coreless = cells.clone();
+        coreless.retain(|(_, v, _)| v.tissue != Tissue::Brain);
+        assert_eq!(signal_through(&coreless, Tissue::Bone), [false; 16]);
+    }
+
     fn signal_rows(db: &fold3::schema::Db<schema::Arena>, body: BodyId) -> Vec<bool> {
         db.read(|r| {
             r.signal
@@ -6544,6 +6722,47 @@ mod tests {
         bodies::ensure_spawned_without_shield(&db).unwrap();
         assert_eq!(signal_rows(&db, PLAYER), vec![true; 16]);
         assert_eq!(signal_rows(&db, CLONE), vec![true; 16]);
+    }
+
+    /// Creatures, slice 4 (design 8.4): a works plate torn through past
+    /// `auto.knock_pm` of its voxels by one blow comes off and lies at its
+    /// wearer's feet; one torn less stays on; other plate never comes off.
+    #[test]
+    fn a_works_plate_torn_enough_is_knocked_off() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        crate::armour::choose(&db, PLAYER, crate::armour::HEAVY_PLATE).unwrap();
+        let piece_of = |body: BodyId, piece: u8| {
+            db.read(|r| {
+                for row in r.items.iter() {
+                    let (item, i) = row?;
+                    if i.at == (Place::Armour { body, piece }) {
+                        return Ok::<_, fold3::Error>(Some(item));
+                    }
+                }
+                Ok(None)
+            })
+            .unwrap()
+        };
+        let size = |item: ItemId| db.read(|r| Ok::<_, fold3::Error>(r.item_voxels.range((item, 0)..=(item, u16::MAX)).count())).unwrap();
+        let cuirass = piece_of(CLONE, crate::armour::CUIRASS).unwrap();
+        let helmet = piece_of(CLONE, crate::armour::HELMET).unwrap();
+        let mine = piece_of(PLAYER, crate::armour::CUIRASS).unwrap();
+        let (c, h, m) = (size(cuirass), size(helmet), size(mine));
+        let torn: HashMap<ItemId, usize> = [(cuirass, c / 4 + 1), (helmet, h / 4), (mine, m)].into_iter().collect();
+        db.write(|tx| knock_off(tx, &torn, 1000)).unwrap();
+        assert_eq!(piece_of(CLONE, crate::armour::CUIRASS), None, "torn past a quarter: off");
+        assert_eq!(piece_of(CLONE, crate::armour::HELMET), Some(helmet), "a quarter: on");
+        assert_eq!(piece_of(PLAYER, crate::armour::CUIRASS), Some(mine), "a man's plate is strapped, not bolted");
+        let lies = db.read(|r| Ok::<_, fold3::Error>((r.items.get(&cuirass)?.unwrap().at, r.shed.get(&cuirass)?))).unwrap();
+        assert!(matches!(lies.0, Place::Floor(_)), "{:?}", lies.0);
+        assert_eq!(lies.1, Some(crate::armour::CUIRASS));
+        let s = db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap();
+        assert_eq!(s.pieces[crate::armour::CUIRASS as usize], crate::armour::NONE);
+        assert_eq!(s.pieces[crate::armour::HELMET as usize], crate::armour::WORKS);
+        bodies::each_item_in_one_place(&db);
     }
 }
 
@@ -8983,6 +9202,60 @@ mod carve_tests {
         out
     }
 
+    /// Creatures, slice 1b: the same sword on the same limb cuts less deep
+    /// into an orc (its hide and muscle, `kind_materials`) than into a man:
+    /// at every force it removes no more, and a light cut that opens a
+    /// man's skin may only mark an orc's. A body with no kind row of its own
+    /// is judged exactly as before. (`--nocapture` prints the rows.)
+    #[test]
+    fn a_sword_bites_less_deep_into_an_orc() {
+        let arms = Arms::new();
+        let placed = limb(false);
+        let orc = |_: BodyId, t: Tissue| {
+            crate::creature::row(crate::creature::ORC)
+                .materials
+                .iter()
+                .find(|(x, _)| *x == t)
+                .map_or_else(|| arms.materials[&t].clone(), |(_, m)| m.clone())
+        };
+        let man = |_: BodyId, t: Tissue| arms.materials[&t].clone();
+        let cut = |m: &dyn Fn(BodyId, Tissue) -> Material, a: &Attack, force_pm: i64| {
+            let knobs = Knobs { force_pm, ..arms.knobs };
+            let o = resolve_halted(
+                &[(&placed, &flat())],
+                &sweep(MID_MM, -200.0, 200.0),
+                &arms.sword,
+                a,
+                m,
+                0,
+                1000,
+                0,
+                &knobs,
+                None,
+                None,
+                None,
+            )
+            .0;
+            let gone = removed(&o);
+            let deep = gone.iter().filter(|k| tissue_of(&placed, k) != Tissue::Skin).count();
+            (gone.len(), deep)
+        };
+        let (mut less, mut marked) = (0, 0);
+        for (name, a) in [("light", &arms.light), ("heavy", &arms.heavy)] {
+            for force in [100, 200, 300, 450, 600, 800, 1000] {
+                let (h, o) = (cut(&man, a, force), cut(&orc, a, force));
+                eprintln!("{name} at {force} per mille: man {} voxels removed, {} past the skin; orc {}, {}", h.0, h.1, o.0, o.1);
+                assert!(o.0 <= h.0 && o.1 <= h.1, "{name} {force}: {h:?} {o:?}");
+                less += usize::from(o.0 < h.0);
+                marked += usize::from(h.0 > 0 && o.0 == 0);
+            }
+        }
+        assert!(less >= 3, "the hide and muscle turn some of it: {less}");
+        assert!(marked >= 1, "a light cut that opens a man's skin only marks an orc's");
+        // (a man is judged by the human's table exactly)
+        assert_eq!(cut(&man, &arms.light, 1000), cut(&|b, t| man(b, t), &arms.light, 1000));
+    }
+
     /// Items as matter, slice 2b: a keener edge (obsidian's 1600) cuts
     /// deeper into the same flesh at the same force than steel's 1000; a
     /// keenness of exactly 1000 cuts exactly as no keenness at all.
@@ -8991,7 +9264,7 @@ mod carve_tests {
         let arms = Arms::new();
         let intact = soft_block(VoxelState::Intact);
         let long = sweep(30.0, -100.0, 900.0);
-        let m = |t: Tissue| arms.materials[&t].clone();
+        let m = |_: BodyId, t: Tissue| arms.materials[&t].clone();
         let cut = |keen: Option<&dyn Fn(i32) -> i64>| {
             resolve_halted(
                 &[(&intact, &flat())],
@@ -11800,6 +12073,107 @@ mod apply_tests {
 
     fn holds(caps: u8, cap: u8) -> bool {
         caps & (1 << cap) != 0
+    }
+
+    /// Creatures, slice 1b: the live strike judges a body by its kind. The
+    /// same light blow through the clone's forearm removes less of an orc
+    /// (its hide and muscle) than of a man; a cut that frees an orc's
+    /// forearm frees an orc's piece (its kind on the piece's profile, so
+    /// the page draws it green), a man's none.
+    #[test]
+    fn the_strike_judges_an_orc_by_its_own_matter() {
+        let orc = |db: &Db<Arena>| {
+            db.write(|tx| tx.profiles.upsert(CLONE, schema::Profile { kind: crate::creature::ORC, ..Default::default() }))
+                .unwrap()
+        };
+        // (a blade that runs out in the flesh: cutting made dearer, so the
+        // blow stops short of the bone where the matter decides it)
+        let mut less = 0;
+        for cost in [120, 200, 300, 450] {
+            let removed = |make_orc: bool| {
+                let db = arena();
+                crate::tuning::set(&db, "strike.cut_cost", cost).unwrap();
+                if make_orc {
+                    orc(&db);
+                }
+                let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+                apply(&db, &light(path), T0, 1000).unwrap().removed
+            };
+            let (m, o) = (removed(false), removed(true));
+            eprintln!("a light blow at cut cost {cost}: a man loses {m} voxels, an orc {o}");
+            assert!(o <= m, "{cost}: {m} {o}");
+            less += usize::from(o < m);
+        }
+        assert!(less > 0);
+        let db = arena();
+        orc(&db);
+        let (_, req) = forearm(&db);
+        let s = apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(s.pieces, vec![PIECE], "{s:?}");
+        db.read(|r| {
+            assert_eq!(crate::creature::of(r, PIECE)?, crate::creature::ORC);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let db = arena();
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        assert_eq!(db.read(|r| r.profiles.get(&PIECE)).unwrap(), None);
+    }
+
+    /// Creatures, slice 3 (design 7.3). On a skeleton clone: it has no
+    /// blood row, no belt and no suit, and owes nothing for a heart. At
+    /// its elbow (the row just under the joint, where the bone is
+    /// thickest) a light sword cut marks the bone and frees nothing; a
+    /// charged mace crushes the bone through and the forearm falls away
+    /// as a piece of a skeleton, the arm below without signal, its wounds
+    /// draining nothing, the skeleton alive. (Code's reality, reported:
+    /// a sword's heavy cuts the same bone through, and lower down the
+    /// forearm's bone is two voxels across, so any blow that crushes or
+    /// cuts those two frees it: the rules do not make maces beat swords
+    /// there.)
+    #[test]
+    fn a_skeletons_forearm_falls_to_a_charged_mace_at_the_elbow() {
+        use crate::creature::SKELETON;
+        let skeleton = |weapon: &str| {
+            let db = arena();
+            crate::creature::set_kind(&db, CLONE, SKELETON).unwrap();
+            holding(&db, weapon);
+            db
+        };
+        let elbow = body_pivot(LOWER_LEFT_ARM)[1] - 10;
+        let db = skeleton("broadsword");
+        db.read(|r| {
+            assert_eq!(r.blood.get(&CLONE)?, None);
+            assert_eq!(r.suits.get(&CLONE)?, None);
+            assert!(crate::bandage::belt_of(r, CLONE)?.is_empty());
+            assert_eq!(r.vitals.get(&(CLONE, Tissue::Heart))?, Some(0));
+            assert!(r.vitals.get(&(CLONE, Tissue::Brain))?.unwrap() < 0);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
+        let sword = apply(&db, &light(path), T0, 1000).unwrap();
+        assert!(sword.pieces.is_empty() && sword.crushed + sword.removed > 0, "{sword:?}");
+        let db = skeleton("mace");
+        let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
+        let mace = apply(&db, &charged(Request { weapon: "mace".into(), ..heavy(path) }, 1000), T0, 1000).unwrap();
+        assert_eq!((mace.pieces.clone(), mace.removed), (vec![PIECE], 0), "{mace:?}");
+        db.read(|r| {
+            assert_eq!(crate::creature::of(r, PIECE)?, SKELETON);
+            let mut wounds = 0;
+            for row in r.wounds.iter() {
+                let (_, w) = row?;
+                assert_eq!(w.drain, 0, "{w:?}");
+                wounds += 1;
+            }
+            assert!(wounds > 0);
+            assert_eq!(r.signal.get(&(CLONE, LEFT_HAND))?, Some(false));
+            assert_eq!(r.signal.get(&(CLONE, UPPER_LEFT_ARM))?, Some(true));
+            assert!(r.deaths.get(&CLONE)?.is_none());
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
     }
 
     /// The forearm row's sweep frees what lies beyond it: the rest of the
@@ -19771,7 +20145,24 @@ mod apply_tests {
         kill: &[Tissue],
         effects: &[(Tissue, Contact)],
     ) -> Vec<(BodyId, schema::Death)> {
+        record_directly_as(weapon, head_off_pm, kill, effects, crate::creature::HUMAN, false)
+    }
+
+    /// [`record_directly`] on a clone of `kind`, cut in two (`halved`) or
+    /// not.
+    fn record_directly_as(
+        weapon: &str,
+        head_off_pm: usize,
+        kill: &[Tissue],
+        effects: &[(Tissue, Contact)],
+        kind: u8,
+        halved: bool,
+    ) -> Vec<(BodyId, schema::Death)> {
         let db = arena();
+        if kind != crate::creature::HUMAN {
+            crate::creature::set_kind(&db, CLONE, kind).unwrap();
+        }
+        let cut: HashSet<BodyId> = if halved { [CLONE].into() } else { HashSet::new() };
         let mine = voxels_of(&db, CLONE);
         let head = head_count(&db, CLONE);
         // each effect on a distinct voxel of its tissue
@@ -19825,13 +20216,49 @@ mod apply_tests {
                 rows: &rows,
                 lives: &lives,
                 head_off: &off,
-                halved: &HashSet::new(),
+                halved: &cut,
                 now_ms: T0,
             }
             .record_deaths(tx)
         })
         .unwrap();
         deaths(&db)
+    }
+
+    /// Creatures, slice 2 (owner: an undead ends only when the brain is
+    /// destroyed or the head comes off): cut in two, a man dies Halved and
+    /// an undead does not; its heart taken does not end it; its brain or
+    /// its head does, as a man's.
+    #[test]
+    fn an_undead_ends_only_by_its_brain_or_its_head() {
+        use crate::creature::{HUMAN, UNDEAD};
+        use schema::Cause::{Brain, Halved, Head, Heart};
+        let edged = [(Tissue::Skin, Contact::Edged)];
+        let d = record_directly_as("broadsword", 0, &[], &edged, HUMAN, true);
+        assert_eq!(cause_and_contact(&d).0, Halved);
+        assert!(record_directly_as("broadsword", 0, &[], &edged, UNDEAD, true).is_empty());
+        let d = record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, HUMAN, false);
+        assert_eq!(cause_and_contact(&d).0, Heart);
+        assert!(record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, UNDEAD, false).is_empty());
+        let d = record_directly_as("broadsword", 0, &[Tissue::Heart, Tissue::Brain], &edged, UNDEAD, false);
+        assert_eq!(cause_and_contact(&d).0, Brain);
+        let d = record_directly_as("broadsword", 1000, &[Tissue::Brain], &edged, UNDEAD, true);
+        assert_eq!(cause_and_contact(&d).0, Head);
+    }
+
+    /// Creatures, slice 3 (owner: the skeleton is ended by destroying a
+    /// chest core): cut in two, its head off or (it has none) its heart,
+    /// it goes on; its core taken ends it, a Brain death.
+    #[test]
+    fn a_skeleton_ends_only_by_its_core() {
+        use crate::creature::SKELETON;
+        use schema::Cause::Brain;
+        let edged = [(Tissue::Bone, Contact::Edged)];
+        assert!(record_directly_as("broadsword", 0, &[], &edged, SKELETON, true).is_empty(), "halved");
+        assert!(record_directly_as("broadsword", 1000, &[], &edged, SKELETON, false).is_empty(), "beheaded");
+        assert!(record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, SKELETON, false).is_empty());
+        let d = record_directly_as("broadsword", 1000, &[Tissue::Brain], &edged, SKELETON, true);
+        assert_eq!(cause_and_contact(&d).0, Brain);
     }
 
     fn cause_and_contact(d: &[(BodyId, schema::Death)]) -> (schema::Cause, Contact) {

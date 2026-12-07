@@ -27,6 +27,9 @@ window.Voxels = (() => {
   const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
   const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
   const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
+  // (creatures, slice 3) the ao a glowing voxel is given: never an ao the
+  // floor allows, so the voxel shader knows it (render.js: unlit)
+  const GLOW = 0;
   // Skin near a cut: mixed toward SORE by SORE_MIX[d − 1] at Chebyshev
   // distance d (1..3) from a cut face (a non-skin voxel with an open face).
   const SORE = [115, 26, 26], SORE_MIX = [0.6, 0.4, 0.2];
@@ -193,7 +196,24 @@ window.Voxels = (() => {
   // `wear` (optional): { parts (a Set of part indices), rgb, mix }: the skin
   // of those parts mixed toward `rgb` by `mix` first (gloves on the hands).
   // `look` (optional, Voxels.look's): the body's shading (see BONE).
+  // (creatures, slice 1b) `look.palette` (Creature.palette's: a colour per
+  // tissue) draws the body in its kind's colours, `look.scar` its scar's;
+  // without them it is drawn in COLORS and SCAR_RGB, exactly as before.
+  // (creatures, slice 2) `look.sore` false: no sore red by its cuts (the
+  // undead's dead flesh does not redden).
+  // (creatures, slice 3) `look.glow` (a list of tissue indices): an intact
+  // voxel of one glows, its colour as the palette has it, unlit by the
+  // light and the creases (its ao GLOW, below AO_FLOOR's least, so the
+  // voxel shader draws it at its own colour): the skeleton's core and the
+  // lights in its sockets. A crushed one is drawn as any crushed voxel.
+  // (creatures 6) `look.under` (a voxel set, posed by the same origins):
+  // its voxels count as solid for the normals and the creases, never
+  // drawn: an automaton's flush shell is shaded as the surface of the body
+  // under it, not as a thin skin of its own.
   function exposed(set, origins, skin, wear, look) {
+    const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
+    const glows = look && Array.isArray(look.glow) && look.glow.length ? look.glow : null;
+    const soreOff = !!look && look.sore === false;
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
     const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
@@ -208,7 +228,8 @@ window.Voxels = (() => {
       groups = Array.from(byPart.values());
     }
     const shown = [], caps = [];
-    for (const group of groups) surface(group, origins, skin, shown, caps, tone);
+    const under = look && look.under && look.under.voxels && origins ? look.under : null;
+    for (const group of groups) surface(group, origins, skin, shown, caps, tone, under);
     const out = shown.concat(caps), n = out.length;
     const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
@@ -222,8 +243,8 @@ window.Voxels = (() => {
       // A cap has a neighbouring part across the joint, so it never shows its
       // inside and wears skin. A voxel whose neighbour is gone is open, not a
       // cap, and shows its own tissue: that is a cut face.
-      let rgb = (s.cap ? COLORS[SKIN] : v.rgb || COLORS[v.tissue]) || COLORS[SKIN];
-      if (!s.cap && isScar(v)) rgb = SCAR_RGB;
+      let rgb = (s.cap ? colours[SKIN] : v.rgb || colours[v.tissue]) || colours[SKIN];
+      if (!s.cap && isScar(v)) rgb = scarRgb;
       else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
       // (blood, slice 1) a body short of blood pales: its skin toward PALE
@@ -235,7 +256,7 @@ window.Voxels = (() => {
         const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
         if (b) rgb = b.red ? BAND_STAINED : BAND;
       }
-      const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
+      const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
       for (let c = 0; c < 3; c++) {
         const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];
@@ -246,7 +267,7 @@ window.Voxels = (() => {
         colors[3 * i + c] = k;
         normals[3 * i + c] = Math.round(s.normal[c] * 127);
       }
-      ao[i] = s.ao;
+      ao[i] = glows && !s.cap && v.state !== CRUSHED && glows.includes(v.tissue) ? GLOW : s.ao;
       const dent = v.state === CRUSHED ? dentStep(v.mark) : null;
       if (dent) {
         const len = Math.hypot(dent[0], dent[1], dent[2]);
@@ -277,7 +298,7 @@ window.Voxels = (() => {
   // dense grid over their bounding box, padded so every neighbourhood lookup
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
-  function surface(group, origins, skin, shown, caps, tone) {
+  function surface(group, origins, skin, shown, caps, tone, under) {
     if (group.length === 0) return;
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
@@ -296,6 +317,17 @@ window.Voxels = (() => {
       cell[i] = bx[i] - x0 + PAD + sx * (by[i] - y0 + PAD + sy * (bz[i] - z0 + PAD));
       grid[cell[i]] = i + 1;
     }
+    // (creatures 6: what lies under, solid for the normals and creases)
+    let below = null;
+    if (under) {
+      below = new Uint8Array(sx * sy * sz);
+      for (const v of under.voxels.values()) {
+        const o = origins[v.part];
+        if (!o) continue;
+        const x = v.x + o[0] - x0 + PAD, y = v.y + o[1] - y0 + PAD, z = v.z + o[2] - z0 + PAD;
+        if (x >= 0 && y >= 0 && z >= 0 && x < sx && y < sy && z < sz) below[x + sx * (y + sy * z)] = 1;
+      }
+    }
     const delta = (x, y, z) => x + sx * (y + sy * z);
     const faces = NEIGHBOURS.map(([x, y, z]) => delta(x, y, z));
     const near = [], cube = [];
@@ -309,7 +341,8 @@ window.Voxels = (() => {
     // `part` < 0: any voxel counts as solid; otherwise only that part's.
     const solid = (c, part) => {
       const g = grid[c];
-      return g !== 0 && (part < 0 || group[g - 1].part === part);
+      if (g === 0) return part < 0 && below !== null && below[c] === 1;
+      return part < 0 || group[g - 1].part === part;
     };
     // Direction toward empty space: minus the sum of offsets to solid cells.
     const normal = (c, part) => {
@@ -491,5 +524,5 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

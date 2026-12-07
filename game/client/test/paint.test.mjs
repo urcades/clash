@@ -690,3 +690,16 @@ test("footprints_and_contacts", () => {
   assert.equal(Paint.moved(t, 0.2, 0, false), null);
   assert.equal(Paint.moved(t, 0.3, 0, true), null); // (contact again: starts afresh)
 });
+
+// Creatures, slice 2: a landing with the tacky look (the undead's dark
+// blood) wets its cell dark from the start; a plain landing is wet.
+test("a_dark_landing_starts_tacky", () => {
+  const s = Paint.create();
+  Paint.land(s, body(2, 1, 0, 3, -2), 1);
+  assert.equal(Paint.bodyLevel(s, 2, Paint.key(1, 0, 3, -2)), 1);
+  assert.equal(Paint.bodyLook(s, 2, Paint.key(1, 0, 3, -2)), 1);
+  Paint.land(s, body(2, 1, 0, 4, -2));
+  assert.equal(Paint.bodyLook(s, 2, Paint.key(1, 0, 4, -2)), 0);
+  Paint.land(s, floor(3, -4), 1);
+  assert.equal(Paint.arenaLevel(s, 0, 3, -4), 1);
+});

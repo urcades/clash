@@ -69,6 +69,11 @@ window.Panel = (() => {
   // faint, and just past it.
   const BLOOD_AIDS = [["full", 1000], ["woozy line", 610], ["woozy", 420], ["faint line", 260], ["faint", 240]];
   const undeadLine = (body, on) => `undead ${body} ${on ? 1 : 0}`;
+  // Creatures, slice 2: the kind pin per body (the undead switch's place):
+  // a body made of a kind with a man's voxels (Creature.KINDS: man, orc,
+  // undead), its wounds and blood as they are; (slice 3) to or from the
+  // skeleton, a kind of its own voxels, the body is made anew, whole.
+  const kindLine = (body, kind) => `kind ${body} ${kind | 0}`;
   // Blood, slice 2: a body's clotting figure (per mille, 500..2000) and
   // its belt's roll count (0..5); `clone-wrap` is the browser's own (the
   // clone wraps now, Mend), never sent.
@@ -94,7 +99,7 @@ window.Panel = (() => {
     return `grit ${body} ${Math.min(3000, Math.max(500, Number(t)))}`;
   }
 
-  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP, painLine, surgeLine, gritLine };
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, kindLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP, painLine, surgeLine, gritLine };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -135,7 +140,7 @@ window.Panel = (() => {
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
 
-    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, undead: new Map(), clotting: new Map(), grit: new Map() };
+    const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, kinds: new Map(), clotting: new Map(), grit: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);
     addBlood(panel);
     addWater(panel);
@@ -217,15 +222,21 @@ window.Panel = (() => {
       buttons.appendChild(b);
     }
     panel.bodies.appendChild(buttons);
-    // (blood, slice 1: the undead switch; it bleeds but never faints or
-    // dies of it, and dies only when the brain or heart goes)
-    const undeadRow = make("label", STYLE.row);
-    const box = make("input", "");
-    box.type = "checkbox";
-    undeadRow.append(make("span", STYLE.label, "undead"), box);
-    box.addEventListener("change", () => panel.send(undeadLine(body, box.checked)));
-    panel.bodies.appendChild(undeadRow);
-    panel.undead.set(body, box);
+    // (creatures, slice 2: the kind pin, in the undead switch's place; an
+    // undead bleeds dark and slow but never faints or dies of it, and ends
+    // only when its brain or its head goes)
+    const kindRow = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;align-items:center;");
+    kindRow.appendChild(make("span", "opacity:0.75;margin-right:4px;", "kind"));
+    const kindButtons = new Map();
+    for (const [kind, name] of (window.Creature ? window.Creature.KINDS : [[0, "man"]])) {
+      const b = make("button", "padding:2px 6px;background:#2b3038;color:#e8eaed;border:1px solid #4a5059;border-radius:3px;font:inherit;cursor:pointer;", name);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(kindLine(body, kind)));
+      kindRow.appendChild(b);
+      kindButtons.set(kind, b);
+    }
+    panel.bodies.appendChild(kindRow);
+    panel.kinds.set(body, kindButtons);
     // (blood, slice 2: its clotting figure, and its belt's rolls)
     const clotRow = make("label", STYLE.row);
     const clot = make("input", STYLE.field);
@@ -335,11 +346,20 @@ window.Panel = (() => {
     panel.sluice.textContent = shut ? "open the sluice (shut now)" : "shut the sluice (open now)";
   }
 
-  // Blood, slice 1: which bodies are undead, as the `blood` frame says (a
-  // Map body → { pm, undead }); the checkboxes follow it.
+  // Blood, slice 1: each body's clotting, as the `blood` frame says (a
+  // Map body → { pm, undead, clotting }).
   function updateBlood(panel, blood) {
-    for (const [body, box] of panel.undead) box.checked = !!(blood.get(body) && blood.get(body).undead);
     for (const [body, field] of panel.clotting) if (document.activeElement !== field && blood.get(body)) field.value = String(blood.get(body).clotting ?? 1000);
+  }
+
+  // Creatures, slice 2: each body's kind as the `kind` frame says (a Map
+  // body → { kind, form }; none a man): its button marked.
+  function updateKinds(panel, kinds) {
+    if (!panel || !panel.kinds) return;
+    for (const [body, buttons] of panel.kinds) {
+      const kind = (kinds.get(body) || { kind: 0 }).kind | 0;
+      for (const [k, b] of buttons) b.style.borderColor = k === kind ? "#e8eaed" : "#4a5059";
+    }
   }
 
   // Blood, slice 3: each body's grit as the `pain` frame says.
@@ -380,5 +400,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updatePain, setSluice, error, setOpen };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, error, setOpen };
 })();

@@ -590,3 +590,36 @@ test("a wound moved to a corpse keeps its age: no fresh bleeding, no burst", () 
   Blood.wounds(other, new Map([...moved, ["1500:2", { ...w, body: 1500, seq: 2 }]]), 6000);
   assert.equal(Blood.ageOf(other, "1500:2", 6000), 0);
 });
+
+// Creatures, slice 2: an oozing body's wound (Blood.emit's `oozeOf`) leaves
+// its share of the drops, never in pulses or thrown as a spurt, each the
+// darkest shade; its landings say the body they came from.
+test("an_undead_wound_oozes_dark_and_never_pulses", () => {
+  const w = wound({ cls: 2, artery: true, drain: 40000 });
+  const man = Blood.rate(w, PEAK_AGE, false, K), dead = Blood.rate(w, PEAK_AGE, false, K, 0.3);
+  const trough = Blood.rate(w, 0, false, K, 0.3);
+  assert.ok(dead > 0 && dead < man * 0.5, `${dead} of ${man}`);
+  assert.equal(dead, trough, "no pulse");
+  assert.equal(Blood.rate({ ...w, drain: 40000 }, PEAK_AGE, false, K, 0), 0, "dry: none");
+  const count = (oozeOf) => {
+    const state = Blood.create({ seed: 3 });
+    Blood.wounds(state, new Map(), 0);
+    Blood.wounds(state, new Map([["2:1", w]]), 0);
+    const landings = [];
+    const dt = 1 / 60;
+    for (let i = 0; i < 120; i++) {
+      landings.push(...Blood.step(state, dt, Blood.arenaHit));
+      Blood.emit(state, dt, i * dt * 1000, fixed([0, 1, 0], [0, 0, 1]), K, oozeOf);
+      const d = Blood.drops(state);
+      if (oozeOf) for (let j = 0; j < d.count; j++) assert.equal(d.shades[j], 3);
+    }
+    landings.push(...settle(state, Blood.arenaHit));
+    return landings;
+  };
+  const a = count(null), b = count((body) => (body === 2 ? 0.3 : null));
+  assert.ok(b.length > 0 && b.length < a.length * 0.7, `${b.length} of ${a.length}`);
+  assert.ok(b.every((l) => l.from === 2));
+  // a drip's reach: none thrown far
+  const far = (ls) => Math.max(...ls.map((l) => Math.abs(l.point[2])));
+  assert.ok(far(b) < far(a), `${far(b)} ${far(a)}`);
+});

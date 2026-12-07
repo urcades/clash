@@ -38,8 +38,9 @@
 window.Doll = (() => {
   const PARTS = ["head", "neck", "chest", "hips", "left upper arm", "left forearm", "left hand", "left fingers", "right upper arm", "right forearm", "right hand", "right fingers", "left leg", "left foot", "right leg", "right foot"];
   const PIECES = ["helmet", "gorget", "cuirass", "fauld", "left upper arm", "right upper arm", "left forearm", "right forearm", "left gauntlet", "right gauntlet", "left thigh", "right thigh", "left shin", "right shin", "left boot", "right boot"];
-  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate"];
-  const SUIT_WORDS = ["", "padded", "mail", "light plate", "heavy plate"];
+  // (creatures, slice 4: the automaton's works plate, bolted on)
+  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
+  const SUIT_WORDS = ["", "padded", "mail", "light plate", "heavy plate", "works plate"];
   // the pieces taken together (the server's armour::KINDS)
   const KINDS = [[0], [1], [2], [3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]];
   const kindOf = (p) => KINDS.find((k) => k.includes(p)) || [p];
@@ -120,7 +121,8 @@ window.Doll = (() => {
   function partWords(part, view) {
     const out = [];
     for (const w of view.wounds || []) if (w.part === part) out.push(woundWords(w));
-    for (const b of view.breaks || []) if (b.part === part) out.push(b.level >= 2 ? `${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}broken` : `${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}cracked`);
+    // (creatures, slice 4: a level 3 is a jammed joint, a machine's)
+    for (const b of view.breaks || []) if (b.part === part) out.push(`${part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}${b.level === 3 ? "jammed" : b.level >= 2 ? "broken" : "cracked"}`);
     for (const a of view.arrows || []) if (a.part === part) out.push("an arrow in it");
     if (Number.isInteger(view.parts) && !((view.parts >> part) & 1)) out.push(wontWords(part));
     if (part === 0 && Number.isInteger(view.caps)) {
@@ -239,11 +241,13 @@ window.Doll = (() => {
     const m = String(message || "");
     const hand = /hand ([01])/.exec(m), side = hand ? (hand[1] === "0" ? "left" : "right") : null;
     if (/no hand will close|no hand to|has no hand/.test(m)) return "Your hands won't close.";
+    if (/bolted/.test(m)) return "Its plates are bolted on.";
     if (side && /(will not close|cannot grasp|won't close)/.test(m)) return `Your ${side} hand won't close.`;
     if (side && /is full/.test(m)) return `Your ${side} hand is full.`;
     if (side && /holds nothing/.test(m)) return `Your ${side} hand holds nothing.`;
     if (/still (stowing|drawing|recovering)/.test(m)) return "Not yet: your hands are busy.";
     if (/belt is full/.test(m)) return "The belt is full.";
+    if (/doesn't fit|does not fit/.test(m)) return "It doesn't fit."; // (creatures 1a)
     if (/already/.test(m)) return /stowed/.test(m) ? "Something is in the sheath already." : "You wear one already.";
     if (/cannot be wrapped|no wound it can wrap|no roll/.test(m)) return /no roll/.test(m) ? "You have no roll left." : "That can't be wrapped.";
     if (/no hand reaches/.test(m)) return "No hand reaches it.";
@@ -311,18 +315,44 @@ window.Doll = (() => {
     const V = window.Voxels;
     const cells = [], lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
     const c = Math.cos(yaw), s = Math.sin(yaw), L = [0.35, 0.55, 0.76];
+    // (creatures 6: under a flush shell, the automaton's, a body voxel the
+    // shell closes over on every side is drawn in the colour of the plate
+    // beside it: turned, the doll's cells leave hairline gaps, and the
+    // works would show through them)
+    let closed = null;
+    if (look && look.flush && shell && shell.voxels && shell.voxels.size) {
+      closed = new Map();
+      for (const one of [set, shell]) {
+        for (const v of one.voxels.values()) {
+          const o = origins[v.part] || [0, 0, 0];
+          closed.set(`${v.x + o[0]},${v.y + o[1]},${v.z + o[2]}`, one === shell ? v.rgb : null);
+        }
+      }
+    }
+    const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+    const plateOver = (x, y, z) => {
+      let rgb = null;
+      for (const [a, b, d] of SIDES) {
+        const k = `${x + a},${y + b},${z + d}`;
+        if (!closed.has(k)) return null;
+        rgb = rgb || closed.get(k);
+      }
+      return rgb;
+    };
     for (const one of [set, shell]) {
       if (!one || !one.voxels || !one.voxels.size) continue;
-      const ex = V.exposed(one, origins, null, undefined, one === set ? look : undefined);
+      // (creatures 6: a flush shell, the automaton's, shaded on its body)
+      const ex = V.exposed(one, origins, null, undefined, one === set ? look : look && look.flush ? { under: set } : undefined);
       for (let i = 0; i < ex.count; i++) {
         if (i >= ex.count - ex.caps) break;
         const part = ex.parts[i], o = origins[part] || [0, 0, 0];
         const x0 = o[0] + ex.positions[3 * i], y = o[1] + ex.positions[3 * i + 1], z0 = o[2] + ex.positions[3 * i + 2];
+        const over = closed && one === set ? plateOver(x0, y, z0) : null;
         const x = x0 * c + z0 * s, z = -x0 * s + z0 * c;
         const n0 = [0, 1, 2].map((k) => ex.normals[3 * i + k] / 127);
         const n = [n0[0] * c + n0[2] * s, n0[1], -n0[0] * s + n0[2] * c];
         const lit = (0.42 + 0.58 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2])) * (0.55 + 0.45 * (ex.ao[i] / 255));
-        const rgb = [0, 1, 2].map((k) => Math.min(255, Math.round(ex.colors[3 * i + k] * lit)));
+        const rgb = [0, 1, 2].map((k) => Math.min(255, Math.round((over ? over[k] : ex.colors[3 * i + k]) * lit)));
         cells.push({ x, y, z, rgb, part });
         lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
         lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);
@@ -454,7 +484,8 @@ window.Doll = (() => {
     const d = s.dom, g = gear(view);
     const hurts = [];
     for (let p = 0; p < 16; p++) { const w = partWords(p, view); if (w.length) hurts.push(`${cap(PARTS[p])}: ${w.join("; ")}.`); }
-    const words = [build(view.figures), state(view.snap, view)];
+    // (creatures 1a: a woman's words start with what she is)
+    const words = [(view.form === 1 ? ["a woman"] : []).concat(build(view.figures)), state(view.snap, view)];
     // (the words and lists are made anew only when they change: a drag or
     // a hover begun on them is kept)
     const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null]);

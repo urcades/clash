@@ -331,14 +331,25 @@ pub fn lineup(index: u32, fills: &[crate::voxels::Fill; 16]) -> Vec<u8> {
 }
 
 /// The `lineup` text frame: one `<index> <name> <frame> <muscle> <fat>
-/// <endurance> <speed> <weight_g>` line per named body.
+/// <endurance> <speed> <weight_g>` line per named body; (creatures 1a)
+/// the six men at 0-5, then the six women at 6-11, each woman's line
+/// ending ` female` ([`lineup_builds`]).
 pub fn lineup_names() -> String {
     let mut out = String::from("lineup\n");
-    for (i, (name, b)) in crate::build::NAMED.iter().enumerate() {
+    for (i, (name, b)) in lineup_builds().iter().enumerate() {
         let [f, m, fat, e, sp] = b.values();
-        out.push_str(&format!("{i} {name} {f} {m} {fat} {e} {sp} {}\n", crate::build::build_weight_g(b)));
+        let form = if b.form == crate::sculpt::FEMALE { " female" } else { "" };
+        out.push_str(&format!("{i} {name} {f} {m} {fat} {e} {sp} {}{form}\n", crate::build::build_weight_g(b)));
     }
     out
+}
+
+/// The chooser's bodies, by lineup index (creatures 1a): the named builds
+/// as men, then as women.
+pub fn lineup_builds() -> Vec<(&'static str, crate::build::Build)> {
+    let men = crate::build::NAMED.iter().map(|(n, b)| (*n, *b));
+    let women = crate::build::NAMED.iter().map(|(n, b)| (*n, b.in_form(crate::sculpt::FEMALE)));
+    men.chain(women).collect()
 }
 
 /// The `figures` text frame (stats and builds): one line per standing
@@ -492,6 +503,18 @@ pub fn blood(rows: &[(BodyId, i64, bool, u16)]) -> String {
     let mut out = String::from("blood\n");
     for (body, pm, undead, clotting) in rows {
         out.push_str(&format!("{body} {pm} {} {clotting}\n", u8::from(*undead)));
+    }
+    out
+}
+
+/// The `kind` text frame (creatures, slice 1a): one `<body> <kind>
+/// <form>` line per standing body and corpse that is not a male human
+/// (no line is one: the frame is `kind` bare in a fight of two men). Sent
+/// on connect and whenever a body's make changes.
+pub fn kinds(rows: &[(BodyId, u8, u8)]) -> String {
+    let mut out = String::from("kind\n");
+    for (body, kind, form) in rows {
+        out.push_str(&format!("{body} {kind} {form}\n"));
     }
     out
 }
@@ -1035,11 +1058,13 @@ pub enum ClientMsg {
     /// (Bodies, slice 4) The after-fight report (replied to this page
     /// only: `harms::report`).
     Report,
-    /// The six named bodies to choose from (replied: their voxels and
-    /// their figures, [`lineup`] and [`lineup_names`]).
+    /// The named bodies to choose from, the six men and (creatures 1a) the
+    /// six women (replied: their voxels and their figures, [`lineup`] and
+    /// [`lineup_names`]).
     Lineup,
-    /// The player chooses a named body for this life.
-    Choose(String),
+    /// The player chooses a named body for this life, in a form (creatures
+    /// 1a: `choose <name> [female]`, `sculpt::MALE` without the word).
+    Choose(String, u8),
     /// Items as matter, slice 2b: the ` menu gives body 1 or 2 a new
     /// obsidian blade in hand 0 (left) or 1 (right).
     Obsidian(BodyId, u8),
@@ -1148,7 +1173,11 @@ pub enum ClientMsg {
     /// this many thousandths of full.
     BloodTo(i64),
     /// Blood, slice 1: a body (1 or 2) is undead or not (the ` menu).
+    /// Creatures, slice 2: its kind, undead or a human.
     Undead(BodyId, bool),
+    /// Creatures, slice 2, a test aid (the ` menu's kind pin): a body (1
+    /// or 2) is made of a kind (`creature::set_kind`).
+    Kind(BodyId, u8),
     /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
     /// stops (`wrap-stop`) wrapping a wound.
     Wrap(BodyId, u8),
@@ -1209,7 +1238,10 @@ pub enum ClientMsg {
     /// <body> <piece>`, `strip-stop <body>`) or a loose one put on (`wear
     /// <body> <item body>`, `wear-done ...`, `wear-stop <body>`): the
     /// body, the step (as `Wrap`'s), `strap::STRIP` or `strap::WEAR`, and
-    /// the piece or the item body (0 for a stop).
+    /// the piece or the item body (0 for a stop). (Creatures, slice 4) a
+    /// bolted plate pried off another body (`pry <body> <target> <piece>`,
+    /// `pry-done <body> <target> <piece>`, `pry-stop <body>`):
+    /// `strap::PRY`, the target and piece as `strap::pry_target`.
     Strap(BodyId, u8, u8, u32),
     /// A roll from a hand to the belt (`belt <body> <hand>`), or from a
     /// belt slot into a hand (`unbelt <body> <slot> <hand>`).
@@ -1742,7 +1774,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => return Err("a suit line names body 1 or 2".into()),
             };
             match suit.parse::<u8>() {
-                Ok(s) if usize::from(s) < crate::armour::SUITS.len() => Ok(ClientMsg::Suit(body, s)),
+                // (creatures, slice 4: the works plate is its kind's, bolted, not chosen)
+                Ok(s) if s < crate::armour::WORKS => Ok(ClientMsg::Suit(body, s)),
                 _ => Err("a suit line is `suit <body> <0..4>`".into()),
             }
         }
@@ -1753,7 +1786,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => return Err("a don line names body 1 or 2".into()),
             };
             match (suit.parse::<u8>(), piece.parse::<u8>()) {
-                (Ok(s), Ok(p)) if (1..crate::armour::SUITS.len()).contains(&usize::from(s)) && usize::from(p) < crate::armour::PIECES => {
+                (Ok(s), Ok(p)) if (1..crate::armour::WORKS).contains(&s) && usize::from(p) < crate::armour::PIECES => {
                     Ok(ClientMsg::Don(body, s, p))
                 }
                 _ => Err("a don line is `don <body> <1..4> <0..15>`".into()),
@@ -1771,8 +1804,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("an obsidian line is `obsidian <body> <0|1>`".into()),
             }
         }
-        ["choose", name] => Ok(ClientMsg::Choose(name.to_string())),
-        ["choose", ..] => Err("a choose line is `choose <body>`".into()),
+        ["choose", name] => Ok(ClientMsg::Choose(name.to_string(), crate::sculpt::MALE)),
+        ["choose", name, "female"] => Ok(ClientMsg::Choose(name.to_string(), crate::sculpt::FEMALE)),
+        ["choose", ..] => Err("a choose line is `choose <body> [female]`".into()),
         ["figures", body, f, m, fat, e, sp] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| format!("{w:?} is not an integer"));
             let body = match *body {
@@ -1811,6 +1845,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 "1" => Ok(ClientMsg::Undead(body, true)),
                 _ => Err("an undead line is `undead <body> <0|1>`".into()),
             }
+        }
+        ["kind", body, kind] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a kind line names body 1 or 2".into()),
+            };
+            kind.parse::<u8>()
+                .ok()
+                .filter(|k| crate::creature::settable(*k))
+                .map(|k| ClientMsg::Kind(body, k))
+                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 4)".into())
         }
         [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
             let step = match *word {
@@ -1851,6 +1897,20 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
             Ok(ClientMsg::Strap(fighter(body)?, step, what, target))
         }
+        [word @ ("pry" | "pry-done"), body, target, piece] => {
+            let step = if word.ends_with("-done") { WRAP_DONE } else { WRAP_START };
+            let on: BodyId = target.parse().map_err(|_| format!("{:?} is not a body", clip(target)))?;
+            let piece: u8 = piece.parse().map_err(|_| format!("{:?} is not a piece", clip(piece)))?;
+            if usize::from(piece) >= crate::armour::PIECES {
+                return Err(format!("there is no piece {piece}"));
+            }
+            if on >= 1 << 28 {
+                return Err(format!("there is no body {on}"));
+            }
+            Ok(ClientMsg::Strap(fighter(body)?, step, crate::strap::PRY, crate::strap::pry_target(on, piece)))
+        }
+        ["pry-stop", body] => Ok(ClientMsg::Strap(fighter(body)?, WRAP_STOP, crate::strap::PRY, 0)),
+        ["pry" | "pry-done" | "pry-stop", ..] => Err("a pry line is `pry <body> <target body> <piece>`".into()),
         [word @ ("strip-stop" | "wear-stop"), body] => Ok(ClientMsg::Strap(
             fighter(body)?,
             WRAP_STOP,
@@ -1947,6 +2007,22 @@ mod tests {
     use super::*;
 
     use crate::pose::Pose;
+
+    /// Creatures, slice 2: the kind pin per body, and the old undead
+    /// switch as the kind.
+    #[test]
+    fn the_kind_and_undead_lines() {
+        assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
+        assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
+        assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
+        assert!(parse("kind 3 2").is_err());
+        // (slice 3: the skeleton has a row; slice 4: the automaton)
+        assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
+        assert_eq!(parse("kind 2 4"), Ok(ClientMsg::Kind(CLONE, 4)));
+        assert!(parse("kind 2 5").is_err(), "no fifth kind");
+        assert!(parse("kind 2 x").is_err());
+        assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
+    }
 
     /// Items as matter, slice 1: frame 5's layout, the `floor` frame and the
     /// `items` request.
@@ -2226,8 +2302,12 @@ mod tests {
         assert_eq!(parse("life"), Ok(ClientMsg::Life));
         assert_eq!(parse("report"), Ok(ClientMsg::Report));
         assert_eq!(parse("lineup"), Ok(ClientMsg::Lineup));
-        assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into())));
+        assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into(), 0)));
         assert!(parse("choose").is_err());
+        // (creatures 1a: the woman)
+        assert_eq!(parse("choose pudgy female"), Ok(ClientMsg::Choose("pudgy".into(), 1)));
+        assert!(parse("choose pudgy male").is_err());
+        assert!(parse("choose pudgy female 2").is_err());
         assert_eq!(parse("figures 2 1200 7200 500 800 950"), Ok(ClientMsg::Figures(CLONE, [1200, 7200, 500, 800, 950])));
         assert!(parse("figures 3 1 1 1 1 1").is_err());
         assert!(parse("figures 1 x 1 1 1 1").is_err());
@@ -2237,7 +2317,10 @@ mod tests {
         assert!(parse("grow 3 0 0 0 0").is_err());
         let l = lineup_names();
         assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
-        assert_eq!(l.lines().count(), 7);
+        // (creatures 1a: the six men, then the six women)
+        assert_eq!(l.lines().count(), 13);
+        assert!(l.lines().nth(7).unwrap().starts_with("6 default 1000 1000 1000 1000 1000 "), "{l}");
+        assert!(l.lines().nth(7).unwrap().ends_with(" female"), "{l}");
         let b = lineup(4, &crate::voxels::fills_for(&crate::build::named("herculean").unwrap()));
         assert_eq!((b[0], b.len()), (4, 9 + VOXEL_RECORD * 16900));
     }

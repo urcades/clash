@@ -140,7 +140,7 @@ pub fn fills() -> &'static [Fill; 16] {
 pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
-    static MADE: OnceLock<Mutex<HashMap<[i32; 3], Arc<[Fill; 16]>>>> = OnceLock::new();
+    static MADE: OnceLock<Mutex<HashMap<[i32; 5], Arc<[Fill; 16]>>>> = OnceLock::new();
     let key = build.shape_key();
     let made = MADE.get_or_init(Default::default);
     if let Some(f) = made.lock().expect("the shapes' lock").get(&key) {
@@ -148,6 +148,12 @@ pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
     }
     let f = if build.is_default_shape() {
         Arc::new(fills().clone())
+    } else if key[0] == i32::from(crate::creature::SKELETON) {
+        // (creatures, slice 3: the skeleton's own step)
+        Arc::new(skeleton(&build.shape()))
+    } else if key[0] == i32::from(crate::creature::AUTOMATON) {
+        // (creatures, slice 4: the automaton's own step)
+        Arc::new(automaton(&build.shape()))
     } else {
         Arc::new(generate(&build.shape()))
     };
@@ -395,6 +401,187 @@ fn generate(shape: &sculpt::Shape) -> [Fill; 16] {
     let mut fills = sculpted(shape);
     set_eyes(&mut fills[crate::anatomy::HEAD as usize]);
     fills
+}
+
+/// (creatures, slice 3) The skeleton's fill (design 7.2): the human body
+/// of `shape` passed through the skeleton's step. It keeps the bone (every
+/// cell the sculpt's bone holds, `sculpt::bone_of`, at any depth, and the
+/// bone chains) and the eyes, the lights in its sockets (the orbit behind
+/// each stays bone, so each touches its skull); it drops the skin, fat,
+/// muscle, nerve, organs and arteries, so the skull is empty; it lays the
+/// core (`sculpt::core`, the Brain slot) behind the ribs, touching the
+/// spine; and it bridges every gap the human's bones leave at a joint with
+/// a line of bone one voxel thick through where the body's flesh was, the
+/// shortest, mirrored, until every bone is face-joined to the core.
+fn skeleton(shape: &sculpt::Shape) -> [Fill; 16] {
+    use std::collections::{BTreeMap, BTreeSet};
+    let human = generate(shape);
+    // the human body, by body-space cell
+    let mut flesh: BTreeMap<Cell, PartIx> = BTreeMap::new();
+    let mut kept: BTreeMap<Cell, (PartIx, Tissue)> = BTreeMap::new();
+    for (ix, fill) in human.iter().enumerate() {
+        let part = ix as PartIx;
+        let o = cell_of(body_pivot(part));
+        for &((x, y, z), t) in fill {
+            let c = [o[0] + i32::from(x), o[1] + i32::from(y), o[2] + i32::from(z)];
+            flesh.insert(c, part);
+            let p = centre(c);
+            if matches!(t, Tissue::EyeLeft | Tissue::EyeRight) {
+                kept.insert(c, (part, t));
+            } else if t == Tissue::Bone || sculpt::bone_of(p, shape) <= 0.0 {
+                kept.insert(c, (part, Tissue::Bone));
+            } else if sculpt::core(p) {
+                kept.insert(c, (part, Tissue::Brain));
+            }
+        }
+    }
+    // the bridges: while some bone is not joined to the core, the shortest
+    // line through the flesh from the first such piece to what is joined,
+    // and its mirror
+    let conducts = |kept: &BTreeMap<Cell, (PartIx, Tissue)>, c: &Cell| {
+        kept.get(c).is_some_and(|(_, t)| matches!(t, Tissue::Bone | Tissue::Brain))
+    };
+    loop {
+        // what the core reaches
+        let mut joined: BTreeSet<Cell> = BTreeSet::new();
+        let mut queue: VecDeque<Cell> =
+            kept.iter().filter(|(_, (_, t))| *t == Tissue::Brain).map(|(c, _)| *c).collect();
+        joined.extend(queue.iter().copied());
+        while let Some(c) = queue.pop_front() {
+            for n in around(c) {
+                if conducts(&kept, &n) && joined.insert(n) {
+                    queue.push_back(n);
+                }
+            }
+        }
+        if !kept.iter().any(|(c, (_, t))| *t == Tissue::Bone && !joined.contains(c)) {
+            break;
+        }
+        // breadth first from what is joined, through the flesh, to the
+        // nearest bone that is not (so the narrowest gap is bridged first:
+        // a joint's, never a long way round)
+        let mut from: BTreeMap<Cell, Cell> = BTreeMap::new();
+        let mut queue: VecDeque<Cell> = joined.iter().copied().collect();
+        let mut end = None;
+        'search: while let Some(c) = queue.pop_front() {
+            for n in around(c) {
+                // (never through an eye: a light stays a light)
+                let eye = kept.get(&n).is_some_and(|(_, t)| matches!(t, Tissue::EyeLeft | Tissue::EyeRight));
+                if joined.contains(&n) || from.contains_key(&n) || !flesh.contains_key(&n) || eye {
+                    continue;
+                }
+                from.insert(n, c);
+                if conducts(&kept, &n) {
+                    end = Some(n);
+                    break 'search;
+                }
+                queue.push_back(n);
+            }
+        }
+        let end = end.expect("every bone can be joined to the core through the body");
+        let mut c = from[&end];
+        while !joined.contains(&c) {
+            for m in [c, mirror(c)] {
+                if !conducts(&kept, &m) {
+                    let part = flesh.get(&m).copied().unwrap_or_else(|| part_at(m));
+                    kept.insert(m, (part, Tissue::Bone));
+                }
+            }
+            c = from[&c];
+        }
+    }
+    let mut fills: [Fill; 16] = Default::default();
+    for (c, (part, t)) in kept {
+        let o = cell_of(body_pivot(part));
+        fills[part as usize].push((((c[0] - o[0]) as i16, (c[1] - o[1]) as i16, (c[2] - o[2]) as i16), t));
+    }
+    for f in &mut fills {
+        f.sort();
+    }
+    fills
+}
+
+/// (creatures, slice 4) The automaton's fill (design 8.2, 3.4): the human
+/// body of `shape` passed through the automaton's step. Its skin and fat
+/// go; the gut's organs are relabelled back to Gut (its gear train has no
+/// organs); the fat laid behind each eye (where its orbit was) becomes
+/// works (Muscle), so each lens stays seated in the head. The slots keep
+/// their places: the frame is the bone, the works the muscle, the linkage
+/// the nerve, the core the brain (in its head), the pump the heart, the
+/// tank the lungs, the lines the arteries.
+///
+/// (creatures 6) `shape` is the doll's (`sculpt::DOLL`); its ball joints
+/// (`sculpt::DOLL_BALLS`) are frame to their surface, skin and all, and
+/// so is the skin over a line or the linkage where it leaves a ball.
+fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
+    let mut fills = generate(shape);
+    let head = crate::anatomy::HEAD as usize;
+    let eyes: Vec<(i16, i16, i16)> = fills[head]
+        .iter()
+        .filter(|(_, t)| matches!(t, Tissue::EyeLeft | Tissue::EyeRight))
+        .map(|(c, _)| *c)
+        .collect();
+    let by_eye = |c: &(i16, i16, i16)| eyes.iter().any(|e| (e.0 - c.0).abs() + (e.1 - c.1).abs() + (e.2 - c.2).abs() <= 1);
+    // (creatures 6: the skin over a ball's lines and linkage, where they
+    // pass through it to the limb, is kept as frame, so none is bare)
+    let body_cell = |ix: usize, c: &(i16, i16, i16)| {
+        let o = cell_of(body_pivot(ix as PartIx));
+        [o[0] + i32::from(c.0), o[1] + i32::from(c.1), o[2] + i32::from(c.2)]
+    };
+    let mut lines: std::collections::HashSet<Cell> = std::collections::HashSet::new();
+    for (ix, f) in fills.iter().enumerate() {
+        for (c, t) in f {
+            if matches!(t, Tissue::Nerve | Tissue::Artery) && doll_ball_at(ix as PartIx, [c.0, c.1, c.2].map(i32::from)) {
+                lines.insert(body_cell(ix, c));
+            }
+        }
+    }
+    let collar = |ix: usize, c: &(i16, i16, i16)| around(body_cell(ix, c)).iter().any(|n| lines.contains(n));
+    for (ix, f) in fills.iter_mut().enumerate() {
+        // (a part that is only skin and fat, the fingers: all of it frame)
+        if f.iter().all(|(_, t)| matches!(t, Tissue::Skin | Tissue::Fat)) {
+            for (_, t) in f.iter_mut() {
+                *t = Tissue::Bone;
+            }
+            continue;
+        }
+        // (creatures 6: its ball joints are frame to their surface, skin
+        // and all, so each stands bare and whole between two plates)
+        let ball = |c: &(i16, i16, i16)| doll_ball_at(ix as PartIx, [c.0, c.1, c.2].map(i32::from));
+        f.retain_mut(|(c, t)| match *t {
+            Tissue::Skin | Tissue::Fat | Tissue::Muscle if ball(c) || collar(ix, c) => {
+                *t = Tissue::Bone;
+                true
+            }
+            Tissue::Skin => false,
+            Tissue::Fat if ix == head && by_eye(c) => {
+                *t = Tissue::Muscle;
+                true
+            }
+            Tissue::Fat => false,
+            Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => {
+                *t = Tissue::Gut;
+                true
+            }
+            _ => true,
+        });
+    }
+    fills
+}
+
+/// (creatures 6) Whether part `part`'s cell `c` (its own frame) lies in
+/// one of the automaton's ball joints (`sculpt::DOLL_BALLS`).
+pub fn doll_ball_at(part: PartIx, c: [i32; 3]) -> bool {
+    let o = cell_of(body_pivot(part));
+    sculpt::doll_ball(centre([o[0] + c[0], o[1] + c[1], o[2] + c[2]]))
+}
+
+/// (creatures 6) Whether part `part`'s cell `c` (its own frame) lies
+/// inside the automaton's doll (`sculpt::DOLL`'s skin).
+pub fn doll_inside(part: PartIx, c: [i32; 3]) -> bool {
+    let o = cell_of(body_pivot(part));
+    let shape = sculpt::Shape { form: sculpt::DOLL, ..sculpt::Shape::DEFAULT };
+    sculpt::skin_of(centre([o[0] + c[0], o[1] + c[1], o[2] + c[2]]), &shape) <= 0.0
 }
 
 /// The body as sculpted, with its arteries, before the eyes are set in the
@@ -787,6 +974,9 @@ fn tissue_at(part: PartIx, depth: u32, p: Point, on_bone_chain: bool, shape: &sc
         Tissue::Lung
     } else if trunk && sculpt::gut(p) {
         Tissue::Gut
+    } else if part == TORSO && sculpt::breast(p, shape) {
+        // (creatures 1a: a woman's breast is fat under the skin)
+        Tissue::Fat
     } else {
         Tissue::Muscle
     }
@@ -1719,3 +1909,484 @@ mod builds {
     }
 }
 
+
+/// Creatures, slice 1a: the woman. What holds for the default body holds
+/// for her in every named build: one piece, each part one piece, skin
+/// outside, the nerve reaching the brain from every limb, each limb's
+/// bone unbroken across its joints, the organs in their parts, the heart
+/// behind the ribs, her hands clear of her hips and her thighs apart.
+#[cfg(test)]
+mod women {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    use super::*;
+    use crate::anatomy::{PARTS, part_ix};
+    use crate::build::{self, Build, NAMED};
+    use crate::schema::PartIx;
+
+    type Cell = [i32; 3];
+    type Body = BTreeMap<Cell, (PartIx, Tissue)>;
+
+    fn ix(id: &str) -> PartIx {
+        part_ix(id).unwrap()
+    }
+
+    fn body_of(b: &Build) -> Body {
+        let mut out = Body::new();
+        for (p, f) in fills_for(b).iter().enumerate() {
+            let o = cell_of(body_pivot(p as PartIx));
+            for &((x, y, z), t) in f {
+                let c = [o[0] + i32::from(x), o[1] + i32::from(y), o[2] + i32::from(z)];
+                assert!(out.insert(c, (p as PartIx, t)).is_none(), "{b:?}: {c:?} in two parts");
+            }
+        }
+        out
+    }
+
+    fn around([x, y, z]: Cell) -> [Cell; 6] {
+        [[x + 1, y, z], [x - 1, y, z], [x, y + 1, z], [x, y - 1, z], [x, y, z + 1], [x, y, z - 1]]
+    }
+
+    /// The face-connected components of `cells`, largest first.
+    fn components(cells: &BTreeSet<Cell>) -> Vec<usize> {
+        let mut seen = BTreeSet::new();
+        let mut sizes = Vec::new();
+        for &start in cells {
+            if !seen.insert(start) {
+                continue;
+            }
+            let mut q = VecDeque::from([start]);
+            let mut n = 0;
+            while let Some(c) = q.pop_front() {
+                n += 1;
+                for m in around(c) {
+                    if cells.contains(&m) && seen.insert(m) {
+                        q.push_back(m);
+                    }
+                }
+            }
+            sizes.push(n);
+        }
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        sizes
+    }
+
+    fn women() -> Vec<(&'static str, Build)> {
+        NAMED.iter().map(|(n, b)| (*n, b.in_form(sculpt::FEMALE))).collect()
+    }
+
+    #[test]
+    fn every_woman_is_a_whole_body() {
+        for (name, b) in women() {
+            let body = body_of(&b);
+            // (the man of her build: a part in more than one piece is one
+            // of his too, the herculean calf's outside that the arm's
+            // column takes, so she is held to his count)
+            let man = body_of(&Build { form: sculpt::MALE, ..b });
+            let all: BTreeSet<Cell> = body.keys().copied().collect();
+            assert_eq!(components(&all).len(), 1, "{name}: one piece");
+            for (i, p) in PARTS.iter().enumerate() {
+                let mine: BTreeSet<Cell> = body.iter().filter(|(_, (q, _))| *q as usize == i).map(|(c, _)| *c).collect();
+                let his: BTreeSet<Cell> = man.iter().filter(|(_, (q, _))| *q as usize == i).map(|(c, _)| *c).collect();
+                assert!(components(&mine).len() <= components(&his).len().max(1), "{name}: {} in {:?} pieces", p.id, components(&mine));
+                let has = |t: Tissue| body.values().any(|(q, u)| *q as usize == i && *u == t);
+                assert!(has(Tissue::Skin), "{name}: {} has skin", p.id);
+                if !p.id.ends_with("fingers") {
+                    assert!(has(Tissue::Bone), "{name}: {} has bone", p.id);
+                }
+                assert_eq!(has(Tissue::Nerve), p.nerve, "{name}: {} nerve", p.id);
+            }
+            // the surface is skin, but for the eyes
+            for (&c, &(_, t)) in &body {
+                let surface = around(c).iter().any(|n| !body.contains_key(n));
+                assert_eq!(surface, t == Tissue::Skin || crate::schema::eye_of(t).is_some(), "{name}: {c:?} {t:?}");
+            }
+            // mirrored
+            for &[x, y, z] in body.keys() {
+                assert!(body.contains_key(&[-x, y, z]), "{name}: no mirror of {:?}", [x, y, z]);
+            }
+            // no one-voxel pits
+            let mut empty = BTreeSet::new();
+            for &c in body.keys() {
+                empty.extend(around(c).into_iter().filter(|n| !body.contains_key(n)));
+            }
+            for c in empty {
+                assert!(around(c).iter().filter(|n| body.contains_key(*n)).count() < 5, "{name}: a pit at {c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_womans_nerve_bone_and_organs_are_whole() {
+        for (name, b) in women() {
+            let body = body_of(&b);
+            // the nerve reaches the brain from every limb, and none is cut off
+            let mut reached: BTreeSet<Cell> = body.iter().filter(|(_, (_, t))| *t == Tissue::Brain).map(|(c, _)| *c).collect();
+            let mut q: VecDeque<Cell> = reached.iter().copied().collect();
+            while let Some(c) = q.pop_front() {
+                for n in around(c) {
+                    if body.get(&n).is_some_and(|(_, t)| matches!(t, Tissue::Nerve | Tissue::Brain)) && reached.insert(n) {
+                        q.push_back(n);
+                    }
+                }
+            }
+            for (c, (p, t)) in &body {
+                if *t == Tissue::Nerve {
+                    assert!(reached.contains(c), "{name}: {} nerve at {c:?} cut off", PARTS[*p as usize].id);
+                }
+            }
+            for part in ["lower-left-arm", "left-hand", "left-leg", "lower-right-arm", "right-hand", "right-leg"] {
+                assert!(body.iter().any(|(c, (p, t))| *p == ix(part) && *t == Tissue::Nerve && reached.contains(c)), "{name}: {part}");
+            }
+            // each limb's bone runs unbroken through its parts
+            let limbs: [&[&str]; 4] = [
+                &["upper-left-arm", "lower-left-arm", "left-hand"],
+                &["upper-right-arm", "lower-right-arm", "right-hand"],
+                &["left-leg", "left-foot"],
+                &["right-leg", "right-foot"],
+            ];
+            for parts in limbs {
+                let mine: Vec<PartIx> = parts.iter().map(|id| ix(id)).collect();
+                let bone: BTreeSet<Cell> = body.iter().filter(|(_, (p, t))| *t == Tissue::Bone && mine.contains(p)).map(|(c, _)| *c).collect();
+                let mut whole = false;
+                let mut seen = BTreeSet::new();
+                for &start in &bone {
+                    if !seen.insert(start) {
+                        continue;
+                    }
+                    let mut run = BTreeSet::from([start]);
+                    let mut q = VecDeque::from([start]);
+                    while let Some(c) = q.pop_front() {
+                        for n in around(c) {
+                            if bone.contains(&n) && seen.insert(n) {
+                                run.insert(n);
+                                q.push_back(n);
+                            }
+                        }
+                    }
+                    whole |= mine.iter().all(|&p| run.iter().any(|c| body[c].0 == p));
+                }
+                assert!(whole, "{name}: no bone runs unbroken through {parts:?}");
+            }
+            // the organs in their parts, each there
+            for (c, (p, t)) in &body {
+                let id = PARTS[*p as usize].id;
+                match t {
+                    Tissue::Brain => assert_eq!(id, "head", "{name}: brain at {c:?}"),
+                    Tissue::Heart | Tissue::Lung => assert_eq!(id, "torso", "{name}: {t:?} at {c:?}"),
+                    Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => {
+                        assert!(id == "torso" || id == "hips", "{name}: {t:?} at {c:?}")
+                    }
+                    _ => {}
+                }
+            }
+            for t in [Tissue::Brain, Tissue::Heart, Tissue::Lung, Tissue::Stomach, Tissue::Intestine, Tissue::Liver, Tissue::Spleen, Tissue::Artery] {
+                assert!(body.values().any(|(_, u)| *u == t), "{name}: no {t:?}");
+            }
+            // the heart behind the ribs
+            let torso = ix("torso");
+            let near = |c: &Cell, keep: &dyn Fn(PartIx, Tissue) -> bool| {
+                body.iter().filter(|(_, (p, t))| keep(*p, *t)).map(|(s, _)| (0..3).map(|a| i64::from(s[a] - c[a]).pow(2)).sum::<i64>()).min().unwrap()
+            };
+            for (c, (_, t)) in &body {
+                if *t == Tissue::Heart {
+                    assert!(near(c, &|p, t| p == torso && t == Tissue::Bone) < near(c, &|_, t| t == Tissue::Skin), "{name}: heart at {c:?}");
+                }
+            }
+        }
+    }
+
+    /// Her hands hang as clear of her hips in the rest pose as the man's of
+    /// her build (no more of her hand's cells touch her hips or legs: in
+    /// the bigger builds the flesh outside the hips that the arm's column
+    /// takes touches in both), the default woman's by a voxel; her thighs
+    /// stand apart below the crotch.
+    #[test]
+    fn every_womans_hands_are_clear_and_thighs_apart() {
+        let touching = |b: &Build| {
+            let body = body_of(b);
+            let hand = [ix("left-hand"), ix("left-fingers"), ix("right-hand"), ix("right-fingers")];
+            let low = [ix("hips"), ix("left-leg"), ix("right-leg")];
+            body.iter()
+                .filter(|(c, (p, _))| {
+                    hand.contains(p)
+                        && (-1..=1).any(|dx| (-1..=1).any(|dz| body.get(&[c[0] + dx, c[1], c[2] + dz]).is_some_and(|(q, _)| low.contains(q))))
+                })
+                .count()
+        };
+        assert_eq!(touching(&build::DEFAULT.in_form(sculpt::FEMALE)), 0);
+        for (name, b) in women() {
+            let (his, hers) = (touching(&Build { form: sculpt::MALE, ..b }), touching(&b));
+            assert!(hers <= his, "{name}: {hers} hand cells touch, his {his}");
+            let body = body_of(&b);
+            let crotch = cell_of([0, 850, 0])[1];
+            for (&[x, y, _], _) in &body {
+                assert!(!(x == 0 && y < crotch), "{name}: midline cell at height {y}");
+            }
+        }
+    }
+
+    /// Her breast is fat, in front; the default woman's voxels, weight and
+    /// width by row against the man's (printed).
+    #[test]
+    fn the_woman_differs_from_the_man_in_the_flesh() {
+        let man = body_of(&build::DEFAULT);
+        let woman = body_of(&build::DEFAULT.in_form(sculpt::FEMALE));
+        let wm = build::build_weight_g(&build::DEFAULT);
+        let ww = build::build_weight_g(&build::DEFAULT.in_form(sculpt::FEMALE));
+        eprintln!("man {} voxels {wm} g; woman {} voxels {ww} g", man.len(), woman.len());
+        let trunk = [ix("neck"), ix("torso"), ix("hips"), ix("left-leg"), ix("right-leg")];
+        let width = |b: &Body, y: i32| b.iter().filter(|(c, (p, _))| c[1] == y && trunk.contains(p)).map(|(c, _)| c[0]).max().unwrap_or(0);
+        let depth = |b: &Body, y: i32| b.iter().filter(|(c, (p, _))| c[1] == y && trunk.contains(p) && c[0].abs() <= 6 && c[0].abs() >= 2).map(|(c, _)| c[2]).max().unwrap_or(0);
+        let back = |b: &Body, y: i32| b.iter().filter(|(c, (p, _))| c[1] == y && trunk.contains(p)).map(|(c, _)| c[2]).min().unwrap_or(0);
+        for y in (20..80).rev() {
+            eprintln!("row {y:3}: half-width man {:3} woman {:3}   front man {:3} woman {:3}   back man {:3} woman {:3}", width(&man, y), width(&woman, y), depth(&man, y), depth(&woman, y), back(&man, y), back(&woman, y));
+        }
+        // the breast: fat in the torso's front, past the man's chest
+        let fat_front = woman.iter().filter(|(c, (p, t))| *p == ix("torso") && *t == Tissue::Fat && c[2] * VOXEL_MM > 100 && c[0] != 0).count();
+        assert!(fat_front > 20, "{fat_front} breast fat voxels");
+        // (heavier at the default figures: her hips and breasts outweigh
+        // her narrower shoulders, waist, neck and arms)
+        assert!(ww != wm, "{ww} {wm}");
+        // (the same joints: the parts' pivots are the anatomy's constants,
+        // so her rig is his)
+    }
+}
+
+/// Creatures, slice 3 (design 7.2): the skeleton's fill.
+#[cfg(test)]
+mod skeletons {
+    use super::*;
+    use crate::build::{self, Build, NAMED};
+    use crate::creature::{held, SKELETON};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// A skeleton of `b`'s figures, as a drawn one is held.
+    fn of(b: &Build) -> Build {
+        held(Build { kind: SKELETON, form: crate::sculpt::MALE, ..*b })
+    }
+
+    /// Every voxel by body-space cell.
+    fn placed(fills: &[Fill; 16]) -> BTreeMap<Cell, (PartIx, Tissue)> {
+        let mut out = BTreeMap::new();
+        for (ix, f) in fills.iter().enumerate() {
+            let o = cell_of(body_pivot(ix as PartIx));
+            for &((x, y, z), t) in f {
+                out.insert([o[0] + i32::from(x), o[1] + i32::from(y), o[2] + i32::from(z)], (ix as PartIx, t));
+            }
+        }
+        out
+    }
+
+    /// The skeletons the tests look at: one per named build's frame, and
+    /// the frame's two ends.
+    fn skeletons() -> Vec<(String, Build)> {
+        let mut out: Vec<(String, Build)> = NAMED.iter().map(|(n, b)| (n.to_string(), of(b))).collect();
+        for frame in [build::FRAME.0, build::FRAME.1] {
+            out.push((format!("frame {frame}"), of(&Build { frame, ..build::DEFAULT })));
+        }
+        out
+    }
+
+    /// Bone, the core and the eyes only; the core in the chest and nothing
+    /// in the skull; every part holds bone; mirrored; every bone joined to
+    /// the core face to face (the joint bridges); each eye touches bone of
+    /// its head; the muscle and fat it is held to do not change it.
+    #[test]
+    fn a_skeleton_is_bone_a_core_and_two_lights_all_joined() {
+        for (name, b) in skeletons() {
+            let fills = fills_for(&b);
+            assert_eq!(b.shape_key()[0], i32::from(SKELETON));
+            let all = placed(&fills);
+            for (c, (part, t)) in &all {
+                assert!(matches!(t, Tissue::Bone | Tissue::Brain | Tissue::EyeLeft | Tissue::EyeRight), "{name}: {t:?} at {c:?}");
+                if *t == Tissue::Brain {
+                    assert_eq!(*part, crate::anatomy::TORSO, "{name}: the core is in the chest");
+                }
+                let (mp, mt) = all.get(&mirror(*c)).copied().unwrap_or_else(|| panic!("{name}: {c:?} unmirrored"));
+                let swap = |t: Tissue| match t {
+                    Tissue::EyeLeft => Tissue::EyeRight,
+                    Tissue::EyeRight => Tissue::EyeLeft,
+                    t => t,
+                };
+                assert_eq!(mt, swap(*t), "{name}: {c:?}");
+                let _ = mp;
+            }
+            for (ix, f) in fills.iter().enumerate() {
+                assert!(f.iter().any(|(_, t)| *t == Tissue::Bone), "{name}: part {ix} holds bone");
+            }
+            let core = all.values().filter(|(_, t)| *t == Tissue::Brain).count();
+            assert!(core > 30, "{name}: core {core}");
+            // joined: a flood from the core through bone reaches every bone
+            let mut seen: BTreeSet<Cell> = all.iter().filter(|(_, (_, t))| *t == Tissue::Brain).map(|(c, _)| *c).collect();
+            let mut queue: VecDeque<Cell> = seen.iter().copied().collect();
+            while let Some(c) = queue.pop_front() {
+                for n in around(c) {
+                    if all.get(&n).is_some_and(|(_, t)| matches!(t, Tissue::Bone | Tissue::Brain)) && seen.insert(n) {
+                        queue.push_back(n);
+                    }
+                }
+            }
+            let loose: Vec<_> = all.iter().filter(|(c, (_, t))| *t == Tissue::Bone && !seen.contains(*c)).collect();
+            assert!(loose.is_empty(), "{name}: {} bone not joined, e.g. {:?}", loose.len(), loose.first());
+            for eye in [Tissue::EyeLeft, Tissue::EyeRight] {
+                let cells: Vec<_> = all.iter().filter(|(_, (_, t))| *t == eye).map(|(c, (p, _))| (*c, *p)).collect();
+                assert_eq!(cells.len(), 2, "{name}: {eye:?}");
+                for (c, p) in cells {
+                    assert_eq!(p, crate::anatomy::HEAD);
+                    assert!(
+                        around(c).iter().any(|n| all.get(n) == Some(&(crate::anatomy::HEAD, Tissue::Bone))),
+                        "{name}: {eye:?} at {c:?} touches its skull"
+                    );
+                }
+            }
+            assert!(!fills[crate::anatomy::HEAD as usize].iter().any(|(_, t)| *t == Tissue::Brain), "{name}: an empty skull");
+        }
+        // its muscle and fat are held, so a rolled one is no other shape
+        let a = of(&Build { muscle: 3000, fat: 1800, ..build::DEFAULT });
+        assert_eq!(a.shape_key(), of(&build::DEFAULT).shape_key());
+    }
+
+    /// Light: its bone alone, at bone's weight, under a quarter of a man
+    /// (design guess 10 to 14 kg; built: the default about 16 kg, its
+    /// skull, ribs and pelvis at bone's 1850 kg/m³); the frame's two ends
+    /// bracket the default. The man's own body and weight are untouched.
+    #[test]
+    fn a_skeleton_weighs_a_sixth_of_a_man() {
+        let w = |b: &Build| build::build_weight_g(b);
+        let d = w(&of(&build::DEFAULT));
+        let (lo, hi) = (w(&of(&Build { frame: build::FRAME.0, ..build::DEFAULT })), w(&of(&Build { frame: build::FRAME.1, ..build::DEFAULT })));
+        eprintln!("skeleton: default {d} g ({} voxels), frame lo {lo} g, hi {hi} g; man {} g", fills_for(&of(&build::DEFAULT)).iter().map(Vec::len).sum::<usize>(), w(&build::DEFAULT));
+        assert!((12_000..20_000).contains(&d) && d * 4 < w(&build::DEFAULT), "{d}");
+        assert!(lo < d && d < hi, "{lo} {d} {hi}");
+        assert_eq!(w(&build::DEFAULT), 76705);
+        assert_eq!(fills_for(&build::DEFAULT).iter().map(Vec::len).sum::<usize>(), 8614);
+    }
+}
+
+/// Creatures, slice 4 (design 8.2): the automaton's fill.
+#[cfg(test)]
+mod automatons {
+    use super::*;
+    use crate::build::{self, Build};
+    use crate::creature::{held, AUTOMATON};
+
+    /// An automaton as a drawn one is held (its frame, muscle, fat and
+    /// speed are its kind's).
+    fn of(b: &Build) -> Build {
+        held(Build { kind: AUTOMATON, form: crate::sculpt::MALE, ..*b })
+    }
+
+    /// No skin, no fat, no organs of the gut (its gear train is Gut); a
+    /// man's slots else, the core in its head; every part holds frame and
+    /// works; each lens seated against something of its head; every
+    /// automaton is the same shape whatever was rolled; it is about twice
+    /// a man's weight with its plates (design guess 150 kg).
+    #[test]
+    fn an_automaton_is_a_frame_and_works_without_skin() {
+        let b = of(&build::DEFAULT);
+        assert_eq!(b.shape_key()[0], i32::from(AUTOMATON));
+        assert_eq!(of(&Build { frame: 800, muscle: 3000, fat: 1800, ..build::DEFAULT }).shape_key(), b.shape_key());
+        let fills = fills_for(&b);
+        for (ix, f) in fills.iter().enumerate() {
+            assert!(!f.is_empty(), "part {ix}");
+            for (c, t) in f {
+                assert!(
+                    !matches!(t, Tissue::Skin | Tissue::Fat | Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen),
+                    "part {ix}: {t:?} at {c:?}"
+                );
+            }
+            assert!(f.iter().any(|(_, t)| *t == Tissue::Bone), "part {ix} has frame");
+        }
+        let head = &fills[crate::anatomy::HEAD as usize];
+        assert!(head.iter().any(|(_, t)| *t == Tissue::Brain), "the core in its head");
+        assert!(fills[crate::anatomy::TORSO as usize].iter().any(|(_, t)| *t == Tissue::Gut));
+        for eye in [Tissue::EyeLeft, Tissue::EyeRight] {
+            let cells: Vec<_> = head.iter().filter(|(_, t)| *t == eye).map(|(c, _)| *c).collect();
+            assert!(!cells.is_empty(), "{eye:?}");
+            for c in cells {
+                let touches = head.iter().any(|(d, t)| {
+                    !matches!(t, Tissue::EyeLeft | Tissue::EyeRight) && (d.0 - c.0).abs() + (d.1 - c.1).abs() + (d.2 - c.2).abs() == 1
+                });
+                assert!(touches, "{eye:?} at {c:?} is seated");
+            }
+        }
+        let n: usize = fills.iter().map(Vec::len).sum();
+        let bare = build::build_weight_g(&b);
+        let plates = crate::armour::build(&fills, &crate::armour::whole(crate::armour::WORKS));
+        let plate_voxels: usize = plates.iter().map(|(_, _, v)| v.len()).sum();
+        // (a plate voxel weighs `armour.plate_g`'s default, 4600 mg)
+        let with = bare + plate_voxels as i64 * 4600 / 1000;
+        eprintln!("automaton: {n} voxels, {bare} g bare, {plate_voxels} plate voxels, about {with} g plated; man {} g", build::build_weight_g(&build::DEFAULT));
+        assert!(bare > build::build_weight_g(&build::DEFAULT), "{bare}");
+        assert!((100_000..260_000).contains(&with), "{with}");
+        // (the man is untouched)
+        assert_eq!(fills_for(&build::DEFAULT).iter().map(Vec::len).sum::<usize>(), 8614);
+        assert_eq!(build::build_weight_g(&build::DEFAULT), 76705);
+    }
+
+    /// Creatures 6 (the owner, after slice 5): a smooth doll in its own
+    /// shell. Its works plate lies flush, one layer, over all of it but its
+    /// lenses and its ball joints: no part of it is bare but those; every
+    /// plate voxel touches the body (no raised ridge, brow or cop); each
+    /// ball is frame where it shows; the plate's edge at a ball is a seam.
+    #[test]
+    fn the_automaton_is_a_doll_in_a_flush_shell_with_bare_ball_joints() {
+        use std::collections::{HashMap, HashSet};
+        let b = of(&build::DEFAULT);
+        let fills = fills_for(&b);
+        let plates = crate::armour::build(&fills, &crate::armour::whole(crate::armour::WORKS));
+        assert_eq!(plates.len(), crate::armour::PIECES, "every piece has voxels");
+        let og = crate::armour::origins();
+        let w = |p: usize, c: [i32; 3]| [0, 1, 2].map(|i| og[p][i] + c[i]);
+        let mut body: HashMap<[i32; 3], (usize, [i32; 3], Tissue)> = HashMap::new();
+        for (p, f) in fills.iter().enumerate() {
+            for &((x, y, z), t) in f {
+                let c = [x, y, z].map(i32::from);
+                body.insert(w(p, c), (p, c, t));
+            }
+        }
+        let mut plate: HashSet<[i32; 3]> = HashSet::new();
+        let mut seam_by_ball = 0;
+        for (_, _, v) in plates.iter() {
+            for c in v {
+                let at = w(c.part as usize, c.at.map(i32::from));
+                assert!(!body.contains_key(&at), "a plate voxel lies on the body at {at:?}");
+                plate.insert(at);
+            }
+        }
+        const N: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+        let add = |a: [i32; 3], n: [i32; 3]| [a[0] + n[0], a[1] + n[1], a[2] + n[2]];
+        for (_, _, v) in plates.iter() {
+            for c in v {
+                let at = w(c.part as usize, c.at.map(i32::from));
+                assert!(N.iter().any(|n| body.contains_key(&add(at, *n))), "plate at {at:?} stands off the body");
+                let by_ball = N.iter().any(|n| body.get(&add(at, *n)).is_some_and(|&(p, l, _)| doll_ball_at(p as PartIx, l)));
+                if by_ball && c.rgb == [52, 54, 62] {
+                    seam_by_ball += 1;
+                }
+            }
+        }
+        let (mut bare_ball, mut bare_eye) = (0, 0);
+        for (at, &(p, l, t)) in &body {
+            let open = N.iter().any(|n| {
+                let m = add(*at, *n);
+                !body.contains_key(&m) && !plate.contains(&m)
+            });
+            if !open {
+                continue;
+            }
+            if matches!(t, Tissue::EyeLeft | Tissue::EyeRight) {
+                bare_eye += 1;
+            } else {
+                assert!(doll_ball_at(p as PartIx, l), "{t:?} of part {p} at {l:?} is bare");
+                assert_eq!(t, Tissue::Bone, "a ball shows frame");
+                bare_ball += 1;
+            }
+        }
+        eprintln!("doll: {} plate voxels, {bare_ball} ball and {bare_eye} lens voxels bare, {seam_by_ball} seam voxels at the balls", plate.len());
+        assert_eq!(bare_eye, 4, "both lenses look out");
+        assert!(bare_ball > 300, "{bare_ball}");
+        assert!(seam_by_ball > 100, "{seam_by_ball}");
+    }
+}

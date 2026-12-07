@@ -25,6 +25,62 @@ use crate::{rig, tuning, voxels};
 pub const PARTLY: u8 = 1;
 /// Fully broken: the part stops working (`schema`'s `part_works`).
 pub const FULLY: u8 = 2;
+/// (Creatures, slice 4, design 8.5) Jammed: a joint of a machine's frame
+/// crushed by a blunt blow; the segment that joint turns stops as a fully
+/// broken one does (the gate is `level < 2`), and the page locks it where
+/// it was instead of letting it hang. Not derived from the voxels: a jam
+/// is written by the strike that made it ([`jams`]) and kept by
+/// [`recompute_from`] until the bone breaks through (then it hangs).
+pub const JAMMED: u8 = 3;
+
+/// The joints a jam is judged at (design 8.5): each segment and the
+/// body-space point (mm) of the joint that turns it: the shoulders, the
+/// elbows, the wrists, the hips and the knees, from the sculpt's joints
+/// (the parts' pivots; the knee is the leg's own bone chain's).
+pub fn joints() -> [(PartIx, u8, [i32; 3]); 10] {
+    let p = crate::anatomy::body_pivot;
+    let knee = |leg: PartIx| {
+        let k = crate::sculpt::KNEE;
+        [k[0] * p(leg)[0].signum(), k[1], k[2]]
+    };
+    [
+        (UPPER_LEFT_ARM, 0, p(UPPER_LEFT_ARM)),
+        (UPPER_RIGHT_ARM, 0, p(UPPER_RIGHT_ARM)),
+        (LOWER_LEFT_ARM, 0, p(LOWER_LEFT_ARM)),
+        (LOWER_RIGHT_ARM, 0, p(LOWER_RIGHT_ARM)),
+        (LEFT_HAND, 0, p(LEFT_HAND)),
+        (RIGHT_HAND, 0, p(RIGHT_HAND)),
+        (LEFT_LEG, 0, p(LEFT_LEG)),
+        (RIGHT_LEG, 0, p(RIGHT_LEG)),
+        (LEFT_LEG, 1, knee(LEFT_LEG)),
+        (RIGHT_LEG, 1, knee(RIGHT_LEG)),
+    ]
+}
+
+/// The segments a blow jams (design 8.5, pure): those whose joint lies
+/// within `jam_mm` of a frame voxel it crushed (`crushed`: part and
+/// part-local cell; any part, so crushed bone either side of an elbow
+/// jams the forearm), each once, in [`joints`] order.
+pub fn jams(crushed: &[(PartIx, [i16; 3])], jam_mm: i64) -> Vec<(PartIx, u8)> {
+    let mut out = Vec::new();
+    for (part, segment, at) in joints() {
+        let near = crushed.iter().any(|&(q, c)| {
+            let o = voxels::cell_of(crate::anatomy::body_pivot(q));
+            let v = voxels::VOXEL_MM;
+            let mm = [
+                (o[0] + i32::from(c[0])) * v,
+                (o[1] + i32::from(c[1])) * v + voxels::GRID_Y0,
+                (o[2] + i32::from(c[2])) * v,
+            ];
+            let d2: i64 = (0..3).map(|i| i64::from(mm[i] - at[i]).pow(2)).sum();
+            d2 <= jam_mm * jam_mm
+        });
+        if near && !out.contains(&(part, segment)) {
+            out.push((part, segment));
+        }
+    }
+    out
+}
 
 /// The segments `part` has: none, `[0]`, or `[0, 1]` for a leg.
 pub fn segments(part: PartIx) -> &'static [u8] {
@@ -230,6 +286,10 @@ pub fn recompute_from_as(
             let b = of(&mine, &spawn_rows_for(part, segment, &build), partly_pm);
             let key = (body, part, segment);
             let had = tx.breaks.get(&key)?;
+            // (creatures, slice 4) a jam stays until the bone breaks through
+            if had.as_ref().is_some_and(|h| h.level == JAMMED) && b.level < FULLY {
+                continue;
+            }
             if b.level > 0 {
                 if had.as_ref() != Some(&b) && (add || had.is_some()) {
                     tx.breaks.upsert(key, b)?;
@@ -538,5 +598,37 @@ mod tests {
         assert!(!thigh.is_empty() && !shin.is_empty());
         assert!(thigh.keys().min() > shin.keys().max());
         assert!(!spawn_rows(LOWER_LEFT_ARM, 0).is_empty());
+    }
+
+    /// Creatures, slice 4 (design 8.5): crushed frame near a joint jams
+    /// the segment that joint turns, each once; crushed frame far from
+    /// every joint jams nothing; a jam sits above a whole break's level.
+    #[test]
+    fn crushed_frame_at_a_joint_jams_that_segment() {
+        assert!(JAMMED > FULLY && FULLY > PARTLY);
+        let v = voxels::VOXEL_MM;
+        let at = |part: PartIx, mm: [i32; 3]| -> (PartIx, [i16; 3]) {
+            let o = voxels::cell_of(crate::anatomy::body_pivot(part));
+            let c = [
+                mm[0].div_euclid(v) - o[0],
+                (mm[1] - voxels::GRID_Y0).div_euclid(v) - o[1],
+                mm[2].div_euclid(v) - o[2],
+            ];
+            (part, c.map(|x| x as i16))
+        };
+        for (part, segment, mm) in joints() {
+            let hit = jams(&[at(part, mm)], 50);
+            assert!(hit.contains(&(part, segment)), "{part} {segment}: {hit:?}");
+            assert!(hit.len() <= 2, "{part} {segment}: {hit:?}");
+            assert!(jams(&[at(part, mm)], 0).is_empty() || jams(&[at(part, mm)], 0) == vec![(part, segment)]);
+        }
+        let (k_part, k_seg, knee) = joints()[8];
+        assert_eq!((k_part, k_seg), (LEFT_LEG, 1));
+        let twice = jams(&[at(LEFT_LEG, knee), at(LEFT_LEG, knee)], 50);
+        assert_eq!(twice, vec![(LEFT_LEG, 1)], "once");
+        // the crown of the head is far from every joint
+        let crown = at(crate::anatomy::HEAD, [0, 1700, 0]);
+        assert!(jams(&[crown], 50).is_empty());
+        assert!(jams(&[], 50).is_empty());
     }
 }

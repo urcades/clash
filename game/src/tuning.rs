@@ -347,6 +347,50 @@ pub const KNOBS: &[Knob] = &[
     // for (thousandths of a ms); the browser reads it and asks once that
     // long has passed, the server refuses a `spawn` sooner
     knob("spawn.delay_ms", 3000000, 0, 600000000),
+    // creatures, slice 1a (`creature::draw`): how often a new opponent is
+    // a woman (thousandths), and a pin for testing: 0 the mix, 1 a man, 2
+    // a woman, 3 (slice 1b) an orc, 4 (slice 2) an undead, 5 (slice 3) a
+    // skeleton, 6 (slice 4) an automaton (thousandths: 1000 ... 6000)
+    knob("spawn.female_pm", 500000, 0, 1000000),
+    knob("spawn.pin", 0, 0, 6000),
+    // creatures, slice 1b (`creature::WEIGHTS`): the draw's weights by
+    // kind (slice 5: the undead's, the skeleton's and the automaton's
+    // after the orc's knobs); the orc's grit is rolled between its own two (per
+    // mille), and its figures are one of its builds' each moved by up to
+    // `orc.spread_pm` (per mille) of itself
+    knob("spawn.human", 50000, 0, 1000000),
+    knob("spawn.orc", 26000, 0, 1000000),
+    knob("orc.grit_min_pm", 1300000, 500000, 3000000),
+    knob("orc.grit_max_pm", 2000000, 500000, 3000000),
+    knob("orc.spread_pm", 100000, 0, 1000000),
+    // creatures, slice 5 (design 9.2, open question 5 as guessed): the
+    // rarer kinds' weights in the draw, beside `spawn.human` and
+    // `spawn.orc`
+    knob("spawn.undead", 8000, 0, 1000000),
+    knob("spawn.skeleton", 8000, 0, 1000000),
+    knob("spawn.automaton", 8000, 0, 1000000),
+    // creatures, slice 2 (the undead; `spawn.pin` 4 pins one): what its
+    // wounds drain, of what a man's would (per mille): they ooze, never
+    // spurt
+    knob("undead.ooze_pm", 300000, 0, 1000000),
+    // creatures, slice 3 (the skeleton; `spawn.pin` 5 pins one): how many
+    // structural neighbours (of 26) one of its voxels holds by, in place of
+    // `sever.bridge_min`: its bone has no flesh round it to hold by
+    knob("skeleton.bridge_min", 1000, 0, 7000),
+    // creatures, slice 4 (the automaton; `spawn.pin` 6 pins one): its oil
+    // at spawn whatever its weight (ml); the line below which it slows
+    // (per mille of full: its pace and push fall in step with what is
+    // left); the share of one plate piece's voxels a blow must take off
+    // or push in to tear it off (per mille); how long prying a plate off
+    // takes (ms; half that with a blade in a hand); how much of its oil
+    // it burns a second while aflame (µl); how near a rig joint crushed
+    // frame jams the segment that joint turns (mm)
+    knob("auto.oil_ml", 4000000, 0, 20000000),
+    knob("auto.slow_pm", 500000, 0, 1000000),
+    knob("auto.knock_pm", 250000, 0, 1000000),
+    knob("auto.pry_ms", 3000000, 0, 20000000),
+    knob("auto.burn_ul", 40000000, 0, 1000000000),
+    knob("auto.jam_mm", 50000, 0, 200000),
     // blood, slice 1 (`blood.rs`): blood per kilogram at spawn (ml/kg);
     // the woozy and faint lines (thousandths of full); the most time one
     // settle counts (ms); what one opened voxel lets out, by tissue
@@ -934,7 +978,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 409);
+        assert_eq!(KNOBS.len(), 427);
     }
 
     #[test]
@@ -1218,7 +1262,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 409);
+        assert_eq!(effective(&db).unwrap().len(), 427);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1237,7 +1281,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 409);
+        assert_eq!(all.len(), 427);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1302,7 +1346,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 409);
+        assert_eq!(all.len(), 427);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

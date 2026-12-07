@@ -147,3 +147,90 @@ test("a_roll_belted_is_not_dropped", () => {
   const c = Readout.snap({ hands: [null, null], belted: 2 });
   assert.equal(Readout.changes(a, c).filter((e) => e.kind === "drop").length, 1);
 });
+
+// Creatures, slice 1a: the clone's log says "she" and "her" of a woman,
+// and the report names her column; a man's words are as they were.
+test("a_woman_is_she_and_her", () => {
+  const cut = Readout.blow({ target: 2, by: 1, weapon: "broadsword", contact: "edged", parts: [12], own: true });
+  assert.equal(Readout.seen(cut).one, "Your sword bites its left leg.");
+  assert.equal(Readout.seen(cut, 1).one, "Your sword bites her left leg.");
+  assert.equal(Readout.seen(cut, 1).many(2), "Two cuts to her left leg.");
+  assert.equal(Readout.seen({ kind: "posture", from: 0, to: 1 }, 1).one, "She drops to a knee.");
+  assert.equal(Readout.seen({ kind: "posture", from: 0, to: 3 }, 1).one, "She drags herself along.");
+  assert.equal(Readout.seen({ kind: "wound", part: 5, severed: true }, 1).one, "Her left forearm comes off.");
+  assert.equal(Readout.seen({ kind: "drop", weapon: "broadsword" }, 1).one, "She drops her sword.");
+  assert.equal(Readout.heard({ kind: "flinch" }, true, 1).one, "You hear her cry out behind you.");
+  assert.equal(Readout.heard({ kind: "posture", from: 0, to: 4 }, false, 1).one, "You hear her fall.");
+  assert.equal(Readout.heard({ kind: "posture", from: 0, to: 4 }, false).one, "You hear it fall.");
+  const r = Readout.report({ deaths: new Map(), harms: [] }, undefined, { 2: 1 });
+  assert.deepEqual(r.columns.map((c) => c.title), ["You", "The clone, a woman"]);
+  assert.deepEqual(Readout.report({ deaths: new Map(), harms: [] }).columns.map((c) => c.title), ["You", "The clone"]);
+});
+
+// Creatures, slice 1b: an orc is named when first seen and in the report's
+// title; the report tells its skin as a hide; it is "it" as a man is.
+test("an_orc_is_named_and_cut_into_the_hide", () => {
+  const ORC = { kind: 1, name: "orc", a: "an orc", hide: true }, MAN = { kind: 0, name: "man", a: "a man", hide: false };
+  assert.equal(Readout.seen({ kind: "met", a: "an orc" }).one, "You face an orc.");
+  assert.equal(Readout.seen({ kind: "met" }), null);
+  const cut = Readout.blow({ target: 2, by: 1, weapon: "broadsword", contact: "edged", parts: [12], own: true });
+  assert.equal(Readout.seen(cut).one, "Your sword bites its left leg.");
+  const skin = { body: 2, seq: 1, agoMs: 0, by: 1, weapon: "broadsword", attack: "light", variant: "sweep", cause: "blow", part: 12, what: 1, reached: 1, broke: 0, severed: 0, stopped: 0 };
+  const msg = { deaths: new Map(), harms: [skin] };
+  const orc = Readout.report(msg, undefined, {}, { 2: ORC });
+  assert.deepEqual(orc.columns.map((c) => c.title), ["You", "The clone, an orc"]);
+  assert.deepEqual(orc.columns[1].lines, ["A cut to the left leg by the sword: into the hide."]);
+  const man = Readout.report(msg, undefined, {}, { 2: MAN });
+  assert.deepEqual(man.columns.map((c) => c.title), ["You", "The clone"]);
+  assert.deepEqual(man.columns[1].lines, ["A cut to the left leg by the sword: skin deep."]);
+  assert.deepEqual(Readout.report(msg, undefined, { 2: 1 }, { 2: MAN }).columns[1].title, "The clone, a woman");
+});
+
+// (creatures 5, design 11) The clone's log and the report in its kind's
+// words: Creature's rows.
+test("each_kind_is_told_in_its_own_words", () => {
+  load(["creature.js"]);
+  const { Creature } = window;
+  const row = (k) => Creature.row(k);
+  const ev = (o) => ({ kind: "wound", part: 12, size: 900, cls: 1, artery: true, inner: false, severed: false, spilled: false, plugged: false, ...o });
+  // the blood: a man's spurts, an undead's oozes dark, an automaton's oil, a skeleton nothing
+  assert.equal(Readout.seen(ev({})).one, "Blood spurts from its left leg.");
+  assert.equal(Readout.seen(ev({}), 0, row(Creature.ORC)).one, "Blood spurts from its left leg.");
+  assert.equal(Readout.seen(ev({}), 0, row(Creature.UNDEAD)).one, "Dark blood oozes from its left leg.");
+  assert.equal(Readout.seen(ev({}), 1, row(Creature.UNDEAD)).one, "Dark blood oozes from her left leg.");
+  assert.equal(Readout.seen(ev({}), 0, row(Creature.AUTOMATON)).one, "Oil spurts from its left leg.");
+  assert.equal(Readout.seen(ev({}), 0, row(Creature.SKELETON)), null);
+  // parts off
+  assert.equal(Readout.seen(ev({ severed: true }), 0, row(Creature.UNDEAD)).one, "Its left leg comes off. It drags itself after you.");
+  assert.equal(Readout.seen(ev({ severed: true, part: 5 }), 0, row(Creature.UNDEAD)).one, "Its left forearm comes off. It keeps coming.");
+  assert.equal(Readout.seen(ev({ severed: true, part: 5 }), 0, row(Creature.SKELETON)).one, "Its left forearm falls away. It keeps coming.");
+  assert.equal(Readout.seen(ev({ severed: true, part: 1 }), 0, row(Creature.SKELETON)).one, "Its skull flies off. It turns toward the sound.");
+  assert.equal(Readout.seen(ev({ severed: true, part: 5 })).one, "Its left forearm comes off.");
+  // bones, frames, jams
+  const brk = (level) => ({ kind: "break", part: 9, segment: 0, level });
+  assert.equal(Readout.seen(brk(2), 0, row(Creature.SKELETON)).one, "Bone splinters in its right arm.");
+  assert.equal(Readout.seen(brk(3), 0, row(Creature.AUTOMATON)).one, "Its right arm locks.");
+  assert.equal(Readout.seen(brk(2)).one, "Its right arm hangs wrong.");
+  assert.equal(Readout.seen({ kind: "woozy" }, 0, row(Creature.AUTOMATON)).one, "It is leaking oil. It slows.");
+  assert.equal(Readout.seen({ kind: "woozy" }), null);
+  // heard
+  const blow = Readout.blow({ target: 2, by: 1, weapon: "mace", contact: "blunt", parts: [2], own: true });
+  assert.equal(Readout.heard(blow, true, 0, row(Creature.SKELETON)).one, "You hear bone clatter behind you.");
+  assert.equal(Readout.heard(blow, false, 0, row(Creature.AUTOMATON)).one, "You hear metal ring.");
+  assert.equal(Readout.heard(blow, false).one, "You hear a blow land.");
+  // the report: the slots' words and how it ended
+  const h = (part, reached, what = 2, broke = 0) => ({ body: 2, seq: 1, agoMs: 0, by: 1, weapon: "mace", attack: "heavy", variant: "swing", cause: "blow", part, what, reached, broke, severed: 0, stopped: 0 });
+  const rep = (kind, harm, death) => Readout.report({ deaths: new Map(death ? [[2, death]] : []), harms: [harm] }, undefined, {}, { 2: row(kind) }).columns[1];
+  const auto = rep(Creature.AUTOMATON, h(2, (1 << 5) | (1 << 3)), { cause: "brain", weapon: "mace", contact: "blunt" });
+  assert.equal(auto.title, "The clone, an automaton");
+  assert.deepEqual(auto.lines, ["A blow to the chest by the mace: into the core."]);
+  assert.equal(auto.killed, "Its core was smashed.");
+  assert.equal(rep(Creature.AUTOMATON, h(5, 1 << 3, 2, 3), { cause: "bled", weapon: "mace" }).killed, "Its oil ran out. It seized.");
+  assert.deepEqual(rep(Creature.AUTOMATON, h(5, 1 << 3, 2, 3), null).lines, ["A blow to the left forearm by the mace: jammed the forearm."]);
+  assert.deepEqual(rep(Creature.AUTOMATON, h(5, 1 << 12, 1), null).lines, ["A cut to the left forearm by the mace: opened an oil line."]);
+  assert.equal(rep(Creature.SKELETON, h(2, 1 << 5, 3), { cause: "brain", weapon: "dagger", contact: "piercing" }).killed, "The light behind its ribs went out.");
+  assert.deepEqual(rep(Creature.SKELETON, h(2, 1 << 5, 3), null).lines, ["A stab to the chest by the mace: into the core."]);
+  assert.equal(rep(Creature.UNDEAD, h(0, 1 << 5), { cause: "brain", weapon: "mace", contact: "blunt" }).killed, "Its skull was crushed.");
+  assert.equal(rep(Creature.UNDEAD, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Its head came off.");
+  assert.equal(rep(Creature.HUMAN, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Decapitated by a axe.");
+});

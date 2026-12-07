@@ -102,7 +102,8 @@ pub fn formed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
             *slot = i32::try_from(x).unwrap_or(*slot);
         }
     }
-    Ok(b)
+    // (creatures, slice 3: as its kind holds them)
+    Ok(crate::creature::held(b))
 }
 
 /// The rows of `body`'s life: its base, tallies and formed shape.
@@ -364,9 +365,22 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
     for k in old_baseline {
         tx.baseline.remove(&k)?;
     }
+    let mut organs = [0u32; 2];
     for (part, c) in counts.iter().enumerate() {
         for (&t, &n) in c {
+            match t {
+                Tissue::Brain => organs[0] += n,
+                Tissue::Heart => organs[1] += n,
+                _ => {}
+            }
             tx.baseline.upsert((body, part as PartIx, t), n)?;
+        }
+    }
+    // (creatures, slice 2) and what it owes of its organs, by its kind
+    let kind = crate::creature::of(&r, body)?;
+    for (t, owed) in crate::creature::vitals_of(kind, organs[0], organs[1]) {
+        if r.vitals.get(&(body, t))? != Some(owed) {
+            tx.vitals.upsert((body, t), owed)?;
         }
     }
     // the shape is the figures again
@@ -396,7 +410,8 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
             (k.clone(), row.clone(), [o[0] + i32::from(k.x), o[1] + i32::from(k.y), o[2] + i32::from(k.z)])
         })
         .collect();
-    crate::strike::write_signal(tx, body, crate::strike::signal_of(&placed))?;
+    let through = crate::creature::row_in(tx, body)?.signal;
+    crate::strike::write_signal(tx, body, crate::strike::signal_through(&placed, through))?;
     // breaks against the new shape's bones
     let cells: Vec<(VoxelKey, VoxelRow)> = keep.into_iter().collect();
     crate::breaks::recompute_from_as(tx, body, 0..16u8, &cells, partly, true, &now)?;
@@ -435,7 +450,7 @@ mod tests {
     #[test]
     fn effort_raises_its_figure_at_once_within_the_caps() {
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         for _ in 0..10 {
             db.write(|tx| blow(tx, PLAYER)).unwrap();
         }
@@ -444,7 +459,7 @@ mod tests {
         // muscle +5% (10 blows), endurance +4% + 1%, speed +0.4% + 0.6%
         assert_eq!((f.frame, f.muscle, f.fat, f.endurance, f.speed), (1000, 1050, 1000, 1050, 1010), "{f:?}");
         let shape = db.read(|r| formed(r, PLAYER)).unwrap();
-        assert_eq!(shape.shape_key(), [1000, 1000, 1000]);
+        assert_eq!(shape.shape_key(), [0, 0, 1000, 1000, 1000]);
         // the caps: muscle at most +60%, speed +15%
         for _ in 0..200 {
             db.write(|tx| blow(tx, PLAYER)).unwrap();
@@ -456,7 +471,7 @@ mod tests {
         db.write(|tx| blow(tx, CLONE)).unwrap();
         assert_eq!(figures(&db, CLONE).muscle, 1005);
         // a fresh life: none of it
-        build::choose(&db, "slight").unwrap();
+        build::choose(&db, "slight", 0).unwrap();
         assert_eq!(figures(&db, PLAYER), build::named("slight").unwrap());
         db.read(|r| assert_eq!(tally(r, PLAYER).unwrap(), [0; 5]));
     }
@@ -467,7 +482,7 @@ mod tests {
     #[test]
     fn the_reform_keeps_wounds_lost_limbs_and_held_items() {
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         // the player's left hand and fingers gone, a crushed torso voxel
         let (hand, fingers, torso) = (crate::anatomy::LEFT_HAND, crate::anatomy::LEFT_FINGERS, crate::anatomy::TORSO);
         let mut crushed_key = None;
@@ -523,7 +538,7 @@ mod tests {
     fn cut_flesh_grows_back_as_scar() {
         use crate::schema::{SCAR, Wound};
         let db = arena();
-        build::choose(&db, "default").unwrap();
+        build::choose(&db, "default", 0).unwrap();
         // nothing lost, nothing grown: not touched
         assert!(!db.write(|tx| reform(tx, PLAYER)).unwrap());
         let (torso, hand) = (crate::anatomy::TORSO, crate::anatomy::LEFT_HAND);
