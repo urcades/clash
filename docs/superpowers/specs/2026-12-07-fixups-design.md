@@ -203,3 +203,92 @@ swing         18.8->18.9     95->95      5.53->5.06    1.53->1.54
 - The page was loaded once (8099): it comes up with no console errors.
   Not played: the charge held over a spawn, the eye in a finishing blow
   or a stomp, the walk's look and sound at 2.8 m/s, a rack trip's pick.
+
+## What was built: slice 2
+
+On `fixups`, 2026-12-07.
+
+- **Call 2, the stomp is the foot's own blow** (`game/src/stomp.rs`). The
+  page's `stomp` (the fists' finisher, thrown crouched at a body on the
+  floor) is judged by the foot that comes down: a row of its own (`FEET`),
+  the bare foot by the body's kind (a new `foot` on each kind row: flesh
+  for men, orcs and the undead, `foot-bone` for the skeleton, `foot-frame`
+  for the automaton), or the plate boot worn on that foot (`sabaton`,
+  `sabaton-heavy` for heavy plate's two layers, `sabaton-iron` for the
+  works plate). The light stomp is the left foot, the heavy the right.
+  - Any body with a standing leg may stomp, whatever its hands hold or
+    have lost: the leg it stands on must stand, the stomping foot must
+    work, and it stomps by what is left of the foot (its bone and muscle
+    still whole over what it was made with). Its timing stays the fist's
+    or glove's row; its force is the foot row's × `stomp.force_pm` (a new
+    knob, 1000).
+  - The measure (`strike`'s `a_plate_stomp_lands_about_like_a_charged_morning_star`),
+    a fully charged heavy into the lying clone, four places: the heavy
+    plate stomp brings 2000 against the charged morning star's 1950; it
+    breaks to the same level at each place; it crushes and removes 366
+    voxels against the star's 472 (the star's spikes tear more). A bare
+    stomp is far lighter (`a_plate_stomp_is_far_harder_than_a_bare_one`).
+- **Call 3, the spear's finishing blow drives down.** The crouched finisher
+  is a new path family, `drive`; the old low thrust along the floor (8°)
+  is kept but unused.
+  - In two hands the shaft is pitched 20° down, the rear palm from the
+    hip, the waist leaning in. Steeper was tried: at 30° the rear palm must
+    start by the head, the arm misses the line by 0.15 m and the lead hand
+    lets go. Sunk the finishing drop, the point goes 0.17 m under the floor
+    1.8 m ahead: through what lies there.
+  - In one hand it is 41° down, ending 0.14 m above the floor.
+  - Neither is turned by the aim (`aim: 0`: it goes for the floor ahead;
+    aimed down, the one-handed arm ran out of reach at its end).
+  - Found by two new `swing-keys.mjs` commands (`spear-drive`,
+    `spear-drive-refs`); `check` passes; no pinned key re-recorded.
+- **4.4, the one-handed spear over a lying body** takes two hands when the
+  other hand is free (`grip 2 2`), and one again once the player is up.
+  The simulator gains the `spear-1h` loadout. The `downed` row (40 s, 8
+  seeds), before and after:
+
+```
+loadout     blows/min   land%   first landed s
+spear       27.4->24.2  86->90   3.53->3.50
+spear-1h    16.9->21.6  69->76  13.62->3.50
+```
+
+  The one-handed spear's own wait is not explained: with the drive but
+  without the two hands its row is the same as before (16.9, 69 %, first
+  blow at 10.6 s). With 4.4 it fights as the two-handed spear does.
+- **4.3, after a shove.** A shove that knocks the guard open (seen within
+  `gear.follow_ms`, a new knob, 400 ms, of the shove ending) is followed at
+  once by the weapon hand's light, uncharged; the shield is not stowed for
+  two hands while that blow is to come. The simulator's open window is the
+  server's `guard.open_ms` (1050 ms, was 600), counted from the shove's
+  touch, and a blow's guard is judged where it meets, not at the swing's
+  end. The `guard` row: sword+round 0 % landed to 24 %, sword+buckler 0 %
+  to 22 % (every follow-up blow landed in a check run: 5 of 5, 6 of 6). The
+  loadouts without a shield do not shove and still land 0 %.
+- **Call 7, the mace heads.** The weights stay (1.17 and 1.23 kg, the parts
+  list); the drawn heads are made smaller, their outer faces at the head
+  zone's half thickness from the centre line (they were a voxel past it),
+  the core the haft's own two columns. Drawn as solid iron:
+
+```
+             head voxels   drawn iron
+mace          150 -> 60    9.2 -> 3.7 kg
+morning star  169 -> 89   10.4 -> 5.5 kg
+```
+
+  At 20 mm a voxel of iron is 62 g, so no head that still reads as a head
+  matches 1.2 kg (19 voxels); this is the least that does. The model file
+  (`game/models/items.txt`) has the two models written again from the
+  drawn ones (export-models' `modelOf`); the weapons test's head shape and
+  model sizes follow (220 to 130 cells, 253 to 173). Zones, contact, the
+  clash's solids and the weight are the rows' and do not move. An arena
+  stored before keeps its items' old voxels until they are made again (R).
+
+### Not done in 2
+
+- Not played. The page was not loaded in this slice.
+- The stomp's look (the heel's path) is as before; only its judging is
+  the foot's.
+- The one-handed spear's wait over a lying player without two hands (see
+  4.4). The page and the simulator give the gear's reach and blade the
+  spear's two-handed row for a spear held in one hand (a warning,
+  `Attack.wield`); it was so before.
