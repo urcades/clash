@@ -679,6 +679,9 @@ window.Bout = (() => {
   // { armed (a weapon, not a plate nor the gloves, in a hand), hand (that
   // hand, the right first; null), gloves, shield (the hand holding a plate;
   // null) }. What a person standing there sees.
+  // (fix-ups 3: and `family`, the armed weapon's guard family as
+  // Attack.guardFamily has it, its grip two when both hands hold that item;
+  // `plate`, the shield's row name: what its guard covers, Blade.COVER)
   function handsOf(arms, holds, id) {
     const { Attack } = window, out = { armed: false, hand: null, gloves: false, shield: null };
     if (!arms || !holds) return out;
@@ -686,9 +689,12 @@ window.Bout = (() => {
       const h = holds.get(`${id}:${n}`), row = h && arms.weapons ? arms.weapons[h.weapon] : null;
       if (!row) continue;
       const st = Attack.style(row);
-      if (st === "shield") { if (!out.shield) out.shield = hand; }
-      else if (st === "fists") out.gloves = true;
-      else if (!out.armed) { out.armed = true; out.hand = hand; }
+      if (st === "shield") { if (!out.shield) { out.shield = hand; out.plate = h.weapon; } }
+      else if (st === "fists") { out.gloves = true; out.family = out.family || "fists"; }
+      else if (!out.armed) {
+        const o = holds.get(`${id}:${1 - n}`);
+        out.armed = true; out.hand = hand; out.family = Attack.carryOf(row, o && o.item === h.item ? 2 : 1);
+      }
     }
     return out;
   }

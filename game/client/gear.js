@@ -146,7 +146,9 @@ window.Gear = (() => {
   const suitOf = (view) => { const look = (view.other || {}).look || {}; return Array.isArray(look.suit) && look.suit.some((x) => x > 0) ? look.suit : null; };
   function guardSeen(view, knobs) {
     const o = view.other || {}, look = o.look || {};
-    const out = { guard: level(look.guard), shield: o.hands ? o.hands.shield : null };
+    const h = o.hands || {};
+    // (fix-ups 3: and what its guard really covers: the look's level, the family, the shield's row)
+    const out = { guard: level(look.guard), shield: h.shield || null, aim: typeof look.guard === "number" ? look.guard : null, family: h.family || null, plate: h.plate || null, hand: h.hand || null };
     const suit = window.Blade && window.Blade.armourOn(knobs) ? suitOf(view) : null;
     // (the owner's spear through plate: its own muscle, for a lance)
     if (suit) Object.assign(out, { suit, unfit: Math.max(0, Math.min(1000, Number(knobs.unfitPm) || 0)) / 1000, muscle: window.Weapons.musclePm ? window.Weapons.musclePm(CLONE_BODY) : 1000 });
@@ -298,7 +300,7 @@ window.Gear = (() => {
       const suit = suitOf(view), key = suit ? suit.join(",") : "";
       if (g.suit === undefined ? key !== "" : key !== g.suit) {
         const cur = h.weaponHand ? ctx.mine[h.weaponHand] : null, yr = Number.isFinite(you.reach) ? you.reach : 0;
-        const sAs = guardSeen(view, knobs), sBare = { guard: sAs.guard, shield: sAs.shield };
+        const sAs = guardSeen(view, knobs), sBare = { guard: sAs.guard, shield: sAs.shield, aim: sAs.aim, family: sAs.family, plate: sAs.plate, hand: sAs.hand };
         const unfit = !!cur && !!sAs.suit && score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, sAs, yr) < score(ctx, cur.weapon, h.weaponHand, ctx.grip || 1, sBare, yr) - 1e-9;
         g.suitChangedAt = unfit || !suit ? now : -Infinity;
       }
