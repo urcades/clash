@@ -77,3 +77,25 @@ test("the_knobs_default_as_the_server", () => {
   assert.deepEqual(Lodged.knobs({}), { legPm: 600, armPm: 600, pullMs: 1500, walkPm: 400 });
   assert.equal(Lodged.knobs({ "lodged.pull_ms": 900000 }).pullMs, 900);
 });
+
+// (bodies, slice 5: the doll's hold on a chosen arrow)
+test("a_picked_arrow_is_named_and_a_changed_pick_stops_the_pull", () => {
+  const p = Lodged.create();
+  assert.equal(Lodged.frame(p, { held: true, can: true, abandon: false, now: 0, ms: 100, drop: [1, 2], pick: 40 }), "pull 1 40");
+  assert.equal(Lodged.frame(p, { held: true, can: true, abandon: false, now: 100, ms: 100, drop: [1, 2], pick: 40 }), "pull-done 1 1 2 40");
+  const q = Lodged.create();
+  Lodged.frame(q, { held: true, can: true, abandon: false, now: 0, ms: 100, drop: [0, 0], pick: 40 });
+  assert.equal(Lodged.frame(q, { held: true, can: true, abandon: false, now: 10, ms: 100, drop: [0, 0], pick: 41 }), "pull-stop 1");
+});
+
+// (bodies, slice 5: the doll's hold on a chosen wound)
+test("a_picked_wound_is_named_and_a_changed_pick_stops_the_wrap", () => {
+  const w = Belt.create();
+  assert.equal(Belt.frame(w, { held: true, can: true, abandon: false, now: 0, ms: 100, pick: 7 }), "wrap 1 7");
+  assert.equal(Belt.frame(w, { held: true, can: true, abandon: false, now: 50, ms: 100, pick: 7 }), null);
+  assert.equal(Belt.frame(w, { held: true, can: true, abandon: false, now: 100, ms: 100, pick: 7 }), "wrap-done 1 7");
+  assert.equal(Belt.frame(w, { held: true, can: true, abandon: false, now: 600, ms: 100, pick: 7 }), "wrap 1 7");
+  assert.equal(Belt.frame(w, { held: true, can: true, abandon: false, now: 650, ms: 100, pick: 9 }), "wrap-stop 1");
+  const v = Belt.create();
+  assert.equal(Belt.frame(v, { held: true, can: true, abandon: false, now: 0, ms: 100 }), "wrap 1", "no pick: the server's");
+});

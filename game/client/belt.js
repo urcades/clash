@@ -71,15 +71,18 @@ window.Belt = (() => {
   const create = () => ({ since: null, done: false, at: -Infinity });
 
   // One frame of the wrap: `held` (O down), `can` (canWrap, not locked),
-  // `abandon` (an attack or block pressed), `now` (ms), `ms` (wrapMs).
-  // Returns the line to send now or null; `w.since` is set while wrapping.
-  function frame(w, { held, can, abandon, now, ms }) {
+  // `abandon` (an attack or block pressed), `now` (ms), `ms` (wrapMs),
+  // `pick` (the TAB doll, bodies 5: the wound's seq held on, else
+  // undefined: the server's choice). Returns the line to send now or null;
+  // `w.since` is set while wrapping; a changed pick stops the wrap.
+  function frame(w, { held, can, abandon, now, ms, pick }) {
+    const at = Number.isInteger(pick) ? ` ${pick}` : "";
     if (w.since !== null) {
-      if (!held || abandon || !can) { w.since = null; return "wrap-stop 1"; }
-      if (now - w.since >= ms) { w.since = null; w.at = now; return "wrap-done 1"; }
+      if (!held || abandon || !can || pick !== w.pick) { w.since = null; return "wrap-stop 1"; }
+      if (now - w.since >= ms) { w.since = null; w.at = now; return `wrap-done 1${at}`; }
       return null;
     }
-    if (held && can && !abandon && now - w.at >= AGAIN_MS) { w.since = now; return "wrap 1"; }
+    if (held && can && !abandon && now - w.at >= AGAIN_MS) { w.since = now; w.pick = pick; return `wrap 1${at}`; }
     return null;
   }
 

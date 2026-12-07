@@ -79,6 +79,18 @@ test("sinking_it_puts_down_what_it_holds", () => {
   assert.equal(r.drop, "right");
 });
 
+// (bodies, slice 5: nothing in hand sinks it, its plate does)
+test("sinking_with_empty_hands_it_sheds_its_armour", () => {
+  const H = fresh({ floats: false });
+  const r = Hazard.decide(Hazard.create(), H, { goal: [0, -4] }, ctx(H, [6.4, -5.3, 5.6], [0, 0, -4], { shed: 2 }), K, 0);
+  assert.equal(r.kind, "water");
+  assert.equal(r.drop, null);
+  assert.equal(r.shed, 2);
+  const both = Hazard.decide(Hazard.create(), H, { goal: [0, -4] }, ctx(H, [6.4, -5.3, 5.6], [0, 0, -4], { shed: 2, heavy: { hand: "right" } }), K, 0);
+  assert.equal(both.drop, "right", "what it holds goes first");
+  assert.equal(both.shed, null);
+});
+
 test("aflame_it_goes_for_deep_water", () => {
   const H = fresh();
   const r = Hazard.decide(Hazard.create(), H, { goal: [2, 13] }, ctx(H, [5, 0, 17], [2, 0, 13], { aflame: true }), K, 0);

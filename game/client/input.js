@@ -59,6 +59,11 @@
 // panel, lets go of everything (X, E, the block, the crouch and the clone's
 // guard too, and an attack or take not yet taken) and asks for the held
 // attack to be cancelled (`takeCancel`).
+// TAB (bodies, slice 5) opens and closes the paper doll (`i.tab`); Escape
+// closes it. While it is open the movement keys (and F, C, Shift, Space)
+// still work, but no hand's button or key attacks, and E, O and Y are let
+// go and not taken (the doll's mouse does those); losing the pointer lock
+// to it lets go of nothing.
 window.Input = (() => {
   const { taps, tapDown, tapUp } = window.Move;
   const PITCH_LIMIT = 1.55;
@@ -75,6 +80,7 @@ window.Input = (() => {
     attack: null, take: null, sheathe: null, qAlone: false, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
     close: false, // (bodies, slice 4: Escape or TAB, to close the after-fight report)
+    tab: false, // (bodies, slice 5: the paper doll is open)
   });
   const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
   const HAND_BUTTONS = { 0: "left", 2: "right" };
@@ -82,6 +88,22 @@ window.Input = (() => {
   const TEST_KEYS = { KeyK: "light", KeyL: "heavy", KeyH: "hand" };
 
   const VIEWS = ["first", "third", "over"];
+  const TAB_OFF = new Set(["KeyE", "KeyO", "KeyY"]); // (bodies, slice 5: not taken while the doll is open)
+
+  // Open or close the paper doll (bodies, slice 5). Opening lets go of the
+  // hands (an attack held is cancelled) and of E, O and Y; the movement
+  // keys stay held.
+  function setTab(i, open) {
+    if (open === i.tab) return;
+    i.tab = open;
+    if (!open) return;
+    for (const k of TAB_OFF) i.held.delete(k);
+    if (i.down.size) i.cancel = true;
+    i.down.clear();
+    i.attack = null;
+    i.take = null;
+    i.sheathe = null;
+  }
 
   // Change the view, keeping `third` in step. Held buttons are untouched.
   function setView(i, view) {
@@ -122,12 +144,19 @@ window.Input = (() => {
     if (repeat) return;
     if (code === "KeyV") setView(i, VIEWS[(VIEWS.indexOf(i.view) + 1) % VIEWS.length]);
     else if (HAND_KEYS[code]) {
-      if (!i.panel && !modified) press(i, HAND_KEYS[code], code);
+      if (!i.panel && !i.tab && !modified) press(i, HAND_KEYS[code], code);
     }
     else if (code === "KeyQ") { if (!i.panel && !modified) { i.held.add(code); i.qAlone = true; } }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
-    else if (code === "Escape" || code === "Tab") { if (!i.panel) i.close = true; } // (bodies, slice 4: the report closes; slice 5: TAB opens its screen)
+    else if (code === "Escape" || code === "Tab") {
+      // (bodies, slice 4: the report closes; slice 5: TAB opens and closes
+      // the doll, Escape closes it)
+      if (!i.panel) {
+        i.close = true;
+        setTab(i, code === "Tab" ? !i.tab : false);
+      }
+    }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
     else if (code === "KeyT") { if (!i.panel && !modified) i.cloneDash = true; }
@@ -137,6 +166,8 @@ window.Input = (() => {
       if (i.panel) releaseAll(i);
     } else if (code === "KeyE" && modified) {
       // (Ctrl/Meta/Alt+E: the browser's, not a swap)
+    } else if (i.tab && TAB_OFF.has(code)) {
+      // (the doll open: E, O and Y are its mouse's)
     } else if (GAME_HELD.has(code)) {
       if (!i.panel && !modified) i.held.add(code);
     } else if (MOVE_KEYS.has(code) || HELD_KEYS.has(code)) {
@@ -157,7 +188,7 @@ window.Input = (() => {
 
   // A mouse button pressed on the canvas.
   function mouseDown(i, button) {
-    if ((i.locked || over(i)) && !i.panel && HAND_BUTTONS[button]) press(i, HAND_BUTTONS[button], `mouse${button}`);
+    if ((i.locked || over(i)) && !i.panel && !i.tab && HAND_BUTTONS[button]) press(i, HAND_BUTTONS[button], `mouse${button}`);
   }
 
   // A mouse button released (anywhere).
@@ -327,7 +358,7 @@ window.Input = (() => {
       // (a lock asked for by a click just before V brought the overhead
       // view: let it go again)
       if (i.locked && over(i)) document.exitPointerLock();
-      if (!i.locked && !over(i)) releaseAll(i);
+      if (!i.locked && !over(i) && !i.tab) releaseAll(i);
     });
     window.addEventListener("blur", () => releaseAll(i));
     document.addEventListener("visibilitychange", () => {
@@ -336,8 +367,18 @@ window.Input = (() => {
     window.addEventListener("keydown", (e) => {
       // While the panel is open, keys belong to its fields.
       if (i.panel && e.code !== "Backquote") return;
+      const was = i.tab;
       keyDown(i, e.code, now(), e.repeat, e.ctrlKey || e.metaKey || e.altKey);
-      if ((i.panel || over(i)) && isLocked()) document.exitPointerLock();
+      if ((i.panel || over(i) || i.tab) && isLocked()) document.exitPointerLock();
+      // (the doll closed by its key: the lock back, as a click would ask)
+      if (was && !i.tab && !i.panel && !over(i) && !isLocked()) {
+        try {
+          const asked = canvas.requestPointerLock();
+          if (asked && typeof asked.catch === "function") asked.catch(() => {});
+        } catch {
+          // stay unlocked
+        }
+      }
       if (MOVE_KEYS.has(e.code) || e.code === "Space" || (e.code === "Tab" && !i.panel)) e.preventDefault();
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
@@ -353,5 +394,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, releaseAll, sample, attach };
 })();

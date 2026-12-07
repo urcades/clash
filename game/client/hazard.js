@@ -28,7 +28,9 @@
 //     danger, then a chance), as the clone's other layers wrap theirs.
 //     ctx { nav, me, yaw, you, youDown, reach (its reach, m), hull, step,
 //     height, aflame, heavy ({ hand } or null: what it would put down to
-//     float), edge ({ hand } or null: a held edge), swinging, fighting,
+//     float), shed (bodies, slice 5: the armour piece it would take off
+//     to float, or null; the result's `shed` when it should), edge
+//     ({ hand } or null: a held edge), swinging, fighting,
 //     mode, offer (p → Mech.offer's for feet p, or null), dt (s) }.
 //     The decision may carry `goalY` (the height of its goal: a goal on a
 //     floor above another) and `straight` (walk straight there, no map:
@@ -332,7 +334,10 @@ window.Hazard = (() => {
           return out ? { goal: out, straight: w.afloat, say: "out of the water" } : null;
         });
         const drop = !w.afloat && (w.under || w.depth >= CHEST) && c.heavy ? c.heavy.hand : null;
-        if (s || drop) return { kind: "water", goal: s ? s.goal : null, straight: s ? s.straight : false, run: true, drop, say: drop ? "puts down what sinks it" : s.say };
+        // (bodies, slice 5: nothing in hand sinks it, its armour does: it
+        // takes off a piece, the heaviest first, as TAB's strip does)
+        const shed = !drop && !w.afloat && (w.under || w.depth >= CHEST) && Number.isInteger(c.shed) ? c.shed : null;
+        if (s || drop || shed !== null) return { kind: "water", goal: s ? s.goal : null, straight: s ? s.straight : false, run: true, drop, shed, say: drop ? "puts down what sinks it" : shed !== null ? "sheds its armour" : s.say };
       }
     }
     // aflame (the readout and bodies, slice 2): to water within
@@ -479,7 +484,7 @@ window.Hazard = (() => {
       const g = s.goal;
       const d = { ...decision, attack: null, dash: false, dashIn: false, run: !!s.run, pace: undefined, mode: decision.mode, roll: !!s.roll };
       if (g) { d.goal = [g[0], g[2]]; d.goalY = g[1]; d.straight = !!s.straight; d.face = Math.atan2(me[0] - g[0], me[2] - g[2]); }
-      return { decision: d, use: null, drop: s.drop || null, say: s.say, kind: s.kind };
+      return { decision: d, use: null, drop: s.drop || null, shed: s.shed ?? null, say: s.say, kind: s.kind };
     }
     let d = decision, say = null, kind = null, use = null;
     // on ice it keeps its feet: no run, no dash
