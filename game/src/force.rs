@@ -621,8 +621,9 @@ mod tests {
         // (slice 2b: and the obsidian blade's two; the bow, ranged slice
         // 1: and the bow's two; hazards, slice 3: the torch's two and the
         // oil pot's two; weapons, batch 2: the épée's, the pickaxe's, the
-        // glaive's and the colossal sword's two)
-        assert_eq!(seen, 38, "{seen}");
+        // glaive's and the colossal sword's two; firearms, slice 1: the
+        // pistol's two)
+        assert_eq!(seen, 40, "{seen}");
     }
 
     #[test]
@@ -679,7 +680,8 @@ mod tests {
         // (weapons, batch 2: the glaive's blade and the pickaxe's pick head
         // on their hafts; the ice pick a dagger's shape, a short point)
         assert_eq!(hafted, ["axe", "glaive", "mace", "morning-star", "pickaxe", "sledgehammer", "torch"]);
-        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "ice-pick", "kite-shield", "round-shield"]);
+        // (firearms, slice 1: the round, a short point)
+        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "ice-pick", "kite-shield", "round", "round-shield"]);
         // (the bow, ranged slice 1: the arrow's point leads it, as the
         // spear's; it is never clicked)
         assert_eq!(thrust, ["arrow", "spear", "spear-1h"]);

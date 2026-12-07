@@ -1221,6 +1221,13 @@ pub enum ClientMsg {
     Throw(crate::throw::Throw),
     /// The bow: a body puts an arrow stuck or lying back in its quiver.
     Fetch(BodyId, ItemId),
+    /// Firearms, slice 1: a body fires a round ([`crate::gun::Fire`]), not
+    /// yet checked.
+    Fire(crate::gun::Fire),
+    /// Firearms, slice 1: a body starts (`reload <body> 0`), finishes
+    /// (`reload <body> 1`) or stops (`reload <body> 2`) reloading its gun
+    /// (steps as `Wrap`'s).
+    Reload(BodyId, u8),
     /// The bow, slice 3: a body starts (`pull`), finishes (`pull-done <x>
     /// <z>`: where it drops the arrow if no quiver takes it, mm) or stops
     /// (`pull-stop`) pulling an arrow out of itself (steps as `Wrap`'s).
@@ -1271,6 +1278,23 @@ fn parse_loose(line: &str) -> Result<ClientMsg, String> {
         dir: [n[4], n[5], n[6]],
         body_mm_s: [n[7], n[8], n[9]],
     }))
+}
+
+/// `fire <body> <round> <from x y z mm> <dir x y z × 1000> <body velocity
+/// x y z mm/s>` (firearms, slice 1): whether it may is `gun::fire`'s to say.
+fn parse_fire(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a fire line is `fire <body> <round> <from x y z> <dir x y z> <velocity x y z>`";
+    let words: Vec<&str> = line.split_whitespace().take(13).collect();
+    if words.len() != 12 {
+        return Err(USAGE.into());
+    }
+    let body = fighter(words[1])?;
+    let round: ItemId = words[2].parse().map_err(|_| format!("{:?} is not an item", clip(words[2])))?;
+    let mut n = [0i32; 9];
+    for (i, w) in words[3..].iter().enumerate() {
+        n[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    Ok(ClientMsg::Fire(crate::gun::Fire { body, round, from: [n[0], n[1], n[2]], dir: [n[3], n[4], n[5]], body_mm_s: [n[6], n[7], n[8]] }))
 }
 
 /// `land <arrow> <x y z mm> <qx qy qz qw × 10000>` (throwing, slice 1:
@@ -1667,6 +1691,17 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (the bow, ranged slice 1)
         ["shot", ..] => parse_shot(line),
         ["loose", ..] => parse_loose(line),
+        // (firearms, slice 1)
+        ["fire", ..] => parse_fire(line),
+        ["reload", body, step] => Ok(ClientMsg::Reload(
+            fighter(body)?,
+            match *step {
+                "0" => WRAP_START,
+                "1" => WRAP_DONE,
+                "2" => WRAP_STOP,
+                _ => return Err("a reload line is `reload <body> <0|1|2>`".into()),
+            },
+        )),
         ["land", ..] => parse_land(line),
         // (throwing, slice 1)
         ["throw", ..] => parse_throw(line),
@@ -2103,8 +2138,9 @@ mod tests {
     fn the_rack_frame_has_thirty_six_lines() {
         // (the bow, ranged slice 1: and the two bows' places, 36 and 37;
         // hazards, slice 3: the torches' and the oil pots', 38..47;
-        // weapons, batch 2: the third row's, 48..57)
-        assert_eq!(RACK_PLACES, 58);
+        // weapons, batch 2: the third row's, 48..57; firearms,
+        // slice 1: the guns', 58 and 59)
+        assert_eq!(RACK_PLACES, 60);
         let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
             std::array::from_fn(|_| None);
         places[6] = Some((8, "round-shield".into()));
@@ -2115,7 +2151,7 @@ mod tests {
         places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 58, "{text:?}");
+        assert_eq!(lines.len(), 1 + 60, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");
@@ -2126,7 +2162,7 @@ mod tests {
         assert_eq!(lines[36], "35 37 axe");
         assert_eq!(lines[37], "36 - -");
         assert_eq!(lines[38], format!("37 {} bow", crate::shot::FIRST + 1));
-        assert_eq!(*lines.last().unwrap(), "57 - -");
+        assert_eq!(*lines.last().unwrap(), "59 - -");
     }
 
     #[test]

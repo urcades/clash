@@ -597,7 +597,7 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 /// `tx` (a fresh arena, `R`).
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let rows = spawn_rows();
-    let stale: Vec<ItemId> = tx.read().items.range(FIRST..).map(|row| row.map(|(k, _)| k)).filter(|k| !matches!(k, Ok(k) if rows.iter().any(|(id, _)| id == k))).collect::<fold3::Result<_>>()?;
+    let stale: Vec<ItemId> = tx.read().items.range(FIRST..crate::gun::FIRST).map(|row| row.map(|(k, _)| k)).filter(|k| !matches!(k, Ok(k) if rows.iter().any(|(id, _)| id == k))).collect::<fold3::Result<_>>()?;
     for k in stale {
         tx.items.remove(&k)?;
     }

@@ -460,8 +460,9 @@ pub type ItemId = u32;
 /// player's bow, 37 the clone's. Hazards, slice 3: 38..42 the sconces'
 /// torches, 42..48 the oil pots on the tower's shelves (`fire::SCONCES`,
 /// `fire::SHELVES`), placed at the plan's anchors. Weapons, batch 2: the
-/// third row, 48..53 the player's five, 53..58 the clone's.
-pub const RACK_PLACES: u8 = 58;
+/// third row, 48..53 the player's five, 53..58 the clone's. Firearms
+/// (ranged part 3, slice 1): 58 the player's gun, 59 the clone's.
+pub const RACK_PLACES: u8 = 60;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -1456,7 +1457,10 @@ pub const SCHEMA_VERSION: u64 = 25;
 /// 78: weapons, batch 2: the épée, the ice pick, the pickaxe, the glaive
 /// and the colossal sword, and ten more rack places (48..58: the third
 /// row).
-pub const FORMAT_VERSION: u64 = 78;
+/// 79: firearms (ranged part 3, slice 1): the `pistol` and `round`
+/// weapons and their rows, two more rack places (58, 59: the guns), a
+/// gun's rounds at `Place::Quiver`.
+pub const FORMAT_VERSION: u64 = 79;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

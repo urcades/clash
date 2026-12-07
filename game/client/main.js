@@ -1558,6 +1558,9 @@
   function bowRefused(message) {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
+    // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
+    if (message.startsWith("fire: ")) { for (const [id, f] of flying) if (f.round && !f.confirmed) flying.delete(id); return true; }
+    if (message.startsWith("reload: ")) { gunReload.since = null; return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
     return /^(letdown|shot|land|fetch|pull-stop|pull-from): /.test(message);
@@ -1631,8 +1634,8 @@
   // against the room (`land <arrow>` where it rests).
   function bowFly(now, dt) {
     if (!flying.size || !arms || !arms.weapons.arrow) return;
-    const k = bowKnobs(), c = Bow.dragPerM(k, Bow.massKg(arms)), row = arms.weapons.arrow;
-    const reach = Cut.reach(row, voxelMm || 25, true);
+    const k = bowKnobs(), arrowC = Bow.dragPerM(k, Bow.massKg(arms)), arrowRow = arms.weapons.arrow;
+    const arrowReach = Cut.reach(arrowRow, voxelMm || 25, true);
     // (slice 4: each arrow against the bodies its archer fights, the player's or the clone's)
     const against = new Map();
     const of = (by) => {
@@ -1643,9 +1646,12 @@
       if (f.done) continue;
       const { F, bodies, solids } = of(f.by || PLAYER);
       if (now - f.born > 15000) { f.done = true; continue; }
+      // (firearms, slice 1: a round flies by its own row, drag and length)
+      const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
+      const c = f.c !== undefined ? f.c : arrowC;
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
       for (const seg of Bow.fly(f.s, dt, c, Water.flight(water, now, waterKnobs), waterKnobs.arrow)) {
-        const a = Bow.blade(seg.from.p, seg.from.v), b = Bow.blade(seg.to.p, seg.to.v);
+        const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
         let hit = null;
         for (const v of bodies) {
           const u = Bout.firstTouch(a, b, [v], reach, [], row);
@@ -1660,16 +1666,17 @@
           const L = Bow.landing(m, seg.to.v, k);
           // (the arena, slice 4: the block it met takes it, before it lands)
           const mb = blockNamed(m.block);
-          if (net && mb !== null) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
+          // (firearms, slice 1: a round does not meet the place's matter yet: slice 2)
+          if (net && mb !== null && !f.round) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
           if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
           f.done = true;
           f.doneAt = now;
           f.at = L.at;
-          if (f.trail) Bow.trailPush(f.trail, Bow.blade(m.at, seg.to.v).base, k.streakM + 0.1);
+          if (f.trail) Bow.trailPush(f.trail, Bow.blade(m.at, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1);
           break;
         }
         f.s = seg.to;
-        if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v).base, k.streakM + 0.1); // (slice 1b: where its tail has really been)
+        if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1); // (slice 1b: where its tail has really been)
       }
     }
   }
@@ -1681,7 +1688,7 @@
     const back = 0.1, ahead = 0.8, n = 9, samples = [];
     for (let i = 0; i < n; i++) {
       const t = -back + ((back + ahead) * i) / (n - 1);
-      samples.push(Bow.blade([0, 1, 2].map((k) => p0[k] + d[k] * t), v));
+      samples.push(Bow.blade([0, 1, 2].map((k) => p0[k] + d[k] * t), v, f.len));
     }
     const target = strikeTarget(hit.v);
     f.done = true;
@@ -1690,7 +1697,7 @@
     if (!target || !net) return;
     let line = null;
     try {
-      line = Cut.request(f.by || PLAYER, "arrow", "shot", "point", 0, 0, ((back + ahead) / sp) * 1000, samples, [target], undefined, undefined, null); // (slice 4: the clone's arrows too)
+      line = Cut.request(f.by || PLAYER, f.weapon || "arrow", "shot", "point", 0, 0, ((back + ahead) / sp) * 1000, samples, [target], undefined, undefined, null); // (slice 4: the clone's arrows too) (firearms: a round names its own row)
     } catch (e) {
       logOnce("shot", e);
     }
@@ -1797,7 +1804,7 @@
   // says; an attack, a block or a lock abandons it. Whether E was the
   // pull's this frame (nothing else takes plain E then).
   function pullFrame(take) {
-    const can = !fp.locked && !input.panel && Lodged.pullable(arrowsBy, PLAYER, fp.grasp);
+    const can = !fp.locked && !input.panel && Lodged.pullable(arrowsUnlessRounds(), PLAYER, fp.grasp); // (firearms, slice 1: a round stays in)
     if (!can && pullState.since === null && !pullState.spent) return false;
     // (slice 5: the doll's mouse held on an arrow pulls that one)
     const dh = input.tab && doll.hold && doll.hold.kind === "pull" ? doll.hold : null;
@@ -1813,9 +1820,12 @@
     // (E still held after a pull: nothing else takes it, one arrow a hold)
     return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
   }
+  // (firearms, slice 1) the arrows, without the rounds: a round is not
+  // fetched or pulled out (it stays where it went)
+  const arrowsUnlessRounds = () => new Map([...arrowsBy].filter(([id]) => id < Gun.FIRST));
   // The nearest arrow lying or stuck within reach to fetch, { arrow, d },
   // or null (slice 3: a snapped head is not fetched: it is not shot again).
-  const fetchNear = () => Bow.nearest(new Map([...arrowsBy].filter(([id]) => !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
+  const fetchNear = () => Bow.nearest(new Map([...arrowsBy].filter(([id]) => id < Gun.FIRST && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null))), player.p, Rack.ITEM_REACH);
   // (slice 3) E by an arrow lodged in a fallen body (the clone dead or out,
   // a corpse, a piece) within reach, nearer than what the rack or the floor
   // offers: held, it comes out (`pull-from 1 <arrow> <x> <z>`), one a hold,
@@ -1823,7 +1833,7 @@
   function fallenPull(dt, target) {
     let near = null;
     for (const [arrow, a] of arrowsBy) {
-      if (!a || a.kind !== "lodged" || a.body === PLAYER) continue;
+      if (!a || a.kind !== "lodged" || a.body === PLAYER || arrow >= Gun.FIRST) continue; // (firearms, slice 1: a round stays in)
       if (a.body === CLONE && !cloneFallen()) continue;
       if (a.body !== CLONE && a.body < Pieces.FIRST_LOOSE) continue;
       const at = lodgedAt(a, null);
@@ -1903,16 +1913,18 @@
     const fletch = Bow.rgba(Bow.FLETCH_RGB), shaft = Bow.rgba(Bow.SHAFT_RGB);
     for (const f of flying.values()) {
       if (!f.trail) continue;
-      const fade = f.done ? (k.streakMs > 0 ? (now - (f.doneAt || now)) / k.streakMs : 1) : 0;
-      const tail = f.done ? f.trail[f.trail.length - 1] : Bow.blade(f.s.p, f.s.v).base;
-      if (!f.done) {
+      // (firearms, slice 1: a round's tracer: its own length, colour and fade)
+      const fadeMs = f.round ? Gun.TRACER_MS : k.streakMs, len = f.round ? Gun.TRACER_M : k.streakM;
+      const fade = f.done ? (fadeMs > 0 ? (now - (f.doneAt || now)) / fadeMs : 1) : 0;
+      const tail = f.done ? f.trail[f.trail.length - 1] : Bow.blade(f.s.p, f.s.v, f.len).base;
+      if (!f.done && !f.round) {
         const sp = Math.hypot(f.s.v[0], f.s.v[1], f.s.v[2]) || 1, mid = tail.map((c, r) => c + (f.s.v[r] / sp) * Bow.FLETCH_M);
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, tail, mid, Bow.FLIGHT_M, px, fletch);
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, mid, f.s.p, Bow.FLIGHT_M, px, shaft);
       }
       if (fade >= 1) continue;
-      const rgb = Bow.STREAK_RGB;
-      for (const g of Bow.streak(tail, f.trail, k.streakM)) {
+      const rgb = f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB;
+      for (const g of Bow.streak(tail, f.trail, len)) {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M, px, Bow.rgba(rgb, Bow.streakAlpha(g.ua, fade)), Bow.rgba(rgb, Bow.streakAlpha(g.ub, fade)));
       }
     }
@@ -1920,6 +1932,7 @@
   // This frame of the bow: the flights, the arrows drawn, the hit mark.
   function bowFrame(bodies, posed, now, frameMs) {
     bowFly(now, Math.min(0.1, frameMs / 1000));
+    gunSettle(Math.min(100, frameMs)); // (firearms, slice 1: the look settles after a kick)
     throwFly(now, Math.min(0.1, frameMs / 1000)); // (throwing, slice 1)
     throwDraw(bodies, posed);
     bowDrawBacks(bodies, posed);
@@ -1928,6 +1941,107 @@
     bowMark = bowMarkAt();
     bowDrawMark(bodies);
   }
+  // ---- firearms (ranged, part 3, slice 1; gun.js) ----
+  // The player's gun: when it may fire next (ms, its cycle), its recoil
+  // (Gun.recoilNew's), its reload (Lodged.progress's shape: { since }), and
+  // the pose's ease for each body ({ w, t }).
+  let gunReadyAt = 0;
+  const gunRecoil = Gun.recoilNew(), gunReload = { since: null, spent: false };
+  const gunShows = new Map([[PLAYER, { w: 0, t: 0 }], [CLONE, { w: 0, t: 0 }]]);
+  const gunKnobs = () => Gun.knobs(tuningValues);
+  const GUN_EASE_MS = 140;
+  // How many hands hold body `body`'s gun.
+  const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
+  // Where a round leaves from: the muzzle, in front of the eye along the aim
+  // (the pose holds the gun there).
+  const gunFrom = (dir) => { const e = standEye || [player.p[0], player.p[1] + 1.6, player.p[2]]; return [e[0] + dir[0] * 0.55, e[1] - 0.07 + dir[1] * 0.55, e[2] + dir[2] * 0.55]; };
+  // This frame's press while the player holds a gun: a press of the gun's
+  // hand fires its first loaded round (`fire 1 …`) at its cycle at most;
+  // with none loaded, a dry click. No swing is made of it.
+  function gunInput(inp, now) {
+    const gun = Gun.held(holds, arms, PLAYER);
+    if (!gun || !inp.pressed) return;
+    if (pressedHand(fp, inp.pressed) !== (gun.hand ? "right" : "left")) return;
+    inp.pressed = null;
+    fp.early = null;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
+    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), next = r.loaded.find((q) => !flying.has(q.round));
+    const muzzle = gunFrom(bowAim(standEye || player.p));
+    if (!next) { noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    const dir = bowAim(standEye || player.p), from = gunFrom(dir);
+    const v = Gun.leaving(dir, gun.row.speed_mm_s / 1000, player.v);
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const line = `fire 1 ${next.round} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
+    if (!net || !net.send(line)) return;
+    const k = bowKnobs(), kg = Gun.roundKg(arms, gun.row.round);
+    flying.set(next.round, { s: { p: from, v }, born: now, done: false, weapon: gun.row.round, round: true, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()] });
+    const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
+    input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
+    input.yaw += d.aside;
+    noiseAt("shot", from, undefined, PLAYER, 1, { weapon: gun.weapon, speed: gun.row.speed_mm_s / 1000 });
+  }
+  // The look settles back after a shot (Gun.settle), a frame on.
+  function gunSettle(dt) {
+    if (!(Math.abs(gunRecoil.up) > 1e-5 || Math.abs(gunRecoil.aside) > 1e-5)) return;
+    const gun = Gun.held(holds, arms, PLAYER), hands = gun ? gunHands(PLAYER, gun) : 1;
+    const d = Gun.settle(gunRecoil, muscleOf(PLAYER), hands, dt);
+    input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
+    input.yaw += d.aside;
+  }
+  // E held with a gun in hand, room in its magazine and spare rounds, and
+  // nothing nearer to take: it reloads (`reload 1 0`; done `reload 1 1`
+  // after gun.reload_ms; let go early, `reload 1 2`). Whether E was the
+  // reload's this frame.
+  function gunReloadFrame(target) {
+    const gun = Gun.held(holds, arms, PLAYER), eHeld = !fp.locked && input.held.has("KeyE");
+    const now = performance.now();
+    if (!eHeld) gunReload.spent = false;
+    if (gunReload.since !== null && (!eHeld || !gun)) {
+      gunReload.since = null;
+      if (net) net.send("reload 1 2");
+      return false;
+    }
+    if (!gun || target) return false;
+    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag);
+    if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
+    swapOffer = { text: `hold E: reload (${r.loaded.length}/${gun.row.mag}, ${r.spare.length} spare)`, take: true };
+    putOffer = null;
+    if (!eHeld || gunReload.spent) return true;
+    if (gunReload.since === null) {
+      if (net && net.send("reload 1 0")) gunReload.since = now;
+    } else if (now - gunReload.since >= gunKnobs().reloadMs) {
+      gunReload.since = null;
+      gunReload.spent = true;
+      if (net) net.send("reload 1 1");
+    }
+    return true;
+  }
+  // The walk while reloading: no run, dash or jump.
+  const gunWalk = (sample) => (gunReload.since !== null ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
+  // The gun pose on body `body`'s `angles` this frame (Gun.pose), looking
+  // along `look` (world, unit) from its facing `yaw`, while it holds a gun
+  // and `can` (upright, no stow running), eased on and off.
+  function gunPose(body, angles, look, yaw, can, now) {
+    const st = gunShows.get(body), gun = Gun.held(holds, arms, body);
+    const dt = Math.max(0, Math.min(100, now - (st.t || now)));
+    st.t = now;
+    const want = gun && can && !(body === PLAYER && gunReload.since !== null) ? 1 : 0;
+    st.w = want > st.w ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS);
+    if (!gun || !(st.w > 0) || !rig) return;
+    const kick = body === PLAYER ? Gun.kickAt(gunRecoil, now, muscleOf(PLAYER), gunHands(PLAYER, gun)) : 0;
+    Gun.pose(rig, angles, Bow.toBody(look, yaw), gun.hand ? "right" : "left", kick, st.w);
+  }
+  // A round's reply: where it went out of the body (the tissue it bored on
+  // along its way from where it met), blood is thrown on with what it kept.
+  function gunExit(f, msg) {
+    if (!f || !f.round || !f.s || !(msg.momentum - msg.absorbed > 0) || !(msg.removed > 0)) return;
+    const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
+    const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
+    const at = f.s.p.map((c, k) => c + d[k] * depth);
+    Blood.spray(blood, at, d, Math.min(40, 8 + 2 * msg.removed), 4, 0.35, bloodKnobs.max_drops);
+  }
+
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
   // weapon, row, shape, hands (how many hold it) }), and the things thrown
@@ -2965,8 +3079,10 @@
     // a loose's, the speed it left at
     shot(msg) {
       for (const id of msg.pieces) Pieces.release(pieces, id);
+      gunExit(flying.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
     },
     loosed() {},
+    fired() {}, // (firearms, slice 1: the speed it left at)
     thrown() {}, // (throwing, slice 1: the speed it left at)
     struck(msg) {
       const sid = Cut.answered(replies);
@@ -5045,7 +5161,8 @@
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
     const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
-      ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs); // (the bow, slice 3: the same ring for a pull)
+      ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
+      ?? Lodged.progress(gunReload, now, gunKnobs().reloadMs); // (firearms, slice 1: and for a reload)
     Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
@@ -5594,6 +5711,7 @@
     // (slice 3: one out of a fallen body, when nearer than all these)
     if (fallenPull(dt, swapTarget)) return;
     if (bowFetch(dt, swapTarget)) return;
+    if (gunReloadFrame(swapTarget)) return; // (firearms, slice 1: E reloads the gun in hand)
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
     if (mechUseFrame(dt, swapTarget)) return;
@@ -6546,7 +6664,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(gunWalk(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK)))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -6715,6 +6833,7 @@
       }
       throwInput(inp, now); // (throwing, slice 1: Y and a button wind up, the button let go throws)
       bowInput(inp, now); // (the bow, ranged slice 1: its buttons draw and loose)
+      gunInput(inp, now); // (firearms, slice 1: the gun hand's button fires)
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
     }
@@ -7214,6 +7333,7 @@
       // (the bow, slice 1b: held in both hands, upright, the draw's pose
       // over all of that: Bow.pose)
       bowPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now), now);
+      gunPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now) && !fp.swing, now); // (firearms, slice 1)
       Motion.floor(rig, playerPose, angles);
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
@@ -7460,6 +7580,7 @@
           {
             const ly = clonePose.look.yaw, lp = clonePose.look.pitch, sy = Math.sin(clonePose.yaw + ly), cy = Math.cos(clonePose.yaw + ly);
             bowPose(CLONE, cloneAngles, [-sy * Math.cos(lp), Math.sin(lp), -cy * Math.cos(lp)], clonePose.yaw, !lies && !fc.swing && (!clonePose.posture || clonePose.posture.to === Clone.STANDING), now);
+            gunPose(CLONE, cloneAngles, [-sy * Math.cos(lp), Math.sin(lp), -cy * Math.cos(lp)], clonePose.yaw, !lies && !fc.swing && (!clonePose.posture || clonePose.posture.to === Clone.STANDING), now); // (firearms, slice 1: the same pose)
           }
           // (stage 3E-3: helpless, cowering or pleading, its free working
           // arms, waist and head, Cower.pose: a pose only, never a guard; a

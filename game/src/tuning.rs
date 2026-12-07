@@ -589,6 +589,19 @@ pub const KNOBS: &[Knob] = &[
     knob("shot.letdown_ms", 400000, 0, 5000000),
     knob("shot.recoil_ms", 250000, 0, 5000000),
     knob("shot.tremble_ms", 2000000, 0, 60000000),
+    // (firearms, ranged part 3, slice 1) a round in matter: each voxel it
+    // bores takes tissue_drag_pm per mille of its speed (× the tissue's
+    // density over muscle's; above force.fast_mm_s only), and the energy
+    // it loses tears the tissue round its track, a voxel crushed for each
+    // cavity_j joules (thousandths), the tearing growing to its whole over
+    // the first neck_mm of the track (a small entry, a wider way on); a
+    // round's point needs plate_pm of what any point needs against plate
+    // (a round nose, not a bodkin); a reload takes reload_ms
+    knob("shot.tissue_drag_pm", 60, 0, 1000),
+    knob("shot.cavity_j", 25000, 1, 10000000),
+    knob("shot.neck_mm", 60000, 0, 1000000),
+    knob("gun.plate_pm", 1500, 1, 10000),
+    knob("gun.reload_ms", 2000000, 0, 20000000),
     // (slice 3, lodged) an arrow in a body hinders the part it is in: in a
     // thigh or shin the body walks at leg_pm of its pace with no run or
     // dash, both legs half that again (the browser's); in an upper arm or
@@ -978,7 +991,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 427);
+        assert_eq!(KNOBS.len(), 432); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms)
     }
 
     #[test]
@@ -1262,7 +1275,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 427);
+        assert_eq!(effective(&db).unwrap().len(), 432);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1281,7 +1294,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 427);
+        assert_eq!(all.len(), 432);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1346,7 +1359,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 427);
+        assert_eq!(all.len(), 432);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

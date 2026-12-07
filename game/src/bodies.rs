@@ -182,7 +182,9 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     crate::shot::seed(tx)?;
     // (hazards, slice 3: the torches on their sconces, lit, and the oil
     // pots on their shelves)
-    crate::fire::seed(tx)
+    crate::fire::seed(tx)?;
+    // (firearms, slice 1: both guns home, loaded, with their spares)
+    crate::gun::seed(tx)
 }
 
 /// Write a fresh body in one transaction, replacing any rows it had.
@@ -1387,9 +1389,14 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 // (the bow, ranged slice 1: an arrow in a quiver, in flight,
                 // in the room or in a body)
                 Place::Quiver { bow, slot } => {
-                    assert!(slot < crate::shot::QUIVER, "item {id}");
                     assert!(items.iter().any(|(i, _)| *i == bow), "item {id}: no bow {bow}");
-                    assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    // (firearms, slice 1: or a round in its gun, loaded or spare)
+                    if crate::gun::is_round(&row.weapon) {
+                        assert!(crate::gun::is_gun(&items.iter().find(|(i, _)| *i == bow).unwrap().1.weapon), "item {id}: {bow} no gun");
+                    } else {
+                        assert!(slot < crate::shot::QUIVER, "item {id}");
+                        assert_eq!(row.weapon, crate::shot::ARROW, "item {id}");
+                    }
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 Place::OnBack { body } => {

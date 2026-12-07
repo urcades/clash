@@ -33,7 +33,7 @@
 // pure timing each is driven by (due, bleed*, scrapeOf, strainOf, ease,
 // muffleOf, heartDue, pleadDue, breathingDue, shapeOf).
 window.SoundEvents = (() => {
-  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat"];
+  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -259,7 +259,14 @@ window.SoundEvents = (() => {
     return { strain: unit(d.strain) ?? 0.5, bpm: num(d.bpm) ?? 80 };
   }
 
-  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat };
+  // (firearms, slice 1) A gun fired: the gun's `weapon`, its round's
+  // muzzle `speed` (m/s); `empty` a dry click (no round loaded). A noise
+  // (Noise.KINDS.shot): heard far.
+  function shot(d) {
+    return { weapon: str(d.weapon), speed: num(d.speed) ?? 350, empty: !!d.empty };
+  }
+
+  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
