@@ -1,6 +1,6 @@
 # Creatures
 
-**Status:** proposed 2026-12-07, for the owner's approval. Nothing built.
+**Status:** approved by the owner 2026-12-07 ("I approve"), with the open questions' guesses as they stand. Building on `creatures`: slice 1a (the woman) deployed for play first, then 1b (the orc), then slices 2-5 in one go.
 
 Project 8 in `docs/BACKLOG.md`. It takes in FEEDBACK 2026-11-15 ideas 9
 (variants on the current body: an automaton, an orc) and 10 (a female body
