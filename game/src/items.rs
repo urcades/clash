@@ -102,6 +102,12 @@ pub fn models() -> &'static Models {
         // seed's, on the same grain)
         assert_eq!(m.voxel_mm, crate::lab::VOXEL_MM, "{MODEL_FILE}: the lab's grain differs");
         m.models.extend(crate::lab::shipped().iter().map(|b| b.model.clone()));
+        // (slice 5: the game's own melee weapons are their weapon files')
+        for model in &mut m.models {
+            if let Some(b) = crate::lab::ported(&model.weapon) {
+                *model = b.model.clone();
+            }
+        }
         m
     })
 }

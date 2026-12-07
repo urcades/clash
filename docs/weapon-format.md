@@ -22,7 +22,7 @@ name <name>                 letters, digits and -; unique in the game
 voxel_mm 20                 the grain; this game's is 20
 template <template>         how it is held and swung (below)
 material <key> <density> <shear_y> <shear_f> <impact_y> <impact_f> <absorb_pm> <keen_pm> <shatter_pm> <point_pm> <spread_pm>
-zone <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N]
+zone <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N] [reach N]
 voxel <x> <y> <z> <material> <fill> <purpose> <zone or -> [rrggbb or -]
 ```
 
@@ -45,7 +45,11 @@ its flags:
 - `pierce N`: per mille of the piercing cost its point pays (under 1000
   goes deeper);
 - `area N`: the contact's spread figure (a tuning figure, not a geometric
-  area): 45 for edged, 1900 for blunt and piercing unless given.
+  area): 45 for edged, 1900 for blunt and piercing unless given;
+- `reach N`: how far either side of the weapon's line the zone meets, mm
+  (its half thickness), when it should not be read from the voxels (a
+  tuning figure too: the game's own weapons keep the reach they had
+  before they were voxels, 1..=200).
 
 Zones are listed from the grip outward.
 

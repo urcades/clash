@@ -1,0 +1,50 @@
+clash-weapon 1
+# Ported from the game's parts list and model (the weapon lab, slice 5):
+# each part's voxels filled to weigh what the part did; each zone keeps
+# the reach it had (how far either side of its line it meets).
+name dagger
+voxel_mm 20
+template dagger
+material steel 7850 400 600 300 500 50 1000 0 4000 850
+material wood 700 60 95 30 85 300 0 0 1000 850
+zone blade edged pointed pierce 590 area 25 reach 2
+voxel -1 0 0 steel 2 edge blade bcc2cc
+voxel 0 0 0 steel 2 edge blade bcc2cc
+voxel -1 1 0 steel 2 edge blade bcc2cc
+voxel 0 1 0 steel 2 edge blade bcc2cc
+voxel -1 2 0 steel 2 edge blade bcc2cc
+voxel 0 2 0 steel 2 edge blade bcc2cc
+voxel -1 3 0 steel 3 edge blade bcc2cc
+voxel 0 3 0 steel 2 edge blade bcc2cc
+voxel -1 4 0 steel 2 edge blade bcc2cc
+voxel 0 4 0 steel 2 edge blade bcc2cc
+voxel -1 5 0 steel 2 edge blade bcc2cc
+voxel 0 5 0 steel 2 edge blade bcc2cc
+voxel -1 6 0 steel 2 edge blade bcc2cc
+voxel 0 6 0 steel 2 edge blade bcc2cc
+voxel -1 7 0 steel 2 edge blade bcc2cc
+voxel 0 7 0 steel 2 edge blade bcc2cc
+voxel -1 8 0 steel 2 edge blade bcc2cc
+voxel 0 8 0 steel 2 edge blade bcc2cc
+voxel -1 9 0 steel 2 edge blade bcc2cc
+voxel 0 9 0 steel 3 edge blade bcc2cc
+voxel -1 10 0 steel 2 edge blade bcc2cc
+voxel 0 10 0 steel 2 edge blade bcc2cc
+voxel -1 11 0 steel 2 edge blade bcc2cc
+voxel 0 11 0 steel 2 edge blade bcc2cc
+voxel 0 12 0 steel 2 edge blade bcc2cc
+voxel 0 13 0 steel 2 point blade bcc2cc
+voxel -2 -1 0 steel 3 plain - 78603c
+voxel -1 -1 0 steel 3 plain - 78603c
+voxel 0 -1 0 steel 2 plain - 78603c
+voxel 1 -1 0 steel 3 plain - 78603c
+voxel -1 -5 0 wood 15 grip - 463428
+voxel 0 -5 0 wood 15 grip - 463428
+voxel -1 -4 0 wood 14 grip - 463428
+voxel 0 -4 0 wood 15 grip - 463428
+voxel -1 -3 0 wood 15 grip - 463428
+voxel 0 -3 0 wood 15 grip - 463428
+voxel -1 -2 0 wood 14 grip - 463428
+voxel 0 -2 0 wood 15 grip - 463428
+voxel -1 -6 0 steel 11 plain - 78603c
+voxel 0 -6 0 steel 11 plain - 78603c

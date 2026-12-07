@@ -21,7 +21,7 @@
   const blank = (name = "my-weapon") => ({
     name,
     template: "sword",
-    zones: [{ name: "blade", contact: "edged", pointed: false, soft: false, spikes: 0, pierce: 1000, area: null }],
+    zones: [{ name: "blade", contact: "edged", pointed: false, soft: false, spikes: 0, pierce: 1000, area: null, reach: null }],
     voxels: new Map(), // "x,y,z" → { x, y, z, material, fill, purpose, zone, rgb }
   });
   const key = (x, y, z) => `${x},${y},${z}`;
@@ -69,6 +69,7 @@
       if (z.spikes) line += ` spikes ${z.spikes}`;
       if (z.pierce !== 1000) line += ` pierce ${z.pierce}`;
       if (z.area !== null && z.area !== USUAL_AREA[z.contact]) line += ` area ${z.area}`;
+      if (z.reach !== null) line += ` reach ${z.reach}`;
       out.push(line);
     }
     const vs = [...d.voxels.values()].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
@@ -106,13 +107,13 @@
 
   function zoneOf(w, at) {
     const [name, contact, ...flags] = w;
-    if (!name || !["edged", "blunt", "piercing"].includes(contact)) throw new Error(`${at ? `line ${at}: ` : ""}a zone is \`<name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N]\``);
-    const z = { name, contact, pointed: false, soft: false, spikes: 0, pierce: 1000, area: null };
+    if (!name || !["edged", "blunt", "piercing"].includes(contact)) throw new Error(`${at ? `line ${at}: ` : ""}a zone is \`<name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N] [reach N]\``);
+    const z = { name, contact, pointed: false, soft: false, spikes: 0, pierce: 1000, area: null, reach: null };
     for (let i = 0; i < flags.length; i++) {
       const f = flags[i];
       if (f === "pointed") z.pointed = true;
       else if (f === "soft") z.soft = true;
-      else if (f === "spikes" || f === "pierce" || f === "area") {
+      else if (f === "spikes" || f === "pierce" || f === "area" || f === "reach") {
         const v = Number(flags[++i]);
         if (!Number.isFinite(v)) throw new Error(`${f} wants a number after it`);
         z[f] = v;
@@ -171,7 +172,7 @@
     "text                            print the design as a weapon file",
     "name <name> | template <" + "template>",
     "material <m> | fill <1..20> | purpose <p> | zone <z or ->     set the brush",
-    "zone-add <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N]",
+    "zone-add <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N] [reach N]",
     "zone-set <name> ... | zone-del <name>",
     "set x y z [material fill purpose zone rgb]     a voxel (the brush where left out)",
     "clear x y z | paint x y z       remove a voxel; give one the brush",
@@ -503,7 +504,7 @@
       })()),
       row("purpose", ...state.list.purposes.map((p) => button(p, `purpose ${p}`, b.purpose === p))),
       row("zone (painted on what you add or paint)", ...["-", ...d.zones.map((z) => z.name)].map((z) => button(z, `zone ${z}`, b.zone === z)), button("+ zone", () => {
-        const spec = prompt("zone-add <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N]", "head blunt");
+        const spec = prompt("zone-add <name> <edged|blunt|piercing> [pointed] [soft] [spikes N] [pierce N] [area N] [reach N]", "head blunt");
         return spec ? `zone-add ${spec}` : null;
       })),
       row("zones, from the grip out", ...d.zones.map((z) => el("div", "", `${z.name}: ${z.contact}${z.pointed ? " pointed" : ""}${z.soft ? " soft" : ""}${z.spikes ? ` spikes ${z.spikes}` : ""}`))),

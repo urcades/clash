@@ -428,7 +428,7 @@ fn part(
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
 fn weapons() -> [(&'static str, Weapon); 32] {
-    use Contact::{Blunt, Edged, Piercing};
+    use Contact::{Blunt, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
         length_mm,
@@ -440,6 +440,28 @@ fn weapons() -> [(&'static str, Weapon); 32] {
         parry_ms: 0,
     };
     let parts = |w: Weapon, parts: Vec<Part>| Weapon { parts, ..w };
+    // (the weapon lab, slice 5) a melee weapon read from its own weapon
+    // file (`game/models/weapons/<id>.txt`): its parts, zones, grip and
+    // length are its voxels'; its hands and speed are its own here
+    let ported = |id: &str, hands: u8, speed_pm: i32| {
+        let b = crate::lab::ported(id).unwrap_or_else(|| panic!("no weapon file for {id}"));
+        Weapon { hands, speed_pm, ..b.row.clone() }
+    };
+    // the one-handed spear's shape: the spear's, measured `mm` further on
+    let ported_from_middle = |id: &str, mm: i32| {
+        let mut w = ported(id, 1, 250);
+        w.grip_mm += mm;
+        w.length_mm -= mm;
+        for p in &mut w.parts {
+            p.from_mm -= mm;
+            p.to_mm -= mm;
+        }
+        for z in &mut w.zones {
+            z.from_mm = (z.from_mm - mm).max(0);
+            z.to_mm -= mm;
+        }
+        w
+    };
     let plate = |w: Weapon,
                  outline: &[[i32; 2]],
                  half_thickness_mm,
@@ -458,62 +480,18 @@ fn weapons() -> [(&'static str, Weapon); 32] {
     [
         (
             "broadsword",
-            parts(
-                weapon(120, 900, 1, 1000, vec![zone(0, 900, Edged, 2, 45)]),
-                vec![
-                    part("pommel", -150, -120, 28, 28, "steel"),
-                    part("grip", -120, -10, 30, 24, "wood"),
-                    part("guard", -10, 0, 160, 10, "steel"),
-                    part("blade", 0, 900, 38, 3, "steel"),
-                ],
-            ),
+            ported("broadsword", 1, 1000),
         ),
         (
             "dagger",
-            parts(
-                weapon(
-                    100,
-                    280,
-                    1,
-                    200,
-                    vec![Zone {
-                        pointed: true,
-                        pierce_pm: 590,
-                        ..zone(0, 280, Edged, 2, 25)
-                    }],
-                ),
-                vec![
-                    part("pommel", -118, -100, 22, 22, "steel"),
-                    part("grip", -100, -8, 26, 20, "wood"),
-                    part("guard", -8, 0, 70, 8, "steel"),
-                    part("blade", 0, 280, 26, 3, "steel"),
-                ],
-            ),
+            ported("dagger", 1, 200),
         ),
         (
-            "spear",
             // held a third of the way up: the base is the rear hand, with
             // 800 mm of butt behind it (drawn, no contact) and 1600 mm of
             // shaft and head in front, 2400 mm in all
-            parts(
-                weapon(
-                    800,
-                    1600,
-                    2,
-                    250,
-                    vec![
-                        zone(0, 1300, Blunt, 15, 2000),
-                        Zone {
-                            pointed: true,
-                            ..zone(1300, 1600, Piercing, 6, 1900)
-                        },
-                    ],
-                ),
-                vec![
-                    part("shaft", -800, 1300, 28, 28, "wood"),
-                    part("head", 1300, 1600, 32, 5, "steel"),
-                ],
-            ),
+            "spear",
+            ported("spear", 2, 250),
         ),
         (
             // the spear held in one hand, at its middle: the same 2.4 m
@@ -521,69 +499,16 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // never an item (the spear's one-handed attacks are rows of
             // `spear`)
             "spear-1h",
-            // the same parts, measured from the middle
-            parts(
-                weapon(
-                    1200,
-                    1200,
-                    1,
-                    250,
-                    vec![
-                        zone(0, 900, Blunt, 15, 2000),
-                        Zone {
-                            pointed: true,
-                            ..zone(900, 1200, Piercing, 6, 1900)
-                        },
-                    ],
-                ),
-                vec![
-                    part("shaft", -1200, 900, 28, 28, "wood"),
-                    part("head", 900, 1200, 32, 5, "steel"),
-                ],
-            ),
+            // the spear's own file, measured from its middle (400 mm on)
+            ported_from_middle("spear", 400),
         ),
         (
             "mace",
-            // the head's cross-section is the iron in it, not the flanged
-            // outline the zone's radius describes
-            parts(
-                weapon(
-                    120,
-                    700,
-                    1,
-                    250,
-                    vec![
-                        zone(0, 520, Blunt, 12, 1900),
-                        zone(520, 700, Blunt, 45, 1700),
-                    ],
-                ),
-                vec![
-                    part("haft", -160, 520, 26, 26, "wood"),
-                    part("head", 520, 700, 29, 29, "iron"),
-                ],
-            ),
+            ported("mace", 1, 250),
         ),
         (
             "morning-star",
-            parts(
-                weapon(
-                    120,
-                    850,
-                    1,
-                    250,
-                    vec![
-                        zone(0, 660, Blunt, 12, 1900),
-                        Zone {
-                            spikes: 3,
-                            ..zone(660, 850, Blunt, 50, 1850)
-                        },
-                    ],
-                ),
-                vec![
-                    part("haft", -160, 660, 26, 26, "wood"),
-                    part("head", 660, 850, 29, 29, "iron"),
-                ],
-            ),
+            ported("morning-star", 1, 250),
         ),
         (
             "gloves",
@@ -709,64 +634,25 @@ fn weapons() -> [(&'static str, Weapon); 32] {
         (
             // a curved sabre, drawn straight: 0.80 m blade, 854 g
             "scimitar",
-            parts(
-                weapon(115, 800, 1, 1000, vec![zone(0, 800, Edged, 1, 45)]),
-                vec![
-                    part("pommel", -140, -115, 24, 24, "steel"),
-                    part("grip", -115, -8, 28, 22, "wood"),
-                    part("guard", -8, 0, 110, 8, "steel"),
-                    part("blade", 0, 800, 34, 3, "steel"),
-                ],
-            ),
+            ported("scimitar", 1, 1000),
         ),
         (
             // a short, broad, single-edged blade that widens toward its
             // tip (the weight forward): 0.72 m, 895 g
             "falchion",
-            parts(
-                weapon(115, 720, 1, 1000, vec![zone(0, 720, Edged, 1, 50)]),
-                vec![
-                    part("pommel", -140, -115, 26, 26, "steel"),
-                    part("grip", -115, -8, 28, 22, "wood"),
-                    part("guard", -8, 0, 130, 8, "steel"),
-                    part("blade", 0, 450, 34, 3, "steel"),
-                    part("belly", 450, 720, 46, 3, "steel"),
-                ],
-            ),
+            ported("falchion", 1, 1000),
         ),
         (
             // a wide, thin chopping blade on a wooden grip, no guard:
             // 0.46 m, 547 g
             "machete",
-            parts(
-                weapon(120, 460, 1, 1000, vec![zone(0, 460, Edged, 1, 50)]),
-                vec![
-                    part("grip", -130, 0, 30, 22, "wood"),
-                    part("blade", 0, 460, 45, 3, "steel"),
-                ],
-            ),
+            ported("machete", 1, 1000),
         ),
         (
             // a 0.70 m blade with a point, a long grip for one hand or
             // two (its `-2h` attacks): 908 g
             "katana",
-            parts(
-                weapon(
-                    120,
-                    700,
-                    1,
-                    1000,
-                    vec![Zone {
-                        pointed: true,
-                        ..zone(0, 700, Edged, 1, 40)
-                    }],
-                ),
-                vec![
-                    part("grip", -270, -8, 32, 25, "wood"),
-                    part("guard", -8, 0, 75, 8, "steel"),
-                    part("blade", 0, 700, 33, 4, "steel"),
-                ],
-            ),
+            ported("katana", 1, 1000),
         ),
         (
             // a long narrow blade, a keen point (pierce_pm under the
@@ -774,101 +660,31 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // 946 g. An edged zone, as the dagger's: not a spear's
             // piercing one
             "rapier",
-            parts(
-                weapon(
-                    110,
-                    1050,
-                    1,
-                    1000,
-                    vec![Zone {
-                        pointed: true,
-                        pierce_pm: 450,
-                        ..zone(0, 1050, Edged, 1, 20)
-                    }],
-                ),
-                vec![
-                    part("pommel", -140, -110, 30, 30, "steel"),
-                    part("grip", -110, -12, 26, 22, "wood"),
-                    part("guard", -12, 0, 110, 10, "steel"),
-                    part("blade", 0, 1050, 18, 4, "steel"),
-                ],
-            ),
+            ported("rapier", 1, 1000),
         ),
         (
             // the great sword: two hands, a 1.3 m blade with a point and
             // a 0.4 m grip, 1.76 m in all, 2864 g
             "zweihander",
-            parts(
-                weapon(
-                    300,
-                    1300,
-                    2,
-                    1000,
-                    vec![Zone {
-                        pointed: true,
-                        ..zone(0, 1300, Edged, 2, 45)
-                    }],
-                ),
-                vec![
-                    part("pommel", -440, -400, 38, 38, "steel"),
-                    part("grip", -400, -15, 34, 30, "wood"),
-                    part("guard", -15, 0, 300, 12, "steel"),
-                    part("blade", 0, 1300, 42, 4, "steel"),
-                ],
-            ),
+            ported("zweihander", 2, 1000),
         ),
         (
             // two hands, a wide 0.9 m blade with a square end: no point,
             // so no thrust pierces. 2061 g
             "executioners-sword",
-            parts(
-                weapon(250, 900, 2, 1000, vec![zone(0, 900, Edged, 2, 60)]),
-                vec![
-                    part("pommel", -340, -300, 34, 34, "steel"),
-                    part("grip", -300, -12, 32, 28, "wood"),
-                    part("guard", -12, 0, 220, 12, "steel"),
-                    part("blade", 0, 900, 60, 3, "steel"),
-                ],
-            ),
+            ported("executioners-sword", 2, 1000),
         ),
         (
             // two hands: a wooden haft, 1.03 m, and an iron head 130 mm
             // across, 3 kg of the 3573 g
             "sledgehammer",
-            parts(
-                weapon(
-                    150,
-                    880,
-                    2,
-                    250,
-                    vec![
-                        zone(0, 820, Blunt, 15, 1900),
-                        zone(820, 880, Blunt, 65, 1700),
-                    ],
-                ),
-                vec![
-                    part("haft", -150, 820, 30, 28, "wood"),
-                    part("head", 820, 880, 130, 50, "iron"),
-                ],
-            ),
+            ported("sledgehammer", 2, 250),
         ),
         (
             // one hand: a wooden haft and a steel head with an edge, its
             // 80 mm bit the last zone: 901 g
             "axe",
-            parts(
-                weapon(
-                    120,
-                    600,
-                    1,
-                    250,
-                    vec![zone(0, 520, Blunt, 12, 1900), zone(520, 600, Edged, 3, 60)],
-                ),
-                vec![
-                    part("haft", -120, 520, 30, 25, "wood"),
-                    part("head", 520, 600, 100, 9, "steel"),
-                ],
-            ),
+            ported("axe", 1, 250),
         ),
         // ---- the third row (weapons, batch 2: the rest of the melee
         // weapons). Their weights follow from their parts.
@@ -878,25 +694,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // force) and a keen point (pierce_pm under the rapier's 450):
             // 699 g
             "epee",
-            parts(
-                weapon(
-                    110,
-                    900,
-                    1,
-                    1000,
-                    vec![Zone {
-                        pointed: true,
-                        pierce_pm: 400,
-                        ..zone(0, 900, Edged, 1, 15)
-                    }],
-                ),
-                vec![
-                    part("pommel", -130, -110, 26, 26, "steel"),
-                    part("grip", -110, -12, 24, 20, "wood"),
-                    part("guard", -12, 0, 120, 6, "steel"),
-                    part("blade", 0, 900, 14, 5, "steel"),
-                ],
-            ),
+            ported("epee", 1, 1000),
         ),
         (
             // a round steel spike 0.20 m long on a short wooden handle: one
@@ -904,23 +702,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // stabs), the keenest point there is; swung, it taps blunt.
             // 116 g
             "ice-pick",
-            parts(
-                weapon(
-                    100,
-                    200,
-                    1,
-                    200,
-                    vec![Zone {
-                        pointed: true,
-                        pierce_pm: 250,
-                        ..zone(0, 200, Piercing, 3, 10)
-                    }],
-                ),
-                vec![
-                    part("handle", -110, 0, 28, 28, "wood"),
-                    part("spike", 0, 200, 6, 6, "steel"),
-                ],
-            ),
+            ported("ice-pick", 1, 200),
         ),
         (
             // two hands: a wooden haft 0.99 m and a steel pick head 0.45 m
@@ -928,27 +710,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // head, its point across the haft, driven by the swing (and
             // blunt on a thrust). 2739 g
             "pickaxe",
-            parts(
-                weapon(
-                    150,
-                    900,
-                    2,
-                    250,
-                    vec![
-                        zone(0, 840, Blunt, 15, 1900),
-                        Zone {
-                            pointed: true,
-                            spikes: 1,
-                            pierce_pm: 300,
-                            ..zone(840, 900, Piercing, 60, 200)
-                        },
-                    ],
-                ),
-                vec![
-                    part("haft", -150, 840, 32, 28, "wood"),
-                    part("head", 840, 900, 450, 10, "steel"),
-                ],
-            ),
+            ported("pickaxe", 2, 250),
         ),
         (
             // two hands: a wooden pole 1.7 m and a 0.45 m single-edged blade
@@ -956,25 +718,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // ahead of it. A hafted blade (the force model's hafted family),
             // the great weapons' swings. 1777 g
             "glaive",
-            parts(
-                weapon(
-                    400,
-                    1650,
-                    2,
-                    250,
-                    vec![
-                        zone(0, 1200, Blunt, 15, 1900),
-                        Zone {
-                            pointed: true,
-                            ..zone(1200, 1650, Edged, 2, 50)
-                        },
-                    ],
-                ),
-                vec![
-                    part("pole", -500, 1200, 30, 30, "wood"),
-                    part("blade", 1200, 1650, 50, 4, "steel"),
-                ],
-            ),
+            ported("glaive", 2, 250),
         ),
         (
             // the colossal sword: a slab of iron more than a blade, 1.7 m
@@ -982,15 +726,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // pierces), a 0.43 m grip for two hands. 10 kg (10111 g): the
             // force model makes it lag; a strong body swings it
             "colossal-sword",
-            parts(
-                weapon(450, 1700, 2, 1000, vec![zone(0, 1700, Edged, 4, 90)]),
-                vec![
-                    part("pommel", -500, -450, 50, 40, "iron"),
-                    part("grip", -450, -20, 40, 34, "wood"),
-                    part("guard", -20, 0, 280, 25, "iron"),
-                    part("blade", 0, 1700, 200, 3, "iron"),
-                ],
-            ),
+            ported("colossal-sword", 2, 1000),
         ),
         (
             // (items as matter, slice 2b) the obsidian blade: a one-handed
@@ -998,13 +734,7 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             // and brittle (its material's); given from the ` menu, never
             // on a rack or in a loadout
             "obsidian",
-            parts(
-                weapon(120, 720, 1, 1000, vec![zone(0, 720, Edged, 2, 45)]),
-                vec![
-                    part("grip", -140, 0, 30, 24, "wood"),
-                    part("blade", 0, 720, 40, 6, "obsidian"),
-                ],
-            ),
+            ported("obsidian", 1, 1000),
         ),
         (
             // (the bow, ranged slice 1) a wooden stave 1.5 m long, held at

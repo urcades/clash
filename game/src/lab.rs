@@ -72,6 +72,10 @@ pub struct ZoneSpec {
     /// The zone's contact spread figure (`Zone::contact_area`): a tuning
     /// figure, not a geometric area; the contact's usual one unless given.
     pub area: i32,
+    /// (Slice 5) How far either side of its line the zone meets (mm, its
+    /// `half_thickness_mm`), when given: a tuning figure, as `area` is;
+    /// read from the voxels when not.
+    pub reach: Option<i32>,
 }
 
 /// One voxel as the file gives it.
@@ -211,6 +215,7 @@ pub fn parse(text: &str) -> Result<Design, String> {
                     spikes: 0,
                     pierce_pm: 1000,
                     area: usual_area(contact),
+                    reach: None,
                 };
                 let mut f = flags.iter();
                 while let Some(flag) = f.next() {
@@ -226,6 +231,13 @@ pub fn parse(text: &str) -> Result<Design, String> {
                         }
                         "pierce" => z.pierce_pm = num("pierce")?,
                         "area" => z.area = num("area")?,
+                        "reach" => {
+                            let n = num("reach")?;
+                            if !(1..=200).contains(&n) {
+                                return Err(at("reach is 1..=200 mm".into()));
+                            }
+                            z.reach = Some(n);
+                        }
                         other => return Err(at(format!("no such zone flag: {other}"))),
                     }
                 }
@@ -327,6 +339,13 @@ pub fn reference(template: &str) -> Option<&'static str> {
 ///   voxels, when it has them; else all its voxels): their greatest fill
 ///   when one voxel thick, else their whole extent across; rounded up.
 pub fn build(d: &Design) -> Result<Built, String> {
+    build_held(d, None)
+}
+
+/// [`build`] with its hands, speed and parry window given (hands, speed
+/// per mille, parry ms) instead of its template's: a ported weapon of the
+/// game's own, built while the game's rows are being made.
+fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String> {
     let reference =
         reference(&d.template).ok_or_else(|| format!("no template {:?} (one of {})", d.template, template_names()))?;
     for (key, m) in &d.materials {
@@ -458,7 +477,7 @@ pub fn build(d: &Design) -> Result<Built, String> {
             from_mm,
             to_mm,
             contact: spec.contact,
-            half_thickness_mm: (thick + 1) / 2,
+            half_thickness_mm: spec.reach.unwrap_or((thick + 1) / 2),
             contact_area: spec.area,
             pointed: spec.pointed,
             soft: spec.soft,
@@ -507,17 +526,14 @@ pub fn build(d: &Design) -> Result<Built, String> {
             close(r, &mut parts, &mut part_of)?;
         }
     }
-    let template_row = crate::arms::seed_row(reference).ok_or_else(|| format!("no seed row {reference}"))?;
-    let row = Weapon {
-        grip_mm,
-        length_mm,
-        hands: template_row.hands,
-        speed_pm: template_row.speed_pm,
-        zones,
-        parts,
-        plate: None,
-        parry_ms: template_row.parry_ms,
+    let (hands, speed_pm, parry_ms) = match held {
+        Some(h) => h,
+        None => {
+            let t = crate::arms::seed_row(reference).ok_or_else(|| format!("no seed row {reference}"))?;
+            (t.hands, t.speed_pm, t.parry_ms)
+        }
     };
+    let row = Weapon { grip_mm, length_mm, hands, speed_pm, zones, parts, plate: None, parry_ms };
     held_by_template(&d.template, &row)?;
     let model = Model {
         weapon: d.name.clone(),
@@ -680,6 +696,56 @@ fn joined(d: &Design) -> Result<(), String> {
 
 fn template_names() -> String {
     TEMPLATES.iter().map(|(t, _)| *t).collect::<Vec<_>>().join(", ")
+}
+
+/// (Slice 5, the port) The game's own melee weapons, each its own weapon
+/// file: their rows' parts, zones, grip and length are their voxels'
+/// (`arms` gives each its hands and speed), their models the files'.
+pub const PORTED: [(&str, &str); 20] = [
+    ("axe", include_str!("../models/weapons/axe.txt")),
+    ("broadsword", include_str!("../models/weapons/broadsword.txt")),
+    ("colossal-sword", include_str!("../models/weapons/colossal-sword.txt")),
+    ("dagger", include_str!("../models/weapons/dagger.txt")),
+    ("epee", include_str!("../models/weapons/epee.txt")),
+    ("executioners-sword", include_str!("../models/weapons/executioners-sword.txt")),
+    ("falchion", include_str!("../models/weapons/falchion.txt")),
+    ("glaive", include_str!("../models/weapons/glaive.txt")),
+    ("ice-pick", include_str!("../models/weapons/ice-pick.txt")),
+    ("katana", include_str!("../models/weapons/katana.txt")),
+    ("mace", include_str!("../models/weapons/mace.txt")),
+    ("machete", include_str!("../models/weapons/machete.txt")),
+    ("morning-star", include_str!("../models/weapons/morning-star.txt")),
+    ("obsidian", include_str!("../models/weapons/obsidian.txt")),
+    ("pickaxe", include_str!("../models/weapons/pickaxe.txt")),
+    ("rapier", include_str!("../models/weapons/rapier.txt")),
+    ("scimitar", include_str!("../models/weapons/scimitar.txt")),
+    ("sledgehammer", include_str!("../models/weapons/sledgehammer.txt")),
+    ("spear", include_str!("../models/weapons/spear.txt")),
+    ("zweihander", include_str!("../models/weapons/zweihander.txt")),
+];
+
+/// The hands each template's weapon is held in (its reference's), for
+/// the port's shape rules: the port builds before the game's rows exist.
+const TEMPLATE_HANDS: [(&str, u8); 5] = [("sword", 1), ("great-sword", 2), ("hafted", 1), ("spear", 2), ("dagger", 1)];
+
+/// A ported weapon, built (parsed once; a file that does not build is a
+/// build mistake, and panics with its name).
+pub fn ported(weapon: &str) -> Option<&'static Built> {
+    static BUILT: OnceLock<Vec<Built>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            PORTED
+                .iter()
+                .map(|(name, text)| {
+                    let d = parse(text).unwrap_or_else(|e| panic!("{name}.txt: {e}"));
+                    assert_eq!(&d.name, name, "{name}.txt names another weapon");
+                    let hands = TEMPLATE_HANDS.iter().find(|(t, _)| *t == d.template).map_or(1, |(_, h)| *h);
+                    build_held(&d, Some((hands, 1000, 0))).unwrap_or_else(|e| panic!("{name}.txt: {e}"))
+                })
+                .collect()
+        })
+        .iter()
+        .find(|b| b.name == weapon)
 }
 
 /// The shipped lab weapons, read and built once (a file that fails is a
@@ -983,6 +1049,11 @@ pub fn starting_point(weapon: &str) -> Option<String> {
     }
     if let Some(i) = FILES.iter().position(|(p, _)| p.ends_with(&format!("/{weapon}.txt"))) {
         return Some(FILES[i].1.to_string());
+    }
+    // (slice 5) a ported weapon opens as its own file, under a name of
+    // the designer's own
+    if let Some((_, text)) = PORTED.iter().find(|(n, _)| *n == weapon) {
+        return Some(text.replacen(&format!("\nname {weapon}\n"), &format!("\nname my-{weapon}\n"), 1));
     }
     from_seed(weapon, &format!("my-{weapon}"), "# Opened in the lab from the game's {weapon}: its voxels, filled so each\n# part weighs what it did (at most 20 mm a voxel).\n")
 }
