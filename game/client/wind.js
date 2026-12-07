@@ -129,11 +129,22 @@ window.Wind = (() => {
   // sag, each following the wind smoothly, the gasp's ease 0..1 and which
   // of a gasp's noises have been heard)
   const create = () => ({ wind: WHOLE, capacity: WHOLE, restUntil: 0, gaspUntil: 0, gaspDue: false, breath: { phase: 0, effort: 0, sag: 0, gaspU: 0, heard: 0 } });
-  // (a body's endurance, setEndurance, outlasts a reset: it is the body's)
+  // (a body's endurance, setEndurance, outlasts a reset: it is the body's;
+  // so does its being tireless, setTireless)
   function reset(w) {
-    const e = w.endurance;
+    const e = w.endurance, t = w.tireless;
     Object.assign(w, create());
     if (e !== undefined) w.endurance = e;
+    if (t) w.tireless = true;
+    return w;
+  }
+  // Creatures, slice 2: body `w` does not tire (the undead: it does not
+  // breathe, so its wind is not spent; open question 1, as guessed): the
+  // same code, its costs and trickles taken as 0, its store kept full.
+  // Off: exactly as before.
+  function setTireless(w, on) {
+    if (on) { w.tireless = true; w.wind = w.capacity; w.gaspUntil = 0; w.gaspDue = false; }
+    else delete w.tireless;
     return w;
   }
   // Stats and builds, slice 1: body `w`'s endurance (its figures frame's,
@@ -175,6 +186,7 @@ window.Wind = (() => {
   // A cost is the same fresh or tired; what is left pays what it can, and
   // the action still happens (at the strength the wind left gave it).
   function spend(w, c, now, knobs, { defer } = {}) {
+    if (w.tireless) return w;
     const amount = w.endurance === undefined ? num(c) : num(c) / endOf(w);
     if (!(amount > 0)) return w;
     const before = w.wind;
@@ -211,7 +223,7 @@ window.Wind = (() => {
     const trickle0 = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)
       + (d.swimming ? k(knobs, "swim_per_s") : 0) + (d.under ? k(knobs, "under_per_s") : 0)
       + (d.smoky ? k(knobs, "smoke_per_s") : 0) + (d.aflame ? k(knobs, "flame_per_s") : 0)) * dt;
-    const trickle = w.endurance === undefined ? trickle0 : trickle0 / endOf(w);
+    const trickle = w.tireless ? 0 : w.endurance === undefined ? trickle0 : trickle0 / endOf(w);
     if (trickle > 0) {
       w.wind = Math.max(0, w.wind - trickle);
       rest(w, now, knobs);
@@ -351,7 +363,9 @@ window.Wind = (() => {
     return Math.max(k(knobs, "lungs_floor") * WHOLE, Math.min(WHOLE, WHOLE - k(knobs, "lung_gain") * (WHOLE - lungs)));
   }
   function setLungs(w, lungPm, knobs) {
-    w.capacity = capacity(lungPm, knobs);
+    // (creatures, slice 2: a tireless body does not breathe: its lungs
+    // are nothing to its wind)
+    w.capacity = capacity(w.tireless ? 1000 : lungPm, knobs);
     w.wind = Math.min(w.wind, w.capacity);
     return w;
   }
@@ -371,5 +385,5 @@ window.Wind = (() => {
   const blocked = (w, taken, now, knobs) => spend(w, cost("block", { taken }, knobs), now, knobs);
   const refill = (w, lungPm, knobs) => setLungs(reset(w), lungPm, knobs);
 
-  return { setEndurance, THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
+  return { setEndurance, setTireless, THRUST_WIND, thrust, swingCost, tired, raise, blocked, refill, DEFAULTS, knob, create, reset, cost, spend, dashEnded, step, gasping, strength, scale, stretch, moveInput, paid, swung, breath, heard, claim, capacity, setLungs, windup };
 })();

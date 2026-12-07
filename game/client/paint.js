@@ -425,13 +425,20 @@ window.Paint = (() => {
     if (state.drips.length < MAX_DRIPS) state.drips.push(p);
   }
 
-  // A drop landed (Blood's landing).
-  function land(state, l) {
+  // A drop landed (Blood's landing). `look` (creatures, slice 2): the look
+  // it lands with, 0 wet (a man's blood), 1 tacky (the undead's dark
+  // blood), for the cells it wets as it lands and pools.
+  let landLook = 0;
+  function land(state, l, look = 0) {
+    landLook = look === 1 ? 1 : 0;
+    try { landAs(state, l); } finally { landLook = 0; }
+  }
+  function landAs(state, l) {
     if (l.kind === "body") {
       let k;
       try { k = key(l.part, l.x, l.y, l.z); } catch { return; }
       const m = state.bodies.get(l.body), had = m ? m.get(k) : undefined;
-      setBody(state, l.body, k, Math.min(3, levelOf(had) + 1), WET, levelOf(had) < 3, 0);
+      setBody(state, l.body, k, Math.min(3, levelOf(had) + 1), WET, levelOf(had) < 3, landLook);
       return;
     }
     if (l.kind === "wall") {
@@ -443,7 +450,7 @@ window.Paint = (() => {
         i -= SIDE;
         lv = state.walls[i] & 3;
       }
-      if (lv < 3) setCell(state, wallId(i), lv + 1, true, 0);
+      if (lv < 3) setCell(state, wallId(i), lv + 1, true, landLook);
       return;
     }
     if (l.kind === "floor") {
@@ -466,7 +473,7 @@ window.Paint = (() => {
     for (let walk = 0; walk <= POOL_WALK; walk++) {
       const lv = levelAt(state, id);
       if (lv < 3) {
-        setCell(state, id, lv === 0 ? 1 : 3, true, 0);
+        setCell(state, id, lv === 0 ? 1 : 3, true, landLook);
         if (lv === 0 && walk > 0) film(state, id);
         return;
       }
@@ -503,7 +510,7 @@ window.Paint = (() => {
     for (let n = 0, left = POOL_FILM; n < 4 && left > 0; n++) {
       const j = neighbour(state, id, (first + n) % 4);
       if (j < 0) continue;
-      if (levelAt(state, j) === 0) { setCell(state, j, 1, true, 0); left--; }
+      if (levelAt(state, j) === 0) { setCell(state, j, 1, true, landLook); left--; }
     }
   }
   // Whether side cell id's place is covered (another block just outside it).
@@ -522,7 +529,7 @@ window.Paint = (() => {
     }
     if (lv >= 3) return;
     id = cellId(fi, u, v);
-    setCell(state, id, lv + 1, true, 0);
+    setCell(state, id, lv + 1, true, landLook);
     if (lv + 1 >= 3) state.faceRunners.add(id);
   }
   // Blood at side cell id's foot goes on: onto the top it meets there, or it drips.
@@ -538,7 +545,7 @@ window.Paint = (() => {
   function hang(state, id, landed) {
     if (landed) {
       const lv = levelAt(state, id);
-      setCell(state, id, Math.min(3, lv + 1), lv < 3, 0);
+      setCell(state, id, Math.min(3, lv + 1), lv < 3, landLook);
     }
     if (levelAt(state, id) >= 2 && lookAt(state, id) === 0 && !state.hangers.has(id)) state.hangers.set(id, state.clock + knobsOf(state).hang_ms / 1000);
   }

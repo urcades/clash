@@ -25,6 +25,13 @@
 // merged with a new cut and starts again. The server's clock is not
 // compared with the browser's.
 //
+// Creatures, slice 2: a wound of a body that oozes (the undead: `oozeOf`,
+// Blood.emit's last argument, gives its share of a man's, 0..1) leaves
+// that share of the drops, never in pulses and never thrown as a spurt or
+// spray (its pump is dead), each drop the darkest shade (DARK_SHADE); its
+// landings carry `from`, the body they came from, so the painter can lay
+// them dark.
+//
 // Random choices come from a seeded generator kept in the state, so a run
 // is reproducible (`create({ seed })`).
 window.Blood = (() => {
@@ -44,6 +51,7 @@ window.Blood = (() => {
   // the frames the painter may skip; 6000 holds two such frames.
   const MAX_LANDINGS = 6000;
   const SHADES = 4;
+  const DARK_SHADE = 3; // (creatures, slice 2) the darkest red: an oozing wound's drops
   const FIRST_LOOSE = 1000; // body ids from here are pieces
   // the arena, as drops meet it: the place's blocks (Place, the arena,
   // slice 1); paint cells of CELL_MM: the floor's (any top's: one cell for
@@ -110,17 +118,26 @@ window.Blood = (() => {
   // and DRAIN_PER_ML a second for each ml/s, up to the spray's peak; an
   // opened artery comes in pulses; a closed wound (drain 0) stops.
   const DRAIN_BASE = 3, DRAIN_PER_ML = 0.6;
-  function drained(w, ageMs, k) {
+  function drained(w, ageMs, k, ooze) {
     if (!(w.drain > 0)) return 0;
     const r = Math.min(PEAK[2], DRAIN_BASE + DRAIN_PER_ML * (w.drain / 1000)) * k.rate;
+    // (creatures, slice 2: an oozing wound, its share and no pulse)
+    if (ooze !== null && ooze !== undefined) return r * ooze;
     return w.artery && Number.isFinite(ageMs) ? r * pulse(ageMs / 1000) : r;
   }
 
-  // Drops per second from wound `w` at `ageMs` (Infinity: an old wound).
-  function rate(w, ageMs, onPiece, k) {
+  // Drops per second from wound `w` at `ageMs` (Infinity: an old wound);
+  // `ooze` (creatures, slice 2): its body's share of a man's, or null.
+  function rate(w, ageMs, onPiece, k, ooze = null) {
     // (an inner wound bleeds under the skin: no drops)
     if (!onPiece && w.inner) return 0;
-    if (!onPiece && Number.isFinite(w.drain)) return drained(w, ageMs, k);
+    if (!onPiece && Number.isFinite(w.drain)) return drained(w, ageMs, k, ooze);
+    if (ooze !== null) {
+      // (an oozing piece: a drip's fade, its share, never under the drip floor's share)
+      const p = pressure(ageMs, onPiece, k);
+      const r = Math.max(k.min_rate ?? 0, PEAK[0] * Math.min(1, w.size / FULL_SIZE) * k.rate) * p * ooze;
+      return onPiece ? r : Math.max(k.drip * ooze, r);
+    }
     const cls = Math.max(0, Math.min(2, w.cls | 0));
     const peak = Math.max(k.min_rate ?? 0, PEAK[cls] * Math.min(1, w.size / FULL_SIZE) * k.rate);
     const p = pressure(ageMs, onPiece, k);
@@ -227,19 +244,23 @@ window.Blood = (() => {
   // d (world unit direction out), v (the body's velocity there) }, or null
   // when its body is not drawn (it then bleeds nothing, and owes nothing).
   // `k`: the knobs. Each drop leaves at a random moment within the frame.
-  function emit(state, dt, nowMs, placeWound, k) {
+  // `oozeOf(body)` (optional; creatures, slice 2): an oozing body's share
+  // of a man's drops (0..1), or null for one that bleeds as a man does.
+  function emit(state, dt, nowMs, placeWound, k, oozeOf) {
     dt = Math.min(MAX_DT, Math.max(0, dt));
     const cap = Math.max(0, Math.floor(k.max_drops));
     const rnd = state.random;
     for (const rec of state.wounds.values()) {
       const w = rec.w, onPiece = w.body >= FIRST_LOOSE;
       const age = rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs;
-      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + rate(w, age, onPiece, k) * burst(age, Math.max(0, Math.min(2, w.cls | 0))) * dt);
+      const ooze = oozeOf ? oozeOf(w.body) : null, oozing = ooze !== null && ooze !== undefined;
+      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + (oozing ? rate(w, age, onPiece, k, ooze) : rate(w, age, onPiece, k) * burst(age, Math.max(0, Math.min(2, w.cls | 0)))) * dt);
       if (rec.acc < 1) continue;
       const at = placeWound(w);
       if (!at || cap === 0) { rec.acc = 0; continue; }
       // (blood, slice 1: an opened artery throws its drops at least as a spurt)
-      const cls = Math.max(w.artery && !w.inner ? 1 : 0, Math.min(2, w.cls | 0));
+      // (creatures, slice 2: an oozing wound only ever drips)
+      const cls = oozing ? 0 : Math.max(w.artery && !w.inner ? 1 : 0, Math.min(2, w.cls | 0));
       // a frame around d: two unit vectors across it
       const d = at.d, a = Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
       let e1 = [d[1] * a[2] - d[2] * a[1], d[2] * a[0] - d[0] * a[2], d[0] * a[1] - d[1] * a[0]];
@@ -267,7 +288,7 @@ window.Blood = (() => {
         state.pos[j + 1] = Math.max(0, state.pos[j + 1] - 0.5 * GRAVITY * back * back); // never under the floor
         state.age[i] = back;
         state.from[i] = w.body;
-        state.shade[i] = Math.floor(rnd() * SHADES);
+        state.shade[i] = oozing ? (rnd(), DARK_SHADE) : Math.floor(rnd() * SHADES);
       }
     }
   }
@@ -290,6 +311,7 @@ window.Blood = (() => {
       for (let n = 0; n < 3; n++) { p0[n] = pos[j + n]; p1[n] = p0[n] + vel[j + n] * dt; }
       const h = hit(p0, p1, age[i] < OWN_BODY_S ? state.from[i] : -1);
       if (h) {
+        h.from = state.from[i]; // (creatures, slice 2: the body it came from)
         if (!h.point) h.point = [p0[0] + (p1[0] - p0[0]) * h.t, p0[1] + (p1[1] - p0[1]) * h.t, p0[2] + (p1[2] - p0[2]) * h.t];
         out.push(h);
         remove(state, i);

@@ -630,3 +630,23 @@ test("afloat and with the head under water the wind trickles (hazards, slice 2)"
   Wind.step(w, 100, { swimming: true, under: true }, 100, k);
   assert.equal(w.wind, 1000 - 3 - 10);
 });
+
+// Creatures, slice 2 (open question 1, as guessed: the undead never tire):
+// a tireless body spends nothing and trickles nothing, never gasps, and its
+// lungs are nothing to its store; off again, it spends as before.
+test("a_tireless_body_spends_no_wind", () => {
+  const k = knobs();
+  const w = Wind.setTireless(Wind.create(), true);
+  Wind.spend(w, 5000, 0, k);
+  assert.equal(w.wind, w.capacity);
+  assert.ok(!Wind.gasping(w, 1));
+  Wind.step(w, 200, doing({ running: true, holding: true }), 100, k);
+  assert.equal(w.wind, w.capacity);
+  Wind.setLungs(w, 300, k);
+  assert.equal(w.capacity, Wind.create().capacity);
+  Wind.reset(w);
+  assert.ok(w.tireless, "it outlasts a reset");
+  Wind.setTireless(w, false);
+  Wind.spend(w, Wind.cost("jump", {}, k), 0, k);
+  assert.ok(w.wind < w.capacity);
+});

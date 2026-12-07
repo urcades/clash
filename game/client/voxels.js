@@ -196,8 +196,11 @@ window.Voxels = (() => {
   // (creatures, slice 1b) `look.palette` (Creature.palette's: a colour per
   // tissue) draws the body in its kind's colours, `look.scar` its scar's;
   // without them it is drawn in COLORS and SCAR_RGB, exactly as before.
+  // (creatures, slice 2) `look.sore` false: no sore red by its cuts (the
+  // undead's dead flesh does not redden).
   function exposed(set, origins, skin, wear, look) {
     const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
+    const soreOff = !!look && look.sore === false;
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
     const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
@@ -239,7 +242,7 @@ window.Voxels = (() => {
         const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
         if (b) rgb = b.red ? BAND_STAINED : BAND;
       }
-      const sore = s.sore ? SORE_MIX[s.sore - 1] : 0;
+      const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
       const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
       for (let c = 0; c < 3; c++) {
         const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];

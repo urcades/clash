@@ -927,9 +927,13 @@
   // row, and the look a body of it is drawn with: its palette and scar over
   // `look` (Voxels.exposed's); a human's `look` as it is
   const kindOf = (id) => (bodyKinds.get(id) || { kind: 0 }).kind;
+  // (creatures, slice 2) body `id`'s wounds' share of a man's drops, or
+  // null for one that bleeds as a man does (Blood.emit)
+  const oozeOf = (id) => Creature.oozeOf(kindOf(id), tuningValues, (bloodOf.get(id) || {}).pm);
   function kindLook(id, look) {
     const kind = kindOf(id), palette = Creature.palette(kind, Voxels.COLORS);
-    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind) } : look;
+    // (slice 2: and whether the skin by its cuts reddens)
+    return palette ? { ...(look || {}), palette, scar: Creature.scar(kind), sore: Creature.row(kind).sore } : look;
   }
   // (creatures 1b) whether this clone's life has been named in the seen log
   // ("You face an orc."): once, when first seen; again after it dies
@@ -2750,6 +2754,13 @@
       const was = bodyKinds;
       bodyKinds = msg.kinds;
       for (const [id, set] of sets) if (((was.get(id) || {}).kind | 0) !== kindOf(id)) set.dirty = true;
+      // (slice 2: a kind that does not tire, the undead, spends no wind;
+      // the ` menu's kind pin follows the frame)
+      for (const id of [PLAYER, CLONE]) {
+        const w = windOf(id), tireless = !Creature.row(kindOf(id)).tires;
+        if (w && !!w.tireless !== tireless) { Wind.setTireless(w, tireless); setLungsOf(id); }
+      }
+      Panel.updateKinds(panel, bodyKinds);
     },
     blood(msg) {
       // (blood, slice 1) each body's blood left: its pallor, its wind store
@@ -4166,11 +4177,13 @@
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
     Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
-    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs);
+    // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
+    // and its drops land dark: Creature.oozeOf, Paint's tacky look)
+    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf);
     for (const l of Blood.takeLandings(blood)) {
       // (slice 3) a drop into water reddens it; the rest paint
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
-      Paint.land(paint, l);
+      Paint.land(paint, l, l.from !== undefined && Creature.row(kindOf(l.from)).dark ? 1 : 0);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
     }
     const running = new Map();

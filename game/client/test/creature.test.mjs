@@ -51,3 +51,40 @@ test("an_orc_is_named_and_its_skin_is_a_hide", () => {
   assert.ok(Creature.row(Creature.ORC).hide);
   assert.ok(!Creature.row(Creature.HUMAN).hide);
 });
+
+// Creatures, slice 2 (design 6.2): the undead's grey-green skin, dull
+// brown-red flesh (its arteries as its flesh) and milky eyes; no sore red
+// by its cuts; it does not tire and lands its blood dark; its wounds ooze
+// at the knob's share, none once its blood is gone.
+test("an_undead_is_grey_green_dull_and_never_sore", () => {
+  const U = Creature.UNDEAD;
+  const p = Creature.palette(U, Voxels.COLORS);
+  assert.deepEqual(p[SKIN], [150, 158, 132]);
+  assert.deepEqual(p[MUSCLE], [110, 52, 48]);
+  assert.deepEqual(p[12], [110, 52, 48], "its arteries as its flesh");
+  assert.deepEqual(p[10], [196, 196, 182]);
+  const r = Creature.row(U);
+  assert.equal(r.a, "an undead");
+  assert.ok(!r.sore && !r.tires && r.dark && !r.fears && !r.bandages);
+  for (const k of [Creature.HUMAN, Creature.ORC]) {
+    const h = Creature.row(k);
+    assert.ok(h.sore && h.tires && !h.dark && h.fears && h.bandages && h.ooze === null);
+    assert.equal(Creature.oozeOf(k, {}, 500), null);
+  }
+  assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 800), 0.3);
+  assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 500000 }, 800), 0.5);
+  assert.equal(Creature.oozeOf(U, { "undead.ooze_pm": 300000 }, 0), 0, "dry: no more drops");
+  assert.deepEqual(Creature.KINDS.map(([k]) => k), [0, 1, 2]);
+  // a cut skin: skin voxels beside an open muscle voxel (the cut face)
+  const set = () => {
+    const s = Voxels.create();
+    for (let x = 0; x < 4; x++) Voxels.put(s, 0, x, 0, 0, x < 3 ? SKIN : MUSCLE, 0, null, 0);
+    return s;
+  };
+  const origins = Voxels.origins([{ id: "root", parent: null, pivot: [0, 0, 0] }], 20);
+  const plain = { palette: p, scar: Creature.scar(U) };
+  const sore = Voxels.exposed(set(), origins, null, undefined, plain);
+  const dead = Voxels.exposed(set(), origins, null, undefined, { ...plain, sore: false });
+  const near = (r) => rgbAt(r, 2);
+  assert.ok(near(sore)[0] - near(sore)[1] > near(dead)[0] - near(dead)[1], `sore ${near(sore)} dead ${near(dead)}`);
+});

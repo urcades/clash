@@ -59,3 +59,8 @@ test("bled_out_and_cut_in_half_are_worded", () => {
   assert.equal(Mortal.cause({ cause: "bled", weapon: "-", part: null }), "Bled out");
   assert.equal(Mortal.cause({ cause: "halved", weapon: "broadsword" }), "Cut in half by a sword");
 });
+
+test("the_menu_pins_a_kind_on_a_body", () => {
+  assert.equal(Panel.kindLine(2, 2), "kind 2 2");
+  assert.equal(Panel.kindLine(1, 0), "kind 1 0");
+});
