@@ -75,7 +75,12 @@ test("the_order_of_targets_is_the_owners_with_its_conditions", () => {
   assert.equal(first(SCENES["guard high"]).part, "right-hand");
   // unarmed: what the guard leaves, the wound, the limp, the chest
   const unarmed = (look) => Blade.targets(Blade.seen(viewOf(LOADOUTS.sword, [], [0, 0, 1.2], { look })));
-  assert.equal(unarmed({ guard: 1 })[0].part, "right-leg");
+  // (fix-ups 3: bare fists raised before the brow turn no cut at the head,
+  // Blade.COVER; a round shield raised high covers it, and the chest round
+  // its edge, against every blow, leaving the legs)
+  assert.equal(unarmed({ guard: 1 })[0].part, "head");
+  const roundHigh = Blade.targets(Blade.seen(viewOf(LOADOUTS.sword, [["left", "round-shield"]], [0, 0, 1.2], { look: { guard: 1 } })));
+  assert.equal(roundHigh.find((t) => !t.guarded).part, "right-leg");
   assert.equal(unarmed({ guard: -1 })[0].part, "neck");
   assert.equal(unarmed({ wounds: ["left-leg"] })[0].part, "left-leg");
   assert.equal(unarmed({ limp: "right" })[0].part, "right-leg");
@@ -89,9 +94,64 @@ test("the_order_of_targets_is_the_owners_with_its_conditions", () => {
   // the chosen target is the first whose condition holds that a blow reaches
   const p = Blade.plan(sceneView(LOADOUTS.sword, SCENES["guard low"]), ON, () => 0, 0.923);
   assert.equal(p.target, "neck");
-  // a guarded target is taken only after the open ones: the chest under a mid guard
-  const mid = Blade.targets(Blade.seen(viewOf(LOADOUTS.sword, [], [0, 0, 1.2], { look: { guard: 0 } })));
-  assert.ok(mid.find((t) => t.part === "chest").guarded);
+  // a guarded target is taken only after the open ones: the chest under a
+  // sword's mid guard (fix-ups 3: bare hands at the chin do not cover it)
+  // (fix-ups 3: against the cut; a thrust it does not turn, Blade.COVER)
+  const midSeen = Blade.seen(viewOf(LOADOUTS.sword, [["right", "broadsword"]], [0, 0, 1.2], { look: { guard: 0 } }));
+  const chest = Blade.targets(midSeen).find((t) => t.part === "chest");
+  assert.ok(Blade.guarded(midSeen, chest.f, chest.side, "slash") && !Blade.guarded(midSeen, chest.f, chest.side, "stab"));
+  const bare = Blade.seen(viewOf(LOADOUTS.sword, [], [0, 0, 1.2], { look: { guard: 0 } }));
+  assert.ok(!Blade.guarded(bare, chest.f, chest.side, "slash"));
+});
+
+// (fix-ups 3, call 4) What it reads as open is what the guard's item really
+// covers (Blade.COVER, measured: test/guard-cover.test.mjs): from the front
+// only, the shins and the back always open, the knees too (no guard yet
+// comes below the hips but a shield's, to 0.59 m).
+test("it_aims_at_what_the_guard_really_leaves_open", () => {
+  const seenAs = (theirs, look, extra = {}) => Blade.seen(viewOf(LOADOUTS.sword, theirs, [0, 0, 1.2], { look, ...extra }));
+  const sword = [["right", "broadsword"]];
+  // the family it sees: the sword's, two hands', the spear's, a shield's row
+  assert.equal(seenAs(sword, {}).family, "blade");
+  assert.equal(seenAs([["right", "broadsword"], ["left", "broadsword"]], {}).family, "blade2");
+  assert.equal(seenAs([["right", "spear"], ["left", "spear"]], {}).family, "spear");
+  assert.equal(seenAs([["right", "broadsword"], ["left", "kite-shield"]], {}).plate, "kite-shield");
+  for (const [theirs, name] of [[sword, "sword"], [[["right", "spear"], ["left", "spear"]], "spear"], [[["right", "broadsword"], ["left", "round-shield"]], "round"], [[["right", "dagger"], ["left", "kite-shield"]], "kite"]]) {
+    for (const guard of [-1, -0.5, 0, 0.5, 1]) {
+      const s = seenAs(theirs, { guard }), ts = Blade.targets(s);
+      // the shins: open to some blow but behind a shield held low
+      const shin = ts.find((x) => x.part === "right-shin");
+      if (name === "kite" || (name === "round" && guard === -1)) assert.ok(!shin, `${name} at ${guard}: shins covered`);
+      else assert.ok(shin && !shin.guarded, `${name} at ${guard}: shins open`);
+      // nor anything from behind
+      assert.ok(!Blade.targets({ ...s, turned: true }).some((t) => t.guarded), `${name} at ${guard}: nothing guarded from behind`);
+    }
+  }
+  // the back, turned away, is open whatever is raised
+  const back = Blade.targets(seenAs(sword, { guard: 0 }, { yaw: 0 })).find((t) => t.part === "back");
+  assert.ok(back && !back.guarded);
+  // a sword's low guard turns the cut from the shins to the thighs (its
+  // blade out high on the left, where the cut comes in), not a level cut
+  // there nor the cut at the head; its high one the cut at the head, not at the thighs
+  const sLow = seenAs(sword, { guard: -1 }), sHigh = seenAs(sword, { guard: 1 }), at = (s, id, v) => Blade.guarded(s, Blade.PARTS[id][0], Blade.PARTS[id][1], v);
+  for (const id of ["right-shin", "right-knee", "right-leg"]) assert.ok(at(sLow, id, "slash") && !at(sLow, id, "sweep"), id);
+  assert.ok(!at(sLow, "head", "slash") && at(sHigh, "head", "slash") && !at(sHigh, "right-leg", "slash"));
+  const low = Blade.targets(sLow);
+  assert.ok(!low.find((t) => t.part === "head").guarded);
+  // the weapon hand is aimed at where the guard holds it: a sword's mid
+  // guard before the belly near the middle, at the foot of the blade (the
+  // fingers show: open); behind a raised shield (the weapon carried) guarded
+  const hand = Blade.targets(seenAs(sword, { guard: 0 })).find((t) => t.part === "right-hand");
+  assert.ok(Math.abs(hand.h - 1.03) < 0.03 && Math.abs(hand.side) < 0.05 && !hand.guarded, JSON.stringify(hand));
+  const shielded = Blade.targets(seenAs([["right", "broadsword"], ["left", "round-shield"]], { guard: 0 }));
+  assert.ok(shielded.find((t) => t.part === "right-hand").guarded);
+  // a round shield held low turns every standing blow aimed from the
+  // shins to the hips (its blows come in over it): it goes over it, round
+  // its edge and at the head; a sword held low leaves the legs to a level
+  // cut and a thrust
+  const lowShield = Blade.targets(seenAs([["right", "broadsword"], ["left", "round-shield"]], { guard: -1 }));
+  assert.deepEqual(lowShield.filter((t) => t.rank === 3 && !t.guarded).map((t) => t.part), ["chest", "head"]);
+  assert.deepEqual(low.filter((t) => t.rank === 3 && !t.guarded).map((t) => t.part), ["head", "right-leg", "right-knee", "right-shin"]);
 });
 
 test("which_blow_spear_thrusts_shield_shoves_gloves_punch_heavy_only_with_time_and_wind", () => {
@@ -113,7 +173,8 @@ test("which_blow_spear_thrusts_shield_shoves_gloves_punch_heavy_only_with_time_a
   assert.equal(back.target, "back");
   assert.equal(back.holdMs, 0);
   // a low target the spear cannot reach standing: from a crouch
-  const low = Blade.plan(viewOf(LOADOUTS["spear 2h"], [], [0, 0, 1.2], { look: { guard: 1 } }), ON, () => 0, 1.12);
+  // (behind a round shield held high: fix-ups 3)
+  const low = Blade.plan(viewOf(LOADOUTS["spear 2h"], [["left", "round-shield"]], [0, 0, 1.2], { look: { guard: 1 } }), ON, () => 0, 1.12);
   assert.equal(low.target, "right-leg");
   assert.equal(low.crouch, true);
 });

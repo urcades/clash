@@ -133,12 +133,13 @@ test("each_weapon_has_a_model_as_long_as_its_row", () => {
   const plain = { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2, contact_area: 45 };
   assert.deepEqual(Weapons.model(plain, VOXEL), Attack.sword(plain, VOXEL));
   // the heads: the mace's flanges reach its head zone's half thickness
-  // either side of the centre line, over its head zone only
+  // either side of the centre line, over its head zone only (fix-ups, call
+  // 7: their outer faces at it, r voxels out, no longer a voxel past it)
   const mace = Weapons.model(ARMS.weapons.mace, VOXEL), r = Math.round(55 / VOXEL);
   const wide = mace.filter((c) => Math.abs(c.x + 0.5) > 1);
   assert.ok(wide.length > 0 && wide.every((c) => c.y >= 520 / VOXEL), "the flanges are on the head");
-  assert.equal(Math.max(...mace.map((c) => Math.abs(c.x + 0.5))), r + 0.5);
-  assert.equal(Math.max(...mace.map((c) => Math.abs(c.z))), r + 1);
+  assert.equal(Math.max(...mace.map((c) => Math.abs(c.x + 0.5))), r - 0.5);
+  assert.equal(Math.max(...mace.map((c) => Math.abs(c.z))), r - 1);
   const haft = mace.filter((c) => c.y >= 0 && c.y < 520 / VOXEL);
   assert.ok(haft.every((c) => c.z === 0 && (c.x === -1 || c.x === 0)), "a thin haft");
   assert.ok(haft.every((c) => c.rgb.join() === Weapons.colours(ARMS.weapons.mace).haft.join()), "of wood");
@@ -458,7 +459,8 @@ test("a_row_without_a_plate_is_as_before", () => {
   // each row's shape and its model's size at 20 mm, as before shields (9f7ade9)
   const before = {
     broadsword: ["sword", 122], dagger: ["dagger", 40], spear: ["spear", 254], "spear-1h": ["spear", 254],
-    mace: ["mace", 220], "morning-star": ["star", 253], gloves: ["none", 0], fist: ["none", 0],
+    // (fix-ups, call 7: the heads drawn to about their weight; 220 and 253 before)
+    mace: ["mace", 130], "morning-star": ["star", 173], gloves: ["none", 0], fist: ["none", 0],
   };
   for (const [id, [shape, cells]] of Object.entries(before)) {
     const w = TOOL_ARMS.weapons[id];

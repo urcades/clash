@@ -223,6 +223,77 @@ window.Motion = (() => {
     return stance(v) / duty(v);
   }
 
+  // ---- steps by direction (fix-ups 4.7) ----
+  // The feet step along the travel (`s.travel`, the body frame: +x left,
+  // +z front; the walker's `dir`, following it at no more than TURN_RATE):
+  // back, a step back (a little shorter, BACK_STRIDE, landing on the toes
+  // and leaving on the heel, PITCH_BACK); sideways, a shuffle: shorter,
+  // quicker steps (a cycle of SIDE_CYCLE at most), the feet flat and set
+  // wider apart, so they never come nearer than FOOT_GAP (the trailing foot
+  // closing in, never crossing); running sideways, a gallop; between, a
+  // blend. A standing foot is carried by the travel itself (`tr`, the
+  // walker's Q: the ground's travel off straight ahead), so it holds however
+  // fast the travel turns. Straight ahead, the walk is as it was.
+  const SIDE_CYCLE = 0.5; // metres: the longest gait cycle walking straight sideways
+  const BACK_STRIDE = 0.8; // of the steps' length walking straight back
+  const FOOT_GAP = 0.12; // metres the ankles stay apart at least (across), stepping across
+  const TURN_RATE = 10; // a second: how fast the steps' direction (a unit vector) follows the travel's
+  // A standing foot lifts early when the body steps away from where it
+  // was set down: walking, about to over-reach even with the other foot up
+  // (below OVER_AHEAD of straight ahead); carried in toward the midline
+  // further than its step's own (and IN_SPARE), or IN_MOST from its rest
+  // place; or carried within CROSS_GAP across of the other foot, swinging
+  const OVER_AHEAD = 0.95;
+  const IN_SPARE = 0.02, IN_MOST = 0.1, CROSS_GAP = 0.09; // metres
+  // running across, a gallop: the trailing foot lands GALLOP_PHASE of a
+  // cycle before the leading one, so they never meet in the air, and the
+  // steps may be longer (GALLOP_CYCLE)
+  const GALLOP_PHASE = 0.2, GALLOP_CYCLE = 1.0; // of a cycle; metres
+  const SPAN_GALLOP = 0.4; // of its cycle the feet come nearer than their rest galloping (half walking)
+  const SIDE_ARMS = 0.7; // of the arms' swing (and the chest's turn) gone sideways
+  // the foot's pitch stepping back (as PITCH_WALK): the walk's run
+  // backward, gentler: toe strike, flat, heel-off last, swing
+  const PITCH_BACK = [[0, -8], [0.1, -4], [0.2, -1], [0.32, 0], [0.43, 0], [0.5, 8], [0.65, 2], [0.84, -6], [1, -8]];
+  // The steps' length at speed v along dir ([x, z], unit), of the walk's
+  // straight ahead (1 there).
+  function scaleOf(v, dir) {
+    const tx = dir[0], back = Math.max(0, -dir[1]), side = lerp(SIDE_CYCLE, GALLOP_CYCLE, gallopOf(v));
+    return lerp(1, Math.min(1, side / cycle(v)), Math.abs(tx)) * lerp(1, BACK_STRIDE, back * back);
+  }
+  const gallopOf = runOf;
+  // How far each foot lands outward of its rest place (metres) for walker
+  // k at speed v: enough that, stepping across, the feet keep FOOT_GAP
+  // between them (they come nearest, half a cycle closer than their rest,
+  // as one lifts and the other lands); none straight ahead or back.
+  function wideOf(L, v, k) {
+    const tx = Math.abs(k.dir[0]);
+    if (!(tx > 0) || !L.gaits) return 0;
+    const base = L.geo.left.ankle[0] - L.geo.right.ankle[0] - 2 * narrowing(v);
+    return Math.max(0, tx * cycle(v) * k.c * lerp(0.5, SPAN_GALLOP, gallopOf(v)) + FOOT_GAP - base) / 2;
+  }
+  // Walker k's direction of travel toward state s's (at once when dt is
+  // null; else at TURN_RATE, straight across: turning about, the steps
+  // shorten through stepping in place rather than swinging round through a
+  // sideways step), and its steps' length and skew. Dashing, the legs keep
+  // to straight ahead (the dash's own pose leans and swings them along its
+  // way).
+  function aim(k, s, dt) {
+    const tr = s.travel || AHEAD, wb = amount(s.boost);
+    let tx = Number(tr[0]) || 0, tz = Number(tr[1]) || 0;
+    const len = Math.hypot(tx, tz);
+    if (len > 0) { tx /= len; tz /= len; } else { tx = 0; tz = 1; }
+    tx *= 1 - wb; tz = tz * (1 - wb) + wb;
+    k.tr[0] = tx; k.tr[1] = tz;
+    if (dt === null) { k.dir[0] = tx; k.dir[1] = tz; }
+    else {
+      const ex = tx - k.dir[0], ez = tz - k.dir[1], e = Math.hypot(ex, ez), most = TURN_RATE * dt;
+      if (e > most) { k.dir[0] += (ex * most) / e; k.dir[1] += (ez * most) / e; }
+      else if (e > 0) { k.dir[0] = tx; k.dir[1] = tz; }
+    }
+    k.c = scaleOf(k.v, k.dir);
+    k.skew = (GALLOP_PHASE - 0.5) * gallopOf(k.v) * k.dir[0] * Math.abs(k.dir[0]);
+  }
+
   // ---- where the feet are: the walker ----
   // The feet are planted where they land and stay there however the speed
   // changes until they lift, so a standing foot never slides: for that the
@@ -262,7 +333,7 @@ window.Motion = (() => {
   const toward = (x, to, most) => x + Math.max(-most, Math.min(most, to - x));
   // A new walker record, for Motion.step to start.
   function walker() {
-    return { ready: false, D: 0, G: 0, v: 0, w: 0, r: 0, lift: 0, feet: [{}, {}] };
+    return { ready: false, D: 0, G: 0, v: 0, w: 0, r: 0, lift: 0, feet: [{}, {}], dir: [0, 1], tr: [0, 1], c: 1, skew: 0, Q: [0, 0], wide: 0 };
   }
   // Moves the walker on `s.feet` to state s (its stride and speed), dt
   // seconds after the last step; the caller calls it once a frame per body,
@@ -273,13 +344,15 @@ window.Motion = (() => {
     const L = cache(rig), v = Math.max(0, Number(s.speed) || 0), D = Number(s.stride) || 0, d = D - k.D;
     dt = Math.max(0, Number(dt) || 0);
     if (!k.ready || !(d >= 0 && d < 2)) {
-      k.v = v; k.w = weightOf(v); k.r = runOf(v); steady(k, v, D); k.ready = true;
+      k.v = v; k.w = weightOf(v); k.r = runOf(v); aim(k, s, null); steady(L, k, v, D); k.ready = true;
       k.lift = L.gaits ? place(L, k, D) : 0;
       return k;
     }
     k.v += (v - k.v) * (1 - Math.exp(-dt / SPEED_LAG));
     k.w = toward(k.w, weightOf(k.v), WEIGHT_RATE * dt);
     k.r = toward(k.r, runOf(k.v), RUN_RATE * dt);
+    aim(k, s, dt);
+    if (L.gaits) k.wide = wideOf(L, k.v, k);
     if (L.gaits) advance(L, k, k.v, d, dt);
     k.D = D;
     if (L.gaits) k.lift = toward(k.lift, place(L, k, D), LIFT_RATE * dt);
@@ -290,29 +363,45 @@ window.Motion = (() => {
   function walkerOf(L, s) {
     if (s.feet && s.feet.ready) return s.feet;
     const k = L.temp, v = Math.max(0, s.speed || 0);
-    k.v = v; k.w = weightOf(v); k.r = runOf(v); steady(k, v, Number(s.stride) || 0);
+    k.v = v; k.w = weightOf(v); k.r = runOf(v); aim(k, s, null); steady(L, k, v, Number(s.stride) || 0);
     return k;
   }
-  const footPhase = (G, n) => { const x = G + 0.5 * n; return x - Math.floor(x); };
-  function steady(k, v, D) {
+  // (foot n of walker k: the right foot half a cycle after the left, less
+  // or more by the walker's `skew`, galloping sideways)
+  const footPhase = (G, n, k) => { const x = G + (n ? 0.5 + (k ? k.skew : 0) : 0); return x - Math.floor(x); };
+  // Standing foot n's phase in its own cycle at G: footPhase, less a cycle
+  // just after it lands (`gl`) should the skew have moved since it lifted
+  // (so its phase wraps to just under 1), not straight at its stance's end.
+  const WRAP = 0.25;
+  function stancePhase(k, n, G) {
+    const p = footPhase(G, n, k), f = k.feet[n];
+    return p > 1 - WRAP && p >= f.b && G - f.gl < f.b / 2 ? p - 1 : p;
+  }
+  function steady(L, k, v, D) {
     // (as near standing still as the walk's weight is: at a stop, the feet
-    // under the hips)
-    const w = weightOf(v), b = duty(v), S = w * stance(v), land = w * landing(v);
-    k.D = D; k.G = D / cycle(v);
+    // under the hips; along the walker's direction)
+    const w = weightOf(v), b = duty(v), S = w * stance(v) * k.c, land = w * landing(v) * k.c, tx = k.dir[0], tz = k.dir[1];
+    k.D = D; k.G = D / (cycle(v) * k.c); k.Q[0] = 0; k.Q[1] = 0;
+    k.wide = L.gaits ? wideOf(L, v, k) : 0;
     k.feet.forEach((f, n) => {
-      const p = footPhase(k.G, n);
-      f.dx = narrowing(v); f.b = b;
-      if (p < b) { f.stance = true; f.e = D + land - (S * p) / b; }
-      else { f.stance = false; f.glo = k.G - (p - b); f.len = 1 - b; f.zlo = land - S; f.dxlo = f.dx; }
+      const p = footPhase(k.G, n, k);
+      f.dx = narrowing(v) - k.wide; f.b = b;
+      if (p < b) { f.stance = true; f.e = D + land * tz - ((S * p) / b) * tz; f.ex = (land - (S * p) / b) * tx; f.gl = k.G - p; }
+      else { f.stance = false; f.glo = k.G - (p - b); f.len = 1 - b; f.zlo = (land - S) * tz; f.xlo = (land - S) * tx; f.dxlo = f.dx; }
     });
   }
   // Moves walker k on by d metres and dt seconds at speed v: the feet's
   // lift-offs and landings in the order they come, each at the distance
   // walked then.
   function advance(L, k, v, d, dt) {
-    const b = duty(v), land = landing(v), g = numbers(L.gp, v, k.r), w = k.w;
+    const b = duty(v), land = landing(v) * k.c, g = numbers(L.gp, v, k.r), w = k.w;
     const swinging = !k.feet[0].stance || !k.feet[1].stance;
-    let dG = d / cycle(v);
+    // (the ground's travel off straight ahead this frame, `Q`'s: along the
+    // travel itself (`tr`), however fast it turns, so the planted feet
+    // hold; a foot lifting takes the walker's direction, which follows it,
+    // to land along)
+    const Q0 = k.Q, dQx = d * k.tr[0], dQz = d * (k.tr[1] - 1), Q = L.q;
+    let dG = d / (cycle(v) * k.c);
     if (v < SETTLE && swinging) dG = Math.max(dG, SETTLE_RATE * dt);
     if (!(dG > 0)) return;
     const G0 = k.G, D0 = k.D;
@@ -323,35 +412,77 @@ window.Motion = (() => {
         let x = 1;
         if (f.stance) {
           if (v >= SETTLE) {
-            const p = footPhase(G0 + at * dG, n);
+            const p = stancePhase(k, n, G0 + at * dG);
             x = p >= f.b ? at : at + (f.b - p) / dG;
           }
           // about to over-reach (walking, only with the other foot down)
-          if (d > 0 && (v >= WALK_RUN[0] || k.feet[1 - n].stance)) x = Math.min(x, overReach(L, g, k, n, w, v, G0, dG, D0, d, at));
+          // (and stepping other than near straight ahead, even with it up)
+          if (d > 0 && (v >= WALK_RUN[0] || k.feet[1 - n].stance || k.dir[1] < OVER_AHEAD)) x = Math.min(x, overReach(L, g, k, n, w, v, G0, dG, D0, d, at, dQx, dQz));
+          // about to meet the other foot in the air (stepping across): lifts, whatever that does
+          if (dQx !== 0) x = Math.min(x, crossing(L, g, k, n, v, G0, dG, D0, d, at, dQx, dQz), inward(L, k, n, v, dQx, at));
         } else x = Math.max(at, (f.glo + f.len - G0) / dG);
         if (x < next) { next = x; who = n; }
       });
       if (who < 0) break;
       at = next;
       const f = k.feet[who], G = G0 + at * dG, D = D0 + at * d;
+      Q[0] = Q0[0] + at * dQx; Q[1] = Q0[1] + at * dQz;
       if (f.stance) {
-        const p = footPhase(G, who);
-        f.stance = false; f.zlo = f.e - D; f.dxlo = f.dx; f.glo = G; f.len = 1 - Math.min(f.b, p);
+        const p = stancePhase(k, who, G);
+        f.stance = false; f.zlo = f.e - D - Q[1]; f.xlo = f.ex - Q[0]; f.dxlo = f.dx; f.glo = G; f.len = 1 - Math.min(f.b, Math.max(0, p));
       } else {
-        f.stance = true; f.e = D + land; f.dx = narrowing(v); f.b = b;
+        f.stance = true; f.e = D + land * k.dir[1] + Q[1]; f.ex = land * k.dir[0] + Q[0]; f.dx = narrowing(v) - k.wide; f.b = b; f.gl = G;
         f.lands = (f.lands || 0) + 1; // (counted: a frame may hold a whole step, for paint's footfalls)
       }
     }
     k.G = G0 + dG;
+    Q0[0] += dQx; Q0[1] += dQz;
+  }
+  // How far through the frame (at..1; 1 for not in it) standing foot n of
+  // walker k at speed v, the ground moving dQx across this frame, is first
+  // carried further toward the midline than a step across at the walker's
+  // direction carries it (and IN_SPARE more), or than IN_MOST from its rest
+  // place (as far in as a leg reaches under the body): a foot set down
+  // stepping one way that the body then steps away from lifts.
+  function inward(L, k, n, v, dQx, at) {
+    const f = k.feet[n], geo = L.geo[SIDES[n]], rate = geo.out * dQx;
+    if (!(rate > 0)) return 1;
+    const most = Math.min(IN_MOST, f.dx + Math.abs(k.dir[0]) * (stance(v) - landing(v)) * k.c + IN_SPARE);
+    const x = (most - f.dx + geo.out * (f.ex - k.Q[0])) / rate;
+    return x <= at ? at : x < 1 ? x : 1;
+  }
+  // How far through the frame (at..1; 1 for not in it) standing foot n of
+  // walker k, the other foot swinging, first has that foot come nearer
+  // than CROSS_GAP across (or past it), drawing nearer: the ground carried
+  // it in under the body (a foot set down stepping ahead, the body then
+  // stepping across).
+  function crossing(L, g, k, n, v, G0, dG, D0, d, at, dQx, dQz) {
+    const m = 1 - n;
+    if (k.feet[m].stance) return 1;
+    const fa = L.probe, fb = L.probe2, Q = L.qp, gn = L.geo[SIDES[n]], gm = L.geo[SIDES[m]];
+    const apart = (x) => {
+      const G = G0 + x * dG, D = D0 + x * d;
+      Q[0] = k.Q[0] + x * dQx; Q[1] = k.Q[1] + x * dQz;
+      footAt(g, k, G, n, v, D, Q, fa);
+      footAt(g, k, G, m, v, D, Q, fb);
+      return gn.out * (gn.ankle[0] - gn.out * fa.dx + fa.sx - (gm.ankle[0] - gm.out * fb.dx + fb.sx));
+    };
+    const a0 = apart(at), a1 = apart(1);
+    if (!(a1 < CROSS_GAP && a1 < a0)) return 1;
+    if (a0 < CROSS_GAP) return at;
+    let lo = at, hi = 1;
+    for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (apart(mid) < CROSS_GAP) hi = mid; else lo = mid; }
+    return hi;
   }
   // How far through the frame (at..1; 1 for not in it) standing foot n of
   // walker k first has the hips come down more than REACH_SPARE below
   // their bob for its leg to reach it.
-  function overReach(L, g, k, n, w, v, G0, dG, D0, d, at) {
-    const f = L.probe;
+  function overReach(L, g, k, n, w, v, G0, dG, D0, d, at, dQx, dQz) {
+    const f = L.probe, Q = L.qp;
     const over = (x) => {
       const G = G0 + x * dG;
-      footAt(g, k, G, n, v, D0 + x * d, f);
+      Q[0] = k.Q[0] + x * dQx; Q[1] = k.Q[1] + x * dQz;
+      footAt(g, k, G, n, v, D0 + x * d, Q, f);
       return wantOf(g, G, w) - capOf(L, g, n, f, w) > REACH_SPARE;
     };
     if (!over(1)) return 1;
@@ -382,15 +513,15 @@ window.Motion = (() => {
   // numbers `g`: `z` its ground position (metres ahead of its rest place),
   // `dx` how far toward the midline, `lift`, its swing so far (`sw`, 0
   // standing), and `th` its pitch, into `out`.
-  function footAt(g, k, G, n, v, D, out) {
-    const f = k.feet[n];
+  function footAt(g, k, G, n, v, D, Q, out) {
+    const f = k.feet[n], tz = k.dir[1], gx = k.tr[0], gz = k.tr[1];
     // where the foot is in its own cycle, for its pitch: its phase while it
     // stands (up to its stance's end), then on through its swing from where
     // it lifted (so a foot lifted early pitches on without a jump)
     let tau;
     if (f.stance) {
-      out.z = f.e - D; out.dx = f.dx; out.lift = 0; out.sw = 0;
-      tau = Math.min(footPhase(G, n), f.b);
+      out.z = f.e - D - Q[1]; out.sx = f.ex - Q[0]; out.dx = f.dx; out.lift = 0; out.sw = 0;
+      tau = Math.max(0, Math.min(stancePhase(k, n, G), f.b));
     } else {
       // from where it lifted to where it will land, moving back at the
       // ground's speed at both ends (a Hermite whose end slopes match it).
@@ -398,12 +529,16 @@ window.Motion = (() => {
       // meets the floor going up and down rather than skimming along it;
       // running, a cubic, which swings less far past the hips either way
       // (the heel tuck lifts the foot clear anyway)
-      const s = clamp01((G - f.glo) / f.len), s2 = s * s, s3 = s2 * s, s4 = s3 * s, s5 = s4 * s, m = -cycle(v) * f.len;
-      const h5 = 10 * s3 - 15 * s4 + 6 * s5, h3 = 3 * s2 - 2 * s3, z1 = landing(v);
-      const quintic = (1 - h5) * f.zlo + h5 * z1 + (s - 6 * s3 + 8 * s4 - 3 * s5 + (-4 * s3 + 7 * s4 - 3 * s5)) * m;
-      const cubic = (1 - h3) * f.zlo + h3 * z1 + (s - 2 * s2 + s3 + (s3 - s2)) * m;
+      // (to land along the walker's direction, meeting the
+      // ground moving along the travel: the same curve in z and across)
+      const s = clamp01((G - f.glo) / f.len), s2 = s * s, s3 = s2 * s, s4 = s3 * s, s5 = s4 * s, m = -cycle(v) * k.c * f.len;
+      const h5 = 10 * s3 - 15 * s4 + 6 * s5, h3 = 3 * s2 - 2 * s3, z1 = landing(v) * k.c;
+      const q5 = s - 6 * s3 + 8 * s4 - 3 * s5 + (-4 * s3 + 7 * s4 - 3 * s5), q3 = s - 2 * s2 + s3 + (s3 - s2);
+      const quintic = (1 - h5) * f.zlo + h5 * (z1 * k.dir[1]) + q5 * (m * gz);
+      const cubic = (1 - h3) * f.zlo + h3 * (z1 * k.dir[1]) + q3 * (m * gz);
       out.z = lerp(quintic, cubic, g.r);
-      out.dx = lerp(f.dxlo, narrowing(v), h3);
+      out.sx = lerp((1 - h5) * f.xlo + h5 * (z1 * k.dir[0]) + q5 * (m * gx), (1 - h3) * f.xlo + h3 * (z1 * k.dir[0]) + q3 * (m * gx), g.r);
+      out.dx = lerp(f.dxlo, narrowing(v) - k.wide, h3);
       // a walk's low arc; a run's heel tucking up behind, highest early
       // (at s 0.36), so the foot clears the floor as it swings back
       const arc = Math.sin(Math.PI * s), tuck = Math.sin(Math.PI * (s + 0.6 * s * (1 - s)));
@@ -413,7 +548,9 @@ window.Motion = (() => {
     }
     // the pitch keys placed at the phases of the duty factor the foot
     // landed with, so the spline runs smoothly through lift-off
-    out.th = lerp(cyc(atPhase(PITCH_WALK, f.b, g.keys[0]), tau), cyc(atPhase(PITCH_RUN, f.b, g.keys[1]), tau), g.r);
+    // (stepping back, its own keys; across, flat)
+    const th = lerp(cyc(atPhase(PITCH_WALK, f.b, g.keys[0]), tau), cyc(atPhase(PITCH_RUN, f.b, g.keys[1]), tau), g.r);
+    out.th = tz >= 0 ? th * tz : cyc(atPhase(PITCH_BACK, f.b, g.keys[2]), tau) * -tz;
   }
   // Keys [[q, v]] on the warped phase (stance 0..0.5, swing 0.5..1) moved
   // to the cycle's phase for duty factor b, into `out`.
@@ -500,7 +637,7 @@ window.Motion = (() => {
   // ground's speed), the foot falls short in the air (`free`).
   function capOf(L, g, n, f, w) {
     const geo = L.geo[SIDES[n]];
-    f.x = geo.ankle[0] - geo.out * f.dx;
+    f.x = geo.ankle[0] - geo.out * f.dx + f.sx;
     f.th *= w;
     f.zf = geo.ankle[2] + f.z;
     ankleAt(f.x, f.zf, f.lift, f.th, geo.ankle[1], f.A);
@@ -517,7 +654,7 @@ window.Motion = (() => {
     const v = k.v, w = k.w, g = numbers(L.gp, v, k.r), caps = L.caps, want = wantOf(g, k.G, w);
     for (let n = 0; n < 2; n++) {
       const f = L.feet[n], foot = k.feet[n];
-      footAt(g, k, k.G, n, v, D, f);
+      footAt(g, k, k.G, n, v, D, k.Q, f);
       caps[n] = capOf(L, g, n, f, w);
       // a foot lifted before its stance's end (its leg about to over-reach)
       // holds the hips no lower than that early in its swing
@@ -544,7 +681,7 @@ window.Motion = (() => {
     // standing still with the feet under the hips, the legs ease into
     // straight ones (as the walk's weight fades and the feet come home)
     let home = 0;
-    for (const f of L.feet) home = Math.max(home, Math.abs(f.z), f.dx, f.lift);
+    for (const f of L.feet) home = Math.max(home, Math.abs(f.z), Math.abs(f.sx), Math.abs(f.dx), f.lift);
     const straight = Math.max(smoothstep(0, 0.3, w), smoothstep(0, HOME, home));
     a.lift = lift * straight;
     SIDES.forEach((side, n) => {
@@ -566,10 +703,13 @@ window.Motion = (() => {
     // arms: hanging, swinging against the thighs (whose swing peaks near
     // landing walking, mid-swing running: ARM_LEAD), the elbows bending more
     // on the forward swing (a little behind it); fingers in a loose curl
-    const vv = Math.min(1, v / 2), lead = ARM_LEAD * r;
+    // (less stepping across, SIDE_ARMS; the lean forward less across and
+    // a little back stepping back)
+    const vv = Math.min(1, v / 2), lead = ARM_LEAD * r, tz = k.dir[1], sw = 1 - SIDE_ARMS * (1 - Math.abs(tz));
+    const lean = tz >= 0 ? 1 - 0.7 * (1 - tz) : 0.3 + 0.5 * tz;
     SIDES.forEach((side, n) => {
-      const ph = TAU * ((u + 0.5 * n + lead) % 1);
-      put(a, N[side].arm, FLEX, lerp(-(10 + 8 * vv) * Math.cos(ph), -5 - (34 + 8 * sprint) * Math.cos(ph), r));
+      const ph = TAU * ((u + 0.5 * n + lead) % 1), c = sw * Math.cos(ph);
+      put(a, N[side].arm, FLEX, lerp(-(10 + 8 * vv) * c, -5 - (34 + 8 * sprint) * c, r));
       put(a, N[side].arm, ABD, lerp(5, 8, r));
       put(a, N[side].forearm, 0, lerp(20 - 12 * Math.cos(ph - 0.06 * TAU), 88 - 14 * Math.cos(ph - 0.06 * TAU), r));
       put(a, N[side].fingers, 0, lerp(25, 45, r));
@@ -577,9 +717,9 @@ window.Motion = (() => {
     // the chest turns against the pelvis's turn toward the leading leg (the
     // right shoulder comes forward with the left foot), bends over the
     // standing leg, and leans with speed
-    put(a, "torso", TWIST, lerp(5, 8, r) * vv * Math.cos(TAU * (u + lead)));
+    put(a, "torso", TWIST, lerp(5, 8, r) * vv * (sw * Math.cos(TAU * (u + lead))));
     put(a, "torso", SIDE, -lerp(2.5, 1.5, r) * Math.cos(TAU * (u - g.beta / 2)));
-    put(a, "torso", BEND, lerp(3, 9, r) + 4 * sprint);
+    put(a, "torso", BEND, (lerp(3, 9, r) + 4 * sprint) * lean);
     return a;
   }
 
@@ -699,13 +839,13 @@ window.Motion = (() => {
     for (const key in rig.joints) joint[key] = rig.joints[key];
     const legKeys = new Set();
     for (const side of SIDES) for (const k of ["leg", "knee", "foot"]) legKeys.add(N[side][k]);
-    const foot = () => ({ z: 0, dx: 0, lift: 0, sw: 0, th: 0, x: 0, zf: 0, free: 0, A: [0, 0, 0] });
+    const foot = () => ({ z: 0, sx: 0, dx: 0, lift: 0, sw: 0, th: 0, x: 0, zf: 0, free: 0, A: [0, 0, 0] });
     const feet = [foot(), foot()];
     const head = rig.parts.findIndex((p) => p.id === "head");
     return (rig.motion = {
       walk: Rig.zero(rig), air: Rig.zero(rig), legs: legs(rig), steps, slack, down,
-      geo, joint, legKeys, feet, caps: [0, 0], gp: { keys: [[], []] }, head, gaits: !!(geo.left && geo.right),
-      temp: walker(), probe: foot(),
+      geo, joint, legKeys, feet, caps: [0, 0], gp: { keys: [[], [], []] }, head, gaits: !!(geo.left && geo.right),
+      temp: walker(), probe: foot(), probe2: foot(), q: [0, 0], qp: [0, 0],
     });
   }
 

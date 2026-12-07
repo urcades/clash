@@ -52,7 +52,11 @@ window.Clone = (() => {
   const homeYaw = () => { const P = window.Place, a = P && P.anchor(P.current(), "clone"); return a ? a.yaw : 0; };
   // (the readout and bodies, slice 2: and limp, down, rolling, crawling,
   // rising: Down's; the crawl's pace is `crawl.speed_mm_s`, the knobs' `crawl`)
-  const SPEEDS = [1.6, 0.45, 0.3, 0.2, 0, 0, 0, 0.25, 0]; // m/s by posture
+  // (standing, 1.6: the passive clone's backing away and the fallback when
+  // no walk is given; the fighting clone walks at clone.walk_mm_s, the
+  // player's 2.8 since fix-ups call 6. Left at 1.6: `today's` step is
+  // pinned by recorded numbers, clone.test.mjs)
+  const SPEEDS = [2.8, 0.45, 0.3, 0.2, 0, 0, 0, 0.25, 0]; // m/s by posture
   const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0, 0, 0, Math.PI / 3, 0]; // rad/s by posture
   const ACCEL = 6; // m/s², speeding up and slowing down
   const HYSTERESIS = 0.3; // metres past the range at which it stops backing off

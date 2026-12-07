@@ -158,7 +158,7 @@ window.Ward = (() => {
     const dx = me.pos[0] - you.pos[0], dz = me.pos[2] - you.pos[2], dist = Math.hypot(dx, dz) || 1e-6;
     const radii = (me.radius || 0) + (you.radius || 0), reach = num(you.reach, 1.3);
     const left = s.landAt === null ? Infinity : s.landAt - now;
-    const walk = num(knobs.walk, 1.6);
+    const walk = num(knobs.walk, 2.8);
     const wind = num(me.wind, 1000) / Math.max(1, num(me.capacity, 1000));
     const order = ORDER.find(([b]) => bold < b)[1];
     const r = w.read;

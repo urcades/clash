@@ -114,3 +114,13 @@ test("the_floor_frame_names_the_loose_armour_pieces", () => {
   assert.equal(msg.shed.get(31), 1);
   assert.equal(msg.shed.get(32), 14);
 });
+
+// Fix-ups, call 5: the chest's breaks are ribs, counted in words; the
+// head's the skull.
+test("ribs_and_the_skull_in_words", () => {
+  const view = { breaks: [{ part: 2, segment: 1, level: 2 }, { part: 2, segment: 17, level: 2 }, { part: 0, segment: 0, level: 1 }] };
+  assert.deepEqual(Doll.partWords(2, view), ["two ribs broken"]);
+  assert.deepEqual(Doll.partWords(0, view), ["skull cracked"]);
+  assert.deepEqual(Doll.partWords(0, { breaks: [{ part: 0, segment: 0, level: 2 }] }), ["skull crushed"]);
+  assert.deepEqual(Doll.partWords(2, { breaks: [{ part: 2, segment: 4, level: 2 }] }), ["a rib broken"]);
+});

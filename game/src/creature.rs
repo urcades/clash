@@ -165,6 +165,11 @@ pub struct KindRow {
     /// Whether a blunt blow that crushes its frame at a joint jams the
     /// segment that joint turns (design 8.5, `breaks::JAMMED`).
     pub jams: bool,
+    /// Fix-ups, call 2: the row its bare foot stomps with
+    /// ([`crate::stomp::FEET`]): flesh over the heel bone for the living
+    /// and the undead, bare bone for the skeleton, the iron frame for the
+    /// automaton. A worn boot's row takes its place.
+    pub foot: &'static str,
 }
 
 const fn material(shear_y: i32, shear_f: i32, impact_y: i32, impact_f: i32, absorb_pm: i32) -> Material {
@@ -228,6 +233,7 @@ pub const ROWS: [KindRow; 5] = [
         suit: None,
         bolted: false,
         jams: false,
+        foot: "foot",
     },
     KindRow {
         kind: ORC,
@@ -266,6 +272,7 @@ pub const ROWS: [KindRow; 5] = [
         suit: None,
         bolted: false,
         jams: false,
+        foot: "foot",
     },
     // (design 6; owner: "it ends only when the brain is destroyed or the
     // head comes off") a dead man's body, his sculpt and matter: it bleeds
@@ -306,6 +313,7 @@ pub const ROWS: [KindRow; 5] = [
         suit: None,
         bolted: false,
         jams: false,
+        foot: "foot",
     },
     // (design 7; owner: "ended by destroying a chest core") bone alone,
     // its own fill (`voxels::skeleton`): the core in its chest is its only
@@ -348,6 +356,7 @@ pub const ROWS: [KindRow; 5] = [
         suit: None,
         bolted: false,
         jams: false,
+        foot: "foot-bone",
     },
     // (design 8; owner: "a machine all through, and it can be taken
     // apart") the human fill without skin or fat, its slots renamed: a
@@ -415,6 +424,7 @@ pub const ROWS: [KindRow; 5] = [
         suit: Some(crate::armour::WORKS),
         bolted: true,
         jams: true,
+        foot: "foot-frame",
     },
 ];
 

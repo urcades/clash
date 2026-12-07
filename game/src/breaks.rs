@@ -1,8 +1,21 @@
 //! Broken bones, per limb segment. A segment is a stretch of limb that
 //! breaks as one: each upper arm, forearm and hand is one (segment 0); each
 //! leg part is two, the thigh (segment 0, rows at or above the knee) and
-//! the shin (segment 1, rows below it). Feet, fingers, head, neck, torso
-//! and hips have none: ribs and skull do not hang.
+//! the shin (segment 1, rows below it). Feet, fingers, neck and hips have
+//! none.
+//!
+//! (Fix-ups, call 5) The ribs and the skull break too, but do not hang and
+//! never stop their part ([`stops_part`]). Each rib is a row of the
+//! torso's banded rib cage on one side (`sculpt::rib`), its `breaks` row
+//! (body, torso, [`rib_segment`]) at level [`FULLY`] once any of its bone
+//! is crushed or gone (a rib is one voxel thick: any crush goes through
+//! it). The skull is the head's bone round the brain (`sculpt::skull`),
+//! its row (body, head, 0) cracked ([`PARTLY`]) at `break.skull_crack_pm`
+//! of it crushed or gone, crushed ([`FULLY`]) at `break.skull_crush_pm`.
+//! What they do is the strike's: a later blow at a broken rib drives it
+//! into the lung, a crushing blow on a crushed skull into the brain, a
+//! cracked skull is knocked out more easily; and the browser's wind
+//! returns slower by how many ribs are broken.
 //!
 //! A segment's state is derived from its voxels on one body, row by row
 //! (a row is one part-local y level), against how much bone each row had
@@ -11,12 +24,12 @@
 //! moves with a part that goes whole to a piece, and is otherwise dropped
 //! (`strike::apply`).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::anatomy::{
-    LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, LOWER_RIGHT_ARM, RIGHT_HAND, RIGHT_LEG, UPPER_LEFT_ARM,
-    UPPER_RIGHT_ARM,
+    HEAD, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, LOWER_RIGHT_ARM, RIGHT_HAND, RIGHT_LEG, TORSO,
+    UPPER_LEFT_ARM, UPPER_RIGHT_ARM,
 };
 use crate::schema::{ArenaWrite, BodyId, Break, PartIx, Tissue, VoxelKey, VoxelRow, VoxelState};
 use crate::{rig, tuning, voxels};
@@ -246,6 +259,205 @@ fn flood(cells: &HashSet<[i16; 3]>, start: Vec<[i16; 3]>) -> HashSet<[i16; 3]> {
     seen
 }
 
+/// (Fix-ups, call 5) The right side's ribs are numbered from here (the
+/// left side's from 0), top down.
+pub const RIGHT_RIBS: u8 = 16;
+
+/// The fewest bone cells a row of the rib cage's side needs to be a rib.
+const MIN_RIB: usize = 3;
+
+/// Whether a broken row of `part` stops the part (`schema`'s
+/// `part_works`) and hangs it (the page's): a limb's; never the ribs' or
+/// the skull's.
+pub fn stops_part(part: PartIx) -> bool {
+    part != HEAD && part != TORSO
+}
+
+/// One rib at spawn: its `breaks` segment, its part-local row and its bone
+/// cells (torso-local).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rib {
+    pub segment: u8,
+    pub y: i16,
+    pub cells: Vec<[i16; 3]>,
+}
+
+/// The ribs and the skull of one shape at spawn ([`cage_for`]).
+#[derive(Clone, Debug, Default)]
+pub struct Cage {
+    /// Top down, the left side's first.
+    pub ribs: Vec<Rib>,
+    /// The skull's bone cells (head-local).
+    pub skull: Vec<[i16; 3]>,
+}
+
+/// The body-space centre (mm) of `part`'s local cell `c`.
+pub fn centre_of(part: PartIx, c: [i16; 3]) -> [f64; 3] {
+    let o = voxels::cell_of(crate::anatomy::body_pivot(part));
+    let v = voxels::VOXEL_MM;
+    [
+        f64::from((o[0] + i32::from(c[0])) * v),
+        f64::from((o[1] + i32::from(c[1])) * v + voxels::GRID_Y0),
+        f64::from((o[2] + i32::from(c[2])) * v),
+    ]
+}
+
+/// The [`Cage`] of a body of `build`'s shape, from its own spawn fill
+/// (kind and shape: the skeleton's and the automaton's bone too), made
+/// once per shape and kept.
+pub fn cage_for(build: &crate::build::Build) -> Arc<Cage> {
+    static MADE: OnceLock<Mutex<HashMap<[i32; 5], Arc<Cage>>>> = OnceLock::new();
+    let key = build.shape_key();
+    let made = MADE.get_or_init(Default::default);
+    if let Some(c) = made.lock().expect("the cages' lock").get(&key) {
+        return c.clone();
+    }
+    let fills = voxels::fills_for(build);
+    let mut sides: [BTreeMap<i16, Vec<[i16; 3]>>; 2] = Default::default();
+    for &((x, y, z), t) in &fills[TORSO as usize] {
+        let c = [x, y, z];
+        let p = centre_of(TORSO, c);
+        if t == Tissue::Bone && crate::sculpt::rib(p) {
+            sides[usize::from(p[0] < 0.0)].entry(y).or_default().push(c);
+        }
+    }
+    let mut ribs = Vec::new();
+    for (side, rows) in sides.into_iter().enumerate() {
+        // (a row of the shell's cap with a cell or two is not a rib)
+        let rows = rows.into_iter().rev().filter(|(_, cells)| cells.len() >= MIN_RIB);
+        for (i, (y, cells)) in rows.enumerate() {
+            let base = if side == 0 { 0 } else { RIGHT_RIBS };
+            ribs.push(Rib { segment: base + u8::try_from(i.min(15)).expect("under 16"), y, cells });
+        }
+    }
+    let skull = fills[HEAD as usize]
+        .iter()
+        .filter(|&&((x, y, z), t)| t == Tissue::Bone && crate::sculpt::skull(centre_of(HEAD, [x, y, z])))
+        .map(|&((x, y, z), _)| [x, y, z])
+        .collect();
+    let cage = Arc::new(Cage { ribs, skull });
+    let mut made = made.lock().expect("the cages' lock");
+    if made.len() >= 64 {
+        made.clear();
+    }
+    made.entry(key).or_insert(cage).clone()
+}
+
+/// Whether bone cell `c` is whole in `cells` (by cell): there and not
+/// crushed.
+fn whole(cells: &HashMap<[i16; 3], &VoxelRow>, c: &[i16; 3]) -> bool {
+    cells.get(c).is_some_and(|r| r.tissue == Tissue::Bone && r.state != VoxelState::Crushed)
+}
+
+/// The broken ribs (segment and row) of a torso whose voxels are `cells`
+/// (torso-local): each rib with any of its spawn bone crushed or gone.
+pub fn ribs_of(cells: &[([i16; 3], VoxelRow)], cage: &Cage) -> Vec<(u8, Break)> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let at: HashMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
+    cage.ribs
+        .iter()
+        .filter(|rib| rib.cells.iter().any(|c| !whole(&at, c)))
+        .map(|rib| (rib.segment, Break { level: FULLY, y: rib.y }))
+        .collect()
+}
+
+/// The skull of a head whose voxels are `cells` (head-local): cracked at
+/// `crack_pm` of its spawn bone crushed or gone, crushed at `crush_pm`;
+/// whole otherwise, or with no head. `y` the lowest row hurt.
+pub fn skull_of(cells: &[([i16; 3], VoxelRow)], cage: &Cage, crack_pm: i64, crush_pm: i64) -> Break {
+    let none = Break { level: 0, y: 0 };
+    if cells.is_empty() || cage.skull.is_empty() {
+        return none;
+    }
+    let at: HashMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
+    let lost: Vec<&[i16; 3]> = cage.skull.iter().filter(|c| !whole(&at, c)).collect();
+    let n = lost.len() as i64 * 1000;
+    let all = cage.skull.len() as i64;
+    let y = lost.iter().map(|c| c[1]).min().unwrap_or(0);
+    if n >= crush_pm.max(1) * all {
+        Break { level: FULLY, y }
+    } else if n >= crack_pm.max(1) * all {
+        Break { level: PARTLY, y }
+    } else {
+        none
+    }
+}
+
+/// `break.skull_crack_pm` and `break.skull_crush_pm`, as `values` has
+/// them (thousandths of a thousandth).
+pub fn skull_pm(values: &[(String, i64)]) -> (i64, i64) {
+    let v = |key: &str, or: i64| values.iter().find(|(k, _)| k == key).map_or(or, |(_, v)| *v / 1000);
+    (v("break.skull_crack_pm", 40), v("break.skull_crush_pm", 300))
+}
+
+/// Write the rib and skull rows of `body` (as [`recompute_from_as`]).
+fn recompute_cage(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    part: PartIx,
+    cells: &[(VoxelKey, VoxelRow)],
+    add: bool,
+    build: &crate::build::Build,
+) -> fold3::Result<()> {
+    let cage = cage_for(build);
+    let mine: Vec<([i16; 3], VoxelRow)> = cells
+        .iter()
+        .filter(|(k, _)| k.part == part)
+        .map(|(k, r)| ([k.x, k.y, k.z], r.clone()))
+        .collect();
+    let now: Vec<(u8, Break)> = if part == TORSO {
+        ribs_of(&mine, &cage)
+    } else {
+        let (crack, crush) = skull_pm(&tuning::effective_in(&tx.read())?);
+        let b = skull_of(&mine, &cage, crack, crush);
+        if b.level > 0 { vec![(0, b)] } else { Vec::new() }
+    };
+    let had = cage_rows_in(tx, body, part)?;
+    for (key, _) in &had {
+        if !now.iter().any(|(s, _)| *s == key.2) {
+            tx.breaks.remove(key)?;
+        }
+    }
+    for (segment, b) in now {
+        let old = had.iter().find(|(k, _)| k.2 == segment).map(|(_, b)| b);
+        if old != Some(&b) && (add || old.is_some()) {
+            tx.breaks.upsert((body, part, segment), b)?;
+        }
+    }
+    Ok(())
+}
+
+/// `body`'s rows of `part` (the torso's ribs, or the head's skull), with
+/// this transaction's writes.
+fn cage_rows_in(tx: &ArenaWrite<'_>, body: BodyId, part: PartIx) -> fold3::Result<Vec<(BreakKey, Break)>> {
+    let mut out = Vec::new();
+    let segments = if part == TORSO { 0..2 * RIGHT_RIBS } else { 0..1 };
+    for segment in segments {
+        if let Some(b) = tx.breaks.get(&(body, part, segment))? {
+            out.push(((body, part, segment), b));
+        }
+    }
+    Ok(out)
+}
+
+/// How many of `body`'s ribs are broken, with this transaction's writes.
+pub fn ribs_broken_in(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<usize> {
+    Ok(cage_rows_in(tx, body, TORSO)?.iter().filter(|(_, b)| b.level >= FULLY).count())
+}
+
+/// How many of `body`'s ribs are broken, as `r` holds it.
+pub fn ribs_broken(r: &crate::schema::ArenaRead<'_>, body: BodyId) -> fold3::Result<usize> {
+    let mut n = 0;
+    for row in r.breaks.range((body, TORSO, 0)..=(body, TORSO, u8::MAX)) {
+        if row?.1.level >= FULLY {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Write `body`'s `breaks` rows for `parts` from `cells`, the voxels the
 /// body holds (any parts; others are ignored): a broken segment's row is
 /// written when it changed, a whole segment's row removed. With `add`
@@ -277,6 +489,10 @@ pub fn recompute_from_as(
     let parts: BTreeSet<PartIx> = parts.into_iter().collect();
     let build = *build;
     for part in parts {
+        if part == TORSO || part == HEAD {
+            recompute_cage(tx, body, part, cells, add, &build)?;
+            continue;
+        }
         for &segment in segments(part) {
             let mine: Vec<([i16; 3], VoxelRow)> = cells
                 .iter()
@@ -631,4 +847,58 @@ mod tests {
         assert!(jams(&[crown], 50).is_empty());
         assert!(jams(&[], 50).is_empty());
     }
+
+    /// Fix-ups, call 5: the default body has six ribs a side, numbered top
+    /// down (the right from `RIGHT_RIBS`), each a row of seven to ten bone
+    /// cells off the midline; and a skull of 107 cells round the brain.
+    #[test]
+    fn the_cage_has_six_ribs_a_side_and_a_skull() {
+        let cage = cage_for(&crate::build::DEFAULT);
+        let left: Vec<u8> = cage.ribs.iter().filter(|r| r.segment < RIGHT_RIBS).map(|r| r.segment).collect();
+        let right: Vec<u8> = cage.ribs.iter().filter(|r| r.segment >= RIGHT_RIBS).map(|r| r.segment).collect();
+        assert_eq!(left, (0..6).collect::<Vec<u8>>());
+        assert_eq!(right, (RIGHT_RIBS..RIGHT_RIBS + 6).collect::<Vec<u8>>());
+        for r in &cage.ribs {
+            assert!((7..=10).contains(&r.cells.len()), "{r:?}");
+            assert!(r.cells.iter().all(|c| c[1] == r.y));
+        }
+        assert!(cage.ribs.windows(2).filter(|w| w[0].segment + 1 == w[1].segment).all(|w| w[0].y > w[1].y), "top down");
+        assert_eq!(cage.skull.len(), 107);
+        assert!(!stops_part(crate::anatomy::TORSO) && !stops_part(crate::anatomy::HEAD));
+        assert!(stops_part(LOWER_LEFT_ARM) && stops_part(LEFT_LEG));
+    }
+
+    /// A rib with one bone cell crushed or gone is broken (it is one voxel
+    /// thick); the skull cracks at `crack` of it crushed or gone, and is
+    /// crushed at `crush`; a body with no torso or head breaks nothing.
+    #[test]
+    fn a_rib_breaks_at_one_crushed_cell_and_the_skull_by_its_share() {
+        let cage = cage_for(&crate::build::DEFAULT);
+        let bone = |state| VoxelRow { tissue: Tissue::Bone, state, mark: 0 };
+        let torso: Vec<([i16; 3], VoxelRow)> = cage.ribs.iter().flat_map(|r| r.cells.iter().map(|c| (*c, bone(VoxelState::Intact)))).collect();
+        assert!(ribs_of(&torso, &cage).is_empty());
+        assert!(ribs_of(&[], &cage).is_empty());
+        let rib = &cage.ribs[2];
+        let one = rib.cells[0];
+        let crushed: Vec<_> = torso.iter().map(|(c, r)| (*c, if *c == one { bone(VoxelState::Crushed) } else { r.clone() })).collect();
+        assert_eq!(ribs_of(&crushed, &cage), vec![(rib.segment, Break { level: FULLY, y: rib.y })]);
+        let gone: Vec<_> = torso.iter().filter(|(c, _)| *c != one).cloned().collect();
+        assert_eq!(ribs_of(&gone, &cage), vec![(rib.segment, Break { level: FULLY, y: rib.y })]);
+        // charred bone is not broken
+        let charred: Vec<_> = torso.iter().map(|(c, r)| (*c, if *c == one { bone(VoxelState::Charred) } else { r.clone() })).collect();
+        assert!(ribs_of(&charred, &cage).is_empty());
+
+        let n = cage.skull.len();
+        let head = |lost: usize| -> Vec<([i16; 3], VoxelRow)> {
+            cage.skull.iter().enumerate().map(|(i, c)| (*c, bone(if i < lost { VoxelState::Crushed } else { VoxelState::Intact }))).collect()
+        };
+        let (crack, crush) = (40, 300);
+        let at = |pm: i64| (pm as usize * n).div_ceil(1000);
+        assert_eq!(skull_of(&head(at(crack) - 1), &cage, crack, crush).level, 0);
+        assert_eq!(skull_of(&head(at(crack)), &cage, crack, crush).level, PARTLY);
+        assert_eq!(skull_of(&head(at(crush) - 1), &cage, crack, crush).level, PARTLY);
+        assert_eq!(skull_of(&head(at(crush)), &cage, crack, crush).level, FULLY);
+        assert_eq!(skull_of(&[], &cage, crack, crush).level, 0);
+    }
 }
+

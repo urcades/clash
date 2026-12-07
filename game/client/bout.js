@@ -473,7 +473,8 @@ window.Bout = (() => {
     if (!swing) return false;
     return Mortal.losesSwing({
       sent, stage: Attack.phase(swing, now).stage, held: !!held, same: !!held && held.weapon === swing.weapon,
-      can: Hands.goesOn(swing.style, swing.hand, grasp, Attack.canSwing(swing.row, swing.kind, grasp, swing.hand, swing.grip)),
+      // (fix-ups, call 2: a stomp goes on whatever the hands grasp)
+      can: Attack.isStomp(swing) || Hands.goesOn(swing.style, swing.hand, grasp, Attack.canSwing(swing.row, swing.kind, grasp, swing.hand, swing.grip)),
     });
   }
   // What the server last said is held (holds gate `g`, Clone.holdsGate's),
@@ -558,7 +559,7 @@ window.Bout = (() => {
   // the swing may use in place of `f.grasp`.
   function begin(f, held, kind, variant, now, charging, aim, rig, grasp = f.grasp) {
     const { Attack, Overhead } = window;
-    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip, variant)) return null;
     const feet = aim && Number.isFinite(aim.feet) ? aim.feet : 0;
     const state = aim && Number.isFinite(aim.height) ? { over: true, hover: { centre: [0, feet + aim.height, 0] }, feet } : aim;
     return Overhead.beginSwing(held, kind, variant, now, charging, state, rig, grasp);
@@ -678,6 +679,9 @@ window.Bout = (() => {
   // { armed (a weapon, not a plate nor the gloves, in a hand), hand (that
   // hand, the right first; null), gloves, shield (the hand holding a plate;
   // null) }. What a person standing there sees.
+  // (fix-ups 3: and `family`, the armed weapon's guard family as
+  // Attack.guardFamily has it, its grip two when both hands hold that item;
+  // `plate`, the shield's row name: what its guard covers, Blade.COVER)
   function handsOf(arms, holds, id) {
     const { Attack } = window, out = { armed: false, hand: null, gloves: false, shield: null };
     if (!arms || !holds) return out;
@@ -685,9 +689,12 @@ window.Bout = (() => {
       const h = holds.get(`${id}:${n}`), row = h && arms.weapons ? arms.weapons[h.weapon] : null;
       if (!row) continue;
       const st = Attack.style(row);
-      if (st === "shield") { if (!out.shield) out.shield = hand; }
-      else if (st === "fists") out.gloves = true;
-      else if (!out.armed) { out.armed = true; out.hand = hand; }
+      if (st === "shield") { if (!out.shield) { out.shield = hand; out.plate = h.weapon; } }
+      else if (st === "fists") { out.gloves = true; out.family = out.family || "fists"; }
+      else if (!out.armed) {
+        const o = holds.get(`${id}:${1 - n}`);
+        out.armed = true; out.hand = hand; out.family = Attack.carryOf(row, o && o.item === h.item ? 2 : 1);
+      }
     }
     return out;
   }
@@ -1164,6 +1171,24 @@ window.Bout = (() => {
     }
     return { still, wounds };
   }
+  // Body `body` (the clone) was made anew in play, a new body in the dead
+  // one's id (a spawn, fix-ups 4.6): a cut begun before it (a charge held
+  // over the spawn, or a strike that named the dead one) holds nothing of
+  // the new one. Each running cut of `cuts` that strikes it stops striking
+  // it (the fighter's next swing fights the new one: `f.other` is kept),
+  // and what it held is handed back to be shown now: { changes (in the
+  // order they came), freed (the pieces it freed, to start moving) }.
+  function remade(cuts, body) {
+    const out = { changes: [], freed: [] };
+    for (const c of cuts) {
+      if (!strikes(c, body)) continue;
+      out.changes.push(...window.Cut.flush(c.q));
+      out.freed.push(...window.Cut.freed(c.q));
+      if (c.other === body) c.other = null;
+      c.targets.delete(body);
+    }
+    return out;
+  }
   // The holds gate `g` (Clone.holdsGate) once a cut is over: what waited is
   // shown but for the hands of the bodies a running cut still strikes
   // (`still`, heldBodies), which keep waiting. Returns the gate.
@@ -1178,6 +1203,6 @@ window.Bout = (() => {
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
-    waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody,
+    waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody, remade,
   };
 })();

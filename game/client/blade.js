@@ -37,9 +37,12 @@
 // part. It tries each kind its time allows, each variant its weapon row
 // gives for a movement, standing and (a low part) crouched, from its
 // striking distance and nearer stands down to the two radii, the farthest
-// that works first. A raised guard covers a band of heights (GUARD_BAND)
-// across its width (a shield wider): a target in it is "guarded" and is
-// not taken while an unguarded one later in the order is open.
+// that works first. A raised guard turns a blow at the heights its item
+// really meets that class of blow first (COVER, measured, by the guard's
+// family and level; fix-ups 3), from the front only (a shield on its own
+// side): a target no blow it has gets through is "guarded" and is not
+// taken while one later in the order is open; at an open one it throws
+// only the blows the guard does not turn there.
 // The reading (design 5: 0.5 / 0.75 / 0.95 at skill 0 / 5 / 10, ×
 // clone.read_pm) is the chance it takes the first target found rather than
 // the next one down; the aim (120 / 60 / 20 mm) the most its blow's height
@@ -68,6 +71,7 @@ window.Blade = (() => {
   const PARTS = {
     head: [0.92, 0], neck: [0.83, 0], torso: [0.72, 0], chest: [0.72, 0], back: [0.72, 0], hips: [0.53, 0],
     "right-leg": [0.36, 0.12], "left-leg": [0.36, -0.12], "right-knee": [0.27, 0.12], "left-knee": [0.27, -0.12],
+    "right-shin": [0.15, 0.12], "left-shin": [0.15, -0.12],
     "right-foot": [0.05, 0.12], "left-foot": [0.05, -0.12],
     "right-hand": [0.56, 0.28], "left-hand": [0.56, -0.28], "right-fingers": [0.56, 0.28], "left-fingers": [0.56, -0.28],
     "right-arm": [0.7, 0.24], "left-arm": [0.7, -0.24], "right-forearm": [0.62, 0.27], "left-forearm": [0.62, -0.27],
@@ -75,10 +79,112 @@ window.Blade = (() => {
   // a raised guard's hand height by level, fractions of the body's height
   // (the carried guard's hand: a high guard before the face, a low one at the hips)
   const GUARD_HAND = { high: 0.86, mid: 0.69, low: 0.53 };
-  // the heights (fractions of a 1.8 m body) each guard level covers: high
-  // the head and shoulders, mid the chest, low the thighs to 0.58 m (ruling
-  // S7: the arm's reach standing); a crouch covers lower, not modelled
-  const GUARD_BAND = { high: [0.66, 1.08], mid: [0.5, 0.86], low: [0.32, 0.61] };
+  // straight between the rows `rows` (one per COVER_LEVELS) at `level`
+  function coverAt(rows, level) {
+    const l = Math.min(1, Math.max(-1, level));
+    let i = 0;
+    while (i < COVER_LEVELS.length - 2 && l > COVER_LEVELS[i + 1]) i++;
+    const u = (l - COVER_LEVELS[i]) / (COVER_LEVELS[i + 1] - COVER_LEVELS[i]), a = rows[i], b = rows[i + 1];
+    return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+  }
+  // (fix-ups 3) Where a raised weapon guard really holds the weapon hand
+  // (its wrist), by family at COVER_LEVELS: [fraction of the height, m to
+  // the right (the left hand's own keys as held)], measured from the posed
+  // guards as COVER is (tools/guard-scene.mjs, the hand bone placed); a
+  // family not here (a shield up: the weapon is carried) by GUARD_HAND.
+  const GUARD_HANDS = {
+    blade: [[0.55, -0.02], [0.55, -0.02], [0.57, -0.02], [0.63, -0.02], [0.69, -0.02]],
+    "blade|left": [[0.51, -0.24], [0.52, -0.25], [0.54, -0.25], [0.66, -0.44], [0.81, -0.53]],
+    blade2: [[0.58, -0.05], [0.58, -0.06], [0.6, -0.04], [0.61, -0.03], [0.63, -0.01]],
+    spear: [[0.71, 0.52], [0.73, 0.53], [0.75, 0.55], [0.76, 0.58], [0.79, 0.6]],
+    spear1: [[0.53, 0.27], [0.56, 0.28], [0.6, 0.3], [0.63, 0.31], [0.66, 0.32]],
+    short: [[0.56, 0.14], [0.6, 0.14], [0.64, 0.14], [0.7, 0.14], [0.75, 0.13]],
+  };
+  // (fix-ups 3, call 4) What a raised guard really covers, from the front:
+  // for each class of its blow (`blowClass`: "cut" the diagonal slash from
+  // high on the player's left, "sweep" and "backhand" the level cuts from
+  // either side, "thrust" the straight ones), the aim heights (m above the
+  // feet of a 1.8 m body; [lo, hi] runs, COVER_STEP apart) at which the blow
+  // meets the guarding item before flesh, at each of the look's levels
+  // COVER_LEVELS (the nearest is read). By the guard's family
+  // (Attack.guardFamily: "blade" measured with the broadsword, "blade|left"
+  // the one-handed blade's own left-hand keys, "blade2", "spear", "spear1",
+  // "short" the dagger, "fists" the gloves and bare hands) or, with a
+  // shield up, its row's (the kite has one position). Measured by
+  // tools/guard-cover.mjs with the browser's own contact code (the clone's
+  // broadsword, light, at its stand-off, the player standing; what the
+  // server's guard examples are judged by), never by feel; printed as it
+  // stands here (test/guard-cover.test.mjs measures rows of it again).
+  // So: a low blade guard turns the cut down to the shins (its blade out
+  // high on the left, where the cut comes in) but not a level cut or a
+  // thrust under it; nothing turns a thrust but a shield and the spear's
+  // shaft; the back is never covered. A crouched blow is not measured.
+  const COVER_LEVELS = [-1, -0.5, 0, 0.5, 1], COVER_STEP = 0.05;
+  const COVER = {
+    blade: {
+      cut: [[[0.1,0.95]],[[1.05,1.15]],[[1.2,1.55]],[[1.3,1.85]],[[1.45,1.85]]],
+      sweep: [[[1,1.35]],[[1,1.15],[1.35,1.6]],[[1.05,1.1],[1.45,1.85]],[[1.45,1.85]],[[1.45,1.85]]],
+      backhand: [[],[[1.5,1.65]],[[1.5,1.85]],[[1.45,1.85]],[[1.4,1.85]]],
+      thrust: [[],[],[],[],[[1.55,1.55],[1.8,1.85]]],
+    },
+    "blade|left": {
+      cut: [[[0.1,0.95]],[[0.1,1.25]],[[0.1,1.55]],[[1.05,1.85]],[[1.25,1.85]]],
+      sweep: [[[0.95,1.55]],[[0.95,1.75]],[[1.05,1.05],[1.15,1.85]],[[1.3,1.85]],[[1.6,1.85]]],
+      backhand: [[[1.5,1.55]],[[1.5,1.8]],[[1.5,1.85]],[[1.5,1.85]],[[1.6,1.85]]],
+      thrust: [[],[],[],[],[]],
+    },
+    blade2: {
+      cut: [[[0.1,0.95]],[[0.1,1.05]],[[1.2,1.4]],[[1.3,1.85]],[[1.55,1.85]]],
+      sweep: [[[1,1.15]],[[1.2,1.5]],[[1.45,1.85]],[[1.45,1.85]],[[1.45,1.85]]],
+      backhand: [[],[[1.5,1.5]],[[1.5,1.85]],[[1.25,1.85]],[[1.25,1.85]]],
+      thrust: [[],[],[],[],[[1.35,1.85]]],
+    },
+    spear: {
+      cut: [[[0.1,1]],[[0.1,1.05],[1.75,1.75]],[[0.1,1.35],[1.8,1.8]],[[0.1,1.35],[1.8,1.85]],[[0.1,1.4],[1.8,1.85]]],
+      sweep: [[[0.1,1]],[[0.1,1.05]],[[0.1,1.1]],[[0.1,1.1]],[[0.1,1.1]]],
+      backhand: [[[0.1,1],[1.15,1.2]],[[0.1,1.05],[1.2,1.25]],[[0.1,1.1],[1.25,1.3]],[[0.1,1.1],[1.25,1.3]],[[0.1,1.15],[1.3,1.35]]],
+      thrust: [[[1.1,1.1]],[[1.15,1.15]],[[1.2,1.2],[1.3,1.4]],[[1.2,1.2],[1.35,1.4]],[[1.25,1.25],[1.4,1.45]]],
+    },
+    spear1: {
+      cut: [[[0.1,1.05]],[[0.1,1.15]],[[1.05,1.4]],[[1.2,1.6]],[[1.3,1.8]]],
+      sweep: [[[0.95,1.25]],[[0.95,1.15],[1.25,1.35]],[[1,1.1],[1.4,1.5]],[[1.1,1.1],[1.45,1.6]],[[1.45,1.75]]],
+      backhand: [[[0.95,1.1]],[[1,1.15]],[[1.1,1.5]],[[1.2,1.65]],[[1.25,1.8]]],
+      thrust: [[[1.05,1.1]],[[1.1,1.2]],[[1.2,1.55]],[[1.3,1.85]],[[1.4,1.85]]],
+    },
+    short: {
+      cut: [[],[[1.75,1.85]],[[1.75,1.85]],[],[]],
+      sweep: [[],[],[[1.45,1.85]],[[1.45,1.85]],[[1.55,1.85]]],
+      backhand: [[[0.95,1.15]],[[1.05,1.75]],[[1.2,1.85]],[[1.4,1.85]],[]],
+      thrust: [[],[],[],[],[]],
+    },
+    fists: {
+      cut: [[[1.65,1.75]],[[1.75,1.85]],[[1.85,1.85]],[[1.6,1.6]],[]],
+      sweep: [[],[],[[1.7,1.7]],[],[[1.65,1.65],[1.85,1.85]]],
+      backhand: [[],[[1.6,1.6]],[[1.5,1.5],[1.7,1.7]],[[1.75,1.8]],[[1.85,1.85]]],
+      thrust: [[[1.45,1.75]],[[1.55,1.85]],[[1.65,1.85]],[[1.7,1.85]],[[1.75,1.85]]],
+    },
+    "round-shield": {
+      cut: [[[0.1,1.05]],[[0.1,1.6],[1.75,1.85]],[[0.1,1.85]],[[0.95,1.85]],[[1.1,1.85]]],
+      sweep: [[[0.1,1.15]],[[0.1,1.2],[1.45,1.5]],[[0.95,1.65]],[[1,1.7]],[[1.2,1.75]]],
+      backhand: [[[0.1,1.15]],[[0.1,1.5]],[[0.95,1.65]],[[1,1.7]],[[1.2,1.75]]],
+      thrust: [[[0.1,1.2]],[[0.75,1.65]],[[1,1.85]],[[1.05,1.85]],[[1.2,1.85]]],
+    },
+    "kite-shield": {
+      cut: [[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]]],
+      sweep: [[[0.1,1.3],[1.4,1.75]],[[0.1,1.3],[1.4,1.75]],[[0.1,1.3],[1.4,1.75]],[[0.1,1.3],[1.4,1.75]],[[0.1,1.3],[1.4,1.75]]],
+      backhand: [[[0.1,1.8]],[[0.1,1.8]],[[0.1,1.8]],[[0.1,1.8]],[[0.1,1.8]]],
+      thrust: [[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]],[[0.1,1.85]]],
+    },
+    buckler: {
+      cut: [[],[],[[1.35,1.45],[1.75,1.8]],[[1.35,1.6],[1.7,1.85]],[[1.2,1.6]]],
+      sweep: [[[0.1,0.95]],[[0.9,1.05]],[[1.1,1.1],[1.45,1.45]],[[1.45,1.55]],[[1.45,1.65]]],
+      backhand: [[[0.1,1]],[[0.95,1.35]],[[1.15,1.5]],[[1.25,1.55]],[[1.45,1.65]]],
+      thrust: [[[0.7,1.05]],[[1.05,1.35]],[[1.15,1.6]],[[1.25,1.65]],[[1.55,1.7]]],
+    },
+  };
+  // a blow's class (COVER's) by its variant (Attack.variant's names); a
+  // shield's shove and rim blow as a cut (the plate goes at the guard)
+  const blowClass = (v) => (/sweep/.test(v) ? "sweep" : /backhand/.test(v) ? "backhand" : THRUSTS.test(v) || PUNCHES.test(v) ? "thrust" : "cut");
   // m to each side of the body's middle a weapon's guard covers; a shield's
   const GUARD_WIDE = 0.22, SHIELD_WIDE = 0.35;
   // the look's level past which a guard is low or high (Guard.aim: −1..1)
@@ -116,7 +222,7 @@ window.Blade = (() => {
     head: 0, neck: 1, torso: 2, chest: 2, back: 2, hips: 3,
     "left-arm": 4, "right-arm": 5, "left-forearm": 6, "right-forearm": 7,
     "left-hand": 8, "left-fingers": 8, "right-hand": 9, "right-fingers": 9,
-    "left-leg": 10, "right-leg": 11, "left-knee": 12, "right-knee": 13, "left-foot": 14, "right-foot": 15,
+    "left-leg": 10, "right-leg": 11, "left-knee": 12, "right-knee": 13, "left-shin": 12, "right-shin": 13, "left-foot": 14, "right-foot": 15,
   };
   const LIGHT_PLATE = 3, HEAVY_PLATE = 4;
   const armourOn = (knobs) => !!knobs && Number(knobs.armour) > 0;
@@ -166,7 +272,7 @@ window.Blade = (() => {
     const out = [];
     if ((s.suit[0] | 0) === LIGHT_PLATE || stuffOf(s.suit[0] | 0, 0) === "none") out.push(part(s, "head", { say: "your face" }));
     out.push(part(s, "neck", { say: stuffOf(s.suit[1] | 0, 1) === "plate" ? "the seam at your neck" : "your neck" }));
-    return out.map((p) => ({ ...p, id: "gap", rank: 0, guarded: guarded(s, p.f, p.side) }));
+    return out.map((p) => ({ ...p, id: "gap", rank: 0, guarded: guarded(s, p.f, p.side, "thrust") }));
   }
 
   // hooks for what the game cannot show yet (design 6.5): healing, a hand out at a rack
@@ -191,7 +297,7 @@ window.Blade = (() => {
     }
     const hands = you.hands || { armed: false, hand: null, gloves: false, shield: null };
     return {
-      feet, tall, guard: level, opened: !!look.opened, busy: !!look.recovering, turned, down: !!you.down,
+      feet, tall, guard: level, aim: g, family: hands.family || null, plate: hands.plate || null, opened: !!look.opened, busy: !!look.recovering, turned, down: !!you.down,
       armed: !!hands.armed, hand: hands.hand, gloves: !!hands.gloves, shield: hands.shield, bare: !hands.armed && !hands.gloves && !hands.shield,
       wounds: Array.isArray(look.wounds) ? look.wounds : [], limp: look.limp || null, eyeGone: look.eyeGone || null,
       chest: Number.isFinite(you.chest) ? (you.chest - feet) / tall : PARTS.chest[0],
@@ -200,14 +306,35 @@ window.Blade = (() => {
     };
   }
 
-  // whether a target (fraction `f` of the height, `side` m) lies behind a raised guard
-  function guarded(s, f, side) {
-    if (!s.guard) return false;
-    const [lo, hi] = GUARD_BAND[s.guard];
-    if (f < lo || f > hi) return false;
-    const wide = s.shield ? SHIELD_WIDE : GUARD_WIDE;
-    if (s.shield) return (s.shield === "right" ? side > -wide : side < wide);
-    return Math.abs(side) <= wide;
+  // The cover (COVER's rows) of the guard `s` holds: its shield's, else its
+  // weapon's family's (the one-handed blade in the left hand its own), else
+  // bare hands' when it is seen to hold nothing; not known, the blade's.
+  function coverOf(s) {
+    if (s.shield) return COVER[s.plate] || COVER["round-shield"];
+    if (s.family === "blade" && s.hand === "left") return COVER["blade|left"];
+    if (COVER[s.family]) return COVER[s.family];
+    return s.bare ? COVER.fists : COVER.blade;
+  }
+  // the look's level `s` holds its guard at (`aim`, −1..1, when seen; else
+  // the named level's), as COVER_LEVELS' nearest index
+  const LEVEL_AT = { low: -1, mid: 0, high: 1 };
+  function levelIndex(s) {
+    const l = Number.isFinite(s.aim) ? s.aim : LEVEL_AT[s.guard] ?? 0;
+    let best = 0;
+    for (let i = 1; i < COVER_LEVELS.length; i++) if (Math.abs(COVER_LEVELS[i] - l) < Math.abs(COVER_LEVELS[best] - l)) best = i;
+    return best;
+  }
+  // Whether a target (fraction `f` of the height, `side` m) lies behind a
+  // raised guard against a blow of `variant` (Attack.variant's), by what
+  // the guard's item really covers (COVER); with no variant, against every
+  // class of blow (open to any one: not guarded). From the front only:
+  // turned away, nothing is. A shield covers its own side and the middle.
+  function guarded(s, f, side, variant) {
+    if (!s.guard || s.turned) return false;
+    if (s.shield && !(s.shield === "right" ? side > -SHIELD_WIDE : side < SHIELD_WIDE)) return false;
+    const rows = coverOf(s), i = levelIndex(s), h = f * 1.8, half = COVER_STEP / 2;
+    const covered = (c) => rows[c][i].some(([lo, hi]) => h >= lo - half && h < hi + half);
+    return variant ? covered(blowClass(variant)) : Object.keys(rows).every(covered);
   }
   const part = (s, id, extra = {}) => {
     const [f, side] = PARTS[id] || PARTS.chest;
@@ -221,26 +348,35 @@ window.Blade = (() => {
     // 1. a killing blow that is open: the head or neck when the guard is
     // low or the player knocked open; the back when they are turned away
     { rank: 1, id: "kill", when: (s) => s.guard === "low" || s.opened || s.turned,
-      parts: (s) => [...(s.guard === "low" || s.opened ? [part(s, "neck", { say: "your neck" }), part(s, "head", { say: "your head" })] : []), ...(s.turned ? [part(s, "back", { say: "your back" })] : [])] },
+      parts: (s) => [...(s.guard === "low" || s.opened ? [part(s, "neck", { say: "your neck" }), part(s, "head", { say: "your head" })] : []), ...(s.turned ? [part(s, "back", { say: "your back", open: true })] : [])] },
     // 2. a disarm: the weapon hand or forearm (most of all on a held guard,
-    // where the fingers show; a gloved hand cannot be disarmed)
+    // where the fingers show; a gloved hand cannot be disarmed); (fix-ups
+    // 3) behind the guard's own item it is guarded, as any target is
     { rank: 2, id: "disarm", when: (s) => s.armed && !!s.hand,
       parts: (s) => {
-        const sg = s.hand === "left" ? -1 : 1, f = s.guard ? GUARD_HAND[s.guard] : PARTS["right-hand"][0];
-        const weapon = s.hand === "left" ? "left" : "right";
+        const sg = s.hand === "left" ? -1 : 1, weapon = s.hand === "left" ? "left" : "right";
+        // (fix-ups 3: a weapon guard's hand where it really is)
+        const rows = s.guard && !s.shield ? GUARD_HANDS[s.family === "blade" && s.hand === "left" ? "blade|left" : s.family] : null;
+        const at = rows ? coverAt(rows, Number.isFinite(s.aim) ? s.aim : LEVEL_AT[s.guard]) : null;
+        const f = at ? at[0] : s.guard ? GUARD_HAND[s.guard] : PARTS["right-hand"][0];
+        const hand = at ? (s.family === "blade" && s.hand === "left" ? -at[1] : at[1]) * sg : sg * PARTS["right-hand"][1];
+        const arm = at ? hand : sg * PARTS["right-forearm"][1];
         return [
-          { part: `${weapon}-hand`, h: f * s.tall, f, side: sg * PARTS["right-hand"][1], say: "your weapon hand", open: true },
-          { part: `${weapon}-forearm`, h: (f + 0.06) * s.tall, f: f + 0.06, side: sg * PARTS["right-forearm"][1], say: "your weapon arm", open: true },
+          { part: `${weapon}-hand`, h: f * s.tall, f, side: hand, say: "your weapon hand" },
+          { part: `${weapon}-forearm`, h: (f + 0.06) * s.tall, f: f + 0.06, side: arm, say: "your weapon arm" },
         ];
       } },
-    // 3. whatever the guard leaves uncovered: legs under a high guard, the
-    // head over a low one, round the edge of a shield
+    // 3. whatever the guard leaves uncovered (fix-ups 3: what its item
+    // really covers, COVER): round the edge of a shield, then the head, the
+    // thighs, the knees and the shins, each where some blow gets past it
     { rank: 3, id: "open", when: (s) => !!s.guard || !!s.shield,
       parts: (s) => {
         const out = [];
         if (s.shield) out.push({ ...part(s, "chest"), side: (s.shield === "right" ? -1 : 1) * EDGE, say: "round your shield" });
-        if (s.guard === "high" || s.guard === "mid") out.push(part(s, "right-leg", { say: "your legs" }), part(s, "right-knee", { say: "your knees" }));
-        if (s.guard === "low" || s.guard === "mid") out.push(part(s, "head", { say: "your head" }));
+        for (const [id, say] of [["head", "your head"], ["right-leg", "your legs"], ["right-knee", "your knees"], ["right-shin", "your shins"]]) {
+          const p = part(s, id, { say });
+          if (!guarded(s, p.f, p.side)) out.push(p);
+        }
         return out;
       } },
     // 4. what is already hurt: a wound it sees, the leg they limp on, the
@@ -350,6 +486,9 @@ window.Blade = (() => {
       const b = tryBlows(me, from, t.h, [px, pz], at, stands(strikeAt, radii, Number(me.reach) || 0), t.f < LOW ? [false, true] : [false], drop);
       return b ? { ...b, target: t } : null;
     };
+    // (fix-ups 3) the blows of `from` that the guard does not turn at `t`
+    // (COVER: by the blow's class)
+    const openTo = (t, from) => (t.open ? from : from.filter((b) => !guarded(s, t.f, t.side, b.variant)));
     // (slice 3b: against plate, the gaps first, its thrusts only; an
     // unguarded one, then a guarded one)
     if (armourOn(knobs)) {
@@ -360,12 +499,17 @@ window.Blade = (() => {
         if (r) found.push(r);
       }
     }
-    // unguarded targets in order, then guarded ones (a lower open one first)
+    // targets in order with a blow the guard does not turn there, then the
+    // rest with any blow (a lower open one first)
+    const tried = new Set();
     for (const pass of [false, true]) {
       if (found.length >= 2) break;
       for (const t of all) {
-        if (t.guarded !== pass) continue;
-        const r = pick(t);
+        if (pass ? tried.has(t) : t.guarded) continue;
+        const from = pass ? list : openTo(t, list);
+        if (!from.length) continue;
+        const r = pick(t, from);
+        if (r && !pass) tried.add(t);
         if (r) found.push(r);
         if (found.length >= 2) break;
       }
@@ -446,5 +590,5 @@ window.Blade = (() => {
     return { ...order(take, s, knobs, rng, skill), goal: take.goal };
   }
 
-  return { on, seen, targets, plan, downed, weakness, guarded, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_BAND, GUARD_HAND, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, seen, targets, plan, downed, weakness, guarded, blowClass, coverOf, COVER, COVER_LEVELS, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_HAND, GUARD_HANDS, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();

@@ -2,6 +2,8 @@
 
 Date: 2026-11-12. Status: approved by the owner on 2026-11-12.
 
+> **This design covers the early stages only** (the arena, the first strikes, the clone, up to section 32, sheathing). It is not kept up to date past them. Every later project (3E and the buckler, the force model, stats, blood, items as matter, the bow, throwing, the arena, hazards, bodies, creatures, fix-ups) has its own design in `docs/superpowers/specs/`, and `docs/BACKLOG.md` lists the projects and their state. Where they differ from this page, they win. (Retired by the owner, fix-ups call 8, 2026-12-07.)
+
 Lines marked **(call)** are decisions made by the design's author, not by the project owner. Everything else was said or agreed by the owner in conversation.
 
 ## 1. Intent

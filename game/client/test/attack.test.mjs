@@ -1515,6 +1515,23 @@ test("crouched_a_shields_heavy_drives_its_rim_down_to_the_floor", () => {
   assert.equal(I.plateLong(Attack.plateOf(W.buckler)), false);
 });
 
+test("a_stomp_needs_no_hand", () => {
+  // (fix-ups, call 2) the stomp is the foot's blow: with neither hand
+  // grasping the fists still stomp (never punch), and its foot is the
+  // kind's whatever the one hand left grasps
+  const W = TOOL_ARMS.weapons, none = { left: false, right: false };
+  for (const id of ["gloves", "fist"]) for (const kind of KINDS) {
+    assert.equal(Attack.canSwing(W[id], kind, none, "right", 1), false, `${id} ${kind}: no punch`);
+    assert.equal(Attack.canSwing(W[id], kind, none, "right", 1, "stomp"), true, `${id} ${kind}: the stomp`);
+    for (const grasp of [{ left: true, right: false }, { left: false, right: true }, none]) {
+      const s = Attack.wield(Attack.start(TOOL_ARMS.attacks[`${id}/${kind}`], kind, "stomp", 0, { pitch: 0 }), W[id], { grasp });
+      assert.equal(s.hand, kind === "heavy" ? "right" : "left", `${id} ${kind} ${JSON.stringify(grasp)}`);
+    }
+  }
+  // a held weapon's swings are as before
+  assert.equal(Attack.canSwing(SWORD, "light", none, "right", 1, "stomp"), false);
+});
+
 test("crouched_the_fists_stamp_the_heel_down_to_the_floor", () => {
   // (the finishing blow of the gloves and bare fists) the body risen to
   // Crouch's stomp drop (0.1 m), the kind's own foot (light the left, heavy

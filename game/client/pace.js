@@ -285,7 +285,7 @@ window.Pace = (() => {
     // from it: it runs to its stand rather than trail them: clone fix 2)
     const vel = Array.isArray(you.vel) ? you.vel : null, yourSpeed = vel ? Math.hypot(vel[0], vel[1]) : 0;
     const along = vel && yourSpeed > 1e-6 ? (vel[0] * u[0] + vel[1] * u[1]) / yourSpeed : 0; // (−1: straight away from it)
-    const chasing = sees && vel && (yourSpeed >= num(k.walk, 1.6) * CHASE_SPEED || along <= -CHASE_AWAY) && d.intent === "in";
+    const chasing = sees && vel && (yourSpeed >= num(k.walk, 2.8) * CHASE_SPEED || along <= -CHASE_AWAY) && d.intent === "in";
     if (chasing && !out.run && !dash && !crouch && !p.breathing && !c.gasping && !rearm && !you.down && judged >= floor && out.goal && Math.hypot(out.goal[0] - me.pos[0], out.goal[1] - me.pos[2]) > CHASE_NEAR) {
       out = { ...out, run: true, pace: null };
       word = word || "running";
