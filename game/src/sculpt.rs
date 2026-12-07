@@ -345,7 +345,12 @@ fn trunk(p: Point, s: &Shape) -> f64 {
         gt(f(28.0, FEMALE_TRAPEZIUS[1])),
     );
     let pec = ellipsoid(p, [64.0, 1320.0, 70.0], s.grow3([70.0, 56.0, 46.0], 1.0, 0.3, 0.5));
-    let lat = ellipsoid(p, [112.0, 1236.0, -34.0], s.grow3([52.0, 110.0, 74.0], 0.8, 0.3, 0.5));
+    // (creatures 1a: the woman's lats further in, thinner and flatter, and
+    // blended more softly below, so her back tapers from the shoulders to
+    // the waist with no lobe of its own beside her narrower chest)
+    let lat_at = if s.female() { FEMALE_LAT_AT } else { [112.0, 1236.0, -34.0] };
+    let lat_r = if s.female() { FEMALE_LAT_R } else { [52.0, 110.0, 74.0] };
+    let lat = ellipsoid(p, lat_at, s.grow3(lat_r, 0.8, 0.3, 0.5));
     // a modest deltoid: a rounded cap a little wider than the arm below
     // (it grows round, and outward from the shoulder)
     let (d0, d2) = (f(64.0, FEMALE_DELTOID[0]), f(62.0, FEMALE_DELTOID[1]));
@@ -375,7 +380,7 @@ fn trunk(p: Point, s: &Shape) -> f64 {
     let d = smin(chest, girdle, 36.0);
     let d = smin(d, trapezius, 30.0);
     let d = smin(d, pec, 24.0);
-    let d = smin(d, lat, 30.0);
+    let d = smin(d, lat, f(30.0, FEMALE_LAT_BLEND));
     let d = smin(d, deltoid, 30.0);
     let d = smin(d, abdomen, 50.0);
     let d = smin(d, pelvis, 46.0);
@@ -419,6 +424,12 @@ const FEMALE_TRAPEZIUS: [f64; 2] = [26.0, 22.0];
 const FEMALE_DELTOID: [f64; 2] = [56.0, 54.0];
 /// The abdomen's half-width: the waist curves in (the man's 128).
 const FEMALE_ABDOMEN_X: f64 = 110.0;
+/// Her latissimus (the man's at [112, 1236, −34], r [52, 110, 74], blend
+/// 30): in beside her narrower chest and waist, thinner across and flatter
+/// at the back, and melted in by a wider blend.
+const FEMALE_LAT_AT: Point = [98.0, 1240.0, -30.0];
+const FEMALE_LAT_R: Point = [40.0, 100.0, 56.0];
+const FEMALE_LAT_BLEND: f64 = 48.0;
 /// What her pelvis adds to the man's radii (his 156, 118, 104, grown).
 const FEMALE_PELVIS_ADD: Point = [28.0, 0.0, 6.0];
 /// How much further out her glutes' centre is (his 64), and what they add
