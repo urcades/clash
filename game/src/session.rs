@@ -1499,6 +1499,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
+            Ok(ClientMsg::Kind(body, kind)) => crate::creature::set_kind(&db, body, kind),
             // (blood, slice 2) wrapping, picking up a roll, and the test aids
             Ok(ClientMsg::Wrap(body, step)) => {
                 if swap_rate.allow(Instant::now()) {

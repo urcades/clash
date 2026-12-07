@@ -242,7 +242,7 @@ pub fn float_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// `body` cannot breathe from `now_ms`, by the water: unless it could not
 /// already (its `breaths` row stays as it is) or is undead.
 pub fn drown(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
-    if tx.breaths.get(&body)?.is_some() || tx.profiles.get(&body)?.unwrap_or_default().undead {
+    if tx.breaths.get(&body)?.is_some() || !crate::creature::row_in(tx, body)?.breathes {
         return Ok(());
     }
     crate::organs::start(tx, body, now_ms)?;

@@ -364,9 +364,22 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
     for k in old_baseline {
         tx.baseline.remove(&k)?;
     }
+    let mut organs = [0u32; 2];
     for (part, c) in counts.iter().enumerate() {
         for (&t, &n) in c {
+            match t {
+                Tissue::Brain => organs[0] += n,
+                Tissue::Heart => organs[1] += n,
+                _ => {}
+            }
             tx.baseline.upsert((body, part as PartIx, t), n)?;
+        }
+    }
+    // (creatures, slice 2) and what it owes of its organs, by its kind
+    let kind = crate::creature::of(&r, body)?;
+    for (t, owed) in crate::creature::vitals_of(kind, organs[0], organs[1]) {
+        if r.vitals.get(&(body, t))? != Some(owed) {
+            tx.vitals.upsert((body, t), owed)?;
         }
     }
     // the shape is the figures again

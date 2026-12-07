@@ -18,8 +18,10 @@
 //!   row, not conscious, lets go; it does not wake) and dead (at 0: a
 //!   `down` row and a [`Cause::Bled`] death naming the worst wound).
 //!
-//! Creature hooks. Today every body is the human one; a body's
-//! [`Profile`] holds only the undead switch. A creature would set, here:
+//! Creature hooks. A body's kind (creatures, slice 2: its
+//! `creature::KindRow`) says whether it faints and dies of blood loss,
+//! whether its wounds clot and how much they ooze (the undead's, at
+//! `undead.ooze_pm`). A creature would set, here:
 //! - whether it has blood at all (a skeleton: no pool, no drain; a slime:
 //!   no insides, so no vascular values and no arteries) — today
 //!   [`fill`] gives every spawned body a pool;
@@ -38,7 +40,7 @@ use crate::anatomy::{
     RIGHT_HAND, RIGHT_LEG, TORSO, UPPER_LEFT_ARM, UPPER_RIGHT_ARM,
 };
 use crate::schema::{
-    ArenaRead, ArenaWrite, Blood, BodyId, Cause, Contact, Death, PartIx, Place, Profile, Tissue,
+    ArenaRead, ArenaWrite, Blood, BodyId, Cause, Contact, Death, PartIx, Place, Tissue,
     Wound,
 };
 
@@ -256,9 +258,11 @@ pub fn level_at(left_ul: u64, pm: i64, k: &Knobs) -> u8 {
     }
 }
 
-/// Is `body` undead (its profile's switch)?
+/// Does `body` not bleed out (creatures, slice 2: its kind neither
+/// faints nor dies of blood loss; the undead)? The `blood` frame's
+/// "undead" field, so the page gives it no woozy stage.
 pub fn undead(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
-    Ok(r.profiles.get(&body)?.is_some_and(|p| p.undead))
+    Ok(!crate::creature::row_of(r, body)?.faints)
 }
 
 /// Fill `body`'s blood: full, from its weight at spawn (`weight_g`, its
@@ -352,13 +356,16 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     let dt = now_ms.saturating_sub(b.settled_ms).min(k.max_step_ms);
     // (slice 2) each wound drains its open drain (less its bands' steps),
     // and a muscle wound clots meanwhile, at the body's clotting figure
-    let rate = k.clot_ul_s2 * u64::from(crate::bandage::clotting(&r, body)?) / 1000;
+    // (creatures, slice 2: unless its kind does not clot, the undead)
+    let kind = crate::creature::row_in(tx, body)?;
+    let rate = if kind.clots { k.clot_ul_s2 * u64::from(crate::bandage::clotting(&r, body)?) / 1000 } else { 0 };
     // (the bow, slice 3: a wound an arrow is lodged in drains a step less)
     let plugged = crate::lodged::plugged(&r, body, &wounds)?;
     let mut lost = 0u64;
     for (seq, w) in wounds.iter_mut() {
         let (after, out) = crate::bandage::clot_as(w, dt, rate, plugged.contains(seq));
-        lost = lost.saturating_add(out);
+        // (creatures, slice 2: an undead's wounds ooze, at its kind's share)
+        lost = lost.saturating_add(crate::creature::oozed(&r, kind, out)?);
         if after != w.drain {
             w.drain = after;
             tx.wounds.upsert((body, *seq), w.clone())?;
@@ -379,7 +386,9 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if now != b {
         tx.blood.upsert(body, now)?;
     }
-    if tx.profiles.get(&body)?.is_some_and(|p| p.undead) {
+    // (creatures, slice 2: a kind that does not faint does not die of it
+    // either, today: the undead)
+    if !kind.faints {
         return Ok(());
     }
     // (slice 3) the grace: while it surges a body does not faint or die
@@ -502,7 +511,7 @@ pub fn wake(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, wake_ms: u64, k:
 /// [`FAINT`] (unless it is already down), letting go of what it holds, its
 /// `wakes` row the later of what it had and this.
 pub fn knock_out(tx: &mut ArenaWrite<'_>, body: BodyId, until_ms: u64, now_ms: u64) -> fold3::Result<()> {
-    if tx.profiles.get(&body)?.is_some_and(|p| p.undead) || tx.deaths.get(&body)?.is_some() {
+    if !crate::creature::row_in(tx, body)?.breathes || tx.deaths.get(&body)?.is_some() {
         return Ok(());
     }
     match tx.down.get(&body)? {
@@ -541,13 +550,11 @@ pub fn set_left(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, pm: 
     .map_err(|e| format!("could not set the blood: {e}"))
 }
 
-/// The undead switch (the ` menu): `body` (1 or 2) is undead or not.
+/// The undead switch (the ` menu's old aid, the `undead` line): `body`
+/// (1 or 2) is undead or a human (creatures, slice 2: its kind,
+/// `creature::set_kind`).
 pub fn set_undead(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, on: bool) -> Result<(), String> {
-    db.write(|tx| {
-        let p = tx.profiles.get(&body)?.unwrap_or_default();
-        tx.profiles.upsert(body, Profile { undead: on, ..p })
-    })
-    .map_err(|e| format!("could not set the profile: {e}"))
+    crate::creature::set_kind(db, body, if on { crate::creature::UNDEAD } else { crate::creature::HUMAN })
 }
 
 /// The `blood` frame's rows: per spawned body with blood, its blood left
@@ -670,6 +677,32 @@ mod tests {
         assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
         let (_, held) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
         assert!(held & (1 << crate::caps::CONSCIOUS) != 0);
+    }
+
+    /// Creatures, slice 2 (design 6.2): an undead's wounds ooze, at
+    /// `undead.ooze_pm` of a man's, and never clot; a man's muscle wound
+    /// clots.
+    #[test]
+    fn an_undead_oozes_and_never_clots() {
+        let db = spawned();
+        crate::creature::set_kind(&db, CLONE, crate::creature::UNDEAD).unwrap();
+        for body in [PLAYER, CLONE] {
+            open(&db, body, wound(100_000, crate::anatomy::UPPER_LEFT_ARM));
+        }
+        pulse(&db, &[PLAYER, CLONE], 1000).unwrap();
+        let lost = |body| { let b = blood(&db, body); b.full_ul - b.left_ul };
+        let (man, dead) = (lost(PLAYER), lost(CLONE));
+        assert!(man > 0, "{man}");
+        // (the man's clots a little over the second; the undead's does not)
+        assert!(dead * 1000 >= man * 300 && dead * 1000 < man * 330, "{dead} of {man}");
+        for i in 2..=10 {
+            pulse(&db, &[PLAYER, CLONE], i * 1000).unwrap();
+        }
+        let drain = |body| db.read(|r| crate::wounds::of(r, body)).unwrap().values().map(|w| w.drain).sum::<u32>();
+        assert!(drain(PLAYER) < 100_000);
+        assert_eq!(drain(CLONE), 100_000);
+        let deathless = |body| db.read(|r| super::undead(r, body)).unwrap();
+        assert!(deathless(CLONE) && !deathless(PLAYER));
     }
 
     #[test]

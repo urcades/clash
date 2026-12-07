@@ -354,7 +354,10 @@ pub fn spawn_suited(
         arm(tx, loadout)?;
         // (blood, slice 2) a full belt, after its loadout's items, and a
         // clotting figure of its own, rolled within bounds
-        crate::bandage::stock(tx, CLONE, crate::bandage::START)?;
+        // (creatures, slice 2: none for a kind that takes no bandage, the
+        // undead)
+        let rolls = if crate::creature::row(build.kind).clots { crate::bandage::START } else { 0 };
+        crate::bandage::stock(tx, CLONE, rolls)?;
         let lo = crate::tuning::value_in(&tx.read(), "bleed.clot_min_pm")? / 1000;
         let hi = crate::tuning::value_in(&tx.read(), "bleed.clot_max_pm")? / 1000;
         let clotting = crate::bandage::roll_clotting(now_ms, lo as u16, hi as u16);
@@ -719,6 +722,40 @@ mod tests {
             let rows = crate::build::kind_rows(r)?;
             assert_eq!(rows.len(), 1, "{rows:?}");
             assert!(rows[0].0 >= crate::schema::FIRST_PIECE && rows[0].1 == crate::creature::ORC, "{rows:?}");
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+    }
+
+    /// Creatures, slice 2: a pinned undead comes in with no rolls on its
+    /// belt, owes nothing for its heart, and its corpse stays undead.
+    #[test]
+    fn a_pinned_undead_comes_in_beltless_and_its_corpse_stays_undead() {
+        let db = arena();
+        crate::tuning::set(&db, "spawn.pin", 4000).unwrap();
+        let s = Spawn { at_mm: [0, 4000], yaw_mrad: 0, corpse: lying() };
+        let undead = db.read(|r| crate::creature::drawn(r, 43, &crate::build::roll(43))).unwrap();
+        assert_eq!(undead.kind, crate::creature::UNDEAD);
+        kill(&db, T0);
+        spawn_built(&db, &s, &starting_loadout(), &undead, T0 + DELAY).unwrap();
+        db.read(|r| {
+            assert_eq!(crate::creature::of(r, CLONE)?, crate::creature::UNDEAD);
+            assert!(crate::bandage::belt_of(r, CLONE)?.is_empty());
+            assert_eq!(r.vitals.get(&(CLONE, Tissue::Heart))?, Some(0));
+            assert!(r.vitals.get(&(CLONE, Tissue::Brain))?.is_some_and(|v| v < 0));
+            assert!(crate::blood::undead(r, CLONE)?);
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        kill(&db, T0 + 10 * DELAY);
+        crate::tuning::set(&db, "spawn.pin", 1000).unwrap();
+        let man = db.read(|r| crate::creature::drawn(r, 44, &crate::build::DEFAULT)).unwrap();
+        spawn_built(&db, &s, &starting_loadout(), &man, T0 + 11 * DELAY).unwrap();
+        db.read(|r| {
+            assert!(!crate::bandage::belt_of(r, CLONE)?.is_empty());
+            assert!(r.vitals.get(&(CLONE, Tissue::Heart))?.is_some_and(|v| v < 0));
+            let rows = crate::build::kind_rows(r)?;
+            assert!(rows.iter().any(|&(b, k, _)| b >= crate::schema::FIRST_PIECE && k == crate::creature::UNDEAD), "{rows:?}");
             Ok::<_, fold3::Error>(())
         })
         .unwrap();

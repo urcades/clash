@@ -942,6 +942,8 @@ fn fill_body(
         .collect::<fold3::Result<_>>()?;
     let doll = anatomy::body_of(fills);
     let root = anatomy::part_ix(&doll.root).expect("the root is a part");
+    // (creatures, slice 2) its spawn Brain and Heart, for its `vitals`
+    let mut organs = [0u32; 2];
     tx.bodies.upsert(
         body,
         BodyRow {
@@ -984,9 +986,16 @@ fn fill_body(
             }
         }
         for (tissue, n) in baseline {
+            match tissue {
+                Tissue::Brain => organs[0] += n,
+                Tissue::Heart => organs[1] += n,
+                _ => {}
+            }
             tx.baseline.upsert((body, ix, tissue), n)?;
         }
     }
+    // (creatures, slice 2) what it owes of each to stay alive, by its kind
+    crate::creature::write_vitals(tx, body, build.kind, organs[0], organs[1])?;
     // (blood, slice 1) full blood at every spawn, from its weight
     crate::blood::fill(tx, body, crate::build::build_weight_g(build))?;
     strike::write_signal(tx, body, [true; 16])
@@ -1056,6 +1065,12 @@ fn remove_body(
     }
     for k in &baseline {
         tx.baseline.remove(k)?;
+    }
+    // (creatures, slice 2) its vitals go with its spawn counts
+    for t in [Tissue::Brain, Tissue::Heart] {
+        if r.vitals.get(&(body, t))?.is_some() {
+            tx.vitals.remove(&(body, t))?;
+        }
     }
     for k in &signal {
         tx.signal.remove(k)?;

@@ -342,6 +342,40 @@ mod tests {
         });
     }
 
+    /// Creatures, slice 2 (design 3.6): an undead owes nothing for its
+    /// heart, so with all of it gone it lives; without its brain it dies,
+    /// as a man does. Made a man again, its heart is owed once more. A
+    /// man's `vitals` are what the view summed from `baseline` before.
+    #[test]
+    fn an_undead_lives_without_its_heart() {
+        let db = spawned();
+        let count = |t: Tissue| db.read(|r| voxels_of(r, PLAYER, None, t)).len() as i64;
+        db.read(|r| {
+            for t in [Tissue::Brain, Tissue::Heart] {
+                let want = -crate::schema::alive_pm(t) * count(t);
+                assert_eq!(r.vitals.get(&(PLAYER, t)).unwrap(), Some(want), "{t:?}");
+            }
+        });
+        crate::creature::set_kind(&db, PLAYER, crate::creature::UNDEAD).unwrap();
+        db.read(|r| assert_eq!(r.vitals.get(&(PLAYER, Tissue::Heart)).unwrap(), Some(0)));
+        let gone = some_of(&db, PLAYER, None, Tissue::Heart, 1000);
+        remove(&db, &gone);
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(has(caps, ALIVE) && has(caps, CONSCIOUS));
+        crate::creature::set_kind(&db, PLAYER, crate::creature::HUMAN).unwrap();
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(!has(caps, ALIVE));
+        crate::creature::set_kind(&db, PLAYER, crate::creature::UNDEAD).unwrap();
+        let gone = some_of(&db, PLAYER, None, Tissue::Brain, 1000);
+        remove(&db, &gone);
+        let (_, caps) = bits_of(&db, PLAYER);
+        assert!(!has(caps, ALIVE));
+        // whole again at a spawn, still undead (its profile stays)
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        assert_eq!(bits_of(&db, PLAYER), (ALL_PARTS, ALL_CAPS));
+        db.read(|r| assert_eq!(r.vitals.get(&(PLAYER, Tissue::Heart)).unwrap(), Some(0)));
+    }
+
     /// Ruling Q27: a body that is not alive cannot grasp or stand, though
     /// its limbs still work; it lives again with them all on respawn.
     #[test]

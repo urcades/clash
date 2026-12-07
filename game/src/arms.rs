@@ -1963,10 +1963,11 @@ mod tests {
     /// death row's `how`). Format 74: slice 5 (the `straps` and `shed`
     /// tables). Format 75: creatures, slice 1a (the profile's `kind` and
     /// `form`). Format 76: creatures, slice 1b (the `kind_materials`
-    /// table).
+    /// table). Format 77: creatures, slice 2 (the `vitals` table; the
+    /// profile's `undead` gone into its kind).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 76);
+        assert_eq!(FORMAT_VERSION, 77);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1978,10 +1979,11 @@ mod tests {
     /// `paint_faces` view (bodies, slice 3) with 20, the `harms` table
     /// (bodies, slice 4) with 21, the `straps` and `shed` tables (bodies,
     /// slice 5) with 22, the profile's kind and form (creatures, slice 1a)
-    /// with 23, the `kind_materials` table (creatures, slice 1b) with 24.
+    /// with 23, the `kind_materials` table (creatures, slice 1b) with 24,
+    /// `organ_ok` reading the `vitals` table (creatures, slice 2) with 25.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 24);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 25);
     }
 
     #[test]

@@ -1173,7 +1173,11 @@ pub enum ClientMsg {
     /// this many thousandths of full.
     BloodTo(i64),
     /// Blood, slice 1: a body (1 or 2) is undead or not (the ` menu).
+    /// Creatures, slice 2: its kind, undead or a human.
     Undead(BodyId, bool),
+    /// Creatures, slice 2, a test aid (the ` menu's kind pin): a body (1
+    /// or 2) is made of a kind (`creature::set_kind`).
+    Kind(BodyId, u8),
     /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
     /// stops (`wrap-stop`) wrapping a wound.
     Wrap(BodyId, u8),
@@ -1838,6 +1842,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("an undead line is `undead <body> <0|1>`".into()),
             }
         }
+        ["kind", body, kind] => {
+            let body = match *body {
+                "1" => PLAYER,
+                "2" => CLONE,
+                _ => return Err("a kind line names body 1 or 2".into()),
+            };
+            kind.parse::<u8>()
+                .ok()
+                .filter(|k| crate::creature::settable(*k))
+                .map(|k| ClientMsg::Kind(body, k))
+                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a man's voxels (0, 1, 2)".into())
+        }
         [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
             let step = match *word {
                 "wrap" => WRAP_START,
@@ -1973,6 +1989,19 @@ mod tests {
     use super::*;
 
     use crate::pose::Pose;
+
+    /// Creatures, slice 2: the kind pin per body, and the old undead
+    /// switch as the kind.
+    #[test]
+    fn the_kind_and_undead_lines() {
+        assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
+        assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
+        assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
+        assert!(parse("kind 3 2").is_err());
+        assert!(parse("kind 2 3").is_err(), "the skeleton has no row yet");
+        assert!(parse("kind 2 x").is_err());
+        assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
+    }
 
     /// Items as matter, slice 1: frame 5's layout, the `floor` frame and the
     /// `items` request.

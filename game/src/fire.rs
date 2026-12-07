@@ -1210,7 +1210,7 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
         // (choking: the head in thick smoke or aflame, no wind left)
         let head_fire = row.aflame & (1 << anatomy::HEAD) != 0;
         if flags & CHOKING != 0 && (smoke >= k.thick_pm || head_fire) {
-            if tx.read().breaths.get(&body)?.is_none() && !tx.read().profiles.get(&body)?.unwrap_or_default().undead {
+            if tx.read().breaths.get(&body)?.is_none() && crate::creature::row_of(&tx.read(), body)?.breathes {
                 crate::organs::start(tx, body, now_ms)?;
                 tx.choking.upsert(body, now_ms)?;
                 // (bodies, slice 4) smoke stopped its breath

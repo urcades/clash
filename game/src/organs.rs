@@ -86,7 +86,7 @@ pub fn retching(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<b
 /// A wound `seq` on `body` opened its stomach (`stomach`) or intestines:
 /// it retches from `now_ms`, the faster of what it had and this.
 pub fn retch(tx: &mut ArenaWrite<'_>, body: BodyId, seq: u32, stomach: bool, now_ms: u64, k: &Knobs) -> fold3::Result<()> {
-    if tx.profiles.get(&body)?.unwrap_or_default().undead {
+    if !crate::creature::row_in(tx, body)?.breathes {
         return Ok(());
     }
     let every = if stomach { k.stomach_every_ms } else { k.intestine_every_ms };
@@ -102,7 +102,7 @@ pub fn retch(tx: &mut ArenaWrite<'_>, body: BodyId, seq: u32, stomach: bool, now
 /// `body` cannot breathe from `now_ms` (unless it already could not, or
 /// is undead).
 pub fn start(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
-    if tx.profiles.get(&body)?.unwrap_or_default().undead || tx.breaths.get(&body)?.is_some() {
+    if !crate::creature::row_in(tx, body)?.breathes || tx.breaths.get(&body)?.is_some() {
         return Ok(());
     }
     tx.breaths.upsert(body, now_ms)
@@ -116,7 +116,7 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
         return Ok(());
     };
     if tx.deaths.get(&body)?.is_some()
-        || tx.profiles.get(&body)?.unwrap_or_default().undead
+        || !crate::creature::row_in(tx, body)?.breathes
         || tx.pains.get(&body)?.is_some_and(|p| crate::pain::surging(&p, now_ms))
     {
         return Ok(());

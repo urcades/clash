@@ -5126,7 +5126,9 @@ impl Blow<'_> {
             // (blood, slice 1) cut in half is a death in the strike too: a
             // `down` row says so to the views, and the body lets go; it
             // comes before the head, which a cut through the trunk frees too
-            let halved = self.halved.contains(&body);
+            // (creatures, slice 2: for a kind it ends; the undead's upper
+            // half fights on, and dies only as its brain or head says)
+            let halved = self.halved.contains(&body) && crate::creature::row_in(tx, body)?.halved_ends;
             let head = !halved && 2 * head_off > head_before;
             if halved {
                 tx.down.upsert(body, crate::blood::DEAD)?;
@@ -19899,7 +19901,24 @@ mod apply_tests {
         kill: &[Tissue],
         effects: &[(Tissue, Contact)],
     ) -> Vec<(BodyId, schema::Death)> {
+        record_directly_as(weapon, head_off_pm, kill, effects, crate::creature::HUMAN, false)
+    }
+
+    /// [`record_directly`] on a clone of `kind`, cut in two (`halved`) or
+    /// not.
+    fn record_directly_as(
+        weapon: &str,
+        head_off_pm: usize,
+        kill: &[Tissue],
+        effects: &[(Tissue, Contact)],
+        kind: u8,
+        halved: bool,
+    ) -> Vec<(BodyId, schema::Death)> {
         let db = arena();
+        if kind != crate::creature::HUMAN {
+            crate::creature::set_kind(&db, CLONE, kind).unwrap();
+        }
+        let cut: HashSet<BodyId> = if halved { [CLONE].into() } else { HashSet::new() };
         let mine = voxels_of(&db, CLONE);
         let head = head_count(&db, CLONE);
         // each effect on a distinct voxel of its tissue
@@ -19953,13 +19972,34 @@ mod apply_tests {
                 rows: &rows,
                 lives: &lives,
                 head_off: &off,
-                halved: &HashSet::new(),
+                halved: &cut,
                 now_ms: T0,
             }
             .record_deaths(tx)
         })
         .unwrap();
         deaths(&db)
+    }
+
+    /// Creatures, slice 2 (owner: an undead ends only when the brain is
+    /// destroyed or the head comes off): cut in two, a man dies Halved and
+    /// an undead does not; its heart taken does not end it; its brain or
+    /// its head does, as a man's.
+    #[test]
+    fn an_undead_ends_only_by_its_brain_or_its_head() {
+        use crate::creature::{HUMAN, UNDEAD};
+        use schema::Cause::{Brain, Halved, Head, Heart};
+        let edged = [(Tissue::Skin, Contact::Edged)];
+        let d = record_directly_as("broadsword", 0, &[], &edged, HUMAN, true);
+        assert_eq!(cause_and_contact(&d).0, Halved);
+        assert!(record_directly_as("broadsword", 0, &[], &edged, UNDEAD, true).is_empty());
+        let d = record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, HUMAN, false);
+        assert_eq!(cause_and_contact(&d).0, Heart);
+        assert!(record_directly_as("broadsword", 0, &[Tissue::Heart], &edged, UNDEAD, false).is_empty());
+        let d = record_directly_as("broadsword", 0, &[Tissue::Heart, Tissue::Brain], &edged, UNDEAD, false);
+        assert_eq!(cause_and_contact(&d).0, Brain);
+        let d = record_directly_as("broadsword", 1000, &[Tissue::Brain], &edged, UNDEAD, true);
+        assert_eq!(cause_and_contact(&d).0, Head);
     }
 
     fn cause_and_contact(d: &[(BodyId, schema::Death)]) -> (schema::Cause, Contact) {

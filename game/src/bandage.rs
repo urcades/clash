@@ -120,14 +120,17 @@ pub fn stock(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> 
 pub fn stock_fresh(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     let base = crate::bodies::SPAWN_ITEMS.iter().map(|(id, ..)| *id).max().unwrap_or(0) + 1;
     let first = base + ItemId::from(SLOTS) * ItemId::from(body.saturating_sub(1).min(1));
+    // (creatures, slice 2: none for a kind that takes no bandage, the
+    // undead, which keeps its kind through `R`)
+    let n = if crate::creature::row_in(tx, body)?.clots { START } else { 0 };
     let r = tx.read();
     for (_, id) in belt_of(&r, body)? {
-        if !(first..first + ItemId::from(START)).contains(&id) && tx.items.get(&id)?.is_some() {
+        if !(first..first + ItemId::from(n)).contains(&id) && tx.items.get(&id)?.is_some() {
             tx.items.remove(&id)?;
             crate::items::forget(tx, id)?;
         }
     }
-    for slot in 0..START {
+    for slot in 0..n {
         let row = ItemRow {
             weapon: ROLL.into(),
             home: -1,
@@ -305,6 +308,11 @@ fn can_wrap_at(tx: &ArenaWrite<'_>, body: BodyId, pick: Option<u32>) -> fold3::R
     let (_, held) = crate::caps::read(&r, body)?;
     if held & (1 << crate::caps::ALIVE) == 0 || held & (1 << crate::caps::CONSCIOUS) == 0 {
         return refuse(format!("body {body} cannot wrap"));
+    }
+    // (creatures, slice 2: a kind whose wounds do not clot takes no
+    // bandage, the undead)
+    if !crate::creature::row_of(&r, body)?.clots {
+        return refuse(format!("body {body} takes no bandage"));
     }
     let grasps = [
         held & (1 << crate::caps::GRASP_LEFT) != 0,
@@ -519,6 +527,23 @@ mod tests {
         assert_eq!(belt(&db, PLAYER).len(), 2);
         // nothing left to wrap
         assert!(start(&db, PLAYER, 13_000).is_err());
+    }
+
+    /// Creatures, slice 2: an undead takes no bandage (its wounds do not
+    /// clot); made a man again, it wraps.
+    #[test]
+    fn an_undead_takes_no_bandage() {
+        let db = spawned();
+        open(&db, PLAYER, 0, wound(TORSO, 30_000));
+        crate::creature::set_kind(&db, PLAYER, crate::creature::UNDEAD).unwrap();
+        assert!(start(&db, PLAYER, 10_000).unwrap_err().contains("no bandage"));
+        crate::creature::set_kind(&db, PLAYER, crate::creature::HUMAN).unwrap();
+        start(&db, PLAYER, 10_000).unwrap();
+        // (`R` gives an undead no rolls, a man his three)
+        crate::creature::set_kind(&db, CLONE, crate::creature::UNDEAD).unwrap();
+        crate::bodies::reset(&db).unwrap();
+        assert!(belt(&db, CLONE).is_empty());
+        assert_eq!(belt(&db, PLAYER).len(), usize::from(START));
     }
 
     /// Bodies, slice 5: a chosen wound is wrapped by the same rules, not
