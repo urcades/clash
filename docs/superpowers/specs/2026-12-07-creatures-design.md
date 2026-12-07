@@ -1117,3 +1117,121 @@ holds); the woman's numbers sit beside them through `by_form`.
   above 2000 are free for the other kinds.
 - `strap::fits` is the one fit check for orc armour and automaton plates.
 - `Readout.formed` is where an orc's or a thing's pronouns go.
+
+## What was built: slice 1b (the orc)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+### The kind rows (`creature.rs`)
+
+- **`KindRow`** per kind: `kind`, `name`, `fill` (the kind whose sculpt
+  it shares), `forms` (whether it is drawn male or female), `builds` (the
+  named builds it is drawn from; empty is the whole range), `grit` (the
+  two knobs its grit is rolled between), `materials` (its own rows over
+  `arms::MATERIALS`) and `densities` (its own kg/m³ per tissue over
+  `build::voxel_mg`). `ROWS` holds the human and the orc; `row(kind)`
+  falls back to the human's. Kinds 2 to 4 (undead, skeleton, automaton)
+  are named constants with no row yet.
+- **The orc's row:** fill human (a man's sculpt), no forms, builds
+  muscled, herculean, pudgy; grit `orc.grit_min_pm` to `orc.grit_max_pm`;
+  skin `material(32, 64, 22, 75, 100)`, muscle and artery `material(40,
+  68, 34, 78, 250)`; muscle and artery at 1150 kg/m³. Bone and the rest
+  are a man's.
+- **The draw:** `kind_of(seed, pin, weights)` picks the kind from the
+  spawn's one seed (its own xor constant, no second roll), by the
+  `WEIGHTS` knobs; then `form_of` (unchanged results) only for a kind
+  with forms; then `figures_of` picks one of the kind's builds and moves
+  each figure by up to ± `<name>.spread_pm` of itself (held to the
+  ranges). A human's draw is as before.
+- **Knobs** (KNOBS 411 → 416): `spawn.human` 50000, `spawn.orc` 26000 (so
+  50 and 26 per the design; about two humans to one orc while the other
+  kinds wait); `orc.grit_min_pm` 1300000, `orc.grit_max_pm` 2000000,
+  `orc.spread_pm` 100000. `spawn.pin` now goes to 3000: 3000 pins an orc.
+- **Matter in the store:** a new table `kind_materials: (kind, Tissue) →
+  Material`, seeded from the rows (the orc's three). `FORMAT_VERSION` 76,
+  `SCHEMA_VERSION` 24.
+
+### The strike and the weight
+
+- `strike::resolve_halted` takes the material as `(body, tissue)`; the
+  live strike looks up each placed body's kind once and reads
+  `kind_materials` for a non-human body, `materials` otherwise. A man
+  struck is judged exactly as before.
+- **(call)** A piece cut from a non-human body is written with a profile
+  holding only its kind, so the piece keeps its matter and colour. A
+  man's piece still has no profile row.
+- Weight: `build::kind_voxel_mg`, `kind_weight_g`; the body's, the
+  build's and the spawn's weights read the kind. Man against orc, in g:
+  default 76705 / 78469, muscled 79102 / 81041, herculean 148808 /
+  155093, pudgy 108345 / 109619.
+- Strike tests: on the same limb, as the force rises, a light sword takes
+  0 voxels off an orc where it takes 2 off a man (300 ‰), 2 against 4
+  (450 ‰); through the whole strike with `strike.cut_cost` 120/200/300/
+  450, a man loses 7/6/5/3 and an orc 6/4/3/2.
+- **(call)** `Build::shape_key()` puts the kind's `fill` in its first
+  slot, so an orc shares a man's voxel fills, suits and spawn rows (no
+  new sculpt, no new build time).
+- Grit: `respawn` rolls it between the kind's two knobs.
+
+### The page
+
+- `creature.js` (new, in `page.rs` FILES after `voxels.js`):
+  `Creature.row(kind)` with `name`, `a` ("an orc"), `hide`, `skin`,
+  `eyes`, `scar`; `palette(kind, base)` (null for a human: drawn as
+  before) and `scar(kind)`. `Voxels.exposed` takes the palette and scar
+  colour from the look.
+- The orc: skin [112, 140, 78], scar [150, 168, 120]; **(call)** its eyes
+  [70, 84, 46], its skin shaded darker as a man's eyes are his. Blood and
+  bruises as a man's (the bruise mixes from the green). Its corpse stays
+  green.
+- **(call)** The seen log says "You face an orc." once a life, the first
+  time a non-human clone is in sight (not for a man or a woman). Every
+  other seen line is a man's ("it", "its").
+- **(call)** The report: the clone's column is titled "The clone, an orc",
+  and a wound that reached only the skin says "into the hide" where a
+  man's says "skin deep".
+
+### The duel simulator
+
+- `DUEL_SIM_KIND=1 node game/client/tools/duel-sim.mjs 40 8` adds the
+  creature rows: the still, across and circling players against an orc
+  of each build, beside a man. The live contacts count how many landed
+  blows hurt the orc and how many would have hurt a man (the hide's
+  numbers; the sim does not model muscle or weight by kind). Against the
+  across player: man 224 of 232 hurt; muscled orc 190 of 217 (208 would
+  hurt a man); herculean 210 of 228 (225); pudgy 201 of 225 (221). The
+  orc's blows per minute and reach are its build's: the pudgy orc circling
+  lands 1.5 a minute, as a pudgy man does (2.1). Without
+  `DUEL_SIM_KIND` the sim's rows are as before.
+
+### The woman's back (a 1a fix, its own commit)
+
+- **(call)** Her lats had the man's place and size on her narrower
+  trunk and stood out as two ovals. Hers are now `FEMALE_LAT_AT` [98,
+  1240, -30], `FEMALE_LAT_R` [40, 100, 56], blended at 48 (the man's 30).
+  The man is unchanged. The default woman is now 8579 voxels, 76.5 kg
+  (was 8693, 77.4); still a little lighter than the man's 76.7 kg. No
+  format change: a stored woman keeps her old back until she is chosen
+  again.
+
+### Not done in 1b
+
+- The orc is the opponent only; it is not in the chooser.
+- An orc's own suit: it wears a man's (it is a man's shape).
+- The death screen does not name the killer's kind.
+- The sim models only the hide, not the muscle's matter or the weight.
+- "You face an orc." was checked by unit test only; in the page check
+  the orc stayed out of sight behind a wall while it was alive.
+- Women, orcs and the rest in the sim's main table.
+
+### Seams for 2 to 5
+
+- A new kind is a `KindRow` (its fill, forms, builds, grit knobs,
+  materials, densities), a `WEIGHTS` entry with its `spawn.<kind>` knob,
+  and a `spawn.pin` value (4000 undead, 5000 skeleton, 6000 automaton).
+  The skeleton and the automaton will need their own `fill` (a sculpt of
+  their own) and so their own `shape_key` slot.
+- `kind_materials` and `kind_voxel_mg` take any kind's rows.
+- On the page, `Creature.row` is where each kind's colours, `a` words and
+  flags go; `Voxels.exposed` already reads a palette per body.
+- `undead` still stands apart from `kind`.
