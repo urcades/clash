@@ -125,6 +125,13 @@ off surfaces, etc."
 **(owner, 2026-12-07)** Energy into the body, not a plain
 fast point and not authored round types.
 
+**(owner, 2026-12-07)** **Toned down for duels**: rounds wound visibly
+and by the rules below, but against a bare body a fight still lasts
+several hits, so guns sit alongside the bow rather than ending everything.
+The knobs (`shot.cavity_j`, `shot.tissue_drag_pm`) are tuned to that, not
+to real wound ballistics. **(call)** A round into the brain still kills,
+as an arrow does: the brain's rules are not toned down.
+
 The whole section rests on one idea: **a round is energy looking for
 somewhere to go.** Wherever it slows down (in flesh, bone, timber, stone,
 plate) the energy it loses does damage there, and whatever breaks off can
@@ -210,20 +217,20 @@ that and from the materials, not from figures per gun.
 - **(call)** A round that plate stops still hands it energy: the plate
   dents inward and the body behind takes a blow (by the energy the plate
   took, as a bruise to a cracked rib). Plate saves the life and hurts.
-- **(call) What the numbers should reproduce** (for the builder to tune
+- **(call) What the numbers should reproduce**, toned down for duels (for the builder to tune
   `shot.tissue_drag_pm`, `shot.cavity_j` and the round's share of plate's
   threshold toward):
 
 | Shot, 10 m | What should happen |
 |---|---|
-| Pistol, bare chest | Into a lung, a ragged track; sometimes stops inside, sometimes exits with a wider wound |
+| Pistol, bare chest | Into a lung, a ragged track, bleeding hard; still fighting; sometimes stops inside, sometimes exits with a wider wound |
 | Pistol, bare head | Through the skull: dead; bone fragments in the brain |
 | Pistol, mail | Through, a little shallower |
 | Pistol, light plate square on | Through, shallow |
 | Pistol, heavy plate | Stopped: a dent, a bruise behind |
 | Revolver, heavy plate square on | Just through |
-| Rifle, bare chest | A cavity several voxels wide, lung destroyed, a wide exit, blood sprayed behind |
-| Rifle, thigh | Femur shattered, fragments through the thigh; the leg useless |
+| Rifle, bare chest | A cavity a few voxels wide, a lung badly hurt, a wide exit, blood sprayed behind; down to two or three such hits, not one |
+| Rifle, thigh | Femur broken, fragments in the thigh; a limp, not a lost leg |
 | Rifle, any plate square on | Through |
 | Any round, round or kite shield | Through |
 | Any round, plate or stone at 70° or more off square | Ricochets |
