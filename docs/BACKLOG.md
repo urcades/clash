@@ -616,6 +616,13 @@ Add to it as work goes; nothing here is scheduled.
     never seen.
   - Healing is after each kill (owner's pick). Healing over time, or by rest
     or bandages, was set aside.
+  - **Armour that grows with the body** (owner, 2026-12-07): "when a stat
+    like strength is leveled up enough, the voxels that are generated to
+    illustrate muscular growth start to pop out of the armor — ideally the
+    armor grows with the evolving body as stats increase." Likely cause
+    (a guess, not checked): a worn suit keeps the shape it was fitted to
+    while the body under it grows. Wanted: the suit re-fits to the grown body
+    (as it is fitted at a spawn), keeping its own wear and damage.
 - From blood, pain and the insides (project 5, built 2026-11-23), not done:
   - Arteries and the four new organs draw as muscle and gut; their own
     colours would move the pinned look in `bruise.test.mjs`.
