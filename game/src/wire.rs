@@ -1791,11 +1791,12 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             };
             Ok(ClientMsg::Wet(fighter(body)?, [n(x)?, n(y)?, n(z)?], under))
         }
-        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>`; `light
+        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>` (1 lying, 2
+        // out of wind, 4 rolling: bodies slice 2); `light
         // <body> <hand>`; `kindle <block>`
         ["heat", body, x, y, z, flags] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| "a heat line is `heat <body> <x> <y> <z> <flags>` (mm)".to_string());
-            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 3).ok_or("a heat line's flags are 0..=3")?;
+            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 7).ok_or("a heat line's flags are 0..=7")?;
             Ok(ClientMsg::Heat(fighter(body)?, [n(x)?, n(y)?, n(z)?], flags))
         }
         ["light", body, hand] => {
@@ -3939,6 +3940,13 @@ mod tests {
     /// line (eight folded pieces, bodies slice 1, the most samples, eight travelling items
     /// with the longest names and the widest numbers, eight winds, a hand
     /// and an enemy) fits the new limits and parses.
+    #[test]
+    fn a_heat_line_says_lying_out_of_wind_and_rolling() {
+        assert_eq!(parse("heat 1 0 0 0 5").unwrap(), ClientMsg::Heat(1, [0, 0, 0], 5));
+        assert_eq!(parse("heat 2 1 2 3 7").unwrap(), ClientMsg::Heat(2, [1, 2, 3], 7));
+        assert!(parse("heat 1 0 0 0 8").is_err());
+    }
+
     #[test]
     fn the_longest_line_fits_the_new_limits() {
         assert_eq!(

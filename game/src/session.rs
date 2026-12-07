@@ -1075,7 +1075,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
+    // (slice 2) each body its own: the player's posture changes are said
+    // too, and must not crowd out the clone's
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
+    let mut player_stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut fall_rate = Rate::per_second(crate::fall::PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
@@ -1270,7 +1273,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             Ok(ClientMsg::Stance(body, stance)) => {
-                if stance_rate.allow(Instant::now()) {
+                let rate = if body == bodies::PLAYER { &mut player_stance_rate } else { &mut stance_rate };
+                if rate.allow(Instant::now()) {
                     let posture = stance.posture;
                     bodies::set_stance(&db, body, stance).map(|()| postures.set(body, posture))
                 } else {
@@ -1334,9 +1338,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             // a guard raised by a fresh press: the same rate, the same label
+            // (slice 2: from the ground, no parry: a press there only raises it)
             Ok(ClientMsg::GuardPress(body)) => {
                 if guard_rate.allow(Instant::now()) {
-                    guard::press(&db, body, now_ms())
+                    if postures.get(body) == crate::down::DOWN {
+                        guard::set(&db, body, true, now_ms())
+                    } else {
+                        guard::press(&db, body, now_ms())
+                    }
                 } else {
                     Err("slow down".into())
                 }

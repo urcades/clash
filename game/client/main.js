@@ -522,8 +522,10 @@
     }
     // (bodies, slice 1) a bad fall: off its feet, or past what its legs
     // give (fall.give_mm, sound legs): limp a while, then down
+    // (slice 2: Down takes it from here; a landing puts a rise back down)
     const give = Number(tuningValues["fall.give_mm"]) / 1e6;
-    if (!feet || (Number.isFinite(give) && l.drop > give)) fallLimp.set(body, performance.now() + downKnobs.fallMs);
+    downHit.set(body, performance.now());
+    if (!feet || (Number.isFinite(give) && l.drop > give)) downFell.add(body);
   }
   // (hazards, slice 2) the water (Water): the place's basins at the levels
   // the server's `water` frame gives (kept, `waterMsg` at `waterAt`, and
@@ -535,9 +537,21 @@
   // locked; head: how high its head is over its feet, low when down).
   let water = null, waterMsg = null, waterAt = 0;
   const waterKnobs = { ...Water.DEFAULTS }, densityOf = new Map();
-  // (the readout and bodies, slice 1) ragdolls' knobs (rag.*), and how long
-  // a bad fall leaves a body limp (down.fall_ms, ms)
-  const ragKnobs = { ...Ragdoll.DEFAULTS }, downKnobs = { fallMs: 600 };
+  // (the readout and bodies, slice 1) ragdolls' knobs (rag.*), and (slice
+  // 2) Down's: how long a bad fall or lying down leaves a body limp, the
+  // rise's, the roll's and the crawl's (down.*, rise.*, roll.*, crawl.*)
+  const ragKnobs = { ...Ragdoll.DEFAULTS }, downKnobs = { ...Down.DEFAULTS };
+  // (slice 2) each body's state on the ground (Down), one rule for both:
+  // downs (body → Down's record), downFell (bodies whose landing was bad
+  // this frame), downHit (body → when a flinch or a landing last struck
+  // it: a rise is put back down), downThrow (body → the ragdoll's start
+  // [v, w] when it goes limp by its own will: lying down, a roll),
+  // downLay (bodies whose limp ended: the lying pose eased from the
+  // ragdoll's), and the posture the player's stance last told the server
+  const downs = new Map([[PLAYER, Down.create()], [CLONE, Down.create()]]);
+  const downOf = (id) => downs.get(id) || downs.get(PLAYER);
+  const downFell = new Set(), downHit = new Map(), downThrow = new Map(), downLay = new Set();
+  let playerStanceSent = { posture: -1, at: -Infinity };
   // the water a ragdoll's bone is in at (x, z): { level, flow } or null
   const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
@@ -609,8 +623,10 @@
       afire: aflame !== 0 || Fire.oiled(fire, id), smoke: Fire.smokeAt(fire, b, headOf(p, down)),
     };
   }
-  function sendHeat(id, p, w, down, locked, now) {
+  function sendHeat(id, p, w, down0, locked, now) {
     if (!net || staleClone(id)) return;
+    // (slice 2: lying is Down's too, and rolling, flag 4, puts it out sooner: `fire.roll_pm`)
+    const d = downOf(id), down = !!down0 || Down.lying(d), rolls = Down.rolling(d) ? 4 : 0;
     const on = fireOn(id, p, down), was = heatSent.get(id);
     const line = (flags) => net.send(`heat ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${flags}`);
     if (!on.by && !on.afire && on.smoke <= 0) {
@@ -619,7 +635,7 @@
     }
     if (was && now - was.at < HEAT_MS) return;
     heatSent.set(id, { at: now });
-    line((down ? 1 : 0) | (w.wind <= 0 || locked ? 2 : 0));
+    line((down ? 1 : 0) | (w.wind <= 0 || locked ? 2 : 0) | rolls);
   }
   // The flames the page adds to the fire frame's (Fire.points' `extra`):
   // a lit thing at its tip wherever it is drawn (a hand, a sconce, the
@@ -1281,6 +1297,7 @@
   function painFlinch(id, now) {
     const f = id === PLAYER ? fp : id === CLONE ? fc : null;
     if (!f) return;
+    downHit.set(id, now); // (bodies, slice 2: a rise is put back down)
     if (f.swing && !swingSent(f)) lockSwing(f, now);
     const me = id === PLAYER ? player.p : cloneState.pos, other = id === PLAYER ? cloneState.pos : player.p;
     if (!me || !other) return;
@@ -1290,7 +1307,7 @@
   // stopped as Belt.frame says; an attack, a block or a lock abandons it.
   function wrapFrame(now) {
     const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
-    const can = !fp.locked && !input.panel && hands > 0 && Belt.canWrap(woundList(), belts.get(PLAYER), PLAYER);
+    const can = !fp.locked && !input.panel && hands > 0 && (wrapState.since !== null || Down.allows(downOf(PLAYER).state, "wrap")) && Belt.canWrap(woundList(), belts.get(PLAYER), PLAYER);
     const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
     const line = Belt.frame(wrapState, { held: input.held.has("KeyO"), can, abandon, now, ms: Belt.wrapMs(tuningValues, hands) });
     if (line && net) net.send(line);
@@ -1489,7 +1506,7 @@
     if (!bow) { bowLetDown(); return; }
     const k = bowKnobs();
     if (inp.pressed) {
-      if (!bowDraw && now >= bowReadyAt && !fp.swing && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
+      if (!bowDraw && now >= bowReadyAt && !fp.swing && Down.allows(downOf(PLAYER).state, "throw") && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
         const q = Bow.quiver(arrowsBy, bow.item);
         if (q.length && net && net.send("nock 1")) bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow };
       }
@@ -1849,6 +1866,7 @@
   function throwWindUp(body, hand, now) {
     const t = throwable(body, hand);
     if (!t || throwWinds.has(body)) return false;
+    if (!Down.allows(downOf(body).state, "throw")) return false; // (slice 2: on the feet only, the server's table)
     if (!net || !net.send(`windup ${bodyWord(body)} ${hand}`)) return false;
     throwWinds.set(body, { ...t, hand, since: now });
     windUpAsker = body; // (slice 2: a refusal is the last asker's)
@@ -1899,7 +1917,7 @@
       inp.pressed = null;
       fp.early = null;
       const hand = p.hand === "left" ? 0 : 1;
-      if (!fp.swing && !bowDraw && !throwWinds.has(PLAYER) && (hand === 0 ? fp.grasp.left : fp.grasp.right)) throwWindUp(PLAYER, hand, now);
+      if (!fp.swing && !bowDraw && !throwWinds.has(PLAYER) && Down.allows(downOf(PLAYER).state, "throw") && (hand === 0 ? fp.grasp.left : fp.grasp.right)) throwWindUp(PLAYER, hand, now);
     }
     const w = throwWinds.get(PLAYER);
     if (!w) return;
@@ -2319,7 +2337,7 @@
     mendSeenAt = now;
     return {
       wounds: woundList().filter((w) => w.body === CLONE), rolls: (belts.get(CLONE) || []).length, hands,
-      woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked,
+      woozy: woozyOf(CLONE), wrapMs: Belt.wrapMs(tuningValues, hands), struck, force: cloneWrapAsked, down: fc.locked || !Down.allows(downOf(CLONE).state, "wrap"), // (slice 2: limp, rolling, crawling or rising, no wrap)
     };
   }
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
@@ -2720,8 +2738,10 @@
     stance(msg) {
       Clone.restore(cloneState, msg.stances.get(CLONE) || null);
       clonePose.yaw = cloneState.yaw;
+      // (slice 2: on the ground it comes back down: Down.restore)
+      cloneState.posture = Down.restore(downOf(CLONE), cloneState.posture).state;
       // already in its stored posture, lying as it was: no fall replayed
-      Motion.settle(clonePose, cloneState.posture, Motion.fallOfTilt(cloneState.pitch, cloneState.roll));
+      Motion.settle(clonePose, Down.motion(downOf(CLONE)), Motion.fallOfTilt(cloneState.pitch, cloneState.roll));
       stanceSeen = true;
     },
     caps(msg) {
@@ -2926,7 +2946,7 @@
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("water.")) Water.knob(waterKnobs, key, value); // (hazards, slice 2)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
-        else if (key === "down.fall_ms") downKnobs.fallMs = Math.max(0, value / 1000);
+        else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
         else if (key === "fire.thick_pm") fireKnobs.thick = Math.max(0, value / 1e6);
         else if (key === "fire.burns_at") fireKnobs.burnsAt = Math.max(0, value / 1000);
@@ -3343,6 +3363,7 @@
     if (Input.over(input)) ({ fwd, side } = lastAxes = Overhead.snapAxes(Overhead.axes(fwd, side, playerPose.yaw), lastAxes));
     return Attack.variant({
       fwd, side, ground: player.ground, crouch: playerCrouch.drop > 0, // (crouched: the finishing blow)
+      down: downOf(PLAYER).state === Down.DOWN, // (slice 2: lying, the ground blow)
       boost: player.boost ? 0 : player.t - player.boostAt - Move.C.BOOST_MS,
     }, gripStyle(hand ? heldOf(swingOf(PLAYER, kind, hand, graspNow())) : Weapons.swingFor(arms, holds, PLAYER, kind)), kind); // (holding nothing: the bare fist's)
   }
@@ -3410,6 +3431,9 @@
     // the one left; a crumpled body swings nothing)
     // (checked before the variant is read, which keeps overhead's snapped axes)
     if (!held || f.crumpled || !Attack.canSwing(held.row, kind, grasp, held.hand, held.grip)) return null;
+    // (slice 2: what its posture allows, the server's table: down, a light
+    // ground blow only; rolling, crawling or rising, none)
+    if (!Down.allows(downOf(f.id).state, kind === "heavy" ? "heavy" : "swing")) return null;
     // (tired, its windup is slower: Wind.tired, R6; the pressed hand's swing)
     const s = Bout.begin(f, Pain.tired(Wind.tired(Water.slowed(held, swingDrag(player.p, now)), windStrength(f.id, now), windKnobs), Pain.wear(painState, f.id, now, painKnobs()), painKnobs()), kind, currentVariant(kind, press.hand), now, charging, aimState(), rig, grasp);
     if (!s) return null;
@@ -3432,16 +3456,17 @@
     const o = a && swingOf(CLONE, a.kind, cloneHandFor(a.hand), fc.grasp), held = heldOf(o);
     if (!held) return null;
     const mv = a.move || { fwd: 0, side: 0 }, style = Attack.style(held.row, held.grip);
-    return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, style, a.kind), windPm: held.def && held.def.wind_pm };
+    return { style, variant: Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0, down: downOf(CLONE).state === Down.DOWN }, style, a.kind), windPm: held.def && held.def.wind_pm };
   }
   function cloneSwing(kind, now) {
     const order = fc.order, o = order && swingOf(CLONE, kind, cloneHandFor(order.hand), fc.grasp), held = heldOf(o);
     if (!held) return null;
+    if (!Down.allows(downOf(CLONE).state, kind === "heavy" ? "heavy" : "swing")) return null; // (slice 2: its posture's, as the player's)
     // (stage 3E-2: the blade's chosen movement gives its variant, `order.move`; else the plain standing one)
     const mv = order.move || { fwd: 0, side: 0 };
     // (crouched, over a downed player: the finishing blow, the
     // body sunk further into it, Crouch.dropFor)
-    const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0 }, Attack.style(held.row, held.grip), kind);
+    const variant = Attack.variant({ fwd: mv.fwd || 0, side: mv.side || 0, ground: true, boost: false, crouch: cloneAimDrop > 0, down: downOf(CLONE).state === Down.DOWN }, Attack.style(held.row, held.grip), kind);
     const s = Bout.begin(fc, Pain.tired(Wind.tired(Water.slowed(held, swingDrag(cloneState.pos, now)), windStrength(CLONE, now), windKnobs), Pain.wear(painState, CLONE, now, painKnobs()), painKnobs()), kind, variant, now, charging, { height: Crouch.aimHeight(order.height + cloneAimShake(now), cloneAimDrop > 0 ? Crouch.dropFor(variant, cloneAimDrop) : 0), feet: clonePose.pos[1] }, rig, o.grasp);
     if (s) {
       const c = held.bare ? null : wears(CLONE) ? carriedBy(CLONE) : carriedBy(CLONE, held.hand);
@@ -4885,33 +4910,28 @@
     for (let i = 0; i < 16; i++) s.limpFor[i] = (now - rec.limpAt[i]) / 1000; // read for limp parts only
   }
   // Whether the player lies crumpled (or is going to): no swing then.
-  const crumpled = () => !!playerPose.posture && playerPose.posture.to === Clone.CRUMPLED;
+  // (slice 2: limp or rolling, Down's; down, it holds what it holds)
+  const crumpled = () => fp.locked || Down.limp(downOf(PLAYER));
 
   // (The readout and bodies, slice 1) A living body goes limp: a ragdoll
   // (Ragdoll) made from its own voxels where it was last drawn, moving on
-  // with its speed, while its posture is crumpled (a faint, a knock-out,
-  // death: not conscious) or for `down.fall_ms` after a bad fall (landed:
-  // off its feet, or a drop past the legs' give). One rule for both bodies.
-  // Limp, the ragdoll's pose (its pose ints) is drawn, struck and sent in
-  // place of the posture's, its feet kept under its hips; a bone meeting
-  // the place faster than `rag.blow_speed` is a landing (a `fall` line,
-  // once per `rag.land_ms`); its own fall tracker waits. When it ends the
-  // body is put down crumpled the way it lies, and today's rise blends up
-  // from the pose last drawn (slice 2 brings getting up).
-  // limps: body → { rd, rigid, lastLand }; fallLimp: body → until (ms)
-  const limps = new Map(), fallLimp = new Map();
+  // with its speed, while `want` (slice 2: Down.limp, its state limp or
+  // rolling: a faint, a knock-out, death, a bad fall, a moment after lying
+  // down, a roll). One rule for both bodies. Limp, the ragdoll's pose (its
+  // pose ints) is drawn, struck and sent in place of the posture's, its
+  // feet kept under its hips; a bone meeting the place faster than
+  // `rag.blow_speed` is a landing (a `fall` line, once per `rag.land_ms`);
+  // its own fall tracker waits. Gone limp by its own will, the ragdoll
+  // starts with Down's throw (downThrow) instead of the body's speed. When
+  // it ends (slice 2) the body is down: the lying pose eased from the
+  // ragdoll's (layFrom, downLay), its yaw the ragdoll's.
+  // limps: body → { rd, rigid, lastLand, yaw }
+  const limps = new Map();
   const limpRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
-  function limpFrame(id, goal, p, s, angles, root, entry, lastBones, vel, dt, now) {
+  function limpFrame(id, want, p, s, angles, root, entry, lastBones, vel, dt, now) {
     let L = limps.get(id);
-    const want = goal === Clone.CRUMPLED || fallLimp.get(id) > now;
     if (!want) {
-      if (L) {
-        limps.delete(id);
-        // down, the way it lies; the rise (today's) blends from the pose
-        // last drawn (`angles` still the ragdoll's)
-        Motion.settle(s, Clone.CRUMPLED, Motion.fallOfTilt(angles.pitch || 0, angles.roll || 0));
-      }
-      fallLimp.delete(id);
+      if (L) limps.delete(id);
       return false;
     }
     const rigid = entry && entry.rigid;
@@ -4922,13 +4942,19 @@
       const from = L ? Ragdoll.bones(L.rd, lastBones, new Float32Array(lastBones.length)) : lastBones;
       const rd = Ragdoll.make(rig, rigid, metres / 2, from, { density: densityOf.get(id), voxelM: metres });
       if (!rd) return false;
+      const thrown = downThrow.get(id);
+      downThrow.delete(id);
       if (L) Ragdoll.wake(rd);
-      else Ragdoll.start(rd, [vel[0] || 0, vel[1] || 0, vel[2] || 0, 0, 0, 0]);
-      L = { rd, rigid, lastLand: L ? L.lastLand : -Infinity };
+      else Ragdoll.start(rd, thrown || [vel[0] || 0, vel[1] || 0, vel[2] || 0, 0, 0, 0]);
+      L = { rd, rigid, lastLand: L ? L.lastLand : -Infinity, yaw: L ? L.yaw : s.yaw };
       limps.set(id, L);
+    } else if (downThrow.has(id)) {
+      // (a roll begun before the last limp's ragdoll was let go)
+      Ragdoll.start(L.rd, downThrow.get(id));
+      downThrow.delete(id);
     }
     const rd = L.rd;
-    if (rd.asleep && goal !== Clone.CRUMPLED) Ragdoll.wake(rd);
+    if (rd.asleep && Down.rolling(downOf(id))) Ragdoll.wake(rd);
     const out = Ragdoll.step(rd, dt, { gravity: Move.C.sv_gravity, place: Place.current(), water: ragWater }, ragKnobs);
     const ints = Ragdoll.pose(rd, null);
     if (out.blow && !(now - L.lastLand < ragKnobs.landMs) && net) {
@@ -4951,7 +4977,101 @@
     p[2] += P.root.pos[2] - limpRoot.pos[2];
     root.pos[0] = P.root.pos[0]; root.pos[1] = P.root.pos[1]; root.pos[2] = P.root.pos[2];
     root.yaw = P.root.yaw; root.pitch = P.root.pitch; root.roll = P.root.roll; root.lift = 0;
+    L.yaw = P.root.yaw;
     return true;
+  }
+  // (slice 2) A body whose limp ended this frame (downLay) is down: its
+  // yaw the ragdoll's as it lay, its lying posture the way it lies, eased
+  // from the pose last drawn (`last`, still the ragdoll's). Before its
+  // posture this frame. Whether it did.
+  function layFrom(id, s, last) {
+    if (!downLay.has(id) || !rig) return false;
+    downLay.delete(id);
+    const L = limps.get(id);
+    if (L && Number.isFinite(L.yaw)) {
+      s.yaw = L.yaw;
+      if (id === CLONE) cloneState.yaw = L.yaw;
+      else if (!Input.over(input)) input.yaw = L.yaw;
+    }
+    Motion.lay(rig, s, Motion.fallOfTilt(last.pitch || 0, last.roll || 0), last);
+    return true;
+  }
+  // (slice 2) This frame of body `id`'s state on the ground (Down.step):
+  // `legs` the posture its legs and caps give (4: out), `ask` what it asks
+  // { move (or a function of Down.able's answer), crouch, dash (a move
+  // key's code or null), moveYaw, dashDir (a world [x, z], the clone's) }
+  // (the player's keys, the clone's mind), `rec` its record, `w` its wind,
+  // `lastBones` as last drawn. Pays what it spends, keeps the ragdoll's
+  // throw and the lay. Returns Down's answer.
+  function downFrame(id, legs, ask, rec, w, lastBones, now) {
+    const d = downOf(id), s = rec.pose;
+    const arms = [armWorks(rec, 0), armWorks(rec, 1)], stands = s.stand || [true, true];
+    const able = Down.able({ legs: Math.min(legs, Down.DRAGGING), arms, stands });
+    let dash = null;
+    if (ask.dashDir) {
+      // (the clone's: a world direction; toward the other side when this
+      // one has no arm or leg to roll over)
+      let dir = ask.dashDir, left = towardLeft(lastBones, dir);
+      if (!able.roll[left ? 0 : 1] && able.roll[left ? 1 : 0]) { dir = [-dir[0], -dir[1]]; left = !left; }
+      dash = { dir, left };
+    } else if (ask.dash) {
+      const code = ask.dash, y = ask.moveYaw;
+      const f = code === "KeyW" ? 1 : code === "KeyS" ? -1 : 0, r = code === "KeyD" ? 1 : code === "KeyA" ? -1 : 0;
+      const dir = [-Math.sin(y) * f + Math.cos(y) * r, -Math.cos(y) * f - Math.sin(y) * r];
+      dash = { dir, left: towardLeft(lastBones, dir) };
+    }
+    const gasp = Wind.gasping(w, now) || woozyOf(id) > 0;
+    const hit = (downHit.get(id) || -Infinity) > d.since;
+    const fell = downFell.has(id);
+    downFell.delete(id);
+    const move = typeof ask.move === "function" ? !!ask.move(able) : !!ask.move;
+    const o = Down.step(d, { legs, fell, move, crouch: !!ask.crouch, dash, able, windOk: w.wind > 0 && !Wind.gasping(w, now), hurt: Pain.wear(painState, id, now, painKnobs()), gasp, hit }, downKnobs, now);
+    if (o.spend) Wind.spend(w, o.spend === "dash" ? Wind.cost("dash", {}, windKnobs) : downKnobs.riseWind, now, windKnobs);
+    if (o.throw) downThrow.set(id, throwOf(o.throw, lastBones));
+    if (o.lay) downLay.add(id);
+    return o;
+  }
+  // (slice 2) The player's `stance 1 <x y z mm> <yaw pitch roll mrad>
+  // <posture>` on each change of its state (Down's), so the server knows
+  // what it may do; one refused (the rate) is sent again the next frame.
+  function tellStance(now) {
+    const st = downOf(PLAYER).state;
+    if (!net || st === playerStanceSent.posture || now - playerStanceSent.at < 210) return;
+    const p = player.p, int = (v) => Math.round(v) || 0, pp = playerPose.posture;
+    const line = ["stance", PLAYER, int(p[0] * 1000), int(p[1] * 1000), int(p[2] * 1000), int(wrap(playerPose.yaw || 0) * 1000), int(wrap((pp && pp.pitch) || 0) * 1000), int(wrap((pp && pp.roll) || 0) * 1000), st].join(" ");
+    if (net.send(line)) playerStanceSent = { posture: st, at: now };
+  }
+  // Whether world direction `dir` ([x, z]) is toward the body's own left,
+  // by its shoulders as last drawn (`bones`); toward the right without them.
+  function towardLeft(bones, dir) {
+    const l = boneOf("upper-left-arm"), r = boneOf("upper-right-arm");
+    if (!bones || l < 0 || r < 0) return false;
+    return (bones[16 * l + 12] - bones[16 * r + 12]) * dir[0] + (bones[16 * l + 14] - bones[16 * r + 14]) * dir[1] > 0;
+  }
+  const boneOf = (id) => (rig ? rig.bones.findIndex((b) => b.id === id) : -1);
+  // The ragdoll's start [vx vy vz wx wy wz] for Down's throw `t`: lying
+  // down, a push toward `dir` with a tip that way; a roll, across the
+  // body's length toward the side `dir` is nearest, turning about that
+  // length (a half turn over `roll.ms`, `roll.mm` along the floor).
+  const LIE_PUSH = 1.2, LIE_TIP = 2.5; // m/s, rad/s (guesses: the body falls that way)
+  function throwOf(t, bones) {
+    const n = Math.hypot(t.dir[0], t.dir[1]) || 1, dx = t.dir[0] / n, dz = t.dir[1] / n;
+    if (t.kind === "lie") return [dx * LIE_PUSH, 0, dz * LIE_PUSH, dz * LIE_TIP, 0, -dx * LIE_TIP];
+    // its length, hips to head as last drawn (along z without them)
+    const hips = boneOf("hips"), head = boneOf("head");
+    let ax = 0, az = 1;
+    if (bones && hips >= 0 && head >= 0) {
+      ax = bones[16 * head + 12] - bones[16 * hips + 12];
+      az = bones[16 * head + 14] - bones[16 * hips + 14];
+      const l = Math.hypot(ax, az) || 1;
+      ax /= l; az /= l;
+    }
+    const along = dx * ax + dz * az;
+    let sx = dx - along * ax, sz = dz - along * az;
+    const sl = Math.hypot(sx, sz);
+    if (sl < 1e-3) { sx = -az; sz = ax; } else { sx /= sl; sz /= sl; }
+    const secs = Math.max(0.1, downKnobs.rollMs / 1000), v = downKnobs.rollM / secs, spin = Math.PI / secs;
+    return [sx * v, 0.5, sz * v, sz * spin, 0, -sx * spin];
   }
   // A body's velocity this frame (m/s) from where it was (walkerWas).
   function velOf(id, p, dt) {
@@ -5144,7 +5264,7 @@
   // toward it sends the take (Stand.line). Whether the stand had E this
   // frame.
   function standFrame(dt, rackTarget) {
-    const ok = !fp.locked && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    const ok = !fp.locked && Down.allows(downOf(PLAYER).state, "stand") && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     const over = Input.over(input), cp = Math.cos(input.pitch);
     const dir = over ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
     standTarget = ok ? Stand.target({
@@ -5177,7 +5297,7 @@
   // the rack or the floor offers is nearer: holding E sends `use 1
   // <thing>`. Whether it had E this frame.
   function mechUseFrame(dt, rackTarget) {
-    if (fp.locked || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
+    if (fp.locked || !Down.allows(downOf(PLAYER).state, "stand") || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
     const offer = mechOffer();
     if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
     swapTarget = null;
@@ -5211,8 +5331,11 @@
     // (none while locked: no target, no hint, and holding E counts nothing)
     // (nor while neither hand can grasp; a weapon the hands cannot take,
     // the spear with one, is named and not asked for: Rack.offer)
-    const can = !fp.locked && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
-    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), rack, floorItems()) : null;
+    // (slice 2: what its posture allows, the server's table: down, what a
+    // hand reaches on the floor, not the rack; rolling, crawling, rising, nothing)
+    const st = downOf(PLAYER).state;
+    const can = !fp.locked && Down.allows(st, "reach") && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
+    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems()) : null;
     // (the armour stand, 6d: its own hold, hands or not, when it is nearer)
     if (standFrame(dt, swapTarget)) return;
     // (the bow, ranged slice 1: an arrow back in the quiver, when nearer)
@@ -5740,7 +5863,8 @@
     cloneRec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
     cloneRec.downAt = 0;
     limps.delete(CLONE); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
-    fallLimp.delete(CLONE);
+    downs.set(CLONE, Down.create()); // (slice 2: the new one stands)
+    downFell.delete(CLONE); downHit.delete(CLONE); downThrow.delete(CLONE); downLay.delete(CLONE);
     // (its feet and its fall tracker start afresh, as R's: else the dead
     // one's ground, a corpse on the tower or the gallery, is the top of a
     // first "fall" the new one is judged for where it stands)
@@ -5810,7 +5934,9 @@
     playerFallState = Fall.create(); // (the arena, slice 2: no fall carried over)
     cloneFallState = Fall.create();
     limps.clear(); // (bodies, slice 1: no one limp)
-    fallLimp.clear();
+    for (const id of [PLAYER, CLONE]) downs.set(id, Down.create()); // (slice 2: both stand)
+    downFell.clear(); downHit.clear(); downThrow.clear(); downLay.clear();
+    playerStanceSent = { posture: -1, at: -Infinity };
     toStart(); // (the arena, slice 1: and the player at its own start)
     clonePose.yaw = cloneState.yaw;
     Motion.settle(clonePose, 0); // at once
@@ -5922,7 +6048,26 @@
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
     fp.locked = Mortal.locks(playerState) || chooser.open; // (choosing a body: nothing moves it)
-    const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerGoal);
+    // (the readout and bodies, slice 2) down and up: the player's state on
+    // the ground (Down) from its legs and caps, a bad fall, and its keys: a
+    // move key (rises from down; with C held, crawls), a dash (with C held
+    // standing, lies down; down, rolls toward that side). What it is drawn
+    // in is Down's (Down.motion); what it moves at, Down's state's pace.
+    const playerDown = downOf(PLAYER);
+    {
+      const held = (c) => input.held.has(c);
+      const ask = {
+        move: !fp.locked && !input.panel && (held("KeyW") || held("KeyA") || held("KeyS") || held("KeyD")),
+        crouch: !fp.locked && Input.crouchHeld(input), dash: fp.locked || !input.boost ? null : input.boost,
+        moveYaw: Input.over(input) ? 0 : input.yaw,
+      };
+      // (choosing a body locks it too, but standing: only the caps' lock is out)
+      const o = downFrame(PLAYER, Mortal.locks(playerState) ? Clone.CRUMPLED : playerGoal, ask, playerRec, playerWind, playerBones, now);
+      if (o.throw) input.boost = null; // (the dash was Down's: not Move's too)
+      tellStance(now);
+    }
+    if (!playerRec.settle) playerGoal = Down.motion(playerDown);
+    const moveAs = () => (fp.locked ? Clone.CRUMPLED : playerDown.state);
     // C: the crouch, held, on the ground and standing (its posture settled
     // there); locked, stood up at once
     // (knocked open: no crouch, no attack, no guard, at the crouch's pace)
@@ -5946,7 +6091,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Clone.SPEEDS), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), woozyOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -6116,7 +6261,7 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
-    const blockHeld = Input.blockHeld(input) && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
+    const blockHeld = Input.blockHeld(input) && Down.allows(downOf(PLAYER).state, "guard") && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
     if (blockHeld) bowLetDown(); // (the bow, ranged slice 1: block lets the draw down)
     if (blockHeld) throwLetDown(PLAYER); // (throwing, slice 1: and a wind-up)
     Guard.key(playerGuard, blockHeld, now);
@@ -6161,8 +6306,8 @@
     const cloneCaps = cloneRec.caps ? cloneRec.caps.caps : null;
     fc.grasp.right = cloneCaps === null || ((cloneCaps >> GRASP_RIGHT) & 1) === 1;
     fc.grasp.left = cloneCaps === null || ((cloneCaps >> GRASP_LEFT) & 1) === 1;
-    fc.crumpled = !!clonePose.posture && clonePose.posture.to === Clone.CRUMPLED;
     fc.locked = Mortal.locks(Mortal.state(cloneCaps));
+    fc.crumpled = fc.locked || Down.limp(downOf(CLONE)); // (slice 2: limp or rolling, Down's, as the player's)
     // what its mind decides this frame (once; passive, nothing): where it
     // walks and faces (Clone.step, below), an attack (an order for its
     // fighter, unless one is already given or a swing runs), a weapon on
@@ -6202,10 +6347,14 @@
     // first, Dress; while it does, its gear waits)
     const dressed = fighting ? Dress.decide(dress, seen, paced.decision, dressCtx(now), mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
     cloneDonRefused = false;
-    if (dressed.line && net && net.send(dressed.line)) cloneDonAt = now;
+    // (slice 2: off its feet its gear, its dressing and its takes wait: a
+    // call, stricter than the server's table, which lets a body that is
+    // down reach the floor)
+    const cloneOnFeet = downOf(CLONE).state < Down.LIMP;
+    if (dressed.line && cloneOnFeet && net && net.send(dressed.line)) cloneDonAt = now;
     const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now);
     if (!dressed.dressing && dressed.say && !geared0.say) geared0.say = dressed.say;
-    if (geared0.line && fighting && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
+    if (geared0.line && fighting && cloneOnFeet && net && !cloneTake && !fc.swing && net.send(geared0.line)) kitLineAt = now;
     // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
     // a blow fights a while before it tries again; the ` menu's "wrap now")
     const mended = fighting && !fc.swing ? Mend.decide(mend, seen, geared0.decision, mendCtx(now, cloneCaps), mendKnobs(), now) : { decision: geared0.decision, line: null, say: null, wrapping: false };
@@ -6299,7 +6448,12 @@
     // (stage 3E-3: its mind's guard, Ward's, goes the same way as B: a
     // raise from down is its key going down, so its first line is a press,
     // `guard 2 2`; B held is the owner's hand and overrides it, aimed by the look)
-    const bHeld = Input.cloneGuardHeld(input), mindGuard = !bHeld && geared.guard && !stuckBy.has(CLONE);
+    // (slice 2: what its posture allows: down, a light blow (the ground's)
+    // and the guard; rolling, crawling or rising, neither: Down.allows)
+    const cloneSt = downOf(CLONE).state;
+    if (decision.attack && !Down.allows(cloneSt, "swing")) decision.attack = null;
+    else if (decision.attack && decision.attack.kind === "heavy" && !Down.allows(cloneSt, "heavy")) decision.attack = { ...decision.attack, kind: "light" };
+    const bHeld = Input.cloneGuardHeld(input) && Down.allows(cloneSt, "guard"), mindGuard = !bHeld && geared.guard && !stuckBy.has(CLONE) && Down.allows(cloneSt, "guard");
     if (bHeld) wardAim = null;
     else if (mindGuard) wardAim = warded.aim;
     Guard.key(cloneGuard, bHeld || mindGuard, now); // (stuck: no guard of its mind's, slice 5)
@@ -6349,7 +6503,7 @@
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
     const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand, decision.takeFrom); // (into the empty hand it names: 3D-1; at the rack: 3E)
-    if (takeAsk && net && net.send(takeAsk)) {
+    if (takeAsk && downOf(CLONE).state < Down.LIMP && net && net.send(takeAsk)) {
       cloneTake = { id: decision.take, at: now };
       Rack.swapSent(swaps, CLONE, decision.takeItem ?? decision.take, now);
     }
@@ -6515,7 +6669,8 @@
       playerPose.crouch = Crouch.posed(playerLow, fp.swing, now); // (Motion.angles: the root lowered, the feet kept; the crouch's or the dash's, sunk into a finishing blow or risen into a stomp)
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
-      Motion.posture(rig, playerPose, playerGoal, dt, playerAngles);
+      layFrom(PLAYER, playerPose, playerAngles); // (slice 2: a limp ended: down, eased from the ragdoll)
+      Motion.posture(rig, playerPose, playerGoal, dt, playerAngles, Down.span(playerDown));
       const angles = Motion.angles(rig, playerPose, playerAngles);
       // (the held weapon's carried pose, by the arm of the hand that holds
       // it; a two-handed one's shaft in the left hand too, while it can
@@ -6597,7 +6752,7 @@
       // fully broken limb hangs from its break
       Motion.root(playerPose, angles, playerRoot);
       // (bodies, slice 1: limp, the ragdoll's pose in its place)
-      if (limpFrame(PLAYER, playerGoal, player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
+      if (limpFrame(PLAYER, Down.limp(playerDown), player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
@@ -6692,7 +6847,25 @@
         // its place: facing the player, edging away when they come close, at
         // its posture's pace; its root then feeds motion as the player's does
         // (the last blow fells it its way)
-        const posture = postureFor(cloneRec, cuttable.get(CLONE), cloneState.posture, flinch);
+        const cloneLegsPosture = postureFor(cloneRec, cuttable.get(CLONE), cloneState.posture, flinch);
+        // (the readout and bodies, slice 2: its state on the ground by the
+        // player's rule, Down; its mind asks as the player's keys do: up
+        // whenever it can (unless it is putting out a fire), a crawl when it
+        // cannot and wants to go somewhere; asked to roll (hazard's save, a
+        // fire on it), it lies down (crouch and a dash) and then rolls)
+        const cloneDown = downOf(CLONE);
+        {
+          const rollAsk = fighting && !fc.locked && !!(decision && decision.roll);
+          const goes = fighting && !!(decision && decision.goal) && Math.hypot(decision.goal[0] - cloneState.pos[0], decision.goal[1] - cloneState.pos[2]) > 0.3;
+          const y = cloneState.yaw, rollDue = rollAsk && !(Down.rolling(cloneDown) || cloneDown.state === Down.LIMP);
+          downFrame(CLONE, fc.locked ? Clone.CRUMPLED : cloneLegsPosture, {
+            move: (a) => !fc.locked && !rollAsk && (a.rise || goes),
+            crouch: rollDue && cloneDown.state < Down.LIMP,
+            dashDir: rollDue ? [Math.cos(y), -Math.sin(y)] : null,
+          }, cloneRec, cloneWind, cloneBones, now);
+        }
+        const posture = fc.locked ? Clone.CRUMPLED : cloneDown.state; // (its pace's: Clone.SPEEDS's, the crawl's)
+        const cloneDrawn = Down.motion(cloneDown); // (what it is drawn in)
         const clonePair = Weapons.pair(holds, CLONE) && !wears(CLONE); // (two items, 3D-1)
         // (fighting: walking to its mind's goal, facing where it says, at
         // clone.walk_mm_s standing; passive: today's knobs, evading)
@@ -6729,7 +6902,7 @@
         // unless it flees or you are below and it is losing; with a bow the
         // high ground, against yours from cover to cover: cloneGoal)
         const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : cloneKnobs, undefined, dashOrder);
+        const moved = Clone.step(cloneState, dt, fighting && sensed ? sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: fc.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
         setWaterHow(CLONE, cloneWind, fc.locked, clonePose.down, now);
         placeClone(cloneFrom, dt, routed && routed.jump);
         // (the arena, slice 2: its landing by the player's rule: landed)
@@ -6773,7 +6946,8 @@
           clonePose.crouch = Crouch.posed(Crouch.lower(cloneCrouch.drop, cloneDashDrop), fc.swing, now); // (Motion.angles, as the player's: its crouch or its dash's duck, sunk into a finishing blow or risen into a stomp)
           Motion.step(rig, clonePose, dt);
           // its posture, blending (the stumble) from the pose last drawn
-          Motion.posture(rig, clonePose, posture, dt, cloneAngles);
+          layFrom(CLONE, clonePose, cloneAngles); // (slice 2: a limp ended: down, eased from the ragdoll)
+          Motion.posture(rig, clonePose, cloneDrawn, dt, cloneAngles, Down.span(cloneDown));
           Motion.angles(rig, clonePose, cloneAngles);
           // the sword carried as the player carries it, the last blow's
           // flinch, the root kept off the floor
@@ -6828,7 +7002,7 @@
         // drawn (and struck, cut and bled from) where its posture puts it
         Motion.root(clonePose, cloneAngles, cloneRoot);
         // (bodies, slice 1: limp, the ragdoll's pose in its place)
-        limpFrame(CLONE, posture, cloneState.pos, clonePose, cloneAngles, cloneRoot, cuttable.get(CLONE), cloneBones, velOf(CLONE, cloneState.pos, dt), dt, now);
+        limpFrame(CLONE, fc.locked || Down.limp(cloneDown), cloneState.pos, clonePose, cloneAngles, cloneRoot, cuttable.get(CLONE), cloneBones, velOf(CLONE, cloneState.pos, dt), dt, now);
         // the stance keeps the tilt of the posture it is settling into (so
         // a reload during the fall comes back lying the way it fell)
         const cp = clonePose.posture;
@@ -6975,7 +7149,7 @@
       // clone's velocity no faster than it walks now (a jump, a stance or R,
       // is none: Bout.velocity)
       const cp = cloneState.posture || Clone.STANDING;
-      const top = fighting && cp === Clone.STANDING ? mindKnobs.walk : Clone.SPEEDS[cp] || 0;
+      const top = fighting && cp === Clone.STANDING ? mindKnobs.walk : Down.speeds(downKnobs)[cp] || 0;
       Bout.place(fp, fc, player.p, player.v, cloneState.pos, frameMs / 1000, top);
     }
     trackHeld(now); // (each fighter's held solids as posed this frame: their travel)
