@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 const T0: u64 = 1_000_000;
 /// The pistol's round at 10 m (the drag's few per mille gone).
 const AT_10: i64 = 352_000;
+/// The pistol's muzzle speed: a round fired from a body's length off.
+const POINT_BLANK: i64 = 360_000;
 const FORE: [f64; 3] = [0.0, 0.0, 1.0];
 
 fn arena() -> Db<Arena> {
@@ -209,6 +211,8 @@ fn round_probe() {
     summary("pistol, bare thigh", &hit(thigh(), FORE, AT_10));
     for (name, suit) in [("cloth", CLOTH), ("mail", MAIL), ("light plate", LIGHT_PLATE), ("heavy plate", HEAVY_PLATE)] {
         summary(&format!("pistol, {name} chest"), &hit_on(CHEST, FORE, AT_10, &suited(suit)));
+        summary(&format!("pistol point blank, {name} chest"), &hit_on(CHEST, FORE, POINT_BLANK, &suited(suit)));
+        summary(&format!("pistol point blank, {name} head"), &hit_on(head(), FORE, POINT_BLANK, &suited(suit)));
     }
 }
 
@@ -220,18 +224,18 @@ fn crushed_by_depth(h: &Hit, entry: [f64; 3], axis: [f64; 3], mm: f64) -> (usize
     (near, h.crushed.len() - near)
 }
 
-/// Section 6.1 and 6.5, toned down for duels: a pistol round into the bare
-/// chest at 10 m bores into a lung and tears the tissue round its track;
-/// the body bleeds but is alive and awake; the round goes out of the back
-/// and lies there.
+/// Section 6.1, realistic: a hollow point into the bare chest at 10 m
+/// bores into a lung and tears a wide wound round its track and a wider
+/// one at the exit; the body bleeds badly but is not dropped at once (a
+/// chest shot is not a switch); the round goes out of the back and lies.
 #[test]
 fn a_pistol_round_into_the_bare_chest_tears_a_lung_and_goes_through() {
     let h = hit(CHEST, FORE, AT_10);
     summary("pistol, bare chest", &h);
     assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "into a lung");
-    assert!(h.crushed.len() >= 8, "a torn track: {}", h.crushed.len());
+    assert!(h.crushed.len() >= 40, "a torn track: {}", h.crushed.len());
     assert!(h.crushed.iter().any(|(_, t)| organ(*t)), "the cavity reaches an organ");
-    assert!(!h.dead && h.conscious, "toned down: still fighting");
+    assert!(!h.dead, "not dropped dead at once");
     assert!(h.wounds >= 1, "a wound");
     assert!(matches!(h.round, Place::Stuck { .. }), "through, lying: {:?}", h.round);
 }
@@ -258,32 +262,33 @@ fn a_slow_round_is_spent_inside_and_stays() {
     assert!(slow.removed.len() < fast.removed.len(), "{} bored against {}", slow.removed.len(), fast.removed.len());
 }
 
-/// Section 6.5: a pistol round into the bare head kills (the brain's rules
-/// are not toned down).
+/// Section 6.5, realistic (the owner: "headshots aren't as destructive as
+/// they should be"): a pistol round into the bare head kills, and the
+/// skull holds its cavity in, so the head is torn apart round the track:
+/// hundreds of voxels, not a channel.
 #[test]
-fn a_pistol_round_into_the_head_kills() {
+fn a_pistol_round_into_the_head_kills_and_tears_it_apart() {
     let h = hit(head(), FORE, AT_10);
     summary("pistol, bare head", &h);
     assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Brain), "into the brain");
     assert!(h.dead, "dead");
+    assert!(h.removed.len() + h.crushed.len() >= 200, "torn apart: {} removed, {} crushed", h.removed.len(), h.crushed.len());
 }
 
-/// Section 6.5: cloth, mail and light plate let a pistol round through
-/// into a lung; heavy plate stops it, and the body behind is bruised and
-/// nothing more.
+/// Realistic guns (the owner, 2026-12-07: "bullets at point blank range
+/// aren't penetrating plate armor, which it absolutely should be"): every
+/// suit, heavy plate too, lets a pistol round through into a lung, point
+/// blank and at 10 m.
 #[test]
-fn a_pistol_round_passes_mail_and_light_plate_and_heavy_plate_stops_it() {
+fn a_pistol_round_goes_through_every_suit_heavy_plate_too() {
     use crate::armour::{CLOTH, HEAVY_PLATE, LIGHT_PLATE, MAIL};
-    for (name, suit) in [("cloth", CLOTH), ("mail", MAIL), ("light plate", LIGHT_PLATE)] {
-        let h = hit_on(CHEST, FORE, AT_10, &suited(suit));
-        summary(&format!("pistol, {name}"), &h);
-        assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "{name}: into a lung");
+    for (name, suit) in [("cloth", CLOTH), ("mail", MAIL), ("light plate", LIGHT_PLATE), ("heavy plate", HEAVY_PLATE)] {
+        for (at, speed) in [("point blank", POINT_BLANK), ("10 m", AT_10)] {
+            let h = hit_on(CHEST, FORE, speed, &suited(suit));
+            summary(&format!("pistol {at}, {name}"), &h);
+            assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "{name} {at}: into a lung");
+        }
     }
-    let h = hit_on(CHEST, FORE, AT_10, &suited(HEAVY_PLATE));
-    summary("pistol, heavy plate", &h);
-    assert!(h.removed.is_empty() && h.crushed.is_empty(), "heavy plate stops it");
-    assert!(!h.bruised.is_empty(), "a bruise behind the plate");
-    assert!(!h.dead && h.conscious);
 }
 
 /// Section 6.6: the pistol fires its loaded rounds one at a time at its
