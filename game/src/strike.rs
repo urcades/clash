@@ -2988,6 +2988,7 @@ fn apply_as(
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
+        let mut torn: HashMap<ItemId, usize> = HashMap::new();
         if let Some(w) = &worn {
             for &(g, j, hit) in &outcome.armour {
                 let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
@@ -3005,6 +3006,9 @@ fn apply_as(
                     ArmourHit::Removed => {
                         tx.item_voxels.remove(&key)?;
                     }
+                }
+                if !matches!(hit, ArmourHit::Marked(_)) && v.state != crate::items::PUSHED {
+                    *torn.entry(cell.item).or_insert(0) += 1;
                 }
             }
             if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
@@ -3119,6 +3123,10 @@ fn apply_as(
             }
             struck.push((*body, placed, bones, origin, cut, keeps_signal, cells));
         }
+        // (creatures, slice 4, design 8.4) a bolted plate (the works
+        // plate) the blow took off or pushed in more than `auto.knock_pm`
+        // of tears away: it lies loose at its wearer's feet
+        knock_off(tx, &torn, now_ms)?;
         let mut pieces = Vec::new();
         // per struck body, how many voxels of each part it keeps
         let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
@@ -3350,6 +3358,32 @@ fn apply_as(
                 .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
                 .collect();
             breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            // (creatures, slice 4, design 8.5) a blunt blow that crushed a
+            // machine's frame at a joint jams the segment the joint turns
+            // (one not already broken through)
+            if !crate::schema::is_loose(*body) && crate::creature::row_in(tx, *body)?.jams {
+                let crushed: Vec<(PartIx, [i16; 3])> = outcome
+                    .effects
+                    .iter()
+                    .zip(&outcome.contacts)
+                    .filter(|((k, e), c)| {
+                        k.body == *body
+                            && **c == Contact::Blunt
+                            && matches!(e, Effect::Crushed | Effect::Dented(_))
+                            && rows.get(k).is_some_and(|r| r.tissue == Tissue::Bone)
+                    })
+                    .map(|((k, _), _)| (k.part, [k.x, k.y, k.z]))
+                    .collect();
+                if !crushed.is_empty() {
+                    let jam_mm = crate::tuning::value_in(&tx.read(), "auto.jam_mm")? / 1000;
+                    for (part, segment) in breaks::jams(&crushed, jam_mm) {
+                        let key = (*body, part, segment);
+                        if tx.breaks.get(&key)?.is_none_or(|b| b.level < breaks::FULLY) {
+                            tx.breaks.upsert(key, crate::schema::Break { level: breaks::JAMMED, y: 0 })?;
+                        }
+                    }
+                }
+            }
             if !crate::schema::is_loose(*body) {
                 let soft = weapon.zones.iter().all(|z| z.soft);
                 let blunt = Blunt {
@@ -4897,7 +4931,8 @@ fn place_armour(
                     world_mm,
                 });
                 let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
-                let plate = crate::items::MATERIALS.get(usize::from(v.material)) == Some(&"steel");
+                // (creatures, slice 4: the works plate's iron is plate too)
+                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron"));
                 mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate });
                 any = true;
             }
@@ -5747,6 +5782,37 @@ impl Blunt<'_> {
 
 /// The blade tip's velocity over path interval `interval` (samples `k` and
 /// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
+/// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
+/// → how many of its voxels this blow took off or pushed in) that lost
+/// more than `auto.knock_pm` of the voxels it had (as committed, before
+/// the blow) is torn off: it lies loose at its wearer's feet (its
+/// piece kept in `shed`, the wearer's suit row without it). The same rule
+/// on any wearer: it is the plate's, bolted to a frame.
+fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, now_ms: u64) -> fold3::Result<()> {
+    if torn.is_empty() {
+        return Ok(());
+    }
+    let knock = (crate::tuning::value_in(&tx.read(), "auto.knock_pm")? / 1000).clamp(0, 1000) as usize;
+    let works = crate::armour::SUITS[crate::armour::WORKS as usize];
+    let mut items: Vec<(&ItemId, &usize)> = torn.iter().collect();
+    items.sort();
+    for (&item, &n) in items {
+        let Some(row) = tx.items.get(&item)? else { continue };
+        let Place::Armour { body, piece } = row.at else { continue };
+        if row.weapon != works {
+            continue;
+        }
+        let had = tx.read().item_voxels.range((item, 0)..=(item, u16::MAX)).count();
+        if had == 0 || n * 1000 <= knock * had {
+            continue;
+        }
+        crate::bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;
+        tx.shed.upsert(item, piece)?;
+        crate::strap::set_piece(tx, body, piece, crate::armour::NONE)?;
+    }
+    Ok(())
+}
+
 fn blade_velocity(path: &[Sample], span_ms: i32, interval: usize) -> V3 {
     if path.len() < 2 {
         return [0.0; 3];
@@ -6656,6 +6722,47 @@ mod tests {
         bodies::ensure_spawned_without_shield(&db).unwrap();
         assert_eq!(signal_rows(&db, PLAYER), vec![true; 16]);
         assert_eq!(signal_rows(&db, CLONE), vec![true; 16]);
+    }
+
+    /// Creatures, slice 4 (design 8.4): a works plate torn through past
+    /// `auto.knock_pm` of its voxels by one blow comes off and lies at its
+    /// wearer's feet; one torn less stays on; other plate never comes off.
+    #[test]
+    fn a_works_plate_torn_enough_is_knocked_off() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        crate::armour::choose(&db, PLAYER, crate::armour::HEAVY_PLATE).unwrap();
+        let piece_of = |body: BodyId, piece: u8| {
+            db.read(|r| {
+                for row in r.items.iter() {
+                    let (item, i) = row?;
+                    if i.at == (Place::Armour { body, piece }) {
+                        return Ok::<_, fold3::Error>(Some(item));
+                    }
+                }
+                Ok(None)
+            })
+            .unwrap()
+        };
+        let size = |item: ItemId| db.read(|r| Ok::<_, fold3::Error>(r.item_voxels.range((item, 0)..=(item, u16::MAX)).count())).unwrap();
+        let cuirass = piece_of(CLONE, crate::armour::CUIRASS).unwrap();
+        let helmet = piece_of(CLONE, crate::armour::HELMET).unwrap();
+        let mine = piece_of(PLAYER, crate::armour::CUIRASS).unwrap();
+        let (c, h, m) = (size(cuirass), size(helmet), size(mine));
+        let torn: HashMap<ItemId, usize> = [(cuirass, c / 4 + 1), (helmet, h / 4), (mine, m)].into_iter().collect();
+        db.write(|tx| knock_off(tx, &torn, 1000)).unwrap();
+        assert_eq!(piece_of(CLONE, crate::armour::CUIRASS), None, "torn past a quarter: off");
+        assert_eq!(piece_of(CLONE, crate::armour::HELMET), Some(helmet), "a quarter: on");
+        assert_eq!(piece_of(PLAYER, crate::armour::CUIRASS), Some(mine), "a man's plate is strapped, not bolted");
+        let lies = db.read(|r| Ok::<_, fold3::Error>((r.items.get(&cuirass)?.unwrap().at, r.shed.get(&cuirass)?))).unwrap();
+        assert!(matches!(lies.0, Place::Floor(_)), "{:?}", lies.0);
+        assert_eq!(lies.1, Some(crate::armour::CUIRASS));
+        let s = db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap();
+        assert_eq!(s.pieces[crate::armour::CUIRASS as usize], crate::armour::NONE);
+        assert_eq!(s.pieces[crate::armour::HELMET as usize], crate::armour::WORKS);
+        bodies::each_item_in_one_place(&db);
     }
 }
 

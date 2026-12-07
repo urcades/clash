@@ -373,7 +373,13 @@ pub fn spawn_suited(
         // items)
         // (creatures, slice 3: none for a kind that wears no suit made for
         // a man, the skeleton)
-        let suit = if crate::creature::suited(build.kind) { *suit } else { [crate::armour::NONE; crate::armour::PIECES] };
+        // (slice 4: a kind with its own, the automaton's works plate, in
+        // that, whole)
+        let suit = match crate::creature::row(build.kind).suit {
+            Some(own) => crate::armour::whole(own),
+            None if crate::creature::suited(build.kind) => *suit,
+            None => [crate::armour::NONE; crate::armour::PIECES],
+        };
         crate::armour::set_suit_built(tx, CLONE, suit, &build)?;
         tx.stance.upsert(
             CLONE,

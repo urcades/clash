@@ -40,18 +40,19 @@ pub const ORC: u8 = 1;
 pub const UNDEAD: u8 = 2;
 /// Slice 3.
 pub const SKELETON: u8 = 3;
-/// Reserved for slice 4: no row yet ([`row`] reads it as human).
+/// Slice 4.
 pub const AUTOMATON: u8 = 4;
 
 /// What `spawn.pin` asks for: 0 the mix; 1 a man; 2 a woman; 3 an orc;
-/// 4 (slice 2) an undead; 5 (slice 3) a skeleton (slice 4 adds 6 an
-/// automaton).
+/// 4 (slice 2) an undead; 5 (slice 3) a skeleton; 6 (slice 4) an
+/// automaton.
 pub const PIN_MIX: i64 = 0;
 pub const PIN_MAN: i64 = 1;
 pub const PIN_WOMAN: i64 = 2;
 pub const PIN_ORC: i64 = 3;
 pub const PIN_UNDEAD: i64 = 4;
 pub const PIN_SKELETON: i64 = 5;
+pub const PIN_AUTOMATON: i64 = 6;
 
 /// One kind's row (design 3.3).
 #[derive(Debug)]
@@ -131,6 +132,39 @@ pub struct KindRow {
     /// fat, 0); none: as rolled.
     pub muscle: Option<i32>,
     pub fat: Option<i32>,
+    /// Slice 4: the frame and speed figures it is held to at spawn (the
+    /// automaton's, design 8.2); none: as rolled.
+    pub frame: Option<i32>,
+    pub held_speed: Option<i32>,
+    /// Slice 4 (design 8.3): the knob (ml, in thousandths) its pool is
+    /// filled to at spawn whatever its weight (the automaton's oil); none:
+    /// `bleed.ml_per_kg` of its weight.
+    pub pool: Option<&'static str>,
+    /// Whether its pool comes back once nothing drains (a living body's
+    /// blood; not a machine's oil).
+    pub refills: bool,
+    /// Whether fire chars it (skin, fat and muscle: `fire::char_part`);
+    /// the automaton's works do not char: its oil burns instead.
+    pub chars: bool,
+    /// Slice 4 (design 8.3, 8.6): its fluid is oil: what it leaks lies on
+    /// the place it stands on (`fire.rs`'s oil on a top), an open wound
+    /// keeps it oiled (it catches from any flame), and aflame it burns its
+    /// own oil (`auto.burn_ul`).
+    pub oily: bool,
+    /// The knob (per mille of full) below which it slows as its fluid runs
+    /// low (design 8.3: its push and pace fall in step with what is left);
+    /// none: it does not.
+    pub slows: Option<&'static str>,
+    /// The suit it is always dressed in, made from its own fills (design
+    /// 8.4: the automaton's works plate, `armour::WORKS`); none: a suit as
+    /// its kind wears one ([`suited`]).
+    pub suit: Option<u8>,
+    /// Whether its plates are bolted on (design 8.4): it cannot take them
+    /// off or take from a stand; they are knocked off or pried.
+    pub bolted: bool,
+    /// Whether a blunt blow that crushes its frame at a joint jams the
+    /// segment that joint turns (design 8.5, `breaks::JAMMED`).
+    pub jams: bool,
 }
 
 const fn material(shear_y: i32, shear_f: i32, impact_y: i32, impact_f: i32, absorb_pm: i32) -> Material {
@@ -145,6 +179,13 @@ pub const ORC_HIDE: Material = material(32, 64, 22, 75, 100);
 /// 70, 250.
 pub const ORC_MUSCLE: Material = material(40, 68, 34, 78, 250);
 
+/// The automaton's frame (design 8.2: iron tubes), its works (gears,
+/// springs, cable; its linkage, pump, tank, lines and lenses too) and its
+/// core.
+pub const AUTO_FRAME: Material = material(300, 450, 200, 380, 60);
+pub const AUTO_WORKS: Material = material(90, 140, 70, 120, 150);
+pub const AUTO_CORE: Material = material(80, 120, 60, 110, 100);
+
 /// A living body's flags (the human's and the orc's): it faints and dies
 /// of blood loss, clots and takes bandages, feels, breathes, dies without
 /// its brain or its heart and of being cut in two.
@@ -152,7 +193,7 @@ const LIVING: (bool, bool, bool, bool, bool, &[Tissue], bool) =
     (true, true, true, true, true, &[Tissue::Brain, Tissue::Heart], true);
 
 /// The kinds' rows, by kind number.
-pub const ROWS: [KindRow; 4] = [
+pub const ROWS: [KindRow; 5] = [
     KindRow {
         kind: HUMAN,
         name: "man",
@@ -177,6 +218,16 @@ pub const ROWS: [KindRow; 4] = [
         holds_by: None,
         muscle: None,
         fat: None,
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
     },
     KindRow {
         kind: ORC,
@@ -205,6 +256,16 @@ pub const ROWS: [KindRow; 4] = [
         holds_by: None,
         muscle: None,
         fat: None,
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
     },
     // (design 6; owner: "it ends only when the brain is destroyed or the
     // head comes off") a dead man's body, his sculpt and matter: it bleeds
@@ -235,6 +296,16 @@ pub const ROWS: [KindRow; 4] = [
         holds_by: None,
         muscle: None,
         fat: None,
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
     },
     // (design 7; owner: "ended by destroying a chest core") bone alone,
     // its own fill (`voxels::skeleton`): the core in its chest is its only
@@ -267,6 +338,83 @@ pub const ROWS: [KindRow; 4] = [
         holds_by: Some("skeleton.bridge_min"),
         muscle: Some(1000),
         fat: Some(0),
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
+    },
+    // (design 8; owner: "a machine all through, and it can be taken
+    // apart") the human fill without skin or fat, its slots renamed: a
+    // frame (Bone) of iron tubes, works (Muscle) of gears and springs, its
+    // linkage (Nerve) carrying the core's drive, the core (Brain, in its
+    // head), the pump (Heart), the oil tank (Lung), oil lines (Artery), a
+    // gear train (Gut), lenses (eyes). Oil for blood (`auto.oil_ml`
+    // whatever its weight): it does not faint, but dry it seizes; it
+    // slows below `auto.slow_pm`; no clotting, pain or breath; its core
+    // its only vital; not ended cut in two (its oil pours out); its works
+    // plate bolted on (suit 5); blunt blows jam its joints
+    KindRow {
+        kind: AUTOMATON,
+        name: "automaton",
+        fill: AUTOMATON,
+        forms: false,
+        builds: &[],
+        grit: ("pain.grit_min_pm", "pain.grit_top_pm"),
+        materials: &[
+            (Tissue::Bone, AUTO_FRAME),
+            (Tissue::Muscle, AUTO_WORKS),
+            (Tissue::Artery, AUTO_WORKS),
+            (Tissue::Nerve, AUTO_WORKS),
+            (Tissue::Heart, AUTO_WORKS),
+            (Tissue::Lung, AUTO_WORKS),
+            (Tissue::Gut, AUTO_WORKS),
+            (Tissue::EyeLeft, AUTO_WORKS),
+            (Tissue::EyeRight, AUTO_WORKS),
+            (Tissue::Brain, AUTO_CORE),
+        ],
+        densities: &[
+            (Tissue::Bone, 4000),
+            (Tissue::Muscle, 2500),
+            (Tissue::Artery, 2500),
+            (Tissue::Nerve, 2500),
+            (Tissue::Heart, 2500),
+            (Tissue::Lung, 2500),
+            (Tissue::Gut, 2500),
+            (Tissue::Brain, 2500),
+            (Tissue::EyeLeft, 2500),
+            (Tissue::EyeRight, 2500),
+        ],
+        faints: false,
+        dries: true,
+        clots: false,
+        feels: false,
+        breathes: false,
+        vitals: &[Tissue::Brain],
+        halved_ends: false,
+        ooze: None,
+        speed: None,
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: Some(2000),
+        fat: Some(0),
+        frame: Some(1100),
+        held_speed: Some(900),
+        pool: Some("auto.oil_ml"),
+        refills: false,
+        chars: false,
+        oily: true,
+        slows: Some("auto.slow_pm"),
+        suit: Some(crate::armour::WORKS),
+        bolted: true,
+        jams: true,
     },
 ];
 
@@ -301,6 +449,31 @@ pub fn oozed(r: &ArenaRead<'_>, row: &KindRow, ul: u64) -> fold3::Result<u64> {
             ul.saturating_mul(pm) / 1000
         }
     })
+}
+
+/// (Slice 4, design 8.3) How much of its pace and push body `body` keeps
+/// as its fluid runs low, per mille: 1000 for a kind that does not slow
+/// ([`KindRow::slows`]) or above its line; below it, in step with what is
+/// left (the line's share of full is 1000, none left is 0).
+pub fn slowed_pm(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
+    let Some(key) = row_of(r, body)?.slows else {
+        return Ok(1000);
+    };
+    let Some(b) = r.blood.get(&body)? else {
+        return Ok(1000);
+    };
+    let line = (crate::tuning::value_in(r, key)? / 1000).clamp(0, 1000);
+    Ok(slowed_at(crate::blood::left_pm(&b), line))
+}
+
+/// What a body with `left` (per mille of full) keeps of its pace and push
+/// under a slowing line of `line` (pure).
+pub fn slowed_at(left: i64, line: i64) -> i64 {
+    if line <= 0 || left >= line {
+        1000
+    } else {
+        (left.max(0) * 1000 / line).clamp(0, 1000)
+    }
 }
 
 /// What a body of kind `kind` owes of its Brain and its Heart to stay
@@ -387,9 +560,12 @@ pub fn suited(kind: u8) -> bool {
 }
 
 /// Dress `body` made of `build` in its suit (`armour::dress`), or (a kind
-/// that wears none, [`suited`]) in nothing.
+/// that wears none, [`suited`]) in nothing; (slice 4) a kind with a suit
+/// of its own (the automaton's works plate) in that, whole.
 pub fn dress(tx: &mut ArenaWrite<'_>, body: BodyId, build: &Build) -> fold3::Result<()> {
-    if suited(build.kind) {
+    if let Some(suit) = row(build.kind).suit {
+        crate::armour::set_suit_built(tx, body, crate::armour::whole(suit), build)
+    } else if suited(build.kind) {
         crate::armour::dress(tx, body, build)
     } else {
         crate::armour::set_suit_built(tx, body, [crate::armour::NONE; crate::armour::PIECES], build)
@@ -442,6 +618,7 @@ pub fn kind_of(seed: u64, pin: i64, weights: &[(u8, i64)]) -> u8 {
         PIN_ORC => ORC,
         PIN_UNDEAD => UNDEAD,
         PIN_SKELETON => SKELETON,
+        PIN_AUTOMATON => AUTOMATON,
         _ => {
             let total: i64 = weights.iter().map(|(_, w)| (*w).max(0)).sum();
             if total <= 0 {
@@ -515,10 +692,17 @@ pub fn drawn(r: &ArenaRead<'_>, seed: u64, build: &Build) -> fold3::Result<Build
 }
 
 /// `build` with the figures its kind holds (slice 3: the skeleton's muscle
-/// and fat, [`KindRow::muscle`], [`KindRow::fat`]).
+/// and fat, [`KindRow::muscle`], [`KindRow::fat`]; slice 4: the
+/// automaton's frame and speed too).
 pub fn held(build: Build) -> Build {
     let r = row(build.kind);
-    Build { muscle: r.muscle.unwrap_or(build.muscle), fat: r.fat.unwrap_or(build.fat), ..build }
+    Build {
+        muscle: r.muscle.unwrap_or(build.muscle),
+        fat: r.fat.unwrap_or(build.fat),
+        frame: r.frame.unwrap_or(build.frame),
+        speed: r.held_speed.unwrap_or(build.speed),
+        ..build
+    }
 }
 
 #[cfg(test)]
@@ -642,7 +826,7 @@ mod tests {
         assert!(h.faints && h.dries && h.clots && h.feels && h.breathes && h.halved_ends && h.ooze.is_none());
         assert_eq!(vitals_of(HUMAN, 100, 40), [(Tissue::Brain, -95_000), (Tissue::Heart, -20_000)]);
         assert_eq!(vitals_of(UNDEAD, 100, 40), [(Tissue::Brain, -95_000), (Tissue::Heart, 0)]);
-        assert!(settable(UNDEAD) && settable(ORC) && settable(SKELETON) && !settable(AUTOMATON));
+        assert!(settable(UNDEAD) && settable(ORC) && settable(SKELETON) && settable(AUTOMATON) && !settable(9));
     }
 
     /// Slice 3: the pin 5000 gives a skeleton, always male, its frame,
@@ -720,6 +904,88 @@ mod tests {
         .unwrap();
     }
 
+    /// Slice 4: the pin 6000 gives an automaton, always male, its frame
+    /// 1100, muscle 2000, fat 0 and speed 900 whatever was rolled; its row:
+    /// oil (a pool of `auto.oil_ml` whatever its weight, no refill), no
+    /// faint but it seizes dry, no clotting, pain or breath, its core its
+    /// only vital, not ended cut in two, its own fill, the works plate
+    /// bolted on, jams. Set on a standing man it is made anew: 4 litres of
+    /// oil, the works plate worn whole, its strip and the stand refused.
+    #[test]
+    fn the_pin_draws_an_automaton_of_iron_and_oil() {
+        assert!((0..500u64).all(|s| kind_of(s, PIN_AUTOMATON, &[(HUMAN, 1), (ORC, 1)]) == AUTOMATON));
+        let db = crate::schema::memory();
+        crate::tuning::set(&db, "spawn.pin", 6000).unwrap();
+        crate::tuning::set(&db, "spawn.female_pm", 1_000_000).unwrap();
+        db.read(|r| {
+            for seed in 0..60u64 {
+                let a = drawn(r, seed, &crate::build::roll(seed))?;
+                assert_eq!((a.kind, a.form), (AUTOMATON, crate::sculpt::MALE));
+                assert_eq!((a.frame, a.muscle, a.fat, a.speed), (1100, 2000, 0, 900));
+            }
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        let k = row(AUTOMATON);
+        assert!(k.fluid && k.dries && !k.faints && !k.clots && !k.feels && !k.breathes && !k.halved_ends && k.head_ends);
+        assert!(k.oily && !k.refills && !k.chars && k.bolted && k.jams);
+        assert_eq!((k.signal, k.fill, k.vitals, k.suit), (Tissue::Nerve, AUTOMATON, &[Tissue::Brain][..], Some(crate::armour::WORKS)));
+        for key in [k.pool, k.slows] {
+            assert!(crate::tuning::KNOBS.iter().any(|x| Some(x.key) == key), "{key:?}");
+        }
+        for r in &ROWS[..4] {
+            assert!(r.refills && r.chars && !r.oily && !r.bolted && !r.jams && r.suit.is_none() && r.pool.is_none(), "{}", r.name);
+        }
+        assert_eq!(slowed_at(1000, 500), 1000);
+        assert_eq!(slowed_at(500, 500), 1000);
+        assert_eq!(slowed_at(250, 500), 500);
+        assert_eq!(slowed_at(0, 500), 0);
+        assert_eq!(slowed_at(100, 0), 1000);
+
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let clone = crate::bodies::CLONE;
+        set_kind(&db, clone, AUTOMATON).unwrap();
+        let worn = db
+            .read(|r| {
+                assert_eq!(of(r, clone)?, AUTOMATON);
+                let b = r.blood.get(&clone)?.unwrap();
+                assert_eq!((b.full_ul, b.left_ul), (4_000_000, 4_000_000));
+                assert_eq!(r.vitals.get(&(clone, Tissue::Heart))?, Some(0));
+                assert!(r.vitals.get(&(clone, Tissue::Brain))? < Some(0));
+                assert!(crate::bandage::belt_of(r, clone)?.is_empty());
+                assert_eq!(r.suits.get(&clone)?.map(|s| s.pieces), Some(crate::armour::whole(crate::armour::WORKS)));
+                let mut worn = 0;
+                for row in r.items.iter() {
+                    let (_, i) = row?;
+                    if matches!(i.at, crate::schema::Place::Armour { body, .. } if body == clone) {
+                        assert_eq!(i.weapon, "works-plate");
+                        worn += 1;
+                    }
+                    if let crate::schema::Place::Stand { suit, .. } = i.at {
+                        assert_ne!(suit, crate::armour::WORKS, "none left hanging");
+                    }
+                }
+                let w = crate::build::body_weight_g(r, clone)?;
+                eprintln!("automaton: {w} g bare, {worn} plates");
+                Ok::<_, fold3::Error>(worn)
+            })
+            .unwrap();
+        assert!(worn >= 14, "{worn}");
+        let e = crate::strap::start(&db, clone, crate::strap::STRIP, u32::from(crate::armour::CUIRASS), 0).unwrap_err();
+        assert!(e.contains("bolted"), "{e}");
+        let e = crate::armour::don(&db, clone, crate::armour::LIGHT_PLATE, crate::armour::HELMET).unwrap_err();
+        assert!(e.contains("bolted"), "{e}");
+        // (dry, it seizes: a `Bled` death)
+        crate::blood::set_left(&db, clone, 0, 1000).unwrap();
+        db.read(|r| {
+            assert_eq!(r.deaths.get(&clone)?.map(|d| d.cause), Some(crate::schema::Cause::Bled));
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+    }
+
     /// The rows: the human's is today's (no matter or weight of its own,
     /// the pain knobs' grit); every row's fill is a kind with a row; the
     /// orc's hide and muscle are tougher than a man's, its muscle denser.
@@ -728,7 +994,7 @@ mod tests {
         let h = row(HUMAN);
         assert!(h.materials.is_empty() && h.densities.is_empty() && h.builds.is_empty());
         assert_eq!(h.grit, ("pain.grit_min_pm", "pain.grit_top_pm"));
-        assert_eq!(row(AUTOMATON).kind, HUMAN, "no row yet: as a human");
+        assert_eq!(row(9).kind, HUMAN, "no row: as a human");
         for r in &ROWS {
             assert_eq!(row(r.fill).kind, r.fill);
             for n in r.builds {

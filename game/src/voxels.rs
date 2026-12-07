@@ -151,6 +151,9 @@ pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
     } else if key[0] == i32::from(crate::creature::SKELETON) {
         // (creatures, slice 3: the skeleton's own step)
         Arc::new(skeleton(&build.shape()))
+    } else if key[0] == i32::from(crate::creature::AUTOMATON) {
+        // (creatures, slice 4: the automaton's own step)
+        Arc::new(automaton(&build.shape()))
     } else {
         Arc::new(generate(&build.shape()))
     };
@@ -494,6 +497,48 @@ fn skeleton(shape: &sculpt::Shape) -> [Fill; 16] {
     }
     for f in &mut fills {
         f.sort();
+    }
+    fills
+}
+
+/// (creatures, slice 4) The automaton's fill (design 8.2, 3.4): the human
+/// body of `shape` passed through the automaton's step. Its skin and fat
+/// go; the gut's organs are relabelled back to Gut (its gear train has no
+/// organs); the fat laid behind each eye (where its orbit was) becomes
+/// works (Muscle), so each lens stays seated in the head. The slots keep
+/// their places: the frame is the bone, the works the muscle, the linkage
+/// the nerve, the core the brain (in its head), the pump the heart, the
+/// tank the lungs, the lines the arteries.
+fn automaton(shape: &sculpt::Shape) -> [Fill; 16] {
+    let mut fills = generate(shape);
+    let head = crate::anatomy::HEAD as usize;
+    let eyes: Vec<(i16, i16, i16)> = fills[head]
+        .iter()
+        .filter(|(_, t)| matches!(t, Tissue::EyeLeft | Tissue::EyeRight))
+        .map(|(c, _)| *c)
+        .collect();
+    let by_eye = |c: &(i16, i16, i16)| eyes.iter().any(|e| (e.0 - c.0).abs() + (e.1 - c.1).abs() + (e.2 - c.2).abs() <= 1);
+    for (ix, f) in fills.iter_mut().enumerate() {
+        // (a part that is only skin and fat, the fingers: all of it frame)
+        if f.iter().all(|(_, t)| matches!(t, Tissue::Skin | Tissue::Fat)) {
+            for (_, t) in f.iter_mut() {
+                *t = Tissue::Bone;
+            }
+            continue;
+        }
+        f.retain_mut(|(c, t)| match *t {
+            Tissue::Skin => false,
+            Tissue::Fat if ix == head && by_eye(c) => {
+                *t = Tissue::Muscle;
+                true
+            }
+            Tissue::Fat => false,
+            Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen => {
+                *t = Tissue::Gut;
+                true
+            }
+            _ => true,
+        });
     }
     fills
 }
@@ -2175,5 +2220,67 @@ mod skeletons {
         assert!(lo < d && d < hi, "{lo} {d} {hi}");
         assert_eq!(w(&build::DEFAULT), 76705);
         assert_eq!(fills_for(&build::DEFAULT).iter().map(Vec::len).sum::<usize>(), 8614);
+    }
+}
+
+/// Creatures, slice 4 (design 8.2): the automaton's fill.
+#[cfg(test)]
+mod automatons {
+    use super::*;
+    use crate::build::{self, Build};
+    use crate::creature::{held, AUTOMATON};
+
+    /// An automaton as a drawn one is held (its frame, muscle, fat and
+    /// speed are its kind's).
+    fn of(b: &Build) -> Build {
+        held(Build { kind: AUTOMATON, form: crate::sculpt::MALE, ..*b })
+    }
+
+    /// No skin, no fat, no organs of the gut (its gear train is Gut); a
+    /// man's slots else, the core in its head; every part holds frame and
+    /// works; each lens seated against something of its head; every
+    /// automaton is the same shape whatever was rolled; it is about twice
+    /// a man's weight with its plates (design guess 150 kg).
+    #[test]
+    fn an_automaton_is_a_frame_and_works_without_skin() {
+        let b = of(&build::DEFAULT);
+        assert_eq!(b.shape_key()[0], i32::from(AUTOMATON));
+        assert_eq!(of(&Build { frame: 800, muscle: 3000, fat: 1800, ..build::DEFAULT }).shape_key(), b.shape_key());
+        let fills = fills_for(&b);
+        for (ix, f) in fills.iter().enumerate() {
+            assert!(!f.is_empty(), "part {ix}");
+            for (c, t) in f {
+                assert!(
+                    !matches!(t, Tissue::Skin | Tissue::Fat | Tissue::Stomach | Tissue::Intestine | Tissue::Liver | Tissue::Spleen),
+                    "part {ix}: {t:?} at {c:?}"
+                );
+            }
+            assert!(f.iter().any(|(_, t)| *t == Tissue::Bone), "part {ix} has frame");
+        }
+        let head = &fills[crate::anatomy::HEAD as usize];
+        assert!(head.iter().any(|(_, t)| *t == Tissue::Brain), "the core in its head");
+        assert!(fills[crate::anatomy::TORSO as usize].iter().any(|(_, t)| *t == Tissue::Gut));
+        for eye in [Tissue::EyeLeft, Tissue::EyeRight] {
+            let cells: Vec<_> = head.iter().filter(|(_, t)| *t == eye).map(|(c, _)| *c).collect();
+            assert!(!cells.is_empty(), "{eye:?}");
+            for c in cells {
+                let touches = head.iter().any(|(d, t)| {
+                    !matches!(t, Tissue::EyeLeft | Tissue::EyeRight) && (d.0 - c.0).abs() + (d.1 - c.1).abs() + (d.2 - c.2).abs() == 1
+                });
+                assert!(touches, "{eye:?} at {c:?} is seated");
+            }
+        }
+        let n: usize = fills.iter().map(Vec::len).sum();
+        let bare = build::build_weight_g(&b);
+        let plates = crate::armour::build(&fills, &crate::armour::whole(crate::armour::WORKS));
+        let plate_voxels: usize = plates.iter().map(|(_, _, v)| v.len()).sum();
+        // (a plate voxel weighs `armour.plate_g`'s default, 4600 mg)
+        let with = bare + plate_voxels as i64 * 4600 / 1000;
+        eprintln!("automaton: {n} voxels, {bare} g bare, {plate_voxels} plate voxels, about {with} g plated; man {} g", build::build_weight_g(&build::DEFAULT));
+        assert!(bare > build::build_weight_g(&build::DEFAULT), "{bare}");
+        assert!((100_000..260_000).contains(&with), "{with}");
+        // (the man is untouched)
+        assert_eq!(fills_for(&build::DEFAULT).iter().map(Vec::len).sum::<usize>(), 8614);
+        assert_eq!(build::build_weight_g(&build::DEFAULT), 76705);
     }
 }

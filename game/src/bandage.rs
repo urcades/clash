@@ -684,6 +684,14 @@ mod tests {
         assert_eq!(parse("strip-stop 1"), Ok(ClientMsg::Strap(PLAYER, WRAP_STOP, crate::strap::STRIP, 0)));
         assert_eq!(parse("wear 1 1000004"), Ok(ClientMsg::Strap(PLAYER, WRAP_START, crate::strap::WEAR, 1_000_004)));
         assert_eq!(parse("wear-stop 2"), Ok(ClientMsg::Strap(CLONE, WRAP_STOP, crate::strap::WEAR, 0)));
+        // (creatures, slice 4: prying an automaton's plate)
+        let pry = crate::strap::PRY;
+        assert_eq!(parse("pry 1 2 2"), Ok(ClientMsg::Strap(PLAYER, WRAP_START, pry, crate::strap::pry_target(CLONE, 2))));
+        assert_eq!(parse("pry-done 1 2 15"), Ok(ClientMsg::Strap(PLAYER, WRAP_DONE, pry, crate::strap::pry_target(CLONE, 15))));
+        assert_eq!(parse("pry-stop 2"), Ok(ClientMsg::Strap(CLONE, WRAP_STOP, pry, 0)));
+        for bad in ["pry 1 2 16", "pry 1 2", "pry 1 x 2", "pry 3 2 2", "pry-stop"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(parse("belt 1 0"), Ok(ClientMsg::Belt(PLAYER, 0)));
         assert_eq!(parse("unbelt 2 4 1"), Ok(ClientMsg::Unbelt(CLONE, 4, 1)));
         for bad in ["strip 1 16", "strip 3 0", "strip 1", "wear 1 x", "belt 1 2", "unbelt 1 5 0", "unbelt 1 0", "wrap 1 x"] {

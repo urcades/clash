@@ -31,6 +31,20 @@ use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, Kind, Place, S
 /// What a `straps` row is doing.
 pub const STRIP: u8 = 0;
 pub const WEAR: u8 = 1;
+/// (Creatures, slice 4, design 8.4) prying a bolted plate off another
+/// body: the row's target is [`pry_target`] (the body and the piece).
+pub const PRY: u8 = 2;
+
+/// A pry's target in a `straps` row: body `body`'s piece `piece` (the
+/// body in the high bits, the piece in the low four).
+pub fn pry_target(body: BodyId, piece: u8) -> u32 {
+    (body << 4) | u32::from(piece & 0xF)
+}
+
+/// The body and piece of a pry's target ([`pry_target`]).
+pub fn pry_of(target: u32) -> (BodyId, u8) {
+    (target >> 4, (target & 0xF) as u8)
+}
 
 fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(crate::rack::Refused(why)))
@@ -70,6 +84,10 @@ pub fn strap_ms(r: &ArenaRead<'_>, hands: usize) -> fold3::Result<u64> {
 fn strippable(tx: &ArenaWrite<'_>, body: BodyId, piece: u8) -> fold3::Result<Vec<(ItemId, u8)>> {
     if usize::from(piece) >= PIECES {
         return refuse(format!("there is no piece {piece}"));
+    }
+    // (creatures, slice 4: an automaton's plates are bolted on)
+    if crate::creature::row_in(tx, body)?.bolted {
+        return refuse("Its plates are bolted on.".into());
     }
     let kind = armour::kind_of(piece);
     let worn: Vec<(ItemId, u8)> = armour::worn(tx, body)?.into_iter().filter(|(_, p)| kind.contains(p)).collect();
@@ -148,11 +166,56 @@ fn can(tx: &ArenaWrite<'_>, body: BodyId, what: u8, target: u32) -> fold3::Resul
             let piece = u8::try_from(target).unwrap_or(u8::MAX);
             strippable(tx, body, piece)?;
         }
+        PRY => {
+            let (on, piece) = pry_of(target);
+            pryable(tx, body, on, piece)?;
+        }
         _ => {
             wearable(tx, body, target)?;
         }
     }
     Ok(g)
+}
+
+/// (Creatures, slice 4) The plate item body `on` wears as piece `piece`
+/// that `body` can pry off: refused unless `on` is another standing body
+/// of a kind whose plates are bolted on (the automaton) and wears that
+/// piece. Its pair is not taken with it: a plate is pried one at a time.
+fn pryable(tx: &ArenaWrite<'_>, body: BodyId, on: BodyId, piece: u8) -> fold3::Result<ItemId> {
+    if on == body {
+        return refuse("a body cannot pry its own plates".into());
+    }
+    if usize::from(piece) >= PIECES {
+        return refuse(format!("there is no piece {piece}"));
+    }
+    if !tx.read().bodies.contains(&on)? || !crate::creature::row_in(tx, on)?.bolted {
+        return refuse(format!("body {on} has no plates bolted on"));
+    }
+    match armour::worn(tx, on)?.into_iter().find(|(_, p)| *p == piece) {
+        Some((item, _)) => Ok(item),
+        None => refuse(format!("body {on} wears no {}", PIECE_NAMES[piece as usize])),
+    }
+}
+
+/// How long prying takes `body` with `hands` working hands, ms:
+/// `auto.pry_ms`, half that with a blade or dagger in a hand to lever with
+/// (an edged or pointed zone on what it holds), as a strip's time with
+/// one hand.
+pub fn pry_ms(r: &ArenaRead<'_>, body: BodyId, hands: usize) -> fold3::Result<u64> {
+    let ms = crate::tuning::value_in(r, "auto.pry_ms")?.max(0) as u64 / 1000;
+    let one = crate::tuning::value_in(r, "bandage.one_hand_pm")?.max(0) as u64 / 1000;
+    let mut blade = false;
+    for hand in [crate::bodies::LEFT, crate::bodies::RIGHT] {
+        let Some(item) = r.holds.get(&(body, hand))? else { continue };
+        let Some(row) = r.items.get(&item)? else { continue };
+        if let Some(w) = r.weapons.get(&row.weapon)?
+            && w.zones.iter().any(|z| z.contact == crate::schema::Contact::Edged || z.pointed)
+        {
+            blade = true;
+        }
+    }
+    let ms = if blade { ms / 2 } else { ms };
+    Ok(if hands >= 2 { ms } else { ms * one / 1000 })
 }
 
 /// `body` starts taking piece `target` off ([`STRIP`]) or putting on the
@@ -173,7 +236,7 @@ pub fn stop(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
 
 /// `body`'s suit row as it wears now: the piece `piece` of suit `suit`
 /// (NONE: taken off).
-fn set_piece(tx: &mut ArenaWrite<'_>, body: BodyId, piece: u8, suit: u8) -> fold3::Result<()> {
+pub(crate) fn set_piece(tx: &mut ArenaWrite<'_>, body: BodyId, piece: u8, suit: u8) -> fold3::Result<()> {
     let mut pieces = tx.suits.get(&body)?.map_or([NONE; PIECES], |s| s.pieces);
     pieces[piece as usize] = suit;
     if pieces.iter().all(|&s| s == NONE) {
@@ -199,7 +262,8 @@ pub fn finish(db: &Db<Arena>, body: BodyId, what: u8, target: u32, now_ms: u64) 
             return refuse("that is not what was being strapped".into());
         }
         let g = can(tx, body, what, target)?;
-        let need = strap_ms(&tx.read(), g.iter().filter(|h| **h).count())?;
+        let n = g.iter().filter(|h| **h).count();
+        let need = if what == PRY { pry_ms(&tx.read(), body, n)? } else { strap_ms(&tx.read(), n)? };
         if now_ms.saturating_sub(s.since_ms) < need {
             return refuse(format!("it takes {need} ms"));
         }
@@ -211,6 +275,14 @@ pub fn finish(db: &Db<Arena>, body: BodyId, what: u8, target: u32, now_ms: u64) 
                 set_piece(tx, body, piece, NONE)?;
             }
             Ok(())
+        } else if what == PRY {
+            // (creatures, slice 4) the plate comes away and lies at the
+            // feet of the body it was bolted to
+            let (on, piece) = pry_of(target);
+            let item = pryable(tx, body, on, piece)?;
+            crate::bodies::put_on_floor(tx, item, on, now_ms, [0; 6])?;
+            tx.shed.upsert(item, piece)?;
+            set_piece(tx, on, piece, NONE)
         } else {
             let (item, piece) = wearable(tx, body, target)?;
             let suit = armour::suit_of(tx, item)?;
@@ -518,5 +590,58 @@ mod tests {
 
     fn belt_(db: &Db<Arena>, hand: u8, now: u64) -> Result<(), String> {
         belt(db, PLAYER, hand, now)
+    }
+
+    /// Creatures, slice 4 (design 8.4): an automaton's plates are bolted
+    /// on: it cannot take them off, nor can a body strip them as its own;
+    /// another body pries one off in `auto.pry_ms` (half that with a blade
+    /// in hand), one piece at a time, and it lies at the automaton's feet.
+    #[test]
+    fn a_bolted_plate_is_pried_off_by_another_body_in_its_time() {
+        let db = spawned();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        let all = worn(&db, CLONE);
+        assert_eq!(all.len(), PIECES);
+        assert!(start(&db, CLONE, STRIP, u32::from(CUIRASS), 0).unwrap_err().contains("bolted"));
+        let t = pry_target(CLONE, CUIRASS);
+        assert_eq!(pry_of(t), (CLONE, CUIRASS));
+        assert!(start(&db, CLONE, PRY, pry_target(CLONE, CUIRASS), 0).is_err(), "not its own");
+        assert!(start(&db, CLONE, PRY, pry_target(PLAYER, CUIRASS), 0).is_err(), "the player is not bolted");
+        // its time: with a blade in hand half `auto.pry_ms`, bare-handed all of it
+        let bladed = db.read(|r| pry_ms(r, PLAYER, 2)).unwrap();
+        assert_eq!(bladed, 1500, "the player holds its sword");
+        let held = db
+            .write(|tx| {
+                let mut held = Vec::new();
+                for hand in [crate::bodies::LEFT, crate::bodies::RIGHT] {
+                    if let Some(item) = tx.holds.get(&(PLAYER, hand))? {
+                        tx.holds.remove(&(PLAYER, hand))?;
+                        held.push((hand, item));
+                    }
+                }
+                Ok::<_, fold3::Error>(held)
+            })
+            .unwrap();
+        assert_eq!(db.read(|r| pry_ms(r, PLAYER, 2)).unwrap(), 3000, "bare-handed");
+        db.write(|tx| {
+            for (hand, item) in &held {
+                tx.holds.upsert((PLAYER, *hand), *item)?;
+            }
+            Ok::<_, fold3::Error>(())
+        })
+        .unwrap();
+        start(&db, PLAYER, PRY, t, 10_000).unwrap();
+        assert!(finish(&db, PLAYER, PRY, t, 11_000).unwrap_err().contains("takes"));
+        finish(&db, PLAYER, PRY, t, 11_500).unwrap();
+        let w = worn(&db, CLONE);
+        assert_eq!(w.len(), PIECES - 1);
+        assert!(!w.contains(&CUIRASS));
+        let l = loose(&db);
+        assert_eq!(l.len(), 1, "one piece, not its pair");
+        assert_eq!(l[0].2, CUIRASS);
+        assert_eq!(db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap().pieces[CUIRASS as usize], NONE);
+        // gone: nothing to pry there now
+        assert!(start(&db, PLAYER, PRY, t, 14_000).unwrap_err().contains("wears no"));
+        crate::bodies::each_item_in_one_place(&db);
     }
 }

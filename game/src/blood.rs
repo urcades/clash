@@ -272,7 +272,12 @@ pub fn undead(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
 pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId, weight_g: i64) -> fold3::Result<()> {
     let now_ms = 0;
     let k = Knobs::read(&tx.read())?;
-    let full = capacity_ul(weight_g, &k);
+    // (creatures, slice 4: a kind whose pool is a knob, the automaton's
+    // oil, has that whatever its weight)
+    let full = match crate::creature::row_in(tx, body)?.pool {
+        Some(key) => (crate::tuning::value_in(&tx.read(), key)?.max(1000) as u64).max(1),
+        None => capacity_ul(weight_g, &k),
+    };
     tx.blood.upsert(
         body,
         Blood {
@@ -387,9 +392,16 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
             tx.wounds.upsert((body, *seq), w.clone())?;
         }
     }
-    // (slice 2) once nothing drains, blood slowly returns
+    // (creatures, slice 4: a kind that burns its own oil while aflame, the
+    // automaton, loses that too, `auto.burn_ul` a second)
+    if kind.oily && r.burning.get(&body)?.is_some_and(|f| f.aflame != 0) {
+        let per_s = (crate::tuning::value_in(&r, "auto.burn_ul")? / 1000).max(0) as u64;
+        lost = lost.saturating_add(per_s.saturating_mul(dt) / 1000);
+    }
+    // (slice 2) once nothing drains, blood slowly returns (creatures,
+    // slice 4: not a machine's oil)
     let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
-    let back = if open == 0 && k.refill_ms > 0 {
+    let back = if kind.refills && open == 0 && k.refill_ms > 0 {
         u64::try_from(u128::from(b.full_ul) * u128::from(dt) / u128::from(k.refill_ms)).unwrap_or(u64::MAX)
     } else {
         0
@@ -402,9 +414,16 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if now != b {
         tx.blood.upsert(body, now)?;
     }
+    // (creatures, slice 4: an oily kind's leak lies on the place it stands
+    // on, `fire.rs`'s oil on a top, so it leaves a trail that burns)
+    let leaked = b.left_ul.saturating_sub(now.left_ul);
+    if kind.oily && leaked > 0 {
+        leak(tx, body, leaked, now_ms)?;
+    }
     // (creatures, slice 2: a kind that does not faint does not die of it
-    // either, today: the undead)
-    if !kind.faints {
+    // either: the undead; slice 4: one that does not faint but dries, the
+    // automaton, seizes at none left, a `Bled` death)
+    if !kind.faints && !(kind.dries && now.left_ul == 0) {
         return Ok(());
     }
     // (slice 3) the grace: while it surges a body does not faint or die
@@ -428,6 +447,21 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if level >= DEAD {
         let w = worst(wounds.values());
         tx.deaths.upsert(body, bled(w, now_ms))?;
+    }
+    Ok(())
+}
+
+/// (Creatures, slice 4) `ul` of oil leaked from `body` lies on the top it
+/// stands on (its stored stance; the player's is not stored, so its leak
+/// is lost), in whole millilitres (less than one a settle is lost):
+/// `fire::spill` over a hand's breadth.
+fn leak(tx: &mut ArenaWrite<'_>, body: BodyId, ul: u64, now_ms: u64) -> fold3::Result<()> {
+    let Some(at) = tx.read().stance.get(&body)? else {
+        return Ok(());
+    };
+    let ml = i64::try_from(ul / 1000).unwrap_or(i64::MAX);
+    if ml > 0 {
+        crate::fire::spill(tx, at.pos_mm, ml, 150, now_ms)?;
     }
     Ok(())
 }
@@ -589,7 +623,7 @@ pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64, bool, u1
 mod tests {
     use super::*;
     use crate::bodies::{CLONE, PLAYER};
-    use crate::schema::{memory, NO_PART};
+    use crate::schema::{memory, BodyFire, NO_PART};
 
     fn spawned() -> fold3::schema::Db<crate::schema::Arena> {
         let db = memory();
@@ -678,6 +712,35 @@ mod tests {
         assert_eq!((d.cause, d.attacker, d.weapon.as_str(), d.part), (Cause::Bled, PLAYER, "spear", crate::anatomy::LEFT_LEG));
         // a death with no wound names nothing
         assert_eq!(bled(None, 5).part, NO_PART);
+    }
+
+    /// Creatures, slice 4 (design 8.3): an automaton's pool is
+    /// `auto.oil_ml`; it leaks at a man's rates, never fills back, burns
+    /// `auto.burn_ul` a second while aflame, and seizes at none left (a
+    /// `Bled` death) without fainting first.
+    #[test]
+    fn an_automatons_oil_never_comes_back_and_burns() {
+        let db = spawned();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        assert_eq!(blood(&db, CLONE).full_ul, 4_000_000);
+        open(&db, CLONE, Wound { artery: true, ..wound(100_000, crate::anatomy::LEFT_LEG) });
+        pulse(&db, &[CLONE], 10_000).unwrap();
+        assert_eq!(blood(&db, CLONE).left_ul, 3_900_000);
+        db.write(|tx| tx.wounds.remove(&(CLONE, 0)).map(|_| ())).unwrap();
+        for t in [11_000, 12_000, 13_000] {
+            pulse(&db, &[CLONE], t).unwrap();
+        }
+        assert_eq!(blood(&db, CLONE).left_ul, 3_900_000, "no refill");
+        db.write(|tx| tx.burning.upsert(CLONE, BodyFire { aflame: 1, ..BodyFire::default() })).unwrap();
+        pulse(&db, &[CLONE], 14_000).unwrap();
+        assert_eq!(blood(&db, CLONE).left_ul, 3_860_000, "40 ml burnt in a second");
+        db.write(|tx| tx.blood.upsert(CLONE, Blood { left_ul: 20_000, ..blood(&db, CLONE) })).unwrap();
+        pulse(&db, &[CLONE], 14_400).unwrap();
+        assert!(db.read(|r| r.deaths.get(&CLONE)).unwrap().is_none(), "no faint, no death with oil left");
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap().unwrap_or(0), 0);
+        pulse(&db, &[CLONE], 15_000).unwrap();
+        assert_eq!(blood(&db, CLONE).left_ul, 0);
+        assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap().unwrap().cause, Cause::Bled);
     }
 
     #[test]

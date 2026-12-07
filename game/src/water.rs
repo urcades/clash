@@ -475,6 +475,19 @@ mod tests {
         assert!(f.starts_with("float\n") && f.contains(&format!("{PLAYER} ")) && f.contains(&format!("{CLONE} {plate}\n")), "{f}");
     }
 
+    /// Creatures, slice 4 (design 8.6): an automaton sinks, bare or plated
+    /// (its frame and works are dense; it does not breathe, so it does not
+    /// drown).
+    #[test]
+    fn an_automaton_sinks() {
+        let db = arena();
+        crate::creature::set_kind(&db, CLONE, crate::creature::AUTOMATON).unwrap();
+        let plated = db.read(|r| density(r, CLONE)).unwrap().unwrap();
+        println!("an automaton in its works plate: {plated} kg/m³");
+        assert!(plated > 1500, "{plated}");
+        assert!(!crate::creature::row(crate::creature::AUTOMATON).breathes);
+    }
+
     #[test]
     fn a_head_under_water_drowns_and_coming_up_breathes_again() {
         let db = arena();

@@ -35,8 +35,13 @@ pub const CLOTH: u8 = 1;
 pub const MAIL: u8 = 2;
 pub const LIGHT_PLATE: u8 = 3;
 pub const HEAVY_PLATE: u8 = 4;
+/// (Creatures, slice 4, design 8.4) the automaton's own plates: light
+/// plate's one-layer shell, of iron, dark with brass rims, made from its
+/// own fills and bolted on. Never on a stand of a body of another kind,
+/// never in a clone's roll.
+pub const WORKS: u8 = 5;
 /// The suits' names, by index (an armour item's weapon name; the wire's).
-pub const SUITS: [&str; 5] = ["none", "cloth", "mail", "light-plate", "heavy-plate"];
+pub const SUITS: [&str; 6] = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
 
 /// The sixteen pieces, by index.
 pub const HELMET: u8 = 0;
@@ -69,6 +74,8 @@ pub enum Stuff {
     Plate,
     Mail,
     Cloth,
+    /// (creatures, slice 4) the works plate's iron
+    Iron,
 }
 
 impl Stuff {
@@ -78,6 +85,19 @@ impl Stuff {
             Stuff::Plate => "steel",
             Stuff::Mail => "mail",
             Stuff::Cloth => "cloth",
+            Stuff::Iron => "iron",
+        }
+    }
+    /// Whether it is a shell outside the skin (plate, steel or iron).
+    pub fn plate(self) -> bool {
+        matches!(self, Stuff::Plate | Stuff::Iron)
+    }
+    /// The colour of its shaped details (ridge, brow, cops): brighter
+    /// steel; brass on the works plate.
+    fn hi(self) -> [u8; 3] {
+        match self {
+            Stuff::Iron => [196, 156, 82],
+            _ => HI,
         }
     }
     /// (base, seam, rim, alternate) colours, as the mock-up's.
@@ -86,6 +106,8 @@ impl Stuff {
             Stuff::Plate => ([190, 196, 206], [62, 64, 72], [176, 141, 72], None),
             Stuff::Mail => ([138, 142, 150], [58, 44, 34], [96, 72, 50], Some([112, 116, 124])),
             Stuff::Cloth => ([204, 194, 168], [120, 108, 86], [150, 58, 46], Some([184, 174, 148])),
+            // (design 8.2: dark iron, brass at its rims)
+            Stuff::Iron => ([84, 86, 94], [44, 44, 50], [176, 138, 70], None),
         }
     }
 }
@@ -103,6 +125,7 @@ pub fn spec(suit: u8, piece: u8) -> Option<(Stuff, u8)> {
     let leg = (THIGH_LEFT..=SHIN_RIGHT).contains(&piece);
     match suit {
         LIGHT_PLATE => Some((Stuff::Plate, 1)),
+        WORKS => Some((Stuff::Iron, 1)),
         HEAVY_PLATE => Some((Stuff::Plate, 2)),
         MAIL if arm_or_body => Some((Stuff::Mail, 0)),
         MAIL | CLOTH if leg => Some((Stuff::Cloth, 0)),
@@ -326,7 +349,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             }
         }
     }
-    let plate = |c: &Cover| c.stuff == Stuff::Plate;
+    let plate = |c: &Cover| c.stuff.plate();
     let o = |p: PartIx| og[p as usize];
     // the plate gaps: the armpits, the inner elbows (front), the backs of the knees
     let mid = |p: PartIx, axis: usize| -> f64 {
@@ -495,7 +518,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             _ => base,
         };
         if c.hi {
-            rgb = HI;
+            rgb = c.stuff.hi();
         }
         if rim {
             rgb = rim_rgb;
@@ -517,7 +540,8 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
         let at = local(p, w);
         let piece = piece_at(p, at);
         if let Some(e) = out.get_mut(&piece) {
-            e.1.push(cell(p, at, HI));
+            let hi = e.0.hi();
+            e.1.push(cell(p, at, hi));
         }
     }
     let mut pieces: Vec<(u8, Stuff, Vec<Cell>)> = out.into_iter().map(|(p, (s, v))| (p, s, v)).filter(|(_, _, v)| !v.is_empty()).collect();
@@ -695,10 +719,15 @@ fn stand_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8,
 /// piece).
 pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u8, u8), ItemId>> {
     undress(tx, body)?;
+    // (creatures, slice 4: a kind with a suit of its own, the automaton's
+    // works plate, has it hung too, to be worn at once; no other body's
+    // stand holds it)
+    let own = crate::creature::row_in(tx, body)?.suit;
     let mut hung = HashMap::new();
     for (id, suit, piece) in stand_of(tx, body)? {
         let worn = tx.read().item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_some();
-        if worn || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
+        let foreign = suit == WORKS && own != Some(WORKS);
+        if worn || foreign || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
             tx.items.remove(&id)?;
             crate::items::forget(tx, id)?;
         } else {
@@ -706,7 +735,7 @@ pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u
         }
     }
     let mut next = STAND_FIRST;
-    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE].into_iter().chain(own) {
         for piece in 0..PIECES as u8 {
             if spec(suit, piece).is_none() || hung.contains_key(&(suit, piece)) {
                 continue;
@@ -810,6 +839,11 @@ pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8,
     }
     db.write(|tx| {
         let r = tx.read();
+        // (creatures, slice 4: an automaton's plates are bolted on, and
+        // its own are on no stand)
+        if suit == WORKS || crate::creature::row_of(&r, body)?.bolted {
+            return refuse("Its plates are bolted on.".to_string());
+        }
         let (_, alive) = crate::caps::read(&r, body)?;
         if alive & (1 << crate::caps::ALIVE) == 0 {
             return refuse(format!("body {body} is dead"));
@@ -944,6 +978,10 @@ pub fn choose(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: 
     }
     if usize::from(suit) >= SUITS.len() {
         return Err(format!("there is no suit {suit}"));
+    }
+    // (creatures, slice 4: the works plate is an automaton's own, bolted on)
+    if suit == WORKS {
+        return Err("Its plates are bolted on.".into());
     }
     db.write(|tx| set_suit(tx, body, whole(suit))).map_err(|e| e.to_string())
 }

@@ -1238,7 +1238,10 @@ pub enum ClientMsg {
     /// <body> <piece>`, `strip-stop <body>`) or a loose one put on (`wear
     /// <body> <item body>`, `wear-done ...`, `wear-stop <body>`): the
     /// body, the step (as `Wrap`'s), `strap::STRIP` or `strap::WEAR`, and
-    /// the piece or the item body (0 for a stop).
+    /// the piece or the item body (0 for a stop). (Creatures, slice 4) a
+    /// bolted plate pried off another body (`pry <body> <target> <piece>`,
+    /// `pry-done <body> <target> <piece>`, `pry-stop <body>`):
+    /// `strap::PRY`, the target and piece as `strap::pry_target`.
     Strap(BodyId, u8, u8, u32),
     /// A roll from a hand to the belt (`belt <body> <hand>`), or from a
     /// belt slot into a hand (`unbelt <body> <slot> <hand>`).
@@ -1771,7 +1774,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => return Err("a suit line names body 1 or 2".into()),
             };
             match suit.parse::<u8>() {
-                Ok(s) if usize::from(s) < crate::armour::SUITS.len() => Ok(ClientMsg::Suit(body, s)),
+                // (creatures, slice 4: the works plate is its kind's, bolted, not chosen)
+                Ok(s) if s < crate::armour::WORKS => Ok(ClientMsg::Suit(body, s)),
                 _ => Err("a suit line is `suit <body> <0..4>`".into()),
             }
         }
@@ -1782,7 +1786,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => return Err("a don line names body 1 or 2".into()),
             };
             match (suit.parse::<u8>(), piece.parse::<u8>()) {
-                (Ok(s), Ok(p)) if (1..crate::armour::SUITS.len()).contains(&usize::from(s)) && usize::from(p) < crate::armour::PIECES => {
+                (Ok(s), Ok(p)) if (1..crate::armour::WORKS).contains(&s) && usize::from(p) < crate::armour::PIECES => {
                     Ok(ClientMsg::Don(body, s, p))
                 }
                 _ => Err("a don line is `don <body> <1..4> <0..15>`".into()),
@@ -1852,7 +1856,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 .ok()
                 .filter(|k| crate::creature::settable(*k))
                 .map(|k| ClientMsg::Kind(body, k))
-                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 3)".into())
+                .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 4)".into())
         }
         [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
             let step = match *word {
@@ -1893,6 +1897,20 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
             Ok(ClientMsg::Strap(fighter(body)?, step, what, target))
         }
+        [word @ ("pry" | "pry-done"), body, target, piece] => {
+            let step = if word.ends_with("-done") { WRAP_DONE } else { WRAP_START };
+            let on: BodyId = target.parse().map_err(|_| format!("{:?} is not a body", clip(target)))?;
+            let piece: u8 = piece.parse().map_err(|_| format!("{:?} is not a piece", clip(piece)))?;
+            if usize::from(piece) >= crate::armour::PIECES {
+                return Err(format!("there is no piece {piece}"));
+            }
+            if on >= 1 << 28 {
+                return Err(format!("there is no body {on}"));
+            }
+            Ok(ClientMsg::Strap(fighter(body)?, step, crate::strap::PRY, crate::strap::pry_target(on, piece)))
+        }
+        ["pry-stop", body] => Ok(ClientMsg::Strap(fighter(body)?, WRAP_STOP, crate::strap::PRY, 0)),
+        ["pry" | "pry-done" | "pry-stop", ..] => Err("a pry line is `pry <body> <target body> <piece>`".into()),
         [word @ ("strip-stop" | "wear-stop"), body] => Ok(ClientMsg::Strap(
             fighter(body)?,
             WRAP_STOP,
@@ -1998,9 +2016,10 @@ mod tests {
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
         assert!(parse("kind 3 2").is_err());
-        // (slice 3: the skeleton has a row; the automaton not yet)
+        // (slice 3: the skeleton has a row; slice 4: the automaton)
         assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
-        assert!(parse("kind 2 4").is_err(), "the automaton has no row yet");
+        assert_eq!(parse("kind 2 4"), Ok(ClientMsg::Kind(CLONE, 4)));
+        assert!(parse("kind 2 5").is_err(), "no fifth kind");
         assert!(parse("kind 2 x").is_err());
         assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
     }

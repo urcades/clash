@@ -146,6 +146,17 @@ pub fn surging(row: &Pain, now_ms: u64) -> bool {
 /// `push_pm`. Exactly 1000 for a body in no pain (and for the undead), so
 /// a strike by or on it is resolved as it always was.
 pub fn fit_pm(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
+    // (creatures, slice 4: a kind that slows as its fluid runs low, the
+    // automaton, pushes at its share of what is left below its line)
+    let slow = crate::creature::slowed_pm(r, body)?;
+    if slow < 1000 {
+        return Ok(slow * fit_pm_of_pain(r, body, now_ms)? / 1000);
+    }
+    fit_pm_of_pain(r, body, now_ms)
+}
+
+/// [`fit_pm`] by pain alone.
+fn fit_pm_of_pain(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
     let row = r.pains.get(&body)?;
     if row.is_none() && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
         return Ok(1000);

@@ -28,7 +28,7 @@ pub const WRIST: [i32; 3] = [279, 890, 0];
 pub const KNUCKLES: [i32; 3] = [297, 788, 0];
 const PALM: [i32; 3] = [289, 833, 0];
 pub const HIP: [i32; 3] = [90, 908, 0];
-const KNEE: [i32; 3] = [98, 502, 8];
+pub const KNEE: [i32; 3] = [98, 502, 8];
 pub const ANKLE: [i32; 3] = [106, 92, -10];
 
 /// Where the bone chains run: a face-connected line of Bone is laid along
