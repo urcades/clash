@@ -334,3 +334,106 @@ test("each_foot_counts_its_landings_whatever_the_frame_rate", () => {
     assert.ok(Math.abs(slow[n] - fast[n]) <= 1, `foot ${n}: ${slow[n]} at 5 fps, ${fast[n]} at 60`);
   }
 });
+
+// ---- steps by direction (fix-ups 4.7) ----
+// The body's left and front on the floor (world x, z) at YAW: the travel
+// [x, z] (body frame, +x left, +z front) is tx·LEFT + tz·FWD in the world.
+const LEFT = [-Math.cos(YAW), Math.sin(YAW)];
+const worldOf = (tr) => [tr[0] * LEFT[0] + tr[1] * FWD[0], tr[0] * LEFT[1] + tr[1] * FWD[2]];
+// Body-frame (across, ahead) of a world point p for a body at `pos`.
+const bodyOf = (p, pos) => {
+  const dx = p[0] - pos[0], dz = p[2] - pos[2];
+  return [dx * LEFT[0] + dz * LEFT[1], dx * FWD[0] + dz * FWD[2]];
+};
+// Walking steadily along travel `tr` at `speed`, 120 frames a second for
+// `secs` (the first second left out): the planted soles' drift, the lowest
+// sole point, how near the ankles come across while they are side by side
+// (within 0.25 m ahead of each other), and each foot's landings.
+function along(tr, speed, secs = 5) {
+  const dt = 1 / 120, w = worldOf(tr), s = stateAt(speed, 0, { travel: tr, feet: Motion.feet() });
+  const ms = [];
+  let near = Infinity;
+  for (let i = 0; i <= secs * 120; i++) {
+    const D = speed * dt * i;
+    Object.assign(s, { stride: D, pos: [START[0] + w[0] * D, 0, START[2] + w[1] * D] });
+    Motion.step(rig, s, dt);
+    const m = Rig.pose(rig, s);
+    if (i < 120) continue;
+    ms.push(m);
+    const l = bodyOf(origin(m, ix("left-foot")), s.pos), r = bodyOf(origin(m, ix("right-foot")), s.pos);
+    if (Math.abs(l[1] - r[1]) < 0.25) near = Math.min(near, l[0] - r[0]);
+  }
+  return { ...slide(ms), lowest: lowestOf(ms), near, lands: s.feet.feet.map((f) => f.lands || 0) };
+}
+const WAYS = { left: [1, 0], right: [-1, 0], back: [0, -1], "ahead-left": [Math.SQRT1_2, Math.SQRT1_2], "back-right": [-Math.SQRT1_2, -Math.SQRT1_2] };
+
+test("the_feet_step_along_the_travel_every_way", () => {
+  // sideways a shuffle (galloping at a run), back a step back, between a
+  // blend: the planted feet hold on the floor as the body moves off along
+  // the travel, stay out of it, and never meet (the left foot keeps to the
+  // left of the right)
+  for (const [way, tr] of Object.entries(WAYS)) {
+    for (const speed of [0.5, 1.4, 2.8, 5, 8]) {
+      const { worst, planted, lowest, near, lands } = along(tr, speed);
+      console.log(`# ${way} ${speed} m/s: slide ${(worst * 1000).toFixed(1)} mm, lowest ${(lowest * 1000).toFixed(1)} mm, ankles across at least ${(near * 1000).toFixed(0)} mm, landings ${lands}`);
+      assert.ok(planted > 100, `${way} ${speed}: feet planted in ${planted} samples`);
+      assert.ok(worst < 0.04, `${way} ${speed}: a planted foot slides ${worst.toFixed(3)} m`);
+      assert.ok(lowest >= -0.01, `${way} ${speed}: a foot reaches y ${lowest.toFixed(4)}`);
+      assert.ok(near >= 0.09, `${way} ${speed}: the ankles come within ${near.toFixed(3)} m across`);
+      assert.ok(lands[0] >= 3 && lands[1] >= 3, `${way} ${speed}: landings ${lands}`);
+    }
+  }
+});
+
+test("straight_ahead_the_walk_is_unchanged_by_the_travel", () => {
+  // a state that names its travel straight ahead walks as one that names none
+  for (const speed of [0.6, 2, 5]) {
+    const a = strides(speed), b = strides(speed, { travel: [0, 1] });
+    a.out.forEach((o, i) => assert.deepEqual(plain(b.out[i].raw), plain(o.raw), `speed ${speed}, sample ${i}`));
+  }
+});
+
+test("the_feet_hold_as_the_keys_change_the_way", () => {
+  // the player's own movement (Move), walking and running, ahead, then
+  // left, right, back, ahead and the diagonals, stopping between: a foot
+  // standing on the floor holds (within 5 cm through the turns), none goes
+  // into it, and walking no leg joint turns faster than 20° per 1/120 s
+  const floor = { hits: (p) => p[1] < 0, autohop: true };
+  const seq = [[0, 0, 400], [1, 0, 1000], [0, -1, 1200], [0, 1, 1200], [-1, 0, 1200], [1, 0, 1200], [1, -1, 1200], [-1, 1, 1200], [0, 0, 1000]];
+  const LEGS = ["left-leg", "left-knee", "left-foot", "right-leg", "right-knee", "right-foot"];
+  for (const walk of [true, false]) for (const fps of [60, 144]) {
+    const player = Move.make([1.5, 0, -2]), dt = 1 / fps, sy = Math.sin(YAW), cy = Math.cos(YAW);
+    const s = stateAt(0, 0, { travel: [0, 1], feet: Motion.feet() });
+    const first = {};
+    let last = null, prev = null, worst = 0, lowest = Infinity, joint = 0, t = 0;
+    for (const [fwd, side, ms] of seq) {
+      for (let f = 0; f < ms; f += 1000 * dt) {
+        const { alpha } = Move.advance(player, 1000 * dt, () => ({ yaw: YAW, fwd, side, jump: false, boost: null, walk }), floor);
+        const pos = (player.prev || player.p).map((v, k) => v + (player.p[k] - v) * alpha);
+        if (last && player.ground) s.stride += Math.hypot(pos[0] - last[0], pos[2] - last[2]);
+        last = pos;
+        t += dt;
+        const v = player.v, speed = Math.hypot(v[0], v[2]);
+        Object.assign(s, { pos, speed, t: 3 + t });
+        if (speed > 0.1) s.travel = [(-cy * v[0] + sy * v[2]) / speed, (-sy * v[0] - cy * v[2]) / speed];
+        Motion.step(rig, s, dt);
+        const a = Motion.angles(rig, s), m = Rig.matrices(rig, s, Rig.clamp(rig, a));
+        const legs = LEGS.flatMap((k) => Array.from(a[k]));
+        if (prev) legs.forEach((x, k) => (joint = Math.max(joint, (Math.abs(x - prev[k]) / dt) / 120)));
+        prev = legs;
+        SOLE_POINTS.forEach(({ side: sd, z }, q) => {
+          const p = at(m, ix(`${sd}-foot`), [0, -SOLE, z]);
+          lowest = Math.min(lowest, p[1]);
+          if (p[1] < 0.004 && s.feet.feet[sd === "left" ? 0 : 1].stance) {
+            if (!first[q]) first[q] = p;
+            worst = Math.max(worst, Math.hypot(p[0] - first[q][0], p[2] - first[q][2]));
+          } else first[q] = null;
+        });
+      }
+    }
+    console.log(`# ${walk ? "walking" : "running"} at ${fps} fps: slide ${(worst * 1000).toFixed(1)} mm, lowest ${(lowest * 1000).toFixed(1)} mm, joint ${joint.toFixed(1)}° per 1/120 s`);
+    assert.ok(worst < 0.05, `${walk ? "walking" : "running"} ${fps} fps: a standing foot slides ${worst.toFixed(3)} m`);
+    assert.ok(lowest >= -0.01, `${walk ? "walking" : "running"} ${fps} fps: a foot reaches y ${lowest.toFixed(4)}`);
+    if (walk) assert.ok(joint <= 20, `walking ${fps} fps: a leg joint turns ${joint.toFixed(1)}° per 1/120 s`);
+  }
+});
