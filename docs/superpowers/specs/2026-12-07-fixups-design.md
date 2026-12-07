@@ -292,3 +292,99 @@ morning star  169 -> 89   10.4 -> 5.5 kg
   4.4). The page and the simulator give the gear's reach and blade the
   spear's two-handed row for a spear held in one hand (a warning,
   `Attack.wield`); it was so before.
+
+## What was built: slice 3
+
+On `fixups`, 2026-12-07.
+
+- **Call 4, the clone's model of your guard is made true.** It was a
+  height band per level (low 0.58-1.10 m, mid 0.9-1.55, high 1.19-1.94),
+  front only, the same for every weapon. Now `Blade.COVER` says, for each
+  guard family (one-handed blade, the blade's left-hand keys, two hands,
+  spear in two hands and in one, dagger, fists) and each shield (round,
+  kite, buckler), at five look levels, and for each class of the clone's
+  blow (cut: the slash down from high on your left; sweep and backhand:
+  level cuts from either side; thrust), the aim heights where the blow
+  meets the guarding item before flesh. It is measured, not guessed:
+  `tools/guard-cover.mjs` throws the clone's broadsword (light, at its
+  stand-off) through the posed guard with the browser's own contact code,
+  the same scene the server's guard examples were recorded from.
+  `test/guard-cover.test.mjs` measures the blade's and the round shield's
+  rows again.
+  - What the measure says (one-handed blade): the **low guard already
+    turns the cut all the way down to the shins** (0.1-0.95 m: the blade
+    stands out high on the left, where the cut comes in), but not a level
+    cut or a thrust there (the sweep only at 1.0-1.35 m). Mid turns the cut
+    at 1.2-1.55 m; high at 1.45 m and up. No weapon guard turns a thrust
+    (only the shields and the spear's shaft). The round shield held low
+    turns every standing blow from the shins to about 1.05 m; the kite
+    turns nearly everything at every level (a gap for the sweep at about
+    1.35 m).
+  - The clone sees your guard's family and shield (`Bout.handsOf` gains
+    `family`, `plate`) and its exact level. At an open target it throws
+    only blows the guard does not turn there; a target no blow gets past
+    counts as guarded and comes after the open ones (the owner's order
+    otherwise unchanged).
+  - Nothing is guarded from behind; the back is always open.
+  - Rank 3 ("what the guard leaves") now lists the head, thighs, knees and
+    a new shin target (`right-shin`), each when some blow gets past.
+  - The disarm is aimed where the guard really holds your weapon hand
+    (measured; a sword's mid guard holds it before the belly, about 1.03
+    m, near the middle). It is no longer always "open": behind a raised
+    shield it is guarded.
+- **The simulator** judges a guard the same way, at the height the blow
+  was aimed. It gains rows `guardlow`, `guardhigh` (the player's sword
+  guard low and high) and `guardkite` (sword plus a kite shield, mid);
+  `rackguard` now stands behind a kite shield (a guard the clone cannot get
+  through, which the sword's mid guard was wrongly taken to be). It counts
+  what each blow was aimed at and where landed blows met the body. The
+  shove test runs on `guardkite`. Slice 2's quick blow after a shove still
+  works behind the kite (40 s, 8 seeds): round 29 shoves, 29 follow-ups,
+  28 landed; buckler 25 shoves met, 25 follow-ups, 25 landed.
+
+Before and after (40 s, 8 seeds, mean over the twelve loadouts; land% is
+landed over judged blows):
+
+```
+scenario     blows/min     land%    aimed at (after, all loadouts)
+guard        22.3->20.3     4->100   weapon hand 1001, forearm 300
+guardhigh       -->20.4      -->95   weapon hand 1005, forearm 298
+guardlow        -->20.4      -->79   neck 1003, head 306 (unchanged)
+guardkite       -->21.7      -->18   forearm 726, hand 552, shoves 111
+rackguard    19.0->19.5     2->15   (now behind a kite)
+```
+
+  Every other row of the main table is unchanged. Under the sword's mid
+  and high guards the clone now goes at the hand and forearm in front of
+  the belly, which the guard leaves open to the cut. In the contact code
+  those cuts land on the guarding left arm or the weapon hand. Before,
+  the old band judged them as guarded and it landed almost nothing. It
+  still rarely aims at the shins or knees, because the order tries the
+  disarm first and it is open. Those come up when the hand is covered
+  (a shield) or the player holds nothing. "Landed" in the simulator is
+  judged by the same table the clone reads, so it shows what the measure
+  says, not what the server would say.
+- No knob added (still 430). No pinned fixture, swing key or guard pose
+  changed.
+
+### Not done in 3
+
+- **The low guard posed down to the knee: stopped, needs the owner's
+  word.** The guard poses at the three levels are pinned:
+  `test/fixtures/guard-lines.json` (and its fresh-recording test) records
+  the clone's blows into the sword, mace, two-handed, dagger, spear and
+  gloves guards at level -1, so any new `GUARDS.*.low` key changes the
+  pin. A point-down low blade guard is feasible: a probe with the grip
+  low on the left and the blade pointing down and forward reaches 0.33-0.40
+  m. It was not searched against guard-pose.test's figures nor committed.
+  The measure above also shows the low guard already turns the cut to the
+  shins; it is the level cut and the thrust that pass under it. The
+  shields cannot go lower standing (ruling S7).
+- The design's "knees only when the guard is high" is not what the
+  measure gives. It goes by the blow: a low blade guard covers knees and
+  shins against the cut, not the sweep.
+- Not measured: crouched blows (the clone crouches for low targets), aims
+  off the middle line, weapons other than the broadsword as the striker,
+  and the shield pair. The table is read at the nearest of five levels.
+- The page was loaded once (8099) with no console errors, and
+  `Blade.COVER` is present. Not played.
