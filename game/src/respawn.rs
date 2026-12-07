@@ -962,6 +962,19 @@ mod tests {
                 }
                 put("caps", format!("{caps:?}"));
                 put("lungs", format!("{}", crate::session::lungs_pm(r, CLONE)?));
+                // (every other row a body has: its breath, retching, draw,
+                // wrap, pull, fire, choking, drowning, blood, faint, pain)
+                put("breaths", format!("{:?}", r.breaths.get(&CLONE)?));
+                put("retches", format!("{:?}", r.retches.get(&CLONE)?));
+                put("draws", format!("{:?}", r.draws.get(&CLONE)?));
+                put("wraps", format!("{:?}", r.wraps.get(&CLONE)?));
+                put("pulls", format!("{:?}", r.pulls.get(&CLONE)?));
+                put("burning", format!("{:?}", r.burning.get(&CLONE)?));
+                put("choking", format!("{:?}", r.choking.get(&CLONE)?));
+                put("drowning", format!("{:?}", r.drowning.get(&CLONE)?));
+                put("blood", format!("{:?}", r.blood.get(&CLONE)?));
+                put("down", format!("{:?}", r.down.get(&CLONE)?));
+                put("pains", format!("{:?}", r.pains.get(&CLONE)?));
                 Ok(out)
             })
             .unwrap()
@@ -978,13 +991,136 @@ mod tests {
             tx.wounds.upsert(
                 (CLONE, 4),
                 Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 1, class: 0, severed: false, at_ms: T0, drain: 0, artery: false, core: false, inner: false, by: 0, weapon: String::new(), rolls: 0, spilled: false },
-            )
+            )?;
+            // its breath stopped by a cut cord (no water, no smoke), a
+            // retch, a draw, a wrap and a pull under way, a faint
+            crate::organs::start(tx, CLONE, T0)?;
+            tx.retches.upsert(CLONE, schema::Retch { since_ms: T0, every_ms: 1000, seq: crate::organs::AID })?;
+            tx.draws.upsert(CLONE, schema::Draw { since_ms: T0, ready_ms: T0 + 500 })?;
+            tx.wraps.upsert(CLONE, T0)?;
+            tx.pulls.upsert(CLONE, T0)?;
+            tx.down.upsert(CLONE, crate::blood::FAINT)
         })
         .unwrap();
         kill(&db, T0);
         assert_ne!(rows(&db), fresh, "hurt before");
         ask(&db, T0 + DELAY).unwrap();
         assert_eq!(rows(&db), fresh);
+    }
+
+    /// The owner's "clones die immediately upon spawning": a clone whose
+    /// breath stopped (its cord cut in the neck, or both lungs gone) dies
+    /// of it, or of anything else; the new clone breathes. Before, the
+    /// dead one's `breaths` row stayed on body 2, and the first pulse
+    /// after the spawn found the new clone breathless since before it was
+    /// made, past `breath.dead_ms`: it died at once, suffocated.
+    #[test]
+    fn a_clone_that_died_breathless_is_followed_by_one_that_breathes() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| crate::organs::start(tx, CLONE, T0)).unwrap();
+        crate::blood::pulse(&db, &[CLONE], T0 + k.dead_ms).unwrap();
+        let cause = db.read(|r| r.deaths.get(&CLONE)).unwrap().map(|d| d.cause);
+        assert_eq!(cause, Some(Cause::Suffocated));
+        let at = T0 + k.dead_ms + DELAY;
+        ask(&db, at).unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], at + 100).unwrap();
+        let death = db.read(|r| r.deaths.get(&CLONE)).unwrap();
+        assert_eq!(death, None, "the new clone died at once");
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), None);
+        assert!(alive(&db, CLONE));
+        // and a minute on, still breathing
+        crate::blood::pulse(&db, &[PLAYER, CLONE], at + 60_000).unwrap();
+        assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), None);
+    }
+
+    /// The owner's exact report: "after successfully fighting 3-5 clones,
+    /// new ones that spawn in instantly die". Kills in a row, as play
+    /// makes them: the first few by the heart; then one whose cord a blow
+    /// cut (its breath stopped, `organs::start`) dies of it. Before the
+    /// fix every clone after that one died at its first pulse, suffocated,
+    /// spawn after spawn, as the dead one's `breaths` row never went (not
+    /// even with `R`).
+    #[test]
+    fn kill_after_kill_every_new_clone_lives_past_its_first_pulses() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        let mut now = T0;
+        let mut causes = Vec::new();
+        for n in 0..7 {
+            // the clone of this round: alive a while after it came
+            crate::blood::pulse(&db, &[PLAYER, CLONE], now + 100).unwrap();
+            crate::blood::pulse(&db, &[PLAYER, CLONE], now + 2000).unwrap();
+            let death = db.read(|r| r.deaths.get(&CLONE)).unwrap();
+            causes.push(death.as_ref().map(|d| d.cause));
+            if let Some(d) = &death {
+                now = d.at_ms;
+            } else {
+                if n == 3 {
+                    // a neck cut takes its cord: it lives breathless until
+                    // breath.dead_ms, then dies of it
+                    db.write(|tx| crate::organs::start(tx, CLONE, now + 2000)).unwrap();
+                    now += 2000 + k.dead_ms;
+                    crate::blood::pulse(&db, &[PLAYER, CLONE], now).unwrap();
+                } else {
+                    now += 5000;
+                    kill(&db, now);
+                }
+            }
+            now += DELAY;
+            ask(&db, now).unwrap();
+        }
+        assert_eq!(causes, vec![None; 7], "each new clone's death at its first pulses");
+    }
+
+    /// The live machine sleeps and wakes (its clock jumps minutes at
+    /// once). A new clone, made after a clone that died bleeding and
+    /// breathless, then left a long while: neither its blood, its breath
+    /// nor the fire count the gap against it. (A breath already stopped
+    /// when the clock jumps is counted whole: `organs::settle` goes by
+    /// its `since`, not in steps.)
+    #[test]
+    fn a_new_clone_lives_through_a_clock_jump() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| {
+            let k = voxels_of_tx(tx, CLONE)?;
+            tx.wounds.upsert(
+                (CLONE, 0),
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 9, class: 0, severed: false, at_ms: T0, drain: 200_000, artery: true, core: false, inner: false, by: PLAYER, weapon: "broadsword".into(), rolls: 0, spilled: false },
+            )?;
+            crate::organs::start(tx, CLONE, T0)
+        })
+        .unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], T0 + k.dead_ms).unwrap();
+        assert!(db.read(|r| r.deaths.get(&CLONE)).unwrap().is_some());
+        let at = T0 + k.dead_ms + DELAY;
+        ask(&db, at).unwrap();
+        crate::fire::tick(&db, at).unwrap();
+        for jump in [10_000, 60_000, 600_000, 3_600_000] {
+            crate::blood::pulse(&db, &[PLAYER, CLONE], at + jump).unwrap();
+            crate::fire::tick(&db, at + jump).unwrap();
+            assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), None, "after {jump} ms");
+            assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), None, "after {jump} ms");
+        }
+    }
+
+    /// One rule for both bodies: `R` gives the player its breath back too.
+    #[test]
+    fn r_gives_a_breathless_body_its_breath_back() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| {
+            crate::organs::start(tx, PLAYER, T0)?;
+            crate::organs::start(tx, CLONE, T0)
+        })
+        .unwrap();
+        bodies::reset(&db).unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], T0 + k.dead_ms + 1).unwrap();
+        for body in [PLAYER, CLONE] {
+            assert_eq!(db.read(|r| r.breaths.get(&body)).unwrap(), None);
+            assert_eq!(db.read(|r| r.deaths.get(&body)).unwrap(), None);
+        }
     }
 
     /// Three kills in a row: three corpses, every item in one place, and
