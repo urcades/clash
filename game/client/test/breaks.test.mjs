@@ -344,35 +344,6 @@ test("reset_clears_breaks", () => {
   assert.ok(again[0].swing.fresh);
 });
 
-test("the_condition_list_says_cracked_and_broken", () => {
-  const NAMES = rig.parts.map((p) => p.id);
-  const ALL_PARTS = 0xffff, ALL_CAPS = 0x3f;
-  const GRASP_LEFT = 0, STAND_LEFT = 2;
-  const without = (bits, ...i) => i.reduce((x, k) => x & ~(1 << k), bits);
-  const b = (part, segment, level) => ({ part, segment, level });
-  // a cracked upper arm still works
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [b(UPPER, 0, 1)]), ["left upper arm cracked"]);
-  // a broken forearm: broken, not disabled
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, FOREARM, HAND, FINGERS), without(ALL_CAPS, GRASP_LEFT), NAMES, [b(FOREARM, 0, 2)]),
-    ["cannot grasp (left)", "left forearm broken"]);
-  // both, top down
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, FOREARM, HAND, FINGERS), without(ALL_CAPS, GRASP_LEFT), NAMES, [b(FOREARM, 0, 2), b(UPPER, 0, 1)]),
-    ["cannot grasp (left)", "left upper arm cracked", "left forearm broken"]);
-  // legs by thigh and shin
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, LEG, FOOT), without(ALL_CAPS, STAND_LEFT), NAMES, [b(LEG, 1, 2)]),
-    ["cannot stand (left)", "left shin broken"]);
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, LEG, FOOT), without(ALL_CAPS, STAND_LEFT), NAMES, [b(LEG, 1, 2), b(LEG, 0, 2)]),
-    ["cannot stand (left)", "left thigh broken", "left shin broken"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [b(LEG, 0, 1)]), ["left thigh cracked"]);
-  // a forearm lost to a cut is disabled; a hand broken below it is still said
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, FOREARM, HAND, FINGERS), without(ALL_CAPS, GRASP_LEFT), NAMES, [b(HAND, 0, 2)]),
-    ["cannot grasp (left)", "left forearm disabled", "left hand broken"]);
-  // no breaks: as before
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, FOREARM, HAND, FINGERS), without(ALL_CAPS, GRASP_LEFT), NAMES),
-    ["cannot grasp (left)", "left forearm disabled"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, 5), NAMES, [b(FOREARM, 0, 2)]), ["dead"]);
-});
-
 test("eight_breaks_swinging_timing", () => {
   const all = [
     brk(UPPER, 0, -6), brk(FOREARM, 0, -6), brk(HAND, 0, -2), brk(ix("upper-right-arm"), 0, -6), brk(ix("lower-right-arm"), 0, -6),

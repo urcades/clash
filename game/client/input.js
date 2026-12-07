@@ -74,6 +74,7 @@ window.Input = (() => {
     held: new Set(), boost: null, taps: taps(),
     attack: null, take: null, sheathe: null, qAlone: false, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
+    close: false, // (bodies, slice 4: Escape or TAB, to close the after-fight report)
   });
   const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
   const HAND_BUTTONS = { 0: "left", 2: "right" };
@@ -126,6 +127,7 @@ window.Input = (() => {
     else if (code === "KeyQ") { if (!i.panel && !modified) { i.held.add(code); i.qAlone = true; } }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
     else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
+    else if (code === "Escape" || code === "Tab") { if (!i.panel) i.close = true; } // (bodies, slice 4: the report closes; slice 5: TAB opens its screen)
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
     else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
     else if (code === "KeyT") { if (!i.panel && !modified) i.cloneDash = true; }
@@ -219,6 +221,13 @@ window.Input = (() => {
   }
 
   // Whether a reset was asked for since the last call.
+  // Whether Escape or TAB was pressed since the last call (bodies, slice 4).
+  function takeClose(i) {
+    const c = i.close;
+    i.close = false;
+    return c;
+  }
+
   function takeReset(i) {
     const r = i.reset;
     i.reset = false;
@@ -329,7 +338,7 @@ window.Input = (() => {
       if (i.panel && e.code !== "Backquote") return;
       keyDown(i, e.code, now(), e.repeat, e.ctrlKey || e.metaKey || e.altKey);
       if ((i.panel || over(i)) && isLocked()) document.exitPointerLock();
-      if (MOVE_KEYS.has(e.code) || e.code === "Space") e.preventDefault();
+      if (MOVE_KEYS.has(e.code) || e.code === "Space" || (e.code === "Tab" && !i.panel)) e.preventDefault();
     });
     window.addEventListener("keyup", (e) => keyUp(i, e.code, now()));
     canvas.addEventListener("mousemove", (e) => {
@@ -344,5 +353,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, mouse, releaseAll, sample, attach };
 })();

@@ -345,15 +345,38 @@ window.Net = (() => {
       const deaths = new Map();
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length !== 8 && w.length !== 10) continue;
+        if (w.length !== 8 && w.length !== 10 && w.length !== 11) continue;
         const n = ints([w[0], w[1], w[7]].join(" "));
         if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
         const d = { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 };
         const more = w.length === 10 ? ints(`${w[8]} ${w[9]}`) : null;
         if (more) Object.assign(d, { part: more[0] === 255 ? null : more[0], inner: more[1] === 1 });
+        // (bodies, slice 4: how a suffocation came: drowned, smoke, lungs, cord)
+        if (w.length === 11) d.how = w[10];
         deaths.set(n[0], d);
       }
       return { type: "death", deaths };
+    }
+    if (kind === "report") {
+      // (bodies, slice 4) the after-fight report: per fighter its death,
+      // `d <body> <cause> <how> <attacker> <weapon> <contact> <eye> <part>
+      // <inner>`, then each harm of its life, `h <body> <seq> <ago_ms> <by>
+      // <weapon> <attack> <variant> <cause> <part> <what> <reached> <broke>
+      // <severed> <stopped>`
+      const deaths = new Map(), harms = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w[0] === "d" && w.length === 10) {
+          const n = ints([w[1], w[4], w[7], w[8], w[9]].join(" "));
+          if (!n) continue;
+          deaths.set(n[0], { cause: w[2], how: w[3] === "-" ? null : w[3], attacker: n[1], weapon: w[5], contact: w[6], eye: n[2] === 1, part: n[3] === 255 ? null : n[3], inner: n[4] === 1 });
+        } else if (w[0] === "h" && w.length === 15) {
+          const n = ints([w[1], w[2], w[3], w[4], ...w.slice(9)].join(" "));
+          if (!n || n.some((v) => v < 0)) continue;
+          harms.push({ body: n[0], seq: n[1], agoMs: n[2], by: n[3], weapon: w[5], attack: w[6], variant: w[7], cause: w[8], part: n[4], what: n[5], reached: n[6], broke: n[7], severed: n[8], stopped: n[9] });
+        }
+      }
+      return { type: "report", deaths, harms };
     }
     // stats and builds, slice 2: whether a life is in progress (`life 1`;
     // `life 0`: choose a body), and the six named bodies to choose from

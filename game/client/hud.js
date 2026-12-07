@@ -1,7 +1,10 @@
 // What is drawn over the world: the reticle (where the weapon would go,
 // whether it would meet the target, and where first, how charged a held
-// attack is, and for a blunt weapon its head at the end of the path), a
-// body's conditions, and the swap hint at the bottom centre (`swap`: {
+// attack is, and for a blunt weapon its head at the end of the path), the
+// two logs and the after-fight report (the readout and bodies, slice 4:
+// `felt` your log at the bottom left, `seen` the clone's at the top left,
+// each [{ text, alpha }] as Readout.shown gives them; `report` the
+// report's columns), and the swap hint at the bottom centre (`swap`: {
 // text (the hint, or null), progress (0..1, E held toward it: a ring that
 // fills), ring (false: no ring, the words only: nothing is offered; true
 // when not given), error (a refused swap's words, or null) }). With `close` (only a
@@ -11,7 +14,7 @@
 // above, but not the centre dot or the contact ring, and a held charge's
 // meter rings the cursor. After a change of view its name shows at the top
 // centre for a moment (`viewLabel`). `project`, `reticle`, `discRadius`,
-// `chargeLook`, `conditions` and `viewLabel` are pure; `draw` paints them
+// `chargeLook`, `wrapText` and `viewLabel` are pure; `draw` paints them
 // on a 2D canvas context, in CSS pixels, clearing it first.
 //
 // Bits are the server's `caps` frame: part bit i is anatomy part i (`names`
@@ -82,72 +85,6 @@ window.Hud = (() => {
     const x0 = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], y0 = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
     const x1 = x0 + m[4] * radius, y1 = y0 + m[5] * radius;
     return Math.hypot((x1 / w1 - x0 / w0) * width / 2, (y1 / w1 - y0 / w0) * height / 2);
-  }
-
-  // The limbs, each from its highest part down (anatomy ids), and the
-  // trunk and head parts, in the order they are listed.
-  const LIMBS = [];
-  for (const side of ["left", "right"]) LIMBS.push([`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`, `${side}-fingers`]);
-  for (const side of ["left", "right"]) LIMBS.push([`${side}-leg`, `${side}-foot`]);
-  const TRUNK = ["head", "neck", "torso", "hips"];
-  const MAX_LINES = 9;
-  // How a part is called on screen.
-  const said = (id) => id.replace(/^upper-(left|right)-arm$/, "$1 upper arm").replace(/^lower-(left|right)-arm$/, "$1 forearm").replace(/-/g, " ");
-
-  // How a broken segment is called: a leg's thigh (segment 0) and shin (1)
-  // by those names, any other part as `said`.
-  const segmentSaid = (id, segment) => {
-    const leg = /^(left|right)-leg$/.exec(id);
-    return leg ? `${leg[1]} ${segment === 1 ? "shin" : "thigh"}` : said(id);
-  };
-
-  // The lines for a body with part bits `parts` and capability bits `caps`,
-  // saying what it lost once: `["dead"]` alone when dead; else
-  // `unconscious`, what it cannot do, then where: per limb its highest part
-  // that does not work (`<part> disabled`, what hangs from it implied), and
-  // `<part> damaged` for the head, neck, torso and hips. `breaks` (optional:
-  // the body's broken segments, { part, segment, level } each, the server's
-  // `breaks`) adds `<segment> cracked` (level 1) and `<segment> broken`
-  // (level 2; a leg's as `<side> thigh` or `<side> shin`) after their limb's
-  // line, top down; a broken part says `broken` in place of `disabled`.
-  // `eyes` (optional: { left, right }, each "lost", "shut" or "fine", as
-  // Sight.status says) comes first, after `unconscious`: `blind` when both
-  // are lost, else a line per eye that is not fine (`left eye lost`, `right
-  // eye shut`, ...). At most MAX_LINES, the last `…` when there were more; `[]` when
-  // everything works.
-  function conditions(parts, caps, names, breaks, eyes) {
-    const has = (bit) => (caps & (1 << bit)) !== 0;
-    if (!has(ALIVE)) return ["dead"];
-    const out = [];
-    if (!has(CONSCIOUS)) out.push("unconscious");
-    if (eyes && eyes.left === "lost" && eyes.right === "lost") out.push("blind");
-    else if (eyes) {
-      for (const side of ["left", "right"]) {
-        if (eyes[side] === "lost" || eyes[side] === "shut") out.push(`${side} eye ${eyes[side]}`);
-      }
-    }
-    if (!has(GRASP_LEFT)) out.push("cannot grasp (left)");
-    if (!has(GRASP_RIGHT)) out.push("cannot grasp (right)");
-    if (!has(STAND_LEFT)) out.push("cannot stand (left)");
-    if (!has(STAND_RIGHT)) out.push("cannot stand (right)");
-    const broken = (id) => {
-      const i = names.indexOf(id);
-      return i >= 0 && (parts & (1 << i)) === 0;
-    };
-    const cracks = (id) => {
-      const i = names.indexOf(id);
-      return (breaks || []).filter((b) => b.part === i && (b.level === 1 || b.level === 2)).sort((a, b) => a.segment - b.segment);
-    };
-    for (const limb of LIMBS) {
-      const top = limb.find(broken);
-      for (const id of limb) {
-        const list = cracks(id);
-        if (id === top && !list.some((b) => b.level === 2)) out.push(`${said(top)} disabled`);
-        for (const b of list) out.push(`${segmentSaid(id, b.segment)} ${b.level === 2 ? "broken" : "cracked"}`);
-      }
-    }
-    for (const id of TRUNK) if (broken(id)) out.push(`${id} damaged`);
-    return out.length > MAX_LINES ? out.slice(0, MAX_LINES - 1).concat("…") : out;
   }
 
   // How the reticle looks for a held attack's `charge` (0..1; null when
@@ -227,7 +164,7 @@ window.Hud = (() => {
   // a small ring at its end when shorter than RING_UNDER px): solid when the
   // swing would meet the target (`reach`), with a ring at the first contact
   // (`contact`, pixels, or null), else dimmed and dashed; then a centre dot,
-  // and the condition `lines` at the top left (nothing when empty). With a
+  // and the logs (`felt`, `seen`) and the report (`report`) as the header says. With a
   // held attack's `charge` (0..1, else null or missing), the path looks as
   // `chargeLook` says and the charge meter rings the centre dot. With
   // `head` ({ x, y } the blunt weapon's head's middle where the path ends,
@@ -287,7 +224,7 @@ window.Hud = (() => {
 
   // (blood, slice 2) With `wrap` (0..1 while the player wraps, else null)
   // the wrap's meter rings the same place the charge meter would.
-  function draw(ctx, { width, height, points, lines, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null }) {
+  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -374,17 +311,93 @@ window.Hud = (() => {
       ctx.fillStyle = TEXT;
       ctx.fillText(label, width / 2 - w / 2, LABEL_TOP);
     }
-    if (lines && lines.length) {
-      ctx.font = `${FONT_PX}px ui-monospace, Menlo, Consolas, monospace`;
-      ctx.textBaseline = "top";
-      const w = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      ctx.fillStyle = BACKING;
-      ctx.fillRect(MARGIN, MARGIN, w + 2 * PAD, lines.length * LINE_PX + 2 * PAD - (LINE_PX - FONT_PX));
-      ctx.fillStyle = TEXT;
-      lines.forEach((l, i) => ctx.fillText(l, MARGIN + PAD, MARGIN + PAD + i * LINE_PX));
-    }
-    if (wind) windDraw(ctx, windBars(wind, { width, height }));
+    // (bodies, slice 4: the clone's log at the top left, yours at the
+    // bottom left, above the testing bars when they show)
+    if (seenLog && seenLog.length) logDraw(ctx, seenLog, MARGIN, false);
+    const bars = wind ? windBars(wind, { width, height }) : [];
+    if (felt && felt.length) logDraw(ctx, felt, height - MARGIN - (bars.length ? bars.length * (BAR_H + BAR_GAP) + 12 : 0), true);
+    if (wind) windDraw(ctx, bars);
     if (screen) screenText(ctx, width, height, screen);
+    if (report) reportDraw(ctx, width, height, report, !!screen);
+  }
+
+  // A log's lines ({ text, alpha }) on a dark backing at the left, from `y`
+  // down (or, `up`, ending at `y`), each at its own alpha.
+  function logDraw(ctx, lines, y, up) {
+    ctx.font = `${FONT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.textBaseline = "top";
+    const h = lines.length * LINE_PX + 2 * PAD - (LINE_PX - FONT_PX);
+    const top = up ? y - h : y;
+    const w = Math.max(...lines.map((l) => ctx.measureText(l.text).width));
+    const a = Math.max(...lines.map((l) => l.alpha));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = BACKING;
+    ctx.fillRect(MARGIN, top, w + 2 * PAD, h);
+    ctx.fillStyle = TEXT;
+    lines.forEach((l, i) => {
+      ctx.globalAlpha = Math.max(0, Math.min(1, l.alpha));
+      ctx.fillText(l.text, MARGIN + PAD, top + PAD + i * LINE_PX);
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // `text` broken into lines no wider than `max` px by `measure` (text →
+  // px), at spaces; a word wider than `max` stands alone.
+  function wrapText(text, max, measure) {
+    const out = [];
+    let line = "";
+    for (const word of String(text).split(/\s+/).filter((w) => w)) {
+      const next = line ? `${line} ${word}` : word;
+      if (line && measure(next) > max) {
+        out.push(line);
+        line = word;
+      } else line = next;
+    }
+    if (line) out.push(line);
+    return out;
+  }
+
+  // The after-fight report (Readout.report's { columns: [{ title, lines,
+  // killed }] }, and its `alpha`): two columns on a dark backing, yours on
+  // the left, each harm a line, what killed last; under the death screen
+  // when it shows, else in the upper middle.
+  const REPORT_W = 920, REPORT_PX = 13, REPORT_LINE = 17, REPORT_MOST = 22;
+  function reportDraw(ctx, width, height, report, under) {
+    const cols = report.columns || [];
+    if (!cols.length) return;
+    const w = Math.min(REPORT_W, width - 2 * MARGIN), colW = (w - 3 * PAD * 2) / 2;
+    const x0 = (width - w) / 2;
+    ctx.font = `${REPORT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.textBaseline = "top";
+    const measure = (t) => ctx.measureText(t).width;
+    const laid = cols.map((c) => {
+      let rows = [];
+      for (const l of c.lines) rows.push(...wrapText(l, colW, measure).map((t, i) => (i ? `  ${t}` : t)));
+      if (rows.length > REPORT_MOST) rows = rows.slice(0, REPORT_MOST - 1).concat("  and more.");
+      return { title: c.title, rows, killed: wrapText(c.killed, colW, measure) };
+    });
+    const tall = Math.max(...laid.map((c) => c.rows.length + c.killed.length + 2));
+    const h = tall * REPORT_LINE + 3 * PAD + REPORT_LINE;
+    const y0 = under ? Math.min(height - h - MARGIN, height * 0.62) : Math.max(MARGIN + 30, height * 0.18);
+    ctx.globalAlpha = Math.max(0, Math.min(1, report.alpha ?? 1));
+    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.fillRect(x0, y0, w, h);
+    laid.forEach((c, k) => {
+      const x = x0 + 2 * PAD + k * (colW + 2 * PAD);
+      let y = y0 + PAD;
+      ctx.font = `bold ${REPORT_PX + 1}px ui-monospace, Menlo, Consolas, monospace`;
+      ctx.fillStyle = TEXT;
+      ctx.fillText(c.title, x, y);
+      y += REPORT_LINE * 1.5;
+      ctx.font = `${REPORT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+      for (const r of c.rows) { ctx.fillText(r, x, y); y += REPORT_LINE; }
+      ctx.fillStyle = ERROR;
+      for (const r of c.killed) { ctx.fillText(r, x, y); y += REPORT_LINE; }
+    });
+    ctx.font = `${REPORT_PX - 2}px ui-monospace, Menlo, Consolas, monospace`;
+    ctx.fillStyle = "rgba(242, 239, 230, 0.6)";
+    ctx.fillText("Esc, TAB or an attack closes this", x0 + 2 * PAD, y0 + h - PAD - REPORT_LINE + 4);
+    ctx.globalAlpha = 1;
   }
 
   // The death or unconscious screen's words, centred: the title at 42 % of
@@ -529,5 +542,5 @@ window.Hud = (() => {
     return { text, progress: ring ? progress : 0, ring, error };
   }
 
-  return { project, reticle, discRadius, chargeLook, wrapLook, conditions, viewLabel, notice, slot, windBars, swapBox, draw };
+  return { project, reticle, discRadius, chargeLook, wrapLook, wrapText, viewLabel, notice, slot, windBars, swapBox, draw };
 })();

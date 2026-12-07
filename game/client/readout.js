@@ -1,0 +1,437 @@
+// The readout (the readout and bodies, slice 4): two logs and the
+// after-fight report, in plain words; no numbers, no bars.
+//
+// Your log says what you felt; the clone's log says only what you could
+// see or hear happen to it, never its insides. Both are made the same way:
+// each frame a body's state as the page shows it is taken (`snap`), told
+// against the last (`changes`: events), and the events are put in words
+// (`felt` for you, `seen` for the clone, `heard` for what you only heard of
+// it). A blow is told from the strike's reply (`blow`). Lines that say the
+// same thing within `log.join_ms` are joined ("Two cuts to your left
+// forearm."); a log shows its last `log.lines` lines, each fading after
+// `log.fade_s`.
+//
+// The report (`report`) is the server's `report` frame (both fighters'
+// harms in their life and their deaths, `harms::report`) put in words, two
+// columns, yours first: each harm in order, what it did, and what killed.
+// The fight is over, so the clone's insides are told there.
+//
+//   Readout.knobs() → { fade_s, lines, join_ms, show_s }; knob(k, key, value)
+//   Readout.create() → a log; push(log, line, now, k); shown(log, now, k)
+//   Readout.snap(o) → a body's state; changes(prev, next) → events
+//   Readout.blow(o) → the event of a blow that reached a body's parts
+//   Readout.felt(ev) / seen(ev) / heard(ev, behind) → a line or null
+//   Readout.report(msg, names) → { columns: [{ title, lines, killed }] }
+//
+// A line is { key, one, many } (`many(n)` the words for n of it, or null:
+// never joined). Parts are the server's anatomy order.
+window.Readout = (() => {
+  const PARTS = ["head", "neck", "chest", "hips", "left upper arm", "left forearm", "left hand", "left fingers", "right upper arm", "right forearm", "right hand", "right fingers", "left leg", "left foot", "right leg", "right foot"];
+  const SIDE = [null, null, null, null, "left", "left", "left", "left", "right", "right", "right", "right", "left", "left", "right", "right"];
+  const HEAD = 0, NECK = 1, TORSO = 2, HIPS = 3;
+  // caps bits (the server's caps.rs)
+  const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5, EYE_LEFT = 6, EYE_RIGHT = 7;
+  // the tissues' bits in a harm's `reached` (the server's Tissue order)
+  const T = { skin: 0, fat: 1, muscle: 2, bone: 3, nerve: 4, brain: 5, heart: 6, lung: 7, gut: 8, armor: 9, eyeLeft: 10, eyeRight: 11, artery: 12, stomach: 13, intestine: 14, liver: 15, spleen: 16 };
+  const SPURT = 1, SPRAY = 2; // wound classes (wounds.rs)
+  // postures (Down's)
+  const STANDING = 0, KNEELING = 1, DRAGGING = 3, LIMP = 4, DOWN = 5, ROLLING = 6, CRAWLING = 7, RISING = 8;
+  const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "fists", fist: "fist", "oil-pot": "oil pot" };
+  const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+  const knobs = () => ({ fade_s: 8, lines: 6, join_ms: 1000, show_s: 15 });
+  // A `log.*` or `report.*` tuning value (thousandths) into `k`; whether it was one.
+  function knob(k, key, value) {
+    const v = Number(value) / 1000;
+    if (!Number.isFinite(v)) return false;
+    if (key === "log.fade_s") k.fade_s = Math.max(1, v);
+    else if (key === "log.lines") k.lines = Math.max(1, Math.round(v));
+    else if (key === "log.join_ms") k.join_ms = Math.max(0, v);
+    else if (key === "report.show_s") k.show_s = Math.max(1, v);
+    else return false;
+    return true;
+  }
+
+  const part = (p) => PARTS[p] || "body";
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+  const count = (n) => (n < COUNT.length ? COUNT[n] : "many");
+  const weaponWord = (id) => (!id || id === "-" ? null : Object.hasOwn(NAMES, id) ? NAMES[id] : id.replace(/-/g, " "));
+  // a leg's thigh or shin, else the part
+  const segmentWord = (p, segment) => (p === 12 || p === 14 ? `${SIDE[p]} ${segment === 1 ? "shin" : "thigh"}` : part(p));
+  // the limb a part belongs to, for what hangs wrong
+  const limbWord = (p) => (p >= 4 && p <= 11 ? `${SIDE[p]} arm` : p >= 12 ? `${SIDE[p]} leg` : part(p));
+  // what a cut through a part frees (the stump's part): the words for it
+  function offWord(p) {
+    if (p === NECK || p === HEAD) return "head";
+    if (p === 4 || p === 8) return `${SIDE[p]} arm`;
+    if (p === 5 || p === 9) return `${SIDE[p]} forearm`;
+    if (p === 12 || p === 14) return `${SIDE[p]} leg`;
+    return part(p);
+  }
+
+  // ---- the log ----
+
+  const create = () => ({ lines: [] });
+  // Puts `line` in `log` at `now` (ms): joined to the last line of the same
+  // key within `k.join_ms`, else a new line.
+  function push(log, line, now, k = knobs()) {
+    if (!line) return log;
+    const last = log.lines[log.lines.length - 1];
+    if (last && line.many && last.key === line.key && now - last.at <= k.join_ms) {
+      last.n += 1;
+      last.text = line.many(last.n);
+      last.at = now;
+      return log;
+    }
+    log.lines.push({ key: line.key, text: line.one, many: line.many || null, n: 1, at: now });
+    while (log.lines.length > 4 * k.lines) log.lines.shift();
+    return log;
+  }
+  // The lines to draw at `now`: the last `k.lines` not yet faded, oldest
+  // first, each { text, alpha } (fading over its last second).
+  function shown(log, now, k = knobs()) {
+    const out = [];
+    for (const l of log.lines) {
+      const left = l.at + k.fade_s * 1000 - now;
+      if (left > 0) out.push({ text: l.text, alpha: Math.min(1, left / 1000) });
+    }
+    return out.slice(-k.lines);
+  }
+  const clear = (log) => { log.lines.length = 0; return log; };
+
+  // ---- a body's state, and what changed ----
+
+  // A body's state as the page shows it: { caps (bits, or null: not known),
+  // wounds ([Net's wound]), breaks ([{ part, segment, level }]), retching,
+  // breathless, surge, crash, bloodPm, woozyPm, faintPm, aflame, under,
+  // hands ([left, right] weapon ids or null), stowed (weapon id or null),
+  // posture (Down's), eyes ([left, right]: Sight.status's "fine", "shut",
+  // "lost")) }.
+  function snap(o) {
+    return {
+      caps: Number.isInteger(o.caps) ? o.caps : null,
+      wounds: (o.wounds || []).map((w) => ({ seq: w.seq, part: w.part, size: w.size | 0, cls: w.cls | 0, artery: !!w.artery, inner: !!w.inner, severed: !!w.severed, spilled: !!w.spilled, plugged: !!w.plugged, rolls: w.rolls | 0 })),
+      breaks: (o.breaks || []).map((b) => ({ part: b.part, segment: b.segment | 0, level: b.level | 0 })),
+      retching: !!o.retching, breathless: !!o.breathless, surge: !!o.surge, crash: !!o.crash,
+      bloodPm: Number.isFinite(o.bloodPm) ? o.bloodPm : 1000, woozyPm: o.woozyPm ?? 700, faintPm: o.faintPm ?? 450,
+      aflame: !!o.aflame, under: !!o.under,
+      hands: [o.hands ? o.hands[0] || null : null, o.hands ? o.hands[1] || null : null], stowed: o.stowed || null,
+      posture: Number.isInteger(o.posture) ? o.posture : STANDING,
+      eyes: [o.eyes ? o.eyes[0] || "fine" : "fine", o.eyes ? o.eyes[1] || "fine" : "fine"],
+    };
+  }
+
+  // The events from `prev` to `next` (each a snap; `prev` null: nothing).
+  function changes(prev, next) {
+    const out = [];
+    if (!prev || !next) return out;
+    // wounds: new ones and ones grown; bands tied; arrows out
+    const before = new Map(prev.wounds.map((w) => [w.seq, w]));
+    for (const w of next.wounds) {
+      const was = before.get(w.seq);
+      if (!was) out.push({ kind: "wound", part: w.part, size: w.size, cls: w.cls, artery: w.artery, inner: w.inner, severed: w.severed, spilled: w.spilled, plugged: w.plugged });
+      else {
+        if (w.size > was.size || (w.artery && !was.artery) || (w.cls > was.cls && w.cls >= SPURT)) out.push({ kind: "wound", grown: true, part: w.part, size: w.size, cls: w.cls, artery: w.artery && !was.artery, inner: w.inner, severed: w.severed && !was.severed, spilled: w.spilled && !was.spilled, plugged: false });
+        else if (w.spilled && !was.spilled) out.push({ kind: "wound", grown: true, part: w.part, size: w.size, cls: w.cls, artery: false, inner: w.inner, severed: false, spilled: true, plugged: false });
+        if (w.rolls > was.rolls) out.push({ kind: "wrapped", part: w.part });
+        if (was.plugged && !w.plugged) out.push({ kind: "pulled", part: w.part });
+      }
+    }
+    // bones
+    for (const b of next.breaks) {
+      const was = prev.breaks.find((x) => x.part === b.part && x.segment === b.segment);
+      if (b.level > (was ? was.level : 0)) out.push({ kind: "break", part: b.part, segment: b.segment, level: b.level });
+    }
+    // what the body can do (only once both are known)
+    if (prev.caps !== null && next.caps !== null) {
+      const lost = prev.caps & ~next.caps, back = next.caps & ~prev.caps;
+      for (const c of [GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT, EYE_LEFT, EYE_RIGHT, CONSCIOUS]) {
+        if ((lost >> c) & 1 && (next.caps >> ALIVE) & 1) out.push({ kind: "lost", cap: c });
+      }
+      if ((back >> CONSCIOUS) & 1 && (next.caps >> ALIVE) & 1) out.push({ kind: "woke" });
+      if ((lost >> ALIVE) & 1) out.push({ kind: "died" });
+    }
+    const flag = (name, on, off) => {
+      if (next[name] && !prev[name]) out.push({ kind: on });
+      else if (!next[name] && prev[name] && off) out.push({ kind: off });
+    };
+    flag("retching", "retch", null);
+    flag("breathless", "breathless", "breathes");
+    flag("surge", "surge", null);
+    flag("crash", "crash", null);
+    flag("aflame", "aflame", "out");
+    flag("under", "under", "surfaced");
+    // blood: past the woozy line, then halfway to the faint line
+    const nearFaint = (s) => s.faintPm + (s.woozyPm - s.faintPm) / 2;
+    if (next.bloodPm < next.woozyPm && prev.bloodPm >= prev.woozyPm) out.push({ kind: "woozy" });
+    if (next.bloodPm < nearFaint(next) && prev.bloodPm >= nearFaint(prev)) out.push({ kind: "faint" });
+    // the hands
+    for (const h of [0, 1]) {
+      const was = prev.hands[h], now = next.hands[h];
+      if (was === now) continue;
+      if (was && !now) {
+        if (next.stowed === was && prev.stowed !== was) out.push({ kind: "stow", hand: h, weapon: was });
+        else if (!next.hands.includes(was)) out.push({ kind: "drop", hand: h, weapon: was });
+      } else if (now && !prev.hands.includes(now)) out.push({ kind: "take", hand: h, weapon: now, drawn: prev.stowed === now });
+    }
+    // the eyes as they show (Sight.status: swollen shut, or lost)
+    for (const k of [0, 1]) if (next.eyes[k] !== prev.eyes[k] && next.eyes[k] !== "fine") out.push({ kind: "eye", side: k === 0 ? "left" : "right", to: next.eyes[k] });
+    // the posture
+    if (next.posture !== prev.posture) out.push({ kind: "posture", from: prev.posture, to: next.posture });
+    return out;
+  }
+
+  // A blow on a body: { target, by (the striker's id; 0 the place), weapon
+  // (its id), contact ("edged", "blunt", "piercing"), parts (the target's
+  // parts reached, first touched first), own (true: the player struck) }.
+  const blow = (o) => ({ kind: "blow", target: o.target, by: o.by || 0, weapon: o.weapon || null, contact: o.contact || "blunt", parts: (o.parts || []).slice(), own: !!o.own });
+
+  // ---- your words: what you felt ----
+
+  function felt(ev) {
+    switch (ev.kind) {
+      case "blow": {
+        const p = ev.parts[0];
+        if (p === undefined) return null;
+        const where = part(p);
+        if (ev.contact === "edged") return { key: `cut:${p}`, one: `A cut across your ${where}.`, many: (n) => `${cap(count(n))} cuts to your ${where}.` };
+        if (ev.contact === "piercing") return { key: `stab:${p}`, one: `Something stabs into your ${where}.`, many: (n) => `${cap(count(n))} stabs into your ${where}.` };
+        if (p === HEAD) return { key: "blow:0", one: "A blow to the head. The world rings.", many: (n) => `${cap(count(n))} blows to the head. The world rings.` };
+        return { key: `blow:${p}`, one: `A blow to your ${where}.`, many: (n) => `${cap(count(n))} blows to your ${where}.` };
+      }
+      case "wound": {
+        const where = part(ev.part);
+        if (ev.severed) return ev.part === TORSO || ev.part === HIPS ? { key: "off", one: "You are cut in two." } : { key: `off:${ev.part}`, one: `Your ${offWord(ev.part)} is cut away.` };
+        if (ev.spilled) return { key: "spilled", one: "Your belly is opened. Your guts spill." };
+        if (ev.artery) return { key: `pump:${ev.part}`, one: `Blood pumps from your ${where}.` };
+        if (ev.plugged && !ev.grown) return { key: `arrow:${ev.part}`, one: `An arrow sinks into your ${where}.`, many: (n) => `${cap(count(n))} arrows sink into your ${where}.` };
+        if (ev.cls >= SPRAY && !ev.inner) return { key: `bleed:${ev.part}`, one: "It is bleeding hard." };
+        return null;
+      }
+      case "break":
+        return ev.level >= 2 ? { key: `snap:${ev.part}`, one: `Your ${segmentWord(ev.part, ev.segment)} snaps.` } : { key: `crack:${ev.part}`, one: `Something cracks in your ${segmentWord(ev.part, ev.segment)}.` };
+      case "lost":
+        if (ev.cap === GRASP_LEFT || ev.cap === GRASP_RIGHT) return { key: `grasp:${ev.cap}`, one: `Your ${ev.cap === GRASP_LEFT ? "left" : "right"} hand won't close.` };
+        if (ev.cap === STAND_LEFT || ev.cap === STAND_RIGHT) return { key: `stand:${ev.cap}`, one: `Your ${ev.cap === STAND_LEFT ? "left" : "right"} leg won't bear you.` };
+        if (ev.cap === EYE_LEFT || ev.cap === EYE_RIGHT) return { key: `eye:${ev.cap}`, one: `Your ${ev.cap === EYE_LEFT ? "left" : "right"} eye goes dark.` };
+        if (ev.cap === CONSCIOUS) return { key: "dark", one: "Everything goes black." };
+        return null;
+      case "woke": return { key: "woke", one: "You come to." };
+      case "died": return null;
+      case "retch": return { key: "retch", one: "You double over, retching." };
+      case "breathless": return { key: "breath", one: "You can't breathe." };
+      case "breathes": return { key: "breathes", one: "You can breathe again." };
+      case "surge": return { key: "surge", one: "A rush goes through you. The pain fades." };
+      case "crash": return { key: "crash", one: "The rush is gone. Everything hurts." };
+      case "aflame": return { key: "fire", one: "You are burning." };
+      case "out": return { key: "out", one: "The flames are out." };
+      case "under": return { key: "under", one: "Water in your throat." };
+      case "surfaced": return null;
+      case "woozy": return { key: "woozy", one: "You feel light-headed." };
+      case "faint": return { key: "faint", one: "You feel faint." };
+      case "wrapped": return { key: `wrap:${ev.part}`, one: `You wrapped your ${part(ev.part)}.` };
+      case "pulled": return { key: `pull:${ev.part}`, one: `You pulled the arrow from your ${part(ev.part)}.` };
+      case "drop": return { key: `drop:${ev.weapon}`, one: `You drop your ${weaponWord(ev.weapon) || "weapon"}.` };
+      case "stow": case "take": return null; // (your own hands: you know)
+      case "posture": {
+        const { from, to } = ev;
+        if (to === LIMP && from !== LIMP) return { key: "down", one: "You go down." };
+        if (to === STANDING && from === RISING) return { key: "up", one: "You are on your feet." };
+        if (to === KNEELING && from === RISING) return { key: "up", one: "You get up onto a knee." };
+        if (to === DOWN && from === RISING) return { key: "back", one: "You are knocked back down." };
+        if (to === KNEELING && from === STANDING) return { key: "knee", one: "Your legs give. You drop to a knee." };
+        return null;
+      }
+      default: return null;
+    }
+  }
+
+  // ---- the clone's words: what you saw ----
+
+  function seen(ev) {
+    switch (ev.kind) {
+      case "blow": {
+        const p = ev.parts[0];
+        if (p === undefined) return null;
+        const where = part(p), w = weaponWord(ev.weapon);
+        if (!ev.own) {
+          if (!ev.by) return { key: `hit:${p}`, one: `It lands hard on its ${where}.` };
+          return null;
+        }
+        const yours = w ? `Your ${w}` : "Your blow";
+        if (ev.contact === "edged") return { key: `cut:${p}`, one: `${yours} bites its ${where}.`, many: (n) => `${cap(count(n))} cuts to its ${where}.` };
+        if (ev.contact === "piercing") return { key: `stab:${p}`, one: `${yours} goes into its ${where}.`, many: (n) => `${cap(count(n))} stabs into its ${where}.` };
+        return { key: `blow:${p}`, one: `${yours} lands on its ${where}.`, many: (n) => `${cap(count(n))} blows land on its ${where}.` };
+      }
+      case "wound": {
+        const where = part(ev.part);
+        if (ev.severed) return ev.part === TORSO || ev.part === HIPS ? { key: "off", one: "It is cut in two." } : { key: `off:${ev.part}`, one: `Its ${offWord(ev.part)} comes off.` };
+        if (ev.spilled) return { key: "spilled", one: "Its belly opens. Its guts spill." };
+        if (ev.plugged && !ev.grown) return { key: `arrow:${ev.part}`, one: `An arrow sinks into its ${where}.`, many: (n) => `${cap(count(n))} arrows sink into its ${where}.` };
+        if (ev.inner) return null;
+        if (ev.artery || ev.cls >= SPURT) return { key: `spurt:${ev.part}`, one: `Blood spurts from its ${where}.` };
+        return null;
+      }
+      case "eye": return ev.to === "shut" ? { key: `eye:${ev.side}`, one: `Its ${ev.side} eye swells shut.` } : ev.to === "lost" ? { key: `eye:${ev.side}`, one: `Its ${ev.side} eye is gone.` } : null;
+      case "break": return ev.level >= 2 ? { key: `hangs:${ev.part}`, one: `Its ${limbWord(ev.part)} hangs wrong.` } : null;
+      case "retch": return { key: "retch", one: "It doubles over, retching." };
+      case "breathless": return { key: "gasp", one: "It gasps for air." };
+      case "aflame": return { key: "fire", one: "It is burning." };
+      case "out": return { key: "out", one: "Its flames go out." };
+      case "under": return { key: "under", one: "It goes under the water." };
+      case "surfaced": return { key: "surfaced", one: "It comes up out of the water." };
+      case "flinch": return { key: "flinch", one: "It flinches.", many: null };
+      case "wrapped": return { key: `wrap:${ev.part}`, one: `It wraps its ${part(ev.part)}.` };
+      case "pulled": return { key: `pull:${ev.part}`, one: `It pulls an arrow from its ${part(ev.part)}.` };
+      case "drop": return { key: `drop:${ev.weapon}`, one: `It drops its ${weaponWord(ev.weapon) || "weapon"}.` };
+      case "stow": return { key: `stow:${ev.weapon}`, one: `It puts away its ${weaponWord(ev.weapon) || "weapon"}.` };
+      case "take": return { key: `take:${ev.weapon}`, one: ev.drawn ? `It draws its ${weaponWord(ev.weapon) || "weapon"}.` : `It takes up a ${weaponWord(ev.weapon) || "weapon"}.` };
+      case "posture": {
+        const { from, to } = ev;
+        // (dead or fainted look the same until it moves)
+        if (to === LIMP && from !== LIMP) return { key: "limp", one: "It falls and lies still." };
+        if (from === LIMP && to === DOWN) return { key: "stirs", one: "It stirs." };
+        if (to === ROLLING) return { key: "roll", one: "It rolls over.", many: (n) => `It rolls over and over.` };
+        if (to === CRAWLING && from !== CRAWLING) return { key: "crawl", one: "It crawls." };
+        if (to === RISING) return { key: "rising", one: "It tries to get up." };
+        if (from === RISING && (to === STANDING || to === KNEELING)) return { key: "up", one: to === STANDING ? "It is back on its feet." : "It gets up onto a knee." };
+        if (from === RISING && to === DOWN) return { key: "back", one: "It falls back down." };
+        if (to === KNEELING && from === STANDING) return { key: "knee", one: "It drops to a knee." };
+        if (to === DRAGGING && from !== DRAGGING && from < LIMP) return { key: "drag", one: "It drags itself along." };
+        return null;
+      }
+      default: return null; // (its caps, blood, pain, breath and waking are inside it)
+    }
+  }
+
+  // What you only heard of it (`behind`: it was out of your field of view).
+  function heard(ev, behind) {
+    const where = behind ? " behind you" : "";
+    switch (ev.kind) {
+      case "blow": return ev.own || ev.by ? { key: "heard:blow", one: `You hear a blow land${where}.`, many: (n) => `You hear blows land${where}.` } : null;
+      case "flinch": return { key: "heard:cry", one: `You hear it cry out${where}.` };
+      case "posture": return ev.to === LIMP && ev.from !== LIMP ? { key: "heard:fall", one: `You hear it fall${where}.` } : null;
+      case "drop": return { key: "heard:drop", one: `You hear something drop${where}.` };
+      case "breathless": return { key: "heard:gasp", one: `You hear it gasping${where}.` };
+      case "retch": return { key: "heard:retch", one: `You hear it retching${where}.` };
+      case "wound": return ev.severed ? { key: "heard:cut", one: `You hear a wet cut and a fall${where}.` } : null;
+      default: return null;
+    }
+  }
+  // How far (m) an event carries to the ear (Noise.KINDS' reaches), 0: silent.
+  function reach(ev) {
+    switch (ev.kind) {
+      case "blow": case "flinch": return 8;
+      case "posture": case "drop": return 5;
+      case "wound": return ev.severed ? 5 : 0;
+      case "breathless": case "retch": return 3;
+      default: return 0;
+    }
+  }
+
+  // ---- the report ----
+
+  const CAUSE_ONE = { blow: null, fall: "A hard fall", spikes: "Spikes", fire: "Burned", water: "Went under the water", smoke: "Breathed smoke", blood: "Fainted from loss of blood", breath: "Blacked out for want of air" };
+  // A harm's words, without its count: { head (its first words, by count),
+  // rest (after the head) }.
+  function harmWords(h, names) {
+    const where = h.part === 255 ? null : part(h.part), w = weaponWord(h.weapon);
+    const by = w ? ` by the ${w}` : "";
+    const has = (t) => ((h.reached >>> T[t]) & 1) === 1;
+    const what = [];
+    if (h.cause === "blow" || h.cause === "fall" || h.cause === "spikes") {
+      // how deep it went
+      if (has("brain")) what.push("into the brain");
+      if (has("heart")) what.push("into the heart");
+      if (has("lung")) what.push("into a lung");
+      if (has("liver")) what.push("into the liver");
+      if (has("spleen")) what.push("into the spleen");
+      if (has("stomach") || has("intestine") || has("gut")) what.push("into the gut");
+      if (has("eyeLeft") || has("eyeRight")) what.push(`put out the ${has("eyeLeft") ? "left" : "right"} eye`);
+      if (h.part === NECK && has("nerve")) what.push("cut the cord");
+      if (has("artery")) what.push("opened the artery");
+      if (!what.length) {
+        if (has("bone") && !(h.broke & 0xf)) what.push("to the bone");
+        else if (has("muscle")) what.push(h.what === 2 ? "crushed the muscle" : "through the muscle");
+        else if (has("fat") || has("skin")) what.push(h.what === 2 ? "bruised" : "skin deep");
+      }
+      const level = h.broke & 0xf, segment = h.broke >> 4;
+      if (level) what.push(`${level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
+      if (h.severed) {
+        // the highest part it freed
+        const order = [HEAD, NECK, TORSO, HIPS, 4, 8, 12, 14, 5, 9, 13, 15, 6, 10, 7, 11];
+        const top = order.find((p) => (h.severed >> p) & 1);
+        if (top !== undefined) what.push(top === TORSO || top === HIPS ? "cut the body in two" : `took off the ${offWord(top)}`);
+      }
+    }
+    const stops = [];
+    const s = h.stopped;
+    if ((s >> GRASP_LEFT) & 1) stops.push("the left hand stopped closing");
+    if ((s >> GRASP_RIGHT) & 1) stops.push("the right hand stopped closing");
+    if ((s >> STAND_LEFT) & 1) stops.push("the left leg gave way");
+    if ((s >> STAND_RIGHT) & 1) stops.push("the right leg gave way");
+    if ((s >> EYE_LEFT) & 1 && !what.some((x) => x.includes("eye"))) stops.push("the left eye went dark");
+    if ((s >> EYE_RIGHT) & 1 && !what.some((x) => x.includes("eye"))) stops.push("the right eye went dark");
+    if ((s >> CONSCIOUS) & 1 && h.cause !== "blood" && h.cause !== "breath") stops.push("knocked senseless");
+    let head, tail;
+    if (h.cause === "blow") {
+      const kind = h.what === 1 ? ["A cut", "cuts"] : h.what === 3 ? ["A stab", "stabs"] : ["A blow", "blows"];
+      head = (n) => (n > 1 ? `${cap(count(n))} ${kind[1]}` : kind[0]);
+      tail = `${where ? ` to the ${where}` : ""}${by}`;
+    } else if (h.cause === "fall") {
+      head = (n) => (n > 1 ? `${cap(count(n))} hard falls` : "A hard fall");
+      tail = where ? ` on the ${where}` : "";
+    } else if (h.cause === "spikes") {
+      head = () => "Spikes";
+      tail = where ? ` into the ${where}` : "";
+    } else if (h.cause === "fire") {
+      head = () => "Burned";
+      tail = where ? ` on the ${where}` : "";
+    } else if (h.cause === "water") {
+      head = (n) => (n > 1 ? `Went under the water ${n === 2 ? "twice" : `${count(n)} times`}` : "Went under the water");
+      tail = "";
+    } else {
+      head = () => CAUSE_ONE[h.cause] || "Hurt";
+      tail = "";
+    }
+    const said = [what.join(", "), stops.join("; ")].filter((x) => x).join("; ");
+    return { head, rest: `${tail}${said ? `: ${said}` : ""}.` };
+  }
+
+  // How a death is told at the end of a column.
+  function killedWords(d) {
+    if (!d) return "Lived.";
+    const c = window.Mortal ? Mortal.cause(d) : d.cause;
+    return c ? `${c}.` : "Died.";
+  }
+
+  // The report's columns from Net's decoded `report` ({ deaths: Map body →
+  // death, harms: [{ body, seq, agoMs, by, weapon, attack, variant, cause,
+  // part, what, reached, broke, severed, stopped }] }); `names` ({ body →
+  // title }). Harms that read the same one after another are joined, with
+  // their count.
+  function report(msg, names = { 1: "You", 2: "The clone" }) {
+    const columns = [];
+    for (const body of [1, 2]) {
+      const harms = (msg.harms || []).filter((h) => h.body === body).sort((a, b) => a.seq - b.seq);
+      const lines = [];
+      let last = null;
+      for (const h of harms) {
+        const w = harmWords(h);
+        const sameAs = last && last.rest === w.rest && last.head(2) === w.head(2);
+        if (sameAs) {
+          last.n += 1;
+          lines[lines.length - 1] = `${last.head(last.n)}${last.rest}`;
+        } else {
+          last = { ...w, n: 1 };
+          lines.push(`${w.head(1)}${w.rest}`);
+        }
+      }
+      if (!lines.length) lines.push("Untouched.");
+      columns.push({ body, title: names[body] || `Body ${body}`, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
+    }
+    return { columns };
+  }
+
+  return { knobs, knob, create, push, shown, clear, snap, changes, blow, felt, seen, heard, reach, report, harmWords, killedWords, PARTS, STANDING, LIMP, DOWN, RISING };
+})();

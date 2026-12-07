@@ -139,7 +139,14 @@ window.Mortal = (() => {
       return place ? `Bled out from a ${w} ${what} to the ${place}` : `Bled out from a ${w} ${what}`;
     }
     if (death.cause === "halved") return `Cut in half by a ${w}`;
-    if (death.cause === "suffocated") return "Suffocated";
+    if (death.cause === "suffocated") {
+      // (bodies, slice 4: how, when the server says)
+      if (death.how === "drowned") return "Drowned";
+      if (death.how === "smoke") return "Choked on smoke";
+      if (death.how === "cord") return "Suffocated, the cord in the neck cut";
+      if (death.how === "lungs") return "Suffocated, the lungs gone";
+      return "Suffocated";
+    }
     if (death.cause === "heart") {
       if (piercing) return `Heart pierced by a ${w}`;
       if (edged) return `Heart cut by a ${w}`;

@@ -1152,6 +1152,16 @@
   let eyeDown = false; // the first-person eye is going down from its feet (Mortal.eyeDown)
   const sightState = Sight.create();
   const sight = { ...Sight.DEFAULTS };
+  // (the readout and bodies, slice 4) The two logs: yours (what you felt)
+  // and the clone's (what you saw or heard of it), each body's state as
+  // last told against (Readout.snap), and from when (ms) the logs listen
+  // (a connect's first frames are old news); the after-fight report shown
+  // ({ report, at }, or null) and the last one, kept until the next death
+  // replaces it (slice 5: TAB's "Last fight" page reads `lastFight`).
+  const readoutKnobs = Readout.knobs();
+  const feltLog = Readout.create(), seenLog = Readout.create();
+  const readSnaps = new Map();
+  let readFrom = Infinity, reportShown = null, lastFight = null;
   // The noises showing in the murk (Noise; seconds on performance.now's
   // clock), each body's foot landings as last seen, and the shader's slots.
   const noises = Noise.create(), heardLands = new Map(), noiseSlots = new Float32Array(4 * Noise.MAX);
@@ -2669,7 +2679,10 @@
       const now = performance.now();
       Pain.take(painState, msg.pain, now);
       Panel.updatePain(panel, msg.pain);
-      for (const id of Pain.flinches(painState)) painFlinch(id, now);
+      for (const id of Pain.flinches(painState)) {
+        painFlinch(id, now);
+        readoutEvent(id, { kind: "flinch" }, now); // (bodies, slice 4: seen or heard)
+      }
       for (const id of [PLAYER, CLONE]) setLungsOf(id);
     },
     blood(msg) {
@@ -2761,6 +2774,7 @@
         if (Bout.holding(waiting, cuts, body)) Bout.keepCaps(waiting, body, entry);
         else applyCaps(body, entry);
       }
+      if (!capsKnown) readFrom = performance.now() + READ_SETTLE_MS; // (bodies, slice 4: what a connect brings is not news)
       capsKnown = true;
     },
     death(msg) {
@@ -2771,8 +2785,16 @@
       // the dead one, the new one at the place asked for, else the
       // server's rule's)
       if (Respawn.remade(before, deaths, deathsLive)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
+      // (bodies, slice 4: a death in play: the after-fight report is asked for)
+      if (deathsLive && [PLAYER, CLONE].some((id) => deaths.has(id) && !before.has(id)) && net) net.send("report");
       deathsLive = true;
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
+    },
+    // (bodies, slice 4) the after-fight report: shown now, and kept as the
+    // last fight's
+    report(msg) {
+      lastFight = Readout.report(msg);
+      reportShown = { report: lastFight, at: performance.now() };
     },
     eyes(msg) {
       // (the rows of the bodies a cut strikes are shown with it, as their caps are)
@@ -2842,6 +2864,7 @@
       const waits = blowStruck(c, msg, facts, now);
       noiseAt("blow", c.at, Noise.blowReach(0, c.blunt), 0, 1, facts, !waits);
       ragBlow(c, msg); // (bodies, slice 1)
+      readoutBlows(msg, c.by, c.weapon, c.contact || (c.blunt ? "blunt" : "edged"), now); // (bodies, slice 4)
       if (c.targets.has(CLONE)) {
         const felt = Cut.flinch(msg.absorbed, c.travel, clonePose.yaw, now);
         flinch = felt || flinch;
@@ -2897,6 +2920,7 @@
         const waits = blowStruck(c, msg, facts, now);
         noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, facts, !waits);
         ragBlow(c, msg); // (bodies, slice 1)
+        readoutBlows(msg, owner ? owner.id : 0, weapon, c.contact || (c.blunt ? "blunt" : "edged"), now); // (bodies, slice 4)
       }
       // the clone leans from the blow; the player only learns which way it
       // would fall (no hit indicator)
@@ -2955,6 +2979,7 @@
         else if (key.startsWith("water.")) { if (!Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
+        else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
         else if (key === "fire.reach_mm") fireKnobs.reach = Math.max(0, value / 1e6); // (hazards, slice 3)
         else if (key === "fire.thick_pm") fireKnobs.thick = Math.max(0, value / 1e6);
         else if (key === "fire.burns_at") fireKnobs.burnsAt = Math.max(0, value / 1000);
@@ -4871,8 +4896,10 @@
     const reach = !!aim.contact;
     const contact = reach ? Hud.project(aim.contact, viewProj, width, height) : null;
     if (contact && seeAt) contact.see = seeAt(aim.contact);
-    const eyes = cloneRec.caps && { left: Sight.status(sightState, CLONE, cloneRec.caps.caps, 0, now), right: Sight.status(sightState, CLONE, cloneRec.caps.caps, 1, now) };
-    const lines = cloneRec.caps && anatomyParts ? Hud.conditions(cloneRec.caps.parts, cloneRec.caps.caps, anatomyParts.map((p) => p.id), breaks.filter((b) => b.body === CLONE), eyes) : [];
+    // (bodies, slice 4: the two logs and the report take the clone's
+    // conditions' place)
+    const felt = Readout.shown(feltLog, now, readoutKnobs), seen = Readout.shown(seenLog, now, readoutKnobs);
+    const report = reportOf(now);
     // (the bow, slice 1b: the draw's share of full, as its string shows it)
     // (throwing, slice 1: and a wind-up's share of full)
     const charge = fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : throwWinds.has(PLAYER) ? throwShare(PLAYER, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : null;
@@ -4909,7 +4936,7 @@
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
     const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs); // (the bow, slice 3: the same ring for a pull)
-    Hud.draw(hud, { width, height, points, lines, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
+    Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
@@ -5945,6 +5972,7 @@
     cloneRec.downAt = 0;
     limps.delete(CLONE); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
     downs.set(CLONE, Down.create()); // (slice 2: the new one stands)
+    readSnaps.delete(CLONE); // (slice 4: the new one is told from now)
     downFell.delete(CLONE); downHit.delete(CLONE); downThrow.delete(CLONE); downLay.delete(CLONE);
     // (its feet and its fall tracker start afresh, as R's: else the dead
     // one's ground, a corpse on the tower or the gallery, is the top of a
@@ -5977,8 +6005,99 @@
 
   // R, sent: the server's whole-body changes follow; nothing held is
   // wanted, and everything here goes back to the start.
+  // ---- the readout (bodies, slice 4) ----
+  const READ_SETTLE_MS = 1500; // a connect's frames are taken as they are for this long, not told
+  // Body `id`'s state as the page shows it now (Readout.snap).
+  function readoutSnap(id, now) {
+    const rec = id === PLAYER ? playerRec : cloneRec, o = organsState.bodies.get(id);
+    const pos = id === PLAYER ? player.p : cloneState.pos;
+    const hand = (h) => { const x = holds && holds.get(`${id}:${h}`); return x && x.weapon ? x.weapon : null; };
+    const st = stowed.get(id) || backs.get(id);
+    return Readout.snap({
+      caps: rec.caps ? rec.caps.caps : null,
+      wounds: Array.from(blood.wounds.values(), (r) => r.w).filter((w) => w.body === id),
+      breaks: breaks.filter((b) => b.body === id),
+      retching: !!o && o.since !== null && o.every > 0,
+      breathless: Organs.breathless(organsState, id),
+      surge: Pain.surging(painState, id, now), crash: Pain.crashing(painState, id, now),
+      bloodPm: bloodOf.get(id) ? bloodOf.get(id).pm : 1000, woozyPm: stageKnobs.woozy, faintPm: stageKnobs.faint,
+      aflame: Fire.aflame(fire, id) !== 0,
+      under: !!(pos && wetAt(pos, waterHow[id]).under),
+      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null,
+      posture: downOf(id).state,
+      eyes: rec.caps ? [Sight.status(sightState, id, rec.caps.caps, 0, now), Sight.status(sightState, id, rec.caps.caps, 1, now)] : null,
+    });
+  }
+  // Each body's changes since the last frame, told in its log.
+  function readoutFrame(now) {
+    for (const id of [PLAYER, CLONE]) {
+      const next = readoutSnap(id, now), prev = readSnaps.get(id) || null;
+      readSnaps.set(id, next);
+      if (!capsKnown || now < readFrom) continue;
+      for (const ev of Readout.changes(prev, next)) readoutEvent(id, ev, now);
+    }
+    // (the report closes with Escape or TAB, or any attack)
+    if (Input.takeClose(input) || input.down.size > 0) reportShown = null;
+  }
+  // Where the player's eyes are, and whether they see the world point `p`:
+  // an eye that sees, `p` in its field (Senses.field's, the player's own,
+  // from where it faces), nothing of the place between; and whether `p` is
+  // behind (past a right angle from its front).
+  function playerSight(p, now) {
+    const head = playerPose.down ? 0.35 : 1.6, eye = [player.p[0], player.p[1] + head, player.p[2]];
+    const blindness = { left: Sight.blind(sightState, PLAYER, playerCaps, 0, now, sight), right: Sight.blind(sightState, PLAYER, playerCaps, 1, now, sight) };
+    const field = Senses.field(blindness, null);
+    const b = Senses.bearing({ pos: player.p, yaw: bodyYaw() }, p);
+    const inField = b >= 0 ? field.left > 0 && b <= field.left : field.right > 0 && -b <= field.right;
+    const clear = inField && !Place.segment(Place.current(), eye, p);
+    return { sees: clear, behind: Math.abs(b) > Math.PI / 2, eye };
+  }
+  // An event `ev` of body `id`'s: yours is felt; the clone's is told when
+  // you see it (its chest or its feet in sight), else when you could hear
+  // it, as heard, else not at all.
+  function readoutEvent(id, ev, now) {
+    if (!capsKnown || now < readFrom) return;
+    if (id === PLAYER) {
+      Readout.push(feltLog, Readout.felt(ev), now, readoutKnobs);
+      return;
+    }
+    if (id !== CLONE) return;
+    const at = cloneState.pos, chest = [at[0], at[1] + (clonePose.down ? 0.3 : 1.2), at[2]], feet = [at[0], at[1] + 0.15, at[2]];
+    const look = playerSight(chest, now);
+    if (look.sees || playerSight(feet, now).sees) {
+      Readout.push(seenLog, Readout.seen(ev), now, readoutKnobs);
+      return;
+    }
+    const far = Math.hypot(at[0] - player.p[0], at[1] - player.p[1], at[2] - player.p[2]);
+    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind), now, readoutKnobs);
+  }
+  // A strike's or a live contact's reply `msg` (its `reached` parts) by
+  // body `by` with `weapon` and `contact`: a blow on each body it reached.
+  function readoutBlows(msg, by, weapon, contact, now) {
+    if (!msg || !msg.reached) return;
+    for (const target of [PLAYER, CLONE]) {
+      const parts = msg.reached.filter((r) => r.body === target).map((r) => r.part);
+      if (parts.length) readoutEvent(target, Readout.blow({ target, by, weapon, contact, parts, own: by === PLAYER }), now);
+    }
+  }
+  // The report to draw at `now` ({ columns, alpha }), or null: it fades
+  // over its last second of `report.show_s`.
+  function reportOf(now) {
+    if (!reportShown) return null;
+    const left = reportShown.at + readoutKnobs.show_s * 1000 - now;
+    if (left <= 0) { reportShown = null; return null; }
+    return { columns: reportShown.report.columns, alpha: Math.min(1, left / 1000) };
+  }
+  window.duelReport = () => lastFight; // (the last fight's report, for the console; slice 5's TAB page)
+
   function resetHere() {
     Object.assign(respawn, Respawn.create(), { reset: true }); // (no new clone asked for; R's stands at home)
+    // (bodies, slice 4: both logs begin again; the report closes, the last
+    // fight's kept)
+    readSnaps.clear();
+    Readout.clear(feltLog);
+    Readout.clear(seenLog);
+    reportShown = null;
     for (const f of fighters) {
       f.swing = null;
       f.early = null;
@@ -7292,6 +7411,7 @@
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
     });
     ribbons.count = 0; // (the next frame's, from nothing)
+    readoutFrame(now); // (bodies, slice 4: what changed, in words)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
     requestAnimationFrame(frame);
   }
