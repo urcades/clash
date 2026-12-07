@@ -452,20 +452,32 @@
   let nav = null, cloneRouter = Nav.router(), cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
   const NAV_MS = 3, SPOT_MS = 1000;
   Place.listen((b) => { nav = Nav.create(b, navOpts()); cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null }; });
+  // (hazards, slice 5) the clone in the living place (Hazard): the place's
+  // dangers (what its way weighs), its memory (saving itself, a chance)
+  let hazard = null, hazardState = Hazard.create(), hazardLineAt = -Infinity;
+  Place.listen((b) => { hazard = Hazard.make(b); hazardState = Hazard.create(); });
+  // the drop it takes on its way (Nav.maxDrop: its legs, fleeing, you below, the blood)
+  function cloneMaxDrop(decision, nk) {
+    const me = cloneState.pos, you = player.p;
+    const caps = cloneRec.caps ? cloneRec.caps.caps : null;
+    const legs = caps === null ? 2 : ((caps >> 2) & 1) + ((caps >> 3) & 1);
+    const blood = (id) => (bloodOf.get(id) ? bloodOf.get(id).pm : 1000);
+    return Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(CLONE), yours: blood(PLAYER) }, nk);
+  }
   function cloneGoal(decision, now) {
     const nk = Nav.knobs(tuningValues);
     if (!nk.on) return null;
     const b = Place.current(), me = cloneState.pos, you = player.p, g = decision.goal;
-    const caps = cloneRec.caps ? cloneRec.caps.caps : null;
-    const legs = caps === null ? 2 : ((caps >> 2) & 1) + ((caps >> 3) & 1);
-    const blood = (id) => (bloodOf.get(id) ? bloodOf.get(id).pm : 1000);
-    const maxDrop = Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(CLONE), yours: blood(PLAYER) }, nk);
+    const maxDrop = cloneMaxDrop(decision, nk);
     // (the bow: the high ground; against your bow: cover, then the next)
     const dist = Math.hypot(you[0] - me[0], you[2] - me[2]);
     const bowMine = !!(arms && holds && Bow.held(holds, arms, CLONE)), bowYours = !!(arms && holds && Bow.held(holds, arms, PLAYER));
     const kind = decision.mode === "regear" || decision.mode === "flee" ? null : bowMine && dist > 5 ? "high" : bowYours && !bowMine && dist > 6 ? "cover" : null;
     if (kind !== cloneSpot.kind) cloneSpot = { at: -Infinity, spot: null, kind, since: null };
-    let goal = [g[0], Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1]) ?? me[1]), g[1]];
+    // (hazards, slice 5: Hazard's goal comes with its height, goalY; swimming
+    // out it goes straight, decision.straight; its way weighs the danger on it)
+    if (decision.straight) return { goal: [g[0], g[1]], jump: false, routed: false };
+    let goal = [g[0], Number.isFinite(decision.goalY) ? decision.goalY : Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1]) ?? me[1]), g[1]];
     let face;
     if (kind && nav && nav.done) {
       const s = cloneSpot, at = s.spot && Math.hypot(s.spot.x - me[0], s.spot.z - me[2]) < 0.6 && Math.abs(s.spot.y - me[1]) < 0.4;
@@ -480,7 +492,7 @@
         face = Math.atan2(me[0] - you[0], me[2] - you[2]);
       }
     }
-    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop }, now);
+    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop, danger: hazard ? Hazard.fn(hazard) : null }, now);
     // (going its way round, well off you: it faces where it goes)
     if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
     return face === undefined ? r : { ...r, face };
@@ -4459,6 +4471,29 @@
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
   // its wounds with their age, its lungs.
+  // (hazards, slice 5) what Hazard works with this frame, and its answer:
+  // the place now (its water, fire, mechanisms), its kit (a blade's edge
+  // for a rope; what it holds put down when it does not float), the E it
+  // holds at a lever by the player's offer (Mech.offer at its feet)
+  function hazardFrame(view, decision, now, dt) {
+    const b = Place.current();
+    if (!b || hazard.b !== b) return null;
+    const m = mech && mech.b === b ? mech : null, floats = waterHow[CLONE].floats;
+    Hazard.view(hazard, { water, waterK: waterKnobs, fire, mech: m, now, floats, wind: cloneWind.capacity > 0 ? cloneWind.wind / cloneWind.capacity : 1, k: Hazard.knobs(tuningValues) });
+    const handOf = (test) => [1, 0].find((n) => { const h = holds && holds.get(`${CLONE}:${n}`), row = h && arms && arms.weapons[h.weapon]; return !!row && test(row); });
+    const edge = handOf((row) => (row.zones || []).some((z) => z.contact === "edged"));
+    const heavy = floats ? undefined : handOf(() => true);
+    const word = (n) => (n === 1 ? "right" : "left");
+    const nk = Nav.knobs(tuningValues), g = decision.goal;
+    return Hazard.decide(hazardState, hazard, decision, {
+      nav: nav && nav.done ? nav : null, me: cloneState.pos, yaw: cloneState.yaw, you: view.other.pos, youDown: !!view.other.down, reach: (view.self && view.self.reach) || 1,
+      hull: HULL, step: Move.C.STEP, height: Move.C.HEIGHT, aflame: Fire.aflame(fire, CLONE) !== 0,
+      heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
+      swinging: !!fc.swing, fighting, mode: decision.mode, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
+      maxDrop: cloneMaxDrop(decision, nk),
+      goalY: g ? (Math.hypot(g[0] - player.p[0], g[1] - player.p[2]) < 4 ? player.p[1] : (Place.groundAt(b, g[0], g[1]) ?? cloneState.pos[1])) : NaN,
+    }, Hazard.knobs(tuningValues), now);
+  }
   function cloneBody() {
     const now = performance.now(), wounds = [];
     for (const [key, rec] of blood.wounds) if (rec.w.body === CLONE) wounds.push({ size: rec.w.size, cls: rec.w.cls, severed: rec.w.severed, ageMs: Blood.ageOf(blood, key, now) });
@@ -6055,6 +6090,22 @@
       geared.decision = thrown.decision;
       geared.guard = thrown.guard;
       if (thrown.say) geared.say = geared.say ? `${geared.say} · ${thrown.say}` : thrown.say;
+    }
+    // (hazards, slice 5: Hazard, over the Thrower: it saves itself (out of
+    // deep water, putting down what sinks it; to water aflame; out of smoke;
+    // off breaking ice; out from under a falling part), takes a chance (a
+    // rope cut over you, by its blade as any blow; a lever over your head,
+    // E held as yours is: `use 2 <thing>`), and waits out of danger)
+    if (hazard && fighting && !chooser.open && Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) === 0 && cloneState.pos) {
+      const hz = hazardFrame(seen, geared.decision, now, frameMs / 1000);
+      if (hz) {
+        geared.decision = hz.decision;
+        if (hz.say) geared.say = geared.say ? `${geared.say} · ${hz.say}` : hz.say;
+        if (net && onServerPlace() && now - hazardLineAt >= KIT_LINE_MS && !fc.swing) {
+          if (hz.use !== null && net.send(`use ${CLONE} ${hz.use}`)) hazardLineAt = now;
+          else if (hz.drop && net.send(Rack.putLine(hz.drop, false, CLONE))) hazardLineAt = now;
+        }
+      }
     }
     // (slice 5: by a wall that stopped its last swing before it met anyone,
     // it orders no blow and steps off it a while, Live.shyGoal; stuck, it
