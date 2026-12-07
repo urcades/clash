@@ -1,0 +1,1013 @@
+# Creatures
+
+**Status:** proposed 2026-12-07, for the owner's approval. Nothing built.
+
+Project 8 in `docs/BACKLOG.md`. It takes in FEEDBACK 2026-11-15 ideas 9
+(variants on the current body: an automaton, an orc) and 10 (a female body
+shape), and FEEDBACK 2026-11-17 "skeletons and undead". Idea 11 (beasts
+that are not humanoid) stays out (owner, answer 1).
+
+Lines marked **(owner)** are the owner's answers from the design
+conversation of 2026-12-07. Lines marked **(call)** are calls the main
+session made and stated to the owner, who did not object. Lines marked
+**(guess)** are this design's own, for the owner to check.
+
+The design leans on what is already built: the stats builds and the
+sculpt's `Shape` (project 4), the undead switch and the `profiles` row that
+blood, pain and the insides left as the creature hook (project 5), worn
+armour, dents and the strip line (project 6 and project 11's slice 5),
+water, fire and oil (project 10, part 2), and the limp, down and crawling
+body, the harms and the after-fight report (project 11). Where those
+designs and their "what was built" sections differ, the built sections
+are what this design reads.
+
+## 1. What the owner asked for
+
+1. **Scope, B.** **(owner)** The body variants (an orc, an automaton, a
+   female body shape), plus the undead and the skeleton. No non-humanoid
+   beasts in this project.
+2. **Who is a creature, A: the opponent only, for now.** **(owner)** The
+   player stays human. The one exception is the female body (item 8).
+3. **Mobs, B: creatures first, mobs next.** **(owner)** "'mobs' that linger
+   in certain parts of the testing level, in addition to the current
+   duelist/enemy/opponent. Like skeletons in the basement or in one corner
+   of the map, an orc in the tower, etc. Enemies that respawn in could also
+   spawn in as one of these creature types, in addition to humanoids".
+   - **This reverses an earlier ruling.** "Considered and not chosen" in
+     the backlog lists "fighting several enemies at once (owner: 'not
+     multi-enemy fighting')". That ruling (stage 3E, 2026-11-16) is
+     reversed: mobs are wanted.
+   - Mobs are their own project, straight after this one: several bodies
+     at once, home areas, mobs and the duelist meeting, and logs with more
+     than one enemy.
+   - Nothing here may be built in a way that blocks mobs. Section 13 names
+     the two-body assumptions in the code that the mobs project will lift,
+     as seams.
+4. **The undead, A, with C for later.** **(owner)**
+   - No bleeding out, no pain, no breath: it doesn't drown or choke.
+   - It ends only when the brain is destroyed or the head comes off. Heart
+     loss and cuts don't end it.
+   - It fights on with parts off, and crawls with its legs gone.
+   - Severed parts that stay alive (a hand that keeps gripping) go on the
+     side list.
+   - Wounds may still drip dark blood, for the look.
+5. **The skeleton, B: a chest core.** **(owner)**
+   - The body without skin, fat or muscle.
+   - A glowing core or rune behind the ribs is the source of the signal
+     that moves it, flooding through bone instead of nerves.
+   - Breaking through the ribcage, or a thrust through the gaps between
+     the ribs, reaching the core ends it.
+   - A limb knocked loose at a joint, so that no bone joins it to the core,
+     drops.
+   - Beheaded, it fights on blind, swinging at sound.
+   - It is light, so easy to knock back. Bone shrugs off edges and crushes
+     easily, so maces beat swords with no special rule.
+6. **The automaton, C: a machine all through, and it can be taken apart.**
+   **(owner)**
+   - Metal plates over a frame; dark oil for blood; a pump for a heart; a
+     clockwork core for a brain.
+   - No pain, no breath, no drowning or choking, no bandaging.
+   - It leaks oil, and slows and seizes as the oil runs out. It ends when
+     the core is smashed or the oil is gone.
+   - Blunt blows dent and jam its joints; a jammed joint locks that limb.
+     Blades mostly glance off.
+   - It sinks like plate. Fire heats its metal, and its oil burns.
+   - Plates can be pried or knocked off to bare the frame.
+7. **The orc.** **(owner)** "The orc might by default be specified as the
+   muscled or herculean or pudgy specification of humanoid, but with
+   tougher skin + more muscle density + more grit". It is green, and
+   otherwise a living body like the human.
+8. **The female body.** **(owner)** "base the female humanoid closely off
+   the existing male humanoid, but give additional curvature, hip voxels, a
+   visible breast, and so on. in the character select screen, a female
+   shape should be able to be selected, and female opponents can now enter
+   the randomized draw/spawn".
+   - The player can choose it, the exception to item 2. It follows the same
+     rules as any human body.
+9. **Spawn mix, B: mostly human.** **(owner)** Humans, orcs and female
+   bodies are common; the undead, the skeleton and the automaton are rarer,
+   so they stay a surprise. The tuning panel can pin one kind for testing.
+10. **The clone's mind by kind.** **(call)**
+    - **Undead:** never flinches, cowers or flees; never bandages; crawls
+      after you with its legs gone.
+    - **Skeleton:** doesn't bandage. Headless, it fights blind, turning to
+      sounds.
+    - **Automaton:** doesn't bandage or flee; slows as its oil runs low or
+      its joints jam.
+    - **Orc and female:** fight as the clone does now.
+11. **Build, B: two playtests.** **(owner)**
+    - Slice 1, the female body and the orc, with the female shape in the
+      chooser, is played first. The owner wants a flop deploy (`flop bog
+      deploy`) as soon as the female body is in.
+    - Then slices 2 to 5 in one go: the undead; the skeleton; the
+      automaton; the spawn mix and the clone's mind by kind.
+
+## 2. Goals and non-goals
+
+Goals
+- A body has a kind, and the kind is data: its voxels, its matter, what
+  flows in it, what keeps it alive, what it feels. The rules that judge a
+  blow stay the same rules.
+- Five kinds and two forms: the human (male and female), the orc, the
+  undead, the skeleton and the automaton. Each fights by the player's own
+  swing, contact and strike code.
+- What each kind can still do follows from what is left of it, as for the
+  human: a skeleton loses a forearm to a mace, an automaton locks an elbow,
+  an undead crawls on with its legs off.
+- The player can be a woman. Every new opponent is drawn from a mix.
+- Built so that mobs, the next project, can add bodies of any kind.
+
+Non-goals
+- Beasts that are not humanoid; giants; a body with its own rig or height
+  (side list). Every kind here keeps the human's 16 parts, joints and rig.
+- The player as an orc, an undead, a skeleton or an automaton (owner: for
+  now).
+- Several enemies at once (the mobs project).
+- Severed parts that stay alive (side list, owner).
+- Any number or bar on screen for a body.
+
+## 3. How a kind is represented
+
+### 3.1 Today
+
+- **One body, its shape by figures.** `sculpt.rs` describes one body as
+  signed-distance primitives; `sculpt::Shape { frame, muscle, fat }`
+  (factors, exactly 1 for the default) grows its radii. `voxels.rs`
+  samples it into 16 part fills (`voxels::fills()` for the default,
+  `voxels::fills_for(build)` for any build, kept per
+  `Build::shape_key() = [frame, muscle, fat]`, 64 at most).
+- **A build** (`build.rs`) is five figures per mille (frame, muscle, fat,
+  endurance, speed), stored as `tuning` rows `body.<id>.<figure>`, not a
+  row type. `build::NAMED` holds the six named bodies (default, slight,
+  emaciated, muscled, herculean, pudgy). `build::roll(seed)` draws a new
+  opponent's figures over the whole ranges.
+- **Tissues are slots.** `schema::Tissue` has 17: Skin, Fat, Muscle, Bone,
+  Nerve, Brain, Heart, Lung, Gut, Armor, EyeLeft, EyeRight, Artery,
+  Stomach, Intestine, Liver, Spleen. The wire and the page index them by
+  position. Artery and the gut's four organs are relabelled cells: they
+  cut and weigh as Muscle and Gut, and only their rules tell them apart.
+- **Matter per tissue, one table for every body.** `arms::MATERIALS` seeds
+  `materials: Table<Tissue, Material>` (shear and impact yield and fail,
+  absorb). A strike reads it into a map (`strike.rs`, the strike's
+  `materials` before `resolve_halted`) and judges every body through one
+  closure, `&dyn Fn(Tissue) -> Material`. Weight is `build::voxel_mg(tissue)`
+  (density × 8 cm³), one figure per tissue for every body; it feeds
+  `build::body_weight_g`, `fall::mass_g` and `water::density`.
+- **The creature hook.** `schema::Profile { undead, clotting, grit }`, a
+  `profiles` row per body id. Its comment names it the creature hook. The
+  undead switch (the `` ` `` menu; the `undead <body> <0|1>` line,
+  `blood::set_undead`) is read by `blood::settle` (no faint, no death),
+  `blood::knock_out` (none), `pain.rs` (no pain, no surge), `organs.rs` (no
+  retching, no suffocation), `water.rs` (no drowning) and `fire.rs` (no
+  choking). The `blood` frame carries it, and the page's `Stage.depth`
+  gives an undead body no woozy stage.
+- **What keeps a body alive is fixed.** The fold3 views in `schema.rs`
+  (`declare_caps`) decide ALIVE and CONSCIOUS from Brain and Heart against
+  constants: `BRAIN_ALIVE_PM` 950, `HEART_ALIVE_PM` 500, `BRAIN_SOUND_PM`
+  270, `BRAIN_KEEP_PM` 500. The heart's comment says why the undead die of
+  heart loss today: "One limit for every body, the undead included (a view
+  cannot read a body's profile)". `caps::conditions_of` counts three
+  conditions for ALIVE: both organs kept and the brain sound.
+- **The signal is the nerve's.** `strike::signal_of` floods from intact
+  Brain through face-joined intact Nerve and Brain; a part with
+  `anatomy::PARTS[p].nerve` false (fingers, feet) takes its rig parent's.
+- **Deaths.** `Blow::record_deaths` (`strike.rs`) writes a death for a body
+  that lost ALIVE in the strike: Head (a piece holds more than half its
+  head), Halved (a cut freed its hips: it writes a `down` DEAD row
+  itself), Heart, else Brain. Bled and Suffocated come from `blood.rs` and
+  `organs.rs`.
+
+### 3.2 A body's kind and form
+
+- **`Profile` gains `kind: u8` and `form: u8`.** Kinds: 0 human, 1 orc, 2
+  undead, 3 skeleton, 4 automaton. Forms: 0 male, 1 female. No row is a
+  male human, as today.
+- **`undead` goes into `kind`.** Every reader of `Profile::undead` reads
+  the kind's own flags instead (3.3). The `undead` line stays as a test
+  aid, meaning "kind 2" or "kind 0".
+- **A kind belongs to a body id, never to "the clone".** Every lookup is
+  `creature::of(r, body)`. A corpse gets its dead body's profile row under
+  its own id when `respawn::lay_corpse` makes it (as it gets its figures
+  today, `build::write(tx, id, &figures)`), so a blow on an undead corpse
+  is judged as undead matter. This is a seam for mobs (section 13).
+- **(call)** The form is a property of the sculpt, not a kind: a female
+  human is kind 0, form 1. Only humans and the undead take form 1 in this
+  project (**guess**: the undead is a dead human); the orc, the skeleton
+  and the automaton are male-formed for now (side list).
+
+### 3.3 The kind's rows (`creature.rs`, new)
+
+A const data module, as `armour::spec` is, one row per kind. All ints or
+flags; nothing stored but the kind number.
+
+| | human | orc | undead | skeleton | automaton |
+|---|---|---|---|---|---|
+| sculpt | human | human | human | bone only, core in the chest | no skin or fat; slots renamed |
+| fluid | blood | blood | dark blood, oozing | none | oil |
+| pool | `bleed.ml_per_kg` | as human | as human | none | `auto.oil_ml` |
+| faints from loss | yes | yes | no | – | no |
+| ends when dry | yes | yes | no | – | yes ("seized") |
+| clots, takes bandages | yes | yes | no | no | no |
+| pain, surge, flinch | yes | yes | no | no | no |
+| breathes (drowns, chokes, retches, is knocked out) | yes | yes | no | no | no |
+| vital slots (3.6) | brain, heart | brain, heart | brain | brain (the core) | brain (the core) |
+| cut in two ends it | yes | yes | no | no | no (its oil pours out) |
+| signal through | nerve | nerve | nerve | bone | nerve (its linkage) |
+| burns (chars) | skin, fat, muscle | as human | as human | nothing | nothing; its oil burns |
+
+- **Slot names per kind**, for the readout (section 11): the automaton's
+  Bone is its frame, Muscle its works, Nerve its linkage, Brain its core,
+  Heart its pump, Lung its oil tank, Artery its oil lines, the eyes its
+  lenses; the skeleton's Brain is its core, its eyes the lights in its
+  sockets.
+- **Colours per kind** live on the page (3.8).
+- **(call)** No new `Tissue`. A kind gives each existing slot its own
+  matter, weight, name and colour; what a slot does in the rules stays.
+  The automaton's pump is the Heart slot, so a wound to it is the fastest
+  drain, as a wound to the heart is; its core is the Brain slot, so
+  `brain_sound` and the knock-down to the core work as they do. This keeps
+  the wire's tissue index, the pinned looks and every exhaustive `match`
+  on `Tissue` as they are.
+
+### 3.4 A kind's voxels
+
+- **`voxels::fills_for` takes a make**: `(kind, form, build)`. The cache
+  key grows from `[frame, muscle, fat]` to `[kind, form, frame, muscle,
+  fat]`. The default make (human, male, default build) is `fills()`, voxel
+  for voxel.
+- **A kind's fill is the human fill for its form and shape, passed
+  through the kind's step:**
+  - human, orc, undead: unchanged (the orc and the undead differ only by
+    matter, colour and rules);
+  - skeleton: keep Bone and the eyes; drop the rest; lay the core
+    (section 7);
+  - automaton: drop Skin and Fat; relabel Stomach, Intestine, Liver and
+    Spleen back to Gut (its works have no organs) (section 8).
+- **Every reader of spawn fills reads the body's make.** Today they read
+  by build: `breaks::spawn_rows_for` and `sever::whole_rows_for` take the
+  build, and fall back to the default body's rows (`breaks::spawn_bone`,
+  `sever::spawn_rows`) for the default shape. Under kinds they must read
+  the make, or a skeleton's rows would be judged against a human's. The
+  callers are in `armour.rs` (7), `sever.rs` (3), `growth.rs` (3),
+  `breaks.rs` (2), `bodies.rs` (2), `build.rs` (2), `anatomy.rs`,
+  `session.rs`, `strike.rs` and `wire.rs`.
+- **Weight is the voxels'** at the kind's densities (3.5), so the
+  skeleton is light and the automaton heavy with no figure for it.
+
+### 3.5 Matter by kind
+
+- **A new table, `kind_materials: Table<(u8, Tissue), Material>`**, seeded
+  by `arms::seed` from the kind rows: only where a kind differs from the
+  human (orc skin and muscle, the automaton's frame, works and core). The
+  existing `materials` table stays the human's, untouched, as its seed
+  test pins it.
+- **The strike's closure takes the body**: `&dyn Fn(BodyId, Tissue) ->
+  Material` (or one closure per `Group`, which is per body), the kind's
+  row first, else `materials`. For a human, every blow is judged exactly
+  as today.
+- **Densities by kind**: `build::voxel_mg(tissue)` becomes
+  `voxel_mg(kind, tissue)`, the human's figures unchanged.
+- **Plates are armour, not tissue** (section 8.4).
+
+### 3.6 What keeps a body alive: vitals
+
+- **A new table, `vitals: Table<(BodyId, Tissue), i64>`**, written at spawn
+  by `bodies::fill_body` for Brain and Heart: what the body owes of each,
+  `−alive_pm × spawn count`, exactly what `declare_caps` now works out
+  from `baseline` and the constants. `organ_ok` sums `vitals` with what is
+  kept, as it sums the owed count today.
+- **0 means not vital.** A kind whose heart does not matter (the undead,
+  the automaton) or that has none (the skeleton) gets a Heart row of 0: its
+  condition always holds. So every body still has three ALIVE conditions,
+  and `caps::conditions_of` does not change.
+- For a human the views give the same rows, bit for bit, so no pinned
+  strike or caps test moves.
+- **(call)** This lifts the comment's "a view cannot read a body's
+  profile": the view does not read it; the spawn writes what the kind
+  says, as rows the view already knows how to sum.
+- `brain_sound` and `brain_half` stay as they are: the Brain slot is the
+  core in the skeleton and the automaton, so crushing the core ends them
+  as crushing the brain ends a man.
+- **Cut in two** (`record_deaths`, Halved) is written only for a kind whose
+  row says it ends it. An undead or skeleton cut through the hips loses
+  its legs and crawls on (owner, answer 4).
+
+### 3.7 The signal by kind
+
+- `strike::signal_of(cells)` becomes `signal_of(cells, conducts)`: the
+  tissue the signal floods through, besides the source. Nerve for every
+  kind but the skeleton; Bone for it.
+- **The source is the Brain slot**, as today: the brain, or the core.
+- **A part has signal** when one of its conducting voxels was reached; a
+  part with none at spawn takes its rig parent's (today's `PARTS[p].nerve`
+  rule, read from the body's own fill instead of the constant, so the
+  skeleton's fingers and feet carry their own bone).
+- `write_signal` and `part_works` are unchanged: no signal, the part
+  stops.
+
+### 3.8 What the page is told
+
+- **A `kind` frame (new)**: `<body> <kind> <form>` for the player, the
+  clone and each corpse, on connect and on change. The `blood` frame keeps
+  its undead field (now "does not bleed out", from the kind), so
+  `Stage.depth` reads as before.
+- **`creature.js` (new, in `page.rs` FILES)**: the page's kind rows: the
+  palette per slot (human first, unchanged), the fluid's colour and look,
+  the slot names, the flags the mind reads (section 10).
+- **`Voxels.exposed` takes the body's palette.** Today `Voxels.COLORS` is
+  one list; the human's palette is that list exactly (the pinned looks in
+  `bruise.test.mjs` hold).
+
+### 3.9 Stored, format and schema
+
+- Row type changes: `Profile` (kind, form); new tables `kind_materials`
+  and `vitals` (slices 1 and 2); the automaton's in slice 4 (a suit index,
+  a break level, a strap with a target, an oil mark on paint).
+- **No floats stored.** Kinds and forms are bytes; the sculpt's numbers
+  are consts in f64 computed at spawn, as today's `Shape` is; nothing new
+  is stored as a float.
+- **Format bumps, one per slice that changes a row**: `FORMAT_VERSION` 74
+  → 75 (slice 1), then 76, 77 as slices 2 and 4 need (**guess**: slice 3
+  is data only); `SCHEMA_VERSION` 22 → 23 and on in step. Each bump moves
+  the stored arena aside.
+
+## 4. The female body
+
+### 4.1 Today
+
+- `sculpt::trunk`, `arm`, `leg`, `neck` build the body from ellipsoids and
+  capsules, grown by `Shape::grow` and `grow3`. Joints are consts
+  (`SHOULDER` [196, 1390, 0], `HIP` [90, 908, 0], `WAIST`, `PELVIS`) and
+  never move: `anatomy::BODY_PIVOTS` and the page's rig are snapped from
+  them, and every swing path hangs on them.
+- The chooser (`chooser.js`) stands the six named builds in a row (the
+  `lineup` frame and six voxel frames, `wire::lineup`), then a suit step.
+  `choose <name>` (`build::choose`) remakes the player in that build,
+  dresses it and marks the life in progress.
+
+### 4.2 The sculpt
+
+- **`Shape` gains `form`** (male, female: a byte, not a float). The female
+  form changes the flesh, never a joint: same rig, same pivots, same
+  height. **(call)** This keeps every swing of hers on the same keys and
+  paths as the male's, and every armour piece on the same parts.
+- **The changes (all guesses, in mm, for the builder to fit by eye and by
+  test):**
+  - **Hips:** the pelvis ellipsoid's width 156 → 176, its depth 104 →
+    110; the glutes' centre out 64 → 72 and radii [84, 100, 76] → [96,
+    106, 86]; the thighs' top radius 86 → 92, tapering to the same knee.
+  - **Waist:** the abdomen's width 128 → 110, so the waist curves in
+    between chest and hips.
+  - **Chest and shoulders:** the chest's width 150 → 140; the girdle
+    50/40 → 44/36, the trapezius 32/28 → 26/22, the deltoid 64 → 56 (each
+    growing as before with the muscle figure).
+  - **Breasts:** an ellipsoid each side at [62, 1282, 92], radii [56, 54,
+    46], joined to the chest with a smooth union of 24, over the pectoral
+    and inside the arm's swing. Fat under skin, as a breast is.
+  - **Neck and arms:** the neck 64/54 → 56/48; the upper arm's and
+    forearm's radii × 0.92 (above `ARM_LEAST` 0.88, so the bone and nerve
+    still pass buried).
+  - **Fat lies where it gathers on a woman:** each unit of the fat figure
+    lays more on the hips, glutes and thighs (`wf` 0.8 → 1.0) and on the
+    breasts (`wf` 0.6), less on the belly (`wf` 1.0 → 0.7).
+  - The head, hands and feet as they are (**guess**: a softer jaw and brow
+    later, side list).
+- **Tests that hold for every build hold for her** (bone and nerve
+  buried, every organ inside, the arms' hands clear of the hips by a
+  voxel in the rest pose, the thighs apart below `CROTCH`).
+
+### 4.3 Organs
+
+- **(guess)** The same organs in the same places: brain, heart, lungs,
+  gut, liver, spleen, the arteries and the nerves, as the joints do not
+  move. The rib shell is laid around heart and lungs as for the male, so
+  her ribs are his. No organs of her own in this project.
+
+### 4.4 Builds, weight and the fight
+
+- **The six named builds apply to her** as to the male: frame, muscle and
+  fat shape her sculpt the same way (by the same `grow` weights, with the
+  female's own). The figures are the figures: **(call)** "it follows the
+  same rules as any human body", so a muscled woman pushes as a muscled
+  man does.
+- **Her weight is her voxels'.** She is a little lighter at the same
+  figures (narrower shoulders and waist, more fat at the hips and
+  breasts). Through `build::share_g`, a thrust's body share follows. Her
+  density follows too: a little more fat floats a little better.
+- **Growth and regrowth keep the form**: `growth::reform` and
+  `build::set_body` remake a body by its make, not only its build.
+
+### 4.5 Armour and suits
+
+- **Fit is free when it is made for her.** `armour::build(fills, suit)`
+  lays cloth and mail in place of her skin and plate as a shell outside
+  it, from her own fills, so every suit worn or hung on her stand
+  (`armour::fresh`) is shaped to her: the breastplate over her chest, the
+  fauld over her hips. The pieces are chosen by part and row
+  (`armour::piece_of`) on the same rig, so they fall where they fall on
+  the male.
+- **A loose piece keeps the shape it was made for** (`strap.rs`: "It keeps
+  its voxels (made for the body it was first made for, damage and all)").
+  That already lets a herculean's cuirass hang loose on an emaciated body.
+  Across forms it can do worse: a male cuirass on her puts her breast
+  voxels inside its plate.
+- **A fit test for `wear` (guess):** a piece fits when, placed on the
+  wearer, none of its voxels takes the place of one of the wearer's own.
+  Too big is allowed (it hangs loose); too small is refused, in felt
+  words: "It doesn't fit." One check, at the wear line, over the piece's
+  cells and the wearer's fill. It serves the orc's armour and the
+  automaton's plates the same way.
+
+### 4.6 The chooser
+
+- **Two rows of six.** ↑/↓ (or W/S) moves between the men and the women;
+  ←/→, A/D and 1–6 move and pick within the row, as now. The row shown
+  first is the one last chosen (kept while the page lives, as the suit
+  is). The hint line names the new keys.
+- The `lineup` frame lists twelve bodies, indices 0–5 the male builds and
+  6–11 the female, each with its voxel frame (`wire::lineup`).
+- **`choose <name> [female]`**: the player made in that build and form,
+  dressed for it. The suit step is unchanged.
+- TAB's stats in words start with the form: "a woman, middling of frame,
+  lean, strong". (**guess**)
+
+### 4.7 In the draw
+
+- A new opponent of kind human (or undead) is a woman `spawn.female_pm`
+  of the time (**guess** 500), from the spawn's own draw (section 9). Her
+  build is rolled as any opponent's.
+
+## 5. The orc
+
+### 5.1 Today
+
+- Only the human body exists. `build::roll` draws each figure over its
+  whole range; `Profile::grit` is rolled between `pain.grit_min_pm` and
+  `pain.grit_top_pm` (`bandage::roll_clotting`, in
+  `respawn::spawn_suited`).
+- Skin is `material(20, 40, 15, 50, 100)` and muscle `material(35, 60,
+  30, 70, 250)` (`arms::MATERIALS`); muscle weighs 1060 kg/m³
+  (`build::voxel_mg`).
+
+### 5.2 The orc's numbers (all guesses)
+
+- **Build:** drawn from the muscled, herculean and pudgy named builds,
+  one of the three by the draw, each figure then moved by up to ±10 % of
+  itself (held to the ranges). So an orc is always big, in one of three
+  ways.
+- **Tougher skin (a hide):** shear yield and fail × 1.6, impact × 1.5,
+  absorb as skin: `material(32, 64, 22, 75, 100)`. A light cut that opens
+  a man's skin may only mark an orc's.
+- **Denser muscle:** muscle and artery at 1150 kg/m³ (from 1060), and
+  `material(40, 68, 34, 78, 250)`: it weighs more, sinks more, and takes a
+  little more to cut through.
+- **More grit:** rolled between `orc.grit_min_pm` 1300 and
+  `orc.grit_max_pm` 2000 (the human's are the `pain.grit_*` knobs).
+- **Colour:** skin olive green [112, 140, 78], its scar paler [150, 168,
+  120], bruises as a man's mixed toward the green; blood red, as a living
+  body's.
+- **Otherwise a living body like the human** (owner): blood, pain, breath,
+  organs and every death, the same.
+
+### 5.3 What it does in a fight
+
+- Nothing new in its mind (owner, answer 10). It is drawn big and hard to
+  cut; it fights as the clone does.
+- Its strength is its build's: a herculean orc may draw a great weapon in
+  one hand (`respawn::random_loadout_for`, by its push).
+
+## 6. The undead
+
+### 6.1 Today
+
+- The undead switch already gives most of it: `blood::settle` drains but
+  never faints or kills an undead body; `blood::knock_out` skips it;
+  `pain::take` gives it no pain and no surge, so the server never flinches
+  it; `organs.rs` never makes it retch or suffocate; `water.rs` never
+  drowns it; `fire.rs` never chokes it.
+- It still dies of heart loss (the views, 3.1), and of being cut in two
+  (`record_deaths`, Halved).
+- Crawling exists (project 11): `Down.able` lets a body crawl on an arm or
+  a leg, at `crawl.speed_mm_s`.
+
+### 6.2 What changes
+
+- **The kind replaces the switch** (3.2): the same flags, read from the
+  kind row.
+- **Its death rule** (owner): it ends only when the brain is destroyed or
+  the head comes off.
+  - The brain: its vitals row for Brain is the human's; `brain_sound`
+    as it is. A crushed skull ends it as it ends a man.
+  - The head: a head off takes the brain to a loose piece, so ALIVE goes,
+    and `record_deaths` writes Head as today.
+  - The heart: a Heart row of 0 (3.6). It bleeds dark from a heart wound
+    and fights on.
+  - Cut in two: not an end. The upper half, with the head, is still a
+    body with no legs: it lies and crawls.
+  - A cut cord in the neck stops every part below it (no signal), but it
+    neither suffocates nor dies: it lies there with its head turning.
+    (**guess**: right by the owner's rule; a head that bites is the side
+    list's "severed parts that stay alive".)
+- **No bandages:** a new undead clone spawns with no rolls on its belt
+  (`bandage::stock` with 0).
+- **Dark blood, oozing (guess):** its wounds drain at `undead.ooze_pm`
+  (300) of a man's, so they drip, never spurt (no wound of its pulses:
+  its pump is dead). Its drops start dark (the page's tacky look, not the
+  bright wet one) and dry to brown as blood does. Its pool still runs
+  down; when it is empty it drips no more.
+- **Looks (guess):** skin grey-green [150, 158, 132], darker in the
+  hollows (the AO as it is); muscle a dull brown-red [110, 52, 48]; eyes
+  milky [196, 196, 182]. No sore red near its cuts (dead flesh does not
+  redden).
+- **Build (guess):** rolled as a man's, its speed held to 800–950: it
+  comes on, but not quickly.
+- **Breath and wind (guess):** it does not breathe, so its wind is not
+  spent: it never gasps or tires (the same `Wind` code, its costs taken
+  as 0 by the kind's flag). Open question 1.
+- **Fire:** it burns as flesh does (charred skin, fat and muscle weaken
+  its parts), but feels nothing.
+
+## 7. The skeleton
+
+### 7.1 Today
+
+- The bone in the sculpt (`sculpt::bone_of`): the skull a shell round the
+  brain, the jaw and chin, the spine along `CORD`, collarbones, scapulae,
+  ribs as "every other voxel row of a shell around heart and lungs, solid
+  near the spine and sternum", the pelvis, the long bones, the hands' and
+  feet's. Bone is `material(115, 130, 40, 80, 200)`: hard to cut, easy to
+  crush.
+- `sever::split_with` decides what a blow freed by a structural flood:
+  intact bone holds; crushed bone does not (crushed muscle does).
+- Senses (`senses.js`): a blind clone goes to the last noise and swings
+  there (a light blow at chest height) when it heard one within reach in
+  the last `NEAR_MS` or was struck; it never starts one else. The duel
+  simulator's clone hears nothing.
+
+### 7.2 Its body
+
+- **Bone only** (3.4): the human's bone for its build's frame, plus its
+  eyes. No skin, fat, muscle, nerve, organs or arteries.
+- **The core:** an ellipsoid of Brain-slot voxels behind the ribs, at
+  about [0, 1300, −10] with radii [46, 50, 40] (**guess**: the heart's
+  place, a little back), touching the front of the spine so the signal
+  can leave it. Drawn as a glow: a pale blue-white [150, 220, 255], unlit
+  by the body's shading (as a scar is drawn without it).
+- **The skull is empty**: no brain in it.
+- **Its eyes** are lights in the sockets: the eye cells kept, glowing as
+  the core does, each touching the skull so it stays with it when the head
+  goes (an eye holds nothing and "stays with whatever it touches").
+  (**guess**: the builder moves one a cell inward if it floats.)
+- **Joints:** where the human's bone chain leaves a gap at a joint (the
+  limb bones end in ellipsoids at the shoulder, elbow, hip and knee), the
+  skeleton's step lays a bridge of bone, one voxel thick, so every bone is
+  face-joined to the core at spawn. A test checks it for every build.
+- **Weight:** its bone alone, at bone's 1850 kg/m³: about a sixth of a man
+  (**guess**: 10 to 14 kg, the builder reports it). Its density sinks it.
+
+### 7.3 What moves it, and what ends it
+
+- **Signal through bone** (3.7): from the core over intact bone. A limb
+  whose bone path to the core is broken has no signal and stops.
+- **A limb knocked loose drops.** With only bone, the structural flood is
+  the bone path: a mace that crushes the elbow's bone frees the forearm as
+  a piece (crushed bone does not hold), and it falls. A sword's edge on
+  the same elbow is stopped by bone's shear and marks it. So maces beat
+  swords by the rules that exist (owner, answer 5).
+- **The core is its only vital** (Brain row as for a brain, Heart row 0).
+  A thrust between the ribs (they are every other row: a point can pass)
+  or a blow through the broken ribcage that destroys enough of it ends it.
+  A mace that crushes the core past `BRAIN_SOUND_PM` ends it too.
+- **Beheaded, it fights on.** The head goes as a piece (its eyes with it),
+  the core is in the chest, so ALIVE holds. It is blind: the senses'
+  blind rule turns it to sounds and swings at them (section 10).
+- **Cut in two at the spine**: the half with the core fights on; the other
+  falls, as any limb without a path does.
+- **No fluid:** no `blood` row, so `blood::settle` leaves it alone;
+  wounds carry no drain and throw no drops. No pain, breath or knock-out.
+- **Build (guess):** frame rolled as a man's; muscle 1000 for its push
+  ("magic stands in for strength"), whatever its voxels; fat 0; endurance
+  any (it does not tire, as the undead); speed rolled. Light, so a blow's
+  push and a fall throw it far (the force model already weighs it).
+- **Fire:** nothing on it burns. Water: it sinks and walks the bottom; it
+  does not drown.
+
+## 8. The automaton
+
+### 8.1 Today
+
+- **Worn armour** (`armour.rs`): suits 1–4 (cloth, mail, light plate,
+  heavy plate), sixteen pieces, each an item in `Place::Armour`, built per
+  body from its fills: plate a shell outside the skin, with gaps at the
+  armpits, inner elbows and knee backs. Its voxels are steel matter: a
+  blade stops on it (shear 400), a blunt blow pushes a face in
+  (`damage.rs`, `items::PUSHED`) and spreads the rest to what is under
+  (`spread_pm` 850).
+- **Taking armour off** (`strap.rs`): `strip`, timed `armour.strap_ms`,
+  the piece left loose at the body's feet (`shed`). The clone strips its
+  heaviest plate in deep water (`hazard.js` water branch, `Doll.heaviest`).
+- **Breaks** (`breaks.rs`): per limb segment, `PARTLY` 1, `FULLY` 2; a
+  level 2 stops the part (`part_works`' break gate is `level < 2`), and
+  the page hangs it on pendulum bones.
+- **Fire** (`fire.rs`): `BodyFire { aflame, metal, oiled_ms, soaked_ms,
+  lying_ms }`: worn metal heats and burns what is under it; a body
+  splashed with oil catches at once. Oil on a block is `FireRow.oil_ml`.
+- **Woozy** (`stage.js`): below `bleed.woozy_pm` a body walks slower and
+  cannot run or dash.
+
+### 8.2 Its body
+
+- **The human fill for its build, without skin or fat** (3.4). The slots
+  renamed (3.3): a frame (Bone), its works (Muscle), its linkage (Nerve)
+  carrying the core's drive down the cord and the limbs, the core (Brain,
+  in the head), the pump (Heart), the oil tank (Lung), oil lines
+  (Artery), the gear train (Gut), lenses (eyes).
+- **Matter and weight (guesses):** frame `material(300, 450, 200, 380,
+  60)` at 4000 kg/m³ (iron tubes); works `material(90, 140, 70, 120, 150)`
+  at 2500 (gears, springs, cable, air); core `material(80, 120, 60, 110,
+  100)`; linkage, pump, tank, lines and lenses as works. About twice a
+  man's weight with its plates (**guess** 150 kg; the builder reports it).
+- **Build (guess):** frame 1100, muscle 2000 (its works drive like a
+  muscled man's arms), fat 0, endurance any (it tires by its oil, not its
+  wind), speed 900.
+- **Colours (guess):** frame dark iron [78, 80, 88], works brass [160,
+  128, 70], core brass with a warm glow [230, 170, 70], oil near black
+  [22, 20, 18] with a sheen.
+
+### 8.3 Oil
+
+- **Oil is its blood pool.** `blood::fill` gives it `auto.oil_ml` (**guess**
+  4000 ml) whatever its weight. Wounds drain oil by the kind's slots: the
+  lines (Artery) by their runs, the tank (Lung) heavily, the pump (Heart)
+  as a heart wound does; frame and works a little (a cracked casing
+  weeps). Oil does not clot (`clotting` 0) and takes no bandage.
+- **It slows as it runs low (guess):** below `auto.slow_pm` (500) of full,
+  its pace and its push fall in step with what is left (the page's woozy
+  stage, by its oil: no run or dash; the server's push × its share, as
+  `pain::fit_pm` scales a man's). No faint.
+- **It seizes when dry:** at 0 it stops. A death of cause Bled, told as
+  "seized" (section 11).
+- **Leaked oil is oil on the place (guess):** the oil each settle drains
+  goes onto the top it stands on (`FireRow.oil_ml` of that block, the
+  server knows its stance). So it leaves a trail that burns. Its drops are
+  drawn black, never drying (paint's look 3, "oil": the page's paint byte
+  has room for a fourth look, and the server's paint level gains an oil
+  bit so a reload keeps it black).
+
+### 8.4 Plates
+
+- **(call)** **Its plates are armour, its own suit**: suit 5, "works
+  plate", built as light plate's one-layer shell from its own fills, of
+  iron (shear 320), dark with brass rims. So dents, pushed faces, spread
+  blows, heat, weight and density all come from the rules that exist.
+- **Bolted on:** its own `strip` of them is refused ("Its plates are
+  bolted on."), and the water rule does not shed them (it would not help:
+  its frame sinks it anyway).
+- **Knocked off (guess):** a blow that removes or pushes in more than
+  `auto.knock_pm` (250) of one plate piece's voxels tears it off: the
+  piece goes loose and is thrown by the blow's push (the ragdoll impulse
+  rule, project 11). A mace takes plates off; a sword marks them.
+- **Pried off (guess):** E held on an automaton within reach (a plate
+  under the look) starts `pry <body> <target> <piece>` … `pry-done`: a
+  strap with a target body, `auto.pry_ms` (3000), half that with a blade
+  or dagger in a hand to lever with; refused with no working hand. A blow
+  from the automaton ends it, as a blow ends a wrap. It is quickest on one
+  that is down, jammed or seized. Open question 3.
+- A loose works plate can be worn by anyone it fits (4.5).
+
+### 8.5 Dents and jams
+
+- **A jam is a break level (guess):** `breaks` gains `JAMMED` (3). A
+  blunt blow that crushes frame at a joint (bone rows within a voxel of a
+  rig joint: shoulder, elbow, wrist, hip, knee), or pushes in the plate
+  over it (the cops at elbow and knee), jams the segment the joint turns.
+  Level 3 stops the part, as level 2 does (the gate is `level < 2`).
+- **A jammed limb locks; it does not hang.** The page holds the joint at
+  the angle it had when the jam came, where a level 2 swings on its
+  pendulum bones. A jammed elbow drops what that hand holds; a jammed knee
+  puts it on one knee (kneeling, by the legs, as today).
+- **Blades mostly glance off**: the plate's and the frame's shear do it,
+  with no rule of their own.
+
+### 8.6 Fire and water
+
+- **Fire heats its metal** (`BodyFire.metal`, as plate on a man). Under
+  the plate there is no skin to burn: its heat goes into its oil.
+- **Its oil burns (guess):** while it has an open wound that drains, it
+  counts as oiled (`oiled_ms` set each settle), so it catches from any
+  flame. Aflame, each fire step burns `auto.burn_ul` of its oil from the
+  pool, so a burning automaton runs down toward seizing. Water puts it
+  out as it puts out any body.
+- **It sinks like plate.** No breath, so no drowning: it walks the bottom
+  at the slow wading pace and comes out where the bottom rises.
+
+## 9. The spawn mix
+
+### 9.1 Today
+
+- The session's `Spawn` handler takes one draw, `seed = rolls.next_u64()`,
+  and derives the build (`build::roll(seed ^ …)`), the loadout
+  (`respawn::random_loadout_for`) and the suit (`armour::spawn_suit`) from
+  it; the comment says why: "no second draw, so the strike rolls after it
+  are as before". Clotting and grit are rolled from `now_ms`.
+
+### 9.2 The mix
+
+- **The kind and form are derived from the same draw** (`seed ^` a new
+  constant), never a second `rolls.next_u64()`, so every later strike
+  roll is as before.
+- **Weights (guess), knobs:** `spawn.human` 50, `spawn.orc` 26,
+  `spawn.undead` 8, `spawn.skeleton` 8, `spawn.automaton` 8; humans and
+  the undead are women `spawn.female_pm` 500 of the time. So about a
+  quarter men, a quarter women, a quarter orcs, and one in four something
+  rarer. Open question 5.
+- **The pin:** `spawn.pin` 0 draws from the mix; 1 man, 2 woman, 3 orc, 4
+  undead, 5 skeleton, 6 automaton. In the tuning panel.
+- **By kind:** the build as each kind's section says; the suit rolled for
+  humans, orcs and the undead; none for the skeleton (**guess**: plate
+  shaped round bare bone rattles; side list) and the automaton's own works
+  plate for it; the belt's rolls only for kinds that take bandages; the
+  loadout as now for every kind.
+- The corpse keeps the dead clone's kind and form (3.2).
+- **Tests that pin a respawn** set `spawn.pin` 1, so they see the man
+  they saw before.
+
+## 10. The clone's mind by kind
+
+### 10.1 Today
+
+- The stack in the browser: `mind.js` → `feet.js` (the measure, re-arm,
+  evade, how hurt, helpless) → `cower.js` (flee, cower, plead) →
+  `senses.js` → `blade.js` → `ward.js` → `pace.js` → `gear.js`; then
+  `hazard.js` (danger and saving itself), `dress.js` (its stand), `mend.js`
+  (wrapping wounds), `archer.js` and the thrower. Each layer has an off
+  knob that gives the layer below exactly.
+- `Mend.wants` wraps with a roll, a hand and a wound worth it. Feet's
+  helpless mode leads into cower's flee, cower and plead. Hazard's water
+  branch sheds plate; its fire branch rolls out of fire.
+
+### 10.2 By kind (owner's calls, answer 10; the rest guesses)
+
+The page's `creature.js` row gives each kind flags the layers read. Every
+flag off is today's clone.
+
+- **Undead:**
+  - `fears` off: Feet never goes "evade" or "helpless" for hurt; Cower
+    never flees, cowers or pleads. Disarmed with nothing to take, it comes
+    on with its fists.
+  - `bandages` off: Mend never wraps (and it has no rolls).
+  - Legs gone: it crawls after you (Down's crawl, its goal the player),
+    and swings the ground blow when it reaches you.
+  - No flinch: the server sends none (no pain); nothing to change.
+  - **(guess)** It does not save itself from fire (it feels nothing), nor
+    from water (it cannot drown): Hazard's save steps are off for it; its
+    map still costs spikes and drops.
+- **Skeleton:**
+  - `bandages` off.
+  - Headless: blind by its caps (no eye), so `Senses` takes the blind
+    rule: it turns to the last noise and swings there.
+  - **(guess)** `fears` off as the undead's: a thing held up by magic does
+    not plead. Water and fire as the undead's.
+- **Automaton:**
+  - `bandages` off; `fears` off (it does not flee, cower or plead).
+  - It slows by its oil (8.3) and its jams (8.5): the same Feet, Pace and
+    Clone code, read with its slower pace and the parts that work.
+  - **(guess)** It walks out of fire (its oil burns), not to water (it
+    sinks); in deep water it walks the bottom to the nearest way out, and
+    never sheds.
+  - **(guess)** It does not go to the armour stand (`dress.js` off): it
+    has its own plates.
+- **Orc and female:** as now.
+
+## 11. The readout's words
+
+### 11.1 Today
+
+- `readout.js` makes your felt log, the clone's seen and heard log, and
+  the after-fight report from the frames and the `harms` rows. Tissue
+  words come from its `T` map ("into the brain", "opened the artery").
+  `mortal.js` `Mortal.cause` gives the death screen its line.
+- The felt log needs nothing new: the player is human (a woman feels as a
+  man does).
+
+### 11.2 The clone's seen log, by kind (guesses)
+
+- **Orc, woman:** as a man's ("Your sword bites its right thigh.").
+  **(guess)** Seen words for a woman say "her": "Your sword bites her right
+  thigh." "She drops to a knee." Open question 4.
+- **Undead:** "Dark blood oozes from its neck." (not "spurts"); "It does
+  not stop." when a blow it took would have dropped a man; "Its legs come
+  off. It drags itself after you."; "It keeps coming." when it goes on
+  after losing a part.
+- **Skeleton:** "Bone splinters in its left arm." (crushed); "Its left
+  forearm falls away." (comes off); "Its skull flies off. It turns toward
+  the sound."; "It gropes blindly." (a blind swing); "Its ribs give." (a
+  rib row gone); "The light behind its ribs flickers." (the core reached,
+  not destroyed).
+- **Automaton:** "Your sword glances off its plate." (a blow that reached
+  nothing); "Its plate dents."; "Its breastplate tears away."; "Oil spurts
+  from its neck."; "It is leaking oil."; "Its left elbow locks." (a jam);
+  "It slows." (below the slow line); "It grinds to a halt." (seized).
+- Heard: "You hear bone clatter." (a skeleton's blow taken, a part
+  falling), "You hear metal ring." (a blow on plates), "You hear grinding."
+  (a jammed or dry automaton moving).
+
+### 11.3 The after-fight report and how it ended
+
+- **Tissue words per kind** from the slot names (3.3): "into the core",
+  "crushed the frame", "into the works", "opened an oil line", "into the
+  pump", "through the plate". So: "A blow to the left forearm by the mace:
+  crushed the frame; the left elbow locked."
+- **How it ended, by kind and cause:**
+  - undead: Brain "Its skull was crushed."; Head "Its head came off."
+  - skeleton: Brain (the core) "The light behind its ribs went out.";
+    with nothing at all done to the core, never.
+  - automaton: Brain (the core) "Its core was smashed."; Bled "Its oil
+    ran out. It seized."
+  - orc and woman: a man's words.
+- **The death screen** names who killed you by kind: "Decapitated by the
+  orc's axe", "Bled out from a cut to the left thigh by the skeleton's
+  sword". (`Mortal.cause` takes the killer's kind.)
+
+## 12. The duel simulator
+
+### 12.1 Today
+
+- `game/client/tools/duel-sim.mjs` runs the clone's whole stack headless
+  against scripted players (still, turned away, walking away, strafing,
+  circling, guarding, swinging, downed, at the racks), with builds and
+  suits, `BOW_SCENARIOS`, `THROW_SCENARIOS`, `ARENA_SCENARIOS` and the
+  hazards rows. "No noise: the clone hears nothing." Down states are its
+  stand-ins (project 11).
+
+### 12.2 The creature rows (`CREATURE_SCENARIOS`, `DUEL_SIM_KIND=1`)
+
+Each a kind's flags and stand-ins on the existing scripted players. Every
+existing row is run with kind human and must not move.
+
+- **`orc`, `woman`:** the still, strafe and circle players against an
+  orc (each of its three builds) and a woman (default build): blows a
+  minute and landing near the man's.
+- **`undeadlegs`:** an undead with no legs on the floor, the player still
+  at 3 m, then backing off: it crawls to reach and swings the ground blow;
+  how long until its first landing; never a flee, cower or plead.
+- **`undeadhurt`:** an undead with both hands gone and no weapon to take:
+  it comes on regardless (no "helpless").
+- **`headless`:** a skeleton with no head against a player who steps and
+  swings (the sim's player now makes noise for these rows: steps and
+  swings at the page's reaches): how often it turns to the noise and
+  swings, how many land; a still, silent player is not found.
+- **`skeletonpush`:** a skeleton's weight against the player's shove and
+  blows' push: how far it is thrown (the sim's push stand-in).
+- **`oil`:** an automaton whose oil runs from full to dry over 40 s: its
+  pace and blows a minute by tenths of oil; it never wraps or flees; it
+  stops at dry.
+- **`jam`:** an automaton with its right elbow jammed (it drops its
+  sword, re-arms left or fights with the left hand) and one with a knee
+  jammed (on one knee).
+- **`sink`:** an automaton dropped in the cistern: it walks the bottom
+  out and never sheds (the hazards row `cisternplate` beside it).
+
+## 13. Seams for mobs
+
+The mobs project will need several bodies at once. This project does not
+lift these, and must not deepen them. Each kind lookup takes a body id
+(3.2), so mobs can be any kind.
+
+1. **Body ids.** `bodies::PLAYER` 1 and `CLONE` 2; `schema::FIRST_PIECE`
+   1000, with ids under it "only ever the two spawned bodies". On the
+   page, `main.js` has `PLAYER = 1, CLONE = 2` and one set of held-item ids
+   per body (`SWORD` 100, `CLONE_SWORD` 101, … 107); `clone.js`,
+   `dress.js`, `gear.js` and `respawn.js` each have `CLONE = 2`.
+2. **The wire names "body 1 or 2"**: 20 places in `wire.rs` (`fighter`
+   and the lines' own checks: stone, suit, don, obsidian, figures, grow,
+   undead, put, swap and the rest), more in the other modules' refusals.
+3. **One live enemy.** `respawn.rs`: "There is only ever one live enemy,
+   the clone (body 2)"; `spawn_suited` remakes body 2; `enemy_count`
+   counts the clone's corpses, and a strike's ` e <n>` tail refuses a blow
+   sent at the dead by that one count. Mobs need a life count per body.
+4. **Harms and the report.** "Only the two fighters keep rows"; the
+   player's rows are cleared at each spawn; the report has two columns,
+   and the page has two logs (yours, the clone's).
+5. **The mind sees one other.** `Bout.view` gives one opponent; `Senses`
+   tracks one player; every layer aims at the player. Mobs and the
+   duelist meeting need a mind that picks among bodies.
+6. **Pulses and frames by pair.** `blood::pulse(&db, &[PLAYER, CLONE])`
+   in `session.rs`; the `float` frame for the player and the clone; the
+   stored stance for the clone only; tests that loop `for body in
+   [PLAYER, CLONE]`.
+7. **Per-body rigs of furniture:** the clone's own rack and stand are
+   copies of the player's.
+8. **The spawn knobs are global** (`spawn.pin`, the weights, the female
+   share): fine for the duelist; mobs will draw from their home area's own
+   list.
+
+## 14. Constraints
+
+- **One rule for both bodies, and for every kind.** The clone uses the
+  player's swing, contact and strike code whatever its kind; a kind
+  changes matter, rows and flags, never the code path a blow takes. A
+  capability the player has (prying a plate), the clone has by the same
+  lines.
+- **No swing pin moves for the human fighter.** Every kind keeps the
+  human's rig, joints and pivots, so `swing-keys.mjs check` stays
+  byte-identical, the woman's swings included. The default make is
+  today's body voxel for voxel; its materials, densities, vitals and
+  signal are today's, so no pinned strike fixture moves. No fixture is
+  re-recorded without the owner's word.
+- **No health bars**, no numbers or bars for any body: the oil, the core
+  and the jams are seen and told in words only.
+- **The server is the authority** for kinds, damage, vitals, oil, jams,
+  plates and prying. One transaction per strike or line. No floats stored.
+- **New numbers are tuning knobs** (`spawn.*`, `orc.*`, `undead.*`,
+  `auto.*`) **or data rows** (the kind rows, `kind_materials`, the works
+  plate suit).
+- **Keys:** none new. E pries (it already takes, pulls, lights and uses);
+  ↑/↓ and W/S in the chooser only. Free after this project: I, U and the
+  digits.
+- New client files (`creature.js`) are added to `game/src/page.rs`
+  `FILES`. `main.js` is loaded by no test: after changing it, the client
+  suite and a page load.
+- Builders run focused tests; the full suites once, before a merge.
+
+## 15. Done means
+
+On the try-out copy, the owner:
+
+- after slice 1: picks a woman in the chooser (↑ then a build), fights in
+  plate shaped to her, and meets women and orcs among the new opponents;
+  finds an orc's skin turning a light cut that would open a man's;
+- kills an undead only through the skull or by the head, after taking its
+  legs and watching it crawl after them, dark blood oozing;
+- knocks a skeleton's forearm off with the mace where the sword only
+  marked it, takes its head and watches it turn to his footsteps and
+  swing, and ends it with a dagger between the ribs;
+- knocks a plate off an automaton with the mace, jams its elbow so its
+  sword drops, watches it slow as its oil runs out, lights its oil trail
+  with a torch, and pries a plate off it while it is down;
+- pins each kind in the panel and sees it come in next;
+- reads the clone's log and the report in each kind's words.
+
+## 16. Build
+
+On the branch `creatures`. Two playtests (owner, answer 11). Each slice is
+committed and tested in order, so a problem is found where it starts.
+
+1. **The woman and the orc.** The make (`Profile` kind and form;
+   `fills_for` by make; the readers of spawn fills by make); the female
+   sculpt; the chooser's two rows and `choose … female`; `kind_materials`
+   and densities by kind; the orc's rows, build, grit and colour; the
+   `kind` frame and `creature.js` palettes; the draw for man, woman and
+   orc (the rarer kinds wait for slice 5); seen words for "her"; format 75,
+   schema 23.
+   - **1a, the woman, goes out first** with `flop bog deploy` (and 8095)
+     as soon as she can be chosen and drawn. **1b, the orc**, follows.
+     The owner plays both before slice 2.
+2. **The undead.** `vitals` (format and schema bump), the kind flags in
+   place of the switch, its death rule and Halved by kind, no belt, the
+   oozing dark blood and its looks; the panel's kind pin per body.
+3. **The skeleton.** Its fill step (bone, the core, the eye lights, the
+   joint bridges), signal through bone, no pool; its looks.
+4. **The automaton.** Its fill step and matter; oil (pool, slowing,
+   seizing, oil on the place, its paint look); the works plate (suit 5,
+   bolted, knocked off, pried: the `pry` lines); jams (`breaks` level 3
+   and the page's lock); fire on its oil; sinking.
+5. **The spawn mix and the mind by kind.** The weights and the pin; the
+   suits and belts by kind; the flags in Feet, Cower, Mend, Hazard and
+   Dress; the senses' noise for the sim; the creature rows of the duel
+   simulator; the readout's words by kind and the death screen's killer.
+
+Slices 2 to 5 go in one go and are played as a whole at the end.
+
+## 17. Side list (set aside here)
+
+- **Severed parts that stay alive** (owner): an undead hand that keeps
+  gripping, a head that bites.
+- **Mobs** are the next project (answer 3), not the side list.
+- Beasts that are not humanoid; giants, children and any body with its own
+  rig, height or pivots (a shorter woman needs that too).
+- Women among orcs, skeletons and automatons; a woman's softer jaw and
+  brow; an orc's face (heavy brow, tusks).
+- A dead skeleton that falls apart at every joint; one that pulls itself
+  back together.
+- An undead that rises again; one rotted at spawn (old wounds, missing
+  flesh); an undead or skeleton that fears fire.
+- Rust in water; an automaton repaired or wound up; an oil slick on water
+  that floats and burns; blue or white fluid for other machines.
+- Armour refitted to a new wearer (a smith); plate made for a skeleton.
+- Slimes, caustic blood, dragons (the blood design's notes).
+- The player as a creature.
+
+## 18. Open questions for the owner
+
+1. The undead, the skeleton and the automaton don't breathe. Should they
+   also never tire? This design guesses yes for the undead and the
+   skeleton; the automaton runs down by its oil instead.
+2. The woman keeps the man's joints and height, so every swing is the
+   same. Fine, or should she be a little shorter, at the cost of a rig of
+   her own?
+3. Prying a plate: E held on an automaton within reach, quicker with a
+   blade. Right, or only when it is down?
+4. Should the clone's log say "she" and "her" for a woman?
+5. The mix: half human (half of them women), a quarter orcs, and the
+   undead, skeleton and automaton about one in twelve each. Right?
