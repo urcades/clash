@@ -26,7 +26,16 @@
 //     (creatures 1b: `kinds` { body → Creature.row }: an orc's column is
 //     named so, and its skin told as a hide)
 //   Readout.seen({ kind: "met", a }) → the line when you first see a new
-//     opponent that is not a human (creatures 1b: "You face an orc.")
+//     opponent (creatures 1b: "You face an orc."; 5: every kind)
+//   (creatures 5, design 11) seen(ev, form, kind), heard(ev, behind, form,
+//     kind): `kind` (Creature.row, optional) words the clone's log by its
+//     kind: an undead's blood oozes dark and it keeps coming, a skeleton's
+//     bone splinters and falls away and its skull flies off, an
+//     automaton's oil spurts, its joints lock and it slows, bone clatters
+//     and metal rings; not told (or a man's, a woman's, an orc's): a man's
+//     words. The report's tissue words come from the kind's slot names
+//     (Creature.row's `words`: "into the core", "opened an oil line") and
+//     its end from its `ended` ("The light behind its ribs went out.").
 //
 // A line is { key, one, many } (`many(n)` the words for n of it, or null:
 // never joined). Parts are the server's anatomy order.
@@ -271,7 +280,48 @@ window.Readout = (() => {
     return { ...line, one: she(line.one), many: many ? (n) => she(many(n)) : many };
   }
 
-  const seen = (ev, form = 0) => formed(seenIt(ev), form);
+  function seen(ev, form = 0, kind = null) {
+    const k = seenKind(ev, kind);
+    if (k) return k.one === null ? null : formed(k, form);
+    return formed(seenIt(ev), form);
+  }
+  // (creatures 5, design 11.2) the lines a kind words its own way; null:
+  // a man's (seenIt). `kind` is Creature.row's.
+  function seenKind(ev, kind) {
+    const name = kind && kind.name;
+    if (!name || name === "man" || name === "orc") return null;
+    const fearless = kind.fears === false;
+    if (ev.kind === "wound") {
+      const where = part(ev.part);
+      if (ev.severed && ev.part !== TORSO && ev.part !== HIPS) {
+        const leg = ev.part === 12 || ev.part === 14 || ev.part === 13 || ev.part === 15;
+        const off = name === "skeleton" ? (ev.part === NECK || ev.part === HEAD ? "Its skull flies off. It turns toward the sound." : `Its ${offWord(ev.part)} falls away.`) : `Its ${offWord(ev.part)} comes off.`;
+        const on = name === "skeleton" && (ev.part === NECK || ev.part === HEAD) ? "" : leg ? " It drags itself after you." : fearless ? " It keeps coming." : "";
+        return { key: `off:${ev.part}`, one: `${off}${on}` };
+      }
+      if (ev.severed) return { key: "off", one: fearless ? "It is cut in two. It keeps coming." : "It is cut in two." };
+      if (ev.inner || ev.plugged || ev.spilled) return null;
+      if (name === "skeleton") return { key: `none:${ev.part}`, one: null };
+      if (ev.artery || ev.cls >= SPURT) {
+        if (kind.oil) return { key: `spurt:${ev.part}`, one: `Oil spurts from its ${where}.` };
+        if (kind.dark) return { key: `ooze:${ev.part}`, one: `Dark blood oozes from its ${where}.` };
+      }
+      return null;
+    }
+    if (ev.kind === "break") {
+      if (ev.level >= 3 && kind.oil) return { key: `lock:${ev.part}`, one: `Its ${limbWord(ev.part)} locks.` };
+      if (ev.level >= 2 && name === "skeleton") return { key: `splinter:${ev.part}`, one: `Bone splinters in its ${limbWord(ev.part)}.` };
+      if (ev.level >= 2 && kind.oil) return { key: `bent:${ev.part}`, one: `Its ${limbWord(ev.part)} bends.` };
+      return null;
+    }
+    // (an automaton below its oil's line: what can be seen of it)
+    if (ev.kind === "woozy" && kind.oil) return { key: "slows", one: "It is leaking oil. It slows." };
+    if (ev.kind === "faint" && kind.oil) return { key: "grinds", one: "It grinds, slower still." };
+    if (ev.kind === "breathless" && kind.breathes === false) return { key: "none:breath", one: null };
+    if (ev.kind === "eye" && name === "skeleton") return { key: `eye:${ev.side}`, one: `The light in its ${ev.side} socket goes out.` };
+    if (ev.kind === "eye" && kind.oil) return { key: `eye:${ev.side}`, one: `Its ${ev.side} lens goes dark.` };
+    return null;
+  }
   function seenIt(ev) {
     switch (ev.kind) {
       // (creatures 1b) a new opponent of a kind of its own, first seen
@@ -331,7 +381,14 @@ window.Readout = (() => {
   }
 
   // What you only heard of it (`behind`: it was out of your field of view).
-  const heard = (ev, behind, form = 0) => formed(heardIt(ev, behind), form);
+  // (creatures 5: a skeleton's blows and falls clatter, an automaton's ring)
+  function heard(ev, behind, form = 0, kind = null) {
+    const name = kind && kind.name, where = behind ? " behind you" : "";
+    if (name === "skeleton" && (ev.kind === "blow" || (ev.kind === "posture" && ev.to === LIMP) || (ev.kind === "wound" && ev.severed))) return { key: "heard:bone", one: `You hear bone clatter${where}.`, many: (n) => `You hear bone clatter${where}.` };
+    if (kind && kind.oil && ev.kind === "blow" && (ev.own || ev.by)) return { key: "heard:metal", one: `You hear metal ring${where}.`, many: (n) => `You hear metal ring and ring${where}.` };
+    if (kind && kind.oil && ev.kind === "break" && ev.level >= 3) return { key: "heard:grind", one: `You hear grinding${where}.` };
+    return formed(heardIt(ev, behind), form);
+  }
   function heardIt(ev, behind) {
     const where = behind ? " behind you" : "";
     switch (ev.kind) {
@@ -362,29 +419,37 @@ window.Readout = (() => {
   // A harm's words, without its count: { head (its first words, by count),
   // rest (after the head) }.
   // (creatures 1b: `hide`, the body's skin is a hide: the orc's)
+  // (creatures 5: `hide` may be the body's kind row, Creature.row's: its
+  // `hide`, and its slots' words, `words`, the automaton's "core", "pump",
+  // "oil line", a skeleton's "core")
   function harmWords(h, hide = false) {
+    const kind = hide && typeof hide === "object" ? hide : null;
+    if (kind) hide = !!kind.hide;
+    const W = (kind && kind.words) || {};
+    const into = (slot, man) => (W[slot] ? `into the ${W[slot]}` : man);
     const where = h.part === 255 ? null : part(h.part), w = weaponWord(h.weapon);
     const by = w ? ` by the ${w}` : "";
     const has = (t) => ((h.reached >>> T[t]) & 1) === 1;
     const what = [];
     if (h.cause === "blow" || h.cause === "fall" || h.cause === "spikes") {
       // how deep it went
-      if (has("brain")) what.push("into the brain");
-      if (has("heart")) what.push("into the heart");
-      if (has("lung")) what.push("into a lung");
+      if (has("brain")) what.push(into(T.brain, "into the brain"));
+      if (has("heart")) what.push(into(T.heart, "into the heart"));
+      if (has("lung")) what.push(into(T.lung, "into a lung"));
       if (has("liver")) what.push("into the liver");
       if (has("spleen")) what.push("into the spleen");
-      if (has("stomach") || has("intestine") || has("gut")) what.push("into the gut");
-      if (has("eyeLeft") || has("eyeRight")) what.push(`put out the ${has("eyeLeft") ? "left" : "right"} eye`);
-      if (h.part === NECK && has("nerve")) what.push("cut the cord");
-      if (has("artery")) what.push("opened the artery");
+      if (has("stomach") || has("intestine") || has("gut")) what.push(into(T.gut, "into the gut"));
+      if (has("eyeLeft") || has("eyeRight")) what.push(W[T.eyeLeft] ? `put out the ${has("eyeLeft") ? "left" : "right"} ${W[T.eyeLeft]}` : `put out the ${has("eyeLeft") ? "left" : "right"} eye`);
+      if (h.part === NECK && has("nerve")) what.push(W[T.nerve] ? `cut the ${W[T.nerve]}` : "cut the cord");
+      if (has("artery")) what.push(W[T.artery] ? `opened an ${W[T.artery]}` : "opened the artery");
       if (!what.length) {
-        if (has("bone") && !(h.broke & 0xf)) what.push("to the bone");
-        else if (has("muscle")) what.push(h.what === 2 ? "crushed the muscle" : "through the muscle");
+        const bone = W[T.bone] || "bone", muscle = W[T.muscle] || "muscle";
+        if (has("bone") && !(h.broke & 0xf)) what.push(h.what === 2 && W[T.bone] ? `crushed the ${bone}` : `to the ${bone}`);
+        else if (has("muscle")) what.push(h.what === 2 ? `crushed the ${muscle}` : `through the ${muscle}`);
         else if (has("fat") || has("skin")) what.push(h.what === 2 ? "bruised" : hide ? "into the hide" : "skin deep");
       }
       const level = h.broke & 0xf, segment = h.broke >> 4;
-      if (level) what.push(`${level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
+      if (level) what.push(`${level >= 3 && kind && kind.oil ? "jammed" : level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
       if (h.severed) {
         // the highest part it freed
         const order = [HEAD, NECK, TORSO, HIPS, 4, 8, 12, 14, 5, 9, 13, 15, 6, 10, 7, 11];
@@ -427,8 +492,12 @@ window.Readout = (() => {
   }
 
   // How a death is told at the end of a column.
-  function killedWords(d) {
+  // (creatures 5, design 11.3: `kind`, Creature.row's, its `ended` by
+  // cause: "Its core was smashed.", "Its oil ran out. It seized.")
+  function killedWords(d, kind = null) {
     if (!d) return "Lived.";
+    const end = kind && kind.ended && kind.ended[d.cause];
+    if (end) return end;
     const c = window.Mortal ? Mortal.cause(d) : d.cause;
     return c ? `${c}.` : "Died.";
   }
@@ -447,7 +516,7 @@ window.Readout = (() => {
       const lines = [];
       let last = null;
       for (const h of harms) {
-        const w = harmWords(h, !!(kinds[body] && kinds[body].hide));
+        const w = harmWords(h, kinds[body] || false);
         const sameAs = last && last.rest === w.rest && last.head(2) === w.head(2);
         if (sameAs) {
           last.n += 1;
@@ -460,7 +529,7 @@ window.Readout = (() => {
       if (!lines.length) lines.push("Untouched.");
       const title = names[body] || `Body ${body}`, kind = body !== 1 ? kinds[body] : null;
       const named = kind && kind.a && kind.kind ? `${title}, ${kind.a}` : forms[body] === 1 && body !== 1 ? `${title}, a woman` : title;
-      columns.push({ body, title: named, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
+      columns.push({ body, title: named, lines, killed: killedWords(msg.deaths ? msg.deaths.get(body) : null, body !== 1 ? kinds[body] : null), dead: !!(msg.deaths && msg.deaths.get(body)) });
     }
     return { columns };
   }

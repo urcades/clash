@@ -47,10 +47,11 @@
 //     and never sheds) or "none" (the undead's and the skeleton's: it
 //     feels nothing and cannot drown)
 //   (slice 5, design 11) the readout's words: `words` { slot → the
-//     tissue's word in the report and the seen log }, `cut` (a cut seen:
-//     "opens", the undead's flesh "opens", a skeleton's bone "is scored",
-//     an automaton's plate "is scored"), `fluid` words (`drips`: "bleeds",
-//     "Dark blood oozes", "Oil spurts"), `ended` { cause → how it ended }
+//     tissue's word in the report: an automaton's "core", "pump", "oil
+//     line", a skeleton's "core" and "bone" } (null: a man's), `ended`
+//     { death cause → how it ended: "Its core was smashed." } (null: a
+//     man's, Mortal.cause); Readout reads `oil`, `dark` and the name for
+//     the clone's log
 //   Creature.mind(kind) → { fears, bandages, dresses, breathes, fire,
 //     water }: the flags alone, what Bout.view's `self.kind` carries
 //   Creature.word(kind, slot) → the slot's word for the kind, or null (a

@@ -2881,7 +2881,7 @@
     report(msg) {
       // (creatures 1a: a woman's column named so)
       // (creatures 1b: an orc's column named so, its skin a hide)
-      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) }, { 2: Creature.row(kindOf(CLONE)) });
+      lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) }, { 1: Creature.row(kindOf(PLAYER)), 2: Creature.row(kindOf(CLONE)) });
       reportShown = { report: lastFight, at: performance.now() };
     },
     eyes(msg) {
@@ -6219,11 +6219,11 @@
     const at = cloneState.pos;
     const look = cloneSight(now);
     if (look.sees) {
-      Readout.push(seenLog, Readout.seen(ev, formOf(CLONE)), now, readoutKnobs);
+      Readout.push(seenLog, Readout.seen(ev, formOf(CLONE), Creature.row(kindOf(CLONE))), now, readoutKnobs); // (creatures 5: in its kind's words)
       return;
     }
     const far = Math.hypot(at[0] - player.p[0], at[1] - player.p[1], at[2] - player.p[2]);
-    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind, formOf(CLONE)), now, readoutKnobs);
+    if (far <= Readout.reach(ev)) Readout.push(seenLog, Readout.heard(ev, look.behind, formOf(CLONE), Creature.row(kindOf(CLONE))), now, readoutKnobs);
   }
   // Whether you see the clone now (its chest or its feet in sight), and
   // whether it is behind you (Readout's seen and heard).
