@@ -122,6 +122,18 @@ test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }]]));
 });
 
+// (bodies, slice 1) the parts a blow reached, body and part pairs
+test("struck_with_the_parts_it_reached_decodes", () => {
+  const s = Net.decode("struck\n7 120 14 430 172 160 1 1000 w 2 2 0 1000 7");
+  assert.deepEqual(s.pieces, [1000]);
+  assert.deepEqual(s.reached, [{ body: 2, part: 0 }, { body: 1000, part: 7 }]);
+  assert.deepEqual(Net.decode("lived\n7 120 14 430 172 160 0 w 1 1 3").reached, [{ body: 1, part: 3 }]);
+  assert.equal(Net.decode("struck\n7 120 14 430 172 160 0").reached, undefined);
+  for (const bad of ["struck\n7 120 14 430 172 160 0 w 2 1 3", "struck\n7 120 14 430 172 160 0 w x", "struck\n7 120 14 430 172 160 0 w"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
 test("struck_with_pieces_decodes", () => {
   const two = Net.decode("struck\n7 120 14 430 172 160 2 1000 1001");
   assert.equal(two.type, "struck");

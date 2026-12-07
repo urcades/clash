@@ -1906,7 +1906,12 @@ pub const MAX_SPAN_MS: i32 = 2000;
 /// bodies took (and, through a weapon, the weapon); `pieces` the bodies it
 /// cut loose, in id order; `clash` the struck weapon the blade met, if it
 /// met one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// (Bodies, slice 1) `reached`: the parts the blow met, first touched
+/// first, each once: those whose voxels it removed or crushed, or, when it
+/// did neither, those it bruised. Left out of `Debug`, which pinned replies
+/// are fingerprinted by (`replies-before-3d3.json`).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Struck {
     pub id: u64,
     pub removed: u32,
@@ -1916,6 +1921,39 @@ pub struct Struck {
     pub absorbed: i32,
     pub pieces: Vec<BodyId>,
     pub clash: Option<Clash>,
+    pub reached: Vec<(BodyId, PartIx)>,
+}
+
+impl std::fmt::Debug for Struck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Struck")
+            .field("id", &self.id)
+            .field("removed", &self.removed)
+            .field("crushed", &self.crushed)
+            .field("stopped_pm", &self.stopped_pm)
+            .field("momentum", &self.momentum)
+            .field("absorbed", &self.absorbed)
+            .field("pieces", &self.pieces)
+            .field("clash", &self.clash)
+            .finish()
+    }
+}
+
+/// (Bodies, slice 1) The parts a blow's `effects` reached (see
+/// [`Struck`]'s `reached`).
+pub fn reached(effects: &[(VoxelKey, Effect)]) -> Vec<(BodyId, PartIx)> {
+    let take = |hard: bool| {
+        let mut out: Vec<(BodyId, PartIx)> = Vec::new();
+        for (k, e) in effects {
+            let hit = if hard { matches!(e, Effect::Removed | Effect::Crushed | Effect::Dented(_)) } else { matches!(e, Effect::Bruised(_)) };
+            if hit && !out.contains(&(k.body, k.part)) {
+                out.push((k.body, k.part));
+            }
+        }
+        out
+    };
+    let hard = take(true);
+    if hard.is_empty() { take(false) } else { hard }
 }
 
 /// The farthest a blade end may be from the world origin, in mm.
@@ -3620,6 +3658,7 @@ fn apply_as(
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
             clash: clash.map(|(c, _, _, _, _)| c),
+            reached: reached(&outcome.effects),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -11031,6 +11070,8 @@ mod apply_tests {
         forearm_piece(&db2, clone_pose().ints(), STILL);
         let r = apply(&db2, &Request { targets: vec![Target { body: PIECE, at: Placement::Rigid(STILL) }], ..heavy(path.clone()) }, T0, 1000).unwrap();
         assert!(s.removed > 0 && s.removed == r.removed, "{s:?} {r:?}");
+        // (and the reply names the part it reached)
+        assert_eq!(s.reached, vec![(PIECE, LOWER_LEFT_ARM)]);
 
         let db = arena();
         forearm_piece(&db, clone_pose().ints(), STILL);

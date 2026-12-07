@@ -216,6 +216,14 @@ pub fn struck(s: &Struck) -> String {
     for id in &s.pieces {
         out.push_str(&format!(" {id}"));
     }
+    // (bodies, slice 1) the parts it reached, when it reached any: ` w <n>`
+    // and n `<body> <part>` pairs, first touched first
+    if !s.reached.is_empty() {
+        out.push_str(&format!(" w {}", s.reached.len()));
+        for (body, part) in &s.reached {
+            out.push_str(&format!(" {body} {part}"));
+        }
+    }
     out
 }
 
@@ -1950,6 +1958,7 @@ mod tests {
             absorbed: 140,
             pieces: vec![],
             clash: None,
+            reached: vec![],
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
         let s = Struck {
@@ -1957,6 +1966,9 @@ mod tests {
             ..s
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003");
+        // (bodies, slice 1) the parts reached, as body and part pairs
+        let s = Struck { reached: vec![(2, 0), (1000, 7)], ..s };
+        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7");
         assert_eq!(
             caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
             "caps\n1 65535 255 1000\n2 65503 254 1000\n"
@@ -2027,6 +2039,7 @@ mod tests {
             absorbed: 20_000,
             pieces: vec![40],
             clash: None,
+            reached: vec![],
         };
         assert_eq!(lived(&s), "lived\n7 3 1 -1 207000 20000 1 40");
         assert_eq!(struck(&s), "struck\n7 3 1 -1 207000 20000 1 40");

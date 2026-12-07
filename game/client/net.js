@@ -4,7 +4,8 @@
 // "materials": {name: row}}`; `materials` {} from an older server),
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
-// the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
+// the older 6 ints alone mean none; then maybe ` w <n>` and n `<body>
+// <part>` pairs, the parts it reached, decoded `reached` [{ body, part }]), `caps` (one `<body> <part_works bits> <caps
 // bits> [<lungs_pm>]` line per body, decoded { parts, caps, lungsPm } (absent: 1000)), `pieces` (one line per loose body: `<id> <kind> <origin>
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
@@ -109,12 +110,22 @@ window.Net = (() => {
     if (kind === "struck" || kind === "lived") {
       // (`lived`, the force model's slice 1: a live contact's reply, the
       // same figures under its own word)
-      const n = ints(rest);
+      // (bodies, slice 1: then maybe ` w <n>` and n `<body> <part>` pairs,
+      // the parts it reached, first touched first: `reached`)
+      const cut = rest.indexOf(" w ");
+      const n = ints(cut < 0 ? rest : rest.slice(0, cut));
       if (!n || n.length < 6) return null;
       const p = n.length === 6 ? 0 : n[6];
       if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      return { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+      const out = { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+      if (cut >= 0) {
+        const w = ints(rest.slice(cut + 3));
+        if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
+        out.reached = [];
+        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+      }
+      return out;
     }
     // (the bow, ranged slice 1) `shot`: `<arrow>` and then a strike's
     // figures; `loosed`: `<arrow> <mm/s>`, the speed it left at
