@@ -1818,3 +1818,80 @@ only.
 - Mobs (the next project, answer 3): the seams in section 13 are
   as they were; every kind lookup takes a body id.
 - Merge `creatures` to `main` on the owner's word.
+
+## The automaton as a doll (owner, after slice 5)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+The owner, on the slice 5 look: "a little bit too detailed ... almost
+looks like just an ordinary man wearing armor. I'd prefer if its features
+were smoother, maybe a little bit more like an unarmored or unclothed
+humanoid, but with clear seams or sort of like doll joints around the
+angles ... having a metallic overall coloration for it is totally fine."
+The owner chose option A: **the works plates become the doll's own
+shell**, flush with its body, their edges its seams; they still knock and
+pry off piece by piece, opening a gap onto the works. Smooth until
+damaged.
+
+### Its form (`sculpt.rs`, `build.rs`, `voxels.rs`)
+
+- A sculpt form of its own, `sculpt::DOLL` (2), never stored: a `Build`
+  of the automaton kind is still male; `Build::shape` gives the sculpt
+  the doll. Every number that differs by form is the man's.
+- `sculpt::doll`: a mannequin of the man's joints and height (every
+  pivot, rig, swing and the core in its head as before). An egg of a head
+  with no nose, jaw or chin (a soft brow keeps the lenses' row on the
+  face), a plain neck, a smooth chest, belly and pelvis (no pectorals,
+  lats, trapezius or deltoids), plain tapered limbs (no biceps, triceps or
+  quads; a soft calf), the man's paddle hands and feet.
+- **Ball joints** (`sculpt::DOLL_BALLS`): spheres at the head on its
+  neck, the shoulders, elbows, wrists, hips, knees and ankles, a little
+  wider than the limb either side and joined to it with no blend. In the
+  fill (`voxels::automaton`) a ball is frame (Bone) to its surface, skin
+  and all, and the skin over a line or the linkage where it passes out of
+  a ball is kept as frame, so no oil line or wire is ever bare.
+- The rest of its step as slice 4 (no skin, no fat, the gut its gear
+  train, the lenses seated).
+- **Weight:** 4134 voxels, 103.0 kg bare (was 5707, 125.6 kg); its works
+  plate 2453 voxels (was 3563), about 114 kg in all (was about 142). The
+  man is untouched (8614 voxels, 76 705 g).
+
+### Its shell (`armour.rs`)
+
+- The works plate is the one-layer shell where its skin would be, so it
+  follows the doll's contour. For the works plate only: the helmet
+  covers the face but for the lenses (the lenses look out flush through
+  it); no plate over a ball (nor beyond a ball's surface); no armpit,
+  elbow or knee gaps; no ridge, brow or cops.
+- **Colours:** one smooth pale metal [150, 154, 162]; its seams and its
+  edges at the balls a dark groove [52, 54, 62] (design 8.2's dark iron
+  with brass rims is gone). Seams run where pieces meet (the waist, the
+  neck, the knees' and elbows' balls) and round every ball.
+- Knocked off and pried off as slice 4 (unchanged code and tests): the
+  piece leaves a gap one voxel deep onto the brass works.
+
+### The page
+
+- Its frame (and so its balls) gunmetal [112, 114, 124], a shade darker
+  than the shell (was dark iron [78, 80, 88], which read as holes).
+- `Creature.row(4).flush`: its shell is shaded as the body's surface:
+  `Voxels.exposed`'s `look.under` counts the body under the shell as
+  solid for the normals and creases (a one-voxel shell shaded alone came
+  out blotched). Every other kind's plate is drawn as before.
+- The TAB doll: a body voxel the flush shell closes over on every side is
+  drawn in the plate's colour, so a turned doll shows no works through
+  its hairline gaps.
+- No format bump (FORMAT 77, SCHEMA 25): no row changed. An automaton
+  already stored keeps its old voxels and plates until it is made anew
+  (a respawn, or the kind pin).
+
+### The page check (port 8099)
+
+The player pinned automaton: in third person from behind, a smooth grey
+doll with dark seams and round joints; in the TAB doll, from the front
+and turned, a featureless head with its two lenses lit, a smooth torso,
+a seam at the waist, balls at every joint. A pry line (`pry 2 1 2`, sent
+from the console) took off its cuirass: the brass works showed in its
+place and the piece lay at its feet. **Not seen:** the doll from the
+front in the world (the view cannot be turned without the mouse); a
+plate knocked off by a real blow; the clone as a doll in a fight.
