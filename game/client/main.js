@@ -1701,8 +1701,11 @@
     } catch (e) {
       logOnce("shot", e);
     }
-    if (line) net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
+    if (!line) return;
+    if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
+    net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
   }
+  const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
   function lodgedAt(a, posed) {
@@ -2064,13 +2067,22 @@
   }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
+  // (realistic guns, the owner: "blood should splatter copiously when an
+  // entity is shot") a burst back out of the entry toward the shooter, and
+  // a heavier cone out of the exit along the way on (a round that stayed
+  // in: the entry's only, heavier)
   function gunExit(f, msg) {
-    if (!f || !f.round || !f.s || !(msg.momentum - msg.absorbed > 0) || !(msg.removed > 0)) return;
-    const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
+    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0)) return;
+    const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
+    const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    Blood.spray(blood, f.s.p, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
+    if (!through) return;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
     const at = f.s.p.map((c, k) => c + d[k] * depth);
-    Blood.spray(blood, at, d, Math.min(40, 8 + 2 * msg.removed), 4, 0.35, bloodKnobs.max_drops);
+    Blood.spray(blood, at, d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
   }
+  const GUN_DROPS = 1500; // (the most drops a shot's spray may keep in the air)
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -3109,7 +3121,7 @@
     // a loose's, the speed it left at
     shot(msg) {
       for (const id of msg.pieces) Pieces.release(pieces, id);
-      gunExit(flying.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
+      gunExit(flying.get(msg.arrow) || roundsShot.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
     },
     loosed() {},
     fired() {}, // (firearms, slice 1: the speed it left at)

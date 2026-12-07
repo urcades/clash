@@ -125,12 +125,14 @@ off surfaces, etc."
 **(owner, 2026-12-07)** Energy into the body, not a plain
 fast point and not authored round types.
 
-**(owner, 2026-12-07)** **Toned down for duels**: rounds wound visibly
-and by the rules below, but against a bare body a fight still lasts
-several hits, so guns sit alongside the bow rather than ending everything.
-The knobs (`shot.cavity_j`, `shot.tissue_drag_pm`) are tuned to that, not
-to real wound ballistics. **(call)** A round into the brain still kills,
-as an arrow does: the brain's rules are not toned down.
+**(owner, 2026-12-07)** ~~Toned down for duels~~ **Reversed the same
+evening: realistic.** "Bullets at point blank range aren't penetrating
+plate armor, which it absolutely should be, also headshots aren't as
+destructive as they should be." A pistol round goes through plate up
+close; a round into the head wrecks it. **(owner)** Pistol rounds act like
+**hollow points**: they open up in flesh (wider, more dramatic entry and
+exit wounds) but still go through plate up close, and blood splatters
+copiously when anyone is shot.
 
 The whole section rests on one idea: **a round is energy looking for
 somewhere to go.** Wherever it slows down (in flesh, bone, timber, stone,
@@ -217,7 +219,7 @@ that and from the materials, not from figures per gun.
 - **(call)** A round that plate stops still hands it energy: the plate
   dents inward and the body behind takes a blow (by the energy the plate
   took, as a bruise to a cracked rib). Plate saves the life and hurts.
-- **(call) What the numbers should reproduce**, toned down for duels (for the builder to tune
+- **(call) What the numbers should reproduce** (for the builder to tune
   `shot.tissue_drag_pm`, `shot.cavity_j` and the round's share of plate's
   threshold toward):
 
@@ -227,7 +229,7 @@ that and from the materials, not from figures per gun.
 | Pistol, bare head | Through the skull: dead; bone fragments in the brain |
 | Pistol, mail | Through, a little shallower |
 | Pistol, light plate square on | Through, shallow |
-| Pistol, heavy plate | Stopped: a dent, a bruise behind |
+| Pistol, heavy plate | ~~Stopped~~ (owner, realistic): through, up close and at 10 m |
 | Revolver, heavy plate square on | Just through |
 | Rifle, bare chest | A cavity a few voxels wide, a lung badly hurt, a wide exit, blood sprayed behind; down to two or three such hits, not one |
 | Rifle, thigh | Femur broken, fragments in the thigh; a limp, not a lost leg |
@@ -349,6 +351,21 @@ that and from the materials, not from figures per gun.
   hand kicks with it. E held reloads (`gun.reload_ms`, walk only, the
   ring shows it). A shot is a new `shot` noise, heard 40 m off; an empty
   gun clicks.
+- **Realistic, hollow point (after slice 1, owner's reversal).**
+  `shot.cavity_j` 25000 → 10000 and `gun.plate_pm` 1500 → 500: a pistol
+  round goes through every suit, heavy plate too, point blank and at 10 m.
+  New knobs: `gun.hollow_pm` (2000: a round that met no armour drags twice
+  as hard in flesh, the hollow point opening), `shot.head_cavity_pm` (250:
+  the head tears at a quarter of the cost, wider), `shot.exit_pm` (150: a
+  round that leaves blows out an exit with that share of its energy).
+  Measured (`gun::tests`): bare chest 12 bored and 60 torn, alive, through;
+  head about 250 removed and 125 torn, dead; heavy plate chest, through to
+  a lung. The browser sprays 40 + 2 per torn voxel back out of the entry
+  (to 240) and 80 + 4 per torn voxel out of the exit (to 480). The report
+  reads "A shot to the head", not "a stab by the round".
+- **Fixed with it:** the page dropped every `shot` reply that carried the
+  parts it reached (` w ...`, as `struck` has), so arrows and rounds that
+  hit a body freed no pieces and rounds sprayed no blood.
 - **Not yet.** Rounds don't meet the place's matter (slice 2: blocks,
   spall, ricochets), nor shred bone into fragments; no spent case; the
   clone doesn't take up or shoot a gun (slice 4); a round lying or lodged

@@ -481,9 +481,10 @@ window.Readout = (() => {
     if ((s >> CONSCIOUS) & 1 && h.cause !== "blood" && h.cause !== "breath") stops.push("knocked senseless");
     let head, tail;
     if (h.cause === "blow") {
-      const kind = h.what === 1 ? ["A cut", "cuts"] : h.what === 3 ? ["A stab", "stabs"] : ["A blow", "blows"];
+      const shot = w === "round"; // (firearms: a round's wound is a shot, from a gun, not a stab "by the round")
+      const kind = shot ? ["A shot", "shots"] : h.what === 1 ? ["A cut", "cuts"] : h.what === 3 ? ["A stab", "stabs"] : ["A blow", "blows"];
       head = (n) => (n > 1 ? `${cap(count(n))} ${kind[1]}` : kind[0]);
-      tail = `${where ? ` to the ${where}` : ""}${by}`;
+      tail = `${where ? ` to the ${where}` : ""}${shot ? "" : by}`;
     } else if (h.cause === "fall") {
       head = (n) => (n > 1 ? `${cap(count(n))} hard falls` : "A hard fall");
       tail = where ? ` on the ${where}` : "";
