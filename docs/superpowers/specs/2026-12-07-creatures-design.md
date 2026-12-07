@@ -1235,3 +1235,136 @@ Branch `creatures`. Where this and the sections above differ, this wins.
 - On the page, `Creature.row` is where each kind's colours, `a` words and
   flags go; `Voxels.exposed` already reads a palette per body.
 - `undead` still stands apart from `kind`.
+
+## What was built: slice 2 (the undead)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+
+### The kind's flags (`creature.rs`)
+
+- **`KindRow`** gained the flags the rules read in place of the old
+  switch: `faints` (the faint line fells it), `dries` (running dry ends
+  it), `clots` (its wounds clot and it takes bandages), `feels` (pain,
+  surge, flinch), `breathes` (drowns, chokes, retches, suffocates, is
+  knocked out), `vitals` (of Brain and Heart, the slots it dies without),
+  `halved_ends`, `ooze` (the knob its wounds drain at) and `speed` (the
+  range its speed figure is held to at spawn). The human's and the orc's
+  rows are all "living" (every flag on, both organs vital, no ooze).
+- **The undead's row:** fill human, forms (a man or a woman by
+  `spawn.female_pm`), builds rolled as a man's, the human's grit knobs;
+  no faint, no death by blood, no clotting, no pain, no breath; vital
+  slot the Brain only; not ended cut in two; ooze `undead.ooze_pm`; speed
+  held to 800..950. No matter or weight of its own (a man's).
+- **`Profile::undead` is gone**; every reader reads the kind's row:
+  `blood::settle` (`faints`; clotting by `clots`), `blood::knock_out`,
+  `organs::retch`, `start`, `settle`, `water::drown`, `fire`'s choking
+  (`breathes`), `pain::pain_of`, `take` (`feels`). `blood::undead(r,
+  body)` now means "does not bleed out" (not `faints`), and is still the
+  `blood` frame's fourth field, so `Stage.depth` gives it no woozy stage.
+- **(call)** A knock-out is read as a breathing thing's (`breathes`): the
+  design's table puts "is knocked out" in the breath row.
+
+### Vitals (design 3.6)
+
+- New table `vitals: (BodyId, Tissue) -> i64`, written by
+  `bodies::fill_body` (every spawn, `R`, a respawn) and
+  `growth::reform` from the spawn counts, by `creature::vitals_of(kind,
+  brain, heart)`: `−alive_pm × count` for a vital slot, 0 for one that is
+  not. `organ_ok` sums `vitals` with what is kept, where it summed the
+  owed count from `baseline` before. `schema::alive_pm` is now public.
+  For a man the rows are the same numbers (a caps test checks them
+  against the old formula), so no pinned strike or caps test moved.
+- `remove_body` removes a body's `vitals` with its `baseline`; loose
+  bodies have none (as they have no `baseline`).
+- `FORMAT_VERSION` 77, `SCHEMA_VERSION` 25.
+
+### Its death rule (owner)
+
+- **The heart:** a Heart row of 0, so with its whole heart gone it
+  lives, bleeding dark from the wound.
+- **The brain and the head:** as a man's. Brain taken or crushed past
+  the limits ends it (`Brain`); a head cut off takes the brain to a
+  loose piece (`Head`).
+- **Cut in two:** `record_deaths` writes `Halved` (and the `down` DEAD
+  row) only for a kind whose row says `halved_ends`. **(code's reality)**
+  The body keeps the largest group holding torso voxels
+  (`Anchor::Part(TORSO)`): cut through the hips, the upper half stays the
+  body and fights on without legs; a cut through the trunk whose freed
+  piece takes the head ends it by `Head`, as the owner's rule says.
+- A cut cord in the neck: no signal below, no suffocation (it does not
+  breathe), no death.
+- Test: `strike::tests::an_undead_ends_only_by_its_brain_or_its_head`
+  (records deaths directly: halved, heart, brain, head, for a man and an
+  undead), `caps::tests::an_undead_lives_without_its_heart`.
+
+### No belt, its blood, its looks
+
+- **No bandages:** `respawn::spawn_suited` stocks 0 rolls for a kind that
+  does not clot, and `bandage::stock_fresh` (`R`) too; a wrap is refused
+  ("body <n> takes no bandage").
+- **Oozing:** its wounds keep their drain on the row (the report's words
+  and the page's drop rate read it), and `blood::settle` lets out
+  `undead.ooze_pm` (300) of what that would let out, never clotting. Its
+  pool runs down; dry, it goes on.
+- **The page's drops** (`Blood.emit`'s new `oozeOf`, from
+  `Creature.oozeOf`): an undead's wounds leave that share of a man's
+  drops, never in pulses, always a drip's throw (never a spurt or spray),
+  each drop the darkest of the four reds; none once its blood is at 0.
+  Each landing carries `from`; `Paint.land(state, l, look)` lays an
+  undead's landings in the tacky look (dark) where a man's are wet. They
+  dry to brown as blood does.
+- **Looks** (`creature.js`'s undead row): skin [150, 158, 132], muscle
+  and arteries [110, 52, 48], eyes [196, 196, 182]; **(call)** its scar
+  [176, 180, 162] (its skin, paler). `Voxels.exposed` takes `look.sore`
+  false: no sore red by its cuts.
+- **It never tires** (open question 1, as guessed): `Wind.setTireless`,
+  set from the `kind` frame; its costs and trickles are 0, it never
+  gasps, and its lungs are nothing to its store.
+
+### The spawn and the panel
+
+- `spawn.pin` 4000 pins an undead (the knob's top is now 4000). No
+  `spawn.undead` weight yet: the rarer kinds enter the mix in slice 5.
+- **(call) The panel's kind pin per body:** the ` menu's undead checkbox
+  is now a row of buttons per body, man, orc, undead
+  (`Creature.KINDS`), the body's own marked from the `kind` frame. It
+  sends `kind <body> <kind>` (new line; `creature::set_kind`), which
+  sets the profile's kind, keeps its form, voxels, blood and wounds, and
+  rewrites its `vitals`. Only kinds whose fill is a man's can be set this
+  way (`creature::settable`). The `undead <body> <0|1>` line stays, as
+  kind 2 or 0.
+- Knobs 416 → 417 (`undead.ooze_pm` 300000).
+
+### Not done in 2
+
+- The clone's mind by kind (fears, bandages, crawling after you, not
+  saving itself from fire and water): the page's row carries `fears` and
+  `bandages` false for the undead, but no layer reads them yet (slice 5).
+  It does not try to wrap (it has no rolls and is refused).
+- The readout's words by kind ("Dark blood oozes", "It does not stop.")
+  and the death screen's killer (slice 5). The seen log says "You face an
+  undead." through 1b's line.
+- The duel simulator's undead rows (slice 5).
+- Severed parts that stay alive (side list).
+- Drops in the air are the darkest of the existing reds, not a colour of
+  their own; blood stored on the server keeps no look, so after a reload
+  an undead's old stains look as a man's dry ones.
+- The page check (port 8099) saw the kind pin set both bodies undead and
+  the player drawn grey-green in third person; its dark ooze, crawling
+  with its legs off and a fight with an undead clone were not played. The
+  first click of the pin after a page load did not bring the `kind` frame
+  back once (the server had the kind: a reload showed it); later clicks
+  did, and it was not seen again.
+
+### Seams for 3 to 5
+
+- A kind is now its row's flags: the skeleton (no fluid: `dries` and
+  `faints` false, no pool to come in slice 3), the automaton (`dries`
+  true, `faints` false, `clots` false, `vitals` the Brain slot).
+- `vitals_of` takes any kind; the skeleton's and the automaton's core is
+  the Brain slot, so their Heart rows are 0 by the same line.
+- `creature::set_kind` refuses kinds whose fill is not a man's: slices 3
+  and 4 need it to remake the body (`bodies::remake`) when the fill
+  changes.
+- `Creature.row` carries `fears`, `bandages`, `tires`, `dark`, `ooze` and
+  `sore`; slice 4's oil is another `oozeOf`-style share and look.
