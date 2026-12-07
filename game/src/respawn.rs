@@ -1073,6 +1073,38 @@ mod tests {
         assert_eq!(causes, vec![None; 7], "each new clone's death at its first pulses");
     }
 
+    /// The live machine sleeps and wakes (its clock jumps minutes at
+    /// once). A new clone, made after a clone that died bleeding and
+    /// breathless, then left a long while: neither its blood, its breath
+    /// nor the fire count the gap against it. (A breath already stopped
+    /// when the clock jumps is counted whole: `organs::settle` goes by
+    /// its `since`, not in steps.)
+    #[test]
+    fn a_new_clone_lives_through_a_clock_jump() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| {
+            let k = voxels_of_tx(tx, CLONE)?;
+            tx.wounds.upsert(
+                (CLONE, 0),
+                Wound { part: k.part, cell: [k.x, k.y, k.z], out: [0, 0, 1000], size: 9, class: 0, severed: false, at_ms: T0, drain: 200_000, artery: true, core: false, inner: false, by: PLAYER, weapon: "broadsword".into(), rolls: 0, spilled: false },
+            )?;
+            crate::organs::start(tx, CLONE, T0)
+        })
+        .unwrap();
+        crate::blood::pulse(&db, &[PLAYER, CLONE], T0 + k.dead_ms).unwrap();
+        assert!(db.read(|r| r.deaths.get(&CLONE)).unwrap().is_some());
+        let at = T0 + k.dead_ms + DELAY;
+        ask(&db, at).unwrap();
+        crate::fire::tick(&db, at).unwrap();
+        for jump in [10_000, 60_000, 600_000, 3_600_000] {
+            crate::blood::pulse(&db, &[PLAYER, CLONE], at + jump).unwrap();
+            crate::fire::tick(&db, at + jump).unwrap();
+            assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), None, "after {jump} ms");
+            assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), None, "after {jump} ms");
+        }
+    }
+
     /// One rule for both bodies: `R` gives the player its breath back too.
     #[test]
     fn r_gives_a_breathless_body_its_breath_back() {
