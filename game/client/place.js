@@ -561,6 +561,25 @@ window.Place = (() => {
     near(b, p[0], p[2], p[0], p[2], test, p[1]);
     return best;
   }
+  // (Bodies, slice 1) pen without allocating, among the blocks ids[0..n)
+  // (as near found them): the depth (0 when in none), the outward normal
+  // into out[0..3), the block into out[3].
+  function penAmong(b, p, ids, n, out) {
+    let best = 0;
+    for (let q = 0; q < n; q++) {
+      const id = ids[q];
+      if (!(p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && p[1] > lo(b, id, 1) && p[1] < hi(b, id, 1))) continue;
+      let depth = Infinity, axis = -1, sign = 0;
+      for (let k = 0; k < 3; k++) {
+        const dl = p[k] - lo(b, id, k), du = hi(b, id, k) - p[k];
+        if (dl < depth && !covered(b, id, k, -1, p)) { depth = dl; axis = k; sign = -1; }
+        if (du < depth && !covered(b, id, k, 1, p)) { depth = du; axis = k; sign = 1; }
+      }
+      if (axis < 0) { depth = hi(b, id, 1) - p[1]; axis = 1; sign = 1; }
+      if (depth > best) { best = depth; out[0] = 0; out[1] = 0; out[2] = 0; out[axis] = sign; out[3] = id; }
+    }
+    return best;
+  }
   // How far p is into the place (m), as Live's floor and walls were: in a
   // block, SKIN plus its shallowest way out; clear of every block, SKIN
   // less its distance to the nearest face it is straight in front of
@@ -821,7 +840,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, footing, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, groundAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();
