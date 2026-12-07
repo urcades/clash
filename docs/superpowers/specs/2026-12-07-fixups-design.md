@@ -388,3 +388,80 @@ rackguard    19.0->19.5     2->15   (now behind a kite)
   and the shield pair. The table is read at the nearest of five levels.
 - The page was loaded once (8099) with no console errors, and
   `Blade.COVER` is present. Not played.
+
+## What was built: slice 4
+
+On `fixups`, 2026-12-07.
+
+- **Call 5, ribs and the skull break.** Both are rows of the same
+  `breaks` table the limbs use (`game/src/breaks.rs`), derived from the
+  voxels by one rule for every body and kind, from that body's own spawn
+  fill (so the skeleton's and the automaton's bone count where it is
+  bone).
+  - **A rib** is one row of the torso's banded rib cage on one side, off
+    the midline (`sculpt::rib`): six a side, seven to ten bone cells each,
+    numbered top down (the right side from 16). A rib is one voxel thick,
+    so it is broken (level 2) once any of its bone is crushed or gone.
+  - **The skull** is the head's bone round the brain (`sculpt::skull`, 107
+    cells; not the jaw). It is cracked (level 1) at
+    `break.skull_crack_pm` of it crushed or gone (40: 5 cells) and crushed
+    (level 2) at `break.skull_crush_pm` (300: 33 cells).
+  - Neither stops its part (`part_works` passes over them: SCHEMA_VERSION
+    26), neither hangs on the page, neither is carried to a loose piece.
+    No stored row changed shape: FORMAT_VERSION stays 77.
+- **What they do** (all in the strike, one transaction):
+  - Broken ribs cost breath: the page's wind returns slower by
+    `wind.rib_pm` (8 %) for each, never below `wind.ribs_floor_pm` (40 %)
+    of its rate (`Wind.setRibs`, both fighters, from the `breaks` frame).
+  - They hurt: each rib newly broken adds `pain.rib` (150), and each broken
+    rib keeps `pain.rib_ache` (60) of ache under the pain. The skull
+    hurts as a limb's bone does (`pain.break` a level; crushed is
+    serious).
+  - A later blow at broken ribs (any effect on the torso within two cells
+    of one) drives them into the lung: `break.rib_lung` (3) intact lung
+    voxels in all, nearest those ribs, crushed as a blunt blow crushes.
+    Not in a body that does not breathe (its kind row).
+  - With the skull cracked before the blow, the knock-out line is
+    `down.ko_cracked_pm` (400) of `down.ko`: 4 voxels instead of 10.
+  - A blow that leaves the skull crushed, where it crushed or took some of
+    it, drives it into the brain: `break.skull_brain` (6) brain voxels,
+    dented as a blunt blow's (so they knock out but do not kill by
+    themselves; 6 crushed by a blade would, under `BRAIN_ALIVE_PM`).
+  - What is driven in is not counted in the strike's reply (`removed`,
+    `crushed`): those pinned replies are unchanged.
+- **Told as a limb's break is.** Your log: "A rib snaps. It hurts to
+  breathe." (joined: "Two ribs snap. ..."), "Something cracks in your
+  skull.", "Your skull caves in." The clone's: "Its ribs crack.", "Its
+  skull caves in." (a crack in its skull is not seen; a machine's chest or
+  head buckles; a skeleton's bone splinters). The report: "broke a rib",
+  "broke two ribs" (the harm's broke field holds the count), "cracked the
+  skull", "crushed the skull". The TAB doll: "two ribs broken", "skull
+  cracked".
+- **Nine knobs**, 430 to 439.
+- **What it takes** (the ignored `strike` measure `cage_measure`: the
+  test harness's own swing at a rib at the front and at the side, and at
+  the skull's side and top, the same blow up to eight times, at the
+  harness's fixed swing speeds; light uncharged, heavy fully charged):
+  - Light blows: no mace, morning star, sledgehammer, spear or fist broke
+    a rib or crushed skull bone in eight. Edges nick: the sword broke a
+    rib at its fifth light cut at the front, the axe at its second or
+    third, the dagger at its third; the zweihander cracked the skull at
+    its second light cut.
+  - Heavy, fully charged: the fist breaks three ribs at once and cracks
+    the skull (29-31 of 107 cells: knocked out; a second crushes it, 35).
+    Mace, morning star, sledgehammer: three to six ribs at once, and the
+    skull crushed and the blow killing (53-95 cells). The axe cracks the
+    skull (8); the dagger cracks or crushes it (15-53); the swords crush
+    it and kill. The spear's sweep (not its thrust) met nothing here.
+
+### Not done in 4
+
+- Not played. The page was loaded once (8099): no console errors, `Wind.setRibs` present, a rib's row not hung. No rib or skull broken in the page.
+- The measures are the harness's fixed swings, not the page's real speeds,
+  and none was made with armour on, on the clone's blows at the player,
+  or with the stomp. The numbers above are guesses to play with: the
+  thresholds and what is driven in are knobs.
+- The duel simulator knows nothing of ribs or the skull (it never did of
+  breaks); the clone's mind does not read its own broken ribs beyond the
+  slower wind.
+- A rib's wind cost and ache last the life: nothing mends a bone yet.
