@@ -1516,3 +1516,152 @@ come into view. The figures line still said fat 1000 after the pin (the
   works plate (suit 5) goes.
 - `Creature.row(kind).glow` and `Voxels.GLOW` serve any lit part (an
   automaton's lenses).
+
+## What was built: slice 4 (the automaton)
+
+Branch `creatures`. Where this and the sections above differ, this wins.
+The owner's ruling held throughout: an automaton is a machine that can be
+taken apart.
+
+### Its row (`creature.rs`)
+
+- **`KindRow`** gained: `frame`, `held_speed` (figures it is held to, with
+  `muscle` and `fat`, in `held`), `pool` (the knob its pool is, in place of
+  a capacity by weight), `refills` (its pool comes back once nothing
+  drains), `chars` (fire chars its muscle), `oily` (its pool is oil: it
+  lies on the place and burns), `slows` (the knob of the line below which
+  it slows), `suit` (a suit it always wears), `bolted` (its plates cannot
+  be taken off by itself or strapped, only pried), `jams` (crushed frame
+  at a joint jams it). The other four kinds: `None`, `None`, `None`,
+  true, true, false, `None`, `None`, false, false: as before.
+- **The automaton's row:** kind 4, its own fill, no forms (always male);
+  frame 1100, muscle 2000, fat 0, speed 900 whatever was rolled (so every
+  automaton is one shape); no faint, dries (seizes at none left: a `Bled`
+  death), no clotting, no pain, no breath; vital the Brain (its core);
+  signal through Nerve (its wires); fluid; pool `auto.oil_ml` (4 l);
+  never refills; nothing chars; oily; slows below `auto.slow_pm` of its
+  oil; wears suit 5 (`works-plate`), bolted; jams. Matter: iron frame
+  (Bone, density 4000), brass works for the rest (density 2500).
+- **(call)** Its core is in its **head** (`head_ends` true): design 8.2
+  put it there; slice 3's seam note said the chest. Followed the design.
+- `spawn.pin` 6000 pins one (the knob's top is now 6000). No
+  `spawn.automaton` weight yet (slice 5).
+- `creature::slowed_pm` / `slowed_at`: 1000 at or above the line, else in
+  step with what is left (half the line left: half pace). `pain::fit_pm`
+  multiplies by it, so its swings and its pace both slow.
+
+### Its fill (`voxels::automaton`)
+
+- A man's body of its shape, then: no Skin, no Fat (the fat beside a lens
+  becomes works so each lens is seated), the stomach, intestines, liver
+  and spleen relabelled Gut (its gear train); every other slot a man's.
+  A part that was only skin and fat (the fingers) is all frame.
+- 5707 voxels, 125.6 kg bare; its works plate 3563 voxels (about 16.4 kg
+  at `armour.plate_g`), about 142 kg in all (the design guessed 150). The
+  man is untouched (8614 voxels, 76 705 g).
+
+### Oil (`blood.rs`, `fire.rs`, the page)
+
+- Its pool is oil and drains at a man's rates by slot (no ooze share).
+  Burning, it loses `auto.burn_ul` a second (40 ml). It never comes back.
+  At none left it seizes: a `Bled` death, no faint before it.
+- What leaks lies on the place it stands on as oil (`fire::spill`, a
+  hand's breadth), whole millilitres each settle, so it leaves a trail
+  that burns. Only for a body with a stored stance (the clone); the
+  player's leak is lost.
+- A wound that drains keeps its body oiled (`oiled_ms`), so fire on it
+  burns as on oil.
+- Nothing on it chars (`chars` false).
+- The page: its drops are oil (`Blood` shade 4, dark and glossy), its
+  stains look 3 (`Paint.OIL`, never ages). **(call)** The server's paint
+  rows carry no look bit for oil, so after a reload its stains are drawn
+  as dry blood.
+- Slowing on the page: `Creature.slowOf(kind, tuning, pm)` takes the
+  larger of it and wooziness for the player's pace, the clone's dash and
+  its woozy share.
+
+### The works plate (`armour.rs`, `strike.rs`, `strap.rs`)
+
+- Suit 5, `works-plate`: iron (`Stuff::Iron`, dark iron with brass
+  rivets), weight 1 (a light plate's). Hung only on its own kind's stand;
+  never offered to other kinds; `don` refuses it ("Its plates are bolted
+  on.").
+- **Knocked off:** a blow that pushes or removes more than
+  `auto.knock_pm` (a quarter) of one works piece's voxels tears it off: it
+  lies at its wearer's feet (no throw: velocity 0). Other plate is never
+  knocked off.
+- **Pried:** another body, standing near, holds E on a plate under its
+  look: `pry <body> <target body> <piece>`, then `pry-done ...` after
+  `auto.pry_ms` (3 s; half with an edged or pointed weapon in a hand; as a
+  strip with one hand); let go: `pry-stop <body>`. The strap row's
+  `what` is 2 (`PRY`), its target `(body << 4) | piece`. One piece at a
+  time (its pair stays). The page (`pry.js`) picks the piece by the
+  look's height and side and says "hold E: pry off its <piece>".
+- The automaton cannot strip its own plates, nor can anyone strip them.
+- The `suit` and `don` lines and `armour::choose` refuse suit 5: it is
+  not chosen, it comes with the kind.
+
+### Jams (`breaks.rs`, `strike.rs`, the page)
+
+- `breaks` level 3, `JAMMED`. A blunt blow that crushes or dents frame
+  (Bone) within `auto.jam_mm` (50 mm) of a joint (shoulder, elbow, wrist,
+  hip, knee) jams the segment that joint turns. A jam stops the part
+  working (the `part_works` gate is `level < 2`) and is kept by
+  `recompute_from` until the bone breaks through (then it hangs, as any
+  break).
+- The page: `Rig.breaksOf` hangs only level 2, so a jammed limb stays
+  where it is drawn; the doll's words say "jammed".
+
+### Sinking (`water.rs`)
+
+- No new code: by its density (frame, works and iron plate) it sinks; it
+  does not breathe, so it does not drown.
+
+### Knobs, format
+
+- Knobs 418 to 424: `auto.oil_ml`, `auto.slow_pm`, `auto.knock_pm`,
+  `auto.pry_ms`, `auto.burn_ul`, `auto.jam_mm`.
+- No format bump (FORMAT 77, SCHEMA 25): no row type changed (the pry
+  target is encoded in the strap's target, a jam is a break level, the
+  suit an index; the new kind's materials are seeded rows).
+
+### The page check (port 8099)
+
+The kind pin (the ` panel's buttons) set the clone and then the player
+to automatons. The player was drawn as one, 125.6 kg, in its works plate
+(dark iron, brass rims, a brass ridge down the cuirass); the doll listed
+sixteen "Works plate" pieces, and dragging the helmet to its feet said
+"Its plates are bolted on." The suit chooser offered only the five
+suits, not the works plate. Seen in the doll between the plates: some
+red at the face and along the limbs, not explained (a man's muscle red
+would mean the palette was not applied there; the third-person view
+looked iron and brass throughout). The clone was not seen in the fight
+(it was off behind the player; the view could not be turned without the
+mouse). The figures line still said fat 1000 after the pin (as in 3).
+
+### Not done in 4
+
+- The page does not lock a jammed limb at its angle; it only does not
+  hang it. Nothing on the page shows a jam but the doll.
+- The pry's progress is not drawn on the HUD; the page assumes no blade
+  (the server's clock decides). Reach is not checked by the server. The
+  side picked by `Pry.target` was not tried with the real keys.
+- The red seen in the doll's plate gaps (the page check above).
+- No strike-level test of a jam (only the pure `breaks::jams` and the
+  keep rule) and of a plate knocked off by a real blow (only
+  `knock_off`). Oil lying on the place was not tested (the place's tops).
+- Fire: the "nothing chars" rule and `oiled_ms` from a leaking wound have
+  no test of their own.
+- The readout's words for an automaton, its slot names (works, wires,
+  pump, bellows, gear train), the death screen (slice 5).
+- The mind (slice 5): the clone does not pry, and does not know its own
+  plates cannot come off; the duel simulator has no automaton rows.
+
+### Seams for 5
+
+- `KindRow` carries every kind's rules; a `spawn.automaton` weight joins
+  the mix in `kind_of` as the others do.
+- The mind's Dress layer should skip a `bolted` body; a pry action for the
+  clone is `strap::start(.., PRY, pry_target(..))` like its strips.
+- Words: `Creature.row(kind)` is where the readout's slot names go (its
+  `slots` colours already name nerve, heart, lung and gut).
