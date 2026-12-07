@@ -548,7 +548,7 @@ fn sheathe_checks(body: BodyId, hand: u8, verb: &str) -> Result<(), String> {
 }
 
 /// [`strike::recovered_at`]'s refusal, as `swap` words it.
-fn recovered(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
+pub(crate) fn recovered(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
     if let Some(ready) = strike::recovered_at(r, body, now_ms)?
         && now_ms < ready
     {
@@ -562,7 +562,7 @@ fn recovered(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> 
 
 /// Refused while `body`'s last stow or draw is still being made (its live
 /// `moves` row, stage 3D-4).
-fn still_moving(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
+pub(crate) fn still_moving(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<()> {
     if let Some(m) = r.moves.get(&body)?
         && now_ms < m.until_ms
     {
@@ -577,7 +577,7 @@ fn still_moving(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<(
 /// Record that `hand` of `body` (0, 1, or 2 for both) is busy with a stow
 /// or a draw made at `now_ms`, for `stow.move_ms` (stage 3D-4): it neither
 /// strikes nor guards until then.
-fn start_move(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<()> {
+pub(crate) fn start_move(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<()> {
     let ms = crate::tuning::value_in(&tx.read(), "stow.move_ms")?.max(0) / 1000;
     tx.moves.upsert(
         body,
@@ -589,7 +589,7 @@ fn start_move(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64) -> f
 }
 
 /// Whether `body` is alive and conscious, or the refusal `swap` gives.
-fn awake(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<()> {
+pub(crate) fn awake(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<()> {
     let (_, alive) = caps::read(r, body)?;
     if alive & (1 << caps::ALIVE) == 0 {
         return refuse(format!("body {body} is dead"));

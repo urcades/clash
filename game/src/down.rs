@@ -143,6 +143,12 @@ impl Postures {
             | ClientMsg::PullFrom(body, _, _) => (*body, Act::Reach),
             ClientMsg::Pull(body, wire::WRAP_START, _) => (*body, Act::Reach),
             ClientMsg::Wrap(body, wire::WRAP_START) => (*body, Act::Wrap),
+            // (bodies, slice 5: the TAB screen's: a chosen wrap or pull as
+            // the key's; armour taken off or put on as a wrap; the belt a
+            // reach)
+            ClientMsg::PullAt(body, wire::WRAP_START, _, _) => (*body, Act::Reach),
+            ClientMsg::WrapAt(body, wire::WRAP_START, _) | ClientMsg::Strap(body, wire::WRAP_START, _, _) => (*body, Act::Wrap),
+            ClientMsg::Belt(body, _) | ClientMsg::Unbelt(body, _, _) => (*body, Act::Reach),
             ClientMsg::Use(body, _) | ClientMsg::Don(body, _, _) => (*body, Act::Stand),
             ClientMsg::WindUp(body, _) | ClientMsg::Nock(body) => (*body, Act::Throw),
             _ => return None,

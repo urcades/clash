@@ -295,7 +295,12 @@ pub fn reaches(part: PartIx, grasps: [bool; 2]) -> bool {
 
 /// Can `body` wrap now: alive, conscious, a roll on its belt and a wound
 /// it can reach. Its wound's seq and its working hands.
-fn can_wrap(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<(u32, [bool; 2], ItemId)> {
+///
+/// Of wound `pick` when one is named (bodies, slice 5: the
+/// TAB screen's choice), by the same checks as the server's own pick: it
+/// is open, needs a roll, is not the heart, no arrow plugs it, and a
+/// working hand not on its own arm reaches it.
+fn can_wrap_at(tx: &ArenaWrite<'_>, body: BodyId, pick: Option<u32>) -> fold3::Result<(u32, [bool; 2], ItemId)> {
     let r = tx.read();
     let (_, held) = crate::caps::read(&r, body)?;
     if held & (1 << crate::caps::ALIVE) == 0 || held & (1 << crate::caps::CONSCIOUS) == 0 {
@@ -310,8 +315,9 @@ fn can_wrap(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<(u32, [bool; 2],
     };
     let wounds = crate::wounds::of(&r, body)?;
     let plugged = crate::lodged::plugged(&r, body, &wounds)?;
-    let Some(seq) = reachable_unplugged(wounds.iter().map(|(s, w)| (*s, w)), grasps, &plugged) else {
-        return refuse("no wound it can wrap".into());
+    let chosen = wounds.iter().filter(|(s, _)| pick.is_none_or(|p| p == **s)).map(|(s, w)| (*s, w));
+    let Some(seq) = reachable_unplugged(chosen, grasps, &plugged) else {
+        return refuse(if pick.is_some() { "that wound cannot be wrapped".into() } else { "no wound it can wrap".into() });
     };
     Ok((seq, grasps, roll))
 }
@@ -325,8 +331,13 @@ pub fn wrap_ms(r: &ArenaRead<'_>, hands: usize) -> fold3::Result<u64> {
 
 /// `body` starts wrapping at `now_ms` (hold O): refused when it cannot.
 pub fn start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+    start_at(db, body, None, now_ms)
+}
+
+/// [`start`] on wound `pick` when one is named (bodies, slice 5).
+pub fn start_at(db: &Db<Arena>, body: BodyId, pick: Option<u32>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        can_wrap(tx, body)?;
+        can_wrap_at(tx, body, pick)?;
         tx.wraps.upsert(body, now_ms)
     })
     .map_err(refusal)
@@ -341,11 +352,17 @@ pub fn stop(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
 /// time has passed on the server's clock and it still can. One roll leaves
 /// its belt and is tied on the worst wound it can reach.
 pub fn finish(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+    finish_at(db, body, None, now_ms)
+}
+
+/// [`finish`] on wound `pick` when one is named (bodies, slice 5): the
+/// same time, the same checks on that wound.
+pub fn finish_at(db: &Db<Arena>, body: BodyId, pick: Option<u32>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
         let Some(since) = tx.wraps.get(&body)? else {
             return refuse("no wrap was started (or a blow ended it)".into());
         };
-        let (seq, grasps, roll) = can_wrap(tx, body)?;
+        let (seq, grasps, roll) = can_wrap_at(tx, body, pick)?;
         let hands = grasps.iter().filter(|g| **g).count();
         let need_ms = wrap_ms(&tx.read(), hands)?;
         if now_ms.saturating_sub(since) < need_ms {
@@ -378,6 +395,10 @@ pub fn interrupt(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     }
     if tx.pulls.get(&body)?.is_some() {
         tx.pulls.remove(&body)?;
+    }
+    // (bodies, slice 5: and its strapping of an armour piece)
+    if tx.straps.get(&body)?.is_some() {
+        tx.straps.remove(&body)?;
     }
     Ok(())
 }
@@ -500,6 +521,24 @@ mod tests {
         assert!(start(&db, PLAYER, 13_000).is_err());
     }
 
+    /// Bodies, slice 5: a chosen wound is wrapped by the same rules, not
+    /// the worst one; a hand does not wrap its own arm.
+    #[test]
+    fn a_chosen_wound_is_wrapped() {
+        let db = spawned();
+        open(&db, PLAYER, 0, wound(TORSO, 30_000));
+        open(&db, PLAYER, 1, wound(crate::anatomy::HIPS, 10_000));
+        start_at(&db, PLAYER, Some(1), 0).unwrap();
+        assert!(finish_at(&db, PLAYER, Some(1), 1000).unwrap_err().contains("takes"));
+        finish_at(&db, PLAYER, Some(1), 2500).unwrap();
+        let w = wounds(&db, PLAYER);
+        assert_eq!((w[&0].rolls, w[&1].rolls), (0, 1), "the chosen one, not the worst");
+        assert!(start_at(&db, PLAYER, Some(1), 3000).unwrap_err().contains("cannot be wrapped"), "it has what it needs");
+        assert!(start_at(&db, PLAYER, Some(9), 3000).is_err(), "no such wound");
+        open(&db, PLAYER, 2, Wound { core: true, ..wound(TORSO, 1_400_000) });
+        assert!(start_at(&db, PLAYER, Some(2), 3000).is_err(), "not the heart");
+    }
+
     #[test]
     fn a_blow_or_letting_go_ends_a_wrap() {
         let db = spawned();
@@ -612,6 +651,19 @@ mod tests {
         assert_eq!(parse("wrap-stop 1"), Ok(ClientMsg::Wrap(PLAYER, WRAP_STOP)));
         assert_eq!(parse("pick 1 1004"), Ok(ClientMsg::Pick(PLAYER, 1004)));
         assert_eq!(parse("rolls 2 5"), Ok(ClientMsg::Rolls(CLONE, 5)));
+        // (bodies, slice 5: a chosen wound; armour; the belt)
+        assert_eq!(parse("wrap 1 7"), Ok(ClientMsg::WrapAt(PLAYER, WRAP_START, 7)));
+        assert_eq!(parse("wrap-done 2 7"), Ok(ClientMsg::WrapAt(CLONE, WRAP_DONE, 7)));
+        assert_eq!(parse("strip 1 2"), Ok(ClientMsg::Strap(PLAYER, WRAP_START, crate::strap::STRIP, 2)));
+        assert_eq!(parse("strip-done 2 15"), Ok(ClientMsg::Strap(CLONE, WRAP_DONE, crate::strap::STRIP, 15)));
+        assert_eq!(parse("strip-stop 1"), Ok(ClientMsg::Strap(PLAYER, WRAP_STOP, crate::strap::STRIP, 0)));
+        assert_eq!(parse("wear 1 1000004"), Ok(ClientMsg::Strap(PLAYER, WRAP_START, crate::strap::WEAR, 1_000_004)));
+        assert_eq!(parse("wear-stop 2"), Ok(ClientMsg::Strap(CLONE, WRAP_STOP, crate::strap::WEAR, 0)));
+        assert_eq!(parse("belt 1 0"), Ok(ClientMsg::Belt(PLAYER, 0)));
+        assert_eq!(parse("unbelt 2 4 1"), Ok(ClientMsg::Unbelt(CLONE, 4, 1)));
+        for bad in ["strip 1 16", "strip 3 0", "strip 1", "wear 1 x", "belt 1 2", "unbelt 1 5 0", "unbelt 1 0", "wrap 1 x"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(parse("clotting 2 1300"), Ok(ClientMsg::Clotting(CLONE, 1300)));
         for bad in ["wrap 3", "rolls 1 6", "clotting 1 100", "pick 1 x"] {
             assert!(parse(bad).is_err(), "{bad}");

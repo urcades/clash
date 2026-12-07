@@ -208,7 +208,10 @@ fn refusal(e: fold3::Error) -> String {
 /// The arrow `body` (alive, conscious) pulls next: of those in it a
 /// working hand reaches, the one that hinders most ([`rank`]), then the
 /// one whose wound drains most, then the first.
-fn next_pull(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<ItemId> {
+///
+/// Of arrow `pick` when one is named (bodies, slice 5: the
+/// TAB screen's choice): in `body`, and reached by a working hand.
+fn pull_at(r: &ArenaRead<'_>, body: BodyId, pick: Option<ItemId>) -> fold3::Result<ItemId> {
     let (_, held) = crate::caps::read(r, body)?;
     if held & (1 << crate::caps::ALIVE) == 0 || held & (1 << crate::caps::CONSCIOUS) == 0 {
         return refuse(format!("body {body} cannot pull"));
@@ -223,7 +226,13 @@ fn next_pull(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<ItemId> {
     }
     let wounds = crate::wounds::of(r, body)?;
     let drain = |a: &In| plug_of(&wounds, a).and_then(|s| wounds.get(&s)).map_or(0, |w| u64::from(w.drain));
+    if let Some(p) = pick
+        && !ins.iter().any(|a| a.arrow == p)
+    {
+        return refuse(format!("arrow {p} is not in it"));
+    }
     ins.iter()
+        .filter(|a| pick.is_none_or(|p| p == a.arrow))
         .filter(|a| crate::bandage::reaches(a.part, grasps))
         .min_by_key(|a| (rank(a.part), std::cmp::Reverse(drain(a)), a.arrow))
         .map(|a| a.arrow)
@@ -233,8 +242,13 @@ fn next_pull(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<ItemId> {
 /// `body` starts pulling an arrow out of itself at `now_ms` (E held):
 /// refused when it cannot.
 pub fn start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+    start_at(db, body, None, now_ms)
+}
+
+/// [`start`] on arrow `pick` when one is named (bodies, slice 5).
+pub fn start_at(db: &Db<Arena>, body: BodyId, pick: Option<ItemId>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        next_pull(&tx.read(), body)?;
+        pull_at(&tx.read(), body, pick)?;
         tx.pulls.upsert(body, now_ms)
     })
     .map_err(refusal)
@@ -250,12 +264,17 @@ pub fn stop(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
 /// it still can. The arrow comes out ([`take_out`]; `drop` where it lies
 /// if no quiver takes it, mm).
 pub fn finish(db: &Db<Arena>, body: BodyId, now_ms: u64, drop: [i32; 2]) -> Result<(), String> {
+    finish_at(db, body, None, now_ms, drop)
+}
+
+/// [`finish`] on arrow `pick` when one is named (bodies, slice 5).
+pub fn finish_at(db: &Db<Arena>, body: BodyId, pick: Option<ItemId>, now_ms: u64, drop: [i32; 2]) -> Result<(), String> {
     db.write(|tx| {
         let Some(since) = tx.pulls.get(&body)? else {
             return refuse("no pull was started (or a blow ended it)".into());
         };
         let r = tx.read();
-        let arrow = next_pull(&r, body)?;
+        let arrow = pull_at(&r, body, pick)?;
         let need = Knobs::read(&r)?.pull_ms;
         if now_ms.saturating_sub(since) < need {
             return refuse(format!("the pull takes {need} ms"));
@@ -792,6 +811,22 @@ mod tests {
         assert!(crate::shot::fetch(&db, PLAYER, arrow).is_err(), "a head is not shot again");
     }
 
+    /// Bodies, slice 5: the TAB screen pulls a chosen arrow (the thigh's,
+    /// not the hand's that would go first), by the same rules.
+    #[test]
+    fn a_chosen_arrow_is_pulled() {
+        let db = spawned();
+        let hand = lodge(&db, 0, CLONE, LEFT_HAND, [0, -2, 0]);
+        let thigh = lodge(&db, 1, CLONE, LEFT_LEG, [0, -10, 2]);
+        start_at(&db, CLONE, Some(thigh), 0).unwrap();
+        finish_at(&db, CLONE, Some(thigh), 1500, [0, 0]).unwrap();
+        assert!(!matches!(place(&db, thigh), Place::Lodged { .. }), "the thigh's is out");
+        assert!(matches!(place(&db, hand), Place::Lodged { .. }), "the hand's stays");
+        assert!(start_at(&db, CLONE, Some(thigh), 2000).unwrap_err().contains("not in it"));
+        // the left hand's arrow: only the right hand reaches it, and it can
+        start_at(&db, CLONE, Some(hand), 2000).unwrap();
+    }
+
     #[test]
     fn the_pull_lines_parse() {
         use crate::wire::{ClientMsg, WRAP_DONE, WRAP_START, WRAP_STOP, parse};
@@ -799,6 +834,9 @@ mod tests {
         assert_eq!(parse("pull-stop 2"), Ok(ClientMsg::Pull(CLONE, WRAP_STOP, [0, 0])));
         assert_eq!(parse("pull-done 1 -1200 3400"), Ok(ClientMsg::Pull(PLAYER, WRAP_DONE, [-1200, 3400])));
         assert_eq!(parse("pull-from 1 2097154 5 -6"), Ok(ClientMsg::PullFrom(PLAYER, 2_097_154, [5, -6])));
+        // (bodies, slice 5: a chosen arrow)
+        assert_eq!(parse("pull 1 2097154"), Ok(ClientMsg::PullAt(PLAYER, WRAP_START, [0, 0], 2_097_154)));
+        assert_eq!(parse("pull-done 2 5 -6 7"), Ok(ClientMsg::PullAt(CLONE, WRAP_DONE, [5, -6], 7)));
         for bad in ["pull 3", "pull-done 1 0", "pull-done 1 0 99999", "pull-from 1 x 0 0"] {
             assert!(parse(bad).is_err(), "{bad}");
         }

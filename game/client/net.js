@@ -271,14 +271,19 @@ window.Net = (() => {
       // <body> <slot>` carried by a body with no bow (throwing, slice 3):
       // `arrows`, a map arrow → { kind "quiver" | "flying" | "stuck" |
       // "lodged" | "shield" | "carried", … })
-      const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map();
-      let inStand = false, inArrows = false;
+      // (bodies, slice 5: then a `shed` line and one `<item> <piece>` line
+      // per loose armour piece: `shed`, a map item → piece)
+      const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map(), shed = new Map();
+      let inStand = false, inArrows = false, inShed = false;
       for (const line of rest.split("\n")) {
         if (line === "stand") { inStand = true; continue; }
         if (line === "armour") { inStand = false; continue; }
-        if (line === "arrows") { inArrows = true; inStand = false; continue; }
+        if (line === "shed") { inShed = true; inStand = false; continue; }
+        if (line === "arrows") { inArrows = true; inStand = false; inShed = false; continue; }
         const n = ints(line);
-        if (inArrows) {
+        if (inShed) {
+          if (n && n.length === 2) shed.set(n[0], n[1]);
+        } else if (inArrows) {
           if (!n) continue;
           if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
@@ -297,7 +302,7 @@ window.Net = (() => {
           armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
-      return { type: "floor", items, armour, stand, arrows };
+      return { type: "floor", items, armour, stand, arrows, shed };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when

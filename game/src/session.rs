@@ -380,7 +380,9 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     hung.sort_unstable();
     // (the bow, ranged slice 1: every arrow, last)
     let arrows = crate::shot::arrows(r)?;
-    Ok(format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::arrows(&arrows)))
+    // (bodies, slice 5: each loose armour piece's piece, before the arrows)
+    let shed = r.shed.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows)))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -1122,7 +1124,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
-                | "heat" | "light" | "kindle" | "use" | "plate" | "caught"),
+                | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt"),
             ) => Some(word),
             _ => None,
         };
@@ -1552,6 +1555,53 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (bodies, slice 5: the TAB screen's choices, and armour and
+            // rolls moved by hand; counted with the swaps)
+            Ok(ClientMsg::WrapAt(body, step, seq)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::bandage::start_at(&db, body, Some(seq), now_ms()),
+                        _ => crate::bandage::finish_at(&db, body, Some(seq), now_ms()),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::PullAt(body, step, drop, arrow)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::lodged::start_at(&db, body, Some(arrow), now_ms()),
+                        _ => crate::lodged::finish_at(&db, body, Some(arrow), now_ms(), drop),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Strap(body, step, what, target)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::strap::start(&db, body, what, target, now_ms()),
+                        wire::WRAP_DONE => crate::strap::finish(&db, body, what, target, now_ms()),
+                        _ => crate::strap::stop(&db, body),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Belt(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::strap::belt(&db, body, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Unbelt(body, slot, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::strap::unbelt(&db, body, slot, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::PullFrom(body, arrow, drop)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::lodged::pull_from(&db, body, arrow, drop)
@@ -1612,9 +1662,10 @@ mod tests {
         crate::arms::seed(&db).unwrap();
         let stand = |db: &fold3::schema::Db<crate::schema::Arena>| -> Vec<Vec<u32>> {
             let text = db.read(|r| floor_frame(r)).unwrap();
-            // (the bow, ranged slice 1: the `arrows` block after it)
+            // (the bow, ranged slice 1: the `arrows` block after it; the
+            // TAB doll, bodies 5: the `shed` block between)
             let after = text.split("stand\n").nth(1).unwrap();
-            let block = after.split("arrows\n").next().unwrap();
+            let block = after.split("shed\n").next().unwrap().split("arrows\n").next().unwrap();
             block.lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
         };
         let lines = stand(&db);

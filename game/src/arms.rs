@@ -1944,10 +1944,11 @@ mod tests {
     /// Format 71: the readout and bodies, slice 1 (the `wakes` table).
     /// Format 72: the readout and bodies, slice 3 (the `paint_place` table).
     /// Format 73: the readout and bodies, slice 4 (the `harms` table; the
-    /// death row's `how`).
+    /// death row's `how`). Format 74: slice 5 (the `straps` and `shed`
+    /// tables).
     #[test]
     fn format_version_was_bumped() {
-        assert_eq!(FORMAT_VERSION, 73);
+        assert_eq!(FORMAT_VERSION, 74);
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -1957,10 +1958,11 @@ mod tests {
     /// with 17, the caps view reading arrows lodged in a hand (the bow,
     /// slice 3) with 18, the `wakes` table (bodies, slice 1) with 19, the
     /// `paint_faces` view (bodies, slice 3) with 20, the `harms` table
-    /// (bodies, slice 4) with 21.
+    /// (bodies, slice 4) with 21, the `straps` and `shed` tables (bodies,
+    /// slice 5) with 22.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 21);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 22);
     }
 
     #[test]

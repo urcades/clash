@@ -1,0 +1,440 @@
+//! The readout and bodies, slice 5 (the TAB paper doll): armour taken off
+//! and put on anywhere, and rolls moved between the belt and a hand. One
+//! rule for both bodies; the player's TAB screen and the clone's mind send
+//! the same lines.
+//!
+//! - **Taking a piece off** ([`start`], [`finish`], [`stop`] with
+//!   [`STRIP`]): held for `armour.strap_ms` (× `bandage.one_hand_pm` with
+//!   one working hand, as a one-handed wrap; refused with none). A pair
+//!   (both gauntlets, both boots, ...) comes off together, as the stand
+//!   takes a kind together. Each piece lies at the body's feet as a loose
+//!   item (a `pieces` row of kind `Item`, its voxels as they were), its
+//!   piece kept in `shed`.
+//! - **Putting one on** ([`WEAR`]): a loose piece, the same time; refused
+//!   when the body wears that piece already. It keeps its voxels (made for
+//!   the body it was first made for, damage and all).
+//! - A blow, or a strike of its own, ends either as it ends a wrap
+//!   (`bandage::interrupt`).
+//! - **The belt** ([`belt`], [`unbelt`]): a roll from a hand to the belt's
+//!   first free slot, or from a slot into an empty hand that grasps, at
+//!   once, the hand then busy for `stow.move_ms` as after a stow.
+
+use fold3::schema::Db;
+
+use crate::armour::{self, NONE, PIECES, PIECE_NAMES, SUITS};
+use crate::bandage::{belt_of, ROLL, SLOTS};
+use crate::caps;
+use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, Kind, Place, Strap, Suit};
+
+/// What a `straps` row is doing.
+pub const STRIP: u8 = 0;
+pub const WEAR: u8 = 1;
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(crate::rack::Refused(why)))
+}
+
+fn refusal(e: fold3::Error) -> String {
+    match e.rejected::<crate::rack::Refused>() {
+        Some(crate::rack::Refused(why)) => why.clone(),
+        None => format!("could not strap: {e}"),
+    }
+}
+
+/// `body`'s working hands (left, right), refused unless it is alive,
+/// conscious and has one.
+fn hands(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<[bool; 2]> {
+    let (_, held) = caps::read(r, body)?;
+    if held & (1 << caps::ALIVE) == 0 || held & (1 << caps::CONSCIOUS) == 0 {
+        return refuse(format!("body {body} cannot strap"));
+    }
+    let g = [held & (1 << caps::GRASP_LEFT) != 0, held & (1 << caps::GRASP_RIGHT) != 0];
+    if !g[0] && !g[1] {
+        return refuse("no hand will close".into());
+    }
+    Ok(g)
+}
+
+/// A piece's time with `hands` working hands, ms.
+pub fn strap_ms(r: &ArenaRead<'_>, hands: usize) -> fold3::Result<u64> {
+    let ms = crate::tuning::value_in(r, "armour.strap_ms")?.max(0) as u64 / 1000;
+    let one = crate::tuning::value_in(r, "bandage.one_hand_pm")?.max(0) as u64 / 1000;
+    Ok(if hands >= 2 { ms } else { ms * one / 1000 })
+}
+
+/// The pieces of `piece`'s kind (it and its pair) that `body` wears, read
+/// with this transaction's writes: (item, piece). Refused when it wears
+/// none of them.
+fn strippable(tx: &ArenaWrite<'_>, body: BodyId, piece: u8) -> fold3::Result<Vec<(ItemId, u8)>> {
+    if usize::from(piece) >= PIECES {
+        return refuse(format!("there is no piece {piece}"));
+    }
+    let kind = armour::kind_of(piece);
+    let worn: Vec<(ItemId, u8)> = armour::worn(tx, body)?.into_iter().filter(|(_, p)| kind.contains(p)).collect();
+    if !worn.iter().any(|(_, p)| *p == piece) {
+        return refuse(format!("body {body} wears no {}", PIECE_NAMES[piece as usize]));
+    }
+    Ok(worn)
+}
+
+/// The loose armour piece lying as item body `id`: (item, piece). Refused
+/// when none lies there, or `body` wears that piece already.
+fn wearable(tx: &ArenaWrite<'_>, body: BodyId, id: BodyId) -> fold3::Result<(ItemId, u8)> {
+    let r = tx.read();
+    if !r.pieces.get(&id)?.is_some_and(|p| p.kind == Kind::Item) {
+        return refuse(format!("no armour lies as body {id}"));
+    }
+    let Some((item, row)) = crate::bodies::item_on_floor(tx, id)? else {
+        return refuse(format!("no armour lies as body {id}"));
+    };
+    let Some(piece) = tx.shed.get(&item)? else {
+        return refuse(format!("body {id} is not armour"));
+    };
+    if !SUITS[1..].contains(&row.weapon.as_str()) || usize::from(piece) >= PIECES {
+        return refuse(format!("body {id} is not armour"));
+    }
+    if armour::worn(tx, body)?.iter().any(|(_, p)| *p == piece) {
+        return refuse(format!("body {body} wears a {} already", PIECE_NAMES[piece as usize]));
+    }
+    Ok((item, piece))
+}
+
+/// Whether `body` can do `what` at `target` now; its working hands.
+fn can(tx: &ArenaWrite<'_>, body: BodyId, what: u8, target: u32) -> fold3::Result<[bool; 2]> {
+    let g = hands(&tx.read(), body)?;
+    match what {
+        STRIP => {
+            let piece = u8::try_from(target).unwrap_or(u8::MAX);
+            strippable(tx, body, piece)?;
+        }
+        _ => {
+            wearable(tx, body, target)?;
+        }
+    }
+    Ok(g)
+}
+
+/// `body` starts taking piece `target` off ([`STRIP`]) or putting on the
+/// loose piece lying as body `target` ([`WEAR`]) at `now_ms`: refused when
+/// it cannot.
+pub fn start(db: &Db<Arena>, body: BodyId, what: u8, target: u32, now_ms: u64) -> Result<(), String> {
+    db.write(|tx| {
+        can(tx, body, what, target)?;
+        tx.straps.upsert(body, Strap { since_ms: now_ms, what, target })
+    })
+    .map_err(refusal)
+}
+
+/// `body` stops (the mouse let go): nothing moves.
+pub fn stop(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
+    db.write(|tx| tx.straps.remove(&body).map(|_| ())).map_err(refusal)
+}
+
+/// `body`'s suit row as it wears now: the piece `piece` of suit `suit`
+/// (NONE: taken off).
+fn set_piece(tx: &mut ArenaWrite<'_>, body: BodyId, piece: u8, suit: u8) -> fold3::Result<()> {
+    let mut pieces = tx.suits.get(&body)?.map_or([NONE; PIECES], |s| s.pieces);
+    pieces[piece as usize] = suit;
+    if pieces.iter().all(|&s| s == NONE) {
+        if tx.suits.get(&body)?.is_some() {
+            tx.suits.remove(&body)?;
+        }
+        Ok(())
+    } else {
+        tx.suits.upsert(body, Suit { pieces })
+    }
+}
+
+/// `body` finishes what it started (`what` at `target`) at `now_ms`:
+/// refused unless it started that, the time has passed on the server's
+/// clock, nothing ended it and it still can. A strip lays the piece (and
+/// its pair) at its feet; a wear puts the loose piece on.
+pub fn finish(db: &Db<Arena>, body: BodyId, what: u8, target: u32, now_ms: u64) -> Result<(), String> {
+    db.write(|tx| {
+        let Some(s) = tx.straps.get(&body)? else {
+            return refuse("nothing was being strapped (or a blow ended it)".into());
+        };
+        if s.what != what || s.target != target {
+            return refuse("that is not what was being strapped".into());
+        }
+        let g = can(tx, body, what, target)?;
+        let need = strap_ms(&tx.read(), g.iter().filter(|h| **h).count())?;
+        if now_ms.saturating_sub(s.since_ms) < need {
+            return refuse(format!("it takes {need} ms"));
+        }
+        tx.straps.remove(&body)?;
+        if what == STRIP {
+            for (item, piece) in strippable(tx, body, target as u8)? {
+                crate::bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;
+                tx.shed.upsert(item, piece)?;
+                set_piece(tx, body, piece, NONE)?;
+            }
+            Ok(())
+        } else {
+            let (item, piece) = wearable(tx, body, target)?;
+            let suit = armour::suit_of(tx, item)?;
+            crate::bodies::remove_loose(tx, target)?;
+            crate::bodies::move_item(tx, item, Place::Armour { body, piece })?;
+            tx.shed.remove(&item)?;
+            set_piece(tx, body, piece, suit)
+        }
+    })
+    .map_err(refusal)
+}
+
+/// `body` puts the roll its hand `hand` holds on its belt, at the first
+/// free slot; the hand is busy for `stow.move_ms`.
+pub fn belt(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
+    if hand > 1 {
+        return Err(format!("there is no hand {hand}"));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some(item) = tx.holds.get(&(body, hand))? else {
+            return refuse(format!("hand {hand} holds nothing"));
+        };
+        if !tx.items.get(&item)?.is_some_and(|i| i.weapon == ROLL) {
+            return refuse(format!("hand {hand} holds no roll"));
+        }
+        let used: Vec<u8> = belt_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
+        let Some(slot) = (0..SLOTS).find(|s| !used.contains(s)) else {
+            return refuse("the belt is full".into());
+        };
+        crate::rack::still_moving(&r, body, now_ms)?;
+        crate::bodies::move_item(tx, item, Place::Belt { body, slot })?;
+        crate::rack::start_move(tx, body, hand, now_ms)
+    })
+    .map_err(refusal)
+}
+
+/// `body` takes the roll at its belt's slot `slot` into its empty hand
+/// `hand`, which grasps; the hand is busy for `stow.move_ms`.
+pub fn unbelt(db: &Db<Arena>, body: BodyId, slot: u8, hand: u8, now_ms: u64) -> Result<(), String> {
+    if hand > 1 {
+        return Err(format!("there is no hand {hand}"));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let g = hands(&r, body)?;
+        if !g[hand as usize] {
+            return refuse(format!("hand {hand} will not close"));
+        }
+        if tx.holds.get(&(body, hand))?.is_some() {
+            return refuse(format!("hand {hand} is full"));
+        }
+        let Some(&(_, roll)) = belt_of(&r, body)?.iter().find(|(s, _)| *s == slot) else {
+            return refuse(format!("no roll at slot {slot}"));
+        };
+        crate::rack::still_moving(&r, body, now_ms)?;
+        crate::bodies::move_item(tx, roll, Place::Held { body, hand })?;
+        crate::rack::start_move(tx, body, hand, now_ms)
+    })
+    .map_err(refusal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::armour::{BOOT_LEFT, BOOT_RIGHT, CUIRASS, HEAVY_PLATE, HELMET, LIGHT_PLATE};
+    use crate::bodies::{CLONE, PLAYER};
+    use crate::schema::memory;
+
+    fn spawned() -> Db<Arena> {
+        let db = memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    fn worn(db: &Db<Arena>, body: BodyId) -> Vec<u8> {
+        let mut v: Vec<u8> = db.read(|r| -> fold3::Result<_> {
+            let mut out = Vec::new();
+            for row in r.items.iter() {
+                let (_, i) = row?;
+                if let Place::Armour { body: b, piece } = i.at
+                    && b == body
+                {
+                    out.push(piece);
+                }
+            }
+            Ok(out)
+        })
+        .unwrap();
+        v.sort_unstable();
+        v
+    }
+
+    /// The loose armour lying about: (item body, item, piece).
+    fn loose(db: &Db<Arena>) -> Vec<(BodyId, ItemId, u8)> {
+        db.read(|r| -> fold3::Result<_> {
+            let mut out = Vec::new();
+            for row in r.items.iter() {
+                let (item, i) = row?;
+                if let Place::Floor(id) = i.at
+                    && let Some(p) = r.shed.get(&item)?
+                {
+                    out.push((id, item, p));
+                }
+            }
+            Ok(out)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_piece_comes_off_in_its_time_and_lies_at_the_feet() {
+        let db = spawned();
+        armour::choose(&db, CLONE, HEAVY_PLATE).unwrap();
+        let before = worn(&db, CLONE).len();
+        assert!(finish(&db, CLONE, STRIP, u32::from(CUIRASS), 5000).is_err(), "never started");
+        start(&db, CLONE, STRIP, u32::from(CUIRASS), 10_000).unwrap();
+        assert!(finish(&db, CLONE, STRIP, u32::from(CUIRASS), 11_000).unwrap_err().contains("takes"));
+        assert!(finish(&db, CLONE, STRIP, u32::from(HELMET), 12_500).unwrap_err().contains("not what"));
+        finish(&db, CLONE, STRIP, u32::from(CUIRASS), 12_000).unwrap();
+        assert_eq!(worn(&db, CLONE).len(), before - 1);
+        assert!(!worn(&db, CLONE).contains(&CUIRASS));
+        let l = loose(&db);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].2, CUIRASS);
+        // its voxels kept, and the suit row follows
+        assert!(!db.read(|r| crate::items::voxels_of(r, l[0].1)).unwrap().is_empty());
+        let s = db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap();
+        assert_eq!(s.pieces[CUIRASS as usize], NONE);
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    #[test]
+    fn a_pair_comes_off_together_and_either_body_puts_a_piece_on() {
+        let db = spawned();
+        armour::choose(&db, PLAYER, LIGHT_PLATE).unwrap();
+        start(&db, PLAYER, STRIP, u32::from(BOOT_LEFT), 0).unwrap();
+        finish(&db, PLAYER, STRIP, u32::from(BOOT_LEFT), 2000).unwrap();
+        let w = worn(&db, PLAYER);
+        assert!(!w.contains(&BOOT_LEFT) && !w.contains(&BOOT_RIGHT));
+        let l = loose(&db);
+        assert_eq!(l.len(), 2);
+        // the clone wears one of them (it wears nothing there)
+        let (id, item, piece) = l[0];
+        start(&db, CLONE, WEAR, id, 3000).unwrap();
+        finish(&db, CLONE, WEAR, id, 5000).unwrap();
+        assert_eq!(worn(&db, CLONE), vec![piece]);
+        assert!(db.read(|r| r.shed.get(&item)).unwrap().is_none());
+        assert!(db.read(|r| r.pieces.get(&id)).unwrap().is_none(), "its loose body goes");
+        let s = db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap();
+        assert_eq!(s.pieces[piece as usize], LIGHT_PLATE);
+        // the player puts the other back on; then it wears one already
+        let (id2, _, p2) = loose(&db)[0];
+        start(&db, PLAYER, WEAR, id2, 6000).unwrap();
+        finish(&db, PLAYER, WEAR, id2, 8000).unwrap();
+        assert!(worn(&db, PLAYER).contains(&p2));
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    #[test]
+    fn one_hand_is_slower_none_is_refused_and_a_blow_ends_it() {
+        let db = spawned();
+        armour::choose(&db, PLAYER, HEAVY_PLATE).unwrap();
+        let ms = |hands| db.read(|r| strap_ms(r, hands)).unwrap();
+        assert_eq!((ms(2), ms(1)), (2000, 3200));
+        start(&db, PLAYER, STRIP, u32::from(HELMET), 0).unwrap();
+        db.write(|tx| crate::bandage::interrupt(tx, PLAYER)).unwrap();
+        assert!(finish(&db, PLAYER, STRIP, u32::from(HELMET), 5000).is_err());
+        start(&db, PLAYER, STRIP, u32::from(HELMET), 5000).unwrap();
+        stop(&db, PLAYER).unwrap();
+        assert!(finish(&db, PLAYER, STRIP, u32::from(HELMET), 9000).is_err());
+        assert!(worn(&db, PLAYER).contains(&HELMET));
+        // nothing worn there
+        armour::choose(&db, CLONE, NONE).unwrap();
+        assert!(start(&db, CLONE, STRIP, u32::from(HELMET), 0).unwrap_err().contains("wears no"));
+        assert!(start(&db, CLONE, STRIP, 99, 0).is_err());
+    }
+
+    #[test]
+    fn a_roll_goes_from_the_belt_to_a_hand_and_back() {
+        let db = spawned();
+        let on_belt = |db: &Db<Arena>| db.read(|r| belt_of(r, PLAYER)).unwrap();
+        let had = on_belt(&db).len();
+        // the player's right hand holds its sword: the left is free
+        let left_free = db.read(|r| r.holds.get(&(PLAYER, 0))).unwrap().is_none();
+        let hand = if left_free { 0 } else { 1 };
+        if !left_free {
+            crate::rack::put(&db, PLAYER, 1, crate::rack::PutTo::Feet, 0).unwrap();
+        }
+        let roll = on_belt(&db)[0].1;
+        unbelt(&db, PLAYER, 0, hand, 10_000).unwrap();
+        assert_eq!(db.read(|r| r.holds.get(&(PLAYER, hand))).unwrap(), Some(roll));
+        assert_eq!(on_belt(&db).len(), had - 1);
+        assert!(on_belt(&db).iter().all(|(s, _)| *s != 0));
+        assert!(belt_(&db, hand, 10_100).unwrap_err().contains("still"), "busy for the move");
+        belt_(&db, hand, 11_000).unwrap();
+        assert_eq!(on_belt(&db).len(), had);
+        assert!(db.read(|r| r.holds.get(&(PLAYER, hand))).unwrap().is_none());
+        assert!(unbelt(&db, PLAYER, 4, hand, 12_000).unwrap_err().contains("no roll"));
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// The clone in heavy plate sinks; shedding its heaviest pieces one
+    /// kind at a time, it floats again before it is bare (hazards: it can
+    /// come up out of the cistern). Prints each kind's share for the duel
+    /// simulator's stand-in.
+    #[test]
+    fn shedding_plate_heaviest_first_floats_the_clone() {
+        for suit in [LIGHT_PLATE, HEAVY_PLATE] {
+            shed_until_afloat(suit);
+        }
+    }
+
+    fn shed_until_afloat(suit: u8) {
+        let db = spawned();
+        armour::choose(&db, CLONE, suit).unwrap();
+        // (its hands empty, as the hazard layer has it put down first)
+        for hand in [1, 0] {
+            let _ = crate::rack::put(&db, CLONE, hand, crate::rack::PutTo::Feet, 0);
+        }
+        let density = |db: &Db<Arena>| db.read(|r| crate::water::density(r, CLONE)).unwrap().unwrap();
+        let mut d = density(&db);
+        println!("{}, hands empty: {d} kg/m³", SUITS[suit as usize]);
+        assert!(d >= 1000, "{d}");
+        let mut t = 10_000;
+        let mut shed = 0;
+        while d >= 1000 {
+            // the heaviest kind it still wears, by its voxels
+            let heaviest = db
+                .read(|r| -> fold3::Result<Option<(usize, u8)>> {
+                    let mut best: Option<(usize, u8)> = None;
+                    for row in r.items.iter() {
+                        let (id, i) = row?;
+                        if let Place::Armour { body, piece } = i.at
+                            && body == CLONE
+                        {
+                            let n: usize = armour::kind_of(piece)
+                                .iter()
+                                .map(|_| crate::items::voxels_of(r, id).map(|v| v.len()).unwrap_or(0))
+                                .sum();
+                            if best.is_none_or(|(m, _)| n > m) {
+                                best = Some((n, piece));
+                            }
+                        }
+                    }
+                    Ok(best)
+                })
+                .unwrap();
+            let Some((_, piece)) = heaviest else { break };
+            start(&db, CLONE, STRIP, u32::from(piece), t).unwrap();
+            t += 2000;
+            finish(&db, CLONE, STRIP, u32::from(piece), t).unwrap();
+            shed += 1;
+            let was = d;
+            d = density(&db);
+            println!("off {}: {d} kg/m³ ({} less)", PIECE_NAMES[piece as usize], was - d);
+        }
+        assert!(d < 1000, "it floats once shed: {d}");
+        assert!(!worn(&db, CLONE).is_empty(), "before it is bare ({shed} kinds off)");
+    }
+
+    fn belt_(db: &Db<Arena>, hand: u8, now: u64) -> Result<(), String> {
+        belt(db, PLAYER, hand, now)
+    }
+}

@@ -819,6 +819,17 @@ pub struct Moving {
     pub hand: u8,
 }
 
+/// (Bodies, slice 5) An armour piece being taken off or put on (a
+/// `straps` row): since when (server `now_ms`), what (`strap::STRIP` or
+/// `strap::WEAR`) and what at: the piece (0..`armour::PIECES`) for a strip,
+/// the loose item body for a wear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Strap {
+    pub since_ms: u64,
+    pub what: u8,
+    pub target: u32,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -951,6 +962,14 @@ pub struct Arena {
     /// since when (server `now_ms`; `lodged::start`); gone when it
     /// finishes, stops, strikes or is struck (as `wraps`).
     pub pulls: Table<BodyId, u64>,
+    /// (Bodies, slice 5) a body taking an armour piece off or putting one
+    /// on ([`Strap`]; `strap::start`); gone when it finishes, stops,
+    /// strikes or is struck (as `wraps`).
+    pub straps: Table<BodyId, Strap>,
+    /// (Bodies, slice 5) an armour item lying loose -> the piece it is
+    /// (0..`armour::PIECES`): written when it is taken off, gone when it is
+    /// worn again or its item goes (`items::forget`).
+    pub shed: Table<ItemId, u8>,
     /// Throwing (ranged, part 2, slice 1): each thrown weapon row's shape
     /// ([`ThrowRow`]), seeded with the weapons. A thrown item's wind-up is
     /// its body's `draws` row and its flight its `loosed` row, as an
@@ -1311,7 +1330,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 21;
+pub const SCHEMA_VERSION: u64 = 22;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1372,8 +1391,10 @@ pub const SCHEMA_VERSION: u64 = 21;
 /// the readout and bodies, slice 3 (blood in the world): the
 /// `paint_place` table (blood by block face); `paint_arena` keeps the
 /// field's walls only. 73: the readout and bodies, slice 4 (the logs and
-/// the report): the `harms` table, the death row's `how`.
-pub const FORMAT_VERSION: u64 = 73;
+/// the report): the `harms` table, the death row's `how`. 74: the readout
+/// and bodies, slice 5 (the TAB paper doll): the `straps` and `shed`
+/// tables (armour taken off and put on, loose armour pieces).
+pub const FORMAT_VERSION: u64 = 74;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

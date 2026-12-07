@@ -41,6 +41,7 @@ pub mod session;
 pub mod stone;
 pub mod sever;
 pub mod shot;
+pub mod strap;
 pub mod strike;
 pub mod throw;
 pub mod tuning;

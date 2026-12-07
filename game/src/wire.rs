@@ -121,6 +121,17 @@ pub fn stand(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
     out
 }
 
+/// (Bodies, slice 5) The `shed` block, one `<item> <piece>` line per
+/// loose armour piece (piece 0..16); sent after the `stand` block, before
+/// `arrows`, in the `floor` frame's text.
+pub fn shed(rows: &[(ItemId, u8)]) -> String {
+    let mut out = String::from("shed\n");
+    for (item, piece) in rows {
+        out.push_str(&format!("{item} {piece}\n"));
+    }
+    out
+}
+
 /// The bow (ranged, slice 1): the `arrows` block, one line per arrow by
 /// where it is: `0 <arrow> <bow> <slot>` in a quiver, `1 <arrow> <by>` in
 /// flight, `2 <arrow> <x y z mm> <qx qy qz qw × 10000>` stuck or lying in
@@ -1188,6 +1199,22 @@ pub enum ClientMsg {
     /// The bow, slice 3: a body pulls an arrow out of a fallen body
     /// (`pull-from <body> <arrow> <x> <z>`).
     PullFrom(BodyId, ItemId, [i32; 2]),
+    /// (Bodies, slice 5: the TAB screen) a wrap of a chosen wound: `wrap
+    /// <body> <seq>`, `wrap-done <body> <seq>` (steps as `Wrap`'s).
+    WrapAt(BodyId, u8, u32),
+    /// A pull of a chosen arrow: `pull <body> <arrow>`, `pull-done <body>
+    /// <x> <z> <arrow>`.
+    PullAt(BodyId, u8, [i32; 2], ItemId),
+    /// An armour piece taken off (`strip <body> <piece>`, `strip-done
+    /// <body> <piece>`, `strip-stop <body>`) or a loose one put on (`wear
+    /// <body> <item body>`, `wear-done ...`, `wear-stop <body>`): the
+    /// body, the step (as `Wrap`'s), `strap::STRIP` or `strap::WEAR`, and
+    /// the piece or the item body (0 for a stop).
+    Strap(BodyId, u8, u8, u32),
+    /// A roll from a hand to the belt (`belt <body> <hand>`), or from a
+    /// belt slot into a hand (`unbelt <body> <slot> <hand>`).
+    Belt(BodyId, u8),
+    Unbelt(BodyId, u8, u8),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -1797,6 +1824,49 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Pull(fighter(body)?, if *word == "pull" { WRAP_START } else { WRAP_STOP }, [0, 0]))
         }
         ["pull-done", body, x, z] => Ok(ClientMsg::Pull(fighter(body)?, WRAP_DONE, [mm(x)?, mm(z)?])),
+        // (bodies, slice 5: the TAB screen's choices and lines)
+        [word @ ("wrap" | "wrap-done"), body, seq] => Ok(ClientMsg::WrapAt(
+            fighter(body)?,
+            if *word == "wrap" { WRAP_START } else { WRAP_DONE },
+            seq.parse().map_err(|_| format!("{:?} is not a wound", clip(seq)))?,
+        )),
+        ["pull", body, arrow] => Ok(ClientMsg::PullAt(
+            fighter(body)?,
+            WRAP_START,
+            [0, 0],
+            arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?,
+        )),
+        ["pull-done", body, x, z, arrow] => Ok(ClientMsg::PullAt(
+            fighter(body)?,
+            WRAP_DONE,
+            [mm(x)?, mm(z)?],
+            arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?,
+        )),
+        [word @ ("strip" | "strip-done" | "wear" | "wear-done"), body, target] => {
+            let what = if word.starts_with("strip") { crate::strap::STRIP } else { crate::strap::WEAR };
+            let step = if word.ends_with("-done") { WRAP_DONE } else { WRAP_START };
+            let target: u32 = target.parse().map_err(|_| format!("{:?} is not a piece or an item body", clip(target)))?;
+            if what == crate::strap::STRIP && target as usize >= crate::armour::PIECES {
+                return Err(format!("there is no piece {target}"));
+            }
+            Ok(ClientMsg::Strap(fighter(body)?, step, what, target))
+        }
+        [word @ ("strip-stop" | "wear-stop"), body] => Ok(ClientMsg::Strap(
+            fighter(body)?,
+            WRAP_STOP,
+            if word.starts_with("strip") { crate::strap::STRIP } else { crate::strap::WEAR },
+            0,
+        )),
+        ["strip" | "strip-done" | "wear" | "wear-done" | "strip-stop" | "wear-stop", ..] => {
+            Err("a strip line is `strip <body> <piece>`, a wear line `wear <body> <item body>`".into())
+        }
+        ["belt", body, hand] => Ok(ClientMsg::Belt(fighter(body)?, parse_hand(hand)?)),
+        ["unbelt", body, slot, hand] => Ok(ClientMsg::Unbelt(
+            fighter(body)?,
+            slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
+            parse_hand(hand)?,
+        )),
+        ["belt" | "unbelt", ..] => Err("a belt line is `belt <body> <hand>`, an unbelt line `unbelt <body> <slot> <hand>`".into()),
         ["pull-from", body, arrow, x, z] => Ok(ClientMsg::PullFrom(
             fighter(body)?,
             arrow.parse().map_err(|_| format!("{arrow:?} is not an item"))?,
