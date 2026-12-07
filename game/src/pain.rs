@@ -48,6 +48,9 @@ pub struct Knobs {
     pub surge_ms: u64,
     pub boost_pm: i64,
     pub crash_ms: u64,
+    /// (Fix-ups, call 5) A rib newly broken; the ache each broken rib keeps.
+    pub rib: i64,
+    pub rib_ache: i64,
 }
 
 impl Knobs {
@@ -73,6 +76,8 @@ impl Knobs {
             surge_ms: (v("adren.surge_ms") / 1000) as u64,
             boost_pm: v("adren.boost_pm") / 1000,
             crash_ms: (v("adren.crash_ms") / 1000) as u64,
+            rib: v("pain.rib") / 1000,
+            rib_ache: v("pain.rib_ache") / 1000,
         }
     }
 
@@ -109,20 +114,22 @@ pub fn level_at(row: &Pain, now_ms: u64, k: &Knobs) -> i64 {
 }
 
 /// `body`'s pain now, with the ache its open wounds keep (µl/s × `ache`
-/// per million), as `r` holds it; 0 for the undead.
+/// per million) and its broken ribs (`rib_ache` each, fix-ups call 5), as
+/// `r` holds it; 0 for the undead.
 pub fn pain_of(r: &ArenaRead<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3::Result<i64> {
     if !crate::creature::row_of(r, body)?.feels {
         return Ok(0);
     }
     let level = r.pains.get(&body)?.map_or(0, |p| level_at(&p, now_ms, k));
-    if level == 0 && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
+    let ribs = crate::breaks::ribs_broken(r, body)? as i64 * k.rib_ache;
+    if level == 0 && ribs == 0 && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
         return Ok(0);
     }
     let wounds = crate::wounds::of(r, body)?;
     // (the bow, slice 3: a wound an arrow plugs drains a step less)
     let plugged = crate::lodged::plugged(r, body, &wounds)?;
     let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
-    let ache = (open as i64).saturating_mul(k.ache) / 1_000_000;
+    let ache = (open as i64).saturating_mul(k.ache) / 1_000_000 + ribs;
     Ok(level.max(ache))
 }
 
@@ -158,7 +165,10 @@ pub fn fit_pm(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64
 /// [`fit_pm`] by pain alone.
 fn fit_pm_of_pain(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
     let row = r.pains.get(&body)?;
-    if row.is_none() && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none() {
+    if row.is_none()
+        && r.wounds.range((body, 0)..=(body, u32::MAX)).next().is_none()
+        && crate::breaks::ribs_broken(r, body)? == 0
+    {
         return Ok(1000);
     }
     let k = Knobs::read(r)?;

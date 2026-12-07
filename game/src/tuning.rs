@@ -88,6 +88,14 @@ pub const KNOBS: &[Knob] = &[
     // a limb bone is partly broken where a row keeps at most this share
     // of its spawn bone intact
     knob("break.partly", 500, 100, 900),
+    // (fix-ups, call 5) the skull is cracked, then crushed, when this share
+    // of its bone is crushed or gone (thousandths of a thousandth); a later
+    // blow at broken ribs drives them into this many lung voxels in all, a
+    // crushing blow on a crushed skull into this many brain voxels
+    knob("break.skull_crack_pm", 40000, 1000, 1000000),
+    knob("break.skull_crush_pm", 300000, 1000, 1000000),
+    knob("break.rib_lung", 3000, 0, 100000),
+    knob("break.skull_brain", 6000, 0, 100000),
     // severing: the most loose pieces the arena keeps
     knob("sever.max_pieces", 64000, 0, 1000000),
     // a structural voxel holds only with this many structural neighbours of
@@ -343,6 +351,10 @@ pub const KNOBS: &[Knob] = &[
     knob("wind.jump_floor_pm", 600, 0, 1000),
     knob("wind.lung_gain", 25, 0, 200),
     knob("wind.lungs_floor_pm", 150, 0, 1000),
+    // (fix-ups, call 5) each broken rib slows the wind's return by this
+    // share (per mille), never below ribs_floor_pm of it
+    knob("wind.rib_pm", 80, 0, 1000),
+    knob("wind.ribs_floor_pm", 400, 0, 1000),
     knob("wind.clone_rest", 250, 0, 1000),
     knob("wind.clone_ready", 700, 0, 1000),
     knob("wind.show", 0, 0, 1000),
@@ -480,6 +492,10 @@ pub const KNOBS: &[Knob] = &[
     knob("pain.wrap", 150000, 0, 10000000),
     knob("pain.aim_mrad", 60000, 0, 1000000),
     knob("pain.recovery_pm", 500000, 0, 5000000),
+    // (fix-ups, call 5) a rib newly broken hurts this much, and each broken
+    // rib keeps an ache of this much under the pain
+    knob("pain.rib", 150000, 0, 10000000),
+    knob("pain.rib_ache", 60000, 0, 10000000),
     // adrenaline: a surge's length (ms), its push, grip and pace (per mille
     // over 1000), and the crash after it (ms; the browser's: wind to none)
     knob("adren.surge_ms", 6000000, 0, 60000000),
@@ -671,6 +687,9 @@ pub const KNOBS: &[Knob] = &[
     knob("down.fall_ms", 600000, 0, 10000000),
     knob("down.ko", 10000, 1000, 1000000),
     knob("down.ko_brain", 5000, 0, 100000),
+    // (fix-ups, call 5) with the skull cracked or crushed the line is this
+    // share of `down.ko` (thousandths of a thousandth)
+    knob("down.ko_cracked_pm", 400000, 1000, 1000000),
     knob("down.ko_ms", 3000000, 0, 60000000),
     knob("down.ko_most_ms", 12000000, 0, 120000000),
     knob("down.wake_ms", 4000000, 0, 60000000),
@@ -989,7 +1008,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 430);
+        assert_eq!(KNOBS.len(), 439);
     }
 
     #[test]
@@ -1095,6 +1114,9 @@ mod tests {
             ("wind.jump_floor_pm", 600, 0, 1000),
             ("wind.lung_gain", 25, 0, 200),
             ("wind.lungs_floor_pm", 150, 0, 1000),
+            // (fix-ups, call 5) per broken rib, and the floor
+            ("wind.rib_pm", 80, 0, 1000),
+            ("wind.ribs_floor_pm", 400, 0, 1000),
             ("wind.clone_rest", 250, 0, 1000),
             ("wind.clone_ready", 700, 0, 1000),
             // a switch, as clone.evade: 0 off, 1000 on
@@ -1102,7 +1124,7 @@ mod tests {
             // mm, as crouch.drop_mm
             ("dash.drop_mm", 350, 0, 600),
         ];
-        assert_eq!(want.len(), 25);
+        assert_eq!(want.len(), 27);
         for (key, default, min, max) in want {
             let k = KNOBS
                 .iter()
@@ -1275,7 +1297,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 430);
+        assert_eq!(effective(&db).unwrap().len(), 439);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1294,7 +1316,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 430);
+        assert_eq!(all.len(), 439);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1359,7 +1381,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 430);
+        assert_eq!(all.len(), 439);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

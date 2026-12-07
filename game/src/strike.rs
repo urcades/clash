@@ -3016,6 +3016,12 @@ fn apply_as(
             let brain = crate::shot::Knobs::read(&r)?.brain;
             wound_channel(&mut outcome, &placed_bodies, brain);
         }
+        // (fix-ups, call 5) a broken rib driven into the lung, a crushed
+        // skull into the brain
+        // (not counted in the reply's `removed` and `crushed`: what the
+        // blade did)
+        let driven = driven_in(&mut outcome, &placed_bodies, &r)?;
+        let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
@@ -3104,15 +3110,16 @@ fn apply_as(
             .collect();
 
         let (mut removed, mut crushed) = (0u32, 0u32);
-        for (key, effect) in &outcome.effects {
+        for (i, (key, effect)) in outcome.effects.iter().enumerate() {
+            let counted = u32::from(i < blade_did);
             match effect.after(rows[key]) {
                 None => {
                     tx.voxels.remove(key)?;
-                    removed += 1;
+                    removed += counted;
                 }
                 Some(row) => {
                     if matches!(effect, Effect::Crushed | Effect::Dented(_)) {
-                        crushed += 1;
+                        crushed += counted;
                     }
                     tx.voxels.upsert(key.clone(), row)?;
                 }
@@ -3274,6 +3281,11 @@ fn apply_as(
                 // this strike did not touch the part, else as it is now; any
                 // other break of a part that left is recomputed below
                 for ((_, part, segment), b) in &broken {
+                    // (fix-ups, call 5: a rib's or the skull's row is
+                    // recomputed below, not carried)
+                    if !breaks::stops_part(*part) {
+                        continue;
+                    }
                     let total = cells.iter().filter(|c| c.key.part == *part).count();
                     let whole_in = made
                         .iter()
@@ -3570,8 +3582,11 @@ fn apply_as(
                     Effect::Bruised(_) => b.pain += pk3.bruise,
                 }
             }
+            // (fix-ups, call 5: the skull as a limb's bone; each rib newly
+            // broken `pain.rib`, not serious)
             for part in 0..16 as PartIx {
-                for segment in 0..2u8 {
+                let segments: &[u8] = if part == HEAD { &[0] } else { breaks::segments(part) };
+                for &segment in segments {
                     let now = tx.breaks.get(&(*body, part, segment))?.map_or(0, |x| x.level);
                     let was = breaks_before
                         .get(body)
@@ -3583,6 +3598,14 @@ fn apply_as(
                         b.serious |= now >= 2;
                     }
                 }
+            }
+            let ribs_was = breaks_before
+                .get(body)
+                .map_or(0, |v| v.iter().filter(|((_, p, _), x)| *p == TORSO && x.level >= breaks::FULLY).count());
+            let ribs_now = breaks::ribs_broken_in(tx, *body)?;
+            if ribs_now > ribs_was {
+                b.pain += pk3.rib * (ribs_now - ribs_was) as i64;
+                b.bone = true;
             }
             b.serious |= limb_off.contains(body);
             crate::pain::take(tx, *body, b, now_ms, &pk3)?;
@@ -3677,7 +3700,16 @@ fn apply_as(
             }
             if skull + brain > 0 {
                 let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
-                let line = (v("down.ko") / 1000).max(1);
+                // (fix-ups, call 5) a skull cracked before this blow goes
+                // at `down.ko_cracked_pm` of the line
+                let cracked = breaks_before
+                    .get(body)
+                    .is_some_and(|v| v.iter().any(|((_, p, _), x)| *p == HEAD && x.level >= breaks::PARTLY));
+                let line = if cracked {
+                    (v("down.ko") / 1000 * (v("down.ko_cracked_pm") / 1000) / 1000).max(1)
+                } else {
+                    (v("down.ko") / 1000).max(1)
+                };
                 let blow = skull + brain * v("down.ko_brain") / 1000;
                 if blow >= line {
                     let past = ((blow - line) * 1000 / line).min(1000);
@@ -3850,8 +3882,19 @@ impl Harmed<'_> {
         }
         let before = self.breaks_before.get(&body);
         let mut broke: HashMap<PartIx, u8> = HashMap::new();
+        // (fix-ups, call 5) the ribs this blow broke: their count in the
+        // segment's place; the skull as a limb's segment 0
+        let ribs_was = before.map_or(0, |v| v.iter().filter(|((_, p, _), b)| *p == TORSO && b.level >= breaks::FULLY).count());
+        let ribs_now = breaks::ribs_broken_in(tx, body)?;
+        if ribs_now > ribs_was {
+            broke.insert(TORSO, (((ribs_now - ribs_was).min(15) as u8) << 4) | breaks::FULLY);
+            if !parts.contains(&TORSO) {
+                parts.push(TORSO);
+            }
+        }
         for part in 0..16 as PartIx {
-            for &segment in breaks::segments(part) {
+            let segments: &[u8] = if part == HEAD { &[0] } else { breaks::segments(part) };
+            for &segment in segments {
                 let now = tx.breaks.get(&(body, part, segment))?.map_or(0, |b| b.level);
                 let was = before
                     .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
@@ -4136,6 +4179,116 @@ fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, B
             outcome.contacts.push(Contact::Piercing);
         }
     }
+}
+
+/// (Fix-ups, call 5) Bone this blow drives inward, crushed as a blunt
+/// blow crushes (dented away from the bone: crushed, not gone, so a brain
+/// so crushed counts as a blunt blow's, `schema`'s `BRAIN_SOUND_PM`):
+///
+/// - the ribs broken before this blow that it met (any effect on the
+///   torso within two cells of the rib) are driven into the lung: up to
+///   `break.rib_lung` intact lung voxels in all, the nearest those ribs
+///   first (within three cells); not in a body that does not breathe;
+/// - a skull this blow leaves crushed (`breaks::skull_of`, with this
+///   blow's effects), where this blow crushed or took some of it, is
+///   driven into the brain: up to `break.skull_brain` intact brain voxels,
+///   the nearest the skull it crushed first (within three cells).
+///
+/// Loose pieces are left alone. Read with the strike's own `r`. How many
+/// effects it put at the end of `outcome`'s.
+fn driven_in(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)], r: &ArenaRead<'_>) -> fold3::Result<usize> {
+    let values = tuning::effective_in(r)?;
+    let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0) / 1000;
+    let (rib_lung, skull_brain) = (usize::try_from(v("break.rib_lung")).unwrap_or(0), usize::try_from(v("break.skull_brain")).unwrap_or(0));
+    if rib_lung == 0 && skull_brain == 0 {
+        return Ok(0);
+    }
+    let (crack, crush) = breaks::skull_pm(&values);
+    let cheb = |a: [i16; 3], b: [i16; 3]| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0);
+    let mut extra: Vec<(VoxelKey, u8)> = Vec::new();
+    for (body, placed, _, _) in placed_bodies {
+        if crate::schema::is_loose(*body) {
+            continue;
+        }
+        let mine: Vec<(VoxelKey, Effect)> = outcome.effects.iter().filter(|(k, _)| k.body == *body).cloned().collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let cage = breaks::cage_for(&crate::growth::formed(r, *body)?);
+        let touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).chain(extra.iter().map(|(k, _)| k.clone())).collect();
+        // the intact voxels of `tissue` in `part` nearest `from` (within
+        // three cells), at most `n`, none already struck
+        let nearest = |part: PartIx, tissue: Tissue, from: &[[i16; 3]], n: usize, taken: &HashMap<VoxelKey, u8>| -> Vec<(VoxelKey, u8)> {
+            let mut near: Vec<(i32, VoxelKey, u8)> = placed
+                .iter()
+                .filter(|p| p.key.part == part && p.row.tissue == tissue && p.row.state == VoxelState::Intact)
+                .filter(|p| !touched.contains(&p.key) && !taken.contains_key(&p.key))
+                .filter_map(|p| {
+                    let c = [p.key.x, p.key.y, p.key.z];
+                    let d = |f: &[i16; 3]| [0, 1, 2].map(|i| i32::from(c[i]) - i32::from(f[i]));
+                    from.iter()
+                        .filter(|f| cheb(**f, c) <= 3)
+                        .map(|f| (d(f).iter().map(|x| x * x).sum::<i32>(), d(f)))
+                        .min()
+                        .map(|(d2, d)| (d2, p.key.clone(), dent_code(d.map(f64::from))))
+                })
+                .collect();
+            near.sort();
+            near.into_iter().take(n).map(|(_, k, code)| (k, code)).collect()
+        };
+        let mut mine_extra: HashMap<VoxelKey, u8> = HashMap::new();
+        if rib_lung > 0 && crate::creature::row_of(r, *body)?.breathes {
+            let mut met: Vec<[i16; 3]> = Vec::new();
+            for row in r.breaks.range((*body, TORSO, 0)..=(*body, TORSO, u8::MAX)) {
+                let ((_, _, segment), b) = row?;
+                let Some(rib) = cage.ribs.iter().find(|x| x.segment == segment) else { continue };
+                if b.level >= breaks::FULLY
+                    && mine.iter().any(|(k, _)| k.part == TORSO && rib.cells.iter().any(|c| cheb(*c, [k.x, k.y, k.z]) <= 2))
+                {
+                    met.extend(&rib.cells);
+                }
+            }
+            for (k, code) in nearest(TORSO, Tissue::Lung, &met, rib_lung, &mine_extra) {
+                mine_extra.insert(k, code);
+            }
+        }
+        if skull_brain > 0 && !cage.skull.is_empty() {
+            let skull: HashSet<[i16; 3]> = cage.skull.iter().copied().collect();
+            let hit: Vec<[i16; 3]> = mine
+                .iter()
+                .filter(|(k, e)| k.part == HEAD && !matches!(e, Effect::Bruised(_)) && skull.contains(&[k.x, k.y, k.z]))
+                .map(|(k, _)| [k.x, k.y, k.z])
+                .collect();
+            if !hit.is_empty() {
+                let effects: HashMap<&VoxelKey, Effect> = mine.iter().map(|(k, e)| (k, *e)).collect();
+                let head: Vec<([i16; 3], VoxelRow)> = placed
+                    .iter()
+                    .filter(|p| p.key.part == HEAD)
+                    .filter_map(|p| {
+                        let row = match effects.get(&p.key) {
+                            Some(e) => e.after(&p.row)?,
+                            None => p.row.clone(),
+                        };
+                        Some(([p.key.x, p.key.y, p.key.z], row))
+                    })
+                    .collect();
+                if breaks::skull_of(&head, &cage, crack, crush).level >= breaks::FULLY {
+                    for (k, code) in nearest(HEAD, Tissue::Brain, &hit, skull_brain, &mine_extra) {
+                        mine_extra.insert(k, code);
+                    }
+                }
+            }
+        }
+        let mut mine_extra: Vec<(VoxelKey, u8)> = mine_extra.into_iter().collect();
+        mine_extra.sort();
+        extra.extend(mine_extra);
+    }
+    let n = extra.len();
+    for (key, code) in extra {
+        outcome.effects.push((key, Effect::Dented(code.max(1))));
+        outcome.contacts.push(Contact::Blunt);
+    }
+    Ok(n)
 }
 
 /// What a shield (or a blade) in an arrow's line does to it ([`apply_shot`],
@@ -5748,7 +5901,7 @@ impl Blunt<'_> {
         // transaction's writes: the strike's breaks are written by now)
         let mut now_broken = Vec::new();
         for part in 0..16 as PartIx {
-            for segment in 0..2u8 {
+            for &segment in breaks::segments(part) {
                 if let Some(b) = tx.breaks.get(&(self.body, part, segment))? {
                     now_broken.push(((self.body, part, segment), b));
                 }
@@ -35135,6 +35288,239 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
             );
             let ys: Vec<f32> = recorded.path.iter().map(|p| p.base[1]).collect();
             println!("keyed heavy slash, {weapon}: momentum {} absorbed {} stopped_pm {} removed {} piece {largest} of {before} {parts:?}; the hand from y {} to {}", s.momentum, s.absorbed, s.stopped_pm, s.removed, ys[0], ys[ys.len() - 1]);
+        }
+    }
+
+    /// (Fix-ups, call 5) The site of a rib or the skull, world mm: the
+    /// clone's (rest pose) cell of `part` nearest its outside along `out`
+    /// among `cells` (part-local).
+    fn cage_site(db: &Db<Arena>, part: PartIx, cells: &[[i16; 3]], out: V3) -> V3 {
+        let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+        let set: HashSet<[i16; 3]> = cells.iter().copied().collect();
+        let p = placed
+            .iter()
+            .filter(|p| p.key.part == part && set.contains(&[p.key.x, p.key.y, p.key.z]))
+            .max_by(|a, b| {
+                let d = |p: &&Placed| (0..3).map(|i| f64::from(p.world_mm[i]) * out[i]).sum::<f64>();
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a cell");
+        p.world_mm.map(f64::from)
+    }
+
+    /// (Fix-ups, call 5) `weapon`'s `attack` (charged `charge`) swung at
+    /// the clone's `part` at `site` from `out` (travelling against it), the
+    /// weapon lying along `axis`, its last zone's middle on the site.
+    fn cage_blow(db: &Db<Arena>, weapon: &str, attack: &str, charge: i32, part: PartIx, site: V3, out: V3, axis: V3) -> Request {
+        let w = weapon_row(db, weapon);
+        let z = w.zones.iter().max_by_key(|z| z.to_mm).expect("a zone");
+        let along = f64::from(z.from_mm + z.to_mm) / 2.0;
+        swing_at(db, &clone_pose(), part, site, weapon, along, axis, out.map(|x| -x), attack, charge)
+    }
+
+    /// (Fix-ups, call 5) The clone's cells `cells` of `part` crushed (as
+    /// committed), then its breaks recomputed.
+    fn crush_clone_cells(db: &Db<Arena>, part: PartIx, cells: &[[i16; 3]]) {
+        db.write(|tx| {
+            for c in cells {
+                let k = VoxelKey { body: CLONE, part, x: c[0], y: c[1], z: c[2] };
+                if let Some(row) = tx.voxels.get(&k)? {
+                    tx.voxels.upsert(k, VoxelRow { state: VoxelState::Crushed, mark: 1, ..row })?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| crate::breaks::recompute(tx, CLONE, [part])).unwrap();
+    }
+
+    /// The clone's intact voxels of `t` in `part`.
+    fn intact_of(db: &Db<Arena>, part: PartIx, t: Tissue) -> usize {
+        db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap().iter().filter(|p| p.key.part == part && p.row.tissue == t && p.row.state == VoxelState::Intact).count()
+    }
+
+    /// (Fix-ups, call 5) A charged punch to the chest breaks ribs (rows on
+    /// the torso, level 2): the torso still works, they hurt (`pain.rib`
+    /// each, and an ache under the pain after it has faded), and the harm
+    /// says how many.
+    #[test]
+    fn a_heavy_punch_to_the_chest_breaks_ribs_and_they_hurt() {
+        let db = arena();
+        holding(&db, "gloves");
+        let cage = crate::breaks::cage_for(&crate::build::DEFAULT);
+        let rib = cage.ribs.iter().find(|r| r.segment == 3).unwrap().cells.clone();
+        let site = cage_site(&db, TORSO, &rib, [0.0, 0.0, 1.0]);
+        apply(&db, &cage_blow(&db, "gloves", "heavy", 1000, TORSO, site, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), T0, 1000).unwrap();
+        let ribs = db.read(|r| crate::breaks::ribs_broken(r, CLONE)).unwrap();
+        assert!(ribs >= 1, "{ribs}");
+        let rows = db.read(|r| crate::breaks::rows_of(r, CLONE)).unwrap();
+        assert!(rows.iter().filter(|((_, p, _), _)| *p == TORSO).all(|(_, b)| b.level == crate::breaks::FULLY), "{rows:?}");
+        assert_eq!(db.read(|r| r.part_works.get(&(CLONE, TORSO))).unwrap(), Some(true));
+        let k = crate::pain::Knobs::defaults();
+        let level = db.read(|r| r.pains.get(&CLONE)).unwrap().unwrap().level;
+        assert!(level >= k.rib * ribs as i64, "{level}");
+        // (its wounds ache too: the ribs' share is what goes with them)
+        let later = T0 + 100 * k.fade_ms;
+        let with = db.read(|r| crate::pain::pain_of(r, CLONE, later, &k)).unwrap();
+        db.write(|tx| {
+            for (key, _) in crate::breaks::rows_of(&tx.read(), CLONE)? {
+                tx.breaks.remove(&key)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let without = db.read(|r| crate::pain::pain_of(r, CLONE, later, &k)).unwrap();
+        assert_eq!(with - without, k.rib_ache * ribs as i64);
+        let harm = db
+            .read(|r| r.harms.range((CLONE, 0)..=(CLONE, u32::MAX)).map(|x| x.map(|(_, h)| h)).collect::<fold3::Result<Vec<_>>>())
+            .unwrap()
+            .into_iter()
+            .find(|h| h.part == TORSO)
+            .expect("a harm to the chest");
+        assert_eq!(harm.broke, ((ribs as u8) << 4) | crate::breaks::FULLY, "{harm:?}");
+    }
+
+    /// (Fix-ups, call 5) A light punch at a rib broken before drives it
+    /// into the lung: `break.rib_lung` more lung voxels crushed than the
+    /// same punch at a whole rib; not in a body that does not breathe.
+    #[test]
+    fn a_later_blow_drives_a_broken_rib_into_the_lung() {
+        let cage = crate::breaks::cage_for(&crate::build::DEFAULT);
+        let rib = cage.ribs.iter().find(|r| r.segment == 3).unwrap().cells.clone();
+        let punched = |broken: bool, kind: Option<u8>| {
+            let db = arena();
+            if let Some(kind) = kind {
+                crate::creature::set_kind(&db, CLONE, kind).unwrap();
+            }
+            holding(&db, "gloves");
+            if broken {
+                crush_clone_cells(&db, TORSO, &rib[..1]);
+                assert_eq!(db.read(|r| crate::breaks::ribs_broken(r, CLONE)).unwrap(), 1);
+            }
+            let site = cage_site(&db, TORSO, &rib, [0.0, 0.0, 1.0]);
+            let before = intact_of(&db, TORSO, Tissue::Lung);
+            apply(&db, &cage_blow(&db, "gloves", "light", 0, TORSO, site, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), T0, 1000).unwrap();
+            before - intact_of(&db, TORSO, Tissue::Lung)
+        };
+        let n = usize::try_from(crate::tuning::KNOBS.iter().find(|k| k.key == "break.rib_lung").unwrap().default / 1000).unwrap();
+        assert_eq!(punched(true, None), punched(false, None) + n);
+        // (the undead do not breathe)
+        let undead = crate::creature::UNDEAD;
+        assert_eq!(punched(true, Some(undead)), punched(false, Some(undead)));
+    }
+
+    /// (Fix-ups, call 5) With the skull cracked before, a blow is knocked
+    /// out at `down.ko_cracked_pm` of the line: with the line far above
+    /// the punch it is not out, with it cracked it is.
+    #[test]
+    fn a_cracked_skull_is_knocked_out_more_easily() {
+        let cage = crate::breaks::cage_for(&crate::build::DEFAULT);
+        // the back of the skull, away from the punch
+        let mut back = cage.skull.clone();
+        back.sort_by_key(|c| c[2]);
+        let punched = |cracked: bool| {
+            let db = arena();
+            holding(&db, "gloves");
+            tuning::set(&db, "down.ko", 1_000_000).unwrap();
+            tuning::set(&db, "down.ko_cracked_pm", 10_000).unwrap();
+            if cracked {
+                crush_clone_cells(&db, HEAD, &back[..6]);
+                let rows = db.read(|r| crate::breaks::rows_of(r, CLONE)).unwrap();
+                assert!(rows.iter().any(|((_, p, s), b)| *p == HEAD && *s == 0 && b.level == crate::breaks::PARTLY), "{rows:?}");
+                assert_eq!(db.read(|r| r.part_works.get(&(CLONE, HEAD))).unwrap(), Some(true));
+            }
+            let (_, path) = row_sweep(&db, &clone_pose(), HEAD, 1700);
+            apply(&db, &Request { weapon: "gloves".into(), attack: "heavy".into(), ..heavy(path) }, T0, 1000).unwrap();
+            db.read(|r| r.wakes.get(&CLONE)).unwrap().is_some()
+        };
+        assert!(!punched(false), "the line is far above the punch");
+        assert!(punched(true), "cracked, it is out");
+    }
+
+    /// (Fix-ups, call 5) A punch that leaves the skull crushed drives it
+    /// into the brain: `break.skull_brain` more brain voxels crushed than
+    /// with that knob at 0, dented (a blunt blow's, so it lives: knocked
+    /// out).
+    #[test]
+    fn a_crushed_skull_reaches_the_brain() {
+        let cage = crate::breaks::cage_for(&crate::build::DEFAULT);
+        let mut back = cage.skull.clone();
+        back.sort_by_key(|c| c[2]);
+        let punched = |brain: i64| {
+            let db = arena();
+            holding(&db, "gloves");
+            tuning::set(&db, "break.skull_brain", brain).unwrap();
+            crush_clone_cells(&db, HEAD, &back[..28]);
+            let rows = db.read(|r| crate::breaks::rows_of(r, CLONE)).unwrap();
+            assert!(rows.iter().any(|((_, p, _), b)| *p == HEAD && b.level == crate::breaks::PARTLY), "{rows:?}");
+            let before = intact_of(&db, HEAD, Tissue::Brain);
+            let (_, path) = row_sweep(&db, &clone_pose(), HEAD, 1700);
+            apply(&db, &Request { weapon: "gloves".into(), attack: "heavy".into(), ..heavy(path) }, T0, 1000).unwrap();
+            let rows = db.read(|r| crate::breaks::rows_of(r, CLONE)).unwrap();
+            assert!(rows.iter().any(|((_, p, _), b)| *p == HEAD && b.level == crate::breaks::FULLY), "{rows:?}");
+            assert!(deaths(&db).is_empty(), "{:?}", deaths(&db));
+            assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_some(), "knocked out");
+            before - intact_of(&db, HEAD, Tissue::Brain)
+        };
+        assert_eq!(punched(6000), punched(0) + 6);
+    }
+
+    /// `cargo test -p duel cage_measure -- --ignored --nocapture`: how many
+    /// of the same blow break a rib, crack and crush the skull, by weapon.
+    #[test]
+    #[ignore]
+    fn cage_measure() {
+        let cage = crate::breaks::cage_for(&crate::build::DEFAULT);
+        let rib = cage.ribs.iter().find(|r| r.segment == 3).unwrap().cells.clone();
+        let count = |db: &Db<Arena>, part: PartIx, t: Tissue| -> usize {
+            db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap().iter().filter(|p| p.key.part == part && p.row.tissue == t && p.row.state == VoxelState::Intact).count()
+        };
+        for weapon in ["gloves", "mace", "morning-star", "sledgehammer", "broadsword", "axe", "zweihander", "spear", "dagger"] {
+            for (attack, charge) in [("light", 0), ("heavy", 1000)] {
+                for (what, part, cells, out, axis) in [
+                    ("ribs, front", TORSO, rib.clone(), [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                    ("ribs, side", TORSO, rib.clone(), [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                    ("skull, side", HEAD, cage.skull.clone(), [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                    ("skull, top", HEAD, cage.skull.clone(), [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                ] {
+                    let db = arena();
+                    holding(&db, weapon);
+                    let a = if weapon_row(&db, weapon).hands >= 2 && attack == "heavy" && weapon != "gloves" { attack } else { attack };
+                    let site = cage_site(&db, part, &cells, out);
+                    let (lung0, brain0) = (count(&db, TORSO, Tissue::Lung), count(&db, HEAD, Tissue::Brain));
+                    let mut said = Vec::new();
+                    let mut ko = None;
+                    for i in 0..8u64 {
+                        let req = cage_blow(&db, weapon, a, charge, part, site, out, axis);
+                        if apply(&db, &req, T0 + i * 20_000, 1000).is_err() {
+                            said.push(format!("refused at {}", i + 1));
+                            break;
+                        }
+                        let rows = db.read(|r| crate::breaks::rows_of(r, CLONE)).unwrap();
+                        let ribs = rows.iter().filter(|((_, p, _), _)| *p == TORSO).count();
+                        let skull = rows.iter().find(|((_, p, _), _)| *p == HEAD).map_or(0, |(_, b)| b.level);
+                        let lost = {
+                            let set: HashSet<[i16; 3]> = cage.skull.iter().copied().collect();
+                            let placed = db.read(|r| pose::place(r, CLONE, &clone_pose())).unwrap();
+                            cage.skull.len() - placed.iter().filter(|p| p.key.part == HEAD && set.contains(&[p.key.x, p.key.y, p.key.z]) && p.row.state != VoxelState::Crushed).count()
+                        };
+                        if ko.is_none() && db.read(|r| r.wakes.get(&CLONE)).unwrap().is_some() {
+                            ko = Some(i + 1);
+                        }
+                        said.push(format!("{}:r{ribs}s{skull}({lost})", i + 1));
+                        if db.read(|r| r.deaths.get(&CLONE)).unwrap().is_some() {
+                            said.push("dead".into());
+                            break;
+                        }
+                    }
+                    println!(
+                        "{weapon} {attack} {what}: {} ko {ko:?} lung -{} brain -{}",
+                        said.join(" "),
+                        lung0 - count(&db, TORSO, Tissue::Lung),
+                        brain0 - count(&db, HEAD, Tissue::Brain)
+                    );
+                }
+            }
         }
     }
 }

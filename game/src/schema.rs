@@ -1186,10 +1186,11 @@ fn declare_caps(b: &mut ArenaBuilder) {
     let signal_gate = b.signal.map(|s| (GATE_SIGNAL, *s)).grouped();
     let bone_gate = b.bone_ok.map(|ok| (GATE_BONE, *ok)).grouped();
     // a fully broken segment stops its part (loose bodies have none of
-    // these gates, so no rows)
+    // these gates, so no rows); a broken rib or skull does not (fix-ups,
+    // call 5)
     let break_gate = b
         .breaks
-        .filter(|k, _| !is_loose(k.0))
+        .filter(|k, _| !is_loose(k.0) && crate::breaks::stops_part(k.1))
         .key_by_with(|k, _| (k.0, k.1))
         .map(|br| (GATE_BREAK, br.level < 2));
     b.part_works.define(
@@ -1348,7 +1349,9 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 25;
+/// 26: fix-ups, call 5: a ribs' or skull's `breaks` row does not stop its
+/// part (`part_works`).
+pub const SCHEMA_VERSION: u64 = 26;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
