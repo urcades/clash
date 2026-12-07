@@ -798,6 +798,9 @@ window.Bout = (() => {
         down: (you.posture || 0) !== 0, chest, top: Number.isFinite(you.top) ? you.top : chest,
         centre: Array.isArray(you.centre) && you.centre.every(Number.isFinite) ? you.centre : null,
         head: Array.isArray(you.head) && you.head.every(Number.isFinite) ? you.head : null,
+        // (bodies, slice 1: where its neck, chest and hips lie, each bone's
+        // own voxels' middle, when told: the lying aim)
+        parts: you.parts && typeof you.parts === "object" ? you.parts : null,
         // (stage 3E-1, the clever clone's feet: the reach of what the foe
         // holds, by the same rule and measure as its own, when its body
         // `you.id` and the holds are told, else null; and its facing)

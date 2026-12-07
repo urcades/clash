@@ -280,6 +280,9 @@ pub fn fill(tx: &mut ArenaWrite<'_>, body: BodyId, weight_g: i64) -> fold3::Resu
     if tx.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
     }
+    if tx.wakes.get(&body)?.is_some() {
+        tx.wakes.remove(&body)?;
+    }
     Ok(())
 }
 
@@ -305,6 +308,9 @@ pub fn stub_heal(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
     )?;
     if tx.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
+    }
+    if tx.wakes.get(&body)?.is_some() {
+        tx.wakes.remove(&body)?;
     }
     // (the wounds as this transaction left them: a re-form may have closed some)
     for seq in crate::wounds::of(&r, body)?.into_keys() {
@@ -388,6 +394,12 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     }
     tx.down.upsert(body, level)?;
     let_go(tx, body, now_ms)?;
+    // (bodies, slice 4) the blood lost felled it: a harm, its waking stopped
+    if had < FAINT {
+        let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::BLOOD);
+        h.stopped = 1 << crate::caps::CONSCIOUS;
+        crate::harms::push(tx, body, h)?;
+    }
     if level >= DEAD {
         let w = worst(wounds.values());
         tx.deaths.upsert(body, bled(w, now_ms))?;
@@ -414,6 +426,7 @@ pub fn bled(w: Option<&Wound>, now_ms: u64) -> Death {
         at_ms: now_ms,
         part: w.map_or(crate::schema::NO_PART, |w| w.part),
         inner: w.is_some_and(|w| w.inner),
+        how: 0,
     }
 }
 
@@ -448,14 +461,60 @@ pub fn pulse(db: &fold3::schema::Db<crate::schema::Arena>, bodies: &[BodyId], no
     db.write(|tx| {
         let k = Knobs::read(&tx.read())?;
         let ok = crate::organs::Knobs::read(&tx.read())?;
+        let wake_ms = (crate::tuning::value_in(&tx.read(), "down.wake_ms")? / 1000).max(0) as u64;
         for &body in bodies {
             settle(tx, body, now_ms, &k)?;
             // (slice 4: and its breath)
             crate::organs::settle(tx, body, now_ms, &ok)?;
+            // (bodies, slice 1: and a faint that ends)
+            wake(tx, body, now_ms, wake_ms, &k)?;
         }
         Ok(())
     })
     .map_err(|e| format!("could not settle: {e}"))
+}
+
+/// (Bodies, slice 1) A faint that ends. A body down at [`FAINT`] whose
+/// blood is over the faint line and that breathes wakes at its `wakes`
+/// row's time: the `down` row goes, and it is conscious again. A breath
+/// faint (no `wakes` row, breathing again, its blood fine) is given one
+/// `wake_ms` from now. A blood faint, a body not breathing, or a death
+/// does not wake (its `wakes` row goes; a breath faint gets a new one when
+/// its breath is back).
+pub fn wake(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, wake_ms: u64, k: &Knobs) -> fold3::Result<()> {
+    let down = tx.down.get(&body)?;
+    let at = tx.wakes.get(&body)?;
+    let blood_faint = tx.blood.get(&body)?.is_some_and(|b| level_at(b.left_ul, left_pm(&b), k) >= FAINT);
+    let held = down != Some(FAINT) || blood_faint || tx.breaths.get(&body)?.is_some() || tx.deaths.get(&body)?.is_some();
+    match (held, at) {
+        (true, Some(_)) => tx.wakes.remove(&body).map(|_| ()),
+        (true, None) => Ok(()),
+        (false, None) => tx.wakes.upsert(body, now_ms + wake_ms),
+        (false, Some(t)) if now_ms >= t => {
+            tx.wakes.remove(&body)?;
+            tx.down.remove(&body).map(|_| ())
+        }
+        (false, Some(_)) => Ok(()),
+    }
+}
+
+/// (Bodies, slice 1) `body` is knocked out until `until_ms`: down at
+/// [`FAINT`] (unless it is already down), letting go of what it holds, its
+/// `wakes` row the later of what it had and this.
+pub fn knock_out(tx: &mut ArenaWrite<'_>, body: BodyId, until_ms: u64, now_ms: u64) -> fold3::Result<()> {
+    if tx.profiles.get(&body)?.is_some_and(|p| p.undead) || tx.deaths.get(&body)?.is_some() {
+        return Ok(());
+    }
+    match tx.down.get(&body)? {
+        Some(level) if level >= DEAD => return Ok(()),
+        Some(_) => {}
+        None => {
+            tx.down.upsert(body, FAINT)?;
+            let_go(tx, body, now_ms)?;
+        }
+    }
+    let had = tx.wakes.get(&body)?.unwrap_or(0);
+    tx.wakes.upsert(body, had.max(until_ms))
 }
 
 /// A test aid (the ` menu): set `body`'s blood to `pm` thousandths of

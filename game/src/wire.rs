@@ -3,7 +3,7 @@
 
 use crate::bodies::{CLONE, PLAYER};
 use crate::clash::{Clash, WeaponState};
-use crate::paint::{ArenaCell, Entry, MAX_ENTRIES};
+use crate::paint::{ArenaCell, Entry, FaceCell, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
 use crate::rack::{PutTo, Take};
 use crate::schema::{
@@ -121,6 +121,17 @@ pub fn stand(rows: &[(BodyId, ItemId, u8, u8)]) -> String {
     out
 }
 
+/// (Bodies, slice 5) The `shed` block, one `<item> <piece>` line per
+/// loose armour piece (piece 0..16); sent after the `stand` block, before
+/// `arrows`, in the `floor` frame's text.
+pub fn shed(rows: &[(ItemId, u8)]) -> String {
+    let mut out = String::from("shed\n");
+    for (item, piece) in rows {
+        out.push_str(&format!("{item} {piece}\n"));
+    }
+    out
+}
+
 /// The bow (ranged, slice 1): the `arrows` block, one line per arrow by
 /// where it is: `0 <arrow> <bow> <slot>` in a quiver, `1 <arrow> <by>` in
 /// flight, `2 <arrow> <x y z mm> <qx qy qz qw × 10000>` stuck or lying in
@@ -215,6 +226,14 @@ pub fn struck(s: &Struck) -> String {
     );
     for id in &s.pieces {
         out.push_str(&format!(" {id}"));
+    }
+    // (bodies, slice 1) the parts it reached, when it reached any: ` w <n>`
+    // and n `<body> <part>` pairs, first touched first
+    if !s.reached.is_empty() {
+        out.push_str(&format!(" w {}", s.reached.len()));
+        for (body, part) in &s.reached {
+            out.push_str(&format!(" {body} {part}"));
+        }
     }
     out
 }
@@ -445,7 +464,7 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
         // (blood, slice 1: then the part a bled death's wound was in, 255
         // none, and whether it was inner)
         out.push_str(&format!(
-            "{body} {} {} {} {} {cause} {} {} {} {}\n",
+            "{body} {} {} {} {} {cause} {} {} {} {}",
             d.attacker,
             d.weapon,
             d.attack,
@@ -455,6 +474,11 @@ pub fn death(rows: &[(BodyId, Death)]) -> String {
             d.part,
             u8::from(d.inner)
         ));
+        // (bodies, slice 4: how a suffocation came, when it is known)
+        if d.how != 0 {
+            out.push_str(&format!(" {}", crate::harms::HOWS.get(usize::from(d.how)).unwrap_or(&"-")));
+        }
+        out.push('\n');
     }
     out
 }
@@ -569,12 +593,13 @@ pub fn stance(rows: &[(BodyId, Stance)]) -> String {
 
 /// Frame 3, the `paint` frame, sent on connect after `wounds`: kind 3,
 /// `count u32`, then each spot, body paint first: `0 u32 body, u8 part, i8
-/// x, i8 y, i8 z, u8 s` or `1 u8 surface, i16 u, i16 v, u8 s`, little
-/// endian.
-pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + 10 * body.len() + 7 * arena.len());
+/// x, i8 y, i8 z, u8 s`, `1 u8 surface, i16 u, i16 v, u8 s` (a field wall)
+/// or (bodies, slice 3) `2 u32 block, u8 face, i16 u, i16 v, u8 s` (a
+/// block's face), little endian.
+pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)], faces: &[(FaceCell, u8)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + 10 * body.len() + 7 * arena.len() + 11 * faces.len());
     out.push(3);
-    out.extend(((body.len() + arena.len()) as u32).to_le_bytes());
+    out.extend(((body.len() + arena.len() + faces.len()) as u32).to_le_bytes());
     for (key, s) in body {
         for (axis, c) in [("x", key.x), ("y", key.y), ("z", key.z)] {
             debug_assert!(
@@ -599,21 +624,33 @@ pub fn paint(body: &[(VoxelKey, u8)], arena: &[(ArenaCell, u8)]) -> Vec<u8> {
         out.extend(v.to_le_bytes());
         out.push(*s);
     }
+    for ((block, face, u, v), s) in faces {
+        out.push(2);
+        out.extend(block.to_le_bytes());
+        out.push(*face);
+        out.extend(u.to_le_bytes());
+        out.extend(v.to_le_bytes());
+        out.push(*s);
+    }
     out
 }
 
-/// The most words a `paint` line can have: `paint`, `m`, and `m` body
-/// entries of seven words.
-const MAX_PAINT_WORDS: usize = 2 + 7 * MAX_ENTRIES;
+/// The most words a `paint` line can have: `paint`, `m`, and `m` entries
+/// of at most eleven words (`w b`, bodies slice 3).
+const MAX_PAINT_WORDS: usize = 2 + 11 * MAX_ENTRIES;
 /// The longest a `paint` line can be: every word at most 11 characters
 /// and a separator.
 const MAX_PAINT_BYTES: usize = MAX_PAINT_WORDS * 12;
 
 /// `paint <m>` then `m` entries (at most `MAX_ENTRIES`), each `b <body>
-/// <part> <x> <y> <z> <s>` (a body voxel) or `a <surface> <u> <v> <s>` (an
-/// arena cell). Every number must fit its type (body u32, part, surface
-/// and s u8, the rest i16). Whether a spot is kept is `paint::apply`'s to
-/// say. Bounded before anything is allocated from the line.
+/// <part> <x> <y> <z> <s>` (a body voxel), `a <surface> <u> <v> <s>` (a
+/// field wall's cell), (bodies, slice 3) `f <block> <face> <u> <v> <s>` (a
+/// block face's cell), `w b <body> <part> <x> <y> <z> <s> <wx> <wy> <wz>`
+/// (a body voxel washed down to s at world place w, mm) or `w f <block>
+/// <face> <u> <v> <s>` (a face cell washed down). Every number must fit
+/// its type (body and block u32, part, surface, face and s u8, w i32, the
+/// rest i16). Whether a spot is kept is `paint::apply`'s to say. Bounded
+/// before anything is allocated from the line.
 fn parse_paint(line: &str) -> Result<ClientMsg, String> {
     if line.len() > MAX_PAINT_BYTES {
         return Err(format!(
@@ -638,24 +675,42 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
             "a paint line has at most {MAX_ENTRIES} entries, not {m}"
         ));
     }
+    let voxel = |body: &str, part: &str, x: &str, y: &str, z: &str| -> Result<VoxelKey, String> {
+        Ok(VoxelKey {
+            body: num(body, "body")?,
+            part: num(part, "part")?,
+            x: num(x, "x")?,
+            y: num(y, "y")?,
+            z: num(z, "z")?,
+        })
+    };
+    let face = |block: &str, face: &str, u: &str, v: &str| -> Result<FaceCell, String> {
+        Ok((num(block, "block")?, num(face, "face")?, num(u, "u")?, num(v, "v")?))
+    };
     let mut entries = Vec::with_capacity(m);
     let mut rest = &words[2..];
     for _ in 0..m {
         match rest {
             ["b", body, part, x, y, z, s, tail @ ..] => {
-                let key = VoxelKey {
-                    body: num(body, "body")?,
-                    part: num(part, "part")?,
-                    x: num(x, "x")?,
-                    y: num(y, "y")?,
-                    z: num(z, "z")?,
-                };
-                entries.push(Entry::Body(key, num(s, "strength")?));
+                entries.push(Entry::Body(voxel(body, part, x, y, z)?, num(s, "strength")?));
                 rest = tail;
             }
             ["a", surface, u, v, s, tail @ ..] => {
                 let cell = (num(surface, "surface")?, num(u, "u")?, num(v, "v")?);
                 entries.push(Entry::Arena(cell, num(s, "strength")?));
+                rest = tail;
+            }
+            ["f", block, f, u, v, s, tail @ ..] => {
+                entries.push(Entry::Face(face(block, f, u, v)?, num(s, "strength")?));
+                rest = tail;
+            }
+            ["w", "b", body, part, x, y, z, s, wx, wy, wz, tail @ ..] => {
+                let at = [num(wx, "x")?, num(wy, "y")?, num(wz, "z")?];
+                entries.push(Entry::WashBody(voxel(body, part, x, y, z)?, num(s, "strength")?, at));
+                rest = tail;
+            }
+            ["w", "f", block, f, u, v, s, tail @ ..] => {
+                entries.push(Entry::WashFace(face(block, f, u, v)?, num(s, "strength")?));
                 rest = tail;
             }
             _ => return Err(format!("{m} paint entries do not fit the line")),
@@ -670,8 +725,9 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 /// The words of a `strike` line before the sample count: `strike`,
 /// attacker, weapon, attack, variant, speed, charge, span.
 const STRIKE_HEAD: usize = 8;
-/// The most words one target can take: body, tag, a pose.
-const MAX_TARGET_WORDS: usize = 2 + POSE_INTS;
+/// The most words one target can take: body, tag, a transform and a pose
+/// (a folded piece, bodies slice 1).
+const MAX_TARGET_WORDS: usize = 2 + 7 + POSE_INTS;
 /// The most words the tails can take: the weapons tail, `w`, `m`, and
 /// `m` entries of at most eleven words (`<body> V <hand> <attack>
 /// <charge_pm>` and six velocity words, stage 3D-2); the wind tail (stage
@@ -693,7 +749,9 @@ const MAX_STRIKE_BYTES: usize =
 /// `strike <attacker> <weapon> <attack> <variant> <speed_mm_s> <charge_pm>
 /// <span_ms> <n> <6n sample ints> <k>` then k targets, each `<body> A
 /// <POSE_INTS pose ints>` (an articulated body) or `<body> R <7 transform
-/// ints>` (a piece: position mm, quaternion × 10000, not zero), and then
+/// ints>` (a piece: position mm, quaternion × 10000, not zero), or (bodies,
+/// slice 1) `<body> F <7 transform ints> <POSE_INTS pose ints>` (a ragdoll
+/// piece moving, by its folded pose now), and then
 /// optionally the weapons tail: `w <m>` and `m` (0..=`MAX_TARGETS`)
 /// entries, each `<body> C` (its weapon carried) or `<body> S <attack>
 /// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
@@ -781,7 +839,8 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
         let count = match *tag {
             "A" => POSE_INTS,
             "R" => 7,
-            _ => return Err(format!("target tag {:?} is not A or R", clip(tag))),
+            "F" => 7 + POSE_INTS,
+            _ => return Err(format!("target tag {:?} is not A, R or F", clip(tag))),
         };
         if tail.len() < count {
             return Err(format!("target {body} needs {count} integers"));
@@ -799,7 +858,11 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
                     .map_err(|_| format!("transform value {v} is out of range"))?;
             }
             check_rigid(&at)?;
-            Placement::Rigid(at)
+            if *tag == "F" {
+                Placement::Folded(at, parse_pose(&ints[7..])?)
+            } else {
+                Placement::Rigid(at)
+            }
         };
         targets.push(Target { body, at });
         rest = &tail[count..];
@@ -969,6 +1032,9 @@ pub enum ClientMsg {
     /// Stats and builds, slice 2: whether a life is in progress (replied
     /// `life 1`, or `life 0`: the player must choose a body).
     Life,
+    /// (Bodies, slice 4) The after-fight report (replied to this page
+    /// only: `harms::report`).
+    Report,
     /// The six named bodies to choose from (replied: their voxels and
     /// their figures, [`lineup`] and [`lineup_names`]).
     Lineup,
@@ -1011,7 +1077,7 @@ pub enum ClientMsg {
     Reset,
     /// A loose body came to rest: its id and transform (position mm,
     /// quaternion × 10000), not yet checked.
-    Rest(BodyId, [i32; 7]),
+    Rest(BodyId, [i32; 7], Option<Box<crate::pose::Pose>>),
     /// Spots of blood, not yet checked.
     Paint(Vec<Entry>),
     /// Where a body stands, not yet checked.
@@ -1133,6 +1199,22 @@ pub enum ClientMsg {
     /// The bow, slice 3: a body pulls an arrow out of a fallen body
     /// (`pull-from <body> <arrow> <x> <z>`).
     PullFrom(BodyId, ItemId, [i32; 2]),
+    /// (Bodies, slice 5: the TAB screen) a wrap of a chosen wound: `wrap
+    /// <body> <seq>`, `wrap-done <body> <seq>` (steps as `Wrap`'s).
+    WrapAt(BodyId, u8, u32),
+    /// A pull of a chosen arrow: `pull <body> <arrow>`, `pull-done <body>
+    /// <x> <z> <arrow>`.
+    PullAt(BodyId, u8, [i32; 2], ItemId),
+    /// An armour piece taken off (`strip <body> <piece>`, `strip-done
+    /// <body> <piece>`, `strip-stop <body>`) or a loose one put on (`wear
+    /// <body> <item body>`, `wear-done ...`, `wear-stop <body>`): the
+    /// body, the step (as `Wrap`'s), `strap::STRIP` or `strap::WEAR`, and
+    /// the piece or the item body (0 for a stop).
+    Strap(BodyId, u8, u8, u32),
+    /// A roll from a hand to the belt (`belt <body> <hand>`), or from a
+    /// belt slot into a hand (`unbelt <body> <slot> <hand>`).
+    Belt(BodyId, u8),
+    Unbelt(BodyId, u8, u8),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -1383,23 +1465,43 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
 /// integers, as a strike's posed target). Whether the fall is what the
 /// place allows is `fall::judge`'s to say.
 fn parse_fall(line: &str) -> Result<ClientMsg, String> {
-    let words: Vec<&str> = line.split_whitespace().take(5 + crate::pose::POSE_INTS).collect();
-    if words.len() != 4 + crate::pose::POSE_INTS {
-        return Err(format!("a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words", 4 + crate::pose::POSE_INTS));
+    // (bodies, slice 1) a piece's landing adds its transform: `<at 7>`
+    let words: Vec<&str> = line.split_whitespace().take(12 + crate::pose::POSE_INTS).collect();
+    let piece = words.len() == 11 + crate::pose::POSE_INTS;
+    if words.len() != 4 + crate::pose::POSE_INTS && !piece {
+        return Err(format!(
+            "a fall line is `fall <body> <top_mm> <feet> <pose>`, {} words, and a piece's `<at 7>` after",
+            4 + crate::pose::POSE_INTS
+        ));
     }
-    let body = fighter(words[1])?;
+    let body = if piece {
+        words[1].parse::<BodyId>().map_err(|_| format!("body {:?} is not an id", clip(words[1])))?
+    } else {
+        fighter(words[1])?
+    };
     let top_mm: i32 = words[2].parse().map_err(|_| format!("top {:?} is not an integer in range", clip(words[2])))?;
     let feet = match words[3] {
         "0" => false,
         "1" => true,
         w => return Err(format!("feet {:?} is not 0 or 1", clip(w))),
     };
-    let ints = words[4..]
+    let end = 4 + crate::pose::POSE_INTS;
+    let ints = words[4..end]
         .iter()
         .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
         .collect::<Result<Vec<_>, _>>()?;
     let pose = crate::pose::parse_pose(&ints)?;
-    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose })))
+    let at = if piece {
+        let mut at = [0i32; 7];
+        for (v, w) in at.iter_mut().zip(&words[end..]) {
+            *v = w.parse().map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
+        }
+        crate::strike::check_rigid(&at)?;
+        Some(at)
+    } else {
+        None
+    };
+    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose, at })))
 }
 
 /// `crush <body> <block> <pose>`: a falling piece (the one block `block`
@@ -1478,13 +1580,17 @@ fn parse_stance(line: &str) -> Result<ClientMsg, String> {
 /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: nine words, every one
 /// after `rest` an integer (the id a `BodyId`, the rest `i32`).
 fn parse_rest(line: &str) -> Result<ClientMsg, String> {
-    let words: Vec<&str> = line.split_whitespace().take(10).collect();
-    let [_, id, at @ ..] = words.as_slice() else {
-        return Err("a rest line is `rest <id>` and 7 integers".into());
+    // (bodies, slice 1) `rest <id> <at 7>`, or with a pose: `<n> <n ints>`,
+    // n 0 or `POSE_INTS` (a ragdoll's folded pose)
+    const SHAPE: &str = "a rest line is `rest <id>`, 7 integers, and maybe `<n>` and n pose integers";
+    let words: Vec<&str> = line.split_whitespace().take(11 + crate::pose::POSE_INTS).collect();
+    let [_, id, rest @ ..] = words.as_slice() else {
+        return Err(SHAPE.into());
     };
-    if at.len() != 7 {
-        return Err("a rest line is `rest <id>` and 7 integers".into());
+    if rest.len() < 7 {
+        return Err(SHAPE.into());
     }
+    let (at, tail) = rest.split_at(7);
     let id: BodyId = id
         .parse()
         .map_err(|_| format!("body {:?} is not an id", clip(id)))?;
@@ -1494,7 +1600,18 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
             .parse()
             .map_err(|_| format!("{:?} is not an integer in range", clip(w)))?;
     }
-    Ok(ClientMsg::Rest(id, out))
+    let pose = match tail {
+        [] | ["0"] => None,
+        [n, ints @ ..] if *n == crate::pose::POSE_INTS.to_string() && ints.len() == crate::pose::POSE_INTS => {
+            let ints = ints
+                .iter()
+                .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(Box::new(crate::pose::parse_pose(&ints)?))
+        }
+        _ => return Err(SHAPE.into()),
+    };
+    Ok(ClientMsg::Rest(id, out, pose))
 }
 
 /// Body 1 or 2, by its word.
@@ -1555,6 +1672,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
         ["eye", ..] => Err("an eye line is `eye left` or `eye right`".into()),
         ["life"] => Ok(ClientMsg::Life),
+        ["report"] => Ok(ClientMsg::Report),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["items"] => Ok(ClientMsg::Items),
         ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {
@@ -1706,6 +1824,49 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Pull(fighter(body)?, if *word == "pull" { WRAP_START } else { WRAP_STOP }, [0, 0]))
         }
         ["pull-done", body, x, z] => Ok(ClientMsg::Pull(fighter(body)?, WRAP_DONE, [mm(x)?, mm(z)?])),
+        // (bodies, slice 5: the TAB screen's choices and lines)
+        [word @ ("wrap" | "wrap-done"), body, seq] => Ok(ClientMsg::WrapAt(
+            fighter(body)?,
+            if *word == "wrap" { WRAP_START } else { WRAP_DONE },
+            seq.parse().map_err(|_| format!("{:?} is not a wound", clip(seq)))?,
+        )),
+        ["pull", body, arrow] => Ok(ClientMsg::PullAt(
+            fighter(body)?,
+            WRAP_START,
+            [0, 0],
+            arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?,
+        )),
+        ["pull-done", body, x, z, arrow] => Ok(ClientMsg::PullAt(
+            fighter(body)?,
+            WRAP_DONE,
+            [mm(x)?, mm(z)?],
+            arrow.parse().map_err(|_| format!("{:?} is not an item", clip(arrow)))?,
+        )),
+        [word @ ("strip" | "strip-done" | "wear" | "wear-done"), body, target] => {
+            let what = if word.starts_with("strip") { crate::strap::STRIP } else { crate::strap::WEAR };
+            let step = if word.ends_with("-done") { WRAP_DONE } else { WRAP_START };
+            let target: u32 = target.parse().map_err(|_| format!("{:?} is not a piece or an item body", clip(target)))?;
+            if what == crate::strap::STRIP && target as usize >= crate::armour::PIECES {
+                return Err(format!("there is no piece {target}"));
+            }
+            Ok(ClientMsg::Strap(fighter(body)?, step, what, target))
+        }
+        [word @ ("strip-stop" | "wear-stop"), body] => Ok(ClientMsg::Strap(
+            fighter(body)?,
+            WRAP_STOP,
+            if word.starts_with("strip") { crate::strap::STRIP } else { crate::strap::WEAR },
+            0,
+        )),
+        ["strip" | "strip-done" | "wear" | "wear-done" | "strip-stop" | "wear-stop", ..] => {
+            Err("a strip line is `strip <body> <piece>`, a wear line `wear <body> <item body>`".into())
+        }
+        ["belt", body, hand] => Ok(ClientMsg::Belt(fighter(body)?, parse_hand(hand)?)),
+        ["unbelt", body, slot, hand] => Ok(ClientMsg::Unbelt(
+            fighter(body)?,
+            slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
+            parse_hand(hand)?,
+        )),
+        ["belt" | "unbelt", ..] => Err("a belt line is `belt <body> <hand>`, an unbelt line `unbelt <body> <slot> <hand>`".into()),
         ["pull-from", body, arrow, x, z] => Ok(ClientMsg::PullFrom(
             fighter(body)?,
             arrow.parse().map_err(|_| format!("{arrow:?} is not an item"))?,
@@ -1740,11 +1901,12 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             };
             Ok(ClientMsg::Wet(fighter(body)?, [n(x)?, n(y)?, n(z)?], under))
         }
-        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>`; `light
+        // (hazards, slice 3) `heat <body> <x> <y> <z> <flags>` (1 lying, 2
+        // out of wind, 4 rolling: bodies slice 2); `light
         // <body> <hand>`; `kindle <block>`
         ["heat", body, x, y, z, flags] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| "a heat line is `heat <body> <x> <y> <z> <flags>` (mm)".to_string());
-            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 3).ok_or("a heat line's flags are 0..=3")?;
+            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 7).ok_or("a heat line's flags are 0..=7")?;
             Ok(ClientMsg::Heat(fighter(body)?, [n(x)?, n(y)?, n(z)?], flags))
         }
         ["light", body, hand] => {
@@ -1907,6 +2069,7 @@ mod tests {
             absorbed: 140,
             pieces: vec![],
             clash: None,
+            reached: vec![],
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
         let s = Struck {
@@ -1914,6 +2077,9 @@ mod tests {
             ..s
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003");
+        // (bodies, slice 1) the parts reached, as body and part pairs
+        let s = Struck { reached: vec![(2, 0), (1000, 7)], ..s };
+        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7");
         assert_eq!(
             caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
             "caps\n1 65535 255 1000\n2 65503 254 1000\n"
@@ -1984,6 +2150,7 @@ mod tests {
             absorbed: 20_000,
             pieces: vec![40],
             clash: None,
+            reached: vec![],
         };
         assert_eq!(lived(&s), "lived\n7 3 1 -1 207000 20000 1 40");
         assert_eq!(struck(&s), "struck\n7 3 1 -1 207000 20000 1 40");
@@ -2057,6 +2224,7 @@ mod tests {
         assert_eq!(parse("reset"), Ok(ClientMsg::Reset));
         // (stats and builds, slice 2)
         assert_eq!(parse("life"), Ok(ClientMsg::Life));
+        assert_eq!(parse("report"), Ok(ClientMsg::Report));
         assert_eq!(parse("lineup"), Ok(ClientMsg::Lineup));
         assert_eq!(parse("choose pudgy"), Ok(ClientMsg::Choose("pudgy".into())));
         assert!(parse("choose").is_err());
@@ -2874,6 +3042,26 @@ mod tests {
         assert!(parse(&line(beyond, "2", &two(), &clone_target())).is_err());
     }
 
+    /// (Bodies, slice 1) `rest <id> <at 7> <n> <n pose ints>`: a ragdoll's
+    /// rest carries its folded pose; n is 0 or `POSE_INTS`, nothing else.
+    #[test]
+    fn parses_a_rest_line_with_a_pose() {
+        let ints: Vec<String> = (0..POSE_INTS).map(|i| (i as i32 * 10).to_string()).collect();
+        let line = format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {}", ints.join(" "));
+        let Ok(ClientMsg::Rest(1000, at, Some(pose))) = parse(&line) else { panic!("{line}") };
+        assert_eq!(at, [1, 2, 3, 0, 0, 0, 10000]);
+        assert_eq!(pose.ints(), (0..POSE_INTS).map(|i| i as i32 * 10).collect::<Vec<_>>());
+        assert_eq!(parse("rest 1000 1 2 3 0 0 0 10000 0"), Ok(ClientMsg::Rest(1000, [1, 2, 3, 0, 0, 0, 10000], None)));
+        for bad in [
+            format!("rest 1000 1 2 3 0 0 0 10000 {} {}", POSE_INTS - 1, ints[1..].join(" ")),
+            format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {}", ints[1..].join(" ")),
+            format!("rest 1000 1 2 3 0 0 0 10000 {POSE_INTS} {} 7", ints.join(" ")),
+            "rest 1000 1 2 3 0 0 0 10000 1 5".into(),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
     /// `rest <id> <x> <y> <z> <qx> <qy> <qz> <qw>`: integers only, exactly
     /// that many. Whether the transform is usable is `bodies::set_rest`'s
     /// to say.
@@ -2881,11 +3069,11 @@ mod tests {
     fn parses_a_rest_line() {
         assert_eq!(
             parse("rest 1000 10 -20 30 0 7071 0 7071"),
-            Ok(ClientMsg::Rest(1000, [10, -20, 30, 0, 7071, 0, 7071]))
+            Ok(ClientMsg::Rest(1000, [10, -20, 30, 0, 7071, 0, 7071], None))
         );
         assert_eq!(
             parse("  rest\t1001 0 0 0 0 0 0 0 "),
-            Ok(ClientMsg::Rest(1001, [0; 7]))
+            Ok(ClientMsg::Rest(1001, [0; 7], None))
         );
         for bad in [
             "rest",
@@ -3172,11 +3360,15 @@ mod tests {
                     at_ms: 5,
                     part: crate::schema::NO_PART,
                     inner: false,
+                    how: 0,
                 }
             )]),
             "death\n1 2 broadsword light slash brain edged 0 255 0\n"
         );
         assert_eq!(death(&[]), "death\n");
+        // (bodies, slice 4: a suffocation says how)
+        let drowned = Death { attacker: 0, weapon: "-".into(), attack: "-".into(), variant: "-".into(), cause: Cause::Suffocated, contact: Contact::Edged, eye: false, at_ms: 5, part: crate::schema::NO_PART, inner: false, how: crate::harms::HOW_DROWNED };
+        assert_eq!(death(&[(2, drowned)]), "death\n2 0 - - - suffocated edged 0 255 0 drowned\n");
     }
 
     #[test]
@@ -3198,8 +3390,15 @@ mod tests {
             format!("fall 1 high 0 {}", pose.join(" ")),
             format!("fall 1 3000 0 {}", pose[1..].join(" ")),
             format!("fall 1 3000 0 {} 0", pose.join(" ")),
+            // (bodies, slice 1) a piece's transform: seven, its quaternion not zero
+            format!("fall 1000 3000 0 {} 0 0 0 0 0 0 0", pose.join(" ")),
+            format!("fall 1000 3000 0 {} 0 0 0 0 0 0", pose.join(" ")),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
+        }
+        match parse(&format!("fall 1000 3000 0 {} 5 6 7 0 0 0 10000", words.join(" "))) {
+            Ok(ClientMsg::Fall(l)) => assert_eq!((l.body, l.at), (1000, Some([5, 6, 7, 0, 0, 0, 10000]))),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -3272,10 +3471,43 @@ mod tests {
                 Entry::Arena((4, 12, 199), 9),
             ]
         );
+        // (bodies, slice 3) a face cell, and washes of a body voxel and a face cell
+        let ClientMsg::Paint(e) =
+            parse("paint 3 f 70000 2 15 -1 3 w b 2 5 -3 7 0 1 -1200 300 4500 w f 70000 3 0 9 0").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            e,
+            vec![
+                Entry::Face((70000, 2, 15, -1), 3),
+                Entry::WashBody(
+                    VoxelKey {
+                        body: 2,
+                        part: 5,
+                        x: -3,
+                        y: 7,
+                        z: 0
+                    },
+                    1,
+                    [-1200, 300, 4500]
+                ),
+                Entry::WashFace((70000, 3, 0, 9), 0),
+            ]
+        );
         assert_eq!(parse("paint 0"), Ok(ClientMsg::Paint(vec![])));
         let most = format!(
             "paint 256 {}",
             "b 4294967295 255 -32768 32767 0 255 ".repeat(256)
+        );
+        assert!(most.len() <= MAX_PAINT_BYTES);
+        let ClientMsg::Paint(e) = parse(&most).unwrap() else {
+            panic!()
+        };
+        assert_eq!(e.len(), 256);
+        let most = format!(
+            "paint 256 {}",
+            "w b 4294967295 255 -32768 32767 0 255 -2147483648 -2147483648 -2147483648 ".repeat(256)
         );
         assert!(most.len() <= MAX_PAINT_BYTES);
         let ClientMsg::Paint(e) = parse(&most).unwrap() else {
@@ -3305,6 +3537,13 @@ mod tests {
             "paint 1 b -1 5 1 1 1 1".into(),
             "paint 1 b 2 256 1 1 1 1".into(),
             "paint 1 b 2 5 1 1 1 -1".into(),
+            "paint 1 f 1 2 3 4".into(),
+            "paint 1 f -1 2 3 4 1".into(),
+            "paint 1 f 1 256 3 4 1".into(),
+            "paint 1 w f 1 2 3 4".into(),
+            "paint 1 w b 2 5 1 1 1 1 0 0".into(),
+            "paint 1 w b 2 5 1 1 1 1 0 0 2147483648".into(),
+            "paint 1 w x 1 2 3 4 1".into(),
             "paint 99999999999999999999".into(),
             format!("paint 257 {}", "a 0 1 1 1 ".repeat(257)),
             format!("paint 1 {}", "a 0 1 1 1 ".repeat(100_000)),
@@ -3316,7 +3555,7 @@ mod tests {
 
     #[test]
     fn paint_frame_layout() {
-        assert_eq!(paint(&[], &[]), [3, 0, 0, 0, 0]);
+        assert_eq!(paint(&[], &[], &[]), [3, 0, 0, 0, 0]);
         let key = VoxelKey {
             body: 1000,
             part: 4,
@@ -3325,11 +3564,12 @@ mod tests {
             z: 1,
         };
         assert_eq!(
-            paint(&[(key, 3)], &[((2, -3, 260), 1)]),
+            paint(&[(key, 3)], &[((2, -3, 260), 1)], &[((300, 2, 5, -2), 2)]),
             [
-                3, 2, 0, 0, 0, // kind, count
+                3, 3, 0, 0, 0, // kind, count
                 0, 0xE8, 0x03, 0, 0, 4, 0xFE, 5, 1, 3, // body
-                1, 2, 0xFD, 0xFF, 0x04, 0x01, 1, // arena
+                1, 2, 0xFD, 0xFF, 0x04, 0x01, 1, // arena (a wall)
+                2, 0x2C, 0x01, 0, 0, 2, 5, 0, 0xFE, 0xFF, 2, // a face (bodies, slice 3)
             ]
         );
     }
@@ -3853,9 +4093,16 @@ mod tests {
     }
 
     /// The tail's word limit is the eleven-word entry's, and the longest
-    /// line (eight posed bodies, the most samples, eight travelling items
+    /// line (eight folded pieces, bodies slice 1, the most samples, eight travelling items
     /// with the longest names and the widest numbers, eight winds, a hand
     /// and an enemy) fits the new limits and parses.
+    #[test]
+    fn a_heat_line_says_lying_out_of_wind_and_rolling() {
+        assert_eq!(parse("heat 1 0 0 0 5").unwrap(), ClientMsg::Heat(1, [0, 0, 0], 5));
+        assert_eq!(parse("heat 2 1 2 3 7").unwrap(), ClientMsg::Heat(2, [1, 2, 3], 7));
+        assert!(parse("heat 1 0 0 0 8").is_err());
+    }
+
     #[test]
     fn the_longest_line_fits_the_new_limits() {
         assert_eq!(
@@ -3864,7 +4111,7 @@ mod tests {
         );
         assert_eq!(MAX_TAIL_WORDS, 113); // (111 before the enemy tail, stage 3E)
         let eight: Vec<String> = (2..10)
-            .map(|b| format!("{b} A {}", words(&pose_ints())))
+            .map(|b| format!("{b} F 0 0 0 0 0 0 10000 {}", words(&pose_ints())))
             .collect();
         let travels: Vec<String> = (2..10)
             .map(|b| {

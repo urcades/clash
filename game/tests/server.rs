@@ -446,7 +446,7 @@ fn paint_is_sent_on_connect() {
     };
     db.write(|tx| {
         tx.paint_body.upsert(key.clone(), 2)?;
-        tx.paint_arena.upsert((0, -600, 5), 3)?;
+        tx.paint_place.upsert((600, 2, 5, 9), 3)?;
         tx.paint_arena.upsert((3, 300, 199), 1)
     })
     .unwrap();
@@ -456,8 +456,8 @@ fn paint_is_sent_on_connect() {
         [
             3, 3, 0, 0, 0, // kind, count
             0, 2, 0, 0, 0, 7, 0xFF, 3, 2, 2, // body 2
-            1, 0, 0xA8, 0xFD, 5, 0, 3, // floor (-600, 5)
             1, 3, 0x2C, 0x01, 199, 0, 1, // +z wall (300, 199)
+            2, 0x58, 0x02, 0, 0, 2, 5, 0, 9, 0, 3, // block 600's top (5, 9) (bodies, slice 3)
         ]
     );
 }
@@ -477,7 +477,7 @@ fn paint_is_stored_quietly_and_malformed_lines_are_refused() {
     initial(&mut b);
     let key = db.read(|r| r.voxels.iter().next().unwrap().unwrap().0);
     a.send(&format!(
-        "paint 2 b {} {} {} {} {} 2 a 0 4 -4 1",
+        "paint 2 b {} {} {} {} {} 2 a 1 4 4 1",
         key.body, key.part, key.x, key.y, key.z
     ));
     assert!(a.quiet());
@@ -506,7 +506,7 @@ fn too_many_paint_messages_are_refused() {
     let mut a = Client::connect(start(db.clone()));
     initial(&mut a);
     for u in 0..25 {
-        a.send(&format!("paint 1 a 0 {u} 0 1"));
+        a.send(&format!("paint 1 a 1 {u} 0 1"));
     }
     let mut refused = 0;
     while !a.quiet() {
@@ -1089,10 +1089,17 @@ fn stance_is_stored_checked_and_reset() {
     assert!(a.quiet());
     let stored = "stance\n2 300 0 -2500 1500 0 -10 1\n";
     assert_eq!(initial(&mut Client::connect(addr)).stance, stored);
+    // (the readout and bodies, slice 2: the player's stance is taken, not
+    // stored: its posture is this connection's, and refuses by it)
+    a.send("stance 1 300 0 -2500 1500 0 -10 5");
+    assert!(a.quiet());
+    a.send("windup 1 1");
+    let t = a.text();
+    assert!(t.starts_with("error
+") && t.contains("body 1: down throws nothing"), "{t}");
     for (why, line) in [
-        ("the player", "stance 1 300 0 -2500 1500 0 -10 1"),
         ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
-        ("posture 5", "stance 2 300 0 -2500 1500 0 -10 5"),
+        ("posture 9", "stance 2 300 0 -2500 1500 0 -10 9"),
         ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
     ] {
         a.send(line);
@@ -1142,7 +1149,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 371);
+    assert_eq!(s.tuning.len() - 1, 409);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1517,7 +1524,10 @@ fn strike_round_trip() {
         changes |= is_changes_for(f, 2);
         struck.is_some() && changes && caps.is_some()
     });
+    let struck = struck.unwrap();
     let fields: Vec<i64> = struck
+        .split(" w ")
+        .next()
         .unwrap()
         .split(' ')
         .map(|w| w.parse().unwrap())
@@ -1977,7 +1987,9 @@ fn a_severing_strike_sends_the_piece() {
         .map(|l| l.split(' ').next().unwrap())
         .collect();
     assert_eq!(owners, ["2", "1000"], "{wounds}");
-    assert!(struck.unwrap().ends_with(" 1 1000"));
+    // (the parts the blow reached follow, after " w ")
+    let struck = struck.unwrap();
+    assert!(struck.split(" w ").next().unwrap().ends_with(" 1 1000"), "{struck}");
     let line = pieces.unwrap();
     let words: Vec<&str> = line.lines().nth(1).unwrap().split(' ').collect();
     // id, kind Piece, origin the clone, born, no item, not resting
@@ -2648,6 +2660,30 @@ fn a_kill_sends_death() {
     assert_eq!(next_death(&mut a), NECK_DEATH);
 }
 
+/// (Bodies, slice 4) After a kill the page asks for the report: the
+/// clone's death and its harms (the neck, by the broadsword), to this page.
+#[test]
+fn a_kill_then_the_report() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send(&neck_strike(&db));
+    next_death(&mut a);
+    a.send("report");
+    let mut text = String::new();
+    for _ in 0..40 {
+        if let Frame::Text(t) = a.frame()
+            && t.starts_with("report\n")
+        {
+            text = t;
+            break;
+        }
+    }
+    assert!(text.contains("d 2 head - 1 broadsword edged 0 255 0\n"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("h 2 0 ") && l.contains(" 1 broadsword heavy sweep blow 1 ")), "{text}");
+}
+
 #[test]
 fn death_survives_a_reconnect() {
     let db = spawned();
@@ -3033,6 +3069,7 @@ fn a_spawn_brings_a_new_clone_after_a_kill() {
                 at_ms: 0,
                 part: duel::schema::NO_PART,
                 inner: false,
+                how: 0,
             },
         )
     })
@@ -3160,7 +3197,9 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
     // (the bow, ranged slice 1: then the arrows, ten in each bow's quiver)
     assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
-    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 20);
+    // (bodies, slice 5: and a `shed` line, no loose armour pieces here)
+    assert!(floor.contains("\nshed\narrows\n"), "{floor}");
+    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20);
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

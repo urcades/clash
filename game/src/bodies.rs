@@ -12,6 +12,7 @@ use crate::schema::{
     Arena, ArenaWrite, BodyId, BodyRow, Contact, ElementRow, FIRST_PIECE, ItemId, ItemRow, Kind,
     PartIx, PieceRow, Place, Stance, Tissue, VoxelKey, VoxelRow, VoxelState, Weapon, is_loose,
 };
+use crate::pose::Pose;
 use crate::{caps, paint, strike, voxels, wounds};
 
 pub const PLAYER: BodyId = 1;
@@ -517,18 +518,38 @@ pub(crate) fn remove_loose(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result
 /// `pieces` row, a zero quaternion or a position beyond
 /// `pose::MAX_POS_MM`. A rest already stored is not written again.
 pub fn set_rest(db: &Db<Arena>, id: BodyId, at: [i32; 7]) -> Result<(), String> {
+    set_rest_posed(db, id, at, None)
+}
+
+/// (Bodies, slice 1) [`set_rest`] with the folded pose a ragdoll came to
+/// rest in: stored as `frozen`, clamped inside the joints' limits (as
+/// `Pose::clamped`), its position checked as a pose's is. Refused for an
+/// item (items stay rigid) or a pose out of range.
+pub fn set_rest_posed(db: &Db<Arena>, id: BodyId, at: [i32; 7], pose: Option<&Pose>) -> Result<(), String> {
     strike::check_rigid(&at)?;
+    let frozen = match pose {
+        Some(p) => {
+            crate::pose::check(p)?;
+            Some(p.clamped().ints())
+        }
+        None => None,
+    };
     db.write(|tx| {
         let Some(row) = tx.pieces.get(&id)? else {
             return Err(fold3::Error::reject(NotLoose(id)));
         };
-        if row.rested && row.at == at {
+        if frozen.is_some() && row.kind == Kind::Item {
+            return Err(fold3::Error::reject(NotLoose(id)));
+        }
+        let frozen = frozen.clone().unwrap_or_else(|| row.frozen.clone());
+        if row.rested && row.at == at && row.frozen == frozen {
             return Ok(());
         }
         tx.pieces.upsert(
             id,
             PieceRow {
                 at,
+                frozen,
                 rested: true,
                 ..row
             },
@@ -550,24 +571,27 @@ pub const CRUMPLED: u8 = 4;
 /// The most `stance` messages one connection may send in a second.
 pub const STANCES_PER_SECOND: u32 = 5;
 
-/// Store where `body` stands. Only the clone's stance is kept. The
+/// Store where `body` stands. Only the clone's stance is kept; the
+/// player's is checked and not stored (the readout and bodies, slice 2:
+/// its posture is the connection's, `down::Postures`). The
 /// position is checked as a pose's is (each coordinate within
 /// ±`pose::MAX_POS_MM`); the angles, any `i32`, are wrapped into one turn
-/// about 0, as a pose's are; the posture must be `STANDING..=CRUMPLED`.
-/// Refused, with nothing written, otherwise. A stance already stored is
-/// not written again.
+/// about 0, as a pose's are; the posture must be `STANDING..=`
+/// [`crate::down::RISING`]. Refused, with nothing written, otherwise. A
+/// stance already stored is not written again.
 pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), String> {
-    if body != CLONE {
-        return Err(format!(
-            "only the clone's stance is kept, not body {body}'s"
-        ));
+    if body != CLONE && body != PLAYER {
+        return Err(format!("body {body} has no stance"));
     }
-    if stance.posture > CRUMPLED {
-        return Err(format!("posture {} is not 0..={CRUMPLED}", stance.posture));
+    if stance.posture > crate::down::RISING {
+        return Err(format!("posture {} is not 0..={}", stance.posture, crate::down::RISING));
     }
     let mut pose = crate::pose::Pose::rest(stance.pos_mm, stance.yaw_mrad);
     (pose.pitch_mrad, pose.roll_mrad) = (stance.pitch_mrad, stance.roll_mrad);
     crate::pose::check(&pose)?;
+    if body == PLAYER {
+        return Ok(());
+    }
     let pose = pose.clamped();
     let stance = Stance {
         yaw_mrad: pose.yaw_mrad,
@@ -761,6 +785,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
             remove_loose(tx, id)?;
         }
         tx.paint_arena.clear()?;
+        tx.paint_place.clear()?;
         tx.place_changes.clear()?;
         // (hazards, slice 2: the water at its plan levels, the sluice open)
         tx.water.clear()?;
@@ -775,6 +800,9 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.moves.clear()?;
         tx.wraps.clear()?;
         tx.pulls.clear()?;
+        tx.straps.clear()?;
+        // (bodies, slice 4: every life begins again)
+        tx.harms.clear()?;
         seed_holds(tx)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;
@@ -1044,6 +1072,9 @@ fn remove_body(
     if r.down.get(&body)?.is_some() {
         tx.down.remove(&body)?;
     }
+    if r.wakes.get(&body)?.is_some() {
+        tx.wakes.remove(&body)?;
+    }
     // (blood, slice 3: its pain goes with it)
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;
@@ -1079,6 +1110,11 @@ fn remove_body(
     if r.pulls.get(&body)?.is_some() {
         tx.pulls.remove(&body)?;
     }
+    if r.straps.get(&body)?.is_some() {
+        tx.straps.remove(&body)?;
+    }
+    // (bodies, slice 4: its harms: a new body on the id is a new life)
+    crate::harms::clear(tx, body)?;
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;
     paint::remove_all(tx, body)
@@ -1408,11 +1444,14 @@ mod tests {
             posture,
         };
         assert!(stances(&db).is_empty());
+        // (the readout and bodies, slice 2: the player's is checked, not kept)
+        set_stance(&db, PLAYER, at(crate::down::DOWN)).unwrap();
+        assert!(stances(&db).is_empty());
         for (why, body, s) in [
-            ("the player", PLAYER, at(STANDING)),
             ("an unknown body", 7, at(STANDING)),
             ("a piece id", 1000, at(STANDING)),
-            ("posture 5", CLONE, at(5)),
+            ("posture 9", CLONE, at(9)),
+            ("the player's posture 9", PLAYER, at(9)),
             (
                 "too far",
                 CLONE,
@@ -1425,6 +1464,8 @@ mod tests {
             assert!(set_stance(&db, body, s).is_err(), "{why}");
             assert!(stances(&db).is_empty(), "{why}");
         }
+        set_stance(&db, CLONE, at(crate::down::RISING)).unwrap();
+        assert_eq!(stances(&db), vec![(CLONE, at(crate::down::RISING))]);
         set_stance(&db, CLONE, at(KNEELING)).unwrap();
         assert_eq!(stances(&db), vec![(CLONE, at(KNEELING))]);
         // the same again writes nothing
@@ -2095,6 +2136,35 @@ mod tests {
         set_rest(&db, item, here).unwrap();
         let row = db.read(|r| r.pieces.get(&item)).unwrap().unwrap();
         assert!(row.rested && row.at == here);
+    }
+
+    /// (Bodies, slice 1) A ragdoll's rest stores its folded pose as the
+    /// piece's frozen ints, clamped inside the joints' limits; a pose out of
+    /// range, or one for an item, is refused with nothing written; a rest
+    /// without a pose keeps the frozen pose it had.
+    #[test]
+    fn a_rest_keeps_the_folded_pose() {
+        let db = memory();
+        ensure_spawned(&db).unwrap();
+        let id = moving_piece(&db, Kind::Piece);
+        let here = [10, 20, 30, 0, 0, 0, 10000];
+        let mut folded = Pose::rest([100, 200, 300], 500);
+        folded.angles_cdeg[0] = 3000;
+        folded.angles_cdeg[3] = 99_999; // past its limit: clamped
+        set_rest_posed(&db, id, here, Some(&folded)).unwrap();
+        let row = db.read(|r| r.pieces.get(&id)).unwrap().unwrap();
+        assert_eq!(row.frozen, folded.clamped().ints());
+        assert!(row.frozen[7 + 3] < 99_999);
+        assert!(row.rested && row.at == here);
+        set_rest(&db, id, here).unwrap();
+        assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap().unwrap().frozen, folded.clamped().ints());
+
+        let before = db.read(|r| r.pieces.get(&id)).unwrap();
+        let far = Pose { pos_mm: [200_000, 0, 0], ..folded };
+        assert!(set_rest_posed(&db, id, here, Some(&far)).is_err());
+        assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap(), before);
+        let item = moving_piece(&db, Kind::Item);
+        assert!(set_rest_posed(&db, item, here, Some(&folded)).is_err());
     }
 
     #[derive(Debug)]

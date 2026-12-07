@@ -1889,6 +1889,10 @@ pub struct Target {
 pub enum Placement {
     Posed(Pose),
     Rigid([i32; 7]),
+    /// (Bodies, slice 1) a ragdoll piece moving: its root bone's transform
+    /// and its folded pose now (the angles below its root), in place of
+    /// the frozen pose the server keeps.
+    Folded([i32; 7], Pose),
 }
 
 /// The most bodies one strike may name.
@@ -1902,7 +1906,12 @@ pub const MAX_SPAN_MS: i32 = 2000;
 /// bodies took (and, through a weapon, the weapon); `pieces` the bodies it
 /// cut loose, in id order; `clash` the struck weapon the blade met, if it
 /// met one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// (Bodies, slice 1) `reached`: the parts the blow met, first touched
+/// first, each once: those whose voxels it removed or crushed, or, when it
+/// did neither, those it bruised. Left out of `Debug`, which pinned replies
+/// are fingerprinted by (`replies-before-3d3.json`).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Struck {
     pub id: u64,
     pub removed: u32,
@@ -1912,6 +1921,39 @@ pub struct Struck {
     pub absorbed: i32,
     pub pieces: Vec<BodyId>,
     pub clash: Option<Clash>,
+    pub reached: Vec<(BodyId, PartIx)>,
+}
+
+impl std::fmt::Debug for Struck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Struck")
+            .field("id", &self.id)
+            .field("removed", &self.removed)
+            .field("crushed", &self.crushed)
+            .field("stopped_pm", &self.stopped_pm)
+            .field("momentum", &self.momentum)
+            .field("absorbed", &self.absorbed)
+            .field("pieces", &self.pieces)
+            .field("clash", &self.clash)
+            .finish()
+    }
+}
+
+/// (Bodies, slice 1) The parts a blow's `effects` reached (see
+/// [`Struck`]'s `reached`).
+pub fn reached(effects: &[(VoxelKey, Effect)]) -> Vec<(BodyId, PartIx)> {
+    let take = |hard: bool| {
+        let mut out: Vec<(BodyId, PartIx)> = Vec::new();
+        for (k, e) in effects {
+            let hit = if hard { matches!(e, Effect::Removed | Effect::Crushed | Effect::Dented(_)) } else { matches!(e, Effect::Bruised(_)) };
+            if hit && !out.contains(&(k.body, k.part)) {
+                out.push((k.body, k.part));
+            }
+        }
+        out
+    };
+    let hard = take(true);
+    if hard.is_empty() { take(false) } else { hard }
 }
 
 /// The farthest a blade end may be from the world origin, in mm.
@@ -2198,6 +2240,20 @@ pub fn apply_landing(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
+    apply_landing_at(db, body, Placement::Posed(pose), path, span_ms, ground, now_ms)
+}
+
+/// (Bodies, slice 1) [`apply_landing`] for a body placed by `at`: a whole
+/// body posed, or a piece by its transform and folded pose.
+pub fn apply_landing_at(
+    db: &Db<Arena>,
+    body: BodyId,
+    at: Placement,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -2208,7 +2264,7 @@ pub fn apply_landing(
         charge_pm: 0,
         span_ms: span_ms.clamp(1, MAX_SPAN_MS),
         path,
-        targets: vec![Target { body, at: Placement::Posed(pose) }],
+        targets: vec![Target { body, at }],
         weapons: Vec::new(),
         hand: None,
     };
@@ -2256,7 +2312,8 @@ fn apply_as(
         if !r.bodies.contains(&req.attacker)? {
             return refuse(format!("there is no body {}", req.attacker));
         }
-        if r.pieces.get(&req.attacker)?.is_some() {
+        // (bodies, slice 1: a piece lands, the place's blow on it)
+        if fall.is_none() && r.pieces.get(&req.attacker)?.is_some() {
             return refuse(format!("body {} is loose and cannot strike", req.attacker));
         }
         // a swing a clash stopped does not land (an arrow in flight flies
@@ -2325,7 +2382,7 @@ fn apply_as(
                 (Placement::Posed(_), Some(_)) => {
                     return refuse(format!("body {} is a piece: send its transform", t.body));
                 }
-                (Placement::Rigid(_), None) => {
+                (Placement::Rigid(_) | Placement::Folded(..), None) => {
                     let what = if r.bodies.contains(&t.body)? {
                         "is not a piece"
                     } else {
@@ -2333,8 +2390,13 @@ fn apply_as(
                     };
                     return refuse(format!("body {} {what}", t.body));
                 }
-                (Placement::Rigid(at), Some(row)) => {
-                    let Some(frozen) = Pose::from_ints(&row.frozen) else {
+                (Placement::Rigid(_) | Placement::Folded(..), Some(row)) => {
+                    let (at, frozen) = match &t.at {
+                        Placement::Folded(at, folded) => (at, Some(*folded)),
+                        Placement::Rigid(at) => (at, Pose::from_ints(&row.frozen)),
+                        Placement::Posed(_) => unreachable!(),
+                    };
+                    let Some(frozen) = frozen else {
                         return refuse(format!("piece {} has no usable pose", t.body));
                     };
                     let frozen = frozen.clamped();
@@ -2346,7 +2408,7 @@ fn apply_as(
                         pose::place_with(&r, t.body, &bones)?,
                         bones,
                         Origin {
-                            frozen: row.frozen.clone(),
+                            frozen: if matches!(t.at, Placement::Folded(..)) { frozen.ints() } else { row.frozen.clone() },
                             at: *at,
                             anchor: Anchor::Largest,
                         },
@@ -2575,6 +2637,11 @@ fn apply_as(
                 req.hand.map_or_else(|| vec![bodies::LEFT, bodies::RIGHT], |h| vec![h])
             };
             knobs.force_pm = scaled(knobs.force_pm, crate::lodged::arm_pm(&r, req.attacker, &hands)?);
+            // (the readout and bodies, slice 2: a blow swung from the
+            // ground has no legs or waist behind it)
+            if req.variant == crate::down::GROUND {
+                knobs.force_pm = scaled(knobs.force_pm, crate::tuning::value_in(&r, "ground.blow_pm")? / 1000);
+            }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
@@ -3462,6 +3529,8 @@ fn apply_as(
         // spills them; both lungs gone or the cord cut in the neck stops
         // the breath (not for a body this blow killed)
         let ok4 = crate::organs::Knobs::from(&values);
+        // (bodies, slice 4) the bodies this blow knocked out, for their harms
+        let mut knocked: HashSet<BodyId> = HashSet::new();
         for body in &struck_bodies {
             if tx.deaths.get(body)?.is_some() {
                 continue;
@@ -3495,6 +3564,32 @@ fn apply_as(
             if cord || lungs_gone.contains(body) {
                 crate::organs::start(tx, *body, now_ms)?;
             }
+            // (bodies, slice 1) a blunt blow on the head knocks it out: the
+            // skull bone it crushed, and the brain at `down.ko_brain` each,
+            // past `down.ko`; out the longer the further past
+            let (mut skull, mut brain) = (0i64, 0i64);
+            for ((k, e), c) in outcome.effects.iter().zip(&outcome.contacts) {
+                if k.body != *body || k.part != crate::anatomy::HEAD || *c != Contact::Blunt || !matches!(e, Effect::Crushed | Effect::Dented(_)) {
+                    continue;
+                }
+                match rows[k].tissue {
+                    Tissue::Bone => skull += 1,
+                    Tissue::Brain => brain += 1,
+                    _ => {}
+                }
+            }
+            if skull + brain > 0 {
+                let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
+                let line = (v("down.ko") / 1000).max(1);
+                let blow = skull + brain * v("down.ko_brain") / 1000;
+                if blow >= line {
+                    let past = ((blow - line) * 1000 / line).min(1000);
+                    let (least, most) = (v("down.ko_ms") / 1000, v("down.ko_most_ms") / 1000);
+                    let ms = least + (most - least).max(0) * past / 1000;
+                    crate::blood::knock_out(tx, *body, now_ms + ms as u64, now_ms)?;
+                    knocked.insert(*body);
+                }
+            }
         }
         ledger.write(tx)?;
         // (the bow, slice 3) each torn wound, as this strike left it
@@ -3511,6 +3606,21 @@ fn apply_as(
             {
                 tx.wounds.upsert((*body, seq), w)?;
             }
+        }
+        // (bodies, slice 4) what this blow did to each fighter it struck,
+        // a harm per part it reached
+        let harm = Harmed {
+            req,
+            outcome: &outcome,
+            rows: &rows,
+            pieces: &pieces,
+            breaks_before: &breaks_before,
+            knocked: &knocked,
+            fall: fall.is_some(),
+            now_ms,
+        };
+        for body in &struck_bodies {
+            harm.write(tx, *body)?;
         }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
@@ -3596,12 +3706,143 @@ fn apply_as(
             absorbed: outcome.momentum.saturating_sub(outcome.left).max(0),
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
             clash: clash.map(|(c, _, _, _, _)| c),
+            reached: reached(&outcome.effects),
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     })
+}
+
+/// (Bodies, slice 4) What one strike did, for the harms it writes: one
+/// [`crate::schema::Harm`] per part of a fighter it reached (as
+/// [`reached`] counts them: the parts it removed, crushed or dented, else
+/// those it bruised), and per part whose bone it broke.
+struct Harmed<'a> {
+    req: &'a Request,
+    outcome: &'a Outcome,
+    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    pieces: &'a [(BodyId, Vec<VoxelKey>)],
+    breaks_before: &'a HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>>,
+    knocked: &'a HashSet<BodyId>,
+    fall: bool,
+    now_ms: u64,
+}
+
+impl Harmed<'_> {
+    fn write(&self, tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+        use crate::harms;
+        let mine: Vec<(&VoxelKey, &Effect, &Contact)> = self
+            .outcome
+            .effects
+            .iter()
+            .zip(&self.outcome.contacts)
+            .filter(|((k, _), _)| k.body == body)
+            .map(|((k, e), c)| (k, e, c))
+            .collect();
+        let hard = |e: &Effect| matches!(e, Effect::Removed | Effect::Crushed | Effect::Dented(_));
+        let any_hard = mine.iter().any(|(_, e, _)| hard(e));
+        let counts = |e: &Effect| hard(e) == any_hard;
+        // the parts, first touched first; then those a bone broke in
+        let mut parts: Vec<PartIx> = Vec::new();
+        for (k, e, _) in &mine {
+            if counts(e) && !parts.contains(&k.part) {
+                parts.push(k.part);
+            }
+        }
+        let before = self.breaks_before.get(&body);
+        let mut broke: HashMap<PartIx, u8> = HashMap::new();
+        for part in 0..16 as PartIx {
+            for &segment in breaks::segments(part) {
+                let now = tx.breaks.get(&(body, part, segment))?.map_or(0, |b| b.level);
+                let was = before
+                    .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
+                    .map_or(0, |(_, b)| b.level);
+                if now > was {
+                    let code = (segment << 4) | now;
+                    let e = broke.entry(part).or_insert(0);
+                    if code & 0xf > *e & 0xf {
+                        *e = code;
+                    }
+                    if !parts.contains(&part) {
+                        parts.push(part);
+                    }
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        // the parts it freed: those a piece made from this body took at
+        // least a third of
+        let mut severed = 0u16;
+        for (id, keys) in self.pieces {
+            if tx.pieces.get(id)?.is_none_or(|p| p.origin != body) {
+                continue;
+            }
+            for part in 0..16 as PartIx {
+                let n = keys.iter().filter(|k| k.part == part).count() as u64;
+                if n == 0 {
+                    continue;
+                }
+                let mut spawn = 0u64;
+                for row in tx.read().baseline.range((body, part, Tissue::Skin)..=(body, part, Tissue::LAST)) {
+                    spawn += u64::from(row?.1);
+                }
+                if 3 * n >= spawn {
+                    severed |= 1 << part;
+                }
+            }
+        }
+        let point = self.req.variant == "point";
+        let cause = if !self.fall {
+            harms::BLOW
+        } else if point {
+            harms::SPIKES
+        } else {
+            harms::FALL
+        };
+        let (by, weapon) = if self.fall { (0, "-") } else { (self.req.attacker, self.req.weapon.as_str()) };
+        for (i, part) in parts.iter().enumerate() {
+            let mut h = harms::new(self.now_ms, by, weapon, cause);
+            if !self.fall {
+                h.attack = self.req.attack.clone();
+                h.variant = self.req.variant.clone();
+            }
+            h.part = *part;
+            let (mut edged, mut blunt, mut piercing) = (0, 0, 0);
+            for (k, e, c) in &mine {
+                if k.part != *part || !counts(e) {
+                    continue;
+                }
+                h.reached |= harms::bit(self.rows[*k].tissue);
+                match c {
+                    Contact::Edged => edged += 1,
+                    Contact::Blunt => blunt += 1,
+                    Contact::Piercing => piercing += 1,
+                }
+            }
+            h.what = if edged + blunt + piercing == 0 {
+                harms::CRUSH
+            } else if piercing >= edged && piercing >= blunt {
+                harms::PIERCE
+            } else if edged >= blunt {
+                harms::CUT
+            } else {
+                harms::CRUSH
+            };
+            h.broke = broke.get(part).copied().unwrap_or(0);
+            if i == 0 {
+                h.severed = severed;
+            }
+            if self.knocked.contains(&body) && (*part == HEAD || (i == 0 && !parts.contains(&HEAD))) {
+                h.stopped |= 1 << caps::CONSCIOUS;
+            }
+            harms::push(tx, body, h)?;
+        }
+        Ok(())
+    }
 }
 
 /// A live contact's starting momentum, whole units ([`apply_live`]):
@@ -4923,6 +5164,7 @@ impl Blow<'_> {
                     at_ms: self.now_ms,
                     part: crate::schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )?;
         }
@@ -5919,6 +6161,10 @@ fn check(req: &Request, landing: bool) -> Result<(), String> {
         match &t.at {
             Placement::Posed(pose) => pose::check(pose)?,
             Placement::Rigid(at) => check_rigid(at)?,
+            Placement::Folded(at, pose) => {
+                check_rigid(at)?;
+                pose::check(pose)?;
+            }
         }
     }
     if req
@@ -10495,7 +10741,7 @@ mod apply_tests {
     fn pose_of(r: &mut Request) -> &mut Pose {
         match &mut r.targets[0].at {
             Placement::Posed(p) => p,
-            Placement::Rigid(_) => panic!("not posed"),
+            Placement::Rigid(_) | Placement::Folded(..) => panic!("not posed"),
         }
     }
 
@@ -10521,6 +10767,7 @@ mod apply_tests {
                     at_ms: at_ms - 5000,
                     part: crate::schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })
@@ -10984,6 +11231,55 @@ mod apply_tests {
             .collect();
         let s = apply(&db, &rigid(away, shifted), T0, 1000).unwrap();
         assert_eq!(gone(&db), cut, "{s:?}");
+    }
+
+    /// (Bodies, slice 1) A ragdoll piece moving is struck by the folded
+    /// pose it sends, not the one the server keeps: sent as kept, it is cut
+    /// where `Rigid` cuts it; sent moved, the same sweep misses it.
+    #[test]
+    fn a_folded_piece_is_struck_by_the_pose_it_sends() {
+        let (_, path) = row_sweep(&arena(), &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+        let folded = |pose: Pose| Request {
+            targets: vec![Target { body: PIECE, at: Placement::Folded(STILL, pose) }],
+            ..heavy(path.clone())
+        };
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let s = apply(&db, &folded(clone_pose()), T0, 1000).unwrap();
+        let db2 = arena();
+        forearm_piece(&db2, clone_pose().ints(), STILL);
+        let r = apply(&db2, &Request { targets: vec![Target { body: PIECE, at: Placement::Rigid(STILL) }], ..heavy(path.clone()) }, T0, 1000).unwrap();
+        assert!(s.removed > 0 && s.removed == r.removed, "{s:?} {r:?}");
+        // (and the reply names the part it reached)
+        assert_eq!(s.reached, vec![(PIECE, LOWER_LEFT_ARM)]);
+
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let mut moved = clone_pose();
+        moved.pos_mm[0] += 3000;
+        let s = apply(&db, &folded(moved), T0, 1000).unwrap();
+        assert_eq!((s.removed, s.crushed), (0, 0));
+    }
+
+    /// (Bodies, slice 1) A piece lands: the place's blow on it is struck
+    /// by the same rule as a body's, placed by its transform and pose, the
+    /// piece the attacker and the target. An item does not land.
+    #[test]
+    fn a_piece_lands_and_is_struck_by_the_place() {
+        let db = arena();
+        forearm_piece(&db, clone_pose().ints(), STILL);
+        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL) };
+        let j = db.read(|r| crate::fall::judge(r, &l)).unwrap().unwrap();
+        assert!(!j.feet && j.units > 0, "{j:?}");
+        let s = crate::fall::land(&db, &l, T0).unwrap().expect("it lands");
+        assert!(s.crushed + s.removed > 0 || !strikes(&db).is_empty(), "{s:?}");
+        assert_eq!(strikes(&db)[0].targets, vec![PIECE]);
+        // a whole body's landing line naming a piece, or a piece's naming
+        // a whole body, is refused
+        let wrong = crate::fall::Landing { at: None, ..l.clone() };
+        assert!(db.read(|r| crate::fall::judge(r, &wrong)).unwrap().is_err());
+        let wrong = crate::fall::Landing { body: CLONE, ..l };
+        assert!(db.read(|r| crate::fall::judge(r, &wrong)).unwrap().is_err());
     }
 
     /// A piece's kind of target must match: a piece named by a pose, or a
@@ -13284,6 +13580,136 @@ mod apply_tests {
 
     /// The crushing club's blow across `part`'s row nearest body height
     /// `y_mm`.
+    /// (Bodies, slice 1) A heavy punch to the head crushes skull bone past
+    /// `down.ko`: the clone is knocked out (down, not conscious, a `wakes`
+    /// row a few seconds on) and wakes at it, its blood fine. A light one
+    /// only bruises the skin: nothing. An edge through the skull is a cut,
+    /// not a knock-out.
+    #[test]
+    fn a_heavy_blow_to_the_head_knocks_out_and_it_wakes() {
+        use crate::anatomy::HEAD;
+        let punch = |attack: &str, weapon: &str| {
+            let db = arena();
+            holding(&db, weapon);
+            let (_, path) = row_sweep(&db, &clone_pose(), HEAD, 1700);
+            let req = Request { weapon: weapon.into(), attack: attack.into(), ..heavy(path) };
+            apply(&db, &req, T0, 1000).unwrap();
+            db
+        };
+        let db = punch("heavy", "gloves");
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        assert_eq!(clone_caps(&db).1 & (1 << caps::CONSCIOUS), 0);
+        let until = db.read(|r| r.wakes.get(&CLONE)).unwrap().expect("a wake time");
+        assert!((T0 + 3000..=T0 + 12_000).contains(&until), "{until}");
+        crate::blood::pulse(&db, &[CLONE], until - 1).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_some(), "still out");
+        crate::blood::pulse(&db, &[CLONE], until).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none(), "awake");
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+        assert_ne!(clone_caps(&db).1 & (1 << caps::CONSCIOUS), 0);
+
+        let db = punch("light", "gloves");
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
+        let db = punch("light", "broadsword");
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+    }
+
+    /// (Bodies, slice 4) A blow writes a harm per part it reached: a heavy
+    /// punch to the head is a crush of the head by the gloves, reaching the
+    /// skull, that stopped the clone's waking; a sword through the forearm
+    /// is a cut that freed the hand. The report names both, the clone's
+    /// harms after the player's (none).
+    #[test]
+    fn a_blow_writes_its_harms_and_the_report_tells_them() {
+        use crate::anatomy::{HEAD, LEFT_HAND};
+        let harms = |db: &Db<Arena>| -> Vec<schema::Harm> {
+            db.read(|r| r.harms.range((CLONE, 0)..=(CLONE, u32::MAX)).map(|x| x.map(|(_, h)| h)).collect::<fold3::Result<_>>()).unwrap()
+        };
+        let db = arena();
+        holding(&db, "gloves");
+        let (_, path) = row_sweep(&db, &clone_pose(), HEAD, 1700);
+        apply(&db, &Request { weapon: "gloves".into(), attack: "heavy".into(), ..heavy(path) }, T0, 1000).unwrap();
+        let h = harms(&db);
+        let head = h.iter().find(|h| h.part == HEAD).expect("a harm to the head");
+        assert_eq!((head.by, head.weapon.as_str(), head.cause, head.what), (PLAYER, "gloves", crate::harms::BLOW, crate::harms::CRUSH));
+        assert_ne!(head.reached & crate::harms::bit(Tissue::Bone), 0, "{head:?}");
+        assert_eq!(head.stopped, 1 << caps::CONSCIOUS);
+        assert_eq!(head.had & (1 << caps::CONSCIOUS), 1 << caps::CONSCIOUS);
+        let text = db.read(|r| crate::harms::report(r, T0 + 10)).unwrap();
+        assert!(text.lines().any(|l| l.starts_with("h 2 0 10 1 gloves heavy ") && l.contains(" blow 0 2 ")), "{text}");
+
+        let db = arena();
+        let (_, req) = forearm(&db);
+        apply(&db, &req, T0, 1000).unwrap();
+        let h = harms(&db);
+        let arm = h.iter().find(|h| h.severed != 0).expect("a cut that freed something");
+        assert_eq!(arm.what, crate::harms::CUT, "{arm:?}");
+        assert_ne!(arm.severed & (1 << LEFT_HAND), 0, "{arm:?}");
+        // its grasp stopped by it, read from what the clone has now
+        let text = db.read(|r| crate::harms::report(r, T0)).unwrap();
+        assert!(text.lines().any(|l| l.starts_with("h 2 ") && l.ends_with(&format!(" {}", 1 << caps::GRASP_LEFT))), "{text}");
+    }
+
+    /// (Bodies, slice 4) A faint from want of breath and one from blood are
+    /// harms that stopped its waking; drowned, the death says how.
+    #[test]
+    fn faints_are_harms_and_a_drowning_says_how() {
+        let causes = |db: &Db<Arena>| -> Vec<(u8, u16)> {
+            db.read(|r| r.harms.range((CLONE, 0)..=(CLONE, u32::MAX)).map(|x| x.map(|(_, h)| (h.cause, h.stopped))).collect::<fold3::Result<_>>()).unwrap()
+        };
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        db.write(|tx| crate::water::drown(tx, CLONE, 0)).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.dead_ms).unwrap();
+        let conscious = 1 << caps::CONSCIOUS;
+        assert_eq!(causes(&db), vec![(crate::harms::WATER, 0), (crate::harms::BREATH, conscious)]);
+        let d = db.read(|r| r.deaths.get(&CLONE)).unwrap().unwrap();
+        assert_eq!((d.cause, d.how), (schema::Cause::Suffocated, crate::harms::HOW_DROWNED));
+        // (no harm after its death)
+        db.write(|tx| crate::harms::push(tx, CLONE, crate::harms::new(1, PLAYER, "mace", crate::harms::BLOW)).map(|_| ())).unwrap();
+        assert_eq!(causes(&db).len(), 2);
+        // a breath stopped with no water nor smoke and no cord cut: the lungs
+        let db = arena();
+        crate::organs::suffocate_now(&db, CLONE, 0).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.dead_ms).unwrap();
+        assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap().unwrap().how, crate::harms::HOW_LUNGS);
+
+        let db = arena();
+        crate::blood::set_left(&db, CLONE, 100, 0).unwrap();
+        assert_eq!(causes(&db), vec![(crate::harms::BLOOD, conscious)]);
+    }
+
+    /// (Bodies, slice 1) A breath faint wakes `down.wake_ms` after its
+    /// breath is back; a blood faint does not.
+    #[test]
+    fn a_breath_faint_wakes_once_it_breathes_and_a_blood_faint_does_not() {
+        let db = arena();
+        let k = db.read(crate::organs::Knobs::read).unwrap();
+        let wake = db.read(|r| crate::tuning::value_in(r, "down.wake_ms")).unwrap() as u64 / 1000;
+        crate::organs::suffocate_now(&db, CLONE, 0).unwrap();
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms).unwrap();
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        crate::blood::pulse(&db, &[CLONE], k.faint_ms + 200).unwrap();
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none(), "not breathing: no wake");
+        db.write(|tx| tx.breaths.remove(&CLONE).map(|_| ())).unwrap();
+        let back = k.faint_ms + 500;
+        crate::blood::pulse(&db, &[CLONE], back).unwrap();
+        assert_eq!(db.read(|r| r.wakes.get(&CLONE)).unwrap(), Some(back + wake));
+        crate::blood::pulse(&db, &[CLONE], back + wake).unwrap();
+        assert!(db.read(|r| r.down.get(&CLONE)).unwrap().is_none());
+
+        let db = arena();
+        crate::blood::set_left(&db, CLONE, 100, 0).unwrap();
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        for t in [1000, 60_000] {
+            crate::blood::pulse(&db, &[CLONE], t).unwrap();
+        }
+        assert_eq!(db.read(|r| r.down.get(&CLONE)).unwrap(), Some(crate::blood::FAINT));
+        assert!(db.read(|r| r.wakes.get(&CLONE)).unwrap().is_none());
+    }
+
     fn club_blow(db: &Db<Arena>, part: PartIx, y_mm: i32, at_ms: u64) -> Struck {
         let (_, path) = row_sweep(db, &clone_pose(), part, y_mm);
         let req = Request {
@@ -13997,7 +14423,7 @@ mod apply_tests {
         let req = req(&db);
         let pose = match &req.targets[0].at {
             Placement::Posed(p) => *p,
-            Placement::Rigid(_) => unreachable!(),
+            Placement::Rigid(_) | Placement::Folded(..) => unreachable!(),
         };
         let world = db
             .read(|r| pose::place(r, CLONE, &pose))
@@ -17773,6 +18199,7 @@ mod apply_tests {
         wounds: Vec<((BodyId, u32), schema::Wound)>,
         paint_body: Vec<(VoxelKey, u8)>,
         paint_arena: Vec<((u8, i16, i16), u8)>,
+        paint_place: Vec<((u32, u8, i16, i16), u8)>,
         holds: Vec<((BodyId, u8), schema::ItemId)>,
         items: Vec<(schema::ItemId, schema::ItemRow)>,
         stance: Vec<(BodyId, schema::Stance)>,
@@ -17789,6 +18216,7 @@ mod apply_tests {
                 wounds: r.wounds.iter().collect::<fold3::Result<_>>()?,
                 paint_body: r.paint_body.iter().collect::<fold3::Result<_>>()?,
                 paint_arena: r.paint_arena.iter().collect::<fold3::Result<_>>()?,
+                paint_place: r.paint_place.iter().collect::<fold3::Result<_>>()?,
                 holds: r.holds.iter().collect::<fold3::Result<_>>()?,
                 items: r.items.iter().collect::<fold3::Result<_>>()?,
                 stance: r.stance.iter().collect::<fold3::Result<_>>()?,
@@ -17827,7 +18255,8 @@ mod apply_tests {
             .flat_map(|&b| voxels_of(&db, b).into_keys().take(40))
             .map(|k| crate::paint::Entry::Body(k, 2))
             .collect();
-        entries.extend((0..30).map(|u| crate::paint::Entry::Arena((0, u, -u), 3)));
+        entries.extend((0..30).map(|u| crate::paint::Entry::Arena((1, u, u), 3)));
+        entries.extend((0..30).map(|u| crate::paint::Entry::Face((0, 2, u % 5, u / 5), 2)));
         crate::paint::apply(&db, &entries, T0).unwrap();
         let stance = schema::Stance {
             pos_mm: [200, 0, -3000],
@@ -17839,6 +18268,7 @@ mod apply_tests {
         bodies::set_stance(&db, CLONE, stance).unwrap();
         let before = kept(&db);
         assert!(!before.wounds.is_empty() && before.paint_body.len() == 80);
+        assert_eq!((before.paint_arena.len(), before.paint_place.len()), (30, 30));
         assert_eq!(before.holds.len(), 1);
         db.close().unwrap();
 
@@ -18871,6 +19301,7 @@ mod apply_tests {
             at_ms: T0,
             part: crate::schema::NO_PART,
             inner: false,
+            how: 0,
         }
     }
 
@@ -21413,7 +21844,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let (_, holding, _, m) =
@@ -23468,7 +23899,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             Ok(first_weapon_met(tx, req, &posed, &w)?.map(|(_, h, s, m)| (h, s, m)))
@@ -24128,7 +24559,7 @@ mod apply_tests {
                             .iter()
                             .filter_map(|t| match &t.at {
                                 Placement::Posed(p) => Some((t.body, p.clamped())),
-                                Placement::Rigid(_) => None,
+                                Placement::Rigid(_) | Placement::Folded(..) => None,
                             })
                             .collect();
                         let pk = parry::Knobs::read(&r)?;
@@ -24233,7 +24664,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 let ck = clash::Knobs::read(&r)?;
@@ -24390,7 +24821,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 // a blow on an opened body starts with more, and a tired
@@ -24570,7 +25001,7 @@ mod apply_tests {
                     .iter()
                     .filter_map(|t| match &t.at {
                         Placement::Posed(p) => Some((t.body, p.clamped())),
-                        Placement::Rigid(_) => None,
+                        Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
                 Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
@@ -25377,7 +25808,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let knobs = knobs_in(&r)?;
@@ -25844,7 +26275,7 @@ mod apply_tests {
                 .iter()
                 .filter_map(|t| match &t.at {
                     Placement::Posed(p) => Some((t.body, p.clamped())),
-                    Placement::Rigid(_) => None,
+                    Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
             let struck = struck_of(req);
@@ -27063,6 +27494,25 @@ mod apply_tests {
     }
 
     /// Every key of `player-strike-lines.json`, in order.
+    /// The readout and bodies, slice 2: the ground blow (`down::GROUND`)
+    /// starts with `ground.blow_pm` of the force the same path's light
+    /// blow would (no legs or waist behind it).
+    #[test]
+    fn a_ground_blow_starts_with_its_share_of_the_force() {
+        let key = "sword-light|0";
+        let reply = |variant: &str| {
+            let db = arena();
+            arm_for_player_line(&db, key);
+            let mut req = player_line(key);
+            req.variant = variant.into();
+            apply(&db, &req, T0, 1000).unwrap()
+        };
+        let light = reply("slash");
+        let ground = reply(crate::down::GROUND);
+        assert!(light.momentum > 0, "{light:?}");
+        assert!(ground.momentum < light.momentum, "{ground:?} {light:?}");
+    }
+
     fn player_keys() -> Vec<String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("client/test/fixtures/player-strike-lines.json");

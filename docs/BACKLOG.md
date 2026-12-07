@@ -57,7 +57,7 @@ and its hazards and living place (project 10, both parts; see the table).
 | 8 | Creatures | stats; blood for undead | not designed |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
-| 11 | Readout and bodies on the ground | nothing | not designed |
+| 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices, building on `bodies` in one go |
 | 12 | Fix-ups | nothing | list below |
 | 13 | The weapon lab | items as matter (6a) | not designed; split out of project 6 on 2026-12-03, a tool rather than gameplay, so it waits while gameplay is honed |
 

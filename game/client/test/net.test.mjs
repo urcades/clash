@@ -122,6 +122,18 @@ test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }]]));
 });
 
+// (bodies, slice 1) the parts a blow reached, body and part pairs
+test("struck_with_the_parts_it_reached_decodes", () => {
+  const s = Net.decode("struck\n7 120 14 430 172 160 1 1000 w 2 2 0 1000 7");
+  assert.deepEqual(s.pieces, [1000]);
+  assert.deepEqual(s.reached, [{ body: 2, part: 0 }, { body: 1000, part: 7 }]);
+  assert.deepEqual(Net.decode("lived\n7 120 14 430 172 160 0 w 1 1 3").reached, [{ body: 1, part: 3 }]);
+  assert.equal(Net.decode("struck\n7 120 14 430 172 160 0").reached, undefined);
+  for (const bad of ["struck\n7 120 14 430 172 160 0 w 2 1 3", "struck\n7 120 14 430 172 160 0 w x", "struck\n7 120 14 430 172 160 0 w"]) {
+    assert.equal(Net.decode(bad), null, bad);
+  }
+});
+
 test("struck_with_pieces_decodes", () => {
   const two = Net.decode("struck\n7 120 14 430 172 160 2 1000 1001");
   assert.equal(two.type, "struck");
@@ -232,14 +244,17 @@ test("decodes_wounds", () => {
 
 test("decodes_paint_and_ignores_unknown_binary_kinds", () => {
   // kind 3, count 2; a body entry (tag 0: body 2 u32, part 5, x -1, y 7, z 2, s 3); an arena entry
-  // (tag 1: surface 0, u -300 i16, v 12 i16, s 1)
-  const bytes = [3, 2, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0xff, 7, 2, 3, 1, 0, 0xd4, 0xfe, 12, 0, 1];
+  // (tag 1: surface 0, u -300 i16, v 12 i16, s 1); (bodies, slice 3) a face entry (tag 2: block
+  // 300 u32, face 2, u 5 i16, v -2 i16, s 2)
+  const bytes = [3, 3, 0, 0, 0, 0, 2, 0, 0, 0, 5, 0xff, 7, 2, 3, 1, 0, 0xd4, 0xfe, 12, 0, 1, 2, 0x2c, 1, 0, 0, 2, 5, 0, 0xfe, 0xff, 2];
   const m = Net.decode(buf(bytes));
   assert.equal(m.type, "paint");
   assert.deepEqual(m.entries, [
     { kind: "body", body: 2, part: 5, x: -1, y: 7, z: 2, s: 3 },
     { kind: "arena", surface: 0, u: -300, v: 12, s: 1 },
+    { kind: "face", block: 300, face: 2, u: 5, v: -2, s: 2 },
   ]);
+  assert.equal(Net.decode(buf(bytes.slice(0, bytes.length - 1))), null); // a face entry cut short
   assert.deepEqual(Net.decode(buf([3, 0, 0, 0, 0])).entries, []);
   assert.equal(Net.decode(buf(bytes.slice(0, 12))), null); // truncated
   assert.equal(Net.decode(buf([3, 1, 0, 0, 0, 9, 0, 0])), null); // an unknown tag

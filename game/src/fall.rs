@@ -123,6 +123,9 @@ pub struct Landing {
     pub top_mm: i32,
     pub feet: bool,
     pub pose: Pose,
+    /// (Bodies, slice 1) a piece's transform (its root bone's frame,
+    /// position mm, quaternion × 10000): `pose` is then its folded pose.
+    pub at: Option<[i32; 7]>,
 }
 
 /// The highest top under a body's hull standing at `p` (mm), at or below
@@ -411,6 +414,10 @@ pub struct Judged {
     /// blow's units each (`units` is then the whole, divided over them).
     pub points: Vec<(Vec<Sample>, Weapon)>,
     pub units_each: i32,
+    /// (Bodies, slice 1) a piece's transform, as it landed; and where it
+    /// landed (mm: its voxels' middle, at the top it met)
+    pub at: Option<[i32; 7]>,
+    pub spot: [i32; 3],
 }
 
 /// Judge `l` as `r` holds the arena (see the module's header), the water
@@ -433,31 +440,59 @@ pub fn caught(r: &ArenaRead<'_>, x: i32, z: i32, land: i32, drop: i64, now_ms: u
 
 /// [`judge`] at `now_ms` (the water's levels then).
 pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Result<Judged, String>> {
-    if !r.bodies.contains(&l.body)? || r.pieces.get(&l.body)?.is_some() {
+    let row = r.pieces.get(&l.body)?;
+    if !r.bodies.contains(&l.body)? || row.is_some() != l.at.is_some() || row.as_ref().is_some_and(|p| p.kind == crate::schema::Kind::Item) {
         return Ok(Err(format!("body {} cannot land", l.body)));
     }
     let k = Knobs::read(r)?;
     let b = crate::place::get();
     let pose = l.pose.clamped();
-    let land = landing_y(b, pose.pos_mm);
-    let bound = highest_from(b, pose.pos_mm[0], pose.pos_mm[2], k.reach_mm, k.rise_mm);
+    // (bodies, slice 1) a piece lands where its voxels are: placed by its
+    // transform and folded pose, as a strike places it, its spot their
+    // middle at their lowest
+    let piece = match l.at {
+        Some(at) => {
+            let Some(bones) = pose::piece_bones(&pose, at) else {
+                return Ok(Err(format!("piece {}: the quaternion is zero", l.body)));
+            };
+            let placed = pose::place_with(r, l.body, &bones)?;
+            if placed.is_empty() {
+                return Ok(Err(format!("body {} has nothing to land on", l.body)));
+            }
+            let n = placed.len() as f32;
+            let mid = |k: usize| (placed.iter().map(|p| p.world_mm[k]).sum::<f32>() / n).round() as i32;
+            let low = placed.iter().map(|p| p.world_mm[1]).fold(f32::INFINITY, f32::min) - crate::voxels::VOXEL_MM as f32 / 2.0;
+            let spot = [mid(0), low.round() as i32, mid(2)];
+            Some((placed, spot))
+        }
+        None => None,
+    };
+    let foot = piece.as_ref().map_or(pose.pos_mm, |(_, spot)| *spot);
+    let land = landing_y(b, foot);
+    let bound = highest_from(b, foot[0], foot[2], k.reach_mm, k.rise_mm);
     let drop = drop_mm(l.top_mm, bound, land);
     // (hazards, slice 2: deep water catches it)
-    let (_, drop) = caught(r, pose.pos_mm[0], pose.pos_mm[2], land, drop, now_ms)?;
+    let (_, drop) = caught(r, foot[0], foot[2], land, drop, now_ms)?;
     let (_, held) = caps::read(r, l.body)?;
     let has = |c: u8| held & (1 << c) != 0;
-    let feet = l.feet && has(caps::ALIVE) && has(caps::CONSCIOUS) && (has(caps::STAND_LEFT) || has(caps::STAND_RIGHT));
+    let feet = l.at.is_none() && l.feet && has(caps::ALIVE) && has(caps::CONSCIOUS) && (has(caps::STAND_LEFT) || has(caps::STAND_RIGHT));
     let mut give = if feet { k.give_mm * legs_pm(r, l.body)? / 1000 } else { 0 };
     let mass = mass_g(r, l.body)?;
-    let pose = if !feet && upright(&pose) { on_back(&pose) } else { pose };
-    let placed = pose::place(r, l.body, &pose)?;
+    let (pose, placed) = match piece {
+        Some((placed, _)) => (pose, placed),
+        None => {
+            let pose = if !feet && upright(&pose) { on_back(&pose) } else { pose };
+            let placed = pose::place(r, l.body, &pose)?;
+            (pose, placed)
+        }
+    };
     let Some((path, length)) = slab_path(&placed, pose.yaw_mrad) else {
         return Ok(Err(format!("body {} has nothing to land on", l.body)));
     };
     // (hazards, slice 1) onto spikes: the legs give less, and the points
     // take the blow between them
     let sk = SpikeKnobs::read(r)?;
-    let mut under = spikes_under(b, &placed, land, pose.pos_mm[1]);
+    let mut under = spikes_under(b, &placed, land, foot[1]);
     under.truncate(usize::try_from(sk.most.max(1)).unwrap_or(1));
     if !under.is_empty() {
         give = give * sk.give_pm.clamp(0, 1000) / 1000;
@@ -470,7 +505,8 @@ pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Re
     let units_each = if points.is_empty() { 0 } else { (units + points.len() as i32 / 2) / points.len() as i32 };
     let speed = speed_mm_s(drop, give).max(1);
     let span_ms = i32::try_from(i64::from(DEPTH_MM) * 1000 / speed).unwrap_or(1).clamp(1, crate::strike::MAX_SPAN_MS);
-    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each }))
+    let spot = [foot[0], land, foot[2]];
+    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each, at: l.at, spot }))
 }
 
 /// `l` lands: judged ([`judge`]) and, when anything lands, struck
@@ -483,16 +519,20 @@ pub fn land(db: &Db<Arena>, l: &Landing, now_ms: u64) -> Result<Option<Struck>, 
         return Ok(None);
     }
     // (hazards, slice 2: ice over water under it takes the blow too)
-    crate::water::ice_blow(db, j.pose.pos_mm, j.units, now_ms)?;
+    crate::water::ice_blow(db, if j.at.is_some() { j.spot } else { j.pose.pos_mm }, j.units, now_ms)?;
+    let at = match j.at {
+        Some(at) => crate::strike::Placement::Folded(at, j.pose),
+        None => crate::strike::Placement::Posed(j.pose),
+    };
     if j.points.is_empty() {
         let g = Ground { weapon: j.ground, units: j.units };
-        return crate::strike::apply_landing(db, l.body, j.pose, j.path, j.span_ms, &g, now_ms).map(Some);
+        return crate::strike::apply_landing_at(db, l.body, at, j.path, j.span_ms, &g, now_ms).map(Some);
     }
     let mut last = None;
     if j.units_each > 0 {
         for (path, weapon) in j.points {
             let g = Ground { weapon, units: j.units_each };
-            last = Some(crate::strike::apply_landing(db, l.body, j.pose, path, j.span_ms, &g, now_ms)?);
+            last = Some(crate::strike::apply_landing_at(db, l.body, at.clone(), path, j.span_ms, &g, now_ms)?);
         }
     }
     Ok(last)
@@ -514,7 +554,7 @@ mod tests {
     /// The clone standing on the keep's floor (y 0, clear of everything),
     /// landing from `top` mm, on its feet or not.
     fn landing(top: i32, feet: bool) -> Landing {
-        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([0, 0, 0], 0) }
+        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([0, 0, 0], 0), at: None }
     }
 
     /// What a landing did: (units, crushed or dented, bruised, removed,
@@ -651,7 +691,7 @@ mod tests {
     /// bridge (their tops at 0.4 m, 300 mm apart), from `top`, on its feet
     /// or not: its right foot over a point.
     fn on_spikes(top: i32, feet: bool) -> Landing {
-        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([-4700, 400, 2200], 0) }
+        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([-4700, 400, 2200], 0), at: None }
     }
 
     #[test]

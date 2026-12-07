@@ -351,6 +351,10 @@ pub fn forget(tx: &mut ArenaWrite<'_>, item: ItemId) -> fold3::Result<()> {
     for k in keys {
         tx.item_voxels.remove(&k)?;
     }
+    // (bodies, slice 5: a loose armour piece's own row goes with it)
+    if tx.shed.get(&item)?.is_some() {
+        tx.shed.remove(&item)?;
+    }
     Ok(())
 }
 

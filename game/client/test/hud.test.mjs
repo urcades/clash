@@ -82,48 +82,32 @@ test("reticle_in_reach_is_solid_and_marks_the_contact", () => {
   assert.ok(ctx.calls.some((c) => c[0] === "arc" && c[1] === 180 && c[2] === 205 && c[3] > 2), "a ring at the contact");
 });
 
-// part ids in anatomy::PARTS order
-const NAMES = [
-  "head", "neck", "torso", "hips", "upper-left-arm", "lower-left-arm", "left-hand", "left-fingers",
-  "upper-right-arm", "lower-right-arm", "right-hand", "right-fingers", "left-leg", "left-foot", "right-leg", "right-foot",
-];
-const ALL_PARTS = 0xffff, ALL_CAPS = 0x3f;
-const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
-const without = (bits, ...ix) => ix.reduce((b, i) => b & ~(1 << i), bits);
+// -- the logs and the report (bodies, slice 4: they take the conditions' place) --
 
-test("conditions_name_what_is_lost", () => {
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES), []);
-  // one arm injury: the capability, and the highest part that does not work
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 5, 6, 7), without(ALL_CAPS, GRASP_LEFT), NAMES),
-    ["cannot grasp (left)", "left forearm disabled"]);
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 4, 5, 6, 7), without(ALL_CAPS, GRASP_LEFT), NAMES),
-    ["cannot grasp (left)", "left upper arm disabled"]);
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 13), without(ALL_CAPS, STAND_LEFT), NAMES),
-    ["cannot stand (left)", "left foot disabled"]);
-  // trunk and head parts are damaged, never useless, on a living body
-  const trunk = Hud.conditions(without(ALL_PARTS, 0, 2, 3), ALL_CAPS, NAMES);
-  assert.deepEqual(trunk, ["head damaged", "torso damaged", "hips damaged"]);
-  assert.ok(!trunk.some((l) => /useless|disabled/.test(l)));
-  // dead says it all
-  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, ALIVE), NAMES), ["dead"]);
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 0, 1, 4), without(ALL_CAPS, ALIVE, CONSCIOUS), NAMES), ["dead"]);
-  // unconscious first, then what it cannot do, then where
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 14), without(ALL_CAPS, STAND_RIGHT, CONSCIOUS), NAMES),
-    ["unconscious", "cannot stand (right)", "right leg disabled"]);
+test("the_logs_and_the_report_are_drawn_in_words", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, {
+    width: W, height: H, points: [], reach: false, contact: null,
+    felt: [{ text: "A cut across your left forearm.", alpha: 1 }],
+    seen: [{ text: "It drops its sword.", alpha: 0.5 }],
+    report: { columns: [{ title: "You", lines: ["A blow to the head by the mace: to the bone."], killed: "Lived." }, { title: "The clone", lines: [], killed: "Drowned." }], alpha: 1 },
+  });
+  const texts = ctx.calls.filter((c) => c[0] === "fillText");
+  const at = (t) => texts.find((c) => c[1] === t);
+  assert.ok(at("It drops its sword.")[3] < H / 2, "the clone's at the top");
+  assert.ok(at("A cut across your left forearm.")[3] > H / 2, "yours at the bottom");
+  for (const t of ["You", "The clone", "Lived.", "Drowned."]) assert.ok(at(t), t);
+  assert.ok(texts.some((c) => String(c[1]).startsWith("A blow to the head")), "a harm's line");
+  // nothing to say: none of it drawn
+  const none = recorder();
+  Hud.draw(none, { width: W, height: H, points: [], reach: false, contact: null });
+  assert.equal(none.calls.filter((c) => c[0] === "fillText").length, 0);
 });
 
-test("conditions_are_at_most_nine_lines", () => {
-  // everything but life: 1 + 4 capabilities + 4 limbs + 4 trunk parts = 13 lines
-  const all = Hud.conditions(0, 1 << ALIVE, NAMES);
-  assert.equal(all.length, 9);
-  assert.deepEqual(all, [
-    "unconscious", "cannot grasp (left)", "cannot grasp (right)", "cannot stand (left)", "cannot stand (right)",
-    "left upper arm disabled", "right upper arm disabled", "left leg disabled", "…",
-  ]);
-  // exactly nine stay whole
-  const nine = Hud.conditions(without(ALL_PARTS, 4, 8, 12, 14), without(ALL_CAPS, CONSCIOUS, GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT), NAMES);
-  assert.equal(nine.length, 9);
-  assert.equal(nine[8], "right leg disabled");
+test("text_wraps_at_spaces", () => {
+  const m = (t) => t.length;
+  assert.deepEqual(Hud.wrapText("a cut to the left forearm", 10, m), ["a cut to", "the left", "forearm"]);
+  assert.deepEqual(Hud.wrapText("unbroken", 3, m), ["unbroken"]);
 });
 
 // -- the charge --------------------------------------------------------------
@@ -239,26 +223,6 @@ test("the path is dim without contact", () => {
   const lit = recorder();
   Hud.draw(lit, { width: W, height: H, points: path, lines: [], reach: true, contact: null, view: "over" });
   assert.ok(lit.calls.filter((c) => c[0] === "=globalAlpha").every((c) => c[1] === 1), "full strength with contact");
-});
-
-test("conditions name each eye that does not see, first; both lost is blind", () => {
-  const fine = { left: "fine", right: "fine" };
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], fine), []);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], undefined), [], "no eyes given: none said");
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "fine" }), ["left eye lost"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "fine" }), ["left eye shut"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "fine", right: "lost" }), ["right eye lost"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "fine", right: "shut" }), ["right eye shut"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "lost" }), ["blind"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "shut" }), ["left eye shut", "right eye shut"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "lost", right: "shut" }), ["left eye lost", "right eye shut"]);
-  assert.deepEqual(Hud.conditions(ALL_PARTS, ALL_CAPS, NAMES, [], { left: "shut", right: "lost" }), ["left eye shut", "right eye lost"]);
-  // first, after "unconscious", before what it cannot do
-  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, CONSCIOUS, GRASP_LEFT), NAMES, [], { left: "lost", right: "lost" }),
-    ["unconscious", "blind", "cannot grasp (left)"]);
-  assert.deepEqual(Hud.conditions(without(ALL_PARTS, 0), ALL_CAPS, NAMES, [], { left: "fine", right: "shut" }), ["right eye shut", "head damaged"]);
-  // a dead body still says only that
-  assert.deepEqual(Hud.conditions(ALL_PARTS, without(ALL_CAPS, ALIVE), NAMES, [], { left: "lost", right: "shut" }), ["dead"]);
 });
 
 test("the path, its contact ring and its head fade where the eyes do not see", () => {

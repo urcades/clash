@@ -83,16 +83,19 @@ window.Lodged = (() => {
 
   // One frame of the pull: `held` (E down, no click), `can` (pullable, not
   // locked), `abandon` (an attack or block), `now` (ms), `ms` (pullMs),
-  // `drop` ([x, z] mm: where the arrow lies if no quiver takes it). The
-  // line to send now or null; `p.since` is set while pulling.
-  function frame(p, { held, can, abandon, now, ms, drop }) {
+  // `drop` ([x, z] mm: where the arrow lies if no quiver takes it), `pick`
+  // (the TAB doll, bodies 5: the arrow's item held on, else undefined: the
+  // server's choice). The line to send now or null; `p.since` is set while
+  // pulling; a changed pick stops the pull.
+  function frame(p, { held, can, abandon, now, ms, drop, pick }) {
     if (!held) p.spent = false;
+    const at = Number.isInteger(pick) ? ` ${pick}` : "";
     if (p.since !== null) {
-      if (!held || abandon || !can) { p.since = null; return "pull-stop 1"; }
-      if (now - p.since >= ms) { p.since = null; p.spent = true; return `pull-done 1 ${Math.round(drop[0])} ${Math.round(drop[1])}`; }
+      if (!held || abandon || !can || pick !== p.pick) { p.since = null; return "pull-stop 1"; }
+      if (now - p.since >= ms) { p.since = null; p.spent = true; return `pull-done 1 ${Math.round(drop[0])} ${Math.round(drop[1])}${at}`; }
       return null;
     }
-    if (held && can && !abandon && !p.spent) { p.since = now; return "pull 1"; }
+    if (held && can && !abandon && !p.spent) { p.since = now; p.pick = pick; return `pull 1${at}`; }
     return null;
   }
 

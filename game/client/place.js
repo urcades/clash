@@ -28,6 +28,10 @@
 //     side) overlaps a block (touching is not overlapping)
 //   groundAt(b, x, z, y, reach): the highest top under (x, z) at or below
 //     y + reach; null over nothing
+//   topAt(b, x, z, y, below, above): the block whose top is highest
+//     within [y − below, y + above] under (x, z), { block, top }, or null;
+//     faceAt(b, k, side, plane, a, c, tol): the block with a face there
+//     (bodies, slice 3: blood kept by face)
 //   segment(b, a, c): where the stretch a → c first enters a block, { t
 //     (0..1), at, normal (out of the block), block, material } or null
 //   ray(b, a, dir, len): segment's answer along a long ray, a metre at a
@@ -457,6 +461,42 @@ window.Place = (() => {
     return best;
   }
 
+  // (Bodies, slice 3: blood by face) The block whose top under (x, z) is
+  // highest within [y − below, y + above] (m): { block, top } or null.
+  // Blood pools, smears and prints on the top it finds (Paint).
+  function topAt(b, x, z, y, below = Infinity, above = 0) {
+    let best = null, bestTop = -Infinity;
+    const lo_ = below === Infinity ? -Infinity : y - below - 1e-9, hi_ = y + above + 1e-9;
+    const test = (id) => {
+      if (!(x >= lo(b, id, 0) && x < hi(b, id, 0) && z >= lo(b, id, 2) && z < hi(b, id, 2))) return;
+      const top = hi(b, id, 1);
+      if (top >= lo_ && top <= hi_ && top > bestTop) { bestTop = top; best = id; }
+    };
+    nearGround(b, x, z, x, z, test);
+    near(b, x, z, x, z, test);
+    return best === null ? null : { block: best, top: bestTop };
+  }
+  // (Bodies, slice 3) The block with a face on axis k (0 x, 1 y, 2 z)
+  // looking `side` (±1) lying in the plane `plane` (m, within `tol`) and
+  // holding the point (a, c) on the other two axes (k = 0: z, y; k = 1:
+  // x, z; k = 2: x, y, as Place.mesh lays a face's u and v): its number,
+  // or −1. A face another block covers still counts (the nearest wins).
+  function faceAt(b, k, side, plane, a, c, tol = 0.01) {
+    const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
+    let best = -1, bestD = Infinity;
+    const p = [0, 0, 0];
+    p[k] = plane; p[ua] = a; p[va] = c;
+    const test = (id) => {
+      if (!(a >= lo(b, id, ua) && a < hi(b, id, ua) && c >= lo(b, id, va) && c < hi(b, id, va))) return;
+      const d = Math.abs((side > 0 ? hi(b, id, k) : lo(b, id, k)) - plane);
+      if (d <= tol && d < bestD) { bestD = d; best = id; }
+    };
+    const r = k === 1 ? 0 : tol;
+    nearGround(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    near(b, p[0] - r, p[2] - r, p[0] + r, p[2] + r, test);
+    return best;
+  }
+
   // (Hazards, slice 1) The name of the material feet at p stand on: the
   // block topped within 50 mm under them, under the hull's middle if one
   // is there, else any under the hull (r); null standing on nothing.
@@ -559,6 +599,25 @@ window.Place = (() => {
     };
     nearGround(b, p[0], p[2], p[0], p[2], test, p[1]);
     near(b, p[0], p[2], p[0], p[2], test, p[1]);
+    return best;
+  }
+  // (Bodies, slice 1) pen without allocating, among the blocks ids[0..n)
+  // (as near found them): the depth (0 when in none), the outward normal
+  // into out[0..3), the block into out[3].
+  function penAmong(b, p, ids, n, out) {
+    let best = 0;
+    for (let q = 0; q < n; q++) {
+      const id = ids[q];
+      if (!(p[0] >= lo(b, id, 0) && p[0] < hi(b, id, 0) && p[2] >= lo(b, id, 2) && p[2] < hi(b, id, 2) && p[1] > lo(b, id, 1) && p[1] < hi(b, id, 1))) continue;
+      let depth = Infinity, axis = -1, sign = 0;
+      for (let k = 0; k < 3; k++) {
+        const dl = p[k] - lo(b, id, k), du = hi(b, id, k) - p[k];
+        if (dl < depth && !covered(b, id, k, -1, p)) { depth = dl; axis = k; sign = -1; }
+        if (du < depth && !covered(b, id, k, 1, p)) { depth = du; axis = k; sign = 1; }
+      }
+      if (axis < 0) { depth = hi(b, id, 1) - p[1]; axis = 1; sign = 1; }
+      if (depth > best) { best = depth; out[0] = 0; out[1] = 0; out[2] = 0; out[axis] = sign; out[3] = id; }
+    }
     return best;
   }
   // How far p is into the place (m), as Live's floor and walls were: in a
@@ -681,7 +740,9 @@ window.Place = (() => {
   // (Uint16Array, 4 a corner: u, v within the block's face and the face's
   // width and height, mm), info (Uint8Array, 4 a corner: the face's
   // normal 0..5 (+x −x +y −y +z −z), material, the block's shade, its
-  // level 0..3), index (Uint32Array, 6 a face), faces }. A face inside its
+  // level 0..3), block (Uint32Array, a corner: its block's number, for the
+  // paint kept by face: bodies, slice 3), index (Uint32Array, 6 a face),
+  // faces }. A face inside its
   // own part's box is not drawn, nor a part's bottom where it stands on or
   // in the ground, nor a face out past the field looking away from it; a
   // ground column's side only where it stands above the next one. (Slices
@@ -706,7 +767,7 @@ window.Place = (() => {
     const chunkOf = (id) => {
       const key = only ? "only" : chunkKey(b, id);
       let c = chunks.get(key);
-      if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], faces: 0 }));
+      if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], block: [], faces: 0 }));
       return c;
     };
     // a face of block id: axis k, side ±1, its extent on the other axes
@@ -730,6 +791,7 @@ window.Place = (() => {
         c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
         c.uv.push(cu - lo[ua], cv - lo[va], w, h);
         c.info.push(normal, m, shade, level);
+        c.block.push(id);
       }
       c.faces++;
       return base;
@@ -783,10 +845,10 @@ window.Place = (() => {
     for (const c of chunks.values()) {
       const index = new Uint32Array(6 * c.faces);
       for (let q = 0; q < c.faces; q++) index.set([4 * q, 4 * q + 1, 4 * q + 2, 4 * q, 4 * q + 2, 4 * q + 3], 6 * q);
-      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), index, faces: c.faces });
+      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), block: Uint32Array.from(c.block), index, faces: c.faces });
     }
     // (a chunk asked for with nothing left in it: empty, so its old faces go)
-    if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), index: new Uint32Array(0), faces: 0 });
+    if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), block: new Uint32Array(0), index: new Uint32Array(0), faces: 0 });
     return out;
   }
 
@@ -821,7 +883,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, footing, enter, segment, ray, pen, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, groundAt, topAt, faceAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();

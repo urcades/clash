@@ -871,7 +871,7 @@ pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8,
 }
 
 /// The suit armour item `id` is of (its weapon name), 0 for none.
-fn suit_of(tx: &ArenaWrite<'_>, id: ItemId) -> fold3::Result<u8> {
+pub(crate) fn suit_of(tx: &ArenaWrite<'_>, id: ItemId) -> fold3::Result<u8> {
     Ok(tx.items.get(&id)?.and_then(|row| SUITS.iter().position(|s| *s == row.weapon)).unwrap_or(0) as u8)
 }
 
@@ -1067,6 +1067,7 @@ mod tests {
                     at_ms: 0,
                     part: schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })
@@ -1123,6 +1124,7 @@ mod tests {
                     at_ms: 0,
                     part: schema::NO_PART,
                     inner: false,
+                    how: 0,
                 },
             )
         })

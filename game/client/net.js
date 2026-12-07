@@ -4,7 +4,8 @@
 // "materials": {name: row}}`; `materials` {} from an older server),
 // `struck` (the reply to a strike: `<id> <removed> <crushed> <stopped_pm>
 // <momentum> <absorbed> <p> <p piece ids>`, the ids of the pieces it freed;
-// the older 6 ints alone mean none), `caps` (one `<body> <part_works bits> <caps
+// the older 6 ints alone mean none; then maybe ` w <n>` and n `<body>
+// <part>` pairs, the parts it reached, decoded `reached` [{ body, part }]), `caps` (one `<body> <part_works bits> <caps
 // bits> [<lungs_pm>]` line per body, decoded { parts, caps, lungsPm } (absent: 1000)), `pieces` (one line per loose body: `<id> <kind> <origin>
 // <born_ms> <item or -> <rested 0|1> <7 at> <6 vel> <n> <n frozen ints>`; kind
 // 0 body, 1 piece, 2 item; `at` is mm x y z then a quaternion x y z w in
@@ -109,12 +110,22 @@ window.Net = (() => {
     if (kind === "struck" || kind === "lived") {
       // (`lived`, the force model's slice 1: a live contact's reply, the
       // same figures under its own word)
-      const n = ints(rest);
+      // (bodies, slice 1: then maybe ` w <n>` and n `<body> <part>` pairs,
+      // the parts it reached, first touched first: `reached`)
+      const cut = rest.indexOf(" w ");
+      const n = ints(cut < 0 ? rest : rest.slice(0, cut));
       if (!n || n.length < 6) return null;
       const p = n.length === 6 ? 0 : n[6];
       if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
       const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      return { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+      const out = { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+      if (cut >= 0) {
+        const w = ints(rest.slice(cut + 3));
+        if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
+        out.reached = [];
+        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+      }
+      return out;
     }
     // (the bow, ranged slice 1) `shot`: `<arrow>` and then a strike's
     // figures; `loosed`: `<arrow> <mm/s>`, the speed it left at
@@ -260,14 +271,19 @@ window.Net = (() => {
       // <body> <slot>` carried by a body with no bow (throwing, slice 3):
       // `arrows`, a map arrow → { kind "quiver" | "flying" | "stuck" |
       // "lodged" | "shield" | "carried", … })
-      const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map();
-      let inStand = false, inArrows = false;
+      // (bodies, slice 5: then a `shed` line and one `<item> <piece>` line
+      // per loose armour piece: `shed`, a map item → piece)
+      const items = new Map(), armour = new Map(), stand = new Map(), arrows = new Map(), shed = new Map();
+      let inStand = false, inArrows = false, inShed = false;
       for (const line of rest.split("\n")) {
         if (line === "stand") { inStand = true; continue; }
         if (line === "armour") { inStand = false; continue; }
-        if (line === "arrows") { inArrows = true; inStand = false; continue; }
+        if (line === "shed") { inShed = true; inStand = false; continue; }
+        if (line === "arrows") { inArrows = true; inStand = false; inShed = false; continue; }
         const n = ints(line);
-        if (inArrows) {
+        if (inShed) {
+          if (n && n.length === 2) shed.set(n[0], n[1]);
+        } else if (inArrows) {
           if (!n) continue;
           if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
@@ -286,7 +302,7 @@ window.Net = (() => {
           armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
-      return { type: "floor", items, armour, stand, arrows };
+      return { type: "floor", items, armour, stand, arrows, shed };
     }
     if (kind === "rack") {
       // one `<place> <item> <weapon>` line per place, `<place> - -` when
@@ -334,15 +350,38 @@ window.Net = (() => {
       const deaths = new Map();
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length !== 8 && w.length !== 10) continue;
+        if (w.length !== 8 && w.length !== 10 && w.length !== 11) continue;
         const n = ints([w[0], w[1], w[7]].join(" "));
         if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
         const d = { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 };
         const more = w.length === 10 ? ints(`${w[8]} ${w[9]}`) : null;
         if (more) Object.assign(d, { part: more[0] === 255 ? null : more[0], inner: more[1] === 1 });
+        // (bodies, slice 4: how a suffocation came: drowned, smoke, lungs, cord)
+        if (w.length === 11) d.how = w[10];
         deaths.set(n[0], d);
       }
       return { type: "death", deaths };
+    }
+    if (kind === "report") {
+      // (bodies, slice 4) the after-fight report: per fighter its death,
+      // `d <body> <cause> <how> <attacker> <weapon> <contact> <eye> <part>
+      // <inner>`, then each harm of its life, `h <body> <seq> <ago_ms> <by>
+      // <weapon> <attack> <variant> <cause> <part> <what> <reached> <broke>
+      // <severed> <stopped>`
+      const deaths = new Map(), harms = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w[0] === "d" && w.length === 10) {
+          const n = ints([w[1], w[4], w[7], w[8], w[9]].join(" "));
+          if (!n) continue;
+          deaths.set(n[0], { cause: w[2], how: w[3] === "-" ? null : w[3], attacker: n[1], weapon: w[5], contact: w[6], eye: n[2] === 1, part: n[3] === 255 ? null : n[3], inner: n[4] === 1 });
+        } else if (w[0] === "h" && w.length === 15) {
+          const n = ints([w[1], w[2], w[3], w[4], ...w.slice(9)].join(" "));
+          if (!n || n.some((v) => v < 0)) continue;
+          harms.push({ body: n[0], seq: n[1], agoMs: n[2], by: n[3], weapon: w[5], attack: w[6], variant: w[7], cause: w[8], part: n[4], what: n[5], reached: n[6], broke: n[7], severed: n[8], stopped: n[9] });
+        }
+      }
+      return { type: "report", deaths, harms };
     }
     // stats and builds, slice 2: whether a life is in progress (`life 1`;
     // `life 0`: choose a body), and the six named bodies to choose from
@@ -488,9 +527,10 @@ window.Net = (() => {
   }
 
   // A `paint` frame (binary kind 3): count u32, then per entry a tag u8:
-  // 0 a body voxel (body u32, part u8, x i8, y i8, z i8, strength u8), 1 an
-  // arena cell (surface u8, u i16, v i16, strength u8). Null if it is cut
-  // short or has an unknown tag.
+  // 0 a body voxel (body u32, part u8, x i8, y i8, z i8, strength u8), 1 a
+  // field wall's cell (surface u8, u i16, v i16, strength u8), (bodies,
+  // slice 3) 2 a block face's cell (block u32, face u8, u i16, v i16,
+  // strength u8). Null if it is cut short or has an unknown tag.
   function decodePaint(view) {
     if (view.byteLength < 5) return null;
     const count = view.getUint32(1, true), entries = [];
@@ -507,6 +547,9 @@ window.Net = (() => {
       } else if (tag === 1 && at + 7 <= view.byteLength) {
         entries.push({ kind: "arena", surface: view.getUint8(at + 1), u: view.getInt16(at + 2, true), v: view.getInt16(at + 4, true), s: view.getUint8(at + 6) });
         at += 7;
+      } else if (tag === 2 && at + 11 <= view.byteLength) {
+        entries.push({ kind: "face", block: view.getUint32(at + 1, true), face: view.getUint8(at + 5), u: view.getInt16(at + 6, true), v: view.getInt16(at + 8, true), s: view.getUint8(at + 10) });
+        at += 11;
       } else return null;
     }
     return { type: "paint", entries };

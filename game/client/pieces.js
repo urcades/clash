@@ -34,7 +34,7 @@ window.Pieces = (() => {
   // come; early: ids released before their record came (id → the frames
   // they may still wait); queue: `rest` reports not yet taken ({ id, n (the
   // piece's voxel count then), line }).
-  const create = () => ({ pieces: new Map(), connected: false, early: new Map(), queue: [] });
+  const create = () => ({ pieces: new Map(), connected: false, early: new Map(), queue: [], falls: [] });
   const EARLY_FRAMES = 5; // an early release waits this many `pieces` frames for its record
   const ITEM = 2; // a `pieces` line's kind for an item
   const BODY = 0; // a `pieces` line's kind for a corpse (stage 3E: a dead clone)
@@ -104,6 +104,7 @@ window.Pieces = (() => {
     state.pieces.clear();
     state.early.clear();
     state.queue.length = 0;
+    state.falls.length = 0;
     return ids;
   }
 
@@ -165,6 +166,9 @@ window.Pieces = (() => {
   function bones(rig, piece, out) {
     const n = rig.bones.length, base = frozenBones(rig, piece);
     out = out || new Float32Array(16 * n);
+    // (bodies, slice 1: a ragdoll is drawn where its bones are)
+    // (its other bones hold no voxels of it: left as they were)
+    if (piece.rag && piece.sim) return window.Ragdoll.bones(piece.rag, null, out);
     const t = transform(piece);
     for (let i = 0; i < n; i++) out.set(window.Mat.multiply(t, base.subarray(16 * i, 16 * i + 16)), 16 * i);
     return out;
@@ -352,8 +356,10 @@ window.Pieces = (() => {
   // `{ id, kind, at }` (where, metres), for the noise they make.
   function step(state, dt, env) {
     const g = env.gravity, landed = [];
+    awakeAtMost(state, env);
     for (const piece of state.pieces.values()) {
       if (!piece.shape || piece.placed === false) continue;
+      if (piece.rag) { stepRag(state, piece, dt, env, landed); continue; }
       if (!piece.sim) {
         if (piece.loaded) start(piece, [0, 0, 0, 0, 0, 0], piece.rested);
         else if (piece.go || env.now - piece.seenAt >= RELEASE_AFTER_MS) start(piece, piece.vel, false);
@@ -389,6 +395,146 @@ window.Pieces = (() => {
       }
     }
     return landed;
+  }
+
+  // ---- (bodies, slice 1) ragdolls ----
+  // A piece or a corpse whose voxels are on more than one bone moves as a
+  // ragdoll (Ragdoll): `setBody` makes it from its voxels (Cut.rigid's
+  // body) where it is drawn now; one of a single bone, or an item, keeps
+  // the rigid shape (`setShape`), as before. It starts as a rigid piece
+  // does (one found at rest asleep, one a strike freed when released, with
+  // the server's velocity). Moving, it is drawn by its own bones; asleep,
+  // its `at` and `frozen` are read back from them (Ragdoll.pieceAt) and
+  // its rest is reported with its folded pose (`rest <id> <at 7> 42 <pose
+  // ints>`). A bone meeting the place faster than `rag.blow_speed` queues
+  // a landing (`fall <id> <top mm> 0 <pose> <at 7>`, at most one per
+  // `rag.land_ms`), `top` the lowest point now plus how far its mass
+  // centre fell since the last. `env`: { gravity, now, place?, water?:
+  // (x, z) → { level, flow } | null, rag?: Ragdoll's knobs }.
+  // `o`: { density (kg/m³), voxelM (m) }. Returns whether it is a ragdoll.
+  function setBody(rig, piece, body, half, o = {}) {
+    if (!window.Ragdoll || piece.kind === ITEM || !body || !body.count) return false;
+    const drawn = bones(rig, piece);
+    const rd = window.Ragdoll.make(rig, body, half, drawn, { density: o.density, voxelM: o.voxelM, frozen: piece.frozen });
+    const was = piece.rag;
+    if (!rd) {
+      if (was) {
+        // one bone left: a rigid piece from where the ragdoll's lies
+        if (piece.sim) {
+          const pa = window.Ragdoll.pieceAt(was, piece.frozen || []);
+          piece.at = pa.at;
+          piece.frozen = pa.frozen;
+          piece.bones = null;
+          piece.loaded = true;
+          piece.rested = false;
+        }
+        piece.rag = null;
+        piece.sim = null;
+      }
+      return false;
+    }
+    piece.rag = rd;
+    piece.shape = { n: body.count, rag: true, half };
+    if (was && piece.sim) {
+      // what is left may lie differently: it moves again from where it is
+      rd.top = window.Ragdoll.centre(rd)[1];
+      window.Ragdoll.wake(rd);
+      piece.rested = false;
+      piece.sim.asleep = false;
+    } else if (was === undefined || was === null) piece.sim = null;
+    return true;
+  }
+  const facade = (rd) => ({ asleep: rd.asleep, landed: rd.landed, touch: 0, touchAt: rd.touchAt, c: window.Ragdoll.centre(rd), v: [0, 0, 0], w: [0, 0, 0] });
+  function stepRag(state, piece, dt, env, landed) {
+    const R = window.Ragdoll, rd = piece.rag, k = env.rag || R.DEFAULTS;
+    if (!piece.sim) {
+      if (piece.loaded) {
+        if (piece.rested) { R.sleep(rd); rd.landed = true; } else R.wake(rd);
+      } else if (piece.go || env.now - piece.seenAt >= RELEASE_AFTER_MS) R.start(rd, piece.vel);
+      else return;
+      piece.sim = facade(rd);
+    }
+    const sim = piece.sim;
+    sim.touch = 0;
+    if (rd.asleep) { sim.asleep = true; return; }
+    if (!rd.wokeAt) rd.wokeAt = env.now || 1;
+    const place = env.place || window.Place.current();
+    const out = R.step(rd, dt, { gravity: env.gravity, place, water: env.water || null }, k);
+    const c = R.centre(rd);
+    sim.c = c;
+    sim.touch = rd.touch;
+    sim.touchAt = rd.touchAt;
+    sim.asleep = rd.asleep;
+    if (out.first) {
+      sim.landed = true;
+      landed.push({ id: piece.id, kind: piece.kind, at: (rd.touchAt[0] || c).slice() });
+    }
+    if (out.blow && !(env.now - rd.lastLand < k.landMs)) {
+      rd.lastLand = env.now;
+      const low = R.lowest(rd), top = low + Math.max(0, rd.top - c[1]);
+      const pa = R.pieceAt(rd, piece.frozen || []);
+      state.falls.push(fallLine(piece.id, top, pa.frozen, pa.at));
+      rd.top = c[1];
+    }
+    if (rd.asleep) restRag(state, piece, place);
+  }
+  // A ragdoll put to sleep: lifted out of the floor, read back, reported.
+  function restRag(state, piece, place) {
+    const R = window.Ragdoll, rd = piece.rag;
+    const d = R.sunk(rd, place || window.Place.current());
+    if (d > 0) R.lift(rd, d);
+    const pa = R.pieceAt(rd, piece.frozen || []);
+    piece.at = pa.at;
+    piece.frozen = pa.frozen;
+    piece.bones = null;
+    piece.rested = true;
+    rd.wokeAt = 0;
+    rd.top = R.centre(rd)[1];
+    if (piece.sim) { piece.sim.asleep = true; piece.sim.c = R.centre(rd); }
+    state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) + " 42 " + pa.frozen.map((v) => Math.round(v) || 0).join(" ") });
+  }
+  // At most `rag.awake_max` ragdolls move at once: past that, the ones
+  // woken first are put to sleep where they are.
+  function awakeAtMost(state, env) {
+    const R = window.Ragdoll;
+    if (!R) return;
+    const most = Math.round((env.rag || R.DEFAULTS).awakeMax);
+    const awake = [];
+    for (const piece of state.pieces.values()) if (piece.rag && piece.sim && !piece.rag.asleep) awake.push(piece);
+    if (awake.length <= most) return;
+    awake.sort((a, b) => (a.rag.wokeAt || 0) - (b.rag.wokeAt || 0));
+    for (const piece of awake.slice(0, awake.length - Math.max(0, most))) {
+      R.sleep(piece.rag);
+      restRag(state, piece, env.place);
+    }
+  }
+  // `fall <id> <top mm> 0 <42 pose ints> <at 7>`: a piece's landing
+  function fallLine(id, top, frozen, at) {
+    const int = (v) => Math.round(v) || 0, q = normalise(at.slice(3, 7)), s = q[3] < 0 ? -1 : 1;
+    return ["fall", id, int(top * 1000), 0, ...frozen.slice(0, 42).map(int), int(at[0] * 1000), int(at[1] * 1000), int(at[2] * 1000), ...q.map((v) => int(s * v * 10000))].join(" ");
+  }
+  // (bodies, slice 1) A blow's push `j` (kg·m/s, world) at `p` (world) on
+  // piece `id`: a ragdoll's nearest bone takes it; a rigid piece as one
+  // body of `kgPerVoxel` a voxel. Wakes it.
+  function blow(state, id, p, j, kgPerVoxel) {
+    const piece = state.pieces.get(id);
+    if (!piece || !piece.sim || !piece.shape) return;
+    if (piece.rag) {
+      window.Ragdoll.impulse(piece.rag, p, j);
+      piece.rested = false;
+      piece.sim.asleep = false;
+      return;
+    }
+    const m = Math.max(1e-3, piece.shape.n * (kgPerVoxel || 0.0156));
+    wake(piece);
+    push(piece.sim, piece.shape.inertia, [p[0] - piece.sim.c[0], p[1] - piece.sim.c[1], p[2] - piece.sim.c[2]], [j[0] / m, j[1] / m, j[2] / m]);
+  }
+  // A ragdoll piece as a strike's target now: its `at` and folded pose
+  // ({ at, folded }), or its `at` alone for a rigid one.
+  function target(piece) {
+    if (!piece.rag || !piece.sim || piece.rag.asleep) return piece.rag ? { at: piece.at, folded: piece.frozen && piece.frozen.length >= 42 ? piece.frozen : null } : { at: piece.at };
+    const pa = window.Ragdoll.pieceAt(piece.rag, piece.frozen || []);
+    return { at: pa.at, folded: pa.frozen };
   }
 
   // A piece falling asleep with a voxel corner under the floor (its contact
@@ -514,16 +660,27 @@ window.Pieces = (() => {
   // The player walking: feet at `feet` (world), moving at `vel` (m/s). A
   // piece asleep below the knee within reach of the feet is pushed along
   // with half the player's ground speed, and woken.
-  function nudge(state, feet, vel) {
+  // (Bodies, slice 1) A ragdoll is pushed out of the walker's hull (radius
+  // `o.radius`, `o.height` tall) and given `o.share` of its speed;
+  // returns the kg pushed (the walker is slowed by it).
+  function nudge(state, feet, vel, o = {}) {
     const speed = Math.hypot(vel[0], vel[2]);
-    if (speed < NUDGE_MIN_SPEED) return;
+    if (speed < NUDGE_MIN_SPEED) return 0;
+    let kg = 0;
     for (const piece of state.pieces.values()) {
+      if (piece.rag) {
+        if (!piece.sim) continue;
+        const k = window.Ragdoll.push(piece.rag, feet, o.radius || 0.3, o.height || 1.8, vel, o.share === undefined ? NUDGE_SHARE : o.share);
+        if (k > 0) { kg += k; piece.rested = false; piece.sim.asleep = false; }
+        continue;
+      }
       const sim = piece.sim;
       if (!sim || !sim.asleep || sim.c[1] > KNEE) continue;
       if (Math.hypot(sim.c[0] - feet[0], sim.c[2] - feet[2]) > NUDGE_REACH) continue;
       wake(piece);
       sim.v = [vel[0] * NUDGE_SHARE, 0, vel[2] * NUDGE_SHARE];
     }
+    return kg;
   }
 
   // The `rest` line for `piece` where it is drawn: `rest <id> <x> <y> <z>
@@ -543,6 +700,9 @@ window.Pieces = (() => {
       if (piece && piece.shape && piece.shape.n === r.n && piece.rested) out.push(r.line);
     }
     state.queue.length = 0;
+    // (bodies, slice 1: and the ragdolls' landings)
+    for (const line of state.falls) out.push(line);
+    state.falls.length = 0;
     return out;
   }
 
@@ -558,6 +718,6 @@ window.Pieces = (() => {
 
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY, setBody, blow, target,
   };
 })();

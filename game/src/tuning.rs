@@ -113,8 +113,18 @@ pub const KNOBS: &[Knob] = &[
     // read by the browser only: the least peak rate of a fresh wound,
     // drops per second
     knob("blood.min_rate", 10000, 0, 100000),
-    // the most painted cells the arena's floor and walls keep
+    // the most painted cells the place's faces and the field's walls keep
     knob("blood.max_cells", 60000000, 0, 120000000),
+    // (bodies, slice 3: blood in the world) read by the browser only: how
+    // often a full wet cell on a side face runs a cell down (ms), how long
+    // blood hangs under an underside before it drips (ms), how old blood
+    // is when it goes tacky and when dry (s), and how often water washes a
+    // level off (ms; half that in running water)
+    knob("blood.run_ms", 120000, 10000, 10000000),
+    knob("blood.hang_ms", 1500000, 0, 60000000),
+    knob("blood.tacky_s", 60000, 0, 3600000),
+    knob("blood.dry_s", 300000, 0, 36000000),
+    knob("blood.wash_ms", 2000000, 100000, 60000000),
     // read by the browser only: whether the clone turns and backs away
     // (0 off, 1000 on), and how near the player must come for it to back
     // away (mm)
@@ -379,6 +389,10 @@ pub const KNOBS: &[Knob] = &[
     knob("bandage.wrap_ms", 2500000, 0, 60000000),
     knob("bandage.one_hand_pm", 1600000, 1000000, 5000000),
     knob("bandage.walk_pm", 400000, 0, 1000000),
+    // (the readout and bodies, slice 5: `strap.rs`) an armour piece taken
+    // off or put on, ms (a pair together; × `bandage.one_hand_pm` with one
+    // working hand, as a one-handed wrap)
+    knob("armour.strap_ms", 2000000, 0, 60000000),
     // read by the browser only: the clone wraps a wound that drains past
     // this (µl/s), once the player is this far (mm), and after a blow
     // interrupts it waits this long before trying again (ms)
@@ -580,6 +594,50 @@ pub const KNOBS: &[Knob] = &[
     knob("fall.blow_pm", 50000, 0, 1000000),
     knob("fall.area", 1900000, 0, 10000000),
     knob("fall.reach_mm", 6000000, 0, 32000000),
+    // (the readout and bodies, slice 1: ragdolls, read by the browser only)
+    // a bone meeting a block faster than this lands (mm/s); at most one
+    // landing a body this often (ms); the share of a walker's speed a body
+    // it pushes takes, and of a blow's momentum left a ragdoll takes (per
+    // mille); the most ragdolls moving at once; how fast a joint's spin
+    // dies (per s); the solver's passes and steps (per s); how fast water
+    // brings a body to its flow (per s)
+    knob("rag.blow_speed", 3000000, 0, 50000000),
+    knob("rag.land_ms", 300000, 0, 5000000),
+    knob("rag.push_share", 500000, 0, 1000000),
+    knob("rag.blow_share", 1000000, 0, 5000000),
+    knob("rag.awake_max", 6000, 0, 64000),
+    knob("rag.joint_damp", 6000, 0, 100000),
+    knob("rag.iterations", 6000, 1000, 32000),
+    knob("rag.step_hz", 120000, 30000, 1000000),
+    knob("rag.water_drag", 2000, 0, 100000),
+    // (bodies, slice 1: going limp, `blood::wake`) how long a bad fall
+    // leaves a body limp before it rises (ms, the browser's); a blunt blow
+    // on the head knocks it out when the skull bone it crushes plus
+    // `down.ko_brain` for each brain voxel passes `down.ko` (voxels); out
+    // for `down.ko_ms` at the line, up to `down.ko_most_ms` at twice it;
+    // a breath faint wakes this long after the breath is back (ms)
+    knob("down.fall_ms", 600000, 0, 10000000),
+    knob("down.ko", 10000, 1000, 1000000),
+    knob("down.ko_brain", 5000, 0, 100000),
+    knob("down.ko_ms", 3000000, 0, 60000000),
+    knob("down.ko_most_ms", 12000000, 0, 120000000),
+    knob("down.wake_ms", 4000000, 0, 60000000),
+    // (bodies, slice 2: down and up, the browser's) how long lying down at
+    // will leaves a body limp before it is down (ms); a rise's time (ms)
+    // × (1 + the pain's wear), plus `rise.wind_pm` gasping or woozy, at
+    // most × `rise.most_pm`; the wind a rise spends; a roll's time (ms) and
+    // way (mm); the crawl's pace (mm/s)
+    knob("down.lie_ms", 900000, 0, 10000000),
+    knob("rise.ms", 1200000, 0, 20000000),
+    knob("rise.wind_pm", 1000000, 0, 10000000),
+    knob("rise.most_pm", 3000000, 1000000, 20000000),
+    knob("rise.wind", 180000, 0, 1000000),
+    knob("roll.ms", 500000, 100000, 5000000),
+    knob("roll.mm", 700000, 0, 3000000),
+    knob("crawl.speed_mm_s", 250000, 0, 2000000),
+    // (the server's) the ground blow's force, per mille of the light's
+    // (it swings from the ground: no legs or waist behind it)
+    knob("ground.blow_pm", 500000, 0, 1000000),
     // (the arena, slice 3: the clone on the place, the browser's Nav) its
     // way over the place on or off; how far above you a place must be to be
     // high ground for its bow (mm); how much less blood than you (per mille)
@@ -633,6 +691,11 @@ pub const KNOBS: &[Knob] = &[
     // the speed an arrow or a thrown thing keeps entering water (per mille)
     knob("water.drag_pm", 2000000, 1000000, 10000000),
     knob("water.arrow_pm", 150000, 0, 1000000),
+    // (bodies, slice 3) read by the browser only: how long blood in the
+    // water takes to fade (s, to e⁻¹), and how many drops redden a metre
+    // of depth by two-thirds (the water's tint, Dye)
+    knob("water.clear_s", 180000, 1000, 3600000),
+    knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
     // and a head under water (`wind.*`, the browser's Wind: whole-body
     // thousandths a second)
@@ -668,6 +731,9 @@ pub const KNOBS: &[Knob] = &[
     // a part aflame
     knob("fire.douse_mm", 600000, 0, 3000000),
     knob("fire.roll_ms", 3000000, 0, 60000000),
+    // (bodies, slice 2) rolling counts this many thousandths as much as
+    // lying toward `fire.roll_ms` (2000: a 500 ms roll counts a second)
+    knob("fire.roll_pm", 2000000, 1000000, 20000000),
     knob("fire.char_per_s", 3000, 0, 1000000),
     knob("fire.burn_per_s", 6000, 0, 1000000),
     knob("fire.cloth_per_s", 20000, 0, 1000000),
@@ -754,6 +820,16 @@ pub const KNOBS: &[Knob] = &[
     knob("clone.chance", 1000, 0, 1000),
     knob("clone.chance_mm", 8000000, 0, 40000000),
     knob("clone.chance_ms", 8000000, 0, 120000000),
+    // (bodies, slice 4: the logs and the report) the most harms one body
+    // keeps in a life; read by the browser only: how long a log's line
+    // shows (s), how many lines each log shows, how near (ms) two lines
+    // that say the same thing are to be joined, and how long the
+    // after-fight report shows (s)
+    knob("harms.max", 400000, 0, 4000000),
+    knob("log.fade_s", 8000, 1000, 600000),
+    knob("log.lines", 6000, 1000, 20000),
+    knob("log.join_ms", 1000000, 0, 10000000),
+    knob("report.show_s", 15000, 1000, 600000),
 ];
 
 /// Every knob: the stored value, else the default.
@@ -858,7 +934,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 371);
+        assert_eq!(KNOBS.len(), 409);
     }
 
     #[test]
@@ -1142,7 +1218,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 371);
+        assert_eq!(effective(&db).unwrap().len(), 409);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1161,7 +1237,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 371);
+        assert_eq!(all.len(), 409);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1226,7 +1302,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 371);
+        assert_eq!(all.len(), 409);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

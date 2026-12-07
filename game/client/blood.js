@@ -57,7 +57,10 @@ window.Blood = (() => {
   // The knobs, in natural units, at the server's defaults (`blood.*`
   // tuning values are thousandths of these). `min_rate`: drops per second a
   // fresh wound leaves at its peak however small it is.
-  const knobs = () => ({ rate: 3, fade_ms: 14000, piece_dry_ms: 4000, drip: 5, max_drops: 3000, min_rate: 10 });
+  // (Bodies, slice 3, read by Paint: Paint.KNOBS) how fast a run goes down
+  // a face (ms a cell), how long an underside hangs before it drips, when
+  // blood turns tacky and dry (s), and how often water washes a level off.
+  const knobs = () => ({ rate: 3, fade_ms: 14000, piece_dry_ms: 4000, drip: 5, max_drops: 3000, min_rate: 10, run_ms: 120, hang_ms: 1500, tacky_s: 60, dry_s: 300, wash_ms: 2000 });
 
   // A small seeded generator (mulberry32): a function returning [0, 1).
   function generator(seed) {
@@ -322,16 +325,19 @@ window.Blood = (() => {
   const cell = (metres, lo = -CELLS, hi = CELLS - 1) => Math.max(lo, Math.min(hi, Math.floor((metres * 1000) / CELL_MM)));
 
   // What the segment p0 → p1 meets first of the place (Place.segment, the
-  // arena, slice 1): { kind: "floor" | "wall", surface (0 the floor, 1 +x,
-  // 2 −x, 3 +z, 4 −z: the field's walls), u, v (20 mm cells: the floor's x
-  // and z; a wall's along (z on an x wall, x on a z wall) and up), point,
-  // t (0..1 along the segment) }, or null. A top is the floor; a field
-  // wall's inner face is that wall; the side or underside of anything else
-  // runs down: the floor at the foot of where it met. A segment that starts
-  // inside a block lands there at once (t 0).
+  // arena, slice 1): { kind: "floor" | "wall" | "face", surface (0 a top,
+  // 1 +x, 2 −x, 3 +z, 4 −z: the field's walls), u, v (20 mm cells: a top's
+  // world x and z; a wall's along (z on an x wall, x on a z wall) and up),
+  // block (a top's or a face's block), face (a face's: 0..5, +x −x +y −y
+  // +z −z, as Place.mesh numbers them), point, t (0..1 along the segment)
+  // }, or null. A top is "floor" (the block's own top: bodies, slice 3,
+  // paint by face); a field wall's inner face is that wall; (slice 3) the
+  // side or underside of any other block is that face ("face"), where it
+  // met. A segment that starts inside a block lands there at once (t 0),
+  // on the top over it.
   function arenaHit(p0, p1) {
     const P = window.Place, place = P.current(), f = place.field;
-    const floorAt = (t, x, z, y) => ({ kind: "floor", surface: 0, u: cell(x), v: cell(z), point: [x, y, z], t });
+    const floorAt = (t, x, z, y, block) => ({ kind: "floor", surface: 0, u: cell(x), v: cell(z), point: [x, y, z], t, ...(block === undefined ? {} : { block }) });
     // (past a field wall: on that wall, at its start held inside)
     const ax = p0[0] > f[3] ? p0[0] - f[3] : f[0] - p0[0], az = p0[2] > f[5] ? p0[2] - f[5] : f[2] - p0[2];
     if (ax > 0 || az > 0) {
@@ -341,8 +347,8 @@ window.Blood = (() => {
     }
     const inside = P.pen(place, p0);
     if (inside) {
-      const g = P.groundAt(place, p0[0], p0[2], p0[1], 2);
-      return floorAt(0, p0[0], p0[2], g === null ? p0[1] : g);
+      const g = P.topAt(place, p0[0], p0[2], p0[1], Infinity, 2);
+      return g ? floorAt(0, p0[0], p0[2], g.top, g.block) : floorAt(0, p0[0], p0[2], p0[1]);
     }
     let m = P.segment(place, p0, p1);
     if (!m) {
@@ -362,13 +368,46 @@ window.Blood = (() => {
       m = best;
     }
     const [x, y, z] = m.at, n = m.normal;
-    if (n[1] > 0.5) return floorAt(m.t, x, z, y);
+    if (n[1] > 0.5) return floorAt(m.t, x, z, y, m.block);
     // the field's walls: an inner face on the field's edge
     const wall = n[0] < -0.5 && x >= f[3] - 1e-6 ? 1 : n[0] > 0.5 && x <= f[0] + 1e-6 ? 2 : n[2] < -0.5 && z >= f[5] - 1e-6 ? 3 : n[2] > 0.5 && z <= f[2] + 1e-6 ? 4 : 0;
     if (wall && y >= 0) return { kind: "wall", surface: wall, u: wall <= 2 ? cell(z) : cell(x), v: cell(y, 0, WALL_CELLS - 1), point: [x, y, z], t: m.t };
-    // (it runs down to the foot of it)
-    const fx = x + n[0] * 0.01, fz = z + n[2] * 0.01, g = P.groundAt(place, fx, fz, y);
-    return floorAt(m.t, fx, fz, g === null ? y : g);
+    // (bodies, slice 3) a block's side or underside: that face, where it met
+    if (m.block !== undefined) {
+      const axis = Math.abs(n[0]) > 0.5 ? 0 : Math.abs(n[1]) > 0.5 ? 1 : 2, face = 2 * axis + (n[axis] > 0 ? 0 : 1);
+      return { kind: "face", block: m.block, face, point: [x, y, z], t: m.t };
+    }
+    // (past the field's edge, under the wall's foot: the top under it)
+    const fx = x + n[0] * 0.01, fz = z + n[2] * 0.01, g = P.topAt(place, fx, fz, y);
+    return g ? floorAt(m.t, fx, fz, g.top, g.block) : floorAt(m.t, fx, fz, y);
+  }
+
+  // (Bodies, slice 3) Where the segment p0 → p1 goes into water, by
+  // `levelAt(x, z)` (the water's level there, m, or null): { kind:
+  // "water", point, t } (t 0 when it starts under), or null.
+  function waterHit(p0, p1, levelAt) {
+    const l1 = levelAt(p1[0], p1[2]);
+    const l0 = p0[0] === p1[0] && p0[2] === p1[2] ? l1 : levelAt(p0[0], p0[2]);
+    if (l0 !== null && p0[1] < l0) return { kind: "water", point: p0.slice(), t: 0 };
+    if (l1 === null || !(p1[1] < l1)) return null;
+    const t = l0 === null || !(p0[1] > p1[1]) ? 1 : Math.max(0, Math.min(1, (p0[1] - l1) / (p0[1] - p1[1])));
+    return { kind: "water", point: [p0[0] + (p1[0] - p0[0]) * t, l1, p0[2] + (p1[2] - p0[2]) * t], t };
+  }
+
+  // (Bodies, slice 3) A drop leaves world point p of its own (a run off an
+  // edge, an underside, a body's lowest wet voxel: Paint.takeDrips),
+  // falling from still with a little sideways jitter; at most `cap` drops
+  // in the air (the `blood.max_drops` knob).
+  function drip(state, p, cap) {
+    if (!(cap > 0)) return;
+    const rnd = state.random, i = slot(state, Math.floor(cap)), j = 3 * i;
+    for (let n = 0; n < 3; n++) state.pos[j + n] = p[n];
+    state.vel[j] = (rnd() - 0.5) * 0.05;
+    state.vel[j + 1] = -0.05;
+    state.vel[j + 2] = (rnd() - 0.5) * 0.05;
+    state.age[i] = 0;
+    state.from[i] = -1;
+    state.shade[i] = Math.floor(rnd() * SHADES);
   }
 
   // Bodies as drops meet them, for one frame: `bodies` are { id, centre,
@@ -387,7 +426,11 @@ window.Blood = (() => {
   // the same `world` array as last frame reuses its grid, so a body at rest
   // (a corpse) is put in its grid once, not every frame a drop comes near.
   // Entries of bodies no longer listed are dropped.
-  function hitter(bodies, voxelMetres, cache) {
+  //
+  // (Bodies, slice 3) `levelAt` (optional, (x, z) → the water's level
+  // there, m, or null): a drop that goes into water lands in it (`kind:
+  // "water"`), when that comes first.
+  function hitter(bodies, voxelMetres, cache, levelAt) {
     const reach = 0.75 * voxelMetres, size = 4 * voxelMetres;
     const grids = new Map();
     if (cache) {
@@ -456,6 +499,10 @@ window.Blood = (() => {
     }
     return (p0, p1, skip) => {
       let best = arenaHit(p0, p1);
+      if (levelAt) {
+        const w = waterHit(p0, p1, levelAt);
+        if (w && (!best || w.t <= best.t)) best = w;
+      }
       for (const b of bodies) {
         if (b.id === skip || !b.count) continue;
         const h = bodyHit(b, p0, p1);
@@ -506,6 +553,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint,
+    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip,
   };
 })();

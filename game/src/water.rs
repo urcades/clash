@@ -246,6 +246,10 @@ pub fn drown(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resul
         return Ok(());
     }
     crate::organs::start(tx, body, now_ms)?;
+    // (bodies, slice 4) the water stopped its breath
+    let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::WATER);
+    h.part = crate::anatomy::HEAD;
+    crate::harms::push(tx, body, h)?;
     tx.drowning.upsert(body, now_ms)
 }
 

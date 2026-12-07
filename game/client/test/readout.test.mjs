@@ -1,0 +1,149 @@
+// The readout and bodies, slice 4: the two logs and the after-fight report
+// (readout.js; the `report` frame and the death's how in net.js).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { load } from "./load.mjs";
+
+load(["net.js", "mortal.js", "readout.js"]);
+const { Readout, Net } = window;
+const K = Readout.knobs();
+const ALL = 0xff;
+const base = (over = {}) => Readout.snap({ caps: ALL, ...over });
+const words = (evs, say) => evs.map(say).filter((l) => l).map((l) => l.one);
+
+test("its_knobs_are_read_in_natural_units", () => {
+  const k = Readout.knobs();
+  assert.deepEqual(k, { fade_s: 8, lines: 6, join_ms: 1000, show_s: 15 });
+  assert.ok(Readout.knob(k, "log.fade_s", 4000));
+  assert.ok(Readout.knob(k, "report.show_s", 30000));
+  assert.ok(!Readout.knob(k, "blood.rate", 1));
+  assert.equal(k.fade_s, 4);
+  assert.equal(k.show_s, 30);
+});
+
+test("a_log_joins_the_same_line_within_a_second_and_fades", () => {
+  const log = Readout.create();
+  const cut = Readout.felt(Readout.blow({ target: 1, by: 2, weapon: "broadsword", contact: "edged", parts: [5] }));
+  assert.equal(cut.one, "A cut across your left forearm.");
+  Readout.push(log, cut, 0, K);
+  Readout.push(log, cut, 500, K);
+  assert.deepEqual(Readout.shown(log, 600, K).map((l) => l.text), ["Two cuts to your left forearm."]);
+  // past the join: a line of its own
+  Readout.push(log, cut, 2000, K);
+  assert.equal(Readout.shown(log, 2100, K).length, 2);
+  // each fades after log.fade_s, the oldest first
+  assert.deepEqual(Readout.shown(log, 500 + 8000 + 1, K).map((l) => l.text), ["A cut across your left forearm."]);
+  assert.equal(Readout.shown(log, 2000 + 8000, K).length, 0);
+  // at most log.lines lines
+  for (let i = 0; i < 9; i++) Readout.push(log, { key: `k${i}`, one: `line ${i}` }, 3000 + i * 100, K);
+  assert.deepEqual(Readout.shown(log, 4000, K).map((l) => l.text), ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8"]);
+});
+
+test("your_log_says_what_you_felt", () => {
+  const prev = base({ wounds: [], breaks: [] });
+  const next = base({
+    caps: ALL & ~(1 << 1),
+    wounds: [{ seq: 1, part: 5, size: 30, cls: 2, artery: true }],
+    breaks: [{ part: 14, segment: 1, level: 1 }],
+    breathless: true, aflame: true, under: true, bloodPm: 600, woozyPm: 700, faintPm: 450,
+  });
+  assert.deepEqual(words(Readout.changes(prev, next), Readout.felt), [
+    "Blood pumps from your left forearm.",
+    "Something cracks in your right shin.",
+    "Your right hand won't close.",
+    "You can't breathe.",
+    "You are burning.",
+    "Water in your throat.",
+    "You feel light-headed.",
+  ]);
+  assert.equal(Readout.felt(Readout.blow({ target: 1, by: 2, weapon: "mace", contact: "blunt", parts: [0] })).one, "A blow to the head. The world rings.");
+  // your own deeds
+  const wrapped = Readout.changes(base({ wounds: [{ seq: 1, part: 5, rolls: 0, plugged: true }] }), base({ wounds: [{ seq: 1, part: 5, rolls: 1 }] }));
+  assert.deepEqual(words(wrapped, Readout.felt), ["You wrapped your left forearm.", "You pulled the arrow from your left forearm."]);
+  // what is lost at death is not told as lost (the death screen says it)
+  assert.deepEqual(words(Readout.changes(base(), base({ caps: 0 })), Readout.felt), []);
+  // nothing before the first state
+  assert.deepEqual(Readout.changes(null, next), []);
+});
+
+test("the_clones_log_says_only_what_shows", () => {
+  const prev = base({ hands: ["dagger", "broadsword"], posture: 0 });
+  const next = base({
+    caps: 0x10, // (its caps lost: inside it, never said)
+    hands: ["dagger", null],
+    wounds: [{ seq: 1, part: 1, cls: 1, artery: true }, { seq: 2, part: 2, cls: 0, inner: true }],
+    breaks: [{ part: 9, segment: 0, level: 2 }, { part: 12, segment: 0, level: 1 }],
+    breathless: true, bloodPm: 300, surge: true, posture: 4,
+  });
+  assert.deepEqual(words(Readout.changes(prev, next), Readout.seen), [
+    "Blood spurts from its neck.",
+    "Its right arm hangs wrong.",
+    "It gasps for air.",
+    "It drops its sword.",
+    "It falls and lies still.",
+  ]);
+  assert.equal(Readout.seen(Readout.blow({ target: 2, by: 1, weapon: "broadsword", contact: "edged", parts: [14], own: true })).one, "Your sword bites its right leg.");
+  assert.deepEqual(words(Readout.changes(base(), base({ eyes: ["shut", "fine"] })), Readout.seen), ["Its left eye swells shut."]);
+  // a stump: what came off
+  assert.deepEqual(words(Readout.changes(base(), base({ wounds: [{ seq: 4, part: 6, severed: true }] })), Readout.seen), ["Its left hand comes off."]);
+  // heard, not seen
+  assert.equal(Readout.heard({ kind: "flinch" }, true).one, "You hear it cry out behind you.");
+  assert.equal(Readout.heard({ kind: "posture", from: 0, to: 4 }, false).one, "You hear it fall.");
+  assert.equal(Readout.heard({ kind: "surge" }, true), null);
+  assert.equal(Readout.reach({ kind: "retch" }), 3);
+});
+
+test("the_death_frame_says_how_a_suffocation_came", () => {
+  const d = Net.decode("death\n2 0 - - - suffocated edged 0 255 0 drowned\n1 2 broadsword heavy sweep head edged 0 255 0\n");
+  assert.equal(d.deaths.get(2).how, "drowned");
+  assert.equal(Mortal.cause(d.deaths.get(2)), "Drowned");
+  assert.equal(d.deaths.get(1).how, undefined);
+  assert.equal(Mortal.cause({ cause: "suffocated", how: "smoke" }), "Choked on smoke");
+  assert.equal(Mortal.cause({ cause: "suffocated" }), "Suffocated");
+});
+
+test("the_report_tells_each_harm_what_it_did_and_what_killed", () => {
+  const msg = Net.decode([
+    "report",
+    // you: a cut through the forearm that opened its artery and took the grasp
+    "h 1 0 9000 2 broadsword light slash blow 5 1 4100 0 0 1",
+    // the clone: three like blows to the head by your mace, then one that broke through
+    "h 2 0 8000 1 mace heavy swing blow 0 2 15 0 0 0",
+    "h 2 1 7000 1 mace heavy swing blow 0 2 15 0 0 0",
+    "h 2 2 6000 1 mace heavy swing blow 0 2 15 0 0 0",
+    "h 2 3 5000 1 mace heavy swing blow 0 2 41 0 0 16",
+    "h 2 4 4000 0 - - - water 0 0 0 0 0 0",
+    "h 2 5 3000 0 - - - water 0 0 0 0 0 0",
+    "h 2 6 2000 0 - - - breath 255 0 0 0 0 16",
+    "d 2 suffocated drowned 0 - edged 0 255 0",
+    "",
+  ].join("\n"));
+  assert.equal(msg.type, "report");
+  assert.equal(msg.harms.length, 8);
+  const r = Readout.report(msg);
+  assert.deepEqual(r.columns.map((c) => c.title), ["You", "The clone"]);
+  assert.deepEqual(r.columns[0].lines, ["A cut to the left forearm by the sword: opened the artery; the left hand stopped closing."]);
+  assert.equal(r.columns[0].killed, "Lived.");
+  assert.deepEqual(r.columns[1].lines, [
+    "Three blows to the head by the mace: to the bone.",
+    "A blow to the head by the mace: into the brain; knocked senseless.",
+    "Went under the water twice.",
+    "Blacked out for want of air.",
+  ]);
+  assert.equal(r.columns[1].killed, "Drowned.");
+  // no numbers in it, but the counts in words
+  for (const c of r.columns) for (const l of [...c.lines, c.killed]) assert.doesNotMatch(l, /\d/);
+  // a cut that freed a hand, and a broken shin
+  const words = (h) => { const w = Readout.harmWords(h); return `${w.head(1)}${w.rest}`; };
+  assert.equal(words({ cause: "blow", part: 5, what: 1, weapon: "axe", reached: 1 << 2, broke: 0, severed: (1 << 5) | (1 << 6) | (1 << 7), stopped: 1 }), "A cut to the left forearm by the axe: through the muscle, took off the left forearm; the left hand stopped closing.");
+  assert.equal(words({ cause: "fall", part: 14, what: 2, weapon: "-", reached: 1 << 3, broke: (1 << 4) | 2, severed: 0, stopped: 1 << 3 }), "A hard fall on the right leg: broke the shin; the right leg gave way.");
+  assert.equal(words({ cause: "fire", part: 2, what: 4, weapon: "-", reached: 1, broke: 0, severed: 0, stopped: 0 }), "Burned on the chest.");
+});
+
+// (bodies, slice 5: a roll put back on the belt from TAB is not dropped)
+test("a_roll_belted_is_not_dropped", () => {
+  const a = Readout.snap({ hands: ["roll", null], belted: 2 }), b = Readout.snap({ hands: [null, null], belted: 3 });
+  assert.deepEqual(Readout.changes(a, b).filter((e) => e.kind === "drop"), []);
+  const c = Readout.snap({ hands: [null, null], belted: 2 });
+  assert.equal(Readout.changes(a, c).filter((e) => e.kind === "drop").length, 1);
+});

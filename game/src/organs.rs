@@ -135,6 +135,13 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     }
     tx.down.upsert(body, level)?;
     crate::blood::let_go(tx, body, now_ms)?;
+    // (bodies, slice 4) want of breath felled it
+    if had < crate::blood::FAINT {
+        let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::BREATH);
+        h.stopped = 1 << crate::caps::CONSCIOUS;
+        crate::harms::push(tx, body, h)?;
+    }
+    let how = crate::harms::how(tx, body)?;
     if level >= crate::blood::DEAD {
         tx.deaths.upsert(
             body,
@@ -149,6 +156,7 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
                 at_ms: now_ms,
                 part: crate::schema::NO_PART,
                 inner: false,
+                how,
             },
         )?;
     }

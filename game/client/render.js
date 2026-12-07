@@ -62,14 +62,21 @@
 // (Uint8Array, 0..3); one instanced draw, not skinned.
 // Paint: `tintBody(r, id, changes)` sets the colour of some of a body's
 // instances in place ({ i, rgb } each; one bufferSubData over the span
-// touched), until its next setBody. `paintArena(r, texels, floor, walls)`
-// updates the arena's paint textures (R8, one texel per 20 mm cell: the
-// floor 3200 × 3200, (v + 1600) × 3200 + u + 1600, drawn on every top at
-// that cell; the field's four walls stacked, 3200 × 1200, wall s in rows
-// (s − 1) × 300 + up; a texel's byte is its level × 85) from
-// Paint.takeTexels: everything when `full`, else the changed texels, a box
-// or row spans at a time. The place mixes toward blood red by level
-// (Paint.LEVELS).
+// touched), until its next setBody. `paintArena(r, texels, walls)`
+// updates the arena's paint textures from Paint.takeTexels (everything
+// when `full`, else what changed): (bodies, slice 3) the faces' atlas (R8,
+// 4096², tiles of 16 × 16 cells of 20 mm, a tile's place `slot` at
+// ((slot % 256) × 16, ⌊slot / 256⌋ × 16), its bytes row by v) and its
+// directory (R32UI, Paint.DIR_W wide: entry block × 6 + face holds 1 + the
+// first of that face's tile places, ⌈w / 320 mm⌉ × ⌈h / 320 mm⌉ of them,
+// u-major; 0 none), and the field's four walls (R8, one texel per 20 mm
+// cell, stacked, 3200 × 1200, wall s in rows (s − 1) × 300 + up), a box or
+// row spans at a time. A cell's byte is its level + 4 × its look (0 wet, 1
+// tacky, 2 dry: Paint.LOOKS). The place mixes toward the look's blood by
+// level (Paint.LEVELS), each face from its own cells (Place.mesh's
+// `block`).
+// (Bodies, slice 3) `frame.water.dye` (optional): Dye.texture's { bytes,
+// w, d, x0, z0, cell, dirty }: the water mixed toward blood by it.
 // A rigid body (the sword) has every voxel on bone 0 with weight 0: it may
 // pass a single matrix as `bones` and a single origin as `rest`; only the
 // matrices given are set, and the others are never read.
@@ -96,7 +103,8 @@ window.Render = (() => {
   const MURK = window.Sight.GLSL; // the murk's uniforms and functions (Sight)
   const HEARD = MURK + window.Noise.GLSL; // and the outlines noise shows in it (Noise)
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
-  const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: the floor's side, a wall's height (Paint's)
+  const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
+  const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
   const MATERIALS = 24; // the most material rows the place's shader takes
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
@@ -315,8 +323,10 @@ ${CUBE_EDGE}void main() {
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec4 aUV;
 layout(location = 2) in uvec4 aInfo;
+layout(location = 3) in uint aBlock;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
+flat out uint vFace;
 out vec3 vPos;
 out vec3 vLocal;
 out vec4 vUV;
@@ -334,6 +344,7 @@ void main() {
   vNormalL = n == 0u ? vec3(1, 0, 0) : n == 1u ? vec3(-1, 0, 0) : n == 2u ? vec3(0, 1, 0) : n == 3u ? vec3(0, -1, 0) : n == 4u ? vec3(0, 0, 1) : vec3(0, 0, -1);
   vNormal = normalize(mat3(uModel) * vNormalL);
   vMat = aInfo.y;
+  vFace = aBlock * 6u + n;
   vShade = float(aInfo.z) / 255.0;
   vHurt = float(aInfo.w);
   gl_Position = uViewProj * world;
@@ -349,7 +360,9 @@ flat in vec3 vNormalL;
 flat in uint vMat;
 flat in float vShade;
 flat in float vHurt;
-uniform sampler2D uFloorPaint;
+flat in uint vFace;
+uniform sampler2D uAtlas;
+uniform highp usampler2D uDir;
 uniform sampler2D uWallPaint;
 uniform vec3 uMatColor[${MATERIALS}];
 uniform float uMatVary[${MATERIALS}];
@@ -357,20 +370,32 @@ uniform int uMatPattern[${MATERIALS}];
 uniform vec4 uField; // x0, z0, x1, z1: the field's walls
 out vec4 outColor;
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float paintAt() {
-  if (vNormal.y > 0.5) {
-    ivec2 at = ivec2(clamp(floor(vPos.xz * 50.0), -1600.0, 1599.0) + 1600.0);
-    return texelFetch(uFloorPaint, at, 0).r;
+uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
+// (bodies, slice 3) this point's paint byte (level + 4 × look): a field
+// wall's from the walls' texture, any other face's from its own cells
+int paintAt() {
+  if (abs(vNormal.y) < 0.5) {
+    // a face of one of the field's walls, looking in
+    float wall = vNormal.x < -0.5 && vPos.x >= uField.z - 0.001 ? 0.0 : vNormal.x > 0.5 && vPos.x <= uField.x + 0.001 ? 1.0
+      : vNormal.z < -0.5 && vPos.z >= uField.w - 0.001 ? 2.0 : vNormal.z > 0.5 && vPos.z <= uField.y + 0.001 ? 3.0 : -1.0;
+    if (wall >= 0.0) {
+      if (vPos.y < 0.0) return 0;
+      float along = abs(vNormal.x) > 0.5 ? vPos.z : vPos.x;
+      float up = clamp(floor(vPos.y * 50.0), 0.0, ${PAINT_UP - 1}.0);
+      ivec2 at = ivec2(clamp(floor(along * 50.0), -1600.0, 1599.0) + 1600.0, wall * ${PAINT_UP}.0 + up);
+      return int(texelFetch(uWallPaint, at, 0).r * 255.0 + 0.5);
+    }
   }
-  if (vNormal.y < -0.5) return 0.0;
-  // a face of one of the field's walls, looking in
-  float wall = vNormal.x < -0.5 && vPos.x >= uField.z - 0.001 ? 0.0 : vNormal.x > 0.5 && vPos.x <= uField.x + 0.001 ? 1.0
-    : vNormal.z < -0.5 && vPos.z >= uField.w - 0.001 ? 2.0 : vNormal.z > 0.5 && vPos.z <= uField.y + 0.001 ? 3.0 : -1.0;
-  if (wall < 0.0 || vPos.y < 0.0) return 0.0;
-  float along = abs(vNormal.x) > 0.5 ? vPos.z : vPos.x;
-  float up = clamp(floor(vPos.y * 50.0), 0.0, ${PAINT_UP - 1}.0);
-  ivec2 at = ivec2(clamp(floor(along * 50.0), -1600.0, 1599.0) + 1600.0, wall * ${PAINT_UP}.0 + up);
-  return texelFetch(uWallPaint, at, 0).r;
+  uint base = dirAt(vFace);
+  if (base == 0u) return 0;
+  // the cell (20 mm from the face's low corner), its tile and the tile's place
+  ivec2 c = max(ivec2(floor(vUV.xy * 50.0)), ivec2(0));
+  int hmm = int(vUV.w * 1000.0 + 0.5), nv = (hmm + 319) / 320, nu = (int(vUV.z * 1000.0 + 0.5) + 319) / 320;
+  ivec2 t = min(c / 16, ivec2(nu - 1, nv - 1));
+  uint slot = dirAt(base - 1u + uint(t.x * nv + t.y));
+  if (slot == 0u) return 0;
+  ivec2 at = ivec2(int(slot % ${ATLAS_ROW}u) * 16, int(slot / ${ATLAS_ROW}u) * 16) + (c - t * 16);
+  return int(texelFetch(uAtlas, at, 0).r * 255.0 + 0.5);
 }
 void main() {
   int m = int(min(vMat, ${MATERIALS - 1}u));
@@ -443,9 +468,12 @@ void main() {
   }
   vec3 light = normalize(vec3(0.3, 0.8, 0.52));
   float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
-  int level = int(floor(paintAt() * 3.0 + 0.5));
+  int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 2);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
-  c = mix(c, vec3(0.42, 0.03, 0.04), mixes[clamp(level, 0, 3)]);
+  // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
+  vec3 bloods[3] = vec3[3](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05));
+  c = mix(c, bloods[look], mixes[level]);
+  if (level > 0 && look == 0) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
   outColor = vec4(sensed(min(c * shade, vec3(1.0)), vPos, edge), 1.0);
@@ -477,15 +505,20 @@ in vec3 vWorld;
 in vec2 vFlow;
 uniform float uTime;
 uniform vec3 uEye;
+uniform sampler2D uDye;
+uniform vec4 uDyeBox; // (bodies, slice 3) the dye's x0, z0 and 1 / its size (m)
 out vec4 outColor;
 void main() {
   vec2 q = vWorld.xz - vFlow * uTime;
   float r = sin(q.x * 3.1 + uTime * 1.3) * sin(q.y * 2.7 - uTime * 1.1) + 0.5 * sin((q.x + q.y) * 5.3 + uTime * 2.0);
   vec3 base = vec3(0.16, 0.30, 0.34);
-  vec3 c = base + vec3(0.05, 0.07, 0.07) * r;
+  // (bodies, slice 3) blood in the water: toward a dark red, a little thicker
+  float dye = texture(uDye, (vWorld.xz - uDyeBox.xy) * uDyeBox.zw).r;
+  base = mix(base, vec3(0.30, 0.03, 0.035), dye);
+  vec3 c = base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye);
   float edge = abs(normalize(uEye - vWorld).y);
-  float a = mix(0.85, 0.55, edge);
-  outColor = vec4(murked(c, vWorld), a);
+  float a = mix(0.85, 0.55, edge) + 0.12 * dye;
+  outColor = vec4(murked(c, vWorld), min(a, 0.95));
 }`;
   // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
   // at their edges; a flame white-yellow at its heart to red at its rim, a
@@ -710,7 +743,18 @@ void main() {
       return t;
     };
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    const floorPaint = paintTex(PAINT_SIDE, PAINT_SIDE), wallPaint = paintTex(PAINT_SIDE, 4 * PAINT_UP);
+    // (bodies, slice 3) the faces' atlas (made empty: WebGL zeroes it) and
+    // its directory (made when the paint says its size)
+    const atlas = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, atlas);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, ATLAS, ATLAS);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const wallPaint = paintTex(PAINT_SIDE, 4 * PAINT_UP);
+    // (slice 3) the water's dye: linear, so the tint is smooth
+    const dyeTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, dyeTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(1));
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
 
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
@@ -743,13 +787,13 @@ void main() {
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
-      water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), vao: waterVao, buf: waterBuf }, // null: no water drawn
+      water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
       fire: fireProg && { ...murk(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
         ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
-        floorPaint, wallPaint, floorUnit: gl.getUniformLocation(walls, "uFloorPaint"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
+        atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
         materials: null, fieldBox: [-12, -12, 12, 12],
@@ -838,6 +882,14 @@ void main() {
     a.moving = [];
     placeMaterials(a, materials, field);
   }
+  // (slice 3) a one-texel directory, 0: no face painted (before the paint's own)
+  function emptyDir(gl) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32UI, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array(1));
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  }
   function dropChunk(gl, c) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
   // (slices 4-5) only the chunks of these meshes' keys, replaced
   function updateChunks(r, meshes) {
@@ -872,23 +924,28 @@ void main() {
     for (const c of a.moving) if (!keep.some((k) => k.key === c.key)) dropChunk(gl, c);
     a.moving = keep;
   }
+  // (a vertex: 28 bytes, its place (3 floats), its uv (4 u16), its info
+  // (4 bytes), (bodies, slice 3) its block (u32))
   function uploadChunk(gl, m) {
-    const n = m.pos.length / 3, data = new ArrayBuffer(24 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data);
+    const n = m.pos.length / 3, data = new ArrayBuffer(28 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data), w = new Uint32Array(data);
     for (let i = 0; i < n; i++) {
-      f[6 * i] = m.pos[3 * i]; f[6 * i + 1] = m.pos[3 * i + 1]; f[6 * i + 2] = m.pos[3 * i + 2];
-      for (let k = 0; k < 4; k++) u[12 * i + 6 + k] = m.uv[4 * i + k];
-      for (let k = 0; k < 4; k++) b[24 * i + 20 + k] = m.info[4 * i + k];
+      f[7 * i] = m.pos[3 * i]; f[7 * i + 1] = m.pos[3 * i + 1]; f[7 * i + 2] = m.pos[3 * i + 2];
+      for (let k = 0; k < 4; k++) u[14 * i + 6 + k] = m.uv[4 * i + k];
+      for (let k = 0; k < 4; k++) b[28 * i + 20 + k] = m.info[4 * i + k];
+      w[7 * i + 6] = m.block ? m.block[i] : 0;
     }
     const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, false, 24, 12);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_SHORT, false, 28, 12);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 24, 20);
+    gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 28, 20);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 28, 24);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
@@ -947,29 +1004,55 @@ void main() {
     return Array.from(rows, ([y, [a, b]]) => ({ x: a, y, w: b - a + 1, h: 1 }));
   }
 
-  // The arena's paint (see the header).
-  function paintArena(r, texels, floor, walls) {
-    if (r.failed) return;
+  // The arena's paint (see the header). Returns the bytes uploaded.
+  const ZERO_TILE = new Uint8Array(256);
+  function paintArena(r, texels, walls) {
+    if (r.failed) return 0;
     const gl = r.gl, a = r.arena;
-    const send = (tex, data, height, cells) => {
+    let bytes = 0;
+    const send = (tex, data, width, height, cells, format, type) => {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (texels.full) {
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, PAINT_SIDE, height, gl.RED, gl.UNSIGNED_BYTE, data);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data);
+        bytes += data.byteLength;
         return;
       }
       if (!cells.length) return;
-      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, PAINT_SIDE);
-      for (const s of paintSpans(cells, PAINT_SIDE)) {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, width);
+      for (const s of paintSpans(cells, width)) {
         gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, s.x);
         gl.pixelStorei(gl.UNPACK_SKIP_ROWS, s.y);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, s.x, s.y, s.w, s.h, gl.RED, gl.UNSIGNED_BYTE, data);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, s.x, s.y, s.w, s.h, format, type, data);
+        bytes += s.w * s.h * data.BYTES_PER_ELEMENT;
       }
       gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
       gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
       gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
     };
-    send(a.floorPaint, floor, PAINT_SIDE, texels.floor);
-    send(a.wallPaint, walls, 4 * PAINT_UP, texels.walls);
+    if (walls) send(a.wallPaint, walls, PAINT_SIDE, 4 * PAINT_UP, texels.walls, gl.RED, gl.UNSIGNED_BYTE);
+    // (slice 3) the directory: made again when its size changes (another place)
+    if (texels.dirData && (!a.dir || a.dirH !== texels.dirH)) {
+      if (a.dir) gl.deleteTexture(a.dir);
+      a.dir = gl.createTexture();
+      a.dirH = texels.dirH;
+      gl.bindTexture(gl.TEXTURE_2D, a.dir);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, DIR_W, texels.dirH);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      texels = { ...texels, full: true };
+    }
+    if (a.dir && texels.dirData) send(a.dir, texels.dirData, DIR_W, texels.dirH, texels.dir || [], gl.RED_INTEGER, gl.UNSIGNED_INT);
+    // the atlas: everything zeroed on a full upload, then each tile given
+    gl.bindTexture(gl.TEXTURE_2D, a.atlas);
+    if (texels.full && texels.dirData) {
+      const zero = new Uint8Array(ATLAS * 256);
+      for (let y = 0; y < ATLAS; y += 256) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, ATLAS, 256, gl.RED, gl.UNSIGNED_BYTE, zero);
+      bytes += ATLAS * ATLAS;
+    }
+    for (const t of texels.tiles || []) {
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, (t.slot % ATLAS_ROW) * 16, Math.floor(t.slot / ATLAS_ROW) * 16, 16, 16, gl.RED, gl.UNSIGNED_BYTE, t.cells || ZERO_TILE);
+      bytes += 256;
+    }
+    return bytes;
   }
 
   // The instances of `exposed` (body `id`'s, as given to setBody) at the
@@ -1059,12 +1142,15 @@ void main() {
     setMurk(gl, r.arena, blind, noise);
     gl.uniformMatrix4fv(r.arena.viewProj, false, viewProj);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, r.arena.floorPaint);
+    gl.bindTexture(gl.TEXTURE_2D, r.arena.atlas);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, r.arena.wallPaint);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, r.arena.dir || r.arena.emptyDir || (r.arena.emptyDir = emptyDir(gl)));
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(r.arena.floorUnit, 0);
+    gl.uniform1i(r.arena.atlasUnit, 0);
     gl.uniform1i(r.arena.wallUnit, 1);
+    gl.uniform1i(r.arena.dirUnit, 2);
     const mats = r.arena.materials;
     if (mats) {
       gl.uniform3fv(r.arena.matColor, mats.colors);
@@ -1176,6 +1262,19 @@ void main() {
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.time, wt.time || 0);
       gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      // (bodies, slice 3) the blood in it
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, p.dyeTex);
+      const dy = wt.dye;
+      if (dy && dy.dirty) {
+        if (p.dyeSize[0] !== dy.w || p.dyeSize[1] !== dy.d) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, dy.w, dy.d, 0, gl.RED, gl.UNSIGNED_BYTE, dy.bytes);
+          p.dyeSize = [dy.w, dy.d];
+        } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, dy.w, dy.d, gl.RED, gl.UNSIGNED_BYTE, dy.bytes);
+      }
+      if (dy) p.dyeAt = [dy.x0, dy.z0, 1 / (dy.w * dy.cell), 1 / (dy.d * dy.cell)];
+      gl.uniform1i(p.dye, 0);
+      gl.uniform4f(p.dyeBox, p.dyeAt[0], p.dyeAt[1], p.dyeAt[2], p.dyeAt[3]);
       gl.bindVertexArray(p.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
       gl.bufferData(gl.ARRAY_BUFFER, wt.data.subarray(0, wt.count * 5), gl.DYNAMIC_DRAW);

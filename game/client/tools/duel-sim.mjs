@@ -104,8 +104,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js"]);
-const { Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
+load(["nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js"]);
+const { Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
 // clone's map of it (Nav), for the arena scenarios (ARENA_SCENARIOS); every
@@ -670,7 +670,18 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   // memory, whether its kit floats; `hz` the tally)
   const HK = Hazard.knobs(arena && arena.knobs ? arena.knobs : {}), hst = Hazard.create();
   let cFloats = !(arena && arena.floats === false), cAflame = !!(arena && arena.aflame);
-  const hz = { time: {}, smokeS: 0, thickS: 0, smokeOut: null, deepS: 0, underS: 0, outS: null, breathless: 0, dropped: 0, says: {}, cut: null, fell: null, struck: null, used: null, caught: null, tries: 0, chances: [], swimS: 0 };
+  // (the readout and bodies, slice 5: the armour kinds it wears that sink
+  // it (arena.plate: how many kinds it takes off before it floats, the
+  // server's strap test's measure) and its strap under way, ms, at
+  // armour.strap_ms a kind with both hands, as Doll.strapFrame's)
+  let cPlate = arena && Number.isInteger(arena.plate) ? arena.plate : 0, cStrapMs = 0;
+  const STRAP_MS = 2000;
+  // (the readout and bodies, slice 2: the clone's state on the ground,
+  // Down, as main.js asks it; the fire's rule for a lying, rolling body as
+  // the server's: `fire.roll_ms` of lying, a roll counting `fire.roll_pm`)
+  const cDown = Down.create(), DK = { ...Down.DEFAULTS }, FIRE_ROLL_MS = 3000, FIRE_ROLL_PM = 2;
+  let cLyingMs = 0, cRollDir = null;
+  const hz = { rolls: 0, rolledOut: null, time: {}, smokeS: 0, thickS: 0, smokeOut: null, deepS: 0, underS: 0, outS: null, breathless: 0, dropped: 0, shed: 0, afloatS: null, says: {}, cut: null, fell: null, struck: null, used: null, caught: null, tries: 0, chances: [], swimS: 0 };
   if (AR) {
     AR.mech = Mech.make(AR.b);
     AR.fire = Fire.make();
@@ -1013,7 +1024,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const heavyHand = cFloats ? undefined : [1, 0].find((n) => holds.get(`${CLONE}:${n}`));
       const hd0 = Hazard.decide(hst, AR.hazard, d, {
         nav: AR.nav, me: C.pos, yaw: C.yaw, you: senses.belief ? seen.other.pos : P.pos, youDown: P.down, reach: truth.self.reach, hull: 0.4, step: Move.C.STEP, height: Move.C.HEIGHT,
-        aflame: cAflame, heavy: heavyHand === undefined ? null : { hand: heavyHand === 1 ? "right" : "left" }, edge: edgeHand === undefined ? null : { hand: edgeHand === 1 ? "right" : "left" },
+        aflame: cAflame, shed: cFloats || cPlate <= 0 ? null : 2, heavy: heavyHand === undefined ? null : { hand: heavyHand === 1 ? "right" : "left" }, edge: edgeHand === undefined ? null : { hand: edgeHand === 1 ? "right" : "left" },
         swinging: !!fc.swing, fighting: true, mode: d.mode, offer: (p) => Mech.offer(AR.mech, p, now), dt, maxDrop: SAFE_DROP,
         goalY: d.goal ? (Math.hypot(d.goal[0] - P.pos[0], d.goal[1] - P.pos[2]) < 4 ? P.pos[1] : (Place.groundAt(AR.b, d.goal[0], d.goal[1]) ?? C.pos[1])) : NaN,
       }, HK, now);
@@ -1025,6 +1036,17 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         if (h) { for (const m of [0, 1]) if (holds.get(`${CLONE}:${m}`) && holds.get(`${CLONE}:${m}`).item === h.item) holds.delete(`${CLONE}:${m}`); hz.dropped++; }
         if (![0, 1].some((m) => holds.get(`${CLONE}:${m}`)) && arena.floatsBare) cFloats = true;
       }
+      // (slice 5: a kind off every STRAP_MS while it says so; the last that
+      // sank it off, it floats)
+      if (Number.isInteger(hd0.shed) && !fc.swing) {
+        cStrapMs += frameMs;
+        if (cStrapMs >= STRAP_MS) {
+          cStrapMs = 0;
+          cPlate--;
+          hz.shed++;
+          if (cPlate <= 0) { cFloats = true; hz.afloatS = now / 1000; }
+        }
+      } else cStrapMs = 0;
       if (hd0.use !== null) {
         // (the server's use_thing: a `drop` lever trips the pawl: the portcullis falls)
         const u = AR.b.plan.uses[hd0.use];
@@ -1032,6 +1054,22 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         if (hz.used === null) hz.used = now / 1000;
       }
       if (hst.chance && !hz.chances.includes(hst.chance.kind)) hz.chances.push(hst.chance.kind);
+    }
+    // (the bodies, slice 2, as main.js: asked to roll (a fire on it) it lies
+    // down (crouch and a dash) and rolls; else up whenever it can. On the
+    // ground it stays where it lies (a roll carries it `roll.mm`), no blow)
+    {
+      const rollAsk = !!d.roll, rollDue = rollAsk && !(Down.rolling(cDown) || cDown.state === Down.LIMP);
+      const dir = [Math.cos(C.yaw), -Math.sin(C.yaw)];
+      const o = Down.step(cDown, { legs: 0, fell: false, move: !rollAsk, crouch: rollDue && cDown.state < Down.LIMP, dash: rollDue ? { dir, left: false } : null, able: Down.able(null), windOk: wind.wind > 0 && !Wind.gasping(wind, now), hurt: 0, gasp: false, hit: false }, DK, now);
+      if (o.spend) Wind.spend(wind, o.spend === "dash" ? Wind.cost("dash", {}, Wind.DEFAULTS) : DK.riseWind, now, Wind.DEFAULTS);
+      if (o.throw) { cRollDir = o.throw.dir; if (o.throw.kind === "roll") hz.rolls++; }
+      if (cDown.state >= Down.LIMP) d = { ...d, attack: null, dash: false, dashIn: false, run: false, goal: [C.pos[0], C.pos[2]] };
+      if (cDown.state === Down.ROLLING && cRollDir) { C.pos[0] += cRollDir[0] * DK.rollM * frameMs / DK.rollMs; C.pos[2] += cRollDir[1] * DK.rollM * frameMs / DK.rollMs; }
+      if (Down.lying(cDown) && cAflame) {
+        cLyingMs += frameMs * (Down.rolling(cDown) ? FIRE_ROLL_PM : 1);
+        if (cLyingMs >= FIRE_ROLL_MS) { cAflame = false; hz.rolledOut = now / 1000; }
+      } else cLyingMs = 0;
     }
     if (shy && now >= shy.until) shy = null;
     if (shy || (cLive.stuck && now < cLive.stuck.until)) d = { ...d, attack: null, goal: shy ? Live.shyGoal(d.goal, shy.normal) : d.goal };
@@ -1236,7 +1274,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     }
     const goalNow = routed && routed.goal ? routed.goal : d.goal;
     const faceNow = routed && routed.routed && Math.hypot(P.pos[0] - C.pos[0], P.pos[2] - C.pos[2]) > 6 ? Math.atan2(C.pos[0] - goalNow[0], C.pos[2] - goalNow[1]) : d.face;
-    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, 0, { goal: goalNow, face: faceNow, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
+    const moved = Clone.step(C, dt, senses.belief ? seen.other.pos : P.pos, cDown.state, { goal: goalNow, face: faceNow, walk, turn: fc.swing ? undefined : Overhead.DEFAULTS.over_turn * Math.PI / 180 }, undefined,
       dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
     // (the bodies do not pass through each other: the clone is held off the
     // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
@@ -1633,9 +1671,13 @@ export const HAZARD_SCENARIOS = {
   // afloat in the cistern (its ice at the south end), you on the keep's floor: out by the nearest bank
   cistern: { P: [0, 0, -4], C: [6.4, -4.25, 5.6], move: standAt, compare: true,
     say: (rs) => `out of the water ${countOf(rs, (r) => r.hazards.outS !== null)} (mean ${sec(meanOf(rs, (r) => r.hazards.outS))}), swam ${sec(meanOf(rs, (r) => r.hazards.swimS))}, head under ${sec(meanOf(rs, (r) => r.hazards.underS))}, on the ice ${sec(meanOf(rs, (r) => (r.hazards.time.thinIce || 0)))}, ended at y ${meanOf(rs, (r) => r.arena.end[1]).toFixed(2)}` },
-  // the same in heavy plate: it sinks, walks the bed, puts down its sword
-  cisternplate: { P: [0, 0, -4], C: [6.4, -5.3, 5.6], move: standAt, floats: false,
-    say: (rs) => `out of the water ${countOf(rs, (r) => r.hazards.outS !== null)}, put down its sword ${countOf(rs, (r) => r.hazards.dropped > 0)}, head under ${sec(meanOf(rs, (r) => r.hazards.underS))}, out of wind under ${sec(meanOf(rs, (r) => r.hazards.breathless))}` },
+  // the same in heavy plate: it sinks, walks the bed, puts down its sword,
+  // then (the readout and bodies, slice 5) takes its plate off, the
+  // heaviest kind first, 2 s a kind: nine kinds of heavy plate off, it
+  // floats (the server's strap test). (Not modelled: the faint at
+  // breath.faint_ms and death at breath.dead_ms, which come first.)
+  cisternplate: { P: [0, 0, -4], C: [6.4, -5.3, 5.6], move: standAt, floats: false, plate: 9,
+    say: (rs) => `out of the water ${countOf(rs, (r) => r.hazards.outS !== null)}, put down its sword ${countOf(rs, (r) => r.hazards.dropped > 0)}, plate off ${meanOf(rs, (r) => r.hazards.shed).toFixed(1)} kinds, afloat ${countOf(rs, (r) => r.hazards.afloatS !== null)} (at ${sec(meanOf(rs, (r) => r.hazards.afloatS))}), head under ${sec(meanOf(rs, (r) => r.hazards.underS))}, out of wind under ${sec(meanOf(rs, (r) => r.hazards.breathless))}` },
   // to you across the keep's spikes (under the bridge's west span): round them
   spikes: { P: [-4.8, 0, 5.6], C: [-4.8, 0, 0.3], move: standAt, compare: true,
     say: (rs) => `on the spikes ${sec(meanOf(rs, (r) => r.hazards.time.spikes || 0))}, met you ${sec(meanOf(rs, (r) => r.arena.meetS))}, blows/min ${meanOf(rs, (r) => r.blowsPerMin).toFixed(1)}` },
@@ -1649,6 +1691,10 @@ export const HAZARD_SCENARIOS = {
   // aflame in the field south of the race: to the water
   aflame: { P: [2, 0, 13], C: [5, 0, 17], move: standAt, aflame: true, compare: true,
     say: (rs) => `put out in the water ${countOf(rs, (r) => Number.isFinite(r.hazards.dousedAt))} (mean ${sec(meanOf(rs, (r) => r.hazards.dousedAt))}), aflame ${sec(meanOf(rs, (r) => r.hazards.aflameS || 0))}` },
+  // (the bodies, slice 2) aflame there with no water in its reach
+  // (clone.douse_mm 1 m): it lies down and rolls the flames out
+  aflamedry: { P: [2, 0, 13], C: [5, 0, 17], move: standAt, aflame: true, compare: true, knobs: { "clone.douse_mm": 1000000 },
+    say: (rs) => `rolled out ${countOf(rs, (r) => Number.isFinite(r.hazards.rolledOut))} (mean ${sec(meanOf(rs, (r) => r.hazards.rolledOut ?? NaN))}), rolls ${meanOf(rs, (r) => r.hazards.rolls).toFixed(1)}, aflame ${sec(meanOf(rs, (r) => r.hazards.aflameS || 0))}` },
   // you under the chandelier on the tower's floor, the clone by its cleat on the third floor
   chandelier: { P: [15, 0, 13], C: [12.2, 9, 13.4], move: standAt, fresh: true, compare: true,
     say: (rs) => `took the chance ${countOf(rs, (r) => r.hazards.chances.includes("cut"))}, cut the rope ${countOf(rs, (r) => r.hazards.cut !== null)} (mean ${sec(meanOf(rs, (r) => r.hazards.cut ?? NaN))}), it fell on you ${countOf(rs, (r) => Number.isFinite(r.hazards.struck))}` },
@@ -1660,7 +1706,7 @@ export function hazardTable(seconds = 40, seeds = [1, 2, 3]) {
   const out = ["hazards (slice 5): the clone in the living place, its hazard layer on (and off: clone.hazards 0)"];
   for (const [name, A] of Object.entries(HAZARD_SCENARIOS)) {
     for (const on of A.compare ? [true, false] : [true]) {
-      const rs = seeds.map((seed) => simulate({ scenario: "still", seed, seconds, arena: { ...A, knobs: on ? {} : { "clone.hazards": 0 } }, loadout: A.loadout || "sword" }));
+      const rs = seeds.map((seed) => simulate({ scenario: "still", seed, seconds, arena: { ...A, knobs: on ? A.knobs || {} : { ...(A.knobs || {}), "clone.hazards": 0 } }, loadout: A.loadout || "sword" }));
       const says = {};
       for (const r of rs) for (const [k, v] of Object.entries(r.hazards.says)) says[k] = (says[k] || 0) + v / 1000 / rs.length;
       out.push(`${name.padEnd(12)} ${on ? "on " : "off"}  ${A.say(rs)}`);

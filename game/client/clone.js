@@ -32,6 +32,9 @@
 //
 // Its posture (`posture`): 0 standing, 1 kneeling, 2 sitting, 3 dragging, 4
 // crumpled, from its capabilities and what is left of its legs (`legs`).
+// (the readout and bodies, slice 2: what `step` is given and the stance
+// line sends is Down's state, 0..8: 4 limp, 5 down, 6 rolling, 7 crawling,
+// 8 rising.)
 //
 // What is kept (`report`, `sent`, `restore`): the browser tells the server
 // `stance 2 <x y z mm> <yaw pitch roll mrad> <posture>` (the tilt of the
@@ -47,8 +50,10 @@ window.Clone = (() => {
   // of the field, on the ground there)
   const home = () => { const P = window.Place, a = P && P.anchor(P.current(), "clone"); return a ? a.pos : [0, 0, 4]; };
   const homeYaw = () => { const P = window.Place, a = P && P.anchor(P.current(), "clone"); return a ? a.yaw : 0; };
-  const SPEEDS = [1.6, 0.45, 0.3, 0.2, 0]; // m/s by posture
-  const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0]; // rad/s by posture
+  // (the readout and bodies, slice 2: and limp, down, rolling, crawling,
+  // rising: Down's; the crawl's pace is `crawl.speed_mm_s`, the knobs' `crawl`)
+  const SPEEDS = [1.6, 0.45, 0.3, 0.2, 0, 0, 0, 0.25, 0]; // m/s by posture
+  const TURNS = [Math.PI, Math.PI / 3, Math.PI / 3, Math.PI / 3, 0, 0, 0, Math.PI / 3, 0]; // rad/s by posture
   const ACCEL = 6; // m/s², speeding up and slowing down
   const HYSTERESIS = 0.3; // metres past the range at which it stops backing off
   const GOAL_NEAR = 0.05; // m: within this of its goal it has arrived
@@ -56,7 +61,7 @@ window.Clone = (() => {
   // (the place's: the old room's at ±12 m)
   const limit0 = () => (window.Place ? window.Place.current().half : 12) - 0.6;
   const STILL_S = 0.5, MIN_GAP_MS = 250;
-  const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4;
+  const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4, CRAWLING = 7, RISING = 8;
   // capability bits of a `caps` line (game/src/caps.rs)
   const STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5;
   // a leg cut through keeps its knee (it kneels on the stump) while at least
@@ -341,7 +346,7 @@ window.Clone = (() => {
     s.backing = false;
     const g = knobs.goal;
     const gx = g ? g[0] - s.pos[0] : 0, gz = g ? g[1] - s.pos[2] : 0, left = Math.hypot(gx, gz);
-    const top = posture === STANDING ? (Number.isFinite(knobs.walk) ? knobs.walk : SPEEDS[STANDING]) : SPEEDS[posture];
+    const top = posture === STANDING ? (Number.isFinite(knobs.walk) ? knobs.walk : SPEEDS[STANDING]) : posture === CRAWLING && Number.isFinite(knobs.crawl) ? knobs.crawl : SPEEDS[posture] || 0;
     // slowing so that it comes to rest at the goal (v² = 2·ACCEL·distance)
     const target = g && left > GOAL_NEAR ? Math.min(top, Math.sqrt(2 * ACCEL * (left - GOAL_NEAR / 2))) : 0;
     s.v = Math.max(0, s.v + clamp(target - s.v, -ACCEL * dt, ACCEL * dt));
@@ -475,7 +480,7 @@ window.Clone = (() => {
       s.yaw = wrap(entry.yaw / 1000);
       s.pitch = wrap((entry.pitch || 0) / 1000);
       s.roll = wrap((entry.roll || 0) / 1000);
-      s.posture = entry.posture >= STANDING && entry.posture <= CRUMPLED ? entry.posture : STANDING;
+      s.posture = entry.posture >= STANDING && entry.posture <= RISING ? entry.posture : STANDING;
     } else {
       const h = home();
       for (let k = 0; k < 3; k++) s.pos[k] = h[k];

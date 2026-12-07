@@ -153,7 +153,8 @@ fn stance_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 fn paint_frame(r: &ArenaRead<'_>) -> fold3::Result<Vec<u8>> {
     let body = r.paint_body.iter().collect::<fold3::Result<Vec<_>>>()?;
     let arena = r.paint_arena.iter().collect::<fold3::Result<Vec<_>>>()?;
-    Ok(wire::paint(&body, &arena))
+    let faces = r.paint_place.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(wire::paint(&body, &arena, &faces))
 }
 
 /// The arena, slice 1: the places a message reports held to what the place
@@ -195,6 +196,9 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
         // (the arena, slice 2: a landing's place held as any report, and
         // the top it fell from no higher than the body was last seen plus
         // the rise a report may make since)
+        // (bodies, slice 1: a piece's landing is placed by its transform;
+        // its drop is held by the place alone)
+        ClientMsg::Fall(l) if l.at.is_some() => ClientMsg::Fall(l),
         ClientMsg::Fall(mut l) => {
             let (rise, per_s) = knobs();
             let now = now_ms();
@@ -376,7 +380,9 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     hung.sort_unstable();
     // (the bow, ranged slice 1: every arrow, last)
     let arrows = crate::shot::arrows(r)?;
-    Ok(format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::arrows(&arrows)))
+    // (bodies, slice 5: each loose armour piece's piece, before the arrows)
+    let shed = r.shed.iter().collect::<fold3::Result<Vec<_>>>()?;
+    Ok(format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows)))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -1072,7 +1078,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
+    // (slice 2) each body its own: the player's posture changes are said
+    // too, and must not crowd out the clone's
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
+    let mut player_stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut fall_rate = Rate::per_second(crate::fall::PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
@@ -1100,6 +1109,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut mech_rate = Rate::per_second(crate::mech::PER_SECOND);
     let mut caught_at: std::collections::HashMap<(u16, BodyId), u64> = std::collections::HashMap::new();
     let mut fell_on: std::collections::HashSet<(u16, u64, BodyId)> = std::collections::HashSet::new();
+    // (the readout and bodies, slice 2) each body's posture as this page
+    // last said it: what it may do by it (`down::Postures::gate`)
+    let mut postures = crate::down::Postures::default();
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
@@ -1112,11 +1124,17 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
-                | "heat" | "light" | "kindle" | "use" | "plate" | "caught"),
+                | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt"),
             ) => Some(word),
             _ => None,
         };
-        let result = match wire::parse(&line).map(|m| hold_places(m, &mut held, &db)) {
+        let parsed = wire::parse(&line).map(|m| hold_places(m, &mut held, &db));
+        let parsed = parsed.and_then(|m| match postures.gate(&m) {
+            Some(why) => Err(why),
+            None => Ok(m),
+        });
+        let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
             Ok(ClientMsg::Life) => db
@@ -1125,6 +1143,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     out.text(&format!("life {}", u8::from(on)));
                 })
                 .map_err(|e| e.to_string()),
+            // (bodies, slice 4: the after-fight report, to this page)
+            Ok(ClientMsg::Report) => crate::harms::read_report(&db, now_ms()).map(|text| {
+                out.text(&text);
+            }),
             // (items as matter, slice 2b: a weapon met stone)
             // (the arena, slice 4: the block it met, held to where this
             // connection last held the body)
@@ -1238,9 +1260,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Reset) => {
                 ice_load.clear();
                 fire_seen.clear();
+                postures.forget(None);
                 bodies::reset(&db).map_err(|e| e.to_string())
             }
-            Ok(ClientMsg::Rest(id, at)) => bodies::set_rest(&db, id, at),
+            Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {
                 if paint_rate.allow(Instant::now()) {
                     paint::apply(&db, &entries, now_ms()).map(|_| ())
@@ -1258,8 +1281,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             Ok(ClientMsg::Stance(body, stance)) => {
-                if stance_rate.allow(Instant::now()) {
-                    bodies::set_stance(&db, body, stance)
+                let rate = if body == bodies::PLAYER { &mut player_stance_rate } else { &mut stance_rate };
+                if rate.allow(Instant::now()) {
+                    let posture = stance.posture;
+                    bodies::set_stance(&db, body, stance).map(|()| postures.set(body, posture))
                 } else {
                     Err("slow down".into())
                 }
@@ -1321,9 +1346,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             // a guard raised by a fresh press: the same rate, the same label
+            // (slice 2: from the ground, no parry: a press there only raises it)
             Ok(ClientMsg::GuardPress(body)) => {
                 if guard_rate.allow(Instant::now()) {
-                    guard::press(&db, body, now_ms())
+                    if postures.get(body) == crate::down::DOWN {
+                        guard::set(&db, body, true, now_ms())
+                    } else {
+                        guard::press(&db, body, now_ms())
+                    }
                 } else {
                     Err("slow down".into())
                 }
@@ -1331,6 +1361,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // a new clone after a kill (stage 3E), asked for by the browser
             // once the dead one has lain for `spawn.delay_ms`
             Ok(ClientMsg::Spawn(spawn)) => {
+                postures.forget(Some(bodies::CLONE));
                 if spawn_rate.allow(Instant::now()) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
@@ -1524,6 +1555,53 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (bodies, slice 5: the TAB screen's choices, and armour and
+            // rolls moved by hand; counted with the swaps)
+            Ok(ClientMsg::WrapAt(body, step, seq)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::bandage::start_at(&db, body, Some(seq), now_ms()),
+                        _ => crate::bandage::finish_at(&db, body, Some(seq), now_ms()),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::PullAt(body, step, drop, arrow)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::lodged::start_at(&db, body, Some(arrow), now_ms()),
+                        _ => crate::lodged::finish_at(&db, body, Some(arrow), now_ms(), drop),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Strap(body, step, what, target)) => {
+                if swap_rate.allow(Instant::now()) {
+                    match step {
+                        wire::WRAP_START => crate::strap::start(&db, body, what, target, now_ms()),
+                        wire::WRAP_DONE => crate::strap::finish(&db, body, what, target, now_ms()),
+                        _ => crate::strap::stop(&db, body),
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Belt(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::strap::belt(&db, body, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Unbelt(body, slot, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::strap::unbelt(&db, body, slot, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::PullFrom(body, arrow, drop)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::lodged::pull_from(&db, body, arrow, drop)
@@ -1584,9 +1662,10 @@ mod tests {
         crate::arms::seed(&db).unwrap();
         let stand = |db: &fold3::schema::Db<crate::schema::Arena>| -> Vec<Vec<u32>> {
             let text = db.read(|r| floor_frame(r)).unwrap();
-            // (the bow, ranged slice 1: the `arrows` block after it)
+            // (the bow, ranged slice 1: the `arrows` block after it; the
+            // TAB doll, bodies 5: the `shed` block between)
             let after = text.split("stand\n").nth(1).unwrap();
-            let block = after.split("arrows\n").next().unwrap();
+            let block = after.split("shed\n").next().unwrap().split("arrows\n").next().unwrap();
             block.lines().map(|l| l.split(' ').map(|w| w.parse().unwrap()).collect()).collect()
         };
         let lines = stand(&db);

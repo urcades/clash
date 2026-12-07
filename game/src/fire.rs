@@ -47,7 +47,8 @@
 //!   its cloth burns away and the flame spreads to the next parts with
 //!   cloth or oil on them; bare skin does not keep a flame); mail and plate
 //!   heat and burn the skin under them; burns add pain (`pain::take`, by
-//!   `fire.pain` a voxel). Lying `fire.roll_ms` puts the flames out; water
+//!   `fire.pain` a voxel). Lying `fire.roll_ms` puts the flames out (rolling counts
+//!   `fire.roll_pm` / 1000 as much); water
 //!   (`fire.douse_mm` over the feet) puts them out and soaks the body, which
 //!   does not catch for `fire.soak_ms`; a head in thick smoke
 //!   (`fire.thick_pm`) or aflame with no wind left chokes, by the
@@ -96,6 +97,9 @@ pub const PER_SECOND: u32 = 16;
 /// The `heat` line's flags.
 pub const LYING: u8 = 1;
 pub const CHOKING: u8 = 2;
+/// (the readout and bodies, slice 2) rolling on the ground: its time
+/// counts `fire.roll_pm` / 1000 times toward `fire.roll_ms` (with LYING).
+pub const ROLLING: u8 = 4;
 
 /// The `fire.*` knobs the server reads, natural units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +118,7 @@ pub struct Knobs {
     pub spill_mm: i64,
     pub douse_mm: i64,
     pub roll_ms: i64,
+    pub roll_pm: i64,
     pub char_per_s: i64,
     pub burn_per_s: i64,
     pub cloth_per_s: i64,
@@ -145,6 +150,7 @@ impl Knobs {
             spill_mm: get("fire.spill_mm")?,
             douse_mm: get("fire.douse_mm")?,
             roll_ms: get("fire.roll_ms")?,
+            roll_pm: get("fire.roll_pm")?,
             char_per_s: get("fire.char_per_s")?,
             burn_per_s: get("fire.burn_per_s")?,
             cloth_per_s: get("fire.cloth_per_s")?,
@@ -286,6 +292,8 @@ fn go(tx: &mut ArenaWrite<'_>, b: &Built, ch: &mut Changes, id: u32, now_ms: u64
     matter::settle(tx, b, ch, &bx, id, now_ms)?;
     // (hazards, slice 4: a rope that held a mechanism up, burnt through)
     crate::mech::block_gone(tx, id, now_ms)?;
+    // (bodies, slice 3: its faces' blood goes with it)
+    crate::paint::block_gone(tx, id)?;
     Ok(())
 }
 
@@ -1056,7 +1064,16 @@ fn douse(tx: &mut ArenaWrite<'_>, body: BodyId, row: &mut BodyFire, now_ms: u64)
 fn burn_parts(tx: &mut ArenaWrite<'_>, body: BodyId, per: &[(PartIx, i64)], k: &Knobs, now_ms: u64) -> fold3::Result<i64> {
     let mut charred = 0;
     for &(part, n) in per {
-        charred += char_part(tx, body, part, n)?;
+        let done = char_part(tx, body, part, n)?;
+        charred += done;
+        // (bodies, slice 4) a part the fire chars, once in a life
+        if done > 0 && !crate::harms::has(tx, body, crate::harms::FIRE, part)? {
+            let mut h = crate::harms::new(now_ms, 0, "-", crate::harms::FIRE);
+            h.part = part;
+            h.what = crate::harms::BURN;
+            h.reached = crate::harms::bit(Tissue::Skin);
+            crate::harms::push(tx, body, h)?;
+        }
     }
     if charred > 0 {
         let pk = crate::pain::Knobs::read(&tx.read())?;
@@ -1124,6 +1141,12 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
                 if row.lying_ms == 0 {
                     row.lying_ms = now_ms.max(1);
                 }
+                // (slice 2 of the bodies: a roll's time counts the more,
+                // the time it lay brought forward by its extra share)
+                if flags & ROLLING != 0 {
+                    let extra = u64::try_from(dt.saturating_mul((k.roll_pm - 1000).max(0)) / 1000).unwrap_or(0);
+                    row.lying_ms = row.lying_ms.saturating_sub(extra).max(1);
+                }
                 if row.aflame != 0 && i64::try_from(now_ms.saturating_sub(row.lying_ms)).unwrap_or(0) >= k.roll_ms {
                     row.aflame = 0;
                     row.oiled_ms = 0;
@@ -1190,6 +1213,8 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
             if tx.read().breaths.get(&body)?.is_none() && !tx.read().profiles.get(&body)?.unwrap_or_default().undead {
                 crate::organs::start(tx, body, now_ms)?;
                 tx.choking.upsert(body, now_ms)?;
+                // (bodies, slice 4) smoke stopped its breath
+                crate::harms::push(tx, body, crate::harms::new(now_ms, 0, "-", crate::harms::SMOKE))?;
             }
         } else if let Some(since) = tx.read().choking.get(&body)? {
             tx.choking.remove(&body)?;

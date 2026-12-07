@@ -737,10 +737,41 @@ pub struct Death {
     /// other causes, and for a bled death with no wound left to name.
     pub part: PartIx,
     pub inner: bool,
+    /// (Bodies, slice 4) How a [`Cause::Suffocated`] death came: the
+    /// `harms::HOW_*` codes (drowned, smoke, lungs, cord); 0 for the other
+    /// causes.
+    pub how: u8,
 }
 
 /// [`Death::part`] when no part is named.
 pub const NO_PART: PartIx = PartIx::MAX;
+
+/// (Bodies, slice 4) One thing done to a body in a life (a `harms` row,
+/// `harms`): when (server `now_ms`), by whom and with what (as the strike
+/// named them; `-` when no weapon), what did it (`cause`, the `harms::`
+/// causes: a blow, a fall, spikes, fire, water, smoke, blood, breath), the
+/// part (`NO_PART`: the whole body), how (`what`: cut, crush, pierce, burn;
+/// 0 none), the tissues it reached (a bit per [`Tissue`], by its place in
+/// the enum), a bone it broke (`broke`: segment << 4 | level, 0 none), the
+/// parts it freed (`severed`, a bit per part), the body's capability bits
+/// as they were before it (`had`), and those it is known to have stopped
+/// when written (`stopped`: a knock-out, a faint). All ints.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Harm {
+    pub at_ms: u64,
+    pub by: BodyId,
+    pub weapon: String,
+    pub attack: String,
+    pub variant: String,
+    pub cause: u8,
+    pub part: PartIx,
+    pub what: u8,
+    pub reached: u32,
+    pub broke: u8,
+    pub severed: u16,
+    pub had: u16,
+    pub stopped: u16,
+}
 
 /// A body's retching (blood, slice 4; a `retches` row): since when, a wave
 /// every `every_ms` lasting `organs::Knobs::retch_ms`, for as long as wound
@@ -788,6 +819,17 @@ pub struct Moving {
     pub hand: u8,
 }
 
+/// (Bodies, slice 5) An armour piece being taken off or put on (a
+/// `straps` row): since when (server `now_ms`), what (`strap::STRIP` or
+/// `strap::WEAR`) and what at: the piece (0..`armour::PIECES`) for a strip,
+/// the loose item body for a wear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Strap {
+    pub since_ms: u64,
+    pub what: u8,
+    pub target: u32,
+}
+
 #[derive(Schema)]
 pub struct Arena {
     pub bodies: Table<BodyId, BodyRow>,
@@ -822,10 +864,16 @@ pub struct Arena {
     /// Blood on a body voxel: strength 1..=3. A row goes with its voxel
     /// (removed with it, re-keyed when it moves to a piece).
     pub paint_body: Table<VoxelKey, u8>,
-    /// Blood on a 20 mm cell of the arena, keyed (surface, u, v): surface
-    /// 0 the floor, 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside`
-    /// gives the ranges). Strength 1..=3.
+    /// Blood on a 20 mm cell of the field's walls, keyed (surface, u, v):
+    /// 1 the +x wall, 2 −x, 3 +z, 4 −z (`paint::inside` gives the ranges;
+    /// surface 0, the old floor, is no longer kept: bodies, slice 3).
+    /// Strength 1..=3.
     pub paint_arena: Table<(u8, i16, i16), u8>,
+    /// (Bodies, slice 3: blood kept by face) Blood on a 20 mm cell of a
+    /// block's face, keyed (block, face 0..=5: +x −x +y −y +z −z, u, v),
+    /// u and v from the face's low corner (`paint::face_centre`).
+    /// Strength 1..=3. A block knocked out loses its rows.
+    pub paint_place: Table<(u32, u8, i16, i16), u8>,
     /// (body, hand: 0 left, 1 right) -> the item that hand holds.
     pub holds: Table<(BodyId, u8), ItemId>,
     /// Where a body the browser moves stands (only the clone, for now).
@@ -876,6 +924,15 @@ pub struct Arena {
     /// capability views read it as they read a lost organ. Removed with
     /// the body.
     pub down: Table<BodyId, u8>,
+    /// (Bodies, slice 1) A faint that ends -> when (server `now_ms`): a
+    /// knock-out's end, or a breath faint's once its breath is back
+    /// (`blood::wake`). Present only with a `down` row of `blood::FAINT`.
+    pub wakes: Table<BodyId, u64>,
+    /// (Bodies, slice 4) (body, seq) -> one thing done to it in its life
+    /// ([`Harm`]), appended in the transaction that did it, never merged.
+    /// A new life clears a body's rows (`bodies::remove_body`, and the
+    /// killer's at the next clone's spawn); a corpse takes its clone's.
+    pub harms: Table<(BodyId, u32), Harm>,
     /// Blood, slice 1: a fighter's kind ([`Profile`]), by body id (1 the
     /// player, 2 the clone); kept through `R` and respawns, as tuning is.
     pub profiles: Table<BodyId, Profile>,
@@ -905,6 +962,14 @@ pub struct Arena {
     /// since when (server `now_ms`; `lodged::start`); gone when it
     /// finishes, stops, strikes or is struck (as `wraps`).
     pub pulls: Table<BodyId, u64>,
+    /// (Bodies, slice 5) a body taking an armour piece off or putting one
+    /// on ([`Strap`]; `strap::start`); gone when it finishes, stops,
+    /// strikes or is struck (as `wraps`).
+    pub straps: Table<BodyId, Strap>,
+    /// (Bodies, slice 5) an armour item lying loose -> the piece it is
+    /// (0..`armour::PIECES`): written when it is taken off, gone when it is
+    /// worn again or its item goes (`items::forget`).
+    pub shed: Table<ItemId, u8>,
     /// Throwing (ranged, part 2, slice 1): each thrown weapon row's shape
     /// ([`ThrowRow`]), seeded with the weapons. A thrown item's wind-up is
     /// its body's `draws` row and its flight its `loosed` row, as an
@@ -984,6 +1049,10 @@ pub struct Arena {
     /// there are none), so the cell limit is checked without a scan.
     #[view]
     pub paint_cells: MapView<u8, i64>,
+    /// (Bodies, slice 3) How many `paint_place` rows there are, under key
+    /// 0 (absent when none): counted with `paint_cells` against the limit.
+    #[view]
+    pub paint_faces: MapView<u8, i64>,
 }
 
 impl Declare for Arena {
@@ -997,6 +1066,8 @@ impl Declare for Arena {
         );
         b.paint_cells
             .define(&b.paint_arena.key_by_with(|_, _| 0u8).count());
+        b.paint_faces
+            .define(&b.paint_place.key_by_with(|_, _| 0u8).count());
         declare_caps(b);
     }
 }
@@ -1259,7 +1330,7 @@ fn declare_caps(b: &mut ArenaBuilder) {
 }
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
-pub const SCHEMA_VERSION: u64 = 18;
+pub const SCHEMA_VERSION: u64 = 22;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1314,8 +1385,16 @@ pub const SCHEMA_VERSION: u64 = 18;
 /// and ten more rack places (38..48: the sconces' torches and the shelves'
 /// pots). 70: hazards, slice 4 (mechanisms): the `mechs` table ([`MechRow`]),
 /// and doors, a trap, the windlass's pawl and its rope and two levers in
-/// the plan (a plan change: blocks appended at the plan's end).
-pub const FORMAT_VERSION: u64 = 70;
+/// the plan (a plan change: blocks appended at the plan's end). 71: the
+/// readout and bodies, slice 1 (ragdolls): the `wakes` table (a knock-out
+/// and a breath faint end), a piece's rest keeping its folded pose. 72:
+/// the readout and bodies, slice 3 (blood in the world): the
+/// `paint_place` table (blood by block face); `paint_arena` keeps the
+/// field's walls only. 73: the readout and bodies, slice 4 (the logs and
+/// the report): the `harms` table, the death row's `how`. 74: the readout
+/// and bodies, slice 5 (the TAB paper doll): the `straps` and `shed`
+/// tables (armour taken off and put on, loose armour pieces).
+pub const FORMAT_VERSION: u64 = 74;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

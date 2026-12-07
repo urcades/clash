@@ -703,10 +703,11 @@ window.Feet = (() => {
     const b = f.blow;
     if (!b) {
       // (nothing it holds reaches a lying body, crouched or not: no blow the
-      // game has comes that low with this weapon, for the player either. A
-      // lying body swings nothing, so it waits over them at its striking
-      // distance, clear of the head, to strike as they rise, not off at
-      // its holding distance)
+      // game has comes that low with this weapon, for the player either. It
+      // waits over them at its striking distance, clear of the head, to
+      // strike as they rise, not off at its holding distance. (The bodies,
+      // slice 2: a lying body may now swing the light ground blow; this
+      // wait does not yet keep out of its reach: a call, left for later)
       const at = you.centre || you.pos, dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dd = Math.hypot(dx, dz) || 1, u = [dx / dd, dz / dd];
       let off = Math.max(strikeAt, me.radius + you.radius);
       if (Array.isArray(you.head)) off = Math.max(off, window.Mind.headClearOff(at, u, you.head, me.radius + window.Mortal.HEAD_MARGIN + window.Mind.HEAD_SLACK));

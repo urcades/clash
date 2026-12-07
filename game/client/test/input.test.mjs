@@ -803,3 +803,43 @@ test("n_asks_for_the_clones_next_loadout_once", () => {
   Input.keyDown(i, "KeyN", 20, false);
   assert.equal(Input.takeLoadout(i), false, "not with the panel open");
 });
+
+// (bodies, slice 5: the paper doll)
+test("tab_opens_and_closes_the_doll_and_escape_closes_it", () => {
+  const i = Input.create();
+  Input.keyDown(i, "Tab", 0, false);
+  assert.equal(i.tab, true);
+  assert.equal(Input.takeClose(i), true, "TAB still closes the report");
+  Input.keyDown(i, "Tab", 10, false);
+  assert.equal(i.tab, false);
+  Input.keyDown(i, "Tab", 20, false);
+  Input.keyDown(i, "Escape", 30, false);
+  assert.equal(i.tab, false);
+  i.panel = true;
+  Input.keyDown(i, "Tab", 40, false);
+  assert.equal(i.tab, false, "not with the panel open");
+});
+
+test("with_the_doll_open_you_move_but_attack_take_wrap_or_throw_nothing", () => {
+  const i = Input.create();
+  i.locked = true;
+  Input.keyDown(i, "KeyW", 0, false);
+  Input.keyDown(i, "KeyO", 0, false);
+  Input.mouseDown(i, 0);
+  Input.keyDown(i, "Tab", 10, false);
+  assert.equal(Input.takeCancel(i), true, "the held attack is let go");
+  assert.equal(Input.attackHeld(i, "left"), false);
+  assert.equal(i.held.has("KeyO"), false, "O let go");
+  assert.equal(Input.sample(i).fwd, 1, "W still held");
+  Input.takeAttack(i);
+  for (const k of ["KeyE", "KeyO", "KeyY"]) Input.keyDown(i, k, 20, false);
+  for (const k of ["KeyE", "KeyO", "KeyY"]) assert.equal(i.held.has(k), false, k);
+  Input.keyDown(i, "KeyZ", 30, false);
+  Input.mouseDown(i, 2);
+  assert.equal(Input.takeAttack(i), null);
+  Input.keyDown(i, "KeyF", 40, false);
+  assert.equal(Input.blockHeld(i), true, "the block still works");
+  Input.keyDown(i, "Tab", 50, false);
+  Input.keyDown(i, "KeyZ", 60, false);
+  assert.deepEqual(Input.takeAttack(i), { hand: "left", kind: "light" }, "closed: attacks again");
+});

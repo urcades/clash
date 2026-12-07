@@ -139,7 +139,14 @@ window.Mortal = (() => {
       return place ? `Bled out from a ${w} ${what} to the ${place}` : `Bled out from a ${w} ${what}`;
     }
     if (death.cause === "halved") return `Cut in half by a ${w}`;
-    if (death.cause === "suffocated") return "Suffocated";
+    if (death.cause === "suffocated") {
+      // (bodies, slice 4: how, when the server says)
+      if (death.how === "drowned") return "Drowned";
+      if (death.how === "smoke") return "Choked on smoke";
+      if (death.how === "cord") return "Suffocated, the cord in the neck cut";
+      if (death.how === "lungs") return "Suffocated, the lungs gone";
+      return "Suffocated";
+    }
     if (death.cause === "heart") {
       if (piercing) return `Heart pierced by a ${w}`;
       if (edged) return `Heart cut by a ${w}`;
@@ -157,10 +164,13 @@ window.Mortal = (() => {
 
   // The movement input for a posture: 0 upright (the sample as it is), 1..3
   // crawling, kneeling and so on at `speeds[posture]` m/s, 4 prone: still.
+  // (the readout and bodies, slice 2: Down's 5..8 the same way: down,
+  // rolling and rising still, crawling at its speed; past 4, only a
+  // posture with a speed moves)
   function moveInput(sample, posture, speeds) {
     if (!posture) return sample;
     const out = { ...sample, walk: true, jump: false, boost: null, down: true, cap: speeds?.[posture] ?? 0 };
-    if (posture >= 4) { out.fwd = 0; out.side = 0; out.cap = 0; }
+    if (posture === 4 || !(out.cap > 0)) { out.fwd = 0; out.side = 0; out.cap = 0; }
     return out;
   }
 
