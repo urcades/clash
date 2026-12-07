@@ -6302,7 +6302,7 @@
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,
-      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: Voxels.look(bodyFigures.get(PLAYER)), setKey: dollSetVer,
+      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
       lastFight,
     };
   }
