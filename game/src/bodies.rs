@@ -1072,23 +1072,36 @@ fn remove_body(
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;
     }
-    // (hazards, slice 3: its fire, and its choking with the breath the
-    // smoke took)
+    // (hazards, slice 3: its fire, and its choking)
     if r.burning.get(&body)?.is_some() {
         tx.burning.remove(&body)?;
     }
-    if let Some(since) = r.choking.get(&body)? {
+    if r.choking.get(&body)?.is_some() {
         tx.choking.remove(&body)?;
-        if r.breaths.get(&body)? == Some(since) {
-            tx.breaths.remove(&body)?;
-        }
     }
-    // (hazards, slice 2: and its drowning, with the breath the water took)
+    // (hazards, slice 2: and its drowning)
     if r.drowning.get(&body)?.is_some() {
         tx.drowning.remove(&body)?;
-        if r.breaths.get(&body)?.is_some() {
-            tx.breaths.remove(&body)?;
-        }
+    }
+    // (blood, slice 4: its breath, whatever stopped it: a cut cord or
+    // lost lungs as well as water or smoke; left, a new body made on this
+    // id was breathless from before it was made and, past
+    // `breath.dead_ms`, died at its first pulse. And its retching.)
+    if r.breaths.get(&body)?.is_some() {
+        tx.breaths.remove(&body)?;
+    }
+    if r.retches.get(&body)?.is_some() {
+        tx.retches.remove(&body)?;
+    }
+    // (and whatever it was doing with its hands: a draw, a wrap, a pull)
+    if r.draws.get(&body)?.is_some() {
+        tx.draws.remove(&body)?;
+    }
+    if r.wraps.get(&body)?.is_some() {
+        tx.wraps.remove(&body)?;
+    }
+    if r.pulls.get(&body)?.is_some() {
+        tx.pulls.remove(&body)?;
     }
     tx.bodies.remove(&body)?;
     wounds::remove_all(tx, body)?;

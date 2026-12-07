@@ -503,11 +503,15 @@
   // it stands and no push sent it off, and the server judges it as a blow
   // (game/src/fall.rs). Nothing is shown: the body's state shows the hurt.
   let playerFallState = Fall.create(), cloneFallState = Fall.create();
+  // (a body line about the clone once this page has asked for a new one
+  // is about the dead one, soon a corpse: the server would take it for the
+  // new clone, who stands elsewhere. None goes until it comes.)
+  const staleClone = (id) => id === CLONE && respawn.asked;
   function landed(body, s, p, grounded, pushing, stands, poseOf) {
     // (bodies, slice 1: limp, its ragdoll lands for it)
     if (limps.has(body)) { Fall.step(s, p[1], true, false); return; }
     const l = Fall.step(s, p[1], grounded, pushing);
-    if (!Fall.worth(l, Move.C.STEP) || !net || !rig) return;
+    if (!Fall.worth(l, Move.C.STEP) || !net || !rig || staleClone(body)) return;
     const pose = poseOf();
     if (!pose) return;
     const feet = stands && !l.pushed;
@@ -568,7 +572,7 @@
   // the ice by them; one more when it leaves (its head up)
   const WET_MS = 250, wetSent = new Map();
   function sendWet(id, p, w, locked, now) {
-    if (!net || !water) return;
+    if (!net || !water || staleClone(id)) return;
     const b = Place.current();
     const how = wetAt(p, waterHow[id]);
     const onIce = !!b && Place.footing(b, p, HULL) === "ice";
@@ -606,7 +610,7 @@
     };
   }
   function sendHeat(id, p, w, down, locked, now) {
-    if (!net) return;
+    if (!net || staleClone(id)) return;
     const on = fireOn(id, p, down), was = heatSent.get(id);
     const line = (flags) => net.send(`heat ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${flags}`);
     if (!on.by && !on.afire && on.smoke <= 0) {
@@ -767,12 +771,13 @@
     Render.setMoving(renderer, list);
     if (!net || !onServerPlace()) return;
     for (const c of r.caught) {
+      if (staleClone(c.body)) continue;
       const pose = c.body === PLAYER ? Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose : Clone.target(cloneState, cloneAngles, cloneRoot).pose;
       const p = c.body === PLAYER ? player.p : cloneState.pos;
       if (!rig || !pose) continue;
       try { net.send(["caught", c.body, c.mech, c.block, c.what, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("caught:", e.message); }
     }
-    for (const pl of r.plates) net.send(`plate ${pl.body} ${pl.pos[0]} ${pl.pos[1]} ${pl.pos[2]}`);
+    for (const pl of r.plates) if (!staleClone(pl.body)) net.send(`plate ${pl.body} ${pl.pos[0]} ${pl.pos[1]} ${pl.pos[2]}`);
   }
   // E at a mechanism (a lever, a door, the windlass, a hung thing) within
   // reach: what is offered, { use, text, d } or null (the server says
@@ -5736,6 +5741,12 @@
     cloneRec.downAt = 0;
     limps.delete(CLONE); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
     fallLimp.delete(CLONE);
+    // (its feet and its fall tracker start afresh, as R's: else the dead
+    // one's ground, a corpse on the tower or the gallery, is the top of a
+    // first "fall" the new one is judged for where it stands)
+    cloneFallState = Fall.create();
+    cloneFeet.vy = 0; cloneFeet.air = false; cloneFeet.swim = false; cloneFeet.slide = null;
+    cloneRouter = Nav.router(); cloneSpot = { at: -Infinity, spot: null, kind: null, since: null };
     const cs = sets.get(CLONE);
     if (cs) cs.dirty = true;
     Clone.restore(cloneState, { pos: at.pos.map((v) => v * 1000), yaw: at.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING });
