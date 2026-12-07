@@ -793,17 +793,20 @@ window.Motion = (() => {
   // `last` (the angle set last drawn, with its root's tilt), or, without
   // one, from the pose it was in. Going to crumpled takes `s.fall` (a
   // FALLS name or index, from the last blow; Motion.fallOf) as its way down.
-  function posture(rig, s, target, dt, last) {
+  // (the readout and bodies, slice 2) `span` (s, optional): how long a
+  // change begun now blends (a rise's time); STUMBLE_S without one.
+  function posture(rig, s, target, dt, last, span) {
     target = target | 0;
     let p = s.posture;
     if (!p) p = settle(s, target);
     if (target !== p.to) {
       p.snap = last ? copyPose(rig, last, p.snap) : null;
       p.from = p.to; p.to = target; p.u = 0;
+      p.span = Number(span) > 0 ? Number(span) : STUMBLE_S;
       if (target === 4) p.fall = fallIndex(s.fall);
     }
     dt = Math.max(0, Number(dt) || 0);
-    p.u = Math.min(1, p.u + dt / STUMBLE_S);
+    p.u = Math.min(1, p.u + dt / (p.span || STUMBLE_S));
     p.dt = dt;
     p.go = toward(p.go, (Number(s.speed) || 0) > 0.02 ? 1 : 0, GO_RATE * dt);
     return p;
@@ -812,8 +815,19 @@ window.Motion = (() => {
   // reload, a reset): no stumble. `fall` for a crumpled body.
   function settle(s, target, fall) {
     const p = s.posture || (s.posture = { from: 0, to: 0, u: 1, snap: null, fall: 0, go: 0 });
-    p.from = p.to = target | 0; p.u = 1; p.snap = null; p.go = 0;
+    p.from = p.to = target | 0; p.u = 1; p.snap = null; p.go = 0; p.span = STUMBLE_S;
     if (fall !== undefined) p.fall = fallIndex(fall);
+    return p;
+  }
+  // (the readout and bodies, slice 2) A limp body's ragdoll came to rest:
+  // the lying posture (4) the way it lies (`fall`), blended over STUMBLE_S
+  // from `last` (the angle set last drawn: the ragdoll's), so the body
+  // eases from where it fell into its own lying pose.
+  function lay(rig, s, fall, last) {
+    const p = s.posture || settle(s, 4, fall);
+    p.snap = last ? copyPose(rig, last, p.snap) : null;
+    p.from = 4; p.to = 4; p.u = last ? 0 : 1; p.span = STUMBLE_S;
+    p.fall = fallIndex(fall);
     return p;
   }
   const fallIndex = (f) => (typeof f === "string" ? FALLS[f] || 0 : (f | 0) & 3);
@@ -1423,6 +1437,6 @@ window.Motion = (() => {
 
   return {
     angles, feet: walker, step, demo, eyeBob, eyeBreath, cycle, gait: gaitOnly, crouch,
-    posture, settle, root, hull, floor, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
+    posture, settle, lay, root, hull, floor, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
   };
 })();

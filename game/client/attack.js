@@ -970,7 +970,7 @@ window.Attack = (() => {
   const isStab = (swing) => styleOf(swing).stabs.has(swing.variant);
   // whether the swing's variant is one there is: a keyed path, or the
   // sword's chop
-  const known = (swing) => !!keysOf(swing) || (swing.variant === "chop" && styleOf(swing) === STYLES.blade) || isStomp(swing);
+  const known = (swing) => !!keysOf(swing) || (swing.variant === "chop" && styleOf(swing) === STYLES.blade) || isStomp(swing) || isGround(swing);
   const isStomp = (swing) => !!swing && swing.style === "fists" && swing.variant === "stomp";
   // of a heavy windup, when it is drawn back (`via`); of its recovery, how
   // long it follows through
@@ -1136,7 +1136,10 @@ window.Attack = (() => {
   // `crouch-plunge`, a shield's heavy `rim-down` (its light still the
   // shove); the fists' (the gloves, bare hands) `stomp`, a leg's blow;
   // any other weapon's as standing.
+  // (the readout and bodies, slice 2) Down on the ground (`move.down`),
+  // every weapon's blow is the ground blow, `ground` (GROUND_KEYS).
   function variant(move, style, kind) {
+    if (move.down) return GROUND;
     if (move.crouch && move.ground !== false) {
       if (style === "dagger" || style === "spear" || style === "spear1") return "crouch-plunge";
       if (style === "shield" && kind === "heavy") return "rim-down";
@@ -1931,6 +1934,7 @@ window.Attack = (() => {
   // without it.
   function apply(rig, angles, swing, t, weapon, hand, grip, paired) {
     if (!angles.torso || !angles[ARM[0]] || !angles[ARM[1]] || !angles[ARM[2]]) return angles;
+    if (isGround(swing)) return groundBlow(angles, swing, t);
     if ((swing ? swing.hand : hand) === "left" && mirrors(swing, weapon, grip)) return leftHanded(rig, angles, swing, t, weapon, grip, paired);
     return rightHanded(rig, angles, swing, t, weapon, grip, paired);
   }
@@ -2330,6 +2334,42 @@ window.Attack = (() => {
     if (angles[LEFT_FINGERS]) angles[LEFT_FINGERS][0] = FIST_CURL;
     return angles;
   }
+  // ---- the ground blow (the readout and bodies, slice 2) ----
+  // A body down on the ground swings one blow per hand, light only, for
+  // every weapon: a short arc of the swinging hand's arm in the lying
+  // body's own frame (the waist and legs give nothing; the server takes
+  // `ground.blow_pm` of the force). Keyed in the arm's joints ([shoulder
+  // flex, abd, twist, elbow, wrist pitch, wrist yaw], degrees; the left
+  // arm the same numbers, the rig mirrors them): the windup eases from the
+  // carried arm to `raised` (the arm up past the head, the elbow bent), a
+  // hold keeps it there, the active stage sweeps on to `struck` (down
+  // across the body's front, the elbow straightened) at an even pace, the
+  // recovery eases back to the carried arm. A guess, not found by a
+  // search: it is not aimed (the swing-keys pins do not cover it).
+  const GROUND = "ground";
+  const GROUND_KEYS = Object.freeze({ raised: [135, 15, 0, 75, 0, 0], struck: [40, 10, 0, 10, 0, 0] });
+  const isGround = (swing) => !!swing && swing.variant === GROUND;
+  const GQ0 = new Array(6), GQ1 = new Array(6), GQA = new Array(6);
+  function groundBlow(angles, swing, t) {
+    const arm = swing.hand === "left" ? LEFT : ARM;
+    if (!angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return angles;
+    const a0 = angles[arm[0]], a1 = angles[arm[1]], a2 = angles[arm[2]];
+    GQA[0] = a0[0]; GQA[1] = a0[1]; GQA[2] = a0[2]; GQA[3] = a1[0]; GQA[4] = a2[0]; GQA[5] = a2[1];
+    const { raised, struck } = GROUND_KEYS, ph = phase(swing, t);
+    let q;
+    if (ph.stage === "windup") q = mixQ(GQA, raised, smoothstep(ph.u), GQ0);
+    else if (ph.stage === "hold") q = raised;
+    else if (ph.stage === "active") q = mixQ(raised, struck, ph.u, GQ0);
+    else if (ph.stage === "recover") {
+      const st = stopped(swing);
+      q = mixQ(mixQ(raised, struck, st === null ? 1 : st, GQ1), GQA, smoothstep(ph.u), GQ0);
+    } else return angles;
+    putArm(angles, arm, q);
+    const f = swing.hand === "left" ? LEFT_FINGERS : FINGERS;
+    if (angles[f]) angles[f][0] = swing.style === "fists" ? FIST_CURL : HOLD_CURL;
+    return angles;
+  }
+
   // ---- the stomp (the fists' finishing blow, crouched) ----
   // The gloves and bare fists finish a body on the floor with the foot: the
   // body rises out of the crouch onto the standing leg (Crouch.posed: the
@@ -3823,5 +3863,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { DOWN_VARIANTS, isDown, isStomp, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();
