@@ -1,9 +1,9 @@
 # The flail: a weight on a chain
 
-**Status:** draft, 2026-12-08. The owner's answers to the six questions in
-section 1 are pending; until they come, every **(call)** below is the
-designer's recommended answer. Design only: nothing is built until the
-owner approves this spec.
+**Status:** draft, 2026-12-08. The owner took all six recommended answers
+in section 1 ("All of these sounds good, and expected for the weapon",
+2026-12-08). Awaiting the owner's approval of the whole spec; nothing is
+built until then.
 
 Project 2 (weapon variety), the entry the backlog calls "the one that is
 not cheap": "a simulated weight on a chain, spun up for momentum". Set
@@ -18,14 +18,14 @@ Everything else is left to the builder.
 
 ## 1. The owner's questions
 
-| # | Question | Recommended (call) | Owner |
+| # | Question | Answer | Owner (2026-12-08) |
 |---|---|---|---|
-| 1 | Which variants | a one-handed flail, two heads: an iron ball (the flail) and a spiked ball (the chained morning star); the two-handed war flail a later slice | pending |
-| 2 | How it is swung | a click is a quick unspun swing; holding spins the head up; release throws the spin into the aimed blow; no stab | pending |
-| 3 | The chain meets a guard | the chain stops, the head goes round and lands behind; tangling and yanking a weapon away a later slice | pending |
-| 4 | It can hit its wielder | yes, by the same physics as any blow | pending |
-| 5 | Parries and clashes | a blade cannot parry the head; meeting the chain it is wrapped; a shield blocks square-on; no clash on the chain | pending |
-| 6 | How it is built | a weapon lab file, after PR #2 merges, with one new idea in the format: two rigid parts joined by a chain | pending |
+| 1 | Which variants | a one-handed flail, two heads: an iron ball (the flail) and a spiked ball (the chained morning star); the two-handed war flail a later slice | yes |
+| 2 | How it is swung | a click is a quick unspun swing; holding spins the head up; release throws the spin into the aimed blow; no stab | yes |
+| 3 | The chain meets a guard | the chain stops, the head goes round and lands behind; tangling and yanking a weapon away a later slice | yes |
+| 4 | It can hit its wielder | yes, by the same physics as any blow | yes |
+| 5 | Parries and clashes | a blade cannot parry the head; meeting the chain it is wrapped; a shield blocks square-on; no clash on the chain | yes |
+| 6 | How it is built | a weapon lab file, after PR #2 merges, with one new idea in the format: two rigid parts joined by a chain | yes |
 
 ## 2. Goals, non-goals, anti-goals
 
