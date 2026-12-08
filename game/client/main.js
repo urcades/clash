@@ -3131,7 +3131,39 @@
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    return Sky.at(lightState.hour);
+    return (lastDaylight = Sky.at(lightState.hour));
+  }
+  // (weather and light, slice L4) Darkness and sight: the one measure
+  // (Sight.seen) of how much of a thing at `p` body `viewer`'s eye at `eye`
+  // gets: the light on it (the sun or the moon, 0 in its shadow; the sky's
+  // ambient, less under a roof; the flames near it), the air between
+  // (Air.through), its own eyes (Sight.clearOf), and its own light dazzling
+  // it (a lit torch in a hand, or aflame). The player's sight of the clone
+  // (playerSight) and the clone's of the player (Senses' `look`) alike.
+  let lastDaylight = null;
+  const KEY_LIT_MS = 150; // ms a body's "in the sun's (or the moon's) shadow" is kept before it is cast again
+  const keyLitAt = new Map(); // a key ("x,z" to 0.25 m, the hour to 0.1) → { lit, t }
+  function keyLit(p, now) {
+    const light = lastDaylight;
+    if (!light || !(light.color[0] + light.color[1] + light.color[2] > 0)) return 1;
+    const k = `${Math.round(p[0] * 4)},${Math.round(p[1] * 4)},${Math.round(p[2] * 4)},${Math.round(light.hour * 10)}`;
+    const kept = keyLitAt.get(k);
+    if (kept && now - kept.t < KEY_LIT_MS) return kept.lit;
+    if (keyLitAt.size > 64) keyLitAt.clear();
+    const lit = Place.ray(Place.current(), p, light.key, 40) ? 0 : 1;
+    keyLitAt.set(k, { lit, t: now });
+    return lit;
+  }
+  function carriesLight(id) {
+    if (Fire.aflame(fire, id)) return true;
+    if (!holds) return false;
+    for (const h of [0, 1]) { const e = holds.get(`${id}:${h}`); if (e && e.item !== undefined && Fire.itemLit(fire, e.item)) return true; }
+    return false;
+  }
+  function seenShare(viewer, eye, p, eyes, now) {
+    const roofed = skyMap && Sky.topAt(skyMap, p[0], p[2]) > p[1] + 0.3 ? 1 : 0;
+    const light = Sight.lightOn(lastDaylight, flameLights, p, keyLit(p, now), roofed, sight);
+    return Sight.seen({ clear: Sight.clearOf(eyes), through: Air.through(air, eye, p), light, d: Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]), dazzled: carriesLight(viewer), full: Sight.adapted(lastDaylight) }, sight);
   }
   let panelOpen = false;
 
@@ -3810,7 +3842,10 @@
       for (const [key, value] of msg.values) {
         if (key.startsWith("move.")) Move.applyTuning(key.slice(5), value / 1000);
         else if (key.startsWith("cam.")) cam[key.slice(4)] = value / 1000;
-        else if (key.startsWith("sight.")) sight[key.slice(6)] = value / 1000;
+        else if (key.startsWith("sight.")) {
+          sight[key.slice(6)] = value / 1000;
+          if (key === "sight.seen_pm") mindKnobs.seenAt = sight.seen_pm; // (L4: the clone's Senses see by the same share)
+        }
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "clash.give_ms") giveMs = Math.max(0, value / 1000);
         else if (key === "clash.give_mm") giveM = Math.max(0, value / 1000);
@@ -8621,7 +8656,8 @@
     const field = Senses.field(blindness, null);
     const b = Senses.bearing({ pos: player.p, yaw: bodyYaw() }, p);
     const inField = b >= 0 ? field.left > 0 && b <= field.left : field.right > 0 && -b <= field.right;
-    const clear = inField && !Place.segment(Place.current(), eye, p);
+    // (L4: and enough of it shows through the dark and the air: Sight.seen)
+    const clear = inField && !Place.segment(Place.current(), eye, p) && Sight.sees(seenShare(PLAYER, eye, p, blindness, now), sight);
     return { sees: clear, behind: Math.abs(b) > Math.PI / 2, eye };
   }
   // An event `ev` of body `id`'s: yours is felt; the clone's is told when
@@ -9242,7 +9278,10 @@
       sensesPrime = false;
     }
     const cloneEyes = { left: Sight.blind(sightState, CLONE, cloneCaps, 0, now, sight), right: Sight.blind(sightState, CLONE, cloneCaps, 1, now, sight) };
-    const seen = Senses.perceive(senses, truth, cloneEyes, mindKnobs, now, Math.random);
+    // (L4: how much of the player its eyes get through the dark and the air)
+    const cloneEye = [cloneState.pos[0], cloneState.pos[1] + (clonePose.down ? 0.35 : 1.6), cloneState.pos[2]];
+    const playerChest = [player.p[0], player.p[1] + (playerPose.down ? 0.3 : 1.2), player.p[2]];
+    const seen = Senses.perceive(senses, truth, cloneEyes, mindKnobs, now, Math.random, seenShare(CLONE, cloneEye, playerChest, cloneEyes, now));
     lastSeen = seen; // (the ladder, slice 4: its temper reads it)
     // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)
     const steered = Senses.steer(senses, Feet.decide(feet, mind, seen, Pace.knobs(mindKnobs), now, Math.random), seen, mind, now);
@@ -10226,6 +10265,7 @@
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
+      dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

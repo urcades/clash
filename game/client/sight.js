@@ -29,6 +29,7 @@ window.Sight = (() => {
   const DEG = Math.PI / 180;
   const DEFAULTS = Object.freeze({
     shut_1_ms: 3, shut_2_ms: 5.5, shut_3_ms: 8, clear_ms: 1, murk_keep: 0.12, blend_deg: 6, ring_speed: 12, outline_ms: 1, outline: 0.7,
+    seen_pm: 0.05, dazzle_pm: 0.3, moon_pm: 1, // (weather and light, slice L4: the one sight measure)
   });
   const create = () => ({ shut: new Map() }); // body → { until: [leftMs, rightMs] } (0: open)
 
@@ -194,5 +195,82 @@ vec3 murked(vec3 c, highp vec3 p) {
     return rgb.map((c, i) => c * (1 - a) + MURK[i] * k * a);
   }
 
-  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, release, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor };
+  // ---- (weather and light, slice L4) darkness and sight: the one measure ----
+  // What an eye sees of a thing is the light on it against the air between
+  // and the eye's own state, one share (0..1):
+  //   clear (the eye: 1 − its blindness, Sight.blind, the better eye's)
+  //   × through (the air: Air.through, fog, falling rain and snow, smoke)
+  //   × exp(−σ_dark × d): darkness hides as fog does, its σ growing as the
+  //     light on the thing falls under FULL: DARK_SIGMA × (FULL / L − 1)
+  //     (none at or over FULL). FULL is LIGHT_FULL for an eye used to the
+  //     night, less by day (`adapted`: a clear day hides nothing by darkness).
+  // A thing is seen when the share is at least `seen_pm` (5 %: as Air's
+  // farSeen, 3 / σ). The light on a thing (`lightOn`): the sun or the moon
+  // (Sky.at's key light, 0 in its shadow), the sky's ambient (less under a
+  // roof), the flames near it by distance (as the renderer's fall-off).
+  // Moonlight and starlight count × `moon_pm`; a viewer carrying a light
+  // (a lit torch, or aflame) sees what is lit less: × (1 − `dazzle_pm`).
+  // Ranges with the defaults (open sky, the moon up): moonlit about 15 m,
+  // in the moon's shadow about 6 m, under a roof at night about 2.5 m;
+  // a torch-lit body is seen as by day.
+  const LIGHT_FULL = 0.5; // the light on a thing (luminance) at which darkness hides nothing (a clear day's is about 0.75)
+  const DARK_SIGMA = 0.086; // 1/m: darkness's σ at half LIGHT_FULL
+  const LIGHT_LEAST = 0.005; // the light no darkness is darker than (σ stays finite)
+  const SKY_SHARE = 0.5; // the ambient's share a body takes (its faces turned every way: half the sky's, half the ground's)
+  const KEY_SHARE = 0.5; // the sun's or the moon's share a body takes (half its faces turned to it)
+  const ROOF_SHARE = 0.5; // the ambient left under a roof (light come in from round about)
+  const FLAME_FALL = 0.25; // 1/m²: as the renderer's (Render's FLAME_FALL): 1 / (1 + d² × this), to nothing at the reach
+  const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+
+  // The light on world point p (luminance): `light` Sky.at's (null: a plain
+  // day), `flames` FireLight.gather's, `keyLit` (0..1: not in the key
+  // light's shadow), `roofed` (0..1: something over it), knobs (moon_pm).
+  function lightOn(light, flames, p, keyLit = 1, roofed = 0, knobs = DEFAULTS) {
+    let L = 0;
+    if (!light) L = 1;
+    else {
+      const sunY = light.sun ? light.sun[1] : 1;
+      const moon = Number.isFinite(knobs.moon_pm) ? Math.max(0, knobs.moon_pm) : 1;
+      const night = Math.max(0, Math.min(1, -sunY / 0.12)); // (the ambient: starlight once the sun is well down)
+      const amb = (SKY_SHARE * lum(light.sky) + (1 - SKY_SHARE) * lum(light.ground)) * (1 - (1 - ROOF_SHARE) * roofed);
+      L += amb * (1 + (moon - 1) * night);
+      L += KEY_SHARE * lum(light.color) * Math.max(0, Math.min(1, keyLit)) * (sunY > 0 ? 1 : moon);
+    }
+    for (const f of flames || []) {
+      const d2 = (p[0] - f.p[0]) ** 2 + (p[1] - f.p[1]) ** 2 + (p[2] - f.p[2]) ** 2, r2 = f.reach * f.reach;
+      if (!(d2 < r2)) continue;
+      const x = 1 - d2 / r2;
+      L += lum(f.color) * x * x / (1 + d2 * FLAME_FALL);
+    }
+    return L;
+  }
+  // The light at which darkness hides nothing, for the eye adapted to the
+  // open sky's light (`light` Sky.at's; null: a plain day): LIGHT_FULL at
+  // night and twilight, less by day, so that by day a shadow or a roof
+  // hides nothing (the eye is used to the day), at night they do.
+  const NIGHT_WORLD = 0.35; // the open sky's light (ambient + the sun or the moon, luminance) at or under which the eye is wholly night-adapted
+  function adapted(light) {
+    if (!light) return LIGHT_FULL * NIGHT_WORLD;
+    const world = lum(light.sky) + lum(light.color);
+    return LIGHT_FULL * Math.min(1, NIGHT_WORLD / Math.max(world, 1e-3));
+  }
+  // darkness's σ (1/m) for a thing in light L, seen by an eye dazzled or
+  // not, adapted to `full` (adapted's; LIGHT_FULL when not given)
+  function darkSigma(L, dazzled, knobs = DEFAULTS, full = LIGHT_FULL) {
+    const l = Math.max(LIGHT_LEAST, L * (dazzled ? 1 - Math.max(0, Math.min(1, knobs.dazzle_pm || 0)) : 1));
+    return l >= full ? 0 : DARK_SIGMA * (full / l - 1);
+  }
+  // The share of a thing seen: { clear (0..1, the eye), through (0..1, the
+  // air), light (on the thing), d (m), dazzled, full (adapted's) }.
+  function seen(o, knobs = DEFAULTS) {
+    const clear = o.clear === undefined ? 1 : Math.max(0, Math.min(1, o.clear));
+    const through = o.through === undefined ? 1 : o.through;
+    return clear * through * Math.exp(-darkSigma(o.light === undefined ? 1 : o.light, !!o.dazzled, knobs, o.full === undefined ? LIGHT_FULL : o.full) * Math.max(0, o.d || 0));
+  }
+  // whether a share is enough to see by
+  const sees = (share, knobs = DEFAULTS) => share >= (Number.isFinite(knobs.seen_pm) ? knobs.seen_pm : DEFAULTS.seen_pm);
+  // the eye's part of the measure: the better eye's clarity (eyes { left, right }: Sight.blind's)
+  const clearOf = (eyes) => (eyes ? 1 - Math.min(eyes.left, eyes.right) : 1);
+
+  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, release, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor, lightOn, adapted, darkSigma, seen, sees, clearOf, LIGHT_FULL, DARK_SIGMA, FLAME_FALL };
 })();

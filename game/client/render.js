@@ -184,6 +184,9 @@ vec3 aired(vec3 c, highp vec3 p) {
   // Shadows: two cascades of one depth atlas (SHADOW_SIZE square each, side
   // by side), uShadowVP their light's view-projections; uShadowInfo is (on,
   // cascade 0's texel in m, cascade 1's, SHADOW_SIZE).
+  // (L4) darkness's figures, Sight's (the one sight measure), so the view
+  // and the clone's senses hide by the same rule
+  const DARK_SIGMA = window.Sight ? Sight.DARK_SIGMA : 0.086, DARK_LEAST = 0.005;
   const LIT = `uniform highp vec3 uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uSkyAmb;
@@ -199,6 +202,17 @@ uniform highp vec4 uFlame[${FLAMES_MAX}];
 uniform vec4 uFlameColor[${FLAMES_MAX}];
 uniform int uFlames;
 uniform highp sampler2DShadow uCube;
+// (L4) darkness hides as fog does (Sight's one measure: Sight.darkSigma):
+// the eye (xyz) and the share of the light its own light dims (w: a lit
+// torch in its hand, Sight's dazzle_pm; 0 none); the light that hides
+// nothing for the eye as the sky has it (Sight.adapted)
+uniform highp vec4 uDark;
+uniform float uDarkFull;
+float darkSeen(vec3 light, highp vec3 p) {
+  float l = max(${DARK_LEAST.toFixed(4)}, dot(light, vec3(0.299, 0.587, 0.114)) * (1.0 - uDark.w));
+  if (l >= uDarkFull) return 1.0;
+  return exp(-${DARK_SIGMA.toFixed(4)} * (uDarkFull / l - 1.0) * distance(p, uDark.xyz));
+}
 highp float skyTop(highp vec2 xz) { return texture(uSkyMap, (xz - uSkyBox.xy) * uSkyBox.zw).r; }
 // how much of the sky a point sees (0..1), from the tops of the columns round it
 float skySeen(highp vec3 p, vec3 n) {
@@ -273,7 +287,8 @@ vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(${AMBIENT_FLOOR.toFixed(2)}, 1.0, sees);
   float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
   float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
-  return amb + uKeyColor * d * sh + (uFlames > 0 ? flamesAt(n, f, p, wrap) : vec3(0.0));
+  vec3 light = amb + uKeyColor * d * sh + (uFlames > 0 ? flamesAt(n, f, p, wrap) : vec3(0.0));
+  return light * darkSeen(light, p); // (L4: what little light is on a thing hides it with distance)
 }
 `;
 
@@ -1249,6 +1264,7 @@ void main() {
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
       flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"),
+      dark: gl.getUniformLocation(prog, "uDark"), darkFull: gl.getUniformLocation(prog, "uDarkFull"),
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
     // (L3) the even air's uniforms of a see-through thing's program (AIR_SEEN)
@@ -2146,6 +2162,8 @@ void main() {
       const b = r.sky.box;
       gl.uniform4f(p.skyBox, b[0], b[1], b[2], b[3]);
       gl.uniform1i(p.cubeUnit, 5);
+      gl.uniform4f(p.dark, eye[12], eye[13], eye[14], Math.max(0, Math.min(1, frame.dazzle || 0))); // (L4)
+      gl.uniform1f(p.darkFull, window.Sight ? Sight.adapted(frame.light || null) : 0);
       gl.uniform1i(p.flames, flames.count);
       if (flames.count) {
         gl.uniform4fv(p.flame, flames.pos, 0, 4 * flames.count);

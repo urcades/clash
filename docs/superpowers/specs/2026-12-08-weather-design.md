@@ -259,6 +259,46 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   rim fades toward lit, so a shadow past about 40 m from the eye casts no
   shaft.
 
+### As built (slice L4)
+
+- **The one sight measure** is in `sight.js` (Sight): what an eye sees of
+  a thing is one share, `Sight.seen({ clear, through, light, d, dazzled,
+  full })` = the eye (`Sight.clearOf(eyes)`: 1 − the better eye's
+  blindness, the murk's own figure) × the air (`Air.through`) × darkness,
+  exp(−σ_dark d), where σ_dark = `DARK_SIGMA` × (full / L − 1) for a thing
+  in light L under `full` (none over it). `Sight.lightOn(light, flames, p,
+  keyLit, roofed, knobs)` is the light on a body: the sky's ambient (half
+  under a roof), the sun or the moon (0 in its shadow), every flame by the
+  renderer's fall-off. `Sight.adapted(light)` is `full`: `LIGHT_FULL` (0.5)
+  for an eye used to the night, less by day, so a shadow or a roof hides
+  nothing by day. A thing is seen when `Sight.sees(share)`: at least
+  `sight.seen_pm`. Holding a lit torch (or aflame) dims what the eye sees
+  lit by `sight.dazzle_pm`; moonlight and starlight count × `sight.moon_pm`.
+  Ranges at the defaults: by day unlimited (air aside); at night moonlit
+  about 15 m (9 m dazzled), in the moon's shadow about 6 m, under a roof
+  about 3 m; a torch-lit body as by day; fog 0.8 about 12 m.
+- **The clone** (`Senses.perceive(..., look)`): `look` is the share of the
+  player it gets (main.js's `seenShare`: the player's chest from its eye;
+  the key light's shadow by `Place.ray` toward the sun or moon, kept 150
+  ms; under a roof by the sky map). Under `seenAt` (sight.seen_pm) it does
+  not see you, and memory, hearing and searching take over as when you
+  leave its field; under `Senses.DIM` (0.3) it sees you late and misjudges
+  your distance as on its one eye's blind side; the HUD line (clone.show)
+  says "sees you, dimly". **The player's sight of the clone** (Readout's
+  seen and heard, `playerSight`) uses the same `seenShare`.
+- **The view**: `lightAt` (render.js) fades what it lights by the same
+  σ_dark from the eye (`uDark`: the eye and the dazzle; `uDarkFull`:
+  `Sight.adapted`), so at night what the lamps and torches light reads and
+  what only the moon lights goes black with distance; by day nothing
+  changes. The murk (blind eyes) stays as it was: it is the eye's term of
+  the same share, and L3's join already keeps the air and the murk from
+  adding up. `frame.dazzle`: the player's own lit torch.
+- The server judges nothing by sight (only the shut-eye timings), so it is
+  unchanged but for the three knobs (browser-read).
+- **The duel simulator**: `DUEL_SIM_LIGHT=day | night | dark | torch | fog
+  | fognight` runs every row seeing by `Sight.seen` (open sky; `dark` the
+  moon hidden; `torch` the player carries one). Unset: as before.
+
 ## 4. The grid
 
 - **(call)** **One 20 mm column grid over the place's open sky.** Each

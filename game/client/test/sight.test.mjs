@@ -22,6 +22,7 @@ const side = (plane, p) => plane[0] * p[0] + plane[1] * p[1] + plane[2] * p[2] +
 test("the knobs come in the client's units: seconds, shares, degrees, m/s", () => {
   assert.deepEqual({ ...K }, {
     shut_1_ms: 3, shut_2_ms: 5.5, shut_3_ms: 8, clear_ms: 1, murk_keep: 0.12, blend_deg: 6, ring_speed: 12, outline_ms: 1, outline: 0.7,
+    seen_pm: 0.05, dazzle_pm: 0.3, moon_pm: 1,
   });
 });
 

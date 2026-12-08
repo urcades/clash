@@ -10,7 +10,7 @@
 //   Senses.bearing(self, point) → rad off its front, its left positive
 //   Senses.figures(knobs) → { reactMs, aimM, rangeErr, hear, place }
 //   Senses.hear(s, noise, self, knobs, rng); Senses.struck(s, at, self, now)
-//   Senses.perceive(s, view, eyes, knobs, now, rng) → the perceived view
+//   Senses.perceive(s, view, eyes, knobs, now, rng, look) → the perceived view
 //     (`view` itself when the senses are off: knobs.senses 0, clone.mind 0,
 //     or the dials not yet told)
 //   Senses.steer(s, decision, view, m, now) → the decision it can act on
@@ -20,6 +20,11 @@
 // Each eye that sees (Sight.blind under SEES) covers EYE_OUT to its own side
 // and EYE_IN across; none: nothing. The player is seen when the middle of
 // their body (else their feet) is inside it; walls and the rack hide nothing.
+// (weather and light, slice L4) And when enough of them shows: `look`, the
+// share of them its eyes get through the dark and the air (Sight.seen, the
+// one sight measure; undefined: 1, as before), at least knobs.seenAt
+// (sight.seen_pm; SEEN_AT); under DIM it sees them poorly: late and off on
+// how far they are, as on its one eye's blind side (ONE_EYE_LATE, ONE_EYE).
 // The moment late (4.2): each frame it sees, a copy of the player is kept
 // with the time; it acts on the newest copy at least its reaction time old
 // (on a one-eyed clone's blind side, ONE_EYE_LATE times that). That copy is
@@ -71,6 +76,8 @@ window.Senses = (() => {
   // LEAD_FROM m/s, nothing (a player standing still is where it sees them).
   const LEAD = [0.1, 0.8, 1], VEL_ERR = [0.5, 0.2, 0.05], STRIKE_MS = 200, LEAD_FROM = 0.3;
   const NONE = Object.freeze({ left: 0, right: 0 });
+  const SEEN_AT = 0.05; // (L4) the share of the player it must get to see them (Sight's seen_pm)
+  const DIM = 0.3; // (L4) under this share it sees them poorly (late, off on the distance)
 
   const create = () => ({ shots: [], seen: null, vel: [0, 0], heard: null, struck: null, err: 0, velErr: 0, errUntil: -Infinity, belief: null, lostAt: null, lostYaw: 0 });
   function reset(s) {
@@ -153,7 +160,7 @@ window.Senses = (() => {
     s.heard = { pos: p, kind: "blow", t: now, noticeAt: now };
   }
 
-  function perceive(s, view, eyes, knobs, now, rng) {
+  function perceive(s, view, eyes, knobs, now, rng, look) {
     if (!on(knobs) || !view || !view.self || !view.other) {
       s.belief = null;
       return view;
@@ -164,10 +171,11 @@ window.Senses = (() => {
     const oneEye = !blind && (eyes.left < SEES) !== (eyes.right < SEES);
     // (this frame's sight: only the gate reads the truth, and only when it passes)
     const b = bearing(me, you.centre || you.pos);
-    if (!blind && inField(fl, b)) {
-      const late = oneEye && (b >= 0) === !(eyes.left < SEES); // (on the lost eye's side)
+    const share = Number.isFinite(look) ? look : 1, dim = share < DIM;
+    if (!blind && inField(fl, b) && share >= num(knobs.seenAt, SEEN_AT)) {
+      const late = (oneEye && (b >= 0) === !(eyes.left < SEES)) || dim; // (on the lost eye's side, or barely seen)
       const delay = f.reactMs * (late ? ONE_EYE_LATE : 1);
-      s.shots.push({ t: now, delay, span: delay + FRESH_MS, other: copy(you) });
+      s.shots.push({ t: now, delay, span: delay + FRESH_MS, other: copy(you), dim });
     }
     const sh = s.shots, keepFrom = now - f.reactMs * ONE_EYE_LATE - VEL_MS - FRESH_MS;
     let drop = 0;
@@ -250,7 +258,7 @@ window.Senses = (() => {
     // never seen nor heard: nothing where it looks
     if (!other) other = ghost(me, [me.pos[0] - 3 * Math.sin(me.yaw), 0, me.pos[2] - 3 * Math.cos(me.yaw)], null);
     // how far it judges them: off by its error along the line between them
-    const err = s.err * (oneEye ? ONE_EYE : 1);
+    const err = s.err * (oneEye || (seen && seen.dim) ? ONE_EYE : 1);
     if (err && kind !== "blind") {
       const dx = other.pos[0] - me.pos[0], dz = other.pos[2] - me.pos[2], d = Math.hypot(dx, dz);
       const radii = (me.radius || 0) + (other.radius || 0);
@@ -260,7 +268,7 @@ window.Senses = (() => {
         if (kind === "sees") { other.swinging = seen.other.swinging; other.swing = seen.other.swing; }
       }
     }
-    s.belief = { kind, since, age: Number.isFinite(since) ? now - since : null, heard, oneEye, blind, struck: s.struck };
+    s.belief = { kind, since, age: Number.isFinite(since) ? now - since : null, heard, oneEye, blind, struck: s.struck, look: share };
     return { ...view, other };
   }
 
@@ -313,7 +321,7 @@ window.Senses = (() => {
     if (!b) return "told the truth";
     const sec = (ms) => (ms / 1000).toFixed(1);
     const heard = b.heard ? `heard a ${b.heard.kind}${side(self, b.heard.pos)} ${sec(now - b.heard.t)} s ago` : "heard nothing";
-    if (b.kind === "sees") return b.oneEye ? "sees you (one eye)" : "sees you";
+    if (b.kind === "sees") return b.oneEye ? "sees you (one eye)" : b.look < DIM ? "sees you, dimly" : "sees you";
     if (b.kind === "blind") return `blind, ${heard}`;
     if (b.kind === "heard") return heard;
     if (b.kind === "memory") return `lost sight of you ${sec(b.age)} s ago`;
@@ -322,6 +330,6 @@ window.Senses = (() => {
 
   return {
     create, reset, prime, figures, field, bearing, hear, struck, perceive, steer, note, on,
-    EYE_OUT, EYE_IN, MEMORY_MS, SEES, FRESH_MS, ONE_EYE_LATE, ONE_EYE, GUESS_MS, VEL_MS, ERR_MS, NEAR_MS, TOUCH_M, PLACE, SEARCH_RATE, RUN_LOUD, REACT, AIM, REACT_FLOOR,
+    EYE_OUT, EYE_IN, MEMORY_MS, SEES, SEEN_AT, DIM, FRESH_MS, ONE_EYE_LATE, ONE_EYE, GUESS_MS, VEL_MS, ERR_MS, NEAR_MS, TOUCH_M, PLACE, SEARCH_RATE, RUN_LOUD, REACT, AIM, REACT_FLOOR,
   };
 })();
