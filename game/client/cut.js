@@ -87,7 +87,16 @@ window.Cut = (() => {
   // nor soft, or no zones at all.
   function sphereRow(weapon) {
     const zones = zonesOf(weapon);
+    // (weapon damage, slice 2: a blade broken short is met as the server
+    // meets it, by its box, so nothing past what is left of it is met)
+    if (zones && shortened(weapon)) return false;
     return !zones || (zones.length === 1 && zones[0].contact === "edged" && !zones[0].pointed && !zones[0].soft);
+  }
+  // Whether a worn row (Weapons.wornRow) ends short of its length.
+  function shortened(weapon) {
+    const zones = zonesOf(weapon);
+    const len = Number(weapon.length_mm ?? weapon.blade_mm) || 0;
+    return !!weapon.worn && !!zones && len > 0 && zones[zones.length - 1].to_mm < len;
   }
   function reach(weapon, voxelMm, thrusting = false) {
     const zones = zonesOf(weapon);
@@ -99,7 +108,7 @@ window.Cut = (() => {
       zones: zones.map((z) => ({ fromMm: z.from_mm, toMm: z.to_mm, from: z.from_mm / len, to: z.to_mm / len, g: g(z), r: reachOf(z.half_thickness_mm, voxelMm), point: z.contact === "piercing" || !!z.pointed })),
     };
     out.zones[0].from = 0;
-    out.zones[out.zones.length - 1].to = 1;
+    if (!shortened(weapon)) out.zones[out.zones.length - 1].to = 1;
     out.grow = Math.max(voxelMm / 2000, ...out.zones.map((z) => z.g));
     out.max = out.grow * Math.sqrt(3);
     out.min = Math.min(...out.zones.map((z) => z.r));

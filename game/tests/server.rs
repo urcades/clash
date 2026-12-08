@@ -3235,7 +3235,13 @@ fn items_are_sent_to_a_browser_that_asks() {
     }
     // (slice 3a-1: the worn armour after the floor's lines, none here; the
     // armour stand, 6d: then what hangs on each stand)
-    let floor = a.text();
+    // (weapon damage, slice 2: then a `worn` line for each weapon, all
+    // whole here)
+    let mut floor = a.text();
+    while floor.starts_with("worn\n") {
+        assert!(floor.ends_with(" -"), "{floor}");
+        floor = a.text();
+    }
     assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
     // (the bow, ranged slice 1: then the arrows, ten in each bow's quiver)
     assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
@@ -3253,6 +3259,8 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert_eq!(u32_at(&b, 5) as usize, want.iter().find(|(id, _)| *id == 1).unwrap().1);
     // (the mark, after x, y, z, material, purpose, zone and state)
     assert_eq!(b[9 + 10], 1);
+    // (weapon damage, slice 2: and its `worn` line: a mark leaves it whole)
+    assert_eq!(a.text(), "worn\n1 -");
     assert!(a.quiet());
     assert!(quiet.quiet());
 }

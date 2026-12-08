@@ -463,6 +463,49 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// what it was made as (its body, suit, piece and that body's shape).
 type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
+/// Weapon damage, slice 2: the `worn` text frame for item `item`, when it
+/// is a weapon with a model: `worn\n<item> <json>`, the json
+/// `{"end_mm": <the end of what is left, mm from its base in its own row;
+/// null while its tip is there>, "parts": [<its parts as heavy as what is
+/// left, in its own row>] or null while every part is whole}`; `-` for a
+/// whole item (or one gone).
+fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> {
+    use paperdoll::Json;
+    let Some(row) = r.items.get(&item)? else {
+        return Ok(Some(format!("worn\n{item} -")));
+    };
+    if crate::items::model(&row.weapon).is_none_or(|m| m.voxels.is_empty()) {
+        return Ok(None);
+    }
+    let Some(own) = r.weapons.get(&row.weapon)? else {
+        return Ok(None);
+    };
+    let worn = crate::items::worn_row(r, item, &row.weapon, own.clone())?;
+    if worn == own {
+        return Ok(Some(format!("worn\n{item} -")));
+    }
+    let end = if worn.zones == own.zones {
+        Json::Null
+    } else {
+        Json::Int(worn.zones.last().map_or(0, |z| z.to_mm).into())
+    };
+    let parts = if worn.parts == own.parts {
+        Json::Null
+    } else {
+        let mut list = Vec::new();
+        for p in &worn.parts {
+            let g = match r.item_materials.get(&p.material)? {
+                Some(m) => crate::arms::part_g(p, m.density),
+                None => 0,
+            };
+            list.push(crate::arms::part_json(p, g));
+        }
+        Json::Arr(list)
+    };
+    let json = Json::Obj(vec![("end_mm".to_string(), end), ("parts".to_string(), parts)]);
+    Ok(Some(format!("worn\n{item} {}", json.to_string())))
+}
+
 /// The armour stand (6d): add to `sends` the voxels of every piece on a
 /// stand that has none stored, made new ([`crate::armour::fresh`]), where
 /// `sent` does not have it as it is now (or `touched` sent it empty); and
@@ -586,9 +629,17 @@ fn forward_items(
                 } else {
                     None
                 };
-                Ok((sends, floor))
+                // (weapon damage, slice 2: what is left of each weapon
+                // sent, for the browser to swing, reach and weigh)
+                let mut worn = Vec::new();
+                for (item, _) in &sends {
+                    if let Some(f) = worn_frame(r, *item)? {
+                        worn.push(f);
+                    }
+                }
+                Ok((sends, floor, worn))
             });
-            let (sends, floor) = match read {
+            let (sends, floor, worn) = match read {
                 Ok(x) => x,
                 Err(e) => {
                     error(&out, &format!("could not read the items: {e}"));
@@ -597,6 +648,11 @@ fn forward_items(
             };
             for (item, voxels) in sends {
                 if !out.send(&Frame::Binary(wire::item_voxels(item, &voxels))) {
+                    return;
+                }
+            }
+            for f in worn {
+                if !out.text(&f) {
                     return;
                 }
             }
