@@ -901,6 +901,18 @@ Add to it as work goes; nothing here is scheduled.
     manual), holstering.
   The sounds belong with project 1 (Sound): do them in that pass. See also
   the firearms leftovers above (holes lost on reload).
+  Added the same day, owner: "for firearm quality of life improvements, i
+  think we should also consider on-body magazine storage which can be
+  destroyed (shot, explodes, cut/battered with melee) or dropped.
+  accumulating new magazines should physically place them on the body.
+  certain types of clothing/armor (like a plate carrier) allow for greater
+  placement points for magazines". In short:
+  - Magazines carried on the body, as matter: they can be shot, explode,
+    be cut or battered, or be dropped.
+  - Picking up magazines puts them in a place on the body.
+  - Gear such as a plate carrier adds more magazine places.
+  Builds on the true inventory's body places and worn gear (project 6
+  close-out, `specs/2026-12-08-inventory-and-gear-design.md`).
 - Arena selection, added 2026-12-08 (logged, not designed or built).
   Owner, in their words: "in addition to character + body type selection,
   we should allow for the ability to select an arena, so we can emphasize
