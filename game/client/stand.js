@@ -134,15 +134,18 @@ window.Stand = (() => {
   // [{ item, suit, piece }]), `worn` (Net's armour for `body`: [{ item,
   // piece, suit }]), `middles` (a map piece → [x, y], each piece's middle
   // on a mannequin, as last seen).
-  function target({ eye, dir, over, pos, yaw, body, stand, worn, middles }) {
+  // (armour, finished) `taker` (default `body`) takes from `body`'s stand:
+  // at the other body's stand only a take, nothing put back; the target
+  // then has `from` (the stand's body) and `body` the taker.
+  function target({ eye, dir, over, pos, yaw, body, taker = body, stand, worn, middles }) {
     const near = nearest(pos, yaw, body);
     if (!near) return null;
     const { m, d } = near;
     const hanging = (stand || []).filter((s) => s.suit === m.suit);
     const choices = hanging.map((s) => ({ piece: s.piece, on: true, item: s.item }));
-    for (const w of worn || []) if (w.suit === m.suit && has(m.suit, w.piece)) choices.push({ piece: w.piece, on: false, item: null });
+    if (taker === body) for (const w of worn || []) if (w.suit === m.suit && has(m.suit, w.piece)) choices.push({ piece: w.piece, on: false, item: null });
     if (!choices.length) return null;
-    const out = (c) => ({ body, suit: m.suit, piece: c.piece, kind: kindOf(c.piece), on: c.on, item: c.item, d, draw: m.draw });
+    const out = (c) => ({ body: taker, from: body, suit: m.suit, piece: c.piece, kind: kindOf(c.piece), on: c.on, item: c.item, d, draw: m.draw });
     if (over || !dir || !eye) {
       // (the highest kind still hanging, its left side first)
       const on = choices.filter((c) => c.on).sort((a, b) => kindOf(a.piece) - kindOf(b.piece) || a.piece - b.piece);
@@ -164,11 +167,12 @@ window.Stand = (() => {
   }
 
   // The hold's key (Rack.hold: another target starts the hold over).
-  const key = (t) => (t ? `stand:${t.body}:${t.suit}:${t.kind}` : null);
-  // The line that takes `t` (`target`'s).
-  const line = (t) => `don ${t.body} ${t.suit} ${t.piece}`;
+  const key = (t) => (t ? `stand:${t.body}:${t.from !== undefined && t.from !== t.body ? `from${t.from}:` : ""}${t.suit}:${t.kind}` : null);
+  // The line that takes `t` (`target`'s): at the other's stand it names
+  // that stand.
+  const line = (t) => (t.from !== undefined && t.from !== t.body ? `don ${t.body} ${t.suit} ${t.piece} ${t.from}` : `don ${t.body} ${t.suit} ${t.piece}`);
   // The hint for `t`.
-  const hint = (t) => (t ? `hold E: ${t.on ? "put on" : "take off"} the ${SUIT_NAMES[t.suit]} ${KIND_NAMES[t.kind]}` : null);
+  const hint = (t) => (t ? `hold E: ${t.on ? (t.from !== undefined && t.from !== t.body ? "take" : "put on") : "take off"} the ${SUIT_NAMES[t.suit]} ${KIND_NAMES[t.kind]}${t.from !== undefined && t.from !== t.body ? " from their stand" : ""}` : null);
 
   // Mannequin `m`'s cells (model cells: { part: 0, x, y, z, rgb }, its
   // feet at y 0, its middle at x = z = 0): a post from the floor to the

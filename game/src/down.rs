@@ -149,7 +149,7 @@ impl Postures {
             ClientMsg::PullAt(body, wire::WRAP_START, _, _) => (*body, Act::Reach),
             ClientMsg::WrapAt(body, wire::WRAP_START, _) | ClientMsg::Strap(body, wire::WRAP_START, _, _) => (*body, Act::Wrap),
             ClientMsg::Belt(body, _) | ClientMsg::Unbelt(body, _, _) => (*body, Act::Reach),
-            ClientMsg::Use(body, _) | ClientMsg::Don(body, _, _) => (*body, Act::Stand),
+            ClientMsg::Use(body, _) | ClientMsg::Don(body, _, _) | ClientMsg::DonAt(body, _, _, _) => (*body, Act::Stand),
             ClientMsg::WindUp(body, _) | ClientMsg::Nock(body) => (*body, Act::Throw),
             _ => return None,
         };

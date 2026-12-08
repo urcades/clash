@@ -457,6 +457,18 @@ pub const KNOBS: &[Knob] = &[
     // off or put on, ms (a pair together; × `bandage.one_hand_pm` with one
     // working hand, as a one-handed wrap)
     knob("armour.strap_ms", 2000000, 0, 60000000),
+    // (armour, finished) how long a place on a stand stays empty before a
+    // new piece hangs there (ms; 0: never), while its body does not wear
+    // that piece of that suit; the share of a strapped piece's voxels one
+    // blow must take off or push in to cut its straps (per mille); the
+    // blunt blow, in whole units of momentum per 1000 of the piece's
+    // voxels, plate must meet to knock the piece it meets loose (0: never;
+    // a charged mace carries about 1960, a light one 140: it knocks off a
+    // light plate helmet, 275 voxels, or a vambrace, not a heavy helmet,
+    // 654, or a cuirass)
+    knob("armour.refill_ms", 60000000, 0, 3600000000),
+    knob("armour.knock_pm", 150000, 0, 1000000),
+    knob("armour.knock_units", 5000000, 0, 100000000),
     // read by the browser only: the clone wraps a wound that drains past
     // this (µl/s), once the player is this far (mm), and after a blow
     // interrupts it waits this long before trying again (ms)
@@ -1043,7 +1055,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 454); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 457); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]

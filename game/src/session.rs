@@ -915,6 +915,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 {
                     error(&out, &e);
                 }
+                // (armour, finished: the stands refill on their own)
+                if let Err(e) = crate::armour::restock(&db, now_ms()) {
+                    error(&out, &format!("could not refill the stands: {e}"));
+                }
                 match db.read(|r| crate::fire::frame(r, now_ms())) {
                     Ok(frame) if frame == last => {}
                     Ok(frame) => {
@@ -1224,6 +1228,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Don(body, suit, piece)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::armour::don(&db, body, suit, piece)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::DonAt(body, suit, piece, from)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::armour::don_from(&db, body, from, suit, piece, now_ms())
                 } else {
                     Err("slow down".into())
                 }

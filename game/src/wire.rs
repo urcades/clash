@@ -1078,6 +1078,9 @@ pub enum ClientMsg {
     /// `piece` (0..16, `armour::PIECE_NAMES`) of suit `suit` (1..4) from
     /// its own stand (`armour::don`).
     Don(BodyId, u8, u8),
+    /// Armour, finished: `don <body> <suit> <piece> <stand>`, a take at
+    /// that body's stand.
+    DonAt(BodyId, u8, u8, BodyId),
     /// Items as matter, slice 2b: a weapon met stone ([`crate::stone`]).
     Stone(crate::stone::Meeting),
     /// Items as matter, slice 1: this browser draws items from their
@@ -1828,6 +1831,21 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                     Ok(ClientMsg::Don(body, s, p))
                 }
                 _ => Err("a don line is `don <body> <1..4> <0..15>`".into()),
+            }
+        }
+        // (armour, finished: a take at the other body's stand)
+        ["don", body, suit, piece, from] => {
+            let who = |b: &str| match b {
+                "1" => Ok(PLAYER),
+                "2" => Ok(CLONE),
+                _ => Err("a don line names body 1 or 2".to_string()),
+            };
+            let (body, from) = (who(body)?, who(from)?);
+            match (suit.parse::<u8>(), piece.parse::<u8>()) {
+                (Ok(s), Ok(p)) if (1..crate::armour::WORKS).contains(&s) && usize::from(p) < crate::armour::PIECES => {
+                    Ok(ClientMsg::DonAt(body, s, p, from))
+                }
+                _ => Err("a don line is `don <body> <1..4> <0..15> <stand>`".into()),
             }
         }
         ["lab", weapon, body, hand] => {
