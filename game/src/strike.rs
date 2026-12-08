@@ -3679,7 +3679,8 @@ fn apply_as(
             .chain(pieces.iter().map(|(id, _)| *id))
             .chain(items.iter().copied())
             .collect();
-        let made = pieces.len() + items.len();
+        // (persistence: items made here never count)
+        let made = pieces.len();
         let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, made)?;
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
@@ -6715,8 +6716,9 @@ fn held_item(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<Opt
 /// made). When
 /// only spared pieces are left the arena keeps more than `max` for now.
 /// `made` is how many pieces and items this transaction has just written
-/// (they are not committed, so the read below does not see them). Items
-/// count as pieces. Returns the ids removed.
+/// (they are not committed, so the read below does not see them).
+/// Persistence: only debris (`Kind::Piece`) counts and goes; a dropped item
+/// or a corpse is never taken. Returns the ids removed.
 pub(crate) fn limit_pieces(
     tx: &mut ArenaWrite<'_>,
     max: usize,
@@ -6729,7 +6731,9 @@ pub(crate) fn limit_pieces(
     let mut candidates: Vec<(bool, u64, BodyId)> = Vec::new();
     for row in r.pieces.iter() {
         let (id, p) = row?;
-        if p.kind == Kind::Body {
+        // (persistence: a corpse or a dropped item is never taken; only
+        // debris counts against the limit)
+        if p.kind != Kind::Piece {
             continue;
         }
         total += 1;
@@ -19198,22 +19202,22 @@ mod apply_tests {
         assert_eq!(state(&db), before);
     }
 
-    /// Items count toward the piece limit; the ones a strike makes are
-    /// spared like its pieces.
+    /// Persistence: a dropped item never counts toward the piece limit and
+    /// is never taken by it; only debris goes.
     #[test]
-    fn the_piece_limit_counts_items() {
+    fn the_piece_limit_spares_items() {
         let db = arena();
         tuning::set(&db, "sever.max_pieces", 1000).unwrap();
         let s = apply(&db, &right_forearm(&db), T0, 1000).unwrap();
         assert_eq!(s.pieces.len(), 2, "{s:?}");
-        assert_eq!(pieces_rows(&db).len(), 2);
         let (_, req) = forearm(&db);
         let s2 = apply(&db, &req, T0 + 5000, 1000).unwrap();
         assert_eq!(s2.pieces.len(), 1, "{s2:?}");
-        let ids: Vec<BodyId> = pieces_rows(&db).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(ids, s2.pieces);
-        // the evicted sword had no home place: it is gone
-        db.read(|r| assert_eq!(r.items.get(&2).unwrap(), None));
+        let rows = pieces_rows(&db);
+        // the first strike's debris went; its dropped sword stays
+        assert_eq!(rows.iter().filter(|(_, p)| p.kind == Kind::Piece).count(), 1);
+        assert_eq!(rows.iter().filter(|(_, p)| p.kind == Kind::Item).count(), 1);
+        db.read(|r| assert!(r.items.get(&2).unwrap().is_some()));
     }
 
     /// Everything a restart must keep, as stored.

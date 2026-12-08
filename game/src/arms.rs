@@ -1166,7 +1166,7 @@ fn obj(members: Vec<(&str, Json)>) -> Json {
     )
 }
 
-fn part_json(p: &Part, weight_g: i64) -> Json {
+pub(crate) fn part_json(p: &Part, weight_g: i64) -> Json {
     obj(vec![
         ("name", Json::Str(p.name.clone())),
         ("from_mm", Json::Int(p.from_mm.into())),

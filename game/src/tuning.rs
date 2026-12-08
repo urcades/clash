@@ -96,8 +96,9 @@ pub const KNOBS: &[Knob] = &[
     knob("break.skull_crush_pm", 300000, 1000, 1000000),
     knob("break.rib_lung", 3000, 0, 100000),
     knob("break.skull_brain", 6000, 0, 100000),
-    // severing: the most loose pieces the arena keeps
-    knob("sever.max_pieces", 64000, 0, 1000000),
+    // severing: the most loose debris pieces the arena keeps (persistence:
+    // dropped items and corpses never count; "it should all persist")
+    knob("sever.max_pieces", 4000000, 0, 100000000),
     // a structural voxel holds only with this many structural neighbours of
     // its 26; a loose group smaller than crumb_max voxels is only crumbs
     knob("sever.bridge_min", 3000, 0, 7000),
@@ -1369,7 +1370,7 @@ mod tests {
         assert_eq!(get("blunt.bruise_2"), 560000);
         assert_eq!(get("blunt.bruise_3"), 600000);
         assert_eq!(get("break.partly"), 500);
-        assert_eq!(get("sever.max_pieces"), 64000);
+        assert_eq!(get("sever.max_pieces"), 4000000);
         assert_eq!(get("sever.fling"), 5000);
         assert_eq!(get("sever.push_mm_s"), 600000);
         assert_eq!(get("sever.max_speed_mm_s"), 9000000);

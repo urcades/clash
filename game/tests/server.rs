@@ -35,7 +35,9 @@ enum Frame {
 /// `items`, so it comes after many changes these tests make for other
 /// frames: past the connect, `frame` passes over it, and `quiet` does not
 /// count it. A frame `quiet` read stays for the next `frame`.
-struct Client(TcpStream, Option<Frame>);
+/// (persistence: the third field is the whole `pieces` set, kept up by
+/// `pieces~` changes, so a test reads whole `pieces` frames as before)
+struct Client(TcpStream, Option<Frame>, std::collections::BTreeMap<u64, String>);
 
 impl Client {
     fn connect(addr: SocketAddr) -> Client {
@@ -54,7 +56,7 @@ impl Client {
         }
         assert!(String::from_utf8(head).unwrap().starts_with("HTTP/1.1 101"));
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        Client(c, None)
+        Client(c, None, Default::default())
     }
 
     fn send(&mut self, text: &str) {
@@ -103,10 +105,35 @@ impl Client {
         let mut data = vec![0u8; len];
         self.0.read_exact(&mut data).unwrap();
         match h[0] & 0x0f {
-            1 => Frame::Text(String::from_utf8(data).unwrap()),
+            1 => Frame::Text(self.whole_pieces(String::from_utf8(data).unwrap())),
             2 => Frame::Binary(data),
             op => panic!("unexpected opcode {op}"),
         }
+    }
+
+    /// A `pieces` frame is kept; a `pieces~` frame is applied to it and
+    /// given back whole, as a `pieces` frame.
+    fn whole_pieces(&mut self, t: String) -> String {
+        let delta = t.starts_with("pieces~\n");
+        if !delta && !t.starts_with("pieces\n") {
+            return t;
+        }
+        if !delta {
+            self.2.clear();
+        }
+        for line in t.lines().skip(1) {
+            if let Some(id) = line.strip_prefix('-') {
+                self.2.remove(&id.parse().unwrap());
+            } else if let Some(id) = line.split(' ').next().and_then(|w| w.parse().ok()) {
+                self.2.insert(id, line.to_string());
+            }
+        }
+        let mut out = String::from("pieces\n");
+        for line in self.2.values() {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 
     fn text(&mut self) -> String {
@@ -3208,7 +3235,13 @@ fn items_are_sent_to_a_browser_that_asks() {
     }
     // (slice 3a-1: the worn armour after the floor's lines, none here; the
     // armour stand, 6d: then what hangs on each stand)
-    let floor = a.text();
+    // (weapon damage, slice 2: then a `worn` line for each weapon, all
+    // whole here)
+    let mut floor = a.text();
+    while floor.starts_with("worn\n") {
+        assert!(floor.ends_with(" -"), "{floor}");
+        floor = a.text();
+    }
     assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
     // (the bow, ranged slice 1: then the arrows, ten in each bow's quiver)
     assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
@@ -3226,6 +3259,8 @@ fn items_are_sent_to_a_browser_that_asks() {
     assert_eq!(u32_at(&b, 5) as usize, want.iter().find(|(id, _)| *id == 1).unwrap().1);
     // (the mark, after x, y, z, material, purpose, zone and state)
     assert_eq!(b[9 + 10], 1);
+    // (weapon damage, slice 2: and its `worn` line: a mark leaves it whole)
+    assert_eq!(a.text(), "worn\n1 -");
     assert!(a.quiet());
     assert!(quiet.quiet());
 }

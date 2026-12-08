@@ -338,6 +338,68 @@ fn forward_frame(
     });
 }
 
+/// Persistence: the loose bodies after connecting, as changes. A `pieces`
+/// frame's lines keyed by their id (the first word).
+fn piece_lines(frame: &str) -> BTreeMap<String, String> {
+    frame
+        .lines()
+        .skip(1)
+        .filter_map(|l| Some((l.split(' ').next()?.to_string(), l.to_string())))
+        .collect()
+}
+
+/// The `pieces~` frame between two keyed sets of `pieces` lines: each line
+/// new or changed whole, then `-<id>` for each id gone; `None` when nothing
+/// differs. The browser applies it to the whole it holds.
+pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::from("pieces~\n");
+    let mut any = false;
+    for (id, line) in now {
+        if last.get(id) != Some(line) {
+            out.push_str(line);
+            out.push('\n');
+            any = true;
+        }
+    }
+    for id in last.keys() {
+        if !now.contains_key(id) {
+            out.push('-');
+            out.push_str(id);
+            out.push('\n');
+            any = true;
+        }
+    }
+    any.then_some(out)
+}
+
+/// [`forward_frame`] for `pieces`, sending [`pieces_delta`]s.
+fn forward_pieces(sub: impl Wake, db: Arc<Db<Arena>>, out: Outbox, closed: Arc<AtomicBool>, first: String) {
+    std::thread::spawn(move || {
+        let mut last = piece_lines(&first);
+        while !closed.load(Ordering::Relaxed) {
+            match sub.wait() {
+                Ok(true) => match db.read(pieces_frame) {
+                    Ok(frame) => {
+                        let now = piece_lines(&frame);
+                        if let Some(delta) = pieces_delta(&last, &now) {
+                            if !out.text(&delta) {
+                                return;
+                            }
+                            last = now;
+                        }
+                    }
+                    Err(e) => {
+                        error(&out, &format!("could not read pieces: {e}"));
+                        return;
+                    }
+                },
+                Ok(false) => {}
+                Err(()) => break,
+            }
+        }
+    });
+}
+
 /// The arena, slices 4-5: the `blocks` frame, every changed block of the
 /// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
 /// (Hazards, slice 2) the `water` frame now (`water::frame`).
@@ -388,6 +450,49 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// The armour stand (6d): each stand piece sent as made new, by item, with
 /// what it was made as (its body, suit, piece and that body's shape).
 type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
+
+/// Weapon damage, slice 2: the `worn` text frame for item `item`, when it
+/// is a weapon with a model: `worn\n<item> <json>`, the json
+/// `{"end_mm": <the end of what is left, mm from its base in its own row;
+/// null while its tip is there>, "parts": [<its parts as heavy as what is
+/// left, in its own row>] or null while every part is whole}`; `-` for a
+/// whole item (or one gone).
+fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> {
+    use paperdoll::Json;
+    let Some(row) = r.items.get(&item)? else {
+        return Ok(Some(format!("worn\n{item} -")));
+    };
+    if crate::items::model(&row.weapon).is_none_or(|m| m.voxels.is_empty()) {
+        return Ok(None);
+    }
+    let Some(own) = r.weapons.get(&row.weapon)? else {
+        return Ok(None);
+    };
+    let worn = crate::items::worn_row(r, item, &row.weapon, own.clone())?;
+    if worn == own {
+        return Ok(Some(format!("worn\n{item} -")));
+    }
+    let end = if worn.zones == own.zones {
+        Json::Null
+    } else {
+        Json::Int(worn.zones.last().map_or(0, |z| z.to_mm).into())
+    };
+    let parts = if worn.parts == own.parts {
+        Json::Null
+    } else {
+        let mut list = Vec::new();
+        for p in &worn.parts {
+            let g = match r.item_materials.get(&p.material)? {
+                Some(m) => crate::arms::part_g(p, m.density),
+                None => 0,
+            };
+            list.push(crate::arms::part_json(p, g));
+        }
+        Json::Arr(list)
+    };
+    let json = Json::Obj(vec![("end_mm".to_string(), end), ("parts".to_string(), parts)]);
+    Ok(Some(format!("worn\n{item} {}", json.to_string())))
+}
 
 /// The armour stand (6d): add to `sends` the voxels of every piece on a
 /// stand that has none stored, made new ([`crate::armour::fresh`]), where
@@ -512,9 +617,17 @@ fn forward_items(
                 } else {
                     None
                 };
-                Ok((sends, floor))
+                // (weapon damage, slice 2: what is left of each weapon
+                // sent, for the browser to swing, reach and weigh)
+                let mut worn = Vec::new();
+                for (item, _) in &sends {
+                    if let Some(f) = worn_frame(r, *item)? {
+                        worn.push(f);
+                    }
+                }
+                Ok((sends, floor, worn))
             });
-            let (sends, floor) = match read {
+            let (sends, floor, worn) = match read {
                 Ok(x) => x,
                 Err(e) => {
                     error(&out, &format!("could not read the items: {e}"));
@@ -523,6 +636,11 @@ fn forward_items(
             };
             for (item, voxels) in sends {
                 if !out.send(&Frame::Binary(wire::item_voxels(item, &voxels))) {
+                    return;
+                }
+            }
+            for f in worn {
+                if !out.text(&f) {
                     return;
                 }
             }
@@ -860,15 +978,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // The pieces, wounds, holds and rack frames are re-read whole when their
     // table commits and sent only if they differ from the last one sent
     // here (`holds` follows `holds` and `items`, `rack` follows `items`).
-    forward_frame(
-        pieces_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        pieces_now,
-        pieces_frame,
-        "pieces",
-    );
+    // (persistence: the pieces as changes only, so a floor kept full of
+    // items and debris costs a commit only its own lines)
+    forward_pieces(pieces_sub, db.clone(), out.clone(), closed.clone(), pieces_now);
     forward_frame(
         holds_sub,
         db.clone(),
@@ -1685,6 +1797,19 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Persistence: only lines new or changed go, then the ids gone.
+    #[test]
+    fn the_pieces_delta_sends_only_changes() {
+        let a = piece_lines("pieces\n1000 1 2 3 - 1 a\n1001 2 1 3 sword 0 b\n");
+        let b = piece_lines("pieces\n1001 2 1 3 sword 1 b\n1002 1 2 4 - 0 c\n");
+        assert_eq!(
+            pieces_delta(&a, &b).unwrap(),
+            "pieces~\n1001 2 1 3 sword 1 b\n1002 1 2 4 - 0 c\n-1000\n"
+        );
+        assert_eq!(pieces_delta(&b, &b), None);
+    }
+
     use super::*;
     use crate::bodies::{self, CLONE, PLAYER};
 

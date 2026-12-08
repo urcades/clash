@@ -737,8 +737,64 @@ window.Weapons = (() => {
     return q;
   }
   function swingFor(arms, holds, body, kind, hand, able) {
-    const out = swingForAny(arms, holds, body, kind, hand, able);
+    let out = swingForAny(arms, holds, body, kind, hand, able);
+    // (weapon damage, slice 2: as long and as heavy as what is left of it)
+    if (out && !out.bare) out = { ...out, row: wornRow(arms, out.item, out.weapon, out.row) };
     return out && swingPmOf.has(body) ? { ...out, def: quickened(body, out.def) } : out;
+  }
+  // Weapon damage, slice 2: what is left of each damaged item, as the
+  // server's `worn` frame gives it ({ end_mm: the end of what is left in
+  // its own row, null while the tip is there; parts: its parts as heavy as
+  // what is left, in its own row, null while all are whole }); a whole
+  // item has none.
+  const wornBy = new Map(), wornMemo = new WeakMap();
+  function setWorn(item, worn) {
+    if (worn && typeof worn === "object") wornBy.set(item, worn);
+    else wornBy.delete(item);
+  }
+  // Row `row` (weapon `id`'s own, or a grip's shape row of it) of item
+  // `item` as what is left of it (the server's items::worn_row): its zones
+  // cut at the end of what is left, its parts the worn ones, both moved
+  // into the shape's frame; `worn` set. The row itself for a whole item.
+  function wornRow(arms, item, id, row) {
+    const w = item !== null && item !== undefined ? wornBy.get(item) : null;
+    const own = arms && arms.weapons && arms.weapons[id];
+    if (!w || !row || !own) return row;
+    // (one row object while nothing changes: the live swing keeps its state
+    // while its row is the same object)
+    let byItem = wornMemo.get(row);
+    if (!byItem) wornMemo.set(row, (byItem = new Map()));
+    const memo = byItem.get(item);
+    if (memo && memo.w === w && memo.own === own) return memo.out;
+    const shift = (Number(row.grip_mm) || 0) - (Number(own.grip_mm) || 0);
+    const out = { ...row, worn: true };
+    if (Number.isFinite(w.end_mm)) {
+      const end = w.end_mm - shift;
+      const list = zones(row).filter((z) => z.from_mm < end).map((z) => ({ ...z }));
+      if (list.length) list[list.length - 1].to_mm = Math.min(list[list.length - 1].to_mm, end);
+      out.zones = list;
+    }
+    if (Array.isArray(w.parts)) {
+      out.parts = w.parts.map((p) => ({ ...p, from_mm: p.from_mm - shift, to_mm: p.to_mm - shift }));
+      out.weight_g = out.parts.reduce((a, p) => a + (Number(p.weight_g) || 0), 0);
+    }
+    byItem.set(item, { w, own, out });
+    return out;
+  }
+  // What item `item` of weapon `id` weighs now, grams: `weight`, or its
+  // worn parts' when it has lost some.
+  function itemGrams(arms, id, item) {
+    const w = item !== null && item !== undefined ? wornBy.get(item) : null;
+    if (w && Array.isArray(w.parts)) {
+      let sum = 0;
+      for (const p of w.parts) {
+        const g = partGrams(p, arms && arms.materials);
+        if (g === null) return null;
+        sum += g;
+      }
+      return sum;
+    }
+    return weight(arms, id);
   }
   function swingForAny(arms, holds, body, kind, hand, able) {
     if (!arms) return null;
@@ -880,7 +936,7 @@ window.Weapons = (() => {
     for (const e of items(holds, body, arms)) {
       const row = arms && arms.weapons && arms.weapons[e.weapon];
       if (row && zones(row).some((z) => z.soft)) continue;
-      const g = weight(arms, e.weapon);
+      const g = itemGrams(arms, e.weapon, e.item); // (weapon damage, slice 2: as heavy as what is left)
       if (g === null) return null;
       sum += row && row.plate ? (g * SHIELD_BURDEN_PM) / 1000 : g;
     }
@@ -919,5 +975,5 @@ window.Weapons = (() => {
     return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} kg`;
   }
 
-  return { armourBurden, wornRgb, setSwing, quickened, setMuscle, musclePm, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
+  return { setWorn, wornRow, itemGrams, armourBurden, wornRgb, setSwing, quickened, setMuscle, musclePm, unlocked, attackRow, model, colours, shape, held, items, heldIn, pair, grips, gripLine, nextGrip, swingFor, pressed, pressedHand, gripTarget, gloveHides, BARE, reach, zoneAt, zones, stretch, lengthOf, style, glove, gloves, partGrams, weight, carried, SHIELD_BURDEN_PM, itemWeight, wornPair, kg, GLOVE_RGB, GLOVE_CENTRE, GLOVE_HALF };
 })();

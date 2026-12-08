@@ -106,6 +106,15 @@ window.Net = (() => {
       // when the server sends them)
       return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}), ...(isObj(arms.throws) ? { throws: arms.throws } : {}), ...(isObj(arms.guns) ? { guns: arms.guns } : {}) }; // (firearms, slice 1: the guns' rows)
     }
+    // (weapon damage, slice 2: what is left of an item, or "-": whole)
+    if (kind === "worn") {
+      const sp = rest.indexOf(" "), item = Number(rest.slice(0, sp)), body = rest.slice(sp + 1).trim();
+      if (sp < 0 || !Number.isSafeInteger(item)) return null;
+      if (body === "-") return { type: "worn", item, worn: null };
+      let worn;
+      try { worn = JSON.parse(body); } catch { return null; }
+      return { type: "worn", item, worn: worn && typeof worn === "object" ? worn : null };
+    }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck" || kind === "lived") {
       // (`lived`, the force model's slice 1: a live contact's reply, the
@@ -215,10 +224,14 @@ window.Net = (() => {
       }
       return { type: "caps", bodies };
     }
-    if (kind === "pieces") {
-      const pieces = new Map();
+    if (kind === "pieces" || kind === "pieces~") {
+      // (persistence: `pieces~` carries only the lines new or changed since
+      // the last, then `-<id>` for each id gone; Net.applyPieces folds it
+      // into the whole)
+      const pieces = new Map(), gone = [];
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
+        if (words.length === 1 && /^-\d+$/.test(words[0])) { gone.push(Number(words[0].slice(1))); continue; }
         if (words.length < 20 || words[0] === "") continue;
         const head = ints([words[0], words[1], words[2], words[3]].join(" "));
         const flags = ints([words[5], ...words.slice(6, 19)].join(" "));
@@ -230,7 +243,7 @@ window.Net = (() => {
           rested: flags[0] !== 0, at: flags.slice(1, 8), vel: flags.slice(8, 14), frozen,
         });
       }
-      return { type: "pieces", pieces };
+      return kind === "pieces" ? { type: "pieces", pieces } : { type: "pieces", delta: true, pieces, gone };
     }
     if (kind === "holds") {
       // one `<body> <hand> <item> <weapon>` line per held item (hand 0
