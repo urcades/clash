@@ -1315,7 +1315,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend"),
             ) => Some(word),
             _ => None,
         };
@@ -1636,6 +1636,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // (the ladder, slice 2) the gates between bouts
             Ok(ClientMsg::Open) => crate::ladder::open(&db, now_ms()),
+            // (the ladder, slice 3) the bank, and spending it at the terminal
+            Ok(ClientMsg::Points) => db.read(crate::ladder::bank).map(|n| {
+                out.text(&format!("points\n{n}"));
+            }).map_err(|e| format!("could not read the bank: {e}")),
+            Ok(ClientMsg::Spend(steps)) => crate::ladder::spend(&db, held.seen(bodies::PLAYER).map(|(p, _)| p), steps).map(|n| {
+                out.text(&format!("points\n{n}"));
+            }),
             Ok(ClientMsg::Shut) => crate::ladder::shut(&db, held.seen(bodies::CLONE).map(|(p, _)| p), now_ms()),
             // (hazards, slice 2) a body in water or on ice: its drowning
             // held to the levels, its weight on the ice; and the sluice

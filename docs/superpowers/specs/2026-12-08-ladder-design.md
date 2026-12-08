@@ -419,3 +419,25 @@ plan's gates and bell, and the page's `ladderStep` in `main.js`.
   the opponent no longer goes for them); the rung counts corpses, so a
   spared opponent (slice 5) will need its own count; the opponent's
   points are spent but the player's terminal is slice 3.
+
+**Slice 3, the terminal (2026-12-08).**
+
+- **The bank:** each win banks 3 points (`ladder.bank`), once per win
+  (`ladder.paid`, the rung last paid), when your gate opens (`open`). `R`
+  empties it (`ladder::clear` in `bodies::reset`). `points` asks for it
+  (replied `points\n<n>`); the rung readout shows it between bouts.
+- **The terminal:** an anvil-shaped stone (`terminal`, `terminal-top`)
+  against the outer east wall in your half (z −9.5 m), the plan's
+  `use terminal terminal gate-s` (`Action::Terminal`). E at it opens the
+  page's panel (`client/terminal.js`): the bank, muscle, endurance and
+  speed with − and +, Done and Cancel (keys: ↑↓, ←→ or 1–3, Enter, Esc).
+  Done sends `spend <m> <e> <s>` after a stance line; the server checks
+  you are within 2.5 m of the terminal's anchor and the bank holds them.
+- **Spending** (`growth::raise_base`): each point adds 4 % of the slight
+  body's figure to your base (outside use's caps; growth by use goes on
+  over it), the figures are written at once, held to their range, and the
+  body re-forms. Checked in a browser: 2 on muscle and 1 on speed took a
+  slight body from muscle 600 to 648 and speed 1120 to 1164.
+- Left: the weight readout is the weight at spawn, so it does not change
+  at the terminal; the panel shows figures, not what a point will make
+  them.

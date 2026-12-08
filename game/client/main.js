@@ -1029,6 +1029,24 @@
   }
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
   Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
+  // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
+  // (mechUseFrame), Done spends (`spend <m> <e> <s>`, from where you stand)
+  const terminal = Terminal.create();
+  function openTerminal() {
+    if (terminal.open) return;
+    Terminal.setOpen(terminal, true);
+    Terminal.draw(terminal, bodyFigures.get(PLAYER));
+    if (document.exitPointerLock) document.exitPointerLock();
+    if (net) net.send("points");
+  }
+  Terminal.mount(terminal, {
+    onDone: (steps) => {
+      tellStanceNow(performance.now());
+      if (net) net.send(`spend ${steps.join(" ")}`);
+      Terminal.setOpen(terminal, false);
+    },
+    onClose: () => Terminal.setOpen(terminal, false),
+  });
   // (the readout and bodies, slice 5) the TAB paper doll: its screen
   // (Doll.create), the player's strap (taking armour off or putting it on:
   // Doll.strapFrame, `strapAsk` the drag's { what, target } until it is
@@ -1233,7 +1251,7 @@
   // ring it makes no rack or stand trips (it arrives kitted).
   const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000, SQUARE_IN = 11.4;
   const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity };
-  let skillKnob = 5;
+  let skillKnob = 5, ladderPointsAt = null;
   const inRing = () => !!(Place.current() && Place.anchor(Place.current(), "bell"));
   const rungNow = () => enemy + 1;
   const gateRow = (name) => {
@@ -1257,7 +1275,8 @@
     }
     if (ladder.deadAt === null) ladder.deadAt = now;
     if (fp.locked) return;
-    if (!ladder.opened && now - ladder.deadAt >= spawnDelayMs && net.send("open")) ladder.opened = true;
+    if (!ladder.opened && now - ladder.deadAt >= spawnDelayMs && net.send("open")) { ladder.opened = true; ladderPointsAt = now; }
+    if (ladderPointsAt !== null && now - ladderPointsAt > 800) { net.send("points"); ladderPointsAt = null; } // (slice 3: the win's points, for the readout)
     const s = gateRow("gate-s");
     if (ladder.bellAt === null && s && s.rate < 0 && s.since >= ladder.deadAt) ladder.bellAt = now;
     if (ladder.bellAt !== null && !ladder.spawnSent && now - ladder.bellAt >= LADDER_CALL_MS && rig && cloneAngles) {
@@ -3193,6 +3212,11 @@
     },
     life(msg) {
       if (!msg.on) openChooser();
+    },
+    // (the ladder, slice 3) your banked points
+    points(msg) {
+      terminal.bank = msg.bank;
+      Terminal.draw(terminal, bodyFigures.get(PLAYER));
     },
     lineup(msg) {
       Chooser.lineup(chooser, msg.bodies);
@@ -6256,6 +6280,11 @@
     putOffer = null;
     swapOffer = { text: offer.text, take: true };
     const eHeld = input.held.has("KeyE");
+    const isTerminal = (b0) => b0 && b0.plan.uses[offer.use] && b0.plan.uses[offer.use].action === "terminal";
+    if (isTerminal(Place.current())) {
+      if (Rack.hold(holdE, eHeld, dt, true, `use:${offer.use}`, null)) openTerminal();
+      return true;
+    }
     if (Rack.hold(holdE, eHeld, dt, true, `use:${offer.use}`, null) && net) {
       // (the ladder, slice 2: where the player stands, first: the server
       // reaches from where it last held the body, and in a place with no
@@ -7342,7 +7371,7 @@
     if (playerRec.settle) playerGoal = playerPose.posture ? playerPose.posture.to : Clone.STANDING;
     // dead or unconscious: locked, still as crumpled whatever its posture says
     let playerState = Mortal.state(playerCaps);
-    fp.locked = Mortal.locks(playerState) || chooser.open; // (choosing a body: nothing moves it)
+    fp.locked = Mortal.locks(playerState) || chooser.open || terminal.open; // (the ladder, slice 3: at the terminal too) // (choosing a body: nothing moves it)
     // (the readout and bodies, slice 2) down and up: the player's state on
     // the ground (Down) from its legs and caps, a bad fall, and its keys: a
     // move key (rises from down; with C held, crawls), a dash (with C held
@@ -7445,6 +7474,7 @@
         playerGoal = Clone.STANDING; // (this frame's, counted before the reset)
         playerState = "alive"; // (and unlocked at once: resetHere)
         openChooser(); // (stats and builds 2: a fresh start chooses a body)
+        terminal.bank = 0; // (the ladder, slice 3: a new run's bank)
       }
     }
     // (the eye and test keys are taken while locked too, and do nothing)
@@ -7895,7 +7925,8 @@
       ladderStep(now);
       mindKnobs.skill = Math.min(10, rungNow() + 1);
       rungReadout.style.display = "";
-      rungReadout.textContent = deaths.has(CLONE) ? `rung ${rungNow()} won: rest, then ring the bell by your gate` : `rung ${rungNow()}`;
+      const banked = terminal.bank > 0 ? ` · ${terminal.bank} point${terminal.bank === 1 ? "" : "s"} to spend at the terminal` : "";
+      rungReadout.textContent = (deaths.has(CLONE) ? `rung ${rungNow()} won: rest, then ring the bell by your gate` : `rung ${rungNow()}`) + banked;
     } else {
       mindKnobs.skill = skillKnob;
       rungReadout.style.display = "none";

@@ -1069,6 +1069,12 @@ pub enum ClientMsg {
     /// (The ladder, slice 2) the opponent is down: open your gate
     /// (`ladder::open`).
     Open,
+    /// (The ladder, slice 3) points from your bank spent at the terminal:
+    /// muscle, endurance, speed (`spend <m> <e> <s>`; replied `points`).
+    Spend([i32; 3]),
+    /// (The ladder, slice 3) how many points are banked (replied
+    /// `points\n<n>`).
+    Points,
     /// (The ladder, slice 2) the opponent's blood set (a test aid:
     /// `bleed-to <pm> 2`; 0 ends the bout).
     CloneBloodTo(i64),
@@ -1778,6 +1784,11 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["report"] => Ok(ClientMsg::Report),
         ["lineup"] => Ok(ClientMsg::Lineup),
         ["open"] => Ok(ClientMsg::Open),
+        ["points"] => Ok(ClientMsg::Points),
+        ["spend", m, e, s] => match (m.parse::<i32>(), e.parse::<i32>(), s.parse::<i32>()) {
+            (Ok(m), Ok(e), Ok(s)) if [m, e, s].iter().all(|v| (0..=1000).contains(v)) => Ok(ClientMsg::Spend([m, e, s])),
+            _ => Err("a spend line is `spend <muscle> <endurance> <speed>`, each 0..=1000".into()),
+        },
         ["shut"] => Ok(ClientMsg::Shut),
         ["items"] => Ok(ClientMsg::Items),
         ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {

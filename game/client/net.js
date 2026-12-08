@@ -420,6 +420,11 @@ window.Net = (() => {
       }
       return { type: "death", deaths };
     }
+    // (the ladder, slice 3) your banked points: `points\n<n>`
+    if (kind === "points") {
+      const n = Number(rest.trim());
+      return Number.isFinite(n) ? { type: "points", bank: n } : null;
+    }
     if (kind === "report") {
       // (bodies, slice 4) the after-fight report: per fighter its death,
       // `d <body> <cause> <how> <attacker> <weapon> <contact> <eye> <part>
