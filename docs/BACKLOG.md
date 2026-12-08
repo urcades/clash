@@ -51,6 +51,7 @@ whole yet.
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+| #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -63,6 +64,10 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
+- Project 6 close-out: the true inventory (places on the body plus a worn
+  pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
+  off and pick up; loose arrows); armour, weapon damage and clone threads
+  alongside.
 
 ---
 
@@ -305,9 +310,17 @@ that each stand alone:
   comes off only when destroyed; the clone dresses for your weapon and goes
   back mid-fight. Pieces knocked off went to the side list.
 - **6e. The weapon lab:** moved out to project 13 (2026-12-03).
-- **Persistence.** "It should all persist": dropped items and debris must
-  survive past today's 64-piece limit.
-- **Inventory** beyond the bandage belt: wanted in passing, never specified.
+- **Persistence.** "It should all persist". Built 2026-12-08 (PR #19):
+  dropped items and weapon debris are never taken; only severed pieces
+  count against `sever.max_pieces`, now 4,000; the `pieces` frame goes as
+  changes (`pieces~`). Measured in the browser's code: a whole frame of
+  2,000 pieces is ~700 KB and ~40 ms to read, a change ~0.4 KB. Not felt
+  live yet. Left: drawing hundreds of resting pieces is not measured at a
+  real frame rate; a deploy that bumps the save format still wipes the floor.
+- **Inventory** beyond the bandage belt. Owner, 2026-12-08: places on the
+  body (hip loops, a back strap, belt pouches, the quiver; all seen on the
+  body) plus a worn pack that holds more by size and is slower to reach
+  into; weight slows you. Design next.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).

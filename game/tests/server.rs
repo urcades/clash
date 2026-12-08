@@ -35,7 +35,9 @@ enum Frame {
 /// `items`, so it comes after many changes these tests make for other
 /// frames: past the connect, `frame` passes over it, and `quiet` does not
 /// count it. A frame `quiet` read stays for the next `frame`.
-struct Client(TcpStream, Option<Frame>);
+/// (persistence: the third field is the whole `pieces` set, kept up by
+/// `pieces~` changes, so a test reads whole `pieces` frames as before)
+struct Client(TcpStream, Option<Frame>, std::collections::BTreeMap<u64, String>);
 
 impl Client {
     fn connect(addr: SocketAddr) -> Client {
@@ -54,7 +56,7 @@ impl Client {
         }
         assert!(String::from_utf8(head).unwrap().starts_with("HTTP/1.1 101"));
         c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        Client(c, None)
+        Client(c, None, Default::default())
     }
 
     fn send(&mut self, text: &str) {
@@ -103,10 +105,35 @@ impl Client {
         let mut data = vec![0u8; len];
         self.0.read_exact(&mut data).unwrap();
         match h[0] & 0x0f {
-            1 => Frame::Text(String::from_utf8(data).unwrap()),
+            1 => Frame::Text(self.whole_pieces(String::from_utf8(data).unwrap())),
             2 => Frame::Binary(data),
             op => panic!("unexpected opcode {op}"),
         }
+    }
+
+    /// A `pieces` frame is kept; a `pieces~` frame is applied to it and
+    /// given back whole, as a `pieces` frame.
+    fn whole_pieces(&mut self, t: String) -> String {
+        let delta = t.starts_with("pieces~\n");
+        if !delta && !t.starts_with("pieces\n") {
+            return t;
+        }
+        if !delta {
+            self.2.clear();
+        }
+        for line in t.lines().skip(1) {
+            if let Some(id) = line.strip_prefix('-') {
+                self.2.remove(&id.parse().unwrap());
+            } else if let Some(id) = line.split(' ').next().and_then(|w| w.parse().ok()) {
+                self.2.insert(id, line.to_string());
+            }
+        }
+        let mut out = String::from("pieces\n");
+        for line in self.2.values() {
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 
     fn text(&mut self) -> String {

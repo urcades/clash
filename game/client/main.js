@@ -2589,6 +2589,7 @@
   let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.counts)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
+  let piecesWhole = new Map(); // (persistence) the server's whole `pieces` set, kept up by `pieces~` changes
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
   const bloodKnobs = Blood.knobs(); // `blood.*` tuning values, in natural units
   const paint = Paint.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the stains
@@ -2905,6 +2906,12 @@
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
+      // (persistence: a `pieces~` changes the whole this page holds)
+      if (msg.delta) {
+        for (const id of msg.gone) piecesWhole.delete(id);
+        for (const [id, d] of msg.pieces) piecesWhole.set(id, d);
+      } else piecesWhole = msg.pieces;
+      msg = { ...msg, pieces: piecesWhole };
       const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
       // (stats and builds 2: the pieces frame ends a connect's snapshots:
       // ask whether a life is in progress, to choose a body if not)
