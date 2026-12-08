@@ -185,7 +185,7 @@ impl Might {
     }
 
     /// [`BODIES_MM_S`] for this body, m/s.
-    fn bodies(&self) -> f64 {
+    pub(crate) fn bodies(&self) -> f64 {
         let k = self.pace_pm.max(1000);
         (BODIES_MM_S * k / 1000) as f64 / 1000.0
     }

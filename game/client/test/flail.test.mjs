@@ -74,3 +74,17 @@ test("the chain's pull turns the arm toward the head", () => {
   assert.ok(left.yaw > 0 && Math.abs(left.pitch) < 1e-9, JSON.stringify(left));
   assert.ok(up.pitch > 0 && Math.abs(up.yaw) < 1e-9, JSON.stringify(up));
 });
+
+// (slice 3) A flail line is the strike line with the chain's point count
+// after the sample count and each sample's head and chain after its haft.
+test("a_flail_line_weaves_the_head_and_chain_into_the_strike_line", () => {
+  const c = { n: 2, p: [0, 0.45, 0, 0, 0.25, 0, 0, 0.05, 0] };
+  const s0 = Flail.sample({ base: [0, 0, 0], tip: [0, 0.45, 0] }, [0, 0.01, 0], c);
+  const s1 = Flail.moved(s0, [0.1, 0, 0]);
+  const strike = "strike 1 flail flail blunt 3000 0 16 2 0 0 0 0 450 0 100 0 0 100 450 0 1 2 A 1 2 3 b 1000 0";
+  assert.equal(Flail.line(strike, "fstrike", [s0, s1]),
+    "fstrike 1 flail flail blunt 3000 0 16 2 3 0 0 0 0 450 0 0 10 0 0 450 0 0 250 0 0 50 0 100 0 0 100 450 0 100 10 0 100 450 0 100 250 0 100 50 0 1 2 A 1 2 3 b 1000 0");
+  assert.equal(Flail.line(strike, "flive", [s0]), null);
+  const b = Flail.headBlade(s0);
+  assert.ok(Math.abs(b.tip[1] - b.base[1] + Flail.HEAD_M) < 1e-9); // (along the chain, eye to centre: down)
+});

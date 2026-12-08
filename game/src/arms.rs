@@ -1284,6 +1284,8 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
                     ("length_mm", Json::Int(f.chain.length_mm.into())),
                     ("link_g", Json::Int(f.chain.link_g.into())),
                     ("head_g", Json::Int(f.head_g)),
+                    // (slice 3: the ball the head's blows meet with, mm)
+                    ("radius_mm", Json::Int(f.radius_mm.into())),
                     ("head", Json::Arr(head)),
                 ]),
             ));

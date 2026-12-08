@@ -116,7 +116,7 @@ window.Net = (() => {
       return { type: "worn", item, worn: worn && typeof worn === "object" ? worn : null };
     }
     if (kind === "error") return { type: "error", message: rest };
-    if (kind === "struck" || kind === "lived") {
+    if (kind === "struck" || kind === "lived" || kind === "flailed") {
       // (`lived`, the force model's slice 1: a live contact's reply, the
       // same figures under its own word)
       // (bodies, slice 1: then maybe ` w <n>` and n `<body> <part>` pairs,

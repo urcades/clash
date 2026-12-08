@@ -267,6 +267,36 @@ Anti-goals
    `mode` (idle, swing, spin, release, jab) and `head` ({ at, v, speed }).)
 3. **Blows.** The new strike lines, the server's rebuild and check, the
    head's wounds on bodies, armour and matter; striking its own wielder.
+   (As built, 2026-12-08: `game/src/flail.rs` judges, `strike::apply_flail`
+   lands. Every frame, after the chains are stepped, `flailBlows` in
+   `main.js` takes each fighter's flail's head (its centre, a ball of the
+   head's radius, the server's `radius_mm` in the arms row) against the
+   other fighter and its own wielder, relative to the body met, once a
+   pass and over 600 mm/s (`Live.may`). Met, it sends `fstrike` (swung,
+   spun, let go) or `flive` (carried, or a jab's head): the strike line
+   with the chain's point count after the sample count and, after each
+   sample's haft, the head's centre and the chain's 7 points, fixing to
+   eye (`Flail.line`). Both are judged alike: each link no longer than
+   its length × 1.25 + `flail.slack_mm` (40 mm, the one new knob), the
+   fixing that near the haft, the head its eye's 40 mm from the chain's
+   end; the head's speed no more than the whole flail whirled at its
+   reach by the live weapon's rule (about 17 m/s for the default body)
+   plus the bodies' share, × 1.25 (the spin's time is not counted: the
+   bound is what a spin tends to); then the blow is the head's mass ×
+   its speed on the last step, the speed factor on top, as a live blow
+   (no roll, no cadence, one per body each 250 ms). What meets is the
+   head as a row: a 10 mm segment through its centre swollen by its
+   radius, the stored mace's head's zone, or the morning star's for the
+   spiked head (its spikes go in), its weight the head's. Bodies, armour
+   and a held weapon in its path go by the live blow's rules (a guard,
+   a shield or a clash meets the head as a blunt head; slice 4 changes
+   that); a head come back at its wielder meets no weapon. The head's
+   ball come into a wall, the floor or a block at 600 mm/s or more sends
+   a `stone` line as a live weapon's, at the haft's tip (the head is no
+   part of the item, so the server weighs that meeting by the haft's
+   cap, not the head: a gap). The haft's own blow is still the keyed
+   swing's light mace and the carried haft's live line, unchanged. Reply
+   `flailed`; refusals `fstrike:` / `flive:` go to the console.)
 4. **Guards and shields.** The wrap, the shield square-on, no parry, no
    clash on the chain.
 5. **The lab.** The `flail` template, the chain drawn and read out, the

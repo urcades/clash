@@ -3410,7 +3410,16 @@
     // body flinches from it
     lived(msg) {
       for (const id of msg.pieces) Pieces.release(pieces, id);
-      const c = liveSent.shift();
+      handlers.blowOf(liveSent.shift(), msg);
+    },
+    // a flail head's blow's reply (the flail, slice 3): the oldest sent,
+    // heard and felt as a live contact's
+    flailed(msg) {
+      for (const id of msg.pieces) Pieces.release(pieces, id);
+      handlers.blowOf(flailSent.shift(), msg);
+    },
+    // (a live contact's or a flail head's blow `c`, answered by `msg`)
+    blowOf(c, msg) {
       if (!c) return;
       if (c.met) clashHeard(c.by, msg, performance.now()); // (its meeting's sound, with the momentum: slice 3)
       const now = performance.now(), part = SoundEvents.strikingPart(rowOf(c.weapon), c.contact);
@@ -3590,6 +3599,12 @@
       // strike)
       // (a live contact refused, the force model's slice 1: the oldest
       // sent; a brush or a pass too soon, the console only)
+      // (the flail, slice 3: a head's blow refused, the same)
+      if (/^(fstrike|flive):/.test(msg.message)) {
+        const c = flailSent.shift(), i = c ? blowsHeard.findIndex((b) => b.cut === c) : -1;
+        if (i >= 0) blowsHeard.splice(i, 1);
+        return console.warn("flail blow refused:", msg.message);
+      }
       if (/^live:/.test(msg.message)) {
         const c = liveSent.shift(), i = c ? blowsHeard.findIndex((b) => b.cut === c) : -1;
         if (i >= 0) blowsHeard.splice(i, 1);
@@ -4947,7 +4962,94 @@
     fs.tau = Live.push(1, windStrength(id, now), muscleOf(id));
     const chain = Chain.of(row), metres = (voxelMm || 25) / 1000;
     const gripM = (Number(row.grip_mm) || 0) / 1000 + metres / 2;
-    return Flail.drive(fs, m, { chain, metres, gripM, tau: fs.tau, fig: fs.fig, now, dt: flailClock.dt, k: flailKnobs, c: chains.get(fs.body) });
+    // (slice 3: the haft as drawn, for the head's blows: its turn, the
+    // drawn matrix over the posed one)
+    fs.m0 = Float64Array.from(m);
+    const out = Flail.drive(fs, m, { chain, metres, gripM, tau: fs.tau, fig: fs.fig, now, dt: flailClock.dt, k: flailKnobs, c: chains.get(fs.body) });
+    fs.m1 = Float64Array.from(out);
+    fs.drawnAt = now;
+    return out;
+  }
+
+  // ---- the flail's head's blows (the flail, slice 3; Flail.line, game/src/flail.rs) ----
+  // Per fighter id: its head's bookkeeping (Live.tracker, with `prev`: last
+  // frame's sample, Flail.sample's, and each body's place then, and `at`,
+  // its time); and the head's blows sent and not yet answered, oldest
+  // first (each by a `flailed` frame or an `fstrike:` / `flive:` refusal).
+  const flailTrackers = new Map(), flailSent = [], flailHeadM = new Float32Array(16);
+  // Where body `id` is (its root, world m), for a path relative to it.
+  const rootAt = (id) => (id === PLAYER ? playerRoot : id === CLONE ? cloneRoot : null);
+  // Fighter `f`'s flail's head this frame (after its chain is stepped,
+  // chainFrame): met with the other fighter or its own wielder (the same
+  // physics: a head come back off plate, a swing stopped short) at the
+  // live weapon's speed and more (Live.may: once a pass, REPEAT_MS apart,
+  // MIN_SPEED, relative to the body met), an `fstrike` line goes (swung,
+  // spun or let go) or an `flive` (carried, or a jab's head) with the
+  // haft as drawn, the head's centre and the chain's points; its blow is
+  // awaited and heard as a live contact's.
+  function flailBlows(f, now) {
+    let tr = flailTrackers.get(f.id);
+    if (!tr) flailTrackers.set(f.id, (tr = Live.tracker()));
+    const fs = flailStates.get(f.id), c = fs ? chains.get(fs.body) : null;
+    if (!fs || !c || fs.seen !== flailClock.now || !f.bones || !rig || !arms) { tr.prev = null; return; }
+    const chain = Chain.of(fs.row), metres = (voxelMm || 25) / 1000;
+    if (!chain || c.n !== chain.links) { tr.prev = null; return; }
+    // (the haft as drawn: the posed blade turned as the wrist turned it)
+    let haft = Attack.blade(rig, f.bones, fs.row, fs.hand);
+    if (fs.m0 && fs.m1 && fs.drawnAt === flailClock.now) {
+      const turn = Mat.multiply(fs.m1, Mat.invert(fs.m0)), at = (p) => Chain.apply(turn, p);
+      haft = { base: at(haft.base), tip: at(haft.tip) };
+    }
+    const here = Flail.sample(haft, Flail.centreOf(c, chain, metres, flailHeadM), c);
+    const places = new Map();
+    for (const id of [f.id, f.other]) { const r = rootAt(id); if (r && r.pos) places.set(id, r.pos.slice()); }
+    const prev = tr.prev, span = prev ? now - prev.at : 0;
+    tr.prev = { s: here, places, at: now };
+    if (!prev || !(span > 0) || span > 200 || !net || !net.connected()) return;
+    const row = Flail.headRow(fs.row), reach = Cut.reach(row, voxelMm || 25, false);
+    // (the place's matter: the head's ball come into a wall, the floor or a
+    // block at speed is the weapon meeting it, a `stone` line as a live
+    // weapon's, at the haft's tip (the head is no part of the item); once
+    // a pass, as a body)
+    const place = Place.current(), radius = row.zones[0].half_thickness_mm / 1000;
+    const into = place ? Live.outPoint(here.head, place) : null, wasIn = place ? Live.outPoint(prev.s.head, place) : null;
+    if (into) {
+      const n = into.normal, vh = [0, 1, 2].map((k) => ((here.head[k] - prev.s.head[k]) * 1000) / span);
+      const inward = vh[0] * n[0] + vh[1] * n[1] + vh[2] * n[2];
+      if (Live.may(tr, "stone", into.depth > -radius && !(wasIn && wasIn.depth > -radius), inward, now)) {
+        Live.sent(tr, "stone", now);
+        const d = [0, 1, 2].map((k) => here.tip[k] - here.base[k]), l = Math.hypot(d[0], d[1], d[2]) || 1;
+        const at = here.head.map((x, k) => x + n[k] * radius);
+        wallHeard(f.id, fs.hand, at, inward, into.surface, c.weapon, fs.row);
+        net.send(Live.stoneLine(f.id, fs.hand, null, "tip", vh, d.map((x) => x / l), into.surface, n, blockNamed(into.block)));
+        scuffAt(into.block, at, n);
+      }
+    }
+    const all = placedAll();
+    for (const id of [f.other, f.id]) {
+      const v = all.find((b) => b.id === id), at = places.get(id), was = prev.places.get(id);
+      if (!v || !v.placed || !at || !was) continue;
+      const s0 = Flail.moved(prev.s, [0, 1, 2].map((k) => at[k] - was[k])), s1 = here;
+      const h0 = Flail.headBlade(s0), h1 = Flail.headBlade(s1);
+      const vel = [0, 1, 2].map((k) => ((s1.head[k] - s0.head[k]) * 1000) / span), speed = Math.hypot(vel[0], vel[1], vel[2]);
+      const touching = Bout.firstTouch(h0, h1, [v], reach, [], row) >= 0;
+      if (!Live.may(tr, id, touching, speed, now)) continue;
+      const target = strikeTarget(v);
+      if (!target) continue;
+      const word = fs.mode === "idle" || fs.mode === "jab" ? "flive" : "fstrike", hand = Weapons.pair(holds, f.id) ? fs.hand : null;
+      let line = null;
+      try {
+        line = Flail.line(Cut.request(f.id, c.weapon, "flail", "blunt", speed, 0, span, [s0, s1], [target], undefined,
+          { attacker: windClaim(f.id, now), bodies: target.pose ? [[id, windClaim(id, now)]] : [] }, hand), word, [s0, s1]);
+      } catch (e) {
+        logOnce("flail", e);
+      }
+      if (!line || !net.send(Respawn.tail(line, enemy))) continue;
+      Live.sent(tr, id, now);
+      const sent = { targets: new Set([id]), at: s1.head, charge: 0, blunt: true, contact: "blunt", travel: vel, by: f.id, weapon: c.weapon, met: false };
+      flailSent.push(sent);
+      awaitBlow(sent, now);
+    }
   }
   // After chain state `c` of drawn body `body` is stepped by `dt`: the
   // head noted on the flail state whose chain it is.
@@ -8574,6 +8676,8 @@
     }
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, clear: b.clear });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
+    flailBlows(fp, now); // (slice 3: the heads' blows)
+    flailBlows(fc, now);
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,

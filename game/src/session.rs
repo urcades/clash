@@ -208,6 +208,10 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
             poses(&mut req);
             ClientMsg::Live(req, w)
         }
+        ClientMsg::Flail(mut req, w, claim) => {
+            poses(&mut req);
+            ClientMsg::Flail(req, w, claim)
+        }
         ClientMsg::Shot(arrow, mut req, w) => {
             poses(&mut req);
             ClientMsg::Shot(arrow, req, w)
@@ -1309,7 +1313,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // can tell it apart as the answer to what it sent
         let label = match line.split_whitespace().next() {
             Some(
-                word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
+                word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
@@ -1470,6 +1474,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::lived(&s));
+                })
+            }
+            // (the flail, slice 3: a head's blow; its own reply)
+            Ok(ClientMsg::Flail(req, winds, claim)) => {
+                strike::apply_flail(&db, &req, &claim, &winds, now_ms()).map(|s| {
+                    if let Some(c) = &s.clash {
+                        out.text(&wire::met(c));
+                    }
+                    out.text(&wire::flailed(&s));
                 })
             }
             Ok(ClientMsg::Reset) => {

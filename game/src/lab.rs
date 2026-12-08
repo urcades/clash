@@ -137,6 +137,13 @@ pub struct Flail {
     pub chain: ChainSpec,
     pub head: Vec<([i16; 3], [u8; 3])>,
     pub head_g: i64,
+    /// (Slice 3) The head as the blow meets with it: a ball about its own
+    /// centre (the cell 0 0 0) as far out as its farthest voxel that is
+    /// not plain reaches (mm; its spikes too), of the material most of its
+    /// weight is, and spiked when any of its voxels is a point.
+    pub radius_mm: i32,
+    pub material: String,
+    pub spiked: bool,
 }
 
 /// A design made ready for the game.
@@ -671,8 +678,39 @@ fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String>
                     i64::from(VOXEL_MM * VOXEL_MM * v.fill) * i64::from(density) / 1_000_000
                 })
                 .sum(),
+            radius_mm: head_radius_mm(&d.head),
+            material: head_material(&d.head, &d.materials),
+            spiked: d.head.iter().any(|v| v.purpose == POINT_PURPOSE),
         }),
     })
+}
+
+/// (The flail, slice 3) How far a head's voxels reach from its centre
+/// (the cell 0 0 0's centre), mm: its farthest voxel's centre that is not
+/// plain (the chain's eye is plain) and half a voxel more; at least half a
+/// voxel.
+fn head_radius_mm(head: &[LabVoxel]) -> i32 {
+    let half = f64::from(VOXEL_MM) / 2.0;
+    let far = head
+        .iter()
+        .filter(|v| v.purpose != 0)
+        .map(|v| (f64::from(v.x).powi(2) + f64::from(v.y).powi(2) + f64::from(v.z).powi(2)).sqrt() * f64::from(VOXEL_MM))
+        .fold(0.0, f64::max);
+    (far + half).round() as i32
+}
+
+/// (The flail, slice 3) The material most of a head's weight is.
+fn head_material(head: &[LabVoxel], materials: &[(String, ItemMaterial)]) -> String {
+    let mut by: Vec<(String, i64)> = Vec::new();
+    for v in head {
+        let density = materials.iter().find(|(k, _)| *k == v.material).map_or(0, |(_, m)| m.density);
+        let g = i64::from(v.fill) * i64::from(density);
+        match by.iter_mut().find(|(k, _)| *k == v.material) {
+            Some((_, w)) => *w += g,
+            None => by.push((v.material.clone(), g)),
+        }
+    }
+    by.into_iter().max_by_key(|(_, g)| *g).map(|(k, _)| k).unwrap_or_default()
 }
 
 /// The shortest grip one hand holds, mm (the seed's shortest is the

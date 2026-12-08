@@ -245,6 +245,12 @@ pub fn lived(s: &Struck) -> String {
     format!("lived{}", &struck(s)["struck".len()..])
 }
 
+/// The `flailed` text frame, the reply to a flail line (the flail, slice
+/// 3): [`struck`]'s figures under its own word.
+pub fn flailed(s: &Struck) -> String {
+    format!("flailed{}", &struck(s)["struck".len()..])
+}
+
 /// The `met` text frame (the force model, slice 3): a live contact's
 /// meeting of weapons, sent before its `lived`, [`clash`]'s figures under
 /// its own word (a live contact has no swing for the browser to halt).
@@ -801,6 +807,62 @@ const MAX_STRIKE_BYTES: usize =
 /// (1..=`MAX_TARGETS`), then `m`. The charge is any `i32` here; `strike::apply` clamps it. The span
 /// is clamped into 1..=`MAX_SPAN_MS`. A line in an older format does not
 /// add up and is refused.
+/// (The flail, slice 3) `fstrike` or `flive`, then a strike line's words
+/// after `strike` up to its sample count `n`, then `c`, the chain's points
+/// (2..=[`crate::flail::MAX_POINTS`]), then `n` samples of `6 + 3 + 3c`
+/// ints (the haft's base and tip as a strike line's sample, the head's
+/// centre, the chain's points from its fixing to the head's eye; world
+/// mm), then the strike line's rest (targets and tails) as it is. Read as
+/// the strike line it carries ([`parse_strike`], every bound of its) and
+/// the head's and chain's places beside it ([`crate::flail::Claim`]).
+/// Bounded before anything is allocated from the line: its length, its
+/// word count, `n`, then `c`.
+fn parse_flail(line: &str) -> Result<ClientMsg, String> {
+    const EXTRA_WORDS: usize = 1 + MAX_SAMPLES * 3 * (1 + crate::flail::MAX_POINTS);
+    if line.len() > MAX_STRIKE_BYTES + EXTRA_WORDS * 12 {
+        return Err(format!("a flail line is at most {} bytes", MAX_STRIKE_BYTES + EXTRA_WORDS * 12));
+    }
+    let words: Vec<&str> = line.split_whitespace().take(MAX_STRIKE_WORDS + EXTRA_WORDS + 1).collect();
+    if words.len() > MAX_STRIKE_WORDS + EXTRA_WORDS || words.len() < STRIKE_HEAD + 2 {
+        return Err("a flail line does not have the words of one".into());
+    }
+    let count = |word: &str, what: &str| -> Result<usize, String> {
+        word.parse()
+            .map_err(|_| format!("{what} {:?} is not an integer in range", clip(word)))
+    };
+    let n = count(words[STRIKE_HEAD], "sample count")?;
+    if !(2..=MAX_SAMPLES).contains(&n) {
+        return Err(format!("a path has 2..={MAX_SAMPLES} samples, not {n}"));
+    }
+    let c = count(words[STRIKE_HEAD + 1], "chain point count")?;
+    if !(2..=crate::flail::MAX_POINTS).contains(&c) {
+        return Err(format!("a chain has 2..={} points, not {c}", crate::flail::MAX_POINTS));
+    }
+    let width = 6 + 3 + 3 * c;
+    let after = STRIKE_HEAD + 2 + width * n;
+    if words.len() <= after {
+        return Err(format!("{n} samples of a {c}-point chain are {} integers, then the target count", width * n));
+    }
+    let coordinate = |w: &str| -> Result<f32, String> {
+        w.parse::<i32>()
+            .map(|v| v as f32)
+            .map_err(|_| format!("sample coordinate {:?} is not an integer in range", clip(w)))
+    };
+    let mut strike: Vec<&str> = Vec::with_capacity(words.len());
+    strike.push("strike");
+    strike.extend(&words[1..=STRIKE_HEAD]);
+    let (mut heads, mut chains) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    for s in words[STRIKE_HEAD + 2..after].chunks(width) {
+        strike.extend(&s[..6]);
+        let v = s[6..].iter().map(|w| coordinate(w)).collect::<Result<Vec<_>, _>>()?;
+        heads.push([v[0], v[1], v[2]]);
+        chains.push(v[3..].chunks(3).map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>());
+    }
+    strike.extend(&words[after..]);
+    let (req, winds) = parse_strike(&strike.join(" "))?;
+    Ok(ClientMsg::Flail(Box::new(req), winds, Box::new(crate::flail::Claim { heads, chains })))
+}
+
 fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
     if line.len() > MAX_STRIKE_BYTES {
         return Err(format!(
@@ -1105,6 +1167,10 @@ pub enum ClientMsg {
     /// `point` or `blunt`, charge 0: `strike::apply_live` says), not yet
     /// checked.
     Live(Box<Request>, Winds),
+    /// The flail, slice 3: a flail's head met a body (`fstrike`, swung,
+    /// spun or let go; `flive`, carried: [`parse_flail`]), its haft's path
+    /// as the request's and the head and chain beside it, not yet checked.
+    Flail(Box<Request>, Winds, Box<crate::flail::Claim>),
     Reset,
     /// A loose body came to rest: its id and transform (position mm,
     /// quaternion × 10000), not yet checked.
@@ -1711,6 +1777,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (the force model, slice 1: a live contact, the strike line's
         // shape under its own word; `strike::apply_live` judges it)
         ["live", ..] => parse_strike(line).map(|(r, w)| ClientMsg::Live(Box::new(r), w)),
+        // (the flail, slice 3: a head's blow, swung or carried)
+        ["fstrike" | "flive", ..] => parse_flail(line),
         // (the bow, ranged slice 1)
         ["shot", ..] => parse_shot(line),
         ["loose", ..] => parse_loose(line),
@@ -2302,6 +2370,54 @@ mod tests {
         (pose.lift_mm, pose.pitch_mrad, pose.roll_mrad) = (-40, 300, -200);
         pose.angles_cdeg[12] = 4500;
         pose
+    }
+
+    /// The flail, slice 3: an `fstrike` or `flive` line is a strike line
+    /// with the chain's point count after the sample count and the head's
+    /// centre and the chain's points after each sample's haft: read as that
+    /// strike line and the claim beside it; a line that does not add up is
+    /// refused; its reply is `flailed`.
+    #[test]
+    fn parses_a_flail_line_as_a_strike_and_its_chain() {
+        let strike = line("strike 1 flail flail blunt 0 0 16", "2", &two(), &clone_target());
+        // two samples, a chain of 3 points (2 links)
+        let extra: [[i64; 12]; 2] = [
+            [0, -400, 0, 0, 450, 0, 0, 250, 0, 0, 50, 0],
+            [300, 450, 0, 0, 450, 0, 150, 450, 0, 300, 450, 40],
+        ];
+        let mut words = vec!["fstrike 1 flail flail blunt 0 0 16".to_string(), "2".into(), "3".into()];
+        for (s, e) in two().iter().zip(&extra) {
+            words.extend(s.iter().chain(e).map(i64::to_string));
+        }
+        words.push(clone_target());
+        let fstrike = words.join(" ");
+        let (Ok(ClientMsg::Strike(a, wa)), Ok(ClientMsg::Flail(b, wb, claim))) = (parse(&strike), parse(&fstrike)) else {
+            panic!("{fstrike}");
+        };
+        assert_eq!((a, wa), (b, wb));
+        assert_eq!(claim.heads, vec![[0.0, -400.0, 0.0], [300.0, 450.0, 0.0]]);
+        assert_eq!(claim.chains[0], vec![[0.0, 450.0, 0.0], [0.0, 250.0, 0.0], [0.0, 50.0, 0.0]]);
+        assert_eq!(claim.chains[1][2], [300.0, 450.0, 40.0]);
+        // `flive` the same
+        let flive = format!("flive{}", &fstrike["fstrike".len()..]);
+        assert!(matches!(parse(&flive), Ok(ClientMsg::Flail(..))));
+        // a chain of one point, or a sample short of its chain, refused
+        let one = fstrike.replacen(" 2 3 ", " 2 1 ", 1);
+        assert!(parse(&one).is_err());
+        let short = fstrike.replacen(" 300 450 40 ", " 300 450 ", 1);
+        assert!(parse(&short).is_err(), "{short}");
+        let s = Struck {
+            id: 7,
+            removed: 3,
+            crushed: 1,
+            stopped_pm: -1,
+            momentum: 207_000,
+            absorbed: 20_000,
+            pieces: vec![40],
+            clash: None,
+            reached: vec![],
+        };
+        assert_eq!(flailed(&s), "flailed\n7 3 1 -1 207000 20000 1 40");
     }
 
     /// The force model, slice 1: a `live` line is the strike line's words

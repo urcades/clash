@@ -2146,7 +2146,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None, None)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2186,7 +2186,60 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None, None)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None, None)
+}
+
+/// (The flail, slice 3) A flail line's claim beside the head's path: the
+/// haft's path as sent, and the head's and chain's places
+/// ([`crate::flail`]).
+#[derive(Clone, Copy)]
+struct FlailBlow<'a> {
+    haft: &'a [Sample],
+    claim: &'a crate::flail::Claim,
+}
+
+/// A flail's head met `req`'s targets (the flail, slice 3; see
+/// [`crate::flail`]): `req.path` the haft's path as the line sent it,
+/// `claim` the head's centre and the chain's points with it. Both line
+/// kinds (`fstrike`, a swung, spun or let-go head; `flive`, a carried
+/// one) are judged alike. As [`apply_live`] but:
+/// - the attack is [`crate::flail::ATTACK`], the variant
+///   [`crate::flail::VARIANT`], the charge 0, and `req.weapon` (the held
+///   item) a flail ([`crate::lab::flail_of`]), else refused;
+/// - the claim is judged by [`crate::flail::judge`] (a broken chain, a
+///   head too fast or too slow, refused), the attacker's last flail blow
+///   on any of these bodies [`crate::live::REPEAT_MS`] gone (`again too
+///   soon`);
+/// - what meets is the head: a ball of its radius along its own path
+///   ([`crate::flail::head_path`]), as a weapon row of the mace's head's
+///   zone or, spiked, the morning star's ([`crate::flail::head_row`]),
+///   starting with the judged momentum: bodies, armour and the meeting of
+///   weapons (a guard, a shield, a clash, as a live blow's, the head a
+///   blunt head; slice 4 brings the chain's wrap) by the rules every blow
+///   takes;
+/// - its wielder may be its one target (a head come back at it); then it
+///   meets no weapon (its own are not in the way).
+///
+/// The `strikes` row keeps the attack `flail`; the cadence passes over it.
+pub fn apply_flail(
+    db: &Db<Arena>,
+    req: &Request,
+    claim: &crate::flail::Claim,
+    winds: &Winds,
+    now_ms: u64,
+) -> Result<Struck, String> {
+    if req.attack != crate::flail::ATTACK || req.variant != crate::flail::VARIANT {
+        return Err(format!("a flail's blow is {:?} {:?}", crate::flail::ATTACK, crate::flail::VARIANT));
+    }
+    if req.charge_pm != 0 {
+        return Err("a flail's blow has no charge".into());
+    }
+    if claim.heads.len() != req.path.len() || claim.chains.len() != req.path.len() {
+        return Err("a flail line has a head and a chain for every sample".into());
+    }
+    let mut head = req.clone();
+    head.path = crate::flail::head_path(claim);
+    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }))
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2235,7 +2288,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
         if req.charge_pm != 0 {
             return Err("a throw has no charge".into());
         }
-        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None);
+        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None);
     }
     if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
         return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
@@ -2243,7 +2296,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
     if req.charge_pm != 0 {
         return Err("a shot has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None)
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None)
 }
 
 /// The arena, slice 2: the word a landing's `strikes` row (and a death
@@ -2309,7 +2362,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground))
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -2324,8 +2377,10 @@ fn apply_as(
     live: bool,
     shot: Option<ItemId>,
     fall: Option<&Ground>,
+    flail: Option<FlailBlow<'_>>,
 ) -> Result<Struck, String> {
-    check(req, fall.is_some())?;
+    // (the flail, slice 3: a head may come back at its own wielder)
+    check(req, fall.is_some() || flail.is_some())?;
     // (a live contact, a shot or a landing: no roll, no cadence, no guard
     // lowered)
     let quiet = live || shot.is_some() || fall.is_some();
@@ -2602,7 +2657,15 @@ fn apply_as(
         };
         // (a live contact: its blow from the path's own speed, the gap
         // since its last on these bodies, no cadence)
-        let judged = if let Some(g) = fall {
+        // (the flail, slice 3: the head's blow, judged on the haft's row,
+        // and the head as what meets)
+        let flailed = match flail {
+            Some(fb) => Some(flail_blow(&r, req, fb, &weapon, grip, now_ms)?),
+            None => None,
+        };
+        let judged = if let Some((units, _)) = &flailed {
+            Some(*units)
+        } else if let Some(g) = fall {
             // (the arena, slice 2: the landing's, judged by `crate::fall`)
             Some(g.units)
         } else if live {
@@ -2639,6 +2702,10 @@ fn apply_as(
                     return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack));
                 }
             },
+        };
+        let weapon = match flailed {
+            Some((_, head)) => head,
+            None => weapon,
         };
         let previous = if quiet {
             None
@@ -2802,7 +2869,9 @@ fn apply_as(
         // the first struck weapon the blade meets, and the clash there:
         // what it did, and the defender's `clashes` deadline if it gets one
         // (a landing meets no weapon: the body's own are not in its way)
-        let met = if fall.is_some() { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
+        // (the flail, slice 3: nor a head come back at its own wielder)
+        let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
+        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
         // (the force model, slice 3: a live path that meets a held weapon
         // is a meeting of weapons, resolved below as any clash is; one
         // meeting per approach: the met body's own live contact on this
@@ -4118,6 +4187,53 @@ fn live_blow(
     }
 }
 
+/// A flail head's blow ([`apply_flail`]): its starting momentum, whole
+/// units, and the head as a weapon row. `haft` is the held flail's row (the
+/// grip's shape), held in `grip` hands; the claim is judged by
+/// [`crate::flail::judge`] at the attacker's might, and its last flail blow
+/// on any of the targets must be [`crate::live::REPEAT_MS`] gone. The
+/// head's zone is the stored mace's head's, or, spiked, the stored morning
+/// star's (the seed's when either row is gone). Refusals are carried out
+/// as [`Refused`].
+fn flail_blow(
+    r: &ArenaRead<'_>,
+    req: &Request,
+    fb: FlailBlow<'_>,
+    haft: &Weapon,
+    grip: u8,
+    now_ms: u64,
+) -> fold3::Result<(i32, Weapon)> {
+    let Some(f) = crate::lab::flail_of(&req.weapon) else {
+        return refuse(format!("the {} is not a flail", req.weapon));
+    };
+    let Some(figs) = live_figures(r, haft)? else {
+        return refuse(format!("the {} is not live", req.weapon));
+    };
+    let on: Vec<BodyId> = req.targets.iter().map(|t| t.body).collect();
+    if recent_as(r, req.attacker, &on, now_ms, crate::flail::ATTACK)? {
+        return refuse("again too soon".into());
+    }
+    let spec = crate::flail::Spec::of(&f);
+    let might = might_of(r, req.attacker)?;
+    let fast = crate::shot::Knobs::read(r)?.fast_mm_s;
+    let slack = crate::tuning::value_in(r, crate::flail::SLACK_KNOB)? as f64 / 1000.0;
+    let span = req.span_ms;
+    let judged = match crate::flail::judge(fb.haft, fb.claim, span, &spec, &figs, grip, &might, slack, fast) {
+        Ok(j) => j,
+        Err(why) => return refuse(why),
+    };
+    let like = if f.spiked { "morning-star" } else { "mace" };
+    let row = match r.weapons.get(&like.to_string())? {
+        Some(w) => Some(w),
+        None => crate::arms::seed_row(like),
+    };
+    let Some(zone) = row.and_then(|w| w.zones.last().cloned()) else {
+        return refuse(format!("there is no {like} to strike as"));
+    };
+    let density = r.item_materials.get(&f.material)?.map_or(0, |m| m.density);
+    Ok((judged.units, crate::flail::head_row(&spec, &zone, &f.material, density)))
+}
+
 /// A shot's starting momentum, whole units ([`apply_shot`]): the arrow's
 /// mass (its `weapon` row's parts) × the fastest its tip goes over a step
 /// of `req.path` (over `span_ms`), × the speed factor. Refused when that
@@ -4913,9 +5029,14 @@ fn quickened(a: Attack, swing_pm: i64) -> Attack {
 /// [`crate::live::REPEAT_MS`] of `now_ms` (slice 1's gap; slice 3 asks it
 /// the other way round too, for a meeting of weapons).
 fn live_recent(r: &ArenaRead<'_>, by: BodyId, on: &[BodyId], now_ms: u64) -> fold3::Result<bool> {
+    recent_as(r, by, on, now_ms, crate::live::ATTACK)
+}
+
+/// [`live_recent`] for rows of `attack` (the flail, slice 3: its own).
+fn recent_as(r: &ArenaRead<'_>, by: BodyId, on: &[BodyId], now_ms: u64, attack: &str) -> fold3::Result<bool> {
     for row in r.strikes.iter_rev() {
         let (_, last) = row?;
-        if last.attacker != by || last.attack != crate::live::ATTACK {
+        if last.attacker != by || last.attack != attack {
             continue;
         }
         if last.at_ms.saturating_add(crate::live::REPEAT_MS) <= now_ms {
@@ -6976,7 +7097,7 @@ fn ready_at(
         let (_, last) = row?;
         // (a live contact is no swing: the cadence passes over it; nor is
         // a shot, the bow's)
-        if last.attacker != attacker || last.attack == crate::live::ATTACK || last.attack == crate::shot::ATTACK || last.attack == crate::throw::ATTACK || last.attack == FALL {
+        if last.attacker != attacker || last.attack == crate::live::ATTACK || last.attack == crate::shot::ATTACK || last.attack == crate::throw::ATTACK || last.attack == FALL || last.attack == crate::flail::ATTACK {
             continue;
         }
         // a row deleted since counts as no recovery

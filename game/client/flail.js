@@ -251,5 +251,64 @@ window.Flail = (() => {
     return { yaw: s.pull[0], pitch: s.pull[1] };
   }
 
-  return { G, ARM_M, EASE_MS, urge, WRIST_RATE, LOCK, PULL_MOST, PULL_RATE, SPINS, JABS, DEFAULTS, create, is, modeOf, frame, amount, figures, most, headOf, sense, drive, pull, armTurn, ease };
+  // ---- the head's blows (the flail, slice 3; game/src/flail.rs) ----
+  // The head's segment (m): the server meets with a HEAD_MM segment along
+  // the chain through the head's centre, swollen by its radius.
+  const HEAD_M = 0.01;
+  // The head as a weapon row for the touch tests (Cut.reach, Bout's): a
+  // short blunt segment whose half thickness is the head's radius
+  // (`chain.radius_mm`, the server's; half the head's cells across
+  // without it), or null.
+  function headRow(row) {
+    const chain = Chain.of(row);
+    if (!chain) return null;
+    const r = Number(chain.radius_mm) > 0 ? Number(chain.radius_mm) : 30;
+    const mm = HEAD_M * 1000;
+    return { grip_mm: 0, length_mm: mm, hands: 1, zones: [{ from_mm: 0, to_mm: mm, contact: "blunt", half_thickness_mm: r }] };
+  }
+  // The head's centre (world m) on chain state `c`: its centre cell (0 0
+  // 0) under Chain.headMatrix's (`m` its scratch matrix).
+  function centreOf(c, chain, metres, m) {
+    return Chain.apply(Chain.headMatrix(c, chain, metres, m), Chain.cellAt([0, 0, 0], metres));
+  }
+  // One sample of a flail line: the haft `haft` ({ base, tip }), the head's
+  // centre and the chain's points (fixing first, the head's eye last) of
+  // chain state `c`, all world m, each moved by `by` (m: the body met's
+  // move since, so the path is relative to it; none: as they are).
+  function sample(haft, centre, c, by) {
+    const d = by || [0, 0, 0], mv = (p) => [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+    const chain = [];
+    for (let i = 0; i <= c.n; i++) chain.push(mv([c.p[3 * i], c.p[3 * i + 1], c.p[3 * i + 2]]));
+    return { base: mv(haft.base), tip: mv(haft.tip), head: mv(centre), chain };
+  }
+  // A sample moved by `by` (m).
+  const moved = (s, by) => ({ base: s.base.map((x, k) => x + by[k]), tip: s.tip.map((x, k) => x + by[k]), head: s.head.map((x, k) => x + by[k]), chain: s.chain.map((p) => p.map((x, k) => x + by[k])) });
+  // The head's segment of sample `s` as a blade ({ base, tip }, m): along
+  // the chain's last link through the head's centre.
+  function headBlade(s) {
+    const eye = s.chain[s.chain.length - 1], d = [0, 1, 2].map((k) => s.head[k] - eye[k]);
+    const l = Math.hypot(d[0], d[1], d[2]), u = l > 1e-6 ? d.map((x) => x / l) : [0, -1, 0], h = HEAD_M / 2;
+    return { base: s.head.map((x, k) => x - u[k] * h), tip: s.head.map((x, k) => x + u[k] * h) };
+  }
+  // The flail line `word` ("fstrike" or "flive") from strike line
+  // `strikeLine` (Cut.request's over the haft's samples, attack "flail")
+  // and `samples` (the same samples with their head and chain): the
+  // chain's point count after the sample count, and each sample's head's
+  // centre and chain's points after its haft's six words (mm). Null when
+  // they do not fit.
+  function line(strikeLine, word, samples) {
+    if (typeof strikeLine !== "string" || !strikeLine.startsWith("strike ") || !samples.length) return null;
+    const w = strikeLine.split(" "), n = Number(w[8]), c = samples[0].chain.length;
+    if (n !== samples.length || samples.some((s) => s.chain.length !== c)) return null;
+    const mm = (v) => Math.round(v * 1000);
+    const out = [word, ...w.slice(1, 9), String(c)];
+    for (let i = 0; i < n; i++) {
+      out.push(...w.slice(9 + 6 * i, 15 + 6 * i), ...samples[i].head.map(mm));
+      for (const p of samples[i].chain) out.push(...p.map(mm));
+    }
+    out.push(...w.slice(9 + 6 * n));
+    return out.join(" ");
+  }
+
+  return { HEAD_M, headRow, centreOf, sample, moved, headBlade, line, G, ARM_M, EASE_MS, urge, WRIST_RATE, LOCK, PULL_MOST, PULL_RATE, SPINS, JABS, DEFAULTS, create, is, modeOf, frame, amount, figures, most, headOf, sense, drive, pull, armTurn, ease };
 })();
