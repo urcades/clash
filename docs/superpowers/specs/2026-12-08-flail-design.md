@@ -1,9 +1,9 @@
 # The flail: a weight on a chain
 
-**Status:** draft, 2026-12-08. The owner took all six recommended answers
-in section 1 ("All of these sounds good, and expected for the weapon",
-2026-12-08). Awaiting the owner's approval of the whole spec; nothing is
-built until then.
+**Status:** approved by the owner 2026-12-08 ("Approve"), with all six
+answers in section 1 as recommended ("All of these sounds good, and
+expected for the weapon"). Slice 1 waits for the weapon lab (PR #2) to
+merge.
 
 Project 2 (weapon variety), the entry the backlog calls "the one that is
 not cheap": "a simulated weight on a chain, spun up for momentum". Set
