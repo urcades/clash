@@ -269,6 +269,19 @@ window.Doll = (() => {
       return null;
     }
     if (from.kind === "worn" && to.kind === "away") return { lines: [], strap: { what: STRIP, target: from.piece } };
+    // (inventory, slice 4: a weapon lying taken up into a hand, or through a
+    // free hand onto a place or into the pack: looting)
+    if (from.kind === "feet" && from.weapon) {
+      const take = (h) => `swap floor ${from.id} ${h}`;
+      if (to.kind === "hand") return one(take(to.hand));
+      const h = freeHand(view);
+      const then = { pack: (x) => (view.wornPack ? `pack 1 ${x}` : null), belt: (x) => `belt 1 ${x}`, hung: (x) => `hang 1 ${x} ${to.spot}`, sheath: (x) => `stow 1 ${x}` }[to.kind];
+      if (!then) return null;
+      if (h === null) return { refuse: "You have no free hand." };
+      const next = then(h);
+      if (next === null) return { refuse: "You wear no pack." };
+      return { lines: [{ line: take(h), after: 0 }, { line: next, after: moveMs + 60 }] };
+    }
     // (inventory, slice 2: a quiver lying is put on at once)
     if (from.kind === "feet" && to.kind === "doll" && from.quiver) return view.wornQuiver ? { refuse: "You wear a quiver already." } : one(`gear 1 ${from.id}`);
     // (inventory, slice 3: and a lying pack)
@@ -621,9 +634,9 @@ window.Doll = (() => {
     d.feet.append(el("span", "opacity:0.6;margin-right:6px;", "At your feet:"));
     if (!g.feet.length) d.feet.append(el("span", "opacity:0.35;", "drop things here"));
     for (const f of g.feet) {
-      const word = f.quiver ? "quiver" : f.pack ? "pack" : pieceWord(f.piece, f.suit);
+      const word = f.weapon ? weaponWord(f.weapon) : f.quiver ? "quiver" : f.pack ? "pack" : pieceWord(f.piece, f.suit);
       const it = el("span", CSS.item + "margin-right:10px;", word);
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.piece !== undefined ? { piece: f.piece } : {}) } }; d.ghost.textContent = word; });
+      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) } }; d.ghost.textContent = word; });
       d.feet.append(it);
     }
     d.msg.textContent = s.msg || "";

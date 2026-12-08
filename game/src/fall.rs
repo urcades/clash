@@ -221,10 +221,13 @@ pub fn legs_pm(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
 /// `armour.cloth_g` each.
 pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     let mut g = crate::build::body_weight_g(r, body)?;
+    // (inventory, slice 4: and what is in the pack it wears)
+    let pack = crate::gear::worn_pack(r, body)?;
     for row in r.items.iter() {
         let (_, item) = row?;
         let mine = match item.at {
             Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
+            Place::InPack { pack: p, .. } => Some(p) == pack,
             _ => false,
         };
         if mine && let Some(w) = r.weapons.get(&item.weapon)? {

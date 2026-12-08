@@ -261,6 +261,11 @@ pub fn put_on(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Resul
     .map_err(|e| refusal(e, "put on"))
 }
 
+/// Inventory, slice 4: the pack `body` wears, as committed in `r`.
+pub fn worn_pack(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<ItemId>> {
+    Ok(hung_of(r, body)?.into_iter().find(|(spot, ..)| *spot == PACK).map(|(_, id, _)| id))
+}
+
 /// What is in pack item `pack`, by room, with this transaction's writes.
 pub fn packed(tx: &ArenaWrite<'_>, pack: ItemId) -> fold3::Result<Vec<(u8, ItemId, ItemRow)>> {
     let ids: Vec<ItemId> = tx.read().items.iter().map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
