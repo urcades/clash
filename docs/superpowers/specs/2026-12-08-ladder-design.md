@@ -1,6 +1,6 @@
 # The opponent and the loop: the ring and the ladder
 
-**Status:** draft for the owner's review, 2026-12-08. The shape comes from the
+**Status:** approved by the owner 2026-12-08 ("approve"), every call as written. The shape comes from the
 owner's own answers. Lines marked **(call)** are the designer's choices, for
 the owner to check.
 
