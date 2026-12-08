@@ -120,7 +120,7 @@ leftovers are in the side list.
 
 | # | Project | Needs first | State |
 |---|---|---|---|
-| 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
+| 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); a sound pass over everything built since is wanted (owner, 2026-12-07; its section) |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; **in progress**: slices 2 to 5 |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
@@ -148,6 +148,18 @@ improves the game with no change to any mechanic.
   synthesised stand-ins.
 - **Voice, once pain exists (project 5):** laboured breathing, yelps, screams,
   scaled to the body's pain.
+- **A sound pass over everything built since (owner, 2026-12-07):** "a lot
+  of the new weapons/systems we've implemented don't have an associated
+  sound - like drawing a bow and loosing it, or arrows hitting surfaces, and
+  so on, all need associated sound design/sound events." Gaps already noted
+  in the side list: throwing (no sounds), falling onto a body (no landing
+  sound), water (no splash), fire (no fire sound). Others likely (guesses,
+  not checked): the bow's draw, loose and string; arrows and thrown things
+  in flight and striking walls, floors, wood, shields and plate; the
+  hazards' mechanisms (gates, ropes, falling pieces); ragdolls and bodies
+  landing; the pry and plate knocked off; the automaton; ribs and the
+  skull breaking; the pistol checked against what it already has. First
+  step: list every event the game has against the sounds it plays.
 
 Absorbs: FEEDBACK 2026-11-15 idea 3.
 
@@ -626,6 +638,13 @@ Add to it as work goes; nothing here is scheduled.
     never seen.
   - Healing is after each kill (owner's pick). Healing over time, or by rest
     or bandages, was set aside.
+  - **Armour that grows with the body** (owner, 2026-12-07): "when a stat
+    like strength is leveled up enough, the voxels that are generated to
+    illustrate muscular growth start to pop out of the armor — ideally the
+    armor grows with the evolving body as stats increase." Likely cause
+    (a guess, not checked): a worn suit keeps the shape it was fitted to
+    while the body under it grows. Wanted: the suit re-fits to the grown body
+    (as it is fitted at a spawn), keeping its own wear and damage.
 - From blood, pain and the insides (project 5, built 2026-11-23), not done:
   - Arteries and the four new organs draw as muscle and gut; their own
     colours would move the pinned look in `bruise.test.mjs`.
