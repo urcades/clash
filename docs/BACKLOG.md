@@ -54,7 +54,7 @@ whole yet.
 | #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
 | #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 | #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
-| (next) | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
+| #26 | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
