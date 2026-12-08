@@ -197,9 +197,19 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
     let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
     let density_of = |name: &str| -> fold3::Result<i64> { Ok(r.item_materials.get(&name.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1)) };
     let (steel, mail_d, cloth_d) = (density_of("steel")?, density_of("mail")?, density_of("cloth")?);
+    // (inventory, slice 4: and what is in the pack it wears)
+    let pack = crate::gear::worn_pack(r, body)?;
     for row in r.items.iter() {
         let (id, item) = row?;
+        let in_pack = matches!(item.at, Place::InPack { pack: p, .. } if Some(p) == pack);
         match item.at {
+            _ if in_pack => {
+                if let Some(w) = r.weapons.get(&item.weapon)? {
+                    for p in &w.parts {
+                        room_mm3 += (i64::from(p.to_mm) - i64::from(p.from_mm)).max(0) * i64::from(p.width_mm) * i64::from(p.thickness_mm);
+                    }
+                }
+            }
             Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } if b == body => {
                 if let Some(w) = r.weapons.get(&item.weapon)? {
                     for p in &w.parts {

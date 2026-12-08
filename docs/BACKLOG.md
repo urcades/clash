@@ -66,6 +66,7 @@ whole yet.
 | #28, #30, #31, #32, #33 | Ideas logged in the side list, not designed or built: weather (#28); firearm quality of life, an automatic reload and gun sounds (#30), with on-body magazines (#32); arena selection, a square chamber, the ruin for weather and a firearms arena (#31), with modern gear for that arena (#33) | n/a |
 | #36 | Idea logged: a practice arena with no enemy, for movement, hazards, the first weather tests and maybe NPCs (under arena selection) | n/a |
 | #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | not yet |
+| #37 | Inventory slice 4 (project 6): what you carry off your hands (stowed, back, hips, pouches, the pack and what is in it) slows your walk at `gear.burden_pm` (250, as armour's), and counts in falls and in the water; looting: a weapon lying at your feet shows in TAB and drags into a hand, or through a free hand onto a place or into the pack | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -81,8 +82,7 @@ on, goes out with the next deploy.
 - Project 6 close-out, the true inventory and gear
   (`docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`):
   slices 1 to 3 merged (PRs #27, #29, #34: places, the quiver, the worn
-  pack); then slice 4
-  (weight you carry, and looting a body from TAB) and slice 5 (the clone
+  pack) and slice 4 (weight and looting, PR #37); then slice 5 (the clone
   uses all of it).
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest),
   planned, not started.
@@ -371,7 +371,14 @@ that each stand alone:
   while reaching in; putting a lying quiver or pack on is not checked for
   reach on the server (the browser only offers what is at your feet); a
   pack cut open does not spill; packs are drawn by the browser's own model.
-  Next: slice 4, weight and looting.
+  Slice 4 (weight and looting) built (PR #37): `gear.burden_pm` (250)
+  over everything carried off the hands, in the browser's walk (the
+  clone's too) and the server's fall mass and water; things with no weapon
+  row weigh a fixed guess (roll 60 g, quiver 450 g, pack 900 g); TAB lists
+  weapons lying within 1.2 m and drags them into a hand, onto a place or
+  into the pack. Left: a corpse's own places are not listed (a dead clone
+  drops them, so they lie at its feet); no carried-weight line in TAB.
+  Next: slice 5, the clone.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).

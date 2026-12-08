@@ -1074,9 +1074,27 @@
   // hands carry against the broadsword alone (Move.burden).
   // (items as matter, slice 3a-2: and the armour it wears, Weapons.armourBurden)
   const armourOn = (id) => ((armourBy.get(id) || []).flatMap(({ item }) => (itemCells.get(item) || { cells: [] }).cells));
+  // (inventory, slice 4) what body `id` carries off its hands: stowed, on
+  // its back, hung, in its pouches and in the pack it wears (and the pack
+  // and quiver themselves), grams, at `gear.burden_pm` of that, as worn
+  // armour. A thing with no weapon row weighs GEAR_G's grams.
+  const GEAR_G = { roll: 60, quiver: 450, pack: 900 };
+  const gearBurden = (id) => {
+    if (!arms) return 0;
+    const things = [stowed.get(id), backs.get(id), ...(hung.get(id) || []), ...(pouches.get(id) || [])];
+    const pack = wornPack(id);
+    if (pack !== null) things.push(...(packs.get(pack) || []));
+    let sum = 0;
+    for (const t of things) {
+      if (!t || !t.weapon) continue;
+      const g = arms.weapons[t.weapon] ? Weapons.itemGrams(arms, t.weapon, t.item) : null;
+      sum += g === null ? GEAR_G[t.weapon] || 0 : g;
+    }
+    return (sum * (Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250)) / 1000;
+  };
   const burdenOf0 = (id) => {
     const held = arms ? Weapons.carried(arms, holds, id) : null;
-    const worn = Weapons.armourBurden(armourOn(id), tuningValues);
+    const worn = Weapons.armourBurden(armourOn(id), tuningValues) + gearBurden(id); // (inventory, slice 4: and what it carries)
     return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
   };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
@@ -7019,10 +7037,12 @@
       const item = floorItem.get(piece.id), at = piece.sim ? piece.sim.c : piece.at;
       // (inventory, slice 2: a quiver lying, put on from here)
       // (slice 3: and a pack)
+      // (slice 4: and a weapon lying, taken up from here: looting)
       const isQuiver = piece.item === QUIVER_ITEM, isPack = piece.item === PACK_ITEM;
-      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack) || !at) continue;
+      const isWeapon = item !== undefined && !shedBy.has(item) && !!(arms && arms.weapons[piece.item]);
+      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack || isWeapon) || !at) continue;
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
-      feet.push(isPack ? { id: piece.id, pack: true } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+      feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: true } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
