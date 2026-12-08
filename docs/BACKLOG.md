@@ -28,7 +28,7 @@ flail's first slice and a clearer first-person view (see the status just below).
 
 ## Status at a glance (checked 2026-12-08)
 
-Read this first. Checked against every merged pull request (#1 to #16) and
+Read this first. Checked against every merged pull request (#1 to #22) and
 every finished thread in the project. "Live" means deployed to
 https://clash-49axq.bog.run; nothing below has been played by the owner as a
 whole yet.
@@ -53,6 +53,8 @@ whole yet.
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
 | #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
 | #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
+| #22 | Throwing knives and javelins on the rack, thrown with Y (ranged part 3, slice 6a; no strap, carrier or bolts yet) | not yet |
+| #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
 | #25 | Armour finished (project 6): pieces knocked loose (straps cut when one blow tears or dents 15 % of a piece, `armour.knock_pm`; a blunt blow on plate past `armour.knock_units` per 1000 of the piece's voxels: a charged mace takes off a light helmet or a vambrace, a sledgehammer a heavy helmet or a light cuirass); stands refill a place left empty 60 s (`armour.refill_ms`); either body takes from the other's stand (E at its mannequins; what it wore of that kind drops at its feet); armour's mass holds a body against a parry's knock-back and a guard's push; a loose pair goes on in one drag; strap time per kind (helmet 1 s, cuirass 3 s); fixed a server panic when a spiked head met plate | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
@@ -66,6 +68,13 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
+- Finishing weapon damage (items as matter's leftovers): slices 1 to 3
+  merged (lighter when broken, the browser's worn reach and weight, debris
+  where it broke); next, a blunt blow snapping a thin blade, bone against
+  blades, stone scuffs, fighting with a broken-off end, then the whetstone
+  and the anvil (owner, 2026-12-08: a belt whetstone hones the held edge in
+  about 3 s anywhere, past forged keenness; an anvil by the rack beats out
+  dents; lost voxels stay lost).
 - Project 6 close-out: the true inventory (places on the body plus a worn
   pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
   off and pick up; loose arrows); armour, weapon damage and clone threads
@@ -104,7 +113,7 @@ on slower cloud machines), so they are left as they are.
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
-| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; part 3 (`docs/superpowers/specs/2026-12-07-ranged-part-3-design.md`): firearms built and merged 2026-12-07/08 (pistol PR #1 and its fix PR #4; realistic rounds, hollow points and heavy blood PR #5; holes, ricochets, planks and bone fragments PR #6; revolver and rifle PR #7; the clone with guns PR #9; deployed generations 26 and 27) and the longbow (PR #10, generation 28) and the crossbow (PR #16, format 84, not yet deployed); **in progress**: throwing knives, a strap, then javelins |
+| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; part 3 (`docs/superpowers/specs/2026-12-07-ranged-part-3-design.md`): firearms built and merged 2026-12-07/08 (pistol PR #1 and its fix PR #4; realistic rounds, hollow points and heavy blood PR #5; holes, ricochets, planks and bone fragments PR #6; revolver and rifle PR #7; the clone with guns PR #9; deployed generations 26 and 27) and the longbow (PR #10, generation 28) and the crossbow (PR #16, format 84) and throwing knives and javelins on the rack (PR #22, format 85), not yet deployed; leftovers (knife strap, javelin carrier, bolts) in the side list |
 | 8 | Creatures | stats; blood for undead | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-creatures-design.md`): the woman (choosable, in the draw), the orc (hide, muscle, grit), the undead (ended only by brain or head, oozing dark), the skeleton (the humans' shared bones, a chest core, signal through bone), the automaton (a smooth metal doll in a flush bolted shell that knocks and pries off; oil, jams; owner's look change after slice 5); the spawn mix (human 50, orc 26, the rest 8 each) and the mind by kind; the opponent only (the woman excepted); slice 1 deployed and played, slices 2 to 5 and the doll built, merged and deployed 2026-12-07 (generation 23), not yet played as a whole; mobs set aside until there is a real level (owner, 2026-12-07; side list) |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
@@ -604,14 +613,23 @@ Add to it as work goes; nothing here is scheduled.
   - The clone's rolled suit (now only at `clone.stand` 0).
   - The chooser shows the suits as a row of names.
   - Stone scuffs are not built; obsidian has no swing rows of its own.
-  - Lost voxels do not yet subtract a weapon's weight.
+  - ~~Lost voxels do not yet subtract a weapon's weight.~~ Done
+    2026-12-08 (weapon damage slice 1): a part that lost voxels is weighed
+    again from those it keeps (`items::worn_parts`), so a broken weapon
+    swings, balances and turns lighter, and a thrown one hits lighter.
   - Recorded in the items-as-matter spec (sections 14 and 15) and missing
-    here until 2026-12-08: the browser's reach and contact still follow the
-    weapon's row, not the worn item, so a shortened blade is cut short only
-    by the server; debris starts from the browser's default drop place, not
-    where the item broke; a thin steel blade cannot be snapped by one blunt
+    here until 2026-12-08: ~~the browser's reach and contact still follow
+    the weapon's row, not the worn item~~ (done 2026-12-08, slice 2: the
+    server sends a `worn` frame per item, and the browser cuts its zones,
+    parts and carried weight to it, `Weapons.wornRow`); ~~debris starts from
+    the browser's default drop place, not where the item broke~~ (done
+    2026-12-08, slice 3: from the hand that held the item it broke off); a thin steel blade cannot be snapped by one blunt
     blow (one edge voxel meets a blow); bone does not damage a blade
     (a non-goal of 6a-6c).
+  - Found 2026-12-08, failing on main since the lab port (PR 2): the
+    server test `the_arms_frame_names_each_weapons_weight` and 7 client
+    tests in figures, gloves, throw and weapons `.test.mjs` still expect
+    the old parts lists (the dagger's `pommel` part, old grams).
   - The clone picks the morning star over the mace beside a shield (reach).
   - Taking a one-handed weapon while a two-handed one is held leaves the
     two-handed one in the other hand (before 6c too).

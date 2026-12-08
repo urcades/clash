@@ -2509,6 +2509,16 @@
   // `claims` (body → a Set, fresh each frame) keeps two of one kind dropped
   // together from starting at one hand; only the body's own pieces claim.
   function dropFrom(id, piece, claims) {
+    // (weapon damage, slice 3: debris starts where it broke, from the hand
+    // that held the item it came off: the item that just lost voxels, or,
+    // a stub let go whole, the item itself)
+    if (piece.item === "debris") {
+      const records = Object.values(lastHeld.get(id) || {}).filter((r) => r && r.at);
+      const self = floorItem && floorItem.get(piece.id);
+      const recent = lastBroke && performance.now() - lastBroke.at < 3000 ? lastBroke.item : null;
+      const r = records.find((q) => q.item === self) || records.find((q) => q.item === recent);
+      if (r) return r.at;
+    }
     const now = holds ? new Set(Weapons.items(holds, id, arms).map((e) => e.item)) : new Set();
     const r = Pieces.dropRecord(Object.values(lastHeld.get(id)), piece, now, piece.origin === id ? claims.get(id) : null);
     return r ? r.at : null;
@@ -2560,7 +2570,7 @@
   // ver }; which item lies as each loose body (`floor`); and each item's
   // drawn model, by "item:rows" (itemModel).
   const itemCells = new Map(), itemModels = new Map();
-  let floorItem = new Map(), itemVer = 0;
+  let floorItem = new Map(), itemVer = 0, lastBroke = null;
   // (items as matter, slice 3a-1) the armour each body wears (the `armour`
   // lines after `floor`: body → [{ item, piece }]), and each wearer's shell
   // (its armour voxels outside its skin: a voxel set drawn as body SHELL +
@@ -3127,8 +3137,16 @@
     rack(msg) {
       rack = msg.places;
     },
+    // (weapon damage, slice 2) what is left of an item: its reach and weight
+    worn(msg) {
+      Weapons.setWorn(msg.item, msg.worn);
+    },
     // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
+      // (weapon damage, slice 3: the item that last lost voxels, where its
+      // debris starts)
+      const before = itemCells.get(msg.item);
+      if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
       // (slice 3a-1: an armour voxel keeps the body part it sits on; its
       // wearer is dressed anew)

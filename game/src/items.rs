@@ -27,7 +27,7 @@
 
 use std::sync::OnceLock;
 
-use crate::schema::{ArenaRead, ArenaWrite, ItemId, ItemVoxel, Share, Weapon};
+use crate::schema::{ArenaRead, ArenaWrite, ItemId, ItemVoxel, Part, Share, Weapon};
 
 /// Where the model file lives, for messages.
 pub const MODEL_FILE: &str = "game/models/items.txt";
@@ -412,6 +412,12 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
 /// the tip's voxels are there); else its zones cut at the end of the
 /// farthest row it keeps (in the shape's own frame), a zone wholly past it
 /// gone.
+///
+/// Weapon damage, slice 1: and as heavy as what is left of it. A part
+/// that lost voxels is weighed again from those it keeps ([`worn_parts`]),
+/// so the force model swings, balances and turns the lighter weapon; a
+/// part with all its voxels is as it was, so a whole item's row is
+/// exactly its weapon's.
 pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) -> fold3::Result<Weapon> {
     let Some(m) = model(weapon) else {
         return Ok(shape);
@@ -432,21 +438,107 @@ pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) ->
     let Some(far) = far else {
         return Ok(shape);
     };
-    if far >= top {
+    if far >= top && stored.len() == m.voxels.len() {
         return Ok(shape);
     }
     let Some(own) = r.weapons.get(&weapon.to_string())? else {
         return Ok(shape);
     };
     let v = models().voxel_mm;
-    let end_own = m.centre0_mm + i32::from(far) * v + v / 2;
-    let end = end_own - (shape.grip_mm - own.grip_mm);
+    let shift = shape.grip_mm - own.grip_mm;
     let mut row = shape;
-    row.zones.retain(|z| z.from_mm < end);
-    if let Some(last) = row.zones.last_mut() {
-        last.to_mm = last.to_mm.min(end);
+    if far < top {
+        let end_own = m.centre0_mm + i32::from(far) * v + v / 2;
+        let end = end_own - shift;
+        row.zones.retain(|z| z.from_mm < end);
+        if let Some(last) = row.zones.last_mut() {
+            last.to_mm = last.to_mm.min(end);
+        }
+    }
+    if stored.len() < m.voxels.len() && row.parts.len() == own.parts.len() {
+        let kept: Vec<Option<&ItemVoxel>> = {
+            let mut k = vec![None; m.voxels.len()];
+            for ((_, i), x) in &stored {
+                k[usize::from(*i)] = Some(x);
+            }
+            k
+        };
+        row.parts = worn_parts(m, &own, &kept, v)
+            .into_iter()
+            .map(|p| Part {
+                from_mm: p.from_mm - shift,
+                to_mm: p.to_mm - shift,
+                ..p
+            })
+            .collect();
     }
     Ok(row)
+}
+
+/// Weapon damage, slice 1: `own`'s parts (its weapon's row, in its own
+/// frame) as heavy as what is left of an item of model `m`, `kept` its
+/// voxels by model index (`None` gone). A part whose voxels' grams shares
+/// are all kept is as it was; one that lost some is made a rod per model
+/// row it lies over (that row's stretch of it), each as wide as the share
+/// of the part's grams the row's kept voxels carry over the row's whole
+/// share: a weapon file's part (a run of equal rows, its voxels equal
+/// shares) weighs exactly its kept voxels, a row with none left goes.
+pub fn worn_parts(m: &Model, own: &Weapon, kept: &[Option<&ItemVoxel>], voxel_mm: i32) -> Vec<Part> {
+    let whole = matter(m, own, voxel_mm);
+    let mut out = Vec::with_capacity(own.parts.len());
+    for (p, part) in own.parts.iter().enumerate() {
+        let Ok(p8) = u8::try_from(p) else {
+            out.push(part.clone());
+            continue;
+        };
+        // per model row: (the part's whole share there, what is kept)
+        let mut rows: std::collections::BTreeMap<i16, (u32, u32)> = std::collections::BTreeMap::new();
+        for (i, shares) in whole.iter().enumerate() {
+            for s in shares.iter().filter(|s| s.part == p8) {
+                let e = rows.entry(m.voxels[i].y).or_insert((0, 0));
+                e.0 += u32::from(s.grams_pm);
+                if kept.get(i).copied().flatten().is_some() {
+                    e.1 += u32::from(s.grams_pm);
+                }
+            }
+        }
+        if rows.values().all(|&(w, k)| w == k) {
+            out.push(part.clone());
+            continue;
+        }
+        // (a part carried by rows it does not lie on: one rod, its own
+        // stretch, as wide as the share kept)
+        let stretch = |y: i16| {
+            let c = m.centre0_mm + i32::from(y) * voxel_mm;
+            ((c - voxel_mm / 2).max(part.from_mm), (c + voxel_mm / 2).min(part.to_mm))
+        };
+        if rows.keys().any(|&y| stretch(y).1 <= stretch(y).0) {
+            let (w, k) = rows.values().fold((0u64, 0u64), |a, &(w, k)| (a.0 + u64::from(w), a.1 + u64::from(k)));
+            let width = (i64::from(part.width_mm) * k as i64 / (w as i64).max(1)) as i32;
+            if width > 0 {
+                out.push(Part { width_mm: width, ..part.clone() });
+            }
+            continue;
+        }
+        for (&y, &(w, k)) in &rows {
+            if k == 0 || w == 0 {
+                continue;
+            }
+            let (from, to) = stretch(y);
+            let width = (i64::from(part.width_mm) * i64::from(k) / i64::from(w)) as i32;
+            if width <= 0 {
+                continue;
+            }
+            out.push(Part {
+                name: format!("{}@{y}", part.name),
+                from_mm: from,
+                to_mm: to,
+                width_mm: width,
+                ..part.clone()
+            });
+        }
+    }
+    out
 }
 
 /// Whether every voxel of `voxels` (key index, voxel) sits where model
@@ -716,6 +808,48 @@ mod tests {
         assert_eq!(allot(1000, &[3, 1]), vec![750, 250]);
         assert_eq!(allot(1000, &[1; 3000]).iter().sum::<u32>(), 1000);
         assert!(allot(1000, &[]).is_empty());
+    }
+
+    #[test]
+    fn lost_voxels_make_a_weapon_lighter() {
+        // weapon damage, slice 1: the broadsword's last 10 rows broken off
+        let db = arena();
+        let m = model("broadsword").unwrap();
+        let top = m.voxels.iter().map(|v| v.y).max().unwrap();
+        let cut = db
+            .write(|tx| {
+                let mut cut = 0i64;
+                for (i, v) in m.voxels.iter().enumerate() {
+                    if v.y > top - 10 {
+                        tx.item_voxels.remove(&(1, i as u16))?;
+                        cut += 1;
+                    }
+                }
+                Ok(cut)
+            })
+            .unwrap();
+        let (whole_g, worn_g, whole_turn, worn_turn) = db
+            .read(|r| {
+                let own = r.weapons.get(&"broadsword".to_string())?.unwrap();
+                let worn = worn_row(r, 1, "broadsword", own.clone())?;
+                let d = |k: &str| arms::seed_density(k);
+                let turn = |w: &Weapon| crate::live::figures(w, &d).unwrap().turn;
+                Ok::<_, fold3::Error>((arms::weight_in(r, &own)?, arms::weight_in(r, &worn)?, turn(&own), turn(&worn)))
+            })
+            .unwrap();
+        assert!(cut > 0);
+        assert!(worn_g < whole_g, "{worn_g} of {whole_g}");
+        // the tip's share: no more than its rows of the blade, and some
+        assert!(whole_g - worn_g >= cut, "{} g for {cut} voxels", whole_g - worn_g);
+        assert!(worn_turn < whole_turn * 0.95, "{worn_turn} of {whole_turn}");
+        // and a whole item is exactly its row
+        db.read(|r| {
+            let own = r.weapons.get(&"dagger".to_string())?.unwrap();
+            let id = crate::bodies::SPAWN_ITEMS.iter().find(|(_, w, ..)| *w == "dagger").unwrap().0;
+            assert_eq!(worn_row(r, id, "dagger", own.clone())?, own);
+            Ok::<(), fold3::Error>(())
+        })
+        .unwrap();
     }
 
     #[test]
