@@ -3987,7 +3987,7 @@
   }
   // The broken bones, now: each body's hinges are remade with its voxels.
   function showBreaks(list) {
-    breaksHeard(breaks, list); // (the sound pass, slice 4: ribs and skulls cracking)
+    try { bonesHeard(breaks, list); } catch { /* (the sound pass, slice 4: ribs and skulls cracking; heard, never stops the game) */ }
     breaks = list;
     ribsShown();
     for (const [id, m] of mortals) {
@@ -7721,7 +7721,7 @@
   // cracked or broken through, each heard as its own crack. Not the first
   // frame (a connect's breaks are old).
   let breaksKnown = false;
-  function breaksHeard(was, list) {
+  function bonesHeard(was, list) {
     const first = !breaksKnown;
     breaksKnown = true;
     if (first || !Array.isArray(list) || !anatomyParts) return;
@@ -8845,7 +8845,19 @@
   // stride: metres walked on the ground (the walker record on the pose
   // state keeps the gait's phase and the planted feet from it)
   let last = performance.now(), stride = 0, lastPos = null, cloneHead = null;
+  // A frame, run so that a throw in it costs that frame only: the next is
+  // asked for whatever happens (a throw used to stop every frame after it:
+  // the game froze). The error is logged at most once a second.
+  let frameErrAt = -Infinity;
   function frame(now) {
+    try {
+      frameOnce(now);
+    } catch (e) {
+      if (now - frameErrAt > 1000) { frameErrAt = now; console.error("frame:", e); }
+    }
+    requestAnimationFrame(frame);
+  }
+  function frameOnce(now) {
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
     mechFrame(now); // (hazards, slice 4: the mechanisms)
@@ -10164,7 +10176,6 @@
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
-    requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
 })();
