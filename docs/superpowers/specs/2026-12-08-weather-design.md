@@ -212,6 +212,53 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   a frame rate). Before the kept bodies the shadows cost about 8 ms.
 - Not done: drops, water and smoke (`uLit`) are not lit by flames.
 
+### As built (slice L3)
+
+- **`game/client/air.js`** (new, `Air`, after `firelight.js` in
+  `page.rs`): pure. **The one measure of the air**: σ, an extinction
+  coefficient (1/m; a thing seen through d metres keeps exp(−σ d); air of
+  σ is seen through to about 3 / σ). `Air.make()`; `Air.setFog(A, amount)`
+  (0 none .. 1, about 4 m; slice 5 drives it); `Air.setFalling(A, kind,
+  sigma)` (slices 2 and 3: "rain", "snow", their σ); `Air.setSmoke(A, F,
+  b, lights, eye)` (the rooms' smoke from Fire's frame, σ 1.2 for a full
+  room, and a plume over each burning block from FireLight's lights; the
+  nearest 6 and 8 within 40 m); `Air.even(A)` (fog plus what falls);
+  `Air.at(A, p)` → { t, s } (taken, scattered); **`Air.through(A, a, b)`**
+  (0..1: how much of a thing at b an eye at a sees) and `Air.farSeen(A,
+  p)`: **slice L4's sight and the clone's Senses read these**, so both
+  sides see by the same air. `Air.GLSL` is the shaders' `airAt`, the same
+  steps. Smoke scatters half of what it takes (it is dark); fog, rain and
+  snow all of it. Rendering constants at the top of `air.js`; no knobs.
+- **`render.js`**: `frame.air` (main.js's `air`, refreshed each frame by
+  `airFrame`). When `Air.active` (anything in it), the solid things are
+  drawn off screen (multisampled as the screen is), their depth resolved,
+  and the light in the air is stepped (24 steps, closer near the eye) at
+  half the screen's size, a quarter above 1.1 M pixels (`AIR_DIV`,
+  `AIR_BIG`): the ambient (12 % under a roof, by the sky map), the sun or
+  the moon by the shadow cascades, scattered forward (shafts), and each of
+  the 16 flames within 6 m of the ray (`AIR_FLAME_REACH`): its fall-off
+  summed exactly along the ray once, its cube shadow read where the ray
+  passes nearest (the 8 that cast; the rest unshadowed). It is joined over
+  the scene at full size with a depth-aware upsample, then water, ribbons,
+  flames and smoke points are drawn faded by the even air (`AIR_SEEN`), then
+  all of it is copied to the screen. With nothing in the air none of this
+  runs: a clear day is drawn exactly as before.
+- **The murk (Sight)**: where a blind eye sees nothing, the join adds no
+  air light and lets nothing through, so the two never add up. L4 makes the
+  murk and the air one sight rule (`Air.through`).
+- **Test aid**: the backtick panel's "fog (test aid)" slider under the time
+  of day (`localStorage` `duel.fog`), the distance seen shown beside it.
+- Measured (the built-in browser, hidden, Apple GPU, a GPU timer round the
+  whole draw, air on and off by turns; the field, fog 0.6, 8 flames, 4
+  plumes): the air adds about 1 to 3 ms a frame at 1024 × 768 and about
+  1.5 to 5 ms at 2560 × 1440 (the pane's timings wander a lot; the base
+  draw was 11 to 13 ms there). Most is the stepping; the flames were
+  summed per step at first (twice the cost).
+- Not done: steam (nothing makes it yet); the smoke points stay drawn as
+  well as the smoke's air (the room's screen tint too); the far cascade's
+  rim fades toward lit, so a shadow past about 40 m from the eye casts no
+  shaft.
+
 ## 4. The grid
 
 - **(call)** **One 20 mm column grid over the place's open sky.** Each

@@ -3111,6 +3111,20 @@
     Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   };
   Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
+  // (weather and light, slice L3) The air (Air): the fog, from the test
+  // aid's slider until slice 5's fog drives it (kept in the browser), what
+  // falls (slices 2 and 3: Air.setFalling) and the fires' smoke, each frame.
+  const air = Air.make();
+  try { const f = Number(localStorage.getItem("duel.fog")); if (Number.isFinite(f)) Air.setFog(air, f); } catch { /* (no storage: none) */ }
+  panel.onFog = (amount) => {
+    Air.setFog(air, amount);
+    try { localStorage.setItem("duel.fog", String(air.fogAmount)); } catch { /* (not kept) */ }
+    Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
+  };
+  Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
+  function airFrame(eye) {
+    return Air.setSmoke(air, fire, Place.current(), flameLights, eye);
+  }
   function daylightFrame(now) {
     if (lightState.run && lightState.at) {
       lightState.hour = (lightState.hour + (LIGHT_RUN * Math.min(100, now - lightState.at)) / 1000) % 24;
@@ -10211,6 +10225,7 @@
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
+      air: airFrame(eye), // (slice L3: what is in the air, the light through it)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

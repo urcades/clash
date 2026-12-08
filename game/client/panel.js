@@ -389,6 +389,20 @@ window.Panel = (() => {
     panel.bodies.appendChild(slider);
     panel.bodies.appendChild(buttons);
     panel.light = { label, slider, run };
+    // (slice L3) the fog (test aid, until slice 5's fog): 0 none .. 1 a few
+    // metres; `panel.onFog(amount)`, the page's; `setFog` shows it
+    const fogLabel = make("div", "margin:6px 0 2px;", "");
+    const fog = make("input", "width:100%;", "");
+    Object.assign(fog, { type: "range", min: "0", max: "1", step: "0.01" });
+    fog.addEventListener("input", () => { if (panel.onFog) panel.onFog(Number(fog.value)); });
+    panel.bodies.appendChild(fogLabel);
+    panel.bodies.appendChild(fog);
+    panel.fog = { label: fogLabel, slider: fog };
+  }
+  function setFog(panel, amount, farSeen) {
+    if (!panel || !panel.fog) return;
+    panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Math.round(farSeen)} m` : "fog (test aid): none";
+    if (document.activeElement !== panel.fog.slider) panel.fog.slider.value = String(amount);
   }
   function setLight(panel, hour, run, phase) {
     if (!panel || !panel.light) return;
@@ -475,5 +489,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, error, setOpen, setLab };
 })();

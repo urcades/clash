@@ -116,6 +116,19 @@ window.Render = (() => {
   const ROOFED = 0.8; // the share of the ambient a roof takes
   const AMBIENT_FLOOR = 0.3; // the ambient's share left where no sky is seen (light come in from round about)
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
+  // (weather and light, slice L3) light through the air (Air's: frame.air)
+  const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG pixels, else the second
+  const AIR_BIG = 1.1e6; // screen pixels
+  const AIR_STEPS = 24; // its steps along each ray
+  const AIR_MARCH = 60; // m: the most it steps through (beyond it the even air alone, lit unshadowed)
+  const AIR_SKY = 150; // m: the air between the eye and the sky
+  const AIR_G = 0.5; // the sun's and the moon's light scattered forward (Henyey-Greenstein's g)
+  const AIR_FORWARD = 0.5; // the share of that phase in it (the rest even every way)
+  const AIR_ROOFED = 0.12; // the share of the sky's light the air takes in under a roof (it sees little sky)
+  const AIR_BRIGHT = 0.6; // the sky's and the key light's light given back by the air, against a pale surface's
+  const AIR_FLAME = 1.0; // the flames' light in the air, against on a surface
+  const AIR_FLAME_REACH = 6; // m: the most a flame lights the air to (its light there a tenth of at its heart; it falls to nothing by it)
+  const AIR_KEY_SEEN = 0.6; // the key light's share in the even air's colour on the see-through things
   // (weather and light, slice L2) the flames' light (FireLight's lights)
   const FLAMES_MAX = 16; // the most flames lighting a frame: the brightest at the eye
   const FLAME_SHADOWS = 8; // of those, the most casting shadows (the brightest)
@@ -131,6 +144,19 @@ window.Render = (() => {
     key: [0.35 / 1.0124, 0.8 / 1.0124, 0.5 / 1.0124], color: [0.64, 0.61, 0.55], sky: [0.46, 0.51, 0.58], ground: [0.30, 0.28, 0.25],
     zenith: [0.30, 0.50, 0.82], horizon: SKY, sun: [0.35 / 1.0124, 0.8 / 1.0124, 0.5 / 1.0124], moon: [0, -1, 0], sunColor: [0, 0, 0], moonColor: [0, 0, 0], stars: 0, turn: 0,
   });
+
+  // (L3) the even air over the see-through things drawn after the air's
+  // pass (water, ribbons, flames and smoke): faded toward the air's colour
+  // by their distance from the eye (exp(−σ d)); σ 0: as before.
+  const AIR_SEEN = `uniform highp vec4 uAirEven; // the even air's colour (rgb) and σ (w, 1/m)
+uniform highp vec3 uAirEye;
+highp float airSeen(highp vec3 p) { return uAirEven.w > 0.0 ? exp(-uAirEven.w * distance(p, uAirEye)) : 1.0; }
+vec3 aired(vec3 c, highp vec3 p) {
+  if (!(uAirEven.w > 0.0)) return c;
+  highp float t = airSeen(p);
+  return c * t + uAirEven.rgb * (1.0 - t);
+}
+`;
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
   // step a pixel wide; q the point in the cube's own coordinates (−0.5..0.5:
@@ -429,11 +455,12 @@ void main() {
   const RIBBON_FS = `#version 300 es
 precision mediump float;
 ${MURK}
+${AIR_SEEN}
 in highp vec3 vWorld;
 in vec4 vColor;
 out vec4 outColor;
 void main() {
-  outColor = vec4(murked(vColor.rgb, vWorld), vColor.a);
+  outColor = vec4(murked(aired(vColor.rgb, vWorld), vWorld), vColor.a);
 }`;
   const RIBBON_FLOATS = 14;
 
@@ -674,6 +701,7 @@ uniform vec3 uEye;
 uniform sampler2D uDye;
 uniform vec4 uDyeBox; // (bodies, slice 3) the dye's x0, z0 and 1 / its size (m)
 uniform vec3 uLit; // (L1) the light on plain things: 1 at a clear midday
+${AIR_SEEN}
 out vec4 outColor;
 void main() {
   vec2 q = vWorld.xz - vFlow * uTime;
@@ -685,7 +713,7 @@ void main() {
   vec3 c = (base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye)) * uLit;
   float edge = abs(normalize(uEye - vWorld).y);
   float a = mix(0.85, 0.55, edge) + 0.12 * dye;
-  outColor = vec4(murked(c, vWorld), min(a, 0.95));
+  outColor = vec4(murked(aired(c, vWorld), vWorld), min(a, 0.95));
 }`;
   // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
   // at their edges; a flame white-yellow at its heart to red at its rim, a
@@ -709,23 +737,24 @@ ${MURK}
 in vec3 vWorld;
 in vec2 vKind;
 uniform vec3 uLit; // (L1) the light on the smoke: 1 at a clear midday
+${AIR_SEEN}
 out vec4 outColor;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float r = dot(q, q);
   if (r > 1.0) discard;
-  float seen = murkSeen(vWorld);
+  float seen = murkSeen(vWorld), aSeen = airSeen(vWorld); // (L3: flames and glows dimmed by the air between)
   float k = vKind.x, s = vKind.y;
   if (k < 0.5) {
     float heart = 1.0 - r;
     vec3 c = mix(vec3(0.85, 0.18, 0.04), vec3(1.0, 0.85, 0.45), heart * heart);
-    outColor = vec4(c * (0.55 + 0.45 * s) * heart * seen, 1.0);
+    outColor = vec4(c * (0.55 + 0.45 * s) * heart * seen * aSeen, 1.0);
   } else if (k < 1.5) {
     float g = (1.0 - r) * (1.0 - r);
-    outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen, 1.0);
+    outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen * aSeen, 1.0);
   } else {
     float a = (1.0 - r) * (0.25 + 0.45 * s);
-    outColor = vec4(mix(vec3(0.2, 0.19, 0.18) * uLit, uMurk.rgb, 1.0 - seen), a);
+    outColor = vec4(mix(aired(vec3(0.2, 0.19, 0.18) * uLit, vWorld), uMurk.rgb, 1.0 - seen), a);
   }
 }`;
   // Under the water, the eye sees through it: the screen tinted.
@@ -802,6 +831,182 @@ void main() {
   const SHADOW_FS = `#version 300 es
 precision mediump float;
 void main() {}`;
+
+  // (weather and light, slice L3) Light through the air. The things that
+  // are solid are drawn off screen (AIR_FB); their depth is read here. The
+  // in-scattering is stepped along each ray, from the eye to what is solid
+  // there (or AIR_SKY over the sky), at 1 / AIR_DIV of the screen: the
+  // air's thickness (Air's `airAt`: fog, what falls, the rooms' smoke, a
+  // fire's plume), the light it takes in (the ambient, less under a roof;
+  // the sun or the moon by the shadow cascades, scattered forward; each
+  // flame within reach, its fall-off summed exactly along the ray, once,
+  // its shadow (if it casts one) read where the ray passes nearest) and how much of what is behind it lets through. Out: the light
+  // added (rgb) and what is let through (a). The steps are spread by a
+  // fixed noise per pixel, the steps closer near the eye.
+  const airFs = (air) => `#version 300 es
+precision highp float;
+${LIT}
+${air}
+uniform highp sampler2D uDepth;
+uniform ivec2 uDiv; // screen pixels a step's pixel stands for (x, y)
+uniform ivec2 uFull; // the screen's size
+uniform highp mat4 uInvViewProj;
+uniform highp vec4 uMarch; // steps, the most stepped (m), the sky's distance (m), g
+uniform vec3 uAmbAir; // the ambient a bit of air takes in (rgb)
+out vec4 outColor;
+float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
+float keySeen(highp vec3 p) {
+  if (uShadowInfo.x < 0.5) return 1.0;
+  for (int i = 0; i < 2; i++) {
+    highp vec4 s = uShadowVP[i] * vec4(p, 1.0);
+    highp vec3 c = s.xyz * 0.5 + 0.5;
+    if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {
+      float seen = texture(uShadow, vec3((c.x + float(i)) * 0.5, c.y, c.z - 0.0004));
+      // (the far cascade's rim: toward lit, so its edge draws no line in the air)
+      float rim = min(min(c.x, 1.0 - c.x), min(c.y, 1.0 - c.y));
+      return i == 1 ? mix(1.0, seen, smoothstep(0.0, 0.2, rim)) : seen;
+    }
+  }
+  return 1.0;
+}
+void main() {
+  ivec2 px = min(ivec2(gl_FragCoord.xy) * uDiv + uDiv / 2, uFull - 1);
+  highp float z = texelFetch(uDepth, px, 0).r;
+  highp vec2 ndc = (vec2(px) + 0.5) / vec2(uFull) * 2.0 - 1.0;
+  highp vec4 a = uInvViewProj * vec4(ndc, -1.0, 1.0), b = uInvViewProj * vec4(ndc, z * 2.0 - 1.0, 1.0);
+  highp vec3 o = a.xyz / a.w, d = b.xyz / b.w - o;
+  highp float dist = length(d);
+  d /= max(dist, 1e-6);
+  if (z >= 1.0) dist = uMarch.z;
+  highp float ev = uAirEvenS;
+  highp float L = min(dist, uMarch.y);
+  if (ev > 1e-4) L = min(L, 4.6 / ev);
+  // the sun's or the moon's light on the air along this ray
+  float g = uMarch.w, ck = dot(d, uKey);
+  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * ck, 1e-4), 1.5);
+  bool keyOn = dot(uKeyColor, vec3(1.0)) > 0.0;
+  vec3 keyL = uKeyColor * mix(1.0, hg, ${AIR_FORWARD.toFixed(2)}) * ${AIR_BRIGHT.toFixed(2)};
+  // the flames this ray passes within reach of: where it passes nearest (t0), how near (h²)
+  highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}];
+  int mask = 0;
+  for (int i = 0; i < ${FLAMES_MAX}; i++) {
+    if (i >= uFlames) break;
+    highp vec3 c = uFlame[i].xyz - o;
+    highp float t0 = dot(c, d), h2 = max(dot(c, c) - t0 * t0, 0.0), r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
+    t0s[i] = t0; h2s[i] = h2; ws[i] = 0.0;
+    if (h2 >= r * r) continue;
+    highp float w = sqrt(r * r - h2);
+    ws[i] = w;
+    if (t0 + w > 0.0 && t0 - w < L) mask |= 1 << i;
+  }
+  int n = int(uMarch.x);
+  float j = ign(vec2(px));
+  vec3 S = vec3(0.0);
+  highp float T = 1.0;
+  const highp float K = ${FLAME_FALL.toFixed(3)};
+  for (int k = 0; k < 64; k++) {
+    if (k >= n) break;
+    highp float ta = L * pow(float(k) / float(n), 1.5), tb = L * pow(float(k + 1) / float(n), 1.5);
+    highp vec3 p = o + d * (L * pow((float(k) + j) / float(n), 1.5));
+    highp vec2 sg = airAt(p);
+    highp float dt = tb - ta;
+    if (!(sg.x > 1e-5)) continue;
+    highp float ext = exp(-sg.x * dt), took = (1.0 - ext) / sg.x; // ∫ T over the step, per T at its start
+    float roof = uSkyBox.z > 0.0 && skyTop(p.xz) > p.y + 0.1 ? ${AIR_ROOFED.toFixed(2)} : 1.0;
+    vec3 li = uAmbAir * roof;
+    if (keyOn) li += keyL * keySeen(p);
+    S += T * sg.y * li * took;
+    // each flame once, in the step the ray passes nearest it: its light
+    // summed over all the ray within its reach, the air there taken as this
+    // step's, its shadow (a flame that casts one) read where the ray passes
+    // nearest
+    if (mask != 0) for (int i = 0; i < ${FLAMES_MAX}; i++) {
+      if (i >= uFlames) break;
+      if ((mask & (1 << i)) == 0) continue;
+      highp float tn = clamp(t0s[i], 0.0, L * 0.9999);
+      if (tn < ta || tn >= tb) continue;
+      highp float u0 = max(-t0s[i], -ws[i]), u1 = min(dist - t0s[i], ws[i]);
+      if (!(u1 > u0)) continue;
+      highp float aa = sqrt(1.0 + K * h2s[i]), sk = sqrt(K);
+      float sh = uFlameColor[i].w >= 0.0 ? flameShadow(uFlameColor[i].w, o + d * tn - uFlame[i].xyz, uFlame[i].w) : 1.0;
+      // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
+      highp float r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
+      highp float lit = max((atan(sk * u1 / aa) - atan(sk * u0 / aa)) / (sk * aa) - (u1 - u0) / (1.0 + K * r * r), 0.0);
+      S += T * exp(-sg.x * (tn - ta)) * sg.y * uFlameColor[i].rgb * (${AIR_FLAME.toFixed(2)} * sh * lit);
+    }
+    T *= ext;
+    if (T < 0.005) break;
+  }
+  // past the steps, to what is solid (or the sky): the even air, lit unshadowed
+  if (dist > L && ev > 1e-5 && T >= 0.005) {
+    highp float ext = exp(-ev * (dist - L));
+    S += T * (uAmbAir + (keyOn ? keyL : vec3(0.0))) * (1.0 - ext);
+    T *= ext;
+  }
+  outColor = vec4(S, T);
+}`;
+  // (L3) The air's light over what is solid, at the screen's size: each
+  // pixel takes the four nearest of the pass's, weighted by how near
+  // their depths are to its own (an edge does not bleed the air of what
+  // is behind it into what is in front), and is drawn blended (ONE,
+  // SRC_ALPHA: what is there × let through, plus the light added). The
+  // murk (Sight) wins: where a blind eye sees nothing, no air is seen
+  // either, so the two never add up.
+  const AIR_JOIN_FS = `#version 300 es
+precision highp float;
+${MURK}
+uniform highp sampler2D uDepth;
+uniform highp sampler2D uScatter;
+uniform ivec2 uDiv;
+uniform ivec2 uFull;
+uniform ivec2 uLow; // the pass's size
+uniform highp mat4 uInvViewProj;
+uniform highp vec2 uProjZ; // the projection's z row (its [10] and [14]): depth to the view's distance
+out vec4 outColor;
+// how far ahead of the eye (along its view) what is drawn at px is (m)
+highp float aheadAt(ivec2 px) {
+  highp float z = texelFetch(uDepth, px, 0).r;
+  return z >= 1.0 ? 1000.0 : min(uProjZ.y / (z * 2.0 - 1.0 + uProjZ.x), 1000.0);
+}
+void main() {
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  highp float d0 = aheadAt(px);
+  highp vec2 lf = (vec2(px) + 0.5) / vec2(uDiv) - 0.5;
+  ivec2 i0 = ivec2(floor(lf));
+  vec2 f = lf - vec2(i0);
+  vec4 sum = vec4(0.0), best = vec4(0.0, 0.0, 0.0, 1.0);
+  float wsum = 0.0, least = 1e9;
+  for (int k = 0; k < 4; k++) {
+    ivec2 o = ivec2(k & 1, k >> 1);
+    ivec2 q = clamp(i0 + o, ivec2(0), uLow - 1);
+    highp float dq = aheadAt(min(q * uDiv + uDiv / 2, uFull - 1));
+    float err = abs(dq - d0) / max(d0, 0.1);
+    float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+    float w = wb * exp(-err * 30.0);
+    vec4 s = texelFetch(uScatter, q, 0);
+    sum += s * w;
+    wsum += w;
+    if (err < least) { least = err; best = s; }
+  }
+  vec4 s = wsum > 1e-3 ? sum / wsum : best;
+  float m = 0.0;
+  if (uBlind.x + uBlind.y > 0.0) {
+    // (only while blind: where the pixel's point is, for the murk)
+    highp float z = texelFetch(uDepth, px, 0).r;
+    highp vec2 ndc = (vec2(px) + 0.5) / vec2(uFull) * 2.0 - 1.0;
+    highp vec4 b = uInvViewProj * vec4(ndc, min(z, 0.99999) * 2.0 - 1.0, 1.0);
+    m = max(murkAmount(b.xyz / b.w), 0.0);
+  }
+  outColor = vec4(s.rgb * (1.0 - m), s.a + (1.0 - s.a) * m);
+}`;
+  // (L3) what was drawn off screen, onto the screen
+  const AIR_COPY_FS = `#version 300 es
+precision mediump float;
+uniform sampler2D uColor;
+out vec4 outColor;
+void main() {
+  outColor = vec4(texelFetch(uColor, ivec2(gl_FragCoord.xy), 0).rgb, 1.0);
+}`;
 
   function showError(message, detail) {
     console.error(message, detail || "");
@@ -891,6 +1096,10 @@ void main() {}`;
     const heaven = program(gl, SKY_VS, HEAVEN_FS, "sky", warnOptional);
     const shadowVoxel = program(gl, VOXEL_VS, SHADOW_FS, "voxel shadow", warnOptional);
     const shadowPlace = program(gl, PLACE_VS, SHADOW_FS, "place shadow", warnOptional);
+    // (L3) light through the air: its pass, the join, the copy to the screen (none without Air)
+    const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
+    const airJoin = airProg ? program(gl, SKY_VS, AIR_JOIN_FS, "light in the air's join", warnOptional) : null;
+    const airCopy = airJoin ? program(gl, SKY_VS, AIR_COPY_FS, "light in the air's copy", warnOptional) : null;
     // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
     const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
     gl.bindVertexArray(fireVao);
@@ -1042,6 +1251,8 @@ void main() {}`;
       flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"),
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
+    // (L3) the even air's uniforms of a see-through thing's program (AIR_SEEN)
+    const airSeen = (prog) => ({ airEven: gl.getUniformLocation(prog, "uAirEven"), airEye: gl.getUniformLocation(prog, "uAirEye") });
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
       // (L1) the shadows: the programs, the two atlases, what the kept one
@@ -1055,14 +1266,22 @@ void main() {}`;
       // shadows' atlases and slots (what each was drawn for)
       flames: { pos: new Float32Array(4 * FLAMES_MAX), color: new Float32Array(4 * FLAMES_MAX), count: 0, cast: [] },
       cube: cubeOk ? { live: cubeLive, still: cubeStill, slots: Array.from({ length: FLAME_SHADOWS }, () => ({ key: null, at: 0 })), frame: 0 } : null,
+      // (L3) light through the air: the programs, and the targets (made at the screen's size when first needed)
+      air: airCopy ? {
+        pass: { prog: airProg, ...lit(airProg), depth: gl.getUniformLocation(airProg, "uDepth"), div: gl.getUniformLocation(airProg, "uDiv"), full: gl.getUniformLocation(airProg, "uFull"), invViewProj: gl.getUniformLocation(airProg, "uInvViewProj"), march: gl.getUniformLocation(airProg, "uMarch"), ambAir: gl.getUniformLocation(airProg, "uAmbAir"),
+          even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes") },
+        join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
+        copy: { prog: airCopy, color: gl.getUniformLocation(airCopy, "uColor") },
+        vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
+      } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
       voxel: { ...skinned(voxel), ...lit(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
-      ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
-      water: waterProg && { ...murk(waterProg), lit: plainLit(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
-      fire: fireProg && { ...murk(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
+      ribbon: ribbon && { ...murk(ribbon), ...airSeen(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
+      water: waterProg && { ...murk(waterProg), ...airSeen(waterProg), lit: plainLit(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
+      fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
@@ -1743,6 +1962,125 @@ void main() {}`;
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.enable(gl.CULL_FACE);
   }
+  // (L3) The air's targets at the screen's size w × h (made again when it
+  // changes): the solid things drawn off screen (multisampled as the
+  // screen is: colour and depth), their depth and colour resolved into
+  // textures, and the pass's own (1 / AIR_DIV a side; half floats where
+  // they can be drawn to). Null if they cannot be made (then no air).
+  function airTargets(r, w, h) {
+    const a = r.air, gl = r.gl;
+    if (a.failed) return null;
+    if (a.t && a.size[0] === w && a.size[1] === h) return a.t;
+    if (a.t) {
+      for (const x of a.t.free) (x.fb ? gl.deleteFramebuffer : x.rb ? gl.deleteRenderbuffer : gl.deleteTexture).call(gl, x.fb || x.rb || x.tex);
+      a.t = null;
+    }
+    const free = [];
+    const samples = Math.min(gl.getParameter(gl.SAMPLES) || 0, gl.getParameter(gl.MAX_SAMPLES) || 0);
+    const rb = (format) => {
+      const b = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, b);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h);
+      free.push({ rb: b });
+      return b;
+    };
+    const tex = (format, tw, th, filter) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, tw, th);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      free.push({ tex: t });
+      return t;
+    };
+    const fbOf = (color, depth, colorTex, depthTex) => {
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      if (color) gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+      if (depth) gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      if (colorTex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+      if (depthTex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+      if (!color && !colorTex) { gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE); }
+      free.push({ fb });
+      return { fb, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
+    };
+    const div = w * h <= AIR_BIG ? AIR_DIV[0] : AIR_DIV[1];
+    const lw = Math.max(1, Math.ceil(w / div)), lh = Math.max(1, Math.ceil(h / div));
+    const depth = tex(gl.DEPTH_COMPONENT24, w, h, gl.NEAREST), color = tex(gl.RGBA8, w, h, gl.NEAREST);
+    const scatter = tex(a.half ? gl.RGBA16F : gl.RGBA8, lw, lh, gl.NEAREST);
+    const t = {
+      scene: fbOf(rb(gl.RGBA8), rb(gl.DEPTH_COMPONENT24)), depthFb: fbOf(null, null, null, depth), colorFb: fbOf(null, null, color),
+      passFb: fbOf(null, null, scatter), depth, color, scatter, low: [lw, lh], div, free,
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    if (!(t.scene.ok && t.depthFb.ok && t.colorFb.ok && t.passFb.ok)) {
+      warnOptional("The light in the air's targets could not be made.");
+      for (const x of free) (x.fb ? gl.deleteFramebuffer : x.rb ? gl.deleteRenderbuffer : gl.deleteTexture).call(gl, x.fb || x.rb || x.tex);
+      a.failed = true;
+      return null;
+    }
+    a.t = t;
+    a.size = [w, h];
+    return t;
+  }
+
+  // (L3) The air's pass over what is solid (drawn into t.scene): its depth
+  // resolved, the in-scattering stepped at 1 / AIR_DIV, then joined over
+  // the scene blended; t.scene is bound again after.
+  function airPass(r, frame, t, invViewProj, ambAir, blind, setLight) {
+    const gl = r.gl, a = r.air, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.scene.fb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.depthFb.fb);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.passFb.fb);
+    gl.viewport(0, 0, t.low[0], t.low[1]);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(a.vao);
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D, t.depth);
+    gl.activeTexture(gl.TEXTURE0);
+    // the pass: the light (as the place is lit) and the air
+    const p = a.pass, u = window.Air.uniforms(frame.air);
+    gl.useProgram(p.prog);
+    setLight(p);
+    gl.uniform1i(p.depth, 6);
+    gl.uniform2i(p.div, t.div, t.div);
+    gl.uniform2i(p.full, w, h);
+    gl.uniformMatrix4fv(p.invViewProj, false, invViewProj);
+    gl.uniform4f(p.march, AIR_STEPS, AIR_MARCH, AIR_SKY, AIR_G);
+    gl.uniform3f(p.ambAir, ambAir[0], ambAir[1], ambAir[2]);
+    gl.uniform1f(p.even, u.even);
+    gl.uniform4fv(p.box, u.boxes);
+    gl.uniform1i(p.boxes, u.boxCount);
+    gl.uniform4fv(p.plume, u.plumes);
+    gl.uniform1i(p.plumes, u.plumeCount);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // the join, over the scene
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.scene.fb);
+    gl.viewport(0, 0, w, h);
+    const j = a.join;
+    gl.useProgram(j.prog);
+    setMurk(gl, j, blind);
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, t.scatter);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(j.depth, 6);
+    gl.uniform1i(j.scatter, 7);
+    gl.uniform2i(j.div, t.div, t.div);
+    gl.uniform2i(j.full, w, h);
+    gl.uniform2i(j.low, t.low[0], t.low[1]);
+    gl.uniformMatrix4fv(j.invViewProj, false, invViewProj);
+    gl.uniform2f(j.projZ, frame.proj[10], frame.proj[14]);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -1757,6 +2095,12 @@ void main() {}`;
     const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]]);
     flameShadowPass(r, frame);
     fit(r);
+    // (L3) the air: when there is anything in it, what is solid is drawn
+    // off screen, the air's pass laid over it, then the see-through
+    // things, then all of it onto the screen; with nothing in it, as before
+    const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
+    const airT = airOn ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
+    if (airT) gl.bindFramebuffer(gl.FRAMEBUFFER, airT.scene.fb);
     // the sky: murked by the lesser eye (all of it only when both are blind)
     const clear = blind ? window.Sight.murkColor(horizon, Math.min(blind.left, blind.right), blind.keep) : horizon;
     gl.clearColor(clear[0], clear[1], clear[2], 1);
@@ -1949,12 +2293,22 @@ void main() {}`;
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
+    // (L3) the air's light over what is solid, and its even part on the see-through things
+    const ambAir = [0, 1, 2].map((k) => (light.ground[k] * 0.4 + light.sky[k] * 0.6) * AIR_BRIGHT);
+    const airEven = airT ? window.Air.even(frame.air) : 0;
+    const airColor = [0, 1, 2].map((k) => ambAir[k] + light.color[k] * AIR_KEY_SEEN * AIR_BRIGHT);
+    const setAirSeen = (p) => {
+      gl.uniform4f(p.airEven, airColor[0], airColor[1], airColor[2], airEven);
+      gl.uniform3f(p.airEye, eye[12], eye[13], eye[14]);
+    };
+    if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
     const wt = frame.water;
     if (r.water && wt && wt.count > 0) {
       // (hazards, slice 2) the water's surfaces, after what is solid
       const p = r.water;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
+      setAirSeen(p);
       gl.uniform3fv(p.lit, plain);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.time, wt.time || 0);
@@ -1989,6 +2343,7 @@ void main() {}`;
       const p = r.ribbon;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
+      setAirSeen(p);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       const w = r.canvas.width, h = r.canvas.height;
       gl.uniform2f(p.viewport, w, h);
@@ -2011,6 +2366,7 @@ void main() {}`;
       const p = r.fire;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
+      setAirSeen(p);
       gl.uniform3fv(p.lit, plain);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.pxPerM, (frame.proj[5] * r.canvas.height) / 2);
@@ -2030,6 +2386,25 @@ void main() {}`;
       }
       gl.depthMask(true);
       gl.disable(gl.BLEND);
+    }
+    if (airT) {
+      // (L3) all of it onto the screen: resolved, then copied
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, airT.scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, airT.colorFb.fb);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.useProgram(r.air.copy.prog);
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, airT.color);
+      gl.uniform1i(r.air.copy.color, 7);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.bindVertexArray(r.air.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
     }
     const haze = (wt && wt.under) || (fr && fr.tint);
     if (r.tint && haze) {
