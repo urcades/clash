@@ -1380,6 +1380,13 @@
   // and the pack body `body` wears (its pack place, spot 3)
   let packs = new Map();
   const PACK_SPOT = 3, PACK_ITEM = "pack";
+  // (inventory, slice 5) what the clone's draw (Q's rule, the server's
+  // rack::draw) would bring out: its stowed item, else what hangs on its
+  // right hip, else on its back strap
+  const cloneDrawable = () => stowed.get(CLONE) || (hung.get(CLONE) || []).find((r) => r.spot === 0) || (hung.get(CLONE) || []).find((r) => r.spot === 1) || undefined;
+  // (inventory, slice 5) the clone's held items it has tried to hang on its
+  // right hip before taking another (each tried once: the server judges)
+  const cloneHipTried = new Set();
   const wornPack = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === PACK_SPOT); return h ? h.item : null; };
   const wornQuiver = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === QUIVER_SPOT); return h ? h.item : null; };
   const quiverOf = (body, bow) => { const w = wornQuiver(body); return w !== null ? w : bow !== null && bow !== undefined ? (withs.has(bow) ? withs.get(bow) : null) : null; };
@@ -5127,7 +5134,7 @@
   const youSeenSpeed = () => Math.max(Move.C.sv_maxspeed * Move.C.WALK, Math.hypot(senses.vel[0], senses.vel[1]));
   function gearCtx(view, guard, now) {
     const hd = (n) => { const e = holds && holds.get(`${CLONE}:${n}`); return e ? { ...e, row: arms && arms.weapons[e.weapon] || null } : null; };
-    const R = hd(1), L = hd(0), st = stowed.get(CLONE), yours = holds && holds.get(`${PLAYER}:1`);
+    const R = hd(1), L = hd(0), st = cloneDrawable(), yours = holds && holds.get(`${PLAYER}:1`); // (inventory, slice 5: or what hangs)
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
     // (the first row only: the second row is not the clone's to choose from)
     // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
@@ -5232,7 +5239,7 @@
       const o = holds.get(`${CLONE}:${1 - n}`);
       return { item: h.item, weapon: h.weapon, row: arms.weapons[h.weapon], shape: Throw.shapeOf(arms, h.weapon), hands: o && o.item === h.item ? 2 : 1, ...(arms.bows && arms.bows[h.weapon] ? { bow: true } : {}) };
     };
-    const st = stowed.get(CLONE), w = throwWinds.get(CLONE), k = throwKnobs();
+    const st = cloneDrawable(), w = throwWinds.get(CLONE), k = throwKnobs(); // (inventory, slice 5: or what hangs)
     const struck = cloneHitAt > throwerSeenAt;
     throwerSeenAt = now;
     const mine = { right: hd(1), left: hd(0) };
@@ -7653,12 +7660,21 @@
     cloneShedWant = null;
     if (hazard && fighting && !chooser.open && Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) === 0 && cloneState.pos) {
       const hz = hazardFrame(seen, geared.decision, now, frameMs / 1000);
-      if (hz && Number.isInteger(hz.shed)) cloneShedWant = hz.shed; // (slice 5: its armour off, cloneStrapFrame)
+      // (inventory, slice 5: sinking, its pack goes before its plate: taken
+      // off into a free hand, then put down)
+      const sinking = !!hz && (!!hz.drop || Number.isInteger(hz.shed));
+      const packHand = [1, 0].find((n) => { const x = holds && holds.get(`${CLONE}:${n}`); return !!x && x.weapon === PACK_ITEM; });
+      const packOn = wornPack(CLONE) !== null || packHand !== undefined;
+      if (hz && Number.isInteger(hz.shed) && !packOn) cloneShedWant = hz.shed; // (slice 5: its armour off, cloneStrapFrame)
       if (hz) {
         geared.decision = hz.decision;
         if (hz.say) geared.say = geared.say ? `${geared.say} · ${hz.say}` : hz.say;
+        if (sinking && packOn) geared.say = `${geared.say ? `${geared.say} · ` : ""}sheds its pack`;
+        const freeHand = [1, 0].find((n) => !(holds && holds.get(`${CLONE}:${n}`)));
         if (net && onServerPlace() && now - hazardLineAt >= KIT_LINE_MS && !fc.swing) {
           if (hz.use !== null && net.send(`use ${CLONE} ${hz.use}`)) hazardLineAt = now;
+          else if (sinking && packHand !== undefined && net.send(`put ${CLONE} ${packHand} feet`)) hazardLineAt = now;
+          else if (sinking && wornPack(CLONE) !== null && freeHand !== undefined && net.send(`unhang ${CLONE} 3 ${freeHand}`)) hazardLineAt = now;
           else if (hz.drop && net.send(Rack.putLine(hz.drop, false, CLONE))) hazardLineAt = now;
         }
       }
@@ -7746,7 +7762,20 @@
     cloneDashOrder = { dash: !!cloneDashAsk.boost && !cloneDashAsk.down, boostScale: dashScale, down: !!cloneDashAsk.down, toward: fighting && !cloneDashAsked && !!decision.dashIn };
     if (cloneTake && now - cloneTake.at > Mortal.SWAP_MS) cloneTake = null; // (its answer lost or never coming)
     Rack.swapStale(swaps, now, SWAP_FORGET_MS);
-    const takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand, decision.takeFrom); // (into the empty hand it names: 3D-1; at the rack: 3E)
+    let takeAsk = Bout.takeLine(fc, decision.take, cloneTake, running(), decision.takeHand, decision.takeFrom); // (into the empty hand it names: 3D-1; at the rack: 3E)
+    // (inventory, slice 5: a one-handed weapon in the hand the take would
+    // empty goes onto its free right hip first, kept as a second weapon,
+    // as the player's Q would; tried once an item, the server judges what
+    // fits)
+    if (takeAsk && net && !fc.swing && now - hazardLineAt >= KIT_LINE_MS && !(hung.get(CLONE) || []).some((r) => r.spot === 0)) {
+      const h = Number.isInteger(decision.takeHand) ? decision.takeHand : decision.takeHand === "left" ? 0 : 1;
+      const held = holds && holds.get(`${CLONE}:${h}`), other = holds && holds.get(`${CLONE}:${1 - h}`);
+      const row = held && arms && arms.weapons[held.weapon];
+      if (held && row && !row.plate && !(other && other.item === held.item) && !cloneHipTried.has(held.item)) {
+        cloneHipTried.add(held.item);
+        if (net.send(`hang ${CLONE} ${h} 0`)) { hazardLineAt = now; takeAsk = null; }
+      }
+    }
     if (takeAsk && downOf(CLONE).state < Down.LIMP && net && net.send(takeAsk)) {
       cloneTake = { id: decision.take, at: now };
       Rack.swapSent(swaps, CLONE, decision.takeItem ?? decision.take, now);
