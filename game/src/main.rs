@@ -25,6 +25,12 @@ fn main() {
             eprintln!("lab design skipped: {why}");
         }
     }
+    // (weapon damage, slice 6: broken-off ends taken up as weapons)
+    if let Ok(dir) = duel::broken::dir() {
+        for why in duel::lab::load_saved(&dir) {
+            eprintln!("broken end skipped: {why}");
+        }
+    }
     let (route, sockets) = arenas_app(arenas);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

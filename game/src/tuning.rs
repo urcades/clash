@@ -548,6 +548,24 @@ pub const KNOBS: &[Knob] = &[
     // (slice 2b) what a meeting with stone puts on a weapon, per mille of
     // what it brought: stone gives nothing back, a weapon does
     knob("wear.stone_pm", 1500, 0, 100000),
+    // weapon damage, slice 4: a thin blade snaps across at one blunt blow
+    // (a mace on a rapier). A struck row of a blade whose metal voxels are
+    // all at most snap_fill_mm thick snaps when the blow is at least
+    // snap × the sum of their thicknesses squared (mm², its bending
+    // strength; thousandths of momentum), less a mark step for its worst
+    // mark: an épée at 150, a rapier at 600, a broadsword at 2700 units.
+    knob("wear.snap", 150000, 0, 100000000),
+    knob("wear.snap_fill_mm", 6, 0, 20),
+    // weapon damage, slice 4: bone met by an edge or a point marks it at
+    // this share of the blow's momentum where it met, bone leading blunt
+    knob("wear.bone_pm", 800, 0, 10000),
+    // weapon damage, slice 7: the whetstone and the anvil. A honed edge
+    // cuts at honed_pm of its material's keenness; honing takes hone_ms of
+    // U held, the anvil mend_ms of E within anvil_reach_mm of it
+    knob("wear.honed_pm", 1250, 1000, 3000),
+    knob("wear.hone_ms", 3000, 0, 60000),
+    knob("wear.mend_ms", 4000, 0, 60000),
+    knob("wear.anvil_reach_mm", 1600, 0, 10000),
     // items as matter, slice 3a-2: armour in a blow. An edge cleaves a worn
     // voxel at its shear yield × edge_pm (else it is turned, and goes on as
     // a blunt bar of bar_area); a blunt blow dents it at its impact yield ×
@@ -1056,7 +1074,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 457); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 464); // (armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1345,7 +1363,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 457);
+        assert_eq!(effective(&db).unwrap().len(), 464);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1364,7 +1382,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 457);
+        assert_eq!(all.len(), 464);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1429,7 +1447,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 457);
+        assert_eq!(all.len(), 464);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

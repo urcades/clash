@@ -287,6 +287,10 @@ pub struct Outcome {
     /// zone, place along the weapon mm, what led: edge or point, the
     /// momentum then, thousandths).
     pub turned: Vec<(usize, usize, i32, Contact, i64)>,
+    /// Weapon damage, slice 4: the hardest an edge or a point met bone:
+    /// (place along the weapon mm, what led, the momentum then,
+    /// thousandths); none when it met no bone.
+    pub bone: Option<(i32, Contact, i64)>,
     /// The bow, slice 2: where an arrow first met a body's armour, the
     /// share of it that went in (per mille, the cosine off square), once
     /// per group; empty for every other blow.
@@ -661,6 +665,7 @@ pub(crate) fn resolve_halted(
         shut: Vec::new(),
         armour: Vec::new(),
         turned: Vec::new(),
+        bone: None,
         angles: Vec::new(),
         blunt_in: Vec::new(),
     };
@@ -1208,6 +1213,11 @@ pub(crate) fn resolve_halted(
             l.keep += kept;
             l.n += 1;
             continue;
+        }
+        // (weapon damage, slice 4: bone met by an edge or a point marks
+        // it, by the hardest meeting)
+        if !stopped && p.row.tissue == Tissue::Bone && contact != Contact::Blunt && outcome.bone.is_none_or(|b| m > b.2) {
+            outcome.bone = Some((along_mm, contact, m));
         }
         let cut = 'voxel: {
             if !stopped {
@@ -3120,6 +3130,22 @@ fn apply_as(
             }
         }
         wear_sides.extend(armour_sides);
+        // (weapon damage, slice 4: bone marks the edge or point that met it,
+        // at `wear.bone_pm` of the momentum then, bone leading blunt)
+        if let (Some(item), Some((along, lead, m))) = (striking.item, outcome.bone)
+            && let Some(own) = r.weapons.get(&req.weapon)?
+        {
+            let bone_pm = crate::tuning::value_in(&r, "wear.bone_pm")?;
+            wear_sides.push(crate::damage::Side {
+                item,
+                holder: req.attacker,
+                dir: [0; 3],
+                at: crate::damage::At::Along(crate::damage::own_along(&weapon, &own, f64::from(along))),
+                want: if lead == Contact::Piercing { crate::damage::Want::Point } else { crate::damage::Want::Edge },
+                force: m * bone_pm / 1000,
+                lead: crate::wear::Lead::Blunt,
+            });
+        }
         // (the bow: where the arrow stays, before the cut walks the bodies,
         // so a lodged one goes with its part)
         // (throwing: a thrown thing that falls is put on the floor once the
@@ -20943,6 +20969,7 @@ mod apply_tests {
             shut: vec![],
             armour: vec![],
             turned: vec![],
+            bone: None,
             angles: vec![],
             blunt_in: vec![],
         };
