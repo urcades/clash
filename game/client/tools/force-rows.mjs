@@ -25,7 +25,7 @@ export const HAFTED_REFERENCE = "mace";
 export const KEEPS_ITS_ROWS = ["morning-star"];
 export const THRUST_REFERENCE = "spear";
 export const THRUST_REFERENCE_GRIP = 2;
-export const THRUST_BODY_SHARE_G = 156n;
+export const THRUST_BODY_SHARE_G = 146n;
 export const SHORT_MM = 400;
 
 const isqrt = (n) => {

@@ -1468,7 +1468,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// was drawn as a bar).
 /// 81: firearms, slice 3: the `revolver` and `rifle` and their rounds
 /// (`heavy-round`, `rifle-round`), four more rack places (60..64).
-pub const FORMAT_VERSION: u64 = 81;
+/// 82: the weapon lab, slice 5: the twenty melee weapons read from their
+/// weapon files (their parts, zones, grips and lengths, and their models).
+pub const FORMAT_VERSION: u64 = 82;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

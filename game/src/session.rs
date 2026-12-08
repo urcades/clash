@@ -1145,7 +1145,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "stone" | "suit" | "don"
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
@@ -1232,6 +1232,24 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Obsidian(body, hand)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::items::give(&db, body, hand, "obsidian", now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the weapon lab, slice 1: the ` menu's lab weapons)
+            Ok(ClientMsg::Lab(weapon, body, hand)) => {
+                if !crate::lab::is_lab(&weapon) {
+                    Err(format!("there is no lab weapon {weapon:?}"))
+                } else if swap_rate.allow(Instant::now()) {
+                    // (slice 2: a design saved from the lab is put in this
+                    // arena as it is now, and the page told its rows)
+                    crate::lab::seed_one(&db, &weapon)
+                        .and_then(|()| crate::items::give(&db, body, hand, &weapon, now_ms()))
+                        .inspect(|()| {
+                            if let Ok(j) = db.read(|r| arms::arms_json(r)) {
+                                out.text(&wire::arms(&j.to_string()));
+                            }
+                        })
                 } else {
                     Err("slow down".into())
                 }

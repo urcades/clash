@@ -367,6 +367,8 @@ fn open_arena(path: &Path) -> Result<Db<Arena>, String> {
     };
     bodies::ensure_spawned(&db)
         .and_then(|()| arms::seed(&db))
+        // (the weapon lab, slice 1: and the shipped lab weapons)
+        .and_then(|()| crate::lab::seed(&db))
         .map_err(|e| format!("setting up {shown}: {e}"))?;
     Ok(db)
 }

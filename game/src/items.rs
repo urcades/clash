@@ -96,13 +96,32 @@ pub struct Models {
 /// panics with the line).
 pub fn models() -> &'static Models {
     static MODELS_READ: OnceLock<Models> = OnceLock::new();
-    MODELS_READ.get_or_init(|| parse(MODELS).unwrap_or_else(|e| panic!("{MODEL_FILE}: {e}")))
+    MODELS_READ.get_or_init(|| {
+        let mut m = parse(MODELS).unwrap_or_else(|e| panic!("{MODEL_FILE}: {e}"));
+        // (the weapon lab, slice 1: and the shipped lab weapons', after the
+        // seed's, on the same grain)
+        assert_eq!(m.voxel_mm, crate::lab::VOXEL_MM, "{MODEL_FILE}: the lab's grain differs");
+        m.models.extend(crate::lab::shipped().iter().map(|b| b.model.clone()));
+        // (slice 5: the game's own melee weapons are their weapon files')
+        for model in &mut m.models {
+            if let Some(b) = crate::lab::ported(&model.weapon) {
+                *model = b.model.clone();
+            }
+        }
+        m
+    })
 }
 
 /// The seed model of weapon `weapon`, if it has one (the bare fist and the
 /// one-handed spear's shape row have none; the gloves' has no voxels).
 pub fn model(weapon: &str) -> Option<&'static Model> {
-    models().models.iter().find(|m| m.weapon == weapon)
+    models()
+        .models
+        .iter()
+        .find(|m| m.weapon == weapon)
+        // (the weapon lab, slice 2: and the designs saved from the lab)
+        .or_else(|| crate::lab::bench::model_under_test(weapon))
+        .or_else(|| crate::lab::saved_model(weapon))
 }
 
 /// Parse a models file (see `export-models.mjs` for the format).

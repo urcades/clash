@@ -19,6 +19,12 @@ fn main() {
         println!("deleted arena {id}: unused for a day");
     }
     arenas.keep();
+    // (the weapon lab, slice 2: the designs saved from the lab page)
+    if let Ok(dir) = duel::lab::designs_dir() {
+        for why in duel::lab::load_saved(&dir) {
+            eprintln!("lab design skipped: {why}");
+        }
+    }
     let (route, sockets) = arenas_app(arenas);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

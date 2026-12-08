@@ -53,7 +53,7 @@
 // LEVER_M, CHARGE_ARC and CHARGE_TRAVEL are this report's assumptions, not
 // game constants.
 import { rig } from "./record-strike-lines.mjs";
-import { ARMS } from "./record-clash-lines.mjs";
+import { ARMS, PORTED } from "./record-clash-lines.mjs";
 import { TARGET, segmentGap, TWO_BODY } from "./swing-metrics.mjs";
 import { load } from "../test/load.mjs";
 import { derivedArms } from "./force-rows.mjs";
@@ -75,17 +75,22 @@ const z = (from_mm, to_mm, contact, half_thickness_mm, contact_area, flags = {})
 const part = (name, from_mm, to_mm, width_mm, thickness_mm, material) => ({ name, from_mm, to_mm, width_mm, thickness_mm, material });
 const row = (grip_mm, length_mm, hands, speed_pm, zones, parts) => ({ grip_mm, contact: zones[0].contact, half_thickness_mm: zones[0].half_thickness_mm, contact_area: zones[0].contact_area, blade_mm: length_mm, length_mm, hands, speed_pm, zones, parts });
 const attack = (base_momentum, windup_ms, active_ms, recover_ms) => ({ base_momentum, windup_ms, active_ms, recover_ms });
+// (the weapon lab, slice 5) a row read from its weapon file
+const ported = (id) => {
+  const w = PORTED[id];
+  return row(w.grip_mm, w.length_mm, w.hands, w.speed_pm, w.zones, w.parts);
+};
 const SECOND = {
   weapons: {
-    scimitar: row(115, 800, 1, 1000, [z(0, 800, "edged", 1, 45)], [part("pommel", -140, -115, 24, 24, "steel"), part("grip", -115, -8, 28, 22, "wood"), part("guard", -8, 0, 110, 8, "steel"), part("blade", 0, 800, 34, 3, "steel")]),
-    falchion: row(115, 720, 1, 1000, [z(0, 720, "edged", 1, 50)], [part("pommel", -140, -115, 26, 26, "steel"), part("grip", -115, -8, 28, 22, "wood"), part("guard", -8, 0, 130, 8, "steel"), part("blade", 0, 450, 34, 3, "steel"), part("belly", 450, 720, 46, 3, "steel")]),
-    machete: row(120, 460, 1, 1000, [z(0, 460, "edged", 1, 50)], [part("grip", -130, 0, 30, 22, "wood"), part("blade", 0, 460, 45, 3, "steel")]),
-    katana: row(120, 700, 1, 1000, [z(0, 700, "edged", 1, 40, { pointed: true })], [part("grip", -270, -8, 32, 25, "wood"), part("guard", -8, 0, 75, 8, "steel"), part("blade", 0, 700, 33, 4, "steel")]),
-    rapier: row(110, 1050, 1, 1000, [z(0, 1050, "edged", 1, 20, { pointed: true, pierce_pm: 450 })], [part("pommel", -140, -110, 30, 30, "steel"), part("grip", -110, -12, 26, 22, "wood"), part("guard", -12, 0, 110, 10, "steel"), part("blade", 0, 1050, 18, 4, "steel")]),
-    zweihander: row(300, 1300, 2, 1000, [z(0, 1300, "edged", 2, 45, { pointed: true })], [part("pommel", -440, -400, 38, 38, "steel"), part("grip", -400, -15, 34, 30, "wood"), part("guard", -15, 0, 300, 12, "steel"), part("blade", 0, 1300, 42, 4, "steel")]),
-    "executioners-sword": row(250, 900, 2, 1000, [z(0, 900, "edged", 2, 60)], [part("pommel", -340, -300, 34, 34, "steel"), part("grip", -300, -12, 32, 28, "wood"), part("guard", -12, 0, 220, 12, "steel"), part("blade", 0, 900, 60, 3, "steel")]),
-    sledgehammer: row(150, 880, 2, 250, [z(0, 820, "blunt", 15, 1900), z(820, 880, "blunt", 65, 1700)], [part("haft", -150, 820, 30, 28, "wood"), part("head", 820, 880, 130, 50, "iron")]),
-    axe: row(120, 600, 1, 250, [z(0, 520, "blunt", 12, 1900), z(520, 600, "edged", 3, 60)], [part("haft", -120, 520, 30, 25, "wood"), part("head", 520, 600, 100, 9, "steel")]),
+    scimitar: ported("scimitar"),
+    falchion: ported("falchion"),
+    machete: ported("machete"),
+    katana: ported("katana"),
+    rapier: ported("rapier"),
+    zweihander: ported("zweihander"),
+    "executioners-sword": ported("executioners-sword"),
+    sledgehammer: ported("sledgehammer"),
+    axe: ported("axe"),
   },
   attacks: {
     "scimitar/light": attack(88, 160, 150, 230), "scimitar/heavy": attack(480, 380, 190, 440),

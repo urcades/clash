@@ -1010,7 +1010,11 @@
   function pickSuit(i) {
     if (!(net && net.send(`suit 1 ${i}`))) { Panel.error(panel, "not connected: no suit was chosen"); return; }
     closeChooser(performance.now());
+    // (the weapon lab, slice 2: a page opened by the lab's "try it",
+    // /?lab=<design>, puts the design in the player's right hand once)
+    if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
   }
+  let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
   Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
   // (the readout and bodies, slice 5) the TAB paper doll: its screen
   // (Doll.create), the player's strap (taking armour off or putting it on:
@@ -3326,6 +3330,8 @@
       if (!Net.usableArms(msg, id)) return logOnce("arms", new Error(`an arms message without ${id || "its weapons"} was ignored`));
       arms = { weapons: msg.weapons, attacks: msg.attacks, materials: msg.materials, bows: msg.bows || {}, throws: msg.throws || {}, guns: msg.guns || {} }; // (firearms, slice 1: guns, kept) // (materials: the hint's weight, 3D-2) (bows: the bow, ranged slice 1)
       modelsDirty = true;
+      // (the weapon lab, slice 1: the ` menu's lab weapons)
+      Panel.setLab(panel, Object.entries(msg.weapons).filter(([, w]) => w && w.lab).map(([id]) => id).sort());
       // (items as matter, slice 1: each item's voxels, sent on every connect)
       if (net) net.send("items");
     },

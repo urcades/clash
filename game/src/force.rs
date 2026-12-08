@@ -61,10 +61,10 @@ pub const THRUST_REFERENCE_GRIP: u8 = 2;
 /// exactly: 90 units and 680 ms from click to impact (its wind-up and
 /// active stage: the full reach ends it) over its keyed stroke,
 /// [`SPEAR_HEAVY_STROKE_MM`]. From `P × T = 2 d m`: `m = 90 / U × 0.68 /
-/// (2 × 0.482)` = 1684 g, less the spear's 1528 g. (The lever this
+/// (2 × 0.482)` = 1674 g, less the spear's 1528 g. (The lever this
 /// implies, about 23 m, says the authored spear is far gentler than an arm
 /// could push; it cancels in every ratio, so it is not in code.)
-pub const THRUST_BODY_SHARE_G: i64 = 156;
+pub const THRUST_BODY_SHARE_G: i64 = 146;
 /// The two-handed spear's keyed heavy stroke: the hand's travel along the
 /// weapon from the cocked point to the full reach, mm (measured by
 /// game/client/tools/swing-physics.mjs: 0.4815 m). Used only to calibrate
@@ -698,7 +698,7 @@ mod tests {
         // the broadsword's heavy by the model at full strength, back in
         // units, is its 500
         let u = units_per_kns();
-        assert_eq!(u, 37_699);
+        assert_eq!(u, 37_922);
         let m = mat("broadsword");
         assert_eq!((m.mass_g, m.head_mm), (1169, 570));
         let omega = (2.0 * 40.0 * 2.248 / (m.turn as f64 / 1e9)).sqrt();
@@ -707,7 +707,7 @@ mod tests {
         // the live weapon judges with it (live.rs) and the browser holds
         // the same figure (live.js)
         let js = include_str!("../client/live.js");
-        assert!(js.contains("const UNITS_PER_NS = 37.699;"), "live.js's UNITS_PER_NS");
+        assert!(js.contains("const UNITS_PER_NS = 37.922;"), "live.js's UNITS_PER_NS");
     }
 
     #[test]
@@ -747,26 +747,26 @@ mod tests {
             ("morning-star", "light-2h", [213, 250, 158, 633]),
             ("morning-star", "heavy", [780, 580, 230, 660]),
             ("morning-star", "heavy-2h", [1040, 483, 192, 1100]),
-            ("scimitar", "light", [78, 144, 128, 209]),
-            ("scimitar", "heavy", [444, 337, 161, 385]),
-            ("falchion", "light", [82, 140, 125, 203]),
-            ("falchion", "heavy", [468, 328, 156, 375]),
-            ("machete", "light", [65, 84, 74, 121]),
-            ("machete", "heavy", [370, 195, 93, 223]),
-            ("katana", "light", [83, 140, 124, 202]),
-            ("katana", "light-2h", [110, 116, 103, 336]),
-            ("katana", "heavy", [470, 326, 155, 372]),
-            ("katana", "heavy-2h", [627, 271, 130, 620]),
-            ("rapier", "light", [76, 173, 154, 250]),
-            ("rapier", "heavy", [432, 405, 193, 462]),
-            ("zweihander", "light", [169, 361, 320, 1041]),
-            ("zweihander", "heavy", [962, 841, 401, 1923]),
-            ("executioners-sword", "light", [144, 227, 201, 655]),
-            ("executioners-sword", "heavy", [822, 530, 253, 1211]),
-            ("sledgehammer", "light", [299, 475, 328, 1240]),
-            ("sledgehammer", "heavy", [1672, 947, 400, 2187]),
-            ("axe", "light", [102, 177, 122, 231]),
-            ("axe", "heavy", [573, 354, 150, 408]),
+            ("scimitar", "light", [78, 145, 129, 210]),
+            ("scimitar", "heavy", [442, 339, 161, 387]),
+            ("falchion", "light", [81, 140, 125, 202]),
+            ("falchion", "heavy", [462, 327, 156, 374]),
+            ("machete", "light", [65, 85, 76, 123]),
+            ("machete", "heavy", [367, 199, 95, 227]),
+            ("katana", "light", [81, 136, 121, 197]),
+            ("katana", "light-2h", [107, 114, 101, 328]),
+            ("katana", "heavy", [459, 318, 151, 363]),
+            ("katana", "heavy-2h", [612, 265, 126, 606]),
+            ("rapier", "light", [57, 132, 117, 191]),
+            ("rapier", "heavy", [326, 308, 147, 352]),
+            ("zweihander", "light", [160, 343, 304, 990]),
+            ("zweihander", "heavy", [915, 800, 382, 1828]),
+            ("executioners-sword", "light", [145, 231, 205, 666]),
+            ("executioners-sword", "heavy", [824, 539, 257, 1231]),
+            ("sledgehammer", "light", [301, 473, 327, 1237]),
+            ("sledgehammer", "heavy", [1684, 945, 399, 2182]),
+            ("axe", "light", [98, 170, 117, 222]),
+            ("axe", "heavy", [550, 339, 144, 392]),
         ];
         for (w, a, [b, wu, ac, re]) in table {
             let got = eff(&db, w, a);
@@ -858,21 +858,21 @@ mod tests {
     fn the_wind_follows_the_matter() {
         let db = arena();
         let table: &[(&str, &str, i64)] = &[
-            ("machete", "light", 464),
-            ("machete", "heavy", 464),
-            ("katana", "light", 776),
-            ("katana", "heavy", 776),
-            ("katana", "light-2h", 776),
-            ("katana", "heavy-2h", 776),
-            ("scimitar", "light", 803),
-            ("falchion", "light", 780),
-            ("rapier", "light", 963),
-            ("zweihander", "light", 2404),
-            ("zweihander", "heavy", 2404),
-            ("executioners-sword", "heavy", 1513),
-            ("sledgehammer", "light", 2187),
-            ("sledgehammer", "heavy", 2187),
-            ("axe", "light", 680),
+            ("machete", "light", 474),
+            ("machete", "heavy", 474),
+            ("katana", "light", 757),
+            ("katana", "heavy", 757),
+            ("katana", "light-2h", 757),
+            ("katana", "heavy-2h", 757),
+            ("scimitar", "light", 807),
+            ("falchion", "light", 778),
+            ("rapier", "light", 733),
+            ("zweihander", "light", 2285),
+            ("zweihander", "heavy", 2285),
+            ("executioners-sword", "heavy", 1539),
+            ("sledgehammer", "light", 2182),
+            ("sledgehammer", "heavy", 2182),
+            ("axe", "light", 653),
             ("spear", "light-1h", 707),
             ("spear", "heavy-1h", 707),
         ];

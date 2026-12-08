@@ -391,8 +391,8 @@ mod tests {
     fn the_figures_come_from_the_parts() {
         let sword = figs("broadsword");
         assert!((sword.mass - 1.169).abs() < 0.002, "{sword:?}");
-        assert!((sword.balance - 0.405).abs() < 0.002, "{sword:?}");
-        assert!((sword.turn - 0.318).abs() < 0.002, "{sword:?}");
+        assert!((sword.balance - 0.403).abs() < 0.002, "{sword:?}");
+        assert!((sword.turn - 0.314).abs() < 0.002, "{sword:?}");
         let katana = figs("katana");
         let hammer = figs("sledgehammer");
         let spear = figs("spear");
