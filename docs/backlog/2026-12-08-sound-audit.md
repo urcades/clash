@@ -1,0 +1,322 @@
+# Sound audit: every event against the sound it plays
+
+Read-only audit of `main` (generation 34). Method: every sound in the game goes through
+`Sound.play` in `game/client/main.js` (no other client file calls `Sound.` or `SoundEvents.`
+except `sound.js` itself). The complete list of call sites is:
+
+- `noiseAt(...)` (main.js:6805, which also feeds the clone's ears and the blind outlines):
+  lines 2064, 2072 (a round meets the place), 2399, 2410 (player gun), 3387 (torch lit),
+  3591 (clash), 3622 (live/flail blow), 3680 (melee blow), 3911 (body falls), 5593 (clone
+  gun), 6786, 6790 (rack take/put), 6817 (gasp), 6829 (footfalls), 7810 (Q stow/draw),
+  8481, 8740 (swing begun), 8796 (loose pieces land).
+- Straight `Sound.play`: 4491 (weapon meets wall/floor, as a scrape), 6863 (swing let go),
+  6975 (hearBlow), 7009 (speak: every voice), 7050 (hearClash), 7126/7149 (drips), 7158
+  (lodged blade withdrawn), 7185 (rustle), 7198 (tip scrape), 7219 (heartbeat).
+
+Anything not reached from those lines is SILENT. Line numbers are main.js unless said.
+
+## Totals
+
+| Mark | Rows |
+|---|---|
+| SOUNDED | 37 |
+| PARTIAL | 34 |
+| SILENT | 102 |
+| Total | 173 |
+
+## The 15 most noticeable silent gaps in play (ranked)
+
+1. **Arrows, bullets and thrown things striking a body.** `bowShot` (2086) sends `shot`, and its
+   reply handler `shot(msg)` (3634) plays nothing: no impact, no flesh, and **no cry from the
+   struck body** (cries come only from `hearBlow`). Every ranged hit is silent.
+2. **The bow: nock, draw creak, loose (string twang), and the crossbow's span and loose.**
+   `nock 1` at 1941, `Bow.loosed` at 1964 (player) and 5564 (clone): no sound.
+3. **Arrows and thrown things hitting the place** (walls, floor, timber, stone): `bowFly`
+   2025-2033 sends `meets`/`land`, plays nothing.
+4. **Throwing: wind-up, release, flight, impact** (`throwWindUp` 2550, `throwLaunch` 2575).
+5. **Blows on armour and plate**: `sound.js blow()` ignores `tissue.armor`; a blow that only
+   meets plate is a light `graze` (or a flesh squelch for dents). No clang, no dent, no
+   strap tearing, no piece knocked loose.
+6. **The arena breaking and falling**: blocks broken, pieces falling (`fallingFrame` 3148) and
+   landing (`pieceLands` 3167, crushing a body): silent.
+7. **Water**: wading, swimming, splashing in, going under, drowning: silent (steps sound as
+   on dry stone).
+8. **Fire**: torches, burning bodies, oil, smoke, being aflame: silent (lighting a torch is a
+   swap click).
+9. **Mechanisms**: gates, ropes, the chandelier and cage pendulums, traps (`Mech.step` 785):
+   silent.
+10. **The ladder**: portcullis gates rising/falling, the bell, the bout's start, the reprieve,
+    the spared opponent walking out: silent.
+11. **Bodies landing**: a living ragdoll hitting the floor (the `fall` sound plays when caps
+    change, not when it lands), bodies on bodies, height falls (a landing step only, with
+    no height in it).
+12. **Gun reload, chambering and bullet impacts' matter**: reload (2430-2445) silent; a round
+    on stone/timber/earth plays the fleshy `plainBlow` (its `material` is dropped by
+    `mat()`, `ricochet` ignored); bone fragments silent.
+13. **The clone's handling**: its rack takes, stows, draws, pulls, armour, bandages: silent
+    (all swap noises are `PLAYER`-only).
+14. **Weapon damage**: a blade snapping, chips, the whetstone (U) and the anvil (E): silent.
+15. **Pulling an arrow out** (E, `pullFrame` 2225) and **bandaging** (`wrapState`): long,
+    deliberate actions with no sound.
+
+## Movement
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Walk step | footfallNoise 6820 → noiseAt step 6829 | step: stone scuff + heel thump | foot, speed, limp, weight | SOUNDED |
+| Run step | same | step: harder, brighter | running, speed | SOUNDED |
+| Dash | stepFacts `dashing`; rustle cause dash (7180) | heavier step + cloth rustle | dash start | SOUNDED |
+| Jump take-off | Move / player.ground (not raised) | NONE | airAt, velocity | SILENT |
+| Landing from a jump | stepFacts `landing` (LANDING_MS) | step with landing layer | weight only; no drop height | PARTIAL |
+| Fall from height (Fall.line, `landed` 510) | landed() sends `fall` line | NONE beyond the landing step | drop (mm), feet, give | PARTIAL |
+| Crouch / rise from crouch | playerCrouch.drop | NONE (crouched steps lower) | drop | SILENT |
+| Going down at will / lying | pose.posture change → rustle 7180 | rustle (posture) | posture to | PARTIAL |
+| Crawling | footfallNoise silent while `pose.down` | NONE | Down state | SILENT |
+| Rolling | Down.rolling (636) | NONE (maybe a posture rustle) | roll | SILENT |
+| Rising | posture rustle | rustle | posture | PARTIAL |
+| Quick turn | moving() 7176 | rustle (turn) | turn rate | SOUNDED |
+| Limp / dragged foot | stepFacts limp | step drag scuff | leg | SOUNDED |
+| Knocked back by a parry / guard push (Guard.shove 6401) | no raise | NONE | push distance | SILENT |
+| Slipping on ice | Move ice slide (not raised) | NONE | slide | SILENT |
+
+## Melee
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Swing begun (wind-up) | noiseAt swing 8481 / 8740 | soft low stir | weapon, heavy, held, charge | SOUNDED |
+| Swing let go | swingLoosed 6858 | whoosh by heavy/charge only | weapon, windup, charge (length/weight not used) | PARTIAL |
+| Swings by weapon kind (dagger vs colossal sword vs spear thrust) | same | same whoosh for all | weapon row (length, weight, style) available | PARTIAL |
+| Charge held (build-up) | Attack.charge | NONE after the wind-up stir | charge 0..1 | SILENT |
+| Effort grunt | swingLoosed → speak 6866 | voice effort | wind, charge | SOUNDED |
+| Blow on flesh | struck 3641 → awaitBlow/hearBlow 6950 | blow: tissue-layered tear | tissue tally, momentum, material, weight | SOUNDED |
+| Blow through bone | hearBlow | bone crack/crunch layer | bone, crushedBone | SOUNDED |
+| Severing | hearBlow | four-stage sever layer | piece share, part | SOUNDED |
+| Blade lodged / pulled out | blowLayers 6985; lodgedDue 7152 | dull stop; withdraw drag | depth, bone, material | SOUNDED |
+| Blow on armour / plate | hearBlow | graze or flesh squelch: `tissue.armor` unused | armor count, material | PARTIAL |
+| Blow on shield / weapon (clash) | clash 3552 → hearClash 7049 | clash: materials, shield boom | items, momentum, outcome | SOUNDED |
+| Guard holds / beaten | clash outcome guarded / beaten | clash, duller / heavier | taken, beaten | SOUNDED |
+| Parry | clash outcome parried | brighter clash | parry | SOUNDED |
+| Guard raised / lowered | Guard state (not raised) | NONE | hand, item | SILENT |
+| Bitten into a wooden shield | clash `bite` | lowpass bite layer | bite | SOUNDED |
+| Live contact (held blade pushed into a body) | blowOf 3616 | blow (as a swing's) | as melee | SOUNDED |
+| Finishing blow on a downed body | struck | ordinary blow | as melee | PARTIAL (no distinct weight; not checked) |
+| Stomp | fists swing while crouched (4288) | blow with padding/flesh material | as melee | SOUNDED |
+| Shove / blow after a shove | (not raised) | NONE | push | SILENT |
+| Weapon meets wall or floor | swingWall 4693 → wallHeard 4488 | a scrape | speed, surface, material | PARTIAL (an impact played as a scrape) |
+| Point sticks in timber / earth | swingWall 4709 | NONE beyond the scrape | matter, depth | SILENT |
+| Pulling a stuck weapon free | startPull 4494 / stuckFrame | NONE | pull ms | SILENT |
+| Tip scraping stone | moving() 7198 | scrape by material | speed, surface | SOUNDED |
+| Flail spin (held) | held swing | wind-up stir only | spin speed (Flail state) | PARTIAL |
+| Flail chain rattle / head swinging | Flail.frame 5163 | NONE | chain sim state | SILENT |
+| Flail head blow | flailed 3611 → blowOf | blow | head mass, speed | SOUNDED |
+| Flail wrap on blade / shield rim | server flail.rs wrapped_units | (not checked: possibly heard as a blow or clash) | wrap | SILENT (not checked) |
+| Flail head thrown (released spin) | Flail | NONE | speed | SILENT |
+| Clone's test strike reply | struck isTest 3645 | NONE (correct: not a blow) | n/a | n/a, not counted |
+
+## Weapon damage
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Thin blade snaps | server; pieces new | only the blow/clash of the strike | piece, material | SILENT |
+| Chips / bone marks on an edge | Paint (stains/marks) | NONE | where, how much | SILENT |
+| Stone scuffs | scuffAt 3086 | the wall scrape only | block, face | PARTIAL |
+| Debris falling where it broke | pieces ITEM → drop 8796 | drop clatter by material (not checked that debris is an ITEM piece) | weight, material | PARTIAL (not checked) |
+| Whetstone (U) | hone (6615) | NONE | duration, material | SILENT |
+| Anvil (E) | anvilAt 6619 | NONE | hammering | SILENT |
+| Taking up a broken-off end | rack take path | swap take, if through Rack (not checked) | item | PARTIAL (not checked) |
+
+## Armour
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Putting on / taking off (straps) | strapState 1639, strip/wear 7511 | NONE | kind, time per kind | SILENT |
+| Loose pair in one drag | doll drag | NONE | items | SILENT |
+| Piece knocked loose (straps cut) | floor frame shedBy 3490 | NONE | piece, material | SILENT |
+| Shed piece hitting the floor | shedBy (not a Pieces ITEM) | NONE | weight | SILENT |
+| Pry (automaton plate, E) | pry 6511 | NONE | progress | SILENT |
+| Taking from the stand (E) | stand mannequins 6482 | NONE | piece | SILENT |
+| Stand refilling | server, armour.refill_ms | NONE | place | SILENT |
+| Clone dressing | Gear/Dress 7999 | NONE | piece | SILENT |
+| Armour's weight in steps | stepWeight | not counted in weight | burden | PARTIAL |
+
+## Inventory
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Rack take (E) | swapFrame 6786 | swap take: click + knock by material | item, material, weight | SOUNDED |
+| Rack put | 6790 | swap put | item | SOUNDED |
+| Q stow / draw (hip, back) | sheatheSent 7810 | swap stow/draw scrape | item, material | SOUNDED |
+| Hip vs back vs pouch | same | same sound for every place | place known | PARTIAL |
+| TAB drags (hands ↔ hip/back/pouch) | doll drags | NONE | item, from, to | SILENT |
+| Pack on (2 s) / off / drop | TAB | NONE | pack | SILENT |
+| Reaching into / out of the pack (1.5 s) | TAB | NONE | item | SILENT |
+| Quiver on / off / drop | TAB | NONE | arrows in it | SILENT |
+| Looting from the floor | TAB drag | NONE | item | SILENT |
+| Weapon dropped from a hand | pieces ITEM land 8796 | drop clatter by material | weight, material, shield | SOUNDED |
+| Clone's takes, puts, stows, draws | clone loadout | NONE (swap noise is PLAYER-only) | item | SILENT |
+| Clone sheds a pack sinking | clone | NONE | pack | SILENT |
+| Torch lit (`lit` 3384) | noiseAt swap take | a swap click | what (torch) | PARTIAL |
+
+## Ranged
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Arrow drawn from the quiver / nock | bowInput 1941 (`nock 1`) | NONE | bow, arrow | SILENT |
+| Bow draw (string creak) | bowWind 1972 | NONE | share, draw_pm | SILENT |
+| Holding a draw, shaking | bowWind | NONE (wind spent silently) | share, wind | SILENT |
+| Let down | bowLetDown 1857 | NONE | | SILENT |
+| Loose (string twang) | Bow.loosed 1964 / clone 5564 | NONE | share, bow row | SILENT |
+| Longbow loose | same | NONE | heavier draw | SILENT |
+| Crossbow spanning | bowDraw.spanned 1948 | NONE | | SILENT |
+| Crossbow loose | same as loose | NONE | | SILENT |
+| Arrow in flight | bowFly 1978 | NONE | speed | SILENT |
+| Arrow hits flesh | bowShot 2086 → `shot` reply 3634 | NONE, and no cry | pieces, strike reply (could be routed through awaitBlow) | SILENT |
+| Arrow hits plate (skids / through) | shot reply | NONE | server's skid | SILENT |
+| Arrow hits a shield | weaponTouch in bowFly | NONE (no clash frame from shot.rs) | shield, board | SILENT |
+| Arrow hits wood / stone / floor | bowFly 2025 (`meets`, `land`) | NONE | block material, normal | SILENT |
+| Arrow in water | Water.flight | NONE | | SILENT |
+| Pulling an arrow (E) | pullFrame 2225 | NONE | depth, torn | SILENT |
+| Fetching an arrow from the floor | fetchNear 2247 | NONE | | SILENT |
+| Throw wind-up | throwWindUp 2550 | NONE | body, hand | SILENT |
+| Throw release | throwLaunch 2575 | NONE | share, item | SILENT |
+| Thrown thing in flight (knife spin, javelin) | throw flight | NONE | item, spin | SILENT |
+| Thrown thing hits body | shot reply | NONE | | SILENT |
+| Thrown thing hits place | land | NONE | material | SILENT |
+| Pistol / revolver / rifle shot | gunInput 2410, clone 5593 | shot: crack, boom, tail | muzzle speed only (gun kind not used) | PARTIAL |
+| Dry fire | 2399 | shot empty: click | | SOUNDED |
+| Reload (start, each round, done) | gunReloadFrame 2424 | NONE | rounds loaded/spare, ms | SILENT |
+| Cycling / revolver cylinder / bolt | gunReadyAt | NONE | cycle_ms | SILENT |
+| Bullet hits flesh | shot reply 3634 | NONE, no cry | | SILENT |
+| Bullet through plate | shot reply | NONE | | SILENT |
+| Bullet hits stone / timber / earth | roundMeets 2072 | plainBlow (fleshy thud): material dropped by `mat()` | kind stone/timber/earth, energy | PARTIAL |
+| Ricochet | roundMeets 2064 | same plainBlow; `ricochet` ignored | new velocity | PARTIAL |
+| Plank penetration | roundMeets through | one plainBlow | exit | PARTIAL |
+| Bone fragments / exit spray | gunExit 2513 | NONE | | SILENT |
+| Bullet whizz past the listener | flight | NONE | | SILENT |
+| Clone's bow / throws | 5564 etc. | NONE | | SILENT |
+
+## Body
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Pain cry when struck (melee) | hearBlow → speak 6981 | voice hit; scream when maimed | intensity, hurt, pain | SOUNDED |
+| Cry when a piece comes off | speak severed | scream | | SOUNDED |
+| Cry when shot / hit by an arrow or thrown thing | never raised | NONE | | SILENT |
+| Gasp | breathNoise 6817 | breath: rush of air | | SOUNDED |
+| Laboured breathing | voicesDue 7234 | voice pant | effort, phase | SOUNDED |
+| Heartbeat (own) | ownBody 7219 | heartbeat lub-dub, rising bpm | strain | SOUNDED |
+| Hearing muffled when hurt / out | setMuffle 7213 | low-pass mix | strain, state | SOUNDED |
+| Blood drips after a deep cut | dripLanded 7123, dripsDue 7146 | drip ticks | size, surface | SOUNDED |
+| Bleeding over time (after the run ends), blood pouring, artery | Blood module | NONE after BLEED_MS | blood pm | PARTIAL |
+| Bandaging (wrap) | wrapState 1626 | NONE | wound, time | SILENT |
+| Retching / vomit | Organs.retching 907 | NONE | waves | SILENT |
+| Lung hit / not breathing | organs frame | NONE (no wheeze, gurgle) | not breathed ms | SILENT |
+| Ribs / skull breaking | breaks frame 3499 | only the strike's bone layer | part, level | PARTIAL |
+| Going unconscious | showCaps 3911 fall unconscious | fall, limp settle | cause | SOUNDED |
+| Waking up | caps change | NONE | | SILENT |
+| Death by cause | awaitDeath 3908 → deathOf | cut-off cry, rattle, silence (brain) | cause, aware | SOUNDED |
+| Death by bleeding out / drowning / fire | deathOf | rattle (cause unknown) | cause | PARTIAL |
+| Pleading clone | voicesDue pleadDue | whimper / shiver | plead weight | SOUNDED |
+| Blood in eyes / blinded | Sight | NONE | | SILENT |
+| Body going down (legless) | fall legless | knees then body | | SOUNDED |
+
+## Creatures
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Woman's voice | speak 7009 | speaker player/clone throat; no woman's throat | kindOf, formOf | PARTIAL |
+| Orc voice | speak | the clone's throat | kind | PARTIAL |
+| Undead: oozing, voice | speak / oozeOf 944 | human cries; ooze NONE | kind, ooze | PARTIAL |
+| Undead: blows | hearBlow | flesh blow (no dry/rotten difference) | kind | PARTIAL |
+| Skeleton: blows on bare bone | hearBlow | bone layer (reasonable) | | PARTIAL |
+| Skeleton: rattle while moving, voice | speak | human voice (not checked whether suppressed) | kind | PARTIAL (not checked) |
+| Automaton: blows on its shell | hearBlow | flesh/graze recipes, no metal | kind, armor tissue | PARTIAL |
+| Automaton: oil leaking, jams, servos | Creature.slowOf 919 | NONE | oil, jam | SILENT |
+| Automaton: plate pried / knocked off | pry 6511 | NONE | | SILENT |
+| Automaton: voice / death | speak | human cries (not checked whether suppressed) | | PARTIAL (not checked) |
+
+## The arena and hazards
+
+| Event | Where raised | Sound today | Facts at the call site | Mark |
+|---|---|---|---|---|
+| Block broken by a weapon | placeChanged 3105 | NONE | block, material, level | SILENT |
+| Pieces falling | fallingFrame 3148 | NONE | size, drop | SILENT |
+| Pieces landing / rubble | fallingFrame landed | NONE | ids, height | SILENT |
+| A piece crushing a body | pieceLands 3167 | NONE (any blow only if a strike reply comes; not checked) | body, block | SILENT |
+| Spikes | server harms | (not checked) | | SILENT (not checked) |
+| Gates (mechanism) | Mech.step 785 | NONE | motion | SILENT |
+| Ropes / pulleys | Mech | NONE | | SILENT |
+| Chandelier / cage pendulums swinging and striking | Mech | NONE | | SILENT |
+| Traps | Mech | NONE | | SILENT |
+| Wading | Water.body 565 | ordinary steps | depth | PARTIAL |
+| Swimming | player.swim | NONE | | SILENT |
+| Splash in (falling or stepping into water) | water | NONE | speed | SILENT |
+| Going under / drowning | `wet` line 608 | NONE | under, drowning | SILENT |
+| Ice: slipping, sliding, landing on ice | Move slide | NONE | slide | SILENT |
+| Fire: burning blocks, torches | Fire.set 3374 | NONE | what burns | SILENT |
+| Fire: body aflame, rolling it out | Fire.aflame 627 | NONE | | SILENT |
+| Oil, smoke | Fire | NONE | | SILENT |
+| Heating a blade (hold E) | lit 3384 | swap click | | PARTIAL |
+| Hung things falling (cut ropes) | place changes | NONE | | SILENT |
+| Ambience (room tone, wind, the field) | none | NONE | place | SILENT |
+| Corpse landing | pieces BODY → drop → fall(dead) 8796 | fall, slightly lighter | | SOUNDED |
+| Severed limb landing | pieces part → drop | slap / thud by weight | weight | SOUNDED |
+| Living ragdoll hitting the floor | Ragdoll 6162 | NONE (fall sound plays on caps, not on contact) | contact speed | PARTIAL |
+| Body landing on a body | Pieces / Ragdoll | NONE | | SILENT |
+| Ragdoll in water | ragWater 556 | NONE | | SILENT |
+
+## The ladder (project 9)
+
+| Event | Where raised | Sound today | Facts | Mark |
+|---|---|---|---|---|
+| Portcullis gates opening / shutting | ladder 1243, mech | NONE | gate state | SILENT |
+| The bell rung (E) | ladder | NONE | | SILENT |
+| A bout beginning | ladder state | NONE | rung | SILENT |
+| The reprieve | ladder | NONE | | SILENT |
+| The terminal open / bank points / re-form | Terminal 1034 | NONE | bank | SILENT |
+| Mercy: opponent yields, walks out | ladder `spared` | NONE (whimpers before) | | SILENT |
+| A spared opponent returns | ladder note 3337 | NONE | | SILENT |
+| Run report / death screen | death 3524 | NONE | | SILENT |
+
+## UI and other pages
+
+| Event | Where raised | Sound today | Facts | Mark |
+|---|---|---|---|---|
+| Chooser (choose a body) | openChooser 997 | NONE | | SILENT |
+| Tuning panel, menus | panel | NONE | | SILENT |
+| Crosshair hit tick | hitTickAt 2087 | NONE | | SILENT |
+| Aim / zoom (F) | aimWanted 1897 | NONE | | SILENT |
+| Mute / volume | Sound control, M | n/a | | n/a |
+| Weapon lab page `/lab` | lab.js (page.rs 109 does not load sound.js) | NONE at all | | SILENT |
+
+## How sound.js synthesises (structure and limits)
+
+- **Size**: sound.js 1,070 lines, sound-events.js 807 lines. One function per kind
+  (15 kinds), plus a large voice section (`vocal`, `utter`, `scream`, `shaped`, `breathe`).
+- **Tools**: one shared 2 s white-noise buffer played through biquad filters
+  (`noise`: bandpass/lowpass/highpass with frequency glides); `tone` (a single
+  oscillator with a pitch glide); `ring` (n inharmonic sine partials with decay, for metal);
+  `clicks` (grain trains); `tear` (wet noise grains); a formant voice (`vocal`: oscillator
+  glottal source + vowel filters, vibrato, jitter, AM). Everything is randomised a little
+  (`vary`).
+- **Space**: per sound a low-pass by distance and by being behind, a `StereoPannerNode`
+  (left/right only, no HRTF, no height), gain by distance (SoundEvents.place); one shared
+  convolver with a synthesised 0.7 s stone-room impulse (same room everywhere: the open
+  field, water and the ring sound alike). A master compressor as limiter, and a
+  global muffle low-pass for the hurt listener.
+- **Volume**: one master volume and mute (M), kept in localStorage. No per-category mixes.
+- **Limits a big pass would hit**:
+  - No samples: no loading of audio files at all; every new sound is a recipe.
+  - Fire-and-forget only: every sound is a one-shot with a fixed envelope. **No loops,
+    no sustained or controllable sounds** (a draw creak that follows the draw, a flail's
+    spin rising with speed, burning, water, mechanisms, wind, ambience would all need a
+    looping-voice API with update/stop).
+  - **32 voices**, dropped (not stolen) past that; background kinds stop at 24. A big
+    pass with ambience and loops would need priorities and voice stealing.
+  - No music, no UI sound bus, no per-place acoustics (one room impulse).
+  - Kinds are a closed list (`KINDS` in both files; `MATERIALS` filter drops anything else,
+    which is why "stone"/"timber"/"earth" from `roundMeets` arrive as null).
+  - Voices know only `player` / `clone` throats; no creature kinds.
+  - Facts must reach a call site in main.js (8,962 lines); ranged hits never pass through
+    `awaitBlow`/`hearBlow`, so they get neither a blow nor a cry.
+  - Not loaded on `/lab`.

@@ -1,0 +1,230 @@
+# The sound pass: everything heard
+
+**Status:** awaiting the owner's approval (2026-12-08).
+
+Backlog project 1 (Sound), the pass the owner asked for on 2026-12-07 ("a
+lot of the new weapons/systems we've implemented don't have an associated
+sound") and started on 2026-12-08, after playing everything: "assess -all-
+of the mainline feature development, and ensure that all new actions and
+dynamics have associated sound design". Builds on the first sound design
+(`2026-11-17-sound-design.md`): two layers, a description of each event in
+plain facts (`game/client/sound-events.js`) and a voice that synthesises it
+(`game/client/sound.js`).
+
+The audit this design starts from, every event against the sound it plays
+today: `docs/backlog/2026-12-08-sound-audit.md` (173 events: 37 sounded,
+34 partial, 102 silent).
+
+Lines marked **(owner)** are the owner's answers. **(call)** marks the
+designer's choices, for the owner to check. The rest is left to the
+builder.
+
+## 1. The owner's answers
+
+| # | Question | Answer (owner, 2026-12-08) |
+|---|---|---|
+| 1 | What the pass is | **A**: fill every gap, silent and partial, in today's synthesised voice; no audio files |
+| 2 | Does the clone hear the new sounds | **A**: all of them go through `noiseAt`, the one place noises are raised; the clone hears what you hear (the 1:1 rule) |
+| 3 | The creatures' voices | **A**: a voice per kind: the orc deeper and rougher; the undead wet groans, no pain cries; the skeleton no voice, bone clatter and rattle; the automaton no voice, metal, ticking, grinding joints, oil hissing |
+| 3b | The woman | "the woman humanoid variants need a higher-pitched voice + variant to all existing humanoid sounds, or somehow figure out a way to make it come off with a more feminine affect" |
+| 4 | Places | **A**: each place sounds like itself: the ring and its walls echo, the open field and the ruin barely do; a quiet steady bed under each (wind over the field, the ring's room tone); fire, water and moving mechanisms heard while they run; no music |
+| 5 | Menus and screens | **B**: a quiet interface layer with its own volume: soft clicks and confirmations on every menu, beside the world's own sounds (the terminal, TAB's buckles) |
+| 6 | How it reaches the owner | **C**: all six slices built on one branch, then one merge and deploy |
+
+## 2. Goals, non-goals, anti-goals
+
+Goals
+- Every action and dynamic in the audit has a sound, and every partial
+  one sounds like what it is (a blow on plate clangs, a bullet in stone
+  cracks stone, a dagger's swing is not a colossal sword's).
+- A sound still reads what physically happened (the first design's rule):
+  its facts come from the event (weapon, material, momentum, speed,
+  depth, size), not a name attached to a clip.
+- Sounds that last as long as what makes them: a bow's draw, a flail's
+  spin, fire, water, a turning mechanism, a place's bed.
+- A voice per kind and per sex.
+
+Non-goals
+- Recorded or designed audio files (the later pass; the two layers keep
+  it open).
+- Music.
+- Changing any rule of the game, except that the clone now hears more
+  (answer 2).
+
+Anti-goals
+- Sound that lies (the first design's): a heavy sound for a light thing,
+  or the reverse.
+- A second list of noises: every new world sound is raised through
+  `noiseAt` with its facts, so hearing, the blinded outlines and the
+  clone's ears stay one set of events (answer 2). Sound-only layers
+  (drips, the heartbeat, the beds, the interface) stay sound-only, as
+  today.
+- Fatigue: no sound identical twice running.
+- A wall of noise: priorities decide what gives way when much is going on.
+- No pin moves: no pinned fixture is re-recorded; existing sounds that the
+  audit marks SOUNDED change only where a partial row says so.
+
+## 3. The groundwork (slice 1)
+
+What the audit found the voice cannot do today, and what it gains:
+
+- **(call) Held sounds.** `Sound.hold(desc)` starts a sound that lasts and
+  returns a handle with `update(desc)` (its facts change: a draw's share,
+  a spin's speed, a fire's size, a gate's speed) and `stop()` (it ends as
+  that sound ends, not cut off). The game keeps one handle per thing
+  (per body's draw, per fire, per mechanism) and lets go of it when the
+  thing goes. One-shot `Sound.play` stays as it is.
+- **(call) Priorities instead of dropping.** Each sound has a weight (its
+  loudness at the listener times its kind's importance: a blow and a voice
+  above a drip or a bed). When the voice count is full, the weakest playing
+  sound fades out for the new one if the new one outweighs it; otherwise
+  the new one is not played. The counts (32 sounds; background 24) become
+  part of this rule.
+- **(call) The place's acoustics.** The echo is set per place: the ring
+  and enclosed rooms long and stony, the field and the open ruin short
+  and dry; the listener's place decides it (the place module already
+  knows where the listener stands). Distance and pan as today.
+- **(call) Beds.** One quiet held sound per place, under everything: wind
+  over the field (gusting, never a loop you can hear repeat), the ring's
+  room tone. Sound-only.
+- **(call) The interface layer.** Its own gain and its own volume control
+  beside today's (and mute with M as today), never echoed or placed in the
+  world: soft clicks, confirmations, a refusal. Sound-only.
+- **(call) Open lists.** The kinds, materials and speakers are no longer
+  closed: stone, timber, earth, bone, glass (and what the place's matter
+  has) arrive as themselves, and speakers carry a kind and a sex (section
+  6).
+- **(call) New noises are heard by the clone.** A new noise kind gets a
+  loudness in `Noise.KINDS` (game/client/noise.js), by how far it carries
+  (a bowstring's creak near, a gate or the bell far). The clone's mind
+  hears it through the existing path; how it reacts is judged in play.
+
+## 4. Ranged (slice 2)
+
+- The bow: nock, the draw's creak as a held sound following the draw's
+  share and the bow's weight, the loose (string and limbs), the string's
+  ring after. The longbow deeper and heavier, the crossbow: spanning
+  (a ratchet or a strain, held), the latch, the loose (a hard snap).
+- Throwing: the wind-up (cloth and breath, held), the release (by the
+  thing's weight), its flight (a whirr for a spinning thing: knives,
+  axes; a hiss for a javelin; nothing for what falls quietly).
+- Arrows and bolts in flight: a short hiss passing near the listener.
+- What a missile meets, by material: flesh (by depth: a thud, a wet
+  tear), plate (a clang or a glancing ring), a shield (wood: a hard knock;
+  metal: a ring), timber (a thunk), stone (a crack and a skitter), the
+  floor and earth (a dull thud), water.
+- **A body struck by a missile cries out** as a struck body does from a
+  blow (today ranged hits are silent; `shot(msg)` in main.js plays
+  nothing).
+- Guns: each its own shot (pistol sharp, revolver heavier, rifle a long
+  crack and a rolling tail) from its row's facts, not only muzzle speed;
+  the reload (by gun: magazine, cylinder, bolt), dry fire, a round into
+  stone, timber, earth and flesh each as itself, the ricochet's whine, a
+  round through a plank, bone fragments.
+- Pulling an arrow out (E): the drag and tear, by depth.
+
+## 5. Melee and weapons (slice 3)
+
+- The swing's whoosh by the weapon: length, weight, shape and speed (a
+  dagger's flick, a sword's hiss, a great weapon's slow heavy rush, a
+  spear's short push for a thrust).
+- Blows on armour: plate a clang by momentum and the plate's thickness
+  (a dent duller, a glance brighter), mail a jingling crunch, padding and
+  cloth muffled, the strap tearing, a piece knocked loose clattering down.
+- A finishing blow by its own weight; the stomp; a shove.
+- A weapon meeting a wall or the floor as an impact by material, not a
+  scrape (a scrape only when it slides).
+- The flail: the chain's rattle carried; the spin as a held whirr rising
+  with the head's speed; the chain wrapping a blade or a rim.
+- Weapon damage: a blade snapping, a chip, bone marking an edge, stone
+  scuffs, the whetstone (U) as a held stroke, the anvil (E) as hammer
+  blows.
+- Taking and stowing by place (hip, back, pouch, pack), and the clone's
+  own handling (its rack takes, stows, draws and pulls: today only the
+  player's make a sound).
+
+## 6. Bodies and voices (slice 4)
+
+- **(owner) A voice per kind** (answer 3): the man as today; the orc
+  deeper and rougher (lower pitch, a larger throat, more grit); the undead
+  no pain cries, wet groans and a gurgle on effort and death; the skeleton
+  no voice: bone clatter, its joints clicking and its frame rattling as it
+  moves, a collapse of bones as it dies; the automaton no voice: the
+  ticking of its works, joints grinding (louder as they jam), oil hissing
+  and spitting from a cut, a winding-down as it stops.
+- **(owner) The woman** (answer 3b): every vocal sound of a woman (effort,
+  hit, scream, severed, death, whimper, shiver, pant, breath) gets her own
+  throat: a higher pitch, a smaller vocal tract (higher formants), a
+  breathier source and her own contours of delivery, so that it reads as
+  feminine and not as the man's voice sped up. The builder tunes this by
+  ear and says what was done.
+- Bodies landing: a ragdoll's contact with the floor (by speed), a body
+  landing on a body, a fall from a height by the drop, a body crushed by
+  falling matter.
+- Ribs and the skull breaking: a crack of their own.
+- Bandaging (a held wrap), the undead's ooze, the automaton's oil.
+- Deaths by cause: bleeding out, drowning, burning, each as itself.
+- Movement: the landing by the drop's height; going down, rolling,
+  crawling and rising heard as cloth, armour and the floor; armour's
+  weight and the pack's in the steps; wading by depth.
+
+## 7. The place (slice 5)
+
+- Water: wading by depth, swimming strokes, a splash by mass and speed
+  (a body, an item, a falling piece), drowning (bubbles and gasps).
+- Ice: a slip, the skid.
+- Fire: a held crackle by the fire's size, catching and flaring, oil
+  poured and lit, a torch lit and carried, a body burning, a fire put out.
+- Smoke: nothing of its own (it is heard as the fire).
+- Mechanisms: each as a held sound while it moves, by its kind (turn,
+  slide, hinge, swing) and speed: gates, ropes, the chandelier's and the
+  cage's chains, the trap; a stop's clank.
+- Matter breaking: a block broken by its material (stone cracking,
+  timber splintering), pieces falling (a held rush for a large fall) and
+  landing by mass and material, rubble settling, a body crushed.
+- The beds (section 3) for each place.
+
+## 8. The ladder and the interface (slice 6)
+
+- The portcullis gates (held, rising and falling, a heavy stop), the bell
+  (struck, carrying far), a bout's start, the reprieve, a yielding
+  opponent walking out, the opponent's return.
+- The terminal (a world thing: its mechanism as points are banked; the
+  body re-forming).
+- The interface layer (answer 5): the chooser, the terminal's panel, the
+  backtick menu and its tuning panel, TAB (pick up, drag, drop, refuse),
+  the run report and the death screen, the weapon lab page (which then
+  loads the sound code and plays a test bench strike's sound).
+- Handling heard in the world: armour straps (a held buckle and cinch,
+  per kind's strap time), the pack (its buckle, reaching in and out), the
+  quiver, looting.
+
+## 9. How it is built and judged
+
+- **(owner)** All six slices on one branch (`claude/sound-pass`), then
+  one merge and deploy (answer 6).
+- **(call)** The facts each sound needs are read where the event is
+  already known in the browser; no server rule, save format or pinned
+  fixture changes. If a fact truly needs the server, the builder stops and
+  asks.
+- **(call)** Volumes, the interface volume and mute live in the browser,
+  as today. A new number that shapes a sound is a constant in `sound.js`
+  (tuned by ear); a new number that changes the game (a noise's loudness
+  to the clone) is a constant in `noise.js` beside today's, named in the
+  report.
+- **(owner) Minimal testing:** "I want to minimize testing for this sound
+  pass, I feel like the best way to assess your work is to actually
+  experience it." No new tests are written for sounds; builders only keep
+  the existing suites passing (`main.js` has a parse test) and load the
+  page to see it runs without errors. The full suites run once before the
+  merge. The owner judges every sound by ear in play.
+- The audit file is the checklist: each slice marks its rows done, and
+  at the end every row is SOUNDED or says why not.
+
+## 10. Calls for the owner to check
+
+- Held sounds and priorities as above.
+- The interface layer has its own volume.
+- New noise loudnesses for the clone live in `noise.js` beside today's.
+- The order of the slices (groundwork, ranged, melee, bodies, the place,
+  the ladder and interface); any can move.
