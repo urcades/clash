@@ -50,6 +50,9 @@ pub const PURPOSES: [&str; 4] = ["plain", "edge", "point", "face"];
 /// voxel that is gone has no row.
 pub const WHOLE: u8 = 0;
 pub const PUSHED: u8 = 1;
+/// Weapon damage, slice 7: an edge or point voxel honed past forged by the
+/// whetstone (`hone`): whole, and keener (`wear.honed_pm`) until marked.
+pub const HONED: u8 = 2;
 
 /// Items as matter, slice 2a: the weapon name of what broke off an item
 /// (and of a stub let go): debris, with no `weapons` row, never taken,

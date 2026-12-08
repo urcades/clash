@@ -390,6 +390,22 @@ window.Paint = (() => {
     return true;
   }
 
+  // Weapon damage, slice 5: a weapon meeting the place scuffs it: the cell
+  // of block `block`'s face `face` at world point `p` (m) raised a level,
+  // up to 3, in the scuff look (SCUFF, a pale scrape). Blood or oil there
+  // stays; a scuff is drawn on this page only (not sent). False when
+  // nothing was scuffed.
+  const SCUFF = 4;
+  function scuff(state, block, face, p) {
+    const b = layout(state);
+    if (!(Number.isInteger(block) && block >= 0 && block < b.count && face >= 0 && face < 6)) return false;
+    const id = cellAt(state, block, face, p);
+    if (id < 0) return false;
+    const was = byteOf(state, id), level = was & 3;
+    if (level > 0 && was >> 2 !== SCUFF) return false;
+    return setCell(state, id, Math.min(3, level + 1), false, SCUFF);
+  }
+
   // The top cell under (x, z) whose top is within `below` under and
   // `above` over y (m), or −1.
   function topCell(state, x, z, y = Infinity, below = Infinity, above = 0.005) {
@@ -1500,6 +1516,7 @@ window.Paint = (() => {
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, takeDrips, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
     // (slice 3) faces, drying and washing
+    scuff, SCUFF, // (weapon damage, slice 5)
     faceLevel, faceLook, wallLook, topLevel, topCell, faceCell, faceOf, centreOf, dropBlock, placeChanged, setBasins, wash, pickup, PICKUP_MAX, KNOBS, TILE, ATLAS, ATLAS_ROW, DIR_W, TILE_DIR,
   };
 })();

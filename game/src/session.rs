@@ -451,6 +451,30 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// what it was made as (its body, suit, piece and that body's shape).
 type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
+/// Weapon damage, slice 7: the whetstone (`at` none) or the anvil (`at`
+/// where the body was last held) on what `body` holds in `hand`, once in
+/// most of its hold (`wear.hone_ms`, `wear.mend_ms`) for a body.
+fn tend(
+    db: &Db<Arena>,
+    tended: &mut std::collections::HashMap<(BodyId, bool), u64>,
+    body: BodyId,
+    hand: u8,
+    at: Option<Option<[i32; 3]>>,
+) -> Result<(), String> {
+    let mending = at.is_some();
+    let key = if mending { "wear.mend_ms" } else { "wear.hone_ms" };
+    let hold = u64::try_from(db.read(|r| tuning::value_in(r, key)).unwrap_or(3000).max(0)).unwrap_or(0);
+    let now = now_ms();
+    if tended.get(&(body, mending)).is_some_and(|&t| now.saturating_sub(t) < hold * 4 / 5) {
+        return Err("slow down".into());
+    }
+    tended.insert((body, mending), now);
+    match at {
+        Some(p) => crate::hone::mend(db, body, hand, p).map(|_| ()),
+        None => crate::hone::hone(db, body, hand).map(|_| ()),
+    }
+}
+
 /// Weapon damage, slice 2: the `worn` text frame for item `item`, when it
 /// is a weapon with a model: `worn\n<item> <json>`, the json
 /// `{"end_mm": <the end of what is left, mm from its base in its own row;
@@ -1220,6 +1244,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut player_stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut fall_rate = Rate::per_second(crate::fall::PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
+    // (weapon damage, slice 7) when each body last honed or mended
+    let mut tended: std::collections::HashMap<(BodyId, bool), u64> = std::collections::HashMap::new();
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
@@ -1261,7 +1287,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hone" | "mend"),
             ) => Some(word),
             _ => None,
         };
@@ -1455,7 +1481,19 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // the player or the clone swaps; the rate is the connection's
             Ok(ClientMsg::Swap(body, take, hand)) => {
                 if swap_rate.allow(Instant::now()) {
-                    rack::swap(&db, body, take, hand, now_ms())
+                    // (weapon damage, slice 6: a broken-off end taken up is
+                    // made a weapon first, and the page told its rows)
+                    let armed = match take {
+                        rack::Take::Floor(id) => crate::broken::arm(&db, id, now_ms()).map(|made| {
+                            if made
+                                && let Ok(j) = db.read(|r| arms::arms_json(r))
+                            {
+                                out.text(&wire::arms(&j.to_string()));
+                            }
+                        }),
+                        _ => Ok(()),
+                    };
+                    armed.and_then(|()| rack::swap(&db, body, take, hand, now_ms()))
                 } else {
                     Err("slow down".into())
                 }
@@ -1763,6 +1801,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (weapon damage, slice 7: the whetstone, the anvil; each once
+            // in most of its hold for a body)
+            Ok(ClientMsg::Hone(body, hand)) => tend(&db, &mut tended, body, hand, None),
+            Ok(ClientMsg::Mend(body, hand)) => tend(&db, &mut tended, body, hand, Some(held.seen(body).map(|(p, _)| p))),
             Ok(ClientMsg::Belt(body, hand)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::strap::belt(&db, body, hand, now_ms())

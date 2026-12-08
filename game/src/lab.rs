@@ -1384,7 +1384,8 @@ pub fn list_json() -> paperdoll::Json {
     let s = |v: &str| Json::Str(v.to_string());
     let mut designs: Vec<String> = shipped().iter().map(|b| b.name.clone()).collect();
     if let Ok(saved) = saved().read() {
-        designs.extend(saved.keys().cloned());
+        // (weapon damage, slice 6: not a broken-off end taken up)
+        designs.extend(saved.keys().filter(|k| !crate::broken::is_broken(k)).cloned());
     }
     let weapons: Vec<Json> = crate::bodies::SPAWN_ITEMS
         .iter()

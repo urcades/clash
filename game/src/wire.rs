@@ -1256,6 +1256,10 @@ pub enum ClientMsg {
     /// A roll from a hand to the belt (`belt <body> <hand>`), or from a
     /// belt slot into a hand (`unbelt <body> <slot> <hand>`).
     Belt(BodyId, u8),
+    /// Weapon damage, slice 7: the whetstone on what a hand holds
+    /// (`hone <body> <hand>`), or the anvil (`mend <body> <hand>`).
+    Hone(BodyId, u8),
+    Mend(BodyId, u8),
     Unbelt(BodyId, u8, u8),
 }
 
@@ -1971,6 +1975,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Err("a strip line is `strip <body> <piece>`, a wear line `wear <body> <item body>`".into())
         }
         ["belt", body, hand] => Ok(ClientMsg::Belt(fighter(body)?, parse_hand(hand)?)),
+        ["hone", body, hand] => Ok(ClientMsg::Hone(fighter(body)?, parse_hand(hand)?)),
+        ["mend", body, hand] => Ok(ClientMsg::Mend(fighter(body)?, parse_hand(hand)?)),
         ["unbelt", body, slot, hand] => Ok(ClientMsg::Unbelt(
             fighter(body)?,
             slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
