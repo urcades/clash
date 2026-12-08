@@ -18,6 +18,7 @@ pub mod damage;
 pub mod down;
 pub mod fall;
 pub mod force;
+pub mod gear;
 pub mod growth;
 pub mod guard;
 pub mod harms;

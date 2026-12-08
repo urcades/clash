@@ -57,6 +57,7 @@ whole yet.
 | #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
 | #26 | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
 | #25 | Armour finished (project 6): pieces knocked loose (straps cut when one blow tears or dents 15 % of a piece, `armour.knock_pm`; a blunt blow on plate past `armour.knock_units` per 1000 of the piece's voxels: a charged mace takes off a light helmet or a vambrace, a sledgehammer a heavy helmet or a light cuirass); stands refill a place left empty 60 s (`armour.refill_ms`); either body takes from the other's stand (E at its mannequins; what it wore of that kind drops at its feet); armour's mass holds a body against a parry's knock-back and a guard's push; a loose pair goes on in one drag; strap time per kind (helmet 1 s, cuirass 3 s); fixed a server panic when a spiked head met plate | not yet |
+| #27 | Inventory slice 1 (project 6): places on the body: the right hip, the back strap, small things (knives, rounds) in the belt pouches beside the rolls; Q falls back to them; TAB drags; save format 86 | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -333,7 +334,17 @@ that each stand alone:
 - **Inventory** beyond the bandage belt. Owner, 2026-12-08: places on the
   body (hip loops, a back strap, belt pouches, the quiver; all seen on the
   body) plus a worn pack that holds more by size and is slower to reach
-  into; weight slows you. Design next.
+  into; weight slows you. Designed and approved 2026-12-08:
+  `docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`, five
+  slices. Slice 1 (the places on the body) built (PR #27, format 86): the
+  right hip (one-handed, up to 1 m), the back strap (anything but a bow),
+  small things up to 30 cm in the belt's pouches; Q stows to the sheath,
+  then the right hip, then the back, and draws in that order; `hang` and
+  `unhang` lines; drawn on the body; a dead clone drops them. Left from
+  slice 1: the spec's `Place::On` rename was not done (a new `Hung` place
+  beside `Stowed`); a pouch thing is drawn where a roll hangs, upright; a
+  blow does not meet what hangs (only the stowed item is solid); the clone
+  does not use them yet (slice 5). Next: slice 2, the quiver.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).
@@ -855,6 +866,22 @@ Add to it as work goes; nothing here is scheduled.
   - Pre-existing failures on main since the weapon lab merge: the server's
     `the_arms_frame_names_each_weapons_weight` and the client's
     `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.
+- Weather, added 2026-12-08 (logged, not designed or built). Owner, in
+  their words: "weather effects, fog that meaningfully obscures vision, rain
+  that accumulates water over time, obscures vision with droplets,
+  especially when looking up, snow that accumulates into thick drifts that
+  slow movement, obscure vision if standing still, all weather effects
+  being subject to various weather strength parameters, I.e gentle snow vs
+  blizzard. I'm inspired by ps2 era games like msg2 that had beautiful
+  weather effects that actually affected gameplay". In short:
+  - Fog that really hides what is far off.
+  - Rain that builds up water over time, with droplets on the view (more
+    when looking up).
+  - Snow that piles into drifts that slow you, and settles on the view when
+    standing still.
+  - Each with a strength setting (gentle snow to a blizzard).
+  Likely seams: the place's water (hazards) for standing rain, the movement
+  model's ground for drifts, the senses for what the clone can see.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases

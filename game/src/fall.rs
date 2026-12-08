@@ -224,7 +224,7 @@ pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     for row in r.items.iter() {
         let (_, item) = row?;
         let mine = match item.at {
-            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } => b == body,
+            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
             _ => false,
         };
         if mine && let Some(w) = r.weapons.get(&item.weapon)? {

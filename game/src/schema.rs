@@ -524,6 +524,10 @@ pub enum Place {
     /// out with no bow carried. They fill the empty slots of the next bow
     /// it holds. No `holds` row.
     Carried { body: BodyId, slot: u8 },
+    /// Inventory, slice 1 (`gear`): an item hung on a body's own place
+    /// `spot` ([`crate::gear::HIP_R`] the right hip, [`crate::gear::BACK`]
+    /// the back strap), beside the one stowed item; no `holds` row.
+    Hung { body: BodyId, spot: u8 },
 }
 
 /// The arena, slices 4-5 (`matter`): what a fight has done to one block of
@@ -1470,7 +1474,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// (`heavy-round`, `rifle-round`), four more rack places (60..64).
 /// 82: the weapon lab, slice 5: the twenty melee weapons read from their
 /// weapon files (their parts, zones, grips and lengths, and their models).
-pub const FORMAT_VERSION: u64 = 85;
+/// 86: inventory, slice 1: `Place::Hung` (the right hip, the back strap).
+pub const FORMAT_VERSION: u64 = 86;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -24,7 +24,7 @@
 use fold3::schema::Db;
 
 use crate::armour::{self, NONE, PIECES, PIECE_NAMES, SUITS};
-use crate::bandage::{belt_of, ROLL, SLOTS};
+use crate::bandage::{pouches_of, SLOTS};
 use crate::caps;
 use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, Kind, Place, Strap, Suit};
 
@@ -363,8 +363,8 @@ pub fn finish(db: &Db<Arena>, body: BodyId, what: u8, target: u32, now_ms: u64) 
     .map_err(refusal)
 }
 
-/// `body` puts the roll its hand `hand` holds on its belt, at the first
-/// free slot; the hand is busy for `stow.move_ms`.
+/// `body` puts the roll (inventory, slice 1: or the small thing) its hand
+/// `hand` holds on its belt, at the first free slot; the hand is busy for `stow.move_ms`.
 pub fn belt(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
     if hand > 1 {
         return Err(format!("there is no hand {hand}"));
@@ -375,10 +375,17 @@ pub fn belt(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
         let Some(item) = tx.holds.get(&(body, hand))? else {
             return refuse(format!("hand {hand} holds nothing"));
         };
-        if !tx.items.get(&item)?.is_some_and(|i| i.weapon == ROLL) {
-            return refuse(format!("hand {hand} holds no roll"));
+        // (inventory, slice 1: a roll or any small thing, a pouch's)
+        let Some(row) = tx.items.get(&item)? else {
+            return refuse(format!("there is no item {item}"));
+        };
+        if !crate::gear::fits_pouch(&r, &row.weapon)? || matches!(row.at, Place::Worn { .. }) {
+            return refuse(format!("the {} does not fit in a pouch", row.weapon));
         }
-        let used: Vec<u8> = belt_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
+        if tx.holds.get(&(body, 1 - hand))? == Some(item) {
+            return refuse(format!("the {} is held in both hands", row.weapon));
+        }
+        let used: Vec<u8> = pouches_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
         let Some(slot) = (0..SLOTS).find(|s| !used.contains(s)) else {
             return refuse("the belt is full".into());
         };
@@ -405,7 +412,7 @@ pub fn unbelt(db: &Db<Arena>, body: BodyId, slot: u8, hand: u8, now_ms: u64) -> 
         if tx.holds.get(&(body, hand))?.is_some() {
             return refuse(format!("hand {hand} is full"));
         }
-        let Some(&(_, roll)) = belt_of(&r, body)?.iter().find(|(s, _)| *s == slot) else {
+        let Some(&(_, roll)) = pouches_of(&r, body)?.iter().find(|(s, _)| *s == slot) else {
             return refuse(format!("no roll at slot {slot}"));
         };
         crate::rack::still_moving(&r, body, now_ms)?;
@@ -582,7 +589,7 @@ mod tests {
     #[test]
     fn a_roll_goes_from_the_belt_to_a_hand_and_back() {
         let db = spawned();
-        let on_belt = |db: &Db<Arena>| db.read(|r| belt_of(r, PLAYER)).unwrap();
+        let on_belt = |db: &Db<Arena>| db.read(|r| crate::bandage::belt_of(r, PLAYER)).unwrap();
         let had = on_belt(&db).len();
         // the player's right hand holds its sword: the left is free
         let left_free = db.read(|r| r.holds.get(&(PLAYER, 0))).unwrap().is_none();
