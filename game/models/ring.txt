@@ -1,0 +1,52 @@
+# The ring (the ladder, slice 1: docs/superpowers/specs/2026-12-08-ladder-
+# design.md): the old 24 m square room at the middle, inside a walled ring
+# cut into two staging halves, yours on the south (−z), the opponent's on
+# the north (+z). The lines are the field's (`place.txt`'s header says
+# them); the server builds this plan when started with DUEL_PLACE=ring
+# (the default), the field with DUEL_PLACE=field.
+#
+# Units: millimetres; x right, y up, z toward the opponent's half.
+#   the square: inner faces at ±12 m (the old room), its walls 1 m thick
+#   the ring: a 6 m corridor, the outer walls' inner faces at ±19 m
+#   the halves: a wall across the ring at the middle of the east and west
+#   the gates: a 4 m opening in the middle of the square's south wall
+#   (yours) and north wall (the opponent's); open in this slice, a
+#   portcullis with the loop (slice 2)
+
+plan 1
+field -19000 -1500 -19000 19000 12000 19000
+
+material floor earth earth 87 92 102 0 1600
+material wall stone ashlar 115 120 140 0 2500
+
+ground 250 -1500 4000 0 1 floor floor 4000 0
+
+# ---- the outer walls ----
+box outer-s wall -20000 -1500 -20000 20000 4000 -19000 2000 500 1000 1 0
+box outer-n wall -20000 -1500 19000 20000 4000 20000 2000 500 1000 1 0
+box outer-w wall -20000 -1500 -19000 -19000 4000 19000 1000 500 2000 1 0
+box outer-e wall 19000 -1500 -19000 20000 4000 19000 1000 500 2000 1 0
+
+# ---- the square, its gates in the south and north walls ----
+box square-sw wall -13000 -1500 -13000 -2000 4000 -12000 2000 500 1000 1 0
+box square-se wall 2000 -1500 -13000 13000 4000 -12000 2000 500 1000 1 0
+box square-nw wall -13000 -1500 12000 -2000 4000 13000 2000 500 1000 1 0
+box square-ne wall 2000 -1500 12000 13000 4000 13000 2000 500 1000 1 0
+box square-w wall -13000 -1500 -12000 -12000 4000 12000 1000 500 2000 1 0
+box square-e wall 12000 -1500 -12000 13000 4000 12000 1000 500 2000 1 0
+
+# ---- the halves: the ring cut across at the middle of the west and east ----
+box half-w wall -19000 -1500 -500 -13000 4000 500 2000 500 1000 1 0
+box half-e wall 13000 -1500 -500 19000 4000 500 2000 500 1000 1 0
+
+# ---- named places ----
+# the marks: you 5 m south of the centre facing north, the opponent 5 m
+# north facing south (the owner's green and red crosses)
+anchor player 0 0 -5000 3142
+anchor clone 0 0 5000 0
+# your rack along the outer south wall's inner face (the opponent's
+# mirrored through the middle, on the outer north wall); your stand on the
+# outer west wall in your half (the opponent's mirrored: the outer east
+# wall in its half); the anvil 7.5 m east along your rack's wall
+anchor rack 0 0 -19000 0
+anchor stand -19000 0 -9500 0

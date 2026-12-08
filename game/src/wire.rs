@@ -351,10 +351,14 @@ pub fn lineup_names() -> String {
 }
 
 /// The chooser's bodies, by lineup index (creatures 1a): the named builds
-/// as men, then as women.
+/// as men, then as women; (the ladder, slice 1) in the ring only the
+/// slight body, a man and a woman: every run starts slight (the others
+/// stay in the ` panel's figures, and `choose` still takes any name).
 pub fn lineup_builds() -> Vec<(&'static str, crate::build::Build)> {
-    let men = crate::build::NAMED.iter().map(|(n, b)| (*n, *b));
-    let women = crate::build::NAMED.iter().map(|(n, b)| (*n, b.in_form(crate::sculpt::FEMALE)));
+    let ring = crate::place::is_ring();
+    let named = || crate::build::NAMED.iter().filter(move |(n, _)| !ring || *n == "slight");
+    let men = named().map(|(n, b)| (*n, *b));
+    let women = named().map(|(n, b)| (*n, b.in_form(crate::sculpt::FEMALE)));
     men.chain(women).collect()
 }
 

@@ -21,9 +21,43 @@
 
 use std::sync::OnceLock;
 
-/// Where the plan lives, for messages.
+/// Where the field's plan lives, for messages.
 pub const PLAN_FILE: &str = "game/models/place.txt";
 const PLAN: &str = include_str!("../models/place.txt");
+/// The ladder, slice 1: the ring (`game/models/ring.txt`), the server's
+/// place unless started with `DUEL_PLACE=field`.
+pub const RING_FILE: &str = "game/models/ring.txt";
+const RING: &str = include_str!("../models/ring.txt");
+
+/// The plans by name: the field (the arena, project 10) and the ring.
+pub const PLACES: [&str; 2] = ["field", "ring"];
+static CHOSEN: OnceLock<bool> = OnceLock::new(); // true: the ring
+
+/// Chooses the plan the server builds, by name ([`PLACES`]), before the
+/// first [`get`]: false when the name is unknown or a plan is already
+/// chosen. Never called (every test), the field.
+pub fn choose(name: &str) -> bool {
+    let ring = match name {
+        "field" => false,
+        "ring" => true,
+        _ => return false,
+    };
+    CHOSEN.set(ring).is_ok()
+}
+
+/// Whether the server plays in the ring (the ladder, slice 1).
+pub fn is_ring() -> bool {
+    CHOSEN.get().copied().unwrap_or(false)
+}
+
+/// The chosen plan's text and file, for messages.
+fn plan() -> (&'static str, &'static str) {
+    if is_ring() {
+        (RING, RING_FILE)
+    } else {
+        (PLAN, PLAN_FILE)
+    }
+}
 
 /// mm: ground heights are rounded down to this.
 pub const Q: i32 = 25;
@@ -880,7 +914,10 @@ pub fn build(plan: Plan) -> Result<Built, String> {
 /// The arena's plan, built once.
 pub fn get() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
-    BUILT.get_or_init(|| parse(PLAN).and_then(build).unwrap_or_else(|e| panic!("{PLAN_FILE}: {e}")))
+    BUILT.get_or_init(|| {
+        let (text, file) = plan();
+        parse(text).and_then(build).unwrap_or_else(|e| panic!("{file}: {e}"))
+    })
 }
 
 /// The `place` frame: the plan's version, its blocks' count and digest,
@@ -890,7 +927,7 @@ pub fn get() -> &'static Built {
 pub fn frame(changes: &[(u32, crate::schema::BlockState)]) -> String {
     let b = get();
     let mut out = format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest);
-    out.push_str(PLAN);
+    out.push_str(plan().0);
     if !out.ends_with('\n') {
         out.push('\n');
     }
@@ -1212,6 +1249,14 @@ pub fn rest_on(x: i32, z: i32, y: i32) -> (i32, i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ring_builds_with_its_marks_rack_and_stand() {
+        let b = parse(RING).and_then(build).unwrap();
+        for name in ["player", "clone", "rack", "stand"] {
+            assert!(b.anchor(name).is_some(), "the ring has no `{name}` anchor");
+        }
+    }
 
     #[test]
     fn the_plan_builds_to_its_pinned_digest() {

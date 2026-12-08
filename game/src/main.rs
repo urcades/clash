@@ -5,9 +5,19 @@ fn main() {
     // before anything touches the stores
     let listener = kit::listen().expect("listen");
     let data = kit::data_dir().expect("data directory");
+    // (the ladder, slice 1) the place: the ring unless DUEL_PLACE names
+    // another (`field`, the ruin's, on ice)
+    let place = std::env::var("DUEL_PLACE").unwrap_or_else(|_| "ring".into());
+    if !duel::place::choose(&place) {
+        eprintln!("DUEL_PLACE={place}: not a place (one of {}).", duel::place::PLACES.join(", "));
+        std::process::exit(1);
+    }
+    println!("place: {place}");
     // each page plays in its own arena, a store under {data}/arenas (a
-    // `{data}/arena` left from when every page shared one is not touched)
-    let dir = format!("{data}/arenas");
+    // `{data}/arena` left from when every page shared one is not touched);
+    // (the ladder, slice 1) the ring's under {data}/arenas-ring, so a store
+    // never meets a plan it was not made on
+    let dir = if place == "field" { format!("{data}/arenas") } else { format!("{data}/arenas-{place}") };
     let arenas = match arenas::Arenas::new(&dir) {
         Ok(a) => a,
         Err(e) => {
