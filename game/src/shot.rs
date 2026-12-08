@@ -43,6 +43,8 @@ use crate::schema::{
 
 /// The bow's weapon row.
 pub const BOW: &str = "bow";
+/// (Ranged part 3, slice 5) The longbow's weapon row.
+pub const LONGBOW: &str = "longbow";
 /// The arrow's weapon row.
 pub const ARROW: &str = "arrow";
 /// The arrow's point: what of the piercing cost it pays, per mille (a keen
@@ -58,7 +60,10 @@ pub const QUIVER: u8 = 10;
 pub const FIRST: ItemId = 1 << 21;
 /// The rack places of the bows: the player's (on its wall, beyond the
 /// first row's place 0) and the clone's (mirrored on its wall).
-pub const PLACES: [u8; 2] = [36, 37];
+/// (Ranged part 3, slice 5) Then the longbows', on the guns' wall: the
+/// player's and the clone's, each `bows` row in [`crate::arms::BOWS`]'s
+/// order holding its own two places.
+pub const PLACES: [u8; 4] = [36, 37, 64, 65];
 /// The most the archer's own motion may add to an arrow, mm/s: a walk (a
 /// body drawing a bow walks), with room.
 pub const WALK_MOST_MM_S: i64 = 4000;
@@ -214,31 +219,24 @@ pub fn lying(at_mm: [i32; 2], dir: [f64; 3], from_y: i32) -> [i32; 7] {
 /// at [`FIRST`] on place 36, the clone's at `FIRST + 1` on place 37, each
 /// with [`QUIVER`] arrows (the player's `FIRST + 2 ..`, the clone's after).
 pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
+    // (slice 5: each `bows` row's block of ids in turn: its two bows, then
+    // their arrows; the bow's first, as the bow's slice 1 numbered them)
     let mut out = Vec::new();
-    for (i, place) in PLACES.into_iter().enumerate() {
-        out.push((
-            FIRST + i as ItemId,
-            ItemRow {
-                weapon: BOW.into(),
-                home: i32::from(place),
-                at: Place::Rack(place),
-            },
-        ));
-    }
-    for i in 0..PLACES.len() {
-        for slot in 0..QUIVER {
-            out.push((
-                FIRST + PLACES.len() as ItemId + i as ItemId * ItemId::from(QUIVER) + ItemId::from(slot),
-                ItemRow {
-                    weapon: ARROW.into(),
-                    home: -1,
-                    at: Place::Quiver {
-                        bow: FIRST + i as ItemId,
-                        slot,
-                    },
-                },
-            ));
+    let mut base = FIRST;
+    for (n, (weapon, _)) in crate::arms::BOWS.iter().enumerate() {
+        let places = &PLACES[2 * n..2 * n + 2];
+        for (i, &place) in places.iter().enumerate() {
+            out.push((base + i as ItemId, ItemRow { weapon: (*weapon).into(), home: i32::from(place), at: Place::Rack(place) }));
         }
+        for i in 0..places.len() {
+            for slot in 0..QUIVER {
+                out.push((
+                    base + places.len() as ItemId + i as ItemId * ItemId::from(QUIVER) + ItemId::from(slot),
+                    ItemRow { weapon: ARROW.into(), home: -1, at: Place::Quiver { bow: base + i as ItemId, slot } },
+                ));
+            }
+        }
+        base += places.len() as ItemId * (1 + ItemId::from(QUIVER));
     }
     out
 }
@@ -905,10 +903,13 @@ mod tests {
     #[test]
     fn the_spawn_rows_are_two_bows_and_twenty_arrows() {
         let rows = spawn_rows();
-        assert_eq!(rows.len(), 22);
+        // (slice 5: then the longbows' block, the same shape)
+        assert_eq!(rows.len(), 44);
+        assert_eq!(rows[22], (FIRST + 22, ItemRow { weapon: LONGBOW.into(), home: 64, at: Place::Rack(64) }));
+        assert_eq!(rows[43].1.at, Place::Quiver { bow: FIRST + 23, slot: 9 });
         assert_eq!(rows[0], (FIRST, ItemRow { weapon: BOW.into(), home: 36, at: Place::Rack(36) }));
         assert_eq!(rows[1].1.at, Place::Rack(37));
-        assert!(rows[2..].iter().all(|(_, r)| r.weapon == ARROW));
+        assert!(rows[2..22].iter().all(|(_, r)| r.weapon == ARROW));
         assert_eq!(rows[2].1.at, Place::Quiver { bow: FIRST, slot: 0 });
         assert_eq!(rows[21].1.at, Place::Quiver { bow: FIRST + 1, slot: 9 });
         assert!(FIRST > crate::armour::STAND_FIRST + 10_000);

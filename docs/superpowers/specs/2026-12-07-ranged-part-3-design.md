@@ -464,3 +464,17 @@ that and from the materials, not from figures per gun.
 - **Checked in the browser:** a clone given the revolver walked in, fired
   17 rounds in bursts from about 30 m and reloaded twice.
 - **Not yet.** The duel simulator has no guns on its rack.
+
+## 14. What was built: slice 5a (the longbow)
+
+- **A second `bows` row** (`arms::BOWS`): `longbow`, draw weight 1500,
+  full-draw speed 60 m/s; a 1.9 m yew stave (lower limb 1010 mm, upper
+  950 mm), 1.0 kg; swung, a heavier stick; thrown end over end, as the bow.
+  By the bow's own rules a default body draws it to about 95 %, and slower.
+- **On the guns' wall** past the rifles: the player's at place 64, the
+  clone's at 65 (`RACK_PLACES` 66; format 83). Each `bows` row has its own
+  id block (`shot::spawn_rows`): the bows' ids are unchanged, the longbows
+  are `shot::FIRST` + 22, 23, with ten arrows each.
+- **The clone** takes its longbow (place 65) as it takes its bow
+  (`Gear.bowScore`), and the Archer uses it by the bow's code.
+- **Checked in the browser:** taken from the wall, drawn and loosed.
