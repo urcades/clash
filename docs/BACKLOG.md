@@ -20,7 +20,49 @@ clever clone, the second rack and finishing blows; since the reshape: sound,
 more weapons, the force model, stats, blood, pain and the insides, items as
 matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
 and its hazards and living place (project 10, both parts), readout and bodies
-on the ground (project 11), creatures (project 8), fix-ups (project 12; see the table).
+on the ground (project 11), creatures (project 8), fix-ups (project 12), the
+weapon lab (project 13), firearms, the longbow and the crossbow (project 7, part 3), the
+flail's first slice and a clearer first-person view (see the status just below).
+
+---
+
+## Status at a glance (checked 2026-12-08)
+
+Read this first. Checked against every merged pull request (#1 to #16) and
+every finished thread in the project. "Live" means deployed to
+https://clash-49axq.bog.run; nothing below has been played by the owner as a
+whole yet.
+
+**Done and merged** (all on main):
+
+| PR | Work | Live |
+|---|---|---|
+| #1 | Firearms slice 1: the pistol, a round in a body | generation 26 |
+| #2 | The weapon lab (project 13), slices 1 to 5: voxel matter, `/lab`, templates, test bench, all 20 melee weapons ported to weapon files | generation 27 |
+| #3 | Weapons batch 2: épée, ice pick, pickaxe, glaive, colossal sword | generation 26 |
+| #4 | Pistol fix: it fires, holds its aim, has a pistol's shape | generation 26 |
+| #5 | Guns made realistic: through plate up close, hollow points, heavy blood | generation 27 |
+| #6 | Firearms slice 2: bullet holes, chips, ricochets, rounds through planks, bone fragments | generation 27 |
+| #7 | Firearms slice 3: the revolver and the rifle | generation 27 |
+| #8 | The flail design (spec only, approved) | n/a |
+| #9 | Firearms slice 4: the clone takes up guns and fires them | generation 27 |
+| #10 | The longbow (ranged part 3, slice 5a) | generation 28 |
+| #11, #12, #14 | Backlog updates | n/a |
+| #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
+| #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
+| #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+
+Also finished, with no code change: a survey of the codebase; a check of
+the client test failures on main, which found them cloud-only and not bugs
+(3 pose pins hash floats that differ by CPU; about 5 timing benchmarks fail
+on slower cloud machines), so they are left as they are.
+
+**In progress** (not done):
+
+- Ranged part 3, the rest: throwing knives (and their strap), then
+  javelins.
+- The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
+- Hands on ranged weapons: better grips, a crosshair and zoomed aim.
 
 ---
 
@@ -49,12 +91,12 @@ on the ground (project 11), creatures (project 8), fix-ups (project 12; see the 
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
-| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (format 78), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built 2026-12-08, no head blows yet; slices 2 to 5 next |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; **in progress**: slices 2 to 5 |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence and inventory next, each designed first (the weapon lab moved out to project 13) |
-| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; not built: throwing knives, a strap, javelins, crossbow, longbow, firearms |
+| 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; part 3 (`docs/superpowers/specs/2026-12-07-ranged-part-3-design.md`): firearms built and merged 2026-12-07/08 (pistol PR #1 and its fix PR #4; realistic rounds, hollow points and heavy blood PR #5; holes, ricochets, planks and bone fragments PR #6; revolver and rifle PR #7; the clone with guns PR #9; deployed generations 26 and 27) and the longbow (PR #10, generation 28) and the crossbow (PR #16, format 84, not yet deployed); **in progress**: throwing knives, a strap, then javelins |
 | 8 | Creatures | stats; blood for undead | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-creatures-design.md`): the woman (choosable, in the draw), the orc (hide, muscle, grit), the undead (ended only by brain or head, oozing dark), the skeleton (the humans' shared bones, a chest core, signal through bone), the automaton (a smooth metal doll in a flush bolted shell that knocks and pries off; oil, jams; owner's look change after slice 5); the spawn mix (human 50, orc 26, the rest 8 each) and the mind by kind; the opponent only (the woman excepted); slice 1 deployed and played, slices 2 to 5 and the doll built, merged and deployed 2026-12-07 (generation 23), not yet played as a whole; mobs set aside until there is a real level (owner, 2026-12-07; side list) |
 | 9 | The opponent and the loop | stats and pain | deferred |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
@@ -292,9 +334,10 @@ owner's call) is being built slice by slice and merged as each is playable:
   fragments (PR 6).
 - Merged 2026-12-08: the revolver (a round at a time) and the automatic
   rifle (PR 7); the clone takes up guns and fires them in bursts, reloading
-  out of reach (PR 9); the longbow (PR 10); the crossbow, spanned then held
-  forever (PR 16).
-- In progress: throwing knives and javelins on the rack, thrown with Y.
+  out of reach (PR 9); the longbow (PR 10).
+- Merged 2026-12-08: the crossbow, spanned, then held forever (PR 16, format 84).
+- Merged 2026-12-08: throwing knives and javelins on the rack, thrown with Y
+  (PR 22, format 85). The strap, the carrier and bolts are leftovers below.
 
 Leftovers of all three parts are in the side list.
 
@@ -533,6 +576,13 @@ Add to it as work goes; nothing here is scheduled.
   - The chooser shows the suits as a row of names.
   - Stone scuffs are not built; obsidian has no swing rows of its own.
   - Lost voxels do not yet subtract a weapon's weight.
+  - Recorded in the items-as-matter spec (sections 14 and 15) and missing
+    here until 2026-12-08: the browser's reach and contact still follow the
+    weapon's row, not the worn item, so a shortened blade is cut short only
+    by the server; debris starts from the browser's default drop place, not
+    where the item broke; a thin steel blade cannot be snapped by one blunt
+    blow (one edge voxel meets a blow); bone does not damage a blade
+    (a non-goal of 6a-6c).
   - The clone picks the morning star over the mace beside a shield (reach).
   - Taking a one-handed weapon while a two-handed one is held leaves the
     two-handed one in the other hand (before 6c too).
@@ -540,9 +590,11 @@ Add to it as work goes; nothing here is scheduled.
     the simulator); the simulator's clone has the default body, so it never
     makes the spear's thrust through plate.
 - Left after 6d was built (merged 2026-12-03):
-  - Pieces knocked loose (a heavy blow, a cut strap), lying on the floor,
-    picked up by either body; time to strap a piece on; a stand that refills
-    on its own; taking from the other body's stand (the design's section 10).
+  - Pieces knocked loose by a heavy blow or a cut strap; a stand that
+    refills on its own; taking from the other body's stand (the design's
+    section 10). (Loose pieces on the floor, worn or stripped by either
+    body with a strap time, were since built by project 11's TAB doll,
+    2026-12-07.)
   - The mannequins use the default body's post and shoulders: a bigger
     body's pieces hang wider; a growth re-form does not refill the stand.
   - With two mannequins in reach, E aims at the nearer, not the one looked at.
@@ -748,7 +800,7 @@ Add to it as work goes; nothing here is scheduled.
   exacerbated when the player body is physically larger, it's sometimes
   very hard to see what's happening in the game."
   First pass built 2026-12-08 (docs/superpowers/specs/2026-12-08-first-person-view-design.md):
-  the clear centre. In first person the upper arms are hidden, and the
+  the clear centre (PR #13, deployed generation 28). In first person the upper arms are hidden, and the
   player's own arms and melee items dither see-through over the middle of
   the screen near the eye (items half as much; a bow or gun stays solid).
   Drawing only. Tune by playtest: Camera.CLEAR (clear_in 0.18, clear_out
@@ -760,6 +812,8 @@ Add to it as work goes; nothing here is scheduled.
   do a focused visual iteration pass on how hands interact with ranged
   weapons, how they're positioned in two handed holds, etc". Goes with the
   item above.
+  **In progress** (2026-12-08): better grips on ranged weapons, a
+  crosshair and zoomed aim.
 
 ---
 
