@@ -187,7 +187,9 @@ window.Doll = (() => {
       hands,
       sheath: view.stowed && view.stowed.weapon ? { item: view.stowed.item, weapon: view.stowed.weapon } : null,
       back: view.back && view.back.weapon ? { item: view.back.item, weapon: view.back.weapon } : null,
-      belt: (view.belt || []).map((r) => ({ slot: r.slot, item: r.item })),
+      belt: (view.belt || []).map((r) => ({ slot: r.slot, item: r.item, weapon: ROLL })).concat((view.pouches || []).map((r) => ({ slot: r.slot, item: r.item, weapon: r.weapon }))).sort((a, b) => a.slot - b.slot),
+      // (inventory, slice 1: the right hip, spot 0, and the back strap, 1)
+      hung: [0, 1].map((spot) => { const h = (view.hung || []).find((r) => r.spot === spot); return h ? { spot, item: h.item, weapon: h.weapon } : null; }),
       quiver: view.quiver || 0,
       armour: (view.armour || []).slice().sort((a, b) => a.piece - b.piece),
       feet: (view.feet || []).slice(),
@@ -210,7 +212,9 @@ window.Doll = (() => {
       const held = g.hands[from.hand];
       if (!held.item) return null;
       if (to.kind === "sheath") return held.weapon === ROLL ? { refuse: "A roll goes on the belt." } : one(`stow 1 ${from.hand}`);
-      if (to.kind === "belt") return held.weapon === ROLL ? one(`belt 1 ${from.hand}`) : { refuse: "Only rolls go on the belt." };
+      // (inventory, slice 1: a roll or any small thing; the server judges the size)
+      if (to.kind === "belt") return one(`belt 1 ${from.hand}`);
+      if (to.kind === "hung") return held.weapon === ROLL ? { refuse: "A roll goes on the belt." } : one(`hang 1 ${from.hand} ${to.spot}`);
       if (to.kind === "away") return one(`put 1 ${from.hand} feet`);
       if (to.kind === "hand" && to.hand !== from.hand) return one(held.both ? "grip 1 1" : "grip 1 2");
       return null;
@@ -223,6 +227,17 @@ window.Doll = (() => {
         const h = freeHand(view);
         if (h === null) return { refuse: "You have no free hand." };
         return { lines: [{ line: `draw 1 ${h}`, after: 0 }, { line: `put 1 ${h} feet`, after: moveMs + 60 }] };
+      }
+      return null;
+    }
+    // (inventory, slice 1: from the right hip or the back strap)
+    if (from.kind === "hung") {
+      if (!g.hung[from.spot]) return null;
+      if (to.kind === "hand") return one(`unhang 1 ${from.spot} ${to.hand}`);
+      if (to.kind === "away") {
+        const h = freeHand(view);
+        if (h === null) return { refuse: "You have no free hand." };
+        return { lines: [{ line: `unhang 1 ${from.spot} ${h}`, after: 0 }, { line: `put 1 ${h} feet`, after: moveMs + 60 }] };
       }
       return null;
     }
@@ -250,6 +265,10 @@ window.Doll = (() => {
     if (side && /holds nothing/.test(m)) return `Your ${side} hand holds nothing.`;
     if (/still (stowing|drawing|recovering)/.test(m)) return "Not yet: your hands are busy.";
     if (/belt is full/.test(m)) return "The belt is full.";
+    if (/fit in a pouch/.test(m)) return "That's too big for a pouch."; // (inventory, slice 1)
+    if (/does not hang there/.test(m)) return "That doesn't hang there.";
+    if (/hangs there already/.test(m)) return "Something hangs there already.";
+    if (/nothing hangs there/.test(m)) return "Nothing hangs there.";
     if (/doesn't fit|does not fit/.test(m)) return "It doesn't fit."; // (creatures 1a)
     if (/already/.test(m)) return /stowed/.test(m) ? "Something is in the sheath already." : "You wear one already.";
     if (/cannot be wrapped|no wound it can wrap|no roll/.test(m)) return /no roll/.test(m) ? "You have no roll left." : "That can't be wrapped.";
@@ -523,13 +542,17 @@ window.Doll = (() => {
     d.right.append(el("div", CSS.head, "Sheath"));
     d.right.append(slot(s, "Hip", g.sheath ? weaponWord(g.sheath.weapon) : null, { kind: "sheath" }, g.sheath ? { kind: "sheath" } : null));
     if (g.back) d.right.append(slot(s, "Back", weaponWord(g.back.weapon), { kind: "sheath" }, { kind: "back" }));
+    // (inventory, slice 1: the right hip and the back strap)
+    d.right.append(slot(s, "Right hip", g.hung[0] ? weaponWord(g.hung[0].weapon) : null, { kind: "hung", spot: 0 }, g.hung[0] ? { kind: "hung", spot: 0 } : null));
+    d.right.append(slot(s, "Back strap", g.hung[1] ? weaponWord(g.hung[1].weapon) : null, { kind: "hung", spot: 1 }, g.hung[1] ? { kind: "hung", spot: 1 } : null));
     d.right.append(el("div", CSS.head, "Belt"));
     const belt = el("div", CSS.slot);
     belt.dataset.drop = JSON.stringify({ kind: "belt" });
-    if (!g.belt.length) belt.append(el("span", "opacity:0.35;", "no rolls"));
+    if (!g.belt.length) belt.append(el("span", "opacity:0.35;", "empty pouches"));
     for (const r of g.belt) {
-      const it = el("span", CSS.item + "margin-right:10px;", "roll");
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "belt", slot: r.slot } }; d.ghost.textContent = "roll"; });
+      const word = r.weapon === ROLL ? "roll" : weaponWord(r.weapon);
+      const it = el("span", CSS.item + "margin-right:10px;", word);
+      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "belt", slot: r.slot } }; d.ghost.textContent = word; });
       belt.append(it);
     }
     d.right.append(belt);

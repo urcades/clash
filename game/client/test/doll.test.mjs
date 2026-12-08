@@ -75,7 +75,8 @@ test("drags_ask_for_the_worlds_lines", () => {
   assert.deepEqual(away.lines, [{ line: "draw 1 0", after: 0 }, { line: "put 1 0 feet", after: 560 }]);
   assert.deepEqual(Doll.act({ kind: "worn", piece: 0 }, { kind: "away" }, view).strap, { what: Doll.STRIP, target: 0 });
   assert.deepEqual(Doll.act({ kind: "feet", id: 31 }, { kind: "doll" }, view).strap, { what: Doll.WEAR, target: 31 });
-  assert.ok(Doll.act({ kind: "hand", hand: 1 }, { kind: "belt" }, view).refuse);
+  // (inventory, slice 1: a sword to the belt is sent; the server judges its size)
+  assert.deepEqual(Doll.act({ kind: "hand", hand: 1 }, { kind: "belt" }, view).lines.map((l) => l.line), ["belt 1 1"]);
   const rolled = { ...view, holds: [{ item: 5, weapon: "roll" }, null] };
   assert.deepEqual(lines(Doll.act({ kind: "hand", hand: 0 }, { kind: "belt" }, rolled)), ["belt 1 0"]);
 });

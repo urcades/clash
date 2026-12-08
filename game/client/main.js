@@ -1348,6 +1348,13 @@
   // [{ item, slot }]), the player's wrap (Belt.create, `wrapState`), and each body's
   // bands as last shaded
   let belts = new Map();
+  // (inventory, slice 1) what hangs on each body (body → [{ spot, item,
+  // weapon }], spot 0 the right hip, 1 the back strap) and the small things
+  // in its belt pouches (body → [{ slot, item, weapon }]), the `holds`
+  // frame's
+  let hung = new Map(), pouches = new Map();
+  const hungBones = Array.from({ length: 4 }, () => new Float32Array(16));
+  const HUNG_DRAW = 960; // drawn ids 960..963: 960 + 2 × (body − 1) + spot
   const wrapState = Belt.create();
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
@@ -1436,10 +1443,25 @@
     const mine = belts.get(id) || [];
     for (let slot = 0; slot < Belt.SLOTS; slot++) {
       const drawId = Belt.drawId(id, slot);
-      const has = mine.some((r) => r.slot === slot);
+      // (inventory, slice 1: or a small thing in that pouch, drawn as itself)
+      const small = (pouches.get(id) || []).find((r) => r.slot === slot);
+      const has = mine.some((r) => r.slot === slot) || !!small;
       if (!has) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      if (small && itemShown.has(drawId) && itemShown.get(drawId) !== small.weapon) dropSet(drawId);
       const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);
-      if (m && showWeapon(drawId, Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      if (m && showWeapon(drawId, small ? small.weapon : Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
+  // (inventory, slice 1) what hangs on body `id`'s right hip and back
+  // strap, drawn on its body posed by `bones`
+  function drawHung(bodies, id, bones) {
+    const mine = hung.get(id) || [];
+    for (let spot = 0; spot < 2; spot++) {
+      const drawId = HUNG_DRAW + 2 * (id - 1) + spot, h = mine.find((r) => r.spot === spot);
+      const row = h && arms.weapons[h.weapon], model = row ? models.get(h.weapon) : null;
+      if (!model || !model.cells.length) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, hungBones[2 * (id - 1) + spot], spot);
+      if (m && showItem(drawId, h.item, h.weapon, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
     }
   }
   // Body `id`'s stowed item, drawn as `drawId` on its body posed by
@@ -3134,6 +3156,8 @@
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
       backs = msg.backs || new Map(); // (the bow, the change-over)
       belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
+      hung = msg.hung || new Map(); // (inventory, slice 1)
+      pouches = msg.pouches || new Map();
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -6777,7 +6801,7 @@
       bloodPm: bloodOf.get(id) ? bloodOf.get(id).pm : 1000, woozyPm: stageKnobs.woozy, faintPm: stageKnobs.faint,
       aflame: Fire.aflame(fire, id) !== 0,
       under: !!(pos && wetAt(pos, waterHow[id]).under),
-      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null, belted: (belts.get(id) || []).length,
+      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null, belted: (belts.get(id) || []).length, carried: (hung.get(id) || []).concat(pouches.get(id) || []).map((r) => r.weapon), // (inventory, slice 1)
       posture: downOf(id).state,
       eyes: rec.caps ? [Sight.status(sightState, id, rec.caps.caps, 0, now), Sight.status(sightState, id, rec.caps.caps, 1, now)] : null,
     });
@@ -6915,6 +6939,7 @@
       holds: [hand(0), hand(1)],
       stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null,
       belt: belts.get(PLAYER) || [],
+      hung: hung.get(PLAYER) || [], pouches: pouches.get(PLAYER) || [], // (inventory, slice 1)
       quiver: (bow !== null ? Bow.quiver(arrowsBy, bow).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length,
       armour: armourBy.get(PLAYER) || [],
       feet,
@@ -7239,7 +7264,7 @@
     // begins (Attack.stowMove)
     const sheatheSent = (line, hand) => {
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
-      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER) || backs.get(PLAYER);
+      const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER) || (hung.get(PLAYER) || [])[0] || backs.get(PLAYER);
       noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts(kind, it && it.weapon));
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
       playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
@@ -7253,7 +7278,7 @@
     };
     if (sheatheAsked && !fp.locked && !fp.swing && !Attack.stowRunning(playerMove, now)) {
       // (the bow, the change-over: Bow.changeOver first, the server's rule)
-      const line = Bow.changeOver(holds, stowed, backs, arms, PLAYER, sheatheAsked) || Rack.sheatheLine(holds, stowed, sheatheAsked, undefined, backs);
+      const line = Bow.changeOver(holds, stowed, backs, arms, PLAYER, sheatheAsked) || Rack.sheatheLine(holds, stowed, sheatheAsked, undefined, backs, hung);
       if (line && net && net.send(line)) {
         Sheathe.forget(playerQ); // (put away or drawn by hand: a plain Q only grips)
         sheatheSent(line, sheatheAsked);
@@ -7940,6 +7965,7 @@
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
+        drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }
       if (sets.has(CLONE)) {
         // its place: facing the player, edging away when they come close, at
@@ -8151,6 +8177,7 @@
         if (ro && ro.at && showItem(CLONE_OFF, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: CLONE_OFF, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
         drawStowed(bodies, CLONE, CLONE_STOWED, cloneBones, cloneStowedBones); // (3D-4)
         drawBelt(bodies, CLONE, cloneBones); // (blood, slice 2)
+        drawHung(bodies, CLONE, cloneBones); // (inventory, slice 1)
       } else for (const r of Object.values(lastHeld.get(CLONE))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
     }
     layersFrame(now, frameMs, playerState); // (the sound project, extra layers)

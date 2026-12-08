@@ -339,7 +339,8 @@ pub fn spawn_suited(
         crate::shot::to_corpse(tx, CLONE, id)?;
         drop_belongings(tx, &corpse, now_ms)?;
         // (blood, slice 2) the dead clone's rolls fall beside its corpse
-        for (_, roll) in crate::bandage::belt_of(&tx.read(), CLONE)? {
+        // (inventory, slice 1: and whatever else is in its pouches)
+        for (_, roll) in crate::bandage::pouches_of(&tx.read(), CLONE)? {
             bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
         }
         // whole again, as `R` makes it (written over: see `bodies::reset`)
@@ -522,7 +523,8 @@ fn drop_belongings(tx: &mut ArenaWrite<'_>, corpse: &Pose, now_ms: u64) -> fold3
                         Place::Held { body: CLONE, .. }
                         | Place::Worn { body: CLONE }
                         | Place::Stowed { body: CLONE }
-                        | Place::OnBack { body: CLONE },
+                        | Place::OnBack { body: CLONE }
+                        | Place::Hung { body: CLONE, .. },
                     ..
                 },
             )) => Some(Ok(id)),

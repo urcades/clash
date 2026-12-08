@@ -56,6 +56,7 @@ whole yet.
 | #22 | Throwing knives and javelins on the rack, thrown with Y (ranged part 3, slice 6a; no strap, carrier or bolts yet) | not yet |
 | #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
 | #26 | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
+| #27 | Inventory slice 1 (project 6): places on the body: the right hip, the back strap, small things (knives, rounds) in the belt pouches beside the rolls; Q falls back to them; TAB drags; save format 86 | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -332,7 +333,17 @@ that each stand alone:
 - **Inventory** beyond the bandage belt. Owner, 2026-12-08: places on the
   body (hip loops, a back strap, belt pouches, the quiver; all seen on the
   body) plus a worn pack that holds more by size and is slower to reach
-  into; weight slows you. Design next.
+  into; weight slows you. Designed and approved 2026-12-08:
+  `docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`, five
+  slices. Slice 1 (the places on the body) built (PR #27, format 86): the
+  right hip (one-handed, up to 1 m), the back strap (anything but a bow),
+  small things up to 30 cm in the belt's pouches; Q stows to the sheath,
+  then the right hip, then the back, and draws in that order; `hang` and
+  `unhang` lines; drawn on the body; a dead clone drops them. Left from
+  slice 1: the spec's `Place::On` rename was not done (a new `Hung` place
+  beside `Stowed`); a pouch thing is drawn where a roll hangs, upright; a
+  blow does not meet what hangs (only the stowed item is solid); the clone
+  does not use them yet (slice 5). Next: slice 2, the quiver.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).

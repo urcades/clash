@@ -1261,6 +1261,11 @@ pub enum ClientMsg {
     Hone(BodyId, u8),
     Mend(BodyId, u8),
     Unbelt(BodyId, u8, u8),
+    /// Inventory, slice 1: what a hand holds hung at a place (`hang <body>
+    /// <hand> <spot>`, spot 0 the right hip, 1 the back strap), and back
+    /// into a hand (`unhang <body> <spot> <hand>`).
+    Hang(BodyId, u8, u8),
+    Unhang(BodyId, u8, u8),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -1982,6 +1987,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
             parse_hand(hand)?,
         )),
+        ["hang", body, hand, spot] => Ok(ClientMsg::Hang(fighter(body)?, parse_hand(hand)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0 or 1")?)),
+        ["unhang", body, spot, hand] => Ok(ClientMsg::Unhang(fighter(body)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0 or 1")?, parse_hand(hand)?)),
+        ["hang" | "unhang", ..] => Err("a hang line is `hang <body> <hand> <place>`, an unhang line `unhang <body> <place> <hand>`".into()),
         ["belt" | "unbelt", ..] => Err("a belt line is `belt <body> <hand>`, an unbelt line `unbelt <body> <slot> <hand>`".into()),
         ["pull-from", body, arrow, x, z] => Ok(ClientMsg::PullFrom(
             fighter(body)?,

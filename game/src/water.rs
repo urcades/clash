@@ -200,7 +200,7 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
     for row in r.items.iter() {
         let (id, item) = row?;
         match item.at {
-            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } if b == body => {
+            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } if b == body => {
                 if let Some(w) = r.weapons.get(&item.weapon)? {
                     for p in &w.parts {
                         room_mm3 += (i64::from(p.to_mm) - i64::from(p.from_mm)).max(0) * i64::from(p.width_mm) * i64::from(p.thickness_mm);

@@ -510,7 +510,7 @@ fn bow_to_hands(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Re
 /// `body`'s stowed `item` (of `row`) drawn into its empty hand `hand`, as a
 /// take into that hand holds it ([`hand_for`]). Returns the hand busy with
 /// it (2 for both).
-fn draw_into(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, item: ItemId, row: &ItemRow) -> fold3::Result<u8> {
+pub(crate) fn draw_into(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, item: ItemId, row: &ItemRow) -> fold3::Result<u8> {
     let r = tx.read();
     let Some(weapon) = r.weapons.get(&row.weapon)? else {
         return refuse(format!("there is no weapon {:?}", row.weapon));
@@ -643,7 +643,15 @@ pub fn stow(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
             return start_move(tx, body, 2, now_ms);
         }
         if let Some((_, there)) = stowed_of(tx, body)? {
-            return refuse(format!("the {} is stowed already", there.weapon));
+            // (inventory, slice 1: the stowed place full, it hangs at the
+            // first free place it fits, the right hip then the back)
+            let Some(spot) = crate::gear::spot_for(tx, body, &row.weapon)? else {
+                return refuse(format!("the {} is stowed already", there.weapon));
+            };
+            recovered(&r, body, now_ms)?;
+            still_moving(&r, body, now_ms)?;
+            let busy = crate::gear::hang_in(tx, body, hand, spot)?;
+            return start_move(tx, body, busy, now_ms);
         }
         recovered(&r, body, now_ms)?;
         still_moving(&r, body, now_ms)?;
@@ -686,7 +694,12 @@ pub fn draw(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
     db.write(|tx| {
         let r = tx.read();
         awake(&r, body)?;
-        let stowed = stowed_of(tx, body)?;
+        // (inventory, slice 1: nothing stowed, what hangs is drawn, the
+        // right hip then the back, before a bow on the back)
+        let stowed = match stowed_of(tx, body)? {
+            Some(s) => Some(s),
+            None => crate::gear::next_hung(tx, body)?,
+        };
         // (the bow, the change-over: nothing stowed and the bow on the back,
         // it is drawn into both hands)
         let back = if stowed.is_none() { back_of(tx, body)? } else { None };
@@ -2734,6 +2747,13 @@ mod tests {
         let db = arena();
         stow(&db, PLAYER, RIGHT, T0).unwrap();
         swap(&db, PLAYER, Take::Rack(1), Some(RIGHT), T0 + 500).unwrap();
+        // (inventory, slice 1: and the right hip and the back full, else
+        // it hangs there)
+        db.write(|tx| {
+            bodies::move_item(tx, 21, Place::Hung { body: PLAYER, spot: crate::gear::HIP_R })?;
+            bodies::move_item(tx, 25, Place::Hung { body: PLAYER, spot: crate::gear::BACK })
+        })
+        .unwrap();
         sheathe_refused(
             &db,
             false,

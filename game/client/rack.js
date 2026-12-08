@@ -338,11 +338,14 @@ window.Rack = (() => {
   // (the bow, the change-over: `backs`, Net's map body → the bow on its
   // back: with nothing stowed, a draw takes that bow; a stow with a bow in
   // hand or on the back changes over, the server's rule)
-  function sheatheLine(holds, stowed, hand, body, backs) {
+  // (inventory, slice 1: `hung`, the `holds` frame's things hung on the
+  // right hip and the back; the server draws them when nothing is stowed)
+  function sheatheLine(holds, stowed, hand, body, backs, hung) {
     const who = body === undefined || body === 1 ? "" : `${body} `, h = handWord(hand);
     const id = body === undefined ? 1 : body;
     if (holds && holds.has(`${id}:${h}`)) return `stow ${who}${h}`;
     if (stowed && stowed.has(id)) return `draw ${who}${h}`;
+    if (hung && (hung.get(id) || []).length) return `draw ${who}${h}`;
     if (backs && backs.has(id)) return `draw ${who}${h}`;
     return null;
   }
