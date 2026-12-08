@@ -48,14 +48,26 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 }
 
 /// `body`'s belt as committed in `r`: (slot, roll item) in slot order.
+/// (Inventory, slice 1: the rolls only; [`pouches_of`] for every thing on
+/// the belt.)
 pub fn belt_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
+    Ok(belt_items(r, body)?.into_iter().filter(|(_, _, w)| w == ROLL).map(|(s, i, _)| (s, i)).collect())
+}
+
+/// Inventory, slice 1: every thing in `body`'s belt pouches, rolls and
+/// small things alike: (slot, item) in slot order.
+pub fn pouches_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
+    Ok(belt_items(r, body)?.into_iter().map(|(s, i, _)| (s, i)).collect())
+}
+
+fn belt_items(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
     let mut out = Vec::new();
     for row in r.items.iter() {
         let (id, item) = row?;
         if let Place::Belt { body: b, slot } = item.at
             && b == body
         {
-            out.push((slot, id));
+            out.push((slot, id, item.weapon));
         }
     }
     out.sort_unstable();
@@ -171,7 +183,7 @@ pub fn pick(db: &Db<Arena>, body: BodyId, id: BodyId) -> Result<(), String> {
         let Some((item, _)) = crate::bodies::item_on_floor(tx, id)? else {
             return refuse(format!("no roll lies as body {id}"));
         };
-        let used: Vec<u8> = belt_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
+        let used: Vec<u8> = pouches_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
         let Some(slot) = (0..SLOTS).find(|s| !used.contains(s)) else {
             return refuse("the belt is full".into());
         };

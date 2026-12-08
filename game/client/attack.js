@@ -3254,8 +3254,11 @@ window.Attack = (() => {
   // for a row with one), X, Y, Z (the model's axes, world), origin (where
   // the model's (0, 0, 0) goes, metres, at `voxelMetres` per cell) }, or
   // null for a row never stowed.
-  function stowPlace(rig, bones, weapon, voxelMetres) {
-    const spot = stowSpot(weapon);
+  // (inventory, slice 1: `hung` 0 the right hip, mirrored from the
+  // stowed hip; 1 the back strap, a long thing crossed over the stowed one
+  // and a plate a hand further back)
+  function stowPlace(rig, bones, weapon, voxelMetres, hung) {
+    const spot = hung === 0 ? "hip" : hung === 1 ? "back" : stowSpot(weapon);
     if (!spot || !rig || !bones) return null;
     const bone = rig.parts.findIndex((p) => p.id === (spot === "hip" ? "hips" : "torso"));
     if (bone < 0) return null;
@@ -3268,17 +3271,18 @@ window.Attack = (() => {
       const t = STOW_HIP_TILT_MRAD / 1000;
       Y = [0, -Math.cos(t), -Math.sin(t)]; Z = [1, 0, 0];
       base = [STOW_SIDE_MM + STOW_GAP_MM + STOW_HILT_MM + thick, STOW_HIP_TOP_MM, STOW_HIP_FORE_MM];
+      if (hung === 0) { Z = [-1, 0, 0]; base[0] = -base[0]; }
     } else if (pl) {
       Y = [0, 1, 0]; Z = [0, 0, -1];
       const as = pl.outline.map((q) => q[0]), ca = (Math.min(...as) + Math.max(...as)) / 2, cl = (pl.low + pl.high) / 2;
-      const X = cross(Y, Z), mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - pl.halfMm];
+      const X = cross(Y, Z), mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - pl.halfMm - (hung === 1 ? STRAP_OUT_MM : 0)];
       const at = (a, l) => [0, 1, 2].map((k) => mid[k] + X[k] * (a - ca) + Y[k] * (l - cl));
       corners = pl.outline.map((q) => at(q[0], q[1]));
       base = at(0, pl.low); low = pl.low;
     } else {
       const b = STOW_BACK_TILT_MRAD / 1000;
-      Y = [-Math.sin(b), Math.cos(b), 0]; Z = [0, 0, -1];
-      const half = (len - grip) / 2, mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - STOW_HILT_MM - thick];
+      Y = [hung === 1 ? Math.sin(b) : -Math.sin(b), Math.cos(b), 0]; Z = [0, 0, -1];
+      const half = (len - grip) / 2, mid = [0, STOW_BACK_MID_MM, STOW_BACK_MM - STOW_GAP_MM - STOW_HILT_MM - thick - (hung === 1 ? STRAP_OUT_MM : 0)];
       base = [0, 1, 2].map((k) => mid[k] - Y[k] * half);
     }
     const X = cross(Y, Z);
@@ -3304,8 +3308,9 @@ window.Attack = (() => {
   // item's model (Weapons.model) at `voxelMetres` per cell where it rests
   // on the body posed by `bones` (stowPlace), or null when the row is not
   // stowed.
-  function stowMatrix(rig, bones, weapon, voxelMetres, out) {
-    const p = stowPlace(rig, bones, weapon, voxelMetres);
+  const STRAP_OUT_MM = 45; // (inventory, slice 1) the back strap, out from what is stowed on the back
+  function stowMatrix(rig, bones, weapon, voxelMetres, out, hung) {
+    const p = stowPlace(rig, bones, weapon, voxelMetres, hung);
     if (!p) return null;
     out = out || new Float32Array(16);
     for (let r = 0; r < 3; r++) {

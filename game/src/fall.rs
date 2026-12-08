@@ -227,7 +227,7 @@ pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     for row in r.items.iter() {
         let (id, item) = row?;
         let mine = match item.at {
-            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } => b == body,
+            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
             Place::Armour { body: b, .. } => {
                 if b == body {
                     for v in crate::items::voxels_of(r, id)? {

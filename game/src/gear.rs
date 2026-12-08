@@ -1,0 +1,227 @@
+//! Inventory, slice 1 (`docs/superpowers/specs/2026-12-08-inventory-and-
+//! gear-design.md`): the places on the body beside the one stowed item.
+//!
+//! - **The right hip** ([`HIP_R`]): a one-handed thing up to
+//!   [`HIP_MAX_MM`] long, not a shield or a bow.
+//! - **The back strap** ([`BACK`]): anything held but a bow (a bow has its
+//!   own place on the back, `Place::OnBack`) and the gloves.
+//! - **The belt's pouches** (`Place::Belt`, `bandage::SLOTS`): a roll, or
+//!   any thing no longer than [`POUCH_MAX_MM`] (a knife, a round).
+//!
+//! [`hang`] takes what a hand holds to a place; [`unhang`] takes it back
+//! into an empty hand that grasps. Each is one transaction, refused by the
+//! rules `stow` and `draw` use (awake, recovered, not mid-move), and busies
+//! the hand for `stow.move_ms` as they do. Q reaches them through `stow`
+//! and `draw` ([`spot_for`], [`next_hung`]). One rule for both bodies.
+
+use fold3::schema::Db;
+
+use crate::bodies::{self, LEFT, RIGHT};
+use crate::rack::Refused;
+use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Place};
+
+/// The right hip.
+pub const HIP_R: u8 = 0;
+/// The back strap.
+pub const BACK: u8 = 1;
+/// How many hung places a body has.
+pub const SPOTS: u8 = 2;
+/// The longest thing a hip takes, mm.
+pub const HIP_MAX_MM: i32 = 1000;
+/// The longest thing a pouch takes, mm.
+pub const POUCH_MAX_MM: i32 = 300;
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+fn refusal(e: fold3::Error, verb: &str) -> String {
+    match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not {verb}: {e}"),
+    }
+}
+
+/// Whether weapon `name` goes in a pouch: a roll, or any weapon row no
+/// longer than [`POUCH_MAX_MM`] that is not worn.
+pub fn fits_pouch(r: &ArenaRead<'_>, name: &str) -> fold3::Result<bool> {
+    if name == crate::bandage::ROLL {
+        return Ok(true);
+    }
+    Ok(r.weapons.get(&name.to_string())?.is_some_and(|w| {
+        w.length_mm > 0 && w.length_mm <= POUCH_MAX_MM && !crate::rack::is_worn(&w)
+    }))
+}
+
+/// Whether weapon `name` hangs at `spot`.
+pub fn fits(r: &ArenaRead<'_>, name: &str, spot: u8) -> fold3::Result<bool> {
+    if r.bows.get(&name.to_string())?.is_some() {
+        return Ok(false);
+    }
+    let Some(w) = r.weapons.get(&name.to_string())? else {
+        return Ok(false);
+    };
+    if crate::rack::is_worn(&w) {
+        return Ok(false);
+    }
+    Ok(match spot {
+        HIP_R => w.plate().is_none() && w.length_mm <= HIP_MAX_MM,
+        BACK => true,
+        _ => false,
+    })
+}
+
+/// The item hung at `body`'s `spot`, with this transaction's writes.
+pub fn hung_at(tx: &ArenaWrite<'_>, body: BodyId, spot: u8) -> fold3::Result<Option<(ItemId, ItemRow)>> {
+    bodies::item_at(tx, &Place::Hung { body, spot })
+}
+
+/// Every item hung on `body`, by spot.
+pub fn hung_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
+    let mut out = Vec::new();
+    for row in r.items.iter() {
+        let (id, item) = row?;
+        if let Place::Hung { body: b, spot } = item.at
+            && b == body
+        {
+            out.push((spot, id, item.weapon));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The first free spot weapon `name` hangs at (the right hip, then the
+/// back), for Q when the stowed place is full.
+pub(crate) fn spot_for(tx: &ArenaWrite<'_>, body: BodyId, name: &str) -> fold3::Result<Option<u8>> {
+    let r = tx.read();
+    for spot in [HIP_R, BACK] {
+        if fits(&r, name, spot)? && hung_at(tx, body, spot)?.is_none() {
+            return Ok(Some(spot));
+        }
+    }
+    Ok(None)
+}
+
+/// The first thing hung on `body` (the right hip, then the back), for Q
+/// when nothing is stowed.
+pub(crate) fn next_hung(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, ItemRow)>> {
+    for spot in [HIP_R, BACK] {
+        if let Some(found) = hung_at(tx, body, spot)? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// [`hang`]'s write, in the caller's transaction: what `hand` holds goes
+/// to `spot`. The hand busied is the caller's.
+pub(crate) fn hang_in(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, spot: u8) -> fold3::Result<u8> {
+    let r = tx.read();
+    let Some(item) = tx.holds.get(&(body, hand))? else {
+        return refuse(format!("hand {hand} holds nothing"));
+    };
+    let Some(row) = tx.items.get(&item)? else {
+        return refuse(format!("there is no item {item}"));
+    };
+    if matches!(row.at, Place::Worn { .. }) {
+        return refuse(format!("the {} are worn, not hung", row.weapon));
+    }
+    if !fits(&r, &row.weapon, spot)? {
+        return refuse(format!("the {} does not hang there", row.weapon));
+    }
+    if let Some((_, there)) = hung_at(tx, body, spot)? {
+        return refuse(format!("the {} hangs there already", there.weapon));
+    }
+    let both = tx.holds.get(&(body, RIGHT - hand))? == Some(item);
+    bodies::move_item(tx, item, Place::Hung { body, spot })?;
+    Ok(if both { 2 } else { hand })
+}
+
+/// `body` hangs what its hand `hand` holds at `spot`.
+///
+/// Refused, with nothing written: not the player or the clone; no such
+/// hand or spot; dead or unconscious; the hand holds nothing; the gloves;
+/// it does not fit there (`does not hang there`); something hangs there;
+/// not recovered from a strike; a stow or draw still being made.
+pub fn hang(db: &Db<Arena>, body: BodyId, hand: u8, spot: u8, now_ms: u64) -> Result<(), String> {
+    checks(body, hand, spot)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        let busy = hang_in(tx, body, hand, spot)?;
+        crate::rack::start_move(tx, body, busy, now_ms)
+    })
+    .map_err(|e| refusal(e, "hang"))
+}
+
+/// `body` takes what hangs at `spot` into its empty hand `hand`, held as a
+/// draw holds it (two hands for a two-handed thing when both are free).
+pub fn unhang(db: &Db<Arena>, body: BodyId, spot: u8, hand: u8, now_ms: u64) -> Result<(), String> {
+    checks(body, hand, spot)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some((item, row)) = hung_at(tx, body, spot)? else {
+            return refuse("nothing hangs there".into());
+        };
+        if tx.holds.get(&(body, hand))?.is_some() {
+            return refuse(format!("hand {hand} is full"));
+        }
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        let busy = crate::rack::draw_into(tx, body, hand, item, &row)?;
+        crate::rack::start_move(tx, body, busy, now_ms)
+    })
+    .map_err(|e| refusal(e, "unhang"))
+}
+
+fn checks(body: BodyId, hand: u8, spot: u8) -> Result<(), String> {
+    if body != bodies::PLAYER && body != bodies::CLONE {
+        return Err(format!("only the player or the clone hangs things, not body {body}"));
+    }
+    if hand != LEFT && hand != RIGHT {
+        return Err(format!("there is no hand {hand}"));
+    }
+    if spot >= SPOTS {
+        return Err(format!("there is no place {spot}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::PLAYER;
+    use crate::schema::memory;
+
+    fn spawned() -> Db<Arena> {
+        let db = memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db
+    }
+
+    fn held(db: &Db<Arena>, hand: u8) -> Option<ItemId> {
+        db.read(|r| r.holds.get(&(PLAYER, hand))).unwrap()
+    }
+
+    /// The sword hangs on the right hip, Q-style stow falls back to it
+    /// once the stowed place is full, and it comes back into the hand.
+    #[test]
+    fn a_sword_hangs_and_comes_back() {
+        let db = spawned();
+        let sword = held(&db, RIGHT).expect("the player starts with a sword");
+        hang(&db, PLAYER, RIGHT, HIP_R, 10_000).unwrap();
+        assert_eq!(held(&db, RIGHT), None);
+        assert!(hang(&db, PLAYER, RIGHT, HIP_R, 20_000).unwrap_err().contains("holds nothing"));
+        unhang(&db, PLAYER, HIP_R, RIGHT, 20_000).unwrap();
+        assert_eq!(held(&db, RIGHT), Some(sword));
+        // the stowed place full, a stow goes to the hip
+        crate::rack::stow(&db, PLAYER, RIGHT, 30_000).unwrap();
+        crate::rack::draw(&db, PLAYER, RIGHT, 40_000).unwrap();
+        assert_eq!(held(&db, RIGHT), Some(sword));
+    }
+}

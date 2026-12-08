@@ -133,6 +133,7 @@ window.Readout = (() => {
       posture: Number.isInteger(o.posture) ? o.posture : STANDING,
       eyes: [o.eyes ? o.eyes[0] || "fine" : "fine", o.eyes ? o.eyes[1] || "fine" : "fine"],
       belted: Number.isInteger(o.belted) ? o.belted : 0, // (slice 5: the rolls on the belt: a roll put back on it is not dropped)
+      carried: Array.isArray(o.carried) ? o.carried.slice() : [], // (inventory, slice 1: what hangs and is in the pouches)
     };
   }
 
@@ -185,10 +186,13 @@ window.Readout = (() => {
       const was = prev.hands[h], now = next.hands[h];
       if (was === now) continue;
       if (was && !now) {
+        // (inventory, slice 1: hung or put in a pouch is put away too)
+        const n = (c, w) => (c || []).filter((x) => x === w).length;
         if (next.stowed === was && prev.stowed !== was) out.push({ kind: "stow", hand: h, weapon: was });
+        else if (was !== "roll" && n(next.carried, was) > n(prev.carried, was)) out.push({ kind: "stow", hand: h, weapon: was });
         else if (was === "roll" && next.belted > prev.belted) continue; // (slice 5: belted)
         else if (!next.hands.includes(was)) out.push({ kind: "drop", hand: h, weapon: was });
-      } else if (now && !prev.hands.includes(now)) out.push({ kind: "take", hand: h, weapon: now, drawn: prev.stowed === now });
+      } else if (now && !prev.hands.includes(now)) out.push({ kind: "take", hand: h, weapon: now, drawn: prev.stowed === now || (prev.carried || []).includes(now) });
     }
     // the eyes as they show (Sight.status: swollen shut, or lost)
     for (const k of [0, 1]) if (next.eyes[k] !== prev.eyes[k] && next.eyes[k] !== "fine") out.push({ kind: "eye", side: k === 0 ? "left" : "right", to: next.eyes[k] });

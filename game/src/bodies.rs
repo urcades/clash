@@ -315,7 +315,8 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::Lodged { .. }
         | Place::InShield { .. }
         | Place::OnBack { .. }
-        | Place::Carried { .. } => Vec::new(),
+        | Place::Carried { .. }
+        | Place::Hung { .. } => Vec::new(),
     }
 }
 
@@ -1368,7 +1369,14 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 Place::Belt { body, slot } => {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
                     assert!(slot < crate::bandage::SLOTS, "item {id}");
-                    assert_eq!(row.weapon, crate::bandage::ROLL, "item {id}");
+                    // (inventory, slice 1: a roll or any small thing)
+                    assert!(crate::gear::fits_pouch(&r, &row.weapon)?, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (inventory, slice 1: hung on the right hip or the back)
+                Place::Hung { body, spot } => {
+                    assert!(matches!(body, PLAYER | CLONE), "item {id}");
+                    assert!(spot < crate::gear::SPOTS, "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 Place::Stowed { body } => {
