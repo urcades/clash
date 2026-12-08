@@ -11288,7 +11288,8 @@ mod apply_tests {
                 let (mut n, mut w) = (0, 0);
                 for row in r.items.iter() {
                     let (id, i) = row?;
-                    if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) {
+                    // (armour, finished: and what a blow knocked loose)
+                    if matches!(i.at, schema::Place::Armour { body: CLONE, .. }) || r.shed.get(&id)?.is_some() {
                         let v = crate::items::voxels_of(r, id)?;
                         n += v.len();
                         w += v.iter().filter(|v| v.mark > 0 || v.state > 0).count();

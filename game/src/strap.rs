@@ -473,7 +473,9 @@ mod tests {
         start(&db, CLONE, STRIP, u32::from(CUIRASS), 10_000).unwrap();
         assert!(finish(&db, CLONE, STRIP, u32::from(CUIRASS), 11_000).unwrap_err().contains("takes"));
         assert!(finish(&db, CLONE, STRIP, u32::from(HELMET), 12_500).unwrap_err().contains("not what"));
-        finish(&db, CLONE, STRIP, u32::from(CUIRASS), 12_000).unwrap();
+        // (armour, finished: a cuirass takes 1.5 × armour.strap_ms)
+        assert!(finish(&db, CLONE, STRIP, u32::from(CUIRASS), 12_000).unwrap_err().contains("takes"));
+        finish(&db, CLONE, STRIP, u32::from(CUIRASS), 13_000).unwrap();
         assert_eq!(worn(&db, CLONE).len(), before - 1);
         assert!(!worn(&db, CLONE).contains(&CUIRASS));
         let l = loose(&db);
@@ -496,19 +498,23 @@ mod tests {
         assert!(!w.contains(&BOOT_LEFT) && !w.contains(&BOOT_RIGHT));
         let l = loose(&db);
         assert_eq!(l.len(), 2);
-        // the clone wears one of them (it wears nothing there)
+        // the clone wears them (it wears nothing there): one drag puts on
+        // the pair lying together (armour, finished)
         let (id, item, piece) = l[0];
         start(&db, CLONE, WEAR, id, 3000).unwrap();
         finish(&db, CLONE, WEAR, id, 5000).unwrap();
-        assert_eq!(worn(&db, CLONE), vec![piece]);
+        assert_eq!(worn(&db, CLONE), vec![BOOT_LEFT, BOOT_RIGHT]);
         assert!(db.read(|r| r.shed.get(&item)).unwrap().is_none());
         assert!(db.read(|r| r.pieces.get(&id)).unwrap().is_none(), "its loose body goes");
+        assert!(loose(&db).is_empty(), "both went on");
         let s = db.read(|r| r.suits.get(&CLONE)).unwrap().unwrap();
         assert_eq!(s.pieces[piece as usize], LIGHT_PLATE);
-        // the player puts the other back on; then it wears one already
+        // the clone takes one off again; the player puts it on alone
+        start(&db, CLONE, STRIP, u32::from(BOOT_LEFT), 6000).unwrap();
+        finish(&db, CLONE, STRIP, u32::from(BOOT_LEFT), 8000).unwrap();
         let (id2, _, p2) = loose(&db)[0];
-        start(&db, PLAYER, WEAR, id2, 6000).unwrap();
-        finish(&db, PLAYER, WEAR, id2, 8000).unwrap();
+        start(&db, PLAYER, WEAR, id2, 9000).unwrap();
+        finish(&db, PLAYER, WEAR, id2, 11000).unwrap();
         assert!(worn(&db, PLAYER).contains(&p2));
         crate::bodies::each_item_in_one_place(&db);
     }
@@ -524,7 +530,7 @@ mod tests {
         armour::choose(&db, CLONE, LIGHT_PLATE).unwrap();
         let strip = |body, at| {
             start(&db, body, STRIP, u32::from(CUIRASS), at).unwrap();
-            finish(&db, body, STRIP, u32::from(CUIRASS), at + 2000).unwrap();
+            finish(&db, body, STRIP, u32::from(CUIRASS), at + 3000).unwrap();
             let l = loose(&db);
             l.iter().find(|(id, ..)| db.read(|r| r.pieces.get(id)).unwrap().is_some_and(|p| p.origin == body)).map(|(id, ..)| *id)
         };
@@ -537,11 +543,11 @@ mod tests {
         let refused = start(&db, PLAYER, WEAR, his, 3000).unwrap_err();
         assert!(refused.contains("doesn't fit"), "{refused}");
         start(&db, PLAYER, WEAR, hers, 3000).unwrap();
-        finish(&db, PLAYER, WEAR, hers, 5000).unwrap();
+        finish(&db, PLAYER, WEAR, hers, 6000).unwrap();
         assert!(worn(&db, PLAYER).contains(&CUIRASS));
         // and a man's own goes back on him
         start(&db, CLONE, WEAR, his, 6000).unwrap();
-        finish(&db, CLONE, WEAR, his, 8000).unwrap();
+        finish(&db, CLONE, WEAR, his, 9000).unwrap();
         assert!(worn(&db, CLONE).contains(&CUIRASS));
         // cloth: a man's jack does not fit her either
         armour::choose(&db, PLAYER, crate::armour::CLOTH).unwrap();
@@ -550,7 +556,7 @@ mod tests {
         let his = strip(CLONE, 10_000).unwrap();
         assert!(start(&db, PLAYER, WEAR, his, 13_000).unwrap_err().contains("doesn't fit"));
         start(&db, PLAYER, WEAR, hers, 13_000).unwrap();
-        finish(&db, PLAYER, WEAR, hers, 15_000).unwrap();
+        finish(&db, PLAYER, WEAR, hers, 16_000).unwrap();
         crate::bodies::each_item_in_one_place(&db);
     }
 
@@ -645,7 +651,7 @@ mod tests {
                 .unwrap();
             let Some((_, piece)) = heaviest else { break };
             start(&db, CLONE, STRIP, u32::from(piece), t).unwrap();
-            t += 2000;
+            t += 3000;
             finish(&db, CLONE, STRIP, u32::from(piece), t).unwrap();
             shed += 1;
             let was = d;

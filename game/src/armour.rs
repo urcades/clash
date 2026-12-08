@@ -1513,6 +1513,34 @@ mod tests {
         assert!(c.values().all(|(id, _)| !before.values().any(|(p, _)| p == id)));
     }
 
+    /// Armour, finished: the player takes the clone's helmet from the
+    /// clone's stand; the one it wore lies at its feet; nothing is put
+    /// back on the clone's stand. A place left empty refills after
+    /// `armour.refill_ms`, not before; a piece its body wears is not
+    /// refilled.
+    #[test]
+    fn a_body_takes_from_the_others_stand_and_a_stand_refills() {
+        let db = arena();
+        don(&db, PLAYER, MAIL, HELMET).unwrap();
+        don_from(&db, PLAYER, CLONE, LIGHT_PLATE, HELMET, 1000).unwrap();
+        assert_eq!(wearing(&db, PLAYER).iter().map(|(p, s, _)| (*p, s.clone())).collect::<Vec<_>>(), vec![(HELMET, "light-plate".to_string())]);
+        assert!(!hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)));
+        assert_eq!(db.read(|r| Ok::<_, fold3::Error>(r.shed.iter().count())).unwrap(), 1, "the mail coif lies at its feet");
+        assert!(don_from(&db, PLAYER, CLONE, LIGHT_PLATE, HELMET, 1000).is_err(), "nothing put back at the other's");
+        bodies::each_item_in_one_place(&db);
+        // the refill: the clone's helmet place and the player's mail coif
+        // place are empty and refill in time
+        let wait = db.read(|r| crate::tuning::value_in(r, "armour.refill_ms")).unwrap() as u64 / 1000;
+        restock(&db, 10_000).unwrap();
+        restock(&db, 10_000 + wait - 1).unwrap();
+        assert!(!hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)), "not before its time");
+        restock(&db, 10_000 + wait).unwrap();
+        assert!(hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)));
+        assert!(hanging(&db, PLAYER).contains_key(&(MAIL, HELMET)));
+        assert_eq!(hanging(&db, PLAYER).len(), STAND_PIECES, "its own light plate helmet never left");
+        bodies::each_item_in_one_place(&db);
+    }
+
     /// The menu's suit (and the chooser's) refills the stand and takes the
     /// suit's pieces from it: worn and hanging make the whole stand, what
     /// was damaged is new again; R does the same with the player's suit.

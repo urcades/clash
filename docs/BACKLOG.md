@@ -53,6 +53,7 @@ whole yet.
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
 | #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
 | #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
+| #25 | Armour finished (project 6): pieces knocked loose (straps cut when one blow tears or dents 15 % of a piece, `armour.knock_pm`; a blunt blow on plate past `armour.knock_units` per 1000 of the piece's voxels: a charged mace takes off a light helmet or a vambrace, a sledgehammer a heavy helmet or a light cuirass); stands refill a place left empty 60 s (`armour.refill_ms`); either body takes from the other's stand (E at its mannequins; what it wore of that kind drops at its feet); armour's mass holds a body against a parry's knock-back and a guard's push; a loose pair goes on in one drag; strap time per kind (helmet 1 s, cuirass 3 s); fixed a server panic when a spiked head met plate | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -579,8 +580,8 @@ Add to it as work goes; nothing here is scheduled.
     time where it makes sense to simulate materials at that granularity, or
     if a crafting system gives players the ability to start off only able to
     create rough weapons, then eventually create more honed weapons".
-  - Armour put on and dropped freely, at any time, in the real game (owner);
-    the debug arena's suits are chosen, rolled or set from the menu.
+  - ~~Armour put on and dropped freely, at any time, in the real game~~:
+    done by the TAB doll (project 11) and PR #25 (pairs, times per kind).
   - ~~The clone aiming at armpits, inner elbows and the backs of the knees,
     and reading damage on armour.~~ Built 2026-12-08 (the clone's armour
     tactics, see the status table). Left from it:
@@ -595,7 +596,8 @@ Add to it as work goes; nothing here is scheduled.
     - A battered piece is aimed at its part's middle, not at the dent.
     - Holes worn through a piece do not change its rack pick
       (`Blade.through` still reads a piece as whole).
-  - Armour's mass in knock-back.
+  - ~~Armour's mass in knock-back~~: PR #25 (a parry's knock-back and a
+    guard's push; the blows that land push no body yet).
 - Left after 6a-6c were built (merged 2026-11-25):
   - Armour struck sheds no debris; bandages under plate are still drawn.
   - Cloth softens a mace a lot (crush 76 against 125 bare): to tune.
@@ -617,11 +619,13 @@ Add to it as work goes; nothing here is scheduled.
     the simulator); the simulator's clone has the default body, so it never
     makes the spear's thrust through plate.
 - Left after 6d was built (merged 2026-12-03):
-  - Pieces knocked loose by a heavy blow or a cut strap; a stand that
-    refills on its own; taking from the other body's stand (the design's
-    section 10). (Loose pieces on the floor, worn or stripped by either
-    body with a strap time, were since built by project 11's TAB doll,
-    2026-12-07.)
+  - ~~Pieces knocked loose by a heavy blow or a cut strap; a stand that
+    refills on its own; taking from the other body's stand~~: PR #25.
+    Left: a knocked piece drops at the feet, it does not fly; a pair's
+    other side stays on; the clone's mind never takes from your stand
+    (the server lets it) and does not pick a knocked piece back up; the
+    stand's empty times are kept in memory (a restart starts them again);
+    stripped pieces left lying and refilled ones add up on the floor.
   - The mannequins use the default body's post and shoulders: a bigger
     body's pieces hang wider; a growth re-form does not refill the stand.
   - With two mannequins in reach, E aims at the nearer, not the one looked at.
@@ -758,9 +762,8 @@ Add to it as work goes; nothing here is scheduled.
     direction but "behind you"; a fall after a shove is told as a fall;
     "the armour held" lines and a corpse's report page.
   - TAB: things at your feet other than armour are not listed (E takes
-    them); a pair takes two drags to wear; one strap time for every piece
-    (a helmet quicker than a cuirass, as a data row); Guard has no weight
-    row for a roll (a console warning).
+    them); Guard has no weight row for a roll (a console warning). (A pair
+    in two drags and one strap time for every piece: fixed in PR #25.)
 - Left after project 12, fix-ups (2026-12-07, merged unplayed; details in
   each slice's "What was built" in its design):
   - Behind a sword guard the clone now cuts at the guarding hand and forearm
