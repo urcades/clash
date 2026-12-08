@@ -502,3 +502,30 @@ plan's gates and bell, and the page's `ladderStep` in `main.js`.
   stop to pick a weapon back up; the yield needs the plead mode, which
   needs it badly hurt and you standing over it calmly; `R` clears the
   waiting rows, and its pieces go with every other piece.
+
+**Slice 6, lasting marks and the run report (2026-12-08).**
+
+- **Blood on your weapons** is kept in the browser, not on the server (a
+  change from the call in section 9: the server keeps no per-item paint
+  today, and adding it means a store format change). Every weapon's stains
+  (`Paint.weaponStains`) are saved every 3 s while they change, under
+  `clash.blood.<arena>` in localStorage, and put back as an item's kept
+  stains before it is first taken in hand (`Paint.keepWeapon`), so blood
+  stays on a weapon from bout to bout and through a reload in the same
+  browser. `R` forgets them. Another browser on the same arena does not
+  see them.
+- **The run's words:** dead in the ring, the death screen shows two lines
+  over its title: the rung reached, killed, spared, points earned (3 a win)
+  and spent, and your muscle, endurance and speed at the run's start and
+  now. The run's start figures are kept per arena (`clash.run.<arena>`),
+  taken once the first body of the run is known; `R` forgets them. The
+  server's `ladder` reply gains the run's kills and spares
+  (`ladder::tally`).
+- **Best runs:** your death in the ring keeps the run (rung, killed,
+  spared, date) among the ten best in this browser (`clash.best`), shown
+  under the body chooser in the ring.
+- Checked in a headless browser: after a kill and a death the screen read
+  "rung 1 reached · 1 killed · 0 spared · 3 points earned, 0 spent", and the
+  chooser after `R` listed the run.
+- Left: the after-fight report itself is unchanged (the run's lines are on
+  the death screen, over it); blood on the opponent's weapons is not kept.

@@ -429,9 +429,10 @@ window.Net = (() => {
     // a bout on, 1 the opponent yielding, 2 spared; note "spawned",
     // "returns" (a spared one back) or "-"
     if (kind === "ladder") {
-      const [b, st, r, note] = rest.trim().split(/\s+/);
-      const bank = Number(b), state = Number(st), rung = Number(r);
-      return [bank, state, rung].every(Number.isFinite) ? { type: "ladder", bank, state, rung, note: note && note !== "-" ? note : null } : null;
+      // (slice 6: then the run's kills and spares)
+      const [b, st, r, note, k, sp] = rest.trim().split(/\s+/);
+      const bank = Number(b), state = Number(st), rung = Number(r), kills = Number(k), spares = Number(sp);
+      return [bank, state, rung].every(Number.isFinite) ? { type: "ladder", bank, state, rung, note: note && note !== "-" ? note : null, kills: Number.isFinite(kills) ? kills : 0, spares: Number.isFinite(spares) ? spares : 0 } : null;
     }
     if (kind === "report") {
       // (bodies, slice 4) the after-fight report: per fighter its death,

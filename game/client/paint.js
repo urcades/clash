@@ -1316,6 +1316,27 @@ window.Paint = (() => {
     const back = to && state.weapons.get(to);
     if (back) for (const [k, level] of back) { const m = shiftKey(k, toRows); if (m !== null) setBody(state, BLADE, m, level, 0, false); }
   }
+  // (The ladder, slice 6: blood stays on a weapon through a reload.) Every
+  // weapon's stains as plain pairs, by item: the kept ones and the blade's
+  // now, as item `current`'s (drawn `rows` from its own model); and
+  // `keepWeapon` puts pairs back as an item's kept stains, unless it has
+  // some already.
+  function weaponStains(state, current, rows = 0) {
+    const out = {};
+    for (const [item, kept] of state.weapons) out[item] = [...kept];
+    if (current) {
+      const blade = state.bodies.get(BLADE), now = [];
+      if (blade) for (const [k, packed] of blade) { const m = shiftKey(k, -rows); if (m !== null && levelOf(packed) > 0) now.push([m, levelOf(packed)]); }
+      if (now.length) out[current] = now; else delete out[current];
+    }
+    return out;
+  }
+  function keepWeapon(state, item, pairs) {
+    if (!item || state.weapons.has(item) || !Array.isArray(pairs)) return;
+    const kept = new Map();
+    for (const p of pairs) if (Array.isArray(p) && Number.isInteger(p[0]) && p[1] >= 1 && p[1] <= 3) kept.set(p[0], p[1] | 0);
+    if (kept.size) state.weapons.set(item, kept);
+  }
   // Voxel key `k` moved `rows` along y (null when that leaves the key's range).
   function shiftKey(k, rows) {
     if (!rows) return k;
@@ -1511,7 +1532,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, hole, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, bodyLook, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
+    create, land, hole, step, putBack, line, load, clear, clearBlade, swapBlade, weaponStains, keepWeapon, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, bodyLook, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
     smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, takeDrips, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,

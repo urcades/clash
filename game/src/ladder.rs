@@ -185,6 +185,19 @@ pub fn wait(tx: &mut crate::schema::ArenaWrite<'_>, id: crate::schema::BodyId, r
     unset(tx, YIELD)
 }
 
+/// (Slice 6) the run's kills and spares so far: every spare left a piece
+/// that waits or came back (and a returner killed is a kill); a death not
+/// yet laid as a corpse (the reprieve after a kill) is a kill too, and a
+/// spare not yet laid a spare.
+pub fn tally(r: &ArenaRead<'_>) -> fold3::Result<(u32, u32)> {
+    let waits = waiting(r)?.len() as u32;
+    let back = u32::try_from(row(r, RETURNED)?.unwrap_or(0)).unwrap_or(0);
+    let pieces = crate::respawn::enemy_count(r)?;
+    let dead = r.deaths.get(&crate::bodies::CLONE)?.is_some();
+    let spared = !dead && row(r, SPARED)?.is_some();
+    Ok((pieces.saturating_sub(waits) + u32::from(dead), waits + back + u32::from(spared)))
+}
+
 /// A spawn after a kill: any yield or spare left over is done with.
 pub fn settle(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
     unset(tx, SPARED)?;

@@ -433,7 +433,7 @@ window.Hud = (() => {
   // The death or unconscious screen's words, centred: the title at 42 % of
   // the height, the cause under it at a third of its size, the hint at a
   // quarter; white with a dark outline.
-  function screenText(ctx, width, height, { title, sub, hint }) {
+  function screenText(ctx, width, height, { title, sub, hint, run }) {
     const big = Math.min(width / 8, 96);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -454,6 +454,9 @@ window.Hud = (() => {
     put(title, big, y, "bold ");
     put(sub, big / 3, y + big * 0.8, "");
     put(hint, big / 4, y + big * 0.8 + big / 3 + big * 0.2, "");
+    // (the ladder, slice 6) the run, a line each, over the title (the
+    // after-fight report takes the space under it)
+    if (Array.isArray(run)) run.forEach((line, i) => put(line, big / 5, y - big * 0.75 - (run.length - 1 - i) * (big / 5) * 1.4, ""));
     ctx.textAlign = "start";
     ctx.textBaseline = "top";
   }
