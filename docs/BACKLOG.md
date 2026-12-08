@@ -78,8 +78,8 @@ on, goes out with the next deploy.
 
 - Project 6 close-out, the true inventory and gear
   (`docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`):
-  slices 1 and 2 merged (PRs #27, #29); slice 3, the worn pack, is being
-  built (works in TAB, its look on the body being fixed); then slice 4
+  slices 1 and 2 merged (PRs #27, #29); slice 3, the worn pack, is built
+  and open for merge (PR #34, not merged as of this check); then slice 4
   (weight you carry, and looting a body from TAB) and slice 5 (the clone
   uses all of it).
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest),
