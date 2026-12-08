@@ -52,6 +52,7 @@ whole yet.
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
 | #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
+| #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -68,6 +69,7 @@ on slower cloud machines), so they are left as they are.
   pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
   off and pick up; loose arrows); armour, weapon damage and clone threads
   alongside.
+- The clone's armour tactics: plate's gaps and battered pieces (PR #21, not yet deployed).
 
 ---
 
@@ -579,8 +581,20 @@ Add to it as work goes; nothing here is scheduled.
     create rough weapons, then eventually create more honed weapons".
   - Armour put on and dropped freely, at any time, in the real game (owner);
     the debug arena's suits are chosen, rolled or set from the menu.
-  - The clone aiming at armpits, inner elbows and the backs of the knees (it
-    aims at the face and neck first), and reading damage on armour.
+  - ~~The clone aiming at armpits, inner elbows and the backs of the knees,
+    and reading damage on armour.~~ Built 2026-12-08 (the clone's armour
+    tactics, see the status table). Left from it:
+    - Untried against the server's voxels: whether its thrusts find the
+      gaps as aimed (each some 60 mm), and whether WORN (8: 3 a voxel
+      gone, 2 dented, 1 scored) is the right line for "battered". To judge
+      in play.
+    - The duel simulator does not judge the gaps: a thrust at the back of
+      a knee counts as turned by the plate there.
+    - It does not walk round to a gap (to the side for an armpit, behind
+      for a knee); it takes one only where its circling brings it.
+    - A battered piece is aimed at its part's middle, not at the dent.
+    - Holes worn through a piece do not change its rack pick
+      (`Blade.through` still reads a piece as whole).
   - Armour's mass in knock-back.
 - Left after 6a-6c were built (merged 2026-11-25):
   - Armour struck sheds no debris; bandages under plate are still drawn.
@@ -824,9 +838,27 @@ Add to it as work goes; nothing here is scheduled.
   hands weren't well-designed for grasping ranged weapons, so I'd want to
   do a focused visual iteration pass on how hands interact with ranged
   weapons, how they're positioned in two handed holds, etc". Goes with the
-  item above.
-  **In progress** (2026-12-08): better grips on ranged weapons, a
-  crosshair and zoomed aim.
+  item above. **First pass built 2026-12-08** (with aiming, below): the
+  trigger hand's fist now closes round a gun's grip (raked, thumb high,
+  not the sword fist turned 90°); a long gun's butt sits in the shoulder
+  pocket with the body bladed 35° and the other hand under the fore-end;
+  a one-handed gun is held a little right of and under the eye. Left:
+  the rifle's support hand still lands near the magazine (the left arm's
+  shoulder limit stops it reaching further across, 5 to 8 cm short);
+  the hand has one finger joint and no thumb joint, so there is no
+  trigger finger or wrapped thumb without a rig change; the bows'
+  hands not touched.
+- Ranged aiming (owner, 2026-12-08: "revisit how the reticle/aiming
+  system is handled so ranged attacking is a little more useful"; owner
+  chose crosshair plus zoomed aim, no hip spread). **Built 2026-12-08:**
+  with a gun or bow in hand a crosshair shows in first and third person;
+  shots go toward what it is on (third person aims true now, the camera
+  over the right shoulder); it reddens over the clone and ticks on a hit;
+  it opens with the kick. `F` held with a gun or bow aims instead of
+  guarding: the view zooms 2x, turning slows to match, you walk, and the
+  gun comes up nearer the eye (`F` no longer lets a draw down). Left:
+  the red test is a capsule round the clone, a little generous at the
+  edges; the clone does not use the aimed pose.
 
 ---
 
