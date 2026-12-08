@@ -87,7 +87,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder. Generation 33 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass. Generation 35 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -109,7 +109,20 @@ slices 2 to 5 were merged to main and deployed as generation 34
 
 **Not finished:**
 
-Nothing is in progress. To judge in play first: the flail (generation 34).
+**Project 1, sound, has had its full pass** (2026-12-08, generation 35):
+designed and approved (`docs/superpowers/specs/2026-12-08-sound-pass-design.md`),
+six slices built on `claude/sound-pass` and merged at once (the owner's
+call): the groundwork (held sounds, priorities, an echo and a bed per
+place, the interface layer with its own volume, open materials and
+speakers), ranged, melee and weapons, bodies and voices (a voice per kind,
+the woman's own), the place (water, ice, fire, mechanisms, breaking), the
+ladder, the interface and a sweep. The audit
+(`docs/backlog/2026-12-08-sound-audit.md`) ends at 169 of 173 events
+sounded, 4 silent with a reason. Minimal tests by the owner's rule; every
+level is a first guess, to be judged by ear in play.
+
+Nothing is in progress. To judge in play first: the sound pass (generation
+35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun
 blow may need to hit harder; the owner chose to judge it in play.
@@ -148,7 +161,7 @@ leftovers are in the side list.
 
 | # | Project | Needs first | State |
 |---|---|---|---|
-| 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); a sound pass over everything built since is wanted (owner, 2026-12-07; its section) |
+| 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); the full sound pass over everything since designed, built, merged and deployed 2026-12-08 (generation 35, `docs/superpowers/specs/2026-12-08-sound-pass-design.md`), not yet played; **built** |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; flail slices 2 to 5 (swinging and spinning; the head's blows; the wrap; the lab) built, merged and deployed 2026-12-08 (generation 34), not yet played; **built** |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
@@ -188,6 +201,14 @@ improves the game with no change to any mechanic.
   landing; the pry and plate knocked off; the automaton; ribs and the
   skull breaking; the pistol checked against what it already has. First
   step: list every event the game has against the sounds it plays.
+- **Done 2026-12-08** (generation 35): the audit
+  (`docs/backlog/2026-12-08-sound-audit.md`, 173 events) and the pass
+  (`specs/2026-12-08-sound-pass-design.md`, six slices, each with an "As
+  built" note). Left: tuning every level by ear in play; the 4 events left
+  silent by choice (a pack sinking, bleeding after the run, blood in the
+  eyes, a crosshair hit tick); recorded or designed samples, the later
+  pass; music. The clone now hears every new world sound (bows drawing,
+  reloads, the bell): how it reacts is to be judged in play.
 
 Absorbs: FEEDBACK 2026-11-15 idea 3.
 
