@@ -859,6 +859,11 @@
   // (throwing, slice 2: the clone throws, Thrower, over Archer: its memory)
   const thr = Thrower.create();
   let throwerSeenAt = -Infinity;
+  // (firearms, slice 4: the clone and the gun, Gunner, over Archer: its
+  // memory, and its own recoil, Gun.shot's and Gun.settle's as the player's)
+  const gnr = Gunner.create(), cloneRecoil = Gun.recoilNew();
+  let gunnerLast = null;
+  window.duelGunner = () => ({ ...gnr, last: gunnerLast }); // (for the console and the browser checks)
   let dressWounds = 0, cloneDonAt = -Infinity, playerDonAt = -Infinity, cloneDonRefused = false;
   let mindSwing = null; // the clone's swing the mind last saw running (its end is Mind.swung)
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -2098,7 +2103,7 @@
     st.w = want ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS); // (at 1 it stays: not eased down while wanted)
     st.look = null;
     if (!gun || !(st.w > 0) || !rig) return;
-    const kick = body === PLAYER ? Gun.kickAt(gunRecoil, now, muscleOf(PLAYER), gunHands(PLAYER, gun)) : 0;
+    const kick = Gun.kickAt(body === PLAYER ? gunRecoil : cloneRecoil, now, muscleOf(body), gunHands(body, gun)); // (slice 4: the clone's own)
     // (slice 3: a gun held in both hands is shouldered, the trigger hand
     // nearer, the other on its fore-end)
     const two = gunHands(body, gun) === 2, side = gun.hand ? "right" : "left";
@@ -4821,6 +4826,8 @@
     // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
     const CLONE_BOW = 2 * Rack.ROW + 1;
     const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
+    // (firearms, slice 4: and its own guns, the second of each pair on the rack wall, marked `gun`)
+    if (arms && arms.guns) for (const s of Rack.shown(rack, holds)) if (Rack.isGun(s.place) && (s.place - Rack.GUN_FIRST) % 2 === 1 && arms.guns[s.weapon]) list.push({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), gun: true });
     // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)
     if (arms && arms.bows) for (const it of floorItems()) if (!it.moving && arms.bows[it.weapon]) list.push({ place: `floor:${it.id}`, floor: it.id, item: (floorItem && floorItem.get(it.id)) ?? null, weapon: it.weapon, row: arms.weapons[it.weapon] || null, pos: it.pos, bow: true });
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
@@ -4834,7 +4841,7 @@
       // (the arena, slice 3: in the arena a new clone walks in to its rack first)
       walkIn: Place.current() !== Place.flat(),
       // (the bow, slice 4)
-      bowHeld: !!(arms && Bow.held(holds, arms, CLONE)), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
+      bowHeld: !!(arms && (Bow.held(holds, arms, CLONE) || Gun.held(holds, arms, CLONE))), youBow: !!(arms && Bow.held(holds, arms, PLAYER)), bowNear: Archer.knobs(tuningValues).nearM, bowFar: Archer.knobs(tuningValues).farM,
     };
   }
   // What its stand trip works with (the armour stand, slice 2: Dress.decide's
@@ -4860,7 +4867,7 @@
     return {
       guard: geared.guard, bow, onBack: !!(back && arms.bows && arms.bows[back.weapon]), stowed: st ? st.weapon : null, changeOver: Bow.changeOver(holds, stowed, backs, arms, CLONE, "right"),
       quiver, lying, pullable: Lodged.pullable(arrowsBy, CLONE, fc.grasp), hindered: Lodged.armHindered(arrowsBy, CLONE), muscle: muscleOf(CLONE), bowK: k, dragC: Bow.dragPerM(k, Bow.massKg(arms)),
-      pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER), shield, youSpeed: youSeenSpeed(),
+      pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER) || (!Gun.held(holds, arms, CLONE) && !!Gun.held(holds, arms, PLAYER)), shield, youSpeed: youSeenSpeed(),
       youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
       swinging: !!fc.swing || !!cloneTake, wrapping: cloneWrapping, locked: fc.locked, struck,
       // (throwing, slice 3: its bow thrown at you inside its near range, with its stowed weapon to draw after)
@@ -4875,6 +4882,35 @@
     if (!net || !net.send(line)) return;
     flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE });
     Bow.loosed(bowShows.get(CLONE), now);
+  }
+  // What the clone's Gunner works with (firearms, slice 4: Gunner.decide's
+  // ctx): the gun in its hands and its rounds, its recoil, the reload's
+  // time, its pace, the round's drag, the player's reach.
+  function gunnerCtx(view, geared, now) {
+    if (!arms || !holds) return null;
+    const gun = Gun.held(holds, arms, CLONE);
+    if (!gun) return null;
+    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), kg = Gun.roundKg(arms, gun.row.round);
+    return {
+      guard: geared.guard, gun, hands: gunHands(CLONE, gun), loaded: r.loaded.map((q) => q.round).filter((q) => !flying.has(q)), spare: r.spare.length,
+      reloadMs: gunKnobs().reloadMs, recoil: cloneRecoil, vel: cloneVel, dragC: Gun.dragPerM(bowKnobs(), kg),
+      sees: !senses.belief || senses.belief.kind === "sees", // (not from memory: a round through a wall is wasted) swinging: !!fc.swing || !!cloneTake, locked: fc.locked,
+      youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, putLine: Rack.putLine(gun.hand ? "right" : "left", false, CLONE),
+    };
+  }
+  // (firearms, slice 4) The clone fires `f` (Gunner's fire): the player's
+  // line for body 2, the round flown here as the player's are (its owner the
+  // clone), its own recoil kicked by the player's Gun.shot.
+  function cloneFire(f, now) {
+    const gun = Gun.held(holds, arms, CLONE);
+    if (!gun) return;
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const line = `fire 2 ${f.round} ${mm(f.from)} ${f.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cloneVel)}`;
+    if (!net || !net.send(line)) return;
+    const kg = Gun.roundKg(arms, gun.row.round), v = Gun.leaving(f.dir, gun.row.speed_mm_s / 1000, cloneVel);
+    flying.set(f.round, { s: { p: f.from.slice(), v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [f.from.slice()], by: CLONE });
+    Gun.shot(cloneRecoil, gun.row, muscleOf(CLONE), gunHands(CLONE, gun), now);
+    noiseAt("shot", f.from, undefined, CLONE, 1, { weapon: gun.weapon, speed: gun.row.speed_mm_s / 1000 });
   }
   // What the clone's Thrower works with (throwing, slice 2: Thrower.decide's
   // ctx): what each hand holds and how it flies, what is stowed, its
@@ -6626,6 +6662,7 @@
     for (const body of [PLAYER, CLONE]) bowShows.set(body, Bow.showNew()); // (slice 1b)
     Archer.reset(arch); // (slice 4: its draw and its fetch forgotten)
     Thrower.reset(thr); // (throwing, slice 2)
+    Gunner.reset(gnr); // (firearms, slice 4)
     bowPosed.clear();
     bowWorld.clear();
     bowDraw = null;
@@ -7036,6 +7073,7 @@
       Dress.reset(dress);
       Archer.reset(arch); // (the bow, slice 4)
       Thrower.reset(thr); // (throwing, slice 2: a new clone winds nothing up)
+      Gunner.reset(gnr); // (firearms, slice 4)
       throwWinds.delete(CLONE);
       dressWounds = cloneWounds();
       cloneDonRefused = false;
@@ -7097,6 +7135,20 @@
       geared.guard = archered.guard;
       if (archered.say) geared.say = geared.say ? `${geared.say} · ${archered.say}` : archered.say;
       cloneDrawing = archered.drawing;
+      // (firearms, slice 4: Gunner, over Archer: with a gun it keeps its
+      // range, fires in bursts, reloads (backing off first), puts an empty
+      // gun down; its recoil settles as the player's does)
+      {
+        const cg = Gun.held(holds, arms, CLONE);
+        Gun.settle(cloneRecoil, muscleOf(CLONE), cg ? gunHands(CLONE, cg) : 1, frameMs);
+        const gunned = Gunner.decide(gnr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? gunnerCtx(seen, geared, now) : null, ak, now, Math.random);
+        for (const line of gunned.lines) if (net) net.send(line);
+        if (gunned.fire) cloneFire(gunned.fire, now);
+        gunnerLast = { me: seen && seen.self && seen.self.pos, you: seen && seen.other && seen.other.pos, alive: seen && seen.other && seen.other.alive, sw: !!fc.swing, take: !!cloneTake, say: gunned.say, fire: !!gunned.fire, held: !!cg, ctx: !!(fighting && !retches && !chooser.open && !aidOn) };
+        geared.decision = gunned.decision;
+        geared.guard = gunned.guard;
+        if (gunned.say) geared.say = geared.say ? `${geared.say} · ${gunned.say}` : gunned.say;
+      }
       if (cloneDrawing) {
         const k = bowKnobs(), b = Bow.held(holds, arms, CLONE), share = b ? Bow.sharePm(k, b.row.draw_pm, muscleOf(CLONE), now - cloneDrawing.since) : 0;
         if (b) Wind.spend(cloneWind, Bow.holdCost(k, b.row.draw_pm, muscleOf(CLONE), share, frameMs / 1000), now, windKnobs);
