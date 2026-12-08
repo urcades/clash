@@ -51,6 +51,7 @@ whole yet.
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+| #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -63,8 +64,7 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
-- The clone's armour tactics: plate's gaps and battered pieces (this
-  thread's PR, not yet deployed).
+- The clone's armour tactics: plate's gaps and battered pieces (PR #21, not yet deployed).
 
 ---
 
