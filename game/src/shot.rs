@@ -288,7 +288,7 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 /// foot of its wall under its bow (the browser's `Rack` lays the bows out
 /// 3.6 m from the middle, the player's on the `rack` anchor's wall, the
 /// clone's mirrored).
-fn bundle_spots() -> [(i32, i32); 2] {
+pub(crate) fn bundle_spots() -> [(i32, i32); 2] {
     let wall = crate::place::get().anchor("rack").map_or(-12000, |a| a[2]);
     [(-3600, wall + 350), (3600, -wall - 350)]
 }

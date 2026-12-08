@@ -1272,6 +1272,11 @@ pub enum ClientMsg {
     /// Inventory, slice 2: a quiver lying loose put on (`gear <body>
     /// <loose body>`).
     Gear(BodyId, BodyId),
+    /// Inventory, slice 3: what a hand holds put in the worn pack (`pack
+    /// <body> <hand>`), and the thing at a room taken out (`unpack <body>
+    /// <n> <hand>`).
+    Pack(BodyId, u8),
+    Unpack(BodyId, u8, u8),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -2008,8 +2013,10 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
             parse_hand(hand)?,
         )),
-        ["hang", body, hand, spot] => Ok(ClientMsg::Hang(fighter(body)?, parse_hand(hand)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0, 1 or 2")?)),
-        ["unhang", body, spot, hand] => Ok(ClientMsg::Unhang(fighter(body)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0, 1 or 2")?, parse_hand(hand)?)),
+        ["hang", body, hand, spot] => Ok(ClientMsg::Hang(fighter(body)?, parse_hand(hand)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0 to 3")?)),
+        ["unhang", body, spot, hand] => Ok(ClientMsg::Unhang(fighter(body)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0 to 3")?, parse_hand(hand)?)),
+        ["pack", body, hand] => Ok(ClientMsg::Pack(fighter(body)?, parse_hand(hand)?)),
+        ["unpack", body, n, hand] => Ok(ClientMsg::Unpack(fighter(body)?, n.parse().map_err(|_| format!("{n:?} is not a room"))?, parse_hand(hand)?)),
         ["gear", body, loose] => Ok(ClientMsg::Gear(fighter(body)?, loose.parse().map_err(|_| format!("{loose:?} is not a body"))?)),
         ["gear", ..] => Err("a gear line is `gear <body> <loose body>`".into()),
         ["hang" | "unhang", ..] => Err("a hang line is `hang <body> <hand> <place>`, an unhang line `unhang <body> <place> <hand>`".into()),

@@ -1358,10 +1358,29 @@
   // (its quiver place, spot 2), else its bow's
   let withs = new Map();
   const QUIVER_SPOT = 2, QUIVER_ITEM = "quiver";
+  // (inventory, slice 3) what is in each pack (pack → [{ n, item, weapon }])
+  // and the pack body `body` wears (its pack place, spot 3)
+  let packs = new Map();
+  const PACK_SPOT = 3, PACK_ITEM = "pack";
+  const wornPack = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === PACK_SPOT); return h ? h.item : null; };
   const wornQuiver = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === QUIVER_SPOT); return h ? h.item : null; };
   const quiverOf = (body, bow) => { const w = wornQuiver(body); return w !== null ? w : bow !== null && bow !== undefined ? (withs.has(bow) ? withs.get(bow) : null) : null; };
-  const hungBones = Array.from({ length: 6 }, () => new Float32Array(16));
-  const HUNG_DRAW = 960; // drawn ids 960..963: 960 + 2 × (body − 1) + spot; (slice 2) 964, 965 the quivers
+  const hungBones = Array.from({ length: 8 }, () => new Float32Array(16));
+  // (inventory, slice 3) a worn pack's matrix: the torso's turn, its model's
+  // foot at the small of the back
+  function packMatrix(bones, out) {
+    const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
+    if (torso < 0) return null;
+    const o = 16 * torso, at = [0, 0.08, -0.19];
+    for (let k = 0; k < 12; k++) out[k] = bones[o + k];
+    for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
+    out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+    return out;
+  }
+  // drawn ids 720..723: 720 + 2 × (body − 1) + spot; (slice 2) 724, 725 the
+  // quivers; (slice 3) 726, 727 the packs (slice 3: moved from 960, the
+  // throw's and the arrows' ids)
+  const HUNG_DRAW = 720;
   // (inventory, slice 2) a worn quiver's matrix: its model's +y along the
   // arrows' way at the first slot's tail, Bow.quiverAt
   function quiverMatrix(bones, out) {
@@ -1485,6 +1504,13 @@
       if (m && showItem(drawId, h.item, QUIVER_ITEM, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       else if (itemShown.has(drawId)) dropSet(drawId);
     }
+    // (inventory, slice 3: the pack on the back, below the quiver)
+    {
+      const drawId = HUNG_DRAW + 6 + (id - 1), h = mine.find((r) => r.spot === PACK_SPOT);
+      const m = h ? packMatrix(bones, hungBones[6 + (id - 1)]) : null;
+      if (m && showWeapon(drawId, PACK_ITEM, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      else if (itemShown.has(drawId)) dropSet(drawId);
+    }
     for (let spot = 0; spot < 2; spot++) {
       const drawId = HUNG_DRAW + 2 * (id - 1) + spot, h = mine.find((r) => r.spot === spot);
       const row = h && arms.weapons[h.weapon], model = row ? models.get(h.weapon) : null;
@@ -1514,6 +1540,7 @@
   let arrowsBy = new Map(), bowDraw = null, bowReadyAt = 0;
   let cloneDrawing = null; // (the bow, slice 4: the clone's draw, Archer's: { since }, or null)
   const flying = new Map(), arrowBones = Array.from({ length: Bow.DRAWS }, () => new Float32Array(16));
+  const arrowDraw = new Map(); // (inventory, slice 2) arrow → its draw id, while drawn
   // (the hit mark: where the arrow would land now, null when none)
   let bowMark = null;
   const bowKnobs = () => Bow.knobs(tuningValues);
@@ -1914,10 +1941,20 @@
   // fewer each shot), flying, stuck or lying in the room, lodged in a body.
   function bowDrawArrows(bodies, posed) {
     const shown = new Set();
+    // (inventory, slice 2: each arrow drawn keeps the draw id it was given
+    // while it is drawn; the ids of those not drawn this frame go free)
+    const drawn = new Set();
     const put = (arrow, m) => {
-      const id = Bow.drawId(arrow);
-      if (id < Bow.DRAW || id >= Bow.DRAW + Bow.DRAWS || !m) return;
+      const id = arrowDraw.get(arrow);
+      if (id === undefined || !m) return;
+      drawn.add(arrow);
       if (showItem(id, arrow, "arrow", 0, false)) { bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE }); shown.add(id); }
+    };
+    const slotOf = (arrow) => {
+      if (arrowDraw.has(arrow)) return arrowDraw.get(arrow) - Bow.DRAW;
+      const taken = new Set(arrowDraw.values());
+      for (let i = 0; i < Bow.DRAWS; i++) if (!taken.has(Bow.DRAW + i)) { arrowDraw.set(arrow, Bow.DRAW + i); return i; }
+      return -1;
     };
     const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
     const carriers = new Map();
@@ -1935,7 +1972,7 @@
       if (next) onBow.set(next.arrow, w);
     }
     for (const [arrow, a] of arrowsBy) {
-      const m = arrowBones[Bow.drawId(arrow) - Bow.DRAW];
+      const slot = slotOf(arrow), m = slot >= 0 ? arrowBones[slot] : null;
       if (!m) continue;
       const f = flying.get(arrow);
       if (f && a.kind !== "stuck" && a.kind !== "lodged") {
@@ -1961,6 +1998,7 @@
         if (at) put(arrow, Bow.matrix(at.p, at.d, m));
       }
     }
+    for (const arrow of Array.from(arrowDraw.keys())) if (!drawn.has(arrow)) arrowDraw.delete(arrow);
     for (let i = 0; i < Bow.DRAWS; i++) if (!shown.has(Bow.DRAW + i) && itemShown.has(Bow.DRAW + i)) dropSet(Bow.DRAW + i);
   }
   // E by an arrow stuck or lying within reach (nearer than what the rack or
@@ -3191,6 +3229,7 @@
       hung = msg.hung || new Map(); // (inventory, slice 1)
       pouches = msg.pouches || new Map();
       withs = msg.withs || new Map();
+      packs = msg.packs || new Map();
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -3815,6 +3854,19 @@
         }
         for (const v of qc) { Voxels.put(qs, v.part, v.x, v.y, v.z, 0, 0, v.rgb); qp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(QUIVER_ITEM, { cells: qc, set: qs, points: Float32Array.from(qp) });
+      }
+      // (inventory, slice 3: the pack, a canvas sack about 30 × 40 × 14 cm
+      // with a flap and two straps)
+      {
+        const pc = [], ps = Voxels.create(), pp = [], CANVAS = [120, 104, 70], FLAP = [96, 82, 54], STRAP = [70, 50, 32];
+        for (let y = 0; y < 20; y++) for (let x = -7; x <= 7; x++) for (let z = -3; z <= 3; z++) {
+          const shell = Math.abs(x) === 7 || Math.abs(z) === 3 || y === 0 || y === 19;
+          if (!shell || (Math.abs(x) === 7 && Math.abs(z) === 3)) continue;
+          const rgb = z === 3 && (x === -4 || x === 4) ? STRAP : y >= 14 && z <= -2 ? FLAP : CANVAS;
+          pc.push({ part: 0, x, y, z, rgb });
+        }
+        for (const v of pc) { Voxels.put(ps, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(PACK_ITEM, { cells: pc, set: ps, points: Float32Array.from(pp) });
       }
       // (slice 4: spilled intestines, the browser's own model too)
       const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
@@ -6848,7 +6900,7 @@
       bloodPm: bloodOf.get(id) ? bloodOf.get(id).pm : 1000, woozyPm: stageKnobs.woozy, faintPm: stageKnobs.faint,
       aflame: Fire.aflame(fire, id) !== 0,
       under: !!(pos && wetAt(pos, waterHow[id]).under),
-      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null, belted: (belts.get(id) || []).length, carried: (hung.get(id) || []).concat(pouches.get(id) || []).map((r) => r.weapon), // (inventory, slice 1)
+      hands: [hand(0), hand(1)], stowed: st && st.weapon ? st.weapon : null, belted: (belts.get(id) || []).length, carried: (hung.get(id) || []).concat(pouches.get(id) || [], wornPack(id) !== null ? packs.get(wornPack(id)) || [] : []).map((r) => r.weapon), // (inventory, slice 1; slice 3: and the pack)
       posture: downOf(id).state,
       eyes: rec.caps ? [Sight.status(sightState, id, rec.caps.caps, 0, now), Sight.status(sightState, id, rec.caps.caps, 1, now)] : null,
     });
@@ -6966,10 +7018,11 @@
       if (piece.kind !== Pieces.ITEM || piece.placed === false) continue;
       const item = floorItem.get(piece.id), at = piece.sim ? piece.sim.c : piece.at;
       // (inventory, slice 2: a quiver lying, put on from here)
-      const isQuiver = piece.item === QUIVER_ITEM;
-      if (item === undefined || !(shedBy.has(item) || isQuiver) || !at) continue;
+      // (slice 3: and a pack)
+      const isQuiver = piece.item === QUIVER_ITEM, isPack = piece.item === PACK_ITEM;
+      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack) || !at) continue;
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
-      feet.push(isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+      feet.push(isPack ? { id: piece.id, pack: true } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
@@ -6992,6 +7045,9 @@
       // (inventory, slice 2: the quiver it wears or its bow's, and the fistful)
       quiver: (quiverOf(PLAYER, bow) !== null ? Bow.quiver(arrowsBy, quiverOf(PLAYER, bow)).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length,
       wornQuiver: wornQuiver(PLAYER) !== null,
+      // (inventory, slice 3)
+      wornPack: wornPack(PLAYER) !== null,
+      pack: wornPack(PLAYER) !== null ? packs.get(wornPack(PLAYER)) || [] : [],
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,

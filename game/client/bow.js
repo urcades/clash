@@ -48,8 +48,12 @@ window.Bow = (() => {
   const EARTH_SIN = 0.14, WOOD_SIN = 0.4;
   // the arrow's length from tail to tip as drawn (m): its model's tip row
   const LENGTH_M = 0.73;
-  // draw ids for the arrows: DRAW + (arrow − FIRST − 2)
-  const DRAW = 940;
+  // draw ids for the arrows: DRAW .. DRAW + DRAWS − 1, each arrow drawn
+  // given the first free one (main's bowDrawArrows)
+  // (inventory, slice 2: 600..719, clear of the throw's 960.. and the
+  // pieces' 1000..; DRAW + (arrow − FIRST − 2) ran into both once the
+  // quivers held 20 and the racks' loose arrows came)
+  const DRAW = 600;
 
   const num = (v, or) => (Number.isFinite(Number(v)) ? Number(v) : or);
   function knobs(values) {
@@ -293,8 +297,7 @@ window.Bow = (() => {
     const d = [0, 1, 2].map((r) => (m[r] * dir[0] + m[4 + r] * dir[1] + m[8 + r] * dir[2]) / 1000);
     return { p, d };
   }
-  const drawId = (arrow) => DRAW + (arrow - FIRST - 2);
-  const DRAWS = 2 * QUIVER;
+  const DRAWS = 120;
 
   // The arrow lying or stuck nearest `pos` (m, feet) within `reach` (m,
   // level distance), facing or not: { arrow, d }; null.
@@ -739,7 +742,7 @@ window.Bow = (() => {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
     knobs, fullMs, capPm, sharePm, spans, spanMs, spanSharePm, holdCost, held, carried, changeOver, quiver, carriedBy, massKg,
     dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
-    matrix, matrixAt, inShield, drawId, nearest, markAt,
+    matrix, matrixAt, inShield, nearest, markAt,
     showNew, showStep, loosed, meter, phases, line, nockAt, kick, hands, armsOf, armOnto, quiverAt, pose, palmAt, toWorld, toBody,
     bowParts, bowMatrix, cellAt, ribbon, rgba, trailPush, streak, streakAlpha, RIBBON_FLOATS,
     FLIGHT_PX, FLIGHT_M, FLETCH_M, STRING_M, STRING_PX, STREAK_M, FLETCH_RGB, SHAFT_RGB, STRING_RGB, STREAK_RGB, QUIVER_TILT, STAVE_OFF,
