@@ -4604,6 +4604,60 @@
     }
   }
 
+  // ---- the flail's chain (the flail, slice 1; chain.js) ----
+  // Every drawn body showing a weapon whose row has a chain (held, on the
+  // rack, stowed, lying or thrown) hangs its head on its chain from where
+  // it is drawn this frame: each such body's chain state by body id, its
+  // head drawn as CHAIN_ID + 32 × id and its links the ids after it.
+  const CHAIN_ID = 6000000, chains = new Map(), chainModels = new Map();
+  let chainAt = null;
+  // The weapon id body `id` shows (its item's weapon, or the weapon itself).
+  function shownWeapon(id) {
+    const k = itemShown.get(id);
+    if (typeof k !== "string") return null;
+    if (!k.startsWith("item:")) return k;
+    const item = k.split(":")[1];
+    return itemWeapon.get(Number(item)) || itemWeapon.get(item) || null;
+  }
+  function chainModel(key, cells) {
+    let m = chainModels.get(key);
+    if (!m) {
+      const set = Voxels.create();
+      for (const v of cells) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
+      m = { set };
+      chainModels.set(key, m);
+    }
+    return m;
+  }
+  function chainFrame(bodies, now) {
+    if (!arms || voxelMm === null) return;
+    const metres = (voxelMm || 25) / 1000, dt = chainAt === null ? 0 : (now - chainAt) / 1000;
+    chainAt = now;
+    const b0 = Place.current(), ground = b0 ? (x, z, y) => Place.groundAt(b0, x, z, y) : null;
+    const seen = new Set();
+    for (const b of bodies.slice()) {
+      if (b.id >= CHAIN_ID) continue;
+      const weapon = shownWeapon(b.id), row = weapon && arms.weapons[weapon], chain = Chain.of(row);
+      if (!chain) continue;
+      seen.add(b.id);
+      const anchor = Chain.anchorOf(chain, b.bones, metres);
+      let s = chains.get(b.id);
+      if (!s || s.weapon !== weapon) {
+        s = Object.assign(Chain.create(chain, anchor), { weapon, bones: [] });
+        chains.set(b.id, s);
+      } else Chain.step(s, chain, anchor, dt, ground);
+      const ids = CHAIN_ID + 32 * b.id;
+      for (let i = 0; i <= chain.links; i++) if (!s.bones[i]) s.bones[i] = new Float32Array(16);
+      const head = chainModel(`head:${weapon}`, Chain.headCells(chain));
+      if (showRackModel(ids, `chain:head:${weapon}`, head.set)) bodies.push({ id: ids, bones: Chain.headMatrix(s, chain, metres, s.bones[0]), rest: swordRest, hide: NO_HIDE });
+      const cells = Chain.linkLength(chain, metres), link = chainModel(`link:${cells}`, Chain.linkCells(cells));
+      for (let i = 0; i < chain.links; i++) {
+        if (showRackModel(ids + 1 + i, `chain:link:${cells}`, link.set)) bodies.push({ id: ids + 1 + i, bones: Chain.linkMatrix(s, chain, metres, i, s.bones[i + 1]), rest: swordRest, hide: NO_HIDE });
+      }
+    }
+    for (const id of Array.from(chains.keys())) if (!seen.has(id)) chains.delete(id);
+  }
+
   // A body's drawn instances, uploaded, with its paint put back on them.
   function showBody(id, set, exposed) {
     const index = new Map();
@@ -7992,6 +8046,7 @@
     }
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
+    chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain)
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,

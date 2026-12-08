@@ -29,17 +29,20 @@ use crate::schema::{Attack, Contact, ItemMaterial, Part, Weapon, Zone};
 
 /// The format's first line.
 pub const MAGIC: &str = "clash-weapon";
-/// The one version this reader knows.
-pub const VERSION: i32 = 1;
+/// The newest version this reader knows (2: the flail's `part` and
+/// `chain` lines; a version 1 file is read as before).
+pub const VERSION: i32 = 2;
 /// The grain every lab weapon is on (the body's and the items').
 pub const VOXEL_MM: i32 = 20;
 
 /// The lab weapons the game ships: `game/models/weapons/`, one file each.
 /// (A build step to list the folder is avoided: a file is added here.)
-pub const FILES: [(&str, &str); 1] = [(
-    "game/models/weapons/lab-falchion.txt",
-    include_str!("../models/weapons/lab-falchion.txt"),
-)];
+pub const FILES: [(&str, &str); 3] = [
+    ("game/models/weapons/lab-falchion.txt", include_str!("../models/weapons/lab-falchion.txt")),
+    // (the flail, slice 1: a head on a chain, hung and swung by the browser)
+    ("game/models/weapons/flail.txt", include_str!("../models/weapons/flail.txt")),
+    ("game/models/weapons/chain-morning-star.txt", include_str!("../models/weapons/chain-morning-star.txt")),
+];
 
 /// A hold-and-swing template: the existing weapon whose handling a design
 /// borrows (its hands, speed, parry window, throw and attack rows; the
@@ -103,6 +106,37 @@ pub struct Design {
     pub materials: Vec<(String, ItemMaterial)>,
     pub zones: Vec<ZoneSpec>,
     pub voxels: Vec<LabVoxel>,
+    /// (Version 2, the flail) The voxels of a second rigid part, the head,
+    /// hung from the held part by [`Design::chain`]. Empty for a weapon of
+    /// one piece.
+    pub head: Vec<LabVoxel>,
+    pub chain: Option<ChainSpec>,
+}
+
+/// (Version 2, the flail: `docs/superpowers/specs/2026-12-08-flail-design.md`)
+/// A chain from a point on the held part to a point on the head:
+/// `chain <part> <x y z> head <x y z> links N length MM <material> <grams>`,
+/// each point a voxel of its part (where the chain is fixed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainSpec {
+    pub from: [i16; 3],
+    pub to: [i16; 3],
+    pub links: i32,
+    pub length_mm: i32,
+    pub material: String,
+    /// Each link's weight, grams.
+    pub link_g: i32,
+}
+
+/// (The flail, slice 1) What the browser needs to hang a head on a chain
+/// from a held weapon: the chain's ends (voxel cells, the held part's in
+/// the item model's grid, the head's in its own), its links and their
+/// weight, and the head's voxels and weight.
+#[derive(Clone, Debug)]
+pub struct Flail {
+    pub chain: ChainSpec,
+    pub head: Vec<([i16; 3], [u8; 3])>,
+    pub head_g: i64,
 }
 
 /// A design made ready for the game.
@@ -116,6 +150,8 @@ pub struct Built {
     pub attacks: Vec<(String, Attack)>,
     /// Its throw shape (the reference's), if it is thrown.
     pub throw: Option<u8>,
+    /// (The flail) its head on its chain, when it has one.
+    pub flail: Option<Flail>,
 }
 
 /// The usual contact spread figure of each contact, the seed's commonest.
@@ -146,6 +182,12 @@ pub fn parse(text: &str) -> Result<Design, String> {
     let mut materials: Vec<(String, ItemMaterial)> = Vec::new();
     let mut zones: Vec<ZoneSpec> = Vec::new();
     let mut voxels: Vec<LabVoxel> = Vec::new();
+    let mut head: Vec<LabVoxel> = Vec::new();
+    let mut chain: Option<ChainSpec> = None;
+    let mut version = 1;
+    // (version 2) the parts named so far: voxels go to the head once a
+    // second part (`part head`) is named, else to the held part
+    let mut parts_named: Vec<String> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let at = |why: String| format!("line {}: {why}", n + 1);
         let line = line.split('#').next().unwrap_or("").trim();
@@ -157,8 +199,9 @@ pub fn parse(text: &str) -> Result<Design, String> {
         if !magic {
             match w.as_slice() {
                 [m, v] if *m == MAGIC => {
-                    if int(v)? != VERSION {
-                        return Err(at(format!("version {v}; this reader knows {VERSION}")));
+                    version = int(v)?;
+                    if !(1..=VERSION).contains(&version) {
+                        return Err(at(format!("version {v}; this reader knows 1 to {VERSION}")));
                     }
                     magic = true;
                     continue;
@@ -168,6 +211,42 @@ pub fn parse(text: &str) -> Result<Design, String> {
         }
         match w.as_slice() {
             ["name", n] => name = Some(n.to_string()),
+            ["part", p] if version >= 2 => {
+                if parts_named.iter().any(|q| q == p) {
+                    return Err(at(format!("part {p} given twice")));
+                }
+                if parts_named.len() == 1 && *p != "head" {
+                    return Err(at(format!("the second part is the head: `part head`, not {p}")));
+                }
+                if parts_named.len() >= 2 {
+                    return Err(at("a weapon has at most two parts (the held part and its head)".into()));
+                }
+                parts_named.push(p.to_string());
+            }
+            ["chain", from, fx, fy, fz, to, tx, ty, tz, "links", links, "length", length, material, grams] if version >= 2 => {
+                let coord = |s: &str| i16::try_from(int(s)?).map_err(|_| at(format!("out of range: {s}")));
+                if parts_named.first().map(String::as_str) != Some(*from) || *to != "head" {
+                    return Err(at("a chain runs from the held part (the first `part`) to `head`".into()));
+                }
+                if !materials.iter().any(|(k, _)| k == material) {
+                    return Err(at(format!("material {material} has no `material` line above it")));
+                }
+                let (links, length_mm, link_g) = (int(links)?, int(length)?, int(grams)?);
+                if !(1..=24).contains(&links) || !(20..=3000).contains(&length_mm) || !(1..=2000).contains(&link_g) {
+                    return Err(at("a chain has 1..=24 links, 20..=3000 mm, 1..=2000 g a link".into()));
+                }
+                if chain.is_some() {
+                    return Err(at("one chain only".into()));
+                }
+                chain = Some(ChainSpec {
+                    from: [coord(fx)?, coord(fy)?, coord(fz)?],
+                    to: [coord(tx)?, coord(ty)?, coord(tz)?],
+                    links,
+                    length_mm,
+                    material: material.to_string(),
+                    link_g,
+                });
+            }
             ["template", t] => template = Some(t.to_string()),
             ["voxel_mm", mm] => voxel_mm = Some(int(mm)?),
             ["material", key, nums @ ..] => {
@@ -287,10 +366,11 @@ pub fn parse(text: &str) -> Result<Design, String> {
                     zone,
                     rgb,
                 };
-                if voxels.iter().any(|o| (o.x, o.y, o.z) == (v.x, v.y, v.z)) {
+                let into = if parts_named.len() == 2 { &mut head } else { &mut voxels };
+                if into.iter().any(|o| (o.x, o.y, o.z) == (v.x, v.y, v.z)) {
                     return Err(at(format!("a second voxel at {x} {y} {z}")));
                 }
-                voxels.push(v);
+                into.push(v);
             }
             _ => return Err(at(format!("not understood: {line}"))),
         }
@@ -308,12 +388,27 @@ pub fn parse(text: &str) -> Result<Design, String> {
         Some(mm) => return Err(format!("voxel_mm is {mm}; this game's grain is {VOXEL_MM}")),
         None => return Err("no `voxel_mm` line".into()),
     }
+    match (&chain, head.is_empty()) {
+        (Some(_), true) => return Err("a chain with no head: give the head's voxels after `part head`".into()),
+        (None, false) => return Err("a head with no chain: give a `chain` line".into()),
+        _ => {}
+    }
+    if let Some(c) = &chain {
+        if !voxels.iter().any(|v| [v.x, v.y, v.z] == c.from) {
+            return Err(format!("the chain's start {:?} is not a voxel of the held part", c.from));
+        }
+        if !head.iter().any(|v| [v.x, v.y, v.z] == c.to) {
+            return Err(format!("the chain's end {:?} is not a voxel of the head", c.to));
+        }
+    }
     Ok(Design {
         name,
         template,
         materials,
         zones,
         voxels,
+        head,
+        chain,
     })
 }
 
@@ -565,6 +660,18 @@ fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String>
         model,
         attacks: crate::arms::seed_attacks_of(reference),
         throw: crate::arms::THROWS.iter().find(|(w, _)| *w == reference).map(|(_, s)| *s),
+        flail: d.chain.as_ref().map(|c| Flail {
+            chain: c.clone(),
+            head: d.head.iter().map(|v| ([v.x, v.y, v.z], v.rgb)).collect(),
+            head_g: d
+                .head
+                .iter()
+                .map(|v| {
+                    let density = d.materials.iter().find(|(k, _)| *k == v.material).map_or(0, |(_, m)| m.density);
+                    i64::from(VOXEL_MM * VOXEL_MM * v.fill) * i64::from(density) / 1_000_000
+                })
+                .sum(),
+        }),
     })
 }
 
@@ -800,6 +907,14 @@ pub fn template_of(weapon: &str) -> Option<String> {
 /// A lab weapon's template reference weapon.
 pub fn reference_of(weapon: &str) -> Option<&'static str> {
     template_of(weapon).and_then(|t| reference(&t))
+}
+
+/// (The flail) A lab weapon's head and chain, when it has them.
+pub fn flail_of(weapon: &str) -> Option<Flail> {
+    if let Some(b) = shipped().iter().find(|b| b.name == weapon) {
+        return b.flail.clone();
+    }
+    saved().read().ok()?.get(weapon).and_then(|s| s.built.flail.clone())
 }
 
 /// Whether `weapon` is a lab weapon (shipped or saved).

@@ -49,7 +49,7 @@ on the ground (project 11), creatures (project 8), fix-ups (project 12; see the 
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams) |
-| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (format 78), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-flail-design.md`), its slices waiting for the weapon lab (PR #2) |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (format 78), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built 2026-12-08, no head blows yet; slices 2 to 5 next |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
@@ -122,6 +122,10 @@ Left for later, by the owner's agreement:
   Expected to be data (a light weapon already loses clashes; a sharper edge
   value), not new physics. Not yet checked against the code.
 - The flail is the one entry that is not cheap.
+- Left after flail slice 1 (2026-12-08): the head does not strike (the haft
+  swings as a light mace); no spin-up; the chain passes through bodies and
+  held weapons (it meets only the floor); the lab page refuses a version 2
+  file; the flails are not on the racks; not yet played by the owner.
 
 Absorbs: the axe (3D design), the colossal weapon, rapiers and glaives (armour
 design conversation).
