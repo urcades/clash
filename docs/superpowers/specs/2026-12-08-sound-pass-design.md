@@ -181,6 +181,82 @@ What the audit found the voice cannot do today, and what it gains:
   round through a plank, bone fragments.
 - Pulling an arrow out (E): the drag and tear, by depth.
 
+### As built (slice 2)
+
+- **New noise kinds** (`Noise.KINDS`, reach in m): `bow` 6 (a nock is
+  raised at 2, a let-down at 2, a crossbow's latch at 3), `draw` 2.5,
+  `throw` 4, `whiz` 3, `missile` 8 (as a blow), `reload` 3, `pull` 2. Each
+  has a `FACTS` row in SoundEvents and a recipe in sound.js. Held kinds
+  (`SoundEvents.HELD_KINDS`, recipes in `HELD`): `draw`, `windup`, `fly`,
+  `loading`, `pulling`; each raises its noise once as it starts (the
+  clone hears it), then is a `Sound.hold` handle kept in main.js's
+  `rangedHeld` and fed each frame by `rangedFrame` (in `layersFrame`).
+- **One path for both bodies.** `lineSound(line)` hears the wire lines
+  either body sends (`nock`, `letdown`, `reload`, `pull`, `pull-done`,
+  `pull-stop`): the player's at their call sites, the clone's in the
+  Archer's and Gunner's line loops. The loose is heard in `bowInput` and
+  `cloneLoose`; the throw in `throwWindUp`/`throwLaunch` (shared); draws
+  and wind-ups from `bowDraw`/`cloneDrawing` and `throwWinds`.
+- **The bow.** Nock: shafts rattling and the nock's snap. Draw: creak
+  grains by how fast the draw moves, its share and the bow's draw weight,
+  a strain rising under it, faint creaks while held at its most. Loose:
+  the string's slap, the limbs' thump, a rush of air, the string's ring by
+  the share; the longbow lower with a longer ring; the crossbow spanning
+  is a ratchet with a strain, its latch a click-clack, its loose a hard
+  snap with the lock's clank. A let-down: a few soft creaks.
+- **Throwing.** Wind-up (held): cloth gathering with the share and a
+  breath drawn in. Release: the arm's rush by the thing's weight and the
+  share, and the thrower's effort voice (as a swing's). Flight (held,
+  placed on the thing): a whirr pulsing twice a turn at its spin for a
+  tumbling or flat thing, a hiss for a point-first one, by its speed.
+- **Missiles.** Passing within 2.5 m of the listener (not one's own) or
+  the clone's head: `whiz` once (an arrow's falling hiss; a round faster
+  than sound a snap and a whine). Meeting the place (`missile`): by the
+  block's material (its name when SoundEvents knows it, else its class):
+  timber a thunk and, stuck, the shaft's quiver; earth a dull thud; stone
+  the point's crack and the shaft clattering; a thrown thing that does not
+  stick a knock or short ring of its own material (its clatter to rest
+  is the existing `drop`). Into water: a splash and a plop. A held thing
+  met (Bout.weaponTouch's solid, read as a clash reads it): a shield's
+  wooden knock (and an arrow's quiver) or metal ring, a blade's ring.
+- **A missile on a body is a blow.** `bowShot` and `throwShot` hand a
+  cut-like record to `awaitBlow`; the `shot` reply gives it to
+  `blowStruck` (`missileStruck`), so `hearBlow` hears it from its voxel
+  changes (flesh by depth, bone, lodged) **and the struck body cries**.
+  Its facts add `missile` (arrow, bolt, round, thrown), `armour` (the
+  body's: most of its armour's cells, plate, mail or cloth) and `heldMet`.
+  Plate cut is a clang; nothing cut on an armoured body a glancing ring;
+  mail a jingling crunch; cloth a thump. A round through bone adds
+  fragments' clicks.
+- **Guns.** The shot from its rows: the round's energy (weight × speed²),
+  the barrel's length, two hands, firing on; heavier energy a lower,
+  longer boom and a harder crack; a long gun's big charge a rolling tail;
+  a slide's or bolt's clack and now and then a case tinkling (not the
+  revolver). Reload by feed (`SoundEvents.feedOf`: a `round_ms` row a
+  cylinder, a two-handed gun a rifle, else a magazine): released, slid
+  out, dropped / seated and the slide or bolt racked; the cylinder swung
+  out with its empties tinkling, each round pushed in (held `loading`, at
+  its `round_ms`), snapped shut; let go early, a click. A round through a
+  plank splinters out the far side (`strike`'s `through`).
+- **Pulling an arrow out.** Held `pulling` while E pulls (either body): a
+  wet drag by depth, small tears, a grind on bone. Done: a tear by depth,
+  a crack on bone, a wet pop, and a low cry. Depth is read from the
+  body's voxels: how many cells of its part lie past the head's cell
+  along the arrow's way out (`lodgedDepthOf`, up to 6). Pulling one from
+  the fallen: the done sound.
+- Two tests' expectations changed: `SoundEvents.KINDS` (the six new
+  one-shot kinds) and `Noise.KINDS` (the seven new reaches).
+- Left silent: fetching an arrow from the floor (slice 6, handling).
+  A round or arrow passing is heard once per missile per ear.
+- Not checked: how any of it sounds (all first guesses for the owner's
+  ear). In the page (8099, the ring): the pistol's shot, a round on the
+  wall, the reload's start and done, a thrown pistol's wind-up, release,
+  effort, flight and landing ran without errors; every new one-shot and
+  held recipe played through the real Web Audio graph. Not played: the
+  bow and crossbow in hand (the ring's rack would not give one), a
+  missile into a body (the clone stayed behind its gate), the clone's
+  own ranged sounds, water, a shield met.
+
 ## 5. Melee and weapons (slice 3)
 
 - The swing's whoosh by the weapon: length, weight, shape and speed (a

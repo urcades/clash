@@ -50,7 +50,9 @@ window.Sound = (() => {
   // a cry above a step, a rustle or a drip. A kind not here weighs
   // DEFAULT_IMPORTANCE; later slices add their kinds' rows here.
   const IMPORTANCE = { blow: 1, clash: 1, shot: 1, voice: 0.9, fall: 0.9, drop: 0.6, swing: 0.6, withdraw: 0.6, breath: 0.6, heartbeat: 0.6,
-    swap: 0.5, step: 0.45, scrape: 0.3, rustle: 0.3, drip: 0.2, quiet: 0.35 };
+    swap: 0.5, step: 0.45, scrape: 0.3, rustle: 0.3, drip: 0.2, quiet: 0.35,
+    // (slice 2, ranged)
+    missile: 0.9, whiz: 0.8, bow: 0.7, throw: 0.6, reload: 0.6, pull: 0.6, fly: 0.6, draw: 0.5, loading: 0.5, pulling: 0.5, windup: 0.4 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -475,6 +477,14 @@ window.Sound = (() => {
   function blow(v, d) {
     const t = d.tissue;
     if (!t) return MATTER.has(family(d.material)) ? strike(v, d, family(d.material)) : plainBlow(v, d);
+    // (the sound pass, slice 2) a missile: its meeting with the armour the
+    // body wears first; one that met a held thing (heard as it met) or
+    // skidded off and did nothing more is that only
+    if (d.missile) {
+      const nothing = (t.skin || 0) + (t.fat || 0) + (t.muscle || 0) + (t.nerve || 0) + (t.organ || 0) + (t.bone || 0) + (t.crushed || 0) === 0 && !d.severed && !(d.pieceVoxels > 0);
+      if (d.armour && ((t.armor || 0) > 0 || (nothing && !d.heldMet))) armourStruck(v, d, nothing && !(t.armor > 0));
+      if (nothing && (d.heldMet || d.armour)) return;
+    }
     const contact = d.contact || (d.blunt ? "blunt" : "edge"), blunt = contact === "blunt", point = contact === "point";
     // momentum, 0..1: the server's units (a light sword ~90, a heavy two-
     // handed mace ~1050, less when winded or hurt); without it, the charge
@@ -510,6 +520,8 @@ window.Sound = (() => {
     // 3. bone
     const bonesHit = bone + crushedBone;
     if (bonesHit > 0) bones(v, { delay: 0.012 + tearDur * 0.35, edge: !blunt && bone >= crushedBone, many: bonesHit, m });
+    // (slice 2) a round through bone: fragments thrown on with it
+    if (bonesHit > 0 && d.missile === "round") clicks(v, { delay: 0.02 + tearDur * 0.4, n: Math.min(10, 3 + bonesHit), gap: 0.008, spread: 0.9, freq: 3400, gain: 0.02 + 0.02 * m });
     // 4. crushed flesh
     if (crushed - crushedBone > 0) noise(v, { delay: 0.008, dur: (0.08 + 0.06 * Math.min(1, crushed / 40)) * vary(0.15), type: "lowpass", freq: 380 * vary(0.15), q: 1.2, gain: (0.05 + 0.08 * Math.min(1, crushed / 40)) * vary(0.15), attack: 0.006 });
     // 5. lodged: a dull stop; or on through: a little air after it
@@ -546,6 +558,11 @@ window.Sound = (() => {
       tone(v, { dur: 0.09 * vary(0.15), type: "triangle", freq: 260 * vary(0.1), to: 150, gain: (0.09 + 0.07 * m) * vary(0.15), attack: 0.001 });
       noise(v, { dur: 0.05 * vary(0.2), type: "lowpass", freq: 900 * vary(0.15), q: 1, gain: (0.06 + 0.05 * m) * vary(0.15) });
       clicks(v, { delay: 0.01, n: 2 + Math.round(3 * m), gap: 0.012, freq: 1800, gain: 0.02 + 0.02 * m });
+      // (slice 2) a round gone on through the plank: it splinters out the far side
+      if (d.through) {
+        noise(v, { delay: 0.012, dur: 0.03, type: "highpass", freq: 2200 * vary(0.1), q: 0.8, gain: 0.05 + 0.03 * m, attack: 0.001 });
+        clicks(v, { delay: 0.015, n: 4 + Math.round(4 * m), gap: 0.01, spread: 0.8, freq: 2400, gain: 0.02 + 0.015 * m });
+      }
     } else if (fam === "earth") {
       tone(v, { dur: 0.1 * vary(0.15), freq: 95 * vary(0.1), to: 45, gain: (0.1 + 0.08 * m) * vary(0.15) });
       noise(v, { dur: 0.08 * vary(0.2), type: "lowpass", freq: 420 * vary(0.15), q: 0.8, gain: (0.07 + 0.05 * m) * vary(0.15) });
@@ -1139,18 +1156,466 @@ window.Sound = (() => {
   // (firearms, slice 1) A gun fired: a hard crack (the round outruns its
   // sound: a sharp high snap), the muzzle's low boom under it, and a short
   // tail of the room; a dry click when nothing was loaded.
+  // (the sound pass, slice 2) Each gun its own, from its row's facts: the
+  // round's energy makes the boom heavier and lower and the crack harder
+  // (the pistol sharp, the revolver heavier), a long barrel and a big
+  // charge a longer crack and a rolling tail (the rifle); a slide or bolt
+  // cycling just after, where the gun works itself (not the revolver: its
+  // hammer and cylinder turn before). Without the facts, slice 1's.
   function shot(v, d) {
     if (d.empty) {
       tone(v, { dur: 0.012, type: "triangle", freq: 1800 * vary(0.08), gain: 0.05 * vary(0.2), attack: 0.001 });
       return;
     }
     const fast = Math.max(0.5, Math.min(1.5, (d.speed || 350) / 350));
-    noise(v, { dur: 0.03 * vary(0.15), type: "highpass", freq: 2200 * fast * vary(0.08), q: 0.6, gain: 0.5 * vary(0.1), attack: 0.0005 });
-    noise(v, { dur: 0.14 * vary(0.15), freq: [[0, 900 * vary(0.1)], [0.14, 220]], q: 0.7, gain: 0.45 * vary(0.1), attack: 0.001 });
-    tone(v, { dur: 0.18 * vary(0.1), freq: 120 * vary(0.08), to: 45, gain: 0.5 * vary(0.1), attack: 0.001 });
-    noise(v, { delay: 0.04, dur: 0.45 * vary(0.2), freq: [[0, 700], [0.45, 250]], q: 0.5, gain: 0.08 * vary(0.2), attack: 0.02 });
+    if (!Number.isFinite(d.energy)) {
+      noise(v, { dur: 0.03 * vary(0.15), type: "highpass", freq: 2200 * fast * vary(0.08), q: 0.6, gain: 0.5 * vary(0.1), attack: 0.0005 });
+      noise(v, { dur: 0.14 * vary(0.15), freq: [[0, 900 * vary(0.1)], [0.14, 220]], q: 0.7, gain: 0.45 * vary(0.1), attack: 0.001 });
+      tone(v, { dur: 0.18 * vary(0.1), freq: 120 * vary(0.08), to: 45, gain: 0.5 * vary(0.1), attack: 0.001 });
+      noise(v, { delay: 0.04, dur: 0.45 * vary(0.2), freq: [[0, 700], [0.45, 250]], q: 0.5, gain: 0.08 * vary(0.2), attack: 0.02 });
+      return;
+    }
+    // heavy: the round's energy, 0..1 (a pistol's ~500 J low, a rifle's ~4 kJ near 1)
+    const heavy = Math.max(0, Math.min(1, (Math.log10(Math.max(1, d.energy)) - 2.5) / 1.2));
+    const long = Math.max(0.2, Math.min(1, (Number.isFinite(d.barrel) && d.barrel > 0 ? d.barrel : 200) / 600)) * (d.long ? 1 : 0.7);
+    const sonic = (d.speed || 350) > 343;
+    noise(v, { dur: (0.018 + 0.025 * heavy) * vary(0.15), type: "highpass", freq: (sonic ? 2600 : 1900) * fast * vary(0.08), q: 0.6, gain: (0.42 + 0.15 * heavy) * vary(0.1), attack: 0.0004 });
+    if (sonic && long > 0.6) noise(v, { delay: 0.002, dur: 0.012, type: "highpass", freq: 4500 * vary(0.08), q: 0.6, gain: 0.25 * vary(0.1), attack: 0.0003 });
+    const bd = (0.1 + 0.1 * heavy) * vary(0.15);
+    noise(v, { dur: bd, freq: [[0, (1100 - 400 * heavy) * vary(0.1)], [bd, 200 - 60 * heavy]], q: 0.7, gain: (0.38 + 0.15 * heavy) * vary(0.1), attack: 0.001 });
+    tone(v, { dur: (0.14 + 0.16 * heavy) * vary(0.1), freq: (150 - 60 * heavy) * vary(0.08), to: 38, gain: (0.42 + 0.2 * heavy) * vary(0.1), attack: 0.001 });
+    // the tail: the room's answer, rolling on for a long gun's big charge
+    const td = (0.35 + 1.1 * heavy * long) * vary(0.15);
+    noise(v, { delay: 0.04, dur: td, type: "lowpass", freq: [[0, 900 - 300 * heavy], [td, 140]], q: 0.5, gain: (0.07 + 0.08 * heavy * long) * vary(0.2), attack: 0.02 });
+    if (heavy * long > 0.5) noise(v, { delay: 0.25 * vary(0.2), dur: td * 0.7, type: "lowpass", freq: [[0, 420], [td * 0.7, 120]], q: 0.6, gain: 0.05 * vary(0.2), attack: 0.08 });
+    // the action: a slide's or bolt's clack as it cycles (an automatic's lighter)
+    if (!(d.weapon === "revolver")) {
+      const at = Math.max(0.02, Math.min(0.06, 0.05 - 0.02 * (d.auto ? 1 : 0))) * vary(0.1), bolt = d.long ? 0.75 : 1;
+      tone(v, { delay: at, dur: 0.015, type: "triangle", freq: 1500 * bolt * vary(0.08), gain: 0.04 * vary(0.2), attack: 0.001 });
+      ring(v, { delay: at, f0: 2100 * bolt * vary(0.06), decay: 0.04, gain: 0.012, n: 3 });
+      // (a spent case tinkling down, now and then heard)
+      if (Math.random() < 0.6) ring(v, { delay: 0.35 + Math.random() * 0.2, f0: 4200 * vary(0.12), decay: 0.06, gain: 0.008, n: 2 });
+    }
   }
-  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot };
+
+  // ---- (the sound pass, slice 2) ranged ----
+  // A gain whose level throbs at `rate` Hz (gliding to `to` by `dur`) by
+  // `depth` (0..1), between a source and its envelope: a shaft's quiver, a
+  // spinning blade's whirr.
+  function throbGain(v, at, dur, rate, to = rate, depth = 0.8) {
+    const ctx = st.ctx, m = ctx.createGain(), lfo = ctx.createOscillator(), lg = ctx.createGain();
+    m.gain.value = 1 - depth / 2;
+    lg.gain.value = depth / 2;
+    lfo.frequency.setValueAtTime(Math.max(0.5, rate), at);
+    if (to !== rate) lfo.frequency.exponentialRampToValueAtTime(Math.max(0.5, to), at + dur);
+    lfo.connect(lg);
+    lg.connect(m.gain);
+    lfo.start(at);
+    lfo.stop(at + dur + 0.05);
+    v.nodes.push(m, lfo, lg);
+    return m;
+  }
+  // A shaft's quiver once it has stuck: a low tone dying away, its
+  // loudness throbbing as the shaft swings.
+  function quiver(v, { delay = 0, dur, freq, rate, gain }) {
+    const ctx = st.ctx, at = v.at + delay, osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(freq, at);
+    const m = throbGain(v, at, dur, rate, rate * 0.7, 0.9);
+    osc.connect(m);
+    m.connect(envelope(v, at, 0.003, dur, gain));
+    osc.start(at);
+    osc.stop(at + dur + 0.05);
+    v.nodes.push(osc);
+  }
+  // A string's ring: its note with a faint buzz, dying away in `decay` s.
+  function twang(v, { delay = 0, freq, decay, gain }) {
+    tone(v, { delay, dur: decay, type: "triangle", freq: freq * 1.02, to: freq, glide: 0.04, gain, attack: 0.001 });
+    tone(v, { delay, dur: decay * 0.6, type: "sawtooth", freq: freq * 2.01, to: freq * 2, glide: 0.04, gain: gain * 0.18, attack: 0.001 });
+  }
+  // How heavy a bow's draw sounds (its draw weight, 1 a plain bow) and how
+  // low (the longbow's long stave lower; a crossbow's short steel-and-horn
+  // prod higher and harder).
+  const BOW_SOUND = { bow: { f: 1, ring: 1 }, longbow: { f: 0.72, ring: 1.35 }, crossbow: { f: 1.3, ring: 0.5 } };
+  const BOW_LEVEL = 1;
+  // A bow's moment (SoundEvents' bow): the arrow drawn from the quiver and
+  // nocked (shafts rattling, the nock's snap onto the string); the loose
+  // (the string's slap and the limbs' thump, a short rush of air, the
+  // string's ring after: by the share drawn and the bow's weight; the
+  // longbow deeper and longer; a crossbow a hard snap and its lock's
+  // clank); a crossbow's latch catching the string (a solid click-clack);
+  // a let-down (the string eased forward: a few soft creaks).
+  function bow(v, d) {
+    const k = BOW_SOUND[d.bow] || BOW_SOUND.bow, w = Math.max(0.5, Math.min(2, d.weight || 1)), s = d.share ?? 1, L = BOW_LEVEL;
+    if (d.stage === "nock") {
+      clicks(v, { n: 2 + Math.floor(Math.random() * 3), gap: 0.03, freq: 1200, gain: 0.025 * L });
+      noise(v, { delay: 0.06, dur: 0.12 * vary(0.2), freq: [[0, 1400], [0.12, 2200]], q: 2, gain: 0.02 * L, attack: 0.03 });
+      tone(v, { delay: 0.22 * vary(0.15), dur: 0.015, type: "triangle", freq: 2600 * vary(0.08), gain: 0.04 * L, attack: 0.001 });
+      return;
+    }
+    if (d.stage === "latch") {
+      tone(v, { dur: 0.02, type: "triangle", freq: 1500 * vary(0.06), gain: 0.07 * L, attack: 0.001 });
+      ring(v, { delay: 0.05, f0: 900 * vary(0.05), decay: 0.08, gain: 0.03 * L, n: 3 });
+      tone(v, { delay: 0.05, dur: 0.04, freq: 160 * vary(0.1), to: 90, gain: 0.06 * L });
+      return;
+    }
+    if (d.stage === "letdown") {
+      for (let i = 0; i < 4; i++) noise(v, { delay: i * 0.06 * vary(0.3), dur: 0.02 * vary(0.3), freq: (520 - 60 * i) * k.f * vary(0.15), q: 8, gain: 0.03 * L * (1 - 0.15 * i) });
+      return;
+    }
+    if (d.stage !== "loose") return;
+    const p = 0.35 + 0.65 * s, heavy = Math.sqrt(w);
+    if (d.bow === "crossbow") {
+      noise(v, { dur: 0.01, type: "highpass", freq: 3200 * vary(0.08), q: 0.7, gain: 0.22 * L, attack: 0.0005 });
+      tone(v, { dur: 0.07 * vary(0.1), freq: 170 * vary(0.08), to: 70, gain: 0.22 * heavy * L, attack: 0.001 });
+      ring(v, { delay: 0.004, f0: 1150 * vary(0.05), decay: 0.12, gain: 0.03 * L, n: 3 });
+      twang(v, { delay: 0.006, freq: 190 * vary(0.05), decay: 0.12, gain: 0.05 * L });
+      noise(v, { delay: 0.01, dur: 0.06, freq: [[0, 900], [0.06, 2500]], q: 1, gain: 0.05 * L, attack: 0.01 });
+      return;
+    }
+    // the string's slap on the bracer and the limbs' thump
+    noise(v, { dur: 0.018 * vary(0.2), type: "bandpass", freq: 1800 * k.f * vary(0.1), q: 1.2, gain: 0.12 * p * L, attack: 0.001 });
+    tone(v, { dur: (0.07 + 0.04 * (k.ring - 1)) * vary(0.1), freq: 120 * k.f * vary(0.08), to: 55, gain: 0.16 * p * heavy * L, attack: 0.001 });
+    // the string's ring, deeper and longer for the longbow
+    twang(v, { delay: 0.004, freq: 150 * k.f * vary(0.05), decay: (0.18 + 0.12 * s) * k.ring * vary(0.1), gain: 0.04 * p * L });
+    // a short rush of air as the arrow leaves
+    noise(v, { delay: 0.008, dur: 0.07 * vary(0.15), freq: [[0, 700], [0.07, 2200]], q: 1, gain: 0.04 * p * L, attack: 0.02 });
+  }
+  // (held) A draw: the stave and string creaking in short grains while the
+  // draw moves (by how fast it moves, the share drawn and the bow's
+  // weight: the longbow lower and heavier), a low strain under it rising
+  // with the share, now and then a faint creak while it is held at its most
+  // (the hands shaking); a crossbow spanned by its lever, a ratchet's
+  // clicks and a strain. Let go, it stops (the loose is its own sound); let
+  // down, the let-down's creaks.
+  const DRAW_LEVEL = 0.05;
+  function draw(v, d) {
+    let f = d;
+    const k = BOW_SOUND[d.bow] || BOW_SOUND.bow, w = Math.max(0.5, Math.min(2, d.weight || 1));
+    const base = (d.bow === "crossbow" ? 300 : 230) * k.f / Math.sqrt(w);
+    const src = loop(v, 6.1), strain = layer(v, src, { type: "bandpass", freq: base, q: 6 });
+    let last = d.share || 0, lastT = st.ctx.currentTime, stopped = false, timer = null;
+    function grains() {
+      if (stopped) return;
+      const now = st.ctx.currentTime, dt = Math.max(0.01, now - lastT), s = f.share || 0, rate = Math.abs(s - last) / dt;
+      last = s;
+      lastT = now;
+      const at = Math.max(0, now - v.at + 0.005);
+      let next = 60;
+      if (f.spanning) {
+        tone(v, { delay: at, dur: 0.012, type: "triangle", freq: 2300 * vary(0.08), gain: (0.035 + 0.02 * s) * vary(0.2), attack: 0.001 });
+        tone(v, { delay: at, dur: 0.03, type: "triangle", freq: 480 * vary(0.1), to: 360, gain: 0.025 * vary(0.2), attack: 0.001 });
+        next = 95 + Math.random() * 25;
+      } else if (rate > 0.03) {
+        noise(v, { delay: at, dur: 0.012 + 0.02 * Math.random(), freq: base * (2.2 + 1.4 * s) * vary(0.15), q: 9, gain: DRAW_LEVEL * (0.4 + 0.8 * s) * Math.min(1, 0.3 + rate) * Math.sqrt(w) * vary(0.3), attack: 0.002 });
+        next = 25 + Math.random() * 45;
+      } else if (f.full && Math.random() < 0.5) {
+        noise(v, { delay: at, dur: 0.015 * vary(0.3), freq: base * 3 * vary(0.2), q: 9, gain: DRAW_LEVEL * 0.35 * vary(0.3), attack: 0.002 });
+        next = 150 + Math.random() * 250;
+      }
+      glide(strain.g.gain, DRAW_LEVEL * 0.3 * (f.spanning ? 0.5 + 0.5 * s : s * s) * Math.sqrt(w), 0.08);
+      timer = setTimeout(grains, next);
+    }
+    grains();
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(strain.g.gain, 0, 0.04);
+        src.stop(st.ctx.currentTime + 0.3);
+        return 0.3;
+      },
+    };
+  }
+  // A throw let go: the arm's rush of air (lower and longer for a heavier
+  // thing, louder for a fuller wind-up), cloth snapping with it.
+  function throwing(v, d) {
+    if (d.stage !== "release") return;
+    const w = heft(d.weight, 1200), s = d.share ?? 1, dur = (0.16 + 0.12 * w) * vary(0.12), lo = (500 - 200 * w) * vary(0.12);
+    noise(v, { dur, freq: [[0, lo], [dur * 0.45, lo * 2.4], [dur, lo]], q: 1.2, gain: (0.06 + 0.1 * s) * vary(0.15), attack: dur * 0.35 });
+    noise(v, { delay: dur * 0.3, dur: 0.05 * vary(0.2), type: "lowpass", freq: 900 * vary(0.15), q: 1, gain: 0.04 * vary(0.2), attack: 0.004 });
+  }
+  // (held) A wind-up: cloth gathering as the arm goes back (by the share),
+  // and the thrower's breath drawn in. Let go or thrown, it fades at once.
+  const WINDUP_LEVEL = 0.03;
+  function windup(v, d) {
+    let f = d;
+    const a = loop(v, 4.7), b = loop(v, 6.7);
+    const cloth = layer(v, a, { type: "lowpass", freq: 520, q: 0.8 }), air = layer(v, b, { type: "bandpass", freq: 1150, q: 0.9 });
+    glide(air.g.gain, WINDUP_LEVEL * 0.5, 0.15);
+    let stopped = false, timer = null;
+    function move() {
+      if (stopped) return;
+      const s = f.share || 0, w = heft(f.weight, 1200);
+      glide(cloth.g.gain, WINDUP_LEVEL * (0.3 + 0.8 * s) * (0.8 + 0.4 * w) * vary(0.35), 0.05);
+      glide(cloth.f.frequency, (380 + 300 * s) * vary(0.15), 0.05);
+      timer = setTimeout(move, 60 + Math.random() * 60);
+    }
+    move();
+    setTimeout(() => { if (!stopped) glide(air.g.gain, WINDUP_LEVEL * 0.15, 0.2); }, 450);
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(cloth.g.gain, 0, 0.04);
+        glide(air.g.gain, 0, 0.04);
+        const end = st.ctx.currentTime + 0.2;
+        a.stop(end);
+        b.stop(end);
+        return 0.2;
+      },
+    };
+  }
+  // (held) A thrown thing in flight, placed where it is: a spinning blade
+  // or haft whirrs (its air pulsing twice a turn, lower for a heavier
+  // thing); a point-first javelin or spear hisses; by its speed.
+  const FLY_LEVEL = 0.06;
+  function fly(v, d) {
+    let f = d;
+    const src = loop(v, 5.9), w = heft(d.weight, 1000), spins = d.shape !== "point" && d.spin > 0.5;
+    const freq = spins ? (900 - 400 * w) : 1700 - 500 * w;
+    const l = layer(v, src, { type: "bandpass", freq, q: spins ? 2.2 : 1.4 });
+    if (spins) {
+      // (the throb sits between the filter and the layer's gain)
+      const turn = Math.max(2, Math.min(40, d.spin / Math.PI));
+      l.f.disconnect();
+      const m = throbGain(v, v.at, 30, turn, turn, 0.95);
+      l.f.connect(m);
+      m.connect(l.g);
+    }
+    const level = () => FLY_LEVEL * Math.min(1, Math.pow((f.speed || 0) / 18, 2)) * (spins ? 1.2 : 0.8);
+    glide(l.g.gain, level(), 0.03);
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        glide(l.g.gain, level(), 0.05);
+      },
+      stop() {
+        glide(l.g.gain, 0, 0.03);
+        src.stop(st.ctx.currentTime + 0.2);
+        return 0.2;
+      },
+    };
+  }
+  // A missile passing near: an arrow's short hiss falling in pitch as it
+  // goes by (nearer, louder); a round faster than its sound a sharp snap
+  // and a brief whine.
+  function whiz(v, d) {
+    const near = Math.max(0.2, Math.min(3, d.near || 1)), g = 1 / (0.6 + near);
+    if (d.round) {
+      if ((d.speed || 0) > 343) noise(v, { dur: 0.006, type: "highpass", freq: 3500 * vary(0.08), q: 0.7, gain: 0.22 * g, attack: 0.0003 });
+      tone(v, { delay: 0.004, dur: 0.09 * vary(0.2), freq: 3200 * vary(0.1), to: 1700, glide: 0.09, gain: 0.02 * g, attack: 0.005 });
+      return;
+    }
+    const dur = (0.16 + 0.06 * near) * vary(0.15), f0 = 2400 * Math.min(1.3, Math.max(0.6, (d.speed || 50) / 50)) * vary(0.1);
+    noise(v, { dur, freq: [[0, f0], [dur, f0 * 0.45]], q: 2.2, gain: 0.07 * g * vary(0.2), attack: dur * 0.5 });
+    noise(v, { dur: dur * 0.8, freq: [[0, 600], [dur * 0.8, 380]], q: 1.5, gain: 0.025 * g * vary(0.2), attack: dur * 0.45 });
+  }
+  // A missile meeting something not a body (SoundEvents' missile): water a
+  // splash and a plop; a shield a hard wooden knock (a thin quiver after
+  // an arrow) or a metal ring; a held weapon its ring; timber a thunk (an
+  // arrow or bolt stuck in it quivers); earth a dull thud (stuck: a short
+  // quiver); stone the point's crack and the shaft clattering, skittering
+  // off. A thrown thing that does not stick meets as itself (a knock or a
+  // short ring by its own material and weight: its clatter to rest is the
+  // drop's); one that sticks thunks with its blade's ring.
+  function missile(v, d) {
+    const m = Math.min(1, Math.max(0.2, (d.speed || 30) / 60)), arrowy = d.what === "arrow" || d.what === "bolt";
+    if (d.water) {
+      noise(v, { dur: 0.12 * vary(0.2), freq: [[0, 1800], [0.12, 600]], q: 0.8, gain: 0.08 * m, attack: 0.003 });
+      tone(v, { delay: 0.02, dur: 0.05, freq: 500 * vary(0.15), to: 1100, glide: 0.04, gain: 0.03, attack: 0.003 });
+      clicks(v, { delay: 0.05, n: 4, gap: 0.03, freq: 2600, gain: 0.015 });
+      return;
+    }
+    const fam = family(d.material), it = asItem(d.material);
+    if (d.shield) {
+      if (it === "steel" || it === "iron") ring(v, { f0: (it === "iron" ? 520 : 700) * vary(0.06), decay: 0.35, gain: 0.05 + 0.04 * m, n: 4 });
+      tone(v, { dur: 0.06 * vary(0.15), type: "triangle", freq: 300 * vary(0.1), to: 170, gain: (0.1 + 0.08 * m) * vary(0.15), attack: 0.001 });
+      tone(v, { dur: 0.1 * vary(0.15), freq: 120 * vary(0.1), to: 60, gain: (0.08 + 0.06 * m) * vary(0.15) });
+      if (arrowy && it !== "steel" && it !== "iron") quiver(v, { delay: 0.02, dur: 0.25, freq: 95 * vary(0.1), rate: 28 * vary(0.1), gain: 0.03 });
+      return;
+    }
+    if (!MATTER.has(fam) || fam === "bone" || fam === "glass") {
+      // a held weapon met (or matter not known): the met thing's ring
+      if (it === "steel" || it === "iron") ring(v, { f0: 1500 * vary(0.08), decay: 0.25, gain: 0.04 + 0.03 * m, n: 4 });
+      noise(v, { dur: 0.012, type: "highpass", freq: 2800 * vary(0.1), q: 0.7, gain: 0.08 * m, attack: 0.0005 });
+      if (it === "wood") tone(v, { dur: 0.04, type: "triangle", freq: 420 * vary(0.1), to: 300, gain: 0.06, attack: 0.001 });
+      return;
+    }
+    if (d.what === "thrown" && !d.stuck) {
+      // (only the meeting: its clatter to rest is the drop's, as it lands)
+      const own = asItem(d.own), w = heft(d.weight, 1200);
+      noise(v, { dur: 0.012, type: "highpass", freq: (fam === "stone" ? 3000 : 1800) * vary(0.1), q: 0.7, gain: (0.06 + 0.06 * m) * (fam === "earth" ? 0.4 : 1), attack: 0.0005 });
+      tone(v, { dur: 0.07 * vary(0.15), freq: (170 - 60 * w) * vary(0.1), to: 60, gain: (0.06 + 0.08 * w) * m });
+      if (own === "steel" || own === "iron") ring(v, { f0: (own === "iron" ? 600 : 1100) * (1.1 - 0.3 * w) * vary(0.06), decay: 0.15, gain: 0.03 * m, n: 3 });
+      else if (own === "wood") tone(v, { dur: 0.04, type: "triangle", freq: 380 * vary(0.1), to: 280, gain: 0.05 * m, attack: 0.001 });
+      return;
+    }
+    if (fam === "timber") {
+      tone(v, { dur: 0.08 * vary(0.15), type: "triangle", freq: 250 * vary(0.1), to: 140, gain: (0.1 + 0.08 * m) * vary(0.15), attack: 0.001 });
+      noise(v, { dur: 0.04 * vary(0.2), type: "lowpass", freq: 1000 * vary(0.15), q: 1, gain: (0.06 + 0.05 * m) * vary(0.15) });
+      if (d.stuck && arrowy) quiver(v, { delay: 0.015, dur: 0.35 * vary(0.15), freq: 90 * vary(0.1), rate: 26 * vary(0.12), gain: 0.04 });
+      else if (d.stuck && (asItem(d.own) === "steel" || asItem(d.own) === "iron")) ring(v, { delay: 0.01, f0: 1300 * vary(0.08), decay: 0.2, gain: 0.02, n: 3 });
+      else clicks(v, { delay: 0.05, n: 2, gap: 0.08, freq: 700, gain: 0.03 });
+      return;
+    }
+    if (fam === "earth") {
+      tone(v, { dur: 0.09 * vary(0.15), freq: 105 * vary(0.1), to: 48, gain: (0.08 + 0.06 * m) * vary(0.15) });
+      noise(v, { dur: 0.07 * vary(0.2), type: "lowpass", freq: 400 * vary(0.15), q: 0.8, gain: (0.05 + 0.04 * m) * vary(0.15) });
+      if (d.stuck && arrowy) quiver(v, { delay: 0.02, dur: 0.18, freq: 80 * vary(0.1), rate: 22 * vary(0.1), gain: 0.02 });
+      else if (!d.stuck) noise(v, { delay: 0.04, dur: 0.15, freq: [[0, 1200], [0.15, 600]], q: 0.8, gain: 0.02, attack: 0.02 });
+      return;
+    }
+    // stone: the point's crack, then the shaft clattering and skittering off
+    noise(v, { dur: 0.008, type: "highpass", freq: 3400 * vary(0.1), q: 0.7, gain: (0.1 + 0.08 * m) * vary(0.15), attack: 0.0005 });
+    tone(v, { dur: 0.03 * vary(0.2), type: "triangle", freq: 1500 * vary(0.1), to: 900, gain: (0.04 + 0.03 * m) * vary(0.2), attack: 0.001 });
+    let at = 0.03 + 0.02 * Math.random(), g = 1;
+    for (let i = 0; i < 2 + Math.floor(Math.random() * 3); i++) {
+      tone(v, { delay: at, dur: 0.03 * vary(0.2), type: "triangle", freq: 620 * vary(0.15), to: 450, gain: 0.05 * g * vary(0.2), attack: 0.001 });
+      at += (0.05 + 0.05 * Math.random()) * g;
+      g *= 0.6;
+    }
+    noise(v, { delay: 0.04, dur: 0.12 * vary(0.2), freq: [[0, 2000], [0.12, 900]], q: 1.2, gain: 0.015, attack: 0.02 });
+  }
+  // A gun's reload (SoundEvents' reload) by how it is fed: a magazine
+  // released, slid out and dropped clattering, then a full one seated and
+  // the slide racked; a rifle's the same with its heavier bolt pulled and
+  // let fly; a revolver's cylinder swung open and its empties tinkling
+  // out (each round then pushed in: loading), then snapped shut. Let go
+  // early, a click.
+  function reload(v, d) {
+    const feed = d.feed || "magazine";
+    if (d.stage === "stop") {
+      tone(v, { dur: 0.015, type: "triangle", freq: 1700 * vary(0.08), gain: 0.03, attack: 0.001 });
+      return;
+    }
+    if (d.stage === "start") {
+      tone(v, { dur: 0.012, type: "triangle", freq: 1900 * vary(0.08), gain: 0.05, attack: 0.001 });
+      if (feed === "cylinder") {
+        noise(v, { delay: 0.03, dur: 0.06, freq: [[0, 1600], [0.06, 1000]], q: 3, gain: 0.03, attack: 0.01 });
+        ring(v, { delay: 0.09, f0: 1100 * vary(0.05), decay: 0.06, gain: 0.015, n: 3 });
+        for (let i = 0; i < 6; i++) ring(v, { delay: 0.25 + i * 0.03 * vary(0.5) + Math.random() * 0.05, f0: 3800 * vary(0.12), decay: 0.06, gain: 0.012 * vary(0.3), n: 2 });
+        return;
+      }
+      noise(v, { delay: 0.02, dur: 0.07, freq: [[0, 1300], [0.07, 700]], q: 3, gain: 0.035, attack: 0.01 });
+      // (the empty magazine dropped on the floor)
+      tone(v, { delay: 0.4 * vary(0.1), dur: 0.04, type: "triangle", freq: 700 * vary(0.1), to: 500, gain: 0.04, attack: 0.001 });
+      ring(v, { delay: 0.4, f0: 1800 * vary(0.08), decay: 0.07, gain: 0.012, n: 3 });
+      tone(v, { delay: 0.5 * vary(0.1), dur: 0.03, type: "triangle", freq: 650 * vary(0.1), gain: 0.02, attack: 0.001 });
+      return;
+    }
+    if (d.stage !== "done") return;
+    if (feed === "cylinder") {
+      noise(v, { dur: 0.04, freq: [[0, 900], [0.04, 1500]], q: 3, gain: 0.025, attack: 0.008 });
+      tone(v, { delay: 0.04, dur: 0.02, type: "triangle", freq: 1300 * vary(0.06), gain: 0.07, attack: 0.001 });
+      ring(v, { delay: 0.04, f0: 1250 * vary(0.05), decay: 0.08, gain: 0.02, n: 3 });
+      return;
+    }
+    const rifle = feed === "rifle", bolt = rifle ? 0.75 : 1;
+    noise(v, { dur: 0.05, freq: [[0, 700], [0.05, 1300]], q: 2.5, gain: 0.03, attack: 0.01 });
+    tone(v, { delay: 0.05, dur: 0.02, type: "triangle", freq: 1100 * vary(0.06), gain: 0.07, attack: 0.001 });
+    // the slide or bolt pulled back and let fly home
+    const back = 0.2 + 0.05 * Math.random();
+    noise(v, { delay: back, dur: 0.05, freq: [[0, 1600 * bolt], [0.05, 900 * bolt]], q: 3, gain: 0.035, attack: 0.006 });
+    ring(v, { delay: back + 0.05, f0: 1500 * bolt * vary(0.05), decay: 0.05, gain: 0.015, n: 3 });
+    tone(v, { delay: back + 0.12, dur: 0.025, type: "triangle", freq: 900 * bolt * vary(0.06), gain: 0.08, attack: 0.001 });
+    ring(v, { delay: back + 0.12, f0: 1300 * bolt * vary(0.05), decay: 0.09, gain: 0.025, n: 3 });
+  }
+  // (held) A revolver's rounds going in, one every `roundMs`: a round's
+  // brass sliding in and a small click.
+  function loading(v, d) {
+    let stopped = false, timer = null, n = 0;
+    const every = Math.max(150, d.roundMs || 500), most = Number.isFinite(d.rounds) && d.rounds > 0 ? d.rounds : 6;
+    function next() {
+      if (stopped || n >= most) return;
+      const at = Math.max(0, st.ctx.currentTime - v.at + 0.01);
+      noise(v, { delay: at, dur: 0.03, freq: 2600 * vary(0.1), q: 3, gain: 0.015, attack: 0.008 });
+      tone(v, { delay: at + 0.03, dur: 0.012, type: "triangle", freq: 2200 * vary(0.08), gain: 0.03, attack: 0.001 });
+      n++;
+      timer = setTimeout(next, every * vary(0.05));
+    }
+    timer = setTimeout(next, every * 0.6);
+    return {
+      update() {},
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        return 0.1;
+      },
+    };
+  }
+  // An arrow pulled out: done, the head tearing free (a wet tear by how
+  // deep it was, a grate on bone, a soft wet pop as it comes).
+  function pull(v, d) {
+    if (d.stage !== "done") return;
+    const depth = d.depth ?? 0.5;
+    tear(v, { dur: 0.08 + 0.12 * depth, level: 0.04 + 0.07 * depth, freq: 700, grains: Math.round(4 + 8 * depth) });
+    if (d.bone) bones(v, { delay: 0.02, edge: false, many: 0, m: 0.2 });
+    tone(v, { delay: 0.06 + 0.1 * depth, dur: 0.05, freq: 170 * vary(0.1), to: 60, gain: 0.05 + 0.04 * depth, attack: 0.003 });
+  }
+  // (held) An arrow being pulled: a slow wet drag of flesh round the shaft
+  // (deeper, louder and lower), now and then a small tear, a grind when
+  // its head is against bone.
+  const PULL_LEVEL = 0.035;
+  function pulling(v, d) {
+    let f = d;
+    const src = loop(v, 5.3), drag = layer(v, src, { type: "lowpass", freq: 480, q: 1.2 }), grind = layer(v, src, { type: "bandpass", freq: 300, q: 4 });
+    let stopped = false, timer = null;
+    function move() {
+      if (stopped) return;
+      const depth = f.depth ?? 0.5;
+      glide(drag.g.gain, PULL_LEVEL * (0.4 + 0.8 * depth) * vary(0.5), 0.06);
+      glide(drag.f.frequency, (550 - 200 * depth) * vary(0.2), 0.06);
+      glide(grind.g.gain, f.bone ? PULL_LEVEL * 0.5 * vary(0.5) : 0.0001, 0.06);
+      if (Math.random() < 0.3) noise(v, { delay: Math.max(0, st.ctx.currentTime - v.at + 0.005), dur: 0.015, freq: 800 * vary(0.25), q: 1.6, gain: PULL_LEVEL * (0.6 + depth), attack: 0.002 });
+      timer = setTimeout(move, 70 + Math.random() * 80);
+    }
+    move();
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(drag.g.gain, 0, 0.05);
+        glide(grind.g.gain, 0, 0.05);
+        src.stop(st.ctx.currentTime + 0.25);
+        return 0.25;
+      },
+    };
+  }
+  // A missile's blow on a body's armour (a missile blow's `armour`): plate
+  // a clang where it went in (armour cut), a bright glancing ring where it
+  // skidded off (nothing cut); mail a jingling crunch; cloth a muffled thump.
+  function armourStruck(v, d, glance) {
+    const m = Number.isFinite(d.momentum) && d.momentum > 0 ? d.momentum / (d.momentum + 300) : 0.4;
+    if (d.armour === "plate") {
+      noise(v, { dur: 0.01, type: "highpass", freq: 3000 * vary(0.1), q: 0.7, gain: 0.12 + 0.08 * m, attack: 0.0005 });
+      if (glance) {
+        ring(v, { f0: 1900 * vary(0.06), decay: 0.3, gain: 0.04 + 0.03 * m, n: 4 });
+        noise(v, { delay: 0.005, dur: 0.06, freq: [[0, 4200], [0.06, 2500]], q: 3, gain: 0.03, attack: 0.004 });
+      } else {
+        ring(v, { f0: 850 * vary(0.06), decay: 0.4, gain: 0.06 + 0.04 * m, n: 4 });
+        tone(v, { dur: 0.06, freq: 180 * vary(0.1), to: 90, gain: 0.08 + 0.05 * m });
+      }
+    } else if (d.armour === "mail") {
+      clicks(v, { n: 6 + Math.round(6 * m), gap: 0.008, spread: 0.8, freq: 4200, gain: 0.03 + 0.02 * m });
+      noise(v, { dur: 0.04, freq: 2600 * vary(0.1), q: 2, gain: 0.04 + 0.03 * m });
+    } else if (d.armour === "cloth") {
+      noise(v, { dur: 0.05, type: "lowpass", freq: 500 * vary(0.15), q: 0.8, gain: 0.05 + 0.03 * m });
+    }
+  }
+
+  const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot,
+    bow, throw: throwing, whiz, missile, reload, pull };
 
   // ---- (the sound pass, slice 1) held recipes, the beds, the interface ----
   // A held recipe is a function per kind, as the one-shots are: (v, d)
@@ -1252,7 +1717,7 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed };
+  const HELD = { bed, draw, windup, fly, loading, pulling };
 
   // The listener's place (SoundEvents.acousticOf's: ring, room, field; any
   // other is ignored): its echo glides in (ACOUSTICS) and its bed starts

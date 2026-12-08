@@ -32,8 +32,24 @@
 // and the voice's whimper, shiver and pant and its cry shapes; with the
 // pure timing each is driven by (due, bleed*, scrapeOf, strainOf, ease,
 // muffleOf, heartDue, pleadDue, breathingDue, shapeOf).
+//
+// The sound pass, slice 2 (ranged) adds the bow's moments (bow), a throw's
+// release (throw), a missile passing near (whiz) or meeting what is not a
+// body (missile), a gun's reload (reload), an arrow pulled out (pull), all
+// noises; the held kinds (HELD_KINDS: draw, windup, fly, loading,
+// pulling), Sound.hold's; a missile's blow's facts (missile, armour,
+// heldMet, through) and a shot's row facts (energy, barrel, long, auto).
 window.SoundEvents = (() => {
-  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot"];
+  const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot",
+    // (the sound pass, slice 2: ranged) the bow's nock, loose, latch and
+    // let-down; a throw's release; a missile passing near; a missile
+    // meeting the place, a held thing or water; a gun's reload; an arrow
+    // pulled out of a body
+    "bow", "throw", "whiz", "missile", "reload", "pull"];
+  // (slice 2) the held kinds (Sound.hold's, not noises): a bow's draw or a
+  // crossbow's spanning, a throw's wind-up, a thrown thing's flight, a
+  // revolver's rounds going in one by one, an arrow being pulled out
+  const HELD_KINDS = ["draw", "windup", "fly", "loading", "pulling"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -152,6 +168,15 @@ window.SoundEvents = (() => {
       pieceShare: unit(d.pieceShare) ?? 0,
       // (the sound pass, slice 1) a round glancing off the place
       ricochet: !!d.ricochet,
+      // (slice 2) a missile's blow (arrow | bolt | round | thrown; null a
+      // swing's); the armour the struck body wears (plate | mail | cloth:
+      // most of its armour's cells; null none); `heldMet` it met a held
+      // thing first (heard as it met: missile), `through` a round went on
+      // through the matter it met (a plank)
+      missile: MISSILES.includes(d.missile) ? d.missile : null,
+      armour: ARMOURS.includes(d.armour) ? d.armour : null,
+      heldMet: !!d.heldMet,
+      through: !!d.through,
     };
   }
   // (the sound pass, slice 1) A body's speaker facts from its Creature row
@@ -288,10 +313,92 @@ window.SoundEvents = (() => {
   // muzzle `speed` (m/s); `empty` a dry click (no round loaded). A noise
   // (Noise.KINDS.shot): heard far.
   function shot(d) {
-    return { weapon: str(d.weapon), speed: num(d.speed) ?? 350, empty: !!d.empty };
+    // (the sound pass, slice 2) and its row's own facts: the round's
+    // `energy` at the muzzle (J: its weight and speed), the gun's `barrel`
+    // (mm, its row's length), `long` (a two-handed gun), `auto` (fires on)
+    return { weapon: str(d.weapon), speed: num(d.speed) ?? 350, empty: !!d.empty, energy: num(d.energy), barrel: num(d.barrel), long: !!d.long, auto: !!d.auto };
   }
 
-  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot };
+  // ---- (the sound pass, slice 2) ranged ----
+  const MISSILES = ["arrow", "bolt", "round", "thrown"];
+  const ARMOURS = ["plate", "mail", "cloth"];
+  const BOW_KINDS = ["bow", "longbow", "crossbow"];
+  const BOW_STAGES = ["nock", "loose", "latch", "letdown"];
+  const FLIGHTS = ["point", "tumble", "flat"];
+  const FEEDS = ["magazine", "cylinder", "rifle"];
+  // What sort of bow row `row` (its `bows` row) named `weapon` is: a
+  // crossbow spans (span_ms), the longbow by its name, else a bow.
+  const bowKindOf = (weapon, row) => (row && Number(row.span_ms) > 0 ? "crossbow" : weapon === "longbow" ? "longbow" : "bow");
+  // How a gun row (`row`, its `guns` row) is loaded: round by round into a
+  // cylinder (round_ms), a two-handed gun's magazine and bolt, a magazine.
+  const feedOf = (row, hands) => (row && Number(row.round_ms) > 0 ? "cylinder" : Number(hands) >= 2 ? "rifle" : "magazine");
+  // A bow's moment: `stage` nock | loose | latch (a crossbow spanned) |
+  // letdown; the bow (`weapon`, `bow` its kind: bow | longbow | crossbow),
+  // its draw `weight` (its draw_pm ÷ 1000: 1 a plain bow), the `share` of
+  // a full draw it was loosed at.
+  function bow(d) {
+    return { stage: BOW_STAGES.includes(d.stage) ? d.stage : null, weapon: str(d.weapon), bow: BOW_KINDS.includes(d.bow) ? d.bow : null, weight: num(d.weight) ?? 1, share: unit(d.share) ?? 1 };
+  }
+  // (held) A draw under way: as a bow's, its `share` now, `full` (held at
+  // its most: the hands shake), `spanning` (a crossbow's lever: its share
+  // the span's).
+  function draw(d) {
+    return { ...bow(d), stage: null, share: unit(d.share) ?? 0, full: !!d.full, spanning: !!d.spanning };
+  }
+  // A throw: `stage` windup | release, the thing (`weapon`, its `weight`
+  // g, the `shape` it flies in), the `share` of a full wind-up, the
+  // `speed` it leaves at (m/s).
+  function throwing(d) {
+    return { stage: d.stage === "windup" ? "windup" : "release", weapon: str(d.weapon), weight: num(d.weight), shape: FLIGHTS.includes(d.shape) ? d.shape : null, share: unit(d.share) ?? 1, speed: num(d.speed) };
+  }
+  // (held) A wind-up under way: its `share`, the thing's `weight` (g).
+  function windup(d) {
+    return { share: unit(d.share) ?? 0, weight: num(d.weight) };
+  }
+  // (held) A thrown thing in flight: its `shape`, `spin` (rad/s), `speed`
+  // (m/s), `weight` (g).
+  function fly(d) {
+    return { weapon: str(d.weapon), shape: FLIGHTS.includes(d.shape) ? d.shape : null, spin: num(d.spin) ?? 0, speed: num(d.speed) ?? 0, weight: num(d.weight) };
+  }
+  // A missile passing near the listener (or a body that hears it): its
+  // `speed` (m/s), whether it is a `round`, how `near` it came (m).
+  function whiz(d) {
+    return { speed: num(d.speed) ?? 50, round: !!d.round, near: num(d.near) ?? 1 };
+  }
+  // A missile meeting something that is not a body: what it is (`what`
+  // arrow | bolt | round | thrown; the thing's `weapon`), its `material`
+  // where it met (the place's matter, or the held thing's), a `shield`
+  // met, its `speed` (m/s) and `weight` (g), whether it `stuck` (in timber
+  // or earth), `glance` (it skidded off), `water` (into water); a thrown
+  // thing's `own` material (its main part's: what it clatters as).
+  function missile(d) {
+    return {
+      what: MISSILES.includes(d.what) ? d.what : null, weapon: str(d.weapon), material: mat(d.material), own: mat(d.own), shield: !!d.shield,
+      speed: num(d.speed), weight: num(d.weight), stuck: !!d.stuck, glance: !!d.glance, water: !!d.water,
+    };
+  }
+  // A gun's reload: `stage` start | done | stop (let go early), how it is
+  // fed (`feed` magazine | cylinder | rifle: feedOf), the gun's `weapon`,
+  // the `rounds` going in.
+  function reload(d) {
+    return { stage: ["start", "done", "stop"].includes(d.stage) ? d.stage : null, feed: FEEDS.includes(d.feed) ? d.feed : null, weapon: str(d.weapon), rounds: num(d.rounds) };
+  }
+  // (held) A revolver's rounds going in one at a time, every `roundMs`.
+  function loading(d) {
+    return { feed: FEEDS.includes(d.feed) ? d.feed : null, roundMs: num(d.roundMs) ?? 500, rounds: num(d.rounds) };
+  }
+  // An arrow pulled out of a body: `stage` start | done | stop, how `depth`
+  // (0..1) it was in, whether its head is against `bone`.
+  function pull(d) {
+    return { stage: ["start", "done", "stop"].includes(d.stage) ? d.stage : null, depth: unit(d.depth) ?? 0.5, bone: !!d.bone };
+  }
+  // (held) A pull under way: its `depth`, `bone`, and how far it is (`share`).
+  function pulling(d) {
+    return { depth: unit(d.depth) ?? 0.5, bone: !!d.bone, share: unit(d.share) ?? 0 };
+  }
+
+  const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot,
+    bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
@@ -847,7 +954,7 @@ window.SoundEvents = (() => {
   }
 
   return {
-    KINDS, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf,
+    KINDS, HELD_KINDS, bowKindOf, feedOf, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
     stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
     // (extra layers)

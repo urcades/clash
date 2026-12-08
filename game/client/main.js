@@ -1849,7 +1849,7 @@
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
     // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
     if (message.startsWith("fire: ")) { for (const [id, f] of flying) if (f.round && !f.confirmed) flying.delete(id); return true; }
-    if (message.startsWith("reload: ")) { gunReload.since = null; return true; }
+    if (message.startsWith("reload: ")) { gunReload.since = null; heldSound(`loading:${PLAYER}`, "loading", null, null); return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
     return /^(letdown|shot|land|fetch|pull-stop|pull-from): /.test(message);
@@ -1858,6 +1858,7 @@
     if (!bowDraw) return;
     bowDraw = null;
     if (net) net.send("letdown 1");
+    lineSound("letdown 1", performance.now()); // (the sound pass, slice 2)
   }
   // The way the player aims (unit, world): the look in first and third
   // person; in overhead at the hovered part, else at chest height above the
@@ -1938,7 +1939,7 @@
       if (bowDraw && bowDraw.spanned && !bowDraw.fresh) bowDraw.fire = true; // (slice 5b: a spanned crossbow looses at a press)
       if (!bowDraw && now >= bowReadyAt && !fp.swing && Down.allows(downOf(PLAYER).state, "throw") && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
         const q = Bow.quiver(arrowsBy, quiverOf(PLAYER, bow.item)); // (inventory, slice 2)
-        if (q.length && net && net.send("nock 1")) bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow };
+        if (q.length && net && net.send("nock 1")) { bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow }; lineSound("nock 1", now); } // (the sound pass, slice 2)
       }
       inp.pressed = null;
       fp.early = null;
@@ -1954,14 +1955,15 @@
     const share = Bow.spans(bow.row) ? 1000 : Bow.sharePm(k, bow.row.draw_pm, muscleOf(PLAYER), now - bowDraw.since);
     const arrow = bowDraw.arrow;
     bowDraw = null;
-    if (share < k.leastPm) { if (net) net.send("letdown 1"); return; }
+    if (share < k.leastPm) { if (net) net.send("letdown 1"); lineSound("letdown 1", now); return; }
     const dir = bowAim(standEye || player.p), from = bowFrom(dir);
     const v = Bow.leaving(dir, bow.row.speed_mm_s / 1000, share / 1000, player.v);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 1 ${arrow} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
     if (net && net.send(line)) {
-      flying.set(arrow, { s: { p: from, v }, born: now, done: false, trail: [Bow.blade(from, v).base] });
+      flying.set(arrow, { s: { p: from, v }, born: now, done: false, trail: [Bow.blade(from, v).base], bolt: Bow.spans(bow.row) });
       Bow.loosed(bowShows.get(PLAYER), now); // (slice 1b: the string snaps forward)
+      noiseAt("bow", handsOf(PLAYER) || from, undefined, PLAYER, 1, { ...bowSound(bow), stage: "loose", share: share / 1000 }); // (the sound pass, slice 2)
     }
     bowReadyAt = now + k.nockMs;
   }
@@ -1989,15 +1991,19 @@
       if (!against.has(by)) { const F = by === CLONE ? fc : fp; against.set(by, { F, bodies: placedBodies(F).filter((v) => v.placed && v.id !== by), solids: foeSolids(F) }); }
       return against.get(by);
     };
+    const wet = Water.flight(water, now, waterKnobs);
     for (const [arrow, f] of flying) {
       if (f.done) continue;
       const { F, bodies, solids } = of(f.by || PLAYER);
+      const by = f.by || PLAYER, what = f.round ? "round" : f.bolt ? "bolt" : "arrow"; // (the sound pass, slice 2)
       if (now - f.born > 15000) { f.done = true; continue; }
       // (firearms, slice 1: a round flies by its own row, drag and length)
       const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
       const c = f.c !== undefined ? f.c : arrowC;
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
-      for (const seg of Bow.fly(f.s, dt, c, Water.flight(water, now, waterKnobs), waterKnobs.arrow)) {
+      for (const seg of Bow.fly(f.s, dt, c, wet, waterKnobs.arrow)) {
+        missilePasses(f, seg, by, what === "round"); // (the sound pass, slice 2: a hiss passing near, a splash)
+        missileWet(f, seg, wet, by, what);
         const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
         let hit = null;
         for (const v of bodies) {
@@ -2006,7 +2012,7 @@
         }
         const w = Bout.weaponTouch(a, b, solids, row), foe = foeOf(F);
         const fv = foe && bodies.find((v) => v.id === foe.id);
-        if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv };
+        if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv, w };
         const m = Bow.meets(seg.from.p, seg.to.p);
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
         if (m && f.round) {
@@ -2026,6 +2032,7 @@
           const mb = blockNamed(m.block);
           if (net && mb !== null) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
           if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
+          missileMeets(m, seg.to.v, by, what, "arrow", L.stuck); // (the sound pass, slice 2)
           f.done = true;
           f.doneAt = now;
           f.at = L.at;
@@ -2061,7 +2068,7 @@
       Gun.throwDebris(debris, "spark", out, r.v.map((c) => c / sp), Math.round(10 + 14 * much), 9, 0.35);
       Gun.throwDebris(debris, kind, out, back, Math.round(6 + 8 * much), 3, 0.5, floor);
       Paint.hole(paint, id, r.face, m.at, 1);
-      noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", ricochet: true }, true);
+      noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", ricochet: true, charge: much }, true);
       f.s = { p: out, v: r.v };
       if (f.trail) Bow.trailPush(f.trail, m.at.slice(), Gun.TRACER_M + 0.1);
       return true;
@@ -2069,7 +2076,7 @@
     Paint.hole(paint, id, r.face, m.at, kind === "stone" ? 2 : 1);
     const n = kind === "timber" ? 18 + 30 * much : kind === "earth" ? 24 + 30 * much : 14 + 26 * much;
     Gun.throwDebris(debris, kind, out, back, Math.round(n), kind === "earth" ? 2.5 : 3.5, kind === "earth" ? 0.9 : 0.7, floor);
-    noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: kind }, true);
+    noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: kind, charge: much, through: r.kind === "through" }, true); // (the sound pass, slice 2: on through a plank)
     if (r.kind !== "through") return false;
     // (out the far side: a hole there too, and splinters thrown on with it)
     const exitFace = r.exitFace, exitN = [0, 0, 0];
@@ -2096,6 +2103,8 @@
     f.done = true;
     f.at = null;
     f.s = { p: p0, v };
+    // (the sound pass, slice 2: a held thing met first is heard as itself)
+    const what = f.round ? "round" : f.bolt ? "bolt" : "arrow", heldMet = missileMetHeld(hit.w, hit.v.id, p0, v, f.by || PLAYER, what, f.weapon || "arrow");
     if (!target || !net) return;
     let line = null;
     try {
@@ -2105,7 +2114,7 @@
     }
     if (!line) return;
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
-    net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
+    if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now);
   }
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
@@ -2236,6 +2245,7 @@
     const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
     const line = Lodged.frame(pullState, { held: eHeld, can, abandon, now: performance.now(), ms: Lodged.knobs(tuningValues).pullMs, drop: [player.p[0] * 1000, player.p[2] * 1000], pick: dh ? dh.arrow : undefined });
     if (line && net) net.send(line);
+    if (line) lineSound(line, performance.now()); // (the sound pass, slice 2)
     // (E still held after a pull: nothing else takes it, one arrow a hold)
     return (can || (pullState.spent && eHeld)) && (take === null || take === undefined);
   }
@@ -2267,7 +2277,12 @@
     swapOffer = { text: "hold E: pull the arrow out", take: true };
     putOffer = null;
     const eHeld = !fp.locked && input.held.has("KeyE");
-    if (Rack.hold(holdE, eHeld, dt, true, `lodged:${near.arrow}`, null) && net) net.send(`pull-from 1 ${near.arrow} ${Math.round(player.p[0] * 1000)} ${Math.round(player.p[2] * 1000)}`);
+    if (Rack.hold(holdE, eHeld, dt, true, `lodged:${near.arrow}`, null) && net) {
+      net.send(`pull-from 1 ${near.arrow} ${Math.round(player.p[0] * 1000)} ${Math.round(player.p[2] * 1000)}`);
+      // (the sound pass, slice 2: the head tearing free of the fallen)
+      const a = arrowsBy.get(near.arrow), at = a && lodgedAt(a, null);
+      if (at) noiseAt("pull", at.p, undefined, PLAYER, 1, { stage: "done", ...lodgedDepthOf(a.body, a) });
+    }
     return true;
   }
   // Whether the clone has fallen: dead, or not conscious (its caps).
@@ -2407,7 +2422,7 @@
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
-    noiseAt("shot", from, undefined, PLAYER, 1, { weapon: gun.weapon, speed: gun.row.speed_mm_s / 1000 });
+    noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
   }
   // The look settles back after a shot (Gun.settle), a frame on.
   function gunSettle(dt) {
@@ -2428,6 +2443,7 @@
     if (gunReload.since !== null && (!eHeld || !gun)) {
       gunReload.since = null;
       if (net) net.send("reload 1 2");
+      lineSound("reload 1 2", now); // (the sound pass, slice 2)
       return false;
     }
     if (!gun || target) return false;
@@ -2437,11 +2453,12 @@
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
-      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); }
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); lineSound("reload 1 0", now); }
     } else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
       gunReload.since = null;
       gunReload.spent = true;
       if (net) net.send("reload 1 1");
+      lineSound("reload 1 1", now); // (the sound pass, slice 2)
     }
     return true;
   }
@@ -2554,6 +2571,8 @@
     if (!net || !net.send(`windup ${bodyWord(body)} ${hand}`)) return false;
     throwWinds.set(body, { ...t, hand, since: now });
     windUpAsker = body; // (slice 2: a refusal is the last asker's)
+    const at = handsOf(body); // (the sound pass, slice 2: heard; its held sound is rangedFrame's)
+    if (at) noiseAt("throw", at, undefined, body, 1, { stage: "windup", weapon: t.weapon, weight: gramsOf(t.weapon) }, false);
     return true;
   }
   let windUpAsker = PLAYER;
@@ -2588,6 +2607,11 @@
     const line = `throw ${bodyWord(body)} ${w.hand} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(bodyV || [0, 0, 0])}`;
     if (!net.send(line)) return false;
     hurled.set(w.item, { by: body, weapon: w.weapon, row: w.row, f: Throw.start(w.row, w.shape, from, v), born: now, done: false, doneAt: null, m: null, confirmed: false });
+    // (the sound pass, slice 2: the release by its weight, and the thrower's effort)
+    const grams = gramsOf(w.weapon);
+    noiseAt("throw", handsOf(body) || from, undefined, body, 1, { stage: "release", weapon: w.weapon, weight: grams, shape: w.shape, share: share / 1000, speed });
+    const wd = windOf(body);
+    if (wd && SoundEvents.voiceDue(voiceLast, body, "effort", now)) speak(body, SoundEvents.effortOf({ heavy: grams > 1500, held: true, charge: share / 1000 }, wd.wind, wd.capacity, windStrength(body, now)), now);
     return true;
   }
   // This frame of the player's throw: a press with Y held (kind "throw")
@@ -2635,7 +2659,9 @@
       const reach = Cut.reach(h.row, voxelMm || 25, h.f.shape === "point");
       const c = Throw.dragPerM(k, h.f.fig);
       let t = h.f.t;
-      for (const seg of Bow.fly(h.f.s, dt, c, Water.flight(water, now, waterKnobs), waterKnobs.arrow)) { // (hazards, slice 2: as an arrow's)
+      const wet = Water.flight(water, now, waterKnobs);
+      for (const seg of Bow.fly(h.f.s, dt, c, wet, waterKnobs.arrow)) { // (hazards, slice 2: as an arrow's)
+        missileWet(h, seg, wet, h.by, "thrown"); // (the sound pass, slice 2)
         const step = dt / Math.max(1, Math.ceil((Math.max(1, Math.hypot(...h.f.s.v) + 9.81 * dt) * dt) / Bow.STEP_M));
         const A = hurledAt(h, seg.from.p, seg.from.v, t), B = hurledAt(h, seg.to.p, seg.to.v, t + step);
         let hit = null;
@@ -2645,7 +2671,7 @@
         }
         const wt = Bout.weaponTouch(A.b, B.b, solids, h.row), foe = foeOf(F);
         const fv = foe && bodies.find((v) => v.id === foe.id);
-        if (wt && fv && (!hit || wt.u < hit.u)) hit = { u: wt.u, v: fv };
+        if (wt && fv && (!hit || wt.u < hit.u)) hit = { u: wt.u, v: fv, w: wt };
         const m = Throw.meets(A.b, B.b);
         if (hit && (!m || hit.u <= m.u)) { throwShot(item, h, seg, t, step, hit, now); break; }
         if (m) {
@@ -2658,6 +2684,7 @@
           const mb = blockNamed(m.block);
           if (net && mb !== null) net.send(`meets ${item} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} ${Throw.variant(h.f, at.at, seg.to.v)}`);
           if (net) net.send(`land ${item} ${Throw.pieceAt(h.m).join(" ")} ${sunk > 0 ? 1 : 0}`);
+          missileMeets(m, seg.to.v, h.by, "thrown", h.weapon, sunk > 0); // (the sound pass, slice 2)
           h.done = true;
           h.doneAt = now;
           break;
@@ -2686,6 +2713,7 @@
     h.f.s = { p: p0, v };
     h.f.t = t0;
     const target = strikeTarget(hit.v);
+    const heldMet = missileMetHeld(hit.w, hit.v.id, p0, v, h.by, "thrown", h.weapon); // (the sound pass, slice 2)
     if (!target || !net) return;
     let line = null;
     try {
@@ -2693,7 +2721,7 @@
     } catch (e) {
       logOnce("throw", e);
     }
-    if (line) net.send(Respawn.tail(`shot ${item}${line.slice("strike".length)}`, enemy));
+    if (line && net.send(Respawn.tail(`shot ${item}${line.slice("strike".length)}`, enemy))) missileAwait(item, h.by, hit.v.id, p0, "thrown", h.weapon, variant, heldMet, now);
   }
   // The floor frame's places: a thing the server has put down (on the
   // floor, in a body, in a shield) is no longer flown or drawn here.
@@ -3633,6 +3661,7 @@
     // a loose's, the speed it left at
     shot(msg) {
       for (const id of msg.pieces) Pieces.release(pieces, id);
+      missileStruck(msg); // (the sound pass, slice 2: heard as a blow is, and the struck body cries)
       gunExit(flying.get(msg.arrow) || roundsShot.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
     },
     loosed() {},
@@ -5560,8 +5589,10 @@
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cloneVel)}`;
     if (!net || !net.send(line)) return;
-    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE });
+    const bow = Bow.held(holds, arms, CLONE);
+    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: CLONE, bolt: !!bow && Bow.spans(bow.row) });
     Bow.loosed(bowShows.get(CLONE), now);
+    if (bow) noiseAt("bow", handsOf(CLONE) || l.from, undefined, CLONE, 1, { ...bowSound(bow), stage: "loose", share: l.share / 1000 }); // (the sound pass, slice 2)
   }
   // What the clone's Gunner works with (firearms, slice 4: Gunner.decide's
   // ctx): the gun in its hands and its rounds, its recoil, the reload's
@@ -5590,7 +5621,7 @@
     const kg = Gun.roundKg(arms, gun.row.round), v = Gun.leaving(f.dir, gun.row.speed_mm_s / 1000, cloneVel);
     flying.set(f.round, { s: { p: f.from.slice(), v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [f.from.slice()], by: CLONE });
     Gun.shot(cloneRecoil, gun.row, muscleOf(CLONE), gunHands(CLONE, gun), now);
-    noiseAt("shot", f.from, undefined, CLONE, 1, { weapon: gun.weapon, speed: gun.row.speed_mm_s / 1000 });
+    noiseAt("shot", f.from, undefined, CLONE, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
   }
   // What the clone's Thrower works with (throwing, slice 2: Thrower.decide's
   // ctx): what each hand holds and how it flies, what is stowed, its
@@ -6987,7 +7018,7 @@
   function blowLayers(desc, b, now) {
     SoundEvents.bleedOpen(layers.bleed, SoundEvents.bleedDepth(desc), now, desc.pos);
     const by = desc.by, f = fighters.find((x) => x.id === by);
-    if (desc.stopped && desc.contact !== "blunt" && f && f.swing) {
+    if (desc.stopped && desc.contact !== "blunt" && f && f.swing && !desc.missile) { // (the sound pass, slice 2: a missile's is not a swing's)
       layers.lodged.set(by, { swing: f.swing, depth: SoundEvents.lodgedDepth(desc), bone: !!(desc.tissue && desc.tissue.bone > 0), material: desc.material, pos: desc.pos.slice(), t: now });
     }
   }
@@ -7008,6 +7039,222 @@
     const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null, pain: painNow });
     const who = SoundEvents.speakerOf(Creature.row(kindOf(id)).name, formOf(id)); // (the sound pass, slice 1: what speaks)
     Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", creature: who.creature, sex: who.sex, gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
+  }
+
+  // ---- (the sound pass, slice 2) ranged: the bow, throwing, guns, missiles ----
+  // Each is raised through noiseAt (the clone hears it, the outlines show
+  // it), for either body by the same code. A held sound (a draw or a
+  // crossbow's spanning, a wind-up, a thrown thing's flight, a revolver's
+  // loading, an arrow being pulled) raises its noise as it starts and is
+  // then a Sound.hold handle kept here by what makes it, given its facts
+  // each frame and let go as the thing ends (rangedFrame).
+  const rangedHeld = new Map(), rangedSpanned = new Map();
+  // Where body `id`'s hands are (its right hand), else about its chest; null.
+  function handsOf(id) {
+    const bones = id === PLAYER ? playerBones : id === CLONE ? cloneBones : null;
+    if (bones && handBone >= 0) return [bones[16 * handBone + 12], bones[16 * handBone + 13], bones[16 * handBone + 14]];
+    const p = id === PLAYER ? player.p : id === CLONE ? cloneState.pos : null;
+    return p ? [p[0], p[1] + 1.3, p[2]] : null;
+  }
+  // A bow's facts for its sounds (SoundEvents' bow): its weapon, its kind, its draw weight.
+  const bowSound = (bow) => ({ weapon: bow.weapon, bow: SoundEvents.bowKindOf(bow.weapon, bow.row), weight: (Number(bow.row.draw_pm) || 1000) / 1000 });
+  // The held sound kept under `key`, of `kind`, at `pos` with `facts`
+  // (their `by` the body making it): started (its noise `noise` raised
+  // first: { kind, reach, facts }) or given its new facts; no facts or no
+  // place, let go.
+  function heldSound(key, kind, pos, facts, noise = null) {
+    const r = rangedHeld.get(key);
+    if (!facts || !pos) {
+      if (r) {
+        r.stop();
+        rangedHeld.delete(key);
+      }
+      return;
+    }
+    const d = SoundEvents.describe(kind, pos, facts.by || 0, performance.now(), facts);
+    if (r) {
+      r.update(d, listenerView);
+      return;
+    }
+    if (noise) noiseAt(noise.kind, pos, noise.reach, facts.by || 0, 1, noise.facts, false);
+    rangedHeld.set(key, Sound.hold(d, listenerView));
+  }
+  // Each frame: each body's draw or spanning (and a crossbow's latch as it
+  // catches), its wind-up, each thrown thing's flight; a revolver's loading
+  // and a pull let go when their gun or arrow is no longer there.
+  function rangedFrame(now) {
+    if (!arms || !holds) return;
+    for (const body of [PLAYER, CLONE]) {
+      const bow = Bow.held(holds, arms, body), drawing = body === PLAYER ? bowDraw : cloneDrawing, at = handsOf(body);
+      let facts = null, spanned = false;
+      if (bow && drawing) {
+        const muscle = muscleOf(body), elapsed = now - drawing.since;
+        if (Bow.spans(bow.row)) {
+          spanned = body === PLAYER ? !!bowDraw.spanned : Bow.spanSharePm(bow.row, muscle, elapsed) >= 1000;
+          if (!spanned) facts = { ...bowSound(bow), by: body, spanning: true, share: Math.min(1, elapsed / Bow.spanMs(bow.row, muscle)) };
+        } else {
+          const k = bowKnobs(), st = bowShows.get(body);
+          facts = { ...bowSound(bow), by: body, share: Bow.sharePm(k, bow.row.draw_pm, muscle, elapsed) / 1000, full: !!st && st.fullAt !== null };
+        }
+      }
+      // (a crossbow spanned: its latch catches the string)
+      if (spanned && !rangedSpanned.get(body) && at) noiseAt("bow", at, 3, body, 1, { ...bowSound(bow), stage: "latch" });
+      rangedSpanned.set(body, spanned);
+      heldSound(`draw:${body}`, "draw", at, facts, { kind: "draw", facts: facts ? { ...facts } : null });
+      const w = throwWinds.get(body);
+      heldSound(`windup:${body}`, "windup", at, w ? { by: body, share: throwShare(body, now), weight: gramsOf(w.weapon) } : null);
+      if (rangedHeld.has(`loading:${body}`) && !Gun.held(holds, arms, body)) heldSound(`loading:${body}`, "loading", null, null);
+      if (rangedHeld.has(`pulling:${body}`)) {
+        const a = Lodged.inBody(arrowsUnlessRounds(), body)[0];
+        heldSound(`pulling:${body}`, "pulling", a ? at : null, a ? { by: body, ...lodgedDepthOf(body, a) } : null);
+      }
+    }
+    for (const [item, h] of hurled) {
+      const v = h.f.s.v;
+      heldSound(`fly:${item}`, "fly", h.f.s.p, h.done ? null : { by: h.by, weapon: h.weapon, shape: h.f.shape, spin: h.f.spin, speed: Math.hypot(v[0], v[1], v[2]), weight: gramsOf(h.weapon) });
+    }
+    for (const key of rangedHeld.keys()) if (key.startsWith("fly:") && !hurled.has(Number(key.slice(4)))) heldSound(key, "fly", null, null);
+  }
+  // The sound of a wire line `line` sent for either body (the player's
+  // and the clone's lines alike): a nock; a draw let down; a gun's reload
+  // begun (a revolver's rounds then going in one by one), done or let go;
+  // an arrow's pull begun, done (the head tearing free, a cry) or stopped.
+  function lineSound(line, now) {
+    const m = /^(nock|letdown|reload|pull|pull-done|pull-stop) ([12])(?: (\d))?/.exec(line);
+    if (!m || !arms || !holds) return;
+    const body = m[2] === "2" ? CLONE : PLAYER, at = handsOf(body);
+    if (!at) return;
+    if (m[1] === "nock" || m[1] === "letdown") {
+      const bow = Bow.held(holds, arms, body);
+      if (!bow) return;
+      if (m[1] === "nock") noiseAt("bow", at, 2, body, 1, { ...bowSound(bow), stage: "nock" });
+      else if (rangedHeld.has(`draw:${body}`)) noiseAt("bow", at, 2, body, 1, { ...bowSound(bow), stage: "letdown" });
+      return;
+    }
+    if (m[1] === "reload") {
+      const gun = Gun.held(holds, arms, body);
+      if (!gun) return;
+      const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
+      const rounds = Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length));
+      const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
+      heldSound(`loading:${body}`, "loading", stage === "start" && feed === "cylinder" ? at : null, stage === "start" && feed === "cylinder" ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
+      noiseAt("reload", at, undefined, body, 1, { stage, feed, weapon: gun.weapon, rounds });
+      return;
+    }
+    const a = Lodged.inBody(arrowsUnlessRounds(), body)[0], depth = a ? lodgedDepthOf(body, a) : { depth: 0.5, bone: false };
+    if (m[1] === "pull") {
+      heldSound(`pulling:${body}`, "pulling", at, { by: body, ...depth }, { kind: "pull", facts: { stage: "start", ...depth } });
+      return;
+    }
+    heldSound(`pulling:${body}`, "pulling", null, null);
+    if (m[1] !== "pull-done") return;
+    noiseAt("pull", at, undefined, body, 1, { stage: "done", ...depth });
+    if (SoundEvents.voiceDue(voiceLast, body, "hit", now)) speak(body, { gesture: "hit", intensity: 0.2 + 0.5 * depth.depth }, now);
+  }
+  // How deep lodged arrow `a` (Lodged.inBody's) is in body `body`: its tip
+  // cell's depth under the surface along its way out (voxels of its part,
+  // up to LODGED_DEEP of them: 0..1), and whether bone is at its head.
+  const LODGED_DEEP = 6;
+  function lodgedDepthOf(body, a) {
+    const set = sets.get(body);
+    if (!set || !a || !a.cell || !a.dir) return { depth: 0.5, bone: false };
+    const l = Math.hypot(a.dir[0], a.dir[1], a.dir[2]) || 1, d = a.dir.map((c) => c / l);
+    const at = (s, i) => { try { return set.voxels.get(Voxels.key(a.part, ...a.cell.map((x, j) => Math.round(x + s * d[j] * i)))) || null; } catch { return null; } };
+    const tip = at(1, 0);
+    let bone = !!tip && tip.tissue === 3, n = 0;
+    for (const s of [1, -1]) {
+      n = 0;
+      for (let i = 1; i <= 2 * LODGED_DEEP && at(s, i); i++) n++;
+      if (n > 0) break;
+    }
+    if (at(-1, 1) && at(-1, 1).tissue === 3) bone = true;
+    return { depth: Math.min(1, n / LODGED_DEEP), bone };
+  }
+  // A gun's shot's facts from its rows (SoundEvents' shot): its round's
+  // speed and energy, its barrel's length, held in two hands, firing on.
+  function gunShotFacts(gun) {
+    const row = rowOf(gun.weapon), speed = gun.row.speed_mm_s / 1000, kg = Gun.roundKg(arms, gun.row.round);
+    return { weapon: gun.weapon, speed, energy: 0.5 * kg * speed * speed, barrel: row ? Weapons.lengthOf(row) : null, long: Number(row && row.hands) >= 2, auto: Gun.auto(gun.row) };
+  }
+  // The armour body `body` wears, by most of its cells (Weapons' MAIL 7,
+  // CLOTH 8, the rest plate), or null: none.
+  function armourKind(body) {
+    const cells = armourOn(body);
+    if (!cells.length) return null;
+    const n = { plate: 0, mail: 0, cloth: 0 };
+    for (const c of cells) n[c.material === 7 ? "mail" : c.material === 8 ? "cloth" : "plate"]++;
+    return Object.keys(n).reduce((a, b) => (n[b] > n[a] ? b : a));
+  }
+  // A missile in flight (`f`: flying's or hurled's, `by` its owner) over
+  // segment `seg`: passing within WHIZ_M of the listener (not its own) a
+  // short hiss, once; of the clone's head (not its own), a noise it hears.
+  const WHIZ_M = 2.5;
+  function missilePasses(f, seg, by, round) {
+    f.passed = f.passed || new Set();
+    const a = seg.from.p, b = seg.to.p, ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    if (!(len2 > 1e-9)) return;
+    const ears = [];
+    if (by !== PLAYER) { const L = SoundEvents.listenerAt(listenerView); if (L) ears.push([PLAYER, L]); }
+    if (by !== CLONE && sets.has(CLONE) && cloneState.pos) ears.push([CLONE, [cloneState.pos[0], cloneState.pos[1] + 1.6, cloneState.pos[2]]]);
+    for (const [who, ear] of ears) {
+      if (f.passed.has(who)) continue;
+      const t = ((ear[0] - a[0]) * ab[0] + (ear[1] - a[1]) * ab[1] + (ear[2] - a[2]) * ab[2]) / len2;
+      if (!(t >= 0 && t < 1)) continue;
+      const p = a.map((c, i) => c + ab[i] * t), near = Math.hypot(ear[0] - p[0], ear[1] - p[1], ear[2] - p[2]);
+      if (near > WHIZ_M) continue;
+      f.passed.add(who);
+      const v = seg.to.v;
+      noiseAt("whiz", p, undefined, by, 1, { speed: Math.hypot(v[0], v[1], v[2]), round, near }, who === PLAYER);
+    }
+  }
+  // A missile (`what` arrow | bolt | round | thrown) going into water at `p`.
+  function missileWet(f, seg, wet, by, what) {
+    if (f.wet || !wet || !wet(seg.to.p)) return;
+    f.wet = true;
+    if (wet(seg.from.p)) return;
+    const v = seg.to.v;
+    noiseAt("missile", seg.to.p, undefined, by, 1, { what, water: true, speed: Math.hypot(v[0], v[1], v[2]) });
+  }
+  // A missile met the place at `m` (Bow.meets'): heard by the matter it met.
+  function missileMeets(m, v, by, what, weapon, stuck) {
+    const place = Place.current(), mat = m.block !== null && m.block !== undefined && m.block >= 0 ? Place.material(place, m.block) : null;
+    const material = mat ? (SoundEvents.MATTER.includes(mat.name) ? mat.name : mat.cls) : m.kind === "floor" ? "earth" : m.kind === "wood" ? "timber" : "stone";
+    const part = what === "thrown" ? SoundEvents.strikingPart(rowOf(weapon), null) : null;
+    noiseAt("missile", m.at, undefined, by, 1, { what, weapon, material, own: part && part.material, speed: Math.hypot(v[0], v[1], v[2]), weight: gramsOf(weapon), stuck });
+  }
+  // A missile met a held thing of body `body` (Bout.weaponTouch's `w`: the
+  // solid's index and where along it): heard as that thing (a shield's
+  // board or face, a blade); true when it was one.
+  function missileMetHeld(w, body, at, v, by, what, weapon) {
+    if (!w || !arms) return false;
+    const held = Bout.wielded(arms, holds, body), idx = w.solid;
+    let met = null;
+    if (held[idx]) met = SoundEvents.itemFacts(held[idx].weapon, SoundEvents.metPart(held[idx].row, w.along), gramsOf(held[idx].weapon));
+    else if (idx === held.length && stowed.get(body)) met = itemSound(stowed.get(body).weapon);
+    if (!met) return false;
+    noiseAt("missile", at, undefined, by, 1, { what, weapon, material: met.material, shield: met.shield, speed: Math.hypot(v[0], v[1], v[2]), weight: gramsOf(weapon) });
+    return true;
+  }
+  // A missile's shot sent (`item`, by `by`, into body `body` at `at`, led
+  // by `contact`): its blow waits for the reply as a strike's does
+  // (awaitBlow), so it is heard by what it did and the struck body cries.
+  const missilesSent = new Map();
+  function missileAwait(item, by, body, at, what, weapon, contact, heldMet, now) {
+    const c = { targets: [body], at: at.slice(), contact, missile: what };
+    awaitBlow(c, now);
+    missilesSent.set(item, { c, by, body, what, weapon, heldMet });
+    while (missilesSent.size > 16) missilesSent.delete(missilesSent.keys().next().value);
+  }
+  // A shot's reply `msg` for a missile sent: its blow's facts, heard when
+  // its voxel changes are in (hearBlow), its noise raised now.
+  function missileStruck(msg) {
+    const ms = missilesSent.get(msg.arrow);
+    if (!ms) return;
+    missilesSent.delete(msg.arrow);
+    const now = performance.now(), part = SoundEvents.strikingPart(rowOf(ms.weapon), ms.c.contact);
+    const facts = { by: ms.by, weapon: ms.weapon, charge: 0, blunt: ms.c.contact === "blunt", own: ms.body === PLAYER, material: part && part.material, weight: gramsOf(ms.weapon), missile: ms.what, armour: armourKind(ms.body), heldMet: ms.heldMet };
+    const waits = blowStruck(ms.c, msg, facts, now);
+    noiseAt("blow", ms.c.at, Noise.blowReach(0, facts.blunt), 0, 1, facts, !waits);
   }
 
   // ---- the sound project, slice 3: what met what ----
@@ -7130,6 +7377,11 @@
     // (the sound pass, slice 1) the listener's place: its echo and its bed
     try {
       Sound.setPlace(SoundEvents.acousticOf(Place.current(), SoundEvents.listenerAt(listenerView)));
+    } catch {
+      // (never stops the game)
+    }
+    try {
+      rangedFrame(now); // (the sound pass, slice 2: draws, wind-ups, flights held)
     } catch {
       // (never stops the game)
     }
@@ -8029,7 +8281,7 @@
       const ak = Archer.knobs(tuningValues);
       const aidOn = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0; // (the test aid: no bow of its own mind)
       const archered = Archer.decide(arch, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? archerCtx(seen, geared, now) : null, ak, now, Math.random);
-      for (const line of archered.lines) if (net) net.send(line);
+      for (const line of archered.lines) if (net && net.send(line)) lineSound(line, now); // (the sound pass, slice 2)
       if (archered.loose) cloneLoose(archered.loose, now);
       geared.decision = archered.decision;
       geared.guard = archered.guard;
@@ -8042,7 +8294,7 @@
         const cg = Gun.held(holds, arms, CLONE);
         Gun.settle(cloneRecoil, muscleOf(CLONE), cg ? gunHands(CLONE, cg) : 1, frameMs);
         const gunned = Gunner.decide(gnr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? gunnerCtx(seen, geared, now) : null, ak, now, Math.random);
-        for (const line of gunned.lines) if (net) net.send(line);
+        for (const line of gunned.lines) if (net && net.send(line)) lineSound(line, now); // (the sound pass, slice 2)
         if (gunned.fire) cloneFire(gunned.fire, now);
         gunnerLast = { me: seen && seen.self && seen.self.pos, you: seen && seen.other && seen.other.pos, alive: seen && seen.other && seen.other.alive, sw: !!fc.swing, take: !!cloneTake, say: gunned.say, fire: !!gunned.fire, held: !!cg, ctx: !!(fighting && !retches && !chooser.open && !aidOn) };
         geared.decision = gunned.decision;

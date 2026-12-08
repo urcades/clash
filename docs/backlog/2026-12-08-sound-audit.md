@@ -28,12 +28,12 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 1. **Arrows, bullets and thrown things striking a body.** `bowShot` (2086) sends `shot`, and its
    reply handler `shot(msg)` (3634) plays nothing: no impact, no flesh, and **no cry from the
-   struck body** (cries come only from `hearBlow`). Every ranged hit is silent.
+   struck body** (cries come only from `hearBlow`). Every ranged hit is silent. **FIXED slice 2.**
 2. **The bow: nock, draw creak, loose (string twang), and the crossbow's span and loose.**
-   `nock 1` at 1941, `Bow.loosed` at 1964 (player) and 5564 (clone): no sound.
+   `nock 1` at 1941, `Bow.loosed` at 1964 (player) and 5564 (clone): no sound. **FIXED slice 2.**
 3. **Arrows and thrown things hitting the place** (walls, floor, timber, stone): `bowFly`
-   2025-2033 sends `meets`/`land`, plays nothing.
-4. **Throwing: wind-up, release, flight, impact** (`throwWindUp` 2550, `throwLaunch` 2575).
+   2025-2033 sends `meets`/`land`, plays nothing. **FIXED slice 2.**
+4. **Throwing: wind-up, release, flight, impact** (`throwWindUp` 2550, `throwLaunch` 2575). **FIXED slice 2.**
 5. **Blows on armour and plate**: `sound.js blow()` ignores `tissue.armor`; a blow that only
    meets plate is a light `graze` (or a flesh squelch for dents). No clang, no dent, no
    strap tearing, no piece knocked loose.
@@ -52,12 +52,12 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
     no height in it).
 12. **Gun reload, chambering and bullet impacts' matter**: reload (2430-2445) silent; a round
     on stone/timber/earth plays the fleshy `plainBlow` (its `material` is dropped by
-    `mat()`, `ricochet` ignored); bone fragments silent.
+    `mat()`, `ricochet` ignored); bone fragments silent. **FIXED slices 1 and 2.**
 13. **The clone's handling**: its rack takes, stows, draws, pulls, armour, bandages: silent
     (all swap noises are `PLAYER`-only).
 14. **Weapon damage**: a blade snapping, chips, the whetstone (U) and the anvil (E): silent.
 15. **Pulling an arrow out** (E, `pullFrame` 2225) and **bandaging** (`wrapState`): long,
-    deliberate actions with no sound.
+    deliberate actions with no sound. **The pull FIXED slice 2**; bandaging is slice 4's.
 
 ## Movement
 
@@ -161,39 +161,39 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 | Event | Where raised | Sound today | Facts at the call site | Mark |
 |---|---|---|---|---|
-| Arrow drawn from the quiver / nock | bowInput 1941 (`nock 1`) | NONE | bow, arrow | SILENT |
-| Bow draw (string creak) | bowWind 1972 | NONE | share, draw_pm | SILENT |
-| Holding a draw, shaking | bowWind | NONE (wind spent silently) | share, wind | SILENT |
-| Let down | bowLetDown 1857 | NONE | | SILENT |
-| Loose (string twang) | Bow.loosed 1964 / clone 5564 | NONE | share, bow row | SILENT |
-| Longbow loose | same | NONE | heavier draw | SILENT |
-| Crossbow spanning | bowDraw.spanned 1948 | NONE | | SILENT |
-| Crossbow loose | same as loose | NONE | | SILENT |
-| Arrow in flight | bowFly 1978 | NONE | speed | SILENT |
-| Arrow hits flesh | bowShot 2086 → `shot` reply 3634 | NONE, and no cry | pieces, strike reply (could be routed through awaitBlow) | SILENT |
-| Arrow hits plate (skids / through) | shot reply | NONE | server's skid | SILENT |
-| Arrow hits a shield | weaponTouch in bowFly | NONE (no clash frame from shot.rs) | shield, board | SILENT |
-| Arrow hits wood / stone / floor | bowFly 2025 (`meets`, `land`) | NONE | block material, normal | SILENT |
-| Arrow in water | Water.flight | NONE | | SILENT |
-| Pulling an arrow (E) | pullFrame 2225 | NONE | depth, torn | SILENT |
-| Fetching an arrow from the floor | fetchNear 2247 | NONE | | SILENT |
-| Throw wind-up | throwWindUp 2550 | NONE | body, hand | SILENT |
-| Throw release | throwLaunch 2575 | NONE | share, item | SILENT |
-| Thrown thing in flight (knife spin, javelin) | throw flight | NONE | item, spin | SILENT |
-| Thrown thing hits body | shot reply | NONE | | SILENT |
-| Thrown thing hits place | land | NONE | material | SILENT |
-| Pistol / revolver / rifle shot | gunInput 2410, clone 5593 | shot: crack, boom, tail | muzzle speed only (gun kind not used) | PARTIAL |
+| Arrow drawn from the quiver / nock | bowInput 1941 (`nock 1`) | NONE | bow, arrow | SILENT; FIXED slice 2 (`bow` nock: shafts rattling, the nock's snap) |
+| Bow draw (string creak) | bowWind 1972 | NONE | share, draw_pm | SILENT; FIXED slice 2 (held `draw`: creak grains by the draw's speed, share and weight) |
+| Holding a draw, shaking | bowWind | NONE (wind spent silently) | share, wind | SILENT; FIXED slice 2 (held `draw`: faint creaks while held at its most) |
+| Let down | bowLetDown 1857 | NONE | | SILENT; FIXED slice 2 (`bow` letdown) |
+| Loose (string twang) | Bow.loosed 1964 / clone 5564 | NONE | share, bow row | SILENT; FIXED slice 2 (`bow` loose: slap, limbs, air, the string's ring) |
+| Longbow loose | same | NONE | heavier draw | SILENT; FIXED slice 2 (lower, longer ring) |
+| Crossbow spanning | bowDraw.spanned 1948 | NONE | | SILENT; FIXED slice 2 (held `draw` spanning: ratchet and strain; `bow` latch) |
+| Crossbow loose | same as loose | NONE | | SILENT; FIXED slice 2 (a hard snap and the lock's clank) |
+| Arrow in flight | bowFly 1978 | NONE | speed | SILENT; FIXED slice 2 (`whiz` passing within 2.5 m of the listener or the clone) |
+| Arrow hits flesh | bowShot 2086 → `shot` reply 3634 | NONE, and no cry | pieces, strike reply (could be routed through awaitBlow) | SILENT; FIXED slice 2 (through awaitBlow/hearBlow: heard by what it did; the struck body cries) |
+| Arrow hits plate (skids / through) | shot reply | NONE | server's skid | SILENT; FIXED slice 2 (a glancing ring or a clang, by the body's armour: most of its cells) |
+| Arrow hits a shield | weaponTouch in bowFly | NONE (no clash frame from shot.rs) | shield, board | SILENT; FIXED slice 2 (`missile` on the met item: wood knock and quiver, metal ring) |
+| Arrow hits wood / stone / floor | bowFly 2025 (`meets`, `land`) | NONE | block material, normal | SILENT; FIXED slice 2 (`missile`: timber thunk and quiver, earth thud, stone crack and clatter) |
+| Arrow in water | Water.flight | NONE | | SILENT; FIXED slice 2 (`missile` water: a splash and a plop) |
+| Pulling an arrow (E) | pullFrame 2225 | NONE | depth, torn | SILENT; FIXED slice 2 (held `pulling`; `pull` done: a tear by depth, bone, a cry) |
+| Fetching an arrow from the floor | fetchNear 2247 | NONE | | SILENT; LEFT for slice 6 (handling: the quiver) |
+| Throw wind-up | throwWindUp 2550 | NONE | body, hand | SILENT; FIXED slice 2 (held `windup`: cloth and breath) |
+| Throw release | throwLaunch 2575 | NONE | share, item | SILENT; FIXED slice 2 (`throw` release by weight, and the effort voice) |
+| Thrown thing in flight (knife spin, javelin) | throw flight | NONE | item, spin | SILENT; FIXED slice 2 (held `fly`: a whirr by spin, a hiss point first) |
+| Thrown thing hits body | shot reply | NONE | | SILENT; FIXED slice 2 (as an arrow's, and a cry) |
+| Thrown thing hits place | land | NONE | material | SILENT; FIXED slice 2 (`missile`: stuck a thunk, else a knock by its own material; the drop's clatter after) |
+| Pistol / revolver / rifle shot | gunInput 2410, clone 5593 | shot: crack, boom, tail | muzzle speed only (gun kind not used) | PARTIAL; FIXED slice 2 (row facts: energy, barrel, two hands, auto; the action's clack, a case) |
 | Dry fire | 2399 | shot empty: click | | SOUNDED |
-| Reload (start, each round, done) | gunReloadFrame 2424 | NONE | rounds loaded/spare, ms | SILENT |
-| Cycling / revolver cylinder / bolt | gunReadyAt | NONE | cycle_ms | SILENT |
-| Bullet hits flesh | shot reply 3634 | NONE, no cry | | SILENT |
-| Bullet through plate | shot reply | NONE | | SILENT |
+| Reload (start, each round, done) | gunReloadFrame 2424 | NONE | rounds loaded/spare, ms | SILENT; FIXED slice 2 (`reload` by feed: magazine, rifle, cylinder; held `loading` per round) |
+| Cycling / revolver cylinder / bolt | gunReadyAt | NONE | cycle_ms | SILENT; FIXED slice 2 (a clack in the shot; the reload's slide or bolt) |
+| Bullet hits flesh | shot reply 3634 | NONE, no cry | | SILENT; FIXED slice 2 (as an arrow's, and a cry) |
+| Bullet through plate | shot reply | NONE | | SILENT; FIXED slice 2 (clang by the armour) |
 | Bullet hits stone / timber / earth | roundMeets 2072 | plainBlow (fleshy thud): material dropped by `mat()` | kind stone/timber/earth, energy | PARTIAL; FIXED slice 1 (`strike`: stone crack, timber thunk, earth thud) |
 | Ricochet | roundMeets 2064 | same plainBlow; `ricochet` ignored | new velocity | PARTIAL; FIXED slice 1 (stone crack and a whine) |
-| Plank penetration | roundMeets through | one plainBlow | exit | PARTIAL |
-| Bone fragments / exit spray | gunExit 2513 | NONE | | SILENT |
-| Bullet whizz past the listener | flight | NONE | | SILENT |
-| Clone's bow / throws | 5564 etc. | NONE | | SILENT |
+| Plank penetration | roundMeets through | one plainBlow | exit | PARTIAL; FIXED slice 2 (splinters out the far side) |
+| Bone fragments / exit spray | gunExit 2513 | NONE | | SILENT; FIXED slice 2 (fragments' clicks with a round through bone) |
+| Bullet whizz past the listener | flight | NONE | | SILENT; FIXED slice 2 (`whiz`: a snap faster than sound, a whine) |
+| Clone's bow / throws | 5564 etc. | NONE | | SILENT; FIXED slice 2 (the same code: its lines and loose go through the same calls) |
 
 ## Body
 
@@ -201,7 +201,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 |---|---|---|---|---|
 | Pain cry when struck (melee) | hearBlow → speak 6981 | voice hit; scream when maimed | intensity, hurt, pain | SOUNDED |
 | Cry when a piece comes off | speak severed | scream | | SOUNDED |
-| Cry when shot / hit by an arrow or thrown thing | never raised | NONE | | SILENT |
+| Cry when shot / hit by an arrow or thrown thing | never raised | NONE | | SILENT; FIXED slice 2 (hearBlow's cry) |
 | Gasp | breathNoise 6817 | breath: rush of air | | SOUNDED |
 | Laboured breathing | voicesDue 7234 | voice pant | effort, phase | SOUNDED |
 | Heartbeat (own) | ownBody 7219 | heartbeat lub-dub, rising bpm | strain | SOUNDED |
