@@ -51,6 +51,7 @@ whole yet.
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+| #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
