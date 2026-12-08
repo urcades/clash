@@ -1397,7 +1397,7 @@
     const hands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
     const can = !fp.locked && !input.panel && hands > 0 && (strapState.since !== null || Down.allows(downOf(PLAYER).state, "wrap"));
     const abandon = !!fp.swing || !!(playerGuard && playerGuard.up);
-    const line = Doll.strapFrame(strapState, { held: input.tab && strapAsk !== null, can, abandon, now, ms: Doll.strapMs(tuningValues, hands), body: PLAYER, what: strapAsk ? strapAsk.what : null, target: strapAsk ? strapAsk.target : null });
+    const line = Doll.strapFrame(strapState, { held: input.tab && strapAsk !== null, can, abandon, now, ms: Doll.strapMs(tuningValues, hands, strapAsk ? (strapAsk.what === Doll.STRIP ? strapAsk.target : strapAsk.piece) : undefined), body: PLAYER, what: strapAsk ? strapAsk.what : null, target: strapAsk ? strapAsk.target : null });
     if (!line) return;
     if (net) net.send(line);
     playerStrapAt = now;
@@ -1409,7 +1409,7 @@
   function cloneStrapFrame(now) {
     const caps = cloneRec.caps ? cloneRec.caps.caps : 0;
     const hands = (caps & 1) + ((caps >> 1) & 1);
-    const line = Doll.strapFrame(cloneStrap, { held: cloneShedWant !== null, can: !fc.locked && hands > 0, abandon: !!fc.swing, now, ms: Doll.strapMs(tuningValues, hands), body: CLONE, what: Doll.STRIP, target: cloneShedWant });
+    const line = Doll.strapFrame(cloneStrap, { held: cloneShedWant !== null, can: !fc.locked && hands > 0, abandon: !!fc.swing, now, ms: Doll.strapMs(tuningValues, hands, cloneShedWant), body: CLONE, what: Doll.STRIP, target: cloneShedWant });
     if (!line) return;
     if (net) net.send(line);
     cloneStrapAt = now;
@@ -5978,7 +5978,7 @@
         const mid = Stand.middle(known.cells, origins, centre, voxelMm);
         if (mid) standMiddles.get(m.body).set(s.piece, mid);
       }
-      const lit = standTarget && standTarget.on && standTarget.body === m.body && standTarget.suit === m.suit ? standTarget.piece : null;
+      const lit = standTarget && standTarget.on && (standTarget.from ?? standTarget.body) === m.body && standTarget.suit === m.suit ? standTarget.piece : null;
       key += `:lit${lit === null ? "-" : Stand.kindOf(lit)}`;
       if (itemShown.get(m.draw) !== key) {
         try {
@@ -6032,10 +6032,12 @@
     const ok = !fp.locked && Down.allows(downOf(PLAYER).state, "stand") && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
     const over = Input.over(input), cp = Math.cos(input.pitch);
     const dir = over ? null : [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-    standTarget = ok ? Stand.target({
-      eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, over, pos: player.p, yaw: bodyYaw(), body: PLAYER,
-      stand: standBy.get(PLAYER), worn: armourBy.get(PLAYER), middles: standMiddles.get(PLAYER),
-    }) : null;
+    // (armour, finished: the clone's stand too, to take from it)
+    const at = (body) => Stand.target({
+      eye: standEye || [player.p[0], player.p[1] + 1.6, player.p[2]], dir, over, pos: player.p, yaw: bodyYaw(), body, taker: PLAYER,
+      stand: standBy.get(body), worn: armourBy.get(PLAYER), middles: standMiddles.get(body),
+    });
+    standTarget = ok ? at(PLAYER) || at(CLONE) : null;
     if (standTarget && rackTarget && rackTarget.d <= standTarget.d) standTarget = null; // (the nearer wins)
     if (!standTarget) return false;
     swapTarget = null;

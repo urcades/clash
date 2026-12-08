@@ -251,7 +251,7 @@ window.Doll = (() => {
       return null;
     }
     if (from.kind === "worn" && to.kind === "away") return { lines: [], strap: { what: STRIP, target: from.piece } };
-    if (from.kind === "feet" && to.kind === "doll") return { lines: [], strap: { what: WEAR, target: from.id } };
+    if (from.kind === "feet" && to.kind === "doll") return { lines: [], strap: { what: WEAR, target: from.id, ...(from.piece !== undefined ? { piece: from.piece } : {}) } };
     return null;
   }
 
@@ -281,10 +281,14 @@ window.Doll = (() => {
 
   // ---- the strap (taking armour off and putting it on), both bodies ----
   const strapCreate = () => ({ since: null, what: null, target: null, at: -Infinity });
-  function strapMs(values, hands) {
+  // (armour, finished) each kind's time against armour.strap_ms, per
+  // mille, head to feet (the server's strap::KIND_PM)
+  const KIND_PM = [500, 500, 1500, 1000, 1000, 750, 500, 1250, 750, 750];
+  function strapMs(values, hands, piece) {
     const v = (k, d) => (values && Number.isFinite(values[k]) ? values[k] / 1000 : d);
     const ms = v("armour.strap_ms", 2000), one = v("bandage.one_hand_pm", 1600);
-    return hands >= 2 ? ms : (ms * one) / 1000;
+    const k = KINDS.findIndex((x) => x.includes(piece)), pm = k >= 0 ? KIND_PM[k] : 1000;
+    return ((hands >= 2 ? ms : (ms * one) / 1000) * pm) / 1000;
   }
   function strapFrame(st, { held, can, abandon, now, ms, body, what, target }) {
     const verb = (w) => (w === STRIP ? "strip" : "wear");
@@ -386,7 +390,7 @@ window.Doll = (() => {
   // A body-space point turned by `yaw`, as project turns cells.
   const turn = (p, yaw) => [p[0] * Math.cos(yaw) + p[2] * Math.sin(yaw), p[1], -p[0] * Math.sin(yaw) + p[2] * Math.cos(yaw)];
 
-  const api = { PARTS, PIECES, SUITS, KINDS, STRIP, WEAR, kindOf, pieceWord, weaponWord, create, build, state, woundWords, partWords, hurt, reaches, wrappable, pullable, marks, gear, act, refusalWords, strapCreate, strapMs, strapFrame, strapProgress, heaviest, project, turn };
+  const api = { PARTS, PIECES, SUITS, KINDS, KIND_PM, STRIP, WEAR, kindOf, pieceWord, weaponWord, create, build, state, woundWords, partWords, hurt, reaches, wrappable, pullable, marks, gear, act, refusalWords, strapCreate, strapMs, strapFrame, strapProgress, heaviest, project, turn };
   if (typeof document === "undefined") return api;
 
   // ---- the DOM overlay ----
@@ -573,7 +577,7 @@ window.Doll = (() => {
     if (!g.feet.length) d.feet.append(el("span", "opacity:0.35;", "drop things here"));
     for (const f of g.feet) {
       const it = el("span", CSS.item + "margin-right:10px;", pieceWord(f.piece, f.suit));
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id } }; d.ghost.textContent = pieceWord(f.piece, f.suit); });
+      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, piece: f.piece } }; d.ghost.textContent = pieceWord(f.piece, f.suit); });
       d.feet.append(it);
     }
     d.msg.textContent = s.msg || "";

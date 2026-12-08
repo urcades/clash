@@ -221,32 +221,40 @@ pub fn legs_pm(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
 /// `armour.cloth_g` each.
 pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     let mut g = crate::build::body_weight_g(r, body)?;
-    let knob = |k: &str| tuning::value_in(r, k);
-    let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
-    let mut armour_mg = 0i64;
     for row in r.items.iter() {
-        let (id, item) = row?;
+        let (_, item) = row?;
         let mine = match item.at {
             Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
-            Place::Armour { body: b, .. } => {
-                if b == body {
-                    for v in crate::items::voxels_of(r, id)? {
-                        armour_mg += match crate::items::MATERIALS.get(v.material as usize) {
-                            Some(&"mail") => mail,
-                            Some(&"cloth") => cloth,
-                            _ => plate,
-                        };
-                    }
-                }
-                false
-            }
             _ => false,
         };
         if mine && let Some(w) = r.weapons.get(&item.weapon)? {
             g += crate::arms::weight_in(r, &w)?;
         }
     }
-    Ok(g + armour_mg / 1000)
+    Ok(g + armour_g(r, body)?)
+}
+
+/// What the armour `body` wears weighs, grams: its voxels at
+/// `armour.plate_g`, `armour.mail_g` and `armour.cloth_g` each (mg).
+pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
+    let knob = |k: &str| tuning::value_in(r, k);
+    let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
+    let mut armour_mg = 0i64;
+    for row in r.items.iter() {
+        let (id, item) = row?;
+        if let Place::Armour { body: b, .. } = item.at
+            && b == body
+        {
+            for v in crate::items::voxels_of(r, id)? {
+                armour_mg += match crate::items::MATERIALS.get(v.material as usize) {
+                    Some(&"mail") => mail,
+                    Some(&"cloth") => cloth,
+                    _ => plate,
+                };
+            }
+        }
+    }
+    Ok(armour_mg / 1000)
 }
 
 /// The place's face as a blunt weapon row `length_mm` long: one blunt

@@ -853,9 +853,29 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// hangs and it wears none of it from that suit. A body takes only from
 /// its own stand: there is no line for the other's.
 pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8, piece: u8) -> Result<(), String> {
+    don_from(db, body, body, suit, piece, 0)
+}
+
+/// [`don`] at stand `from`'s stand (armour, finished: either body may take
+/// from the other's, to deny it). At its own stand, as [`don`]. At the
+/// other's: only a take (nothing is put back there); what it wore of
+/// that kind is laid at its feet as loose armour (TAB can wear it again);
+/// a piece worn before must [`crate::strap::fits`] it, one never worn is
+/// made for it. `now_ms` stamps the laid pieces.
+pub fn don_from(
+    db: &fold3::schema::Db<crate::schema::Arena>,
+    body: BodyId,
+    from: BodyId,
+    suit: u8,
+    piece: u8,
+    now_ms: u64,
+) -> Result<(), String> {
     use crate::bodies::{CLONE, PLAYER};
     if body != PLAYER && body != CLONE {
         return Err(format!("only the player or the clone takes from a stand, not body {body}"));
+    }
+    if from != PLAYER && from != CLONE {
+        return Err(format!("there is no stand of body {from}"));
     }
     if suit == NONE || usize::from(suit) >= SUITS.len() {
         return Err(format!("there is no suit {suit} on a stand"));
@@ -882,6 +902,9 @@ pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8,
         }
         let build = crate::growth::formed(&r, body)?;
         let kind = kind_of(piece);
+        if from != body {
+            return take_other(tx, body, from, suit, kind, &build, now_ms);
+        }
         let stand = stand_of(tx, body)?;
         let worn = worn(tx, body)?;
         // (each with whether it was never worn: its voxels are made as it is put on)
@@ -931,6 +954,124 @@ pub fn don(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8,
         Some(Refused(why)) => why.clone(),
         None => format!("could not take from the stand: {e}"),
     })
+}
+
+/// [`don_from`] at the other body's stand: what hangs there of `kind` in
+/// `suit` is worn by `body`; what `body` wore of that kind lies at its feet.
+fn take_other(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    from: BodyId,
+    suit: u8,
+    kind: &[u8],
+    build: &crate::build::Build,
+    now_ms: u64,
+) -> fold3::Result<()> {
+    let r = tx.read();
+    let mut hanging: Vec<(ItemId, u8, bool)> = Vec::new();
+    for (id, s, p) in stand_of(tx, from)? {
+        if s == suit && kind.contains(&p) {
+            hanging.push((id, p, r.item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_none()));
+        }
+    }
+    if hanging.is_empty() {
+        return refuse("Nothing of that hangs there.".to_string());
+    }
+    for &(id, _, unmade) in &hanging {
+        if !unmade && !crate::strap::fits(&r, body, id)? {
+            return refuse("It doesn't fit.".to_string());
+        }
+    }
+    for (id, p) in worn(tx, body)?.into_iter().filter(|(_, p)| kind.contains(p)) {
+        crate::bodies::put_on_floor(tx, id, body, now_ms, [0; 6])?;
+        tx.shed.upsert(id, p)?;
+        crate::strap::set_piece(tx, body, p, NONE)?;
+    }
+    for (id, p, unmade) in hanging {
+        put_on(tx, body, id, suit, p, build, unmade)?;
+        crate::strap::set_piece(tx, body, p, suit)?;
+    }
+    Ok(())
+}
+
+/// Armour, finished: each body's stand hangs a new piece at a place left
+/// empty for `armour.refill_ms` while that body does not wear that piece
+/// of that suit (taken by the other, destroyed, or left lying). The time
+/// each place has stood empty is kept in memory (a restart starts it
+/// again). Writes only when a piece is hung. `now_ms` the server's clock.
+pub fn restock(db: &fold3::schema::Db<crate::schema::Arena>, now_ms: u64) -> fold3::Result<()> {
+    use std::sync::{Mutex, OnceLock};
+    static EMPTY: OnceLock<Mutex<HashMap<(BodyId, u8, u8), u64>>> = OnceLock::new();
+    let empty = EMPTY.get_or_init(Default::default);
+    let wait = db.read(|r| crate::tuning::value_in(r, "armour.refill_ms"))? / 1000;
+    if wait <= 0 {
+        return Ok(());
+    }
+    let due: Vec<(BodyId, u8, u8)> = db.read(|r| {
+        let mut have: std::collections::HashSet<(BodyId, u8, u8)> = Default::default();
+        let mut bodies_seen: std::collections::HashSet<BodyId> = Default::default();
+        for row in r.items.range(STAND_FIRST..) {
+            let (_, item) = row?;
+            if let Place::Stand { body, suit, piece } = item.at {
+                have.insert((body, suit, piece));
+                bodies_seen.insert(body);
+            }
+        }
+        for row in r.items.iter() {
+            let (_, item) = row?;
+            if let Place::Armour { body, piece } = item.at
+                && let Some(suit) = SUITS.iter().position(|s| *s == item.weapon)
+            {
+                have.insert((body, suit as u8, piece));
+            }
+        }
+        let mut gone = Vec::new();
+        let mut held = empty.lock().expect("the stands' lock");
+        for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+            // (a body with no stand at all, before its first refill: left be)
+            if !bodies_seen.contains(&body) {
+                continue;
+            }
+            for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+                for piece in 0..PIECES as u8 {
+                    if spec(suit, piece).is_none() {
+                        continue;
+                    }
+                    let key = (body, suit, piece);
+                    if have.contains(&key) {
+                        held.remove(&key);
+                        continue;
+                    }
+                    let since = *held.entry(key).or_insert(now_ms);
+                    if now_ms.saturating_sub(since) >= wait as u64 {
+                        gone.push(key);
+                    }
+                }
+            }
+        }
+        Ok::<_, fold3::Error>(gone)
+    })?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    db.write(|tx| {
+        let mut next = STAND_FIRST;
+        for &(body, suit, piece) in &due {
+            if stand_of(tx, body)?.iter().any(|&(_, s, p)| s == suit && p == piece) {
+                continue;
+            }
+            while tx.items.get(&next)?.is_some() {
+                next = next.saturating_add(1);
+            }
+            tx.items.upsert(next, ItemRow { weapon: SUITS[suit as usize].to_string(), home: -1, at: Place::Stand { body, suit, piece } })?;
+        }
+        Ok(())
+    })?;
+    let mut held = empty.lock().expect("the stands' lock");
+    for key in due {
+        held.remove(&key);
+    }
+    Ok(())
 }
 
 /// The suit armour item `id` is of (its weapon name), 0 for none.
@@ -1370,6 +1511,34 @@ mod tests {
         // (the clone's cuirass is its own stand's piece, not the player's)
         let c = hanging(&db, CLONE);
         assert!(c.values().all(|(id, _)| !before.values().any(|(p, _)| p == id)));
+    }
+
+    /// Armour, finished: the player takes the clone's helmet from the
+    /// clone's stand; the one it wore lies at its feet; nothing is put
+    /// back on the clone's stand. A place left empty refills after
+    /// `armour.refill_ms`, not before; a piece its body wears is not
+    /// refilled.
+    #[test]
+    fn a_body_takes_from_the_others_stand_and_a_stand_refills() {
+        let db = arena();
+        don(&db, PLAYER, MAIL, HELMET).unwrap();
+        don_from(&db, PLAYER, CLONE, LIGHT_PLATE, HELMET, 1000).unwrap();
+        assert_eq!(wearing(&db, PLAYER).iter().map(|(p, s, _)| (*p, s.clone())).collect::<Vec<_>>(), vec![(HELMET, "light-plate".to_string())]);
+        assert!(!hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)));
+        assert_eq!(db.read(|r| Ok::<_, fold3::Error>(r.shed.iter().count())).unwrap(), 1, "the mail coif lies at its feet");
+        assert!(don_from(&db, PLAYER, CLONE, LIGHT_PLATE, HELMET, 1000).is_err(), "nothing put back at the other's");
+        bodies::each_item_in_one_place(&db);
+        // the refill: the clone's helmet place and the player's mail coif
+        // place are empty and refill in time
+        let wait = db.read(|r| crate::tuning::value_in(r, "armour.refill_ms")).unwrap() as u64 / 1000;
+        restock(&db, 10_000).unwrap();
+        restock(&db, 10_000 + wait - 1).unwrap();
+        assert!(!hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)), "not before its time");
+        restock(&db, 10_000 + wait).unwrap();
+        assert!(hanging(&db, CLONE).contains_key(&(LIGHT_PLATE, HELMET)));
+        assert!(hanging(&db, PLAYER).contains_key(&(MAIL, HELMET)));
+        assert_eq!(hanging(&db, PLAYER).len(), STAND_PIECES, "its own light plate helmet never left");
+        bodies::each_item_in_one_place(&db);
     }
 
     /// The menu's suit (and the chooser's) refills the stand and takes the

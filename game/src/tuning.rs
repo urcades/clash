@@ -458,6 +458,18 @@ pub const KNOBS: &[Knob] = &[
     // off or put on, ms (a pair together; × `bandage.one_hand_pm` with one
     // working hand, as a one-handed wrap)
     knob("armour.strap_ms", 2000000, 0, 60000000),
+    // (armour, finished) how long a place on a stand stays empty before a
+    // new piece hangs there (ms; 0: never), while its body does not wear
+    // that piece of that suit; the share of a strapped piece's voxels one
+    // blow must take off or push in to cut its straps (per mille); the
+    // blunt blow, in whole units of momentum per 1000 of the piece's
+    // voxels, plate must meet to knock the piece it meets loose (0: never;
+    // a charged mace carries about 1960, a light one 140: it knocks off a
+    // light plate helmet, 275 voxels, or a vambrace, not a heavy helmet,
+    // 654, or a cuirass)
+    knob("armour.refill_ms", 60000000, 0, 3600000000),
+    knob("armour.knock_pm", 150000, 0, 1000000),
+    knob("armour.knock_units", 5000000, 0, 100000000),
     // read by the browser only: the clone wraps a wound that drains past
     // this (µl/s), once the player is this far (mm), and after a blow
     // interrupts it waits this long before trying again (ms)
@@ -1062,7 +1074,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 461); // (weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 464); // (armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1351,7 +1363,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 461);
+        assert_eq!(effective(&db).unwrap().len(), 464);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1370,7 +1382,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 461);
+        assert_eq!(all.len(), 464);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1435,7 +1447,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 461);
+        assert_eq!(all.len(), 464);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
