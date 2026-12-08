@@ -439,3 +439,28 @@ that and from the materials, not from figures per gun.
   (5/6 left); both poses keep the sight clear.
 - **Not yet.** The clone does not take up a gun (slice 4); a rifle's round
   through stone at range is judged at muzzle speed.
+
+## 13. What was built: slice 4 (the clone with a gun)
+
+- **Gear takes its guns** (the second of each pair on the rack wall,
+  places 59, 61, 63) as it takes the bow: scored by `Gear.gunScore` (the
+  bow's score × 1.8 ÷ 1.5, so likelier; 0 within 3 m), against anything
+  the player holds; a rifle needs the other hand free; the weapon in hand
+  is stowed first.
+- **Gunner** (`gunner.js`, over the Archer) with a gun in hand: keeps 3 to
+  18 m off, coming in by the layers below's way (round walls) when far or
+  not seeing you; backs off inside 3 m, firing as it goes (no change-over:
+  up close a round goes through plate). It fires in bursts (pistol and
+  revolver 2 to 3 shots with a 180 ms pull, rifle 3 to 6 at its cycle),
+  pausing 0.5 to 0.9 s between, out to 35 m, only while it **sees** you
+  (not from memory: a round through a wall is wasted). Each shot is aimed at
+  your chest (thighs behind a raised shield) by `Archer.aim`, off by
+  `clone.aim_mrad` and by its own recoil, which `Gun.shot` and `Gun.settle`
+  kick and settle as the player's. Empty, it backs off to 6 m and reloads
+  (`reload 2 0`/`1`, by `Gun.reloadMs`); you coming within reach lets the
+  reload go. With no rounds at all it puts the gun down.
+- **Facing your gun** it does what it does facing a bow (closes, weaving,
+  behind a raised shield), unless it holds a gun too.
+- **Checked in the browser:** a clone given the revolver walked in, fired
+  17 rounds in bursts from about 30 m and reloaded twice.
+- **Not yet.** The duel simulator has no guns on its rack.

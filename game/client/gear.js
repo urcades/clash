@@ -86,6 +86,11 @@
 // FAR_M for FAR_MS (only when a bow is on the rack), for which only the bow
 // is considered (another blade does not answer distance). With a bow in both
 // hands (ctx.bowHeld) it changes nothing else: Archer has it.
+// (Firearms, slice 4: its own guns on the rack, ctx.rack's `gun`, are
+// chosen the same way, by gunScore (the bow's × GUN_W ÷ BOW_W, 0 within
+// Gunner.NEAR_M), against anything the player holds; a two-handed gun
+// needs the other hand free; the weapon in hand stowed first, as for the
+// bow. With a gun in hand ctx.bowHeld is true: Gunner has it.)
 // (Throwing, slice 3: a bow lying on the floor, the one it threw, is in
 // ctx.rack too, with `floor` its floor body and `pos` where it lies: scored
 // and chosen as the rack's bow, the trip goes to it (Rack.ITEM_REACH) and
@@ -119,6 +124,7 @@ window.Gear = (() => {
   const wallZ = () => (window.Rack ? window.Rack.WALL_Z : -12);
   const HAND_N = { left: 0, right: 1 };
   const BOW_W = 1.5; // the bow's score at its best (far, slow, unshielded)
+  const GUN_W = 1.8; // (firearms, slice 4) a gun's, the same way: likelier than the bow
   const FAR_M = 8, FAR_MS = 2500; // the player this far, this long: a reason to go (a bow on the rack)
 
   const on = (k) => !!k && k.gear > 0;
@@ -235,6 +241,12 @@ window.Gear = (() => {
     const open = you.hands && you.hands.shield ? 0 : 1;
     return (BOW_W * far * (1 + slow + open)) / 3;
   }
+  // (firearms, slice 4) A gun's score: the bow's, by GUN_W; never within
+  // Gunner.NEAR_M (the bow's near, the gun's own).
+  function gunScore(view, ctx) {
+    const near = window.Gunner ? window.Gunner.NEAR_M : 3;
+    return (bowScore(view, { ...ctx, bowNear: near }) * GUN_W) / BOW_W;
+  }
 
   // The best rack item for its weapon hand, or null; with the time it would take.
   function choose(g, view, ctx, h, now, onlyBow = false, margin = MARGIN, rng = null) {
@@ -247,13 +259,15 @@ window.Gear = (() => {
     let best = null;
     const pool = []; // (each weapon that would do, the best place of each)
     for (const r of ctx.rack || []) {
-      if (!r.bow && (onlyBow || !isWeapon(r) || (cur && r.weapon === cur.weapon))) continue;
+      if (!r.bow && !r.gun && (onlyBow || !isWeapon(r) || (cur && r.weapon === cur.weapon))) continue;
       // (the bow: both hands, never against a bow: see the header)
       if (r.bow && (other || ctx.youBow)) continue;
+      // (firearms, slice 4: a gun, not the one it holds; against anything)
+      if (r.gun && cur && r.weapon === cur.weapon) continue;
       const grips = r.bow ? [2] : ctx.grips(r.weapon);
       const grip = grips.includes(1) ? 1 : 2;
       if (grip === 2 && other) continue; // (held only in two hands: the other hand is full)
-      const sc = r.bow ? bowScore(view, ctx) : score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
+      const sc = r.bow ? bowScore(view, ctx) : r.gun ? gunScore(view, ctx) : score(ctx, r.weapon, h.weaponHand, grip, s, youReach);
       if (sc < cs + margin) continue;
       // (throwing, slice 3: a bow lying on the floor, `floor` its body: it goes to it)
       const onFloor = r.floor !== undefined && r.floor !== null;
@@ -311,7 +325,7 @@ window.Gear = (() => {
     const distNow = Math.hypot(P[0] - M[0], P[1] - M[1]);
     const fightish = !d.mode || /^fight/.test(d.mode); // (Pace's "fight, running" too: chasing you)
     if (fightish && distNow > FAR_M) { if (g.farSince === null) g.farSince = now; } else g.farSince = null;
-    const farWhy = g.farSince !== null && now - g.farSince >= FAR_MS && (ctx.rack || []).some((r) => r.bow);
+    const farWhy = g.farSince !== null && now - g.farSince >= FAR_MS && (ctx.rack || []).some((r) => r.bow || r.gun);
 
     // ---- the trip to the rack ----
     if (g.trip) {
@@ -379,8 +393,9 @@ window.Gear = (() => {
       if (best) {
         g.trip = { place: best.place, item: best.item, weapon: best.weapon, hand: best.hand, pos: best.pos, stand: best.stand, reachR: best.reachR, at: now, ...(best.floor !== undefined && best.floor !== null ? { floor: best.floor } : {}) };
         // (the bow: the weapon in hand stowed first, when nothing is)
-        if (best.bow) g.trip.bow = true;
-        if (best.bow && ctx.mine[best.hand] && !ctx.stowed) g.trip.stow = `stow 2 ${HAND_N[best.hand]}`;
+        // (firearms, slice 4: a gun the same way)
+        if (best.bow || best.gun) g.trip.bow = true;
+        if ((best.bow || best.gun) && ctx.mine[best.hand] && !ctx.stowed) g.trip.stow = `stow 2 ${HAND_N[best.hand]}`;
         g.trips++;
         g.stopped = 0;
         out = { ...out, attack: null, intent: "regear", mode: "regear", goal: best.stand, face: yawTo(M, best.stand), run: true };
@@ -472,5 +487,5 @@ window.Gear = (() => {
     return { decision: out, guard, line, say };
   }
 
-  return { create, reset, on, decide, blow, score, bowScore, BOW_W, FAR_M, FAR_MS, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, PICK_MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, blow, score, bowScore, gunScore, GUN_W, BOW_W, FAR_M, FAR_MS, hands, guardSeen, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, shoveReach, TAKE_S, MARGIN, PICK_MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();
