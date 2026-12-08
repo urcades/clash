@@ -901,6 +901,21 @@ Add to it as work goes; nothing here is scheduled.
     manual), holstering.
   The sounds belong with project 1 (Sound): do them in that pass. See also
   the firearms leftovers above (holes lost on reload).
+- Arena selection, added 2026-12-08 (logged, not designed or built).
+  Owner, in their words: "in addition to character + body type selection,
+  we should allow for the ability to select an arena, so we can emphasize
+  different sorts of tests. we should bring back the original minimal
+  square dueling chamber, keep the current ruin/keep and refine it to test
+  things like weather dynamics, and add a firearms-only arena with plenty of
+  cover and destructible environment details (thinner walls, glass, etc.),
+  so we can explicitly test out gunplay". In short:
+  - Pick an arena beside the character and body choice.
+  - Bring back the original minimal square duelling chamber.
+  - Keep the current ruin/keep, refined as the place to test weather (see
+    the Weather entry above).
+  - A new firearms-only arena: lots of cover, destructible details such as
+    thin walls and glass.
+  Builds on the arena leftovers' "several or generated arenas" (above).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
