@@ -1666,12 +1666,22 @@
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv };
         const m = Bow.meets(seg.from.p, seg.to.p);
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
+        if (m && f.round) {
+          // (firearms, slice 2) a round meets the place's matter: a hole, chips, and on
+          if (roundMeets(arrow, f, seg, m, now)) break;
+          const L = Bow.landing(m, seg.to.v, k);
+          if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
+          f.done = true;
+          f.doneAt = now;
+          f.at = L.at;
+          if (f.trail) Bow.trailPush(f.trail, m.at.slice(), Gun.TRACER_M + 0.1);
+          break;
+        }
         if (m) {
           const L = Bow.landing(m, seg.to.v, k);
           // (the arena, slice 4: the block it met takes it, before it lands)
           const mb = blockNamed(m.block);
-          // (firearms, slice 1: a round does not meet the place's matter yet: slice 2)
-          if (net && mb !== null && !f.round) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
+          if (net && mb !== null) net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`);
           if (net) net.send(`land ${arrow} ${L.at.join(" ")}`);
           f.done = true;
           f.doneAt = now;
@@ -1683,6 +1693,50 @@
         if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1); // (slice 1b: where its tail has really been)
       }
     }
+  }
+  // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
+  // in `seg`: the block takes it (`meets`, once a block), a hole is left
+  // where it went in (and out), chips, splinters or dust fly back off the
+  // face, and by Gun.meetBlock it ricochets (sparks) or goes on through
+  // (true: it flies on from there) or stops in it (false: it lands there).
+  const debris = Gun.debrisNew(), debrisOut = {};
+  function roundMeets(arrow, f, seg, m, now) {
+    const place = Place.current(), id = m.block, B = place.blocks;
+    const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    const mat = id !== null && id !== undefined && id >= 0 ? Place.material(place, id) : null;
+    const cls = (mat && mat.cls) || "stone", kind = cls === "timber" ? "timber" : cls === "earth" ? "earth" : "stone";
+    const lo = [0, 1, 2].map((a) => B[7 * id + a] / 1000), hi = [0, 1, 2].map((a) => B[7 * id + 3 + a] / 1000);
+    const r = mat ? Gun.meetBlock(m.at, v, f.kg || 0.008, lo, hi, m.normal, cls, mat.density, gunKnobs()) : { kind: "stop", face: 0, bored: 0 };
+    f.met = f.met || new Set();
+    const mb = blockNamed(id);
+    if (net && mb !== null && !f.met.has(mb)) { f.met.add(mb); net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`); }
+    const back = m.normal, out = m.at.map((c, i) => c + back[i] * 0.01);
+    const ground = Place.groundAt(place, out[0], out[2], out[1], 0); // (under where they fly off, not the block's own top)
+    const floor = ground === null || ground === undefined ? -Infinity : ground + 0.01;
+    const energy = 0.5 * (f.kg || 0.008) * sp * sp, much = Math.min(1, energy / 500);
+    if (r.kind === "ricochet") {
+      Gun.throwDebris(debris, "spark", out, r.v.map((c) => c / sp), Math.round(10 + 14 * much), 9, 0.35);
+      Gun.throwDebris(debris, kind, out, back, Math.round(6 + 8 * much), 3, 0.5, floor);
+      Paint.hole(paint, id, r.face, m.at, 1);
+      noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", ricochet: true }, true);
+      f.s = { p: out, v: r.v };
+      if (f.trail) Bow.trailPush(f.trail, m.at.slice(), Gun.TRACER_M + 0.1);
+      return true;
+    }
+    Paint.hole(paint, id, r.face, m.at, kind === "stone" ? 2 : 1);
+    const n = kind === "timber" ? 18 + 30 * much : kind === "earth" ? 24 + 30 * much : 14 + 26 * much;
+    Gun.throwDebris(debris, kind, out, back, Math.round(n), kind === "earth" ? 2.5 : 3.5, kind === "earth" ? 0.9 : 0.7, floor);
+    noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: kind }, true);
+    if (r.kind !== "through") return false;
+    // (out the far side: a hole there too, and splinters thrown on with it)
+    const exitFace = r.exitFace, exitN = [0, 0, 0];
+    exitN[exitFace >> 1] = exitFace & 1 ? -1 : 1;
+    Paint.hole(paint, id, exitFace, r.exit, 1);
+    const past = r.exit.map((c, i) => c + d[i] * 0.01);
+    Gun.throwDebris(debris, kind, past, d, Math.round(n * 0.8), 6, 0.45, floor);
+    f.s = { p: past, v: r.v };
+    if (f.trail) Bow.trailPush(f.trail, past.slice(), Gun.TRACER_M + 0.1);
+    return true;
   }
   // A shot: the arrow met body `hit.v` at `hit.u` of `seg`: the line runs
   // its tip from a little before there on through 0.8 m at its speed.
@@ -1705,8 +1759,11 @@
     } catch (e) {
       logOnce("shot", e);
     }
-    if (line) net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
+    if (!line) return;
+    if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
+    net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy));
   }
+  const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
   function lodgedAt(a, posed) {
@@ -1955,6 +2012,7 @@
   const gunKnobs = () => Gun.knobs(tuningValues);
   const GUN_EASE_MS = 140;
   // How many hands hold body `body`'s gun.
+  let gunAuto = false; // (slice 3: a held button fires on, from its press until let go or empty)
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
@@ -1964,22 +2022,30 @@
   // with none loaded, a dry click. No swing is made of it.
   function gunInput(inp, now) {
     const gun = Gun.held(holds, arms, PLAYER);
-    if (!gun || !inp.pressed) return;
-    if (pressedHand(fp, inp.pressed) !== (gun.hand ? "right" : "left")) return;
-    inp.pressed = null;
-    fp.early = null;
+    if (!gun) return;
+    // (slice 3: a gun in both hands fires from either hand's button; one
+    // that fires on (the rifle) fires at its cycle while the button is held)
+    const two = gunHands(PLAYER, gun) === 2, mine = (hand) => two || hand === (gun.hand ? "right" : "left");
+    const press = !!inp.pressed && mine(pressedHand(fp, inp.pressed));
+    const holding = !press && Gun.auto(gun.row) && gunAuto && (Input.attackHeld(input, "right") && mine("right") || Input.attackHeld(input, "left") && mine("left"));
+    if (!press && !holding) { if (!Input.attackHeld(input, "right") && !Input.attackHeld(input, "left")) gunAuto = false; return; }
+    if (press) {
+      inp.pressed = null;
+      fp.early = null;
+      gunAuto = true;
+    }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
     gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
     const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), next = r.loaded.find((q) => !flying.has(q.round));
     const muzzle = gunFrom(bowAim(standEye || player.p));
-    if (!next) { noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
     const v = Gun.leaving(dir, gun.row.speed_mm_s / 1000, player.v);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `fire 1 ${next.round} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
     if (!net || !net.send(line)) return;
     const k = bowKnobs(), kg = Gun.roundKg(arms, gun.row.round);
-    flying.set(next.round, { s: { p: from, v }, born: now, done: false, weapon: gun.row.round, round: true, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()] });
+    flying.set(next.round, { s: { p: from, v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()] });
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
@@ -2013,8 +2079,8 @@
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
-      if (net && net.send("reload 1 0")) gunReload.since = now;
-    } else if (now - gunReload.since >= gunKnobs().reloadMs) {
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); }
+    } else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
       gunReload.since = null;
       gunReload.spent = true;
       if (net) net.send("reload 1 1");
@@ -2037,7 +2103,11 @@
     st.look = null;
     if (!gun || !(st.w > 0) || !rig) return;
     const kick = body === PLAYER ? Gun.kickAt(gunRecoil, now, muscleOf(PLAYER), gunHands(PLAYER, gun)) : 0;
-    Gun.pose(rig, angles, Bow.toBody(look, yaw), gun.hand ? "right" : "left", kick, st.w);
+    // (slice 3: a gun held in both hands is shouldered, the trigger hand
+    // nearer, the other on its fore-end)
+    const two = gunHands(body, gun) === 2, side = gun.hand ? "right" : "left";
+    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, two ? Gun.RIFLE_REACH : undefined, two ? Gun.RIFLE_BELOW : undefined);
+    if (two && p) Gun.support(rig, angles, p.palm, p.along, p.up, side === "right" ? "left" : "right", st.w);
     st.look = look.slice();
     st.kick = kick;
     st.item = gun.item;
@@ -2068,13 +2138,22 @@
   }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
+  // (realistic guns, the owner: "blood should splatter copiously when an
+  // entity is shot") a burst back out of the entry toward the shooter, and
+  // a heavier cone out of the exit along the way on (a round that stayed
+  // in: the entry's only, heavier)
   function gunExit(f, msg) {
-    if (!f || !f.round || !f.s || !(msg.momentum - msg.absorbed > 0) || !(msg.removed > 0)) return;
-    const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
+    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0)) return;
+    const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
+    const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    Blood.spray(blood, f.s.p, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
+    if (!through) return;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
     const at = f.s.p.map((c, k) => c + d[k] * depth);
-    Blood.spray(blood, at, d, Math.min(40, 8 + 2 * msg.removed), 4, 0.35, bloodKnobs.max_drops);
+    Blood.spray(blood, at, d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
   }
+  const GUN_DROPS = 1500; // (the most drops a shot's spray may keep in the air)
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -3113,7 +3192,7 @@
     // a loose's, the speed it left at
     shot(msg) {
       for (const id of msg.pieces) Pieces.release(pieces, id);
-      gunExit(flying.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
+      gunExit(flying.get(msg.arrow) || roundsShot.get(msg.arrow), msg); // (firearms, slice 1: the exit's spray)
     },
     loosed() {},
     fired() {}, // (firearms, slice 1: the speed it left at)
@@ -4354,6 +4433,7 @@
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
     Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
+    Gun.debrisStep(debris, dt); // (firearms, slice 2: chips and sparks)
     // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
     // (slice 4: an automaton's drops are oil, near black, and land in
@@ -5212,7 +5292,7 @@
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
     const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
-      ?? Lodged.progress(gunReload, now, gunKnobs().reloadMs); // (firearms, slice 1: and for a reload)
+      ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 
@@ -7861,7 +7941,7 @@
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
     Render.draw(renderer, {
-      view: viewM, proj, bodies, drops: Blood.drops(blood),
+      view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
     });

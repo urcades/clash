@@ -230,6 +230,8 @@ test("each_kind_is_told_in_its_own_words", () => {
   assert.deepEqual(rep(Creature.AUTOMATON, h(5, 1 << 12, 1), null).lines, ["A cut to the left forearm by the mace: opened an oil line."]);
   assert.equal(rep(Creature.SKELETON, h(2, 1 << 5, 3), { cause: "brain", weapon: "dagger", contact: "piercing" }).killed, "The light behind its ribs went out.");
   assert.deepEqual(rep(Creature.SKELETON, h(2, 1 << 5, 3), null).lines, ["A stab to the chest by the mace: into the core."]);
+  // (firearms) a round's wound reads as a shot, not a stab "by the round"
+  assert.deepEqual(rep(Creature.SKELETON, { ...h(2, 1 << 5, 3), weapon: "round" }, null).lines, ["A shot to the chest: into the core."]);
   assert.equal(rep(Creature.UNDEAD, h(0, 1 << 5), { cause: "brain", weapon: "mace", contact: "blunt" }).killed, "Its skull was crushed.");
   assert.equal(rep(Creature.UNDEAD, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Its head came off.");
   assert.equal(rep(Creature.HUMAN, h(0, 1 << 5), { cause: "head", weapon: "axe" }).killed, "Decapitated by a axe.");

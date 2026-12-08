@@ -427,6 +427,35 @@ window.Paint = (() => {
     if (state.drips.length < MAX_DRIPS) state.drips.push(p);
   }
 
+  // (Firearms, slice 2) A round's hole in block `block`'s face `face` at
+  // world point `p` (m): its cell solid and near black (the oil look: it
+  // never dries nor runs), kept by this page only (not sent: the server
+  // keeps the block's chip, not the hole). Returns the cell, or −1.
+  // `ring` (cells, 0..2): a crater round it, its cells the fainter the
+  // further out (a chipped rim on stone).
+  function hole(state, block, face, p, ring = 0) {
+    if (block === null || block === undefined || block < 0 || face < 0 || face > 5) return -1;
+    let id;
+    try { id = cellAt(state, block, face, p); } catch { return -1; }
+    if (id < 0) return -1;
+    const axis = face >> 1, ua = axis === 0 ? 2 : 0, va = axis === 1 ? 2 : 1, step = CELL_MM / 1000;
+    for (let du = -ring; du <= ring; du++) {
+      for (let dv = -ring; dv <= ring; dv++) {
+        const far = Math.abs(du) + Math.abs(dv);
+        if (!far) continue;
+        const level = 3 - far;
+        if (level < 1) continue;
+        const q = p.slice();
+        q[ua] += du * step;
+        q[va] += dv * step;
+        let c;
+        try { c = cellAt(state, block, face, q); } catch { continue; }
+        if (c >= 0 && c !== id && levelAt(state, c) < level) setCell(state, c, level, false, OIL);
+      }
+    }
+    setCell(state, id, 3, false, OIL);
+    return id;
+  }
   // A drop landed (Blood's landing). `look` (creatures, slice 2): the look
   // it lands with, 0 wet (a man's blood), 1 tacky (the undead's dark
   // blood), (slice 4) 3 oil (an automaton's: it never dries), for the
@@ -1466,7 +1495,7 @@ window.Paint = (() => {
   }
 
   return {
-    create, land, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, bodyLook, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
+    create, land, hole, step, putBack, line, load, clear, clearBlade, swapBlade, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, bodyLook, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
     smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
     takeTints, takeTexels, takeDrips, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,

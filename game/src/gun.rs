@@ -35,10 +35,18 @@ use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, Draw, ItemId, ItemRow,
 pub const PISTOL: &str = "pistol";
 /// The pistol's round's weapon row.
 pub const ROUND: &str = "round";
+/// (Slice 3) The revolver's weapon row, and its heavier round's.
+pub const REVOLVER: &str = "revolver";
+pub const HEAVY_ROUND: &str = "heavy-round";
+/// (Slice 3) The rifle's weapon row, and its round's.
+pub const RIFLE: &str = "rifle";
+pub const RIFLE_ROUND: &str = "rifle-round";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
-/// The rack places of the guns: the player's and the clone's.
-pub const PLACES: [u8; 2] = [58, 59];
+/// The rack places of the guns, by [`GUNS`] row, the player's then the
+/// clone's: the pistols 58, 59 (slice 1), the revolvers 60, 61 and the
+/// rifles 62, 63 (slice 3).
+pub const PLACES: [u8; 6] = [58, 59, 60, 61, 62, 63];
 /// The most the shooter's own motion may add to a round, mm/s (a run).
 pub const RUN_MOST_MM_S: i64 = 8000;
 
@@ -59,21 +67,66 @@ pub struct GunRow {
     /// with the gun in one hand (the browser's recoil; the server keeps
     /// it only to send it).
     pub kick_mrad: i32,
+    /// (Slice 3) Held, it fires again at its cycle (the rifle): the
+    /// browser's to do; the server keeps it only to send it.
+    pub auto: bool,
+    /// (Slice 3) ms to load one round, one at a time (the revolver: a
+    /// stopped reload keeps what it loaded); 0: a whole load in
+    /// `gun.reload_ms`.
+    pub round_ms: i32,
 }
 
 /// Every gun row: the pistol (a semi-automatic, one hand, fifteen 8 g
-/// rounds at 360 m/s, a shot a press).
-pub const GUNS: [(&str, GunRow); 1] = [(
-    PISTOL,
-    GunRow {
-        round: ROUND,
-        speed_mm_s: 360_000,
-        mag: 15,
-        spare: 30,
-        cycle_ms: 120,
-        kick_mrad: 60,
-    },
-)];
+/// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
+/// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
+/// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
+pub const GUNS: [(&str, GunRow); 3] = [
+    (
+        PISTOL,
+        GunRow {
+            round: ROUND,
+            speed_mm_s: 360_000,
+            mag: 15,
+            spare: 30,
+            cycle_ms: 120,
+            kick_mrad: 60,
+            auto: false,
+            round_ms: 0,
+        },
+    ),
+    (
+        REVOLVER,
+        GunRow {
+            round: HEAVY_ROUND,
+            speed_mm_s: 440_000,
+            mag: 6,
+            spare: 18,
+            cycle_ms: 250,
+            kick_mrad: 120,
+            auto: false,
+            round_ms: 500,
+        },
+    ),
+    (
+        RIFLE,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 30,
+            spare: 60,
+            cycle_ms: 83,
+            kick_mrad: 50,
+            auto: true,
+            round_ms: 0,
+        },
+    ),
+];
+
+/// (Slice 3) Whether round `weapon` opens up in flesh (a hollow point:
+/// the pistol's and the revolver's), not a full-jacketed rifle round.
+pub fn hollow(weapon: &str) -> bool {
+    weapon == ROUND || weapon == HEAVY_ROUND
+}
 
 /// The gun row of weapon `weapon`, if it is a gun.
 pub fn row(weapon: &str) -> Option<GunRow> {
@@ -108,26 +161,29 @@ impl Knobs {
 /// each with its magazine loaded and its spares (the player's rounds
 /// first, then the clone's).
 pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
+    // (each gun row's block of ids in turn: its two guns, then their
+    // rounds; the pistols' first, as slice 1 numbered them)
     let mut out = Vec::new();
-    let (weapon, g) = GUNS[0];
-    for (i, place) in PLACES.into_iter().enumerate() {
-        out.push((FIRST + i as ItemId, ItemRow { weapon: weapon.into(), home: i32::from(place), at: Place::Rack(place) }));
-    }
-    let per = ItemId::from(g.mag) + ItemId::from(g.spare);
-    for i in 0..PLACES.len() {
-        for slot in 0..(g.mag + g.spare) {
-            out.push((
-                FIRST + PLACES.len() as ItemId + i as ItemId * per + ItemId::from(slot),
-                ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: FIRST + i as ItemId, slot } },
-            ));
+    let mut base = FIRST;
+    for (n, (weapon, g)) in GUNS.iter().enumerate() {
+        let places = &PLACES[2 * n..2 * n + 2];
+        for (i, &place) in places.iter().enumerate() {
+            out.push((base + i as ItemId, ItemRow { weapon: (*weapon).into(), home: i32::from(place), at: Place::Rack(place) }));
         }
+        let per = ItemId::from(g.mag) + ItemId::from(g.spare);
+        for i in 0..places.len() {
+            for slot in 0..(g.mag + g.spare) {
+                out.push((
+                    base + places.len() as ItemId + i as ItemId * per + ItemId::from(slot),
+                    ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: base + i as ItemId, slot } },
+                ));
+            }
+        }
+        base += places.len() as ItemId * (1 + per);
     }
     out
 }
 
-/// Every gun and round as [`spawn_rows`] has them, and none other in their
-/// ids (at the first spawn and at `R`). A row already right is not written
-/// again.
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let want = spawn_rows();
     let have: Vec<ItemId> = tx.read().items.range(FIRST..).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
@@ -350,7 +406,9 @@ pub fn reload_start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Str
 }
 
 /// `body`'s reload is done at `now_ms` (`gun.reload_ms` after its start):
-/// its spare rounds, by slot, fill the gun's empty loaded slots.
+/// its spare rounds, by slot, fill the gun's empty loaded slots. (Slice 3)
+/// A gun loaded a round at a time (`round_ms`, the revolver) takes a round
+/// for each `round_ms` gone, at least one.
 pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
         let Some((gun, _, g)) = held(tx, body)? else {
@@ -362,33 +420,54 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
         };
         let k = Knobs::read(&r)?;
         let since = i64::try_from(now_ms.saturating_sub(d.since_ms)).unwrap_or(i64::MAX);
-        if since < k.reload_ms {
-            return refuse(format!("the reload is done in {} ms", k.reload_ms - since));
-        }
-        let have = rounds(&r, gun)?;
-        let mut empty = (0..g.mag).filter(|s| !have.iter().any(|(h, _)| h == s));
-        for &(slot, round) in have.iter().filter(|(s, _)| *s >= g.mag) {
-            let Some(to) = empty.next() else { break };
-            let _ = slot;
-            if let Some(row) = tx.items.get(&round)? {
-                tx.items.upsert(round, ItemRow { at: Place::Quiver { bow: gun, slot: to }, ..row })?;
+        let most = if g.round_ms > 0 {
+            let n = since / i64::from(g.round_ms);
+            if n < 1 {
+                return refuse(format!("the round is in in {} ms", i64::from(g.round_ms) - since));
             }
-        }
+            usize::try_from(n).unwrap_or(usize::MAX)
+        } else {
+            if since < k.reload_ms {
+                return refuse(format!("the reload is done in {} ms", k.reload_ms - since));
+            }
+            usize::MAX
+        };
+        drop(r);
+        load(tx, gun, g, most)?;
         tx.draws.upsert(body, Draw { since_ms: 0, ..d })
     })
     .map_err(refusal)
 }
 
-/// `body` stops reloading (a blow, a press, letting E go). Nothing to stop
-/// writes nothing.
-pub fn reload_stop(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
+/// Up to `most` of gun `gun`'s spare rounds, by slot, into its empty
+/// loaded slots.
+fn load(tx: &mut ArenaWrite<'_>, gun: ItemId, g: GunRow, most: usize) -> fold3::Result<()> {
+    let have = rounds(&tx.read(), gun)?;
+    let mut empty = (0..g.mag).filter(|s| !have.iter().any(|(h, _)| h == s));
+    for &(_, round) in have.iter().filter(|(s, _)| *s >= g.mag).take(most) {
+        let Some(to) = empty.next() else { break };
+        if let Some(row) = tx.items.get(&round)? {
+            tx.items.upsert(round, ItemRow { at: Place::Quiver { bow: gun, slot: to }, ..row })?;
+        }
+    }
+    Ok(())
+}
+
+/// `body` stops reloading (a blow, a press, letting E go) at `now_ms`.
+/// Nothing to stop writes nothing. (Slice 3) A gun loaded a round at a
+/// time keeps the rounds it had in by then.
+pub fn reload_stop(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let Some(_) = held(tx, body)? else {
+        let Some((gun, _, g)) = held(tx, body)? else {
             return Ok(());
         };
         if let Some(d) = tx.read().draws.get(&body)?
             && d.since_ms != 0
         {
+            if g.round_ms > 0 {
+                let n = now_ms.saturating_sub(d.since_ms) / u64::try_from(g.round_ms).unwrap_or(1).max(1);
+                load(tx, gun, g, usize::try_from(n).unwrap_or(usize::MAX))?;
+            }
             tx.draws.upsert(body, Draw { since_ms: 0, ..d })?;
         }
         Ok(())

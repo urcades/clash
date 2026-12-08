@@ -130,10 +130,19 @@ window.Net = (() => {
     // (the bow, ranged slice 1) `shot`: `<arrow>` and then a strike's
     // figures; `loosed`: `<arrow> <mm/s>`, the speed it left at
     if (kind === "shot") {
-      const n = ints(rest);
+      // (then maybe ` w <n>` and the parts reached, as `struck` has them)
+      const cut = rest.indexOf(" w ");
+      const n = ints(cut < 0 ? rest : rest.slice(0, cut));
       if (!n || n.length < 8 || n.length !== 8 + n[7] || n[7] < 0) return null;
       const [arrow, id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      return { type: "shot", arrow, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(8) };
+      const out = { type: "shot", arrow, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(8) };
+      if (cut >= 0) {
+        const w = ints(rest.slice(cut + 3));
+        if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
+        out.reached = [];
+        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+      }
+      return out;
     }
     if (kind === "loosed") {
       const n = ints(rest);

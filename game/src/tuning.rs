@@ -622,10 +622,32 @@ pub const KNOBS: &[Knob] = &[
     // round's point needs plate_pm of what any point needs against plate
     // (a round nose, not a bodkin); a reload takes reload_ms
     knob("shot.tissue_drag_pm", 60, 0, 1000),
-    knob("shot.cavity_j", 25000, 1, 10000000),
+    knob("shot.cavity_j", 10000, 1, 10000000),
     knob("shot.neck_mm", 60000, 0, 1000000),
-    knob("gun.plate_pm", 1500, 1, 10000),
+    knob("gun.plate_pm", 500, 1, 10000),
     knob("gun.reload_ms", 2000000, 0, 20000000),
+    // (realistic guns) a hollow point's drag in flesh, per mille of the
+    // plain round's; the head's tearing cost, per mille; the exit's share
+    // of what it leaves with
+    knob("gun.hollow_pm", 2000, 0, 10000),
+    knob("shot.head_cavity_pm", 250, 1, 10000),
+    knob("shot.exit_pm", 150, 0, 1000),
+    // (firearms, slice 2: rounds and the place) what a round spends boring
+    // a millimetre into a block, mJ for each kg/m³ of its material's
+    // density, by its class (a 600 kg/m³ timber: 3.6 J a mm; a 2400 kg/m³
+    // cobble: 48); a ricochet off stone: at most this cosine (per mille)
+    // between the flight and the face's normal, keeping this share of its
+    // speed
+    knob("shot.earth_mj", 1000, 1, 1000000),
+    knob("shot.timber_mj", 6000, 1, 1000000),
+    knob("shot.stone_mj", 20000, 1, 1000000),
+    knob("shot.ricochet_cos_pm", 340, 0, 1000),
+    knob("shot.ricochet_keep_pm", 600, 0, 1000),
+    // (slice 2, bone shatters) the fragments of the first bone a round
+    // breaks: how many, and what they tear, per mille of what the bone took
+    // from the round (over 1000: the bone's own mass flung on)
+    knob("shot.fragments", 4, 0, 8),
+    knob("shot.fragment_pm", 2000, 0, 10000),
     // (slice 3, lodged) an arrow in a body hinders the part it is in: in a
     // thigh or shin the body walks at leg_pm of its pace with no run or
     // dash, both legs half that again (the browser's); in an upper arm or
@@ -1021,7 +1043,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 444); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; fix-ups: 12)
+        assert_eq!(KNOBS.len(), 454); // (firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1310,7 +1332,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 444);
+        assert_eq!(effective(&db).unwrap().len(), 454);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1329,7 +1351,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 444);
+        assert_eq!(all.len(), 454);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1394,7 +1416,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 444);
+        assert_eq!(all.len(), 454);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

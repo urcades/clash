@@ -134,6 +134,19 @@ test("struck_with_the_parts_it_reached_decodes", () => {
   }
 });
 
+// (firearms) a shot's reply carries the parts it reached as `struck` does:
+// the page once dropped every such reply, so a hit body never sprayed
+test("a_shot_with_the_parts_it_reached_decodes", () => {
+  const s = Net.decode("shot\n8388612 12633243648 3 87 -1 682 2 5 1000 1001 1002 1003 1004 w 1 2 0");
+  assert.equal(s.type, "shot");
+  assert.equal(s.arrow, 8388612);
+  assert.equal(s.crushed, 87);
+  assert.deepEqual(s.pieces, [1000, 1001, 1002, 1003, 1004]);
+  assert.deepEqual(s.reached, [{ body: 2, part: 0 }]);
+  assert.equal(Net.decode("shot\n56 19277021184 1 0 -1 686 188 0").reached, undefined);
+  assert.equal(Net.decode("shot\n56 19277021184 1 0 -1 686 188 0 w 2 1 3"), null);
+});
+
 test("struck_with_pieces_decodes", () => {
   const two = Net.decode("struck\n7 120 14 430 172 160 2 1000 1001");
   assert.equal(two.type, "struck");

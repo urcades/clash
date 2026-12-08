@@ -125,12 +125,14 @@ off surfaces, etc."
 **(owner, 2026-12-07)** Energy into the body, not a plain
 fast point and not authored round types.
 
-**(owner, 2026-12-07)** **Toned down for duels**: rounds wound visibly
-and by the rules below, but against a bare body a fight still lasts
-several hits, so guns sit alongside the bow rather than ending everything.
-The knobs (`shot.cavity_j`, `shot.tissue_drag_pm`) are tuned to that, not
-to real wound ballistics. **(call)** A round into the brain still kills,
-as an arrow does: the brain's rules are not toned down.
+**(owner, 2026-12-07)** ~~Toned down for duels~~ **Reversed the same
+evening: realistic.** "Bullets at point blank range aren't penetrating
+plate armor, which it absolutely should be, also headshots aren't as
+destructive as they should be." A pistol round goes through plate up
+close; a round into the head wrecks it. **(owner)** Pistol rounds act like
+**hollow points**: they open up in flesh (wider, more dramatic entry and
+exit wounds) but still go through plate up close, and blood splatters
+copiously when anyone is shot.
 
 The whole section rests on one idea: **a round is energy looking for
 somewhere to go.** Wherever it slows down (in flesh, bone, timber, stone,
@@ -217,7 +219,7 @@ that and from the materials, not from figures per gun.
 - **(call)** A round that plate stops still hands it energy: the plate
   dents inward and the body behind takes a blow (by the energy the plate
   took, as a bruise to a cracked rib). Plate saves the life and hurts.
-- **(call) What the numbers should reproduce**, toned down for duels (for the builder to tune
+- **(call) What the numbers should reproduce** (for the builder to tune
   `shot.tissue_drag_pm`, `shot.cavity_j` and the round's share of plate's
   threshold toward):
 
@@ -227,7 +229,7 @@ that and from the materials, not from figures per gun.
 | Pistol, bare head | Through the skull: dead; bone fragments in the brain |
 | Pistol, mail | Through, a little shallower |
 | Pistol, light plate square on | Through, shallow |
-| Pistol, heavy plate | Stopped: a dent, a bruise behind |
+| Pistol, heavy plate | ~~Stopped~~ (owner, realistic): through, up close and at 10 m |
 | Revolver, heavy plate square on | Just through |
 | Rifle, bare chest | A cavity a few voxels wide, a lung badly hurt, a wide exit, blood sprayed behind; down to two or three such hits, not one |
 | Rifle, thigh | Femur broken, fragments in the thigh; a limp, not a lost leg |
@@ -349,7 +351,91 @@ that and from the materials, not from figures per gun.
   hand kicks with it. E held reloads (`gun.reload_ms`, walk only, the
   ring shows it). A shot is a new `shot` noise, heard 40 m off; an empty
   gun clicks.
+- **Realistic, hollow point (after slice 1, owner's reversal).**
+  `shot.cavity_j` 25000 → 10000 and `gun.plate_pm` 1500 → 500: a pistol
+  round goes through every suit, heavy plate too, point blank and at 10 m.
+  New knobs: `gun.hollow_pm` (2000: a round that met no armour drags twice
+  as hard in flesh, the hollow point opening), `shot.head_cavity_pm` (250:
+  the head tears at a quarter of the cost, wider), `shot.exit_pm` (150: a
+  round that leaves blows out an exit with that share of its energy).
+  Measured (`gun::tests`): bare chest 12 bored and 60 torn, alive, through;
+  head about 250 removed and 125 torn, dead; heavy plate chest, through to
+  a lung. The browser sprays 40 + 2 per torn voxel back out of the entry
+  (to 240) and 80 + 4 per torn voxel out of the exit (to 480). The report
+  reads "A shot to the head", not "a stab by the round".
+- **Fixed with it:** the page dropped every `shot` reply that carried the
+  parts it reached (` w ...`, as `struck` has), so arrows and rounds that
+  hit a body freed no pieces and rounds sprayed no blood.
 - **Not yet.** Rounds don't meet the place's matter (slice 2: blocks,
   spall, ricochets), nor shred bone into fragments; no spent case; the
   clone doesn't take up or shoot a gun (slice 4); a round lying or lodged
   is not drawn (too small for a voxel) and is not fetched.
+
+## 11. What was built: slice 2 (rounds and the place, bone fragments)
+
+- **A round meets the place's matter.** The page flies the round on into
+  the block it meets (`Gun.meetBlock`): it bores in, spending
+  `shot.earth_mj` / `shot.timber_mj` / `shot.stone_mj` mJ a millimetre for
+  each kg/m³ of the material's density (a 600 kg/m³ plank 3.6 J a mm, a
+  2400 kg/m³ cobble 48). With energy left past the block's far side it goes
+  through, slowed to what is left, and flies on (a pistol round through a
+  50 mm plank keeps about 80% of its speed; a 300 mm post or any stone
+  keeps it). Stone met at a glancing angle (cosine with the normal at most
+  `shot.ricochet_cos_pm`, about 70° off square) ricochets, mirrored,
+  keeping `shot.ricochet_keep_pm` of its speed; timber and earth never
+  glance.
+- **The block takes it** (`meets <round> <block> <surface> point`, once a
+  block; the server's `matter::round_strike`, by the energy it left the
+  muzzle with): timber loses a level for each twice its depth's cost, so a
+  plank goes after a few rounds (shredded); stone and earth are raised to
+  a level by how far the round bores (5 mm chips it, every 40 mm more one
+  level), never past 3: a pistol chips a cobble, a rifle cracks it, no
+  round knocks stone out.
+- **What it looks like.** A hole where it went in (and out), painted on the
+  face as a near-black cell with a chipped rim (`Paint.hole`, the oil look:
+  never dries, never runs; this page's only, not kept by the server: the
+  block's chip is). Chips (stone), splinters (timber) or dust (earth) thrown
+  back off the face and, through a plank, on out of the far side; sparks
+  off a ricochet (`Gun.throwDebris`, drawn with the blood's drops, shades 5
+  to 8, larger; they lie a few seconds). A meeting makes a blow's sound.
+- **(call) Bone fragments, on the server.** The first bone a round breaks
+  flies on as `shot.fragments` (4) shards that tear the flesh round the
+  track a little further on, `shot.fragment_pm` (2000) per mille of what the
+  bone took from the round, on top of the cavity's own tearing (the bone's
+  mass flung on). Judged in the same strike, not flown by the browser as
+  separate shots (section 6.2's wording): simpler, and nothing to flood the
+  page. Measured: a pistol round through the femur tears more than 4 more
+  voxels of the thigh than with no fragments.
+- **Checked in the browser:** a row of holes with chipped rims in the
+  ruin's wall; a glancing round off the wall flew on and met the field's
+  far wall.
+- **Not yet.** Holes are lost on a reload; a round's speed at the block is
+  the server's muzzle speed, not the speed it arrived at; no rifle yet to
+  crack stone.
+
+
+## 12. What was built: slice 3 (the revolver and the rifle)
+
+- **Two new guns, each a `GUNS` row** (`gun.rs`), two of each on the rack
+  wall beside the pistols (places 60..63; `RACK_PLACES` 64; format 81):
+  - **Revolver:** 440 m/s heavy hollow round (16 mm), six in the cylinder
+    and 18 spare, 250 ms between shots, a hard kick (120 mrad). It loads a
+    round at a time (`round_ms` 500): a reload held for 1.5 s loads three,
+    and one let go early keeps the rounds already in (`reload_stop`).
+  - **Rifle:** 850 m/s full-metal-jacket round (28 mm, not hollow:
+    `hollow_pm` 1000), 30 in the magazine and 60 spare, 83 ms between
+    shots, light kick (50 mrad), **automatic** (`auto`): held, it fires on.
+- **Two hands for the rifle.** It is a two-handed weapon (stock in wood,
+  barrel in steel; `one_handable` refuses guns). The page holds it lower
+  and further out (`RIFLE_REACH`, `RIFLE_BELOW`), the other hand on the
+  fore-end (`Gun.support`), and fires it from either button.
+- **The `guns` frame** names `auto` and `round_ms` for each gun, so the
+  page draws the reload ring for the time this reload will take
+  (`Gun.reloadMs`).
+- **Item ids:** each gun row has its own id block, so the pistols' ids are
+  unchanged (revolver rounds from `FIRST`+92, rifle rounds from +142).
+- **Checked in the browser:** the rifle held down fired 8 to 9 rounds in
+  1.5 s at the headless page's frame rate; the revolver fired once a press
+  (5/6 left); both poses keep the sight clear.
+- **Not yet.** The clone does not take up a gun (slice 4); a rifle's round
+  through stone at range is judged at muzzle speed.

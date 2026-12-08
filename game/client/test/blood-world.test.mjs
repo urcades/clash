@@ -180,3 +180,22 @@ test("water_gone_dry_loses_its_blood", () => {
   Dye.step(D, W, 1000, 0.1, {});
   assert.equal(Dye.total(D), 0);
 });
+
+// (firearms, slice 2) a round's hole: a near-black cell (the oil look: it
+// never dries nor runs) with a fainter chipped rim, not sent to the server
+test("a_rounds_hole_is_dark_with_a_rim_and_stays", () => {
+  const s = Paint.create();
+  // the deck's east face (x = 1), 2.1 m up at z = 0.01: cell (u 50, v 5)
+  const id = Paint.hole(s, deck, EAST, [1, 2.11, 0.01], 1);
+  assert.ok(id >= 0);
+  assert.equal(Paint.faceLevel(s, deck, EAST, 50, 5), 3);
+  assert.equal(Paint.faceLook(s, deck, EAST, 50, 5), 3);
+  assert.equal(Paint.faceLevel(s, deck, EAST, 51, 5), 2);
+  assert.equal(Paint.faceLevel(s, deck, EAST, 50, 4), 2);
+  assert.equal(Paint.faceLevel(s, deck, EAST, 51, 6), 1, "its corners faintest");
+  assert.equal(Paint.faceLevel(s, deck, EAST, 52, 5), 0, "one cell round it");
+  run(s, 5);
+  assert.equal(Paint.faceLevel(s, deck, EAST, 50, 5), 3, "it does not run");
+  assert.equal(Paint.faceLevel(s, deck, EAST, 50, 3), 0);
+  assert.equal(Paint.hole(s, null, EAST, [1, 2.11, 0.01]), -1);
+});

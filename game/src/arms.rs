@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 68] = [
+const ATTACKS: [(&str, &str, Attack); 72] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -246,6 +246,12 @@ const ATTACKS: [(&str, &str, Attack); 68] = [
     // (firearms, slice 1) the pistol swung: a small steel club
     (crate::gun::PISTOL, "light", attack(70, 160, 140, 240)),
     (crate::gun::PISTOL, "heavy", attack(200, 360, 170, 400)),
+    // (firearms, slice 3) the revolver a little heavier; the rifle a
+    // two-handed butt-stroke
+    (crate::gun::REVOLVER, "light", attack(80, 170, 140, 250)),
+    (crate::gun::REVOLVER, "heavy", attack(240, 380, 180, 420)),
+    (crate::gun::RIFLE, "light", attack(200, 260, 180, 420)),
+    (crate::gun::RIFLE, "heavy", attack(700, 520, 240, 760)),
     // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
     // a bonk (it is for throwing)
     (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
@@ -270,7 +276,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 1] = [(
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 27] = {
+pub const THROWS: [(&str, u8); 29] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -302,8 +308,10 @@ pub const THROWS: [(&str, u8); 27] = {
         // (hazards, slice 3) end over end
         (crate::fire::TORCH, TUMBLE),
         (crate::fire::POT, TUMBLE),
-        // (firearms, slice 1) end over end
+        // (firearms, slice 1) end over end; (slice 3) the revolver and rifle too
         (crate::gun::PISTOL, TUMBLE),
+        (crate::gun::REVOLVER, TUMBLE),
+        (crate::gun::RIFLE, TUMBLE),
     ]
 };
 
@@ -332,6 +340,9 @@ fn guns_frame() -> Vec<(String, Json)> {
                     ("spare", Json::Int(g.spare.into())),
                     ("cycle_ms", Json::Int(g.cycle_ms.into())),
                     ("kick_mrad", Json::Int(g.kick_mrad.into())),
+                    // (slice 3) held, it fires on; a round at a time, ms
+                    ("auto", Json::Bool(g.auto)),
+                    ("round_ms", Json::Int(g.round_ms.into())),
                 ]),
             )
         })
@@ -427,8 +438,8 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 32] {
-    use Contact::{Blunt, Piercing};
+fn weapons() -> [(&'static str, Weapon); 36] {
+    use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
         length_mm,
@@ -803,6 +814,45 @@ fn weapons() -> [(&'static str, Weapon); 32] {
             parts(
                 weapon(0, 13, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 13, Piercing, 4, 64) }]),
                 vec![part("slug", 0, 13, 9, 9, "steel")],
+            ),
+        ),
+        (
+            // (firearms, slice 3) a revolver: a long barrel 190 mm ahead of
+            // the hand, a heavy cylinder, a wooden grip; one hand. About
+            // 1.1 kg
+            crate::gun::REVOLVER,
+            parts(
+                weapon(50, 190, 1, 300, vec![zone(0, 190, Blunt, 10, 700)]),
+                vec![part("grip", -110, 0, 32, 28, "wood"), part("frame", 0, 190, 36, 24, "steel")],
+            ),
+        ),
+        (
+            // (firearms, slice 3) the revolver's round: a heavier 9 mm
+            // slug, 16 mm, about 10 g
+            crate::gun::HEAVY_ROUND,
+            parts(
+                weapon(0, 16, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 16, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 16, 9, 9, "steel")],
+            ),
+        ),
+        (
+            // (firearms, slice 3) a rifle, held in two hands: the stock
+            // behind the trigger hand, the steel receiver and barrel 600 mm
+            // ahead along the look, the other hand on the fore-end; swung,
+            // a club. About 3.3 kg
+            crate::gun::RIFLE,
+            parts(
+                weapon(200, 600, 2, 300, vec![zone(0, 600, Blunt, 12, 900)]),
+                vec![part("stock", -320, 0, 40, 50, "wood"), part("barrel", 0, 600, 22, 28, "steel")],
+            ),
+        ),
+        (
+            // (firearms, slice 3) the rifle's round: a pointed 7.62 mm
+            // jacketed bullet, 28 mm, about 11 g; it does not open up
+            crate::gun::RIFLE_ROUND,
+            parts(
+                weapon(0, 28, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 28, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 28, 7, 7, "steel")],
             ),
         ),
         (
@@ -1338,6 +1388,7 @@ mod tests {
                     "fist",
                     "glaive",
                     "gloves",
+                    "heavy-round",
                     "ice-pick",
                     "katana",
                     "kite-shield",
@@ -1349,6 +1400,9 @@ mod tests {
                     "pickaxe",
                     "pistol",
                     "rapier",
+                    "revolver",
+                    "rifle",
+                    "rifle-round",
                     "round",
                     "round-shield",
                     "scimitar",
@@ -1379,6 +1433,7 @@ mod tests {
                         | "pickaxe"
                         | "glaive"
                         | "colossal-sword"
+                        | "rifle"
                 ) {
                     2
                 } else {
@@ -1388,7 +1443,7 @@ mod tests {
                 // spear-1h is a shape row only: its attacks are the spear's
                 // (the bow, ranged slice 1: an arrow has none: a shot is
                 // its own)
-                if id == "spear-1h" || id == crate::shot::ARROW || id == crate::gun::ROUND {
+                if id == "spear-1h" || id == crate::shot::ARROW || crate::gun::is_round(&id) {
                     continue;
                 }
                 for attack in ["light", "heavy"] {
@@ -1825,7 +1880,7 @@ mod tests {
                 let (id, w) = row.unwrap();
                 // (the bow, ranged slice 1: an arrow is never held, so has
                 // no grip)
-                if matches!(id.as_str(), "gloves" | crate::shot::ARROW | crate::gun::ROUND) || w.plate.is_some() || id == BARE {
+                if matches!(id.as_str(), "gloves" | crate::shot::ARROW) || crate::gun::is_round(&id) || w.plate.is_some() || id == BARE {
                     continue;
                 }
                 assert!(!w.parts.is_empty(), "{id}");
@@ -2012,7 +2067,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 80); // (80: the pistol's model)
+        assert_eq!(FORMAT_VERSION, 82); // (80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2325,8 +2380,9 @@ mod tests {
         let Json::Obj(a) = attacks else { panic!() };
         // (slice 2b: the obsidian blade's light and heavy; the bow's;
         // hazards, slice 3: the torch's two and the oil pot's two;
-        // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two)
-        assert_eq!(a.len(), 68);
+        // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
+        // slice 3: the revolver's and the rifle's two)
+        assert_eq!(a.len(), 72);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2624,8 +2680,9 @@ mod tests {
             // (slice 2b: and the obsidian blade; the bow, ranged slice 1:
             // and the bow and the arrow; hazards, slice 3: the torch and
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
-            // the pistol and the round)
-            assert_eq!(rows.len(), 32);
+            // the pistol and the round; slice 3: the revolver, the rifle and
+            // their rounds)
+            assert_eq!(rows.len(), 36);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2727,8 +2784,8 @@ mod tests {
             // (slice 2b: and the obsidian blade's two; the bow's two;
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
-            // pistol's two)
-            assert_eq!(r.attacks.len().unwrap(), 68);
+            // pistol's two; slice 3: the revolver's and the rifle's two)
+            assert_eq!(r.attacks.len().unwrap(), 72);
         });
     }
 }

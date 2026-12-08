@@ -165,7 +165,7 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
     let b = crate::place::get();
     let Some(k) = b.block(id) else { return Ok(Hit::default()) };
     let Some(m) = b.matter(k[6]) else { return Ok(Hit::default()) };
-    let mut ch = read(&tx.read())?;
+    let ch = read(&tx.read())?;
     let cur = ch.get(&id).copied().unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
@@ -176,6 +176,13 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
     if (id as usize) < b.ground_count {
         most = most.min(BlockState::GONE - 1);
     }
+    raise(tx, b, ch, id, cur, add, most, now_ms)
+}
+
+/// Block `id` (now at `cur`) taken `add` levels, to `most` at the highest:
+/// written in `tx`, and what is left joined to nothing falls.
+#[allow(clippy::too_many_arguments)]
+fn raise(tx: &mut ArenaWrite<'_>, b: &Built, mut ch: Changes, id: u32, cur: BlockState, add: u8, most: u8, now_ms: u64) -> fold3::Result<Hit> {
     let now = cur.level.saturating_add(add).min(most).max(cur.level);
     if now == cur.level {
         return Ok(Hit { was: cur.level, now, pieces: Vec::new() });
@@ -195,6 +202,72 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
         crate::paint::block_gone(tx, id)?;
     }
     Ok(Hit { was: cur.level, now, pieces })
+}
+
+/// (Firearms, slice 2) What a round spends boring a millimetre into
+/// material `m` (mJ): its density × the class's knob (`shot.earth_mj`,
+/// `shot.timber_mj`, `shot.stone_mj`, mJ for each kg/m³).
+pub fn round_mj_per_mm(m: &crate::place::Material, earth: i64, timber: i64, stone: i64) -> i64 {
+    let per = match m.class.as_str() {
+        "earth" => earth,
+        "timber" => timber,
+        _ => stone,
+    };
+    i64::from(m.density.max(0)) * per / 1000
+}
+
+/// (Firearms, slice 2) How many levels a round bringing `energy_mj` takes
+/// a block `depth_mm` deep along it whose material costs `per_mm` mJ a
+/// millimetre, at level `level` now: one for each twice its depth's cost,
+/// and an unmarked block is chipped (one) by any round that bores 5 mm
+/// into it.
+pub fn round_levels(energy_mj: i64, per_mm: i64, depth_mm: i32, level: u8) -> u8 {
+    if per_mm <= 0 || depth_mm <= 0 || energy_mj <= 0 {
+        return 0;
+    }
+    let add = (energy_mj / (per_mm * i64::from(depth_mm) * 2).max(1)).min(i64::from(BlockState::GONE)) as u8;
+    if level == 0 && energy_mj >= per_mm * 5 { add.max(1) } else { add }
+}
+
+/// (Firearms, slice 2) A round met block `id` on `surface` bringing
+/// `energy_mj`: timber takes [`round_levels`] each round, to its row's
+/// most (rounds shred it); stone and earth are raised to a level by how
+/// far the round bores (5 mm chips, each 40 mm more one level), never past
+/// 3: rounds chip and crack stone, never knock it out. A block with no matter row (iron) takes nothing.
+pub fn round_strike(tx: &mut ArenaWrite<'_>, id: u32, energy_mj: i64, surface: u8, now_ms: u64) -> fold3::Result<Hit> {
+    let b = crate::place::get();
+    let Some(k) = b.block(id) else { return Ok(Hit::default()) };
+    let Some(m) = b.matter(k[6]) else { return Ok(Hit::default()) };
+    let Some(mat) = usize::try_from(k[6]).ok().and_then(|i| b.plan.materials.get(i)) else { return Ok(Hit::default()) };
+    let r = tx.read();
+    let get = |key: &str| crate::tuning::value_in(&r, key);
+    let per_mm = round_mj_per_mm(mat, get("shot.earth_mj")?, get("shot.timber_mj")?, get("shot.stone_mj")?);
+    let ch = read(&r)?;
+    drop(r);
+    if m.point <= 0 && m.blow <= 0 && m.edge <= 0 {
+        return Ok(Hit::default());
+    }
+    let cur = ch.get(&id).copied().unwrap_or_default();
+    if cur.level >= BlockState::GONE {
+        return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
+    }
+    let axis = axis_of(surface);
+    let mut most = m.most.min(BlockState::GONE);
+    let add = if mat.class == "timber" {
+        round_levels(energy_mj, per_mm, k[3 + axis] - k[axis], cur.level)
+    } else {
+        // (stone and earth: a round raises the block to a level by how far
+        // it bores, not a level more each round: chipped, then cracked by
+        // one that bores 40 mm more, never knocked out)
+        most = most.min(BlockState::GONE - 1);
+        let bored = energy_mj / per_mm.max(1);
+        let to = if bored >= 5 { (1 + bored / 40).min(i64::from(BlockState::GONE - 1)) as u8 } else { 0 };
+        to.saturating_sub(cur.level)
+    };
+    if (id as usize) < b.ground_count {
+        most = most.min(BlockState::GONE - 1);
+    }
+    raise(tx, b, ch, id, cur, add, most, now_ms)
 }
 
 /// The block `gone` (its box `bx`, now gone) let go of what it held: each
@@ -455,6 +528,13 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
             return refuse(format!("item {item} has no weapon row"));
         };
         let grams = crate::arms::weight_in(&r, &w)?;
+        // (firearms, slice 2) a round brings its energy, at the speed it left at
+        if crate::gun::is_round(&row.weapon) {
+            let v = i64::from(l.speed_mm_s.max(0));
+            let energy_mj = grams * v / 1000 * v / 1000 / 2;
+            drop(r);
+            return round_strike(tx, block, energy_mj, surface, now_ms);
+        }
         let share = r.throws.get(&row.weapon)?.map_or(1000, |t| i64::from(t.blow_pm));
         let force = crate::clash::swung(grams, i64::from(l.speed_mm_s), i64::MAX, 1000) * share / 1000;
         drop(r);
