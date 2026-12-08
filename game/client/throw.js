@@ -31,7 +31,7 @@
 //   Attack.swordMatrix places it; a shield's as Attack.plateMatrix) at its
 //   attitude; the room's transform of it when it lands (pieceAt).
 window.Throw = (() => {
-  const ARM_PUSH_NMM = 40000, TWO_HANDS = 2, SHARE_KG = 0.156;
+  const ARM_PUSH_NMM = 40000, TWO_HANDS = 2, SHARE_KG = 0.146;
   // the arrow the drag knob is stated for: its mass (kg) and its shaft's
   // cross-section (m²: 10 × 10 mm)
   const REF_KG = 0.064, REF_AREA = 1e-4;

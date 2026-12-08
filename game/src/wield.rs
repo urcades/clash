@@ -972,9 +972,9 @@ mod tests {
         // the second row's two-handed blades are held as blades, their
         // base `grip_mm` ahead of the palm (the zweihander's point is edged)
         assert_eq!(palm_mm(&weapon(&db, "zweihander")), -300);
-        assert_eq!(palm_mm(&weapon(&db, "executioners-sword")), -250);
-        assert_eq!(palm_mm(&weapon(&db, "sledgehammer")), -150);
-        assert_eq!(palm_mm(&weapon(&db, "rapier")), -110);
+        assert_eq!(palm_mm(&weapon(&db, "executioners-sword")), -260);
+        assert_eq!(palm_mm(&weapon(&db, "sledgehammer")), -160);
+        assert_eq!(palm_mm(&weapon(&db, "rapier")), -120);
     }
 
     #[test]
@@ -1172,7 +1172,7 @@ mod tests {
         ("broadsword", [594, 1060, -1004], [971, 250, -900], None),
         ("dagger", [594, 1060, -1004], [711, 808, -972], None),
         ("mace", [582, 1060, -963], [876, 430, -881], None),
-        ("morning-star", [581, 1060, -958], [937, 295, -859], None),
+        ("morning-star", [581, 1060, -958], [933, 304, -860], None),
         ("spear", [842, 950, -926], [1084, 2270, -1797], None),
         (
             "round-shield",
@@ -1197,7 +1197,7 @@ mod tests {
         ("broadsword", [594, 760, -1004], [971, -50, -900], None),
         ("dagger", [594, 760, -1004], [711, 508, -972], None),
         ("mace", [582, 760, -963], [876, 130, -881], None),
-        ("morning-star", [581, 760, -958], [937, -5, -859], None),
+        ("morning-star", [581, 760, -958], [933, 4, -860], None),
         ("spear", [873, 771, -918], [478, 1915, -1965], None),
         (
             "round-shield",

@@ -42,7 +42,7 @@ window.Live = (() => {
   // keyed heavy slash by the swung model carries its stored 500. The
   // server judges every live blow with it; this copy is for the browser's
   // own estimates (a Rust test holds the two equal). Slice 1 had 42.
-  const UNITS_PER_NS = 37.699;
+  const UNITS_PER_NS = 37.922;
   // What of the body is behind a weapon driven along its own length (a
   // braced spear, a walked-in point), kg.
   const BODY_SHARE_KG = 2;

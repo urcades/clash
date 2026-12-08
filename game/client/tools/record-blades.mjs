@@ -45,7 +45,7 @@ export const ROWS = {
   spear: row(800, 1600, 2, [zone(0, 1300, "blunt", 15), zone(1300, 1600, "piercing", 6, { pointed: true })]),
   "spear-1h": row(1200, 1200, 1, [zone(0, 900, "blunt", 15), zone(900, 1200, "piercing", 6, { pointed: true })]),
   mace: row(120, 700, 1, [zone(0, 520, "blunt", 12), zone(520, 700, "blunt", 45)]),
-  "morning-star": row(120, 850, 1, [zone(0, 660, "blunt", 12), zone(660, 850, "blunt", 50, { spikes: 3 })]),
+  "morning-star": row(120, 840, 1, [zone(0, 660, "blunt", 12), zone(660, 840, "blunt", 50, { spikes: 3 })]),
   gloves: row(0, 110, 2, [zone(0, 110, "blunt", 42, { soft: true })]),
 };
 // the light attack each is swung with (arms.rs; the spear in one hand its

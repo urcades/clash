@@ -21141,9 +21141,9 @@ mod apply_tests {
         // carried one; the flesh before it is as at an unarmed clone all
         // the same (`flesh_before_a_travelling_weapon_is_cut_at_full_force`
         // has the stop)
-        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: 943 });
+        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: 942 });
         assert_eq!(c.dir, [0, 0, -1000]);
-        assert_eq!(c.left_pm, 943);
+        assert_eq!(c.left_pm, 942);
         assert_eq!(s.stopped_pm, -1, "through the sword, never stopped");
 
         let bare = arena();
@@ -21497,7 +21497,7 @@ mod apply_tests {
         // 3D-2: the glove's 284 g × clash.carried_pm 11 against the light's
         // weight behind its point times that point's speed; about 17%
         // before)
-        assert_eq!(left_pm, 722, "{c:?}");
+        assert_eq!(left_pm, 719, "{c:?}");
     }
 
     // --- the shield's plate (stage 3D-3, Task 4) ---
@@ -23289,10 +23289,10 @@ mod apply_tests {
         assert_eq!(s.stopped_pm, c.at_pm);
         assert_eq!(voxels_of(&db, CLONE), voxels_of(&arena(), CLONE));
         let hit = c.guard.expect("a guard");
-        // stage 3D-2: the light's 29 770 taken (the sword's weight behind
+        // stage 3D-2: the light's 29 412 taken (the sword's weight behind
         // the point met times that point's speed in this slow 400 ms path)
         // against the sword's 1169 g × guard.weight_pm 930, out of
-        // guard.push_mm 275: 275 × 29 770 ÷ 1 087 170 = 7 mm
+        // guard.push_mm 275: 275 × 29 412 ÷ 1 087 170 = 7 mm
         assert_eq!(
             hit,
             clash::GuardHit {
@@ -23309,7 +23309,7 @@ mod apply_tests {
         // (the light's typed starting momentum, 88 000, is no longer what
         // it brings to a clash)
         assert_eq!(a, 88_000);
-        assert_eq!(blow, 29_770);
+        assert_eq!(blow, 29_412);
         assert!(brought > blow, "{brought}");
         assert_eq!(
             clash::resolve(blow, brought, &db.read(clash::Knobs::read).unwrap()),
@@ -23378,7 +23378,7 @@ mod apply_tests {
             guard_row(&db, CLONE),
             Some(Guard {
                 since_ms: UP,
-                load: 29_770,
+                load: 29_412,
                 load_at_ms: met_at,
                 open_until_ms: 0,
                 down_ms: 0,
@@ -23754,8 +23754,8 @@ mod apply_tests {
                 Some(clash::GuardHit {
                     push_mm: 0,
                     open_ms: 0,
-                    // stage 3D-2: the light's 29 770 at the roll, whole units
-                    taken: 29_770 * i64::from(roll) / 1000 / 1000
+                    // stage 3D-2: the light's 29 412 at the roll, whole units
+                    taken: 29_412 * i64::from(roll) / 1000 / 1000
                 }),
                 "roll {roll}"
             );
@@ -23986,9 +23986,9 @@ mod apply_tests {
                 open_ms: 0,
                 // what the heavy brings there (stage 3D-2: its weight
                 // behind the point times that point's speed in this slow
-                // 400 ms path, 169), less than the sword brings: the
+                // 400 ms path, 167), less than the sword brings: the
                 // parrier spends wind on it (stage 3C)
-                taken: 169
+                taken: 167
             })
         );
         assert_eq!(
@@ -26501,8 +26501,8 @@ mod apply_tests {
                 // the owner's table row 1: both stop on the weak and middle
                 // rolls, through keeping 31-32% on the strong one
                 let want = match (charge, roll) {
-                    ("0", 1150) => clash::Outcome::Through { left_pm: 312 },
-                    ("510", 1150) => clash::Outcome::Through { left_pm: 317 },
+                    ("0", 1150) => clash::Outcome::Through { left_pm: 318 },
+                    ("510", 1150) => clash::Outcome::Through { left_pm: 322 },
                     _ => clash::Outcome::Both,
                 };
                 assert_eq!(c.outcome, want, "{key} {roll}: {c:?}");
@@ -27706,12 +27706,12 @@ mod apply_tests {
     /// a run at the seeded knobs (rolls 850, 1000, 1150: the sword light's,
     /// then the sword heavy's, in ms). (Written as example F, "an edge
     /// sticks in wood" for at least 100 ms; on the round shield it is held
-    /// 10 to 71 ms, so F is shown on the buckler since stage 3D-3b, and
+    /// 10 to 70 ms, so F is shown on the buckler since stage 3D-3b, and
     /// this pins what the round shield does. Restated in the marked
     /// commit, pending the owner's table.)
     #[test]
     fn shield_example_the_round_shield_holds_an_edge_for_a_moment() {
-        const BITES: [(i32, i32, i32); 3] = [(850, 10, 52), (1000, 12, 62), (1150, 14, 71)];
+        const BITES: [(i32, i32, i32); 3] = [(850, 10, 52), (1000, 12, 61), (1150, 14, 70)];
         for (roll, light, heavy) in BITES {
             for (blow, bite) in [("sword-light", light), ("sword-heavy", heavy)] {
                 let c = shield_reply(&format!("{blow}-on-round"), roll)
@@ -27838,9 +27838,9 @@ mod apply_tests {
     #[test]
     fn shield_example_two_shields_share_one_load() {
         const LOADS: [(i32, i64, i64, i64); 3] = [
-            (850, 232_019, 253_709, 285_728),
-            (1000, 272_964, 298_482, 371_446),
-            (1150, 313_908, 343_254, 457_162),
+            (850, 228_840, 250_835, 279_675),
+            (1000, 269_224, 295_100, 364_324),
+            (1150, 309_607, 339_365, 448_972),
         ];
         let (round, kite) = (
             "sword-heavy-on-the-pair-round",
@@ -27940,7 +27940,7 @@ mod apply_tests {
     /// floor fails here.
     #[test]
     fn buckler_example_an_edge_sticks_in_the_bucklers_wood() {
-        const LIGHT_BITES: [(i32, i32); 3] = [(850, 119), (1000, 141), (1150, 162)];
+        const LIGHT_BITES: [(i32, i32); 3] = [(850, 118), (1000, 139), (1150, 160)];
         for roll in ROLLS {
             let mut stopped = 0;
             for blow in ["sword-light", "sword-heavy"] {
@@ -28733,9 +28733,9 @@ mod apply_tests {
         assert_eq!(tired, fresh * 600 / 1000, "{fresh} {tired}");
         let (fresh_n, tired_n) = (lights_to_open(1000), lights_to_open(0));
         println!("lights to open the guard: fresh {fresh_n}, out of wind {tired_n}");
-        // stage 3D-2: 1169 g × 930 × 1.2 = 1 304 604 over 29 770 a light
-        // (the 44th passes it); 782 762 out of wind (the 27th)
-        assert_eq!((fresh_n, tired_n), (44, 27));
+        // stage 3D-2: 1169 g × 930 × 1.2 = 1 304 604 over 29 412 a light
+        // (the 45th passes it); 782 762 out of wind (the 27th)
+        assert_eq!((fresh_n, tired_n), (45, 27));
     }
 
     /// A guard out of wind rises over `guard.raise_ms` × 1.4: met 100 ms
@@ -29441,7 +29441,8 @@ mod apply_tests {
     /// Items as matter, slice 2a (owner's word, 2026-11-24, "let's just
     /// move forward"): the three "mace's own line" ones re-recorded, its
     /// heavy snapping the player's carried spear shaft (through, the head
-    /// end debris).
+    /// end debris). The weapon lab, slice 5 (owner's word, 2026-12-07):
+    /// six clash-line ones re-recorded, the weapons read from their files.
     #[test]
     fn a_strike_with_no_hand_is_resolved_as_before() {
         for key in player_keys() {
@@ -29496,12 +29497,12 @@ mod apply_tests {
             ("dagger-into-mace-heavy 850", 0x07ee266129d8732a),
             ("dagger-into-mace-heavy 1000", 0x76df339616212ca4),
             ("dagger-into-mace-heavy 1150", 0x364355c46143de73),
-            ("sword-light-into-carried-sword 850", 0xd199d388406488f6),
-            ("sword-light-into-carried-sword 1000", 0x482e9c1c684cffc0),
-            ("sword-light-into-carried-sword 1150", 0xd197ed323a6fbc00),
-            ("sword-light-into-sword-light 850", 0x1f060784644bbcb8),
-            ("sword-light-into-sword-light 1000", 0x883fec3c4fe3b658),
-            ("sword-light-into-sword-light 1150", 0x514108668b70ed8d),
+            ("sword-light-into-carried-sword 850", 0x52127fdc3e981ae2),
+            ("sword-light-into-carried-sword 1000", 0x70f15c68287c21a0),
+            ("sword-light-into-carried-sword 1150", 0x0fed2c05a0d51f94),
+            ("sword-light-into-sword-light 850", 0xba045aacf0dc43dc),
+            ("sword-light-into-sword-light 1000", 0xdffc67bd895ace70),
+            ("sword-light-into-sword-light 1150", 0xfa048c804c46d6a4),
             ("the mace's own line 850", 0xb3356459bd1a5fed),
             ("the mace's own line 1000", 0x3d4d3454e41358a1),
             ("the mace's own line 1150", 0xfa0916bfbd803661),
@@ -29915,8 +29916,8 @@ mod apply_tests {
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
         let want: &[(&str, usize, u64)] = &[
-            ("clash", 15, 0xee66ca1936f257b2),
-            ("guard", 438, 0x677aa6e569797450),
+            ("clash", 15, 0xbca04a6d11bdcd57),
+            ("guard", 438, 0x6fbfeb2625c92369),
             ("parry", 576, 0xb9da59025cb1eb8d),
             ("wind", 63, 0x2818d2f10c07d266),
         ];
@@ -31142,6 +31143,10 @@ mod apply_tests {
     /// Items as matter, slice 2a (owner's word, 2026-11-24): 43 entries
     /// re-recorded by the printer, every one a spear meeting a mace heavy,
     /// whose blow snaps the spear's wooden shaft; no other entry moved.
+    /// The weapon lab, slice 5 (owner's word, 2026-12-07: "just get these
+    /// new models used in the game"): 39 entries re-recorded, the weapons
+    /// read from their weapon files weighing and balancing a little
+    /// otherwise.
     #[test]
     fn every_recorded_case_replies_as_before_shields() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

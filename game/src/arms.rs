@@ -850,6 +850,40 @@ pub(crate) fn weapon_ids() -> Vec<&'static str> {
     weapons().iter().map(|(w, _)| *w).collect()
 }
 
+/// (the weapon lab, slice 5) The rows read from weapon files, as the
+/// browser's tools copy them (`game/client/tools/ported-rows.json`): each
+/// row's `grip_mm`, `length_mm`, `hands`, `speed_pm`, `zones` and `parts`.
+#[cfg(test)]
+pub(crate) fn ported_rows_json() -> String {
+    let rows = weapon_ids()
+        .into_iter()
+        .filter(|id| crate::lab::ported(id.strip_suffix("-1h").unwrap_or(id)).is_some())
+        .map(|id| {
+            let w = seed_row(id).unwrap();
+            let part = |p: &Part| {
+                obj(vec![
+                    ("name", Json::Str(p.name.clone())),
+                    ("from_mm", Json::Int(p.from_mm.into())),
+                    ("to_mm", Json::Int(p.to_mm.into())),
+                    ("width_mm", Json::Int(p.width_mm.into())),
+                    ("thickness_mm", Json::Int(p.thickness_mm.into())),
+                    ("material", Json::Str(p.material.clone())),
+                ])
+            };
+            let row = obj(vec![
+                ("grip_mm", Json::Int(w.grip_mm.into())),
+                ("length_mm", Json::Int(w.length_mm.into())),
+                ("hands", Json::Int(w.hands.into())),
+                ("speed_pm", Json::Int(w.speed_pm.into())),
+                ("zones", Json::Arr(w.zones.iter().map(zone_json).collect())),
+                ("parts", Json::Arr(w.parts.iter().map(part).collect())),
+            ]);
+            format!("  {}: {}", Json::Str(id.into()).to_string(), row.to_string())
+        })
+        .collect::<Vec<_>>();
+    format!("{{\n{}\n}}\n", rows.join(",\n"))
+}
+
 /// A seed weapon row by its id, as [`seed`] writes it (for tests).
 #[cfg(test)]
 pub(crate) fn seed_weapon(id: &str) -> Option<Weapon> {
@@ -1417,11 +1451,11 @@ mod tests {
                 ("scimitar", 1, 854),
                 ("falchion", 1, 895),
                 ("machete", 1, 547),
-                ("katana", 1, 908),
+                ("katana", 1, 866),
                 ("rapier", 1, 946),
-                ("zweihander", 2, 2864),
-                ("executioners-sword", 2, 2061),
-                ("sledgehammer", 2, 3573),
+                ("zweihander", 2, 2328),
+                ("executioners-sword", 2, 1813),
+                ("sledgehammer", 2, 3529),
                 ("axe", 1, 901),
             ] {
                 let w = get(id);
@@ -1490,7 +1524,7 @@ mod tests {
                     spikes: 0,
                     pierce_pm: 1000,
                 }],
-                parts: seeded_parts(SEEDED[0].1),
+                parts: expected_parts("broadsword", &[]),
                 plate: None,
                 parry_ms: 0,
             }
@@ -1593,58 +1627,38 @@ mod tests {
     type SeededPart = (&'static str, i32, i32, i32, i32, &'static str, i64);
 
     /// The plan's call 2, as literals: every row's parts with each part's
-    /// grams, and the row's weight.
+    /// grams, and the row's weight. (The weapon lab, slice 5: a ported
+    /// row's parts are its weapon file's, so its list here is empty and
+    /// `expected_parts` reads the file.)
     const SEEDED: [(&str, &[SeededPart], i64); 8] = [
         (
             "broadsword",
-            &[
-                ("pommel", -150, -120, 28, 28, "steel", 184),
-                ("grip", -120, -10, 30, 24, "wood", 55),
-                ("guard", -10, 0, 160, 10, "steel", 125),
-                ("blade", 0, 900, 38, 3, "steel", 805),
-            ],
+            &[],
             1169,
         ),
         (
             "dagger",
-            &[
-                ("pommel", -118, -100, 22, 22, "steel", 68),
-                ("grip", -100, -8, 26, 20, "wood", 33),
-                ("guard", -8, 0, 70, 8, "steel", 35),
-                ("blade", 0, 280, 26, 3, "steel", 171),
-            ],
+            &[],
             307,
         ),
         (
             "spear",
-            &[
-                ("shaft", -800, 1300, 28, 28, "wood", 1152),
-                ("head", 1300, 1600, 32, 5, "steel", 376),
-            ],
+            &[],
             1528,
         ),
         (
             "spear-1h",
-            &[
-                ("shaft", -1200, 900, 28, 28, "wood", 1152),
-                ("head", 900, 1200, 32, 5, "steel", 376),
-            ],
+            &[],
             1528,
         ),
         (
             "mace",
-            &[
-                ("haft", -160, 520, 26, 26, "wood", 321),
-                ("head", 520, 700, 29, 29, "iron", 1165),
-            ],
+            &[],
             1486,
         ),
         (
             "morning-star",
-            &[
-                ("haft", -160, 660, 26, 26, "wood", 388),
-                ("head", 660, 850, 29, 29, "iron", 1230),
-            ],
+            &[],
             1618,
         ),
         (
@@ -1658,6 +1672,24 @@ mod tests {
         ("fist", &[], 0),
     ];
 
+    /// A row's parts: a ported row's are its weapon file's (the one-handed
+    /// spear's are the spear's, 400 mm further on), the rest are `list`.
+    fn expected_parts(id: &str, list: &[SeededPart]) -> Vec<Part> {
+        let file = |f: &str| crate::lab::ported(f).map(|b| b.row.parts.clone());
+        match id {
+            "spear-1h" => file("spear")
+                .unwrap()
+                .into_iter()
+                .map(|p| Part {
+                    from_mm: p.from_mm - 400,
+                    to_mm: p.to_mm - 400,
+                    ..p
+                })
+                .collect(),
+            _ => file(id).unwrap_or_else(|| seeded_parts(list)),
+        }
+    }
+
     fn seeded_parts(list: &[SeededPart]) -> Vec<Part> {
         list.iter()
             .map(|&(name, from, to, w, t, mat, _)| super::part(name, from, to, w, t, mat))
@@ -1668,6 +1700,18 @@ mod tests {
         db.read(|r| r.weapons.get(&id.to_string()))
             .unwrap()
             .unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    /// The browser's tools copy the ported rows from a file the server
+    /// writes (`CLASH_WRITE_PORTED=1 cargo test -p duel ported_rows`).
+    #[test]
+    fn the_browsers_copy_of_the_ported_rows_is_the_servers() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/client/tools/ported-rows.json");
+        let want = super::ported_rows_json();
+        if std::env::var("CLASH_WRITE_PORTED").is_ok() {
+            std::fs::write(path, &want).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), want);
     }
 
     #[test]
@@ -1686,7 +1730,9 @@ mod tests {
             };
             for (id, list, total) in SEEDED {
                 let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
-                assert_eq!(w.parts, seeded_parts(list), "{id}");
+                assert_eq!(w.parts, expected_parts(id, list), "{id}");
+                let grams: i64 = w.parts.iter().map(|p| part_g(p, density(&p.material))).sum();
+                assert_eq!(grams, total, "{id}");
                 for (p, &(name, .., g)) in w.parts.iter().zip(list) {
                     assert_eq!(part_g(p, density(&p.material)), g, "{id}/{name}");
                 }
@@ -1708,18 +1754,23 @@ mod tests {
         db.write(|tx| {
             tx.weapons
                 .update(&"broadsword".to_string(), |w| {
-                    let blade = w.parts.iter_mut().find(|p| p.name == "blade").unwrap();
+                    let blade = w.parts.iter_mut().max_by_key(|p| part_g(p, 7850)).unwrap();
                     blade.width_mm *= 2;
                 })
                 .map(|_| ())
         })
         .unwrap();
         let sword = seeded_row(&db, "broadsword");
+        // (the weapon lab, slice 5: the sword's parts are its file's rods;
+        // the heaviest is doubled)
+        let file = expected_parts("broadsword", &[]);
+        let was = file.iter().max_by_key(|p| part_g(p, 7850)).unwrap();
         db.read(|r| {
-            let blade = sword.parts.iter().find(|p| p.name == "blade").unwrap();
-            assert_eq!(blade.width_mm, 76);
-            assert_eq!(part_g(blade, 7850), 2 * 805);
-            assert_eq!(weight_in(r, &sword).unwrap(), 1169 + 805);
+            let blade = sword.parts.iter().find(|p| p.name == was.name).unwrap();
+            assert_eq!(blade.width_mm, 2 * was.width_mm);
+            let (old, new) = (part_g(was, 7850), part_g(blade, 7850));
+            assert!((new - 2 * old).abs() <= 1, "{new} vs 2 x {old}");
+            assert_eq!(weight_in(r, &sword).unwrap(), 1169 - old + new);
         });
         let Weapon {
             grip_mm: _,
@@ -1779,6 +1830,15 @@ mod tests {
                 }
                 assert!(!w.parts.is_empty(), "{id}");
                 assert!(w.parts.iter().all(|p| p.from_mm < p.to_mm), "{id}");
+                // (the weapon lab, slice 5) a ported row's parts are its
+                // file's rods, side by side: they reach from behind the
+                // base to the end
+                let file = id.strip_suffix("-1h").unwrap_or(id.as_str());
+                if crate::lab::ported(file).is_some() {
+                    assert!(w.parts.iter().any(|p| p.from_mm < 0), "{id}");
+                    assert_eq!(w.parts.iter().map(|p| p.to_mm).max(), Some(w.length_mm), "{id}");
+                    continue;
+                }
                 // from behind the base: the grip, a pommel or a butt
                 assert!(w.parts[0].from_mm < 0, "{id}");
                 for pair in w.parts.windows(2) {
@@ -1799,14 +1859,10 @@ mod tests {
         db.read(|r| {
             for id in ["mace", "morning-star"] {
                 let w = r.weapons.get(&id.to_string()).unwrap().unwrap();
-                let head = w.parts.iter().find(|p| p.name == "head").unwrap();
-                let density = r
-                    .item_materials
-                    .get(&head.material)
-                    .unwrap()
-                    .unwrap()
-                    .density;
-                let (head, all) = (part_g(head, density), weight_in(r, &w).unwrap());
+                // (the weapon lab, slice 5: the head is the file's iron)
+                let density = r.item_materials.get(&"iron".to_string()).unwrap().unwrap().density;
+                let head: i64 = w.parts.iter().filter(|p| p.material == "iron").map(|p| part_g(p, density)).sum();
+                let all = weight_in(r, &w).unwrap();
                 assert!(head * 4 > all * 3, "{id}: {head} of {all}");
             }
         });
@@ -1860,8 +1916,16 @@ mod tests {
             let Json::Arr(parts) = member(w, "parts") else {
                 panic!()
             };
-            assert_eq!(parts.len(), list.len(), "{id}");
-            for (p, &(name, from, to, width, thick, mat, g)) in parts.iter().zip(list) {
+            let want = expected_parts(id, list);
+            assert_eq!(parts.len(), want.len(), "{id}");
+            let mut grams = 0;
+            for (i, (p, part)) in parts.iter().zip(&want).enumerate() {
+                let Part { name, from_mm: from, to_mm: to, width_mm: width, thickness_mm: thick, material: mat } = part.clone();
+                let Json::Int(g) = member(p, "weight_g") else { panic!() };
+                grams += g;
+                // a listed part's grams are pinned; a file's add up
+                let g = list.get(i).map_or(*g, |l| l.6);
+                let (name, mat) = (name.as_str(), mat.as_str());
                 let Json::Obj(f) = p else { panic!() };
                 assert_eq!(
                     f.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
@@ -1887,12 +1951,15 @@ mod tests {
                     assert_eq!(member(p, key), &want, "{id}/{name}/{key}");
                 }
             }
+            assert_eq!(grams, total, "{id}");
         }
         let text = json.to_string();
-        assert!(
-            text.contains(r#""weight_g":307,"parts":[{"name":"pommel","from_mm":-118,"to_mm":-100,"width_mm":22,"thickness_mm":22,"material":"steel","weight_g":68},"#),
-            "{text}"
+        let first = &expected_parts("dagger", &[])[0];
+        let head = format!(
+            r#""weight_g":307,"parts":[{{"name":"{}","from_mm":{},"to_mm":{},"width_mm":{},"thickness_mm":{},"material":"{}","weight_g":"#,
+            first.name, first.from_mm, first.to_mm, first.width_mm, first.thickness_mm, first.material
         );
+        assert!(text.contains(&head), "{text}");
     }
 
     /// Format 40: the weapon row gained `parts`, the `item_materials`
@@ -2007,7 +2074,7 @@ mod tests {
                             ..zone(900, 1200, Contact::Piercing, 6, 1900)
                         },
                     ],
-                    parts: seeded_parts(SEEDED[3].1),
+                    parts: expected_parts("spear-1h", &[]),
                     plate: None,
                     parry_ms: 0,
                 }
@@ -2118,14 +2185,14 @@ mod tests {
                     "morning-star",
                     w(
                         120,
-                        850,
+                        840,
                         1,
                         250,
                         vec![
                             plain(0, 660, Blunt, 12, 1900),
                             Zone {
                                 spikes: 3,
-                                ..plain(660, 850, Blunt, 50, 1850)
+                                ..plain(660, 840, Blunt, 50, 1850)
                             },
                         ],
                     ),
@@ -2220,9 +2287,9 @@ mod tests {
         let json = db.read(arms_json).unwrap();
         let weapons = member(&json, "weapons");
         let zw = member(member(weapons, "zweihander"), "one_hand");
-        assert_eq!(member(zw, "push_pm"), &Json::Int(5780));
-        assert_eq!(member(member(zw, "heavy-1h"), "windup_ms"), &Json::Int(1010));
-        assert_eq!(member(member(member(weapons, "executioners-sword"), "one_hand"), "push_pm"), &Json::Int(2291));
+        assert_eq!(member(zw, "push_pm"), &Json::Int(5223));
+        assert_eq!(member(member(zw, "heavy-1h"), "windup_ms"), &Json::Int(960));
+        assert_eq!(member(member(member(weapons, "executioners-sword"), "one_hand"), "push_pm"), &Json::Int(2370));
         let Json::Obj(all) = weapons else { panic!() };
         for (id, w) in all {
             let Json::Obj(fields) = w else { panic!() };
