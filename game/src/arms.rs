@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 76] = [
+const ATTACKS: [(&str, &str, Attack); 80] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -249,6 +249,12 @@ const ATTACKS: [(&str, &str, Attack); 76] = [
     // (slice 5b) the crossbow swung: a heavy wooden club
     (crate::shot::CROSSBOW, "light", attack(160, 300, 190, 520)),
     (crate::shot::CROSSBOW, "heavy", attack(420, 560, 230, 900)),
+    // (slice 6) a throwing knife in the hand: a light dagger; the javelin a
+    // light spear in one hand
+    (crate::hurl::KNIFE, "light", attack(50, 110, 100, 160)),
+    (crate::hurl::KNIFE, "heavy", attack(140, 240, 130, 280)),
+    (crate::hurl::JAVELIN, "light", attack(60, 200, 170, 280)),
+    (crate::hurl::JAVELIN, "heavy", attack(80, 400, 210, 460)),
     // (firearms, slice 1) the pistol swung: a small steel club
     (crate::gun::PISTOL, "light", attack(70, 160, 140, 240)),
     (crate::gun::PISTOL, "heavy", attack(200, 360, 170, 400)),
@@ -303,7 +309,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 31] = {
+pub const THROWS: [(&str, u8); 33] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -327,6 +333,8 @@ pub const THROWS: [(&str, u8); 31] = {
         (crate::shot::BOW, TUMBLE),
         (crate::shot::LONGBOW, TUMBLE),
         (crate::shot::CROSSBOW, TUMBLE),
+        (crate::hurl::KNIFE, POINT),
+        (crate::hurl::JAVELIN, POINT),
         // (weapons, batch 2) the ice pick point first, as the dagger; the
         // rest end over end
         ("epee", TUMBLE),
@@ -467,7 +475,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 38] {
+fn weapons() -> [(&'static str, Weapon); 40] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -791,6 +799,38 @@ fn weapons() -> [(&'static str, Weapon); 38] {
                     part("handle", -60, 0, 32, 24, "wood"),
                     part("upper limb", 0, 750, 30, 18, "wood"),
                 ],
+            ),
+        ),
+        (
+            // (ranged part 3, slice 6) a throwing knife: a flat steel blade
+            // 150 mm, edged with a keen point, its handle wrapped steel;
+            // balanced to fly point first. About 100 g
+            crate::hurl::KNIFE,
+            parts(
+                weapon(
+                    70,
+                    150,
+                    1,
+                    1000,
+                    vec![Zone { pointed: true, pierce_pm: 590, ..zone(0, 150, Edged, 2, 25) }],
+                ),
+                vec![part("handle", -70, 0, 20, 10, "steel"), part("blade", 0, 150, 22, 3, "steel")],
+            ),
+        ),
+        (
+            // (slice 6) a javelin: a light ash shaft 1.9 m held a little
+            // behind its middle, a slim steel head; thrown point first, a
+            // poor spear in the hand. About 850 g
+            crate::hurl::JAVELIN,
+            parts(
+                weapon(
+                    800,
+                    1200,
+                    1,
+                    300,
+                    vec![zone(0, 1120, Blunt, 8, 2000), Zone { pointed: true, ..zone(1120, 1200, Piercing, 4, 1900) }],
+                ),
+                vec![part("shaft", -800, 1120, 24, 24, "wood"), part("head", 1120, 1200, 20, 6, "steel")],
             ),
         ),
         (
@@ -1478,6 +1518,7 @@ mod tests {
                     "gloves",
                     "heavy-round",
                     "ice-pick",
+                    "javelin",
                     "katana",
                     "kite-shield",
                     "longbow",
@@ -1498,6 +1539,7 @@ mod tests {
                     "sledgehammer",
                     "spear",
                     "spear-1h",
+                    "throwing-knife",
                     "torch",
                     "zweihander"
                 ]
@@ -2158,7 +2200,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 84); // (80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67)
+        assert_eq!(FORMAT_VERSION, 85); // (80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2473,7 +2515,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 76);
+        assert_eq!(a.len(), 80);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2773,7 +2815,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 38);
+            assert_eq!(rows.len(), 40);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2876,7 +2918,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 76);
+            assert_eq!(r.attacks.len().unwrap(), 80);
         });
     }
 }

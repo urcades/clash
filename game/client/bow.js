@@ -507,7 +507,13 @@ window.Bow = (() => {
   // misses `T` by (m).
   const ALONG_W = 0.05, ELBOW_W = 0.15, STEPS = 12, DIFF = 0.5;
   const START = { left: [80, 10, 0, 5, 0, 0], right: [80, 60, 0, 120, 0, 0] };
-  function armOnto(rig, A, side, angles, Rp, S, T, along) {
+  // (Ranged grips: `opts` { alongW, point, pointW } holds a held thing's
+  // way across the palm harder (alongW for ALONG_W), and with `point`
+  // (unit, the same frame) the hand's length, wrist to knuckles (its −y),
+  // laid along it by pointW: a gun's grip wrapped, its support hand under.)
+  const DOWN_HAND = [0, -1, 0];
+  function armOnto(rig, A, side, angles, Rp, S, T, along, opts = null) {
+    const alongW = opts && opts.alongW > 0 ? opts.alongW : ALONG_W, point = opts && opts.point, pointW = point ? opts.pointW || 0.3 : 0, steps = (opts && opts.steps) || STEPS;
     const Ik = window.Ik, L = A[side], ids = ARMS[side];
     const J = ids.slice(0, 3).map((id) => rig.joints[id]);
     const dofs = [...J[0].dofs, ...J[1].dofs, ...J[2].dofs];
@@ -516,13 +522,14 @@ window.Bow = (() => {
       const R1 = Ik.mul(Rp, Ik.rotation(J[0], q.slice(0, 3))), e = add(S, Ik.apply(R1, L.c1));
       const Rf = Ik.mul(R1, Ik.rotation(J[1], [q[3]])), wr = add(e, Ik.apply(Rf, L.c2));
       const Rh = Ik.mul(Rf, Ik.rotation(J[2], [q[4], q[5]]));
-      return { e, p: add(wr, Ik.apply(Rh, palm)), y: Ik.apply(Rh, GRIP) };
+      return { e, p: add(wr, Ik.apply(Rh, palm)), y: Ik.apply(Rh, GRIP), f: point ? Ik.apply(Rh, DOWN_HAND) : null };
     };
     const want = add(S, Ik.apply(Rp, pole), l1);
     const res = (q) => {
       const f = fk(q), r = [];
       for (let k = 0; k < 3; k++) r.push(f.p[k] - T[k]);
-      for (let k = 0; k < 3; k++) r.push(ALONG_W * (f.y[k] - along[k]));
+      for (let k = 0; k < 3; k++) r.push(alongW * (f.y[k] - along[k]));
+      if (point) for (let k = 0; k < 3; k++) r.push(pointW * (f.f[k] - point[k]));
       for (let k = 0; k < 3; k++) r.push(ELBOW_W * (f.e[k] - want[k]));
       return r;
     };
@@ -530,7 +537,7 @@ window.Bow = (() => {
     const cost = (r) => r.reduce((a, v) => a + v * v, 0);
     const solve = (q0) => {
       let q = hold(q0), r = res(q);
-      for (let it = 0; it < STEPS; it++) {
+      for (let it = 0; it < steps; it++) {
         const Jc = [];
         for (let j = 0; j < 6; j++) { const x = q.slice(); x[j] += DIFF; const rj = res(x); Jc.push(rj.map((v, k) => (v - r[k]) / DIFF)); }
         const M = new Array(36), b = new Array(6);
@@ -549,7 +556,9 @@ window.Bow = (() => {
       return { q, c: cost(r) };
     };
     const own = [...angles[ids[0]], ...angles[ids[1]], ...angles[ids[2]]];
-    const a = solve(own), b = solve(START[side]), best = a.c <= b.c ? a : b;
+    const a = solve(own), b = solve(START[side]);
+    let best = a.c <= b.c ? a : b;
+    if (opts && opts.starts) for (const q0 of opts.starts) { const c = solve(q0); if (c.c < best.c) best = c; }
     const q = best.q;
     for (let k = 0; k < 3; k++) angles[ids[0]][k] = q[k];
     angles[ids[1]][0] = q[3];

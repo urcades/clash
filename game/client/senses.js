@@ -115,7 +115,8 @@ window.Senses = (() => {
   // `o` moved by (dx, dz) on the floor: what it remembers, carried on
   function moved(o, dx, dz) {
     const sh = (p) => (p ? [p[0] + dx, p[1], p[2] + dz] : null);
-    return { ...o, pos: sh(o.pos), centre: sh(o.centre), head: sh(o.head), swinging: false, swing: null };
+    const joints = o.joints ? Object.fromEntries(Object.entries(o.joints).map(([k, p]) => [k, sh(p)])) : o.joints;
+    return { ...o, pos: sh(o.pos), centre: sh(o.centre), head: sh(o.head), ...(o.joints !== undefined ? { joints } : {}), swinging: false, swing: null };
   }
   // a body it has only heard: standing there, whole as far as it knows
   function ghost(self, p, last) {

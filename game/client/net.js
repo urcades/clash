@@ -224,10 +224,14 @@ window.Net = (() => {
       }
       return { type: "caps", bodies };
     }
-    if (kind === "pieces") {
-      const pieces = new Map();
+    if (kind === "pieces" || kind === "pieces~") {
+      // (persistence: `pieces~` carries only the lines new or changed since
+      // the last, then `-<id>` for each id gone; Net.applyPieces folds it
+      // into the whole)
+      const pieces = new Map(), gone = [];
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
+        if (words.length === 1 && /^-\d+$/.test(words[0])) { gone.push(Number(words[0].slice(1))); continue; }
         if (words.length < 20 || words[0] === "") continue;
         const head = ints([words[0], words[1], words[2], words[3]].join(" "));
         const flags = ints([words[5], ...words.slice(6, 19)].join(" "));
@@ -239,7 +243,7 @@ window.Net = (() => {
           rested: flags[0] !== 0, at: flags.slice(1, 8), vel: flags.slice(8, 14), frozen,
         });
       }
-      return { type: "pieces", pieces };
+      return kind === "pieces" ? { type: "pieces", pieces } : { type: "pieces", delta: true, pieces, gone };
     }
     if (kind === "holds") {
       // one `<body> <hand> <item> <weapon>` line per held item (hand 0

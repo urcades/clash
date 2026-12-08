@@ -75,6 +75,11 @@ window.Blade = (() => {
     "right-foot": [0.05, 0.12], "left-foot": [0.05, -0.12],
     "right-hand": [0.56, 0.28], "left-hand": [0.56, -0.28], "right-fingers": [0.56, 0.28], "left-fingers": [0.56, -0.28],
     "right-arm": [0.7, 0.24], "left-arm": [0.7, -0.24], "right-forearm": [0.62, 0.27], "left-forearm": [0.62, -0.27],
+    // (the clone's armour tactics: plate's gaps, armour.rs's, where no
+    // posed joint is told: the inner elbows, the armpits, the backs of the
+    // knees)
+    "right-elbow": [0.63, 0.25], "left-elbow": [0.63, -0.25], "right-armpit": [0.77, 0.17], "left-armpit": [0.77, -0.17],
+    "right-knee-back": [0.28, 0.1], "left-knee-back": [0.28, -0.1],
   };
   // a raised guard's hand height by level, fractions of the body's height
   // (the carried guard's hand: a high guard before the face, a low one at the hips)
@@ -223,7 +228,12 @@ window.Blade = (() => {
     "left-arm": 4, "right-arm": 5, "left-forearm": 6, "right-forearm": 7,
     "left-hand": 8, "left-fingers": 8, "right-hand": 9, "right-fingers": 9,
     "left-leg": 10, "right-leg": 11, "left-knee": 12, "right-knee": 13, "left-shin": 12, "right-shin": 13, "left-foot": 14, "right-foot": 15,
+    // (the gaps: the plate round them)
+    "left-elbow": 4, "right-elbow": 5, "left-armpit": 2, "right-armpit": 2, "left-knee-back": 10, "right-knee-back": 11,
   };
+  // The parts that are plate's gaps (armour.rs leaves them bare): a thrust
+  // there meets flesh, not plate (a cut meets the plate round it).
+  const GAP_PARTS = new Set(["left-elbow", "right-elbow", "left-armpit", "right-armpit", "left-knee-back", "right-knee-back"]);
   const LIGHT_PLATE = 3, HEAVY_PLATE = 4;
   const armourOn = (knobs) => !!knobs && Number(knobs.armour) > 0;
   function stuffOf(suit, piece) {
@@ -256,24 +266,90 @@ window.Blade = (() => {
     const head = headOf(row), thrust = THRUSTS.test(variant || "");
     if (stuff === "none" || stuff === "cloth") return true;
     if (head === "blunt") return true;
+    if (GAP_PARTS.has(part) && stuff === "plate" && thrust) return true; // (a gap)
     if (stuff === "mail") return thrust || head === "piercing";
     if (head === "piercing" && thrust && muscle >= (LANCE_MUSCLE[on] ?? Infinity)) return true; // (a lance)
     if (part === "head" && on === LIGHT_PLATE) return true; // (the open face)
     return part === "neck" && thrust; // (the seam at the gorget)
   }
-  // The gaps it aims at first against plate on the chest, with a weapon
-  // whose head is not blunt (6c: "the face and neck first"): light plate's
-  // open face, then the neck; heavy plate's neck only. Thrusts only.
-  // (the owner's spear through plate: none for a lance that gets through
-  // the chest's plate; `muscle` the clone's, per mille)
+  // The gaps it aims at first against plate, with a weapon whose head is
+  // not blunt, thrusts only (6c: "the face and neck first"; the clone's
+  // armour tactics, 2026-12-08: and the gaps armour.rs leaves in plate,
+  // each only where it can be reached as the player stands now):
+  //   - an armpit, under an arm raised (its elbow up near its shoulder),
+  //     from that side (ARMPIT_SIDE);
+  //   - light plate's open face;
+  //   - the back of a knee, from behind (turned away: TURNED);
+  //   - the neck (heavy plate's: the seam at the gorget);
+  //   - an inner elbow, under an arm hanging, from the front (FRONT).
+  // Where its shoulders, elbows and knees are posed (`s.joints`) when
+  // told, else a standing body's (PARTS). (the owner's spear through
+  // plate: none for a lance that gets through the chest's plate; `muscle`
+  // the clone's, per mille)
   function gaps(s, row, muscle = 1000) {
-    if (!worn(s.suit) || stuffOf(s.suit[2] | 0, 2) !== "plate" || headOf(row) === "blunt") return [];
-    if (through(row, "thrust", s.suit, "chest", muscle)) return [];
-    const out = [];
-    if ((s.suit[0] | 0) === LIGHT_PLATE || stuffOf(s.suit[0] | 0, 0) === "none") out.push(part(s, "head", { say: "your face" }));
-    out.push(part(s, "neck", { say: stuffOf(s.suit[1] | 0, 1) === "plate" ? "the seam at your neck" : "your neck" }));
-    return out.map((p) => ({ ...p, id: "gap", rank: 0, guarded: guarded(s, p.f, p.side, "thrust") }));
+    if (!worn(s.suit) || headOf(row) === "blunt") return [];
+    const plate = (piece) => stuffOf(s.suit[piece] | 0, piece) === "plate";
+    const chest = plate(2);
+    if (chest && through(row, "thrust", s.suit, "chest", muscle)) return [];
+    const out = [], from = s.from || { fwd: 1, right: 0 };
+    const J = (id) => (s.joints && s.joints[id]) || null;
+    for (const side of ["right", "left"]) {
+      const sh = J(`${side}-shoulder`), el = J(`${side}-elbow`), sg = side === "right" ? 1 : -1;
+      // (an arm raised: the armpit open from that side)
+      if (chest && sh && el && el.h >= sh.h - ARM_UP && sg * from.right >= ARMPIT_SIDE)
+        out.push({ part: `${side}-armpit`, h: sh.h - ARMPIT_DROP, f: (sh.h - ARMPIT_DROP) / s.tall, side: sh.side - sg * ARMPIT_IN, say: `your ${side} armpit`, order: 0 });
+      // (an arm hanging: the inner elbow open from the front)
+      const hangs = sh && el ? sh.h - el.h >= ARM_DOWN : !s.guard;
+      if (plate(side === "right" ? 5 : 4) && hangs && from.fwd >= FRONT) {
+        const at = el || { h: PARTS[`${side}-elbow`][0] * s.tall, side: PARTS[`${side}-elbow`][1] };
+        out.push({ part: `${side}-elbow`, h: at.h, f: at.h / s.tall, side: at.side, say: `the inside of your ${side} elbow`, order: 4 });
+      }
+      // (from behind: the back of the knee)
+      if (plate(side === "right" ? 11 : 10) && s.turned) {
+        const kn = J(`${side}-knee`), at = kn || { h: PARTS[`${side}-knee-back`][0] * s.tall, side: PARTS[`${side}-knee-back`][1] };
+        out.push({ part: `${side}-knee-back`, h: at.h, f: at.h / s.tall, side: at.side, say: `the back of your ${side} knee`, order: 2 });
+      }
+    }
+    if (chest) {
+      if ((s.suit[0] | 0) === LIGHT_PLATE || stuffOf(s.suit[0] | 0, 0) === "none") out.push({ ...part(s, "head", { say: "your face" }), order: 1 });
+      out.push({ ...part(s, "neck", { say: stuffOf(s.suit[1] | 0, 1) === "plate" ? "the seam at your neck" : "your neck" }), order: 3 });
+    }
+    out.sort((a, b) => a.order - b.order);
+    return out.map(({ order: _, ...p }) => ({ ...p, id: "gap", rank: 0, guarded: !s.turned && !/armpit|knee-back/.test(p.part) && guarded(s, p.f, p.side, "thrust") }));
   }
+  // (The clone's armour tactics, 2026-12-08) The pieces it sees battered,
+  // mail or plate: their damage (`s.wear`, by piece: 3 a voxel gone, 2 one
+  // dented, 1 one scored, as main.js counts what it draws) WORN or more,
+  // the worst first; each aimed where its part is (an arm's at its posed
+  // joints when told), with any blow: struck again there it gives way.
+  const WORN = 8;
+  const PIECE_PART = ["head", "neck", "chest", "hips", "left-arm", "right-arm", "left-forearm", "right-forearm", "left-hand", "right-hand", "left-leg", "right-leg", "left-shin", "right-shin", "left-foot", "right-foot"];
+  const PIECE_SAY = ["helmet", "gorget", "breastplate", "fauld", "left upper arm", "right upper arm", "left vambrace", "right vambrace", "left gauntlet", "right gauntlet", "left thigh", "right thigh", "left greave", "right greave", "left boot", "right boot"];
+  function weakened(s) {
+    if (!worn(s.suit) || !Array.isArray(s.wear)) return [];
+    const out = [], J = (id) => (s.joints && s.joints[id]) || null;
+    for (let p = 0; p < 16; p++) {
+      const stuff = stuffOf(s.suit[p] | 0, p), w = Number(s.wear[p]) || 0;
+      if ((stuff !== "plate" && stuff !== "mail") || w < WORN) continue;
+      let t = part(s, PIECE_PART[p]);
+      const side = p % 2 === 0 ? "left" : "right", sh = J(`${side}-shoulder`), el = J(`${side}-elbow`);
+      if ((p === 4 || p === 5) && sh && el) t = { ...t, h: (sh.h + el.h) / 2, f: (sh.h + el.h) / 2 / s.tall, side: (sh.side + el.side) / 2 };
+      if ((p === 6 || p === 7) && el) t = { ...t, h: el.h - 0.1, f: (el.h - 0.1) / s.tall, side: el.side };
+      out.push({ ...t, wear: w, say: `your battered ${PIECE_SAY[p]}` });
+    }
+    out.sort((a, b) => b.wear - a.wear);
+    return out.map(({ wear: _, ...t }) => ({ ...t, id: "worn", rank: 0, guarded: guarded(s, t.f, t.side) }));
+  }
+  // m: an elbow within this of its shoulder's height (or above) is an arm
+  // raised; this far below it, one hanging
+  const ARM_UP = 0.12, ARM_DOWN = 0.18;
+  // m: the armpit's gap below the shoulder's joint and inside it (armour.rs:
+  // 2 to 5 rows of 20 mm under the shoulder, up to 2 inside)
+  const ARMPIT_DROP = 0.07, ARMPIT_IN = 0.02;
+  // of the unit line to the clone: along the player's right toward that
+  // side (an armpit: some 40 degrees off its front or more), along its
+  // front (an inner elbow: within some 60 degrees)
+  const ARMPIT_SIDE = 0.64, FRONT = 0.5;
 
   // hooks for what the game cannot show yet (design 6.5): healing, a hand out at a rack
   const HEALING = false, AT_RACK = false;
@@ -290,10 +366,20 @@ window.Blade = (() => {
     const g = Number.isFinite(look.guard) ? look.guard : null;
     const level = g === null ? null : g < -LEVEL_EDGE ? "low" : g > LEVEL_EDGE ? "high" : "mid";
     // the player's facing against the line to the clone
-    let turned = false;
+    let turned = false, from = null, joints = null;
     if (Number.isFinite(you.yaw)) {
       const to = Math.atan2(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]);
       turned = Math.abs(wrap(you.yaw + Math.PI - to)) > TURNED; // (forward is −(sin, cos) of yaw: Clone.step's)
+      // (the clone's armour tactics: the line to the clone in the player's
+      // frame, unit: along its front and its right; and its joints as
+      // posed, m above its feet and to its right)
+      const dx = me.pos[0] - you.pos[0], dz = me.pos[2] - you.pos[2], d = Math.hypot(dx, dz) || 1;
+      const R = [Math.cos(you.yaw), -Math.sin(you.yaw)], F = [-Math.sin(you.yaw), -Math.cos(you.yaw)];
+      from = { fwd: (dx * F[0] + dz * F[1]) / d, right: (dx * R[0] + dz * R[1]) / d };
+      if (you.joints) {
+        joints = {};
+        for (const [k, p] of Object.entries(you.joints)) if (Array.isArray(p) && p.every(Number.isFinite)) joints[k] = { h: p[1] - feet, side: (p[0] - you.pos[0]) * R[0] + (p[2] - you.pos[2]) * R[1] };
+      }
     }
     const hands = you.hands || { armed: false, hand: null, gloves: false, shield: null };
     return {
@@ -303,6 +389,9 @@ window.Blade = (() => {
       chest: Number.isFinite(you.chest) ? (you.chest - feet) / tall : PARTS.chest[0],
       // (slice 3b: the suit of each of its pieces as seen, when anything is worn)
       ...(worn(look.suit) ? { suit: look.suit.slice() } : {}),
+      // (the clone's armour tactics: the damage seen on each piece, Blade.WORN's measure)
+      ...(worn(look.suit) && Array.isArray(look.wear) ? { wear: look.wear.slice() } : {}),
+      ...(from ? { from } : {}), ...(joints ? { joints } : {}),
     };
   }
 
@@ -498,6 +587,14 @@ window.Blade = (() => {
         const r = pick(t, thrusts);
         if (r) found.push(r);
       }
+      // (the clone's armour tactics: then a piece it sees battered, any
+      // blow the guard does not turn there, then any blow)
+      for (const pass of [false, true]) for (const t of weakened(s)) {
+        if (t.guarded !== pass || found.length >= 2) continue;
+        const from = pass ? list : openTo(t, list);
+        const r = from.length ? pick(t, from) : null;
+        if (r) found.push(r);
+      }
     }
     // targets in order with a blow the guard does not turn there, then the
     // rest with any blow (a lower open one first)
@@ -590,5 +687,5 @@ window.Blade = (() => {
     return { ...order(take, s, knobs, rng, skill), goal: take.goal };
   }
 
-  return { on, seen, targets, plan, downed, weakness, guarded, blowClass, coverOf, COVER, COVER_LEVELS, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, headOf, PART_PIECE, ORDER, PARTS, GUARD_HAND, GUARD_HANDS, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, seen, targets, plan, downed, weakness, guarded, blowClass, coverOf, COVER, COVER_LEVELS, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, weakened, WORN, GAP_PARTS, headOf, PART_PIECE, ORDER, PARTS, GUARD_HAND, GUARD_HANDS, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();
