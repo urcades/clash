@@ -717,7 +717,27 @@ Add to it as work goes; nothing here is scheduled.
   hands weren't well-designed for grasping ranged weapons, so I'd want to
   do a focused visual iteration pass on how hands interact with ranged
   weapons, how they're positioned in two handed holds, etc". Goes with the
-  item above.
+  item above. **First pass built 2026-12-08** (with aiming, below): the
+  trigger hand's fist now closes round a gun's grip (raked, thumb high,
+  not the sword fist turned 90°); a long gun's butt sits in the shoulder
+  pocket with the body bladed 35° and the other hand under the fore-end;
+  a one-handed gun is held a little right of and under the eye. Left:
+  the rifle's support hand still lands near the magazine (the left arm's
+  shoulder limit stops it reaching further across, 5 to 8 cm short);
+  the hand has one finger joint and no thumb joint, so there is no
+  trigger finger or wrapped thumb without a rig change; the bows'
+  hands not touched.
+- Ranged aiming (owner, 2026-12-08: "revisit how the reticle/aiming
+  system is handled so ranged attacking is a little more useful"; owner
+  chose crosshair plus zoomed aim, no hip spread). **Built 2026-12-08:**
+  with a gun or bow in hand a crosshair shows in first and third person;
+  shots go toward what it is on (third person aims true now, the camera
+  over the right shoulder); it reddens over the clone and ticks on a hit;
+  it opens with the kick. `F` held with a gun or bow aims instead of
+  guarding: the view zooms 2x, turning slows to match, you walk, and the
+  gun comes up nearer the eye (`F` no longer lets a draw down). Left:
+  the red test is a capsule round the clone, a little generous at the
+  edges; the clone does not use the aimed pose.
 
 ---
 

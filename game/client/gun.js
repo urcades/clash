@@ -232,58 +232,141 @@ window.Gun = (() => {
   }
 
   // ---- the pose ----
+  // (Ranged grips, 2026-12-08) The hands hold a gun as a gun is held, not
+  // as a sword: the trigger hand's fist closes round the grip, its channel
+  // up the grip (raked RAKE forward at the top, the thumb high along the
+  // frame) and the hand's length running forward and down from the wrist;
+  // a long gun's butt sits in the shoulder's pocket and its other hand
+  // cups the fore-end from below, the fore-end through its channel; a
+  // one-handed gun in both hands has the other hand wrapped under the
+  // trigger hand. The gun is held a little right of and under the eye and
+  // points where the eye does, so it stays out of the middle of the view.
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const unit = (v, or = [0, 1, 0]) => { const l = Math.hypot(v[0], v[1], v[2]); return l > 1e-9 ? v.map((c) => c / l) : or.slice(); };
+  // (degrees) how far a pistol's grip rakes; a long gun's wrist of the stock
+  const RAKE = 18, STOCK_RAKE = 40;
+  // m: where a one-handed gun is held from the eye: to the gun hand's side,
+  // under it (the arm reaching REACH_SHARE of its length)
+  const ONE_OUT = 0.07, PAIR_OUT = 0.05, ONE_BELOW = 0.1;
+  // m: the butt from the shoulder joint (toward the middle, forward, down),
+  // in the torso's way; the support palm this far ahead of the trigger
+  // palm along the bore and under it
+  const POCKET = [0.05, 0.03, 0.07], SUPPORT_M = 0.24, SUPPORT_BELOW = 0.035;
+  // a held gun's anchors in its model's cells (x down the grip, y along
+  // the bore): the grip's middle (in the palm), a long gun's butt (in the
+  // shoulder) and fore-end (in the other palm); by weapon row
+  const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0] };
+  const BUTTS = { rifle: [0.5, -16, 0] };
+  const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
+  // the hands' weights on the way they lie (armOnto's opts)
+  const HOLD = { alongW: 0.12, pointW: 0.08, steps: 24, starts: [[90, -20, 0, 30, 0, 0], [70, 0, 40, 60, 0, 0], [100, -30, -30, 20, 0, 0]] };
+  // How the gun lies for look `d` (unit, the body's frame) from eye `E`
+  // with its trigger hand `side`: one-handed (`kind` "one"), one-handed in
+  // both hands ("pair"), or a long gun ("long", the butt at `butt`, the
+  // pocket): { barrel (unit, where it points), up (the gun's top, square
+  // to it), right (the trigger side), palm (where the trigger palm goes,
+  // before the kick) }.
+  function lay(d, E, side, kind, reach, S, butt, buttCells, m, aim = 0) {
+    const up = unit([-d[0] * d[1], 1 - d[1] * d[1], -d[2] * d[1]], [0, 0, 1]);
+    const r0 = unit(cross(d, up), [1, 0, 0]), out = side === "left" ? r0.map((c) => -c) : r0;
+    if (kind === "long" && butt) {
+      // (the butt in the pocket, the bore toward what the eye looks at)
+      const far = add(E, d, 20), barrel = unit(sub(far, butt));
+      const u = unit(sub(up, barrel.map((c) => c * dot(up, barrel))));
+      // the trigger palm: from the butt along the bore by the butt's cells
+      const g = buttCells, k = (g[1] - GRIPS.rifle[1]) * m, x = (g[0] - GRIPS.rifle[0]) * m;
+      return { barrel, up: u, right: out, palm: add(add(butt, barrel, -k), u, x) };
+    }
+    const from = add(add(E, out, (kind === "pair" ? PAIR_OUT : ONE_OUT) * (1 - aim)), up, -ONE_BELOW + AIM_SIGHT * aim);
+    // where along that line the arm reaches (the nearest point if it cannot)
+    const w = sub(from, S), b = dot(d, w), disc = b * b - (dot(w, w) - reach * reach);
+    const t = Math.max(0.2, disc >= 0 ? -b + Math.sqrt(disc) : -b);
+    return { barrel: d.slice(), up, right: out, palm: add(from, d, t) };
+  }
   // The gun pose on angle set `angles` (rig `rig`), in place, `w` (0..1)
-  // of the way from the pose it had: the gun arm (`side`, "right" or
-  // "left") straight along the look `d` (unit, the body's frame) at the
-  // eye line, the hand laid along it, lifted and drawn back by the kick
-  // `kick` (0..1). Returns { palm, miss } (the body's frame) or null.
-  // (slice 3) `reach`: the share of the arm the palm reaches (a rifle's
-  // trigger hand nearer, its stock at the shoulder).
-  function pose(rig, angles, d, side, kick, w = 1, reach = REACH_SHARE, below = BELOW_EYE) {
+  // of the way from the pose it had: the trigger hand (`side`, "right" or
+  // "left") closed round the grip, the other hand on it too for `kind`
+  // "pair" and "long" (above), looking along `d` (unit, the body's frame),
+  // the hand lifted and drawn back by the kick `kick` (0..1). `weapon`
+  // (its row's id) names the anchors; `m` the cell's size (m). Returns {
+  // palm, miss, barrel, up, support (the other palm's miss, or null) }
+  // (the body's frame), or null.
+  function pose(rig, angles, d, side, kick, w = 1, kind = "one", weapon = "pistol", m = 0.025, aim = 0) {
     const B = window.Bow, A = B.armsOf(rig);
     if (!A || !window.Ik || !window.Rig) return null;
-    const ids = side === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand"] : ["upper-right-arm", "lower-right-arm", "right-hand"];
-    if (!ids.every((id) => angles[id])) return null;
+    const other = side === "left" ? "right" : "left";
+    const idsOf = (sd) => (sd === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"] : ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"]);
+    const ids = idsOf(side), oids = kind === "one" ? [] : idsOf(other);
+    if (!ids.slice(0, 3).every((id) => angles[id])) return null;
     const was = {};
-    for (const id of ids) was[id] = Array.from(angles[id]);
-    const m = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
-    const o = 16 * A.head, H = [m[o + 12], m[o + 13], m[o + 14]];
-    const eye = add(H, [0, -below, 0]);
-    const L = A[side], S = [m[16 * L.arm + 12], m[16 * L.arm + 13], m[16 * L.arm + 14]];
-    const ln = B.line(eye, d, S, reach * L.l, 0);
-    const up = ln.up;
-    // (the kick: up and back, the hand turned up with it)
-    const T = add(add(ln.grip, up, 0.05 * kick), d, -0.06 * kick);
-    const along = add(d, up, 0.6 * kick);
-    const al = Math.hypot(...along);
-    const Rp = [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[16 * L.parent + i]);
-    const miss = B.armOnto(rig, A, side, angles, Rp, S, T, along.map((x) => x / al));
-    if (w < 1) for (const id of ids) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
-    return { palm: T, miss, along: along.map((x) => x / al), up };
+    for (const id of [...ids, ...oids]) if (angles[id]) was[id] = Array.from(angles[id]);
+    // (two hands: the body turns its trigger side back, the other shoulder
+    // forward, the neck and head turning back by as much: a bladed stance
+    // that lets the other arm reach across to the gun)
+    const twist = kind === "long" ? LONG_TWIST : kind === "pair" ? PAIR_TWIST : 0;
+    if (twist && angles.torso) {
+      for (const id of ["torso", "neck", "head"]) if (angles[id]) was[id] = Array.from(angles[id]);
+      const limit = (id, i, v) => { const q = rig.joints[id].dofs[i]; return Math.min(q.hi, Math.max(q.lo, v)); };
+      const t0 = angles.torso[0];
+      angles.torso[0] = limit("torso", 0, t0 + (side === "left" ? -twist : twist));
+      let back = -(angles.torso[0] - t0);
+      for (const id of ["neck", "head"]) {
+        if (!angles[id]) continue;
+        const v0 = angles[id][0];
+        angles[id][0] = limit(id, 0, v0 + back);
+        back -= angles[id][0] - v0;
+      }
+    }
+    const M = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
+    const o = 16 * A.head, E = add([M[o + 12], M[o + 13], M[o + 14]], [0, -0.07, 0]);
+    const L = A[side], S = [M[16 * L.arm + 12], M[16 * L.arm + 13], M[16 * L.arm + 14]];
+    const Rp = (sd) => [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => M[16 * A[sd].parent + i]);
+    // the pocket: from the trigger shoulder toward the middle, ahead, down
+    const T0 = 16 * A.torso, tx = [M[T0], M[T0 + 1], M[T0 + 2]], tz = [M[T0 + 8], M[T0 + 9], M[T0 + 10]];
+    // (the torso's own x is the body's left, its z the body's front)
+    const inward = side === "left" ? tx.map((c) => -c) : tx;
+    const butt = add(add(add(S, inward, POCKET[0] + AIM_IN * aim), tz, POCKET[2]), [0, AIM_UP * aim - POCKET[1], 0]);
+    const g = lay(d, E, side, kind, REACH_SHARE * L.l, S, butt, BUTTS[weapon] || [0.5, -16, 0], m, aim);
+    // (the kick: up and back)
+    const T = add(add(g.palm, g.up, 0.05 * kick), g.barrel, -0.06 * kick);
+    const tilt = (deg) => unit(add(g.up.map((c) => c * Math.cos((deg * Math.PI) / 180)), g.barrel, Math.sin((deg * Math.PI) / 180)));
+    const channel = tilt(kind === "long" ? STOCK_RAKE : RAKE);
+    // the hand's length: forward along the bore and down the grip
+    const length = unit(add(g.barrel, channel, -1.1));
+    const miss = B.armOnto(rig, A, side, angles, Rp(side), S, T, channel, { ...HOLD, point: length });
+    let support = null;
+    if (kind !== "one" && oids.slice(0, 3).every((id) => angles[id])) {
+      const So = [M[16 * A[other].arm + 12], M[16 * A[other].arm + 13], M[16 * A[other].arm + 14]];
+      if (kind === "long") {
+        // under the fore-end, the fore-end through the fist, the fingers
+        // round it from the far side
+        const P = add(add(T, g.barrel, SUPPORT_M), g.up, -SUPPORT_BELOW);
+        const across = unit(add(g.right.map((c) => -c), g.up, -0.6));
+        support = B.armOnto(rig, A, other, angles, Rp(other), So, P, g.barrel, { ...HOLD, point: across });
+      } else {
+        // wrapped under the trigger hand, the same way up
+        const P = add(add(T, g.right, -0.035), channel, -0.04);
+        support = B.armOnto(rig, A, other, angles, Rp(other), So, P, channel, { ...HOLD, point: length });
+      }
+    }
+    for (const sd of kind === "one" ? [side] : [side, other]) { const f = idsOf(sd)[3]; if (angles[f]) angles[f][0] = GUN_CURL; }
+    if (w < 1) for (const id in was) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
+    return { palm: T, miss, barrel: g.barrel, up: g.up, support };
   }
-  // (Slice 3) A two-handed gun's other hand (`side`) on its fore-end: the
-  // palm `ahead` m along `along` (unit, body frame) past the trigger
-  // hand's `palm`, a little under it; eased by `w`. Returns the miss (m).
-  // (the rifle shouldered lower than a pistol's sights, clear of the eye
-  // line: its stock comes back past the cheek)
-  const SUPPORT_M = 0.24, SUPPORT_BELOW = 0.03, RIFLE_REACH = 0.62, RIFLE_BELOW = 0.16;
-  function support(rig, angles, palm, along, up, side, w = 1, ahead = SUPPORT_M) {
-    const B = window.Bow, A = B.armsOf(rig);
-    if (!A || !window.Rig) return null;
-    const ids = side === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand"] : ["upper-right-arm", "lower-right-arm", "right-hand"];
-    if (!ids.every((id) => angles[id])) return null;
-    const was = {};
-    for (const id of ids) was[id] = Array.from(angles[id]);
-    const m = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
-    const L = A[side], S = [m[16 * L.arm + 12], m[16 * L.arm + 13], m[16 * L.arm + 14]];
-    const T = add(add(palm, along, ahead), up || [0, 1, 0], -SUPPORT_BELOW);
-    const Rp = [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[16 * L.parent + i]);
-    const miss = B.armOnto(rig, A, side, angles, Rp, S, T, along);
-    if (w < 1) for (const id of ids) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
-    return miss;
-  }
+  const GUN_CURL = 85;
+  // (aimed, F held: `aim` 0..1) a one-handed gun comes in to the eye's
+  // line, its sights AIM_SIGHT m nearer the eye; a long gun's butt rises
+  // AIM_UP and comes AIM_IN in toward the cheek
+  const AIM_SIGHT = 0.08, AIM_UP = 0.08, AIM_IN = 0.02;
+  // degrees the torso turns (− the left shoulder forward, as the bow's)
+  const LONG_TWIST = -35, PAIR_TWIST = -10;
+  // How a body holds gun row `row` (its weapon row's `hands`) in `hands`
+  // hands: "long" (a two-handed gun, the butt shouldered), "pair" (a
+  // one-handed gun in both) or "one".
+  const kindOf = (row, hands) => (row && Number(row.hands) >= 2 ? "long" : hands >= 2 ? "pair" : "one");
   // (Slice 3) Whether gun row `row` fires on while its button is held.
   const auto = (row) => !!(row && row.auto);
   // (Slice 3) How long a reload takes now: a round-at-a-time gun's
@@ -298,8 +381,8 @@ window.Gun = (() => {
   return {
     FIRST, ROUND_DRAG, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
-    recoilNew, settleMs, shot, settle, kickAt, pose,
-    support, auto, reloadMs, RIFLE_REACH, RIFLE_BELOW, SUPPORT_M,
+    recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF,
+    auto, reloadMs, SUPPORT_M,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
 })();
