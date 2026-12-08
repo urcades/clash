@@ -20,6 +20,13 @@
 window.Noise = (() => {
   // reach in metres by kind; a blow's grows with its charge and a blunt head
   // (blowReach); `breath`, a gasping body's (stage 3C, call 12)
+  // (the sound pass, slice 1) A new world sound is a new kind here: one
+  // row, its reach by how far it carries (a bowstring's creak near, a gate
+  // or the bell far). main.js's noiseAt reads it (reachOf) for the clone's
+  // ears (Senses.hear, which takes any kind) and the blind outlines; its
+  // sound is a FACTS row in SoundEvents and a recipe in Sound's KINDS (or
+  // HELD, and IMPORTANCE). A kind raised with no row and no reach given is
+  // heard by nothing but the player, and says so once in the console.
   const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3, shot: 40 });
   const MAX = 8;
   const PALE = [0.80, 0.86, 0.90]; // an outline's colour
@@ -27,13 +34,25 @@ window.Noise = (() => {
 
   const create = () => [];
 
+  // (the sound pass, slice 1) Kind `kind`'s reach (m): its row in KINDS;
+  // 0 for a kind with none, said once (the clone would not hear it).
+  const unheard = new Set();
+  function reachOf(kind) {
+    if (Object.prototype.hasOwnProperty.call(KINDS, kind)) return KINDS[kind];
+    if (!unheard.has(kind)) {
+      unheard.add(kind);
+      if (typeof console !== "undefined") console.warn(`Noise: kind "${kind}" has no reach in Noise.KINDS; the clone will not hear it.`);
+    }
+    return 0;
+  }
+
   // A blow's reach: louder with its charge (0..1), and louder still from a blunt head.
   const blowReach = (charge, blunt) => KINDS.blow * (1 + 0.5 * Math.max(0, Math.min(1, charge || 0))) * (blunt ? 1.25 : 1);
 
   // Adds `noise` (its reach, if none is given, its kind's), the oldest
   // going when there are more than MAX.
   function push(list, noise) {
-    const reach = noise.reach ?? KINDS[noise.kind] ?? 0;
+    const reach = noise.reach ?? reachOf(noise.kind);
     list.push({ kind: noise.kind, pos: noise.pos.slice(0, 3), reach, t: noise.t });
     while (list.length > MAX) list.shift();
     return list;
@@ -131,5 +150,5 @@ vec3 sensed(vec3 c, highp vec3 p, float edge) {
     return out;
   }
 
-  return { KINDS, MAX, PALE, EDGE, STEPS, GLSL, create, blowReach, push, live, wanted, footfalls, lit, uniforms };
+  return { KINDS, reachOf, MAX, PALE, EDGE, STEPS, GLSL, create, blowReach, push, live, wanted, footfalls, lit, uniforms };
 })();

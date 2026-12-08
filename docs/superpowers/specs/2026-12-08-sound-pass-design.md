@@ -99,6 +99,64 @@ What the audit found the voice cannot do today, and what it gains:
   (a bowstring's creak near, a gate or the bell far). The clone's mind
   hears it through the existing path; how it reacts is judged in play.
 
+### As built (slice 1)
+
+- **Held sounds.** `Sound.hold(desc, view)` gives a handle at once:
+  `update(desc, view)` re-places it and tells the recipe the new facts
+  (and starts it if it could not start yet: no audio, muted, no room);
+  `stop()` lets it end as it ends; `playing()`. A held recipe is a
+  function per kind in `HELD` (sound.js), like the one-shots in `KINDS`,
+  returning `{ update(d), stop() }`. Its noise comes from long buffers of
+  lengths that never line up (`longNoise`), so nothing is heard to loop.
+- **Priorities.** Weight = loudness at the listener × `Sound.IMPORTANCE`
+  (blow, clash, shot 1; voice, fall 0.9; step 0.45; rustle, scrape 0.3;
+  drip 0.2; whimpers and pants 0.35; an unlisted kind 0.5). With 32
+  playing (background kinds: 24), a new sound fades the weakest out in
+  30 ms if it weighs twice as much, else it is not played. Later slices
+  add their kinds' rows to `IMPORTANCE`.
+- **Acoustics.** One echo per place (`ACOUSTICS`): `room` is the old
+  stone room exactly; `ring` the same stone, 1.8 s and wider; `field`
+  0.35 s, dull and half as loud. `SoundEvents.acousticOf(place, pos)`
+  says which: the ring (its plan has the bell) is all `ring`; in the
+  field, inside one of the plan's `room` boxes (undercroft, tower, mill)
+  is `room`, else `field`. main.js's `layersFrame` calls
+  `Sound.setPlace(...)` every frame with the camera's position
+  (`SoundEvents.listenerAt(listenerView)`).
+- **Beds.** A held `bed` per place, started by `setPlace` once audio is
+  on and glided over when the place changes: gusting wind (a band of air,
+  a rumble, a whistle in strong gusts, at random times) over the field;
+  a low room tone with a faint hum and a little wind in the ring and in
+  rooms. Not counted among the voices, never echoed or placed; muffled
+  with the rest when hurt. Levels in `BED_LEVEL`, by ear.
+- **The interface layer.** Its own gain into the limiter (past the
+  world's volume, the muffle and the echo), its own slider ("ui") beside
+  the sound slider, kept in localStorage; M and the mute button mute
+  both. `Sound.ui(name)`: click, confirm, refuse, open, close. Wired only
+  to the controls themselves: letting go of the ui slider clicks,
+  unmuting confirms.
+- **Open lists.** SoundEvents passes stone, timber, earth, bone, glass
+  and the place's material names (flag, cobble, ashlar, rock, plank, ice,
+  rope, cloth, coal, spikes, grass, floor, wall) through; the voice hears
+  each by its family (`FAMILY`). A blow with no tissue on stone, timber,
+  earth, glass or bone is `strike`: a stone crack with chips (and a
+  whine on a ricochet, now carried), a timber thunk, an earth thud and
+  dirt, glass ringing. Drops, scrapes, clashes and swaps take the new
+  families too. A voice carries `creature` (man, woman, orc, undead,
+  skeleton, automaton) and `sex` (male, female; none for a skeleton or
+  automaton), from `SoundEvents.speakerOf(Creature row name, form)` in
+  `speak`; every one still uses today's throats (`throatOf`, slice 4).
+- **New noise kinds.** One row in `Noise.KINDS`; `noiseAt` reads it
+  through `Noise.reachOf`, which warns once in the console for a kind
+  raised with no row and no reach (the clone would not hear it). A new
+  kind's sound is then a `FACTS` row in SoundEvents and a recipe in
+  Sound's `KINDS` (or `HELD`) and `IMPORTANCE`.
+- Three sound tests' expectations changed: the voice's description has
+  `creature` and `sex`; "glass" is now a known material, so the two
+  "unknown material" checks use "cheese".
+- Not checked: how any of it sounds (levels, the beds, the echoes are
+  first guesses for the owner's ear); the field place (the server ran
+  the ring).
+
 ## 4. Ranged (slice 2)
 
 - The bow: nock, the draw's creak as a held sound following the draw's

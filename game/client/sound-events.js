@@ -42,6 +42,18 @@ window.SoundEvents = (() => {
   // (slice 3) the materials an item's parts are made of, as the `arms`
   // frame names them (game/src/arms.rs), and "flesh" for a bare fist
   const MATERIALS = ["steel", "iron", "wood", "leather", "padding", "flesh"];
+  // (the sound pass, slice 1: open lists) the matter of the place and of
+  // things that are not weapons, passed through as themselves (the voice
+  // hears each by its family: sound.js FAMILY): the place's classes
+  // (Place's CLASSES: what a round meets), bone and glass, and the
+  // place's own material names (game/models/place.txt, ring.txt)
+  const MATTER = ["stone", "timber", "earth", "bone", "glass",
+    "grass", "flag", "cobble", "ashlar", "rock", "plank", "ice", "rope", "cloth", "coal", "spikes", "floor", "wall"];
+  const KNOWN = new Set([...MATERIALS, ...MATTER]);
+  // (slice 1) who speaks: a creature's kind (Creature's row names, "woman"
+  // for a human of form 1) and its sex; slice 4 gives each its own throat
+  const SPEAKERS = ["man", "woman", "orc", "undead", "skeleton", "automaton"];
+  const SEXES = ["male", "female"];
   // (slice 4) how a body went down, and how a death is voiced: a cry cut
   // off (the head taken) or a failing breath with a rattle
   const FALLS = ["dead", "unconscious", "legless"];
@@ -55,7 +67,7 @@ window.SoundEvents = (() => {
 
   const num = (v) => (Number.isFinite(v) ? v : null);
   const str = (v) => (typeof v === "string" && v ? v : null);
-  const mat = (v) => (MATERIALS.includes(v) ? v : null);
+  const mat = (v) => (KNOWN.has(v) ? v : null);
   const unit = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null);
 
   // A footfall. running: the call site's word, else from `speed`; `foot`
@@ -138,7 +150,17 @@ window.SoundEvents = (() => {
       severed: str(d.severed) || (pieceVoxels > 0 ? "piece" : null),
       pieceVoxels: pieceVoxels > 0 ? pieceVoxels : 0,
       pieceShare: unit(d.pieceShare) ?? 0,
+      // (the sound pass, slice 1) a round glancing off the place
+      ricochet: !!d.ricochet,
     };
+  }
+  // (the sound pass, slice 1) A body's speaker facts from its Creature row
+  // name (`name`: man, orc, undead, skeleton, automaton) and form (1 a
+  // woman): { creature, sex }; a skeleton and an automaton have no sex.
+  function speakerOf(name, form = 0) {
+    const creature = SPEAKERS.includes(name) ? (name === "man" && form === 1 ? "woman" : name) : null;
+    const sex = !creature || creature === "skeleton" || creature === "automaton" ? null : form === 1 ? "female" : "male";
+    return { creature, sex };
   }
   // A body's own non-verbal voice (sound only: no noise for the clone's
   // ears or the outlines): `body` (its id), `speaker` player | clone (its
@@ -152,6 +174,9 @@ window.SoundEvents = (() => {
     return {
       body: Number.isInteger(d.body) ? d.body : null,
       speaker: d.speaker === "player" || d.speaker === "clone" ? d.speaker : null,
+      // (the sound pass, slice 1) what kind of creature, and its sex (speakerOf)
+      creature: SPEAKERS.includes(d.creature) ? d.creature : null,
+      sex: SEXES.includes(d.sex) ? d.sex : null,
       gesture: GESTURES.includes(d.gesture) ? d.gesture : null,
       intensity: unit(d.intensity) ?? 0.5,
       // how badly hurt the body already is, 0..1 (strainOf without wind):
@@ -795,8 +820,34 @@ window.SoundEvents = (() => {
     return { dist, pan, gain, behind };
   }
 
+  // (the sound pass, slice 1) Where the listener whose view matrix is
+  // `view` stands (the camera's position, world m), or null with no view.
+  function listenerAt(view) {
+    if (!view || view.length < 16) return null;
+    const t0 = view[12], t1 = view[13], t2 = view[14];
+    return [-(view[0] * t0 + view[1] * t1 + view[2] * t2), -(view[4] * t0 + view[5] * t1 + view[6] * t2), -(view[8] * t0 + view[9] * t1 + view[10] * t2)];
+  }
+  // (slice 1) The acoustics of built place `b` (Place's) for a listener at
+  // `pos` (world m; null: the place's own): "ring" (the ladder's ring, all
+  // inside its walls: long and stony), "room" (inside one of the plan's
+  // rooms: the undercroft, a tower's or the mill's floors), else "field"
+  // (the open field and the ruin: short and dry); null for no place.
+  function acousticOf(b, pos) {
+    const plan = b && b.plan;
+    if (!plan) return null;
+    if (plan.anchors && typeof plan.anchors.has === "function" && plan.anchors.has("bell")) return "ring";
+    if (Array.isArray(pos) && Array.isArray(plan.rooms)) {
+      const mm = pos.map((v) => v * 1000);
+      for (const r of plan.rooms) {
+        const x = r.box;
+        if (mm[0] >= x[0] && mm[0] <= x[3] && mm[1] >= x[1] && mm[1] <= x[4] && mm[2] >= x[2] && mm[2] <= x[5]) return "room";
+      }
+    }
+    return "field";
+  }
+
   return {
-    KINDS, RUN_SPEED, VOICE_GAP_MS, MATERIALS, FALLS, describe, place,
+    KINDS, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
     stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
     // (extra layers)

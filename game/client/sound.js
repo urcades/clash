@@ -15,17 +15,46 @@
 //
 // Volume and mute are kept in the browser (localStorage), set from a small
 // control in the page's corner and by M (mute).
+//
+// (The sound pass, slice 1: the groundwork, docs/superpowers/specs/
+// 2026-12-08-sound-pass-design.md section 3.)
+//   Sound.hold(desc, view) → a handle { update(desc, view), stop(),
+//     playing() }: a sound that lasts (a recipe in HELD, per kind, as
+//     KINDS' one-shots are, returning its own { update(d), stop() }).
+//     update() re-places it and hands the recipe the new facts (and starts
+//     it if it could not start before: no audio yet, muted, no room);
+//     stop() lets it end as it ends. One-shot `play` is as it was.
+//   Priorities: each sound weighs its loudness at the listener times its
+//     kind's IMPORTANCE; with MAX_VOICES playing (the background kinds:
+//     MAX_VOICES − BACKGROUND_ROOM), a new sound fades the weakest out if
+//     it outweighs it STEAL_MARGIN times, else it is not played.
+//   setPlace(name): the listener's acoustics (SoundEvents.acousticOf's:
+//     ring, room, field), which set the echo (ACOUSTICS) and the place's
+//     bed (a held "bed": wind over the field, the ring's room tone).
+//   ui(name): the interface layer (UI recipes: click, confirm, refuse,
+//     open, close), its own gain and volume, never echoed or placed.
 window.Sound = (() => {
-  const KEYS = { volume: "duel.sound.volume", muted: "duel.sound.muted" };
-  const DEFAULT_VOLUME = 0.7;
+  const KEYS = { volume: "duel.sound.volume", muted: "duel.sound.muted", ui: "duel.sound.ui" };
+  const DEFAULT_VOLUME = 0.7, DEFAULT_UI_VOLUME = 0.5;
   const MUTE_KEY = "KeyM";
-  const MAX_VOICES = 32; // sounds playing at once; more are dropped
+  const MAX_VOICES = 32; // sounds playing at once (the priorities decide which)
   const ECHO = 0.2; // the room echo's share, near (more of it far away)
 
   // (extra layers) the background layers (drips, rustles, scrapes, the
-  // heartbeat, whimpers, breathing) give way first: they play only while
-  // fewer than MAX_VOICES − BACKGROUND_ROOM sounds are playing
+  // heartbeat, whimpers, breathing) give way first: they take a free voice
+  // only while fewer than MAX_VOICES − BACKGROUND_ROOM sounds are playing
+  // (past that they must outweigh one, as every sound past MAX_VOICES)
   const BACKGROUND_ROOM = 8;
+  // (the sound pass, slice 1) How much each kind matters when voices are
+  // short, times its loudness at the listener: a blow, a clash, a shot and
+  // a cry above a step, a rustle or a drip. A kind not here weighs
+  // DEFAULT_IMPORTANCE; later slices add their kinds' rows here.
+  const IMPORTANCE = { blow: 1, clash: 1, shot: 1, voice: 0.9, fall: 0.9, drop: 0.6, swing: 0.6, withdraw: 0.6, breath: 0.6, heartbeat: 0.6,
+    swap: 0.5, step: 0.45, scrape: 0.3, rustle: 0.3, drip: 0.2, quiet: 0.35 };
+  const DEFAULT_IMPORTANCE = 0.5;
+  // a new sound fades a playing one out only if it weighs this many times
+  // more (near equals never trade places), and how fast that one goes (s)
+  const STEAL_MARGIN = 2, STEAL_FADE = 0.03;
   // the duller, closer mix (setMuffle): the low-pass's corner at a muffle of
   // 1 (MUFFLE_FLOOR_HZ; open at MUFFLE_OPEN_HZ), the muffle at which the mix
   // is wholly through the low-pass (MUFFLE_FULL_WET: below it the plain mix
@@ -35,8 +64,11 @@ window.Sound = (() => {
 
   const st = {
     ctx: null, master: null, verb: null, noise: null, bus: null, dry: null, wet: null, mlp: null, muffle: 0,
-    volume: DEFAULT_VOLUME, muted: false, voices: 0,
+    volume: DEFAULT_VOLUME, muted: false, playing: new Set(),
     attached: false, control: null,
+    // (slice 1) the interface layer's gain and volume; the echoes by place
+    // (their returns), the listener's place and its bed (a held sound)
+    ui: null, uiVolume: DEFAULT_UI_VOLUME, verbs: null, place: null, bed: null, long: new Map(),
   };
 
   // ---- kept settings (never throws; nothing kept outside a page) ----
@@ -53,6 +85,8 @@ window.Sound = (() => {
     try {
       const v = parseFloat(s.getItem(KEYS.volume));
       if (Number.isFinite(v)) st.volume = clamp01(v);
+      const u = parseFloat(s.getItem(KEYS.ui));
+      if (Number.isFinite(u)) st.uiVolume = clamp01(u);
       st.muted = s.getItem(KEYS.muted) === "1";
     } catch {
       // defaults
@@ -63,6 +97,7 @@ window.Sound = (() => {
     if (!s) return;
     try {
       s.setItem(KEYS.volume, String(st.volume));
+      s.setItem(KEYS.ui, String(st.uiVolume));
       s.setItem(KEYS.muted, st.muted ? "1" : "0");
     } catch {
       // not kept
@@ -102,34 +137,59 @@ window.Sound = (() => {
     bus.connect(mlp);
     mlp.connect(wet);
     wet.connect(master);
-    const verb = ctx.createConvolver();
-    verb.buffer = roomImpulse(ctx);
-    const back = ctx.createGain();
-    back.gain.value = 1;
-    verb.connect(back);
-    back.connect(bus);
+    // (slice 1) the echo, one per acoustic (ACOUSTICS), all fed from
+    // `verb` (every sound's send), only the listener's place's returning
+    // into the bus; before a place is told, the stone room (as it was)
+    const verb = ctx.createGain(), verbs = {};
+    verb.gain.value = 1;
+    for (const [name, a] of Object.entries(ACOUSTICS)) {
+      const conv = ctx.createConvolver();
+      conv.buffer = impulse(ctx, a);
+      const back = ctx.createGain();
+      back.gain.value = name === (st.place || "room") ? a.back : 0;
+      verb.connect(conv);
+      conv.connect(back);
+      back.connect(bus);
+      verbs[name] = back;
+    }
     const len = Math.floor(ctx.sampleRate * 2), noise = ctx.createBuffer(1, len, ctx.sampleRate), data = noise.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    Object.assign(st, { ctx, master, verb, noise, bus, dry, wet, mlp });
+    // (slice 1) the interface layer: straight to the limiter, past the
+    // world's master (its own volume), the muffle and the echo
+    const ui = ctx.createGain();
+    ui.gain.value = uiLevel();
+    ui.connect(limit);
+    Object.assign(st, { ctx, master, verb, verbs, noise, bus, dry, wet, mlp, ui });
     const m = muffleParams(st.muffle);
     dry.gain.value = m.dry;
     wet.gain.value = m.wet;
     mlp.frequency.value = m.hz;
     return true;
   }
-  // A stone room's short echo: a few early reflections, then a bright tail
-  // dying over about half a second, a little different in each ear.
-  function roomImpulse(ctx) {
-    const rate = ctx.sampleRate, len = Math.floor(rate * 0.7), buf = ctx.createBuffer(2, len, rate);
+  // (slice 1) Each place's echo: `len` s long, its tail dying with time
+  // constant `tc` (s), `bright` how much of the top the walls give back (1
+  // stone, less soft or open), its early reflections ([ms, gain]: the
+  // walls' distances), and `back` its return. The room is the first
+  // design's stone room exactly; the ring is the same stone, wider and
+  // longer; the field and the open ruin barely answer, short and dull.
+  const ACOUSTICS = {
+    room: { len: 0.7, tc: 0.13, bright: 0.55, early: [[9, 0.5], [14, 0.35], [21, 0.3], [29, 0.22], [38, 0.15]], back: 1 },
+    ring: { len: 1.8, tc: 0.36, bright: 0.5, early: [[18, 0.45], [31, 0.35], [47, 0.3], [66, 0.25], [90, 0.2], [124, 0.14]], back: 1 },
+    field: { len: 0.35, tc: 0.06, bright: 0.25, early: [[12, 0.18], [33, 0.08]], back: 0.5 },
+  };
+  // An echo's impulse: a few early reflections, then a tail dying with
+  // `tc`, a little different in each ear.
+  function impulse(ctx, a) {
+    const rate = ctx.sampleRate, len = Math.floor(rate * a.len), buf = ctx.createBuffer(2, len, rate);
     for (let ch = 0; ch < 2; ch++) {
       const d = buf.getChannelData(ch);
       let lp = 0;
       for (let i = 0; i < len; i++) {
         const t = i / rate;
-        lp += (Math.random() * 2 - 1 - lp) * 0.55; // (stone: bright, a little softened)
-        d[i] = lp * Math.exp(-t / 0.13) * (t < 0.008 ? t / 0.008 : 1) * 0.6;
+        lp += (Math.random() * 2 - 1 - lp) * a.bright; // (stone: bright, a little softened)
+        d[i] = lp * Math.exp(-t / a.tc) * (t < 0.008 ? t / 0.008 : 1) * 0.6;
       }
-      for (const [ms, g] of [[9, 0.5], [14, 0.35], [21, 0.3], [29, 0.22], [38, 0.15]]) {
+      for (const [ms, g] of a.early) {
         const i = Math.floor(((ms + ch * 2.5) / 1000) * rate);
         if (i < len) d[i] += (Math.random() < 0.5 ? -1 : 1) * g;
       }
@@ -137,8 +197,10 @@ window.Sound = (() => {
     return buf;
   }
   const level = () => (st.muted ? 0 : st.volume * st.volume); // (squared: an even feel along the slider)
+  const uiLevel = () => (st.muted ? 0 : st.uiVolume * st.uiVolume);
   function applyLevel() {
     if (st.master) st.master.gain.setTargetAtTime(level(), st.ctx.currentTime, 0.02);
+    if (st.ui) st.ui.gain.setTargetAtTime(uiLevel(), st.ctx.currentTime, 0.02);
     showControl();
   }
 
@@ -159,6 +221,14 @@ window.Sound = (() => {
   }
   const ready = () => !!st.ctx && st.ctx.state === "running";
   const volume = () => st.volume;
+  const uiVolume = () => st.uiVolume;
+  function setUiVolume(v) {
+    if (!Number.isFinite(v)) return;
+    st.uiVolume = clamp01(v);
+    if (st.uiVolume > 0 && st.muted) st.muted = false;
+    saveSettings();
+    applyLevel();
+  }
   const muted = () => st.muted;
   function setVolume(v) {
     if (!Number.isFinite(v)) return;
@@ -201,43 +271,84 @@ window.Sound = (() => {
   // A voice: one sound's chain, placed (SoundEvents.place) and sent to the
   // echo; `dull` (0..1) takes off more of its top. Its nodes are let go
   // once its last part has ended (`v.end`, set by the parts).
-  function voice(where, dull = 0, near = false) {
+  // (slice 1) `echo` false: no send to the echo (a bed).
+  const lpHz = (where, dull) => Math.max(400, (16000 / (1 + where.dist * 0.1)) * (1 - 0.35 * where.behind) * (1 - 0.6 * dull));
+  const sendOf = (where) => ECHO * (0.7 + Math.min(where.dist, 10) * 0.08);
+  function voice(where, dull = 0, near = false, echo = true) {
     const ctx = st.ctx, at = ctx.currentTime + 0.004 + Math.random() * 0.012;
     const input = ctx.createGain();
     input.gain.value = where.gain;
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
-    lp.frequency.value = Math.max(400, (16000 / (1 + where.dist * 0.1)) * (1 - 0.35 * where.behind) * (1 - 0.6 * dull));
+    lp.frequency.value = lpHz(where, dull);
     lp.Q.value = 0.5;
     input.connect(lp);
-    let last = lp;
+    let last = lp, pan = null;
     if (ctx.createStereoPanner) {
-      const pan = ctx.createStereoPanner();
+      pan = ctx.createStereoPanner();
       pan.pan.value = where.pan;
       lp.connect(pan);
       last = pan;
     }
     last.connect(near ? st.master : st.bus || st.master); // (the listener's own: past the muffle)
-    const send = ctx.createGain();
-    send.gain.value = ECHO * (0.7 + Math.min(where.dist, 10) * 0.08);
-    last.connect(send);
-    send.connect(st.verb);
-    st.voices++;
-    return { at, end: at, input, nodes: [input, lp, last, send] };
+    const nodes = [input, lp, last];
+    let send = null;
+    if (echo) {
+      send = ctx.createGain();
+      send.gain.value = sendOf(where);
+      last.connect(send);
+      send.connect(st.verb);
+      nodes.push(send);
+    }
+    return { at, end: at, input, lp, pan, send, dull, nodes };
   }
-  function release(v) {
-    const ms = Math.max(0, (v.end - st.ctx.currentTime + 0.1) * 1000);
-    setTimeout(() => {
-      st.voices = Math.max(0, st.voices - 1);
-      for (const n of v.nodes) {
-        try {
-          n.disconnect();
-        } catch {
-          // already gone
-        }
+  // (slice 1) The sounds playing, each an entry { v, weight, bg, gone,
+  // onSteal }: counted against MAX_VOICES, the weakest faded out for a
+  // weightier one (admit).
+  function track(v, weight, bg) {
+    const e = { v, weight, bg, gone: false, onSteal: null };
+    st.playing.add(e);
+    return e;
+  }
+  // Lets entry `e`'s nodes go (once).
+  function finish(e) {
+    st.playing.delete(e);
+    if (e.gone) return;
+    e.gone = true;
+    for (const n of e.v.nodes) {
+      try {
+        n.disconnect();
+      } catch {
+        // already gone
       }
-    }, ms);
+    }
   }
+  // Lets `e` go once its last part has ended (`v.end`).
+  function release(e) {
+    const ms = Math.max(0, (e.v.end - st.ctx.currentTime + 0.1) * 1000);
+    setTimeout(() => finish(e), ms);
+  }
+  // Fades `e` out quickly (STEAL_FADE) for a weightier sound.
+  function steal(e) {
+    st.playing.delete(e);
+    const g = e.v.input.gain, now = st.ctx.currentTime;
+    if (g.cancelScheduledValues) g.cancelScheduledValues(now);
+    g.setTargetAtTime(0, now, STEAL_FADE / 3);
+    if (e.onSteal) e.onSteal();
+    setTimeout(() => finish(e), STEAL_FADE * 2000 + 20);
+  }
+  // Whether a sound weighing `weight` (a background one: `bg`) may play
+  // now, fading the weakest playing out to make room if it must and may.
+  function admit(weight, bg) {
+    const cap = bg ? MAX_VOICES - BACKGROUND_ROOM : MAX_VOICES;
+    if (st.playing.size < cap) return true;
+    let weakest = null;
+    for (const e of st.playing) if (!weakest || e.weight < weakest.weight) weakest = e;
+    if (!weakest || !(weight > weakest.weight * STEAL_MARGIN)) return false;
+    steal(weakest);
+    return true;
+  }
+  const importance = (d) => (background(d) && d.kind === "voice" ? IMPORTANCE.quiet : IMPORTANCE[d.kind] ?? DEFAULT_IMPORTANCE);
   // An envelope on a new gain: up to `gain` over `attack` s from `at`, then
   // down to nothing by `at + dur`.
   function envelope(v, at, attack, dur, gain) {
@@ -289,12 +400,25 @@ window.Sound = (() => {
   // them (fewer: duller), `gain` the first's.
   const RING = [[1, 1, 1], [2.76, 0.6, 0.67], [5.4, 0.35, 0.45], [8.93, 0.2, 0.28]];
   function ring(v, { delay = 0, f0, decay, gain, n = 4 }) {
-    for (const [ratio, g, k] of RING.slice(0, n)) tone(v, { delay, dur: Math.max(0.02, decay * k * vary(0.15)), freq: f0 * ratio * vary(0.01), gain: gain * g * vary(0.15), attack: 0.001 });
+    for (const [ratio, g, k] of RING.slice(0, n)) if (f0 * ratio < 16000) tone(v, { delay, dur: Math.max(0.02, decay * k * vary(0.15)), freq: f0 * ratio * vary(0.01), gain: gain * g * vary(0.15), attack: 0.001 });
   }
   // (slice 3) How hard each material is to the ear: how much of the other
   // item's ring it lets live (steel on wood: the steel barely rings).
-  const HARD = { steel: 1, iron: 0.8, wood: 0.35, leather: 0.12, padding: 0.06, flesh: 0.08 };
-  const hardOf = (m) => HARD[m] ?? 1;
+  const HARD = { steel: 1, iron: 0.8, wood: 0.35, leather: 0.12, padding: 0.06, flesh: 0.08, stone: 0.9, timber: 0.4, earth: 0.1, bone: 0.5, glass: 0.9 };
+  const hardOf = (m) => HARD[family(m)] ?? 1;
+  // (the sound pass, slice 1: open lists) Each material SoundEvents passes
+  // as the family it sounds as: the place's own names as their matter
+  // (flag, cobble, ashlar, rock stone; grass and the floor earth; plank
+  // timber; rope and cloth soft), the rest as themselves.
+  const FAMILY = { steel: "steel", iron: "iron", wood: "wood", leather: "leather", padding: "padding", flesh: "flesh",
+    stone: "stone", timber: "timber", earth: "earth", bone: "bone", glass: "glass",
+    flag: "stone", cobble: "stone", ashlar: "stone", rock: "stone", wall: "stone", ice: "stone", coal: "stone", spikes: "iron",
+    grass: "earth", floor: "earth", plank: "timber", rope: "padding", cloth: "padding" };
+  const family = (m) => (m ? FAMILY[m] || null : null);
+  // an item's material as the item recipes hear it: timber as wood, earth soft
+  const asItem = (m) => { const f = family(m); return f === "timber" ? "wood" : f === "earth" ? "padding" : f; };
+  // the matter a blow with no body's tissue meets as the place (strike)
+  const MATTER = new Set(["stone", "timber", "earth", "glass", "bone"]);
   // A weight in grams as 0..1 against `ref` (half at `ref`); 0.5 unknown.
   const heft = (g, ref) => (Number.isFinite(g) && g > 0 ? g / (g + ref) : 0.5);
 
@@ -350,7 +474,7 @@ window.Sound = (() => {
   // no tally (not known), the plain fleshy impact of slice 1.
   function blow(v, d) {
     const t = d.tissue;
-    if (!t) return plainBlow(v, d);
+    if (!t) return MATTER.has(family(d.material)) ? strike(v, d, family(d.material)) : plainBlow(v, d);
     const contact = d.contact || (d.blunt ? "blunt" : "edge"), blunt = contact === "blunt", point = contact === "point";
     // momentum, 0..1: the server's units (a light sword ~90, a heavy two-
     // handed mace ~1050, less when winded or hurt); without it, the charge
@@ -364,12 +488,12 @@ window.Sound = (() => {
     // its weight (slice 3): an iron head thuds lower and gives a short dull
     // ring, a wooden shaft knocks, a glove's padding only thumps; a steel
     // edge or point ticks, with a faint shiver of the blade
-    const mt = d.material, wt = heft(d.weight, 1200), metal = mt === "steel" || mt === "iron", padded = mt === "leather" || mt === "padding" || mt === "flesh";
+    const mt = asItem(d.material), wt = heft(d.weight, 1200), metal = mt === "steel" || mt === "iron", padded = mt === "leather" || mt === "padding" || mt === "flesh";
     if (blunt) {
       tone(v, { dur: (0.12 + 0.1 * m) * (0.9 + 0.2 * wt) * vary(0.12), freq: (100 - 25 * m) * (1.15 - 0.3 * wt) * vary(0.1), to: 42, gain: (0.12 + 0.22 * m) * (0.85 + 0.3 * wt) * vary(0.12) });
       noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: (padded ? 420 : 700) * vary(0.2), q: 0.8, gain: (0.06 + 0.1 * m) * vary(0.15) });
       if (metal) ring(v, { f0: (mt === "iron" ? 820 : 1100) * (1.1 - 0.3 * wt) * vary(0.06), decay: 0.07 + 0.06 * m, gain: (0.02 + 0.025 * m) * vary(0.2), n: 3 });
-      else if (mt === "wood") tone(v, { dur: 0.04 * vary(0.2), type: "triangle", freq: 520 * vary(0.1), to: 380, gain: (0.035 + 0.04 * m) * vary(0.2), attack: 0.001 });
+      else if (mt === "wood" || mt === "bone" || mt === "stone") tone(v, { dur: 0.04 * vary(0.2), type: "triangle", freq: (mt === "bone" ? 760 : mt === "stone" ? 420 : 520) * vary(0.1), to: 380, gain: (0.035 + 0.04 * m) * vary(0.2), attack: 0.001 });
     } else {
       noise(v, { dur: (point ? 0.014 : 0.022) * vary(0.2), freq: (point ? 3200 : 2400) * vary(0.15), q: point ? 3 : 2, gain: (0.04 + 0.07 * m) * vary(0.2) });
       tone(v, { dur: (0.07 + 0.05 * m) * vary(0.15), freq: 120 * (1.1 - 0.2 * wt) * vary(0.1), to: 50, gain: (0.06 + 0.12 * m) * (0.85 + 0.3 * wt) * vary(0.15) });
@@ -399,6 +523,37 @@ window.Sound = (() => {
     }
     // 6. a piece came off
     if (severed) sever(v, d, { after: 0.01 + tearDur, soft, bone: bonesHit, blunt });
+  }
+  // (the sound pass, slice 1) A blow on matter, not a body (a round
+  // meeting the place; later an arrow or a thrown thing): stone a hard
+  // crack with chips falling after it, and a ricochet's whine when it
+  // glanced off; timber a hollow thunk with a splinter or two; earth a dull
+  // thud and a spray of dirt; glass a bright ring and a tinkle; bone a dry
+  // crack. By its momentum when known, else its charge.
+  function strike(v, d, fam) {
+    const m = Number.isFinite(d.momentum) && d.momentum > 0 ? d.momentum / (d.momentum + 300) : 0.3 + 0.3 * (d.charge || 0);
+    if (fam === "stone") {
+      noise(v, { dur: 0.012 * vary(0.2), type: "highpass", freq: 3000 * vary(0.1), q: 0.7, gain: (0.12 + 0.1 * m) * vary(0.15), attack: 0.0005 });
+      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: 700 * vary(0.1), to: 420, gain: (0.06 + 0.05 * m) * vary(0.2), attack: 0.001 });
+      tone(v, { dur: 0.06 * vary(0.15), freq: 160 * vary(0.1), to: 80, gain: (0.05 + 0.06 * m) * vary(0.2) });
+      clicks(v, { delay: 0.03, n: 4 + Math.round(5 * m), gap: 0.03, spread: 0.8, freq: 2600, gain: 0.025 + 0.02 * m });
+      if (d.ricochet) {
+        const dur = 0.25 * vary(0.2);
+        tone(v, { delay: 0.01, dur, freq: 2800 * vary(0.1), to: 1300, glide: dur, gain: 0.025 * vary(0.2), attack: 0.01 });
+        noise(v, { delay: 0.01, dur, freq: [[0, 3500], [dur, 1500]], q: 6, gain: 0.03 * vary(0.2), attack: 0.01 });
+      }
+    } else if (fam === "timber") {
+      tone(v, { dur: 0.09 * vary(0.15), type: "triangle", freq: 260 * vary(0.1), to: 150, gain: (0.09 + 0.07 * m) * vary(0.15), attack: 0.001 });
+      noise(v, { dur: 0.05 * vary(0.2), type: "lowpass", freq: 900 * vary(0.15), q: 1, gain: (0.06 + 0.05 * m) * vary(0.15) });
+      clicks(v, { delay: 0.01, n: 2 + Math.round(3 * m), gap: 0.012, freq: 1800, gain: 0.02 + 0.02 * m });
+    } else if (fam === "earth") {
+      tone(v, { dur: 0.1 * vary(0.15), freq: 95 * vary(0.1), to: 45, gain: (0.1 + 0.08 * m) * vary(0.15) });
+      noise(v, { dur: 0.08 * vary(0.2), type: "lowpass", freq: 420 * vary(0.15), q: 0.8, gain: (0.07 + 0.05 * m) * vary(0.15) });
+      noise(v, { delay: 0.02, dur: 0.18 * vary(0.2), freq: [[0, 1600], [0.18, 700]], q: 0.7, gain: (0.02 + 0.02 * m) * vary(0.2), attack: 0.02 });
+    } else if (fam === "glass") {
+      ring(v, { f0: 2600 * vary(0.08), decay: 0.25, gain: 0.04 + 0.03 * m, n: 4 });
+      clicks(v, { delay: 0.01, n: 6 + Math.round(6 * m), gap: 0.018, spread: 0.9, freq: 5000, gain: 0.02 + 0.02 * m });
+    } else bones(v, { edge: !d.blunt, many: 0, m });
   }
   // The slice-1 blow, kept for a blow whose tally is not known.
   function plainBlow(v, d) {
@@ -601,8 +756,12 @@ window.Sound = (() => {
   // `chance` of them, at `level` of a full effort's loudness (a "hah" on
   // every light swing wears; heavy and charged swings always have it).
   const LIGHT_EFFORT = { chance: 1 / 3, level: 0.35 };
+  // (the sound pass, slice 1) The throat a voice speaks with: by its
+  // speaker (player, clone) today, for every creature and sex alike (the
+  // description carries `creature` and `sex`: slice 4 voices them here).
+  const throatOf = (d) => THROATS[d.speaker] || THROATS.other;
   function utter(v, d) {
-    const throat = THROATS[d.speaker] || THROATS.other, breathy = d.breathy || 0;
+    const throat = throatOf(d), breathy = d.breathy || 0;
     let k = d.intensity;
     if (d.gesture === "effort" && d.light && Math.random() >= LIGHT_EFFORT.chance) return;
     // a cry by pain: what this blow took and how badly hurt the body
@@ -783,12 +942,14 @@ window.Sound = (() => {
   // brighter; on a wall the same, a touch higher.
   const SCRAPE_LEVEL = 0.05;
   function scrape(v, d) {
-    const mt = d.material || "steel", sp = Math.min(1, d.speed / 6), wall = d.surface === "wall" ? 1.15 : 1;
-    const base = (mt === "steel" ? 2600 : mt === "iron" ? 1500 : mt === "wood" ? 800 : 500) * wall * (0.8 + 0.4 * sp), dur = (0.07 + 0.06 * sp) * vary(0.2);
-    const level = SCRAPE_LEVEL * (0.35 + 0.65 * sp) * (mt === "leather" || mt === "padding" || mt === "flesh" ? 0.3 : mt === "wood" ? 0.7 : 1);
+    // (the sound pass, slice 1) stone a coarse grind, bone a dry rasp, glass a thin squeal
+    const mt = asItem(d.material) || "steel", sp = Math.min(1, d.speed / 6), wall = d.surface === "wall" ? 1.15 : 1;
+    const BASE = { steel: 2600, iron: 1500, wood: 800, stone: 1100, bone: 1700, glass: 3400 };
+    const base = (BASE[mt] ?? 500) * wall * (0.8 + 0.4 * sp), dur = (0.07 + 0.06 * sp) * vary(0.2);
+    const level = SCRAPE_LEVEL * (0.35 + 0.65 * sp) * (mt === "leather" || mt === "padding" || mt === "flesh" ? 0.3 : mt === "wood" || mt === "bone" ? 0.7 : 1);
     noise(v, { dur, freq: [[0, base * vary(0.1)], [dur, base * 0.85]], q: mt === "steel" ? 2.5 : 1.4, gain: level * vary(0.2), attack: 0.006 });
     clicks(v, { n: 3 + Math.round(4 * sp), gap: dur / 6, spread: 0.8, freq: base * 1.3, gain: level * 0.5, dur: 0.004 }); // (the grit)
-    if (mt === "steel") ring(v, { delay: 0.01, f0: (2300 + 400 * sp) * vary(0.05), decay: 0.06, gain: level * 0.08, n: 2 });
+    if (mt === "steel" || mt === "glass") ring(v, { delay: 0.01, f0: (2300 + 400 * sp) * (mt === "glass" ? 1.5 : 1) * vary(0.05), decay: 0.06, gain: level * 0.08, n: 2 });
   }
   // The listener's own heartbeat: a soft low double thump ("lub-dub"),
   // the second softer, closer together as it speeds, louder with strain.
@@ -829,7 +990,7 @@ window.Sound = (() => {
   // One item's answer at a clash (`it`: an item's facts), its ring let live
   // by `other` (the other's hardness, 0..1).
   function sounding(v, it, other, bright, level) {
-    const mt = it.material || "steel", w = heft(it.weight, 1000), len = Number.isFinite(it.length) && it.length > 0 ? it.length : 600;
+    const mt = asItem(it.material) || "steel", w = heft(it.weight, 1000), len = Number.isFinite(it.length) && it.length > 0 ? it.length : 600;
     if (it.shield) {
       const size = Math.max(0.5, Math.min(1.8, len / 600));
       // the board's hollow boom (an iron face's board too, under its clang)
@@ -839,14 +1000,20 @@ window.Sound = (() => {
       else tone(v, { dur: 0.035 * vary(0.2), type: "triangle", freq: 420 * bright * vary(0.1), to: 300, gain: 0.05 * level * vary(0.2), attack: 0.001 });
       return;
     }
-    if (mt === "steel") {
+    if (mt === "glass") {
+      ring(v, { f0: 2400 * bright * vary(0.08), decay: 0.2 * (0.4 + 0.6 * other), gain: 0.06 * level, n: 4 });
+      clicks(v, { delay: 0.008, n: 5, gap: 0.015, freq: 5000, gain: 0.03 * level });
+    } else if (mt === "stone") {
+      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: 330 * bright * vary(0.1), to: 220, gain: 0.09 * level * vary(0.2), attack: 0.001 });
+      noise(v, { dur: 0.03 * vary(0.2), freq: 2200 * bright * vary(0.15), q: 1.2, gain: 0.05 * level * vary(0.2) });
+    } else if (mt === "steel") {
       const f0 = (560 + Math.random() * 180) * Math.pow(700 / Math.max(150, len), 0.3) * (1.05 - 0.15 * w) * bright;
       ring(v, { f0, decay: (0.35 + 0.5 * Math.min(1.5, len / 900) + 0.3 * w) * (0.25 + 0.75 * other), gain: 0.1 * level * (0.35 + 0.65 * other), n: 4 });
     } else if (mt === "iron") {
       ring(v, { f0: (330 + Math.random() * 80) * (1.1 - 0.25 * w) * bright, decay: (0.12 + 0.12 * w) * (0.4 + 0.6 * other), gain: 0.08 * level * (0.4 + 0.6 * other), n: 3 });
       tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: 260 * vary(0.1), to: 180, gain: 0.05 * level * vary(0.2), attack: 0.001 });
-    } else if (mt === "wood") {
-      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: (380 + Math.random() * 80) * (1.1 - 0.25 * w) * bright, to: 270, gain: 0.1 * level * vary(0.2), attack: 0.001 });
+    } else if (mt === "wood" || mt === "bone") {
+      tone(v, { dur: 0.05 * vary(0.2), type: "triangle", freq: (380 + Math.random() * 80) * (mt === "bone" ? 1.6 : 1) * (1.1 - 0.25 * w) * bright, to: 270, gain: 0.1 * level * vary(0.2), attack: 0.001 });
       noise(v, { dur: 0.025 * vary(0.2), freq: 1100 * bright * vary(0.15), q: 2, gain: 0.06 * level * Math.sqrt(other) * vary(0.2) });
     } else {
       tone(v, { dur: 0.06 * vary(0.2), freq: 180 * vary(0.1), to: 90, gain: 0.07 * level * vary(0.2) });
@@ -887,7 +1054,7 @@ window.Sound = (() => {
       noise(v, { dur: (0.05 + 0.08 * size) * vary(0.2), type: "lowpass", freq: 550 * vary(0.15), q: 0.8, gain: (0.05 + 0.08 * size) * vary(0.15) });
       return;
     }
-    const mt = d.material, w = heft(d.weight, 1200);
+    const mt = asItem(d.material), w = heft(d.weight, 1200);
     if (!mt) {
       tone(v, { dur: 0.1 * vary(0.15), freq: 165 * vary(0.1), to: 75, gain: 0.13 * vary(0.15) });
       noise(v, { dur: 0.06 * vary(0.2), type: "lowpass", freq: 1000 * vary(0.15), q: 0.8, gain: 0.08 * vary(0.15) });
@@ -913,14 +1080,25 @@ window.Sound = (() => {
       return;
     }
     // a weapon clatters: a few bounces, each fainter and sooner
-    const bounces = mt === "steel" ? 3 + Math.floor(Math.random() * 2) : mt === "iron" || mt === "wood" ? 1 + Math.floor(Math.random() * 2) : 0;
+    // (the sound pass, slice 1) stone knocks and grits once, bone clatters
+    // light and dry, glass rings high and breaks
+    if (mt === "glass") {
+      ring(v, { f0: 2800 * vary(0.08), decay: 0.3, gain: 0.04, n: 4 });
+      clicks(v, { delay: 0.015, n: 8 + Math.floor(Math.random() * 6), gap: 0.02, spread: 0.9, freq: 5200, gain: 0.03 });
+      return;
+    }
+    const bounces = mt === "steel" ? 3 + Math.floor(Math.random() * 2) : mt === "iron" || mt === "wood" || mt === "bone" ? 1 + Math.floor(Math.random() * 2) : mt === "stone" ? 1 : 0;
     let at = 0, g = 1;
     for (let i = 0; i <= bounces; i++) {
       if (mt === "steel") ring(v, { delay: at, f0: (1000 + Math.random() * 300) * (1.1 - 0.3 * w), decay: (0.35 - 0.06 * i) * g + 0.04, gain: 0.05 * g, n: 4 });
       else if (mt === "iron") {
         ring(v, { delay: at, f0: 520 * (1.1 - 0.3 * w) * vary(0.06), decay: 0.1 * g + 0.03, gain: 0.04 * g, n: 3 });
         tone(v, { delay: at, dur: 0.05 * vary(0.2), type: "triangle", freq: 220 * vary(0.1), to: 150, gain: 0.07 * g * vary(0.2), attack: 0.001 });
-      } else if (mt === "wood") tone(v, { delay: at, dur: 0.045 * vary(0.2), type: "triangle", freq: (420 - 80 * w) * vary(0.12), to: 300, gain: 0.08 * g * vary(0.2), attack: 0.001 });
+      } else if (mt === "wood" || mt === "bone") tone(v, { delay: at, dur: (mt === "bone" ? 0.03 : 0.045) * vary(0.2), type: "triangle", freq: (420 - 80 * w) * (mt === "bone" ? 1.7 : 1) * vary(0.12), to: 300, gain: 0.08 * g * vary(0.2), attack: 0.001 });
+      else if (mt === "stone") {
+        tone(v, { delay: at, dur: 0.05 * vary(0.2), type: "triangle", freq: 300 * vary(0.12), to: 200, gain: 0.08 * g * vary(0.2), attack: 0.001 });
+        noise(v, { delay: at, dur: 0.04 * vary(0.2), freq: 2000 * vary(0.15), q: 1.2, gain: 0.03 * g * vary(0.2) });
+      }
       else noise(v, { delay: at, dur: 0.05 * vary(0.2), type: "lowpass", freq: 600 * vary(0.15), q: 0.8, gain: 0.07 * vary(0.2) });
       at += (0.06 + 0.06 * Math.random()) * (1 - 0.15 * i);
       g *= 0.55;
@@ -934,7 +1112,7 @@ window.Sound = (() => {
   // the put-down's knock is the item's own (wood low and hollow, steel
   // with a small ring), so the rack never sounds like a sheath.
   function swap(v, d) {
-    const mt = d.material;
+    const mt = asItem(d.material);
     noise(v, { dur: 0.018 * vary(0.2), type: "highpass", freq: 2800 * vary(0.1), q: 0.7, gain: 0.08 * vary(0.2) });
     if (d.action === "stow" || d.action === "draw") {
       const draw = d.action === "draw", dur = 0.15 * vary(0.15);
@@ -973,6 +1151,169 @@ window.Sound = (() => {
     noise(v, { delay: 0.04, dur: 0.45 * vary(0.2), freq: [[0, 700], [0.45, 250]], q: 0.5, gain: 0.08 * vary(0.2), attack: 0.02 });
   }
   const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot };
+
+  // ---- (the sound pass, slice 1) held recipes, the beds, the interface ----
+  // A held recipe is a function per kind, as the one-shots are: (v, d)
+  // builds its sound into voice `v` (its sources looping, its levels on
+  // gains it keeps) and returns { update(d) (new facts: glide to them),
+  // stop() (end as it ends; the seconds until it is silent) }.
+  // A noise buffer `sec` long, made once per length: a held sound's own,
+  // long and of lengths that never line up, so no repeat is heard.
+  function longNoise(sec) {
+    let b = st.long.get(sec);
+    if (b) return b;
+    const ctx = st.ctx, len = Math.floor(ctx.sampleRate * sec);
+    b = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = b.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    st.long.set(sec, b);
+    return b;
+  }
+  // A looping source of a `sec` long noise, from a random point in it.
+  function loop(v, sec) {
+    const src = st.ctx.createBufferSource();
+    src.buffer = longNoise(sec);
+    src.loop = true;
+    src.start(v.at, Math.random() * sec * 0.9);
+    v.nodes.push(src);
+    return src;
+  }
+  // A held layer: `src` through a filter into its own gain (silent at
+  // first), into the voice.
+  function layer(v, src, { type, freq, q }) {
+    const ctx = st.ctx, f = ctx.createBiquadFilter(), g = ctx.createGain();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    g.gain.value = 0.0001;
+    src.connect(f);
+    f.connect(g);
+    g.connect(v.input);
+    v.nodes.push(f, g);
+    return { f, g };
+  }
+  // Glides param `p` to `val` with time constant `tc` (s), from where it is.
+  function glide(p, val, tc) {
+    const now = st.ctx.currentTime;
+    if (p.cancelScheduledValues) p.cancelScheduledValues(now);
+    p.setTargetAtTime(Math.max(0.0001, val), now, tc);
+  }
+
+  // A place's bed (sound only, under everything, never echoed or placed):
+  // wind over the field, in gusts that come at no fixed time (a body of
+  // air, a low rumble under it, a thin whistle in the strong ones); the
+  // ring's room tone (a low steady air with a faint hum in it, and a
+  // little of the wind over its walls); an enclosed room's the same,
+  // quieter. `d.place` ring | room | field; a new place glides over.
+  // (BEDS: each layer's share by place; BED_LEVEL: each layer's level, the
+  // figures to tune by ear.)
+  const BEDS = { field: { wind: 1, tone: 0, open: 1 }, ring: { wind: 0.3, tone: 1, open: 0.6 }, room: { wind: 0.12, tone: 0.7, open: 0.4 } };
+  const BED_LEVEL = { wind: 0.09, rumble: 0.12, whistle: 0.012, tone: 0.1, hum: 0.02 };
+  function bed(v, d) {
+    const a = loop(v, 7.7), b = loop(v, 11.3);
+    const wind = layer(v, a, { type: "bandpass", freq: 500, q: 0.8 }), rumble = layer(v, b, { type: "lowpass", freq: 140, q: 0.7 });
+    const whistle = layer(v, b, { type: "bandpass", freq: 1500, q: 14 }), tone = layer(v, a, { type: "lowpass", freq: 180, q: 0.8 });
+    const hum = layer(v, b, { type: "bandpass", freq: 420, q: 1.5 });
+    let mix = BEDS[d.place] || BEDS.field, gust = 0.4, timer = null, stopped = false;
+    function apply(tc) {
+      glide(wind.g.gain, BED_LEVEL.wind * mix.wind * (0.3 + 0.7 * gust), tc);
+      glide(wind.f.frequency, (260 + 520 * gust) * (0.6 + 0.4 * mix.open), tc);
+      glide(rumble.g.gain, BED_LEVEL.rumble * mix.wind * (0.4 + 0.6 * gust), tc);
+      glide(whistle.g.gain, BED_LEVEL.whistle * mix.wind * mix.open * gust * gust, tc);
+      glide(whistle.f.frequency, 1100 + 900 * gust, tc);
+      glide(tone.g.gain, BED_LEVEL.tone * mix.tone * vary(0.1), tc);
+      glide(hum.g.gain, BED_LEVEL.hum * mix.tone, tc);
+    }
+    // the next gust (mostly mild, now and then a strong one), at no fixed time
+    function gusts() {
+      if (stopped) return;
+      gust = Math.random() < 0.15 ? 0.75 + 0.25 * Math.random() : 0.15 + 0.5 * Math.random();
+      apply(0.5 + 1.5 * Math.random());
+      timer = setTimeout(gusts, (0.8 + 2.7 * Math.random()) * 1000);
+    }
+    apply(1.5); // (it comes up slowly)
+    timer = setTimeout(gusts, 1500);
+    return {
+      update(nd) {
+        const m = nd && BEDS[nd.place];
+        if (m && m !== mix) {
+          mix = m;
+          apply(1.2);
+        }
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        for (const l of [wind, rumble, whistle, tone, hum]) glide(l.g.gain, 0, 0.3);
+        const end = st.ctx.currentTime + 1.5;
+        a.stop(end);
+        b.stop(end);
+        return 1.5;
+      },
+    };
+  }
+  const HELD = { bed };
+
+  // The listener's place (SoundEvents.acousticOf's: ring, room, field; any
+  // other is ignored): its echo glides in (ACOUSTICS) and its bed starts
+  // (once audio is unlocked and not muted) or glides over. Called every
+  // frame by the game: cheap when nothing changed.
+  function setPlace(name) {
+    if (!Object.prototype.hasOwnProperty.call(ACOUSTICS, name)) return;
+    if (name !== st.place) {
+      st.place = name;
+      if (st.verbs) for (const [n, g] of Object.entries(st.verbs)) glide(g.gain, n === name ? ACOUSTICS[n].back : 0, 0.4);
+    }
+    if (!st.ctx) return;
+    const d = { kind: "bed", place: name, pos: null, echo: false };
+    if (!st.bed) st.bed = hold(d, null, true);
+    else if (!st.bed.playing() || st.bedPlace !== name) st.bed.update(d);
+    st.bedPlace = name;
+  }
+  const place = () => st.place;
+
+  // The interface layer's sounds: soft and dry, never placed or echoed.
+  // A click (a small wooden tick), a confirmation (two rising ticks), a
+  // refusal (two low dull knocks, falling), opening and closing (a short
+  // brush of air rising or falling, and a tick).
+  const UI = {
+    click(v) {
+      tone(v, { dur: 0.03 * vary(0.1), type: "triangle", freq: 1400 * vary(0.05), to: 1100, gain: 0.05, attack: 0.001 });
+      noise(v, { dur: 0.008, type: "highpass", freq: 3500, q: 0.7, gain: 0.025, attack: 0.0005 });
+    },
+    confirm(v) {
+      tone(v, { dur: 0.05, type: "triangle", freq: 900 * vary(0.03), to: 880, gain: 0.045, attack: 0.002 });
+      tone(v, { delay: 0.07, dur: 0.08, type: "triangle", freq: 1350 * vary(0.03), to: 1320, gain: 0.045, attack: 0.002 });
+    },
+    refuse(v) {
+      tone(v, { dur: 0.07, type: "triangle", freq: 300 * vary(0.03), to: 250, gain: 0.06, attack: 0.002 });
+      tone(v, { delay: 0.09, dur: 0.09, type: "triangle", freq: 240 * vary(0.03), to: 190, gain: 0.05, attack: 0.002 });
+    },
+    open(v) {
+      noise(v, { dur: 0.12, freq: [[0, 600], [0.12, 1800]], q: 1.2, gain: 0.025, attack: 0.06 });
+      tone(v, { delay: 0.1, dur: 0.03, type: "triangle", freq: 1500 * vary(0.05), to: 1200, gain: 0.035, attack: 0.001 });
+    },
+    close(v) {
+      tone(v, { dur: 0.03, type: "triangle", freq: 1200 * vary(0.05), to: 950, gain: 0.035, attack: 0.001 });
+      noise(v, { delay: 0.01, dur: 0.12, freq: [[0, 1600], [0.12, 500]], q: 1.2, gain: 0.022, attack: 0.03 });
+    },
+  };
+  // Plays interface sound `name` (UI's); false before audio, muted, or no
+  // such sound. Never throws.
+  function ui(name) {
+    if (!st.ctx || !st.ui || st.muted || !Object.prototype.hasOwnProperty.call(UI, name)) return false;
+    try {
+      const ctx = st.ctx, input = ctx.createGain();
+      input.gain.value = 1;
+      input.connect(st.ui);
+      const v = { at: ctx.currentTime + 0.002, end: ctx.currentTime, input, nodes: [input] };
+      UI[name](v);
+      release({ v, gone: false });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   // (extra layers) the background kinds, which give way first; and what is
   // the listener's own, heard past the muffle: its heartbeat, the player's voice
   const BACKGROUND = new Set(["drip", "rustle", "scrape", "heartbeat"]);
@@ -988,21 +1329,111 @@ window.Sound = (() => {
   // recipe's own (the voice's is VOICE_LEVEL, in `vocal`).
   const BODY_LEVEL = { breath: 7, heartbeat: 3, rustle: 3, step: 1.8 };
   function play(desc, view) {
-    if (!desc || !st.ctx || st.muted || st.voices >= MAX_VOICES) return false;
-    if (background(desc) && st.voices >= MAX_VOICES - BACKGROUND_ROOM) return false;
+    if (!desc || !st.ctx || st.muted) return false;
     const make = KINDS[desc.kind];
     if (!make || !window.SoundEvents) return false;
     try {
       const where = window.SoundEvents.place(desc.pos, view);
       if (where.gain < 0.02) return false;
+      const bg = background(desc);
+      if (!admit(where.gain * importance(desc), bg)) return false;
       const v = voice(where, desc.own ? 0.5 : 0, own(desc)); // (into one's own body: closer and duller)
       v.input.gain.value *= BODY_LEVEL[desc.kind] || 1;
-      make(v, desc);
-      release(v);
+      const e = track(v, where.gain * importance(desc), bg);
+      try {
+        make(v, desc);
+      } finally {
+        release(e);
+      }
       return true;
     } catch {
       return false;
     }
+  }
+
+  // ---- (the sound pass, slice 1) held sounds ----
+  // A held sound: `desc` (a description with a HELD kind; no `pos`: about
+  // the listener, unplaced) heard from `view`. Returns a handle at once,
+  // whether or not it could start: { update(desc, view) (its new facts:
+  // re-placed, and the recipe told; starts it if it has not started, or
+  // was faded out for a weightier sound), stop() (it ends as it ends, not
+  // cut off; the handle is done), playing() }. Never throws. The game keeps
+  // one handle per thing that sounds and stops it when the thing goes.
+  // (`kept`: not counted among the voices and never faded out: the bed.)
+  function hold(desc, view, kept = false) {
+    const h = { desc, view: view || null, e: null, ctl: null, stopped: false, kept };
+    const handle = {
+      update(d, vw) {
+        if (h.stopped) return false;
+        if (d) h.desc = d;
+        if (vw !== undefined) h.view = vw;
+        return h.e ? refresh(h) : start(h);
+      },
+      stop() {
+        if (h.stopped) return;
+        h.stopped = true;
+        end(h);
+      },
+      playing: () => !!h.e && !h.stopped,
+    };
+    start(h);
+    return handle;
+  }
+  function start(h) {
+    const d = h.desc;
+    if (!d || !st.ctx || st.muted || h.stopped) return false;
+    const make = HELD[d.kind];
+    if (!make || !window.SoundEvents) return false;
+    try {
+      const where = window.SoundEvents.place(d.pos, h.view), weight = where.gain * importance(d);
+      if (!h.kept && !admit(weight, background(d))) return false;
+      const v = voice(where, d.own ? 0.5 : 0, own(d), d.echo !== false && !h.kept);
+      v.level = BODY_LEVEL[d.kind] || 1;
+      v.input.gain.value *= v.level;
+      v.end = Infinity;
+      const e = h.kept ? { v, weight, bg: false, gone: false, onSteal: null } : track(v, weight, background(d));
+      h.e = e;
+      h.ctl = make(v, d) || {};
+      e.onSteal = () => {
+        if (h.ctl && h.ctl.stop) h.ctl.stop();
+        h.e = null;
+        h.ctl = null;
+      };
+      return true;
+    } catch {
+      if (h.e) finish(h.e);
+      h.e = null;
+      return false;
+    }
+  }
+  function refresh(h) {
+    try {
+      const d = h.desc, v = h.e.v, now = st.ctx.currentTime;
+      const where = window.SoundEvents.place(d.pos, h.view);
+      v.input.gain.setTargetAtTime(where.gain * v.level, now, 0.05);
+      v.lp.frequency.setTargetAtTime(lpHz(where, v.dull), now, 0.05);
+      if (v.pan) v.pan.pan.setTargetAtTime(where.pan, now, 0.05);
+      if (v.send) v.send.gain.setTargetAtTime(sendOf(where), now, 0.05);
+      h.e.weight = where.gain * importance(d);
+      if (h.ctl.update) h.ctl.update(d);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function end(h) {
+    const e = h.e;
+    h.e = null;
+    if (!e) return;
+    let s = 0.15;
+    try {
+      if (h.ctl && h.ctl.stop) s = h.ctl.stop() ?? s;
+    } catch {
+      // let go below
+    }
+    h.ctl = null;
+    e.v.end = st.ctx.currentTime + s;
+    release(e);
   }
 
   // ---- the page: unlock on input, M, the control ----
@@ -1033,7 +1464,7 @@ window.Sound = (() => {
     const box = document.createElement("div");
     box.style.cssText = "position:fixed;right:8px;bottom:8px;z-index:20;display:flex;gap:6px;align-items:center;"
       + "font:11px monospace;color:#ccc;background:rgba(0,0,0,0.35);padding:3px 6px;border-radius:4px;opacity:0.35;transition:opacity 0.15s;user-select:none";
-    box.title = "Sound volume (M mutes)";
+    box.title = "Sound volume, and the interface's (M mutes both)";
     box.addEventListener("mouseenter", () => { box.style.opacity = "0.95"; });
     box.addEventListener("mouseleave", () => { box.style.opacity = "0.35"; });
     const button = document.createElement("button");
@@ -1047,6 +1478,7 @@ window.Sound = (() => {
     button.addEventListener("click", () => {
       unlock();
       toggleMute();
+      ui("confirm"); // (the interface layer: heard only as it comes back on)
       button.blur();
     });
     slider.addEventListener("input", () => {
@@ -1054,9 +1486,28 @@ window.Sound = (() => {
       setVolume(Number(slider.value) / 100);
     });
     slider.addEventListener("change", () => slider.blur());
-    box.append(button, slider);
+    // (the sound pass, slice 1) the interface's own volume, beside it: a
+    // click when let go, at the new level
+    const label = document.createElement("span");
+    label.textContent = "ui";
+    label.title = "Interface volume (M mutes)";
+    const uiSlider = document.createElement("input");
+    uiSlider.type = "range";
+    uiSlider.min = "0";
+    uiSlider.max = "100";
+    uiSlider.title = "Interface volume (M mutes)";
+    uiSlider.style.cssText = "width:50px;cursor:pointer";
+    uiSlider.addEventListener("input", () => {
+      unlock();
+      setUiVolume(Number(uiSlider.value) / 100);
+    });
+    uiSlider.addEventListener("change", () => {
+      ui("click");
+      uiSlider.blur();
+    });
+    box.append(button, slider, label, uiSlider);
     document.body.appendChild(box);
-    st.control = { button, slider };
+    st.control = { button, slider, uiSlider };
     showControl();
   }
   function showControl() {
@@ -1064,7 +1515,9 @@ window.Sound = (() => {
     st.control.button.textContent = st.muted ? "sound off" : "sound";
     st.control.button.style.textDecoration = st.muted ? "line-through" : "none";
     st.control.slider.value = String(Math.round(st.volume * 100));
+    st.control.uiSlider.value = String(Math.round(st.uiVolume * 100));
   }
 
-  return { MUTE_KEY, DEFAULT_VOLUME, play, attach, unlock, ready, volume, setVolume, muted, setMuted, toggleMute, setMuffle, muffle };
+  return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place };
 })();

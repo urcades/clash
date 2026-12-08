@@ -15,7 +15,7 @@ test("the new kinds' descriptions: facts kept, bad ones dropped, defaults", () =
   assert.deepEqual(S.describe("drip", [1, 0, 2], 0, 3, { size: 1.5, surface: "wall" }), { kind: "drip", pos: [1, 0, 2], by: 0, t: 3, size: 1, surface: "wall" });
   assert.deepEqual(S.describe("drip", [1, 0, 2], 0, 3, { surface: "ceiling" }), { kind: "drip", pos: [1, 0, 2], by: 0, t: 3, size: 0.5, surface: null });
   assert.deepEqual(S.describe("withdraw", [0, 1, 0], 1, 0, { depth: 0.7, material: "steel", bone: 1 }), { kind: "withdraw", pos: [0, 1, 0], by: 1, t: 0, depth: 0.7, material: "steel", bone: true });
-  assert.equal(S.describe("withdraw", [0, 1, 0], 1, 0, { material: "glass" }).material, null);
+  assert.equal(S.describe("withdraw", [0, 1, 0], 1, 0, { material: "cheese" }).material, null);
   assert.deepEqual(S.describe("rustle", [0, 1, 0], 2, 0, { strength: 0.3, cause: "turn" }), { kind: "rustle", pos: [0, 1, 0], by: 2, t: 0, strength: 0.3, cause: "turn" });
   assert.equal(S.describe("rustle", [0, 1, 0], 2, 0, { cause: "dance" }).cause, null);
   assert.deepEqual(S.describe("scrape", [0, 0, 0], 1, 0, { material: "iron", speed: 3, surface: "floor", weight: 1400 }), { kind: "scrape", pos: [0, 0, 0], by: 1, t: 0, material: "iron", speed: 3, surface: "floor", weight: 1400 });

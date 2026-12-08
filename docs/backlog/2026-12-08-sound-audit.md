@@ -188,8 +188,8 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Cycling / revolver cylinder / bolt | gunReadyAt | NONE | cycle_ms | SILENT |
 | Bullet hits flesh | shot reply 3634 | NONE, no cry | | SILENT |
 | Bullet through plate | shot reply | NONE | | SILENT |
-| Bullet hits stone / timber / earth | roundMeets 2072 | plainBlow (fleshy thud): material dropped by `mat()` | kind stone/timber/earth, energy | PARTIAL |
-| Ricochet | roundMeets 2064 | same plainBlow; `ricochet` ignored | new velocity | PARTIAL |
+| Bullet hits stone / timber / earth | roundMeets 2072 | plainBlow (fleshy thud): material dropped by `mat()` | kind stone/timber/earth, energy | PARTIAL; FIXED slice 1 (`strike`: stone crack, timber thunk, earth thud) |
+| Ricochet | roundMeets 2064 | same plainBlow; `ricochet` ignored | new velocity | PARTIAL; FIXED slice 1 (stone crack and a whine) |
 | Plank penetration | roundMeets through | one plainBlow | exit | PARTIAL |
 | Bone fragments / exit spray | gunExit 2513 | NONE | | SILENT |
 | Bullet whizz past the listener | flight | NONE | | SILENT |
@@ -258,7 +258,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Oil, smoke | Fire | NONE | | SILENT |
 | Heating a blade (hold E) | lit 3384 | swap click | | PARTIAL |
 | Hung things falling (cut ropes) | place changes | NONE | | SILENT |
-| Ambience (room tone, wind, the field) | none | NONE | place | SILENT |
+| Ambience (room tone, wind, the field) | none | NONE | place | SILENT; FIXED slice 1 (the beds) |
 | Corpse landing | pieces BODY → drop → fall(dead) 8796 | fall, slightly lighter | | SOUNDED |
 | Severed limb landing | pieces part → drop | slap / thud by weight | weight | SOUNDED |
 | Living ragdoll hitting the floor | Ragdoll 6162 | NONE (fall sound plays on caps, not on contact) | contact speed | PARTIAL |
@@ -286,7 +286,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Tuning panel, menus | panel | NONE | | SILENT |
 | Crosshair hit tick | hitTickAt 2087 | NONE | | SILENT |
 | Aim / zoom (F) | aimWanted 1897 | NONE | | SILENT |
-| Mute / volume | Sound control, M | n/a | | n/a |
+| Mute / volume | Sound control, M | n/a; slice 1: an interface slider beside it, M mutes both | | n/a |
 | Weapon lab page `/lab` | lab.js (page.rs 109 does not load sound.js) | NONE at all | | SILENT |
 
 ## How sound.js synthesises (structure and limits)

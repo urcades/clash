@@ -74,7 +74,7 @@ test("an item's facts and a clash's description carry both items' materials", ()
   const parried = S.describe("clash", [0, 1, 0], 0, 0, { outcome: "parried", beaten: true });
   assert.equal(parried.beaten, false, "a parry is never a beaten guard");
   assert.equal(parried.items, null, "not known: none");
-  assert.equal(S.describe("clash", [0, 1, 0], 0, 0, { items: [{ material: "glass" }, null] }).items[0].material, null, "an unknown material is none");
+  assert.equal(S.describe("clash", [0, 1, 0], 0, 0, { items: [{ material: "cheese" }, null] }).items[0].material, null, "an unknown material is none");
 });
 
 test("a clash frame's facts: outcome, a beaten guard, through, kept, bite", () => {

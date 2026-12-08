@@ -6805,7 +6805,7 @@
   function noiseAt(kind, pos, reach, by = 0, loud = 1, detail = undefined, sounds = true) {
     const t = performance.now();
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
-    if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.KINDS[kind] ?? 0) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
+    if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.reachOf(kind)) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
   }
@@ -7006,7 +7006,8 @@
     // (blood, slice 3: its pain and blood lost, when known: Pain.strain)
     const painNow = Pain.strain(painState, id, now, bloodOf.get(id) ? bloodOf.get(id).pm : undefined, painKnobs());
     const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null, pain: painNow });
-    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
+    const who = SoundEvents.speakerOf(Creature.row(kindOf(id)).name, formOf(id)); // (the sound pass, slice 1: what speaks)
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", creature: who.creature, sex: who.sex, gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
 
   // ---- the sound project, slice 3: what met what ----
@@ -7126,6 +7127,12 @@
     if (size > 0) Sound.play(SoundEvents.describe("drip", l.point, 0, now, { size, surface: l.kind }), listenerView);
   }
   function layersFrame(now, frameMs, playerState) {
+    // (the sound pass, slice 1) the listener's place: its echo and its bed
+    try {
+      Sound.setPlace(SoundEvents.acousticOf(Place.current(), SoundEvents.listenerAt(listenerView)));
+    } catch {
+      // (never stops the game)
+    }
     if (!Sound.ready() || Sound.muted()) {
       layers.tips.clear(); // (no scrape from a tip seen before the silence)
       return;
