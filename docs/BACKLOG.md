@@ -64,6 +64,7 @@ whole yet.
 | #27 | Inventory slice 1 (project 6): places on the body: the right hip, the back strap, small things (knives, rounds) in the belt pouches beside the rolls; Q falls back to them; TAB drags; save format 86 | generation 31 |
 | #29 | Inventory slice 2 (project 6): the quiver as a thing you wear: 20 arrows (10 to start), on your back where the arrows are drawn; on the rack it goes with its bow, and taking the bow puts it on you; take it off, drop it, put a lying one back on from TAB; 20 loose arrows lie at the foot of each rack wall for E; save format 87 | not yet (merged after generation 31) |
 | #28, #30, #31, #32, #33 | Ideas logged in the side list, not designed or built: weather (#28); firearm quality of life, an automatic reload and gun sounds (#30), with on-body magazines (#32); arena selection, a square chamber, the ruin for weather and a firearms arena (#31), with modern gear for that arena (#33) | n/a |
+| #36 | Idea logged: a practice arena with no enemy, for movement, hazards, the first weather tests and maybe NPCs (under arena selection) | n/a |
 | #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
@@ -908,6 +909,8 @@ Add to it as work goes; nothing here is scheduled.
   - Each with a strength setting (gentle snow to a blizzard).
   Likely seams: the place's water (hazards) for standing rain, the movement
   model's ground for drifts, the senses for what the clone can see.
+  Owner, later the same day: the first weather tests happen in the practice
+  arena with no enemy (see Arena selection below).
 - Firearm quality of life, added 2026-12-08 (logged, not designed or
   built). Owner, in their words: "firearm quality of life improvements:
   automatic reload when the end of a magazine is reached, more satisfying
@@ -952,6 +955,27 @@ Add to it as work goes; nothing here is scheduled.
   bodies wear modern gear (urban camo fatigues, knee pads, steel-toe boots,
   a plate carrier, MOLLE webbing, a modern helmet). The plate carrier ties
   in with the on-body magazines under firearm quality of life (above).
+  Added the same day, owner: "to the additional level/arena backlog item,
+  I'd like to add a concept around a non-enemy area, so I can practice
+  things like movement, platforming, navigating the environment, and so on.
+  I'd like this arena to be where we perform our first weather tests. this
+  arena could be used to dial in all kinds of movement, from ordinary
+  walking/running/jumping, to fall damage, to climbing, to scaling, to
+  crawling/rolling, etc. there should still be hazards in the form of
+  environmental hazards, but no enemy presence. maybe we can experiment
+  with npcs with limited talk/dialog capabilities, or an npc as a means of
+  triggering other game state, like outfit changes, etc." In short, a
+  practice arena with no enemy:
+  - For dialling in movement: walking, running, jumping, fall damage,
+    climbing, scaling, crawling, rolling; platforming and finding a way
+    through the place.
+  - Environmental hazards stay; no opponent.
+  - Where the first weather tests happen (the Weather entry above; earlier
+    the refined ruin was named for weather).
+  - Maybe NPCs: limited talk or dialogue, or an NPC that triggers other
+    game state, such as changing your outfit.
+  Builds on the arena's hazards (project 10, part 2) and bodies on the
+  ground (project 11: down, rolling, crawling).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
