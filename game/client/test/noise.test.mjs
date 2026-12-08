@@ -41,7 +41,8 @@ test("a louder blow reaches further", () => {
   assert.deepEqual({ ...Noise.KINDS }, { step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3, shot: 40,
     bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2,
     impact: 6, shed: 5, shove: 4, chain: 3, damage: 4, hone: 3, anvil: 12,
-    land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3 }); // (firearms, slice 1: a shot, heard far) (the sound pass, slices 2, 3 and 4: ranged, melee, bodies)
+    land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3,
+    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10 }); // (firearms, slice 1: a shot, heard far) (the sound pass, slices 2-5: ranged, melee, bodies, the place)
   assert.equal(Noise.blowReach(0, false), 8);
   assert.equal(Noise.blowReach(1, false), 12);
   assert.equal(Noise.blowReach(0, true), 10);

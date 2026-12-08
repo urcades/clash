@@ -48,6 +48,11 @@
 // thrust, speed), a blow's armour facts (dent, heavy, glance) and its
 // finishing and stomping (down, stomp), and where a swap's thing goes or
 // comes from (place).
+//
+// Slice 5 (the place) adds water (splash; held swim), ice (slip; held
+// skid), fire (fire; held blaze and flame), the mechanisms (mech; held
+// works) and the place's matter breaking and falling (break, rubble; held
+// rush).
 window.SoundEvents = (() => {
   const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot",
     // (the sound pass, slice 2: ranged) the bow's nock, loose, latch and
@@ -64,7 +69,12 @@ window.SoundEvents = (() => {
     // ragdoll's contact, a fall from a height); a body crushed under
     // falling matter; ribs or the skull breaking; a body going down,
     // rolling, crawling or rising
-    "land", "crush", "crack", "move"];
+    "land", "crush", "crack", "move",
+    // (slice 5: the place) a body or a thing going into water; a foot
+    // slipping on ice; fire catching, flaring, lit, put out, oil spilt; a
+    // mechanism starting or stopping; a block of the place cracked or
+    // broken; fallen matter landing
+    "splash", "slip", "fire", "mech", "break", "rubble"];
   // (slice 2) the held kinds (Sound.hold's, not noises): a bow's draw or a
   // crossbow's spanning, a throw's wind-up, a thrown thing's flight, a
   // revolver's rounds going in one by one, an arrow being pulled out
@@ -74,7 +84,12 @@ window.SoundEvents = (() => {
     "flail", "hone",
     // (slice 4) a wound being bandaged; a skeleton's or an automaton's own
     // frame while it lives (its bones' rattle, its works' ticking and grinding)
-    "wrap", "frame"];
+    "wrap", "frame",
+    // (slice 5) a body in water (wading, swimming, under, drowning); feet
+    // skidding on ice; a fire burning (a block's or a body's); a small
+    // flame (a torch carried, a hot blade, a thing held in a fire); a
+    // mechanism moving; a large piece of the place falling
+    "swim", "skid", "blaze", "flame", "works", "rush"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -573,10 +588,88 @@ window.SoundEvents = (() => {
     return { creature: SPEAKERS.includes(d.creature) ? d.creature : null, speed: num(d.speed) ?? 0, jam: unit(d.jam) ?? 0, down: !!d.down };
   }
 
+  // ---- (the sound pass, slice 5) the place ----
+  // Something going into water: its `mass` (kg), its `speed` (m/s, down
+  // through the surface), `what` it is (body | piece | item | matter).
+  const SPLASHED = ["body", "piece", "item", "matter"];
+  function splash(d) {
+    return { mass: num(d.mass) ?? 5, speed: num(d.speed) ?? 2, what: SPLASHED.includes(d.what) ? d.what : null };
+  }
+  // (held) A body in water: `mode` wade (the water about its legs) | swim
+  // (afloat, its strokes) | under (its head under) | drown (under, out of
+  // wind: it breathes water); the `depth` over its feet (m), its `speed`
+  // (m/s), its creature.
+  const SWIM_MODES = ["wade", "swim", "under", "drown"];
+  function swim(d) {
+    return { mode: SWIM_MODES.includes(d.mode) ? d.mode : "wade", depth: num(d.depth) ?? 0, speed: num(d.speed) ?? 0, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // A foot slipping on ice: the body's `speed` (m/s), its armour and load.
+  function slip(d) {
+    return { speed: num(d.speed) ?? 2, armour: ARMOURS.includes(d.armour) ? d.armour : null, load: num(d.load) ?? 0 };
+  }
+  // (held) Feet skidding on ice: the body's `speed` (m/s) and how hard
+  // its feet fight the slide (`scrabble` 0..1: its speed changing).
+  function skid(d) {
+    return { speed: num(d.speed) ?? 0, scrabble: unit(d.scrabble) ?? 0 };
+  }
+  // Fire: `stage` catch (a block or a body catching; with oil a flare) |
+  // light (a torch or an arrow lit, a blade come out hot: `what` torch |
+  // arrow | hot) | out (a fire dying) | hiss (water on it) | spill (oil
+  // spilt); its `size` (m²: the tops burning), the `oil` (ml) on it.
+  const FIRE_STAGES = ["catch", "light", "out", "hiss", "spill"];
+  function fire(d) {
+    return { stage: FIRE_STAGES.includes(d.stage) ? d.stage : null, size: num(d.size) ?? 0.3, oil: num(d.oil) ?? 0, what: str(d.what), body: !!d.body };
+  }
+  // (held) A fire burning: its `size` (m²), `heat` (its fuel's: the
+  // server's), the `oil` (ml) burning on it; a `body` aflame (`parts` of
+  // it burning).
+  function blaze(d) {
+    return { size: num(d.size) ?? 0.3, heat: num(d.heat) ?? 0, oil: num(d.oil) ?? 0, body: !!d.body, parts: num(d.parts) ?? 0 };
+  }
+  // (held) A small flame: `mode` torch (a lit thing, carried or set down)
+  // | hot (a heated blade) | kindle (a thing held in a fire, catching or
+  // heating); its `speed` (m/s, how fast it is swung).
+  const FLAMES = ["torch", "hot", "kindle"];
+  function flame(d) {
+    return { mode: FLAMES.includes(d.mode) ? d.mode : "torch", speed: num(d.speed) ?? 0 };
+  }
+  // A mechanism (Mech's) and how it moves: its `motion` turn | slide |
+  // hinge | swing, its `material` (most of its blocks'), its `mass` (kg), its
+  // `speed` (m/s: at its rim or along its slide; a swing's signed, its
+  // way), what it hangs by (`hung` rope | chain), `fall` (let fall: a
+  // dropped portcullis or weight), turned by the `water` (the mill's
+  // wheel) or `driven` by another, its `size` (m: its reach from its
+  // pivot). One-shot (`mech`): `stage` start | stop.
+  const MECHS = ["turn", "slide", "hinge", "swing"];
+  function works(d) {
+    return { motion: MECHS.includes(d.motion) ? d.motion : null, material: mat(d.material), mass: num(d.mass) ?? 100, speed: num(d.speed) ?? 0,
+      hung: d.hung === "rope" || d.hung === "chain" ? d.hung : null, fall: !!d.fall, water: !!d.water, driven: !!d.driven, size: num(d.size) ?? 1 };
+  }
+  function mech(d) {
+    return { ...works(d), stage: d.stage === "start" || d.stage === "stop" ? d.stage : null };
+  }
+  // A block of the place cracked or broken: its `material`, how many
+  // `blocks` went at once, the `level` it is at (1..3 cracked further, 4
+  // gone), `burnt` (it burnt through).
+  function breaking(d) {
+    return { material: mat(d.material), blocks: num(d.blocks) ?? 1, level: num(d.level) ?? 1, burnt: !!d.burnt };
+  }
+  // Fallen matter landing: its `material`, `mass` (kg), `blocks`, the
+  // `drop` (m) it fell, into `water`.
+  function rubble(d) {
+    return { material: mat(d.material), mass: num(d.mass) ?? 100, blocks: num(d.blocks) ?? 1, drop: num(d.drop) ?? 1, water: !!d.water };
+  }
+  // (held) A large piece of the place falling: its `mass` (kg), its
+  // `speed` (m/s) now, its `material`.
+  function rush(d) {
+    return { mass: num(d.mass) ?? 100, speed: num(d.speed) ?? 0, material: mat(d.material) };
+  }
+
   const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling,
     impact, shed, shove, chain, damage, anvil, flail, hone,
-    land, crush, crack, move, wrap, frame };
+    land, crush, crack, move, wrap, frame,
+    splash, swim, slip, skid, fire, blaze, flame, mech, works, break: breaking, rubble, rush };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,

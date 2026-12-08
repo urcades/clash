@@ -38,13 +38,13 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
    meets plate is a light `graze` (or a flesh squelch for dents). No clang, no dent, no
    strap tearing, no piece knocked loose. **FIXED slice 3.**
 6. **The arena breaking and falling**: blocks broken, pieces falling (`fallingFrame` 3148) and
-   landing (`pieceLands` 3167, crushing a body): silent.
+   landing (`pieceLands` 3167, crushing a body): silent. **FIXED slices 4 and 5** (`break`, held `rush`, `rubble`; `crush`).
 7. **Water**: wading, swimming, splashing in, going under, drowning: silent (steps sound as
-   on dry stone).
+   on dry stone). **FIXED slices 4 and 5** (steps by depth; held `swim`, `splash`, a gasp coming up).
 8. **Fire**: torches, burning bodies, oil, smoke, being aflame: silent (lighting a torch is a
-   swap click).
+   swap click). **FIXED slice 5** (`fire`; held `blaze`, `flame`).
 9. **Mechanisms**: gates, ropes, the chandelier and cage pendulums, traps (`Mech.step` 785):
-   silent.
+   silent. **FIXED slice 5** (held `works`; `mech` start and stop).
 10. **The ladder**: portcullis gates rising/falling, the bell, the bout's start, the reprieve,
     the spared opponent walking out: silent.
 11. **Bodies landing**: a living ragdoll hitting the floor (the `fall` sound plays when caps
@@ -157,7 +157,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Weapon dropped from a hand | pieces ITEM land 8796 | drop clatter by material | weight, material, shield | SOUNDED |
 | Clone's takes, puts, stows, draws | clone loadout | NONE (swap noise is PLAYER-only) | item | SILENT; FIXED slice 3 (`handlingHeard`, both bodies) |
 | Clone sheds a pack sinking | clone | NONE | pack | SILENT |
-| Torch lit (`lit` 3384) | noiseAt swap take | a swap click | what (torch) | PARTIAL |
+| Torch lit (`lit` 3384) | noiseAt swap take | a swap click | what (torch) | PARTIAL; FIXED slice 5 (`fire` light: the head catching; carried, a held `flame`) |
 
 ## Ranged
 
@@ -241,31 +241,31 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 | Event | Where raised | Sound today | Facts at the call site | Mark |
 |---|---|---|---|---|
-| Block broken by a weapon | placeChanged 3105 | NONE | block, material, level | SILENT |
-| Pieces falling | fallingFrame 3148 | NONE | size, drop | SILENT |
-| Pieces landing / rubble | fallingFrame landed | NONE | ids, height | SILENT |
+| Block broken by a weapon | placeChanged 3105 | NONE | block, material, level | SILENT; FIXED slice 5 (`break` by matter: stone cracks, timber splinters; burnt through a crumble) |
+| Pieces falling | fallingFrame 3148 | NONE | size, drop | SILENT; FIXED slice 5 (held `rush` for a large piece) |
+| Pieces landing / rubble | fallingFrame landed | NONE | ids, height | SILENT; FIXED slice 5 (`rubble` by mass, drop and matter, settling after; into water a `splash`) |
 | A piece crushing a body | pieceLands 3167 | NONE (any blow only if a strike reply comes; not checked) | body, block | SILENT; FIXED slice 4 (`crush`) |
-| Spikes | server harms | (not checked) | | SILENT (not checked) |
-| Gates (mechanism) | Mech.step 785 | NONE | motion | SILENT |
-| Ropes / pulleys | Mech | NONE | | SILENT |
-| Chandelier / cage pendulums swinging and striking | Mech | NONE | | SILENT |
-| Traps | Mech | NONE | | SILENT |
+| Spikes | server harms | (not checked) | | SILENT (not checked); LEFT (slice 5: a body on spikes is the server's harm, heard as any harm is; nothing of its own) |
+| Gates (mechanism) | Mech.step 785 | NONE | motion | SILENT; FIXED slice 5 (held `works` slide: grind, chains; `mech` start, stop) |
+| Ropes / pulleys | Mech | NONE | | SILENT; FIXED slice 5 (`works`: the windlass's knocks, a rope's groan, a wheel's paddles) |
+| Chandelier / cage pendulums swinging and striking | Mech | NONE | | SILENT; FIXED slice 5 (`works` swing: air, a creak or clink at each end); striking a body is the server's harm (not checked) |
+| Traps | Mech | NONE | | SILENT; FIXED slice 5 (the trap's hinge, the weight let fall: rush and crash) |
 | Wading | Water.body 565 | ordinary steps | depth | PARTIAL; FIXED slice 4 (steps splash by depth; water's own is slice 5) |
-| Swimming | player.swim | NONE | | SILENT |
-| Splash in (falling or stepping into water) | water | NONE | speed | SILENT |
-| Going under / drowning | `wet` line 608 | NONE | under, drowning | SILENT |
-| Ice: slipping, sliding, landing on ice | Move slide | NONE | slide | SILENT |
-| Fire: burning blocks, torches | Fire.set 3374 | NONE | what burns | SILENT |
-| Fire: body aflame, rolling it out | Fire.aflame 627 | NONE | | SILENT |
-| Oil, smoke | Fire | NONE | | SILENT |
-| Heating a blade (hold E) | lit 3384 | swap click | | PARTIAL |
-| Hung things falling (cut ropes) | place changes | NONE | | SILENT |
+| Swimming | player.swim | NONE | | SILENT; FIXED slice 5 (held `swim`: strokes; wading's wash) |
+| Splash in (falling or stepping into water) | water | NONE | speed | SILENT; FIXED slice 5 (`splash` by mass and speed: bodies, pieces, items, matter) |
+| Going under / drowning | `wet` line 608 | NONE | under, drowning | SILENT; FIXED slice 5 (`swim` under and drown: bubbles, a choked heave; a gasp coming up) |
+| Ice: slipping, sliding, landing on ice | Move slide | NONE | slide | SILENT; FIXED slice 5 (`slip`; held `skid`); a landing on ice is the ordinary landing |
+| Fire: burning blocks, torches | Fire.set 3374 | NONE | what burns | SILENT; FIXED slice 5 (held `blaze` per fire by size, `flame` per lit thing; `fire` catch, out, hiss) |
+| Fire: body aflame, rolling it out | Fire.aflame 627 | NONE | | SILENT; FIXED slice 5 (`fire` catch; held `blaze` by how much burns; out or hiss) |
+| Oil, smoke | Fire | NONE | | SILENT; FIXED slice 5 (oil spilt, its flare; smoke is heard as its fire, by design) |
+| Heating a blade (hold E) | lit 3384 | swap click | | PARTIAL; FIXED slice 5 (held `flame` kindle while E is held; `fire` light hot; a hot blade ticks) |
+| Hung things falling (cut ropes) | place changes | NONE | | SILENT; FIXED slice 5 (as falling pieces: `rush`, `rubble`) |
 | Ambience (room tone, wind, the field) | none | NONE | place | SILENT; FIXED slice 1 (the beds) |
 | Corpse landing | pieces BODY → drop → fall(dead) 8796 | fall, slightly lighter | | SOUNDED |
 | Severed limb landing | pieces part → drop | slap / thud by weight | weight | SOUNDED |
 | Living ragdoll hitting the floor | Ragdoll 6162 | NONE (fall sound plays on caps, not on contact) | contact speed | PARTIAL; FIXED slice 4 (the fall heard at the contact, by speed; later contacts `land`) |
 | Body landing on a body | Pieces / Ragdoll | NONE | | SILENT; FIXED slice 4 |
-| Ragdoll in water | ragWater 556 | NONE | | SILENT |
+| Ragdoll in water | ragWater 556 | NONE | | SILENT; FIXED slice 5 (its middle going in is a `splash`; a corpse's drop under water is not a dry clatter); floating about is silent |
 
 ## The ladder (project 9)
 

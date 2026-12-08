@@ -664,6 +664,7 @@
   }
   function fireFrame(bodies, eye, now) {
     fireExtra.length = 0;
+    litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
     if (fire.items.size) for (const b of bodies) {
       const e = itemOfDrawn(b.id);
       if (!e || e.item === undefined || e.item === null) continue;
@@ -672,6 +673,7 @@
       const row = e.weapon && arms ? arms.weapons[e.weapon] : null, len = row ? Weapons.lengthOf(row) / 1000 : 0.4, m = b.bones;
       const tip = [m[12] + m[4] * len, m[13] + m[5] * len, m[14] + m[6] * len];
       fireExtra.push({ p: tip, size: lit ? 0.22 : 0.06 });
+      litDrawn.push({ id: b.id, p: tip, lit });
     }
     for (const [id, pos, down] of [[PLAYER, player.p, playerPose.down], [CLONE, cloneState.pos, clonePose.down]]) {
       const bits = Fire.aflame(fire, id);
@@ -3142,6 +3144,7 @@
     if (!changes.length) return;
     Paint.placeChanged(paint, changes); // (bodies, slice 3: a block gone takes its paint)
     if (animate) {
+      try { breaksHeard(changes); } catch { /* (the sound pass, slice 5: heard; never stops the game) */ }
       const byDrop = new Map();
       for (const c of changes) {
         if (!(c.drop > c.was.drop) || c.level >= Place.GONE) continue;
@@ -3191,6 +3194,7 @@
     for (const f of landed) {
       for (const id of f.ids) keys.add(Place.chunkKey(serverPlace, id));
       pieceLands(f);
+      try { rubbleHeard(f); } catch { /* (the sound pass, slice 5: heard; never stops the game) */ }
     }
     drawPlaceChunks(keys);
   }
@@ -3214,7 +3218,7 @@
       }
       if (hit < 0) continue;
       // (the sound pass, slice 4) a body crushed under it
-      noiseAt("crush", [p[0], p[1] + 0.5, p[2]], undefined, 0, 1, { blocks: f.ids.length, drop: f.from, material: matterSound(hit, "floor"), creature: speakerOfBody(id).creature });
+      noiseAt("crush", [p[0], p[1] + 0.5, p[2]], undefined, 0, 1, { blocks: f.ids.size, drop: f.from, material: matterSound(hit, "floor"), creature: speakerOfBody(id).creature });
       const pose = rig ? poseOf() : null;
       if (net && pose) {
         try { net.send(["crush", id, hit, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("crush:", e.message); }
@@ -3418,8 +3422,10 @@
     },
     lit(msg) {
       // (hazards, slice 3) a `light` answered: the torch caught, an arrow
-      // or the blade heated (the `fire` frame follows); heard as a swap
-      if (msg.body === PLAYER) noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("take", msg.what === "torch" ? "torch" : null));
+      // or the blade heated (the `fire` frame follows); (the sound pass,
+      // slice 5) heard as itself: the head catching, a blade come out hot
+      const at = handsOf(msg.body);
+      if (at) noiseAt("fire", at, 3, msg.body, 1, { stage: "light", what: msg.what });
     },
     float(msg) {
       // (hazards, slice 2) each body's density: under water's, it floats
@@ -7747,6 +7753,345 @@
     }
   }
 
+  // ---- (the sound pass, slice 5) the place ----
+  // Water, ice, fire, the mechanisms and the place's matter, heard. The
+  // world's events are noises (noiseAt: the clone hears them): a body or
+  // a thing going into water (`splash`), a foot slipping on ice (`slip`),
+  // fire catching, lit, put out, oil spilt (`fire`), a mechanism starting
+  // or stopping (`mech`), a block cracked or broken (`break`), fallen
+  // matter landing (`rubble`). What lasts is held (Sound.hold, through
+  // heldSound): a body in water (`swim`), feet skidding on ice (`skid`), a
+  // fire and a body aflame (`blaze`), a small flame (`flame`), a mechanism
+  // moving (`works`), a large piece falling (`rush`). Fires, flames and
+  // mechanisms are held only for the nearest few within PLACE_NEAR of the
+  // listener (keepNearest), so many at once do not swamp the mix.
+  const PLACE_NEAR = 30; // m
+  const FIRES_HELD = 6, FLAMES_HELD = 4, WORKS_HELD = 6, RUSH_HELD = 3;
+  const placeHeldKeys = new Map(); // group → the keys held now
+  // The nearest `most` of `list` ([{ key, pos, facts }]) within PLACE_NEAR
+  // of the listener held as `kind`; the rest of `group` let go.
+  function keepNearest(group, kind, list, most) {
+    const at = SoundEvents.listenerAt(listenerView);
+    const near = list.map((x) => ({ x, d: at ? Math.hypot(x.pos[0] - at[0], x.pos[1] - at[1], x.pos[2] - at[2]) : 0 }))
+      .filter((n) => n.d <= PLACE_NEAR).sort((a, b) => a.d - b.d).slice(0, most).map((n) => n.x);
+    const keys = new Set(near.map((x) => x.key)), was = placeHeldKeys.get(group) || new Set();
+    for (const k of was) if (!keys.has(k)) heldSound(k, kind, null, null);
+    for (const x of near) heldSound(x.key, kind, x.pos, x.facts);
+    placeHeldKeys.set(group, keys);
+  }
+  // What the place's sounds remember, made anew with each place.
+  let placeHeard = null;
+  function placeHeardNew() {
+    for (const keys of placeHeldKeys.values()) for (const k of keys) heldSound(k, null, null, null);
+    placeHeldKeys.clear();
+    placeHeard = {
+      bodies: new Map(), // body → { y (its middle's height), at, under (since, ms), ice: { v, a, calm } }
+      pieces: new Map(), // piece id → { y, at }
+      fires: null, // block → { box, oil } burning (null: the first fire frame not seen yet)
+      oil: new Map(), // block → oil (ml) last seen
+      fireMsg: null, // the fire frame last read
+      aflame: new Map(), // body → its aflame bits last seen
+      mech: null, // the Mech state its rows are of
+      moving: [], last: [], matter: [], // each mechanism: moving, its speed last, { mass, material, hung }
+      flames: new Map(), // drawn id → { p, at } (a lit thing's tip last frame)
+    };
+  }
+  placeHeardNew();
+  Place.listen(() => placeHeardNew());
+  // The lit things drawn this frame (fireFrame's): { id, p (its tip), lit, hot }.
+  const litDrawn = [];
+  // The mass (kg), main material and what hangs it (rope | chain, a
+  // mechanism's) of blocks `ids` of place `b`, and their middle (m).
+  function blocksMatter(b, ids) {
+    const byMat = new Map(), B = b.blocks, c = [0, 0, 0];
+    let mass = 0, rope = false, chain = false, n = 0;
+    for (const id of ids) {
+      const o = 7 * id, vol = ((B[o + 3] - B[o]) * (B[o + 4] - B[o + 1]) * (B[o + 5] - B[o + 2])) / 1e9;
+      const row = Place.material(b, id), kg = vol * (row && Number.isFinite(row.density) ? row.density : 1500);
+      const name = row ? (SoundEvents.MATTER.includes(row.name) || SoundEvents.MATERIALS.includes(row.name) ? row.name : row.cls) : "stone";
+      mass += kg;
+      byMat.set(name, (byMat.get(name) || 0) + kg);
+      if (row && row.name === "rope") rope = true;
+      if (row && row.name === "iron") chain = true;
+      for (let k = 0; k < 3; k++) c[k] += (B[o + k] + B[o + 3 + k]) / 2000;
+      n++;
+    }
+    let material = null, most = -1;
+    for (const [m, kg] of byMat) if (kg > most) [material, most] = [m, kg];
+    return { mass, material, hung: rope ? "rope" : chain ? "chain" : null, mid: n ? c.map((v) => v / n) : null };
+  }
+  const bodyMiddle = (id) => {
+    const bones = id === PLAYER ? playerBones : cloneBones;
+    return bones && torsoBone >= 0 ? [bones[16 * torsoBone + 12], bones[16 * torsoBone + 13], bones[16 * torsoBone + 14]] : null;
+  };
+  const underWater = (p) => !!water && !!p && Water.under(water, p, performance.now(), waterKnobs);
+  // Each frame: the place's sounds (layersFrame's).
+  function placeSoundFrame(now) {
+    if (!placeHeard) return;
+    waterSoundFrame(now);
+    iceSoundFrame(now);
+    fireSoundFrame(now);
+    mechSoundFrame(now);
+    rushFrame(now);
+  }
+  // Water: each body's middle going down through the surface is a splash
+  // by its mass and speed (living or dead, a ragdoll as much as a jump);
+  // a loose piece's (a corpse, a part, an item) the same; a living body in
+  // water held (`swim`: wading, swimming, under, drowning), its noise
+  // raised as it starts; its head coming up after a while under, a gasp.
+  const SPLASH_FROM = 0.8, GASP_AFTER_MS = 1200, BODY_KG = 75;
+  function waterSoundFrame(now) {
+    for (const id of [PLAYER, CLONE]) {
+      const mid = sets.has(id) ? bodyMiddle(id) : null, h = placeHeard.bodies.get(id) || { y: null, at: now, under: null, ice: null };
+      placeHeard.bodies.set(id, h);
+      const lv = mid ? waterLevelAt(mid[0], mid[2]) : null, dt = Math.max(0.001, (now - h.at) / 1000);
+      if (mid && lv !== null && h.y !== null && h.y >= lv && mid[1] < lv) {
+        const speed = (h.y - mid[1]) / dt, mass = BODY_KG + (bodyLoad(id).load || 0);
+        if (speed > SPLASH_FROM) noiseAt("splash", [mid[0], lv, mid[2]], undefined, id, Math.min(2, 0.5 + (mass * speed) / 400), { mass, speed, what: "body" });
+      }
+      h.y = mid ? mid[1] : null;
+      h.at = now;
+      // held, while it lives
+      const rec = mortals.get(id), alive = !!mid && !!rec && !rec.pose.dead && !deathVoiced.has(id);
+      const p = id === PLAYER ? player.p : cloneState.pos, how = alive && p ? wetAt(p, waterHow[id]) : Water.DRY;
+      const w = windOf(id), locked = !!(id === PLAYER ? fp : fc).locked;
+      const speed = id === PLAYER ? Math.hypot(player.v[0], player.v[2]) : cloneState.speed || 0;
+      const afloat = how.afloat || (id === PLAYER ? !!player.swim : !!cloneFeet.swim);
+      const mode = how.depth <= 0 ? null : how.under ? (w && (w.wind <= 0 || locked) ? "drown" : "under") : afloat ? "swim" : how.depth > 0.25 ? "wade" : null;
+      const who = speakerOfBody(id);
+      heldSound(`swim:${id}`, "swim", mode ? mid : null, mode ? { by: id, mode, depth: how.depth, speed, creature: who.creature } : null, { kind: "swim", facts: undefined });
+      // a gasp as its head comes up
+      if (how.under) { if (h.under === null) h.under = now; }
+      else {
+        if (alive && h.under !== null && now - h.under >= GASP_AFTER_MS) {
+          const head = [mid[0], mid[1] + 0.5, mid[2]];
+          noiseAt("breath", head, undefined, id, 1, { effort: "gasp", ...who });
+        }
+        h.under = null;
+      }
+    }
+    // loose pieces
+    const seen = new Set();
+    for (const [pid, pc] of pieces.pieces) {
+      const c = pc.sim && pc.sim.c;
+      if (!c) continue;
+      seen.add(pid);
+      const h = placeHeard.pieces.get(pid), lv = waterLevelAt(c[0], c[2]);
+      if (h && lv !== null && h.y >= lv && c[1] < lv) {
+        const speed = (h.y - c[1]) / Math.max(0.001, (now - h.at) / 1000);
+        const item = pc.kind === Pieces.ITEM, set = sets.get(pid);
+        const mass = item ? (gramsOf(pc.item) || 1000) / 1000 : SoundEvents.fleshGrams(set ? set.voxels.size : 0, voxelMm) / 1000 || 5;
+        if (speed > SPLASH_FROM * 0.6) noiseAt("splash", [c[0], lv, c[2]], undefined, 0, Math.min(2, 0.5 + (mass * speed) / 400), { mass, speed, what: item ? "item" : pc.kind === Pieces.BODY ? "body" : "piece" });
+      }
+      placeHeard.pieces.set(pid, { y: c[1], at: now });
+    }
+    for (const pid of placeHeard.pieces.keys()) if (!seen.has(pid)) placeHeard.pieces.delete(pid);
+  }
+  // Ice: a body on its feet on ice and moving is held skidding (`skid`),
+  // its soles scraping as its speed changes (the feet fighting the slide:
+  // on ice they change it only slowly); a sudden fight after a calm glide,
+  // or stepping onto ice fast, is a slip.
+  const SKID_FROM = 0.5, SLIP_SCRABBLE = 0.55, SLIP_CALM_MS = 900, SCRABBLE_ACCEL = 10; // (m/s²: on ice the feet change a body's speed by about 12 m/s² at most)
+  function iceSoundFrame(now) {
+    const b = Place.current();
+    for (const id of [PLAYER, CLONE]) {
+      const h = placeHeard.bodies.get(id), p = id === PLAYER ? player.p : cloneState.pos, rec = mortals.get(id);
+      const alive = sets.has(id) && !!p && !!rec && !rec.pose.dead && !rec.pose.down && !Down.lying(downOf(id));
+      const grounded = id === PLAYER ? !!player.ground : !cloneFeet.air;
+      const onIce = alive && grounded && !!b && Place.footing(b, p, HULL) === "ice";
+      if (!h) continue;
+      const ice = h.ice || (h.ice = { p: null, v: [0, 0], at: now, fight: now, on: false, a: 0 });
+      const dt = Math.max(0.001, (now - ice.at) / 1000);
+      const v = id === PLAYER ? [player.v[0], player.v[2]] : ice.p && p ? [(p[0] - ice.p[0]) / dt, (p[2] - ice.p[2]) / dt] : [0, 0];
+      const accel = Math.hypot(v[0] - ice.v[0], v[1] - ice.v[1]) / dt;
+      ice.a += (accel - ice.a) * Math.min(1, dt * 8); // (smoothed: a frame's jitter is not a fight)
+      const speed = Math.hypot(v[0], v[1]), scrabble = Math.min(1, ice.a / SCRABBLE_ACCEL);
+      const skidding = onIce && speed > SKID_FROM, calm = now - ice.fight > SLIP_CALM_MS;
+      if (skidding && ((!ice.on && speed > 3) || (scrabble > SLIP_SCRABBLE && calm))) noiseAt("slip", [p[0], p[1] + 0.1, p[2]], undefined, id, 1, { speed, ...bodyLoad(id) });
+      if (scrabble > SLIP_SCRABBLE * 0.5) ice.fight = now;
+      heldSound(`skid:${id}`, "skid", skidding ? [p[0], p[1] + 0.05, p[2]] : null, skidding ? { by: id, speed, scrabble } : null);
+      ice.on = onIce;
+      ice.p = p ? p.slice() : null;
+      ice.v = v;
+      ice.at = now;
+    }
+  }
+  // Fire, from the server's `fire` frames: a block catching (a flare with
+  // oil), a fire put out (by water: a hiss; else dying), oil spilt, a body
+  // catching and put out (rolled out or doused); each fire (burning blocks
+  // near one another, one fire) held by its size, a body aflame held by how
+  // much burns; the lit things (torches carried, on the sconces or the
+  // floor; a hot blade) and a thing held in a fire with E held, small
+  // flames. A burnt-through block is the place's change (`break`).
+  const FIRE_JOIN = 1.2; // m: burning blocks this near one another are one fire
+  function fireSoundFrame(now) {
+    const b = Place.current();
+    if (!b) return;
+    const burning = Fire.burning(fire, b), lit = new Map(burning.map((f) => [f.id, f]));
+    const top = (box) => [(box[0] + box[3]) / 2, box[4], (box[2] + box[5]) / 2];
+    const area = (box) => Math.max(0.0004, (box[3] - box[0]) * (box[5] - box[2]));
+    if (placeHeard.fireMsg !== fire.blocks) {
+      placeHeard.fireMsg = fire.blocks;
+      if (placeHeard.fires) {
+        // caught: the biggest of those newly burning, heard for them all
+        const caught = burning.filter((f) => !placeHeard.fires.has(f.id));
+        if (caught.length) {
+          const big = caught.reduce((a, f) => (area(f.box) > area(a.box) ? f : a)), oil = caught.reduce((s, f) => s + (f.oil || 0), 0);
+          noiseAt("fire", top(big.box), undefined, 0, oil > 0 ? 1.6 : 1, { stage: "catch", size: caught.reduce((s, f) => s + area(f.box), 0), oil });
+        }
+        // put out (two at most a frame; burnt through: the place's)
+        let outs = 0;
+        for (const [id, was] of placeHeard.fires) {
+          if (lit.has(id) || outs >= 2 || (b.level && b.level[id] >= Place.GONE)) continue;
+          const p = top(was.box), doused = underWater([p[0], p[1] - 0.05, p[2]]);
+          noiseAt("fire", p, 4, 0, 1, { stage: doused ? "hiss" : "out", size: area(was.box) });
+          outs++;
+        }
+        // oil spilt
+        let spilt = 0;
+        const at = [0, 0, 0];
+        for (const [id, f] of fire.blocks) {
+          const more = (f.oil || 0) - (placeHeard.oil.get(id) || 0);
+          if (more <= 20) continue;
+          const o = 7 * id;
+          if (!b.blocks || id >= b.count) continue;
+          at[0] += ((b.blocks[o] + b.blocks[o + 3]) / 2000) * more;
+          at[1] += (b.blocks[o + 4] / 1000) * more;
+          at[2] += ((b.blocks[o + 2] + b.blocks[o + 5]) / 2000) * more;
+          spilt += more;
+        }
+        if (spilt > 0) noiseAt("fire", at.map((v) => v / spilt), 4, 0, 1, { stage: "spill", oil: spilt });
+      }
+      placeHeard.fires = new Map(burning.map((f) => [f.id, { box: f.box }]));
+      placeHeard.oil = new Map([...fire.blocks].map(([id, f]) => [id, f.oil || 0]));
+    }
+    // each fire held: burning blocks joined by nearness
+    const groups = [];
+    for (const f of burning) {
+      const p = top(f.box), g = groups.find((x) => Math.hypot(x.pos[0] - p[0], x.pos[1] - p[1], x.pos[2] - p[2]) <= FIRE_JOIN);
+      if (g) {
+        g.facts.size += area(f.box);
+        g.facts.oil += f.oil || 0;
+        g.facts.heat = Math.max(g.facts.heat, f.heat || 0);
+        if (f.id < g.id) { g.id = f.id; g.key = `blaze:${f.id}`; }
+      } else groups.push({ id: f.id, key: `blaze:${f.id}`, pos: p, facts: { size: area(f.box), oil: f.oil || 0, heat: f.heat || 0 } });
+    }
+    // bodies aflame
+    for (const id of [PLAYER, CLONE]) {
+      const bits = Fire.aflame(fire, id), was = placeHeard.aflame.get(id) || 0, mid = bodyMiddle(id);
+      let n = 0;
+      for (let k = bits; k; k &= k - 1) n++;
+      if (mid && bits && !was) noiseAt("fire", mid, undefined, id, 1, { stage: "catch", size: 0.12 * Math.max(1, n), body: true });
+      if (mid && !bits && was) noiseAt("fire", mid, 4, id, 1, { stage: underWater(mid) ? "hiss" : "out", body: true });
+      placeHeard.aflame.set(id, bits);
+      if (mid && bits) groups.push({ key: `burn:${id}`, pos: mid, facts: { by: id, body: true, parts: n } });
+    }
+    keepNearest("blaze", "blaze", groups, FIRES_HELD);
+    // the small flames: lit things and hot blades where they are drawn, a
+    // thing held in a fire with E
+    const flames = [], dtOf = (r) => Math.max(0.001, (now - r.at) / 1000), seen = new Set();
+    for (const l of litDrawn) {
+      const r = placeHeard.flames.get(l.id), speed = r ? Math.hypot(l.p[0] - r.p[0], l.p[1] - r.p[1], l.p[2] - r.p[2]) / dtOf(r) : 0;
+      placeHeard.flames.set(l.id, { p: l.p.slice(), at: now });
+      seen.add(l.id);
+      flames.push({ key: `flame:${l.id}`, pos: l.p, facts: { mode: l.lit ? "torch" : "hot", speed: Math.min(20, speed) } });
+    }
+    for (const id of placeHeard.flames.keys()) if (!seen.has(id)) placeHeard.flames.delete(id);
+    if (holdE.key && String(holdE.key).startsWith("light:") && holdE.t > 0 && !holdE.fired && input.held.has("KeyE")) {
+      const at = handsOf(PLAYER);
+      if (at) flames.push({ key: "flame:kindle", pos: at, facts: { by: PLAYER, mode: "kindle" } });
+    }
+    keepNearest("flame", "flame", flames, FLAMES_HELD);
+  }
+  // The mechanisms: each moving held (`works`) by its kind, matter, mass
+  // and speed (its pose's rate now: at its rim, or along its slide); a
+  // mechanism moving by its own motion (not one driven by another: the
+  // mill's gears go with its wheel) starting or stopping is a noise (a
+  // lever's near, a heavy one's far). The ring's portcullis gates (the
+  // ladder's) are mechanisms (slides) and sound as one.
+  const MECH_RATE_MS = 20, MECH_MOST = 20; // ms its rate is read over; m/s at most (a row's jump)
+  function mechSoundFrame(now) {
+    const b = Place.current();
+    if (!mech || !b || mech.b !== b) return;
+    const mechs = b.plan.mechs, fresh = placeHeard.mech !== mech;
+    if (fresh) {
+      placeHeard.mech = mech;
+      placeHeard.matter = mechs.map((d, i) => blocksMatter(b, b.mechBlocks[i]));
+      placeHeard.moving = mechs.map((d, i) => Mech.moving(mech, i, now));
+      placeHeard.last = mechs.map(() => 0);
+    }
+    const list = [];
+    mechs.forEach((d, i) => {
+      if (b.mechLoose[i]) return;
+      const m = placeHeard.matter[i], rootI = Mech.root(b, i), row = Mech.rowOf(mech, rootI);
+      const rate = (Mech.pose(mech, i, now) - Mech.pose(mech, i, now - MECH_RATE_MS)) / (MECH_RATE_MS / 1000);
+      const reach = (mech.radius[i] || 1000) / 1000;
+      let speed = d.kind === "slide" ? rate / 1000 : (rate / 1000) * reach;
+      speed = Math.max(-MECH_MOST, Math.min(MECH_MOST, speed));
+      const moving = Mech.moving(mech, i, now), mid = mech.middle[i];
+      const pos = [mid[0] / 1000, mid[1] / 1000 + (d.kind === "slide" ? Mech.pose(mech, i, now) / 1000 : 0), mid[2] / 1000];
+      const facts = { motion: d.kind, material: m.material, mass: m.mass, speed: d.kind === "swing" ? speed : Math.abs(speed), hung: m.hung,
+        fall: row.mode === Mech.FALL, water: d.driver === "water", driven: Number.isInteger(d.driver), size: d.kind === "slide" ? undefined : reach };
+      if (moving !== placeHeard.moving[i]) {
+        placeHeard.moving[i] = moving;
+        // (its own motion only; a swing dying away is not a stop)
+        if (rootI === i && !(d.kind === "swing" && !moving)) {
+          const light = m.mass < 60, loud = !moving && placeHeard.last[i] > 2 ? 1.5 : 1;
+          noiseAt("mech", pos, light ? 4 : undefined, 0, loud, { ...facts, stage: moving ? "start" : "stop", speed: moving ? Math.abs(speed) : placeHeard.last[i] });
+        }
+      }
+      if (moving) {
+        placeHeard.last[i] = Math.abs(speed);
+        list.push({ key: `works:${i}`, pos, facts });
+      }
+    });
+    keepNearest("works", "works", list, WORKS_HELD);
+  }
+  // The place's pieces falling (fallingFrame's): a large one held rushing
+  // down (`rush`) until it lands.
+  const RUSH_KG = 300, RUSH_FROM = 1;
+  function rushFrame(now) {
+    const list = [];
+    if (serverPlace && Place.current() === serverPlace) for (const f of fallingPieces) {
+      if (!f.matter) f.matter = blocksMatter(serverPlace, f.ids);
+      if (f.matter.mass < RUSH_KG || f.from < RUSH_FROM || !f.matter.mid) continue;
+      const t = Math.max(0, now - f.t0) / 1000, mid = f.matter.mid;
+      list.push({ key: `rush:${f.key}`, pos: [mid[0], mid[1] + f.lift, mid[2]], facts: { mass: f.matter.mass, speed: Move.C.sv_gravity * t, material: f.matter.material } });
+    }
+    keepNearest("rush", "rush", list, RUSH_HELD);
+  }
+  // The place's changes heard (placeChanged's, a fight's, as they come):
+  // blocks cracked further or broken, by their matter (the two biggest
+  // matters a change), a burnt one crumbling.
+  function breaksHeard(changes) {
+    const b = serverPlace, byMat = new Map();
+    for (const c of changes) {
+      if (!(c.level > c.was.level)) continue;
+      const row = Place.material(b, c.id), name = row ? (SoundEvents.MATTER.includes(row.name) || SoundEvents.MATERIALS.includes(row.name) ? row.name : row.cls) : "stone";
+      const burnt = c.level >= Place.GONE && !!placeHeard.fires && placeHeard.fires.has(c.id);
+      const key = `${name}${burnt ? ":burnt" : ""}`, g = byMat.get(key) || { name, burnt, n: 0, level: 0, at: [0, 0, 0] };
+      const o = 7 * c.id;
+      g.at[0] += (b.blocks[o] + b.blocks[o + 3]) / 2000;
+      g.at[1] += (b.blocks[o + 1] + b.blocks[o + 4]) / 2000;
+      g.at[2] += (b.blocks[o + 2] + b.blocks[o + 5]) / 2000;
+      g.n++;
+      g.level = Math.max(g.level, c.level);
+      byMat.set(key, g);
+    }
+    [...byMat.values()].sort((a, b2) => b2.n - a.n).slice(0, 2).forEach((g) => {
+      noiseAt("break", g.at.map((v) => v / g.n), undefined, 0, 1, { material: g.name, blocks: g.n, level: g.level, burnt: g.burnt });
+    });
+  }
+  // Piece `f` of the place landed: its matter heard landing by its mass
+  // and drop (into water, a splash), louder for more.
+  function rubbleHeard(f) {
+    const m = f.matter || blocksMatter(serverPlace, f.ids);
+    if (!m.mid || !(m.mass > 1)) return;
+    const lv = waterLevelAt(m.mid[0], m.mid[2]), wet = lv !== null && lv > m.mid[1];
+    noiseAt(wet ? "splash" : "rubble", [m.mid[0], wet ? lv : m.mid[1], m.mid[2]], undefined, 0, Math.min(2, 0.6 + Math.sqrt(m.mass / 2000)),
+      wet ? { mass: m.mass, speed: Math.sqrt(2 * Move.C.sv_gravity * Math.max(0.1, f.from)), what: "matter" } : { material: m.material, mass: m.mass, blocks: f.ids.size, drop: f.from });
+  }
+
   // ---- the sound project, extra layers ----
   // Sound only (Sound.play, never noiseAt: the clone's ears and the
   // outlines get what they always did): drips after a deep cut and a lodged
@@ -7780,6 +8125,7 @@
       rangedFrame(now); // (the sound pass, slice 2: draws, wind-ups, flights held)
       flailSoundFrame(now); // (slice 3: a flail's rattle and whirr)
       bodiesFrame(now); // (slice 4: bodies' frames, wraps, moves on the ground, falls heard)
+      placeSoundFrame(now); // (slice 5: water, ice, fire, the mechanisms, falling matter)
     } catch {
       // (never stops the game)
     }
@@ -7897,7 +8243,7 @@
     for (const k of ["lodged", "last", "was", "tips", "breathing", "shapes"]) layers[k].clear();
     fallsHeard.clear();
     downsHeard.clear();
-    for (const key of [...rangedHeld.keys()]) if (key.startsWith("frame:") || key.startsWith("wrap:")) heldSound(key, null, null, null);
+    for (const key of [...rangedHeld.keys()]) if (/^(frame|wrap|swim|skid):/.test(key)) heldSound(key, null, null, null); // (slice 5: swim, skid)
     Sound.setMuffle(0);
   }
   function layersForget(id) {
@@ -7908,7 +8254,7 @@
     if (id === CLONE) layers.plead = SoundEvents.plead();
     fallsHeard.delete(id);
     downsHeard.delete(id);
-    for (const key of [`frame:${id}`, `wrap:${id}`]) heldSound(key, null, null, null);
+    for (const key of [`frame:${id}`, `wrap:${id}`, `swim:${id}`, `skid:${id}`]) heldSound(key, null, null, null);
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -9457,7 +9803,7 @@
       // (bodies, slice 1: both walkers push the ragdolls out of their way,
       // and are slowed by what they push)
       walkerPushes(Math.min(0.1, frameMs / 1000));
-      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now, place: Place.current(), water: ragWater, rag: ragKnobs })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l));
+      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now, place: Place.current(), water: ragWater, rag: ragKnobs })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l), !underWater([l.at[0], l.at[1] + 0.05, l.at[2]])); // (the sound pass, slice 5: under water its going in was the splash)
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {

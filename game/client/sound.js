@@ -56,7 +56,10 @@ window.Sound = (() => {
     // (slice 3, melee and weapons)
     impact: 0.9, anvil: 0.8, shed: 0.8, damage: 0.7, shove: 0.6, chain: 0.6, flail: 0.5, hone: 0.5,
     // (slice 4, bodies)
-    crush: 1, land: 0.8, crack: 0.8, move: 0.4, wrap: 0.4, frame: 0.35 };
+    crush: 1, land: 0.8, crack: 0.8, move: 0.4, wrap: 0.4, frame: 0.35,
+    // (slice 5, the place: many fires, flames and mechanisms at once must
+    // not swamp the mix; fires and flames are background kinds too)
+    break: 0.9, rubble: 0.9, splash: 0.8, mech: 0.8, rush: 0.7, fire: 0.7, slip: 0.6, works: 0.5, swim: 0.45, skid: 0.4, blaze: 0.35, flame: 0.3 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -2303,10 +2306,208 @@ window.Sound = (() => {
       else if (d.creature === "automaton") tone(v, { delay: t, dur: 0.15, type: "triangle", freq: 600 * vary(0.1), to: 850, gain: 0.008, attack: 0.02 });
     }
   }
+  // ---- (the sound pass, slice 5) the place ----
+  // Something going into water, by its mass and the speed it went in at
+  // (k 0..1: its momentum against a body jumping in): the slap of the
+  // surface, the water thrown up, a deep plunge for a heavy thing (a small
+  // thing a plop), the drops falling back.
+  function splash(v, d) {
+    const mass = Math.max(0.05, d.mass || 5), speed = Math.max(0.3, d.speed || 2);
+    splashOf(v, Math.min(1, Math.sqrt((mass * speed) / 400)), 0);
+  }
+  function splashOf(v, k, delay) {
+    noise(v, { delay, dur: 0.02 + 0.03 * k, type: "highpass", freq: 1400 * vary(0.15), q: 0.7, gain: (0.04 + 0.12 * k) * vary(0.15), attack: 0.001 });
+    const dur = (0.2 + 0.55 * k) * vary(0.15);
+    noise(v, { delay: delay + 0.005, dur, freq: [[0, 1900 * vary(0.1)], [dur * 0.4, 1100], [dur, 500]], q: 0.8, gain: (0.03 + 0.13 * k) * vary(0.15), attack: 0.01 });
+    if (k > 0.25) {
+      tone(v, { delay, dur: 0.18 + 0.2 * k, freq: (140 - 60 * k) * vary(0.1), to: 45, gain: 0.12 * k * vary(0.15), attack: 0.004 });
+      noise(v, { delay: delay + 0.01, dur: 0.3 + 0.3 * k, type: "lowpass", freq: [[0, 600], [0.5, 220]], q: 0.8, gain: 0.08 * k * vary(0.15), attack: 0.02 });
+    } else {
+      const f = (500 + 500 * (1 - k)) * vary(0.15);
+      tone(v, { delay: delay + 0.01, dur: 0.06, freq: f, to: f * 1.8, glide: 0.05, gain: 0.03 + 0.04 * k, attack: 0.002 }); // (the plop)
+    }
+    clicks(v, { delay: delay + 0.1 + 0.15 * k, n: 3 + Math.round(12 * k), gap: 0.03 + 0.03 * k, spread: 0.9, freq: 2400, gain: 0.012 + 0.025 * k });
+  }
+  // A foot slipping on ice: the sole shooting out (a scraping hiss), the
+  // arms thrown out (cloth), the weight caught on the other foot (a thump,
+  // heavier with a load), the armour's jolt.
+  function slip(v, d) {
+    const k = Math.min(1, (d.speed || 2) / 6), heavy = 1 + Math.min(1, (d.load || 0) / 40) * 0.5, dur = (0.12 + 0.12 * k) * vary(0.15);
+    noise(v, { dur, freq: [[0, 2600 * vary(0.1)], [dur, 1300]], q: 1.6, gain: (0.03 + 0.04 * k) * vary(0.2), attack: 0.004 });
+    noise(v, { dur: dur * 0.8, type: "highpass", freq: 4200, q: 0.7, gain: 0.015 + 0.02 * k, attack: 0.003 });
+    tone(v, { delay: dur * 0.8, dur: 0.1, freq: 110 * vary(0.1), to: 50, gain: (0.05 + 0.07 * k) * heavy * vary(0.15) });
+    noise(v, { delay: dur * 0.6, dur: 0.18, freq: [[0, 700], [0.18, 1200]], q: 0.8, gain: 0.025 * vary(0.2), attack: 0.05 });
+    if (d.armour === "plate") ring(v, { delay: dur * 0.8, f0: 420 * vary(0.08), decay: 0.12, gain: 0.02, n: 3 });
+    else if (d.armour === "mail") clicks(v, { delay: dur * 0.8, n: 6, gap: 0.012, freq: 4000, gain: 0.015 });
+  }
+  // Crackles: `n` small pops strewn over `dur` s, a sharp tick and now and
+  // then a lower snap (a knot bursting).
+  function crackles(v, { delay = 0, n, dur, level }) {
+    for (let i = 0; i < n; i++) {
+      const at = delay + Math.random() * dur;
+      noise(v, { delay: at, dur: 0.004 + 0.006 * Math.random(), freq: 1800 + 3500 * Math.random(), q: 2.5, gain: level * (0.4 + 0.8 * Math.random()), attack: 0.0005 });
+      if (Math.random() < 0.15) tone(v, { delay: at, dur: 0.025, type: "triangle", freq: 300 + 300 * Math.random(), to: 150, gain: level * 0.8, attack: 0.001 });
+    }
+  }
+  // A creak: wood or iron sticking and slipping, a run of pulses (a
+  // sawtooth at `rate` Hz, gliding to `to`) through the part's resonance
+  // at `f` Hz.
+  function creak(v, { delay = 0, dur, rate, to = rate, f, q = 6, level }) {
+    const ctx = st.ctx, at = v.at + delay, osc = ctx.createOscillator(), bp = ctx.createBiquadFilter();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(rate, at);
+    osc.frequency.linearRampToValueAtTime(to, at + dur);
+    bp.type = "bandpass";
+    bp.frequency.value = f;
+    bp.Q.value = q;
+    osc.connect(bp);
+    bp.connect(envelope(v, at, dur * 0.3, dur, level));
+    osc.start(at);
+    osc.stop(at + dur + 0.05);
+    v.nodes.push(osc, bp);
+  }
+  // Fire, by its stage: catching (a soft whoomp by the size of what
+  // caught, crackles taking hold; with oil a flare, a roar rising under
+  // it); a torch or an arrow lit (its head catching with a short whoosh), a
+  // blade come out hot (a tick of the steel, a faint sizzle); put out by
+  // water (steam hissing and spitting, the douse); dying (a last breath of
+  // flame, a few crackles); oil spilt (a thick glugging splash).
+  function fireKind(v, d) {
+    const s = Math.min(1, Math.sqrt(Math.max(0, d.size || 0.3) / 2)), oil = Math.min(1, (d.oil || 0) / 500);
+    if (d.stage === "catch") {
+      const k = Math.min(1, 0.3 + 0.7 * s + 0.6 * oil), dur = (0.35 + 0.5 * k) * vary(0.15);
+      noise(v, { dur, type: "lowpass", freq: [[0, 180], [dur * 0.35, 700 + 900 * oil], [dur, 300]], q: 0.9, gain: (0.06 + 0.16 * k) * vary(0.15), attack: dur * 0.3 });
+      if (oil > 0) {
+        tone(v, { dur: dur * 1.2, freq: 70 * vary(0.1), to: 38, gain: 0.12 * oil, attack: 0.03 });
+        noise(v, { delay: 0.05, dur: dur * 1.5, freq: [[0, 500], [dur, 1400], [dur * 1.5, 700]], q: 0.7, gain: 0.07 * oil, attack: 0.1 });
+      }
+      crackles(v, { delay: dur * 0.3, n: 4 + Math.round(8 * k), dur: dur * 1.5, level: 0.02 + 0.03 * k });
+    } else if (d.stage === "light") {
+      if (d.what === "hot") {
+        ring(v, { f0: 2900 * vary(0.08), decay: 0.15, gain: 0.012, n: 3 });
+        noise(v, { dur: 0.4, type: "highpass", freq: 5000, q: 0.7, gain: 0.012, attack: 0.02 });
+        return;
+      }
+      const big = d.what === "arrow" ? 0.55 : 1, dur = 0.35 * big * vary(0.15);
+      noise(v, { dur, freq: [[0, 350], [dur * 0.5, 1300], [dur, 700]], q: 0.9, gain: 0.07 * big * vary(0.15), attack: dur * 0.25 });
+      noise(v, { dur: dur * 1.3, type: "lowpass", freq: 300, q: 0.8, gain: 0.05 * big, attack: dur * 0.4 });
+      crackles(v, { delay: dur * 0.4, n: 3 + Math.round(4 * big), dur: 0.5, level: 0.02 * big });
+    } else if (d.stage === "hiss") {
+      const k = d.body ? 0.6 : 0.3 + 0.7 * s, dur = (0.6 + 0.9 * k) * vary(0.15);
+      noise(v, { dur, type: "highpass", freq: [[0, 5200], [dur, 2800]], q: 0.7, gain: (0.04 + 0.08 * k) * vary(0.15), attack: 0.01 });
+      noise(v, { dur: dur * 0.7, freq: 3400 * vary(0.1), q: 2, gain: 0.03 * k, attack: 0.01 });
+      clicks(v, { delay: 0.02, n: 4 + Math.round(8 * k), gap: dur / 10, spread: 0.9, freq: 3000, gain: 0.02 + 0.02 * k });
+      noise(v, { delay: 0.01, dur: 0.15, type: "lowpass", freq: 400, q: 0.8, gain: 0.04 * k, attack: 0.005 });
+    } else if (d.stage === "out") {
+      noise(v, { dur: 0.3, type: "lowpass", freq: [[0, 500], [0.3, 160]], q: 0.8, gain: (d.body ? 0.06 : 0.03 + 0.04 * s) * vary(0.2), attack: 0.02 });
+      crackles(v, { delay: 0.05, n: 2 + Math.round(2 * Math.random()), dur: 0.5, level: 0.015 });
+    } else if (d.stage === "spill") {
+      const k = Math.min(1, 0.3 + oil);
+      noise(v, { dur: 0.25 * vary(0.15), type: "lowpass", freq: [[0, 900], [0.25, 350]], q: 1.4, gain: (0.04 + 0.06 * k) * vary(0.15), attack: 0.004 });
+      gurgle(v, { delay: 0.02, dur: 0.15 + 0.2 * k, level: 0.03 + 0.03 * k, bright: true });
+      clicks(v, { delay: 0.05, n: 4 + Math.round(6 * k), gap: 0.025, spread: 0.8, freq: 1400, gain: 0.015 + 0.015 * k });
+    }
+  }
+  // A mechanism starting or stopping, by its kind, matter and mass (w):
+  // starting, a jolt as it takes its weight (an iron gate's chains
+  // drawing tight, a door's hinge giving a first creak, a wooden knock);
+  // stopping, a clank by its speed and mass (iron ringing and its chain
+  // settling, timber and stone knocking as they do), a door's latch, a
+  // dropped one's crash.
+  function mechKind(v, d) {
+    const fam = family(d.material) || "timber", w = Math.min(1, Math.sqrt((d.mass || 100) / 2000)), sp = Math.min(1, (d.speed || 0) / 4);
+    const metal = fam === "iron" || fam === "steel";
+    if (d.stage === "start") {
+      tone(v, { dur: 0.08 + 0.1 * w, freq: (180 - 100 * w) * vary(0.1), to: 60, gain: (0.04 + 0.08 * w) * vary(0.15) });
+      if (metal) clicks(v, { n: 4 + Math.round(6 * w), gap: 0.02, spread: 0.6, freq: 2600 - 900 * w, gain: 0.02 + 0.02 * w });
+      else if (d.motion === "hinge") creak(v, { delay: 0.01, dur: 0.2 + 0.2 * w, rate: 45, to: 70, f: 900 - 400 * w, level: 0.025 });
+      else noise(v, { dur: 0.05, type: "lowpass", freq: 800, q: 1, gain: 0.04 + 0.03 * w });
+      return;
+    }
+    const k = Math.min(1, 0.25 + 0.75 * sp) * (0.4 + 0.6 * w);
+    tone(v, { dur: (0.12 + 0.25 * w) * vary(0.12), freq: (140 - 90 * w) * vary(0.1), to: 35, gain: (0.06 + 0.2 * k) * (d.fall ? 1.4 : 1) * vary(0.12) });
+    if (metal) {
+      ring(v, { delay: 0.003, f0: (520 - 300 * w) * vary(0.08), decay: 0.25 + 0.5 * w, gain: 0.03 + 0.05 * k, n: 4 });
+      noise(v, { dur: 0.02, type: "highpass", freq: 2500, q: 0.7, gain: 0.05 * k, attack: 0.0008 });
+      clicks(v, { delay: 0.02, n: 3 + Math.round(6 * k), gap: 0.025, spread: 0.7, freq: 2200, gain: 0.015 + 0.02 * k });
+    } else strike(v, { momentum: 150 + 900 * k }, fam === "stone" || fam === "earth" ? fam : "timber");
+    if (d.motion === "hinge" && w < 0.4) noise(v, { delay: 0.03, dur: 0.012, freq: 2200, q: 2, gain: 0.03, attack: 0.001 }); // (a latch)
+    if (d.fall) noise(v, { dur: 0.5 + 0.4 * w, type: "lowpass", freq: [[0, 900], [0.5, 200]], q: 0.7, gain: 0.12 * k, attack: 0.004 });
+  }
+  // A block of the place cracked or broken, by its matter: stone a crack
+  // through it, a grinding crunch and chips (broken, its pieces knocking
+  // down after; ice and glass ring); timber the fibres' creaking give, the
+  // snap and splinters, tearing; earth a thud crumbling; iron a ringing
+  // clank. More blocks at once fuller; one burnt through gives softly, a
+  // crumbling crackle.
+  function breaking(v, d) {
+    const fam = family(d.material) || "stone", n = Math.min(1, Math.sqrt((d.blocks || 1) / 6)), gone = (d.level || 1) >= 4, k = (gone ? 0.6 : 0.3) + 0.4 * n;
+    if (d.burnt) {
+      crackles(v, { n: 6 + Math.round(8 * n), dur: 0.5, level: 0.02 });
+      noise(v, { dur: 0.4, type: "lowpass", freq: [[0, 700], [0.4, 250]], q: 0.8, gain: 0.04 + 0.04 * n, attack: 0.03 });
+      tone(v, { delay: 0.15, dur: 0.15, freq: 90 * vary(0.1), to: 45, gain: 0.05 + 0.05 * n });
+      return;
+    }
+    if (fam === "timber") {
+      const t = 0.06 + 0.06 * k;
+      creak(v, { dur: t + 0.02, rate: 70, to: 140, f: 700, q: 4, level: 0.03 + 0.03 * k });
+      noise(v, { delay: t, dur: 0.015, type: "highpass", freq: 2200, q: 0.7, gain: 0.08 + 0.08 * k, attack: 0.0006 });
+      tone(v, { delay: t, dur: 0.12, type: "triangle", freq: 320 * vary(0.1), to: 130, gain: 0.06 + 0.06 * k });
+      noise(v, { delay: t + 0.01, dur: 0.1 + 0.25 * k, freq: [[0, 2600], [0.2, 1200]], q: 1.2, gain: 0.03 + 0.04 * k, attack: 0.004 });
+      clicks(v, { delay: t + 0.02, n: 4 + Math.round(10 * k), gap: 0.018, spread: 0.9, freq: 2400, gain: 0.02 + 0.02 * k });
+      return;
+    }
+    if (fam === "iron" || fam === "steel") {
+      ring(v, { f0: 380 * vary(0.1), decay: 0.4, gain: 0.04 + 0.04 * k, n: 4 });
+      noise(v, { dur: 0.02, type: "highpass", freq: 2500, q: 0.7, gain: 0.05 * k, attack: 0.0008 });
+      return;
+    }
+    if (fam === "earth" || fam === "padding") {
+      tone(v, { dur: 0.12, freq: 95 * vary(0.1), to: 45, gain: 0.08 + 0.08 * k });
+      noise(v, { delay: 0.01, dur: 0.3 + 0.3 * k, freq: [[0, 1400], [0.4, 500]], q: 0.7, gain: 0.03 + 0.04 * k, attack: 0.02 });
+      return;
+    }
+    const glassy = d.material === "ice" || fam === "glass";
+    noise(v, { dur: 0.012, type: "highpass", freq: glassy ? 4200 : 3000, q: 0.7, gain: 0.1 + 0.08 * k, attack: 0.0005 });
+    tone(v, { dur: 0.06, type: "triangle", freq: (glassy ? 1400 : 600) * vary(0.1), to: glassy ? 900 : 300, gain: 0.05 + 0.05 * k, attack: 0.001 });
+    for (let i = 0; i < 3; i++) noise(v, { delay: 0.01 + i * 0.02 * vary(0.3), dur: 0.03, freq: (glassy ? 2400 : 900) * vary(0.25), q: 2, gain: (0.04 + 0.04 * k) * vary(0.2), attack: 0.002 });
+    clicks(v, { delay: 0.02, n: 4 + Math.round(8 * k), gap: 0.02, spread: 0.8, freq: glassy ? 5000 : 2600, gain: 0.02 + 0.02 * k });
+    if (glassy) ring(v, { delay: 0.01, f0: 2200 * vary(0.1), decay: 0.3, gain: 0.02 * k, n: 3 });
+    if (gone) {
+      tone(v, { delay: 0.03, dur: 0.15, freq: 110 * vary(0.1), to: 50, gain: 0.06 + 0.06 * n });
+      for (let i = 0, m = 3 + Math.round(5 * n); i < m; i++) {
+        const f = 260 + 380 * Math.random();
+        tone(v, { delay: 0.08 + i * 0.05 * vary(0.4), dur: 0.035, type: "triangle", freq: f, to: f * 0.7, glide: 0.03, gain: 0.03 * (1 - 0.5 * i / m) * vary(0.3), attack: 0.001 });
+      }
+    }
+  }
+  // Fallen matter landing, by its mass, its drop and its matter: a deep
+  // boom and a rush of grit, the matter's own crash (stone cracking, timber
+  // knocking and splintering, earth a heavy thud; iron a low clang), then
+  // the rubble settling: stones or timbers knocking down after, fewer and
+  // quieter, a trickle of grit. Into water, a splash by its mass.
+  function rubble(v, d) {
+    const fam = family(d.material) || "stone", w = Math.min(1, Math.sqrt((d.mass || 100) / 3000)), drop = Math.min(1, (d.drop || 1) / 4);
+    const k = Math.min(1, w * (0.5 + 0.5 * drop) + 0.1);
+    if (d.water) return splashOf(v, Math.min(1, 0.4 + 0.6 * k), 0);
+    tone(v, { dur: (0.25 + 0.35 * k) * vary(0.12), freq: (75 - 25 * k) * vary(0.1), to: 28, gain: (0.12 + 0.28 * k) * vary(0.1) });
+    noise(v, { dur: 0.25 + 0.4 * k, type: "lowpass", freq: [[0, 1000], [0.4, 260]], q: 0.7, gain: 0.06 + 0.12 * k, attack: 0.003 });
+    if (fam === "iron" || fam === "steel") ring(v, { delay: 0.004, f0: 260 * vary(0.1), decay: 0.6, gain: 0.04 + 0.05 * k, n: 4 });
+    else strike(v, { momentum: 300 + 1200 * k }, fam === "timber" || fam === "earth" || fam === "glass" ? fam : "stone");
+    const wood = fam === "timber", n = 3 + Math.round(10 * k);
+    let at = 0.12;
+    for (let i = 0; i < n; i++) {
+      at += (0.04 + 0.12 * Math.random()) * (1 + i / n);
+      const f = (wood ? 250 + 300 * Math.random() : 500 + 900 * Math.random());
+      tone(v, { delay: at, dur: wood ? 0.05 : 0.03, type: "triangle", freq: f, to: f * 0.7, glide: 0.03, gain: (0.04 + 0.04 * k) * (1 - 0.7 * i / n) * vary(0.3), attack: 0.001 });
+    }
+    if (fam !== "earth") noise(v, { delay: 0.2, dur: 0.6 + 0.8 * k, freq: [[0, 2200], [0.8, 1200]], q: 0.9, gain: 0.015 + 0.02 * k, attack: 0.15 });
+  }
   const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, throw: throwing, whiz, missile, reload, pull,
     impact, shed, shove, chain, damage, anvil,
-    land, crush, crack, move };
+    land, crush, crack, move,
+    splash, slip, fire: fireKind, mech: mechKind, break: breaking, rubble };
 
   // ---- (the sound pass, slice 1) held recipes, the beds, the interface ----
   // A held recipe is a function per kind, as the one-shots are: (v, d)
@@ -2565,7 +2766,300 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld };
+  // ---- (the sound pass, slice 5, held) the place ----
+  // The seconds from voice `v`'s start to now (a held recipe's next part).
+  const heldAt = (v) => Math.max(0, st.ctx.currentTime - v.at + 0.005);
+  // A body in water. Wading: the water washing about its legs as it
+  // moves (by its speed and the depth), a slosh now and then; its steps'
+  // splashes are the steps'. Swimming: stroke after stroke (an arm going
+  // in, the pull, a little wash of drops), quicker the faster it swims.
+  // Under: a low wash and now and then a few bubbles. Drowning: bubbles
+  // bursting out, more and bigger, and a choked heave (not a skeleton's or
+  // an automaton's).
+  const SWIM_LEVEL = { wade: 0.05, stroke: 0.07, bubble: 0.03, under: 0.04 };
+  function swimHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const wash = layer(v, loop(v, 5.3), { type: "bandpass", freq: 650, q: 0.9 });
+    const low = layer(v, loop(v, 6.7), { type: "lowpass", freq: 260, q: 0.7 });
+    function set() {
+      const sp = Math.min(1, (f.speed || 0) / 3), deep = Math.min(1, (f.depth || 0) / 1.3), m = f.mode;
+      glide(wash.g.gain, m === "wade" ? SWIM_LEVEL.wade * sp * (0.3 + 0.7 * deep) : m === "swim" ? SWIM_LEVEL.wade * (0.25 + 0.5 * sp) : 0, 0.12);
+      glide(wash.f.frequency, 500 + 500 * sp, 0.12);
+      glide(low.g.gain, m === "under" || m === "drown" ? SWIM_LEVEL.under : m === "swim" ? SWIM_LEVEL.under * 0.5 : SWIM_LEVEL.under * 0.4 * sp * deep, 0.2);
+    }
+    function beat() {
+      if (stopped) return;
+      const at = heldAt(v), sp = Math.min(1, (f.speed || 0) / 3);
+      let next = 0.4;
+      if (f.mode === "swim") {
+        const k = 0.4 + 0.6 * sp;
+        noise(v, { delay: at, dur: 0.12, freq: [[0, 1700 * vary(0.1)], [0.12, 800]], q: 0.9, gain: SWIM_LEVEL.stroke * k * vary(0.2), attack: 0.006 });
+        noise(v, { delay: at + 0.1, dur: 0.3, type: "lowpass", freq: [[0, 700], [0.3, 300]], q: 1, gain: SWIM_LEVEL.stroke * 0.6 * k * vary(0.2), attack: 0.08 });
+        clicks(v, { delay: at + 0.05, n: 3 + Math.round(3 * k), gap: 0.03, spread: 0.8, freq: 2600, gain: 0.01 * k });
+        next = (1.1 - 0.45 * sp) * vary(0.12);
+      } else if (f.mode === "under" || f.mode === "drown") {
+        const drown = f.mode === "drown";
+        if (drown || Math.random() < 0.5) gurgle(v, { delay: at, dur: drown ? 0.3 + 0.4 * Math.random() : 0.1 + 0.15 * Math.random(), level: SWIM_LEVEL.bubble * (drown ? 1.6 : 0.6), bright: !drown });
+        if (drown && Math.random() < 0.35 && f.creature !== "skeleton" && f.creature !== "automaton") noise(v, { delay: at + 0.1, dur: 0.18, type: "lowpass", freq: [[0, 420], [0.18, 250]], q: 3, gain: 0.04, attack: 0.02 });
+        next = drown ? 0.35 + 0.5 * Math.random() : 0.9 + 1.5 * Math.random();
+      } else if (sp > 0.15 && Math.random() < 0.5) {
+        noise(v, { delay: at, dur: 0.15, freq: [[0, 1200 * vary(0.15)], [0.15, 600]], q: 1, gain: SWIM_LEVEL.wade * 0.6 * sp * vary(0.2), attack: 0.03 });
+        next = 0.25 + 0.3 * Math.random();
+      }
+      timer = setTimeout(beat, next * 1000);
+    }
+    set();
+    beat();
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        set();
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(wash.g.gain, 0.0001, 0.15);
+        glide(low.g.gain, 0.0001, 0.15);
+        return 0.5;
+      },
+    };
+  }
+  // Feet skidding on ice: a thin hiss of the soles gliding, by the speed,
+  // and the soles scraping for a hold as the feet fight it (`scrabble`).
+  const SKID_LEVEL = 0.05;
+  function skidHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const hiss = layer(v, loop(v, 4.7), { type: "bandpass", freq: 3200, q: 1.2 });
+    function set() {
+      const sp = Math.min(1, (f.speed || 0) / 6);
+      glide(hiss.g.gain, SKID_LEVEL * 0.4 * sp * sp, 0.08);
+      glide(hiss.f.frequency, 2400 + 1600 * sp, 0.1);
+    }
+    function scrape() {
+      if (stopped) return;
+      const s = f.scrabble || 0;
+      if (s > 0.1) noise(v, { delay: heldAt(v), dur: 0.05 + 0.08 * Math.random(), freq: [[0, 2200 * vary(0.2)], [0.1, 1500]], q: 2, gain: SKID_LEVEL * s * vary(0.3), attack: 0.005 });
+      timer = setTimeout(scrape, (s > 0.1 ? 0.18 - 0.1 * s : 0.15) * vary(0.3) * 1000);
+    }
+    set();
+    scrape();
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        set();
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(hiss.g.gain, 0.0001, 0.08);
+        return 0.3;
+      },
+    };
+  }
+  // A fire burning, by its size: a roar under it (a big fire's, gusting;
+  // an oiled one higher and louder), the flames' flutter, crackles coming
+  // quicker the bigger it is (a candle's a faint flutter, a crackle now and
+  // then). A body aflame: by how much of it burns, with the sizzle of what
+  // it wears and is.
+  const BLAZE_LEVEL = { roar: 0.06, crackle: 0.03, flutter: 0.02, sizzle: 0.012 };
+  function blazeHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const roar = layer(v, loop(v, 6.1), { type: "lowpass", freq: 400, q: 0.7 });
+    const flut = layer(v, loop(v, 3.7), { type: "bandpass", freq: 900, q: 0.8 });
+    const sizzle = layer(v, loop(v, 4.3), { type: "highpass", freq: 4500, q: 0.7 });
+    const sizeOf = () => Math.min(1, Math.sqrt(Math.max(0.0005, f.body ? 0.12 * Math.max(1, f.parts || 1) : f.size || 0.3) / 2));
+    function set(tc) {
+      const s = sizeOf(), oil = Math.min(1, (f.oil || 0) / 400);
+      glide(roar.g.gain, BLAZE_LEVEL.roar * (s * s + 0.6 * oil) * (0.7 + 0.6 * Math.random()), tc);
+      glide(roar.f.frequency, 250 + 500 * s + 400 * oil, tc);
+      glide(flut.g.gain, BLAZE_LEVEL.flutter * (0.2 + 0.8 * s) * (0.5 + Math.random()), tc);
+      glide(sizzle.g.gain, f.body ? BLAZE_LEVEL.sizzle * (0.5 + Math.random()) : BLAZE_LEVEL.sizzle * 0.15 * s, tc);
+    }
+    function tick() {
+      if (stopped) return;
+      const s = sizeOf();
+      if (Math.random() < 0.15 + s) crackles(v, { delay: heldAt(v), n: 1 + Math.round(Math.random() * 2 * s), dur: 0.08, level: BLAZE_LEVEL.crackle * (0.3 + 0.7 * s) });
+      set(0.15);
+      timer = setTimeout(tick, (0.25 - 0.18 * s) * (0.3 + 1.4 * Math.random()) * 1000);
+    }
+    set(0.4);
+    tick();
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        for (const l of [roar, flut, sizzle]) glide(l.g.gain, 0.0001, 0.2);
+        return 0.6;
+      },
+    };
+  }
+  // A small flame: a torch's (carried or set down) a soft flutter that
+  // tears and roars as it is swung, a crackle now and then; a blade held
+  // in a fire, a flame wrapping it and crackling quicker; a hot blade, its
+  // steel ticking and a faint sizzle.
+  function flameHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const flut = layer(v, loop(v, 3.1), { type: "bandpass", freq: 300, q: 0.9 });
+    const sizzle = layer(v, loop(v, 2.9), { type: "highpass", freq: 5000, q: 0.7 });
+    function set() {
+      const sp = Math.min(1, (f.speed || 0) / 6), m = f.mode;
+      glide(flut.g.gain, m === "hot" ? 0.0001 : (m === "kindle" ? 0.05 : 0.018) * (0.5 + 1.5 * sp * sp), 0.06);
+      glide(flut.f.frequency, 250 + 700 * sp + (m === "kindle" ? 300 : 0), 0.06);
+      glide(sizzle.g.gain, m === "hot" ? 0.004 : m === "kindle" ? 0.006 : 0.001, 0.2);
+    }
+    function tick() {
+      if (stopped) return;
+      const at = heldAt(v);
+      if (f.mode === "hot") {
+        if (Math.random() < 0.5) clicks(v, { delay: at, n: 1, gap: 0, freq: 5200, gain: 0.006 });
+      } else crackles(v, { delay: at, n: 1, dur: 0.05, level: f.mode === "kindle" ? 0.025 : 0.01 });
+      timer = setTimeout(tick, (f.mode === "kindle" ? 0.12 : 0.35) * (0.4 + 1.2 * Math.random()) * 1000);
+    }
+    set();
+    tick();
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        set();
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(flut.g.gain, 0.0001, 0.1);
+        glide(sizzle.g.gain, 0.0001, 0.1);
+        return 0.3;
+      },
+    };
+  }
+  // A mechanism moving, by its kind, its matter, its mass and its speed.
+  // A turn: the mill's wheel a paddle slapping into the race at each
+  // paddle's turn and its axle groaning; a gear or a windlass its teeth or
+  // its pawl knocking (wood a tock, iron a clank), quicker with its speed.
+  // A slide: its matter grinding in its slot (iron high and scraping, its
+  // chains running; timber a rumble and its rope groaning; stone a low
+  // grind), louder with its mass; let fall, the air rushing past it. A
+  // hinge: a creak (a stick-slip run of pulses) by its speed. A swing:
+  // the air past it, and at each end of its swing, as it turns back, its
+  // rope's creak or its chain's clink (an iron cage shivering).
+  const WORKS_LEVEL = { grind: 0.05, creak: 0.04, knock: 0.05, water: 0.05, air: 0.04 };
+  function worksHeld(v, d) {
+    let f = d, stopped = false, timer = null, lastSign = 0;
+    const fam = family(d.material) || "timber", metal = fam === "iron" || fam === "steel";
+    const w = Math.min(1, Math.sqrt((d.mass || 100) / 2000));
+    const grind = layer(v, loop(v, 5.9), { type: "bandpass", freq: metal ? 1100 : fam === "stone" ? 260 : 420, q: metal ? 3 : 1.4 });
+    const air = layer(v, loop(v, 4.9), { type: "bandpass", freq: 500, q: 0.8 });
+    const ctx = st.ctx, osc = ctx.createOscillator(), bp = ctx.createBiquadFilter(), cg = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.value = 50;
+    bp.type = "bandpass";
+    bp.frequency.value = metal ? 1400 : 700 - 250 * w;
+    bp.Q.value = 7;
+    cg.gain.value = 0.0001;
+    osc.connect(bp);
+    bp.connect(cg);
+    cg.connect(v.input);
+    osc.start(v.at);
+    v.nodes.push(osc, bp, cg);
+    function set() {
+      const sp = Math.abs(f.speed || 0);
+      if (f.motion === "slide") {
+        glide(grind.g.gain, WORKS_LEVEL.grind * (0.3 + 0.7 * w) * Math.min(1, sp / 0.6) * (f.fall ? 0.3 : 1), 0.08);
+        glide(air.g.gain, f.fall ? WORKS_LEVEL.air * Math.min(1, sp / 6) : 0.0001, 0.05);
+        glide(air.f.frequency, 300 + 150 * sp, 0.05);
+      } else if (f.motion === "turn") glide(grind.g.gain, WORKS_LEVEL.grind * 0.4 * (0.3 + 0.7 * w) * Math.min(1, sp / 1.5), 0.2);
+      else if (f.motion === "swing") glide(air.g.gain, WORKS_LEVEL.air * 0.5 * Math.min(1, (sp * sp) / 9), 0.08);
+      const creaks = f.motion === "hinge" || (f.motion === "turn" && !metal);
+      glide(cg.gain, creaks ? WORKS_LEVEL.creak * (f.motion === "hinge" ? Math.min(1, sp / 0.8) : 0.35 * Math.min(1, sp / 1.5)) * (0.6 + 0.4 * w) : 0.0001, 0.06);
+      glide(osc.frequency, 30 + 90 * Math.min(1, sp / 1.5) * (0.8 + 0.4 * Math.random()), 0.1);
+    }
+    function beat() {
+      if (stopped) return;
+      const at = heldAt(v), sp = Math.abs(f.speed || 0);
+      let next = 0.1;
+      if (f.motion === "turn") {
+        if (f.water) {
+          noise(v, { delay: at, dur: 0.15, freq: [[0, 1500 * vary(0.15)], [0.15, 600]], q: 0.9, gain: WORKS_LEVEL.water * vary(0.25), attack: 0.004 });
+          noise(v, { delay: at + 0.05, dur: 0.35, type: "lowpass", freq: [[0, 700], [0.35, 300]], q: 1, gain: WORKS_LEVEL.water * 0.5 * vary(0.25), attack: 0.06 });
+          next = Math.min(2, Math.max(0.2, (2 * Math.PI * (f.size || 1)) / 8 / Math.max(0.2, sp))) * vary(0.1);
+        } else if (sp > 0.05) {
+          if (metal) ring(v, { delay: at, f0: 900 * vary(0.1), decay: 0.06, gain: WORKS_LEVEL.knock * 0.4, n: 2 });
+          else tone(v, { delay: at, dur: 0.03, type: "triangle", freq: (380 - 150 * w) * vary(0.1), to: 200, gain: WORKS_LEVEL.knock * 0.6 * vary(0.2), attack: 0.001 });
+          next = Math.max(0.04, 0.12 / Math.max(0.1, sp));
+        } else next = 0.2;
+      } else if (f.motion === "slide") {
+        if (metal && sp > 0.05 && !f.fall) clicks(v, { delay: at, n: 1 + Math.round(2 * Math.random()), gap: 0.02, freq: 2400 - 800 * w, gain: 0.012 + 0.012 * Math.min(1, sp) });
+        else if (!metal && sp > 0.05 && Math.random() < 0.15) creak(v, { delay: at, dur: 0.25, rate: 40, to: 60, f: 500, q: 5, level: 0.015 });
+        next = 0.06 + 0.1 * Math.random();
+      } else if (f.motion === "swing") {
+        const sign = Math.sign(f.speed || 0);
+        if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
+          if (f.hung === "chain") clicks(v, { delay: at, n: 3 + Math.round(3 * w), gap: 0.02, spread: 0.7, freq: 2000, gain: 0.02 });
+          else creak(v, { delay: at, dur: 0.3 + 0.2 * w, rate: 35, to: 55, f: 650 - 200 * w, q: 6, level: 0.03 });
+          if (metal) ring(v, { delay: at + 0.01, f0: 700 * vary(0.1), decay: 0.2, gain: 0.006, n: 3 });
+        }
+        if (sign !== 0) lastSign = sign;
+        next = 0.05;
+      }
+      set();
+      timer = setTimeout(beat, next * 1000);
+    }
+    set();
+    beat();
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(grind.g.gain, 0.0001, 0.08);
+        glide(air.g.gain, 0.0001, 0.08);
+        glide(cg.gain, 0.0001, 0.08);
+        osc.stop(st.ctx.currentTime + 0.5);
+        return 0.4;
+      },
+    };
+  }
+  // A large piece of the place falling: the air rushing past it, rising
+  // with its speed and fuller for its mass, grit and pebbles shed as it goes.
+  function rushHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const w = Math.min(1, Math.sqrt((d.mass || 100) / 3000));
+    const air = layer(v, loop(v, 5.1), { type: "bandpass", freq: 400, q: 0.7 });
+    function set() {
+      const sp = Math.min(1, (f.speed || 0) / 9);
+      glide(air.g.gain, 0.05 * (0.4 + 0.6 * w) * (0.2 + 0.8 * sp), 0.05);
+      glide(air.f.frequency, 250 + 700 * sp, 0.05);
+    }
+    function grit() {
+      if (stopped) return;
+      clicks(v, { delay: heldAt(v), n: 1 + Math.round(2 * Math.random()), gap: 0.02, freq: 2200, gain: 0.01 + 0.01 * w });
+      timer = setTimeout(grit, 60 + 80 * Math.random());
+    }
+    set();
+    grit();
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        set();
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(air.g.gain, 0.0001, 0.04);
+        return 0.2;
+      },
+    };
+  }
+  const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
+    swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld };
 
   // The listener's place (SoundEvents.acousticOf's: ring, room, field; any
   // other is ignored): its echo glides in (ACOUSTICS) and its bed starts
@@ -2629,7 +3123,7 @@ window.Sound = (() => {
   }
   // (extra layers) the background kinds, which give way first; and what is
   // the listener's own, heard past the muffle: its heartbeat, the player's voice
-  const BACKGROUND = new Set(["drip", "rustle", "scrape", "heartbeat"]);
+  const BACKGROUND = new Set(["drip", "rustle", "scrape", "heartbeat", "blaze", "flame"]); // (slice 5: fires and flames give way first)
   const background = (d) => BACKGROUND.has(d.kind) || (d.kind === "voice" && (d.gesture === "whimper" || d.gesture === "shiver" || d.gesture === "pant"));
   const own = (d) => d.kind === "heartbeat" || (d.kind === "voice" && d.speaker === "player");
 

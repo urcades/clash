@@ -495,6 +495,90 @@ What the audit found the voice cannot do today, and what it gains:
   landing by mass and material, rubble settling, a body crushed.
 - The beds (section 3) for each place.
 
+### As built (slice 5)
+
+- **New noise kinds** (`Noise.KINDS`, reach in m): `splash` 6 (raised up
+  to 2× by mass × speed), `swim` 3 (as a body starts to wade, swim or go
+  under), `slip` 3, `fire` 6 (oil's flare 1.6×; a torch lit 3; out, hiss
+  and oil spilt 4), `mech` 10 (a lever 4; a fast heavy stop 1.5×), `break`
+  8, `rubble` 10 (up to 2× by mass). Held kinds: `swim`, `skid`, `blaze`,
+  `flame`, `works`, `rush`. All raised from main.js's `placeSoundFrame`
+  (in `layersFrame`), `breaksHeard` (placeChanged), `rubbleHeard`
+  (fallingFrame) and the `lit` handler, the same code for both bodies.
+- **Mind the mix.** Fires, small flames, mechanisms and falling pieces are
+  held only for the nearest few within 30 m of the listener (6 fires, 4
+  flames, 6 mechanisms, 3 falls: `keepNearest`); burning blocks within
+  1.2 m of one another are one fire. `blaze` and `flame` are background
+  kinds (they give way first). Importance rows added for every new kind.
+- **Water.** A body's middle (living or dead: a jump, a fall, a ragdoll)
+  or a loose piece (corpse, part, item) going down through the surface
+  faster than 0.8 m/s is a `splash` by mass (a body 75 kg and its load;
+  an item its row's weight) and speed: the slap, the water thrown up, a
+  plunge (a small thing a plop), drops falling back. Held `swim` per
+  living body: wading (a wash about the legs by speed and depth; steps keep
+  their own splashes), swimming (strokes, quicker the faster), under (a
+  low wash, a few bubbles), drowning (under with no wind or locked:
+  bubbles bursting, a choked heave). Its head coming up after 1.2 s
+  under, a gasp (`breath`). A loose piece's landing under water plays no
+  dry clatter. Fallen matter landing in water is a big splash.
+- **Ice.** On its feet on ice above 0.5 m/s, a held `skid`: a thin glide
+  hiss by speed, and the soles scraping as the feet fight the slide (how
+  fast its speed changes: on ice at most about 12 m/s²). A `slip` (the
+  sole shooting out, the weight caught, the armour's jolt) when the feet
+  start fighting after a calm glide, or on stepping onto ice above 3 m/s.
+- **Fire.** From the `fire` frames: blocks newly burning are one `catch`
+  (a whoomp by their size; with oil a flare and a roar); a block no longer
+  burning is out (under water a hiss of steam; else its last breath and
+  crackles); oil newly on blocks is spilt (a thick glug, spatter). Each
+  fire held (`blaze`): a roar by its size and oil, the flutter, crackles
+  quicker the bigger (a candle a faint flutter). A body catching, burning
+  (by its parts aflame, with a sizzle) and put out (doused: a hiss). The
+  lit things drawn (torches carried, on sconces or the floor) a held
+  `flame`, tearing louder as they are swung; a hot blade ticking; holding
+  E at a fire a flame wrapping the thing. The `lit` answer is heard as
+  itself (a torch's or an arrow's head catching, a blade come out hot), not
+  the take click, for either body.
+- **Mechanisms.** Every mechanism moving is held (`works`) by its motion,
+  main matter, mass (its blocks' volume × density) and speed (its pose's
+  rate: at its rim, along its slide): the mill's wheel a paddle slap per
+  paddle and its axle groaning; gears and the windlass knocking quicker
+  with speed; a slide grinding in its slot (iron scraping with its chains
+  running, timber rumbling), let fall a rush of air; a hinge creaking by
+  its speed; a swing's air and, as it turns back at each end, its rope's
+  creak or its chain's clink. A mechanism moving by its own motion
+  starting or stopping is a `mech`: a jolt as it takes its weight; a clank
+  by mass and speed, a door's latch, a dropped one's crash. A swing dying
+  away has no stop. **The ring's portcullis gates (the ladder's, slice
+  6) share this code and already sound as iron slides.**
+- **Matter.** A fight's changes to the place: blocks cracked further or
+  broken are a `break` by matter (stone a crack, crunch and chips, broken
+  its pieces knocking down; ice and glass ring; timber the creaking give,
+  the snap and splinters; earth a crumbling thud; iron a clank), the two
+  biggest matters a change, fuller for more blocks; a block burnt through
+  a crumbling crackle. A falling piece of 300 kg or more dropping 1 m or
+  more is held rushing down (`rush`). Landing: `rubble` by mass, drop and
+  matter: a boom, the matter's crash, then the rubble settling.
+- Slice 4's `crush` counted a piece's blocks wrongly (a Set's length); it
+  now reads its size.
+- **The field's bed.** With `DUEL_PLACE=field` the listener's place reads
+  `field` (no bell in its plan) and gets the wind; in its rooms, `room`.
+  Not tuned.
+- Two tests' expectations changed: `SoundEvents.KINDS` (six new one-shot
+  kinds) and `Noise.KINDS` (seven new reaches).
+- Left silent: spikes (a body on them is the server's harm), a ragdoll
+  floating about (only its going in), a landing on ice (the ordinary
+  landing), the listener's own hearing under water (not muffled), a
+  pendulum striking a body (the server's harm; not checked).
+- Not checked: how any of it sounds (first guesses for the owner's ear).
+  In the page (8099, the field): the bed read `field`; the sconce torches
+  and the candles and brazier were held; the mill's wheel, gear and
+  pinion held turning; shutting the sluice was heard (the lever's start
+  and stop, the sluice gate's start and stop, the wheel's stop); every new
+  one-shot and held recipe played through the real Web Audio graph without
+  errors. Not played in the game: a splash, swimming, drowning, ice, a
+  fire catching, oil, a body aflame, a block broken, a fall of matter, a
+  door, the portcullis, a pendulum, the clone's own.
+
 ## 8. The ladder and the interface (slice 6)
 
 - The portcullis gates (held, rising and falling, a heavy stop), the bell

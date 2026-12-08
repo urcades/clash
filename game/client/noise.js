@@ -41,10 +41,18 @@ window.Noise = (() => {
   // a body crushed under falling matter 10; ribs or the skull cracking 3; a
   // body going down, rolling, crawling or rising 2.5; a wound bandaged 2; a
   // skeleton's or an automaton's frame as it starts to move 3
+  // (slice 5, the place) a body or a thing going into water 6 (raised up
+  // to 2× by its mass and speed); a body starting to wade, swim or go
+  // under 3; a foot slipping on ice 3; fire catching 6 (oil's flare 1.6×),
+  // a torch lit 3, a fire put out or oil spilt 4; a mechanism starting or
+  // stopping 10 (a lever 4; a heavy stop raised up to 1.5×); a block of
+  // the place cracked or broken 8; fallen matter landing 10 (up to 2× by
+  // its mass)
   const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3, shot: 40,
     bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2,
     impact: 6, shed: 5, shove: 4, chain: 3, damage: 4, hone: 3, anvil: 12,
-    land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3 });
+    land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3,
+    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10 });
   const MAX = 8;
   const PALE = [0.80, 0.86, 0.90]; // an outline's colour
   const EDGE = 0.38; // a cube face's border: within 12 % of a side (face coordinates −0.5..0.5)
