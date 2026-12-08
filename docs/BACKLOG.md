@@ -706,6 +706,18 @@ Add to it as work goes; nothing here is scheduled.
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
   actually change your body". Builds on growth through use (stats).
+- Hands, arms and weapons in first person (owner, 2026-12-08): "I want to
+  re-evaluate how hands/arms interact with weapons, and how arms and hands
+  and weapons show up in the first person view viewing mode. Right now most
+  weapons work fine, but larger weapons or two handed weapons take up a lot
+  of the view, especially during above head power strikes. This issue is
+  exacerbated when the player body is physically larger, it's sometimes
+  very hard to see what's happening in the game."
+- Hands on ranged weapons (owner, 2026-12-08): "it's clear our model's
+  hands weren't well-designed for grasping ranged weapons, so I'd want to
+  do a focused visual iteration pass on how hands interact with ranged
+  weapons, how they're positioned in two handed holds, etc". Goes with the
+  item above.
 
 ---
 
