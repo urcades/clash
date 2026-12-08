@@ -1260,7 +1260,7 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
             members.push(("plate", plate_json(p)));
         }
         // (the weapon lab, slice 1: a lab weapon says so, and its template)
-        if let Some(t) = crate::lab::template_of(&id) {
+        if let Some(t) = crate::lab::template_of(&id).filter(|_| !crate::broken::is_broken(&id)) {
             members.push(("lab", Json::Str(t.into())));
         }
         // (the flail, slice 1: its head on its chain, for the browser to

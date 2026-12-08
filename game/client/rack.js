@@ -473,6 +473,8 @@ window.Rack = (() => {
   // (a great weapon its push unlocks: Weapons.grips with the body).
   function offer(target, weapons, grasp, attacks, materials, oneHandToo) {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
+    // (weapon damage, slice 6: a broken-off end, made a weapon when taken)
+    if (target.weapon === "debris") return { text: "hold E: take up the broken-off end", take: true };
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
     const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]) || oneHandToo === true;

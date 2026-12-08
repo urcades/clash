@@ -40,6 +40,12 @@ pub struct Knobs {
     /// Slice 2b: what a meeting with stone puts on a weapon, per mille of
     /// what it brought.
     pub stone_pm: i64,
+    /// Weapon damage, slice 4: what snaps a thin blade's row, per mm² of
+    /// its voxels' thicknesses squared, and the thickest that snaps.
+    pub snap: i64,
+    pub snap_fill_mm: i64,
+    /// Weapon damage, slice 7: a honed edge's keenness, per mille of forged.
+    pub honed_pm: i64,
 }
 
 impl Knobs {
@@ -56,6 +62,9 @@ impl Knobs {
             hold_mm: get("wear.hold_mm")?,
             debris_mm_s: get("wear.debris_mm_s")?,
             stone_pm: get("wear.stone_pm")?,
+            snap: get("wear.snap")?,
+            snap_fill_mm: get("wear.snap_fill_mm")?,
+            honed_pm: get("wear.honed_pm")?,
         })
     }
 
@@ -74,6 +83,9 @@ impl Knobs {
             hold_mm: d("wear.hold_mm"),
             debris_mm_s: d("wear.debris_mm_s"),
             stone_pm: d("wear.stone_pm"),
+            snap: d("wear.snap"),
+            snap_fill_mm: d("wear.snap_fill_mm"),
+            honed_pm: d("wear.honed_pm"),
         }
     }
 }
@@ -165,10 +177,27 @@ pub fn shatters(force: i64, m: &ItemMaterial, thin: bool, mark: u8, lead: Lead, 
         && force >= threshold(m, thin, mark, lead, k) * i64::from(m.shatter_pm) / 1000
 }
 
+/// Weapon damage, slice 4: whether a blunt `force` snaps a blade's row
+/// across: its metal voxels' thicknesses `fills` (mm; none over
+/// `snap_fill_mm`), the worst mark among them `mark`.
+pub fn snaps(force: i64, fills: &[i64], mark: u8, lead: Lead, k: &Knobs) -> bool {
+    if lead != Lead::Blunt || force < k.floor || k.snap <= 0 || fills.is_empty() {
+        return false;
+    }
+    if fills.iter().any(|&f| f > k.snap_fill_mm || f <= 0) {
+        return false;
+    }
+    let strength = k.snap * fills.iter().map(|f| f * f).sum::<i64>();
+    let lowered = (1000 - k.step_pm * i64::from(mark.min(MAX_MARK))).max(0);
+    force >= strength * lowered / 1000
+}
+
 /// How keen an edge voxel of material `m` with `mark` cuts, per mille.
-pub fn keen(m: &ItemMaterial, mark: u8, k: &Knobs) -> i64 {
+pub fn keen(m: &ItemMaterial, mark: u8, state: u8, k: &Knobs) -> i64 {
     let whole = i64::from(m.keen_pm).max(0);
     match mark {
+        // (weapon damage, slice 7: honed past forged)
+        0 if state == crate::items::HONED => whole * k.honed_pm / 1000,
         0 => whole,
         n => whole * k.keen_pm[usize::from(n.min(MAX_MARK) - 1)] / 1000,
     }
@@ -249,10 +278,10 @@ mod tests {
     #[test]
     fn whole_steel_is_exactly_keen() {
         let k = Knobs::defaults();
-        assert_eq!(keen(&steel(), 0, &k), 1000);
-        assert!(keen(&steel(), 1, &k) > keen(&steel(), 2, &k));
-        assert!(keen(&steel(), 2, &k) > keen(&steel(), 3, &k));
-        assert_eq!(keen(&wood(), 0, &k), 0);
+        assert_eq!(keen(&steel(), 0, 0, &k), 1000);
+        assert!(keen(&steel(), 1, 0, &k) > keen(&steel(), 2, 0, &k));
+        assert!(keen(&steel(), 2, 0, &k) > keen(&steel(), 3, 0, &k));
+        assert_eq!(keen(&wood(), 0, 0, &k), 0);
     }
 
     #[test]
@@ -260,4 +289,16 @@ mod tests {
         assert!(metal(0) && metal(1));
         assert!(!metal(2) && !metal(3) && !metal(4));
     }
+
+    #[test]
+    fn a_thin_blade_snaps_at_one_blunt_blow_and_a_broad_one_does_not() {
+        let k = Knobs::defaults();
+        let mace_heavy = 990_000;
+        assert!(snaps(mace_heavy, &[1], 0, Lead::Blunt, &k), "an épée");
+        assert!(snaps(mace_heavy, &[2], 0, Lead::Blunt, &k), "a rapier");
+        assert!(!snaps(mace_heavy, &[3, 3], 0, Lead::Blunt, &k), "a broadsword");
+        assert!(!snaps(mace_heavy, &[1], 0, Lead::Sharp, &k), "an edge cuts, it does not bend");
+        assert!(!snaps(mace_heavy, &[1, 20], 0, Lead::Blunt, &k), "a head is no blade");
+    }
+
 }

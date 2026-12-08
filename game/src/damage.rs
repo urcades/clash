@@ -188,6 +188,28 @@ pub fn plan(
     }
     let picked = pick(&voxels, side.at, side.want, model.centre0_mm, items::models().voxel_mm);
     let mut out = Vec::new();
+    // (weapon damage, slice 4: a blade struck blunt may snap across at the
+    // row met, every voxel of it gone: a thin blade's bending strength,
+    // from its metal voxels' thicknesses, its parts' as the weapon file
+    // gives them)
+    if side.want == Want::Struck
+        && let Some(&first) = picked.first()
+        && let Some((_, v)) = voxels.iter().find(|(j, _)| *j == first)
+        && v.purpose == EDGE
+        && let Some(own) = r.weapons.get(&row.weapon)?
+    {
+        let in_row: Vec<&(u16, ItemVoxel)> = voxels.iter().filter(|(_, w)| w.y == v.y).collect();
+        let metal: Vec<&&(u16, ItemVoxel)> = in_row.iter().filter(|(_, w)| wear::metal(w.material)).collect();
+        let fills: Vec<i64> = metal
+            .iter()
+            .filter_map(|(j, _)| model.voxels.get(usize::from(*j)).and_then(|m| m.part))
+            .filter_map(|p| own.parts.get(usize::from(p)).map(|p| i64::from(p.thickness_mm)))
+            .collect();
+        let mark = metal.iter().map(|(_, w)| w.mark).max().unwrap_or(0);
+        if fills.len() == metal.len() && metal.len() == in_row.len() && wear::snaps(side.force, &fills, mark, side.lead, k) {
+            return Ok(in_row.iter().map(|(j, _)| (*j, Fate::Gone)).collect());
+        }
+    }
     for i in picked {
         let Some((_, v)) = voxels.iter().find(|(j, _)| *j == i) else { continue };
         let Some(m) = materials(v.material) else { continue };
@@ -261,7 +283,11 @@ pub fn mark(
         let key = (side.item, i);
         match fate {
             Fate::Nothing => {}
-            Fate::Marked(level) => tx.item_voxels.upsert(key, ItemVoxel { mark: level, ..v.clone() })?,
+            // (weapon damage, slice 7: a mark ends a honing)
+            Fate::Marked(level) => tx.item_voxels.upsert(
+                key,
+                ItemVoxel { mark: level, state: if v.state == items::HONED { items::WHOLE } else { v.state }, ..v.clone() },
+            )?,
             Fate::Pushed => tx.item_voxels.upsert(key, ItemVoxel { state: PUSHED, ..v.clone() })?,
             Fate::Gone => {
                 tx.item_voxels.remove(&key)?;
@@ -497,7 +523,7 @@ pub fn keen_rows(
         let Some(name) = items::MATERIALS.get(usize::from(v.material)) else { continue };
         let Some(m) = r.item_materials.get(&name.to_string())? else { continue };
         if let Some(e) = sums.get_mut(&i32::from(v.y)) {
-            e.0 += wear::keen(&m, v.mark, &k);
+            e.0 += wear::keen(&m, v.mark, v.state, &k);
         }
     }
     let rows = sums.into_iter().map(|(y, (sum, n))| (y, sum / n.max(1))).collect();

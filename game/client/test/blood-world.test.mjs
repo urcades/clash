@@ -199,3 +199,15 @@ test("a_rounds_hole_is_dark_with_a_rim_and_stays", () => {
   assert.equal(Paint.faceLevel(s, deck, EAST, 50, 3), 0);
   assert.equal(Paint.hole(s, null, EAST, [1, 2.11, 0.01]), -1);
 });
+
+test("a_weapon_scuffs_the_face_it_meets_and_blood_stays_over_it", () => {
+  // weapon damage, slice 5
+  const s = Paint.create();
+  for (let i = 0; i < 4; i++) Paint.scuff(s, deck, TOP, [0.05, 2.2, 0.05]);
+  assert.equal(Paint.faceLevel(s, deck, TOP, 52, 52), 3);
+  assert.equal(Paint.faceLook(s, deck, TOP, 52, 52), Paint.SCUFF);
+  // blood over a cell is not scuffed away
+  Paint.land(s, { kind: "floor", block: deck, point: [0.3, 2.2, 0.3] });
+  assert.equal(Paint.scuff(s, deck, TOP, [0.3, 2.2, 0.3]), false);
+  assert.equal(Paint.scuff(s, -1, TOP, [0, 0, 0]), false);
+});

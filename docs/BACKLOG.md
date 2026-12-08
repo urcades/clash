@@ -55,6 +55,7 @@ whole yet.
 | #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 | #22 | Throwing knives and javelins on the rack, thrown with Y (ranged part 3, slice 6a; no strap, carrier or bolts yet) | not yet |
 | #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
+| #26 | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -67,13 +68,13 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
-- Finishing weapon damage (items as matter's leftovers): slices 1 to 3
-  merged (lighter when broken, the browser's worn reach and weight, debris
-  where it broke); next, a blunt blow snapping a thin blade, bone against
-  blades, stone scuffs, fighting with a broken-off end, then the whetstone
-  and the anvil (owner, 2026-12-08: a belt whetstone hones the held edge in
-  about 3 s anywhere, past forged keenness; an anvil by the rack beats out
-  dents; lost voxels stay lost).
+- Finishing weapon damage (items as matter's leftovers), all seven slices
+  built (1 to 3 merged in PR 23, 4 to 7 next), to be played: lighter when broken; the
+  browser's worn reach and weight; debris where it broke; a blunt blow
+  snapping a thin blade and bone marking blades; stone scuffs; taking up a
+  broken-off end; the whetstone and the anvil (owner, 2026-12-08: a belt
+  whetstone hones the held edge in about 3 s anywhere, past forged
+  keenness; an anvil by the rack beats out dents; lost voxels stay lost).
 - Project 6 close-out: the true inventory (places on the body plus a worn
   pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
   off and pick up; loose arrows); armour, weapon damage and clone threads
@@ -584,10 +585,15 @@ Add to it as work goes; nothing here is scheduled.
   - Seen only by the owner's play: flinch, surge, tremble, retching, spills,
     suffocation.
 - From items as matter's design (2026-11-23), set aside:
-  - Sharpness that differs within one material. Owner: it "should come at a
-    time where it makes sense to simulate materials at that granularity, or
-    if a crafting system gives players the ability to start off only able to
-    create rough weapons, then eventually create more honed weapons".
+  - ~~Sharpness that differs within one material.~~ Done 2026-12-08
+    (weapon damage slice 7, the owner's pick): the whetstone (hold U, 3 s,
+    anywhere) takes a mark level off each edge and point voxel of what a
+    hand holds, and hones an unmarked one past forged (`items::HONED`,
+    cutting at `wear.honed_pm` 1250 of its material's keenness, drawn
+    brighter) until a mark ends it. The anvil (hold E within 1.6 m of it,
+    4 s; it stands 7.5 m along the player's rack's wall, 1 m out) beats out
+    pushed-in voxels and face marks. Lost voxels stay lost. The clone uses
+    neither yet, and has no anvil of its own.
   - Armour put on and dropped freely, at any time, in the real game (owner);
     the debug arena's suits are chosen, rolled or set from the menu.
   - ~~The clone aiming at armpits, inner elbows and the backs of the knees,
@@ -610,7 +616,10 @@ Add to it as work goes; nothing here is scheduled.
   - Cloth softens a mace a lot (crush 76 against 125 bare): to tune.
   - The clone's rolled suit (now only at `clone.stand` 0).
   - The chooser shows the suits as a row of names.
-  - Stone scuffs are not built; obsidian has no swing rows of its own.
+  - ~~Stone scuffs are not built~~ (done 2026-12-08, weapon damage slice
+    5: a weapon meeting a block scuffs the face cell it met, a pale
+    paint look (`Paint.SCUFF`), drawn on the page only and not kept by
+    the server, as oil is); obsidian has no swing rows of its own.
   - ~~Lost voxels do not yet subtract a weapon's weight.~~ Done
     2026-12-08 (weapon damage slice 1): a part that lost voxels is weighed
     again from those it keeps (`items::worn_parts`), so a broken weapon
@@ -621,9 +630,19 @@ Add to it as work goes; nothing here is scheduled.
     server sends a `worn` frame per item, and the browser cuts its zones,
     parts and carried weight to it, `Weapons.wornRow`); ~~debris starts from
     the browser's default drop place, not where the item broke~~ (done
-    2026-12-08, slice 3: from the hand that held the item it broke off); a thin steel blade cannot be snapped by one blunt
-    blow (one edge voxel meets a blow); bone does not damage a blade
-    (a non-goal of 6a-6c).
+    2026-12-08, slice 3: from the hand that held the item it broke off); ~~a thin steel blade cannot be snapped by one blunt
+    blow; bone does not damage a blade~~ (done 2026-12-08, slice 4: a
+    blade struck blunt snaps across the row met when the blow reaches
+    `wear.snap` × the sum of its metal voxels' thicknesses squared, none
+    over `wear.snap_fill_mm`: a mace heavy snaps an épée or a rapier, not a
+    broadsword; an edge or point that meets bone is marked at
+    `wear.bone_pm` of the momentum there, bone leading blunt). Weapon
+    damage slice 6 (2026-12-08): what broke off a weapon can be taken up
+    with E; the server writes it a weapon file from its voxels (the
+    design it came off gives each voxel's fill and zone), held by its
+    broken end (4 rows), on the first template that takes it, kept in
+    `{data}/broken` (`broken::arm`). Too small (under 6 rows) it stays
+    debris.
   - Found 2026-12-08, failing on main since the lab port (PR 2): the
     server test `the_arms_frame_names_each_weapons_weight` and 7 client
     tests in figures, gloves, throw and weapons `.test.mjs` still expect
@@ -911,8 +930,8 @@ Kept so they are not proposed again by accident, and can be revived.
 - **Projectiles:** arrows that cannot be pulled; knives only; a clone that is
   only a target.
 - **Calls nobody ruled on, each reversible:** aiming a bandage at a chosen
-  wound; waking from a faint; wrapping another body's wounds; wielding a
-  broken-off weapon end; repair and sharpening; visors and closed helmets;
+  wound; waking from a faint; wrapping another body's wounds; ~~wielding a
+  broken-off weapon end; repair and sharpening~~ (built 2026-12-08); visors and closed helmets;
   glancing hits and arrows slowing with distance; feints by cancelling a swing;
   partial sight; learning between bouts; clone against clone; taunts; fire and
   poison arrows; ricochets.
