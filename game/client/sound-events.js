@@ -59,14 +59,22 @@ window.SoundEvents = (() => {
     // armour piece knocked loose; a body shoved back; a flail's chain
     // wrapping a blade or a rim; a weapon chipped, marked or snapped; the
     // anvil's hammer
-    "impact", "shed", "shove", "chain", "damage", "anvil"];
+    "impact", "shed", "shove", "chain", "damage", "anvil",
+    // (slice 4: bodies and voices) a body meeting the floor or a body (a
+    // ragdoll's contact, a fall from a height); a body crushed under
+    // falling matter; ribs or the skull breaking; a body going down,
+    // rolling, crawling or rising
+    "land", "crush", "crack", "move"];
   // (slice 2) the held kinds (Sound.hold's, not noises): a bow's draw or a
   // crossbow's spanning, a throw's wind-up, a thrown thing's flight, a
   // revolver's rounds going in one by one, an arrow being pulled out
   const HELD_KINDS = ["draw", "windup", "fly", "loading", "pulling",
     // (slice 3) a flail carried (its chain's rattle) and spun (its whirr),
     // an edge drawn along the whetstone
-    "flail", "hone"];
+    "flail", "hone",
+    // (slice 4) a wound being bandaged; a skeleton's or an automaton's own
+    // frame while it lives (its bones' rattle, its works' ticking and grinding)
+    "wrap", "frame"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -90,7 +98,11 @@ window.SoundEvents = (() => {
   // (slice 4) how a body went down, and how a death is voiced: a cry cut
   // off (the head taken) or a failing breath with a rattle
   const FALLS = ["dead", "unconscious", "legless"];
-  const DEATH_STYLES = ["cut", "rattle"];
+  // (the sound pass, slice 4) and deaths by cause: bled out (a long breath
+  // going out, fading), drowned (choked gasps and bubbles), smoke (coughing
+  // to a choke), burning (a cry breaking into gasps); a skeleton's or an
+  // automaton's end is its frame's (collapse), not a voice
+  const DEATH_STYLES = ["cut", "rattle", "bled", "drowned", "smoke", "burning", "collapse"];
   // (horizontal m/s above which a body's steps are a run when the call site
   // does not say (both bodies say: the clone's walk is the player's 2.8);
   // the voice's reading only, not a rule of the game)
@@ -121,6 +133,15 @@ window.SoundEvents = (() => {
       crouched: !!d.crouched,
       limp,
       drag: !!limp && foot === limp,
+      // (the sound pass, slice 4) what the body carries on it (`load`, kg:
+      // its worn armour's and its gear's burden), the armour it wears (plate
+      // | mail | cloth), a `pack` on its back, the water over the foot
+      // (`depth`, m: wading), and what walks (its creature)
+      load: num(d.load) ?? 0,
+      armour: ARMOURS.includes(d.armour) ? d.armour : null,
+      pack: !!d.pack,
+      depth: num(d.depth) ?? 0,
+      creature: SPEAKERS.includes(d.creature) ? d.creature : null,
     };
     f.weight = num(d.weight) ?? stepWeight(f);
     return f;
@@ -134,6 +155,9 @@ window.SoundEvents = (() => {
     if (f.dashing) w *= 1.4;
     if (f.crouched) w *= 1.2;
     if (f.limp) w *= f.foot === f.limp ? 0.6 : 1.35;
+    // (the sound pass, slice 4) armour's and the pack's weight: a body
+    // carrying 25 kg puts half again as much down
+    if (f.load > 0) w *= 1 + Math.min(1, f.load / 50);
     return Math.round(w * 1000) / 1000;
   }
   // A swing begun: the weapon (its row name), light or heavy, held to
@@ -196,6 +220,9 @@ window.SoundEvents = (() => {
       pieceShare: unit(d.pieceShare) ?? 0,
       // (the sound pass, slice 1) a round glancing off the place
       ricochet: !!d.ricochet,
+      // (slice 4) what kind of body was struck: an automaton's cut spits
+      // oil, an undead's oozes, a skeleton is dry bone
+      creature: SPEAKERS.includes(d.creature) ? d.creature : null,
       // (slice 2) a missile's blow (arrow | bolt | round | thrown; null a
       // swing's); the armour the struck body wears (plate | mail | cloth:
       // most of its armour's cells; null none); `heldMet` it met a held
@@ -290,8 +317,13 @@ window.SoundEvents = (() => {
   }
   // A body went down: `cause` dead | unconscious | legless (fallCause), or
   // null not known.
+  // (the sound pass, slice 4) heard as it meets the floor: the `speed` it
+  // met it at (m/s; null not known), what it met (`on` floor | body |
+  // water), the armour it wears, what it is (its creature).
+  const ONTO = ["floor", "body", "water"];
   function fall(d) {
-    return { cause: FALLS.includes(d.cause) ? d.cause : null };
+    return { cause: FALLS.includes(d.cause) ? d.cause : null, speed: num(d.speed), on: ONTO.includes(d.on) ? d.on : null,
+      armour: ARMOURS.includes(d.armour) ? d.armour : null, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
   }
   // A loose piece came down: what it is (body | part | item, from the
   // pieces line's kind or said), the item's name; (slice 3) its weight
@@ -307,6 +339,8 @@ window.SoundEvents = (() => {
       shield: !!d.shield,
       part: str(d.part),
       surface: str(d.surface),
+      // (the sound pass, slice 4) a body or a part come down on a body
+      on: ONTO.includes(d.on) ? d.on : null,
     };
   }
   // A weapon taken, put down, stowed or drawn; (slice 3) the item, its
@@ -320,8 +354,9 @@ window.SoundEvents = (() => {
     return { action, item: str(d.item), material: mat(d.material), shield: !!d.shield, weight: num(d.weight), place: PLACES.includes(d.place) ? d.place : null };
   }
   // A body heard breathing: today only a gasp is heard (Wind.heard).
+  // (the sound pass, slice 4) and whose: its creature and sex (speakerOf)
   function breath(d) {
-    return { effort: str(d.effort) || "gasp" };
+    return { effort: str(d.effort) || "gasp", creature: SPEAKERS.includes(d.creature) ? d.creature : null, sex: SEXES.includes(d.sex) ? d.sex : null };
   }
 
   // ---- the extra layers (sound only: never noises) ----
@@ -329,8 +364,13 @@ window.SoundEvents = (() => {
   // lower for the first of a run, a deeper cut), the `surface` it landed
   // on (floor | wall; null not said).
   const SURFACES = ["floor", "wall"];
+  // (the sound pass, slice 4) and what drips: blood, an undead's `ooze`
+  // (thick, slow), an automaton's `oil` (thick, dark)
+  const FLUIDS = ["blood", "ooze", "oil"];
   function drip(d) {
-    return { size: unit(d.size) ?? 0.5, surface: SURFACES.includes(d.surface) ? d.surface : null };
+    const f = { size: unit(d.size) ?? 0.5, surface: SURFACES.includes(d.surface) ? d.surface : null };
+    if (FLUIDS.includes(d.fluid) && d.fluid !== "blood") f.fluid = d.fluid; // (blood: as before, unsaid)
+    return f;
   }
   // A lodged blade pulled from the body: how `depth` 0..1 it was in, the
   // blade's `material`, whether it grated on `bone`.
@@ -492,9 +532,51 @@ window.SoundEvents = (() => {
     return { weapon: str(d.weapon), material: mat(d.material), length: num(d.length), share: unit(d.share) ?? 0 };
   }
 
+  // ---- (the sound pass, slice 4) bodies ----
+  // A body meeting the floor or a body, not as it went down (that is
+  // `fall`): a ragdoll's later contacts (a bounce, a roll), or a fall from a
+  // height onto the feet. `speed` (m/s) it met at; `drop` (m) it fell
+  // (a fall from a height); `feet` it came down on its feet; `on` floor |
+  // body | water; `armour` it wears; its `creature`.
+  function land(d) {
+    return { speed: num(d.speed), drop: num(d.drop), feet: !!d.feet, on: ONTO.includes(d.on) ? d.on : "floor",
+      armour: ARMOURS.includes(d.armour) ? d.armour : null, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // A body crushed under falling matter: the piece's `blocks` (how many
+  // came down), its `drop` (m), its `material` (the place's name).
+  function crush(d) {
+    return { blocks: num(d.blocks) ?? 1, drop: num(d.drop), material: mat(d.material), creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // Bone breaking by its own crack, not a blow's: `bone` ribs | skull |
+  // limb, `level` the break's (1 cracked, 2 broken through), the creature.
+  const BREAKS = ["ribs", "skull", "limb"];
+  function crack(d) {
+    return { bone: BREAKS.includes(d.bone) ? d.bone : "limb", level: num(d.level) ?? 1, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // A body moving on the ground: `action` down (lying down at will) | roll
+  // | crawl (one pull) | rise; the armour it wears, its `load` (kg), its
+  // creature: heard as cloth, armour and the floor.
+  const MOVES = ["down", "roll", "crawl", "rise"];
+  function move(d) {
+    return { action: MOVES.includes(d.action) ? d.action : "down", armour: ARMOURS.includes(d.armour) ? d.armour : null, load: num(d.load) ?? 0,
+      creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // (held) A wound being bandaged: how far (`share` 0..1).
+  function wrap(d) {
+    return { share: unit(d.share) ?? 0 };
+  }
+  // (held) A skeleton's or an automaton's frame while it lives: its
+  // `creature`, its `speed` (m/s, horizontal), how far its works have
+  // `jam`med (0..1: an automaton running out of oil, Creature.slowOf), and
+  // whether it is `down`.
+  function frame(d) {
+    return { creature: SPEAKERS.includes(d.creature) ? d.creature : null, speed: num(d.speed) ?? 0, jam: unit(d.jam) ?? 0, down: !!d.down };
+  }
+
   const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling,
-    impact, shed, shove, chain, damage, anvil, flail, hone };
+    impact, shed, shove, chain, damage, anvil, flail, hone,
+    land, crush, crack, move, wrap, frame };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
@@ -775,11 +857,23 @@ window.SoundEvents = (() => {
   // silence. A head taken cuts a cry off (silence when it was not awake);
   // a brain killed is silent; a heart, or a death of a cause not known,
   // goes out as a failing breath with a rattle (fainter when not awake).
-  function deathOf(row, aware = true) {
+  // (the sound pass, slice 4) By cause, each as itself (`o`: { creature,
+  // aflame }): bled out (`bled`) a long fading breath; drowned (suffocated,
+  // `how` drowned) choked gasps and bubbles; smoke a cough to a choke; a
+  // body aflame as it died (awake) a cry breaking into gasps. A skeleton or
+  // an automaton has no voice: its end is its frame's (`collapse`: bones
+  // falling, or works winding down), whatever the cause.
+  function deathOf(row, aware = true, o = {}) {
     const cause = row && typeof row.cause === "string" ? row.cause : null;
+    if (o && (o.creature === "skeleton" || o.creature === "automaton")) return { gesture: "death", style: "collapse", intensity: aware ? 0.7 : 0.5, cause };
     if (cause === "brain") return null;
     if (cause === "head") return aware ? { gesture: "death", style: "cut", intensity: 0.7, cause } : null;
-    return { gesture: "death", style: "rattle", intensity: aware ? 0.6 : 0.35, cause };
+    const k = aware ? 0.6 : 0.35;
+    if (o && o.aflame && aware) return { gesture: "death", style: "burning", intensity: 0.8, cause };
+    if (cause === "bled") return { gesture: "death", style: "bled", intensity: k, cause };
+    if (cause === "suffocated" && row.how === "drowned") return { gesture: "death", style: "drowned", intensity: k, cause };
+    if (cause === "suffocated" && row.how === "smoke") return { gesture: "death", style: "smoke", intensity: k, cause };
+    return { gesture: "death", style: "rattle", intensity: k, cause };
   }
 
   // Whether body `body` may make a `gesture` sound at `t` (ms), given

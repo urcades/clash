@@ -49,7 +49,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
     the spared opponent walking out: silent.
 11. **Bodies landing**: a living ragdoll hitting the floor (the `fall` sound plays when caps
     change, not when it lands), bodies on bodies, height falls (a landing step only, with
-    no height in it).
+    no height in it). **FIXED slice 4.**
 12. **Gun reload, chambering and bullet impacts' matter**: reload (2430-2445) silent; a round
     on stone/timber/earth plays the fleshy `plainBlow` (its `material` is dropped by
     `mat()`, `ricochet` ignored); bone fragments silent. **FIXED slices 1 and 2.**
@@ -59,7 +59,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 14. **Weapon damage**: a blade snapping, chips, the whetstone (U) and the anvil (E): silent.
     **FIXED slice 3.**
 15. **Pulling an arrow out** (E, `pullFrame` 2225) and **bandaging** (`wrapState`): long,
-    deliberate actions with no sound. **The pull FIXED slice 2**; bandaging is slice 4's.
+    deliberate actions with no sound. **The pull FIXED slice 2**; **bandaging FIXED slice 4**.
 
 ## Movement
 
@@ -69,13 +69,13 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Run step | same | step: harder, brighter | running, speed | SOUNDED |
 | Dash | stepFacts `dashing`; rustle cause dash (7180) | heavier step + cloth rustle | dash start | SOUNDED |
 | Jump take-off | Move / player.ground (not raised) | NONE | airAt, velocity | SILENT |
-| Landing from a jump | stepFacts `landing` (LANDING_MS) | step with landing layer | weight only; no drop height | PARTIAL |
-| Fall from height (Fall.line, `landed` 510) | landed() sends `fall` line | NONE beyond the landing step | drop (mm), feet, give | PARTIAL |
+| Landing from a jump | stepFacts `landing` (LANDING_MS) | step with landing layer | weight only; no drop height | PARTIAL; FIXED slice 4 (a drop past a step: `land` by its height) |
+| Fall from height (Fall.line, `landed` 510) | landed() sends `fall` line | NONE beyond the landing step | drop (mm), feet, give | PARTIAL; FIXED slice 4 (`land` by the drop: on the feet a stamp, the knees folding) |
 | Crouch / rise from crouch | playerCrouch.drop | NONE (crouched steps lower) | drop | SILENT |
-| Going down at will / lying | pose.posture change → rustle 7180 | rustle (posture) | posture to | PARTIAL |
-| Crawling | footfallNoise silent while `pose.down` | NONE | Down state | SILENT |
-| Rolling | Down.rolling (636) | NONE (maybe a posture rustle) | roll | SILENT |
-| Rising | posture rustle | rustle | posture | PARTIAL |
+| Going down at will / lying | pose.posture change → rustle 7180 | rustle (posture) | posture to | PARTIAL; FIXED slice 4 (`move` down) |
+| Crawling | footfallNoise silent while `pose.down` | NONE | Down state | SILENT; FIXED slice 4 (`move` crawl, each pull) |
+| Rolling | Down.rolling (636) | NONE (maybe a posture rustle) | roll | SILENT; FIXED slice 4 (`move` roll) |
+| Rising | posture rustle | rustle | posture | PARTIAL; FIXED slice 4 (`move` rise) |
 | Quick turn | moving() 7176 | rustle (turn) | turn rate | SOUNDED |
 | Limp / dragged foot | stepFacts limp | step drag scuff | leg | SOUNDED |
 | Knocked back by a parry / guard push (Guard.shove 6401) | no raise | NONE | push distance | SILENT |
@@ -210,14 +210,14 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Hearing muffled when hurt / out | setMuffle 7213 | low-pass mix | strain, state | SOUNDED |
 | Blood drips after a deep cut | dripLanded 7123, dripsDue 7146 | drip ticks | size, surface | SOUNDED |
 | Bleeding over time (after the run ends), blood pouring, artery | Blood module | NONE after BLEED_MS | blood pm | PARTIAL |
-| Bandaging (wrap) | wrapState 1626 | NONE | wound, time | SILENT |
+| Bandaging (wrap) | wrapState 1626 | NONE | wound, time | SILENT; FIXED slice 4 (held `wrap`, both bodies) |
 | Retching / vomit | Organs.retching 907 | NONE | waves | SILENT |
 | Lung hit / not breathing | organs frame | NONE (no wheeze, gurgle) | not breathed ms | SILENT |
-| Ribs / skull breaking | breaks frame 3499 | only the strike's bone layer | part, level | PARTIAL |
+| Ribs / skull breaking | breaks frame 3499 | only the strike's bone layer | part, level | PARTIAL; FIXED slice 4 (`crack`) |
 | Going unconscious | showCaps 3911 fall unconscious | fall, limp settle | cause | SOUNDED |
 | Waking up | caps change | NONE | | SILENT |
 | Death by cause | awaitDeath 3908 → deathOf | cut-off cry, rattle, silence (brain) | cause, aware | SOUNDED |
-| Death by bleeding out / drowning / fire | deathOf | rattle (cause unknown) | cause | PARTIAL |
+| Death by bleeding out / drowning / fire | deathOf | rattle (cause unknown) | cause | PARTIAL; FIXED slice 4 (bled, drowned, smoke, burning) |
 | Pleading clone | voicesDue pleadDue | whimper / shiver | plead weight | SOUNDED |
 | Blood in eyes / blinded | Sight | NONE | | SILENT |
 | Body going down (legless) | fall legless | knees then body | | SOUNDED |
@@ -226,16 +226,16 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 | Event | Where raised | Sound today | Facts at the call site | Mark |
 |---|---|---|---|---|
-| Woman's voice | speak 7009 | speaker player/clone throat; no woman's throat | kindOf, formOf | PARTIAL |
-| Orc voice | speak | the clone's throat | kind | PARTIAL |
-| Undead: oozing, voice | speak / oozeOf 944 | human cries; ooze NONE | kind, ooze | PARTIAL |
-| Undead: blows | hearBlow | flesh blow (no dry/rotten difference) | kind | PARTIAL |
+| Woman's voice | speak 7009 | speaker player/clone throat; no woman's throat | kindOf, formOf | PARTIAL; FIXED slice 4 (her own throat) |
+| Orc voice | speak | the clone's throat | kind | PARTIAL; FIXED slice 4 |
+| Undead: oozing, voice | speak / oozeOf 944 | human cries; ooze NONE | kind, ooze | PARTIAL; FIXED slice 4 (wet groans, gurgles; ooze drips) |
+| Undead: blows | hearBlow | flesh blow (no dry/rotten difference) | kind | PARTIAL; FIXED slice 4 (a thick squelch) |
 | Skeleton: blows on bare bone | hearBlow | bone layer (reasonable) | | PARTIAL |
-| Skeleton: rattle while moving, voice | speak | human voice (not checked whether suppressed) | kind | PARTIAL (not checked) |
+| Skeleton: rattle while moving, voice | speak | human voice (not checked whether suppressed) | kind | PARTIAL (not checked); FIXED slice 4 (no voice; held frame rattle, bone taps) |
 | Automaton: blows on its shell | hearBlow | flesh/graze recipes, no metal | kind, armor tissue | PARTIAL; slice 3: its armour tissue heard as plate |
-| Automaton: oil leaking, jams, servos | Creature.slowOf 919 | NONE | oil, jam | SILENT |
+| Automaton: oil leaking, jams, servos | Creature.slowOf 919 | NONE | oil, jam | SILENT; FIXED slice 4 (oil hiss and spit, oil drips, held ticking and grinding by its jam) |
 | Automaton: plate pried / knocked off | pry 6511 | NONE | | SILENT |
-| Automaton: voice / death | speak | human cries (not checked whether suppressed) | | PARTIAL (not checked) |
+| Automaton: voice / death | speak | human cries (not checked whether suppressed) | | PARTIAL (not checked); FIXED slice 4 (no voice; servos, clanks, winding down) |
 
 ## The arena and hazards
 
@@ -244,13 +244,13 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Block broken by a weapon | placeChanged 3105 | NONE | block, material, level | SILENT |
 | Pieces falling | fallingFrame 3148 | NONE | size, drop | SILENT |
 | Pieces landing / rubble | fallingFrame landed | NONE | ids, height | SILENT |
-| A piece crushing a body | pieceLands 3167 | NONE (any blow only if a strike reply comes; not checked) | body, block | SILENT |
+| A piece crushing a body | pieceLands 3167 | NONE (any blow only if a strike reply comes; not checked) | body, block | SILENT; FIXED slice 4 (`crush`) |
 | Spikes | server harms | (not checked) | | SILENT (not checked) |
 | Gates (mechanism) | Mech.step 785 | NONE | motion | SILENT |
 | Ropes / pulleys | Mech | NONE | | SILENT |
 | Chandelier / cage pendulums swinging and striking | Mech | NONE | | SILENT |
 | Traps | Mech | NONE | | SILENT |
-| Wading | Water.body 565 | ordinary steps | depth | PARTIAL |
+| Wading | Water.body 565 | ordinary steps | depth | PARTIAL; FIXED slice 4 (steps splash by depth; water's own is slice 5) |
 | Swimming | player.swim | NONE | | SILENT |
 | Splash in (falling or stepping into water) | water | NONE | speed | SILENT |
 | Going under / drowning | `wet` line 608 | NONE | under, drowning | SILENT |
@@ -263,8 +263,8 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Ambience (room tone, wind, the field) | none | NONE | place | SILENT; FIXED slice 1 (the beds) |
 | Corpse landing | pieces BODY → drop → fall(dead) 8796 | fall, slightly lighter | | SOUNDED |
 | Severed limb landing | pieces part → drop | slap / thud by weight | weight | SOUNDED |
-| Living ragdoll hitting the floor | Ragdoll 6162 | NONE (fall sound plays on caps, not on contact) | contact speed | PARTIAL |
-| Body landing on a body | Pieces / Ragdoll | NONE | | SILENT |
+| Living ragdoll hitting the floor | Ragdoll 6162 | NONE (fall sound plays on caps, not on contact) | contact speed | PARTIAL; FIXED slice 4 (the fall heard at the contact, by speed; later contacts `land`) |
+| Body landing on a body | Pieces / Ragdoll | NONE | | SILENT; FIXED slice 4 |
 | Ragdoll in water | ragWater 556 | NONE | | SILENT |
 
 ## The ladder (project 9)

@@ -54,7 +54,9 @@ window.Sound = (() => {
     // (slice 2, ranged)
     missile: 0.9, whiz: 0.8, bow: 0.7, throw: 0.6, reload: 0.6, pull: 0.6, fly: 0.6, draw: 0.5, loading: 0.5, pulling: 0.5, windup: 0.4,
     // (slice 3, melee and weapons)
-    impact: 0.9, anvil: 0.8, shed: 0.8, damage: 0.7, shove: 0.6, chain: 0.6, flail: 0.5, hone: 0.5 };
+    impact: 0.9, anvil: 0.8, shed: 0.8, damage: 0.7, shove: 0.6, chain: 0.6, flail: 0.5, hone: 0.5,
+    // (slice 4, bodies)
+    crush: 1, land: 0.8, crack: 0.8, move: 0.4, wrap: 0.4, frame: 0.35 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -446,6 +448,36 @@ window.Sound = (() => {
       tone(v, { delay: (0.03 + Math.random() * 0.03), dur: 0.09 * vary(0.15), freq: 100 * vary(0.1), to: 48, gain: 0.06 * vary(0.2) });
       noise(v, { delay: 0.02, dur: 0.08 * vary(0.2), type: "lowpass", freq: 450 * vary(0.15), q: 0.7, gain: 0.04 * vary(0.2), attack: 0.01 });
     }
+    stepExtras(v, d, run, w);
+  }
+  // (the sound pass, slice 4) What a step carries besides the foot: the
+  // armour on the body (plate a small clank and its plates shifting, mail a
+  // jingle; louder running), a pack's knock now and then, the water the
+  // foot goes into (a splash by its depth: a slosh to the shin, a heavy
+  // wade past the knee), and what walks (a skeleton's foot a bare bone
+  // tap and its frame clicking; an automaton's a metal clank and a whir).
+  function stepExtras(v, d, run, w) {
+    const r = run ? 1.4 : 1;
+    if (d.armour === "plate") {
+      ring(v, { delay: 0.01 + Math.random() * 0.02, f0: (520 + Math.random() * 260) * vary(0.05), decay: 0.07, gain: 0.006 * r * vary(0.3), n: 2 });
+      noise(v, { delay: 0.005, dur: 0.04 * vary(0.2), freq: 3200 * vary(0.15), q: 2.2, gain: 0.012 * r * vary(0.3), attack: 0.002 });
+    } else if (d.armour === "mail") {
+      clicks(v, { delay: 0.01, n: 4 + Math.round(3 * Math.random()), gap: 0.012, spread: 0.8, freq: 4200, gain: 0.01 * r });
+    }
+    if (d.pack && Math.random() < 0.4) tone(v, { delay: 0.04 + Math.random() * 0.03, dur: 0.04 * vary(0.2), type: "triangle", freq: 260 * vary(0.15), to: 180, gain: 0.012 * r * vary(0.3), attack: 0.003 });
+    if (d.depth > 0.02) {
+      const k = Math.min(1, d.depth / 0.6), dur = (0.12 + 0.25 * k) * vary(0.15);
+      noise(v, { dur, freq: [[0, (1500 - 500 * k) * vary(0.15)], [dur, 700]], q: 0.8, gain: (0.03 + 0.07 * k) * r * vary(0.2), attack: 0.01 + 0.03 * k });
+      noise(v, { delay: 0.01, dur: dur * 0.8, type: "lowpass", freq: 380, q: 1, gain: 0.04 * k * vary(0.2), attack: 0.02 });
+      clicks(v, { delay: dur * 0.3, n: 3 + Math.round(4 * k), gap: 0.025, spread: 0.8, freq: 2200, gain: 0.008 + 0.01 * k });
+    }
+    if (d.creature === "skeleton") {
+      tone(v, { dur: 0.025 * vary(0.2), type: "triangle", freq: 900 * vary(0.12), to: 650, gain: 0.02 * r * vary(0.2), attack: 0.001 });
+      clicks(v, { delay: 0.015, n: 2 + Math.round(2 * Math.random()), gap: 0.02, freq: 2400, gain: 0.008 * r });
+    } else if (d.creature === "automaton") {
+      ring(v, { delay: 0.005, f0: 260 * vary(0.06), decay: 0.06, gain: 0.012 * Math.min(1.6, w) * vary(0.2), n: 2 });
+      tone(v, { dur: 0.08, type: "triangle", freq: 700 * vary(0.1), to: 900, gain: 0.004 * r, attack: 0.01 });
+    }
   }
   // A swing's whoosh as the blade moves (after its windup): air rising and
   // falling; heavier, longer and lower for a heavy or charged swing.
@@ -591,6 +623,11 @@ window.Sound = (() => {
       tearDur = (point ? 0.05 + 0.1 * wet : 0.06 + 0.18 * wet) * (opened ? 1.25 : 1) * vary(0.12);
       tear(v, { delay: 0.006, dur: tearDur, level: (0.05 + 0.13 * wet) * (opened ? 0.85 : 1), freq: (point ? 650 : 950) * (opened ? 0.7 : 1), grains: Math.round(4 + 14 * wet), point });
     }
+    // (the sound pass, slice 4) what the struck body bleeds: an
+    // automaton's oil hissing and spitting from the cut; an undead's ooze,
+    // a thick, slow squelch
+    if (d.creature === "automaton" && (soft > 0 || severed)) hissSpit(v, { delay: 0.02 + tearDur * 0.5, level: 0.025 + 0.03 * m });
+    else if (d.creature === "undead" && soft > 0) noise(v, { delay: 0.01 + tearDur * 0.5, dur: (0.15 + 0.1 * wet) * vary(0.15), type: "lowpass", freq: [[0, 420], [0.2, 220]], q: 2.5, gain: (0.04 + 0.04 * wet) * vary(0.2), attack: 0.02 });
     // 3. bone
     const bonesHit = bone + crushedBone;
     if (bonesHit > 0) bones(v, { delay: 0.012 + tearDur * 0.35, edge: !blunt && bone >= crushedBone, many: bonesHit, m });
@@ -728,6 +765,60 @@ window.Sound = (() => {
   const THROATS = { player: { f0: 128, fmt: 1 }, clone: { f0: 104, fmt: 0.9 }, other: { f0: 116, fmt: 0.95 } };
   const VOWELS = { ah: [760, 1220, 2550], uh: [560, 1050, 2400], eh: [620, 1750, 2600], oh: [520, 880, 2450], hh: [700, 1300, 2600],
     ae: [700, 1650, 2500], ih: [400, 2000, 2700], oo: [380, 900, 2300] };
+  // (the sound pass, slice 4) The woman's vowels. Not the man's scaled as
+  // one (that is a man's voice sped up): each of his vowels moved formant
+  // by formant by the ratio of women's to men's average formants for that
+  // vowel in Peterson and Barney's measurements (1952; F1 F2 F3, women /
+  // men, Hz: ɑ 850/730 1220/1090 2810/2440, ʌ 760/640 1400/1190 2780/2390,
+  // ɛ 610/530 2330/1840 2990/2480, ɔ 590/570 920/840 2710/2410, æ 860/660
+  // 2050/1720 2850/2410, ɪ 430/390 2480/1990 3070/2550, u 370/300 950/870
+  // 2670/2240). Front vowels' second formant moves most (about a quarter),
+  // back vowels' first least: a shorter tract, its throat shorter still
+  // against its mouth. (ah ɑ, uh and hh ʌ, eh ɛ, oh ɔ, ae æ, ih ɪ, oo u)
+  const PB_RATIO = {
+    ah: [850 / 730, 1220 / 1090, 2810 / 2440], uh: [760 / 640, 1400 / 1190, 2780 / 2390], hh: [760 / 640, 1400 / 1190, 2780 / 2390],
+    eh: [610 / 530, 2330 / 1840, 2990 / 2480], oh: [590 / 570, 920 / 840, 2710 / 2410], ae: [860 / 660, 2050 / 1720, 2850 / 2410],
+    ih: [430 / 390, 2480 / 1990, 3070 / 2550], oo: [370 / 300, 950 / 870, 2670 / 2240],
+  };
+  const VOWELS_F = Object.fromEntries(Object.entries(VOWELS).map(([k, f]) => [k, f.map((hz, i) => Math.round(hz * PB_RATIO[k][i]))]));
+  const VOWEL_KEY = new Map(Object.entries(VOWELS).map(([k, f]) => [f, k]));
+  // (slice 4) Each kind's and sex's throat over the speaker's own (THROATS:
+  // the player's and the clone's man's pitch and size, as before):
+  //   f0, fmt   × the man's pitch and formant scale
+  //   vowels    its vowel table (the woman's VOWELS_F)
+  //   rise, fall  its contours' rises (above the pitch it starts from) and
+  //             falls taken to this power: hers rise further and fall less
+  //             (her endings stay up, her cries peak higher); the orc's
+  //             and the undead's the other way (flat, sinking)
+  //   tilt      the source's top (× f0, a low-pass): hers has fewer upper
+  //             harmonics (a softer, more sinusoidal glottal pulse)
+  //   air, asp  more breath under the voice, and aspiration high up (hers:
+  //             her folds never quite close)
+  //   onset, tail  a breathier start (her attack × this), and a breath
+  //             after the voice stops
+  //   grit      a sub-harmonic growl and a rough, slow shake (the orc)
+  //   vib       the vibrato's rate; bright the scream's piercing band
+  const KINDS_OF_THROAT = {
+    man: { f0: 1, fmt: 1, vowels: VOWELS, rise: 1, fall: 1, tilt: 0, air: 0, asp: 0, onset: 1, tail: 0, grit: 0, vib: 5.5, bright: 3400 },
+    woman: { f0: 1.72, fmt: 1, vowels: VOWELS_F, rise: 1.14, fall: 0.72, tilt: 11, air: 0.18, asp: 0.6, onset: 1.35, tail: 1, grit: 0, vib: 6.2, bright: 4100 },
+    orc: { f0: 0.66, fmt: 0.82, rise: 0.85, fall: 1.15, tilt: 0, air: -0.08, asp: 0, onset: 0.8, tail: 0, grit: 0.55, vib: 4.6, bright: 2800 },
+    undead: { f0: 0.76, fmt: 0.92, rise: 0.6, fall: 1.25, tilt: 14, air: 0.3, asp: 0.2, onset: 1.6, tail: 0, grit: 0.3, vib: 3.5, bright: 3000 },
+  };
+  // The throat a voice speaks with: its speaker's (the player's, the
+  // clone's), as its kind and sex make it. A woman of another kind (an orc,
+  // the undead) keeps her own vowels and contours with her kind's size and
+  // grit. The man's is exactly the first design's.
+  function throatOf(d) {
+    const base = THROATS[d.speaker] || THROATS.other;
+    const female = d.sex === "female" || d.creature === "woman";
+    const sex = female ? KINDS_OF_THROAT.woman : KINDS_OF_THROAT.man;
+    const kind = d.creature === "orc" || d.creature === "undead" ? KINDS_OF_THROAT[d.creature] : null;
+    if (!kind) return { ...sex, f0: base.f0 * sex.f0, fmt: base.fmt * sex.fmt };
+    // (a woman of a kind: her sex's pitch a little above the kind's, her table)
+    return { ...kind, vowels: sex.vowels || VOWELS, rise: female ? 1 : kind.rise, fall: female ? 0.85 : kind.fall, f0: base.f0 * kind.f0 * (female ? 1.55 : 1),
+      fmt: base.fmt * kind.fmt * (female ? 1.05 : 1), tilt: female ? sex.tilt : kind.tilt, air: kind.air + (female ? 0.12 : 0), asp: Math.max(kind.asp, female ? 0.4 : 0), tail: female ? 0.6 : 0,
+      bright: female ? 3600 : kind.bright };
+  }
   // (VOICE_LEVEL: every utterance's loudness; with BODY_LEVEL below, the
   // figures to tune the bodies' own sounds by ear. The owner found the first
   // pass far too quiet, 2026-11-18)
@@ -735,6 +826,16 @@ window.Sound = (() => {
   function vocal(v, { delay = 0, throat, dur, contour, vowel, to = vowel, breathy, gain: asked, attack = 0.015, vibrato = 0, choke = false, rough = 0, bright = 0, hold = 0 }) {
     const ctx = st.ctx, at = v.at + delay, end = at + dur, gain = asked * VOICE_LEVEL;
     const sc = throat.fmt * vary(0.04), f0 = throat.f0 * vary(0.07);
+    // (slice 4) the throat's own: its vowels, contours, onset and grit
+    const table = throat.vowels;
+    const own = (x) => (table && VOWEL_KEY.has(x) ? table[VOWEL_KEY.get(x)] : x);
+    vowel = own(vowel);
+    to = own(to);
+    const rise = throat.rise ?? 1, fall = throat.fall ?? 1, base = contour[0][1];
+    const pitch = (r) => (rise === 1 && fall === 1 ? r : r >= base ? base * Math.pow(r / base, rise) : base * Math.pow(r / base, fall));
+    attack *= throat.onset ?? 1;
+    const grit = throat.grit || 0;
+    if (grit > 0) rough = Math.max(rough, grit * 0.55);
     const mix = ctx.createGain();
     mix.gain.value = 1;
     const env = envelope(v, at, attack, dur, gain);
@@ -749,12 +850,12 @@ window.Sound = (() => {
     }
     v.nodes.push(mix);
     // rough: the tearing of a scream, the whole voice shaken 50 to 90 times
-    // a second, and its pitch unsteady
+    // a second, and its pitch unsteady (slice 4: a growl's slower, 28 to 40)
     if (rough > 0) {
-      const am = ctx.createOscillator(), depth = ctx.createGain();
+      const am = ctx.createOscillator(), depth = ctx.createGain(), lo = grit > 0 ? 28 : 55, span = grit > 0 ? 12 : 35;
       am.type = "sawtooth";
-      am.frequency.setValueAtTime((55 + 35 * Math.random()), at);
-      am.frequency.linearRampToValueAtTime((55 + 35 * Math.random()), end);
+      am.frequency.setValueAtTime((lo + span * Math.random()), at);
+      am.frequency.linearRampToValueAtTime((lo + span * Math.random()), end);
       depth.gain.value = 0.55 * rough;
       am.connect(depth);
       depth.connect(mix.gain);
@@ -763,17 +864,41 @@ window.Sound = (() => {
       v.nodes.push(am, depth);
     }
     // the source: a sawtooth along the contour ([fraction of dur, × f0])
+    // (slice 4: its top taken off by the throat's tilt: hers softer)
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(f0 * contour[0][1], at);
-    for (const [s, r] of contour.slice(1)) osc.frequency.exponentialRampToValueAtTime(f0 * r, at + s * dur);
+    osc.frequency.setValueAtTime(f0 * pitch(contour[0][1]), at);
+    for (const [s, r] of contour.slice(1)) osc.frequency.exponentialRampToValueAtTime(f0 * pitch(r), at + s * dur);
     const voiced = ctx.createGain();
     voiced.gain.value = Math.max(0.0001, 1 - 0.85 * breathy);
-    osc.connect(voiced);
+    let into = voiced;
+    if (throat.tilt > 0) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.Q.value = 0.6;
+      lp.frequency.value = Math.min(9000, f0 * pitch(base) * throat.tilt * (1 + 1.5 * bright));
+      lp.connect(voiced);
+      into = lp;
+      v.nodes.push(lp);
+    }
+    osc.connect(into);
     voiced.connect(mix);
     osc.start(at);
     osc.stop(end + 0.05);
     v.nodes.push(osc, voiced);
+    // (slice 4) the growl: a square an octave under the voice, beside it
+    if (grit > 0) {
+      const sub = ctx.createOscillator(), g = ctx.createGain();
+      sub.type = "square";
+      sub.frequency.setValueAtTime(f0 * pitch(contour[0][1]) * 0.5, at);
+      for (const [s, r] of contour.slice(1)) sub.frequency.exponentialRampToValueAtTime(f0 * pitch(r) * 0.5, at + s * dur);
+      g.gain.value = 0.4 * grit * (1 - 0.6 * breathy);
+      sub.connect(g);
+      g.connect(into);
+      sub.start(at);
+      sub.stop(end + 0.05);
+      v.nodes.push(sub, g);
+    }
     if (rough > 0) {
       const jit = ctx.createOscillator(), depth = ctx.createGain();
       jit.type = "triangle";
@@ -787,7 +912,7 @@ window.Sound = (() => {
     }
     if (vibrato > 0) {
       const lfo = ctx.createOscillator(), depth = ctx.createGain();
-      lfo.frequency.value = 5.5 * vary(0.15);
+      lfo.frequency.value = (throat.vib || 5.5) * vary(0.15);
       depth.gain.value = f0 * vibrato;
       lfo.connect(depth);
       depth.connect(osc.frequency);
@@ -795,17 +920,29 @@ window.Sound = (() => {
       lfo.stop(end + 0.05);
       v.nodes.push(lfo, depth);
     }
-    // breath: noise, more of it when winded
+    // breath: noise, more of it when winded (slice 4: and by the throat)
     const src = ctx.createBufferSource();
     src.buffer = st.noise;
     src.loop = true;
     const air = ctx.createGain();
-    air.gain.value = 0.15 + 0.9 * breathy;
+    air.gain.value = Math.max(0.05, 0.15 + 0.9 * breathy + (throat.air || 0));
     src.connect(air);
     air.connect(mix);
     src.start(at, Math.random() * 1.5);
     src.stop(end + 0.05);
     v.nodes.push(src, air);
+    // (slice 4) aspiration: breath high up, past the formants (hers)
+    if (throat.asp > 0) {
+      const hp = ctx.createBiquadFilter(), g = ctx.createGain();
+      hp.type = "highpass";
+      hp.frequency.value = 2600 * sc;
+      hp.Q.value = 0.5;
+      g.gain.value = 0.05 * throat.asp * (0.6 + breathy);
+      src.connect(hp);
+      hp.connect(g);
+      g.connect(env);
+      v.nodes.push(hp, g);
+    }
     // the formants, in parallel
     // (bright: a scream's upper formants as loud as its first, and a fourth
     // band high up, the piercing part)
@@ -814,7 +951,7 @@ window.Sound = (() => {
       const f = ctx.createBiquadFilter(), g = ctx.createGain();
       f.type = "bandpass";
       f.Q.value = 6;
-      f.frequency.value = 3400 * sc;
+      f.frequency.value = (throat.bright || 3400) * sc;
       g.gain.value = 1.6 * bright;
       mix.connect(f);
       f.connect(g);
@@ -835,6 +972,11 @@ window.Sound = (() => {
     }
     // choked: cut off short at the throat, a quick close before the end
     if (choke) env.gain.setValueAtTime(Math.max(0.0002, gain * 0.3), at + dur * 0.7);
+    // (slice 4) her breath after the voice: a short falling "h"
+    else if (throat.tail > 0) {
+      const t = (0.06 + 0.05 * Math.random()) * (0.7 + breathy);
+      noise(v, { delay: delay + dur * 0.82, dur: t, freq: [[0, 2700 * sc], [t, 1500 * sc]], q: 1.1, gain: gain * 0.05 * throat.tail * vary(0.2), attack: t * 0.25 });
+    }
   }
   // A body's sound (SoundEvents' voice): an effort's short "hah" at a
   // swing's release (stronger heavy or charged, breathier winded); a hit's
@@ -847,14 +989,15 @@ window.Sound = (() => {
   // `chance` of them, at `level` of a full effort's loudness (a "hah" on
   // every light swing wears; heavy and charged swings always have it).
   const LIGHT_EFFORT = { chance: 1 / 3, level: 0.35 };
-  // (the sound pass, slice 1) The throat a voice speaks with: by its
-  // speaker (player, clone) today, for every creature and sex alike (the
-  // description carries `creature` and `sex`: slice 4 voices them here).
-  const throatOf = (d) => THROATS[d.speaker] || THROATS.other;
   function utter(v, d) {
     const throat = throatOf(d), breathy = d.breathy || 0;
     let k = d.intensity;
     if (d.gesture === "effort" && d.light && Math.random() >= LIGHT_EFFORT.chance) return;
+    // (the sound pass, slice 4) a voice per kind: the skeleton and the
+    // automaton have none (their frame speaks), the undead no pain cries
+    if (d.creature === "skeleton") return boneVoice(v, d, k);
+    if (d.creature === "automaton") return worksVoice(v, d, k);
+    if (d.creature === "undead") return undeadVoice(v, d, throat, k, breathy);
     // a cry by pain: what this blow took and how badly hurt the body
     // already is. A severing always screams; a hit screams once the pain
     // is high (a heavy blow, or a lesser one into a maimed body)
@@ -873,7 +1016,8 @@ window.Sound = (() => {
       vocal(v, { throat, dur: (0.1 + 0.08 * k) * vary(0.15), contour: [[0, 1.2 + 0.2 * k], [0.4, 1.3 + 0.2 * k], [1, 0.85]], vowel: VOWELS.hh, to: VOWELS.uh,
         breathy: Math.min(1, breathy + 0.2), gain: (0.02 + 0.035 * k) * (d.light ? LIGHT_EFFORT.level : 1) * vary(0.15), attack: 0.012 });
     } else if (d.gesture === "death") {
-      if (d.style === "cut") {
+      if (d.style && DEATHS[d.style]) DEATHS[d.style](v, d, throat, k, breathy);
+      else if (d.style === "cut") {
         vocal(v, { throat, dur: (0.12 + 0.08 * k) * vary(0.15), contour: [[0, 1.5], [0.4, 2 + 0.2 * k], [1, 1.9]], vowel: VOWELS.eh, to: VOWELS.ah,
           breathy: Math.min(1, breathy * 0.4 + 0.1), gain: (0.03 + 0.03 * k) * vary(0.12), attack: 0.008, choke: true });
       } else {
@@ -931,6 +1075,7 @@ window.Sound = (() => {
       vocal(v, { delay: at, throat, dur: (0.35 + 0.25 * p) * vary(0.15), contour: [[0, 1.9], [0.3, 1.5], [1, 1.0]], vowel: VOWELS.ah, to: VOWELS.uh,
         breathy: Math.min(1, b + 0.45), gain: g * 0.35, attack: 0.03, vibrato: 0.06, rough: 0.3 });
     }
+    return len;
   }
   // (extra layers) A cry's other shapes, so no two in a row match: shape
   // 1..3 of an effort (a sharp "hah", a low push, a clipped "hep"), a hit
@@ -998,12 +1143,172 @@ window.Sound = (() => {
     }
   }
 
+  // ---- (the sound pass, slice 4) deaths by cause, and the other kinds' voices ----
+  // A death by its cause (SoundEvents.deathOf's style), in the dying
+  // body's own throat: bled out, a long breath going out and fading, then
+  // one or two shallower ones, no rattle; drowned, choked gasps with
+  // bubbles; smoke, coughing that ends in a choke; burning, a cry breaking
+  // into short gasps. Quieter than the fall it comes with.
+  const DEATHS = {
+    bled(v, d, throat, k, breathy) {
+      const dur = (1.0 + 0.4 * k) * vary(0.12);
+      vocal(v, { throat, dur, contour: [[0, 1.0], [0.5, 0.86], [1, 0.62]], vowel: VOWELS.hh, to: VOWELS.uh, breathy: Math.max(0.88, breathy), gain: (0.016 + 0.014 * k) * vary(0.12), attack: 0.12 });
+      let at = dur + 0.45 * vary(0.2);
+      for (let i = 0, n = 1 + (Math.random() < 0.6 ? 1 : 0); i < n; i++) {
+        const t = (0.45 - 0.12 * i) * vary(0.15);
+        vocal(v, { delay: at, throat, dur: t, contour: [[0, 0.95], [1, 0.7]], vowel: VOWELS.hh, to: VOWELS.uh, breathy: 1, gain: (0.009 - 0.003 * i) * vary(0.15), attack: t * 0.4 });
+        at += t + 0.6 * vary(0.25);
+      }
+    },
+    drowned(v, d, throat, k, breathy) {
+      let at = 0;
+      for (let i = 0, n = 2 + Math.floor(Math.random() * 2); i < n; i++) {
+        const t = (0.1 + 0.05 * Math.random()) * vary(0.15);
+        vocal(v, { delay: at, throat, dur: t, contour: [[0, 1.5], [1, 1.8]], vowel: VOWELS.ae, to: VOWELS.uh, breathy: Math.min(1, breathy + 0.3), gain: (0.02 + 0.015 * k) * (1 - 0.2 * i) * vary(0.15), attack: 0.01, choke: true });
+        gurgle(v, { delay: at + t * 0.5, dur: 0.18 * vary(0.2), level: 0.03 + 0.02 * k, bright: true });
+        at += t + 0.22 * vary(0.3);
+      }
+      gurgle(v, { delay: at, dur: 0.7 * vary(0.2), level: 0.025, bright: true });
+    },
+    smoke(v, d, throat, k, breathy) {
+      let at = 0;
+      for (let i = 0, n = 3 + Math.floor(Math.random() * 2); i < n; i++) {
+        const t = (0.08 + 0.04 * Math.random()) * vary(0.15);
+        noise(v, { delay: at, dur: t * 0.6, freq: 1100 * vary(0.2), q: 0.9, gain: (0.05 + 0.03 * k) * (1 - 0.15 * i) * vary(0.2), attack: 0.003 });
+        vocal(v, { delay: at, throat, dur: t, contour: [[0, 1.3], [1, 0.95]], vowel: VOWELS.hh, to: VOWELS.ah, breathy: 0.75, gain: (0.02 + 0.015 * k) * (1 - 0.15 * i) * vary(0.15), attack: 0.004, choke: true });
+        at += t + (i === n - 2 ? 0.35 : 0.13) * vary(0.25);
+      }
+      vocal(v, { delay: at, throat, dur: 0.5 * vary(0.15), contour: [[0, 1.05], [1, 0.6]], vowel: VOWELS.uh, to: VOWELS.uh, breathy: 0.9, gain: 0.014 * vary(0.15), attack: 0.05, rough: 0.6, choke: true });
+    },
+    burning(v, d, throat, k, breathy) {
+      const len = scream(v, { ...d, shape: 3 }, throat, 0.7 + 0.3 * k, false, breathy);
+      let at = len + 0.1;
+      for (let i = 0; i < 3; i++) {
+        const t = (0.12 + 0.04 * Math.random()) * vary(0.15);
+        vocal(v, { delay: at, throat, dur: t, contour: [[0, 1.6], [1, 1.9]], vowel: VOWELS.hh, to: VOWELS.ih, breathy: 0.9, gain: 0.02 * (1 - 0.25 * i) * vary(0.15), attack: 0.01 });
+        at += t + 0.2 * vary(0.3);
+      }
+    },
+  };
+  // A gurgle: bubbles rising through fluid in a throat (or water), each a
+  // short sine sweeping up, over a thick low wash; `bright` smaller bubbles.
+  function gurgle(v, { delay = 0, dur, level, bright = false }) {
+    noise(v, { delay, dur, type: "lowpass", freq: (bright ? 520 : 320) * vary(0.15), q: 2.2, gain: level * 0.5, attack: dur * 0.2 });
+    const n = Math.max(2, Math.round(dur * (bright ? 22 : 14)));
+    for (let i = 0; i < n; i++) {
+      const at = delay + Math.random() * dur, f = (bright ? 420 : 220) * (1 + Math.random() * 1.4);
+      tone(v, { delay: at, dur: (0.015 + Math.random() * 0.02), freq: f, to: f * (1.5 + Math.random() * 0.6), glide: 0.02, gain: level * (0.4 + 0.6 * Math.random()), attack: 0.002 });
+    }
+  }
+  // Oil hissing out of a cut and spitting: a hiss falling away, with wet
+  // pops thrown through it (an automaton's).
+  function hissSpit(v, { delay = 0, level }) {
+    const dur = (0.35 + 0.3 * Math.random()) * vary(0.15);
+    noise(v, { delay, dur, type: "highpass", freq: [[0, 3800], [dur, 2400]], q: 0.8, gain: level, attack: 0.004 });
+    noise(v, { delay, dur: dur * 0.6, freq: 1800 * vary(0.15), q: 3, gain: level * 0.4, attack: 0.004 });
+    for (let i = 0, n = 3 + Math.floor(Math.random() * 4); i < n; i++) {
+      noise(v, { delay: delay + Math.random() * dur, dur: 0.012 + 0.012 * Math.random(), freq: 900 * vary(0.3), q: 2.5, gain: level * (0.8 + 0.8 * Math.random()), attack: 0.001 });
+    }
+  }
+  // Bones knocking: `n` dry knocks (a hollow triangle's tock) with clicks
+  // around them, over `dur` s; `level` the first's.
+  function clatter(v, { delay = 0, n, dur, level, low = 1 }) {
+    for (let i = 0; i < n; i++) {
+      const at = delay + (n > 1 ? (i / (n - 1)) * dur : 0) * (0.85 + Math.random() * 0.3), f = (520 + Math.random() * 700) * low;
+      tone(v, { delay: at, dur: 0.03 * vary(0.3), type: "triangle", freq: f, to: f * 0.7, glide: 0.02, gain: level * (0.5 + 0.5 * Math.random()) * (1 - 0.4 * (i / n)), attack: 0.001 });
+      if (Math.random() < 0.6) noise(v, { delay: at, dur: 0.008, freq: 2600 * vary(0.3), q: 3, gain: level * 0.5 * Math.random(), attack: 0.0008 });
+    }
+  }
+  // The undead: no pain cries. An effort a wet grunt; a hit or a piece
+  // taken a low wet groan (longer for a piece), never rising; its death a
+  // long groan sinking, gurgling to nothing. It does not plead; its
+  // laboured breath (if any) a wet rasp.
+  function undeadVoice(v, d, throat, k, breathy) {
+    const b = Math.min(1, breathy + 0.35);
+    if (d.gesture === "effort") {
+      const dur = (0.14 + 0.08 * k) * vary(0.15);
+      vocal(v, { throat, dur, contour: [[0, 1.1], [0.4, 1.15], [1, 0.8]], vowel: VOWELS.uh, to: VOWELS.oh, breathy: b, gain: (0.02 + 0.03 * k) * (d.light ? LIGHT_EFFORT.level : 1) * vary(0.15), attack: 0.02, rough: 0.4 });
+      gurgle(v, { delay: dur * 0.3, dur: dur * 0.8, level: 0.012 + 0.01 * k });
+    } else if (d.gesture === "hit" || d.gesture === "severed") {
+      const long = d.gesture === "severed", dur = (long ? 0.8 + 0.4 * k : 0.35 + 0.3 * k) * vary(0.12);
+      vocal(v, { throat, dur, contour: [[0, 1.0], [0.35, 1.08], [1, 0.78]], vowel: VOWELS.oh, to: VOWELS.uh, breathy: b, gain: (0.025 + 0.03 * k) * vary(0.12), attack: 0.05, rough: 0.5, vibrato: 0.02 });
+      gurgle(v, { delay: dur * 0.2, dur: dur * 0.9, level: 0.014 + 0.012 * k });
+    } else if (d.gesture === "death") {
+      const dur = (1.3 + 0.5 * k) * vary(0.12);
+      vocal(v, { throat, dur, contour: [[0, 1.0], [0.3, 1.05], [1, 0.55]], vowel: VOWELS.oh, to: VOWELS.uh, breathy: Math.max(0.6, b), gain: (0.025 + 0.025 * k) * vary(0.12), attack: 0.08, rough: 0.55 });
+      gurgle(v, { delay: dur * 0.25, dur: dur * 1.1, level: 0.016 + 0.01 * k });
+    } else if (d.gesture === "pant") {
+      noise(v, { dur: 0.3 * vary(0.15), freq: 650 * vary(0.15), q: 1.4, gain: PANT_LEVEL[1] * vary(0.2), attack: 0.06 });
+      gurgle(v, { delay: 0.05, dur: 0.2, level: 0.006 });
+    }
+  }
+  // The skeleton: no voice. An effort its joints clicking; a hit its whole
+  // frame rattling, a piece taken a bigger clatter; it shivers as teeth
+  // chattering; its death a collapse: the frame sagging, then its bones
+  // coming down in a falling run of knocks, the skull's hollow knock among
+  // them, a few last ones settling.
+  function boneVoice(v, d, k) {
+    if (d.gesture === "effort") {
+      clicks(v, { n: 2 + Math.round(3 * k), gap: 0.018, spread: 0.5, freq: 2300, gain: 0.025 + 0.02 * k });
+      tone(v, { delay: 0.01, dur: 0.025, type: "triangle", freq: 950 * vary(0.1), to: 700, gain: 0.03 * vary(0.2), attack: 0.001 });
+    } else if (d.gesture === "hit" || d.gesture === "severed") {
+      const big = d.gesture === "severed";
+      clatter(v, { n: big ? 10 : 5 + Math.round(4 * k), dur: big ? 0.35 : 0.18, level: 0.05 + 0.04 * k });
+      clicks(v, { delay: 0.02, n: 6 + Math.round(6 * k), gap: 0.014, spread: 0.8, freq: 2000, gain: 0.025 + 0.015 * k });
+    } else if (d.gesture === "shiver") {
+      clicks(v, { n: 10, gap: 0.035, spread: 0.2, freq: 2800, gain: 0.012 });
+    } else if (d.gesture === "death") {
+      clicks(v, { n: 5, gap: 0.03, spread: 0.6, freq: 1900, gain: 0.03 });
+      clatter(v, { delay: 0.18, n: 14 + Math.round(6 * k), dur: 0.6, level: 0.07 });
+      tone(v, { delay: 0.35 + Math.random() * 0.2, dur: 0.09, type: "triangle", freq: 330 * vary(0.1), to: 230, gain: 0.07, attack: 0.001 }); // (the skull)
+      clatter(v, { delay: 0.9, n: 4, dur: 0.4, level: 0.03 });
+      clicks(v, { delay: 1.1, n: 4, gap: 0.12, spread: 0.6, freq: 2400, gain: 0.012 });
+    }
+  }
+  // The automaton: no voice. An effort its servo's whine and a ratchet; a
+  // hit a clank inside, a spring twanging and teeth skipping; a piece taken
+  // a snap, the clank, oil spitting; its death its works winding down:
+  // the escapement's ticks slowing, a whine falling, a last heavy clunk.
+  function worksVoice(v, d, k) {
+    if (d.gesture === "effort") {
+      const dur = (0.12 + 0.06 * k) * vary(0.15);
+      tone(v, { dur, type: "triangle", freq: 650 * vary(0.1), to: 1050 + 200 * k, glide: dur * 0.7, gain: 0.018 + 0.012 * k, attack: 0.01 });
+      clicks(v, { n: 3 + Math.round(2 * k), gap: 0.016, spread: 0.2, freq: 3200, gain: 0.02 });
+    } else if (d.gesture === "hit" || d.gesture === "severed") {
+      ring(v, { f0: 420 * vary(0.08), decay: 0.18, gain: 0.05 + 0.03 * k, n: 3 });
+      tone(v, { delay: 0.01, dur: 0.18 * vary(0.15), type: "triangle", freq: 170 * vary(0.1), to: 150, gain: 0.03, attack: 0.002 });
+      clicks(v, { delay: 0.02, n: 4, gap: 0.01, spread: 0.3, freq: 3000, gain: 0.025 });
+      if (d.gesture === "severed") {
+        noise(v, { dur: 0.015, type: "highpass", freq: 3000, q: 0.7, gain: 0.08, attack: 0.0005 });
+        hissSpit(v, { delay: 0.04, level: 0.04 });
+      }
+    } else if (d.gesture === "death") {
+      let at = 0, gap = 0.07;
+      for (let i = 0; i < 12; i++) {
+        clicks(v, { delay: at, n: 1, gap: 0, freq: i % 2 ? 2600 : 3200, gain: 0.03 * (1 - i / 16) });
+        at += gap;
+        gap *= 1.2;
+      }
+      tone(v, { dur: at, type: "triangle", freq: 900 * vary(0.1), to: 110, glide: at, gain: 0.02, attack: 0.02 });
+      tone(v, { delay: at, dur: 0.25, freq: 90 * vary(0.1), to: 45, gain: 0.12 });
+      ring(v, { delay: at, f0: 300 * vary(0.08), decay: 0.3, gain: 0.04, n: 3 });
+    }
+  }
+
   // ---- (extra layers) blood, movement, the listener's own body ----
   // A drop landing: a tiny wet tick, a little lower and fuller for a bigger
   // drop; on a wall, drier. Every one varied.
   const DRIP_LEVEL = 0.03;
+  // (the sound pass, slice 4) an undead's ooze a slower, lower, stickier
+  // drop; an automaton's oil a thick plop
   function drip(v, d) {
     const s = d.size, wall = d.surface === "wall";
+    if (d.fluid === "ooze" || d.fluid === "oil") {
+      const oil = d.fluid === "oil";
+      noise(v, { dur: (0.012 + 0.01 * s) * vary(0.3), freq: (oil ? 1500 : 1100) * vary(0.25), q: oil ? 3 : 2, gain: DRIP_LEVEL * (0.4 + 0.6 * s) * vary(0.3), attack: 0.002 });
+      if (!wall) tone(v, { delay: 0.003, dur: (oil ? 0.03 : 0.045) * vary(0.2), freq: (oil ? 700 : 480) * vary(0.2), to: oil ? 380 : 260, gain: DRIP_LEVEL * 0.45 * (0.5 + 0.5 * s) * vary(0.3), attack: 0.002 });
+      return;
+    }
     noise(v, { dur: (0.004 + 0.004 * s) * vary(0.3), freq: (wall ? 4200 : 3400 - 1200 * s) * vary(0.25), q: 4, gain: DRIP_LEVEL * (0.35 + 0.65 * s) * vary(0.3), attack: 0.0008 });
     if (!wall && s > 0.4) tone(v, { delay: 0.002, dur: 0.012 * vary(0.2), freq: (1500 - 400 * s) * vary(0.2), to: 900, gain: DRIP_LEVEL * 0.3 * s * vary(0.3), attack: 0.001 });
   }
@@ -1116,7 +1421,19 @@ window.Sound = (() => {
   // final (a lower, longer settle, and nothing of it after: no voice
   // follows from main.js); unconscious, limp (a little softer, a loose
   // limb flopping after); legless, the knees first, then the body.
+  // (the sound pass, slice 4) heard as it meets the floor, by the `speed`
+  // it met it at (a slump soft, a body thrown down hard); on a body (`on`)
+  // a dull fleshy thud with no floor in it; its armour clattering with it;
+  // a skeleton's a clatter of bones, an automaton's a metal crash.
   function fall(v, d, scale = 1) {
+    if (Number.isFinite(d.speed)) scale *= 0.55 + 0.65 * Math.min(1, d.speed / 5);
+    bodyMeets(v, d, scale);
+    if (d.creature === "skeleton") return clatter(v, { n: 8, dur: 0.3, level: 0.06 * scale });
+    if (d.on === "body") {
+      tone(v, { dur: 0.22 * vary(0.12), freq: 60 * vary(0.1), to: 32, gain: 0.22 * scale * vary(0.1) });
+      noise(v, { dur: 0.2 * vary(0.15), type: "lowpass", freq: 260 * vary(0.15), q: 0.8, gain: 0.12 * scale * vary(0.15), attack: 0.01 });
+      return;
+    }
     const dead = d.cause === "dead", limp = d.cause === "unconscious", knees = d.cause === "legless" ? 0.12 : 0;
     const s = scale * (dead ? 1.2 : limp ? 0.9 : 1);
     if (knees) {
@@ -1137,7 +1454,7 @@ window.Sound = (() => {
   // rolls to rest (wood knocking, iron clanging), leather or padding
   // flops. Without the facts, slice 1's lighter thud.
   function drop(v, d) {
-    if (d.what === "body") return fall(v, { cause: "dead" }, 0.8);
+    if (d.what === "body") return fall(v, { cause: "dead", on: d.on }, 0.8);
     if (d.what === "part") {
       const size = Number.isFinite(d.weight) && d.weight > 0 ? Math.min(1, Math.sqrt(d.weight / 12000)) : 0.45;
       noise(v, { dur: (0.035 + 0.03 * size) * vary(0.2), freq: (1100 - 500 * size) * vary(0.15), q: 0.9, gain: (0.08 - 0.03 * size) * vary(0.15), attack: 0.002 });
@@ -1250,10 +1567,19 @@ window.Sound = (() => {
     else tone(v, { delay: at, dur: 0.04, type: "triangle", freq: 320 * vary(0.1), to: 240, gain: 0.02 * vary(0.2) });
   }
   // A gasp: a breathy rush of air, a soft swell and fall.
+  // (the sound pass, slice 4) by whose: hers higher, smaller and breathier
+  // with a faint voiced catch; an orc's lower and rough; an undead's a wet
+  // rasp; a skeleton and an automaton do not breathe.
   function breath(v, d) {
-    const dur = 0.42 * vary(0.15), f = 900 * vary(0.15);
+    if (d.creature === "skeleton" || d.creature === "automaton") return;
+    const female = d.sex === "female" || d.creature === "woman", orc = d.creature === "orc";
+    const s = female ? 1.3 : orc ? 0.75 : d.creature === "undead" ? 0.8 : 1;
+    const dur = 0.42 * (female ? 0.85 : 1) * vary(0.15), f = 900 * s * vary(0.15);
     noise(v, { dur, freq: [[0, f], [dur, f * 1.4]], q: 0.6, gain: 0.06 * vary(0.2), attack: dur * 0.35 });
-    noise(v, { dur: dur * 0.8, type: "highpass", freq: 2600, q: 0.5, gain: 0.018 * vary(0.2), attack: dur * 0.3 });
+    noise(v, { dur: dur * 0.8, type: "highpass", freq: 2600 * s, q: 0.5, gain: 0.018 * (female ? 1.5 : 1) * vary(0.2), attack: dur * 0.3 });
+    if (female) vocal(v, { throat: throatOf(d), dur: dur * 0.5, contour: [[0, 1.4], [1, 1.6]], vowel: VOWELS.hh, to: VOWELS.ih, breathy: 0.9, gain: 0.002 * vary(0.2), attack: dur * 0.2 });
+    if (orc) noise(v, { dur: dur * 0.7, type: "lowpass", freq: 300, q: 1.5, gain: 0.03 * vary(0.2), attack: dur * 0.3 });
+    if (d.creature === "undead") gurgle(v, { delay: dur * 0.2, dur: dur * 0.6, level: 0.01 });
   }
   // (firearms, slice 1) A gun fired: a hard crack (the round outruns its
   // sound: a sharp high snap), the muzzle's low boom under it, and a short
@@ -1851,9 +2177,136 @@ window.Sound = (() => {
     if (d.last) ring(v, { delay: 0.16 + 0.04 * Math.random(), f0: 1150 * vary(0.04), decay: 0.25, gain: 0.025, n: 4 });
   }
 
+  // ---- (the sound pass, slice 4) bodies ----
+  // What a body's armour and frame add as it meets the floor (`scale` its
+  // weight): plate a clattering crash, mail a heavy jingle, an automaton's
+  // shell a metal crash; into water a splash.
+  function bodyMeets(v, d, scale) {
+    if (d.armour === "plate" || d.creature === "automaton") {
+      ring(v, { delay: 0.005, f0: (d.creature === "automaton" ? 210 : 340) * vary(0.08), decay: 0.3, gain: 0.05 * scale, n: 4 });
+      ring(v, { delay: 0.05 + Math.random() * 0.04, f0: 520 * vary(0.1), decay: 0.15, gain: 0.025 * scale, n: 3 });
+      noise(v, { dur: 0.03, type: "highpass", freq: 2400, q: 0.7, gain: 0.06 * scale, attack: 0.001 });
+    } else if (d.armour === "mail") {
+      clicks(v, { n: 12, gap: 0.01, spread: 0.9, freq: 4000, gain: 0.03 * scale });
+      noise(v, { delay: 0.005, dur: 0.12, freq: 3400, q: 2, gain: 0.03 * scale, attack: 0.004 });
+    }
+    if (d.on === "water") noise(v, { dur: 0.35 * vary(0.15), freq: [[0, 1600], [0.35, 600]], q: 0.7, gain: 0.12 * scale * vary(0.2), attack: 0.006 });
+  }
+  // A body meeting the floor after it went down (a ragdoll's bounce or its
+  // roll's next contact), by the `speed` it met it at: a thud, the cloth,
+  // a slap of a limb for a hard one; on a body, a dull fleshy one. A fall
+  // from a height (`drop`, m): on the feet a heavy stamp and the knees
+  // giving under it (a long drop a grunt of the floor and the body
+  // folding), else the whole body slamming down. Its armour and its kind
+  // (bodyMeets): a skeleton clatters.
+  function land(v, d) {
+    const drop = Number.isFinite(d.drop) && d.drop > 0 ? d.drop : 0;
+    const k = drop ? Math.min(1, drop / 3) : Math.min(1, (Number.isFinite(d.speed) ? d.speed : 2) / 6);
+    bodyMeets(v, d, 0.4 + 0.6 * k);
+    if (d.creature === "skeleton") {
+      clatter(v, { n: 3 + Math.round(6 * k), dur: 0.12 + 0.15 * k, level: 0.03 + 0.05 * k });
+      return;
+    }
+    if (drop && d.feet) {
+      tone(v, { dur: 0.1 * vary(0.15), freq: (110 - 30 * k) * vary(0.1), to: 45, gain: (0.08 + 0.18 * k) * vary(0.15) });
+      tone(v, { delay: 0.02 + Math.random() * 0.02, dur: 0.1 * vary(0.15), freq: (100 - 30 * k) * vary(0.1), to: 42, gain: (0.06 + 0.15 * k) * vary(0.15) });
+      noise(v, { dur: 0.06 * vary(0.2), freq: 1100 * vary(0.15), q: 1, gain: (0.04 + 0.05 * k) * vary(0.2) });
+      if (k > 0.4) {
+        tone(v, { delay: 0.1 + Math.random() * 0.05, dur: 0.16 * vary(0.15), freq: 80 * vary(0.1), to: 35, gain: 0.1 * k * vary(0.15) });
+        noise(v, { delay: 0.08, dur: 0.2 * vary(0.2), type: "lowpass", freq: 420, q: 0.7, gain: 0.06 * k * vary(0.2), attack: 0.02 });
+      }
+      return;
+    }
+    const soft = d.on === "body";
+    tone(v, { dur: (0.12 + 0.12 * k) * vary(0.15), freq: (soft ? 60 : 85 - 15 * k) * vary(0.1), to: soft ? 30 : 38, gain: (0.05 + 0.22 * k) * vary(0.15) });
+    noise(v, { dur: (0.1 + 0.12 * k) * vary(0.2), type: "lowpass", freq: (soft ? 280 : 500) * vary(0.15), q: 0.7, gain: (0.04 + 0.1 * k) * vary(0.15), attack: 0.008 });
+    if (!soft && k > 0.35) noise(v, { delay: 0.03 + Math.random() * 0.05, dur: 0.03, freq: 1400 * vary(0.2), q: 1.2, gain: 0.04 * k * vary(0.2), attack: 0.002 }); // (a limb's slap)
+  }
+  // A body crushed under falling matter: the mass landing (a deep boom
+  // and a rush of its grit, bigger for more blocks and a longer drop), the
+  // matter's own crash (stone cracking and chips; timber splintering;
+  // earth a heavy thud), and under it the body: bones crunching and a wet
+  // give (a skeleton's bones splintering dry; an automaton's shell
+  // buckling).
+  function crush(v, d) {
+    const k = Math.min(1, Math.sqrt((d.blocks || 1) / 6) * (Number.isFinite(d.drop) ? 0.6 + 0.4 * Math.min(1, d.drop / 3) : 1));
+    const fam = family(d.material) || "stone";
+    tone(v, { dur: (0.35 + 0.3 * k) * vary(0.12), freq: 58 * vary(0.1), to: 26, gain: (0.25 + 0.25 * k) * vary(0.1) });
+    noise(v, { dur: (0.4 + 0.4 * k) * vary(0.15), type: "lowpass", freq: [[0, 900], [0.5, 300]], q: 0.7, gain: (0.12 + 0.1 * k) * vary(0.15), attack: 0.004 });
+    strike(v, { momentum: 600 + 800 * k }, fam === "timber" || fam === "earth" || fam === "glass" ? fam : "stone");
+    if (d.creature === "skeleton") return clatter(v, { delay: 0.03, n: 10, dur: 0.3, level: 0.06 });
+    if (d.creature === "automaton") {
+      ring(v, { delay: 0.02, f0: 190 * vary(0.08), decay: 0.4, gain: 0.06, n: 4 });
+      noise(v, { delay: 0.03, dur: 0.25, freq: [[0, 1800], [0.25, 700]], q: 2.5, gain: 0.05, attack: 0.01 }); // (its shell buckling)
+      return;
+    }
+    bones(v, { delay: 0.03, edge: false, many: 8, m: 0.6 + 0.4 * k });
+    tear(v, { delay: 0.04, dur: 0.18, level: 0.07, freq: 500, grains: 8 });
+  }
+  // Bone breaking by its own crack (the breaks frame): ribs a muffled
+  // crunching run inside the chest (two or three going); the skull a
+  // sharp hollow crack with a knock; a limb's a plain snap. Broken through
+  // (level 2) louder and fuller than cracked. A skeleton's dry and bright;
+  // an automaton's frame a metal snap with a twang.
+  function crack(v, d) {
+    const full = (d.level || 1) >= 2, g = full ? 1 : 0.6;
+    if (d.creature === "automaton") {
+      noise(v, { dur: 0.012, type: "highpass", freq: 3200, q: 0.7, gain: 0.07 * g, attack: 0.0005 });
+      ring(v, { delay: 0.003, f0: 620 * vary(0.08), decay: 0.2, gain: 0.03 * g, n: 3 });
+      tone(v, { delay: 0.01, dur: 0.2, type: "triangle", freq: 190 * vary(0.1), to: 170, gain: 0.02 * g, attack: 0.002 });
+      return;
+    }
+    const dry = d.creature === "skeleton" ? 1.3 : 1;
+    if (d.bone === "ribs") {
+      for (let i = 0, n = full ? 3 : 2; i < n; i++) {
+        const at = i * 0.035 * vary(0.3);
+        noise(v, { delay: at, dur: 0.018 * vary(0.25), freq: 1300 * dry * vary(0.2), q: 2.2, gain: 0.06 * g * vary(0.2), attack: 0.001 });
+        tone(v, { delay: at, dur: 0.04 * vary(0.2), type: "triangle", freq: 520 * dry * vary(0.12), to: 260, glide: 0.03, gain: 0.035 * g * vary(0.2), attack: 0.001 });
+      }
+      noise(v, { delay: 0.01, dur: 0.08, type: "lowpass", freq: 300, q: 1, gain: 0.04 * g, attack: 0.004 }); // (inside the chest)
+    } else if (d.bone === "skull") {
+      noise(v, { dur: 0.012 * vary(0.2), type: "highpass", freq: 2800 * dry, q: 0.7, gain: 0.1 * g * vary(0.15), attack: 0.0008 });
+      tone(v, { dur: 0.07 * vary(0.15), type: "triangle", freq: 380 * dry * vary(0.1), to: 250, gain: 0.07 * g * vary(0.15), attack: 0.001 });
+      tone(v, { delay: 0.004, dur: 0.035, type: "triangle", freq: 1500 * dry * vary(0.12), to: 800, glide: 0.03, gain: 0.04 * g, attack: 0.001 });
+    } else bones(v, { edge: true, many: full ? 6 : 0, m: 0.5 * g });
+  }
+  // A body moving on the ground, heard as its cloth, its armour and the
+  // floor: lying down a slump of cloth and a soft thump; a roll two
+  // thumps (shoulder, hip) and a swish; a crawl's pull a drag of cloth on
+  // the floor and a hand's pat; rising cloth gathering and the feet
+  // scuffing under it. Its armour clanks or jingles through it (plate a
+  // scrape on a crawl); a skeleton clicks and knocks; an automaton whirs.
+  function move(v, d) {
+    const a = d.action, heavy = 1 + Math.min(1, (d.load || 0) / 40) * 0.5;
+    const dur = a === "roll" ? 0.45 : a === "crawl" ? 0.28 : a === "rise" ? 0.4 : 0.35;
+    noise(v, { dur: dur * vary(0.15), freq: [[0, 700], [dur * 0.5, a === "rise" ? 1300 : 1000], [dur, 600]], q: 0.8, gain: 0.03 * vary(0.2), attack: dur * 0.3 });
+    if (a === "down") tone(v, { delay: dur * 0.6, dur: 0.12, freq: 85 * vary(0.1), to: 40, gain: 0.08 * heavy * vary(0.15) });
+    if (a === "roll") {
+      tone(v, { delay: 0.05, dur: 0.1, freq: 90 * vary(0.1), to: 42, gain: 0.08 * heavy * vary(0.15) });
+      tone(v, { delay: 0.22 + Math.random() * 0.06, dur: 0.12, freq: 75 * vary(0.1), to: 38, gain: 0.09 * heavy * vary(0.15) });
+    }
+    if (a === "crawl") {
+      noise(v, { dur: 0.22 * vary(0.15), type: "lowpass", freq: 650, q: 0.9, gain: 0.03 * heavy * vary(0.2), attack: 0.08 });
+      tone(v, { delay: 0.02, dur: 0.05, freq: 130 * vary(0.1), to: 70, gain: 0.03 * vary(0.2) });
+    }
+    if (a === "rise") {
+      noise(v, { delay: 0.25, dur: 0.06, freq: 900 * vary(0.15), q: 1, gain: 0.03 * vary(0.2) });
+      tone(v, { delay: 0.3, dur: 0.07, freq: 110 * vary(0.1), to: 55, gain: 0.04 * heavy * vary(0.2) });
+    }
+    const times = a === "roll" ? [0.05, 0.25] : a === "crawl" ? [0.05] : [dur * 0.5];
+    for (const t of times) {
+      if (d.armour === "plate") {
+        if (a === "crawl") noise(v, { delay: t, dur: 0.2, freq: [[0, 2400], [0.2, 1900]], q: 3, gain: 0.02, attack: 0.05 });
+        else ring(v, { delay: t, f0: (380 + Math.random() * 200) * vary(0.06), decay: 0.12, gain: 0.02, n: 3 });
+      } else if (d.armour === "mail") clicks(v, { delay: t, n: 6, gap: 0.015, spread: 0.8, freq: 4000, gain: 0.015 });
+      if (d.creature === "skeleton") clatter(v, { delay: t, n: 3, dur: 0.1, level: 0.03 });
+      else if (d.creature === "automaton") tone(v, { delay: t, dur: 0.15, type: "triangle", freq: 600 * vary(0.1), to: 850, gain: 0.008, attack: 0.02 });
+    }
+  }
   const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, throw: throwing, whiz, missile, reload, pull,
-    impact, shed, shove, chain, damage, anvil };
+    impact, shed, shove, chain, damage, anvil,
+    land, crush, crack, move };
 
   // ---- (the sound pass, slice 1) held recipes, the beds, the interface ----
   // A held recipe is a function per kind, as the one-shots are: (v, d)
@@ -2023,7 +2476,96 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld };
+  // (the sound pass, slice 4, held) A skeleton's or an automaton's frame
+  // while it lives. A skeleton: its bones rattling as it moves, a little
+  // clatter every stride or so, quicker and louder the faster it goes; a
+  // stray click now and then standing still. An automaton: the ticking of
+  // its works (tick, tock) and a faint whir that rises with its speed; as
+  // its oil runs low (`jam`) its joints grind (a held rasp, and grinding
+  // bursts that come more often and louder), its ticks drag and stumble.
+  const FRAME_LEVEL = { rattle: 0.035, tick: 0.022, whir: 0.012, grind: 0.05 };
+  function frameHeld(v, d) {
+    let f = d, stopped = false, timer = null, tock = false;
+    const metal = d.creature === "automaton";
+    const whir = metal ? layer(v, loop(v, 3.3), { type: "bandpass", freq: 1600, q: 4 }) : null;
+    const rasp = metal ? layer(v, loop(v, 4.1), { type: "bandpass", freq: 520, q: 1.6 }) : null;
+    function set() {
+      if (!metal) return;
+      const sp = Math.min(1, (f.speed || 0) / 4), jam = f.jam || 0;
+      glide(whir.g.gain, FRAME_LEVEL.whir * (0.3 + 0.7 * sp) * (1 - 0.5 * jam), 0.1);
+      glide(whir.f.frequency, (1300 + 700 * sp) * (1 - 0.3 * jam), 0.1);
+      glide(rasp.g.gain, FRAME_LEVEL.grind * jam * jam * (0.4 + 0.6 * sp), 0.15);
+    }
+    function beat() {
+      if (stopped) return;
+      const at = Math.max(0, st.ctx.currentTime - v.at + 0.005), sp = Math.min(1, (f.speed || 0) / 4), jam = f.jam || 0;
+      let next;
+      if (metal) {
+        clicks(v, { delay: at, n: 1, gap: 0, freq: tock ? 2500 : 3300, gain: FRAME_LEVEL.tick * (1 - 0.3 * jam) });
+        tock = !tock;
+        if (jam > 0.15 && Math.random() < jam * (0.25 + 0.5 * sp)) {
+          const g = (0.15 + 0.35 * Math.random()) * (0.4 + 0.6 * jam);
+          noise(v, { delay: at, dur: g, freq: [[0, 700 * vary(0.2)], [g, 380]], q: 2.2, gain: FRAME_LEVEL.grind * jam * vary(0.2), attack: g * 0.2 });
+          clicks(v, { delay: at, n: 3 + Math.round(4 * jam), gap: g / 6, spread: 0.7, freq: 1400, gain: FRAME_LEVEL.tick * jam });
+        }
+        next = 0.25 * (1 + 1.2 * jam) * (1 + (Math.random() * 2 - 1) * 0.25 * jam);
+      } else if (sp > 0.05) {
+        clatter(v, { delay: at, n: 2 + Math.round(3 * sp * Math.random()), dur: 0.06, level: FRAME_LEVEL.rattle * (0.4 + 0.6 * sp) });
+        next = (0.36 - 0.16 * sp) * vary(0.2);
+      } else {
+        if (Math.random() < 0.3) clicks(v, { delay: at, n: 1 + Math.round(Math.random()), gap: 0.03, freq: 2200, gain: FRAME_LEVEL.rattle * 0.3 });
+        next = 0.8 + Math.random() * 1.6;
+      }
+      timer = setTimeout(beat, next * 1000);
+    }
+    set();
+    beat();
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        set();
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        if (whir) { glide(whir.g.gain, 0.0001, 0.08); glide(rasp.g.gain, 0.0001, 0.08); }
+        return 0.4;
+      },
+    };
+  }
+  // (slice 4, held) A wound being bandaged: a strip torn off first, then
+  // the cloth drawn round and pulled snug, turn after turn (a soft rasp
+  // rising as it is drawn, a creak as it tightens), quicker as it nears
+  // its end; done, a last tug.
+  const WRAP_LEVEL = 0.035;
+  function wrapHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const dur0 = 0.22 * vary(0.1);
+    noise(v, { dur: dur0, type: "highpass", freq: [[0, 1800], [dur0, 3200]], q: 0.8, gain: WRAP_LEVEL * 0.9, attack: 0.01 });
+    clicks(v, { n: 8, gap: dur0 / 8, spread: 0.4, freq: 2600, gain: WRAP_LEVEL * 0.4 });
+    function turn() {
+      if (stopped) return;
+      const at = Math.max(0, st.ctx.currentTime - v.at + 0.005), s = f.share || 0, dur = (0.32 - 0.08 * s) * vary(0.15);
+      noise(v, { delay: at, dur, freq: [[0, 900 * vary(0.1)], [dur, 1500]], q: 1.1, gain: WRAP_LEVEL * vary(0.2), attack: dur * 0.5 });
+      if (Math.random() < 0.6) noise(v, { delay: at + dur * 0.85, dur: 0.05, type: "lowpass", freq: 600, q: 2, gain: WRAP_LEVEL * 0.6 * vary(0.2), attack: 0.01 });
+      timer = setTimeout(turn, (dur + 0.12 + 0.1 * Math.random()) * 1000);
+    }
+    timer = setTimeout(turn, (dur0 + 0.1) * 1000);
+    return {
+      update(nd) {
+        if (nd) f = nd;
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        const at = Math.max(0, st.ctx.currentTime - v.at + 0.005);
+        if ((f.share || 0) > 0.9) noise(v, { delay: at, dur: 0.08, type: "lowpass", freq: 700, q: 2, gain: WRAP_LEVEL, attack: 0.005 });
+        return 0.3;
+      },
+    };
+  }
+  const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld };
 
   // The listener's place (SoundEvents.acousticOf's: ring, room, field; any
   // other is ignored): its echo glides in (ACOUSTICS) and its bed starts

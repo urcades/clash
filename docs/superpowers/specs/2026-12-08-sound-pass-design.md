@@ -369,6 +369,116 @@ What the audit found the voice cannot do today, and what it gains:
   crawling and rising heard as cloth, armour and the floor; armour's
   weight and the pack's in the steps; wading by depth.
 
+### As built (slice 4)
+
+- **The woman's voice** (sound.js `throatOf`, `KINDS_OF_THROAT.woman`,
+  `VOWELS_F`). Every vocal sound of hers goes through her own throat:
+  effort, hit, the scream, severed, death (each cause), whimper, shiver,
+  pant, the gasp (`breath`), and the cries from missiles (they are hit
+  cries). What it does:
+  - Pitch 1.72× the man's (the player about 220 Hz, the clone about 179).
+  - Her own vowels: each of the man's vowels moved formant by formant by
+    the women-to-men ratio for that vowel in Peterson and Barney (1952).
+    Front vowels' second formant goes up most (about a quarter), back
+    vowels' first formant least. So it is not one scale on everything,
+    which would sound like the man sped up. Her scream's high piercing
+    band sits at 4.1 kHz (his is at 3.4).
+  - A softer source: the sawtooth is low-passed at 11× her pitch, so she
+    has fewer upper harmonics. More breath under the voice, aspiration
+    noise high up (above 2.6 kHz), and a slower, breathier start (attack
+    × 1.35).
+  - Her own delivery: in every contour, rises go further (to the power
+    1.14) and falls go less far (0.72). Her cries peak higher and her
+    endings stay up instead of sinking. After a voice that is not choked,
+    a short falling breath ("h").
+  - Vibrato at 6.2 Hz (his 5.5). A woman of another kind keeps her vowels
+    and her breath, with that kind's size and grit, about 1.55× its pitch.
+- **A voice per kind.** The man is exactly as before. **The orc**: 0.66×
+  pitch and 0.82× formants (a bigger throat). A square wave an octave
+  below adds a growl, and the voice shakes slowly (28–40 Hz). Flat rises,
+  deeper falls, a lower scream band. **The undead**: no pain cries. A hit
+  or a severed piece is a low wet groan that never rises; an effort is a
+  wet grunt; its death is a long groan sinking into a gurgle (bubbles
+  sweeping up over a thick low wash). It never whimpers; its laboured
+  breath is a wet rasp. **The skeleton**: no voice. Effort is joints
+  clicking; a hit makes its frame rattle (dry bone knocks and clicks); a
+  severed piece is a bigger clatter; a shiver is teeth chattering. Its
+  death is a collapse: the frame sags, then bones fall in a run of knocks,
+  with the skull's hollow knock among them and a few settling after.
+  **The automaton**: no voice. Effort is a servo whine and a ratchet; a
+  hit is an inside clank, a spring's twang and gear teeth skipping; a
+  severed piece adds a snap and oil spitting. Its death is winding down:
+  12 escapement ticks, each 1.2× slower than the last, a whine falling,
+  then a last heavy clunk. Neither the skeleton nor the automaton
+  breathes, pants or pleads.
+- **Held frames** (`frame`, held per body while it lives). The skeleton's
+  bones rattle as it moves, quicker and louder with speed, and a stray
+  click comes now and then when it stands. The automaton ticks (tick, tock)
+  with a whir that rises with speed. Its jam is `Creature.slowOf` (how far
+  below `auto.slow_pm` its oil is). As the jam grows, a held grinding rasp
+  rises, grinding bursts come more often and louder, and the ticks slow
+  and stumble.
+- **Oil, ooze, bandaging.** A blow that cuts an automaton hisses and spits
+  oil; one that cuts an undead adds a thick, slow squelch (`blow`'s
+  `creature`). Drips after a deep cut are by the bleeding body's fluid:
+  ooze is a slower, lower, sticky drop; oil is a thick plop (`drip`'s
+  `fluid`). Bandaging is a held `wrap`, for the player's O and the clone's
+  wrap alike: a strip torn off, then turn after turn of cloth drawn round
+  with a creak as it tightens, and a last tug when it is done.
+- **Bodies landing.** A body going down is now heard **when it meets the
+  floor**. The `fall` noise still goes to the clone when the caps change.
+  The sound waits (`fallsHeard`) for the ragdoll's first contact and is
+  played there, by its contact speed, what it met and its armour. If no
+  contact comes within 700 ms, it plays where the body is. Later contacts
+  (bounces, a roll) are a `land`, by speed. On a body (a living one lying
+  under it, or a corpse) it is a dull fleshy thud with no floor in it;
+  a corpse piece landing on a body sounds the same. Plate armour clatters,
+  mail jingles, an automaton's shell crashes, and a skeleton is a clatter
+  of bones. A fall from a height (`landed`, Fall's `drop`) is a `land` by
+  its drop: on the feet, a stamp, with the knees folding past about 1.2 m.
+  A body crushed by falling matter (`pieceLands`) is a `crush`: the mass's
+  boom, the matter's own crash, and bones crunching with a wet give (dry
+  bone for a skeleton, a buckling shell for an automaton).
+- **Ribs and the skull** (`breaksHeard`, from the breaks frame): a rib or
+  skull break that is new or worse than before is a `crack`. Ribs are a
+  muffled crunching run of two or three inside the chest; the skull is a
+  sharp hollow crack with a knock. A break all the way through is louder.
+  An automaton's frame breaks with a metal snap and a twang.
+- **Deaths by cause** (`deathOf(row, aware, { creature, aflame })`).
+  Bled out: a long breath going out, then one or two fainter ones, no
+  rattle. Drowned: choked gasps with bubbles. Smoke: coughing that ends in
+  a choke. Aflame and awake: a scream breaking into gasps. A skeleton or
+  an automaton always gets its `collapse`, even from a brain death. Head,
+  brain and heart deaths are as before.
+- **Movement.** Each step carries the body's `armour` (plate: a small
+  clank; mail: a jingle) and its `load` (kg: armour and gear, taken back
+  from their burdens). The load adds to `stepWeight`, up to twice as heavy
+  at 50 kg. A worn pack knocks now and then. Water depth at the foot gives
+  a splash by depth (wading). A skeleton's foot is a bone tap and an
+  automaton's a clank. Going down at will, rolling, rising, and each pull
+  of a crawl (every 550 ms while it moves) is a `move`: cloth, thumps on
+  the floor, and armour clanking or jingling (plate scrapes on a crawl).
+  The skeleton clicks and the automaton whirs through all of these.
+- **New noise kinds** (`Noise.KINDS`, reach in m): `land` 6 (raised up
+  to 1.5× for a hard meeting or a long drop), `crush` 10, `crack` 3,
+  `move` 2.5 (a crawl's pull 2), `wrap` 2, `frame` 3. Held kinds: `wrap`,
+  `frame`. All of them are raised from main.js for both bodies by the same
+  code (`bodiesFrame`, `bodyLands`, `breaksHeard`, `landed`, `pieceLands`).
+- Two tests' expectations changed: `SoundEvents.KINDS` (four new one-shot
+  kinds) and `Noise.KINDS` (six new reaches).
+- Left silent or as it was: jump take-off, crouching, waking up,
+  retching, the lung's wheeze, blood in the eyes, plate pried off an
+  automaton, a ragdoll in water (beyond the splash when it lands in it).
+  Water's own sounds (swimming, going under) are slice 5's.
+- Not checked: how any of it sounds (all first guesses for the owner's
+  ear, the woman's voice most of all). In the page (8099, the ring), every
+  new recipe played through the real Web Audio graph without errors:
+  every kind and sex for every gesture and death style, land, crush,
+  crack, move, the new drips, the gasp, and both held recipes. Walking in
+  the game ran the new step facts and `bodiesFrame` with no errors. Not
+  played in the game: another kind or a woman in a fight, a fall, a
+  ragdoll's landing, a crush, a break, bandaging, a crawl or a roll.
+
 ## 7. The place (slice 5)
 
 - Water: wading by depth, swimming strokes, a splash by mass and speed
