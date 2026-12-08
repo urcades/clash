@@ -60,7 +60,7 @@ on the ground (project 11), creatures (project 8), fix-ups (project 12; see the 
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
 | 12 | Fix-ups | nothing | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-fixups-design.md`): every recorded fix-up checked and settled; five slices (small fixes: the charge held over a spawn, the camera's sink, the clone's varied pick, its 2.8 m/s walk; blows: the stomp as the foot's own, armoured like a charged morning star, the spear driving down, a blow after a shove, mace heads drawn smaller; guards read by what they turn; ribs and the skull break; steps back and across), merged and deployed 2026-12-07, not yet played; the dagger and gloves against a mover left as they are (owner) |
-| 13 | The weapon lab | items as matter (6a) | built and merged 2026-12-08 (PR #2, save format 82), five slices: voxel matter, the `/lab` page, templates, the test bench, and the port (the 20 melee weapons are now weapon files in `game/models/weapons/`): `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; the format: `docs/weapon-format.md`; not yet deployed or played; leftovers below |
+| 13 | The weapon lab | items as matter (6a) | **done**: built, merged and deployed 2026-12-07 (PR #2, save format 82, generation 27), five slices: voxel matter, the `/lab` page, templates, the test bench, and the port (the 20 melee weapons are now weapon files in `game/models/weapons/`): `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; the format: `docs/weapon-format.md`; not yet played; leftovers below |
 
 The order of the table is a suggestion, not a decision.
 
@@ -404,13 +404,16 @@ about gameplay, which is what I'm focused on honing at the moment."
   (voxel matter, the `/lab` page, templates, the test bench), then slice 5,
   the port: all 20 melee weapons are weapon files in
   `game/models/weapons/`; the owner said to re-record the moved test pins
-  and put them in the game. Not yet deployed or played.
+  and put them in the game. Deployed 2026-12-07 (generation 27); the
+  owner called the line of work done the same day. Not yet played.
 - Port side effects to watch in play: the thick-gripped two-handers came
   out lighter (zweihander 2328 g, was 2864; executioner's sword 1813 g,
   was 2061), and figures built on weight and balance moved about 1% (the
   calibration is now 37.922 units per kN·s, a thrust share of 146 g).
-- Left: bow, arrows, guns, shields, gloves, fist and torch keep their old
-  rows (not melee); the flail (its own project) builds on the lab.
+- Left, outside this project: bow, arrows, guns, shields, gloves, fist and
+  torch keep their old rows (not melee); a design saved in the lab is not
+  put on a rack by itself (adding one is a small code change); the flail
+  (its own project) builds on the lab.
 
 ---
 
