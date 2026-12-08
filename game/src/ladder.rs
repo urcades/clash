@@ -1,0 +1,244 @@
+//! The ladder, slice 2 (docs/superpowers/specs/2026-12-08-ladder-design.md):
+//! the loop in the ring. A bout ends when the opponent dies; the page
+//! then asks to open your gate (`open`: the reprieve, and your body
+//! regrows with its scars at once). E at the bell inside the square, by
+//! your gate (the plan's `use bell bell gate-s`, `mech::use_thing`),
+//! lowers your gate behind you; the page asks for the next opponent
+//! (`spawn`, refused in the ring until the bell has rung), who stands in
+//! its half behind its gate, which rises; once the page sees it inside the
+//! square it asks to shut that gate (`shut`). The rung is how many
+//! opponents have fallen, plus one, and each rung's opponent is made by
+//! [`opponent`]: its kind, its figures, its suit.
+//!
+//! Only in the ring (`place::is_ring`): the field's respawn is as before.
+
+use fold3::schema::Db;
+
+use crate::build::Build;
+use crate::schema::{Arena, ArenaRead, MechRow};
+
+/// The gates' mechanisms in the ring's plan: yours (south) and the
+/// opponent's (north).
+pub const GATE_S: &str = "gate-s";
+pub const GATE_N: &str = "gate-n";
+/// mm/s a gate rises or lowers.
+pub const GATE_MM_S: i64 = 1_500;
+/// mm: the square's inner faces (inside is nearer the middle than this).
+pub const SQUARE_MM: i32 = 12_000;
+/// mm: a body is inside once its centre is this far in from the faces
+/// (its hull clear of the gate).
+const IN_MM: i32 = 600;
+/// Points a win awards (spent by the opponent at once, by its kind's lean;
+/// the player's terminal is slice 3).
+pub const POINTS_PER_WIN: i32 = 3;
+/// What one point buys: this share (per mille) of the slight body's
+/// figure, on muscle, endurance or speed.
+pub const STEP_PM: i32 = 40;
+
+/// Whether feet at `p` (mm) are inside the square, clear of its gates.
+pub fn inside(p: [i32; 3]) -> bool {
+    p[0].abs() < SQUARE_MM - IN_MM && p[2].abs() < SQUARE_MM - IN_MM
+}
+
+/// Whether your gate's motion `row` says the bell has rung since the
+/// opponent died at `died_ms`: the gate lowering, set after the death.
+pub fn rung_for(row: &MechRow, died_ms: u64) -> bool {
+    row.rate < 0 && row.since_ms >= died_ms
+}
+
+/// The rung the next (or the standing) opponent is on: the fallen, plus one.
+pub fn rung(r: &ArenaRead<'_>) -> fold3::Result<u32> {
+    Ok(crate::respawn::enemy_count(r)? + 1)
+}
+
+/// Whether the bell has rung for the dead opponent (the ring's spawn waits
+/// for it). Off the ring, always.
+pub fn ready(r: &ArenaRead<'_>) -> fold3::Result<bool> {
+    if !crate::place::is_ring() {
+        return Ok(true);
+    }
+    let Some(death) = r.deaths.get(&crate::bodies::CLONE)? else { return Ok(false) };
+    Ok(crate::mech::row_named(r, GATE_S)?.is_some_and(|row| rung_for(&row, death.at_ms)))
+}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(crate::matter::Refused(why)))
+}
+
+/// `open`: the opponent is down, so your gate rises for the reprieve and
+/// your body re-forms and regrows (as the pause after a kill did when
+/// the next one walked in). Refused off the ring and while it stands.
+pub fn open(db: &Db<Arena>, now: u64) -> Result<(), String> {
+    if !crate::place::is_ring() {
+        return Err("there are no gates here".into());
+    }
+    db.write(|tx| {
+        if tx.read().deaths.get(&crate::bodies::CLONE)?.is_none() {
+            return refuse("the opponent still stands".into());
+        }
+        if tx.read().deaths.get(&crate::bodies::PLAYER)?.is_some() {
+            return refuse("you are dead".into());
+        }
+        crate::mech::drive(tx, GATE_S, true, GATE_MM_S, now)?;
+        crate::growth::reform(tx, crate::bodies::PLAYER)?;
+        crate::blood::stub_heal(tx, crate::bodies::PLAYER)?;
+        Ok(())
+    })
+    .map_err(crate::matter::refusal)
+}
+
+/// `shut`: the opponent, held last at `at` (feet, mm), is inside the
+/// square, so its gate lowers behind it.
+pub fn shut(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String> {
+    if !crate::place::is_ring() {
+        return Err("there are no gates here".into());
+    }
+    let Some(p) = at else { return Err("the opponent has not been seen".into()) };
+    if !inside(p) {
+        return Err("the opponent is not in the square yet".into());
+    }
+    db.write(|tx| {
+        if tx.read().deaths.get(&crate::bodies::CLONE)?.is_some() {
+            return refuse("the opponent is dead".into());
+        }
+        crate::mech::drive(tx, GATE_N, false, GATE_MM_S, now)
+    })
+    .map_err(crate::matter::refusal)
+}
+
+/// Raises the opponent's gate (after a spawn in the ring).
+pub fn let_in(db: &Db<Arena>, now: u64) -> Result<(), String> {
+    db.write(|tx| crate::mech::drive(tx, GATE_N, true, GATE_MM_S, now)).map_err(crate::matter::refusal)
+}
+
+fn splitmix(s: &mut u64) -> u64 {
+    *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *s;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The kinds a rung draws from (design 6): humans (men and women) on
+/// rungs 1 to 3, orcs join from 4, the rest from 6; each at its
+/// `spawn.<kind>` weight, as the field's draw.
+pub fn kinds_at(rung: u32) -> &'static [u8] {
+    use crate::creature::{AUTOMATON, HUMAN, ORC, SKELETON, UNDEAD};
+    match rung {
+        0..=3 => &[HUMAN],
+        4..=5 => &[HUMAN, ORC],
+        _ => &[HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON],
+    }
+}
+
+/// How a kind spends its points (design 7): (muscle, endurance, speed)
+/// weights.
+fn lean(kind: u8) -> [u64; 3] {
+    use crate::creature::{AUTOMATON, ORC, SKELETON, UNDEAD};
+    match kind {
+        ORC | AUTOMATON => [2, 1, 1],
+        SKELETON | UNDEAD => [1, 1, 2],
+        _ => [1, 1, 1],
+    }
+}
+
+/// The slight body's figures, which every run starts from.
+pub fn slight() -> Build {
+    crate::build::NAMED.iter().find(|(n, _)| *n == "slight").map(|(_, b)| *b).unwrap_or(crate::build::DEFAULT)
+}
+
+/// `base` with `points` spent by `kind`'s lean, each a [`STEP_PM`] step
+/// of the slight body's figure, drawn from `seed`.
+pub fn spent(base: Build, kind: u8, points: i32, seed: u64) -> Build {
+    let s0 = slight();
+    let w = lean(kind);
+    let total: u64 = w.iter().sum();
+    let mut s = seed ^ 0x4c41_4444_4552_0002;
+    let mut b = base;
+    for _ in 0..points.max(0) {
+        let mut roll = splitmix(&mut s) % total;
+        let mut pick = 0;
+        for (i, wi) in w.iter().enumerate() {
+            if roll < *wi {
+                pick = i;
+                break;
+            }
+            roll -= wi;
+        }
+        match pick {
+            0 => b.muscle += s0.muscle * STEP_PM / 1000,
+            1 => b.endurance += s0.endurance * STEP_PM / 1000,
+            _ => b.speed += s0.speed * STEP_PM / 1000,
+        }
+    }
+    b
+}
+
+/// The suit of a rung (design 6): none on rung 1; then about one more
+/// kind of piece a rung, chosen by `seed`, up to all ten by rung 11; the
+/// stuff climbing with the rung (cloth, mail from 4, light plate from 6,
+/// heavy plate from 8), each kind at the rung's stuff or one below.
+pub fn suit_at(rung: u32, seed: u64) -> [u8; crate::armour::PIECES] {
+    use crate::armour::{CLOTH, HEAVY_PLATE, KINDS, LIGHT_PLATE, MAIL, NONE, PIECES};
+    let mut out = [NONE; PIECES];
+    let n = (rung.saturating_sub(1) as usize).min(KINDS.len());
+    let top = match rung {
+        0..=3 => CLOTH,
+        4..=5 => MAIL,
+        6..=7 => LIGHT_PLATE,
+        _ => HEAVY_PLATE,
+    };
+    let mut s = seed ^ 0x4c41_4444_4552_0003;
+    let mut order: Vec<usize> = (0..KINDS.len()).collect();
+    for i in (1..order.len()).rev() {
+        let j = (splitmix(&mut s) % (i as u64 + 1)) as usize;
+        order.swap(i, j);
+    }
+    for &k in order.iter().take(n) {
+        let stuff = if top > CLOTH && splitmix(&mut s) % 2 == 0 { top - 1 } else { top };
+        for &piece in KINDS[k] {
+            if crate::armour::spec(stuff, piece).is_some() {
+                out[piece as usize] = stuff;
+            }
+        }
+    }
+    out
+}
+
+/// The opponent of `rung`, from the spawn's draw `seed`: its kind (from
+/// [`kinds_at`], at their weights; `spawn.pin` still wins) and form (a
+/// woman by `spawn.female_pm`), the slight body with the points of
+/// `rung − 1` wins spent by its kind's lean ([`spent`]), held to what its
+/// kind holds; and its suit ([`suit_at`]).
+pub fn opponent(r: &ArenaRead<'_>, seed: u64, rung: u32) -> fold3::Result<(Build, [u8; crate::armour::PIECES])> {
+    let pin = crate::tuning::value_in(r, "spawn.pin")? / 1000;
+    let female_pm = crate::tuning::value_in(r, "spawn.female_pm")? / 1000;
+    let allowed = kinds_at(rung);
+    let mut weights = Vec::new();
+    for (kind, key) in crate::creature::WEIGHTS {
+        let w = if allowed.contains(&kind) { crate::tuning::value_in(r, key)? / 1000 } else { 0 };
+        weights.push((kind, w));
+    }
+    let kind = crate::creature::kind_of(seed, pin, &weights);
+    let form = if crate::creature::row(kind).forms { crate::creature::form_of(seed, pin, female_pm) } else { crate::sculpt::MALE };
+    let base = Build { kind, form, ..slight() };
+    let build = crate::creature::held(spent(base, kind, POINTS_PER_WIN * rung.saturating_sub(1) as i32, seed));
+    Ok((build, suit_at(rung, seed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rung_one_is_slight_and_bare_and_the_ladder_climbs() {
+        let s = slight();
+        assert_eq!(spent(s, 0, 0, 7), s);
+        let up = spent(s, 0, 30, 7);
+        assert!(up.muscle + up.endurance + up.speed > s.muscle + s.endurance + s.speed);
+        assert!(suit_at(1, 7).iter().all(|&p| p == crate::armour::NONE));
+        let worn = |rung| suit_at(rung, 7).iter().filter(|&&p| p != crate::armour::NONE).count();
+        assert!(worn(4) > 0 && worn(10) > worn(4));
+        assert_eq!(kinds_at(2), &[crate::creature::HUMAN]);
+    }
+}

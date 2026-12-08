@@ -1315,7 +1315,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut"),
             ) => Some(word),
             _ => None,
         };
@@ -1590,7 +1590,23 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // once the dead one has lain for `spawn.delay_ms`
             Ok(ClientMsg::Spawn(spawn)) => {
                 postures.forget(Some(bodies::CLONE));
-                if spawn_rate.allow(Instant::now()) {
+                if crate::place::is_ring() && spawn_rate.allow(Instant::now()) {
+                    // (the ladder, slice 2: in the ring, only once the bell
+                    // has rung; the rung's opponent, its kind, figures and
+                    // suit by the ladder; its loadout as ever; its gate up)
+                    let seed = rolls.next_u64();
+                    db.read(|r| -> fold3::Result<(bool, u32)> { Ok((crate::ladder::ready(r)?, crate::ladder::rung(r)?)) })
+                        .map_err(|e| format!("could not read the ladder: {e}"))
+                        .and_then(|(ready, rung)| if ready { Ok(rung) } else { Err("ring the bell first".into()) })
+                        .and_then(|rung| db.read(|r| crate::ladder::opponent(r, seed, rung)).map_err(|e| format!("could not make the opponent: {e}")))
+                        .and_then(|(build, suit)| {
+                            let loadout = db
+                                .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
+                                .map_err(|e| format!("could not draw a loadout: {e}"))?;
+                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
+                        })
+                        .and_then(|()| crate::ladder::let_in(&db, now_ms()))
+                } else if !crate::place::is_ring() && spawn_rate.allow(Instant::now()) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
                     let seed = rolls.next_u64();
@@ -1618,6 +1634,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (the ladder, slice 2) the gates between bouts
+            Ok(ClientMsg::Open) => crate::ladder::open(&db, now_ms()),
+            Ok(ClientMsg::Shut) => crate::ladder::shut(&db, held.seen(bodies::CLONE).map(|(p, _)| p), now_ms()),
             // (hazards, slice 2) a body in water or on ice: its drowning
             // held to the levels, its weight on the ice; and the sluice
             Ok(ClientMsg::Wet(body, pos, under)) => {
@@ -1701,6 +1720,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            Ok(ClientMsg::CloneBloodTo(pm)) => crate::blood::set_left(&db, bodies::CLONE, pm, now_ms()),
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
             Ok(ClientMsg::Kind(body, kind)) => crate::creature::set_kind(&db, body, kind),

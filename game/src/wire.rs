@@ -1066,6 +1066,15 @@ pub enum ClientMsg {
     /// six women (replied: their voxels and their figures, [`lineup`] and
     /// [`lineup_names`]).
     Lineup,
+    /// (The ladder, slice 2) the opponent is down: open your gate
+    /// (`ladder::open`).
+    Open,
+    /// (The ladder, slice 2) the opponent's blood set (a test aid:
+    /// `bleed-to <pm> 2`; 0 ends the bout).
+    CloneBloodTo(i64),
+    /// (The ladder, slice 2) the opponent is inside the square: shut its
+    /// gate (`ladder::shut`).
+    Shut,
     /// The player chooses a named body for this life, in a form (creatures
     /// 1a: `choose <name> [female]`, `sculpt::MALE` without the word).
     Choose(String, u8),
@@ -1768,6 +1777,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["life"] => Ok(ClientMsg::Life),
         ["report"] => Ok(ClientMsg::Report),
         ["lineup"] => Ok(ClientMsg::Lineup),
+        ["open"] => Ok(ClientMsg::Open),
+        ["shut"] => Ok(ClientMsg::Shut),
         ["items"] => Ok(ClientMsg::Items),
         ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {
             let body = match *body {
@@ -1917,6 +1928,13 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["grow", ..] => Err("a grow line is `grow <body> <wind> <full_ms> <run_mm> <dashes>`".into()),
         ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
         ["pulse"] => Ok(ClientMsg::Pulse),
+        // (the ladder, slice 2: the opponent's too, a test aid that ends a bout)
+        ["bleed-to", pm, "2"] => pm
+            .parse()
+            .ok()
+            .filter(|v| (0..=1000).contains(v))
+            .map(ClientMsg::CloneBloodTo)
+            .ok_or_else(|| "a bleed-to line is `bleed-to <0..=1000> [2]`".into()),
         ["bleed-to", pm] => pm
             .parse()
             .ok()
