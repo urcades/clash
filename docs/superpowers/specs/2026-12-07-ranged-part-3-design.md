@@ -500,3 +500,22 @@ that and from the materials, not from figures per gun.
   the clone does not walk in on you with it spanned.
 - **Checked in the browser:** a short hold slipped back; a full hold spanned
   it; it stayed spanned while walking; a press loosed at full speed.
+
+## 16. What was built: slice 6a (throwing knives and javelins on the rack)
+
+- **Two new rows** (`hurl.rs`, `arms.rs`): `throwing-knife` (a 150 mm flat
+  steel blade, edged with a keen point, about 100 g; in the hand a light
+  dagger) and `javelin` (a 1.9 m ash shaft with a slim steel head, about
+  850 g; in the hand a poor one-handed spear). Both thrown point first
+  (`throws` rows), by the throw as built: Y and a hand's button.
+- **On the rack wall** past the crossbows: three knives each (68..73) and
+  three javelins each (74..79), each pair the player's then the clone's
+  (`RACK_PLACES` 80; format 85); ids from `hurl::FIRST` (1 << 24), seeded
+  by `hurl::seed` through `gun::seed_block`.
+- **The clone** throws one in hand as it throws a dagger or a spear (the
+  Thrower); Gear does not yet go to the rack for them.
+- **Checked in the browser:** a knife and a javelin each taken, wound up,
+  thrown and stuck in the ruin's wall.
+- **Not yet** (the design's section 5): the chest strap of five knives and
+  drawing one with Y on an empty hand; the javelins' back carrier and
+  drawing the next from it.
