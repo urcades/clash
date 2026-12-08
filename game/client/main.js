@@ -3471,6 +3471,7 @@
       // of a body no cut strikes (the player's own, a swap) are shown at
       // once, with the rack frame
       const before = Weapons.held(holds, PLAYER), cuts = running();
+      handlingHeard(msg); // (the sound pass, slice 3: stows, draws, the clone's takes and puts, by place)
       holds = Clone.holdsArrive(holdsWait, msg.holds, cuts.length > 0, Bout.heldBodies(cuts)).shown;
       for (const h of msg.holds.values()) if (h && h.weapon) itemWeapon.set(h.item, h.weapon); // (throwing, slice 1: what each thrown thing is)
       stowed = msg.stowed || new Map(); // (3D-4: shown at once)
@@ -3500,6 +3501,7 @@
       // debris starts)
       const before = itemCells.get(msg.item);
       if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
+      if (before) itemChanged(msg.item, before.cells, msg.voxels); // (the sound pass, slice 3: armour met, a weapon damaged)
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
       // (slice 3a-1: an armour voxel keeps the body part it sits on; its
       // wearer is dressed anew)
@@ -3514,9 +3516,11 @@
       bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       throwFloor(msg.arrows || new Map()); // (throwing, slice 1: and each thrown thing)
       standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
+      const shedWas = shedBy;
       shedBy = msg.shed || new Map(); // (bodies, slice 5: the loose armour pieces)
       // (slice 3a-1: a body whose armour changed is dressed anew)
       const was = armourBy;
+      shedHeard(shedWas, shedBy, was); // (the sound pass, slice 3: a piece knocked loose)
       armourBy = msg.armour || new Map();
       for (const id of new Set([...was.keys(), ...armourBy.keys()])) {
         if (JSON.stringify(was.get(id) || []) === JSON.stringify(armourBy.get(id) || [])) continue;
@@ -3587,6 +3591,11 @@
       // any push it had: the attacker is knocked back from the parrier and
       // opened, its weapon arm thrown wide to its weapon hand's side)
       if (out.guard && !out.parry) Guard.hit(out.guard.id === PLAYER ? playerGuard : cloneGuard, out.guard, out.guard.away, out.guard.at, out.guard.dir);
+      // (the sound pass, slice 3: a body shoved back by the blow on its
+      // guard, or thrown back by a parry: its feet skid)
+      if (out.guard && !out.parry && Number(out.guard.pushMm) > 0) shoveHeard(out.guard.id, Number(out.guard.pushMm) / 1000, false);
+      if (out.parry && Number(out.parry.backMm) > 0) shoveHeard(out.parry.id, Number(out.parry.backMm) / 1000, true);
+      for (const id of [msg.attacker, msg.defender]) lastClashAt.set(id, now); // (its edge's nicks are the clash's)
       // (a stopped blow, blocked or parried, costs the guard's body wind by
       // what its guard took: Wind.blocked)
       const gw = out.guard && windOf(out.guard.id);
@@ -3702,7 +3711,7 @@
       }
       if (c.at) {
         const weapon = c.swing && c.swing.weapon, part = SoundEvents.strikingPart(rowOf(weapon), c.contact || (c.blunt ? "blunt" : null));
-        const facts = { by: owner ? owner.id : 0, weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(weapon) };
+        const facts = { by: owner ? owner.id : 0, weapon, charge: c.charge, blunt: c.blunt, own: !!c.targets && c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(weapon), stomp: Attack.isStomp(c.swing) }; // (the sound pass, slice 3: a stomp)
         // (its sound waits for what it did, the voxel changes around this
         // reply: blowStruck; heard at once when nothing waits for them)
         const waits = blowStruck(c, msg, facts, now);
@@ -4511,13 +4520,27 @@
     const i = shoulderParts.get(key);
     return i >= 0 ? [bones[16 * i + 12], bones[16 * i + 13], bones[16 * i + 14]] : null;
   }
-  // A weapon met a wall or the floor: heard as its scrape on stone
-  // (SoundEvents' scrape, as fast as it came in), at most once per hand
-  // as often as a scrape.
-  function wallHeard(id, hand, at, speed, surface, weapon, row) {
-    if (!(speed > 0) || !SoundEvents.due(layers.last, `scrape:${id}:${hand}`, performance.now(), SCRAPE_GAP_MS)) return;
-    const part = SoundEvents.strikingPart(row);
-    Sound.play(SoundEvents.describe("scrape", at, id, performance.now(), { material: part && part.material, speed, surface, weight: gramsOf(weapon) }), listenerView);
+  // A weapon met a wall or the floor: (the sound pass, slice 3) heard as
+  // an impact on the matter it met (block `more.block`'s, else stone), not
+  // a scrape: the weapon's striking part's own answer, as fast as it came
+  // in, a scrape after it when it went on along the surface (`more.slide`),
+  // a quiver when it stuck (`more.stuck`); raised through noiseAt (the
+  // clone hears it); at most once per hand as often as a scrape.
+  function wallHeard(id, hand, at, speed, surface, weapon, row, more = {}) {
+    const now = performance.now();
+    if (!(speed > 0) || !SoundEvents.due(layers.last, `scrape:${id}:${hand}`, now, SCRAPE_GAP_MS)) return;
+    lastImpact.set(id, now); // (its marks are the stone's: weaponDamage)
+    const part = SoundEvents.strikingPart(row, more.blunt ? "blunt" : null);
+    noiseAt("impact", at, undefined, id, 1, { weapon, material: matterSound(more.block, surface), own: part && part.material, weight: gramsOf(weapon), speed, slide: !!more.slide, stuck: !!more.stuck, surface, blunt: !!more.blunt });
+  }
+  const lastImpact = new Map(); // (by fighter: when its weapon last met the place)
+  // The matter of block `block` (the place's) for a sound: its own name when
+  // SoundEvents knows it, else its class; with none, the floor's or the
+  // walls' stone.
+  function matterSound(block, surface) {
+    const mat = Number.isInteger(block) && block >= 0 ? Place.material(Place.current(), block) : null;
+    if (mat) return SoundEvents.MATTER.includes(mat.name) ? mat.name : mat.cls;
+    return surface === "floor" ? "flag" : "stone";
   }
   // The pull of fighter `id`'s stuck weapon begins at `now` (a click, a
   // look or a step away; the clone's at once): a stuck swing's clock runs
@@ -4635,7 +4658,10 @@
     // Live.MIN_SPEED, a brush)
     const n = o.normal, speed = Math.max(L.hit ? L.hit.speed : 0, before[0] * n[0] + before[1] * n[1] + before[2] * n[2]);
     if (!(speed >= Live.MIN_SPEED)) return;
-    wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row);
+    // (the sound pass, slice 3: sliding on along it, or stuck in it)
+    const inward = before[0] * n[0] + before[1] * n[1] + before[2] * n[2], sideways = Math.hypot(before[0] - n[0] * inward, before[1] - n[1] * inward, before[2] - n[2] * inward);
+    const sticks = !st && Live.sticks(L.row, o.end, before, axis, n, matterAt(o.block));
+    wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row, { block: o.block, slide: !sticks && sideways > Math.abs(inward) * 1.2, stuck: sticks });
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
     if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
@@ -4728,7 +4754,8 @@
     const dt = Number.isFinite(cut.prevAt) && now > cut.prevAt ? (now - cut.prevAt) / 1000 : 1 / 60;
     const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
-    wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]), deeper.surface, swing.weapon, weapon);
+    const into = v[0] * n[0] + v[1] * n[1] + v[2] * n[2], sticksHere = Live.sticks(weapon, end, v, axis, n, matterAt(deeper.block)) || Live.bites(weapon, v, axis, n, matterAt(deeper.block)); // (the sound pass, slice 3: stuck, it quivers)
+    wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, into), deeper.surface, swing.weapon, weapon, { block: deeper.block, stuck: sticksHere && !stuckBy.has(f.id), blunt: Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed) });
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
     if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n, blockNamed(deeper.block)));
@@ -5156,6 +5183,10 @@
         s = Object.assign(Chain.create(chain, anchor), { weapon, bones: [] });
         chains.set(b.id, s);
       } else Chain.step(s, chain, anchor, dt, ground, chainObstacles(b.id));
+      // (the sound pass, slice 3: the chain newly bent over a blade or a rim: it wrapped it)
+      const bent = s.piv ? s.piv.filter(Boolean) : [];
+      if (bent.length > (s.bentHeard || 0)) chainWrapped(b.id, s, bent[bent.length - 1].key, dt);
+      s.bentHeard = bent.length;
       flailSense(b.id, s, dt); // (slice 2: the head noted for the body that swings it)
       const ids = CHAIN_ID + 32 * b.id;
       for (let i = 0; i <= chain.links; i++) if (!s.bones[i]) s.bones[i] = new Float32Array(16);
@@ -5253,7 +5284,7 @@
         Live.sent(tr, "stone", now);
         const d = [0, 1, 2].map((k) => here.tip[k] - here.base[k]), l = Math.hypot(d[0], d[1], d[2]) || 1;
         const at = here.head.map((x, k) => x + n[k] * radius);
-        wallHeard(f.id, fs.hand, at, inward, into.surface, c.weapon, fs.row);
+        wallHeard(f.id, fs.hand, at, inward, into.surface, c.weapon, fs.row, { block: into.block, blunt: true }); // (the sound pass, slice 3: a blunt head)
         net.send(Live.stoneLine(f.id, fs.hand, "flail", "tip", vh, d.map((x) => x / l), into.surface, n, blockNamed(into.block)));
         scuffAt(into.block, at, n);
       }
@@ -5283,6 +5314,39 @@
       flailSent.push(sent);
       awaitBlow(sent, now);
     }
+  }
+  // (the sound pass, slice 3) The chain of drawn body `id` (state `s`,
+  // stepped by `dt`) newly wrapped the other fighter's solid `key`
+  // (Chain.obstaclesOf's: `<solid>:z<zone>` a weapon's, `<solid>:e<edge>` a
+  // shield's rim): heard at the head, by what it wrapped, as fast as the
+  // head went; at most once in WRAP_GAP_MS.
+  const WRAP_GAP_MS = 400;
+  function chainWrapped(id, s, key, dt) {
+    const f = id === SWORD || id === PLAYER_OFF ? fp : id === CLONE_SWORD || id === CLONE_OFF ? fc : null;
+    if (!f || !arms || !SoundEvents.due(layers.last, `wrap:${id}`, performance.now(), WRAP_GAP_MS)) return;
+    const k = String(key), held = Bout.wielded(arms, holds, f.other)[Number(k.split(":")[0])];
+    const met = held ? SoundEvents.itemFacts(held.weapon, SoundEvents.metPart(held.row, null), gramsOf(held.weapon)) : null;
+    const j = 3 * s.n, fs = flailStates.get(f.id);
+    noiseAt("chain", [s.p[j], s.p[j + 1], s.p[j + 2]], undefined, f.id, 1, { stage: "wrap", speed: Chain.headSpeed(s, dt), weight: fs && fs.fig ? fs.fig.head * 1000 : null, material: met && met.material, shield: k.includes(":e") || !!(met && met.shield) });
+  }
+  // (slice 3) Each frame: each fighter's drawn flail heard as a held sound
+  // on its head while its chain moves (the links' rattle) or it spins (the
+  // whirr, by the head's speed and the spin's share), let go when it hangs
+  // still or is not drawn; its noise raised as it starts, and while it
+  // spins every FLAIL_NOISE_MS, further the faster (the clone hears it).
+  const FLAIL_NOISE_MS = 500, FLAIL_STILL = 0.6, flailNoiseAt = new Map();
+  function flailSoundFrame(now) {
+    for (const [id, fs] of flailStates) {
+      const on = (id === PLAYER || id === CLONE) && now - (fs.seen ?? -Infinity) < 100 && !!fs.head;
+      const spin = on && (fs.mode === "spin" || fs.mode === "release"), speed = on ? fs.head.speed || 0 : 0;
+      const facts = on && (spin || speed > FLAIL_STILL) ? { by: id, speed, links: speed, spin, share: fs.share || 0, weight: fs.fig ? fs.fig.head * 1000 : null } : null;
+      heldSound(`flail:${id}`, "flail", on ? fs.head.at : null, facts, { kind: "chain", facts: facts ? { ...facts } : null });
+      if (spin && now - (flailNoiseAt.get(id) ?? -Infinity) > FLAIL_NOISE_MS) {
+        flailNoiseAt.set(id, now);
+        noiseAt("chain", fs.head.at, Noise.KINDS.chain * (1 + 2 * (fs.share || 0)), id, 1, undefined, false);
+      }
+    }
+    for (const key of rangedHeld.keys()) if (key.startsWith("flail:") && !flailStates.has(Number(key.slice(6)))) heldSound(key, "flail", null, null);
   }
   // After chain state `c` of drawn body `body` is stepped by `dt`: the
   // head noted on the flail state whose chain it is.
@@ -6695,11 +6759,20 @@
   // for `wear.hone_ms`, then `hone 1 <hand>` once (U let go and held again
   // hones again). A swing stops it. Whether U had the frame.
   const honing = { t: 0, done: false };
+  // (the sound pass, slice 3) the whetstone's strokes on edge `e` (a hand's
+  // entry; null: none), honed `share` of the way: a held sound at the hand,
+  // its noise raised as it starts.
+  function honeSound(e, share) {
+    const row = e && rowOf(e.weapon), part = row ? SoundEvents.strikingPart(row, "edge") : null;
+    const facts = e ? { by: PLAYER, weapon: e.weapon, material: part && part.material, length: row ? SoundEvents.lengthOf(row) : null, share } : null;
+    heldSound(`hone:${PLAYER}`, "hone", e ? handsOf(PLAYER) : null, facts, { kind: "hone", facts: facts ? { ...facts } : null });
+  }
   function honeFrame(dt) {
     const gHeld = !fp.locked && input.held.has("KeyU");
     if (!gHeld || fp.swing) {
       honing.t = 0;
       if (!gHeld) honing.done = false;
+      honeSound(null);
       return false;
     }
     const sharp = (e) => { const row = arms.weapons[e.weapon]; return !!row && Weapons.zones(row).some((z) => z.contact !== "blunt" || z.pointed); };
@@ -6707,10 +6780,12 @@
     putOffer = null;
     if (!e) {
       swapOffer = { text: "the whetstone: hold an edge to hone it", take: false };
+      honeSound(null);
       return true;
     }
     const need = Math.max(0.1, (Number(tuningValues["wear.hone_ms"]) || 3000) / 1000);
     if (!honing.done) honing.t += Math.min(Math.max(dt, 0), 0.1);
+    honeSound(honing.done ? null : e, Math.min(1, honing.t / need));
     swapOffer = { text: honing.done ? `the ${toolName(e.weapon)} is honed` : `honing the ${toolName(e.weapon)} on the whetstone: ${Math.min(99, Math.round((100 * honing.t) / need))}%`, take: false };
     if (!honing.done && honing.t >= need) {
       honing.done = true;
@@ -6721,7 +6796,7 @@
   // By the anvil (within `wear.anvil_reach_mm` of it from the feet), with
   // nothing to take nearer: holding E for `wear.mend_ms` sends `mend 1
   // <hand>` once for what a hand holds. Whether the anvil had the frame.
-  const mending = { t: 0, done: false };
+  const mending = { t: 0, done: false }, ANVIL_BLOW_MS = 450;
   function anvilFrame(dt, rackTarget) {
     const p = anvilAt(), d = Math.hypot(player.p[0] - p[0], player.p[2] - p[2]);
     const reach = (Number(tuningValues["wear.anvil_reach_mm"]) || 1600) / 1000;
@@ -6739,6 +6814,15 @@
     }
     const need = Math.max(0.1, (Number(tuningValues["wear.mend_ms"]) || 4000) / 1000);
     mending.t = eHeld && !mending.done ? mending.t + Math.min(Math.max(dt, 0), 0.1) : 0;
+    // (the sound pass, slice 3: the hammer on the anvil every ANVIL_BLOW_MS
+    // while E beats, a last blow as it is done)
+    const blowNow = performance.now(), blowAt = [p[0], p[1] + 0.75, p[2]], part = SoundEvents.strikingPart(rowOf(e.weapon));
+    const blowFacts = { weapon: e.weapon, material: part && part.material, weight: gramsOf(e.weapon) };
+    if (mending.t > 0 && !mending.done && blowNow - (mending.blowAt ?? -Infinity) >= ANVIL_BLOW_MS) {
+      mending.blowAt = blowNow;
+      noiseAt("anvil", blowAt, undefined, PLAYER, 1, blowFacts);
+    }
+    if (!mending.done && mending.t >= need) noiseAt("anvil", blowAt, undefined, PLAYER, 1, { ...blowFacts, last: true });
     swapOffer = { text: mending.done ? `the ${toolName(e.weapon)} is beaten out` : eHeld ? `on the anvil: ${Math.min(99, Math.round((100 * mending.t) / need))}%` : `hold E: beat the dents out of the ${toolName(e.weapon)}`, take: true };
     if (!mending.done && mending.t >= need) {
       mending.done = true;
@@ -6814,11 +6898,11 @@
       if (!net.send(Rack.line(swapTarget, undefined, take))) return;
       swapSentAt = performance.now();
       Rack.swapSent(swaps, PLAYER, Rack.targetItem(swapTarget), swapSentAt);
-      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("take", swapTarget && swapTarget.weapon));
+      noiseAt("swap", player.p, undefined, PLAYER, 1, { ...swapFacts("take", swapTarget && swapTarget.weapon, swapTarget ? Rack.targetItem(swapTarget) : null), place: swapTarget && swapTarget.kind === "floor" ? "floor" : "rack" }); // (the sound pass, slice 3: from where)
     } else if (net.send(Rack.putLine(putHand, near))) {
       swapSentAt = performance.now(); // (what it puts at the feet falls there, not from the hand: Mortal.fromHand)
       const put = holds.get(`${PLAYER}:${putHand === "left" || putHand === 0 ? 0 : 1}`);
-      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts("put", put && put.weapon));
+      noiseAt("swap", player.p, undefined, PLAYER, 1, { ...swapFacts("put", put && put.weapon, put && put.item), place: near ? "rack" : "floor" });
     }
   }
 
@@ -6878,9 +6962,18 @@
   }
   // The facts of swing `s` begun, at `now`, for its sound (SoundEvents):
   // its weapon, heavy or light, held to charge, its windup and charge.
+  // (the sound pass, slice 3) and its row's: the weapon's length and
+  // weight, how it is swung (its style; a flail's head on its chain), a
+  // thrust (it drives in point first), and the tip's speed: its arc (the
+  // reach of arm and weapon round about a right angle and more; a thrust's
+  // straight push) over its active stage.
   function swingFacts(s, now) {
     if (!s) return undefined;
-    return { weapon: s.weapon, heavy: s.kind === "heavy", held: !!s.held, windupMs: s.windup, charge: Attack.charge(s, now), stage: "windup" };
+    const row = rowOf(s.weapon), length = row ? SoundEvents.lengthOf(row) || null : s.style === "fists" ? 250 : null;
+    const thrust = !!row && s.style !== "fists" && Attack.drivesIn(s, row);
+    const speed = (thrust ? 0.6 : 1.8 * ((length || 600) / 1000 + 0.6)) / Math.max(0.05, (Number(s.active) || 200) / 1000);
+    return { weapon: s.weapon, heavy: s.kind === "heavy", held: !!s.held, windupMs: s.windup, charge: Attack.charge(s, now), stage: "windup",
+      length, weight: gramsOf(s.weapon), style: row && Flail.is(row) ? "flail" : s.style || null, thrust, speed };
   }
   // The swing of fighter `f` let go: as its active stage starts, the blade's
   // own whoosh, once a swing, from the swinging hand in `bones` (`hb` its
@@ -6999,7 +7092,7 @@
     const was = part !== null && b.body !== null ? b.before.get(`${b.body}:${part}`) : null;
     const total = b.body !== null ? b.total.get(b.body) || 0 : 0;
     const desc = SoundEvents.describe("blow", b.at, 0, now, {
-      ...b.facts, contact: b.contact, momentum: mo.momentum, left: mo.left, stopped: mo.stopped,
+      ...b.facts, ...(b.facts && b.facts.missile ? {} : blowArmour(b, part, now)), contact: b.contact, momentum: mo.momentum, left: mo.left, stopped: mo.stopped,
       tissue, part: name(part), partBefore: was ? was.state : null,
       severed: m.pieces.length ? name(piecePart) || "piece" : null, pieceVoxels: b.tally.pieceVoxels, pieceShare: total ? b.tally.pieceVoxels / total : 0,
     });
@@ -7011,6 +7104,177 @@
     const cry = (body === PLAYER || body === CLONE) && !dead ? SoundEvents.cryOf(desc) : null;
     if (cry && SoundEvents.voiceDue(voiceLast, body, cry.gesture, now)) speak(body, cry, now);
     blowLayers(desc, b, now);
+    if (desc.tissue && desc.tissue.bone + desc.tissue.crushedBone > 0 && desc.by) lastBoneBy.set(desc.by, now); // (slice 3: its edge's marks are bone's)
+  }
+  // ---- (the sound pass, slice 3) a swing's blow on armour, a finishing blow ----
+  // Per body: what its worn armour's voxels last did (itemVoxels): { t, cut,
+  // dent, armour, heavy }; per attacker, when its blow last met bone.
+  const armourMet = new Map(), lastBoneBy = new Map();
+  // The server's item materials, in its order (items.rs MATERIALS): an
+  // item voxel's `material` is an index into it.
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
+  // Body `body`'s armour where blow `b` met it (struck part `part`, its
+  // index; none: the part whose joint is nearest the blow): its kind (plate
+  // | mail | cloth, most of that part's armour cells) and whether thick
+  // plate, and what its voxels did with the blow (armourMet, within
+  // ARMOUR_MET_MS); `down` the body lay on the floor.
+  const ARMOUR_MET_MS = 400;
+  function blowArmour(b, part, now) {
+    const body = b.body;
+    if (body === null || body === undefined) return {};
+    const rec = mortals.get(body), out = { down: !!(rec && rec.pose.down && !rec.pose.dead) };
+    let p = Number.isInteger(part) ? part : null;
+    const bones = body === PLAYER ? playerBones : body === CLONE ? cloneBones : null;
+    if (p === null && bones && b.at) {
+      let best = Infinity;
+      for (let i = 0; 16 * i + 14 < bones.length; i++) {
+        const d = Math.hypot(bones[16 * i + 12] - b.at[0], bones[16 * i + 13] - b.at[1], bones[16 * i + 14] - b.at[2]);
+        if (d < best) [best, p] = [d, i];
+      }
+    }
+    const n = { plate: 0, mail: 0, cloth: 0 };
+    let heavy = 0, all = 0;
+    for (const a of armourBy.get(body) || []) {
+      for (const c of (itemCells.get(a.item) || { cells: [] }).cells) {
+        if (p !== null && c.part !== p) continue;
+        const k = c.material === 7 ? "mail" : c.material === 8 ? "cloth" : "plate";
+        n[k]++;
+        all++;
+        if (k === "plate" && (Number(a.suit) === 4 || Number(a.suit) === 5)) heavy++;
+      }
+    }
+    if (all) {
+      out.armour = Object.keys(n).reduce((x, y) => (n[y] > n[x] ? y : x));
+      out.heavy = heavy * 2 > n.plate;
+    }
+    const met = armourMet.get(body);
+    if (met && Math.abs(now - met.t) < ARMOUR_MET_MS + BLOW_WAIT_MS) {
+      armourMet.delete(body);
+      Object.assign(out, { armourCut: met.cut, dent: met.dent });
+      if (!out.armour) Object.assign(out, { armour: met.armour, heavy: met.heavy });
+    }
+    return out;
+  }
+  // The most of item cells `cells`' materials, by name (ITEM_MATERIALS).
+  function cellsMaterial(cells) {
+    const n = new Map();
+    for (const c of cells) n.set(c.material, (n.get(c.material) || 0) + 1);
+    let best = null, k = 0;
+    for (const [m, c] of n) if (c > k) [best, k] = [m, c];
+    return best === null ? null : ITEM_MATERIALS[best] || null;
+  }
+  // The body whose hand holds item `item` (the shown holds), or null.
+  function holderOf(item) {
+    if (!holds) return null;
+    for (const [k, v] of holds) if (v && v.item === item) return Number(k.split(":")[0]);
+    return null;
+  }
+  // Item `item`'s voxels changed from `was` (its cells) to `voxels` (the
+  // frame's): worn armour's cut or pushed-in cells kept for the blow that
+  // did it (armourMet, blowArmour); a held weapon's damage heard at its
+  // hand: a piece broken off (a snap), a bite out of it (a chip), its edge
+  // newly marked by the place (stone, its holder's weapon just met it) or
+  // by bone (no clash of its holder's just now: a clash's nicks are heard
+  // as the clash).
+  const lastClashAt = new Map();
+  function itemChanged(item, was, voxels) {
+    if (!was.length || !voxels.length) return;
+    const now = performance.now(), key = (c) => `${c.part || 0}:${c.x}:${c.y}:${c.z}`;
+    const prev = new Map(was.map((c) => [key(c), c]));
+    let kept = 0, dent = 0, marked = 0;
+    for (const v of voxels) {
+      const p = prev.get(key(v));
+      if (!p) continue;
+      kept++;
+      if (v.state === 1 && p.state !== 1) dent++;
+      if ((v.mark | 0) > (p.mark | 0)) marked++;
+    }
+    const lost = Math.max(0, was.length - kept), wearer = wearerOf(item);
+    if (wearer !== null) {
+      if (lost + dent === 0) return;
+      const m = cellsMaterial(was), a = (armourBy.get(wearer) || []).find((x) => x.item === item);
+      armourMet.set(wearer, { t: now, cut: lost, dent, armour: m === "mail" ? "mail" : m === "cloth" ? "cloth" : "plate", heavy: !!a && (Number(a.suit) === 4 || Number(a.suit) === 5) });
+      return;
+    }
+    const body = holderOf(item);
+    if (body === null || !(lost > 0 || marked > 0)) return;
+    const recent = (map) => now - (map.get(body) ?? -Infinity) < 600;
+    const stage = lost >= Math.max(3, was.length * 0.06) ? "snap" : lost > 0 ? "chip" : recent(lastImpact) ? "stone" : recent(lastClashAt) ? null : "bone";
+    if (!stage) return;
+    const weapon = itemWeapon.get(item) || null;
+    noiseAt("damage", handsOf(body), stage === "snap" ? 8 : undefined, body, 1, { stage, weapon, material: cellsMaterial(was), lost, marked, weight: gramsOf(weapon) });
+  }
+  // The loose armour pieces were `was` and are `now` (item → piece), the
+  // bodies' armour was `worn`: a piece worn and now loose was knocked
+  // loose (its straps cut): heard at its wearer, its strap tearing and it
+  // clattering down by what it is.
+  function shedHeard(was, now, worn) {
+    for (const [item, piece] of now) {
+      if (was.has(item)) continue;
+      let body = null, suit = null;
+      for (const [b, list] of worn) { const a = list.find((x) => x.item === item); if (a) [body, suit] = [b, a.suit]; }
+      if (body === null) continue;
+      const m = cellsMaterial((itemCells.get(item) || { cells: [] }).cells), p = body === PLAYER ? player.p : body === CLONE ? cloneState.pos : null;
+      if (!p) continue;
+      noiseAt("shed", [p[0], p[1] + 1.1, p[2]], undefined, body, 1, { armour: m === "mail" ? "mail" : m === "cloth" ? "cloth" : "plate", heavy: Number(suit) === 4 || Number(suit) === 5, piece: String(piece) });
+    }
+  }
+  // Body `id` shoved back `distance` m (a blow on its guard; `parried`: a
+  // parry threw it back): its feet skid where it stands.
+  function shoveHeard(id, distance, parried) {
+    const p = id === PLAYER ? player.p : id === CLONE ? cloneState.pos : null;
+    if (p) noiseAt("shove", [p[0], p[1] + 0.05, p[2]], undefined, id, 1, { distance, parried });
+  }
+  // ---- (slice 3) handling: where each body's things are, and their moves heard ----
+  // Per body: item → { place (hand | hip | back | pouch | pack), weapon },
+  // from the last `holds` frame; and the items in packs then.
+  const placesWere = new Map();
+  let packedWere = null;
+  function placesOf(body, msg) {
+    const out = new Map(), put = (e, place) => { if (e && e.weapon && !out.has(e.item)) out.set(e.item, { place, weapon: e.weapon }); };
+    for (const [k, v] of msg.holds) if (Number(k.split(":")[0]) === body) put(v, "hand");
+    put((msg.stowed || new Map()).get(body), "hip");
+    put((msg.backs || new Map()).get(body), "back");
+    for (const h of (msg.hung || new Map()).get(body) || []) put(h, h.spot === 1 ? "back" : "hip");
+    for (const h of (msg.pouches || new Map()).get(body) || []) put(h, "pouch");
+    return out;
+  }
+  // A `holds` frame `msg`: each body's things that moved, heard at it
+  // (noiseAt swap, by the place): a thing from a hand to the hip, the back,
+  // a pouch or a pack is stowed there; from one of them to a hand, drawn
+  // from it; between them, stowed in the new one. A thing come into a hand
+  // from nowhere of the body's is taken, one gone from a hand put down: the
+  // clone's only (the player's are heard as they are asked: swapFrame).
+  function handlingHeard(msg) {
+    const packed = new Map();
+    for (const list of (msg.packs || new Map()).values()) for (const e of list) packed.set(e.item, e.weapon);
+    for (const body of [PLAYER, CLONE]) {
+      const was = placesWere.get(body), now = placesOf(body, msg);
+      placesWere.set(body, now);
+      if (!was || !packedWere) continue;
+      const p = body === PLAYER ? player.p : cloneState.pos;
+      if (!p) continue;
+      const moves = [];
+      let item = null;
+      const heard = (action, weapon, place) => moves.push([action, weapon, place, item]);
+      for ([item] of now) {
+        const b = now.get(item), a = was.get(item);
+        if (a && a.place === b.place) continue;
+        if (a) heard(b.place === "hand" ? "draw" : "stow", b.weapon, b.place === "hand" ? a.place : b.place);
+        else if (packedWere.has(item)) heard(b.place === "hand" ? "draw" : "stow", b.weapon, b.place === "hand" ? "pack" : b.place);
+        else if (b.place === "hand" && body === CLONE) heard("take", b.weapon, null);
+        else if (b.place !== "hand") heard("stow", b.weapon, b.place);
+      }
+      for ([item] of was) {
+        const a = was.get(item);
+        if (now.has(item)) continue;
+        if (packed.has(item) && !packedWere.has(item)) heard("stow", a.weapon, "pack");
+        else if (a.place === "hand" && body === CLONE) heard("put", a.weapon, null);
+      }
+      // (a body made anew, its things all changed at once: not handling)
+      if (moves.length <= 3) for (const [action, weapon, place, it] of moves) noiseAt("swap", [p[0], p[1] + 1, p[2]], undefined, body, 1, { ...swapFacts(action, weapon, it), place });
+    }
+    packedWere = packed;
   }
   // (extra layers) A blow heard: a deep cut opens a run of drops (heard as
   // the blood module's drops land: dripLanded), and a blade that lodged
@@ -7330,9 +7594,11 @@
     return { pieceKind: l.kind, weight: SoundEvents.fleshGrams(n, voxelMm), part };
   }
   // The facts of an item handled (`weapon`, its row name) for a swap's sound.
-  function swapFacts(action, weapon) {
-    const it = itemSound(weapon);
-    return { action, item: weapon || undefined, material: it.material, shield: it.shield, weight: it.weight };
+  // (the sound pass, slice 3: a thing with no row, a broken-off end, by its
+  // item `item`'s own voxels' material)
+  function swapFacts(action, weapon, item) {
+    const it = itemSound(weapon), cells = !it.material && item !== undefined && item !== null ? itemCells.get(item) : null;
+    return { action, item: weapon || undefined, material: it.material || (cells ? cellsMaterial(cells.cells) : null), shield: it.shield, weight: it.weight };
   }
 
   // ---- the sound project, slice 4: falls and deaths ----
@@ -7382,6 +7648,7 @@
     }
     try {
       rangedFrame(now); // (the sound pass, slice 2: draws, wind-ups, flights held)
+      flailSoundFrame(now); // (slice 3: a flail's rattle and whirr)
     } catch {
       // (never stops the game)
     }
@@ -8066,7 +8333,8 @@
     const sheatheSent = (line, hand) => {
       const kind = line.startsWith("stow") ? "stow" : "draw", key = `${PLAYER}:${hand === "left" ? 0 : 1}`;
       const it = kind === "stow" ? holds.get(key) : stowed.get(PLAYER) || (hung.get(PLAYER) || [])[0] || backs.get(PLAYER);
-      noiseAt("swap", player.p, undefined, PLAYER, 1, swapFacts(kind, it && it.weapon));
+      // (the sound pass, slice 3: its sound comes with the server's answer,
+      // by the place it went to or came from: handlingHeard)
       const entries = kind === "stow" && it ? [...holds].filter(([k, v]) => k.startsWith(`${PLAYER}:`) && v && v.item === it.item) : [];
       playerMove = it && arms && arms.weapons[it.weapon] ? Attack.stowMove({ kind, hand, weapon: arms.weapons[it.weapon], id: it.weapon, item: it.item, both: entries.length > 1, entries }, now, stowMs) : null;
     };

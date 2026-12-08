@@ -31,8 +31,14 @@ window.Noise = (() => {
   // crossbow's latch at 3), a draw's creak or a lever's ratchet 2.5, a
   // throw 4, a missile passing 3, a missile meeting the place or a held
   // thing 8 (as a blow), a gun's reload 3, an arrow pulled out 2
+  // (slice 3, melee and weapons) a weapon meeting a wall or the floor 6, an
+  // armour piece knocked loose and clattering down 5, a body shoved back 4,
+  // a flail's chain rattling or wrapping 3 (its spin raised further, by its
+  // speed), a weapon's damage (a chip, a mark; a snap raised at 8) 4, the
+  // whetstone 3, the anvil's hammer 12
   const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3, shot: 40,
-    bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2 });
+    bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2,
+    impact: 6, shed: 5, shove: 4, chain: 3, damage: 4, hone: 3, anvil: 12 });
   const MAX = 8;
   const PALE = [0.80, 0.86, 0.90]; // an outline's colour
   const EDGE = 0.38; // a cube face's border: within 12 % of a side (face coordinates −0.5..0.5)

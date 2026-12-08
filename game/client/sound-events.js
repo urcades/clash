@@ -39,17 +39,34 @@
 // noises; the held kinds (HELD_KINDS: draw, windup, fly, loading,
 // pulling), Sound.hold's; a missile's blow's facts (missile, armour,
 // heldMet, through) and a shot's row facts (energy, barrel, long, auto).
+//
+// Slice 3 (melee and weapons) adds a weapon meeting the place (impact), an
+// armour piece knocked loose (shed), a body shoved back (shove), a flail's
+// chain wrapping (chain), a weapon's damage (damage), the anvil's hammer
+// (anvil), all noises; the held flail (its chain's rattle and its spin's
+// whirr) and whetstone (hone); a swing's row facts (length, weight, style,
+// thrust, speed), a blow's armour facts (dent, heavy, glance) and its
+// finishing and stomping (down, stomp), and where a swap's thing goes or
+// comes from (place).
 window.SoundEvents = (() => {
   const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot",
     // (the sound pass, slice 2: ranged) the bow's nock, loose, latch and
     // let-down; a throw's release; a missile passing near; a missile
     // meeting the place, a held thing or water; a gun's reload; an arrow
     // pulled out of a body
-    "bow", "throw", "whiz", "missile", "reload", "pull"];
+    "bow", "throw", "whiz", "missile", "reload", "pull",
+    // (slice 3: melee and weapons) a weapon meeting a wall or the floor; an
+    // armour piece knocked loose; a body shoved back; a flail's chain
+    // wrapping a blade or a rim; a weapon chipped, marked or snapped; the
+    // anvil's hammer
+    "impact", "shed", "shove", "chain", "damage", "anvil"];
   // (slice 2) the held kinds (Sound.hold's, not noises): a bow's draw or a
   // crossbow's spanning, a throw's wind-up, a thrown thing's flight, a
   // revolver's rounds going in one by one, an arrow being pulled out
-  const HELD_KINDS = ["draw", "windup", "fly", "loading", "pulling"];
+  const HELD_KINDS = ["draw", "windup", "fly", "loading", "pulling",
+    // (slice 3) a flail carried (its chain's rattle) and spun (its whirr),
+    // an edge drawn along the whetstone
+    "flail", "hone"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -122,6 +139,12 @@ window.SoundEvents = (() => {
   // A swing begun: the weapon (its row name), light or heavy, held to
   // charge, its windup (ms: the whoosh comes as the blade moves), its
   // charge so far. (later: the blade's speed, the attacker's wind)
+  // (the sound pass, slice 3) and its row's facts: the weapon's `length`
+  // (mm, its zones' reach), `weight` (g), `style` (how it is swung: blade,
+  // blade2 (a great weapon in two hands), dagger, spear, spear1, fists,
+  // shield, flail), `thrust` (it drives in point first: a push, not an arc),
+  // `speed` (m/s: the tip's, its length swept over its active stage).
+  const STYLES = ["blade", "blade2", "dagger", "spear", "spear1", "fists", "shield", "flail"];
   function swing(d) {
     return {
       weapon: str(d.weapon),
@@ -132,6 +155,11 @@ window.SoundEvents = (() => {
       charge: unit(d.charge),
       bladeSpeed: num(d.bladeSpeed),
       wind: num(d.wind),
+      length: num(d.length),
+      weight: num(d.weight),
+      style: STYLES.includes(d.style) ? d.style : null,
+      thrust: !!d.thrust,
+      speed: num(d.speed),
     };
   }
   // A blow that landed: the weapon, how it met (`contact` edge | point |
@@ -177,6 +205,18 @@ window.SoundEvents = (() => {
       armour: ARMOURS.includes(d.armour) ? d.armour : null,
       heldMet: !!d.heldMet,
       through: !!d.through,
+      // (slice 3) what the armour did where it was met (its voxels' changes
+      // with the blow): `armourCut` cells of it cut through, `dent` cells
+      // pushed in, `glance` nothing of it or the body changed (it turned
+      // the blow); `heavy` thick plate (heavy or works plate); `down` the
+      // struck body lay on the floor (a finishing blow: driven into it);
+      // `stomp` a heel stamped down
+      armourCut: num(d.armourCut) ?? 0,
+      dent: num(d.dent) ?? 0,
+      glance: !!d.glance,
+      heavy: !!d.heavy,
+      down: !!d.down,
+      stomp: !!d.stomp,
     };
   }
   // (the sound pass, slice 1) A body's speaker facts from its Creature row
@@ -271,9 +311,13 @@ window.SoundEvents = (() => {
   }
   // A weapon taken, put down, stowed or drawn; (slice 3) the item, its
   // main part's `material`, whether it is a `shield`, its `weight` (g).
+  // (the sound pass, slice 3) and the `place` it goes to (a stow, a put)
+  // or comes from (a draw, a take): hip (a scabbard or the belt), back (a
+  // strap over the shoulder), pouch, pack, rack, floor; null not known.
+  const PLACES = ["hip", "back", "pouch", "pack", "rack", "floor"];
   function swap(d) {
     const action = ["take", "put", "stow", "draw"].includes(d.action) ? d.action : null;
-    return { action, item: str(d.item), material: mat(d.material), shield: !!d.shield, weight: num(d.weight) };
+    return { action, item: str(d.item), material: mat(d.material), shield: !!d.shield, weight: num(d.weight), place: PLACES.includes(d.place) ? d.place : null };
   }
   // A body heard breathing: today only a gasp is heard (Wind.heard).
   function breath(d) {
@@ -397,8 +441,60 @@ window.SoundEvents = (() => {
     return { depth: unit(d.depth) ?? 0.5, bone: !!d.bone, share: unit(d.share) ?? 0 };
   }
 
+  // ---- (the sound pass, slice 3) melee and weapons ----
+  // A weapon met a wall or the floor: the place's `material` (its matter),
+  // the weapon (`weapon`, its `own` striking part's material, `weight` g),
+  // its `speed` into the surface (m/s), `slide` (it went on along it: a
+  // scrape after the knock), `stuck` (a point or an edge stayed in it),
+  // the `surface` (floor | wall), `blunt` (a blunt head met it).
+  function impact(d) {
+    return { weapon: str(d.weapon), material: mat(d.material), own: mat(d.own), weight: num(d.weight), speed: num(d.speed) ?? 2, slide: !!d.slide, stuck: !!d.stuck, surface: SURFACES.includes(d.surface) ? d.surface : null, blunt: !!d.blunt };
+  }
+  // An armour piece knocked loose: its straps torn and it clattering
+  // down; the `armour` it is (plate | mail | cloth), `heavy` plate, its
+  // `weight` (g), its `piece` (the body part it covered).
+  function shed(d) {
+    return { armour: ARMOURS.includes(d.armour) ? d.armour : null, heavy: !!d.heavy, weight: num(d.weight), piece: str(d.piece) };
+  }
+  // A body shoved back by a blow on its guard or a parry: how far
+  // (`distance`, m), `parried` (thrown back by a parry: harder).
+  function shove(d) {
+    return { distance: num(d.distance) ?? 0.2, parried: !!d.parried };
+  }
+  // A flail's chain wrapping something (`stage` wrap): the head's `speed`
+  // (m/s), its `weight` (g), the `material` of what it wrapped, a `shield`'s rim.
+  function chain(d) {
+    return { stage: d.stage === "wrap" ? "wrap" : null, speed: num(d.speed) ?? 3, weight: num(d.weight), material: mat(d.material), shield: !!d.shield };
+  }
+  // A weapon damaged: `stage` snap (a piece broke off) | chip (a bite out
+  // of its edge) | bone (bone marked its edge) | stone (the place scuffed
+  // it); its `material`, `lost` voxels, `marked` voxels newly marked, its
+  // `weight` (g).
+  const DAMAGES = ["snap", "chip", "bone", "stone"];
+  function damage(d) {
+    return { stage: DAMAGES.includes(d.stage) ? d.stage : null, weapon: str(d.weapon), material: mat(d.material), lost: num(d.lost) ?? 0, marked: num(d.marked) ?? 0, weight: num(d.weight) };
+  }
+  // A hammer blow on the anvil beating a weapon's dents out: the weapon's
+  // `material` and `weight` (g), `last` (the last blow: it is done).
+  function anvil(d) {
+    return { weapon: str(d.weapon), material: mat(d.material), weight: num(d.weight), last: !!d.last };
+  }
+  // (held) A flail carried or spun: its head's `speed` (m/s), its chain's
+  // own `links` motion (m/s: how fast the links move about the hand), `spin`
+  // (spun round: its whirr), the spin's `share` of the fastest the arm can
+  // whirl it, its head's `weight` (g).
+  function flail(d) {
+    return { speed: num(d.speed) ?? 0, links: num(d.links) ?? 0, spin: !!d.spin, share: unit(d.share) ?? 0, weight: num(d.weight) };
+  }
+  // (held) An edge drawn along the whetstone: its `material`, its `length`
+  // (mm), how far it is honed (`share`).
+  function hone(d) {
+    return { weapon: str(d.weapon), material: mat(d.material), length: num(d.length), share: unit(d.share) ?? 0 };
+  }
+
   const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot,
-    bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling };
+    bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling,
+    impact, shed, shove, chain, damage, anvil, flail, hone };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,
@@ -957,6 +1053,7 @@ window.SoundEvents = (() => {
     KINDS, HELD_KINDS, bowKindOf, feedOf, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
     stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
+    lengthOf, // (the sound pass, slice 3: a row's reach, mm, for a swing's whoosh)
     // (extra layers)
     due, bleedDepth, bleed, bleedOpen, bleedTick, lodgedDepth, turnRate, scrapeOf, strainOf, ease, muffleOf, heart, heartDue,
     plead, pleadDue, breathing, breathingDue, shapeOf, SHAPES,

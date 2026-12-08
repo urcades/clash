@@ -16,7 +16,8 @@ test("every kind noiseAt raises has a description with the common fields", () =>
     assert.equal(d.t, 500);
   }
   // (extra layers: sound-only kinds, never raised through noiseAt)
-  assert.deepEqual(SoundEvents.KINDS, ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot", "bow", "throw", "whiz", "missile", "reload", "pull"]);
+  assert.deepEqual(SoundEvents.KINDS, ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot", "bow", "throw", "whiz", "missile", "reload", "pull",
+    "impact", "shed", "shove", "chain", "damage", "anvil"]);
 });
 
 test("no position, no description; the position is copied", () => {

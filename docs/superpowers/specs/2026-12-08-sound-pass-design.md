@@ -277,6 +277,73 @@ What the audit found the voice cannot do today, and what it gains:
   own handling (its rack takes, stows, draws and pulls: today only the
   player's make a sound).
 
+### As built (slice 3)
+
+- **New noise kinds** (`Noise.KINDS`, reach in m): `impact` 6 (a weapon
+  meeting a wall or the floor), `shed` 5 (an armour piece knocked loose),
+  `shove` 4, `chain` 3 (a flail's chain wrapping; carried or spun, raised as
+  its rattle starts and every 0.5 s while it spins, out to 9 m at the
+  spin's fastest), `damage` 4 (a snap raised at 8), `hone` 3, `anvil` 12.
+  Held kinds: `flail` (its rattle and whirr) and `hone`.
+- **The whoosh** reads the swing's row (`swingFacts`: length, weight,
+  style, `thrust` from `Attack.drivesIn`, a tip speed from the arc over the
+  active stage): a fist's whiff, a thrust's short push, a dagger's or short
+  blade's flick, a sword's narrow hiss (a faint edge whistle), a great
+  weapon's broad rush with a low roar under it, a flail's head a lower
+  whirr. The wind-up stir is a touch heavier for a heavier weapon.
+- **Armour in melee.** A swing's blow reads the armour where it struck
+  (`blowArmour`: the struck part's armour cells, or the part whose joint is
+  nearest; heavy and works plate thick) and what the armour's own voxels did
+  with the blow (`itemChanged`: cells cut, cells pushed in). Plate cut a
+  clang with a tearing edge, dented a dull thunk with a choked ring, nothing
+  changed a bright glancing ring; thick plate lower and longer. Mail a
+  jingling crunch fuller with what was cut; cloth muffled, a soft tear when
+  cut. An automaton's shell (armour tissue) is plate. A piece knocked loose
+  (worn, then in the `shed` list): the strap tearing, the buckle, then the
+  piece clattering down by what it is.
+- **A finishing blow** on a body lying down adds a floor thud by the blow's
+  momentum and the weapon's weight; **the stomp** a heavy heel stamp; **a
+  shove** (a blow pushing a guard back, a parry's throw) the feet skidding
+  by the distance, a stamp after a parry.
+- **A weapon meeting the place** is an impact (`wallHeard`, now a noise):
+  the block's matter struck (stone, timber, earth...) by the weapon's weight
+  and speed, the weapon's own ring or knock under it, a quiver when it
+  stuck, a scrape after only when it slid along (a live weapon whose speed
+  along the surface beat its speed into it).
+- **The flail.** Held `flail` on its head while its chain moves or it
+  spins: link clicks by the head's speed; spun, a swell of air each turn at
+  its turning rate, rising with speed and share; let go when it hangs still.
+  The chain newly bent over a blade or a rim (`Chain.step`'s pivots) is a
+  wrap: links rattling, slapping steel or wood, a clank as it draws tight.
+- **Weapon damage** from the item's voxels (`itemChanged`): a big loss a
+  snap, a small one a chip; new marks the stone's when its holder's weapon
+  just met the place, else bone's (a clash's nicks stay the clash's sound).
+  U is a held whetstone stroke (rasps along the edge's length, keener as it
+  hones); E at the anvil a hammer blow every 450 ms and a last one.
+- **Handling by place, both bodies.** `handlingHeard` compares each `holds`
+  frame with the last: a thing between a hand and the hip, the back, a
+  pouch or a pack is a stow or draw there (the back a longer slide with a
+  strap's creak; a pouch a flap and a knock or clink; the pack its buckle
+  and a rummage). The clone's takes and puts are heard here too; the
+  player's are still heard as asked (rack or floor). Q's stow and draw now
+  sound with the server's answer, not the key. TAB moves between those
+  places sound the same way. More than three moves at once (a body made
+  anew) are not heard. A broken-off end takes its sound from its voxels'
+  material.
+- Two tests' expectations changed: `SoundEvents.KINDS` (six new one-shot
+  kinds) and `Noise.KINDS` (seven new reaches).
+- Left as it was: the torch lit (a take click, for slice 5), the charge's
+  build-up, the guard raised or lowered, pulling a stuck weapon free, a flail
+  head thrown, the debris's own landing (the existing drop).
+- Not checked: how any of it sounds (first guesses for the owner's ear). In
+  the page (8099, the ring): the browser pane was hidden (about 2 frames a
+  second), so a swing's active stage was skipped and no swing, blow or wall
+  hit could be played in the game; every new recipe and both held ones
+  played through the real Web Audio graph without errors, and in the game
+  the whetstone's held sound started and Q's stow and draw were heard at
+  the hip. Not played in the game: armour blows, a shed piece, a shove, the
+  flail, a snap or chip, the anvil, the clone's handling.
+
 ## 6. Bodies and voices (slice 4)
 
 - **(owner) A voice per kind** (answer 3): the man as today; the orc
