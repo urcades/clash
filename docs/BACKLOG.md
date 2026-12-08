@@ -852,6 +852,22 @@ Add to it as work goes; nothing here is scheduled.
   - Pre-existing failures on main since the weapon lab merge: the server's
     `the_arms_frame_names_each_weapons_weight` and the client's
     `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.
+- Weather, added 2026-12-08 (logged, not designed or built). Owner, in
+  their words: "weather effects, fog that meaningfully obscures vision, rain
+  that accumulates water over time, obscures vision with droplets,
+  especially when looking up, snow that accumulates into thick drifts that
+  slow movement, obscure vision if standing still, all weather effects
+  being subject to various weather strength parameters, I.e gentle snow vs
+  blizzard. I'm inspired by ps2 era games like msg2 that had beautiful
+  weather effects that actually affected gameplay". In short:
+  - Fog that really hides what is far off.
+  - Rain that builds up water over time, with droplets on the view (more
+    when looking up).
+  - Snow that piles into drifts that slow you, and settles on the view when
+    standing still.
+  - Each with a strength setting (gentle snow to a blizzard).
+  Likely seams: the place's water (hazards) for standing rain, the movement
+  model's ground for drifts, the senses for what the clone can see.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
