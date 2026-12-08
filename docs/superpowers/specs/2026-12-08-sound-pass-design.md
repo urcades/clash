@@ -1,6 +1,6 @@
 # The sound pass: everything heard
 
-**Status:** awaiting the owner's approval (2026-12-08).
+**Status:** approved by the owner 2026-12-08 ("I approve").
 
 Backlog project 1 (Sound), the pass the owner asked for on 2026-12-07 ("a
 lot of the new weapons/systems we've implemented don't have an associated
