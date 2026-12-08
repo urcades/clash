@@ -337,6 +337,20 @@ window.Weapons = (() => {
       d.run(7, 16, () => [-15, 15], WOOD);
       d.span(d.n - 1, 5, 50, IRON);
     },
+    // (ranged part 3, slice 5b) a crossbow: a wooden butt and tiller along
+    // the look, a steel prod across its front (the model's z, level when
+    // shouldered), the string back from the prod's tips to the nut, a
+    // stirrup ahead
+    crossbow: (d) => {
+      const butt = Math.round(260 / d.v), prodY = Math.round(450 / d.v), half = Math.round(300 / d.v), nut = Math.round(150 / d.v);
+      d.run(-butt, -1, (t) => [-60 + 20 * t, 25], WOOD);
+      d.run(0, prodY, () => [-20, 25], WOOD);
+      d.run(2, 4, () => [-60, -20], IRON); // (the trigger)
+      for (let z = -half; z <= half; z++) { d.put(1, prodY, z, STEEL); if (Math.abs(z) < half * 0.6) d.put(1, prodY + 1, z, STEEL); }
+      for (let z = 1; z <= half; z++) { const y = Math.round(prodY - ((prodY - nut) * z) / half); d.put(2, y, z, WRAP_PALE); d.put(2, y, -z, WRAP_PALE); }
+      for (let y = prodY + 1; y <= d.n - 1; y++) { d.put(1, y, -3, IRON); d.put(1, y, 3, IRON); }
+      d.span(d.n - 1, -10, 40, IRON);
+    },
     // (the bow) an arrow: a wooden shaft, the steel point its last two
     // rows, the fletching (drawn only) three vanes near its tail
     arrow: (d) => {

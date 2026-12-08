@@ -80,6 +80,12 @@ window.Bow = (() => {
     return musclePm >= need ? 1000 : Math.min(1000, (Math.max(0, musclePm) * 1000) / need);
   }
   const sharePm = (k, drawPm, musclePm, heldMs) => Math.min((Math.max(0, heldMs) * 1000) / fullMs(k, drawPm, musclePm), capPm(k, drawPm, musclePm));
+  // (ranged part 3, slice 5b) A crossbow is spanned, not drawn: its row's
+  // span_ms (the server's shot::SPAN_MS; 0 for a bow) × its draw weight ÷
+  // the muscle; all or nothing, and spanned it holds forever at its full speed.
+  const spans = (row) => Number(row && row.span_ms) > 0;
+  const spanMs = (row, musclePm) => Math.max(1, (Number(row.span_ms) * Math.max(0, Number(row.draw_pm) || 0)) / Math.max(1, musclePm));
+  const spanSharePm = (row, musclePm, heldMs) => (heldMs >= spanMs(row, musclePm) ? 1000 : 0);
   // The wind a frame of `dt` s of holding a draw at `sharePm` costs.
   const holdCost = (k, drawPm, musclePm, share, dt) => k.holdWind * (share / 1000) * (Math.max(0, drawPm) / Math.max(1, musclePm)) * Math.max(0, dt);
 
@@ -722,7 +728,7 @@ window.Bow = (() => {
 
   return {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
-    knobs, fullMs, capPm, sharePm, holdCost, held, carried, changeOver, quiver, carriedBy, massKg,
+    knobs, fullMs, capPm, sharePm, spans, spanMs, spanSharePm, holdCost, held, carried, changeOver, quiver, carriedBy, massKg,
     dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
     matrix, matrixAt, inShield, drawId, nearest, markAt,
     showNew, showStep, loosed, meter, phases, line, nockAt, kick, hands, armsOf, armOnto, quiverAt, pose, palmAt, toWorld, toBody,

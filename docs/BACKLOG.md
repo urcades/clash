@@ -283,8 +283,20 @@ should definitely be a real physical property" (owner, 3D session).
 
 Built: the bow (`specs/2026-12-03-ranged-bow-design.md`, merged 2026-12-05)
 and throwing (`specs/2026-12-05-throwing-design.md`, merged 2026-12-06).
-The rest above (throwing knives, the crossbow, the longbow, firearms) is not
-designed; leftovers of both parts are in the side list.
+Part 3 (`specs/2026-12-07-ranged-part-3-design.md`, firearms first by the
+owner's call) is being built slice by slice and merged as each is playable:
+
+- Merged 2026-12-07: the pistol and the round in a body (PR 1, 4); realistic
+  penetration and hollow-point wounds, copious blood (PR 5); rounds meet the
+  place: holes, chips, splinters, ricochets, rounds through planks, bone
+  fragments (PR 6).
+- Merged 2026-12-08: the revolver (a round at a time) and the automatic
+  rifle (PR 7); the clone takes up guns and fires them in bursts, reloading
+  out of reach (PR 9); the longbow (PR 10).
+- In progress: the crossbow (spanned, then held forever).
+- Next: throwing knives on a chest strap, javelins.
+
+Leftovers of all three parts are in the side list.
 
 Absorbs: `specs/2026-11-15-projectile-weapons-design.md`.
 
@@ -709,6 +721,18 @@ Add to it as work goes; nothing here is scheduled.
   creature kinds already are. The creatures design's section 13 lists the
   seams (every kind lookup takes a body id). Needs a real level first, and
   its own design conversation.
+- Ranged part 3 leftovers (2026-12-08):
+  - Bullet holes are this page's only: lost on a reload (the block's chip is
+    kept); a round meets a block at its muzzle speed, not the speed it
+    arrived at.
+  - The duel simulator has no guns, longbow or crossbow on its rack.
+  - The clone with a gun often idles in the arena's stream at spawn until it
+    sees you; it fires from up to 35 m.
+  - The crossbow looses ordinary arrows: the design's heavier square-pointed
+    bolts are not built.
+  - Pre-existing failures on main since the weapon lab merge: the server's
+    `the_arms_frame_names_each_weapons_weight` and the client's
+    `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases

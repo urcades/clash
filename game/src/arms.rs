@@ -155,7 +155,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 74] = [
+const ATTACKS: [(&str, &str, Attack); 76] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -246,6 +246,9 @@ const ATTACKS: [(&str, &str, Attack); 74] = [
     // (ranged part 3, slice 5) the longbow swung: a longer, heavier stave
     (crate::shot::LONGBOW, "light", attack(60, 240, 170, 320)),
     (crate::shot::LONGBOW, "heavy", attack(140, 440, 200, 520)),
+    // (slice 5b) the crossbow swung: a heavy wooden club
+    (crate::shot::CROSSBOW, "light", attack(160, 300, 190, 520)),
+    (crate::shot::CROSSBOW, "heavy", attack(420, 560, 230, 900)),
     // (firearms, slice 1) the pistol swung: a small steel club
     (crate::gun::PISTOL, "light", attack(70, 160, 140, 240)),
     (crate::gun::PISTOL, "heavy", attack(200, 360, 170, 400)),
@@ -265,7 +268,7 @@ const ATTACKS: [(&str, &str, Attack); 74] = [
 
 /// The bow (ranged, slice 1): each bow row's draw weight and speed
 /// ([`crate::schema::BowRow`]). A longbow later is another row.
-pub const BOWS: [(&str, crate::schema::BowRow); 2] = [
+pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
     (
         crate::shot::BOW,
         crate::schema::BowRow {
@@ -282,6 +285,16 @@ pub const BOWS: [(&str, crate::schema::BowRow); 2] = [
             speed_mm_s: 60_000,
         },
     ),
+    // (slice 5b) the crossbow: spanned with a lever, over
+    // `shot::SPAN_MS` × its draw weight ÷ the body's muscle, all or
+    // nothing; every bolt leaves at its full speed, whoever spans it
+    (
+        crate::shot::CROSSBOW,
+        crate::schema::BowRow {
+            draw_pm: 1000,
+            speed_mm_s: 65_000,
+        },
+    ),
 ];
 
 /// Throwing (ranged, part 2, slice 1): how each thrown weapon leaves the
@@ -290,7 +303,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 2] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 30] = {
+pub const THROWS: [(&str, u8); 31] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -313,6 +326,7 @@ pub const THROWS: [(&str, u8); 30] = {
         ("buckler", FLAT),
         (crate::shot::BOW, TUMBLE),
         (crate::shot::LONGBOW, TUMBLE),
+        (crate::shot::CROSSBOW, TUMBLE),
         // (weapons, batch 2) the ice pick point first, as the dagger; the
         // rest end over end
         ("epee", TUMBLE),
@@ -453,7 +467,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 37] {
+fn weapons() -> [(&'static str, Weapon); 38] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -776,6 +790,22 @@ fn weapons() -> [(&'static str, Weapon); 37] {
                     part("lower limb", -810, -60, 30, 18, "wood"),
                     part("handle", -60, 0, 32, 24, "wood"),
                     part("upper limb", 0, 750, 30, 18, "wood"),
+                ],
+            ),
+        ),
+        (
+            // (ranged part 3, slice 5b) the crossbow: a wooden stock 0.8 m
+            // with a steel prod across its front and a stirrup; held in
+            // both hands at the stock's grip, the tiller ahead. Its draw
+            // weight and speed are its `bows` row. About 3.5 kg
+            crate::shot::CROSSBOW,
+            parts(
+                weapon(260, 540, 2, 400, vec![zone(0, 540, Blunt, 16, 3500)]),
+                vec![
+                    part("butt", -260, 0, 50, 60, "wood"),
+                    part("tiller", 0, 440, 44, 50, "wood"),
+                    part("prod", 440, 500, 640, 24, "steel"),
+                    part("stirrup", 500, 540, 120, 16, "steel"),
                 ],
             ),
         ),
@@ -1272,11 +1302,15 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
     let mut bows = Vec::new();
     for row in r.bows.iter() {
         let (id, b) = row?;
+        let span = if crate::shot::spans(&id) { crate::shot::SPAN_MS as i32 } else { 0 };
         bows.push((
             id,
             obj(vec![
                 ("draw_pm", Json::Int(b.draw_pm.into())),
                 ("speed_mm_s", Json::Int(b.speed_mm_s.into())),
+                // (slice 5b) a crossbow's spanning time at a draw weight
+                // of the body's muscle, ms; 0 for a bow
+                ("span_ms", Json::Int(span.into())),
             ]),
         ));
     }
@@ -1434,6 +1468,7 @@ mod tests {
                     "broadsword",
                     "buckler",
                     "colossal-sword",
+                    "crossbow",
                     "dagger",
                     "epee",
                     "executioners-sword",
@@ -1485,6 +1520,7 @@ mod tests {
                         | "sledgehammer"
                         | "bow"
                         | "longbow"
+                        | "crossbow"
                         | "pickaxe"
                         | "glaive"
                         | "colossal-sword"
@@ -2122,7 +2158,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 83); // (80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65)
+        assert_eq!(FORMAT_VERSION, 84); // (80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2437,7 +2473,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 74);
+        assert_eq!(a.len(), 76);
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2737,7 +2773,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 37);
+            assert_eq!(rows.len(), 38);
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2840,7 +2876,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 74);
+            assert_eq!(r.attacks.len().unwrap(), 76);
         });
     }
 }

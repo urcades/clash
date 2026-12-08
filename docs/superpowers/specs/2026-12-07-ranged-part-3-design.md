@@ -478,3 +478,25 @@ that and from the materials, not from figures per gun.
 - **The clone** takes its longbow (place 65) as it takes its bow
   (`Gear.bowScore`), and the Archer uses it by the bow's code.
 - **Checked in the browser:** taken from the wall, drawn and loosed.
+
+## 15. What was built: slice 5b (the crossbow)
+
+- **A third `bows` row**, `crossbow`: draw weight 1000, 65 m/s; a 0.8 m
+  wooden stock with a steel prod and stirrup, about 3.5 kg, two-handed;
+  swung, a heavy club; thrown end over end. Places 66 (the player's) and 67
+  (the clone's) past the longbows (`RACK_PLACES` 68; format 84); ids
+  `shot::FIRST` + 44, 45, ten arrows each.
+- **Spanned, not drawn** (`shot::spans`, `shot::SPAN_MS` 2500 × draw ÷
+  muscle, a constant rather than the design's `xbow.span_ms` knob): the
+  server allows a loose only once the span time has passed, and then at the
+  full share, whatever the body's muscle. The `bows` frame names `span_ms`.
+- **The page** (`Bow.spans`, `Bow.spanSharePm`): hold either button to span
+  (walking only); let go early and it slips back (`letdown`). Spanned, it
+  holds with nothing held, costs no wind, and the body moves freely; the next
+  press looses. Shouldered as the rifle (`gunPose`), not drawn as a bow.
+- **The clone** takes its crossbow (place 67) as its bow, and the Archer
+  spans it (no wind cost) and looses once spanned.
+- **Not yet.** It looses ordinary arrows, not the design's heavier bolts;
+  the clone does not walk in on you with it spanned.
+- **Checked in the browser:** a short hold slipped back; a full hold spanned
+  it; it stayed spanned while walking; a press loosed at full speed.
