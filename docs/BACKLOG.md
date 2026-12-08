@@ -77,7 +77,7 @@ whole yet.
 | #37 | Inventory slice 4 (project 6): what you carry off your hands (stowed, back, hips, pouches, the pack and what is in it) slows your walk at `gear.burden_pm` (250, as armour's), and counts in falls and in the water; looting: a weapon lying at your feet shows in TAB and drags into a hand, or through a free hand onto a place or into the pack | generation 32 |
 | #38 | Inventory slice 5 (project 6): the clone uses the gear: a one-handed weapon it would give up for another goes onto its right hip first, and it draws from the hip or back strap when disarmed or after a throw; sinking, it sheds a pack before its plate; its quiver and the rack's loose arrows already work for it by the same rules | generation 32 |
 | (no PR; `claude/flail`, pushed to main) | The flail, slices 2 to 5 (project 2): hold to spin the head up and release to throw it, the thrust jabs the haft; the head strikes by its own mass and speed, held by the server to the fastest the arm can whirl the flail; the chain wraps a blade or a shield's rim and the head lands behind; the `flail` template, the chain drawn and read out and a spun test in the lab | generation 34 |
-| #49 | Fixed the freeze on hitting or killing an opponent: the sound pass gave two functions one name (`breaksHeard`), so a rib or skull break threw inside the game's frame and no frame came after it. The bone cracks are renamed (`bonesHeard`) and guarded, and a throw in a frame now costs that frame only (logged once a second) | not yet |
+| #49 | Fixed the freeze on hitting or killing an opponent: the sound pass gave two functions one name (`breaksHeard`), so a rib or skull break threw inside the game's frame and no frame came after it. The bone cracks are renamed (`bonesHeard`) and guarded, and a throw in a frame now costs that frame only (logged once a second) | generation 36 |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -88,7 +88,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass. Generation 35 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix. Generation 36 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
