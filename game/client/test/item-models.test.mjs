@@ -73,6 +73,8 @@ const SECOND = {
   // (firearms, slice 3: the revolver and the rifle; their rounds have none)
   revolver: row(50, 190, 1, 300, [zone(0, 190, "blunt", 10, 700)]),
   rifle: row(200, 600, 2, 300, [zone(0, 600, "blunt", 12, 900)]),
+  // (ranged part 3, slice 5: the longbow)
+  longbow: row(60, 950, 2, 230, [zone(0, 950, "blunt", 14, 2400)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 

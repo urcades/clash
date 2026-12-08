@@ -60,7 +60,7 @@ on the ground (project 11), creatures (project 8), fix-ups (project 12; see the 
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
 | 12 | Fix-ups | nothing | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-fixups-design.md`): every recorded fix-up checked and settled; five slices (small fixes: the charge held over a spawn, the camera's sink, the clone's varied pick, its 2.8 m/s walk; blows: the stomp as the foot's own, armoured like a charged morning star, the spear driving down, a blow after a shove, mace heads drawn smaller; guards read by what they turn; ribs and the skull break; steps back and across), merged and deployed 2026-12-07, not yet played; the dagger and gloves against a mover left as they are (owner) |
-| 13 | The weapon lab | items as matter (6a) | designed and approved 2026-12-07, five slices: `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; slices 1 (voxel matter), 2 (the `/lab` page), 3 (templates in full) and 4 (the test bench) built 2026-12-07 on `claude/project-thread-j0njwo`, not merged; the format: `docs/weapon-format.md` |
+| 13 | The weapon lab | items as matter (6a) | **done**: built, merged and deployed 2026-12-07 (PR #2, save format 82, generation 27), five slices: voxel matter, the `/lab` page, templates, the test bench, and the port (the 20 melee weapons are now weapon files in `game/models/weapons/`): `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`; the format: `docs/weapon-format.md`; not yet played; leftovers below |
 
 The order of the table is a suggestion, not a decision.
 
@@ -104,8 +104,8 @@ Left for later, by the owner's agreement:
   pick head drives its point on the swing. Merged 2026-12-07; the owner
   judged the looks good, not yet played. Left: the flail, its own project
   (owner, 2026-12-07); the clone choosing the new weapons; the duel
-  simulator's rows for them; porting them into the weapon lab's format
-  when that exists (project 13).
+  simulator's rows for them. (Ported into the weapon lab's format
+  2026-12-08, project 13.)
 
 | Group | Weapons | Needs |
 |---|---|---|
@@ -404,6 +404,20 @@ about gameplay, which is what I'm focused on honing at the moment."
 - Needs 6a (items as voxel objects with a material per voxel): built.
 - Designed and approved 2026-12-07:
   `docs/superpowers/specs/2026-12-07-weapon-lab-design.md`.
+- **Built and merged 2026-12-08** (PR #2, save format 82): slices 1 to 4
+  (voxel matter, the `/lab` page, templates, the test bench), then slice 5,
+  the port: all 20 melee weapons are weapon files in
+  `game/models/weapons/`; the owner said to re-record the moved test pins
+  and put them in the game. Deployed 2026-12-07 (generation 27); the
+  owner called the line of work done the same day. Not yet played.
+- Port side effects to watch in play: the thick-gripped two-handers came
+  out lighter (zweihander 2328 g, was 2864; executioner's sword 1813 g,
+  was 2061), and figures built on weight and balance moved about 1% (the
+  calibration is now 37.922 units per kN·s, a thrust share of 146 g).
+- Left, outside this project: bow, arrows, guns, shields, gloves, fist and
+  torch keep their old rows (not melee); a design saved in the lab is not
+  put on a rack by itself (adding one is a small code change); the flail
+  (its own project) builds on the lab.
 
 ---
 
@@ -699,6 +713,26 @@ Add to it as work goes; nothing here is scheduled.
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
   actually change your body". Builds on growth through use (stats).
+- Hands, arms and weapons in first person (owner, 2026-12-08): "I want to
+  re-evaluate how hands/arms interact with weapons, and how arms and hands
+  and weapons show up in the first person view viewing mode. Right now most
+  weapons work fine, but larger weapons or two handed weapons take up a lot
+  of the view, especially during above head power strikes. This issue is
+  exacerbated when the player body is physically larger, it's sometimes
+  very hard to see what's happening in the game."
+  First pass built 2026-12-08 (docs/superpowers/specs/2026-12-08-first-person-view-design.md):
+  the clear centre. In first person the upper arms are hidden, and the
+  player's own arms and melee items dither see-through over the middle of
+  the screen near the eye (items half as much; a bow or gun stays solid).
+  Drawing only. Tune by playtest: Camera.CLEAR (clear_in 0.18, clear_out
+  0.45, clear_near 0.55 m, clear_strength 0.75). Still open: the hands and
+  holds themselves (the item below), and whether a wider clear area or a
+  scale for body size is wanted.
+- Hands on ranged weapons (owner, 2026-12-08): "it's clear our model's
+  hands weren't well-designed for grasping ranged weapons, so I'd want to
+  do a focused visual iteration pass on how hands interact with ranged
+  weapons, how they're positioned in two handed holds, etc". Goes with the
+  item above.
 
 ---
 

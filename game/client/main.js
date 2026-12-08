@@ -369,7 +369,7 @@
   // leans forward and down looking down (Camera; the server may not send
   // them yet, and these defaults stand until it does). The `over_*` values
   // are the overhead view's (Overhead).
-  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Overhead.DEFAULTS };
+  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity);
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
@@ -4649,10 +4649,10 @@
       const ids = CHAIN_ID + 32 * b.id;
       for (let i = 0; i <= chain.links; i++) if (!s.bones[i]) s.bones[i] = new Float32Array(16);
       const head = chainModel(`head:${weapon}`, Chain.headCells(chain));
-      if (showRackModel(ids, `chain:head:${weapon}`, head.set)) bodies.push({ id: ids, bones: Chain.headMatrix(s, chain, metres, s.bones[0]), rest: swordRest, hide: NO_HIDE });
+      if (showRackModel(ids, `chain:head:${weapon}`, head.set)) bodies.push({ id: ids, bones: Chain.headMatrix(s, chain, metres, s.bones[0]), rest: swordRest, hide: NO_HIDE, clear: b.clear });
       const cells = Chain.linkLength(chain, metres), link = chainModel(`link:${cells}`, Chain.linkCells(cells));
       for (let i = 0; i < chain.links; i++) {
-        if (showRackModel(ids + 1 + i, `chain:link:${cells}`, link.set)) bodies.push({ id: ids + 1 + i, bones: Chain.linkMatrix(s, chain, metres, i, s.bones[i + 1]), rest: swordRest, hide: NO_HIDE });
+        if (showRackModel(ids + 1 + i, `chain:link:${cells}`, link.set)) bodies.push({ id: ids + 1 + i, bones: Chain.linkMatrix(s, chain, metres, i, s.bones[i + 1]), rest: swordRest, hide: NO_HIDE, clear: b.clear });
       }
     }
     for (const id of Array.from(chains.keys())) if (!seen.has(id)) chains.delete(id);
@@ -4884,8 +4884,8 @@
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
     // (the first row only: the second row is not the clone's to choose from)
     // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
-    const CLONE_BOW = 2 * Rack.ROW + 1;
-    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
+    const CLONE_BOW = 2 * Rack.ROW + 1; // (ranged part 3, slice 5: and its longbow, Rack.LONG_FIRST + 1)
+    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW || s.place === Rack.LONG_FIRST + 1).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...((s.place === CLONE_BOW || s.place === Rack.LONG_FIRST + 1) && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
     // (firearms, slice 4: and its own guns, the second of each pair on the rack wall, marked `gun`)
     if (arms && arms.guns) for (const s of Rack.shown(rack, holds)) if (Rack.isGun(s.place) && (s.place - Rack.GUN_FIRST) % 2 === 1 && arms.guns[s.weapon]) list.push({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), gun: true });
     // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)
@@ -8045,11 +8045,22 @@
       if (tinted) tinted.tint = blind ? { ...tint, amount: tint.amount * (1 - Sight.murkAt(blind, hover.centre)) } : tint;
     }
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
-    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
-    chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain)
+    // (the clear centre: in first person the player's own arms and the
+    // items in its hands see-through over the middle of the screen near the
+    // eye, Camera.CLEAR; a bow or a gun, aimed over, stays solid)
+    if (firstPerson) {
+      const aimed = bowShown(PLAYER) || !!Gun.held(holds, arms, PLAYER);
+      for (const b of bodies) {
+        if (b.id === PLAYER || b.id === PLAYER_GLOVES) b.clear = 1;
+        else if (!aimed && (b.id === SWORD || b.id === PLAYER_OFF)) b.clear = Camera.CLEAR_ITEM;
+      }
+    }
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, clear: b.clear });
+    chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
+      clear: firstPerson ? Camera.clear(cam) : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
     });
     ribbons.count = 0; // (the next frame's, from nothing)

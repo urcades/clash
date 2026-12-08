@@ -147,8 +147,10 @@ out float vAo;
 out vec3 vWorld;
 out vec3 vCorner;
 flat out float vTint;
+out float vDepth;
 void main() {
   uint part = min(aPart, 15u);
+  vDepth = 0.0;
   vColor = aColor;
   vCorner = aCorner;
   vAo = aAo;
@@ -175,6 +177,7 @@ void main() {
   vSmooth = turn * aSmooth;
   vWorld = p.xyz;
   gl_Position = uViewProj * p;
+  vDepth = gl_Position.w;
 }`;
 
   // Light follows the sculpted surface: the smooth normal (from occupancy)
@@ -192,9 +195,26 @@ in float vAo;
 in highp vec3 vWorld;
 in vec3 vCorner;
 flat in float vTint;
+in float vDepth;
 uniform vec4 uTint; // the tint's colour and amount
+uniform vec4 uClear; // the clear centre: in, out (half-heights), near (m), strength (0: off)
+uniform vec2 uViewport;
 out vec4 outColor;
+// a 4×4 ordered-dither threshold at pixel p, in (0, 1)
+float bayer4(vec2 p) {
+  const float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  ivec2 i = ivec2(mod(p, 4.0));
+  return (m[i.x + 4 * i.y] + 0.5) / 16.0;
+}
 ${CUBE_EDGE}void main() {
+  if (uClear.w > 0.0) {
+    // (first person: the viewer's own arms and items see-through over the
+    // middle of the screen near the eye, Camera.CLEAR)
+    vec2 ndc = gl_FragCoord.xy / uViewport * 2.0 - 1.0;
+    ndc.x *= uViewport.x / uViewport.y;
+    float fade = uClear.w * (1.0 - smoothstep(uClear.x, uClear.y, length(ndc))) * (1.0 - smoothstep(uClear.z, uClear.z + 0.35, vDepth));
+    if (fade > bayer4(gl_FragCoord.xy)) discard;
+  }
   vec3 light = normalize(vec3(0.35, 0.8, 0.5));
   vec3 face = normalize(vNormal);
   vec3 m = mix(face, vSmooth, 0.75);
@@ -790,7 +810,7 @@ void main() {
     });
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
-      voxel: { ...skinned(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint") },
+      voxel: { ...skinned(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
@@ -1214,6 +1234,10 @@ void main() {
         gl.uniform1i(r.voxel.tintPart, t.part >= 0 && t.part < 16 ? t.part : -1);
         gl.uniform4f(r.voxel.tint, t.color[0], t.color[1], t.color[2], Math.min(1, t.amount));
       } else gl.uniform1i(r.voxel.tintPart, NO_TINT);
+      // (the clear centre: the frame's, times this body's share, b.clear)
+      const cl = frame.clear && b.clear > 0 ? frame.clear : null;
+      gl.uniform4f(r.voxel.clear, cl ? cl[0] : 0, cl ? cl[1] : 0, cl ? cl[2] : 0, cl ? cl[3] * Math.min(1, b.clear) : 0);
+      gl.uniform2f(r.voxel.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
       drawWith(r.voxel, b, body, 1);
       const lit = hl && r.highlights.get(b.id);
       if (lit && lit.count > 0) {
