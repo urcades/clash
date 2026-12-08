@@ -233,6 +233,19 @@ Anti-goals
 1. **The chain, seen.** The chain module (`game/client/chain.js`): the
    flail in the hand, hanging and swinging as the body walks, dashes and
    turns; the lab file and its reader (version 2). No blows yet.
+   (As built, 2026-12-08: `game/client/chain.js` steps a Verlet chain,
+   six substeps a frame, gravity, air drag and the floor, the pinned end
+   moved through the substeps so a swung haft whips it; every drawn body
+   showing a weapon whose row has a `chain` hangs it, so the hand, the
+   clone, the rack, the back and the floor all do (`chainFrame` in
+   `main.js`). The weapon file's version 2 (`part`, `chain`) is read by
+   `lab::parse`; the held part is the weapon row and the item model, the
+   head and chain are sent in the `arms` frame's row as `chain` for the
+   browser alone. Both flails are shipped lab weapons on the `hafted`
+   template (an iron cap at the haft's tip is its "head" zone), so the
+   haft swings as a light mace and the head does not strike yet. Taken
+   from the backtick menu; not on the racks, so no save-format bump. The
+   lab page refuses a version 2 file until slice 5.)
 2. **Swinging and spinning.** Click swings with the lagging head; hold to
    spin, release to throw it; the jab.
 3. **Blows.** The new strike lines, the server's rebuild and check, the

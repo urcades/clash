@@ -43,11 +43,11 @@ test("the_eye_never_leans_through_a_wall", () => {
   assert.ok(Math.abs(eye[1] - 1.57) < 1e-9);
 });
 
-test("first_person_hides_exactly_the_head_neck_torso_and_hips", () => {
+test("first_person_hides_exactly_the_head_neck_torso_hips_and_upper_arms", () => {
   const fp = Camera.hidden(ids, { firstPerson: true });
-  assert.deepEqual([...fp].map((i) => ids[i]).sort(), ["head", "hips", "neck", "torso"]);
-  // the arms, hands, fingers, legs and feet are drawn
-  for (const id of ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers", "left-hand", "left-leg", "right-foot"]) assert.ok(!fp.has(ids.indexOf(id)), id);
+  assert.deepEqual([...fp].map((i) => ids[i]).sort(), ["head", "hips", "neck", "torso", "upper-left-arm", "upper-right-arm"]);
+  // the forearms, hands, fingers, legs and feet are drawn
+  for (const id of ["lower-right-arm", "right-hand", "right-fingers", "left-hand", "left-leg", "right-foot"]) assert.ok(!fp.has(ids.indexOf(id)), id);
   assert.equal(Camera.hidden(ids, { firstPerson: false }).size, 0, "third person hides nothing");
   assert.equal(Camera.hidden(ids).size, 0);
 });

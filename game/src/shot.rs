@@ -45,6 +45,19 @@ use crate::schema::{
 pub const BOW: &str = "bow";
 /// (Ranged part 3, slice 5) The longbow's weapon row.
 pub const LONGBOW: &str = "longbow";
+/// (Ranged part 3, slice 5b) The crossbow's weapon row: spanned, not drawn.
+pub const CROSSBOW: &str = "crossbow";
+/// ms to span a crossbow whose draw weight is the body's muscle (× its
+/// draw weight ÷ the muscle).
+pub const SPAN_MS: i64 = 2500;
+/// Whether a `bows` row is spanned (a crossbow), not drawn.
+pub fn spans(weapon: &str) -> bool {
+    weapon == CROSSBOW
+}
+/// How long spanning takes, ms ([`SPAN_MS`] × draw ÷ muscle).
+pub fn span_ms(draw_pm: i64, muscle_pm: i64) -> i64 {
+    (SPAN_MS * draw_pm.max(0) / muscle_pm.max(1)).max(1)
+}
 /// The arrow's weapon row.
 pub const ARROW: &str = "arrow";
 /// The arrow's point: what of the piercing cost it pays, per mille (a keen
@@ -63,7 +76,8 @@ pub const FIRST: ItemId = 1 << 21;
 /// (Ranged part 3, slice 5) Then the longbows', on the guns' wall: the
 /// player's and the clone's, each `bows` row in [`crate::arms::BOWS`]'s
 /// order holding its own two places.
-pub const PLACES: [u8; 4] = [36, 37, 64, 65];
+/// (Slice 5b) And the crossbows' after them, 66 and 67.
+pub const PLACES: [u8; 6] = [36, 37, 64, 65, 66, 67];
 /// The most the archer's own motion may add to an arrow, mm/s: a walk (a
 /// body drawing a bow walks), with room.
 pub const WALK_MOST_MM_S: i64 = 4000;
@@ -561,7 +575,13 @@ pub fn loose(db: &Db<Arena>, l: &Loose, now_ms: u64) -> Result<i32, String> {
         let k = Knobs::read(&r)?;
         let muscle = crate::build::of(&r, l.body)?.push_pm();
         let held = i64::try_from(now_ms.saturating_sub(d.since_ms)).unwrap_or(i64::MAX);
-        let allowed = share_pm(&k, i64::from(row.draw_pm), muscle, held);
+        // (slice 5b: a crossbow is spanned or not; spanned, it holds forever)
+        let weapon = tx.items.get(&bow)?.map(|i| i.weapon).unwrap_or_default();
+        let allowed = if spans(&weapon) {
+            if held >= span_ms(i64::from(row.draw_pm), muscle) { 1000 } else { 0 }
+        } else {
+            share_pm(&k, i64::from(row.draw_pm), muscle, held)
+        };
         let share = i64::from(l.share_pm.clamp(0, 1000)).min(allowed);
         if share < k.least_pm {
             return refuse(format!("drawn {share} of 1000, under {}", k.least_pm));
@@ -904,7 +924,7 @@ mod tests {
     fn the_spawn_rows_are_two_bows_and_twenty_arrows() {
         let rows = spawn_rows();
         // (slice 5: then the longbows' block, the same shape)
-        assert_eq!(rows.len(), 44);
+        assert_eq!(rows.len(), 66); // (slice 5b: and the crossbows')
         assert_eq!(rows[22], (FIRST + 22, ItemRow { weapon: LONGBOW.into(), home: 64, at: Place::Rack(64) }));
         assert_eq!(rows[43].1.at, Place::Quiver { bow: FIRST + 23, slot: 9 });
         assert_eq!(rows[0], (FIRST, ItemRow { weapon: BOW.into(), home: 36, at: Place::Rack(36) }));
