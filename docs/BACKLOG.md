@@ -67,7 +67,7 @@ whole yet.
 | #36 | Idea logged: a practice arena with no enemy, for movement, hazards, the first weather tests and maybe NPCs (under arena selection) | n/a |
 | #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | not yet |
 | #37 | Inventory slice 4 (project 6): what you carry off your hands (stowed, back, hips, pouches, the pack and what is in it) slows your walk at `gear.burden_pm` (250, as armour's), and counts in falls and in the water; looting: a weapon lying at your feet shows in TAB and drags into a hand, or through a free hand onto a place or into the pack | not yet |
-| #PRNUM | Inventory slice 5 (project 6): the clone uses the gear: a one-handed weapon it would give up for another goes onto its right hip first, and it draws from the hip or back strap when disarmed or after a throw; sinking, it sheds a pack before its plate; its quiver and the rack's loose arrows already work for it by the same rules | not yet |
+| #38 | Inventory slice 5 (project 6): the clone uses the gear: a one-handed weapon it would give up for another goes onto its right hip first, and it draws from the hip or back strap when disarmed or after a throw; sinking, it sheds a pack before its plate; its quiver and the rack's loose arrows already work for it by the same rules | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -84,7 +84,7 @@ on, goes out with the next deploy.
   (`docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`):
   slices 1 to 3 merged (PRs #27, #29, #34: places, the quiver, the worn
   pack), slice 4 (weight and looting, PR #37) and slice 5 (the clone, PR
-  #PRNUM): built; to be played. Leftovers in the inventory notes below.
+  #38): built; to be played. Leftovers in the inventory notes below.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest),
   planned, not started.
 
@@ -391,7 +391,7 @@ that each stand alone:
   weapons lying within 1.2 m and drags them into a hand, onto a place or
   into the pack. Left: a corpse's own places are not listed (a dead clone
   drops them, so they lie at its feet); no carried-weight line in TAB.
-  Slice 5 (the clone) built (PR #PRNUM): before a rack take that would
+  Slice 5 (the clone) built (PR #38): before a rack take that would
   give up a one-handed weapon, the clone hangs it on its free right hip
   (once an item; the server judges the fit); its draw after a throw or
   disarm sees the hip and the back strap (`cloneDrawable`); sinking, a worn
