@@ -116,6 +116,16 @@ window.Render = (() => {
   const ROOFED = 0.8; // the share of the ambient a roof takes
   const AMBIENT_FLOOR = 0.3; // the ambient's share left where no sky is seen (light come in from round about)
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
+  // (weather and light, slice L2) the flames' light (FireLight's lights)
+  const FLAMES_MAX = 16; // the most flames lighting a frame: the brightest at the eye
+  const FLAME_SHADOWS = 8; // of those, the most casting shadows (the brightest)
+  const CUBE_SIZE = 256; // texels a side of each of a flame's six shadow faces
+  const CUBE_NEAR = 0.05; // m: a flame's shadow's near plane
+  const FLAME_FALL = 0.25; // 1/m²: a flame's light falls off as 1 / (1 + d² × this), to nothing at its reach
+  const FLAME_CAST = 1.5; // m: how far a body reaches round its origin (one further from a flame's face casts nothing in it)
+  const FLAME_CAST_REACH = 6; // m: a body further than this from a flame casts no shadow from it (its light is faint there)
+  const FLAME_KEEP = 1.25; // a flame casting shadows last frame ranks this much brighter (so they do not change hands)
+  const FLAME_LEAST_CAST = 0.5; // a flame dimmer than this (its colour's sum) casts no shadow (hot metal)
   // the light when the frame gives none: a clear day, as before the sky
   const DEFAULT_LIGHT = Object.freeze({
     key: [0.35 / 1.0124, 0.8 / 1.0124, 0.5 / 1.0124], color: [0.64, 0.61, 0.55], sky: [0.46, 0.51, 0.58], ground: [0.30, 0.28, 0.25],
@@ -157,6 +167,12 @@ uniform highp mat4 uShadowVP[2];
 uniform highp vec4 uShadowInfo;
 uniform highp sampler2D uSkyMap;
 uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: none
+// (L2) the flames: where (xyz) and their reach (w, m); their light (rgb ×
+// strength) and shadow slot (w; −1 none); how many
+uniform highp vec4 uFlame[${FLAMES_MAX}];
+uniform vec4 uFlameColor[${FLAMES_MAX}];
+uniform int uFlames;
+uniform highp sampler2DShadow uCube;
 highp float skyTop(highp vec2 xz) { return texture(uSkyMap, (xz - uSkyBox.xy) * uSkyBox.zw).r; }
 // how much of the sky a point sees (0..1), from the tops of the columns round it
 float skySeen(highp vec3 p, vec3 n) {
@@ -192,12 +208,46 @@ float shadowAt(highp vec3 p, vec3 f) {
   }
   return 1.0;
 }
+// (L2) how lit by flame slot "slot" (0 in its shadow .. 1), v the point less
+// the flame (m), far its reach: the cube face v points through (FireLight's
+// faces: +x −x +y −y +z −z, each CUBE_SIZE square, a slot's six in a row)
+float flameShadow(float slot, highp vec3 v, highp float far) {
+  highp vec3 a = abs(v);
+  highp float ma;
+  highp vec2 st;
+  float face;
+  if (a.x >= a.y && a.x >= a.z) { ma = a.x; face = v.x > 0.0 ? 0.0 : 1.0; st = vec2(v.x > 0.0 ? v.z : -v.z, v.y); }
+  else if (a.y >= a.z) { ma = a.y; face = v.y > 0.0 ? 2.0 : 3.0; st = vec2(v.y > 0.0 ? v.x : -v.x, v.z); }
+  else { ma = a.z; face = v.z > 0.0 ? 4.0 : 5.0; st = vec2(v.z > 0.0 ? -v.x : v.x, v.y); }
+  highp vec2 uv = clamp(st / ma * 0.5 + 0.5, vec2(${(1.5 / CUBE_SIZE).toFixed(5)}), vec2(${(1 - 1.5 / CUBE_SIZE).toFixed(5)}));
+  highp float n = ${CUBE_NEAR.toFixed(3)}, m = max(ma * 0.985 - 0.015, n);
+  highp float z = ((far + n) / (far - n) - 2.0 * far * n / ((far - n) * m)) * 0.5 + 0.5;
+  return texture(uCube, vec3((face + uv.x) / 6.0, (slot + uv.y) / ${FLAME_SHADOWS.toFixed(1)}, z));
+}
+// (L2) the flames' light on a surface (as lightAt's, without the sky)
+vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < ${FLAMES_MAX}; i++) {
+    if (i >= uFlames) break;
+    highp vec3 v = p - uFlame[i].xyz;
+    highp float r = uFlame[i].w, d2 = dot(v, v);
+    if (d2 >= r * r) continue;
+    highp float d = sqrt(d2);
+    float lam = max((dot(n, -v / max(d, 1e-3)) + wrap) / (1.0 + wrap), 0.0);
+    if (!(lam > 0.0)) continue;
+    float x = 1.0 - d2 / (r * r);
+    float att = x * x / (1.0 + d2 * ${FLAME_FALL.toFixed(3)});
+    float sh = uFlameColor[i].w >= 0.0 ? flameShadow(uFlameColor[i].w, p + f * (0.02 + 0.01 * d) - uFlame[i].xyz, r) : 1.0;
+    sum += uFlameColor[i].rgb * (lam * att * sh);
+  }
+  return sum;
+}
 vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   float sees = skySeen(p, f);
   vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(${AMBIENT_FLOOR.toFixed(2)}, 1.0, sees);
   float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
   float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
-  return amb + uKeyColor * d * sh;
+  return amb + uKeyColor * d * sh + (uFlames > 0 ? flamesAt(n, f, p, wrap) : vec3(0.0));
 }
 `;
 
@@ -925,10 +975,10 @@ void main() {}`;
     // the place's alone, kept until the light, a cascade's centre or the
     // place changes, copied into the live one each frame before the things
     // that move are drawn into it
-    const depthTex = (compare) => {
+    const depthTex = (compare, w = 2 * SHADOW_SIZE, h = SHADOW_SIZE) => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 2 * SHADOW_SIZE, SHADOW_SIZE);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, w, h);
       const f = compare ? gl.LINEAR : gl.NEAREST;
       for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, f], [gl.TEXTURE_MAG_FILTER, f], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
       if (compare) {
@@ -947,6 +997,12 @@ void main() {}`;
     const live = depthTex(true), still = depthTex(false);
     const shadowOk = !!(shadowVoxel && shadowPlace && live.ok && still.ok);
     if (!shadowOk) warnOptional("The shadow maps could not be made.");
+    // (L2) the flames' shadows: FLAME_SHADOWS slots (rows) of six faces
+    // each, the live atlas and the place's alone (kept per slot, as the
+    // sun's), as above
+    const cubeLive = shadowOk ? depthTex(true, 6 * CUBE_SIZE, FLAME_SHADOWS * CUBE_SIZE) : null;
+    const cubeStill = shadowOk ? depthTex(false, 6 * CUBE_SIZE, FLAME_SHADOWS * CUBE_SIZE) : null;
+    const cubeOk = !!(cubeLive && cubeStill && cubeLive.ok && cubeStill.ok);
     // (L1) the sky map (R32F, one texel per column, read nearest): 1 × 1 until set
     const skyMap = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, skyMap);
@@ -983,6 +1039,7 @@ void main() {}`;
       skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
+      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"),
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
     return {
@@ -994,6 +1051,10 @@ void main() {}`;
         live, still, keys: [null, null], dir: null, vp: new Float32Array(32), info: [0, 0, 0, SHADOW_SIZE],
       } : null,
       sky: { map: skyMap, box: [0, 0, 0, 0] },
+      // (L2) the flames: this frame's (packed for the uniforms), and their
+      // shadows' atlases and slots (what each was drawn for)
+      flames: { pos: new Float32Array(4 * FLAMES_MAX), color: new Float32Array(4 * FLAMES_MAX), count: 0, cast: [] },
+      cube: cubeOk ? { live: cubeLive, still: cubeStill, slots: Array.from({ length: FLAME_SHADOWS }, () => ({ key: null, at: 0 })), frame: 0 } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
       voxel: { ...skinned(voxel), ...lit(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
@@ -1164,7 +1225,10 @@ void main() {}`;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    return { key: m.key, vao, buf, ibuf, count: m.index.length };
+    // (L2) its bounds (m), for the flames' shadows
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const v = m.pos[3 * i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    return { key: m.key, vao, buf, ibuf, count: m.index.length, lo, hi };
   }
   function placeMaterials(a, materials, field) {
     const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS);
@@ -1448,6 +1512,237 @@ void main() {}`;
     gl.enable(gl.CULL_FACE);
     return true;
   }
+  // (weather and light, slice L2) The flames lighting this frame: of
+  // frame.flameLights (FireLight.gather's), the FLAMES_MAX brightest at the
+  // eye, packed for the uniforms; the FLAME_SHADOWS brightest of those (not
+  // hot metal) given a shadow slot, one kept from the last frame when the
+  // same flame stands where it stood (its key) and the place is unchanged.
+  // r.flames.cast: [{ light, slot, redo }].
+  const CUBE_FACES = [
+    // (each face: the way it looks, F; its right, R; its up, U: R × U = −F)
+    { F: [1, 0, 0], R: [0, 0, 1], U: [0, 1, 0] }, { F: [-1, 0, 0], R: [0, 0, -1], U: [0, 1, 0] },
+    { F: [0, 1, 0], R: [1, 0, 0], U: [0, 0, 1] }, { F: [0, -1, 0], R: [-1, 0, 0], U: [0, 0, 1] },
+    { F: [0, 0, 1], R: [-1, 0, 0], U: [0, 1, 0] }, { F: [0, 0, -1], R: [1, 0, 0], U: [0, 1, 0] },
+  ];
+  function chooseFlames(r, list, eye) {
+    const c = r.flames;
+    c.count = 0;
+    c.cast.length = 0;
+    if (!list || !list.length) return c;
+    const scored = [];
+    for (const l of list) {
+      const dx = l.p[0] - eye[0], dy = l.p[1] - eye[1], dz = l.p[2] - eye[2];
+      const lum = l.color[0] + l.color[1] + l.color[2];
+      // (ranked by its strength without its flicker, those that cast last
+      // frame a little ahead: the shadows do not change hands each frame)
+      const kept = r.cube && r.cube.slots.some((sl) => sl.key === `${l.key}|${r.arena.version}`) ? FLAME_KEEP : 1;
+      if (lum > 0) scored.push({ l, lum, s: (kept * (l.power || lum)) / (1 + (dx * dx + dy * dy + dz * dz) * FLAME_FALL) });
+    }
+    scored.sort((a, b) => b.s - a.s);
+    const n = Math.min(FLAMES_MAX, scored.length);
+    const cube = r.cube, version = r.arena.version;
+    const want = [];
+    for (let i = 0; i < n; i++) {
+      const { l, lum } = scored[i];
+      c.pos.set([l.p[0], l.p[1], l.p[2], l.reach], 4 * i);
+      c.color.set([l.color[0], l.color[1], l.color[2], -1], 4 * i);
+      if (cube && want.length < FLAME_SHADOWS && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
+    }
+    c.count = n;
+    if (!want.length) return c;
+    // the slots: the same flame keeps its own; the rest take those free
+    cube.frame++;
+    const taken = new Set();
+    for (const w of want) {
+      const k = cube.slots.findIndex((sl, j) => !taken.has(j) && sl.key === w.key);
+      if (k >= 0) { taken.add(k); w.slot = k; w.redo = false; }
+    }
+    for (const w of want) {
+      if (w.slot !== undefined) continue;
+      let best = -1;
+      for (let j = 0; j < FLAME_SHADOWS; j++) if (!taken.has(j) && (best < 0 || cube.slots[j].at < cube.slots[best].at)) best = j;
+      taken.add(best);
+      w.slot = best;
+      w.redo = true;
+      cube.slots[best].key = w.key;
+    }
+    for (const w of want) {
+      cube.slots[w.slot].at = cube.frame;
+      c.color[4 * w.i + 3] = w.slot;
+      c.cast.push({ light: w.l, slot: w.slot, redo: w.redo });
+    }
+    return c;
+  }
+  // a flame's face's view-projection (column-major): from p along face f, to `far`
+  function cubeViewProj(p, f, far, out) {
+    const { F, R, U } = CUBE_FACES[f], n = CUBE_NEAR;
+    const dot = (a) => a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
+    const a = -(far + n) / (far - n), b = (-2 * far * n) / (far - n);
+    // P × V: V's rows R, U, −F (and their translations); P's x, y as is,
+    // z = a·z + b·w, w = −z
+    const rows = [[R, -dot(R)], [U, -dot(U)]];
+    for (let k = 0; k < 2; k++) {
+      const [v, t] = rows[k];
+      out[k] = v[0]; out[4 + k] = v[1]; out[8 + k] = v[2]; out[12 + k] = t;
+    }
+    // view z row: −F, F·p
+    const zx = -F[0], zy = -F[1], zz = -F[2], zt = dot(F);
+    out[2] = a * zx; out[6] = a * zy; out[10] = a * zz; out[14] = a * zt + b;
+    out[3] = -zx; out[7] = -zy; out[11] = -zz; out[15] = -zt;
+    return out;
+  }
+  const CUBE_VP = new Float32Array(16);
+  // (L2) A body's pose in one number (its bones' places and its root's
+  // turn, its voxels and hidden parts): the same while it stays put
+  function poseSig(b, body) {
+    const m = b.bones;
+    let h = body.count * 0.37 + m[0] * 3.1 + m[2] * 5.3 + m[8] * 7.7 + m[5] * 2.3;
+    for (let k = 12; k + 2 < m.length; k += 16) h += m[k] * 11.3 + m[k + 1] * 13.7 + m[k + 2] * 17.9 + (k & 63) * (m[k] - m[k + 2]) * 0.01;
+    if (b.shadowHide || b.hide) for (const part of b.shadowHide || b.hide) h += (part + 1) * 101;
+    return Math.round(h * 2000);
+  }
+  // (L2) The flames' shadows: for each slot given out this frame, the place
+  // and the bodies that have stood still a while (FLAME_SETTLE frames: the
+  // racks' weapons, a body lying dead) drawn into the kept atlas when the
+  // slot is new or what stands still near it changed; that slot's row copied
+  // to the live atlas; then the bodies that move (not the one the flame
+  // burns on), the falling pieces and the mechanisms' parts drawn in, each
+  // face only what can be in it.
+  const FLAME_SETTLE = 20; // frames a body keeps its pose before its shadow is kept
+  function flameShadowPass(r, frame) {
+    const s = r.shadow, cube = r.cube, cast = r.flames.cast;
+    if (!s || !cube || !cast.length) return;
+    const gl = r.gl, a = r.arena, place = s.place, v = s.voxel, T = CUBE_SIZE;
+    // each body's pose, and how long it has kept it
+    const poses = cube.poses || (cube.poses = new Map());
+    const frameNo = cube.frame;
+    const seen = new Map();
+    for (const b of frame.bodies) {
+      const body = r.bodies.get(b.id);
+      if (!body || body.count === 0 || b.noShadow) continue;
+      const sig = poseSig(b, body), was = poses.get(b.id);
+      const since = was && was.sig === sig ? was.since : frameNo;
+      poses.set(b.id, { sig, since, at: frameNo });
+      seen.set(b.id, { b, body, sig, settled: frameNo - since >= FLAME_SETTLE });
+    }
+    if (poses.size > 2 * seen.size + 64) for (const [id, p] of poses) if (p.at !== frameNo) poses.delete(id);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 3.0);
+    gl.enable(gl.SCISSOR_TEST);
+    const view = (f, slot) => {
+      gl.viewport(f * T, slot * T, T, T);
+      gl.scissor(f * T, slot * T, T, T);
+    };
+    // what of the place is near a flame (a chunk's bounds within its reach)
+    const nearChunk = (c, p, reach) => {
+      if (!c.lo) return true;
+      let d2 = 0;
+      for (let k = 0; k < 3; k++) { const e = Math.max(c.lo[k] - p[k], 0, p[k] - c.hi[k]); d2 += e * e; }
+      return d2 <= reach * reach;
+    };
+    const dot = (x, o) => x[0] * o[0] + x[1] * o[1] + x[2] * o[2];
+    const inFace = (f, o) => {
+      const { F, R, U } = CUBE_FACES[f], along = dot(F, o) + FLAME_CAST;
+      return along > 0 && Math.abs(dot(R, o)) <= along + FLAME_CAST && Math.abs(dot(U, o)) <= along + FLAME_CAST;
+    };
+    const drawBodies = (list) => {
+      gl.useProgram(v.prog);
+      gl.uniformMatrix4fv(v.viewProj, false, CUBE_VP);
+      gl.uniform1f(v.size, r.voxelSize);
+      gl.uniform1f(v.grow, 1);
+      for (const { b, body } of list) {
+        let mask = 0;
+        const hide = b.shadowHide || b.hide;
+        if (hide) for (const part of hide) if (part >= 0 && part < 16) mask |= 1 << part;
+        gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+        gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
+        gl.uniform1ui(v.hide, mask >>> 0);
+        gl.bindVertexArray(body.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+      }
+    };
+    // per flame: the bodies near it, those standing still and those moving
+    for (const c of cast) {
+      const p = c.light.p, reach = c.light.reach, skip = c.light.skip;
+      const skipped = (id) => skip !== null && skip !== undefined && (Array.isArray(skip) ? skip.includes(id) : skip === id);
+      c.still = [];
+      c.moving = [];
+      for (const [id, e] of seen) {
+        if (skipped(id)) continue;
+        const m = e.b.bones, o = [m[12] - p[0], m[13] - p[1], m[14] - p[2]];
+        const most = Math.min(reach, FLAME_CAST_REACH) + FLAME_CAST;
+        if (o[0] * o[0] + o[1] * o[1] + o[2] * o[2] > most * most) continue;
+        (e.settled ? c.still : c.moving).push({ ...e, o });
+      }
+      const stillKey = c.still.map((e) => `${e.b.id}:${e.sig}`).sort().join(",");
+      const sl = cube.slots[c.slot];
+      if (sl.still !== stillKey) { sl.still = stillKey; c.redo = true; }
+    }
+    // the place and what stands still, into the kept atlas, for the slots redone
+    const redo = cast.filter((c) => c.redo);
+    if (redo.length) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cube.still.fb);
+      for (const c of redo) {
+        const { p, reach } = c.light;
+        const chunks = a.chunks.filter((ch) => ch.count && nearChunk(ch, p, reach));
+        for (let f = 0; f < 6; f++) {
+          view(f, c.slot);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          cubeViewProj(p, f, reach, CUBE_VP);
+          gl.useProgram(place.prog);
+          gl.uniformMatrix4fv(place.model, false, IDENTITY);
+          gl.uniformMatrix4fv(place.viewProj, false, CUBE_VP);
+          for (const ch of chunks) {
+            gl.bindVertexArray(ch.vao);
+            gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
+          }
+          const here = c.still.filter((e) => inFace(f, e.o));
+          if (here.length) drawBodies(here);
+        }
+      }
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    // each slot's row copied to the live one
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cube.still.fb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, cube.live.fb);
+    for (const { slot } of cast) gl.blitFramebuffer(0, slot * T, 6 * T, (slot + 1) * T, 0, slot * T, 6 * T, (slot + 1) * T, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, cube.live.fb);
+    gl.enable(gl.SCISSOR_TEST);
+    // (the falling pieces and the mechanisms' parts: by their bounds where they are drawn)
+    const parts = a.falling.concat(a.moving).filter((c) => c.count && (c.lift !== undefined || c.model));
+    const at = (ch) => {
+      if (!ch.lo) return null;
+      const t = ch.lift !== undefined ? [0, ch.lift, 0] : [ch.model[12], ch.model[13], ch.model[14]];
+      return { lo: [ch.lo[0] + t[0] - 1, ch.lo[1] + t[1] - 1, ch.lo[2] + t[2] - 1], hi: [ch.hi[0] + t[0] + 1, ch.hi[1] + t[1] + 1, ch.hi[2] + t[2] + 1] };
+    };
+    for (const c of cast) {
+      const { p, reach } = c.light;
+      const moving = parts.filter((ch) => { const bx = at(ch); return !bx || nearChunk(bx, p, reach); });
+      if (!c.moving.length && !moving.length) continue;
+      for (let f = 0; f < 6; f++) {
+        const here = c.moving.filter((e) => inFace(f, e.o));
+        if (!here.length && !moving.length) continue;
+        view(f, c.slot);
+        cubeViewProj(p, f, reach, CUBE_VP);
+        if (moving.length) {
+          gl.useProgram(place.prog);
+          gl.uniformMatrix4fv(place.viewProj, false, CUBE_VP);
+          for (const ch of moving) {
+            if (ch.lift !== undefined) { LIFTED[13] = ch.lift; gl.uniformMatrix4fv(place.model, false, LIFTED); } else gl.uniformMatrix4fv(place.model, false, ch.model);
+            gl.bindVertexArray(ch.vao);
+            gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
+          }
+        }
+        if (here.length) drawBodies(here);
+      }
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.enable(gl.CULL_FACE);
+  }
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -1458,6 +1753,9 @@ void main() {}`;
     // (weather and light, slice L1) the shadow maps first, round the eye
     // and ahead of it
     const shadowed = shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
+    // (L2) the flames lighting this frame, and their shadows
+    const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]]);
+    flameShadowPass(r, frame);
     fit(r);
     // the sky: murked by the lesser eye (all of it only when both are blind)
     const clear = blind ? window.Sight.murkColor(horizon, Math.min(blind.left, blind.right), blind.keep) : horizon;
@@ -1488,6 +1786,8 @@ void main() {}`;
     gl.bindTexture(gl.TEXTURE_2D, r.shadow ? r.shadow.live.tex : null);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
+    gl.activeTexture(gl.TEXTURE5); // (L2) the flames' shadows
+    gl.bindTexture(gl.TEXTURE_2D, r.cube ? r.cube.live.tex : r.shadow ? r.shadow.live.tex : null);
     gl.activeTexture(gl.TEXTURE0);
     const setLight = (p) => {
       gl.uniform3fv(p.key, light.key);
@@ -1501,6 +1801,12 @@ void main() {}`;
       gl.uniform4f(p.shadowInfo, shadowed ? 1 : 0, info[1], info[2], info[3]);
       const b = r.sky.box;
       gl.uniform4f(p.skyBox, b[0], b[1], b[2], b[3]);
+      gl.uniform1i(p.cubeUnit, 5);
+      gl.uniform1i(p.flames, flames.count);
+      if (flames.count) {
+        gl.uniform4fv(p.flame, flames.pos, 0, 4 * flames.count);
+        gl.uniform4fv(p.flameColor, flames.color, 0, 4 * flames.count);
+      }
     };
     // the plain things' light (drops, water, smoke): 1 at a clear midday
     const plain = [0, 1, 2].map((k) => Math.min(1.2, (light.sky[k] * 0.8 + light.color[k] * 0.6) / LIT_DAY));

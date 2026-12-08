@@ -1,0 +1,113 @@
+// Fires and torches cast light (weather and light, slice L2). Pure: which
+// flames light the place this frame, where, how bright and in what colour;
+// the renderer (Render's `frame.flameLights`) lights the place, the bodies,
+// the weapons and the items by them, the brightest few at the eye casting
+// shadows.
+//
+//   FireLight.lamps(b) → the place's lamps: [{ name, p (m), out ([x, z],
+//     the way the wall faces) }], from its `lamp-*` anchors (the anchor's
+//     height is the flame's, not the ground's). The ring's torches in
+//     sconces (game/models/ring.txt); the browser lights them at dusk and
+//     puts them out by day (the server knows nothing of the hour).
+//   FireLight.lampShare(light) → 0..1: how lit the lamps are, from the
+//     sun's height (Sky.at's light): 0 by day, 1 from dusk to dawn.
+//   FireLight.gather(F, b, t, extra, lamps, share) → the lights: [{ p (m),
+//     color (rgb times its strength, flickering), power (its colour's sum
+//     without the flicker: its rank), reach (m: no light past
+//     it), key (a string: the same while the light stands still, so its
+//     shadows are kept), skip (a drawn body casting no shadow from it: the
+//     torch it burns on, the body aflame), kind }].
+//     F: Fire's state; b: the built place; t: seconds; extra: the page's
+//     own flames (main.js's fireExtra: { p, size, light: "torch" | "hot" |
+//     "body", skip, by }); lamps: FireLight.lamps(b); share: lampShare.
+//
+// Where each flame is, its colour and strength (for L3's halos): the
+// gathered list, the same each frame for the same fires (a flame's light
+// sits a little over the flame's base).
+window.FireLight = (() => {
+  // a flame's light (rgb, before its strength): warm orange
+  const FLAME = [1.0, 0.56, 0.24];
+  // glowing metal: a deep red-orange
+  const HOT = [1.0, 0.32, 0.08];
+  // strengths (×FLAME) and reaches (m) by kind
+  const TORCH = { power: 2.6, reach: 10 };
+  const LAMP = { power: 3.0, reach: 11, off: 0.2 }; // (off, m: its light stands this far out from the wall, over the flame)
+  const HOT_METAL = { power: 0.35, reach: 2.5 };
+  const BODY = { power: 2.4, per: 0.4, reach: 10 }; // a body aflame: and per part burning
+  const BLOCK = { least: 0.9, per: 5.0, most: 5.0, oil: 1.3, reach: 12 }; // a burning block: by its top's area (m²)
+  const LIFT = 0.12; // m: a carried or lying flame's light, over the flame's base
+  const BLOCK_LIFT = 0.3; // m: a burning block's light, over its top
+  const JOIN = 1.2; // m: burning blocks this near one another light as one
+  const MOST = 48; // the most lights gathered (the renderer takes the brightest)
+  const LAMP_LIT = [0.14, 0.04]; // the sun's height (its direction's y) the lamps start to be lit at, and are fully lit
+  const GROUP = 0.01; // m: a light's key is its place to this
+
+  const lampCache = new WeakMap();
+  function lamps(b) {
+    if (!b || !b.anchors) return [];
+    if (lampCache.has(b)) return lampCache.get(b);
+    const out = [];
+    for (const [name, a] of b.anchors) {
+      if (!name.startsWith("lamp-")) continue;
+      const yaw = a[3] / 1000;
+      out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: [Math.sin(yaw), Math.cos(yaw)] });
+    }
+    lampCache.set(b, out);
+    return out;
+  }
+  function lampShare(light) {
+    const y = light && light.sun ? light.sun[1] : 1;
+    const t = Math.max(0, Math.min(1, (LAMP_LIT[0] - y) / (LAMP_LIT[0] - LAMP_LIT[1])));
+    return t * t * (3 - 2 * t);
+  }
+
+  // a flame's flicker (0.7..1.1), its own phase from its seed
+  function flicker(t, seed) {
+    return 0.9 + 0.09 * Math.sin(t * 10.7 + seed) + 0.06 * Math.sin(t * 23.3 + seed * 2.7) + 0.04 * Math.sin(t * 4.1 + seed * 0.7);
+  }
+  const keyOf = (tag, p) => `${tag}:${Math.round(p[0] / GROUP)},${Math.round(p[1] / GROUP)},${Math.round(p[2] / GROUP)}`;
+  const seedOf = (p) => (p[0] * 12.9898 + p[2] * 78.233 + p[1] * 3.1) % 6.283;
+  function light(p, base, power, reach, t, tag, skip, kind) {
+    const f = power * flicker(t, seedOf(p));
+    return { p, color: [base[0] * f, base[1] * f, base[2] * f], power: power * (base[0] + base[1] + base[2]), reach, key: keyOf(tag, p), skip: skip === undefined ? null : skip, kind };
+  }
+
+  function gather(F, b, t, extra, lampList, share) {
+    const out = [];
+    // the burning blocks, those near one another as one fire
+    const groups = [];
+    if (F && b) for (const { id, box, oil } of window.Fire.burning(F, b)) {
+      const area = Math.max(0, (box[3] - box[0]) * (box[5] - box[2]));
+      const power = Math.min(BLOCK.most, BLOCK.least + BLOCK.per * area) * (oil > 0 ? BLOCK.oil : 1);
+      const p = [(box[0] + box[3]) / 2, box[4] + BLOCK_LIFT, (box[2] + box[5]) / 2];
+      const g = groups.find((q) => Math.hypot(q.p[0] / q.w - p[0], q.p[1] / q.w - p[1], q.p[2] / q.w - p[2]) <= JOIN);
+      if (g) { g.p[0] += p[0] * power; g.p[1] += p[1] * power; g.p[2] += p[2] * power; g.w += power; g.power += power; g.id = Math.min(g.id, id); } else groups.push({ p: p.map((v) => v * power), w: power, power, id });
+    }
+    for (const g of groups) {
+      const p = [g.p[0] / g.w, g.p[1] / g.w, g.p[2] / g.w];
+      out.push(light(p, FLAME, Math.min(2 * BLOCK.most, g.power), BLOCK.reach + Math.min(6, g.power), t, `b${g.id}`, null, "block"));
+    }
+    // the page's own: lit things, hot metal, bodies aflame (one light a body)
+    const bodies = new Map();
+    for (const e of extra || []) {
+      if (e.light === "body") {
+        const q = bodies.get(e.by) || { p: [0, 0, 0], n: 0, skip: e.skip };
+        q.p[0] += e.p[0]; q.p[1] += e.p[1]; q.p[2] += e.p[2]; q.n++;
+        bodies.set(e.by, q);
+      } else if (e.light === "torch") out.push(light([e.p[0], e.p[1] + LIFT, e.p[2]], FLAME, TORCH.power, TORCH.reach, t, `t${e.skip}`, e.skip, "torch"));
+      else if (e.light === "hot") out.push(light(e.p, HOT, HOT_METAL.power, HOT_METAL.reach, t, `h${e.skip}`, e.skip, "hot"));
+    }
+    for (const [by, q] of bodies) {
+      const p = [q.p[0] / q.n, q.p[1] / q.n, q.p[2] / q.n];
+      out.push(light(p, FLAME, BODY.power + BODY.per * q.n, BODY.reach, t, `a${by}`, q.skip, "body"));
+    }
+    // the place's lamps, by the hour
+    if (share > 0) for (const l of lampList || []) {
+      out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share, LAMP.reach, t, l.name, null, "lamp"));
+      out[out.length - 1].key = l.name; // (a lamp never moves: its shadows kept whatever its flicker)
+    }
+    return out.length > MOST ? out.slice(0, MOST) : out;
+  }
+
+  return { lamps, lampShare, gather, flicker, FLAME, HOT, TORCH, LAMP, HOT_METAL, BODY, BLOCK, LAMP_LIT };
+})();

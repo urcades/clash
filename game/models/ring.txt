@@ -95,3 +95,81 @@ anchor opponent-half 0 0 16000 0
 # (slice 3) the terminal
 anchor terminal 18400 0 -9500 0
 anchor stand -19000 0 -9500 0
+
+# ---- (weather and light, slice L2) the lamps: torches in iron sconces on
+# the square's walls (both faces by the gates), by the bell and the
+# terminal and round the ring; the browser lights them at dusk and puts
+# them out by day (FireLight: each `lamp-*` anchor is a flame, its height
+# the flame's). The torches are timber: a fire reaching one burns it.
+box lamp-s1-bracket iron -8575 2100 -12000 -8425 2250 -11840 150 150 160 0 0
+box lamp-s1-torch timber -8530 2250 -11930 -8470 2460 -11870 60 210 60 0 0
+box lamp-s2-bracket iron -3675 2100 -12000 -3525 2250 -11840 150 150 160 0 0
+box lamp-s2-torch timber -3630 2250 -11930 -3570 2460 -11870 60 210 60 0 0
+box lamp-s3-bracket iron 3525 2100 -12000 3675 2250 -11840 150 150 160 0 0
+box lamp-s3-torch timber 3570 2250 -11930 3630 2460 -11870 60 210 60 0 0
+box lamp-s4-bracket iron 8425 2100 -12000 8575 2250 -11840 150 150 160 0 0
+box lamp-s4-torch timber 8470 2250 -11930 8530 2460 -11870 60 210 60 0 0
+box lamp-n1-bracket iron -8575 2100 11840 -8425 2250 12000 150 150 160 0 0
+box lamp-n1-torch timber -8530 2250 11870 -8470 2460 11930 60 210 60 0 0
+box lamp-n2-bracket iron -3675 2100 11840 -3525 2250 12000 150 150 160 0 0
+box lamp-n2-torch timber -3630 2250 11870 -3570 2460 11930 60 210 60 0 0
+box lamp-n3-bracket iron 3525 2100 11840 3675 2250 12000 150 150 160 0 0
+box lamp-n3-torch timber 3570 2250 11870 3630 2460 11930 60 210 60 0 0
+box lamp-n4-bracket iron 8425 2100 11840 8575 2250 12000 150 150 160 0 0
+box lamp-n4-torch timber 8470 2250 11870 8530 2460 11930 60 210 60 0 0
+box lamp-e1-bracket iron 11840 2100 -6075 12000 2250 -5925 160 150 150 0 0
+box lamp-e1-torch timber 11870 2250 -6030 11930 2460 -5970 60 210 60 0 0
+box lamp-e2-bracket iron 11840 2100 5925 12000 2250 6075 160 150 150 0 0
+box lamp-e2-torch timber 11870 2250 5970 11930 2460 6030 60 210 60 0 0
+box lamp-w1-bracket iron -12000 2100 -6075 -11840 2250 -5925 160 150 150 0 0
+box lamp-w1-torch timber -11930 2250 -6030 -11870 2460 -5970 60 210 60 0 0
+box lamp-w2-bracket iron -12000 2100 5925 -11840 2250 6075 160 150 150 0 0
+box lamp-w2-torch timber -11930 2250 5970 -11870 2460 6030 60 210 60 0 0
+box lamp-gate-s1-bracket iron -3675 2100 -13160 -3525 2250 -13000 150 150 160 0 0
+box lamp-gate-s1-torch timber -3630 2250 -13130 -3570 2460 -13070 60 210 60 0 0
+box lamp-gate-s2-bracket iron 3525 2100 -13160 3675 2250 -13000 150 150 160 0 0
+box lamp-gate-s2-torch timber 3570 2250 -13130 3630 2460 -13070 60 210 60 0 0
+box lamp-gate-n1-bracket iron -3675 2100 13000 -3525 2250 13160 150 150 160 0 0
+box lamp-gate-n1-torch timber -3630 2250 13070 -3570 2460 13130 60 210 60 0 0
+box lamp-gate-n2-bracket iron 3525 2100 13000 3675 2250 13160 150 150 160 0 0
+box lamp-gate-n2-torch timber 3570 2250 13070 3630 2460 13130 60 210 60 0 0
+box lamp-terminal-bracket iron 18840 2100 -11375 19000 2250 -11225 160 150 150 0 0
+box lamp-terminal-torch timber 18870 2250 -11330 18930 2460 -11270 60 210 60 0 0
+box lamp-ring-e-bracket iron 18840 2100 9425 19000 2250 9575 160 150 150 0 0
+box lamp-ring-e-torch timber 18870 2250 9470 18930 2460 9530 60 210 60 0 0
+box lamp-ring-w1-bracket iron -19000 2100 -12575 -18840 2250 -12425 160 150 150 0 0
+box lamp-ring-w1-torch timber -18930 2250 -12530 -18870 2460 -12470 60 210 60 0 0
+box lamp-ring-w2-bracket iron -19000 2100 12425 -18840 2250 12575 160 150 150 0 0
+box lamp-ring-w2-torch timber -18930 2250 12470 -18870 2460 12530 60 210 60 0 0
+box lamp-ring-s1-bracket iron -9575 2100 -19000 -9425 2250 -18840 150 150 160 0 0
+box lamp-ring-s1-torch timber -9530 2250 -18930 -9470 2460 -18870 60 210 60 0 0
+box lamp-ring-s2-bracket iron 9425 2100 -19000 9575 2250 -18840 150 150 160 0 0
+box lamp-ring-s2-torch timber 9470 2250 -18930 9530 2460 -18870 60 210 60 0 0
+box lamp-ring-n1-bracket iron -9575 2100 18840 -9425 2250 19000 150 150 160 0 0
+box lamp-ring-n1-torch timber -9530 2250 18870 -9470 2460 18930 60 210 60 0 0
+box lamp-ring-n2-bracket iron 9425 2100 18840 9575 2250 19000 150 150 160 0 0
+box lamp-ring-n2-torch timber 9470 2250 18870 9530 2460 18930 60 210 60 0 0
+anchor lamp-s1 -8500 2560 -11900 0
+anchor lamp-s2 -3600 2560 -11900 0
+anchor lamp-s3 3600 2560 -11900 0
+anchor lamp-s4 8500 2560 -11900 0
+anchor lamp-n1 -8500 2560 11900 3142
+anchor lamp-n2 -3600 2560 11900 3142
+anchor lamp-n3 3600 2560 11900 3142
+anchor lamp-n4 8500 2560 11900 3142
+anchor lamp-e1 11900 2560 -6000 -1571
+anchor lamp-e2 11900 2560 6000 -1571
+anchor lamp-w1 -11900 2560 -6000 1571
+anchor lamp-w2 -11900 2560 6000 1571
+anchor lamp-gate-s1 -3600 2560 -13100 3142
+anchor lamp-gate-s2 3600 2560 -13100 3142
+anchor lamp-gate-n1 -3600 2560 13100 0
+anchor lamp-gate-n2 3600 2560 13100 0
+anchor lamp-terminal 18900 2560 -11300 -1571
+anchor lamp-ring-e 18900 2560 9500 -1571
+anchor lamp-ring-w1 -18900 2560 -12500 1571
+anchor lamp-ring-w2 -18900 2560 12500 1571
+anchor lamp-ring-s1 -9500 2560 -18900 0
+anchor lamp-ring-s2 9500 2560 -18900 0
+anchor lamp-ring-n1 -9500 2560 18900 3142
+anchor lamp-ring-n2 9500 2560 18900 3142

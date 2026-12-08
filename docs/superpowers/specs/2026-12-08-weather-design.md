@@ -166,6 +166,52 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   forced sync, 146 bodies, 80 k voxels, the ring): about 3 ms a frame
   with shadows, 2.6 ms without, at 1024 × 768; 4.1 ms at 2560 × 1440.
 
+### As built (slice L2)
+
+- **`game/client/firelight.js`** (new, `FireLight`, after `sky.js` in
+  `page.rs`): pure. `FireLight.gather(F, b, t, extra, lamps, share)` is
+  every flame's light this frame: `[{ p (m), color (rgb × strength,
+  flickering), power (strength without flicker: its rank), reach (m),
+  key (the same while it stands still), skip (drawn bodies casting no
+  shadow from it), kind ("block", "torch", "hot", "body", "lamp") }]`.
+  Burning blocks (braziers, candles, oil, a burning wall: those within
+  1.2 m as one fire, by area, oil brighter), lit things wherever drawn
+  (in a hand, on the rack, on the floor), hot metal (dim, red), a body
+  aflame (one light per body). The page keeps this frame's list in
+  main.js's `flameLights` (made in `fireFrame`) and gives it to Render
+  as `frame.flameLights`. **L3: this list is where each flame is, its
+  colour and strength.** Strengths and reaches are rendering constants
+  at the top of `firelight.js`; no knobs.
+- **The ring's lamps**: 24 torches in iron sconces (`ring.txt`: an iron
+  bracket and a timber torch as plain blocks, and a `lamp-*` anchor at
+  the flame, at 2.56 m): the square's walls, both faces of both gates,
+  by the bell and the terminal, round the corridor. `FireLight.lamps(b)`
+  reads any place's `lamp-*` anchors; `FireLight.lampShare(light)` lights
+  them as the sun sets (from the sun's height: out by day, lit from about
+  17.5 h to 6.5 h). They are the browser's alone (the server knows no
+  hour): drawn as a torch's flames, heard as a torch (the sound pass's
+  small flames), but a torch cannot be lit at them and they never go out.
+  The ring's block count changes; no pinned digest covers the ring.
+- **`render.js`**: `flamesAt` in `LIT` adds the flames to `lightAt`
+  (uniforms `uFlame[16]` position + reach, `uFlameColor[16]` light +
+  shadow slot, `uFlames`, `uCube` on unit 5). Each frame `chooseFlames`
+  takes the 16 brightest at the eye (`FLAMES_MAX`), the 8 brightest of
+  those casting shadows (`FLAME_SHADOWS`; one that cast last frame ranks
+  a little higher, so slots do not change hands). Shadows are cube maps
+  in one depth atlas (`r.cube`: 6 faces × 8 slots, 256 texels a face),
+  kept per slot like the sun's: the place and the bodies that kept their
+  pose 20 frames (racks, a body lying) are drawn only when the slot is new
+  or they change; each frame only the moving bodies within 6 m of the
+  flame, the falling pieces and the mechanisms' parts are drawn in. Light
+  falls as 1 / (1 + 0.25 d²) to nothing at its reach; it ignores the sky
+  map, so a torch lights the corridor and under roofs.
+- Measured (the built-in browser, Apple GPU, 1024 × 768, the ring at
+  night, 146 bodies, all 24 lamps lit, both bodies aflame): a draw plus a
+  forced sync about 11 ms with the flames' light and shadows and about
+  12 ms without (the same within the noise; the pane is throttled, so not
+  a frame rate). Before the kept bodies the shadows cost about 8 ms.
+- Not done: drops, water and smoke (`uLit`) are not lit by flames.
+
 ## 4. The grid
 
 - **(call)** **One 20 mm column grid over the place's open sky.** Each

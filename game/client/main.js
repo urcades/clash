@@ -663,7 +663,8 @@
     const it = floorItem && floorItem.get(id);
     return it !== undefined && it !== null ? { item: typeof it === "object" ? it.item : it, weapon: null } : null;
   }
-  function fireFrame(bodies, eye, now) {
+  let flameLights = []; // (weather and light, slice L2: this frame's, FireLight.gather)
+  function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
     litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
     if (fire.items.size) for (const b of bodies) {
@@ -673,7 +674,7 @@
       if (!lit && hot < fireKnobs.burnsAt) continue;
       const row = e.weapon && arms ? arms.weapons[e.weapon] : null, len = row ? Weapons.lengthOf(row) / 1000 : 0.4, m = b.bones;
       const tip = [m[12] + m[4] * len, m[13] + m[5] * len, m[14] + m[6] * len];
-      fireExtra.push({ p: tip, size: lit ? 0.22 : 0.06 });
+      fireExtra.push({ p: tip, size: lit ? 0.22 : 0.06, light: lit ? "torch" : "hot", skip: b.id }); // (L2: and its light, FireLight)
       litDrawn.push({ id: b.id, p: tip, lit });
     }
     for (const [id, pos, down] of [[PLAYER, player.p, playerPose.down], [CLONE, cloneState.pos, clonePose.down]]) {
@@ -682,9 +683,17 @@
       let n = 0;
       for (let k = bits; k; k &= k - 1) n++;
       const tall = down ? 0.3 : 1.7, count = Math.min(6, 1 + (n >> 1));
-      for (let i = 0; i < count; i++) fireExtra.push({ p: [pos[0] + 0.15 * Math.sin(i * 2.3), pos[1] + 0.1 + (tall * (i + 0.5)) / count, pos[2] + 0.15 * Math.cos(i * 2.3)], size: 0.3 });
+      for (let i = 0; i < count; i++) fireExtra.push({ p: [pos[0] + 0.15 * Math.sin(i * 2.3), pos[1] + 0.1 + (tall * (i + 0.5)) / count, pos[2] + 0.15 * Math.cos(i * 2.3)], size: 0.3, light: "body", by: id, skip: [id, SHELL + id] });
     }
     const b = Place.current();
+    // (weather and light, slice L2) the place's lamps (the ring's torches in
+    // their sconces), lit by the hour: drawn as a carried torch is, and heard
+    const lamps = FireLight.lamps(b), share = FireLight.lampShare(light);
+    if (share > 0) for (const l of lamps) {
+      fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
+      if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
+    }
+    flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share);
     firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints);
     return { flames: firePoints.flames, smoke: firePoints.smoke, tint: eye ? Fire.tint(fire, b, eye) : null };
   }
@@ -10194,12 +10203,14 @@
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
+    const daylight = daylightFrame(now);
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
-      light: daylightFrame(now), // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
+      light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
+      flameLights, // (slice L2: the flames' light)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
