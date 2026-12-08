@@ -1,4 +1,4 @@
-# Weather: rain, snow, wind, fog and cold, as matter
+# Weather and light: rain, snow, wind, fog and cold as matter; day, night and light
 
 **Status:** awaiting the owner's approval (2026-12-08).
 
@@ -38,6 +38,7 @@ builder.
 | 6 | The clone | **C**: it reads and uses the weather (firmer ground over deep snow and puddles, care on ice, fog and heavy snow to close unseen, losing you as you lose it, allowing for wind when it shoots or throws, moving or going to a fire when chilled), **and its temperament shifts with the weather** (some kinds bolder in fog or a blizzard; an undead or an automaton does not care about cold) |
 | 7 | Liquids | **A**: spilt blood, oil, the undead's ooze, the automaton's oil and vomit join the voxel water: they run, pool and drain at the grates; blood tints puddles; oil floats and can burn on water; what soaks into earth, wood or cloth stays as today's paint stain, which rain slowly washes |
 | 8 | How it reaches the owner | **A**: all slices on one branch, then one merge and deploy, minimal tests, judged in play |
+| 9 | Day, night and light | The owner: "Does it makes sense to fold day/night into this, and treat volumetric light (i.e. through smoke or fog) all as part of one pass?" **B**: one project, light first: the sun and moon, shadows, fires and torches casting light, light through fog, smoke and snow, and darkness feeding the same sight rule; every weather slice is then built and judged under real light; a run draws a time of day as well as a weather |
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -52,7 +53,6 @@ Goals
 
 Non-goals (for now)
 - Thunder, lightning and hail (answer 1 chose A, not B).
-- Day and night (its own project).
 - The practice arena and arena selection (their own projects; the weather
   must work in any place, so they can use it).
 - Weather in the weapon lab.
@@ -62,12 +62,60 @@ Anti-goals
   matter it meets on both sides of the wire.
 - Two kinds of water in one place (answer 3).
 - Weather that drops the frame rate below 60 fps with both bodies in a
-  blizzard (section 10).
+  blizzard (section 13).
 - No pinned fixture re-recorded without the owner's word. Pins that depend
   on today's single-level water will move with answer 3; the builder lists
   each one and why, and asks before re-recording.
 
-## 3. The grid
+## 3. Light, day and night (slices L1 to L4, first)
+
+What the renderer has today (`game/client/render.js`): light follows each
+voxel surface's smoothed normal under one fixed light; fires, torches and
+glows are drawn added but light nothing round them; there are no shadows
+and no sky; "murk" (Sight) fades fragments by distance. Light comes first
+(answer 9), in four slices:
+
+- **L1. The sun, the moon and the sky.** A sun and a moon that move with
+  the time of day, a sky drawn by the time (dawn, day, dusk, night, stars)
+  and by the weather (overcast under rain and snow, white in fog), the
+  light's colour and strength from them, and **shadows** from the sun or
+  the moon: **(call)** a shadow map over the place round the listener
+  (cascades: near detail, far coarse), cast by the place's blocks, bodies,
+  weapons, and later snow and water. Ambient light from the sky, darker
+  in enclosed places (the ring's corridor, rooms, under the gallery).
+- **L2. Fires and torches cast light.** Every flame (braziers, candles,
+  sconces, a carried torch, a burning body or block, oil on water, a lit
+  arrow if any) lights what is round it by distance, flickering with the
+  flame; **(call)** the nearest few (say 8 by brightness at the listener)
+  cast shadows, the rest light without shadows. Glowing metal (a heated
+  blade) lights a little.
+- **L3. Light through the air.** Light scattering in fog, smoke, steam,
+  falling rain and snow: shafts of sun or moon through gaps, a torch's
+  halo in fog, a fire's glow in its own smoke. **(call)** done as
+  ray-marched in-scattering at a low resolution, blended up (the usual
+  way, cheap enough for 60 fps), its density from the fog's strength, the
+  smoke the fires already make, and the falling rain and snow.
+- **L4. Darkness and sight.** Darkness hides as fog does, by the same
+  measure: what you and the clone can see is the light on a thing (sun,
+  moon, flames near it) against the air's murk between. A body carrying a
+  torch is seen far and sees near; a body in shadow at night is hard to
+  see. The clone's senses use the same measure (Senses' sight), so it can
+  lose you in the dark and find you by your torch. The existing murk
+  (Sight) becomes this one rule.
+- **(call)** **The time of day per run**: a run draws a time (dawn, day,
+  dusk or night, starting points: day 40 %, dusk 20 %, night 25 %, dawn
+  15 %) and the time passes slowly across the run (a knob: about an hour
+  of the place's time per bout, a guess), so a long run can go from dusk
+  into night. A new run, or `R`, draws again. The test aid (section 11)
+  sets the time too.
+- **(call)** **The ladder's ring at night** gets its own light: torches in
+  sconces on the square's walls and by the gates and the terminal, lit at
+  dusk, so a night bout is fought in firelight, not blackness.
+- Every weather slice after these is built and drawn under this light:
+  snow catching the sun and the torches, wet stone shining, rain streaks
+  lit by flames, fog lit from within.
+
+## 4. The grid
 
 - **(call)** **One 20 mm column grid over the place's open sky.** Each
   column (20 × 20 mm, on the place's ground and every up-facing top) holds
@@ -100,7 +148,7 @@ Anti-goals
   ladder keeps its rung): bout to bout it stays (answer 4); a new run, or
   `R`, clears it. A save-format bump.
 
-## 4. Water and the grates (slice 1)
+## 5. Water and the grates (slice 1)
 
 - **(owner)** Water spills to lower neighbours in voxel steps, Minecraft's
   way: a column whose water top is above a neighbour's top passes it water,
@@ -119,12 +167,12 @@ Anti-goals
   becomes the water's own flow downhill plus the plan's flow lines as a
   push); wading, floating, swimming, sinking and drowning read depth from
   the grid instead of a basin's level (`water.rs`, `water.js`).
-- Ice: water freezes in cold (section 8) into ice voxels; ice melts back;
+- Ice: water freezes in cold (section 9) into ice voxels; ice melts back;
   the existing ice tops (`ice` material) stay blocks.
 - Fire: water on a burning column or thing puts it out (as today); fire
   dries wet columns over time.
 
-## 5. Rain (slice 2)
+## 6. Rain (slice 2)
 
 - Drops fall at a strength (drizzle to a downpour), drawn as streaks; each
   that reaches open ground adds water where it lands (a voxel's worth of
@@ -134,13 +182,13 @@ Anti-goals
   so they weigh more (a wet share per material, a knob) and dry slowly.
 - Wet stone and wood slip (a share of ice's grip, a knob); puddles slow a
   little by depth (the wading rule at shallow depth).
-- Sight: rain hides what is far by its strength (section 7); drops gather
+- Sight: rain hides what is far by its strength (section 8); drops gather
   on your view, more looking up, and run off.
 - Sound: the rain itself by strength, on stone, earth, water, metal and
   timber (a held sound per nearby surface type), puddles splashing under
   feet (the sound pass's water sounds).
 
-## 6. Snow (slice 3)
+## 7. Snow (slice 3)
 
 - **(owner)** Flakes fall as single voxels (drawn falling, a voxel on
   landing), at a strength (a few flakes to a blizzard), on every open
@@ -162,12 +210,12 @@ Anti-goals
   helmet, the head) and falls off as it moves; it settles on the view
   when you stand still, and brushes off as you move.
 - Snow and fire: a fire melts the snow round it into water; a body near a
-  fire is warmer (section 8).
+  fire is warmer (section 9).
 - Sound: footsteps in snow (loose crunch, packed squeak), the blizzard's
   hiss, muffled distance (snow deadens the echo, the sound pass's place
   rule).
 
-## 7. Wind and fog (slices 4 and 5)
+## 8. Wind and fog (slices 4 and 5)
 
 - **(owner)** **Wind**: a direction and a strength, gusting, wandering
   slowly over the run; with any weather or alone. It pushes arrows, bolts,
@@ -189,7 +237,7 @@ Anti-goals
 - Sound: the wind by strength and gusts (the sound pass's bed rises with
   it), leaves skittering; fog deadens nothing (a guess) but hides.
 
-## 8. Cold (slice 6)
+## 9. Cold (slice 6)
 
 - **(owner)** **A body's warmth**, a value per body: it falls by the
   weather's cold (the air's temperature for the weather and strength, a
@@ -214,7 +262,7 @@ Anti-goals
   shake on the weapon (a small tremor), frost on hair and cloth; the TAB
   doll shows chilled hands and feet as a colour, as it shows wounds.
 
-## 9. Liquids join the water (slice 7)
+## 10. Liquids join the water (slice 7)
 
 - **(owner)** Spilt blood, oil, the undead's ooze, the automaton's oil and
   vomit become liquid voxels on the grid (each with its own kind), run
@@ -224,7 +272,7 @@ Anti-goals
 - Today's blood in the world (running, drying, tracks, project 11) keeps
   its look where it soaks; the liquid part is what runs and pools.
 
-## 10. The run's weather (slice 9) and the test aid
+## 11. The run's weather (slice 9) and the test aid
 
 - **(owner)** A run draws a weather and a starting strength when it starts
   (the ladder's start, `game/src/ladder.rs`); it lasts the whole run; the
@@ -239,7 +287,7 @@ Anti-goals
   grid.
 - **(call)** The run report and the death screen name the run's weather.
 
-## 11. The clone reads the weather (slice 8)
+## 12. The clone reads the weather (slice 8)
 
 - **(owner)** It prefers firmer ground (its path cost rises with snow
   depth, puddles and ice), takes care on slippery ground (shorter steps,
@@ -253,10 +301,10 @@ Anti-goals
 - The duel simulator models the weather as far as it needs for the
   clone's choices (depth, slip, sight, wind, cold), not the voxels.
 
-## 12. How it is built and judged
+## 13. How it is built and judged
 
 - **(owner)** All slices on one branch (`claude/weather`), then one merge
-  and deploy (answer 8); minimal tests: only the server's rules that would
+  and deploy (answer 8); light first (answer 9); minimal tests: only the server's rules that would
   be costly to get wrong (water flow conserving water, a body's depth and
   slip read from the grid, the save and reload of the grid) and the
   existing suites kept passing; the rest judged in play.
@@ -265,12 +313,14 @@ Anti-goals
   server's step within its frame. If the 20 mm grid cannot hold that, the
   builder stops and says, before coarsening anything.
 - New numbers are tuning knobs (the backtick panel), as every rule's are.
-- Slices, in order: (1) the voxel water and the grates, (2) rain, (3) snow
+- Slices, in order: light first: (L1) the sun, the moon, the sky and
+  shadows, (L2) fires and torches cast light, (L3) light through the air,
+  (L4) darkness and sight; then the weather: (1) the voxel water and the grates, (2) rain, (3) snow
   and drifts, (4) wind and blown debris, (5) fog, (6) cold, (7) liquids
   join the water, (8) the clone reads the weather, (9) the run's draw and
   the test aid. Each slice adds its sounds by the sound pass's rules.
 
-## 13. Calls for the owner to check
+## 14. Calls for the owner to check
 
 - The grid: 20 mm columns over open sky, sparse, in chunks, kept by the
   server and stepped the same on both sides from a seed.
@@ -281,3 +331,7 @@ Anti-goals
   automaton stiffens in deep cold); the orc chills slower.
 - The draw's odds; the test aid; the run report naming the weather.
 - The frame-rate budget and stopping before coarsening the grid.
+- Light: shadow maps round the listener; the nearest 8 flames cast
+  shadows; low-resolution ray-marched light in the air; darkness and fog
+  one sight rule; the time of day drawn per run and passing about an hour
+  per bout; the ring lit by torches at night.
