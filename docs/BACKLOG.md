@@ -576,6 +576,13 @@ Add to it as work goes; nothing here is scheduled.
   - The chooser shows the suits as a row of names.
   - Stone scuffs are not built; obsidian has no swing rows of its own.
   - Lost voxels do not yet subtract a weapon's weight.
+  - Recorded in the items-as-matter spec (sections 14 and 15) and missing
+    here until 2026-12-08: the browser's reach and contact still follow the
+    weapon's row, not the worn item, so a shortened blade is cut short only
+    by the server; debris starts from the browser's default drop place, not
+    where the item broke; a thin steel blade cannot be snapped by one blunt
+    blow (one edge voxel meets a blow); bone does not damage a blade
+    (a non-goal of 6a-6c).
   - The clone picks the morning star over the mace beside a shield (reach).
   - Taking a one-handed weapon while a two-handed one is held leaves the
     two-handed one in the other hand (before 6c too).
@@ -583,9 +590,11 @@ Add to it as work goes; nothing here is scheduled.
     the simulator); the simulator's clone has the default body, so it never
     makes the spear's thrust through plate.
 - Left after 6d was built (merged 2026-12-03):
-  - Pieces knocked loose (a heavy blow, a cut strap), lying on the floor,
-    picked up by either body; time to strap a piece on; a stand that refills
-    on its own; taking from the other body's stand (the design's section 10).
+  - Pieces knocked loose by a heavy blow or a cut strap; a stand that
+    refills on its own; taking from the other body's stand (the design's
+    section 10). (Loose pieces on the floor, worn or stripped by either
+    body with a strap time, were since built by project 11's TAB doll,
+    2026-12-07.)
   - The mannequins use the default body's post and shoulders: a bigger
     body's pieces hang wider; a growth re-form does not refill the stand.
   - With two mannequins in reach, E aims at the nearer, not the one looked at.
