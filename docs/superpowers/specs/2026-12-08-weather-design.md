@@ -1,6 +1,6 @@
 # Weather and light: rain, snow, wind, fog and cold as matter; day, night and light
 
-**Status:** awaiting the owner's approval (2026-12-08).
+**Status:** approved by the owner 2026-12-08 ("I approve").
 
 A new project, after the primary pass (`docs/BACKLOG-2.md`, tier 7,
 "Weather"). The owner (2026-12-08): "I'd like to work through a dedicated
