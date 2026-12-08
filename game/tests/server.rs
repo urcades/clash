@@ -917,7 +917,7 @@ fn swap_refusals_are_labelled() {
     initial(&mut a);
     for (line, why) in [
         // (the bow, ranged slice 1: 36 and 37 are the bows')
-        ("swap rack 60", "there is no rack place 60"),
+        ("swap rack 64", "there is no rack place 64"),
         (
             "swap",
             "a swap line is `swap rack <place>` or `swap floor <item body id>`",
@@ -1304,7 +1304,10 @@ fn the_arms_frame_names_each_weapons_weight() {
     // (the bow, ranged slice 1: the bows' draw weights and speeds, last)
     assert!(json.contains(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000}}"));
     // (firearms, slice 1: then the guns' rows, last)
-    assert!(json.ends_with(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60}}}"));
+    // (slice 3: each fires on when held, or loads a round at a time)
+    assert!(json.contains(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60,\"auto\":false,\"round_ms\":0}"), "{json}");
+    assert!(json.contains("\"revolver\":{\"round\":\"heavy-round\",\"speed_mm_s\":440000,\"mag\":6,\"spare\":18,\"cycle_ms\":250,\"kick_mrad\":120,\"auto\":false,\"round_ms\":500}"));
+    assert!(json.ends_with("\"rifle\":{\"round\":\"rifle-round\",\"speed_mm_s\":850000,\"mag\":30,\"spare\":60,\"cycle_ms\":83,\"kick_mrad\":50,\"auto\":true,\"round_ms\":0}}}"));
 }
 
 #[test]
@@ -3212,7 +3215,8 @@ fn items_are_sent_to_a_browser_that_asks() {
     // (bodies, slice 5: and a `shed` line, no loose armour pieces here)
     assert!(floor.contains("\nshed\narrows\n"), "{floor}");
     // (firearms, slice 1: and each pistol's 45 rounds, 15 loaded and 30 spare)
-    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20 + 90);
+    // (slice 3: the revolvers' 24 heavy rounds and the rifles' 90 each)
+    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20 + 90 + 48 + 180);
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

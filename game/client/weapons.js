@@ -310,6 +310,29 @@ window.Weapons = (() => {
       d.span(1, 0, 20, IRON);
       d.span(2, -20, 20, IRON);
     },
+    // (firearms, slice 3) the revolver: a long steel barrel along the
+    // look, the round iron cylinder over the hand, the frame behind it, the
+    // dark wooden grip under, its butt past the fist; a trigger
+    revolver: (d) => {
+      d.run(0, d.n - 1, () => [25, 55], STEEL);
+      d.run(0, 2, () => [5, 75], IRON, 1);
+      d.run(-d.g, -1, () => [20, 60], STEEL);
+      d.run(-d.g - 2, -1, () => [-70, 20], DARK_WOOD);
+      d.span(1, -20, 5, IRON);
+    },
+    // (firearms, slice 3) the rifle: a wooden stock behind the trigger
+    // hand, deeper toward its butt (the shoulder); the iron receiver over
+    // the hand with a curved magazine under it; the steel barrel on to the
+    // muzzle, a wooden fore-end under its first part (the other hand)
+    rifle: (d) => {
+      const butt = Math.round(320 / d.v);
+      d.run(-butt, -1, (t) => [-100 + 70 * t, 40], WOOD);
+      d.run(0, 6, () => [-10, 55], IRON);
+      d.run(2, 5, (t) => [-110 + 20 * t, -10], IRON);
+      d.run(7, d.n - 1, () => [15, 40], STEEL);
+      d.run(7, 16, () => [-15, 15], WOOD);
+      d.span(d.n - 1, 5, 50, IRON);
+    },
     // (the bow) an arrow: a wooden shaft, the steel point its last two
     // rows, the fletching (drawn only) three vanes near its tail
     arrow: (d) => {

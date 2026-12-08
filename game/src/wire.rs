@@ -2151,7 +2151,7 @@ mod tests {
         places[37] = Some((crate::shot::FIRST + 1, "bow".into()));
         let text = rack(&places);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 1 + 60, "{text:?}");
+        assert_eq!(lines.len(), 1 + 64, "{text:?}");
         assert_eq!(lines[0], "rack");
         assert_eq!(lines[7], "6 8 round-shield");
         assert_eq!(lines[8], "7 9 kite-shield");

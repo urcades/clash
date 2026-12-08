@@ -181,3 +181,14 @@ test("a_full_debris_store_reuses_its_oldest", () => {
   Gun.throwDebris(st, "earth", [0, 0, 0], [0, 1, 0], Gun.DEBRIS_MAX + 50, 1, 0.1);
   assert.equal(st.count, Gun.DEBRIS_MAX);
 });
+
+// (slice 3) the rifle fires on while held; the revolver reloads a round at a time
+test("the_rifle_is_automatic_and_the_revolver_reloads_by_the_round", () => {
+  assert.equal(Gun.auto({ auto: true }), true);
+  assert.equal(Gun.auto(PISTOL), false);
+  const REVOLVER = { mag: 6, round_ms: 500 };
+  assert.equal(Gun.reloadMs(REVOLVER, 0, 18, 2000), 3000);
+  assert.equal(Gun.reloadMs(REVOLVER, 4, 18, 2000), 1000);
+  assert.equal(Gun.reloadMs(REVOLVER, 0, 2, 2000), 1000, "only the spares there are");
+  assert.equal(Gun.reloadMs(PISTOL, 0, 30, 2000), 2000);
+});
