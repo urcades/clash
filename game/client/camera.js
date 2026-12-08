@@ -12,9 +12,10 @@
 // lean is then at most GUARD_FORWARD (the eye stays behind the gloves,
 // looking down past them; with the torso not drawn that is enough).
 //
-// In first person the viewer's own head, neck, torso and hips are never
-// drawn: they are behind or below the eye and only ever show as a slab
-// filling the view looking down. The arms, hands, fingers, legs and feet
+// In first person the viewer's own head, neck, torso, hips and upper arms
+// are never drawn: they are behind, beside or below the eye and only ever
+// show as a slab filling the view (looking down, or the upper arms at the
+// top corners in a raised strike). The forearms, hands, fingers, legs and feet
 // are drawn, so the weapon arm is seen, and looking down the legs and feet
 // on the floor. A body wearing the gloves (Weapons.glove: a boxing glove
 // drawn on each hand) has its hands and fingers hidden in either view, so
@@ -25,7 +26,18 @@ window.Camera = (() => {
   const DOWN_FULL = (60 * Math.PI) / 180;
   const DEFAULTS = { down_forward: 0.25, down_drop: 0.05 };
   const GUARD_FORWARD = 0.05;
-  const SELF = ["head", "neck", "torso", "hips"];
+  const SELF = ["head", "neck", "torso", "hips", "upper-left-arm", "upper-right-arm"];
+  // The clear centre: the viewer's own arms and held items, in first person,
+  // dithered see-through where they are over the middle of the screen
+  // (within `clear_in` to `clear_out` of the centre, in half-heights) and
+  // near the eye (within `clear_near` m, fading out 0.35 m beyond), at most
+  // `clear_strength` of them (0: off). Drawing only: nothing simulated moves.
+  const CLEAR = { clear_in: 0.18, clear_out: 0.45, clear_near: 0.55, clear_strength: 0.75 };
+  // what an item held fades by, against the arms (its edge must stay seen)
+  const CLEAR_ITEM = 0.5;
+  // the clear centre's uniform ([in, out, near, strength]) from `knobs`
+  const clear = (knobs) => [amt(knobs, "clear_in"), amt(knobs, "clear_out"), amt(knobs, "clear_near"), Math.max(0, Math.min(1, amt(knobs, "clear_strength")))];
+  const amt = (knobs, key) => (knobs && Number.isFinite(knobs[key]) ? knobs[key] : CLEAR[key]);
   const HANDS = ["left-hand", "left-fingers", "right-hand", "right-fingers"];
   const smoothstep = (u) => u * u * (3 - 2 * u);
   const clamp = (x, lo, hi) => (x < lo ? lo : x > hi ? hi : x);
@@ -51,7 +63,7 @@ window.Camera = (() => {
   }
 
   // The part indices (of `ids`, the parts' ids in rig order) a body is drawn
-  // without: in first person (`firstPerson`) its head, neck, torso and hips;
+  // without: in first person (`firstPerson`) its head, neck, torso, hips and upper arms;
   // wearing gloves (`gloves`) its hands and fingers.
   function hidden(ids, { firstPerson = false, gloves = false } = {}) {
     const out = new Set(), add = (list) => { for (const id of list) { const i = ids.indexOf(id); if (i >= 0) out.add(i); } };
@@ -60,5 +72,5 @@ window.Camera = (() => {
     return out;
   }
 
-  return { DOWN_FULL, DEFAULTS, GUARD_FORWARD, eyeOffset, firstPersonEye, hidden, lean };
+  return { CLEAR, CLEAR_ITEM, clear, DOWN_FULL, DEFAULTS, GUARD_FORWARD, eyeOffset, firstPersonEye, hidden, lean };
 })();

@@ -369,7 +369,7 @@
   // leans forward and down looking down (Camera; the server may not send
   // them yet, and these defaults stand until it does). The `over_*` values
   // are the overhead view's (Overhead).
-  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Overhead.DEFAULTS };
+  const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity);
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
@@ -7991,10 +7991,21 @@
       if (tinted) tinted.tint = blind ? { ...tint, amount: tint.amount * (1 - Sight.murkAt(blind, hover.centre)) } : tint;
     }
     // (items as matter, slice 3a-1: each wearer's shell, posed as it is)
-    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide });
+    // (the clear centre: in first person the player's own arms and the
+    // items in its hands see-through over the middle of the screen near the
+    // eye, Camera.CLEAR; a bow or a gun, aimed over, stays solid)
+    if (firstPerson) {
+      const aimed = bowShown(PLAYER) || !!Gun.held(holds, arms, PLAYER);
+      for (const b of bodies) {
+        if (b.id === PLAYER || b.id === PLAYER_GLOVES) b.clear = 1;
+        else if (!aimed && (b.id === SWORD || b.id === PLAYER_OFF)) b.clear = Camera.CLEAR_ITEM;
+      }
+    }
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, clear: b.clear });
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
+      clear: firstPerson ? Camera.clear(cam) : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
     });
     ribbons.count = 0; // (the next frame's, from nothing)
