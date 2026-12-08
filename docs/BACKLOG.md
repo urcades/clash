@@ -51,6 +51,7 @@ whole yet.
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+| #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -63,6 +64,7 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
+- The clone's armour tactics: plate's gaps and battered pieces (PR #21, not yet deployed).
 
 ---
 
@@ -566,8 +568,20 @@ Add to it as work goes; nothing here is scheduled.
     create rough weapons, then eventually create more honed weapons".
   - Armour put on and dropped freely, at any time, in the real game (owner);
     the debug arena's suits are chosen, rolled or set from the menu.
-  - The clone aiming at armpits, inner elbows and the backs of the knees (it
-    aims at the face and neck first), and reading damage on armour.
+  - ~~The clone aiming at armpits, inner elbows and the backs of the knees,
+    and reading damage on armour.~~ Built 2026-12-08 (the clone's armour
+    tactics, see the status table). Left from it:
+    - Untried against the server's voxels: whether its thrusts find the
+      gaps as aimed (each some 60 mm), and whether WORN (8: 3 a voxel
+      gone, 2 dented, 1 scored) is the right line for "battered". To judge
+      in play.
+    - The duel simulator does not judge the gaps: a thrust at the back of
+      a knee counts as turned by the plate there.
+    - It does not walk round to a gap (to the side for an armpit, behind
+      for a knee); it takes one only where its circling brings it.
+    - A battered piece is aimed at its part's middle, not at the dent.
+    - Holes worn through a piece do not change its rack pick
+      (`Blade.through` still reads a piece as whole).
   - Armour's mass in knock-back.
 - Left after 6a-6c were built (merged 2026-11-25):
   - Armour struck sheds no debris; bandages under plate are still drawn.

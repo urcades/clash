@@ -2566,6 +2566,8 @@
   // (its armour voxels outside its skin: a voxel set drawn as body SHELL +
   // the wearer's id, posed with the wearer's bones; dressSet)
   let armourBy = new Map();
+  // (the clone's armour tactics) armour item → the most voxels it has been seen with
+  const armourSeen = new Map();
   const shells = new Map(), SHELL = 5000000;
   // (the armour stand, 6d) what hangs on each body's stand (the `stand`
   // lines after `armour`: body → [{ item, suit, piece }]); each piece's
@@ -2645,6 +2647,7 @@
   let handBone = -1, leftHandBone = -1; // the right and left hands' (a swing's noise, H's blow)
   let foreBones = [-1, -1]; // the left and right forearms' (H's blow)
   let torsoBone = -1, neckBone = -1; // the waist's and neck's (the clone's aim at the player's chest)
+  let jointBones = {}; // (the clone's armour tactics) joint name → bone index
   let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.counts)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
@@ -2682,6 +2685,8 @@
     foreBones = [index("lower-left-arm"), index("lower-right-arm")];
     torsoBone = index("torso");
     neckBone = index("neck");
+    // (the clone's armour tactics: the joints whose plate leaves a gap)
+    jointBones = { "left-shoulder": index("upper-left-arm"), "right-shoulder": index("upper-right-arm"), "left-elbow": index("lower-left-arm"), "right-elbow": index("lower-right-arm"), "left-knee": rig.bones.findIndex((b) => b.id === "left-shin"), "right-knee": rig.bones.findIndex((b) => b.id === "right-shin") };
     handParts = [leftHandBone, handBone]; // (a part's bone is its own index)
     const ids = rig.parts.map((p) => p.id);
     hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
@@ -3120,7 +3125,7 @@
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
       // (slice 3a-1: an armour voxel keeps the body part it sits on; its
       // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material })), ver: ++itemVer });
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark })), ver: ++itemVer });
       else itemCells.delete(msg.item);
       const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
       if (ws) ws.dirty = true;
@@ -5101,6 +5106,15 @@
     }
     return out;
   }
+  // (The clone's armour tactics) Where a standing body's shoulders,
+  // elbows and knees are as posed (world [x, y, z]: each bone's joint), for
+  // its aim at plate's gaps; null when nothing is posed yet.
+  function standingJoints(bones) {
+    if (!bones) return null;
+    const out = {};
+    for (const [k, b] of Object.entries(jointBones)) if (b >= 0) out[k] = [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]];
+    return Object.keys(out).length ? out : null;
+  }
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
@@ -5115,6 +5129,7 @@
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
       parts: standing ? null : lyingParts(playerBody), // (bodies, slice 1: the lying aim)
+      joints: standing ? standingJoints(playerBones) : null, // (the clone's armour tactics: plate's gaps where they are)
       look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
     // (a weapon it can take up lies on the floor: not one still falling)
@@ -5145,8 +5160,21 @@
     // drawn on it; 0 where none is worn; only when something is)
     const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
     for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
+    // (the clone's armour tactics: the damage seen on each piece, as drawn:
+    // 3 a voxel gone (fewer than the most it was seen with), 2 one dented,
+    // 1 one scored; Blade.weakened reads it)
+    const wear = new Array(16).fill(0);
+    for (const a of worn) {
+      const known = itemCells.get(a.item);
+      if (!known || !(a.piece >= 0 && a.piece < 16)) continue;
+      const n = known.cells.length, most = Math.max(armourSeen.get(a.item) || 0, n);
+      armourSeen.set(a.item, most);
+      let w = 3 * (most - n);
+      for (const c of known.cells) w += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
+      wear[a.piece] = w;
+    }
     // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}), ...(throwWinds.has(PLAYER) ? { winding: true } : {}) }; // (throwing, slice 2: and a wind-up)
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit, wear } : {}), ...(bowDraw ? { drawing: true } : {}), ...(throwWinds.has(PLAYER) ? { winding: true } : {}) }; // (throwing, slice 2: and a wind-up)
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
