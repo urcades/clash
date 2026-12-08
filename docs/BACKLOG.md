@@ -713,6 +713,14 @@ Add to it as work goes; nothing here is scheduled.
   of the view, especially during above head power strikes. This issue is
   exacerbated when the player body is physically larger, it's sometimes
   very hard to see what's happening in the game."
+  First pass built 2026-12-08 (docs/superpowers/specs/2026-12-08-first-person-view-design.md):
+  the clear centre. In first person the upper arms are hidden, and the
+  player's own arms and melee items dither see-through over the middle of
+  the screen near the eye (items half as much; a bow or gun stays solid).
+  Drawing only. Tune by playtest: Camera.CLEAR (clear_in 0.18, clear_out
+  0.45, clear_near 0.55 m, clear_strength 0.75). Still open: the hands and
+  holds themselves (the item below), and whether a wider clear area or a
+  scale for body size is wanted.
 - Hands on ranged weapons (owner, 2026-12-08): "it's clear our model's
   hands weren't well-designed for grasping ranged weapons, so I'd want to
   do a focused visual iteration pass on how hands interact with ranged

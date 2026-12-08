@@ -8,7 +8,7 @@ the player body itself." Backlog: "larger weapons or two handed weapons take
 up a lot of the view, especially during above head power strikes. This issue
 is exacerbated when the player body is physically larger."
 
-Status: owner chose the clear centre, 2026-12-08.
+Status: owner chose the clear centre, 2026-12-08; built the same day.
 
 ## Today
 
@@ -48,7 +48,7 @@ and the clone are untouched. The player and the clone still run the same code
 ### 1. Upper arms hidden in first person
 
 `Camera.hidden(ids, { firstPerson })` also hides `left-arm` and `right-arm`
-(the upper arms). They are beside or behind the eye. In a raised strike they
+(`upper-left-arm`, `upper-right-arm`). They are beside or behind the eye. In a raised strike they
 are the slabs at the top corners. Forearms, hands and fingers stay drawn. One
 line, playtest first, and keep it only if it reads well.
 
