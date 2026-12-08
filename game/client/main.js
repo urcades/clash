@@ -3510,6 +3510,7 @@
         else if (key === "flail.spin_mm") flailKnobs.spinMm = Math.max(0, value / 1000);
         else if (key === "flail.spin_push") flailKnobs.push = Math.max(0, value / 1000);
         else if (key === "flail.pull") flailKnobs.pull = Math.max(0, value / 1000);
+        else if (key === "flail.link_mm") flailKnobs.linkMm = Math.max(0, value / 1000);
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
         else if (key === "bleed.woozy_pm") stageKnobs.woozy = value / 1000;
@@ -4906,6 +4907,14 @@
     }
     return m;
   }
+  // (the flail, slice 4: the wrap) What the chain of drawn body `id`
+  // wraps: a fighter's held flail's, the other fighter's held and stowed
+  // weapons and shields (foeSolids), each swollen by the chain's half
+  // thickness (flail.link_mm); a racked, worn or dropped one's, nothing.
+  function chainObstacles(id) {
+    const f = id === SWORD || id === PLAYER_OFF ? fp : id === CLONE_SWORD || id === CLONE_OFF ? fc : null;
+    return f ? Chain.obstaclesOf(foeSolids(f), flailKnobs.linkMm / 1000) : null;
+  }
   function chainFrame(bodies, now) {
     if (!arms || voxelMm === null) return;
     const metres = (voxelMm || 25) / 1000, dt = chainAt === null ? 0 : (now - chainAt) / 1000;
@@ -4922,7 +4931,7 @@
       if (!s || s.weapon !== weapon) {
         s = Object.assign(Chain.create(chain, anchor), { weapon, bones: [] });
         chains.set(b.id, s);
-      } else Chain.step(s, chain, anchor, dt, ground);
+      } else Chain.step(s, chain, anchor, dt, ground, chainObstacles(b.id));
       flailSense(b.id, s, dt); // (slice 2: the head noted for the body that swings it)
       const ids = CHAIN_ID + 32 * b.id;
       for (let i = 0; i <= chain.links; i++) if (!s.bones[i]) s.bones[i] = new Float32Array(16);
@@ -5009,8 +5018,8 @@
     const row = Flail.headRow(fs.row), reach = Cut.reach(row, voxelMm || 25, false);
     // (the place's matter: the head's ball come into a wall, the floor or a
     // block at speed is the weapon meeting it, a `stone` line as a live
-    // weapon's, at the haft's tip (the head is no part of the item); once
-    // a pass, as a body)
+    // weapon's, its attack `flail`: the server weighs the head's own mass
+    // at its speed, slice 4; once a pass, as a body)
     const place = Place.current(), radius = row.zones[0].half_thickness_mm / 1000;
     const into = place ? Live.outPoint(here.head, place) : null, wasIn = place ? Live.outPoint(prev.s.head, place) : null;
     if (into) {
@@ -5021,7 +5030,7 @@
         const d = [0, 1, 2].map((k) => here.tip[k] - here.base[k]), l = Math.hypot(d[0], d[1], d[2]) || 1;
         const at = here.head.map((x, k) => x + n[k] * radius);
         wallHeard(f.id, fs.hand, at, inward, into.surface, c.weapon, fs.row);
-        net.send(Live.stoneLine(f.id, fs.hand, null, "tip", vh, d.map((x) => x / l), into.surface, n, blockNamed(into.block)));
+        net.send(Live.stoneLine(f.id, fs.hand, "flail", "tip", vh, d.map((x) => x / l), into.surface, n, blockNamed(into.block)));
         scuffAt(into.block, at, n);
       }
     }

@@ -58,8 +58,9 @@ window.Flail = (() => {
   // The swings that spin when held; the jabs.
   const SPINS = new Set(["slash", "sweep", "backhand", "chop"]);
   const JABS = new Set(["stab", "lunge"]);
-  // The knobs' defaults (flail.spin_mm, flail.spin_push, flail.pull).
-  const DEFAULTS = Object.freeze({ spinMm: 150, push: 0.25, pull: 0.3 });
+  // The knobs' defaults (flail.spin_mm, flail.spin_push, flail.pull;
+  // slice 4: flail.link_mm, the chain's half thickness, mm).
+  const DEFAULTS = Object.freeze({ spinMm: 150, push: 0.25, pull: 0.3, linkMm: 8 });
 
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];

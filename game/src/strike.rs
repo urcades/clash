@@ -2215,8 +2215,16 @@ struct FlailBlow<'a> {
 ///   zone or, spiked, the morning star's ([`crate::flail::head_row`]),
 ///   starting with the judged momentum: bodies, armour and the meeting of
 ///   weapons (a guard, a shield, a clash, as a live blow's, the head a
-///   blunt head; slice 4 brings the chain's wrap) by the rules every blow
-///   takes;
+///   blunt head) by the rules every blow takes, but a blade never parries
+///   the head (a shield's parry still does);
+/// - (slice 4: the wrap) a link of the chain (a capsule of
+///   `flail.link_mm`) that meets a held or stowed weapon or a shield
+///   before the head does wraps it: the head meets no weapon, its blow is
+///   held to [`crate::flail::wrapped_units`] (the speed it had up to the
+///   meeting less `flail.wrap_cost_pm`), and a guard there takes
+///   `flail.wrap_load_pm` of the head's momentum as its load
+///   ([`guard::take`]); the clash it reports is through by the stop's
+///   cost, never the clash sum, never a parry;
 /// - its wielder may be its one target (a head come back at it); then it
 ///   meets no weapon (its own are not in the way).
 ///
@@ -2843,6 +2851,41 @@ fn apply_as(
         for (body, ..) in &placed_bodies {
             kinds.insert(*body, crate::creature::of(&r, *body)?);
         }
+        // the first struck weapon the blade meets, and the clash there:
+        // what it did, and the defender's `clashes` deadline if it gets one
+        // (a landing meets no weapon: the body's own are not in its way)
+        // (the flail, slice 3: nor a head come back at its own wielder)
+        let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
+        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
+        // (the flail, slice 4: the wrap. A link of the chain that meets a
+        // held weapon or a shield before the head does wraps it: the head
+        // goes on round, meeting no weapon, and lands with the speed its
+        // claim shows, at most what it had up to the meeting less
+        // `flail.wrap_cost_pm` of it; the head met first, by a blade or a
+        // shield's face, meets it as any blow, below)
+        let (met, wrap) = match flail {
+            Some(fb) if !own_head => {
+                let half = crate::tuning::value_in(&r, crate::flail::LINK_KNOB)? / 1000;
+                match chain_met(tx, req, &posed, fb.claim, i32::try_from(half).unwrap_or(i32::MAX))? {
+                    Some(w) if met.as_ref().is_none_or(|h| w.3.sample_pm < h.3.sample_pm) => (None, Some(w)),
+                    _ => (met, None),
+                }
+            }
+            _ => (met, None),
+        };
+        let attack = match (&wrap, flail) {
+            (Some((.., m)), Some(fb)) => {
+                let head_g = crate::lab::flail_of(&req.weapon).map_or(0, |f| f.head_g);
+                let cost = crate::tuning::value_in(&r, crate::flail::WRAP_COST_KNOB)?;
+                let fast = crate::shot::Knobs::read(&r)?.fast_mm_s;
+                let units = crate::flail::wrapped_units(fb.claim, req.span_ms, m.sample_pm, head_g, cost, fast);
+                Attack {
+                    base_momentum: attack.base_momentum.min(units),
+                    ..attack
+                }
+            }
+            _ => attack,
+        };
         let material_of = |body: BodyId, t: Tissue| -> Material {
             kinds
                 .get(&body)
@@ -2866,12 +2909,6 @@ fn apply_as(
                 worn.as_ref(),
             )
         };
-        // the first struck weapon the blade meets, and the clash there:
-        // what it did, and the defender's `clashes` deadline if it gets one
-        // (a landing meets no weapon: the body's own are not in its way)
-        // (the flail, slice 3: nor a head come back at its own wielder)
-        let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
-        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
         // (the force model, slice 3: a live path that meets a held weapon
         // is a meeting of weapons, resolved below as any clash is; one
         // meeting per approach: the met body's own live contact on this
@@ -2889,6 +2926,56 @@ fn apply_as(
         // (the bow, slice 2: where an arrow that met a shield stays)
         let mut in_shield: Option<crate::shot::Fate> = None;
         let (outcome, clash) = match met {
+            // (the flail, slice 4: the chain wrapped a weapon or a shield:
+            // the head goes on round and lands (its blow already held to
+            // what it kept), and that guard takes the chain's pull,
+            // `flail.wrap_load_pm` of the head's momentum, as its load: no
+            // clash sum, no parry, nobody stopped)
+            _ if wrap.is_some() => {
+                let Some((defender, holding, solid, m)) = wrap.clone() else {
+                    unreachable!("a wrap")
+                };
+                let held = wield::held_by(tx, defender)?;
+                let ck = clash::Knobs::read(&r)?;
+                let gk = guard::Knobs::read(&r)?;
+                let striker = Striker {
+                    weapon: &weapon,
+                    attack: &attack,
+                    arms: grip,
+                    roll_pm,
+                    force_pm: knobs.force_pm,
+                    live,
+                };
+                let d = defence(
+                    &r, req, defender, &holding, &held, &solid, &m, &striker, now_ms, &ck, &gk,
+                    &pk, winds, &wk,
+                )?;
+                let load_pm = crate::tuning::value_in(&r, crate::flail::WRAP_LOAD_KNOB)?;
+                let pull = scaled(i64::from(attack.base_momentum.max(0)) * 1000, load_pm);
+                let met_at = meeting_at(now_ms, m.sample_pm, req.span_ms);
+                let guarded = match d.guard {
+                    Some((row, holds)) => {
+                        let (row, hit) = guard::take(&row, pull.min(d.brought), holds, met_at, &gk);
+                        let push_mm = armoured_push_mm(&r, defender, hit.push_mm)?;
+                        Some((row, clash::GuardHit { push_mm, ..hit }))
+                    }
+                    None => None,
+                };
+                let cost = crate::tuning::value_in(&r, crate::flail::WRAP_COST_KNOB)?;
+                let left_pm = (1000 - cost).clamp(0, 1000);
+                let clash = Clash {
+                    attacker: req.attacker,
+                    defender,
+                    outcome: clash::Outcome::Through { left_pm },
+                    at_pm: m.sample_pm,
+                    left_pm,
+                    dir: m.dir,
+                    guard: guarded.map(|(_, hit)| hit),
+                    parry: None,
+                    bite_ms: 0,
+                };
+                (carve(None).0, Some((clash, None, None, guarded.map(|(row, _)| row), None)))
+            }
             None => (carve(None).0, None),
             // (the bow, slice 2: a blade in an arrow's line stops it there;
             // a shield's board by the angle rule and its face's point rule,
@@ -2950,6 +3037,9 @@ fn apply_as(
                     &r, req, defender, &holding, &held, &solid, &m, &striker, now_ms, &ck, &gk,
                     &pk, winds, &wk,
                 )?;
+                // (the flail, slice 4: a blade cannot parry a flail's head;
+                // a shield's parry still works on it)
+                let parried = parried && (flail.is_none() || holding.weapon.plate().is_some());
                 // a parry stops the blow by rule: the sum is not consulted
                 let result = if parried {
                     clash::Outcome::Stopped
@@ -5786,6 +5876,47 @@ fn first_weapon_met(
         .iter()
         .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
         .collect();
+    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade)
+}
+
+/// (The flail, slice 4) The first held (or stowed) weapon or shield of
+/// `posed`'s bodies that a flail's chain meets (the claim's links, each a
+/// capsule of `half_mm` from one chain point to the next, swept over the
+/// line's span), earliest in the span's time; `None` when no link meets
+/// one. Never the striker's own.
+fn chain_met(
+    tx: &ArenaWrite<'_>,
+    req: &Request,
+    posed: &[(BodyId, Pose)],
+    claim: &crate::flail::Claim,
+    half_mm: i32,
+) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
+    let points = claim.chains.first().map_or(0, Vec::len);
+    let blade = [(0, 1000, half_mm.max(1))];
+    let others: Vec<(BodyId, Pose)> = posed.iter().filter(|(b, _)| *b != req.attacker).cloned().collect();
+    let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
+    for j in 0..points.saturating_sub(1) {
+        let path: Vec<Sample> = claim.chains.iter().map(|c| Sample { base: c[j], tip: c[j + 1] }).collect();
+        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade)?
+            && first.as_ref().is_none_or(|f| met.3.sample_pm < f.3.sample_pm)
+        {
+            first = Some(met);
+        }
+    }
+    Ok(first)
+}
+
+/// The first weapon of `posed`'s bodies (held, or stowed but never
+/// `attacker`'s) that a blade of zones `blade` swept along `path` over
+/// `span_ms` meets ([`clash::meeting`]).
+fn first_met_along(
+    tx: &ArenaWrite<'_>,
+    attacker: BodyId,
+    posed: &[(BodyId, Pose)],
+    path: &[Sample],
+    span_ms: i32,
+    blade: &[(i32, i32, i32)],
+) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for (body, pose) in posed {
         let holding = wield::held_by(tx, *body)?;
@@ -5797,14 +5928,14 @@ fn first_weapon_met(
             .collect();
         // (stage 3D-4: its stowed item too, where it rests, after what it
         // holds; never the striker's own)
-        if *body != req.attacker
+        if *body != attacker
             && let Some(h) = wield::stowed_by(tx, *body)?
             && let Some(solid) = wield::stow_place(pose, &h.weapon)
         {
             placed.push((h, solid));
         }
         for (h, solid) in placed {
-            let Some(m) = clash::meeting(&req.path, req.span_ms, &blade, &solid) else {
+            let Some(m) = clash::meeting(path, span_ms, blade, &solid) else {
                 continue;
             };
             let earlier = first
@@ -36121,5 +36252,205 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                 }
             }
         }
+    }
+}
+
+/// The flail, slice 4: the chain wraps guards and shields; a blade cannot
+/// parry the head; a shield's face blocks it.
+#[cfg(test)]
+mod flail_guards {
+    use super::*;
+    use crate::bodies::{CLONE, PLAYER};
+    use crate::flail::{Claim, Spec};
+    use crate::pose::Pose;
+
+    const T0: u64 = 1_000_000;
+
+    /// The arena with the player holding the shipped flail in its right
+    /// hand; the clone holds its sword, and with `shield` its shield.
+    fn arena(shield: bool) -> Db<Arena> {
+        let db = crate::schema::memory();
+        if shield {
+            bodies::ensure_spawned(&db).unwrap();
+        } else {
+            bodies::ensure_spawned_without_shield(&db).unwrap();
+        }
+        crate::arms::seed(&db).unwrap();
+        crate::lab::seed(&db).unwrap();
+        crate::items::give(&db, PLAYER, bodies::RIGHT, "flail", T0 - 10_000).unwrap();
+        db
+    }
+
+    fn pose() -> Pose {
+        Pose::rest([0, 0, -1500], 0)
+    }
+
+    /// The clone's held solids at [`pose`]: (weapon name, solid).
+    fn solids(db: &Db<Arena>) -> Vec<(String, wield::Solid)> {
+        db.write(|tx| {
+            let h = wield::held_by(tx, CLONE)?;
+            let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
+            let s = wield::solids(&pose().clamped(), &held);
+            Ok(h.iter().map(|h| h.name.clone()).zip(s).collect())
+        })
+        .unwrap()
+    }
+
+    fn solid(db: &Db<Arena>, shield: bool) -> wield::Solid {
+        solids(db).into_iter().find(|(_, s)| s.plate.is_some() == shield).unwrap().1
+    }
+
+    fn spec() -> Spec {
+        Spec::of(&crate::lab::flail_of("flail").unwrap())
+    }
+
+    /// A flail line on the clone over `span_ms`: the head's centres
+    /// `heads`, its chain straight out from each toward unit `back` (the
+    /// eye, then the chain's length to its fixing), the haft standing up to
+    /// that fixing.
+    fn line(heads: &[[f32; 3]], back: [f32; 3], span_ms: i32) -> (Request, Claim) {
+        let s = spec();
+        let at = |h: [f32; 3], mm: f64| [0, 1, 2].map(|i| h[i] + back[i] * mm as f32);
+        let mut chains = Vec::new();
+        let mut path = Vec::new();
+        for &h in heads {
+            let eye = s.eye_mm;
+            let n = s.links;
+            let chain: Vec<[f32; 3]> = (0..=n)
+                .map(|i| at(h, eye + f64::from(s.length_mm) * f64::from(n - i) / f64::from(n)))
+                .collect();
+            let fix = chain[0];
+            path.push(Sample { base: [fix[0], fix[1] - 400.0, fix[2]], tip: fix });
+            chains.push(chain);
+        }
+        let req = Request {
+            attacker: PLAYER,
+            weapon: "flail".into(),
+            attack: crate::flail::ATTACK.into(),
+            variant: crate::flail::VARIANT.into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms,
+            path,
+            targets: vec![Target { body: CLONE, at: Placement::Posed(pose()) }],
+            weapons: Vec::new(),
+            hand: None,
+        };
+        (req, Claim { heads: heads.to_vec(), chains })
+    }
+
+    fn raise(db: &Db<Arena>, since_ms: u64, fresh: bool) {
+        let g = Guard { since_ms, load: 0, load_at_ms: since_ms, open_until_ms: 0, down_ms: 0, fresh };
+        db.write(|tx| tx.guards.upsert(CLONE, g)).unwrap();
+    }
+
+    /// The head swept into the clone's belly beside its sword, its chain
+    /// lying across the sword near its base: the chain meets the sword
+    /// first.
+    fn across_the_sword(db: &Db<Arena>) -> (Request, Claim) {
+        let s = solid(db, false);
+        let p: [f32; 3] = std::array::from_fn(|i| s.base[i] as f32 + (s.tip[i] - s.base[i]) as f32 * 0.1);
+        let h = |dz: f32| [p[0] - 200.0, p[1], p[2] + dz];
+        line(&[h(-100.0), h(50.0), h(200.0)], [1.0, 0.0, 0.0], 30)
+    }
+
+    /// A chain that meets a raised sword wraps it: the guard takes the
+    /// chain's pull as its load, the head goes on round and lands behind
+    /// with what the stop left it, and no clash sum is consulted (through,
+    /// by the stop's cost alone). Carried, the sword is wrapped as well,
+    /// and nothing is loaded.
+    #[test]
+    fn a_chain_on_a_guard_wraps_it_and_the_head_lands() {
+        let cost = 1000 - crate::tuning::KNOBS.iter().find(|k| k.key == crate::flail::WRAP_COST_KNOB).unwrap().default;
+        // (no sword: the head lands at its whole speed)
+        let bare = arena(false);
+        let (req, claim) = across_the_sword(&bare);
+        db_unarm(&bare);
+        let whole = apply_flail(&bare, &req, &claim, &Winds::full(), T0).unwrap();
+        assert_eq!(whole.clash, None);
+        assert!(whole.absorbed > 0, "{whole:?}");
+
+        let db = arena(false);
+        raise(&db, T0 - 1000, false);
+        let s = apply_flail(&db, &req, &claim, &Winds::full(), T0).unwrap();
+        let c = s.clash.expect("the chain met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: cost }, "{c:?}");
+        assert_eq!(c.parry, None);
+        let hit = c.guard.expect("the guard took the pull");
+        assert!(hit.taken > 0, "{hit:?}");
+        let g = db.read(|r| r.guards.get(&CLONE)).unwrap().unwrap();
+        assert!(g.load > 0 || g.open_until_ms > T0, "{g:?}");
+        assert!(s.absorbed > 0, "the head lands: {s:?}");
+        assert!(s.momentum < whole.momentum, "{} of {}", s.momentum, whole.momentum);
+        assert!(s.momentum > 0);
+
+        // carried: wrapped, no load
+        let carried = arena(false);
+        let s = apply_flail(&carried, &req, &claim, &Winds::full(), T0).unwrap();
+        let c = s.clash.expect("the chain met the sword");
+        assert_eq!(c.outcome, clash::Outcome::Through { left_pm: cost });
+        assert_eq!(c.guard, None);
+        assert!(s.absorbed > 0, "{s:?}");
+    }
+
+    fn db_unarm(db: &Db<Arena>) {
+        db.write(|tx| {
+            tx.holds.remove(&(CLONE, bodies::RIGHT))?;
+            tx.holds.remove(&(CLONE, bodies::LEFT))?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The head itself met by a sword fresh-raised in its parry window is
+    /// not parried (the clash sum judges it); a shield's face met square-on
+    /// by the head blocks it, and a shield's parry still works on it.
+    #[test]
+    fn a_blade_cannot_parry_the_head_and_a_shields_face_blocks_it() {
+        // the head swept straight through the sword, its chain behind it
+        // along x, clear of the sword
+        let db = arena(false);
+        let s = solid(&db, false);
+        let p: [f32; 3] = std::array::from_fn(|i| s.base[i] as f32 + (s.tip[i] - s.base[i]) as f32 * 0.5);
+        let h = |dz: f32| [p[0], p[1], p[2] + dz];
+        let (req, claim) = line(&[h(-150.0), h(0.0), h(150.0)], [1.0, 0.0, 0.0], 30);
+        raise(&db, T0 - 10, true);
+        let s = apply_flail(&db, &req, &claim, &Winds::full(), T0).unwrap();
+        let c = s.clash.expect("the head met the sword");
+        assert_eq!(c.parry, None, "{c:?}");
+        assert!(c.guard.is_some(), "{c:?}");
+        assert_ne!(c.outcome, clash::Outcome::Through { left_pm: 850 }, "not a wrap: {c:?}");
+
+        // the shield: the head straight into its face
+        let db = arena(true);
+        let plate = solid(&db, true).plate.unwrap();
+        let k = plate.corners.len() as f32;
+        let centre: [f32; 3] = std::array::from_fn(|i| plate.corners.iter().map(|c| c[i] as f32).sum::<f32>() / k);
+        let a: [f32; 3] = std::array::from_fn(|i| (plate.corners[1][i] - plate.corners[0][i]) as f32);
+        let b: [f32; 3] = std::array::from_fn(|i| (plate.corners[2][i] - plate.corners[0][i]) as f32);
+        let mut n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        n = n.map(|x| x / l);
+        // (its front: toward −z, where the player stands)
+        if n[2] > 0.0 {
+            n = n.map(|x| -x);
+        }
+        let h = |d: f32| [0, 1, 2].map(|i| centre[i] + n[i] * d);
+        let (req, claim) = line(&[h(250.0), h(100.0), h(-50.0)], n, 30);
+        // parried in its window
+        raise(&db, T0 - 10, true);
+        let s = apply_flail(&db, &req, &claim, &Winds::full(), T0).unwrap();
+        let c = s.clash.expect("the head met the shield");
+        assert_eq!(c.outcome, clash::Outcome::Stopped, "{c:?}");
+        assert!(c.parry.is_some(), "{c:?}");
+        // raised, not fresh: the clash sum against the head, not a wrap
+        let db = arena(true);
+        raise(&db, T0 - 1000, false);
+        let s = apply_flail(&db, &req, &claim, &Winds::full(), T0).unwrap();
+        let c = s.clash.expect("the head met the shield");
+        assert_eq!(c.parry, None);
+        assert_ne!(c.outcome, clash::Outcome::Through { left_pm: 850 }, "{c:?}");
+        assert!(c.guard.is_some_and(|h| h.taken > 0), "{c:?}");
+        assert_eq!(s.removed, 0, "{s:?}");
     }
 }

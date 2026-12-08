@@ -299,6 +299,41 @@ Anti-goals
    `flailed`; refusals `fstrike:` / `flive:` go to the console.)
 4. **Guards and shields.** The wrap, the shield square-on, no parry, no
    clash on the chain.
+   (As built, 2026-12-08: the server (`strike::apply_as`, `chain_met`)
+   sweeps each claimed link, a capsule of `flail.link_mm` (8 mm), against
+   the other body's held and stowed weapons and shields, as the head is
+   swept. A link that meets one before the head does is a wrap: the head
+   meets no weapon and lands on the body behind; its blow is held to the
+   speed the claim shows at the end, at most the fastest it went up to the
+   meeting less `flail.wrap_cost_pm` (150) of it
+   (`flail::wrapped_units`); a guard there takes `flail.wrap_load_pm`
+   (500) of the head's momentum as its load (`guard::take`, capped by what
+   the guard brings), and may be knocked open by it. The `met` reply says
+   through, at the stop's cost; it is never the clash sum and never a
+   parry, and nobody is stopped. The head met first, by a blade or a
+   shield's face, is judged as before (the clash sum, the guard's load),
+   but a blade never parries the head; a shield still does. The flail's
+   own guard was already the haft only: the guard's solid is the held
+   row, which is the haft and its cap, and its weight is the haft's, so it
+   is a poor guard; nothing changed there. In the browser (`chain.js`)
+   `step` takes obstacles (`Chain.obstaclesOf`: the other fighter's
+   `foeSolids`, each weapon zone a capsule, a shield's plate a slab and its
+   rim's edges capsules, swollen by `flail.link_mm`): every chain point is
+   kept out of them, and a link whose middle meets a capsule (swept
+   through the substep) gets a pivot there; it bends over it as a pulley,
+   so the rest of the chain and the head swing on round it, and it slides
+   along what it wraps. It lets go when the link straightens clear of the
+   capsule or slips off its end, goes slack (under 70% of its length), or
+   the obstacle is gone. Only a fighter's held flail wraps (`chainObstacles`
+   in `main.js`); a carried flail's head is still not kept out of solids
+   itself. A full turn round a thin post stays wound until the chain
+   slackens. The head into a wall, the floor or a block now sends its
+   `stone` line with the attack `flail`; the server (`stone::meet`) then
+   lets the block take the head's own mass at that speed, a blunt face,
+   and marks nothing of the item. Three new knobs (472). Tests: the wrap
+   loads the guard and the head lands, lighter; a carried sword is wrapped
+   with no load; a fresh blade guard does not parry the head; a shield's
+   face parries and blocks it; a node test of a chain whirled into a post.)
 5. **The lab.** The `flail` template, the chain drawn and read out, the
    spun test on the bench.
 

@@ -17,6 +17,17 @@
 // correction is shared by the two ends of a link by their weights, so a
 // heavy head drags its chain and a light chain follows it.
 //
+// The wrap (slice 4): `step` may be given the other body's held weapons
+// and shields as obstacles (`obstaclesOf`: each zone of a weapon a capsule,
+// a shield's plate a slab and its rim's edges capsules, all swollen by the
+// chain's half thickness). A point is kept out of them. A link whose
+// middle meets a capsule is held there: the meeting becomes a pivot the
+// link bends over (its two ends together no further than its length from
+// it, a pulley), so the rest of the chain and the head swing on round it
+// on what is left. The pivot lets go when the link straightens clear of
+// the capsule (it unwound, or the pivot is passed) or goes slack, or the
+// obstacle is gone.
+//
 // Units: metres, seconds, kilograms. Matrices are Mat's, column-major.
 
 const Chain = (() => {
@@ -58,13 +69,114 @@ const Chain = (() => {
       inv[i] = i === 0 ? 0 : 1 / ((chain.link_g + (i === n ? chain.head_g : 0)) / 1000);
     }
     q.set(p);
-    return { n, len, p, q, inv, anchor: anchor.slice(), up: [0, 1, 0] };
+    return { n, len, p, q, inv, anchor: anchor.slice(), up: [0, 1, 0], piv: new Array(n).fill(null) };
+  }
+
+  // ---- the wrap (slice 4) ----
+  const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const lerp3 = (a, b, f) => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  // The closest points of segments p0–p1 and q0–q1: [s, t, squared distance].
+  function closest(p0, p1, q0, q1) {
+    const d1 = sub3(p1, p0), d2 = sub3(q1, q0), r = sub3(p0, q0);
+    const a = dot3(d1, d1), e = dot3(d2, d2), f = dot3(d2, r), cl = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+    let sl, t;
+    if (a <= 1e-18 && e <= 1e-18) sl = t = 0;
+    else if (a <= 1e-18) { sl = 0; t = cl(f / e); }
+    else {
+      const c = dot3(d1, r);
+      if (e <= 1e-18) { t = 0; sl = cl(-c / a); }
+      else {
+        const b = dot3(d1, d2), den = a * e - b * b;
+        sl = den > 1e-18 ? cl((b * f - c * e) / den) : 0;
+        t = (b * sl + f) / e;
+        if (t < 0) { t = 0; sl = cl(-c / a); } else if (t > 1) { t = 1; sl = cl((b - c) / a); }
+      }
+    }
+    const x = sub3(lerp3(p0, p1, sl), lerp3(q0, q1, t));
+    return [sl, t, dot3(x, x)];
+  }
+  // The other body's solids (Bout.solids': { base, tip, zones: [{ from, to,
+  // half }], plate?: { corners, half } }, world m) as obstacles for a chain
+  // of half thickness `linkR` (m): { caps: [{ key, a, b, r }], slabs: [{
+  // corners, n, d, r }] }.
+  function obstaclesOf(solids, linkR) {
+    const caps = [], slabs = [];
+    (solids || []).forEach((s, i) => {
+      if (s.plate && s.plate.corners && s.plate.corners.length >= 3) {
+        const c = s.plate.corners, r = (s.plate.half || 0) + linkR;
+        const n = norm(cross(sub3(c[1], c[0]), sub3(c[2], c[0])));
+        if (!n) return;
+        slabs.push({ corners: c, n, d: dot3(n, c[0]), r });
+        for (let j = 0; j < c.length; j++) caps.push({ key: `${i}:e${j}`, a: c[j], b: c[(j + 1) % c.length], r });
+        return;
+      }
+      (s.zones || []).forEach((z, j) => caps.push({ key: `${i}:z${j}`, a: lerp3(s.base, s.tip, z.from), b: lerp3(s.base, s.tip, z.to), r: (z.half || 0) + linkR }));
+    });
+    return { caps, slabs };
+  }
+  const PIVOT_MID = 0.08; // a link's ends this share of it are its points': kept out, not pivots
+  const PIVOT_SLACK = 0.7; // a pivoted link shorter than this share of its length lets go
+  const PIVOT_STRAIGHT = 0.03; // bent by less than this share of its length, a link is straight
+  // Whether point x lies over slab `sl`'s polygon (its foot inside it).
+  function over(sl, x) {
+    const c = sl.corners, k = c.length;
+    let sign = 0;
+    for (let j = 0; j < k; j++) {
+      const e = sub3(c[(j + 1) % k], c[j]), w = sub3(x, c[j]), side = dot3(cross(e, w), sl.n);
+      if (side !== 0) {
+        if (sign === 0) sign = Math.sign(side);
+        else if (Math.sign(side) !== sign) return false;
+      }
+    }
+    return true;
+  }
+  // Point i of `s` kept out of the obstacles `ob` (q: where it was).
+  function keepOut(s, i, ob) {
+    const p = s.p, q = s.q, j = 3 * i;
+    let x = [p[j], p[j + 1], p[j + 2]];
+    const was = [q[j], q[j + 1], q[j + 2]];
+    for (const c of ob.caps) {
+      const [, t, d2] = closest(x, x, c.a, c.b);
+      if (d2 >= c.r * c.r) continue;
+      const at = lerp3(c.a, c.b, t), d = Math.sqrt(d2);
+      const u = d > 1e-9 ? sub3(x, at).map((v) => v / d) : norm(sub3(was, at)) || [0, 1, 0];
+      x = [at[0] + u[0] * c.r, at[1] + u[1] * c.r, at[2] + u[2] * c.r];
+    }
+    for (const sl of ob.slabs) {
+      if (!over(sl, x)) continue;
+      const sd = dot3(sl.n, x) - sl.d, sq = dot3(sl.n, was) - sl.d;
+      // (from the side it came from: a point does not pass through)
+      const side = sq > 0 ? 1 : sq < 0 ? -1 : sd >= 0 ? 1 : -1;
+      if (side * sd >= sl.r) continue;
+      const to = side * sl.r - sd;
+      x = [x[0] + sl.n[0] * to, x[1] + sl.n[1] * to, x[2] + sl.n[2] * to];
+    }
+    p[j] = x[0]; p[j + 1] = x[1]; p[j + 2] = x[2];
+  }
+  // Link i of `s` (point i to i + 1) meeting a capsule along its middle:
+  // its pivot ({ key, t }), else null.
+  // (swept from where it was this substep, so a fast link is not missed)
+  function pivotOf(s, i, ob) {
+    const p = s.p, q = s.q, a = 3 * i, b = a + 3;
+    for (const f of [0.25, 0.5, 0.75, 1]) {
+      const at = (j) => [q[j] + (p[j] - q[j]) * f, q[j + 1] + (p[j + 1] - q[j + 1]) * f, q[j + 2] + (p[j + 2] - q[j + 2]) * f];
+      const p0 = at(a), p1 = at(b);
+      let best = null;
+      for (const c of ob.caps) {
+        const [sl, t, d2] = closest(p0, p1, c.a, c.b);
+        if (d2 < c.r * c.r && sl > PIVOT_MID && sl < 1 - PIVOT_MID && (!best || d2 < best.d2)) best = { key: c.key, t, d2 };
+      }
+      if (best) return { key: best.key, t: best.t };
+    }
+    return null;
   }
 
   // One frame of `dt` seconds: the pinned end to `anchor`; `ground(x, z,
-  // y)` the floor's top under a point at or below `y` (null: none).
+  // y)` the floor's top under a point at or below `y` (null: none);
+  // `obstacles` (obstaclesOf's, or none) what the chain wraps (slice 4).
   // A new hang when the pinned end jumped.
-  function step(s, chain, anchor, dt, ground) {
+  function step(s, chain, anchor, dt, ground, obstacles) {
     if (Math.hypot(anchor[0] - s.anchor[0], anchor[1] - s.anchor[1], anchor[2] - s.anchor[2]) > REST_JUMP) {
       Object.assign(s, create(chain, anchor));
       return s;
@@ -76,6 +188,11 @@ const Chain = (() => {
     const floors = new Array(n + 1);
     for (let i = 1; i <= n; i++) floors[i] = ground ? ground(p[3 * i], p[3 * i + 2], p[3 * i + 1] + 0.05) : null;
     const head = 0.06; // the head's half height below its eye, roughly: it rests on the floor, not its eye
+    // (slice 4: what it wraps; with none, every pivot lets go)
+    const ob = obstacles && (obstacles.caps.length || obstacles.slabs.length) ? obstacles : null;
+    const caps = new Map(ob ? ob.caps.map((c) => [c.key, c]) : []);
+    if (!s.piv || s.piv.length !== n) s.piv = new Array(n).fill(null);
+    if (!ob) s.piv.fill(null);
     for (let k = 1; k <= SUBSTEPS; k++) {
       const t = k / SUBSTEPS;
       p[0] = from[0] + (anchor[0] - from[0]) * t;
@@ -89,9 +206,25 @@ const Chain = (() => {
           p[j] += v - (a === 1 ? G * h * h : 0);
         }
       }
+      // (slice 4: a link newly met along its middle is held there)
+      if (ob) for (let i = 0; i < n; i++) if (!s.piv[i]) s.piv[i] = pivotOf(s, i, ob);
       for (let it = 0; it < ITERATIONS; it++) {
         for (let i = 0; i < n; i++) {
           const a = 3 * i, b = a + 3;
+          const pv = s.piv[i], cap = pv && caps.get(pv.key);
+          if (cap) {
+            // (bent over its pivot: a pulley, its two ends together no
+            // further than its length from the pivot)
+            const x = lerp3(cap.a, cap.b, pv.t);
+            const ua = [p[a] - x[0], p[a + 1] - x[1], p[a + 2] - x[2]], ub = [p[b] - x[0], p[b + 1] - x[1], p[b + 2] - x[2]];
+            const la = Math.hypot(ua[0], ua[1], ua[2]), lb = Math.hypot(ub[0], ub[1], ub[2]);
+            const wa = s.inv[i], wb = s.inv[i + 1], w = wa + wb, c = la + lb - s.len;
+            if (c <= 0 || w === 0 || la < 1e-9 || lb < 1e-9) continue;
+            const fa = (c * wa) / w / la, fb = (c * wb) / w / lb;
+            p[a] -= ua[0] * fa; p[a + 1] -= ua[1] * fa; p[a + 2] -= ua[2] * fa;
+            p[b] -= ub[0] * fb; p[b + 1] -= ub[1] * fb; p[b + 2] -= ub[2] * fb;
+            continue;
+          }
           const dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], dz = p[b + 2] - p[a + 2];
           const d = Math.hypot(dx, dy, dz);
           if (d <= s.len || d === 0) continue; // slack: a chain does not push
@@ -113,6 +246,21 @@ const Chain = (() => {
             if (q[3 * i + 1] < p[3 * i + 1]) q[3 * i + 1] = p[3 * i + 1];
           }
         }
+        if (ob) for (let i = 1; i <= n; i++) keepOut(s, i, ob);
+      }
+      // (a pivot lets go when its link straightens clear of it, goes slack,
+      // or its obstacle is gone)
+      for (let i = 0; i < n; i++) {
+        const pv = s.piv[i];
+        if (!pv) continue;
+        const cap = caps.get(pv.key), a = 3 * i, b = a + 3;
+        if (!cap) { s.piv[i] = null; continue; }
+        const p0 = [p[a], p[a + 1], p[a + 2]], p1 = [p[b], p[b + 1], p[b + 2]], x = lerp3(cap.a, cap.b, pv.t);
+        const [, t, d2] = closest(p0, p1, cap.a, cap.b);
+        const chord = Math.hypot(...sub3(p1, p0)), bent = Math.hypot(...sub3(p0, x)) + Math.hypot(...sub3(p1, x));
+        const clear = d2 >= cap.r * cap.r, straight = bent - chord < s.len * PIVOT_STRAIGHT, offEnd = t <= 0 || t >= 1;
+        if ((clear && (straight || offEnd)) || bent < s.len * PIVOT_SLACK) s.piv[i] = null;
+        else pv.t = t; // (it slides along what it wraps)
       }
     }
     s.anchor = anchor.slice();
@@ -178,5 +326,5 @@ const Chain = (() => {
     return frame(x, y, o, out, LINK_THIN, sy);
   }
 
-  return { of, cellAt, apply, anchorOf, create, step, headSpeed, headCells, linkCells, linkLength, headMatrix, linkMatrix, SUBSTEPS, MOST_DT };
+  return { of, cellAt, apply, anchorOf, create, step, obstaclesOf, headSpeed, headCells, linkCells, linkLength, headMatrix, linkMatrix, SUBSTEPS, MOST_DT };
 })();

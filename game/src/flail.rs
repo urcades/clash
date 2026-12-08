@@ -265,12 +265,49 @@ pub fn judge(
     if head_mm_s < crate::live::MIN_SPEED_MM_S {
         return Err(format!("too slow to hurt: {head_mm_s} mm/s"));
     }
-    let p = spec.head_g as f64 / 1000.0 * speed * crate::shot::fast_pm(head_mm_s, fast_mm_s) as f64 / 1000.0;
-    let pm = (p * crate::live::units_per_kns() as f64).round() as i64;
     Ok(Judged {
-        units: i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX),
+        units: units_at(spec.head_g, speed, fast_mm_s),
         head_mm_s,
     })
+}
+
+/// A head of `head_g` grams at `speed` m/s: its blow's starting momentum,
+/// whole units, the speed factor past `fast_mm_s` on top.
+fn units_at(head_g: i64, speed: f64, fast_mm_s: i64) -> i32 {
+    let head_mm_s = (speed * 1000.0) as i64;
+    let p = head_g as f64 / 1000.0 * speed * crate::shot::fast_pm(head_mm_s, fast_mm_s) as f64 / 1000.0;
+    let pm = (p * crate::live::units_per_kns() as f64).round() as i64;
+    i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX)
+}
+
+/// The knob for the chain's half thickness, mm × 1000: each link is a
+/// capsule of it (slice 4).
+pub const LINK_KNOB: &str = "flail.link_mm";
+/// The knob for the share of the head's speed a wrap's stop costs
+/// (thousandths, slice 4).
+pub const WRAP_COST_KNOB: &str = "flail.wrap_cost_pm";
+/// The knob for the share of the head's momentum the guard or shield the
+/// chain wraps takes as its load (thousandths, slice 4).
+pub const WRAP_LOAD_KNOB: &str = "flail.wrap_load_pm";
+
+/// (Slice 4: the wrap) A claim whose chain met a guard or a shield at
+/// `at_pm` of its span (per mille) before the head landed: the browser's
+/// head went on round it, and its blow is judged at the speed the claim
+/// shows at the end, but never more than the fastest it went up to the
+/// meeting less `cost_pm` of that (the stop's cost). The blow's starting
+/// momentum, whole units, as [`judge`]'s (the head's mass × that speed,
+/// the speed factor past `fast_mm_s`); 0 for a claim with under 2 samples.
+pub fn wrapped_units(claim: &Claim, span_ms: i32, at_pm: i32, head_g: i64, cost_pm: i64, fast_mm_s: i64) -> i32 {
+    let n = claim.heads.len();
+    if n < 2 {
+        return 0;
+    }
+    let dt = f64::from(span_ms.max(1)) / 1000.0 / (n - 1) as f64;
+    let speeds: Vec<f64> = claim.heads.windows(2).map(|w| dist(w[0], w[1]) / 1000.0 / dt).collect();
+    let k = (i64::from(at_pm.clamp(0, 1000)) * (n as i64 - 1) / 1000).clamp(0, n as i64 - 2) as usize;
+    let before = speeds[..=k].iter().copied().fold(0.0, f64::max);
+    let left = before * (1000 - cost_pm.clamp(0, 1000)) as f64 / 1000.0;
+    units_at(head_g, speeds[n - 2].min(left), fast_mm_s)
 }
 
 #[cfg(test)]

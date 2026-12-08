@@ -88,3 +88,35 @@ test("a_flail_line_weaves_the_head_and_chain_into_the_strike_line", () => {
   const b = Flail.headBlade(s0);
   assert.ok(Math.abs(b.tip[1] - b.base[1] + Flail.HEAD_M) < 1e-9); // (along the chain, eye to centre: down)
 });
+
+// (slice 4: the wrap) A chain whirled flat into a post (a held weapon's
+// solid) is caught on it: the link that meets it bends over it and the
+// head goes on round the post on what is left, closer in than the chain's
+// whole reach; with no post it goes on round the hand at full reach.
+test("a chain swung into a post wraps it and the head goes round", () => {
+  const CH = ROW.chain, w = 20;
+  const run = (post) => {
+    const s = Chain.create(CH, [0, 0, 0]), h = 1 / 60 / Chain.SUBSTEPS;
+    for (let i = 0; i <= s.n; i++) {
+      const r = i * s.len;
+      s.p.set([r, 0, 0], 3 * i);
+      s.q.set([r, 0, -r * w * h], 3 * i);
+    }
+    const ob = post ? Chain.obstaclesOf([{ base: [0.2, -0.5, 0.05], tip: [0.2, 0.5, 0.05], zones: [{ from: 0, to: 1, half: 0.005 }] }], 0.008) : null;
+    let prev = null, turned = 0, far = 0, wrapped = false;
+    for (let f = 0; f < 15; f++) {
+      Chain.step(s, CH, [0, 0, 0], 1 / 60, null, ob);
+      const j = 3 * s.n, a = Math.atan2(s.p[j + 2] - 0.05, s.p[j] - 0.2);
+      if (prev !== null) turned += ((a - prev + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+      prev = a;
+      if (f > 3) far = Math.max(far, Math.hypot(s.p[j] - 0.2, s.p[j + 2] - 0.05));
+      wrapped = wrapped || s.piv.some(Boolean);
+    }
+    return { turned: (turned * 180) / Math.PI, far, wrapped };
+  };
+  const post = run(true), none = run(false);
+  assert.ok(post.wrapped, "a link was held on the post");
+  assert.ok(post.turned > 270, `round the post: ${post.turned}°`);
+  assert.ok(post.far < 0.3, `on what is left: ${post.far} m from the post`);
+  assert.ok(!none.wrapped && none.turned < post.turned, `${none.turned}° with no post`);
+});

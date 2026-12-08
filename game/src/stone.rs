@@ -19,6 +19,11 @@
 //! what that lets fall, fallen). A block further than `matter.reach_mm`
 //! from where the body was last held is not taken: the meeting is a
 //! stone's, as before. A line naming no block is exactly as before.
+//!
+//! The flail, slice 4: a line whose attack is `flail` from a hand holding
+//! a flail is its head meeting the place: the block takes the head's own
+//! mass at the line's speed, a blunt face; no item is marked (the head is
+//! no part of it).
 
 use fold3::schema::Db;
 
@@ -96,6 +101,26 @@ pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> R
         else {
             return Ok(crate::matter::Hit::default());
         };
+        // (the flail, slice 4: its head met the place, the line's attack
+        // `flail`: the head's own mass at its speed, a blunt face, by the
+        // block's rules as any weapon's; the head is no part of the item,
+        // so nothing of the item is marked)
+        if m.attack.as_deref() == Some(crate::flail::ATTACK)
+            && let Some(f) = crate::lab::flail_of(&holding.name)
+        {
+            let ck = clash::Knobs::read(&r)?;
+            let brought = clash::swung(f.head_g, i64::from(m.speed_mm_s.max(0)), ck.max_speed_mm_s, 1000);
+            let reach = crate::matter::Knobs::read(&r)?.reach_mm;
+            let block = m.block.filter(|&id| at.is_none_or(|p| crate::matter::within_reach(b, id, p, reach)));
+            drop(r);
+            return match block {
+                Some(id) => {
+                    crate::mech::pushed(tx, id, m.surface, now_ms)?;
+                    crate::matter::strike(tx, id, Want::Face, brought, m.surface, now_ms)
+                }
+                None => Ok(crate::matter::Hit::default()),
+            };
+        }
         let Some(own) = r.weapons.get(&holding.name)? else {
             return Ok(crate::matter::Hit::default());
         };
