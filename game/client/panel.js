@@ -139,6 +139,11 @@ window.Panel = (() => {
     root.addEventListener("keydown", stop);
     root.addEventListener("keyup", stop);
     root.addEventListener("keypress", (e) => e.stopPropagation());
+    // (the sound pass, slice 6: the interface layer: a button clicks, a
+    // value entered confirms)
+    const ui = (n) => { try { if (window.Sound && window.Sound.ui) window.Sound.ui(n); } catch { /* */ } };
+    root.addEventListener("click", (e) => { if (e.target && e.target.closest && e.target.closest("button")) ui("click"); });
+    root.addEventListener("keydown", (e) => { if (e.code === "Enter" && e.target && e.target.tagName === "INPUT") ui("confirm"); });
 
     const panel = { root, errorLine, rows, bodies, bodyFields: new Map(), figures: new Map(), fields: new Map(), last: new Map(), editing: null, send, kinds: new Map(), clotting: new Map(), grit: new Map() };
     for (const [body, title] of [[1, "player"], [2, "opponent"]]) addBody(panel, body, title);

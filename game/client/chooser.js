@@ -132,6 +132,9 @@ window.Chooser = (() => {
 
   // The overlay: a dark full-window layer, a title, one column per body
   // (a canvas and its label), clicked to pick; the selected one framed.
+  // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
+  // when the page has the sound code; nothing in a test
+  const uiSound = (n) => { try { if (typeof window !== "undefined" && window.Sound && window.Sound.ui) window.Sound.ui(n); } catch { /* (never stops the page) */ } };
   function mount(s, { onPick, onSuit }) {
     const root = document.createElement("div");
     root.style.cssText = "position:fixed;inset:0;z-index:20;display:none;background:rgba(10,11,14,0.93);color:#e8eaed;" +
@@ -154,7 +157,7 @@ window.Chooser = (() => {
       b.textContent = `${i + 1}  ${name}`;
       b.style.cssText = "padding:6px 12px;border:2px solid transparent;border-radius:6px;cursor:pointer;";
       b.addEventListener("mouseenter", () => { s.suit = i; draw(s); });
-      b.addEventListener("click", (e) => { e.stopPropagation(); s.suit = i; draw(s); if (s.onSuit) s.onSuit(i); });
+      b.addEventListener("click", (e) => { e.stopPropagation(); s.suit = i; draw(s); uiSound("confirm"); if (s.onSuit) s.onSuit(i); });
       suits.appendChild(b);
       return b;
     });
@@ -168,8 +171,10 @@ window.Chooser = (() => {
       e.stopImmediatePropagation();
       e.preventDefault();
       if (e.type !== "keydown" || e.repeat) return;
+      const was = `${s.step}:${s.row}:${s.sel}:${s.suit}`;
       const r = key(s, e.code);
       draw(s);
+      uiSound(r && (r.pick !== undefined || r.suit !== undefined) ? "confirm" : was !== `${s.step}:${s.row}:${s.sel}:${s.suit}` ? "click" : "refuse");
       if (r && r.pick !== undefined && s.onPick) s.onPick(r.pick);
       if (r && r.suit !== undefined && s.onSuit) s.onSuit(r.suit);
     };
@@ -190,7 +195,7 @@ window.Chooser = (() => {
       label.style.cssText = "text-align:center;white-space:pre-wrap;font-size:12px;font-variant-numeric:tabular-nums;margin-top:6px;max-width:100%;";
       col.append(canvas, label);
       col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
-      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); if (s.onPick) s.onPick(b.index); });
+      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); uiSound("confirm"); if (s.onPick) s.onPick(b.index); });
       d.row.appendChild(col);
       return { col, canvas, label };
     });

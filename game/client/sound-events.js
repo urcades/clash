@@ -53,6 +53,14 @@
 // skid), fire (fire; held blaze and flame), the mechanisms (mech; held
 // works) and the place's matter breaking and falling (break, rubble; held
 // rush).
+//
+// Slice 6 (the ladder, the interface, handling, the sweep) adds the bell
+// (bell), the terminal (terminal), gear handled (gear: the guard, the
+// pack, the quiver, an arrow fetched, a piece put on, the stand), a stuck
+// weapon wrenched free (wrench), a jump's take-off (jump), crouching
+// (crouch) and retching (retch), all noises; the held charge (a swing
+// held), handling (armour's straps, a pack's buckles, a reach into it),
+// prying (an automaton's plate) and wheezing (a lung that does not fill).
 window.SoundEvents = (() => {
   const KINDS = ["step", "swing", "blow", "clash", "fall", "drop", "swap", "breath", "voice", "drip", "withdraw", "rustle", "scrape", "heartbeat", "shot",
     // (the sound pass, slice 2: ranged) the bow's nock, loose, latch and
@@ -74,7 +82,12 @@ window.SoundEvents = (() => {
     // slipping on ice; fire catching, flaring, lit, put out, oil spilt; a
     // mechanism starting or stopping; a block of the place cracked or
     // broken; fallen matter landing
-    "splash", "slip", "fire", "mech", "break", "rubble"];
+    "splash", "slip", "fire", "mech", "break", "rubble",
+    // (slice 6: the ladder and handling) the bell struck; the terminal
+    // (opened, points banked or spent, a body re-formed); gear handled; a
+    // stuck weapon wrenched free; a jump's take-off; crouching or rising
+    // from it; a body retching
+    "bell", "terminal", "gear", "wrench", "jump", "crouch", "retch"];
   // (slice 2) the held kinds (Sound.hold's, not noises): a bow's draw or a
   // crossbow's spanning, a throw's wind-up, a thrown thing's flight, a
   // revolver's rounds going in one by one, an arrow being pulled out
@@ -89,7 +102,10 @@ window.SoundEvents = (() => {
     // skidding on ice; a fire burning (a block's or a body's); a small
     // flame (a torch carried, a hot blade, a thing held in a fire); a
     // mechanism moving; a large piece of the place falling
-    "swim", "skid", "blaze", "flame", "works", "rush"];
+    "swim", "skid", "blaze", "flame", "works", "rush",
+    // (slice 6) a swing held charging; armour strapped or a pack buckled or
+    // reached into; a plate pried off; a lung that does not fill, wheezing
+    "charge", "handle", "pry", "wheeze"];
   const CONTACTS = ["edge", "point", "blunt"];
   const PART_STATES = ["intact", "opened", "bone", "nearly"];
   // (extra layers) whimper and shiver: the pleading clone; pant: laboured
@@ -335,7 +351,7 @@ window.SoundEvents = (() => {
   // (the sound pass, slice 4) heard as it meets the floor: the `speed` it
   // met it at (m/s; null not known), what it met (`on` floor | body |
   // water), the armour it wears, what it is (its creature).
-  const ONTO = ["floor", "body", "water"];
+  const ONTO = ["floor", "body", "water", "spikes"]; // (slice 6: spikes)
   function fall(d) {
     return { cause: FALLS.includes(d.cause) ? d.cause : null, speed: num(d.speed), on: ONTO.includes(d.on) ? d.on : null,
       armour: ARMOURS.includes(d.armour) ? d.armour : null, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
@@ -665,11 +681,77 @@ window.SoundEvents = (() => {
     return { mass: num(d.mass) ?? 100, speed: num(d.speed) ?? 0, material: mat(d.material) };
   }
 
+  // ---- (the sound pass, slice 6) the ladder, handling, the sweep ----
+  // The bell: `stage` ring (struck: the next bout called) | start (the
+  // opponent's gate shut behind it: two quick strokes) | reprieve (a win:
+  // one soft stroke as your gate rises).
+  const BELLS = ["ring", "start", "reprieve"];
+  function bell(d) {
+    return { stage: BELLS.includes(d.stage) ? d.stage : "ring" };
+  }
+  // The terminal, a stone in the world: `stage` open (E at it) | bank
+  // (points banked: `points` of them) | spend (points spent) | reform (a
+  // body re-forming, at the body: its `points` spent, 0 a win's regrowth).
+  const TERMINALS = ["open", "bank", "spend", "reform"];
+  function terminal(d) {
+    return { stage: TERMINALS.includes(d.stage) ? d.stage : "open", points: num(d.points) ?? 1, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // Gear handled: `stage` guard-up | guard-down (a guard raised, lowered:
+  // its `item`'s `material`, `shield`, `weight` g) | pack-on | pack-off |
+  // quiver-on | quiver-off | fetch (an arrow taken up off the floor) | don
+  // (a piece put on at once: the stand) | refill (a stand given a piece) |
+  // aim (raised to the eye); the `suit` (cloth | mail | plate) of a piece.
+  const GEARS = ["guard-up", "guard-down", "pack-on", "pack-off", "quiver-on", "quiver-off", "fetch", "don", "refill", "aim"];
+  const SUITS = ["cloth", "mail", "plate"];
+  function gear(d) {
+    return { stage: GEARS.includes(d.stage) ? d.stage : null, material: mat(d.material), shield: !!d.shield, weight: num(d.weight), suit: SUITS.includes(d.suit) ? d.suit : null, armour: ARMOURS.includes(d.armour) ? d.armour : null };
+  }
+  // A weapon stuck in the place wrenched free: the block's `matter`, the
+  // weapon's `material` and `weight` (g).
+  function wrench(d) {
+    return { matter: mat(d.matter), material: mat(d.material), weight: num(d.weight) };
+  }
+  // A jump's take-off: its `speed` (m/s up), the body's armour and `load` (kg).
+  function jump(d) {
+    return { speed: num(d.speed) ?? 3, armour: ARMOURS.includes(d.armour) ? d.armour : null, load: num(d.load) ?? 0, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // Crouching (`up` false) or rising from it: the body's armour and load.
+  function crouch(d) {
+    return { up: !!d.up, armour: ARMOURS.includes(d.armour) ? d.armour : null, load: num(d.load) ?? 0, creature: SPEAKERS.includes(d.creature) ? d.creature : null };
+  }
+  // A body retching: its `creature` and `sex` (its throat), and whether
+  // it brings anything up (`spill`).
+  const whose = (d) => (d.speaker === "player" || d.speaker === "clone" ? d.speaker : null);
+  function retch(d) {
+    return { speaker: whose(d), creature: SPEAKERS.includes(d.creature) ? d.creature : null, sex: SEXES.includes(d.sex) ? d.sex : null, spill: d.spill !== false };
+  }
+  // (held) A swing held charging: its `share` (0..1), the weapon's
+  // `weight` (g) and `material`, the body's creature and sex.
+  function charge(d) {
+    return { speaker: whose(d), share: unit(d.share) ?? 0, weight: num(d.weight), material: mat(d.material), creature: SPEAKERS.includes(d.creature) ? d.creature : null, sex: SEXES.includes(d.sex) ? d.sex : null };
+  }
+  // (held) Handling: `mode` strap (armour put on or taken off: its
+  // `suit`, `off`) | buckle (a pack put on or off) | rummage (a reach into
+  // a pack); its `share` (0..1) of its time.
+  const HANDLES = ["strap", "buckle", "rummage"];
+  function handle(d) {
+    return { mode: HANDLES.includes(d.mode) ? d.mode : "strap", share: unit(d.share) ?? 0, suit: SUITS.includes(d.suit) ? d.suit : null, off: !!d.off };
+  }
+  // (held) A plate pried off an automaton: its `share` (0..1).
+  function pry(d) {
+    return { share: unit(d.share) ?? 0 };
+  }
+  // (held) A lung that does not fill: the body's creature and sex.
+  function wheeze(d) {
+    return { speaker: whose(d), creature: SPEAKERS.includes(d.creature) ? d.creature : null, sex: SEXES.includes(d.sex) ? d.sex : null };
+  }
+
   const FACTS = { step, swing, blow, clash, fall, drop, swap, breath, voice, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, draw, throw: throwing, windup, fly, whiz, missile, reload, loading, pull, pulling,
     impact, shed, shove, chain, damage, anvil, flail, hone,
     land, crush, crack, move, wrap, frame,
-    splash, swim, slip, skid, fire, blaze, flame, mech, works, break: breaking, rubble, rush };
+    splash, swim, slip, skid, fire, blaze, flame, mech, works, break: breaking, rubble, rush,
+    bell, terminal, gear, wrench, jump, crouch, retch, charge, handle, pry, wheeze };
 
   // ---- a blow's facts, from what reached the browser ----
   // The server's tissue index (game/src/schema.rs Tissue: 0 Skin, 1 Fat,

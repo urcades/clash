@@ -594,6 +594,74 @@ What the audit found the voice cannot do today, and what it gains:
   per kind's strap time), the pack (its buckle, reaching in and out), the
   quiver, looting.
 
+### As built (slice 6)
+
+- **New noise kinds** (`Noise.KINDS`, reach in m): `bell` 40, `terminal` 4
+  (a body re-forming 3), `gear` 2 (a guard 1.5, a pack or quiver 2.5, aim
+  1.5), `wrench` 3, `jump` 3, `crouch` 1.5, `retch` 3. Held kinds, each
+  raising its own noise as it starts: `charge` 2, `handle` 2, `pry` 3,
+  `wheeze` 2. Importance rows for all; `land` takes `on: spikes`.
+- **The ladder** (`ladderSoundFrame`, from the gates' rows ladderStep
+  reads): your gate lowering after a win is the bell struck (a bronze
+  bell's partials, the hum beating, about 4 s, at the bell); the
+  opponent's gate shutting with it inside is the bout's start (two
+  strokes); your gate rising after a win is the reprieve (one soft,
+  damped stroke) and your body re-forming. A yielding or returning
+  opponent is heard by its gate (slice 5), its drops and steps; a return
+  ends in the start's strokes. Not on a connect's first frame.
+- **The terminal** as a stone with works (`bankHeard`, from the `points`
+  and `ladder` frames): opened (a lid grinding, a catch), points banked (a
+  ratchet click each, a weight dropping), spent (the ratchet back, a deep
+  clunk) and the body re-forming at the body (a low swell, sinews
+  creaking, a breath drawn; a skeleton's bones knocking into place, an
+  automaton's works winding up).
+- **Handling.** Armour strapped on or off is a held `handle` strap, both
+  bodies, by the piece's suit and its strap time (straps drawn and
+  cinched, buckles, the piece shifting; done, a last cinch and buckle). A
+  piece put on at once (the stand, the clone dressing) and a stand
+  refilled are `gear` don and refill. The pack: a held buckle for its 2 s
+  and a held rummage for a 1.5 s reach (from the doll's lines: the clone
+  does not use the pack), `gear` pack-on and -off as the server says; the
+  quiver's on and off; an arrow fetched (`fetch` lines, both bodies); a
+  plate pried (held `pry`; it falls as slice 3's `shed`).
+- **The sweep** (`sweepFrame`, both bodies by one code): a held swing's
+  charge (grip creaks, strain, a held breath, steel trembling at full); a
+  guard raised or lowered by its item; a stuck weapon wrenched free; a
+  jump's take-off above 1.5 m/s; crouching and rising; a retch per wave
+  (a choked heave in its throat, the splatter); a held wheeze while
+  breathless; waking from unconsciousness, a gasp; a landing on spikes
+  (the points knocking, wet punctures); a swinging weight past 1.2 m/s or
+  a dropped part meeting a body, a `crush` (the client's `caught`, once a
+  pass: the server's harm sends no reply of its own); the player's bow or
+  gun raised (aim). The listener's head under water closes the mix
+  (`UNDER_MUFFLE` 0.85). A flail head let go was already the swing's.
+- **The interface layer**: the chooser (open, close, a click per step,
+  confirm, refuse), the terminal's panel (click, refuse at no points,
+  confirm, close), the tuning panel (open, close, buttons click, Enter
+  confirms), TAB (open, close, pick on a drag, place, refuse on a
+  refusal), the report (open, close) and the death screen (a low toll).
+  New UI sounds: `pick`, `place`, `toll`.
+- **The weapon lab** (`/lab`): the page's own files are now
+  sound-events.js, sound.js and lab.js (page.rs `LAB_FILES`); the bench's
+  strike is heard by its result: a blow from its force, flesh cut and
+  crushed, bones broken, the armour cut, dented or turning it; on stone or
+  the post an impact of that matter.
+- Two tests' expectations changed: `SoundEvents.KINDS` (seven new one-shot
+  kinds) and `Noise.KINDS` (eleven new reaches).
+- Left with a reason (the audit): a pack sinking (its splash and drop are
+  heard), bleeding after the run (its drips), blood in the eyes (a sight),
+  a crosshair tick (it would be a hit indicator).
+- Not checked: how any of it sounds (first guesses for the owner's ear).
+  In the page (8099, the ring): the chooser, TAB, the tuning panel and the
+  report's interface sounds; a win's reprieve, re-form and points banked
+  heard in the game; every new one-shot, held and interface recipe played
+  through the real Web Audio graph without errors; on `/lab` the bench's
+  body, plate, mail, stone and post strikes played. Not played in the
+  game: the bell (the player could not be walked to it), the bout's start,
+  the terminal's panel and a spend, straps, the pack, the pry, a charge,
+  the guard, a wrench, a jump, a crouch, a retch, a wheeze, waking,
+  spikes, a pendulum, under water, the clone's handling.
+
 ## 9. How it is built and judged
 
 - **(owner)** All six slices on one branch (`claude/sound-pass`), then

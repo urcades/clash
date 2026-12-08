@@ -48,11 +48,19 @@ window.Noise = (() => {
   // stopping 10 (a lever 4; a heavy stop raised up to 1.5×); a block of
   // the place cracked or broken 8; fallen matter landing 10 (up to 2× by
   // its mass)
+  // (slice 6, the ladder and handling) the ring's bell struck 40 (as a
+  // shot: heard all over the ring); the terminal 4 (a body re-forming 3);
+  // gear handled 2 (a guard raised or lowered 1.5, a pack or a quiver put
+  // on or off 2.5); a stuck weapon wrenched free 3; a jump's take-off 3; a
+  // crouch 1.5; a body retching 3; a swing held charging 2, armour
+  // strapped or a pack buckled or reached into 2, a plate pried 3, a lung
+  // wheezing 2 (each raised once as it starts)
   const KINDS = Object.freeze({ step: 2, swing: 2.5, blow: 8, drop: 5, fall: 5, swap: 2, breath: 3, shot: 40,
     bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2,
     impact: 6, shed: 5, shove: 4, chain: 3, damage: 4, hone: 3, anvil: 12,
     land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3,
-    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10 });
+    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10,
+    bell: 40, terminal: 4, gear: 2, wrench: 3, jump: 3, crouch: 1.5, retch: 3, charge: 2, handle: 2, pry: 3, wheeze: 2 });
   const MAX = 8;
   const PALE = [0.80, 0.86, 0.90]; // an outline's colour
   const EDGE = 0.38; // a cube face's border: within 12 % of a side (face coordinates −0.5..0.5)

@@ -446,6 +446,9 @@ window.Doll = (() => {
   };
   const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; };
 
+  // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
+  // when the page has the sound code; nothing in a test
+  const uiSound = (n) => { try { if (typeof window !== "undefined" && window.Sound && window.Sound.ui) window.Sound.ui(n); } catch { /* (never stops the page) */ } };
   function mount(s, handlers) {
     const root = el("div", CSS.root);
     const tabs = el("div", CSS.tabs);
@@ -468,8 +471,11 @@ window.Doll = (() => {
     document.body.appendChild(root);
     s.dom = { root, tabBody, tabFight, left, mid, right, canvas, tip, feet, msg, fight, hint, ghost };
     s.handlers = handlers || {};
-    tabBody.addEventListener("click", () => { s.page = "body"; s.bodyKey = null; draw(s, s.view, performance.now()); });
-    tabFight.addEventListener("click", () => { s.page = "fight"; s.drawnKey = null; draw(s, s.view, performance.now()); });
+    tabBody.addEventListener("click", () => { s.page = "body"; s.bodyKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
+    tabFight.addEventListener("click", () => { s.page = "fight"; s.drawnKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
+    // (the sound pass, slice 6: a thing taken up to drag; where it goes is
+    // the game's, which places or refuses it)
+    root.addEventListener("mousedown", () => { if (s.drag) uiSound("pick"); });
     // the doll: a mark held (wrap, pull), else a drag turns it
     let turning = null;
     canvas.addEventListener("mousedown", (e) => {
@@ -502,6 +508,7 @@ window.Doll = (() => {
       if (e.target === canvas) to = { kind: "doll" };
       else if (target) to = JSON.parse(target.dataset.drop === "away" ? '{"kind":"away"}' : target.dataset.drop);
       if (to && s.handlers.onDrop) s.handlers.onDrop(from, to);
+      else uiSound("place"); // (let go nowhere: it goes back)
     });
     window.addEventListener("mousemove", (e) => {
       if (!s.drag) return;

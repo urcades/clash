@@ -364,6 +364,7 @@
         }
         const extra = Object.entries(t).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join("");
         const r = await post("/lab/bench", extra);
+        benchSound(t, r); // (the sound pass, slice 6)
         state.bench = r.lines.join("\n"); side();
         return state.bench;
       }
@@ -389,6 +390,40 @@
     }
   }
 
+  // (the sound pass, slice 6) The test bench's strike heard by what it did
+  // (the page now carries the game's sound code, sound-events.js and
+  // sound.js, before this file): on stone or the timber post a weapon's
+  // impact on that matter, by the strike's speed and whether the post was
+  // marked; on a body (bare or armoured) a blow from its figures: the force,
+  // what of the armour was cut or dented (none: it turned the blow), the
+  // voxels cut and crushed as flesh, and bone where a bone broke. Played
+  // centred, as the listener's own bench.
+  function benchSound(t, r) {
+    const S = window.Sound, E = window.SoundEvents;
+    if (!S || !E || !r) return;
+    try {
+      const at = [0, 1.2, -1.5], d = state.design, count = new Map();
+      for (const v of d.voxels.values()) count.set(v.material, (count.get(v.material) || 0) + 1);
+      let own = null, most = 0;
+      for (const [m, n] of count) if (n > most) [own, most] = [m, n];
+      const weight = state.readout && Number.isFinite(state.readout.weight_g) ? state.readout.weight_g : null;
+      const target = t.target || "body", strength = Number(t.strength) > 0 ? Number(t.strength) / 1000 : 1;
+      if (target === "stone" || target === "post") {
+        const marked = target === "post" && r.post_now !== r.post_was;
+        S.play(E.describe("impact", at, 1, 0, { material: target === "post" ? "timber" : "stone", own, weight, speed: (t.way === "stab" ? 6 : 10) * strength, stuck: marked && t.way === "stab", surface: "wall" }), null);
+        return;
+      }
+      const armour = { cloth: "cloth", mail: "mail", "light-plate": "plate", "heavy-plate": "plate" }[target] || null;
+      const removed = r.removed | 0, crushed = r.crushed | 0, bone = Math.min(removed, (r.breaks | 0) * 6);
+      const soft = Math.max(0, removed - bone);
+      const tissue = { skin: Math.round(soft * 0.15), fat: Math.round(soft * 0.15), muscle: soft - 2 * Math.round(soft * 0.15), bone, nerve: 0, organ: 0, armor: 0, crushed, crushedBone: (r.breaks | 0) > 0 ? Math.min(crushed, 6) : 0, removed };
+      const contact = t.way === "stab" ? "point" : null;
+      S.play(E.describe("blow", at, 1, 0, { material: own, weight, momentum: r.force, contact, blunt: false, tissue, armour, heavy: target === "heavy-plate",
+        armourCut: r.armour_gone | 0, dent: r.armour_marked | 0, glance: !!armour && !(r.armour_gone > 0) && !(r.armour_marked > 0) && removed + crushed === 0, stopped: r.stopped_pm >= 0 }), null);
+    } catch (e) {
+      console.warn("bench sound:", e.message);
+    }
+  }
   async function post(path, extra = "") {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `text=${encodeURIComponent(text())}${extra}` });
     const body = await r.text();
@@ -848,6 +883,9 @@
   window.addEventListener("resize", draw);
 
   window.Lab = { run, text, state };
+  // (the sound pass, slice 6: audio wakes on the first key or press; the
+  // volume control in the corner, M mutes, not while typing)
+  if (window.Sound) window.Sound.attach();
   loadList()
     .then(() => run(new URLSearchParams(location.search).get("open") ? `open ${new URLSearchParams(location.search).get("open")}` : "open lab-falchion"))
     .catch((e) => echo(e.message, "err"));

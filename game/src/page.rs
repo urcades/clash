@@ -107,7 +107,7 @@ pub fn game_js() -> Response {
 
 /// The weapon lab, slice 2: `GET /lab`, its own page.
 pub fn lab_page() -> Response {
-    let v = fnv(LAB_JS.as_bytes());
+    let v = fnv(lab_script().as_bytes());
     Response::html(format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Weapon lab</title>\n\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
@@ -116,9 +116,19 @@ pub fn lab_page() -> Response {
     ))
 }
 
-const LAB_JS: &str = include_str!("../client/lab.js");
+/// The lab page's own files, in order (the sound pass, slice 6: the
+/// game's sound code first, so the test bench's strike is heard).
+const LAB_FILES: [&str; 3] = [
+    include_str!("../client/sound-events.js"),
+    include_str!("../client/sound.js"),
+    include_str!("../client/lab.js"),
+];
+
+fn lab_script() -> String {
+    LAB_FILES.join("\n")
+}
 
 /// `GET /lab.js`.
 pub fn lab_js() -> Response {
-    Response::file("text/javascript; charset=utf-8", LAB_JS.as_bytes().to_vec())
+    Response::file("text/javascript; charset=utf-8", lab_script().into_bytes())
 }

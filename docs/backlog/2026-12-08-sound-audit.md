@@ -24,6 +24,14 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | SILENT | 102 |
 | Total | 173 |
 
+After the sound pass (slices 1-6, 2026-12-08): every row is marked.
+
+| Mark | Rows |
+|---|---|
+| SOUNDED (sounded at the audit, or FIXED by a slice) | 169 |
+| LEFT, with its reason (a pack sinking, bleeding after the run, blood in the eyes, a crosshair tick) | 4 |
+| Total | 173 (and 2 n/a rows, not counted) |
+
 ## The 15 most noticeable silent gaps in play (ranked)
 
 1. **Arrows, bullets and thrown things striking a body.** `bowShot` (2086) sends `shot`, and its
@@ -46,7 +54,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 9. **Mechanisms**: gates, ropes, the chandelier and cage pendulums, traps (`Mech.step` 785):
    silent. **FIXED slice 5** (held `works`; `mech` start and stop).
 10. **The ladder**: portcullis gates rising/falling, the bell, the bout's start, the reprieve,
-    the spared opponent walking out: silent.
+    the spared opponent walking out: silent. **FIXED slices 5 and 6** (the gates' `works`; `bell`, `terminal`).
 11. **Bodies landing**: a living ragdoll hitting the floor (the `fall` sound plays when caps
     change, not when it lands), bodies on bodies, height falls (a landing step only, with
     no height in it). **FIXED slice 4.**
@@ -68,18 +76,18 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Walk step | footfallNoise 6820 → noiseAt step 6829 | step: stone scuff + heel thump | foot, speed, limp, weight | SOUNDED |
 | Run step | same | step: harder, brighter | running, speed | SOUNDED |
 | Dash | stepFacts `dashing`; rustle cause dash (7180) | heavier step + cloth rustle | dash start | SOUNDED |
-| Jump take-off | Move / player.ground (not raised) | NONE | airAt, velocity | SILENT |
+| Jump take-off | Move / player.ground (not raised) | NONE | airAt, velocity | SILENT; FIXED slice 6 (`jump`: the push-off by load and armour, both bodies) |
 | Landing from a jump | stepFacts `landing` (LANDING_MS) | step with landing layer | weight only; no drop height | PARTIAL; FIXED slice 4 (a drop past a step: `land` by its height) |
 | Fall from height (Fall.line, `landed` 510) | landed() sends `fall` line | NONE beyond the landing step | drop (mm), feet, give | PARTIAL; FIXED slice 4 (`land` by the drop: on the feet a stamp, the knees folding) |
-| Crouch / rise from crouch | playerCrouch.drop | NONE (crouched steps lower) | drop | SILENT |
+| Crouch / rise from crouch | playerCrouch.drop | NONE (crouched steps lower) | drop | SILENT; FIXED slice 6 (`crouch`: cloth folding or unfolding, the armour shifting) |
 | Going down at will / lying | pose.posture change → rustle 7180 | rustle (posture) | posture to | PARTIAL; FIXED slice 4 (`move` down) |
 | Crawling | footfallNoise silent while `pose.down` | NONE | Down state | SILENT; FIXED slice 4 (`move` crawl, each pull) |
 | Rolling | Down.rolling (636) | NONE (maybe a posture rustle) | roll | SILENT; FIXED slice 4 (`move` roll) |
 | Rising | posture rustle | rustle | posture | PARTIAL; FIXED slice 4 (`move` rise) |
 | Quick turn | moving() 7176 | rustle (turn) | turn rate | SOUNDED |
 | Limp / dragged foot | stepFacts limp | step drag scuff | leg | SOUNDED |
-| Knocked back by a parry / guard push (Guard.shove 6401) | no raise | NONE | push distance | SILENT |
-| Slipping on ice | Move ice slide (not raised) | NONE | slide | SILENT |
+| Knocked back by a parry / guard push (Guard.shove 6401) | no raise | NONE | push distance | SILENT; FIXED slice 3 (`shove`: a blow pushing a guard back, a parry's throw) |
+| Slipping on ice | Move ice slide (not raised) | NONE | slide | SILENT; FIXED slice 5 (`slip`; held `skid`) |
 
 ## Melee
 
@@ -88,7 +96,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Swing begun (wind-up) | noiseAt swing 8481 / 8740 | soft low stir | weapon, heavy, held, charge | SOUNDED |
 | Swing let go | swingLoosed 6858 | whoosh by heavy/charge only | weapon, windup, charge (length/weight not used) | PARTIAL; FIXED slice 3 (whoosh by length, weight, style, speed) |
 | Swings by weapon kind (dagger vs colossal sword vs spear thrust) | same | same whoosh for all | weapon row (length, weight, style) available | PARTIAL; FIXED slice 3 (dagger flick, sword hiss, great weapon rush, thrust push, fist whiff, flail whirr) |
-| Charge held (build-up) | Attack.charge | NONE after the wind-up stir | charge 0..1 | SILENT |
+| Charge held (build-up) | Attack.charge | NONE after the wind-up stir | charge 0..1 | SILENT; FIXED slice 6 (held `charge`: the grip's creaks, the arm's strain, a held breath, steel trembling at full) |
 | Effort grunt | swingLoosed → speak 6866 | voice effort | wind, charge | SOUNDED |
 | Blow on flesh | struck 3641 → awaitBlow/hearBlow 6950 | blow: tissue-layered tear | tissue tally, momentum, material, weight | SOUNDED |
 | Blow through bone | hearBlow | bone crack/crunch layer | bone, crushedBone | SOUNDED |
@@ -98,7 +106,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Blow on shield / weapon (clash) | clash 3552 → hearClash 7049 | clash: materials, shield boom | items, momentum, outcome | SOUNDED |
 | Guard holds / beaten | clash outcome guarded / beaten | clash, duller / heavier | taken, beaten | SOUNDED |
 | Parry | clash outcome parried | brighter clash | parry | SOUNDED |
-| Guard raised / lowered | Guard state (not raised) | NONE | hand, item | SILENT |
+| Guard raised / lowered | Guard state (not raised) | NONE | hand, item | SILENT; FIXED slice 6 (`gear` guard-up / guard-down by the item: a shield's strap and knock, steel's ring) |
 | Bitten into a wooden shield | clash `bite` | lowpass bite layer | bite | SOUNDED |
 | Live contact (held blade pushed into a body) | blowOf 3616 | blow (as a swing's) | as melee | SOUNDED |
 | Finishing blow on a downed body | struck | ordinary blow | as melee | PARTIAL (no distinct weight; not checked); FIXED slice 3 (a floor thud by its momentum and weight) |
@@ -106,13 +114,13 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Shove / blow after a shove | (not raised) | NONE | push | SILENT; FIXED slice 3 (`shove`: feet skidding by the distance) |
 | Weapon meets wall or floor | swingWall 4693 → wallHeard 4488 | a scrape | speed, surface, material | PARTIAL (an impact played as a scrape); FIXED slice 3 (`impact` by matter and the weapon's own; a scrape only when it slides) |
 | Point sticks in timber / earth | swingWall 4709 | NONE beyond the scrape | matter, depth | SILENT; FIXED slice 3 (the impact's quiver) |
-| Pulling a stuck weapon free | startPull 4494 / stuckFrame | NONE | pull ms | SILENT |
+| Pulling a stuck weapon free | startPull 4494 / stuckFrame | NONE | pull ms | SILENT; FIXED slice 6 (`wrench`: the haft's creak, the matter giving, a pop, the ring) |
 | Tip scraping stone | moving() 7198 | scrape by material | speed, surface | SOUNDED |
 | Flail spin (held) | held swing | wind-up stir only | spin speed (Flail state) | PARTIAL; FIXED slice 3 (held `flail`: a whirr per turn rising with the head's speed) |
 | Flail chain rattle / head swinging | Flail.frame 5163 | NONE | chain sim state | SILENT; FIXED slice 3 (held `flail`: link clicks by the head's speed) |
 | Flail head blow | flailed 3611 → blowOf | blow | head mass, speed | SOUNDED |
 | Flail wrap on blade / shield rim | server flail.rs wrapped_units | (not checked: possibly heard as a blow or clash) | wrap | SILENT (not checked); FIXED slice 3 (`chain` wrap, from the chain's pivots) |
-| Flail head thrown (released spin) | Flail | NONE | speed | SILENT |
+| Flail head thrown (released spin) | Flail | NONE | speed | SILENT; SOUNDED by slice 3 (the let-go is the swing's: a flail's whirr whoosh; the held `flail` goes on through its release) |
 | Clone's test strike reply | struck isTest 3645 | NONE (correct: not a blow) | n/a | n/a, not counted |
 
 ## Weapon damage
@@ -122,7 +130,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Thin blade snaps | server; pieces new | only the blow/clash of the strike | piece, material | SILENT; FIXED slice 3 (`damage` snap, from the item's voxels) |
 | Chips / bone marks on an edge | Paint (stains/marks) | NONE | where, how much | SILENT; FIXED slice 3 (`damage` chip, bone) |
 | Stone scuffs | scuffAt 3086 | the wall scrape only | block, face | PARTIAL; FIXED slice 3 (`damage` stone, with the impact) |
-| Debris falling where it broke | pieces ITEM → drop 8796 | drop clatter by material (not checked that debris is an ITEM piece) | weight, material | PARTIAL (not checked) |
+| Debris falling where it broke | pieces ITEM → drop 8796 | drop clatter by material (not checked that debris is an ITEM piece) | weight, material | PARTIAL (not checked); SOUNDED (debris is a Pieces ITEM, `floorItems`: its landing is the drop's clatter by material) |
 | Whetstone (U) | hone (6615) | NONE | duration, material | SILENT; FIXED slice 3 (held `hone` strokes) |
 | Anvil (E) | anvilAt 6619 | NONE | hammering | SILENT; FIXED slice 3 (`anvil` hammer blows, a last one) |
 | Taking up a broken-off end | rack take path | swap take, if through Rack (not checked) | item | PARTIAL (not checked); FIXED slice 3 (its voxels' material) |
@@ -131,15 +139,15 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 | Event | Where raised | Sound today | Facts at the call site | Mark |
 |---|---|---|---|---|
-| Putting on / taking off (straps) | strapState 1639, strip/wear 7511 | NONE | kind, time per kind | SILENT |
-| Loose pair in one drag | doll drag | NONE | items | SILENT |
+| Putting on / taking off (straps) | strapState 1639, strip/wear 7511 | NONE | kind, time per kind | SILENT; FIXED slice 6 (held `handle` strap by the piece's suit and the strap's time, both bodies; a last cinch and buckle) |
+| Loose pair in one drag | doll drag | NONE | items | SILENT; FIXED slice 6 (the same strap: one held `handle` for the drag's time) |
 | Piece knocked loose (straps cut) | floor frame shedBy 3490 | NONE | piece, material | SILENT; FIXED slice 3 (`shed`: strap tearing, buckle) |
 | Shed piece hitting the floor | shedBy (not a Pieces ITEM) | NONE | weight | SILENT; FIXED slice 3 (`shed`'s clatter by plate, mail, cloth) |
-| Pry (automaton plate, E) | pry 6511 | NONE | progress | SILENT |
-| Taking from the stand (E) | stand mannequins 6482 | NONE | piece | SILENT |
-| Stand refilling | server, armour.refill_ms | NONE | place | SILENT |
-| Clone dressing | Gear/Dress 7999 | NONE | piece | SILENT |
-| Armour's weight in steps | stepWeight | not counted in weight | burden | PARTIAL |
+| Pry (automaton plate, E) | pry 6511 | NONE | progress | SILENT; FIXED slice 6 (held `pry`: the lever's grind, the plate groaning, rivets popping; done, a pop; it falls as `shed`) |
+| Taking from the stand (E) | stand mannequins 6482 | NONE | piece | SILENT; FIXED slice 6 (`gear` don: a piece put on at once, by its suit) |
+| Stand refilling | server, armour.refill_ms | NONE | place | SILENT; FIXED slice 6 (`gear` refill at the stand, by the piece's suit; where the stand was drawn) |
+| Clone dressing | Gear/Dress 7999 | NONE | piece | SILENT; FIXED slice 6 (`gear` don, as the stand's: the same code) |
+| Armour's weight in steps | stepWeight | not counted in weight | burden | PARTIAL; FIXED slice 4 (the steps' `load` and `armour`) |
 
 ## Inventory
 
@@ -150,13 +158,13 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Q stow / draw (hip, back) | sheatheSent 7810 | swap stow/draw scrape | item, material | SOUNDED; slice 3: heard with the server's answer, by place |
 | Hip vs back vs pouch | same | same sound for every place | place known | PARTIAL; FIXED slice 3 (hip, back, pouch, pack each its own) |
 | TAB drags (hands ↔ hip/back/pouch) | doll drags | NONE | item, from, to | SILENT; FIXED slice 3 for moves between hands and hip, back, pouch, pack (the interface's own sounds: slice 6) |
-| Pack on (2 s) / off / drop | TAB | NONE | pack | SILENT |
-| Reaching into / out of the pack (1.5 s) | TAB | NONE | item | SILENT |
-| Quiver on / off / drop | TAB | NONE | arrows in it | SILENT |
-| Looting from the floor | TAB drag | NONE | item | SILENT |
+| Pack on (2 s) / off / drop | TAB | NONE | pack | SILENT; FIXED slice 6 (held `handle` buckle for its 2 s; `gear` pack-on / pack-off; a drop is the drop's clatter) |
+| Reaching into / out of the pack (1.5 s) | TAB | NONE | item | SILENT; FIXED slice 6 (held `handle` rummage for 1.5 s; slice 3's stow or draw at the pack after) |
+| Quiver on / off / drop | TAB | NONE | arrows in it | SILENT; FIXED slice 6 (`gear` quiver-on / quiver-off: straps, a buckle, the shafts rattling; a drop is the drop's) |
+| Looting from the floor | TAB drag | NONE | item | SILENT; FIXED slices 3 and 6 (a weapon taken up is a take; the drag's own sounds are the interface's: pick, place, refuse) |
 | Weapon dropped from a hand | pieces ITEM land 8796 | drop clatter by material | weight, material, shield | SOUNDED |
 | Clone's takes, puts, stows, draws | clone loadout | NONE (swap noise is PLAYER-only) | item | SILENT; FIXED slice 3 (`handlingHeard`, both bodies) |
-| Clone sheds a pack sinking | clone | NONE | pack | SILENT |
+| Clone sheds a pack sinking | clone | NONE | pack | SILENT; LEFT (the pack let go is a loose piece: its splash and its drop are heard, slice 5; sinking has nothing of its own) |
 | Torch lit (`lit` 3384) | noiseAt swap take | a swap click | what (torch) | PARTIAL; FIXED slice 5 (`fire` light: the head catching; carried, a held `flame`) |
 
 ## Ranged
@@ -178,7 +186,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Arrow hits wood / stone / floor | bowFly 2025 (`meets`, `land`) | NONE | block material, normal | SILENT; FIXED slice 2 (`missile`: timber thunk and quiver, earth thud, stone crack and clatter) |
 | Arrow in water | Water.flight | NONE | | SILENT; FIXED slice 2 (`missile` water: a splash and a plop) |
 | Pulling an arrow (E) | pullFrame 2225 | NONE | depth, torn | SILENT; FIXED slice 2 (held `pulling`; `pull` done: a tear by depth, bone, a cry) |
-| Fetching an arrow from the floor | fetchNear 2247 | NONE | | SILENT; LEFT for slice 6 (handling: the quiver) |
+| Fetching an arrow from the floor | fetchNear 2247 | NONE | | SILENT; FIXED slice 6 (`gear` fetch: the shaft's tick lifted, slid in among the others; both bodies, from the `fetch` line) |
 | Throw wind-up | throwWindUp 2550 | NONE | body, hand | SILENT; FIXED slice 2 (held `windup`: cloth and breath) |
 | Throw release | throwLaunch 2575 | NONE | share, item | SILENT; FIXED slice 2 (`throw` release by weight, and the effort voice) |
 | Thrown thing in flight (knife spin, javelin) | throw flight | NONE | item, spin | SILENT; FIXED slice 2 (held `fly`: a whirr by spin, a hiss point first) |
@@ -209,17 +217,17 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Heartbeat (own) | ownBody 7219 | heartbeat lub-dub, rising bpm | strain | SOUNDED |
 | Hearing muffled when hurt / out | setMuffle 7213 | low-pass mix | strain, state | SOUNDED |
 | Blood drips after a deep cut | dripLanded 7123, dripsDue 7146 | drip ticks | size, surface | SOUNDED |
-| Bleeding over time (after the run ends), blood pouring, artery | Blood module | NONE after BLEED_MS | blood pm | PARTIAL |
+| Bleeding over time (after the run ends), blood pouring, artery | Blood module | NONE after BLEED_MS | blood pm | PARTIAL; LEFT (drips are heard where the blood lands while it lands; a pour or an artery's spurt is its drips, by size: nothing more of its own) |
 | Bandaging (wrap) | wrapState 1626 | NONE | wound, time | SILENT; FIXED slice 4 (held `wrap`, both bodies) |
-| Retching / vomit | Organs.retching 907 | NONE | waves | SILENT |
-| Lung hit / not breathing | organs frame | NONE (no wheeze, gurgle) | not breathed ms | SILENT |
+| Retching / vomit | Organs.retching 907 | NONE | waves | SILENT; FIXED slice 6 (`retch` per wave: a choked heave in its own throat, what comes up splattering) |
+| Lung hit / not breathing | organs frame | NONE (no wheeze, gurgle) | not breathed ms | SILENT; FIXED slice 6 (held `wheeze` while breathless: a whistling pull, a wet crackle or a rattle out) |
 | Ribs / skull breaking | breaks frame 3499 | only the strike's bone layer | part, level | PARTIAL; FIXED slice 4 (`crack`) |
 | Going unconscious | showCaps 3911 fall unconscious | fall, limp settle | cause | SOUNDED |
-| Waking up | caps change | NONE | | SILENT |
+| Waking up | caps change | NONE | | SILENT; FIXED slice 6 (a gasp, `breath`, as its caps come back from unconscious) |
 | Death by cause | awaitDeath 3908 → deathOf | cut-off cry, rattle, silence (brain) | cause, aware | SOUNDED |
 | Death by bleeding out / drowning / fire | deathOf | rattle (cause unknown) | cause | PARTIAL; FIXED slice 4 (bled, drowned, smoke, burning) |
 | Pleading clone | voicesDue pleadDue | whimper / shiver | plead weight | SOUNDED |
-| Blood in eyes / blinded | Sight | NONE | | SILENT |
+| Blood in eyes / blinded | Sight | NONE | | SILENT; LEFT (a sight, not a sound: blinded, the world's sounds show as outlines, Noise) |
 | Body going down (legless) | fall legless | knees then body | | SOUNDED |
 
 ## Creatures
@@ -230,11 +238,11 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Orc voice | speak | the clone's throat | kind | PARTIAL; FIXED slice 4 |
 | Undead: oozing, voice | speak / oozeOf 944 | human cries; ooze NONE | kind, ooze | PARTIAL; FIXED slice 4 (wet groans, gurgles; ooze drips) |
 | Undead: blows | hearBlow | flesh blow (no dry/rotten difference) | kind | PARTIAL; FIXED slice 4 (a thick squelch) |
-| Skeleton: blows on bare bone | hearBlow | bone layer (reasonable) | | PARTIAL |
+| Skeleton: blows on bare bone | hearBlow | bone layer (reasonable) | | PARTIAL; SOUNDED (the bone layer, and slice 4's frame rattle as it is hit) |
 | Skeleton: rattle while moving, voice | speak | human voice (not checked whether suppressed) | kind | PARTIAL (not checked); FIXED slice 4 (no voice; held frame rattle, bone taps) |
-| Automaton: blows on its shell | hearBlow | flesh/graze recipes, no metal | kind, armor tissue | PARTIAL; slice 3: its armour tissue heard as plate |
+| Automaton: blows on its shell | hearBlow | flesh/graze recipes, no metal | kind, armor tissue | PARTIAL; FIXED slice 3 (its armour tissue heard as plate) |
 | Automaton: oil leaking, jams, servos | Creature.slowOf 919 | NONE | oil, jam | SILENT; FIXED slice 4 (oil hiss and spit, oil drips, held ticking and grinding by its jam) |
-| Automaton: plate pried / knocked off | pry 6511 | NONE | | SILENT |
+| Automaton: plate pried / knocked off | pry 6511 | NONE | | SILENT; FIXED slices 3 and 6 (held `pry`; a piece knocked loose is `shed`) |
 | Automaton: voice / death | speak | human cries (not checked whether suppressed) | | PARTIAL (not checked); FIXED slice 4 (no voice; servos, clanks, winding down) |
 
 ## The arena and hazards
@@ -245,7 +253,7 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 | Pieces falling | fallingFrame 3148 | NONE | size, drop | SILENT; FIXED slice 5 (held `rush` for a large piece) |
 | Pieces landing / rubble | fallingFrame landed | NONE | ids, height | SILENT; FIXED slice 5 (`rubble` by mass, drop and matter, settling after; into water a `splash`) |
 | A piece crushing a body | pieceLands 3167 | NONE (any blow only if a strike reply comes; not checked) | body, block | SILENT; FIXED slice 4 (`crush`) |
-| Spikes | server harms | (not checked) | | SILENT (not checked); LEFT (slice 5: a body on spikes is the server's harm, heard as any harm is; nothing of its own) |
+| Spikes | server harms | (not checked) | | SILENT (not checked); FIXED slice 6 (a landing on spikes is a `land` on spikes: the iron points knocking, wet punctures; the harm is the server's, its reply carries no sound) |
 | Gates (mechanism) | Mech.step 785 | NONE | motion | SILENT; FIXED slice 5 (held `works` slide: grind, chains; `mech` start, stop) |
 | Ropes / pulleys | Mech | NONE | | SILENT; FIXED slice 5 (`works`: the windlass's knocks, a rope's groan, a wheel's paddles) |
 | Chandelier / cage pendulums swinging and striking | Mech | NONE | | SILENT; FIXED slice 5 (`works` swing: air, a creak or clink at each end); striking a body is the server's harm (not checked) |
@@ -271,25 +279,25 @@ Anything not reached from those lines is SILENT. Line numbers are main.js unless
 
 | Event | Where raised | Sound today | Facts | Mark |
 |---|---|---|---|---|
-| Portcullis gates opening / shutting | ladder 1243, mech | NONE | gate state | SILENT |
-| The bell rung (E) | ladder | NONE | | SILENT |
-| A bout beginning | ladder state | NONE | rung | SILENT |
-| The reprieve | ladder | NONE | | SILENT |
-| The terminal open / bank points / re-form | Terminal 1034 | NONE | bank | SILENT |
-| Mercy: opponent yields, walks out | ladder `spared` | NONE (whimpers before) | | SILENT |
-| A spared opponent returns | ladder note 3337 | NONE | | SILENT |
-| Run report / death screen | death 3524 | NONE | | SILENT |
+| Portcullis gates opening / shutting | ladder 1243, mech | NONE | gate state | SILENT; FIXED slice 5 (held `works` slide, `mech` start and stop: the same mechanism code) |
+| The bell rung (E) | ladder | NONE | | SILENT; FIXED slice 6 (`bell` ring, 40 m: your gate lowering after a win) |
+| A bout beginning | ladder state | NONE | rung | SILENT; FIXED slice 6 (`bell` start: two strokes as the opponent's gate shuts behind it) |
+| The reprieve | ladder | NONE | | SILENT; FIXED slice 6 (`bell` reprieve, one soft stroke as your gate rises; your body re-forming, `terminal` reform) |
+| The terminal open / bank points / re-form | Terminal 1034 | NONE | bank | SILENT; FIXED slice 6 (`terminal` open, bank, spend, reform; its panel's clicks are the interface's) |
+| Mercy: opponent yields, walks out | ladder `spared` | NONE (whimpers before) | | SILENT; FIXED slices 5 and 6 (its weapons dropped, its steps and its gate rising: the drops, steps and gate already sound; nothing more of its own) |
+| A spared opponent returns | ladder note 3337 | NONE | | SILENT; FIXED slices 5 and 6 (its gate rising, then the bout's start: the bell's two strokes) |
+| Run report / death screen | death 3524 | NONE | | SILENT; FIXED slice 6 (interface: the death screen's toll; the report opens and closes) |
 
 ## UI and other pages
 
 | Event | Where raised | Sound today | Facts | Mark |
 |---|---|---|---|---|
-| Chooser (choose a body) | openChooser 997 | NONE | | SILENT |
-| Tuning panel, menus | panel | NONE | | SILENT |
-| Crosshair hit tick | hitTickAt 2087 | NONE | | SILENT |
-| Aim / zoom (F) | aimWanted 1897 | NONE | | SILENT |
+| Chooser (choose a body) | openChooser 997 | NONE | | SILENT; FIXED slice 6 (interface: open, close, a click per step, confirm on a pick, refuse when a key does nothing) |
+| Tuning panel, menus | panel | NONE | | SILENT; FIXED slice 6 (interface: the panel opens and closes, buttons click, an entered value confirms; TAB opens, closes, picks up, places, refuses) |
+| Crosshair hit tick | hitTickAt 2087 | NONE | | SILENT; LEFT (a hit is heard as the missile's blow and the cry, slice 2; an interface tick would be a hit indicator, which the game has none of) |
+| Aim / zoom (F) | aimWanted 1897 | NONE | | SILENT; FIXED slice 6 (`gear` aim: a rustle and the grip's creak as it comes up; the player's) |
 | Mute / volume | Sound control, M | n/a; slice 1: an interface slider beside it, M mutes both | | n/a |
-| Weapon lab page `/lab` | lab.js (page.rs 109 does not load sound.js) | NONE at all | | SILENT |
+| Weapon lab page `/lab` | lab.js (page.rs 109 does not load sound.js) | NONE at all | | SILENT; FIXED slice 6 (the page loads sound-events.js and sound.js; the bench's strike heard by its result: a blow on the body or armour, an impact on stone or the post) |
 
 ## How sound.js synthesises (structure and limits)
 

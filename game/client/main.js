@@ -521,7 +521,8 @@
       console.warn("fall:", e.message);
     }
     // (the sound pass, slice 4) a fall from a height heard by its drop
-    noiseAt("land", p.slice(), undefined, body, 0.6 + Math.min(1, l.drop / 3), { drop: l.drop, feet, on: onBody(p, body) ? "body" : "floor", armour: armourKind(body), creature: speakerOfBody(body).creature });
+    const spikes = !!Place.current() && Place.footing(Place.current(), p, HULL) === "spikes"; // (slice 6: come down on spikes)
+    noiseAt("land", p.slice(), undefined, body, 0.6 + Math.min(1, l.drop / 3), { drop: l.drop, feet, on: onBody(p, body) ? "body" : spikes ? "spikes" : "floor", armour: armourKind(body), creature: speakerOfBody(body).creature });
     // (bodies, slice 1) a bad fall: off its feet, or past what its legs
     // give (fall.give_mm, sound legs): limp a while, then down
     // (slice 2: Down takes it from here; a landing puts a rise back down)
@@ -803,6 +804,7 @@
       const p = c.body === PLAYER ? player.p : cloneState.pos;
       if (!rig || !pose) continue;
       try { net.send(["caught", c.body, c.mech, c.block, c.what, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("caught:", e.message); }
+      caughtHeard(c, p, now); // (the sound pass, slice 6: a swinging weight or a dropped gate striking a body)
     }
     for (const pl of r.plates) if (!staleClone(pl.body)) net.send(`plate ${pl.body} ${pl.pos[0]} ${pl.pos[1]} ${pl.pos[2]}`);
   }
@@ -1003,11 +1005,13 @@
     chooserFighting = fighting;
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
+    Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
   }
   function closeChooser(now) {
     if (!chooser.open) return;
     Chooser.setOpen(chooser, false);
+    Sound.ui("close"); // (the sound pass, slice 6)
     fighting = chooserFighting === null ? true : chooserFighting;
     chooserFighting = null;
     mind = Mind.rested(now, mindKnobs, Math.random);
@@ -1039,6 +1043,10 @@
   function openTerminal() {
     if (terminal.open) return;
     Terminal.setOpen(terminal, true);
+    // (the sound pass, slice 6: the stone opened in the world; its panel's own)
+    const at = terminalAt();
+    if (at) noiseAt("terminal", at, undefined, PLAYER, 1, { stage: "open" });
+    Sound.ui("open");
     Terminal.draw(terminal, bodyFigures.get(PLAYER));
     if (document.exitPointerLock) document.exitPointerLock();
     if (net) net.send("points");
@@ -2230,7 +2238,7 @@
     swapOffer = { text: bowless ? `hold E: take up the arrow (${Bow.carriedBy(arrowsBy, PLAYER).length} carried, no bow)` : "hold E: the arrow back in the quiver", take: true };
     putOffer = null;
     const eHeld = !fp.locked && input.held.has("KeyE");
-    if (Rack.hold(holdE, eHeld, dt, true, `arrow:${near.arrow}`, null) && net) net.send(`fetch 1 ${near.arrow}`);
+    if (Rack.hold(holdE, eHeld, dt, true, `arrow:${near.arrow}`, null) && net && net.send(`fetch 1 ${near.arrow}`)) lineSound(`fetch 1 ${near.arrow}`, performance.now()); // (the sound pass, slice 6)
     return true;
   }
   // (the bow, slice 3) This frame of the player's pull of an arrow out of
@@ -3359,6 +3367,7 @@
     },
     // (the ladder, slice 3) your banked points
     points(msg) {
+      bankHeard(terminal.bank, msg.bank); // (the sound pass, slice 6: the terminal's works)
       terminal.bank = msg.bank;
       Terminal.draw(terminal, bodyFigures.get(PLAYER));
     },
@@ -3366,6 +3375,7 @@
     // one here (no death row went, so no `death` frame tells of it)
     ladder(msg) {
       const wasSpared = ladder.state === 2;
+      bankHeard(terminal.bank, msg.bank); // (the sound pass, slice 6)
       terminal.bank = msg.bank;
       ladder.state = msg.state;
       ladder.rung = msg.rung;
@@ -3528,6 +3538,7 @@
       floorItem = msg.items;
       bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       throwFloor(msg.arrows || new Map()); // (throwing, slice 1: and each thrown thing)
+      const standWas = standBy;
       standBy = msg.stand || new Map(); // (the armour stand, 6d: drawn as it comes)
       const shedWas = shedBy;
       shedBy = msg.shed || new Map(); // (bodies, slice 5: the loose armour pieces)
@@ -3535,6 +3546,7 @@
       const was = armourBy;
       shedHeard(shedWas, shedBy, was); // (the sound pass, slice 3: a piece knocked loose)
       armourBy = msg.armour || new Map();
+      armourHeard(was, armourBy, standWas, standBy); // (the sound pass, slice 6: a piece put on at once, a stand refilled)
       for (const id of new Set([...was.keys(), ...armourBy.keys()])) {
         if (JSON.stringify(was.get(id) || []) === JSON.stringify(armourBy.get(id) || [])) continue;
         const set = sets.get(id);
@@ -3577,6 +3589,7 @@
       // (bodies, slice 4: a death in play: the after-fight report is asked for)
       if (deathsLive && [PLAYER, CLONE].some((id) => deaths.has(id) && !before.has(id)) && net) net.send("report");
       // (the ladder, slice 6: your death ends the run: its tally asked for, then kept among the best)
+      if (deathsLive && deaths.has(PLAYER) && !before.has(PLAYER)) Sound.ui("toll"); // (the sound pass, slice 6: the death screen)
       if (deathsLive && deaths.has(PLAYER) && !before.has(PLAYER) && inRing() && net) { ladder.runOver = true; ladder.runKept = false; net.send("points"); }
       deathsLive = true;
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
@@ -3588,6 +3601,7 @@
       // (creatures 1b: an orc's column named so, its skin a hide)
       lastFight = Readout.report(msg, undefined, { 2: formOf(CLONE) }, { 1: Creature.row(kindOf(PLAYER)), 2: Creature.row(kindOf(CLONE)) });
       reportShown = { report: lastFight, at: performance.now() };
+      Sound.ui("open"); // (the sound pass, slice 6)
     },
     eyes(msg) {
       // (the rows of the bodies a cut strikes are shown with it, as their caps are)
@@ -3951,6 +3965,10 @@
     if (rec === cloneRec && died) cloneDeadAt = now;
     const awake = rec.aware; // (as it was before this line: a death's voice)
     rec.caps = entry;
+    // (the sound pass, slice 6: waking from unconsciousness, a gasp)
+    if (was !== null && !rec.settle && SoundEvents.fallCause(was) === "unconscious" && !["unconscious", "dead"].includes(SoundEvents.fallCause(entry.caps)) && rec.pose.pos) {
+      noiseAt("breath", [rec.pose.pos[0], rec.pose.pos[1] + 0.3, rec.pose.pos[2]], undefined, id, 1, { effort: "gasp", ...speakerOfBody(id) });
+    }
     const r = Mortal.showCaps(rec.pose, rec.limpAt, entry, now);
     rec.aware = r.aware;
     // (the sound project, slice 4: alive again, its next death is voiced;
@@ -4580,7 +4598,14 @@
     if (st.swing ? f.swing !== st.swing : !liveStates.get(f.id)) { stuckBy.delete(f.id); return; }
     const sh = f.bones ? shoulderAt(f.bones, st.hand) : null, root = f.id === PLAYER ? playerRoot : cloneRoot;
     if (Live.pulls(st, { lookYaw: st.swing ? root.yaw : liveStates.get(f.id).s.ty, sh })) startPull(f.id, now);
-    if (Live.freed(st, now)) stuckBy.delete(f.id);
+    if (Live.freed(st, now)) {
+      // (the sound pass, slice 6: a weapon pulled free of what held it)
+      if (st.pullAt !== null && st.at) {
+        const weapon = st.swing ? st.swing.weapon : liveStates.get(f.id) && liveStates.get(f.id).weapon, it = itemSound(weapon);
+        noiseAt("wrench", st.at, undefined, f.id, 1, { matter: matterSound(st.block, "wall"), material: it.material, weight: it.weight });
+      }
+      stuckBy.delete(f.id);
+    }
   }
   // How far fighter `id`'s carried weapon (`c`: { row, grip, hand,
   // weapon }) is turned from its carried pose this frame (Live.offset):
@@ -7439,10 +7464,12 @@
   // begun (a revolver's rounds then going in one by one), done or let go;
   // an arrow's pull begun, done (the head tearing free, a cry) or stopped.
   function lineSound(line, now) {
-    const m = /^(nock|letdown|reload|pull|pull-done|pull-stop) ([12])(?: (\d))?/.exec(line);
+    const m = /^(nock|letdown|reload|pull|pull-done|pull-stop|fetch) ([12])(?: (\d))?/.exec(line);
     if (!m || !arms || !holds) return;
     const body = m[2] === "2" ? CLONE : PLAYER, at = handsOf(body);
     if (!at) return;
+    // (slice 6) an arrow taken up off the floor, into the quiver
+    if (m[1] === "fetch") { noiseAt("gear", at, undefined, body, 1, { stage: "fetch" }); return; }
     if (m[1] === "nock" || m[1] === "letdown") {
       const bow = Bow.held(holds, arms, body);
       if (!bow) return;
@@ -8114,6 +8141,164 @@
     const size = SoundEvents.bleedTick(layers.bleed, now);
     if (size > 0) Sound.play(SoundEvents.describe("drip", l.point, 0, now, { size, surface: l.kind, fluid: layers.bleed.fluid }), listenerView);
   }
+  // ---- (the sound pass, slice 6) the ladder, handling, the sweep ----
+  // The ring's bell and the bouts, from its gates (the same rows ladderStep
+  // reads): your gate lowering after a win is the bell struck (E at it);
+  // the opponent's gate shutting with it inside, the bout's start (two
+  // strokes); your gate rising after a win, the reprieve (one soft stroke,
+  // and your body re-forming). The gates' own grinding is the mechanisms'
+  // (slice 5). Not on a connect's first frame.
+  const ladderHeard = { s: null, n: null };
+  const bellAt = () => { const a = Place.anchor(Place.current(), "bell"); return a ? [a.pos[0], a.pos[1] + 0.3, a.pos[2]] : null; }; // (its anchor is where it hangs)
+  function ladderSoundFrame() {
+    if (!inRing()) { ladderHeard.s = ladderHeard.n = null; return; }
+    const sign = (r) => (r ? Math.sign(r.rate || 0) : 0);
+    const s = sign(gateRow("gate-s")), n = sign(gateRow("gate-n")), ended = ladderEnded(), at = bellAt();
+    if (at && ladderHeard.s !== null && s !== ladderHeard.s && ended) {
+      if (s < 0) noiseAt("bell", at, undefined, PLAYER, 1, { stage: "ring" });
+      else if (s > 0) {
+        noiseAt("bell", at, undefined, 0, 1, { stage: "reprieve" });
+        const mid = bodyMiddle(PLAYER);
+        if (mid) noiseAt("terminal", mid, 3, PLAYER, 1, { stage: "reform", points: 0, creature: speakerOfBody(PLAYER).creature });
+      }
+    }
+    if (at && ladderHeard.n !== null && n < 0 && ladderHeard.n >= 0 && !ended && ladder.state === 0) noiseAt("bell", at, undefined, 0, 1, { stage: "start" });
+    ladderHeard.s = s;
+    ladderHeard.n = n;
+  }
+  // The terminal's stone (its top, where the works are), and what its bank
+  // did: points banked (a win's) or spent (Done: the body re-forms at once).
+  // Not the first bank a connect hears.
+  let bankKnown = false;
+  const terminalAt = () => { const b = Place.current(), a = b && (Place.anchor(b, "terminal-top") || Place.anchor(b, "terminal")); return a ? [a.pos[0], a.pos[1] + 0.1, a.pos[2]] : null; };
+  function bankHeard(was, bank) {
+    const first = !bankKnown;
+    bankKnown = true;
+    if (first || !Number.isFinite(was) || !Number.isFinite(bank) || was === bank) return;
+    const at = terminalAt(), n = Math.abs(bank - was);
+    if (at) noiseAt("terminal", at, undefined, PLAYER, 1, { stage: bank > was ? "bank" : "spend", points: n });
+    const mid = bodyMiddle(PLAYER);
+    if (bank < was && mid) noiseAt("terminal", mid, 3, PLAYER, 1, { stage: "reform", points: n, creature: speakerOfBody(PLAYER).creature });
+  }
+  // Armour put on at once (the stand's E, the clone dressing) and a stand
+  // given a piece back (its refill), from the floor frame; a piece put on
+  // by its straps ends in their buckle (the held `handle`), not here. Not
+  // a connect's first frame, nor a body made anew (more than three at once).
+  const SUIT_OF = (n) => (n >= 3 ? "plate" : n === 2 ? "mail" : n === 1 ? "cloth" : null);
+  let floorKnown = false;
+  const strapSeen = new Map(); // body → when its strap was last held (ms)
+  function armourHeard(was, now, standWas, stand) {
+    const first = !floorKnown;
+    floorKnown = true;
+    if (first) return;
+    const t = performance.now();
+    for (const [id, list] of now) {
+      const had = new Set((was.get(id) || []).map((a) => a.piece)), added = (list || []).filter((a) => !had.has(a.piece));
+      if (!added.length || added.length > 3 || t - (strapSeen.get(id) ?? -Infinity) < 1500) continue;
+      const at = bodyMiddle(id);
+      if (at) noiseAt("gear", at, undefined, id, 1, { stage: "don", suit: SUIT_OF(added[0].suit) });
+    }
+    for (const [body, list] of stand) {
+      const had = new Set((standWas.get(body) || []).map((x) => x.item)), added = (list || []).filter((x) => !had.has(x.item));
+      if (!added.length || added.length > 3) continue;
+      const mid = standMiddles.get(body) && standMiddles.get(body).get(added[0].piece);
+      if (mid) noiseAt("gear", mid, undefined, 0, 1, { stage: "refill", suit: SUIT_OF(added[0].suit) });
+    }
+  }
+  // A mechanism's part meeting a body (Mech.step's `caught`, sent to the
+  // server, which judges the harm): a swing's weight passing fast enough to
+  // strike (the server's `mech.swing_hit_mm_s`, about 1.2 m/s) or a part let
+  // fall, heard as matter crushing a body, once a pass. A slow press or a
+  // grind is the body's own blow sounds, if any.
+  const CAUGHT_GAP_MS = 600, SWING_HIT = 1.2;
+  const caughtLast = new Map(); // mech:body → ms
+  function caughtHeard(c, p, now) {
+    if (c.what !== 0 || !placeHeard || !placeHeard.matter || !p) return;
+    const b = Place.current(), d = b && b.plan.mechs[c.mech], m = placeHeard.matter[c.mech];
+    if (!d || !m) return;
+    const row = Mech.rowOf(mech, Mech.root(b, c.mech)), fall = !!row && row.mode === Mech.FALL, sp = placeHeard.last[c.mech] || 0;
+    if (!(fall || (d.kind === "swing" && sp > SWING_HIT))) return;
+    const key = `${c.mech}:${c.body}`;
+    if (now - (caughtLast.get(key) ?? -Infinity) < CAUGHT_GAP_MS) return;
+    caughtLast.set(key, now);
+    noiseAt("crush", [p[0], p[1] + 1, p[2]], undefined, 0, 1, { blocks: b.mechBlocks[c.mech].length, drop: fall ? 2 : (sp * sp) / 19.6, material: m.material, creature: speakerOfBody(c.body).creature });
+  }
+  // The pack's own handling the doll's lines ask for: a reach into it or
+  // out of it (REACH_MS), a pack put on or off (WEAR_MS), held while it
+  // takes. (The clone does not use the pack.)
+  const PACK_REACH_MS = 1500, PACK_WEAR_MS = 2000;
+  const packHandling = new Map(); // body → { mode, since, ms }
+  function packLineHeard(line, now) {
+    let m;
+    if (/^(un)?pack 1 /.test(line)) packHandling.set(PLAYER, { mode: "rummage", since: now, ms: PACK_REACH_MS });
+    else if ((m = /^gear 1 (\d+)/.exec(line)) && pieces.pieces.get(Number(m[1])) && pieces.pieces.get(Number(m[1])).item === PACK_ITEM) packHandling.set(PLAYER, { mode: "buckle", since: now, ms: PACK_WEAR_MS });
+    else if (new RegExp(`^unhang 1 ${PACK_SPOT} `).test(line)) packHandling.set(PLAYER, { mode: "buckle", since: now, ms: PACK_WEAR_MS });
+  }
+  // Each frame: a swing held charging, armour strapped, a pack buckled or
+  // reached into, a plate pried, a lung that does not fill (held); a guard
+  // raised or lowered, a pack or a quiver put on or off, a crouch, a jump's
+  // take-off, a retch, both bodies by the same code; the ladder's bell.
+  const swept = new Map(); // body → what was seen last frame
+  let sweptAim = false;
+  function sweepFrame(now) {
+    ladderSoundFrame();
+    for (const f of fighters) {
+      const id = f.id, rec = mortals.get(id), alive = sets.has(id) && !!rec && !rec.pose.dead && !deathVoiced.has(id);
+      const who = speakerOfBody(id), hands = handsOf(id), mid = bodyMiddle(id);
+      // a swing held, charging
+      const s = f.swing, charging = alive && !!s && !!s.held && Attack.phase(s, now).stage === "hold";
+      const it = charging ? itemSound(s.weapon) : null;
+      heldSound(`charge:${id}`, "charge", charging ? hands : null, charging ? { by: id, share: Attack.charge(s, now), weight: it.weight, material: it.material, speaker: id === PLAYER ? "player" : "clone", ...who } : null, { kind: "charge" });
+      // armour strapped
+      const st = id === PLAYER ? strapState : cloneStrap;
+      let strap = null;
+      if (alive && st.since !== null) {
+        const off = st.what === Doll.STRIP, nHands = id === PLAYER ? (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0) : (fc.grasp.left ? 1 : 0) + (fc.grasp.right ? 1 : 0);
+        const worn = (armourBy.get(id) || []).find((a) => a.piece === st.target), lying = off ? null : pieces.pieces.get(st.target);
+        const piece = off ? st.target : id === PLAYER && strapAsk ? strapAsk.piece : undefined;
+        const suit = off ? (worn ? SUIT_OF(worn.suit) : null) : lying ? SUIT_OF(Doll.SUITS.indexOf(lying.item)) : null;
+        strap = { by: id, mode: "strap", off, suit, share: Math.min(1, (now - st.since) / Math.max(1, Doll.strapMs(tuningValues, Math.max(1, nHands), piece))) };
+        strapSeen.set(id, now);
+      }
+      heldSound(`handle:strap:${id}`, "handle", strap ? hands : null, strap, { kind: "handle" });
+      // the pack's buckles, a reach into it
+      const ph = packHandling.get(id);
+      if (ph && (now - ph.since > ph.ms || !alive)) packHandling.delete(id);
+      const pk = packHandling.get(id);
+      heldSound(`handle:pack:${id}`, "handle", pk ? hands : null, pk ? { by: id, mode: pk.mode, share: Math.min(1, (now - pk.since) / pk.ms) } : null, { kind: "handle" });
+      // a lung that does not fill
+      const wheezing = alive && Organs.breathless(organsState, id) && who.creature !== "skeleton" && who.creature !== "automaton";
+      heldSound(`wheeze:${id}`, "wheeze", wheezing ? hands : null, wheezing ? { by: id, speaker: id === PLAYER ? "player" : "clone", ...who } : null, { kind: "wheeze" });
+      // the moments
+      const g = id === PLAYER ? playerGuard : cloneGuard, crouched = (id === PLAYER ? playerCrouch : cloneCrouch).drop > 0;
+      const air = id === PLAYER ? !player.ground && !player.swim : !!cloneFeet.air, vy = id === PLAYER ? player.v[1] : cloneFeet.vy;
+      const seen = { guard: !!(g && g.up), pack: wornPack(id) !== null, quiver: wornQuiver(id) !== null, crouched, air, retch: retchingNow(id, now) };
+      const was = swept.get(id);
+      swept.set(id, seen);
+      if (!was || !alive || !mid) continue;
+      if (seen.guard !== was.guard && hands) {
+        const h = holds && (holds.get(`${id}:0`) || holds.get(`${id}:1`)), its = itemSound(h && h.weapon);
+        noiseAt("gear", hands, 1.5, id, 1, { stage: seen.guard ? "guard-up" : "guard-down", material: its.material, shield: its.shield, weight: its.weight, armour: armourKind(id) });
+      }
+      if (seen.pack !== was.pack) noiseAt("gear", mid, 2.5, id, 1, { stage: seen.pack ? "pack-on" : "pack-off" });
+      if (seen.quiver !== was.quiver) noiseAt("gear", mid, 2.5, id, 1, { stage: seen.quiver ? "quiver-on" : "quiver-off" });
+      if (seen.crouched !== was.crouched && !Down.lying(downOf(id))) noiseAt("crouch", mid, undefined, id, 1, { up: !seen.crouched, ...bodyLoad(id), creature: who.creature });
+      if (seen.air && !was.air && vy > 1.5) {
+        const p = id === PLAYER ? player.p : cloneState.pos;
+        noiseAt("jump", [p[0], p[1] + 0.05, p[2]], undefined, id, 1, { speed: vy, ...bodyLoad(id), creature: who.creature });
+      }
+      if (seen.retch && !was.retch) noiseAt("retch", hands || mid, undefined, id, 1, { speaker: id === PLAYER ? "player" : "clone", ...who });
+    }
+    // a bow or a gun raised to the eye (the player's F; the clone's draw and
+    // its gun's shot are heard as they are)
+    const aiming = aimWanted();
+    if (aiming && !sweptAim && handsOf(PLAYER)) noiseAt("gear", handsOf(PLAYER), 1.5, PLAYER, 1, { stage: "aim" });
+    sweptAim = aiming;
+    // a plate pried off the automaton
+    const prying = pryState.since !== null && sets.has(CLONE), pmid = prying ? bodyMiddle(CLONE) : null;
+    const pryHands = (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0);
+    heldSound("pry:1", "pry", pmid, pmid ? { by: PLAYER, share: Pry.progress(pryState, now, Pry.ms(tuningValues, Math.max(1, pryHands), false)) ?? 0 } : null, { kind: "pry" });
+  }
   function layersFrame(now, frameMs, playerState) {
     // (the sound pass, slice 1) the listener's place: its echo and its bed
     try {
@@ -8126,6 +8311,7 @@
       flailSoundFrame(now); // (slice 3: a flail's rattle and whirr)
       bodiesFrame(now); // (slice 4: bodies' frames, wraps, moves on the ground, falls heard)
       placeSoundFrame(now); // (slice 5: water, ice, fire, the mechanisms, falling matter)
+      sweepFrame(now); // (slice 6: the bell, charging, handling, the guard, crouching, jumping, retching, wheezing)
     } catch {
       // (never stops the game)
     }
@@ -8205,6 +8391,7 @@
   // its voxels gone against the most seen, its capabilities lost, its
   // wind), eased; the mix closed by it (and further out cold or dead); its
   // heartbeat by it, never once dead. Heard centred: it is the listener's.
+  const UNDER_MUFFLE = 0.85; // (slice 6: how closed the mix is with the listener's head under water)
   function ownBody(now, frameMs, playerState) {
     const set = sets.get(PLAYER), n = set ? set.voxels.size : 0;
     layers.peak = Math.max(layers.peak, n);
@@ -8213,7 +8400,9 @@
     const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
     const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now), pain: Pain.strain(painState, PLAYER, now, bloodOf.get(PLAYER) ? bloodOf.get(PLAYER).pm : undefined, painKnobs()) });
     layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
-    Sound.setMuffle(SoundEvents.muffleOf(layers.strain, playerState));
+    // (slice 6: the listener's own ears under water: the world closed, dull)
+    const ears = SoundEvents.listenerAt(listenerView), drowned = !!ears && underWater(ears) ? UNDER_MUFFLE : 0;
+    Sound.setMuffle(Math.max(SoundEvents.muffleOf(layers.strain, playerState), drowned));
     if (playerState === "dead") {
       layers.heart.nextAt = 0;
       return;
@@ -8243,7 +8432,9 @@
     for (const k of ["lodged", "last", "was", "tips", "breathing", "shapes"]) layers[k].clear();
     fallsHeard.clear();
     downsHeard.clear();
-    for (const key of [...rangedHeld.keys()]) if (/^(frame|wrap|swim|skid):/.test(key)) heldSound(key, null, null, null); // (slice 5: swim, skid)
+    for (const key of [...rangedHeld.keys()]) if (/^(frame|wrap|swim|skid|charge|handle|wheeze|pry):/.test(key)) heldSound(key, null, null, null); // (slice 5: swim, skid) (slice 6: charge, handle, wheeze, pry)
+    swept.clear();
+    packHandling.clear();
     Sound.setMuffle(0);
   }
   function layersForget(id) {
@@ -8254,7 +8445,8 @@
     if (id === CLONE) layers.plead = SoundEvents.plead();
     fallsHeard.delete(id);
     downsHeard.delete(id);
-    for (const key of [`frame:${id}`, `wrap:${id}`, `swim:${id}`, `skid:${id}`]) heldSound(key, null, null, null);
+    for (const key of [`frame:${id}`, `wrap:${id}`, `swim:${id}`, `skid:${id}`, `charge:${id}`, `handle:strap:${id}`, `handle:pack:${id}`, `wheeze:${id}`]) heldSound(key, null, null, null); // (slice 6: charge, handle, wheeze)
+    swept.delete(id);
   }
 
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
@@ -8363,6 +8555,7 @@
     // TAB that closes it opens no doll)
     if (Input.takeClose(input) && reportShown) {
       reportShown = null;
+      Sound.ui("close"); // (the sound pass, slice 6)
       Input.setTab(input, false);
     }
     if (input.down.size > 0) reportShown = null;
@@ -8435,6 +8628,7 @@
   function dollFrame(now) {
     if (doll.open !== input.tab) {
       Doll.setOpen(doll, input.tab);
+      Sound.ui(input.tab ? "open" : "close"); // (the sound pass, slice 6)
       dollDrawnAt = -Infinity;
       if (!input.tab) strapAsk = null; // (closed: a strap under way stops, strapFrame)
     }
@@ -8499,9 +8693,10 @@
   function dollDrop(from, to) {
     const now = performance.now();
     const r = Doll.act(from, to, dollView(now), stowMs);
-    if (!r) return;
-    if (r.refuse) { doll.msg = r.refuse; return; }
+    if (!r) { Sound.ui("place"); return; } // (the sound pass, slice 6: the interface's own: put back)
+    if (r.refuse) { doll.msg = r.refuse; Sound.ui("refuse"); return; }
     doll.msg = null;
+    Sound.ui("place");
     for (const l of r.lines) dollQueue.push({ line: l.line, at: now + l.after });
     if (r.strap) strapAsk = r.strap;
   }
@@ -8519,9 +8714,10 @@
     if (m) {
       if (m[1] === "strip" || m[1] === "wear") { strapAsk = null; strapState.since = null; }
       doll.msg = Doll.refusalWords(message);
+      Sound.ui("refuse"); // (the sound pass, slice 6)
       return true;
     }
-    if (doll.open && /^(wrap|pull|stow|draw|grip|put)(-done|-stop)?:/.test(message)) doll.msg = Doll.refusalWords(message);
+    if (doll.open && /^(wrap|pull|stow|draw|grip|put)(-done|-stop)?:/.test(message)) { doll.msg = Doll.refusalWords(message); Sound.ui("refuse"); }
     return false;
   }
 
@@ -8779,6 +8975,7 @@
     if (panelOpen !== input.panel) {
       panelOpen = input.panel;
       Panel.setOpen(panel, panelOpen);
+      Sound.ui(panelOpen ? "open" : "close"); // (the sound pass, slice 6)
     }
 
     if (Input.takeReset(input)) {
@@ -8840,6 +9037,7 @@
     while (dollQueue.length && dollQueue[0].at <= now) {
       const { line } = dollQueue.shift();
       if (!(net && net.send(line))) { doll.msg = "Not connected."; dollQueue = []; break; }
+      packLineHeard(line, now); // (the sound pass, slice 6: the pack's buckles, a reach into it)
       const sheathe = /^(stow|draw) 1 ([01])$/.exec(line);
       if (sheathe) sheatheSent(line, sheathe[2] === "0" ? "left" : "right");
     }

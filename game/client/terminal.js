@@ -29,6 +29,9 @@ window.Terminal = (() => {
     return null;
   }
 
+  // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
+  // when the page has the sound code; nothing in a test
+  const uiSound = (n) => { try { if (typeof window !== "undefined" && window.Sound && window.Sound.ui) window.Sound.ui(n); } catch { /* (never stops the page) */ } };
   function mount(s, { onDone, onClose }) {
     if (typeof document === "undefined") return;
     const root = document.createElement("div");
@@ -38,15 +41,18 @@ window.Terminal = (() => {
     s.dom = { root, onDone, onClose };
     const act = (r) => {
       if (!r) return draw(s);
-      if (r.close) onClose();
-      else if (r.done) onDone(r.done);
+      if (r.close) { uiSound("close"); onClose(); } else if (r.done) { uiSound("confirm"); onDone(r.done); }
     };
     s.dom.act = act;
     window.addEventListener("keydown", (e) => {
       if (!s.open) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      act(key(s, e.code));
+      // (slice 6: a step taken or a row picked clicks; a point that cannot
+      // be placed or taken back is refused)
+      const was = `${s.sel}:${s.steps.join(",")}`, r = key(s, e.code);
+      if (!r && !e.repeat) uiSound(was !== `${s.sel}:${s.steps.join(",")}` ? "click" : "refuse");
+      act(r);
     }, true);
   }
 
@@ -68,7 +74,7 @@ window.Terminal = (() => {
     ROWS.forEach(([name, label], i) => {
       const row = document.createElement("div");
       row.style.cssText = `display:flex;align-items:center;gap:8px;margin:3px 0;padding:2px 4px;border-radius:3px;${i === s.sel ? "background:rgba(216,200,144,0.15)" : ""}`;
-      const btn = (t, fn) => { const b = document.createElement("button"); b.type = "button"; b.textContent = t; b.style.cssText = "width:26px;background:#2c2e34;color:#e8e8e8;border:1px solid #555;border-radius:3px;font:inherit;cursor:pointer"; b.addEventListener("click", () => { s.sel = i; fn(); draw(s); }); return b; };
+      const btn = (t, fn) => { const b = document.createElement("button"); b.type = "button"; b.textContent = t; b.style.cssText = "width:26px;background:#2c2e34;color:#e8e8e8;border:1px solid #555;border-radius:3px;font:inherit;cursor:pointer"; b.addEventListener("click", () => { const was = s.steps.join(","); s.sel = i; fn(); uiSound(was !== s.steps.join(",") ? "click" : "refuse"); draw(s); }); return b; };
       const label_ = document.createElement("span"); label_.style.cssText = "flex:1"; label_.textContent = `${i + 1}  ${label} ${f[name] !== undefined ? f[name] : ""}`;
       const n = document.createElement("span"); n.style.cssText = "width:36px;text-align:center"; n.textContent = s.steps[i] ? `+${s.steps[i]}` : "0";
       row.append(label_, btn("−", () => { if (s.steps[i] > 0) s.steps[i] -= 1; }), n, btn("+", () => { if (left(s) > 0) s.steps[i] += 1; }));

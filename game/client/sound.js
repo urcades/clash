@@ -59,7 +59,9 @@ window.Sound = (() => {
     crush: 1, land: 0.8, crack: 0.8, move: 0.4, wrap: 0.4, frame: 0.35,
     // (slice 5, the place: many fires, flames and mechanisms at once must
     // not swamp the mix; fires and flames are background kinds too)
-    break: 0.9, rubble: 0.9, splash: 0.8, mech: 0.8, rush: 0.7, fire: 0.7, slip: 0.6, works: 0.5, swim: 0.45, skid: 0.4, blaze: 0.35, flame: 0.3 };
+    break: 0.9, rubble: 0.9, splash: 0.8, mech: 0.8, rush: 0.7, fire: 0.7, slip: 0.6, works: 0.5, swim: 0.45, skid: 0.4, blaze: 0.35, flame: 0.3,
+    // (slice 6, the ladder and handling: the bell above all but a blow)
+    bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -2211,6 +2213,7 @@ window.Sound = (() => {
       return;
     }
     if (drop && d.feet) {
+      if (d.on === "spikes") spiked(v, k);
       tone(v, { dur: 0.1 * vary(0.15), freq: (110 - 30 * k) * vary(0.1), to: 45, gain: (0.08 + 0.18 * k) * vary(0.15) });
       tone(v, { delay: 0.02 + Math.random() * 0.02, dur: 0.1 * vary(0.15), freq: (100 - 30 * k) * vary(0.1), to: 42, gain: (0.06 + 0.15 * k) * vary(0.15) });
       noise(v, { dur: 0.06 * vary(0.2), freq: 1100 * vary(0.15), q: 1, gain: (0.04 + 0.05 * k) * vary(0.2) });
@@ -2220,6 +2223,7 @@ window.Sound = (() => {
       }
       return;
     }
+    if (d.on === "spikes") spiked(v, k);
     const soft = d.on === "body";
     tone(v, { dur: (0.12 + 0.12 * k) * vary(0.15), freq: (soft ? 60 : 85 - 15 * k) * vary(0.1), to: soft ? 30 : 38, gain: (0.05 + 0.22 * k) * vary(0.15) });
     noise(v, { dur: (0.1 + 0.12 * k) * vary(0.2), type: "lowpass", freq: (soft ? 280 : 500) * vary(0.15), q: 0.7, gain: (0.04 + 0.1 * k) * vary(0.15), attack: 0.008 });
@@ -2503,11 +2507,202 @@ window.Sound = (() => {
     }
     if (fam !== "earth") noise(v, { delay: 0.2, dur: 0.6 + 0.8 * k, freq: [[0, 2200], [0.8, 1200]], q: 0.9, gain: 0.015 + 0.02 * k, attack: 0.15 });
   }
+
+  // ---- (the sound pass, slice 6) the ladder, handling, the sweep ----
+  // (slice 6) A body come down on spikes: the iron points knocking as they
+  // meet it, and the wet punctures as they go in (by how hard it fell).
+  function spiked(v, k) {
+    for (let i = 0, n = 3 + Math.round(4 * k); i < n; i++) {
+      const at = 0.004 + Math.random() * 0.03;
+      ring(v, { delay: at, f0: (900 + 600 * Math.random()) * vary(0.05), decay: 0.06, gain: 0.008 + 0.01 * k, n: 2 });
+      noise(v, { delay: at + 0.005, dur: 0.05 + 0.05 * k, type: "lowpass", freq: 700 * vary(0.2), q: 2.5, gain: (0.03 + 0.05 * k) * vary(0.3), attack: 0.004 });
+    }
+    tear(v, { delay: 0.02, dur: 0.08 + 0.1 * k, level: 0.03 + 0.04 * k, freq: 900, grains: 5 + Math.round(6 * k), point: true });
+  }
+  // The ring's bell, struck: the clapper's knock and a bronze bell's
+  // partials (the hum an octave below, the prime, the minor third, the
+  // fifth, the nominal an octave up and two above), each dying at its own
+  // rate (the hum longest), two of them a hair apart so the note beats as
+  // a bell's does. `ring` one full stroke (the next bout called); `start`
+  // two quick strokes (the opponent's gate shut behind it: fight); a
+  // `reprieve` one soft stroke, its upper partials damped (a win, your
+  // gate rising).
+  const BELL_HZ = 330, BELL_LEVEL = 0.05, BELL_DECAY = 3.8; // (Hz, level, the hum's seconds: the ring's echo carries it on)
+  const BELL_PARTIALS = [[0.5, 0.5, 1], [1, 1, 0.75], [1.2, 0.6, 0.5], [1.5, 0.35, 0.4], [2, 0.5, 0.32], [2.51, 0.22, 0.2], [3.01, 0.12, 0.14]];
+  function stroke(v, delay, level, soft) {
+    const f0 = BELL_HZ * vary(0.006), decay = BELL_DECAY * vary(0.08);
+    noise(v, { delay, dur: 0.02, type: soft ? "lowpass" : "highpass", freq: soft ? 1200 : 2200, q: 0.8, gain: level * 1.4, attack: 0.0006 }); // (the clapper)
+    tone(v, { delay, dur: 0.06, type: "triangle", freq: f0 * 2.4, to: f0 * 2, glide: 0.04, gain: level * 0.5, attack: 0.0008 });
+    for (const [r, g, k] of BELL_PARTIALS) {
+      if (soft && r > 2) continue;
+      const f = f0 * r, dur = decay * k * (soft ? 0.8 : 1);
+      tone(v, { delay, dur, freq: f, gain: level * g, attack: 0.002 });
+      if (r === 1 || r === 0.5) tone(v, { delay, dur: dur * 0.9, freq: f * 1.004, gain: level * g * 0.5, attack: 0.002 }); // (the beat)
+    }
+  }
+  function bellKind(v, d) {
+    if (d.stage === "start") {
+      stroke(v, 0, BELL_LEVEL * 0.8, false);
+      stroke(v, 0.5 * vary(0.05), BELL_LEVEL * 0.7, false);
+      return;
+    }
+    if (d.stage === "reprieve") return stroke(v, 0, BELL_LEVEL * 0.4, true);
+    stroke(v, 0, BELL_LEVEL, false);
+  }
+  // The terminal, an anvil-shaped stone with works in it: opened, a stone
+  // lid grinding and a catch; points banked, its ratchet taking a click
+  // for each and a weight dropping into place; points spent, the ratchet
+  // running back and the weight lifting with a deep clunk and a breath of
+  // air. A body re-forming (at the body): flesh drawing in, a low swell
+  // and the sinews' creaks, a long breath taken (a skeleton's bones
+  // knocking into place, an automaton's works winding up).
+  function terminalKind(v, d) {
+    const n = Math.max(1, Math.min(9, Math.round(d.points || 1)));
+    if (d.stage === "open") {
+      noise(v, { dur: 0.25 * vary(0.1), type: "lowpass", freq: [[0, 350], [0.25, 600]], q: 1.2, gain: 0.06 * vary(0.15), attack: 0.03 });
+      tone(v, { delay: 0.24, dur: 0.05, type: "triangle", freq: 520 * vary(0.08), to: 380, gain: 0.04, attack: 0.001 });
+      ring(v, { delay: 0.25, f0: 1500 * vary(0.06), decay: 0.12, gain: 0.008, n: 3 });
+      return;
+    }
+    if (d.stage === "bank" || d.stage === "spend") {
+      const back = d.stage === "spend";
+      for (let i = 0; i < n; i++) {
+        const at = i * (back ? 0.06 : 0.11) * vary(0.1);
+        tone(v, { delay: at, dur: 0.02, type: "triangle", freq: (back ? 900 : 1300) * vary(0.05), gain: 0.03 * vary(0.15), attack: 0.0005 });
+        noise(v, { delay: at, dur: 0.01, type: "highpass", freq: 3000, q: 0.7, gain: 0.02, attack: 0.0005 });
+      }
+      const at = n * (back ? 0.06 : 0.11) + 0.05;
+      tone(v, { delay: at, dur: 0.18 * vary(0.1), freq: (back ? 70 : 95) * vary(0.08), to: 40, gain: 0.12 * vary(0.12) });
+      strike(v, { momentum: 250 }, "stone");
+      if (back) noise(v, { delay: at, dur: 0.4, type: "lowpass", freq: [[0, 500], [0.4, 200]], q: 0.8, gain: 0.03, attack: 0.05 });
+      return;
+    }
+    // reform
+    const k = Math.min(1, 0.4 + 0.1 * n);
+    if (d.creature === "skeleton") return clatter(v, { n: 6 + n, dur: 0.6, level: 0.03 });
+    if (d.creature === "automaton") {
+      clicks(v, { n: 10 + 2 * n, gap: 0.04, spread: 0.3, freq: 2200, gain: 0.015 });
+      tone(v, { dur: 0.6, type: "sawtooth", freq: 120, to: 340, glide: 0.55, gain: 0.006, attack: 0.1 });
+      return;
+    }
+    noise(v, { dur: 0.9 * vary(0.1), type: "lowpass", freq: [[0, 180], [0.6, 420], [0.9, 260]], q: 2, gain: 0.07 * k * vary(0.15), attack: 0.35 });
+    for (let i = 0, m = 4 + n; i < m; i++) creak(v, { delay: 0.1 + Math.random() * 0.6, dur: 0.08 + 0.08 * Math.random(), rate: 30 + 30 * Math.random(), to: 50, f: 500 + 400 * Math.random(), q: 5, level: 0.012 * k });
+    tear(v, { delay: 0.15, dur: 0.5, level: 0.012 * k, freq: 700, grains: 6 });
+    noise(v, { delay: 0.55, dur: 0.6 * vary(0.1), freq: [[0, 700], [0.6, 1000]], q: 0.6, gain: 0.035 * vary(0.2), attack: 0.25 }); // (a breath drawn)
+  }
+  // Gear handled. A guard raised: the arm and cloth swept up, the thing
+  // brought across (a shield's strap creak and its board's knock; steel a
+  // faint ring as it settles); lowered, the same falling and softer. A pack
+  // or a quiver put on or off: its straps drawn, a buckle, its weight
+  // settling (a pack's thump, a quiver's shafts rattling). An arrow taken
+  // up off the floor: its shaft's tick lifting, slid in among the others.
+  // A piece put on at once (the stand) by its suit: plate's clank and
+  // buckle, mail's jingle, cloth's rustle; a stand given a piece: the same,
+  // hung. Raised to the eye (aim): a brief rustle and the grip's creak.
+  function gearKind(v, d) {
+    const mt = asItem(d.material), w = heft(d.weight, 1500), up = d.stage === "guard-up";
+    const buckle = (at, g = 1) => { ring(v, { delay: at, f0: 2300 * vary(0.08), decay: 0.06, gain: 0.012 * g, n: 3 }); noise(v, { delay: at, dur: 0.012, type: "highpass", freq: 3000, q: 0.7, gain: 0.02 * g, attack: 0.0006 }); };
+    const strap = (at, dur, g = 1) => noise(v, { delay: at, dur, freq: [[0, 600 * vary(0.1)], [dur, 900]], q: 4, gain: 0.03 * g * vary(0.2), attack: dur * 0.3 });
+    const suit = (at, kind, g = 1) => {
+      if (kind === "plate") { ring(v, { delay: at, f0: 560 * vary(0.08), decay: 0.25, gain: 0.03 * g, n: 4 }); tone(v, { delay: at, dur: 0.05, freq: 160 * vary(0.1), to: 80, gain: 0.04 * g }); }
+      else if (kind === "mail") clicks(v, { delay: at, n: 10, gap: 0.012, spread: 0.9, freq: 3800, gain: 0.02 * g });
+      else noise(v, { delay: at, dur: 0.12, type: "lowpass", freq: 900 * vary(0.15), q: 0.8, gain: 0.04 * g, attack: 0.02 });
+    };
+    switch (d.stage) {
+      case "guard-up":
+      case "guard-down": {
+        const dur = (up ? 0.14 : 0.18) * vary(0.15), g = up ? 1 : 0.6;
+        noise(v, { dur, freq: [[0, (up ? 500 : 900) * vary(0.1)], [dur, up ? 1000 : 450]], q: 1, gain: (0.03 + 0.02 * w) * g * vary(0.2), attack: dur * 0.4 });
+        if (d.shield || mt === "wood") {
+          strap(0.01, 0.06, g);
+          if (up) tone(v, { delay: dur * 0.9, dur: 0.05, type: "triangle", freq: 200 * vary(0.1), to: 140, gain: 0.03 * vary(0.2) });
+        } else if ((mt === "steel" || mt === "iron") && up) ring(v, { delay: dur * 0.9, f0: (mt === "steel" ? 1400 : 800) * vary(0.06), decay: 0.12, gain: 0.005, n: 3 });
+        if (d.armour) suit(dur * 0.8, d.armour === "plate" ? "plate" : d.armour, 0.4 * g);
+        return;
+      }
+      case "pack-on":
+      case "pack-off": {
+        const on = d.stage === "pack-on";
+        strap(0, 0.2, 1); buckle(0.2); strap(0.25, 0.15, 0.7); buckle(0.4, 0.8);
+        tone(v, { delay: on ? 0.05 : 0.45, dur: 0.1, freq: 120 * vary(0.1), to: 60, gain: 0.07 * vary(0.15) });
+        noise(v, { delay: on ? 0.05 : 0.45, dur: 0.12, type: "lowpass", freq: 600, q: 0.8, gain: 0.04 * vary(0.2), attack: 0.01 });
+        return;
+      }
+      case "quiver-on":
+      case "quiver-off":
+        strap(0, 0.15, 0.8); buckle(0.15, 0.7);
+        clicks(v, { delay: 0.05, n: 8, gap: 0.015, spread: 0.8, freq: 1400, gain: 0.02 });
+        return;
+      case "fetch":
+        tone(v, { dur: 0.025, type: "triangle", freq: 700 * vary(0.1), to: 500, gain: 0.03 * vary(0.2), attack: 0.001 });
+        noise(v, { delay: 0.25, dur: 0.12, freq: [[0, 1500], [0.12, 900]], q: 1.5, gain: 0.025 * vary(0.2), attack: 0.03 });
+        clicks(v, { delay: 0.33, n: 4, gap: 0.015, spread: 0.8, freq: 1400, gain: 0.018 });
+        return;
+      case "don":
+      case "refill":
+        if (d.stage === "don") { strap(0.05, 0.12, 0.8); buckle(0.18, 0.8); }
+        suit(0, d.suit, d.stage === "refill" ? 0.7 : 1);
+        return;
+      case "aim":
+        noise(v, { dur: 0.1, freq: [[0, 700], [0.1, 1100]], q: 1, gain: 0.02 * vary(0.2), attack: 0.04 });
+        creak(v, { delay: 0.06, dur: 0.06, rate: 50, to: 70, f: 800, q: 5, level: 0.008 });
+        return;
+      default:
+        noise(v, { dur: 0.08, type: "lowpass", freq: 800, q: 0.8, gain: 0.02, attack: 0.01 });
+    }
+  }
+  // A weapon stuck in the place wrenched free: the haft creaking under the
+  // pull, the matter giving (timber a squeal of fibres, stone a grinding of
+  // grit, earth a suck), a pop as it comes, the steel's ring after.
+  function wrench(v, d) {
+    const fam = family(d.matter) || "timber", mt = asItem(d.material), w = heft(d.weight, 1500);
+    creak(v, { dur: 0.18, rate: 40, to: 80, f: mt === "wood" ? 700 : 1100, q: 6, level: 0.03 });
+    if (fam === "timber") noise(v, { delay: 0.05, dur: 0.15, freq: [[0, 1800], [0.15, 900]], q: 4, gain: 0.04 * vary(0.2), attack: 0.04 });
+    else if (fam === "earth") noise(v, { delay: 0.05, dur: 0.12, type: "lowpass", freq: [[0, 400], [0.12, 900]], q: 2, gain: 0.05 * vary(0.2), attack: 0.03 });
+    else clicks(v, { delay: 0.04, n: 8, gap: 0.015, spread: 0.8, freq: 2600, gain: 0.02 });
+    noise(v, { delay: 0.19, dur: 0.02, type: fam === "earth" ? "lowpass" : "bandpass", freq: fam === "earth" ? 600 : 1300, q: 1.2, gain: 0.07 * vary(0.2), attack: 0.001 });
+    tone(v, { delay: 0.19, dur: 0.05, freq: (180 - 60 * w) * vary(0.1), to: 90, gain: 0.04 * vary(0.2) });
+    if (mt === "steel" || mt === "iron") ring(v, { delay: 0.2, f0: (mt === "steel" ? 1300 : 700) * vary(0.06), decay: 0.25, gain: 0.012, n: 3 });
+  }
+  // A jump's take-off: the soles pushing off (a scuff and a thump, heavier
+  // with a load), the cloth swept, the armour jolted.
+  function jump(v, d) {
+    const load = Math.min(1, (d.load || 0) / 40), k = Math.min(1, (d.speed || 3) / 5);
+    if (d.creature === "skeleton") return clatter(v, { n: 3, dur: 0.06, level: 0.025 });
+    noise(v, { dur: 0.05 * vary(0.2), freq: 1100 * vary(0.15), q: 1, gain: (0.04 + 0.03 * k) * vary(0.2), attack: 0.002 });
+    tone(v, { dur: 0.08, freq: (120 - 30 * load) * vary(0.1), to: 60, gain: (0.04 + 0.05 * load) * vary(0.2) });
+    noise(v, { delay: 0.02, dur: 0.14, freq: [[0, 600], [0.14, 1200]], q: 0.8, gain: 0.02 * vary(0.2), attack: 0.04 });
+    if (d.armour === "plate" || d.creature === "automaton") ring(v, { delay: 0.01, f0: 600 * vary(0.1), decay: 0.12, gain: 0.012, n: 3 });
+    else if (d.armour === "mail") clicks(v, { delay: 0.01, n: 6, gap: 0.01, spread: 0.9, freq: 3800, gain: 0.015 });
+  }
+  // Crouching: the knees folding, the cloth gathering, the armour shifting
+  // (plate a small clank, mail a jingle); rising, the same unfolding.
+  function crouch(v, d) {
+    if (d.creature === "skeleton") return clicks(v, { n: 3, gap: 0.04, spread: 0.6, freq: 1800, gain: 0.015 });
+    const dur = 0.16 * vary(0.15);
+    noise(v, { dur, type: "bandpass", freq: [[0, d.up ? 500 : 900], [dur, d.up ? 900 : 500]], q: 0.9, gain: 0.02 * vary(0.2), attack: dur * 0.4 });
+    if (d.armour === "plate" || d.creature === "automaton") ring(v, { delay: dur * 0.7, f0: 700 * vary(0.1), decay: 0.08, gain: 0.006, n: 2 });
+    else if (d.armour === "mail") clicks(v, { delay: dur * 0.5, n: 4, gap: 0.012, spread: 0.9, freq: 3800, gain: 0.01 });
+  }
+  // A body retching: a heave in the throat (a choked, rough "uh" from the
+  // chest, the undead's a gurgle), and what comes up splattering on the
+  // floor below. A skeleton or an automaton does not retch.
+  function retch(v, d) {
+    if (d.creature === "skeleton" || d.creature === "automaton") return;
+    const throat = throatOf(d), dur = 0.45 * vary(0.12);
+    vocal(v, { throat, dur, contour: [[0, 0.9], [0.4, 1.15], [1, 0.8]], vowel: VOWELS.uh, to: VOWELS.ah, breathy: 0.6, gain: 0.025 * vary(0.15), attack: 0.04, choke: true, rough: 0.8 });
+    gurgle(v, { delay: 0.05, dur: dur * 0.8, level: 0.02 });
+    if (!d.spill) return;
+    const at = dur * 0.7;
+    noise(v, { delay: at, dur: 0.2, type: "lowpass", freq: [[0, 1300], [0.2, 400]], q: 1.2, gain: 0.05 * vary(0.2), attack: 0.004 });
+    for (let i = 0; i < 6; i++) noise(v, { delay: at + 0.03 + Math.random() * 0.2, dur: 0.02 + 0.02 * Math.random(), type: "lowpass", freq: 600 + 600 * Math.random(), q: 2, gain: 0.025 * vary(0.3), attack: 0.002 });
+  }
   const KINDS = { step, swing, blow, clash, fall, drop, swap, breath, voice: utter, drip, withdraw, rustle, scrape, heartbeat, shot,
     bow, throw: throwing, whiz, missile, reload, pull,
     impact, shed, shove, chain, damage, anvil,
     land, crush, crack, move,
-    splash, slip, fire: fireKind, mech: mechKind, break: breaking, rubble };
+    splash, slip, fire: fireKind, mech: mechKind, break: breaking, rubble,
+    bell: bellKind, terminal: terminalKind, gear: gearKind, wrench, jump, crouch, retch };
 
   // ---- (the sound pass, slice 1) held recipes, the beds, the interface ----
   // A held recipe is a function per kind, as the one-shots are: (v, d)
@@ -3058,8 +3253,173 @@ window.Sound = (() => {
       },
     };
   }
+  // ---- (the sound pass, slice 6, held) handling and the body ----
+  // A swing held charging: the grip's leather creaking under the hands,
+  // the arm's strain a low pressure rising with its share, and at its
+  // fullest the weapon trembling (a faint shiver of its ring for steel),
+  // a held breath straining in the throat (not a skeleton's or an
+  // automaton's: its works' whine rising instead).
+  const CHARGE_LEVEL = 0.03;
+  function chargeHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const w = heft(d.weight, 1500), mt = asItem(d.material), works = d.creature === "automaton", bones = d.creature === "skeleton";
+    const strain = layer(v, loop(v, 6.1), { type: "lowpass", freq: 220 - 60 * w, q: 1.5 });
+    const throat = layer(v, loop(v, 4.3), { type: "bandpass", freq: works ? 1800 : d.sex === "female" || d.creature === "woman" ? 1300 : 900, q: works ? 9 : 4 });
+    function set() {
+      const k = Math.min(1, f.share || 0);
+      glide(strain.g.gain, CHARGE_LEVEL * (0.2 + 0.8 * k) * (0.6 + 0.4 * w), 0.1);
+      glide(throat.g.gain, bones ? 0.0001 : CHARGE_LEVEL * 0.25 * k * k, 0.15);
+      if (works) glide(throat.f.frequency, 1400 + 1400 * k, 0.1);
+    }
+    function grain() {
+      if (stopped) return;
+      const at = heldAt(v), k = Math.min(1, f.share || 0);
+      if (bones) clicks(v, { delay: at, n: 1, gap: 0.01, freq: 1800, gain: 0.01 });
+      else creak(v, { delay: at, dur: 0.05 + 0.05 * Math.random(), rate: 40 + 40 * k, to: 60 + 40 * k, f: mt === "wood" ? 700 : 900, q: 6, level: CHARGE_LEVEL * (0.25 + 0.4 * k) });
+      if (k > 0.95 && (mt === "steel" || mt === "iron") && Math.random() < 0.4) ring(v, { delay: at, f0: (mt === "steel" ? 1500 : 850) * vary(0.04), decay: 0.08, gain: 0.003, n: 2 });
+      timer = setTimeout(grain, (0.35 - 0.2 * k + 0.15 * Math.random()) * 1000);
+    }
+    set();
+    grain();
+    return {
+      update(nd) { if (nd) { f = nd; set(); } },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(strain.g.gain, 0.0001, 0.05);
+        glide(throat.g.gain, 0.0001, 0.05);
+        return 0.2;
+      },
+    };
+  }
+  // Handling. Armour strapped on or off (`strap`, by its suit and its
+  // share of the strap's time): straps drawn through their buckles, the
+  // leather creaking as it is cinched tight, a buckle's clink now and then,
+  // the piece itself shifting (plate a clank, mail a jingle, cloth a
+  // rustle); done, a last cinch and the buckle home. A pack put on or off
+  // (`buckle`): its straps and buckles (its last buckle and its weight
+  // settling are the `gear` it ends in). A
+  // reach into a pack (`rummage`): the flap, a hand among its things,
+  // knocks and clinks.
+  const HANDLE_LEVEL = 0.035;
+  function handleHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const buckle = (at, g = 1) => { ring(v, { delay: at, f0: 2300 * vary(0.08), decay: 0.06, gain: 0.012 * g, n: 3 }); noise(v, { delay: at, dur: 0.012, type: "highpass", freq: 3000, q: 0.7, gain: 0.02 * g, attack: 0.0006 }); };
+    const piece = (at, g = 1) => {
+      if (f.suit === "plate") ring(v, { delay: at, f0: 560 * vary(0.1), decay: 0.18, gain: 0.02 * g, n: 3 });
+      else if (f.suit === "mail") clicks(v, { delay: at, n: 6, gap: 0.012, spread: 0.9, freq: 3800, gain: 0.015 * g });
+      else noise(v, { delay: at, dur: 0.1, type: "lowpass", freq: 900 * vary(0.15), q: 0.8, gain: 0.025 * g, attack: 0.02 });
+    };
+    if (d.mode === "rummage") noise(v, { dur: 0.05, type: "lowpass", freq: 700 * vary(0.15), q: 1, gain: HANDLE_LEVEL, attack: 0.003 }); // (the flap)
+    else buckle(0, 0.8);
+    function beat() {
+      if (stopped) return;
+      const at = heldAt(v), k = Math.min(1, f.share || 0);
+      let next;
+      if (f.mode === "rummage") {
+        noise(v, { delay: at, dur: 0.05 * vary(0.3), type: "lowpass", freq: (450 + Math.random() * 450) * vary(0.1), q: 0.9, gain: HANDLE_LEVEL * 0.8 * vary(0.3), attack: 0.01 });
+        if (Math.random() < 0.3) tone(v, { delay: at + 0.02, dur: 0.03, type: "triangle", freq: (Math.random() < 0.5 ? 2400 : 340) * vary(0.1), gain: 0.012 * vary(0.2), attack: 0.001 });
+        next = 0.07 + 0.08 * Math.random();
+      } else {
+        const dur = (0.18 + 0.1 * Math.random()) * vary(0.1);
+        noise(v, { delay: at, dur, freq: [[0, 550 * vary(0.1)], [dur, 850 + 300 * k]], q: 4, gain: HANDLE_LEVEL * vary(0.2), attack: dur * 0.3 }); // (a strap drawn)
+        creak(v, { delay: at + dur * 0.6, dur: 0.08, rate: 45 + 40 * k, to: 70 + 40 * k, f: 750, q: 6, level: HANDLE_LEVEL * 0.4 }); // (cinched)
+        if (Math.random() < 0.4) buckle(at + dur, 0.6);
+        if (f.mode === "strap" && Math.random() < 0.5) piece(at + dur * 0.5, 0.6);
+        next = dur + 0.12 + 0.15 * Math.random();
+      }
+      timer = setTimeout(beat, next * 1000);
+    }
+    timer = setTimeout(beat, 120);
+    return {
+      update(nd) { if (nd) f = nd; },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        const at = heldAt(v);
+        if ((f.share || 0) > 0.9 && f.mode !== "buckle") { // (a pack's last buckle and its weight are the `gear` it ends in)
+          if (f.mode === "rummage") noise(v, { delay: at, dur: 0.05, type: "lowpass", freq: 650, q: 1, gain: HANDLE_LEVEL * 0.8, attack: 0.004 });
+          else {
+            creak(v, { delay: at, dur: 0.1, rate: 60, to: 110, f: 800, q: 6, level: HANDLE_LEVEL * 0.5 });
+            buckle(at + 0.1, 1);
+            piece(at + 0.12, 1);
+          }
+        }
+        return 0.4;
+      },
+    };
+  }
+  // A plate pried off an automaton: the iron's grinding scrape as the lever
+  // bites under its edge, the plate groaning higher as it gives with the
+  // share, rivets popping; done, a last pop and the plate wrenched free.
+  const PRY_LEVEL = 0.04;
+  function pryHeld(v, d) {
+    let f = d, stopped = false, timer = null;
+    const grind = layer(v, loop(v, 5.3), { type: "bandpass", freq: 1500, q: 3 });
+    function set() {
+      const k = Math.min(1, f.share || 0);
+      glide(grind.g.gain, PRY_LEVEL * (0.3 + 0.5 * k), 0.1);
+      glide(grind.f.frequency, 1300 + 900 * k, 0.2);
+    }
+    function beat() {
+      if (stopped) return;
+      const at = heldAt(v), k = Math.min(1, f.share || 0);
+      creak(v, { delay: at, dur: 0.12 + 0.1 * Math.random(), rate: 30 + 50 * k, to: 50 + 70 * k, f: 1000 + 800 * k, q: 8, level: PRY_LEVEL * 0.5 });
+      if (Math.random() < 0.2 + 0.3 * k) {
+        noise(v, { delay: at + 0.1, dur: 0.012, type: "highpass", freq: 2800, q: 0.7, gain: PRY_LEVEL * 1.2, attack: 0.0006 });
+        ring(v, { delay: at + 0.1, f0: 1900 * vary(0.1), decay: 0.07, gain: 0.008, n: 2 });
+      }
+      set();
+      timer = setTimeout(beat, (0.25 + 0.2 * Math.random()) * 1000);
+    }
+    set();
+    beat();
+    return {
+      update(nd) { if (nd) { f = nd; set(); } },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(grind.g.gain, 0.0001, 0.05);
+        const at = heldAt(v);
+        if ((f.share || 0) > 0.9) {
+          noise(v, { delay: at, dur: 0.015, type: "highpass", freq: 2600, q: 0.7, gain: PRY_LEVEL * 1.5, attack: 0.0006 });
+          ring(v, { delay: at + 0.01, f0: 500 * vary(0.08), decay: 0.35, gain: 0.03, n: 4 });
+        }
+        return 0.4;
+      },
+    };
+  }
+  // A lung that does not fill: each breath a short whistling pull through
+  // a narrowed way (a thin pitched hiss), a wet crackle under it, the
+  // breath out a rattle (hers higher; the undead's a gurgle). A skeleton
+  // or an automaton does not breathe.
+  const WHEEZE_LEVEL = 0.03;
+  function wheezeHeld(v, d) {
+    let stopped = false, timer = null;
+    if (d.creature === "skeleton" || d.creature === "automaton") return { update() {}, stop() { return 0; } };
+    const high = d.sex === "female" || d.creature === "woman" ? 1.25 : d.creature === "orc" ? 0.8 : 1;
+    function breath() {
+      if (stopped) return;
+      const at = heldAt(v), dur = (0.5 + 0.2 * Math.random()) * vary(0.1), f = 1700 * high * vary(0.1);
+      noise(v, { delay: at, dur, freq: [[0, f], [dur, f * 1.25]], q: 14, gain: WHEEZE_LEVEL * vary(0.2), attack: dur * 0.5 }); // (the whistle)
+      noise(v, { delay: at, dur, freq: [[0, 800 * high], [dur, 1100 * high]], q: 0.7, gain: WHEEZE_LEVEL * 0.6 * vary(0.2), attack: dur * 0.4 });
+      if (d.creature === "undead") gurgle(v, { delay: at + dur, dur: 0.4, level: 0.012 });
+      else clicks(v, { delay: at + dur + 0.1, n: 5 + Math.round(4 * Math.random()), gap: 0.03, spread: 0.6, freq: 500 * high, gain: 0.01, dur: 0.012 });
+      timer = setTimeout(breath, (dur + 0.7 + 0.5 * Math.random()) * 1000);
+    }
+    breath();
+    return {
+      update() {},
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        return 0.6;
+      },
+    };
+  }
   const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
-    swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld };
+    swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld,
+    charge: chargeHeld, handle: handleHeld, pry: pryHeld, wheeze: wheezeHeld };
 
   // The listener's place (SoundEvents.acousticOf's: ring, room, field; any
   // other is ignored): its echo glides in (ACOUSTICS) and its bed starts
@@ -3082,7 +3442,8 @@ window.Sound = (() => {
   // The interface layer's sounds: soft and dry, never placed or echoed.
   // A click (a small wooden tick), a confirmation (two rising ticks), a
   // refusal (two low dull knocks, falling), opening and closing (a short
-  // brush of air rising or falling, and a tick).
+  // brush of air rising or falling, and a tick); (slice 6) pick, place and
+  // the death screen's toll.
   const UI = {
     click(v) {
       tone(v, { dur: 0.03 * vary(0.1), type: "triangle", freq: 1400 * vary(0.05), to: 1100, gain: 0.05, attack: 0.001 });
@@ -3103,6 +3464,23 @@ window.Sound = (() => {
     close(v) {
       tone(v, { dur: 0.03, type: "triangle", freq: 1200 * vary(0.05), to: 950, gain: 0.035, attack: 0.001 });
       noise(v, { delay: 0.01, dur: 0.12, freq: [[0, 1600], [0.12, 500]], q: 1.2, gain: 0.022, attack: 0.03 });
+    },
+    // (slice 6) a thing taken up on a screen (TAB's drag begun): a soft
+    // lift; put down where it goes: a soft low tick; the death screen: a
+    // low, dull toll that dies away
+    pick(v) {
+      tone(v, { dur: 0.04, type: "triangle", freq: 700 * vary(0.04), to: 950, glide: 0.03, gain: 0.035, attack: 0.002 });
+      noise(v, { dur: 0.05, freq: [[0, 900], [0.05, 1600]], q: 1.2, gain: 0.012, attack: 0.02 });
+    },
+    place(v) {
+      tone(v, { dur: 0.05, type: "triangle", freq: 620 * vary(0.04), to: 480, gain: 0.04, attack: 0.001 });
+      noise(v, { dur: 0.03, type: "lowpass", freq: 900, q: 0.8, gain: 0.015, attack: 0.002 });
+    },
+    toll(v) {
+      tone(v, { dur: 2.4, freq: 98, gain: 0.05, attack: 0.01 });
+      tone(v, { dur: 1.6, freq: 98 * 2.01, gain: 0.018, attack: 0.01 });
+      tone(v, { dur: 1.1, freq: 98 * 2.4, gain: 0.01, attack: 0.01 });
+      noise(v, { dur: 0.04, type: "lowpass", freq: 500, q: 0.8, gain: 0.03, attack: 0.002 });
     },
   };
   // Plays interface sound `name` (UI's); false before audio, muted, or no

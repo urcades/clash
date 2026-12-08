@@ -42,7 +42,8 @@ test("a louder blow reaches further", () => {
     bow: 6, draw: 2.5, throw: 4, whiz: 3, missile: 8, reload: 3, pull: 2,
     impact: 6, shed: 5, shove: 4, chain: 3, damage: 4, hone: 3, anvil: 12,
     land: 6, crush: 10, crack: 3, move: 2.5, wrap: 2, frame: 3,
-    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10 }); // (firearms, slice 1: a shot, heard far) (the sound pass, slices 2-5: ranged, melee, bodies, the place)
+    splash: 6, swim: 3, slip: 3, fire: 6, mech: 10, break: 8, rubble: 10,
+    bell: 40, terminal: 4, gear: 2, wrench: 3, jump: 3, crouch: 1.5, retch: 3, charge: 2, handle: 2, pry: 3, wheeze: 2 }); // (firearms, slice 1: a shot, heard far) (the sound pass, slices 2-6: ranged, melee, bodies, the place, the ladder and handling)
   assert.equal(Noise.blowReach(0, false), 8);
   assert.equal(Noise.blowReach(1, false), 12);
   assert.equal(Noise.blowReach(0, true), 10);
