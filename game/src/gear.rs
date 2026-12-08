@@ -24,8 +24,10 @@ use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Place
 pub const HIP_R: u8 = 0;
 /// The back strap.
 pub const BACK: u8 = 1;
+/// Inventory, slice 2: the quiver's place (a quiver only).
+pub const QUIVER: u8 = 2;
 /// How many hung places a body has.
-pub const SPOTS: u8 = 2;
+pub const SPOTS: u8 = 3;
 /// The longest thing a hip takes, mm.
 pub const HIP_MAX_MM: i32 = 1000;
 /// The longest thing a pouch takes, mm.
@@ -55,6 +57,10 @@ pub fn fits_pouch(r: &ArenaRead<'_>, name: &str) -> fold3::Result<bool> {
 
 /// Whether weapon `name` hangs at `spot`.
 pub fn fits(r: &ArenaRead<'_>, name: &str, spot: u8) -> fold3::Result<bool> {
+    // (slice 2: a quiver goes on the quiver's place and nowhere else)
+    if name == crate::shot::QUIVER_ITEM || spot == QUIVER {
+        return Ok(name == crate::shot::QUIVER_ITEM && spot == QUIVER);
+    }
     if r.bows.get(&name.to_string())?.is_some() {
         return Ok(false);
     }
@@ -172,10 +178,50 @@ pub fn unhang(db: &Db<Arena>, body: BodyId, spot: u8, hand: u8, now_ms: u64) -> 
         }
         crate::rack::recovered(&r, body, now_ms)?;
         crate::rack::still_moving(&r, body, now_ms)?;
+        // (slice 2: a quiver has no weapon row: straight into the hand, as
+        // a roll from the belt)
+        if r.weapons.get(&row.weapon)?.is_none() {
+            let (_, held) = crate::caps::read(&r, body)?;
+            let cap = if hand == LEFT { crate::caps::GRASP_LEFT } else { crate::caps::GRASP_RIGHT };
+            if held & (1 << cap) == 0 {
+                return refuse(format!("hand {hand} will not close"));
+            }
+            bodies::move_item(tx, item, Place::Held { body, hand })?;
+            return crate::rack::start_move(tx, body, hand, now_ms);
+        }
         let busy = crate::rack::draw_into(tx, body, hand, item, &row)?;
         crate::rack::start_move(tx, body, busy, now_ms)
     })
     .map_err(|e| refusal(e, "unhang"))
+}
+
+/// Inventory, slice 2: `body` puts on the quiver lying loose as body
+/// `loose`, onto its quiver place, with its arrows in it.
+///
+/// Refused, with nothing written: not the player or the clone; dead or
+/// unconscious; no quiver lies as that body; the body wears a quiver
+/// already; not recovered from a strike; a stow or draw still being made.
+pub fn put_on(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Result<(), String> {
+    checks(body, LEFT, QUIVER)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some((item, row)) = bodies::item_on_floor(tx, loose)? else {
+            return refuse(format!("nothing lies as body {loose}"));
+        };
+        if row.weapon != crate::shot::QUIVER_ITEM {
+            return refuse(format!("the {} is not put on so", row.weapon));
+        }
+        if hung_at(tx, body, QUIVER)?.is_some() {
+            return refuse("a quiver hangs there already".into());
+        }
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        bodies::move_item(tx, item, Place::Hung { body, spot: QUIVER })?;
+        bodies::remove_loose(tx, loose)?;
+        crate::rack::start_move(tx, body, 2, now_ms)
+    })
+    .map_err(|e| refusal(e, "put on"))
 }
 
 fn checks(body: BodyId, hand: u8, spot: u8) -> Result<(), String> {

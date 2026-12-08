@@ -698,7 +698,9 @@ pub fn light(db: &Db<Arena>, body: BodyId, hand: u8, pos: Option<[i32; 3]>, now_
             if r.draws.get(&body)?.is_none() {
                 return refuse("no arrow is nocked".into());
             }
-            let Some((_, arrow)) = crate::shot::quiver(&r, item)?.into_iter().next() else {
+            // (inventory, slice 2: the quiver it shoots from)
+            let q = crate::shot::quiver_of(tx, body, Some(item))?;
+            let Some((_, arrow)) = q.map_or(Ok(Vec::new()), |q| crate::shot::quiver(&r, q))?.into_iter().next() else {
                 return refuse("the quiver is empty".into());
             };
             tx.item_fire.upsert(arrow, ItemFire { lit_until: until(k.arrow_ms), heat: 0, at_ms: now_ms })?;

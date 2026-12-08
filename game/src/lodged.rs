@@ -688,7 +688,7 @@ mod tests {
         db.write(|tx| bodies::move_item(tx, FIRST, Place::Held { body: PLAYER, hand: 1 })).unwrap();
         start(&db, PLAYER, 0).unwrap();
         finish(&db, PLAYER, 1500, [0, 0]).unwrap();
-        assert!(matches!(place(&db, leg), Place::Quiver { bow, .. } if bow == FIRST), "{:?}", place(&db, leg));
+        assert!(matches!(place(&db, leg), Place::Quiver { bow, .. } if bow == crate::shot::QUIVERS_FIRST), "{:?}", place(&db, leg));
         assert!(matches!(place(&db, arm), Place::Lodged { .. }));
         // an arrow in the left hand comes before the arm (the right hand
         // pulls it)
@@ -732,7 +732,7 @@ mod tests {
         .unwrap();
         db.write(|tx| bodies::move_item(tx, FIRST, Place::OnBack { body: PLAYER })).unwrap();
         pull_from(&db, PLAYER, arrow, [0, 0]).unwrap();
-        assert!(matches!(place(&db, arrow), Place::Quiver { bow, .. } if bow == FIRST));
+        assert!(matches!(place(&db, arrow), Place::Quiver { bow, .. } if bow == crate::shot::QUIVERS_FIRST));
         assert!(pull_from(&db, PLAYER, arrow, [0, 0]).is_err(), "once");
     }
 

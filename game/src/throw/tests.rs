@@ -610,67 +610,39 @@ fn quiver_of(db: &Db<Arena>, bow: ItemId) -> Vec<(u8, ItemId)> {
     db.read(|r| crate::shot::quiver(r, bow)).unwrap()
 }
 
-/// The design's section 9: throwing the bow does not throw its arrows: in
-/// the same write they go to the thrower's own carried quiver
-/// (`Place::Carried`). With no bow it cannot shoot. The next bow it holds
-/// (here the same bow picked up from the floor) takes them back into its
-/// empty slots; what does not fit stays carried. An arrow fetched or pulled
-/// out with no bow goes to the carried quiver too; R brings them home.
+/// The design's section 9: throwing the bow does not throw its arrows.
+/// (Inventory, slice 2: the bow taken up put its quiver on the body, so
+/// they stay in the quiver it wears.) With no bow it cannot shoot; an
+/// arrow fetched goes into that quiver; R brings every quiver home with
+/// its bow and ten arrows.
 #[test]
 fn a_thrown_bows_arrows_stay_with_the_thrower() {
     let db = with_bow();
+    let q = crate::shot::QUIVERS_FIRST;
     assert_eq!(db.read(|r| r.holds.get(&(PLAYER, LEFT))).unwrap(), Some(BOW));
-    assert_eq!(quiver_of(&db, BOW).len(), 10);
-    // Y and a button: the bow wound up and thrown in both hands
+    assert_eq!(at(&db, q), Place::Hung { body: PLAYER, spot: crate::gear::QUIVER });
+    assert_eq!(quiver_of(&db, q).len(), 10);
     wind_up(&db, PLAYER, RIGHT, T0).unwrap();
     let (item, v) = throw(&db, &Throw { body: PLAYER, hand: RIGHT, share_pm: 1000, from: [0, 1500, 0], dir: [0, 0, 1000], body_mm_s: [0, 0, 0] }, T0 + 600).unwrap();
     assert_eq!((item, i64::from(v)), (BOW, speed(&db, PLAYER, "bow")));
     assert_eq!(at(&db, BOW), Place::Flying { by: PLAYER });
-    assert!(quiver_of(&db, BOW).is_empty());
-    let mine = arrows_of(&db, PLAYER);
-    assert_eq!(mine.len(), 10);
-    assert_eq!(mine.iter().map(|(s, _)| *s).collect::<Vec<_>>(), (0..10).collect::<Vec<u8>>());
+    assert_eq!(quiver_of(&db, q).len(), 10);
+    assert!(arrows_of(&db, PLAYER).is_empty());
     // no bow: no draw
     assert_eq!(crate::shot::draw(&db, PLAYER, T0 + 700), Err("not holding a bow in both hands".into()));
-    // the floor frame names them
-    let listed = db.read(crate::shot::arrows).unwrap();
-    assert_eq!(listed.iter().filter(|(_, p)| matches!(p, Place::Carried { body: PLAYER, .. })).count(), 10);
-    assert!(crate::wire::arrows(&listed).contains(&format!("5 {} {PLAYER} 0\n", mine[0].1)));
-    // it lands on the floor; an arrow lying is fetched to the carried quiver
     land(&db, BOW, [0, 50, 3000, 0, 0, 0, 10000], false, T0 + 900).unwrap();
     assert!(matches!(at(&db, BOW), Place::Floor(_)));
     let stray = crate::shot::FIRST + 12; // (the clone's bow's first arrow)
     db.write(|tx| bodies::move_item(tx, stray, Place::Stuck { at: [0, 6, 2000, 0, 0, 0, 10000] })).unwrap();
     crate::shot::fetch(&db, PLAYER, stray).unwrap();
-    assert_eq!(at(&db, stray), Place::Carried { body: PLAYER, slot: 10 });
-    assert_eq!(arrows_of(&db, PLAYER).len(), 11);
-    // held again: ten go back into the bow, the eleventh stays carried
+    assert_eq!(at(&db, stray), Place::Quiver { bow: q, slot: 10 });
+    // held again, it shoots from the quiver worn
     db.write(|tx| bodies::move_item(tx, BOW, Place::Held { body: PLAYER, hand: RIGHT })).unwrap();
-    let q = quiver_of(&db, BOW);
-    assert_eq!(q.len(), 10);
-    assert_eq!(q.iter().map(|(_, a)| *a).collect::<Vec<_>>(), mine.iter().map(|(_, a)| *a).collect::<Vec<_>>());
-    assert_eq!(arrows_of(&db, PLAYER), vec![(10, stray)]);
     crate::shot::draw(&db, PLAYER, T0 + 1000).unwrap();
-    // a bow with empty slots taken up takes what is carried: the clone's
-    // bow, one slot empty (its stray arrow is the player's now)
-    crate::shot::let_down(&db, PLAYER).unwrap();
-    db.write(|tx| {
-        bodies::move_item(tx, BOW, Place::Rack(36))?;
-        bodies::move_item(tx, BOW + 1, Place::Held { body: PLAYER, hand: RIGHT })
-    })
-    .unwrap();
-    assert_eq!(quiver_of(&db, BOW + 1).len(), 10);
-    assert!(quiver_of(&db, BOW + 1).contains(&(0, stray)));
-    assert!(arrows_of(&db, PLAYER).is_empty());
-    // R: every arrow home to its own bow
-    wind_up(&db, PLAYER, RIGHT, T0 + 2000).unwrap();
-    throw(&db, &Throw { body: PLAYER, hand: LEFT, share_pm: 1000, from: [0, 1500, 0], dir: [0, 0, 1000], body_mm_s: [0, 0, 0] }, T0 + 2600).unwrap();
-    assert_eq!(arrows_of(&db, PLAYER).len(), 10);
     bodies::reset(&db).unwrap();
-    assert!(arrows_of(&db, PLAYER).is_empty());
-    assert_eq!(quiver_of(&db, BOW).len(), 10);
-    assert_eq!(quiver_of(&db, BOW + 1).len(), 10);
-    assert!(quiver_of(&db, BOW + 1).iter().all(|(_, a)| *a >= crate::shot::FIRST + 12));
+    assert_eq!(at(&db, q), Place::With { item: BOW });
+    assert_eq!(quiver_of(&db, q).len(), 10);
+    assert_eq!(quiver_of(&db, q + 1).len(), 10);
 }
 
 /// An arrow pulled out of itself by a body with no bow goes to its carried

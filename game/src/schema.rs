@@ -528,6 +528,9 @@ pub enum Place {
     /// `spot` ([`crate::gear::HIP_R`] the right hip, [`crate::gear::BACK`]
     /// the back strap), beside the one stowed item; no `holds` row.
     Hung { body: BodyId, spot: u8 },
+    /// Inventory, slice 2: a quiver that goes with bow item `item` (on the
+    /// rack, or with a bow taken by a body already wearing a quiver).
+    With { item: ItemId },
 }
 
 /// The arena, slices 4-5 (`matter`): what a fight has done to one block of
@@ -1475,7 +1478,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 82: the weapon lab, slice 5: the twenty melee weapons read from their
 /// weapon files (their parts, zones, grips and lengths, and their models).
 /// 86: inventory, slice 1: `Place::Hung` (the right hip, the back strap).
-pub const FORMAT_VERSION: u64 = 86;
+/// 87: inventory, slice 2: the quiver as an item (`Place::With`, the
+/// quiver spot), 20 arrows a quiver, the racks' loose arrows.
+pub const FORMAT_VERSION: u64 = 87;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
