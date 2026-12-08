@@ -6,6 +6,13 @@
 //! a place, by the same code a fight uses (`strike::apply` for a body,
 //! `stone::meet` for stone and timber). What it did to the target and to the
 //! weapon is said as text; nothing outlives the test.
+//!
+//! The flail, slice 5: a flail's spun blow (`test body chest spun`): the
+//! head swept through the target at the fastest a full spin gives the
+//! striking body ([`crate::lab::flail_figures`]'s bound), its chain
+//! straight out from it to the haft, by the line a fight sends for a
+//! flail's head (`strike::apply_flail`, judged by `crate::flail`); on stone
+//! or timber, the head met at that speed (`stone::meet`, attack `flail`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -46,7 +53,7 @@ pub struct Test {
     pub attack: String,
     pub place: String,
     /// "cut", "stab", or "" for the design's own (a stab for a point the
-    /// game thrusts, else a cut).
+    /// game thrusts, else a cut); "spun" for a flail's head at full spin.
     pub way: String,
     pub strength_pm: i32,
 }
@@ -65,6 +72,14 @@ thread_local! {
     /// The design under test, for `items::model` while the test runs on
     /// this thread.
     static UNDER_TEST: RefCell<Option<(String, &'static Model)>> = const { RefCell::new(None) };
+    /// (The flail, slice 5) its head and chain, for `lab::flail_of`.
+    static FLAIL_UNDER_TEST: RefCell<Option<(String, super::Flail)>> = const { RefCell::new(None) };
+}
+
+/// The head and chain of the design under test on this thread, if it is
+/// `weapon` and a flail.
+pub fn flail_under_test(weapon: &str) -> Option<super::Flail> {
+    FLAIL_UNDER_TEST.with(|u| u.borrow().as_ref().filter(|(n, _)| n == weapon).map(|(_, f)| f.clone()))
 }
 
 /// The model of the design under test on this thread, if it is `weapon`.
@@ -98,12 +113,16 @@ pub fn run(text: &str, t: &Test) -> Result<paperdoll::Json, String> {
     if !TARGETS.contains(&t.target.as_str()) {
         return Err(format!("no target {:?}: one of {}", t.target, TARGETS.join(", ")));
     }
-    if !b.attacks.iter().any(|(a, _)| *a == t.attack) {
+    let spun = t.way == "spun";
+    if spun && b.flail.is_none() {
+        return Err("a spun blow is a flail's: this design has no head on a chain".into());
+    }
+    if !spun && !b.attacks.iter().any(|(a, _)| *a == t.attack) {
         let names: Vec<&str> = b.attacks.iter().map(|(a, _)| a.as_str()).collect();
         return Err(format!("the {} template has no attack {:?}: one of {}", b.template, t.attack, names.join(", ")));
     }
-    if !["", "cut", "stab"].contains(&t.way.as_str()) {
-        return Err(format!("{:?} is not cut or stab", t.way));
+    if !["", "cut", "stab", "spun"].contains(&t.way.as_str()) {
+        return Err(format!("{:?} is not cut or stab (or spun, a flail's)", t.way));
     }
     if !(100..=3000).contains(&t.strength_pm) {
         return Err(format!("strength {} is outside 100..=3000 per mille", t.strength_pm));
@@ -112,9 +131,11 @@ pub fn run(text: &str, t: &Test) -> Result<paperdoll::Json, String> {
     model.weapon = b.name.clone();
     let model = kept(&model);
     UNDER_TEST.with(|u| *u.borrow_mut() = Some((b.name.clone(), model)));
+    FLAIL_UNDER_TEST.with(|u| *u.borrow_mut() = b.flail.clone().map(|f| (b.name.clone(), f)));
     let zones: Vec<String> = design.zones.iter().map(|z| z.name.clone()).collect();
     let out = test(&b, &zones, t);
     UNDER_TEST.with(|u| *u.borrow_mut() = None);
+    FLAIL_UNDER_TEST.with(|u| *u.borrow_mut() = None);
     out
 }
 
@@ -140,16 +161,20 @@ fn test(b: &super::Built, zones: &[String], t: &Test) -> Result<paperdoll::Json,
     let before = db.read(|r| crate::items::voxels_of(r, item)).map_err(e)?;
     let stab = match t.way.as_str() {
         "stab" => true,
-        "cut" => false,
+        "cut" | "spun" => false,
         _ => crate::force::is_thrust(&b.row, ""),
     };
     let mut lines = Vec::new();
     let mut figures = Vec::new();
+    let spun = t.way == "spun";
+    if spun && t.strength_pm != 1000 && matches!(t.target.as_str(), "stone" | "post") {
+        return Err("a spun blow on stone or timber is at full strength".into());
+    }
     lines.push(format!(
         "{} {} ({}) on {}{}, strength {}‰",
         b.name,
-        t.attack,
-        if stab { "stab" } else { "cut" },
+        if spun { crate::flail::ATTACK } else { t.attack.as_str() },
+        if spun { "spun" } else if stab { "stab" } else { "cut" },
         t.target,
         if matches!(t.target.as_str(), "stone" | "post") { String::new() } else { format!(" at the {}", t.place) },
         t.strength_pm
@@ -176,6 +201,38 @@ fn landing_mm(b: &super::Built, stab: bool) -> i32 {
         Some(z) => (z.from_mm + z.to_mm) / 2,
         None => b.row.length_mm * 3 / 4,
     }
+}
+
+/// (The flail, slice 5) The fastest the player's body can spin the
+/// design's head, m/s: the server's bound for it ([`crate::flail::Spec::most`]
+/// at the player's might, one hand), what a full spin tends to.
+fn spun_speed(db: &Db<Arena>, b: &super::Built) -> Result<f64, String> {
+    let f = b.flail.as_ref().ok_or("no head on a chain")?;
+    let density = |m: &str| crate::arms::seed_item_material(m).map(|m| m.density);
+    let haft = crate::live::figures(&b.row, &density).ok_or("the haft is not live")?;
+    let might = db.read(|r| crate::strike::might_of(r, PLAYER)).map_err(|e| e.to_string())?;
+    Ok(crate::flail::Spec::of(f).most(&haft, might.push(b.row.hands.max(1))))
+}
+
+/// (The flail, slice 5) A spun head's line: the head's centres `heads`
+/// (world mm), its chain straight out from each toward unit `back` (its
+/// eye, then the chain's length to the fixing), the haft standing up to
+/// that fixing; as `flailBlows` sends it.
+fn spun_line(f: &super::Flail, heads: &[[f32; 3]], back: [f32; 3]) -> (Vec<Sample>, crate::flail::Claim) {
+    let spec = crate::flail::Spec::of(f);
+    let at = |h: [f32; 3], mm: f64| [0, 1, 2].map(|i| h[i] + back[i] * mm as f32);
+    let n = spec.links;
+    let mut path = Vec::new();
+    let mut chains = Vec::new();
+    for &h in heads {
+        let chain: Vec<[f32; 3]> = (0..=n)
+            .map(|i| at(h, spec.eye_mm + f64::from(spec.length_mm) * f64::from(n - i) / f64::from(n)))
+            .collect();
+        let fix = chain[0];
+        path.push(Sample { base: [fix[0], fix[1] - 400.0, fix[2]], tip: fix });
+        chains.push(chain);
+    }
+    (path, crate::flail::Claim { heads: heads.to_vec(), chains })
 }
 
 fn on_body(
@@ -212,6 +269,35 @@ fn on_body(
     let lo = |i: usize| row.iter().map(|c| c[i]).fold(f32::INFINITY, f32::min);
     let hi = |i: usize| row.iter().map(|c| c[i]).fold(f32::NEG_INFINITY, f32::max);
     let (cx, y) = ((lo(0) + hi(0)) / 2.0, row[0][1]);
+    // (the flail, slice 5: a spun head, swept through the row as a cut is,
+    // at the fastest a full spin gives this body)
+    let spun = match (t.way == "spun", &b.flail) {
+        (true, Some(f)) => {
+            let v = spun_speed(db, b)?;
+            let torso = part == anatomy::TORSO || part == anatomy::NECK;
+            let cz = (lo(2) + hi(2)) / 2.0;
+            // (through the body along z, the chain out to the side; a limb
+            // from its outer side along x, the chain toward the front)
+            let (from, to, back) = if torso {
+                ([cx, y, lo(2) - 40.0], [cx, y, hi(2) + 40.0], [1.0, 0.0, 0.0])
+            } else if cx > AT[0] as f32 {
+                ([hi(0) + 60.0, y, cz], [lo(0) - 10.0, y, cz], [0.0, 0.0, -1.0])
+            } else {
+                ([lo(0) - 60.0, y, cz], [hi(0) + 10.0, y, cz], [0.0, 0.0, -1.0])
+            };
+            let d = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f32>().sqrt();
+            let n = 33;
+            // (the span in whole ms, the steps made to the speed exactly)
+            let span_ms = ((f64::from(d) / v).round() as i32).max(2);
+            let step = (v * f64::from(span_ms) / (n - 1) as f64) as f32;
+            let u: [f32; 3] = std::array::from_fn(|i| (to[i] - from[i]) / d.max(1.0));
+            let heads: Vec<[f32; 3]> = (0..n).map(|k| std::array::from_fn(|i| from[i] + u[i] * step * k as f32)).collect();
+            lines.push(format!("the head at {:.1} m/s, the fastest a full spin gives this body", v));
+            figures.push(("head_mm_s", (v * 1000.0).round() as i64));
+            Some((spun_line(f, &heads, back), span_ms))
+        }
+        _ => None,
+    };
     let length = b.row.length_mm as f32;
     let at = landing_mm(b, stab) as f32;
     let n = 33;
@@ -280,7 +366,20 @@ fn on_body(
         .map_err(e)
     };
     let (a0, _) = armour(db)?;
-    let s = crate::strike::apply(db, &req, T0, 1000)?;
+    let s = match spun {
+        Some(((path, claim), span_ms)) => {
+            let req = Request {
+                attack: crate::flail::ATTACK.into(),
+                variant: crate::flail::VARIANT.into(),
+                charge_pm: 0,
+                span_ms,
+                path,
+                ..req
+            };
+            crate::strike::apply_flail(db, &req, &claim, &crate::strike::Winds::full(), T0)?
+        }
+        None => crate::strike::apply(db, &req, T0, 1000)?,
+    };
     let (a1, marked) = armour(db)?;
     let name = |p: PartIx| anatomy::PARTS.get(usize::from(p)).map_or("?", |p| p.id);
     if s.reached.is_empty() && s.removed == 0 && s.crushed == 0 {
@@ -381,13 +480,21 @@ fn on_block(
 ) -> Result<(), String> {
     let block = if t.target == "post" { Some(post().ok_or("the arena has no timber post")?) } else { None };
     let length = b.row.length_mm.max(1);
+    // (the flail, slice 5: a spun head met at the fastest a full spin gives)
+    let spun = if t.way == "spun" { Some(spun_speed(db, b)?) } else { None };
+    if let Some(v) = spun {
+        lines.push(format!("the head at {:.1} m/s, the fastest a full spin gives this body", v));
+    }
     let m = crate::stone::Meeting {
         body: PLAYER,
         hand: RIGHT,
-        attack: Some(t.attack.clone()),
-        along_pm: landing_mm(b, stab) * 1000 / length,
+        attack: Some(if spun.is_some() { crate::flail::ATTACK.to_string() } else { t.attack.clone() }),
+        along_pm: if spun.is_some() { 1000 } else { landing_mm(b, stab) * 1000 / length },
         axis_cos_pm: if stab { 1000 } else { 0 },
-        speed_mm_s: speed_mm_s(&t.attack, stab) * t.strength_pm / 1000,
+        speed_mm_s: match spun {
+            Some(v) => (v * 1000.0).round() as i32,
+            None => speed_mm_s(&t.attack, stab) * t.strength_pm / 1000,
+        },
         // a side of the block (a post stands; the floor is met on its top)
         surface: if block.is_some() { 3 } else { 0 },
         block,

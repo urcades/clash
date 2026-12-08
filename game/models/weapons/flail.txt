@@ -5,7 +5,7 @@ clash-weapon 2
 # from the cap on the chain, simulated by the browser.
 name flail
 voxel_mm 20
-template hafted
+template flail
 material iron 7700 320 480 240 420 60 900 0 4000 850
 material wood 700 60 95 30 85 300 0 0 1000 850
 zone haft blunt

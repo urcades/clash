@@ -83,7 +83,8 @@ head's voxels are in its own grid, and its weight is theirs. The chain
 runs from a voxel of the held part to a voxel of the head: `links` links,
 `length` mm at full stretch, each link weighing the grams given. A chain
 pulls and never pushes. A version 1 file is read as before.
-`game/models/weapons/flail.txt` is an example.
+`game/models/weapons/flail.txt` is an example. A file with a head on a
+chain takes the `flail` template, and only it does (below).
 
 ## What a reader derives
 
@@ -127,6 +128,7 @@ then scales each blow's force and timing by the design's own matter.
 | `hafted` | mace |
 | `spear` | spear |
 | `dagger` | dagger |
+| `flail` | mace |
 
 How a weapon is swung follows from its zones, as for every weapon of this
 game, and each template takes only its own shape:
@@ -136,6 +138,12 @@ game, and each template takes only its own shape:
 - `spear`: a pointed, piercing last zone with no spikes (spikes make a pick
   head), not a dagger's shape (it thrusts);
 - `hafted`: a blunt first zone (the haft) and a head beyond it;
+- `flail`: a version 2 file with a head on a chain; its held part a haft
+  (a blunt first zone, then the cap the chain hangs from). One hand. The
+  keyed swings are the haft's, with the head lagging on its chain; a held
+  swing spins the head, and letting go throws it on; there is no stab (the
+  thrust jabs the haft). The head's blow is its own mass at its speed, no
+  faster than the arm can whirl the whole flail;
 - `sword`, `great-sword`: none of those (a blade).
 
 The grip must be at least 80 mm long for a one-handed template and 140 mm

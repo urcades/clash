@@ -336,6 +336,22 @@ Anti-goals
    face parries and blocks it; a node test of a chain whirled into a post.)
 5. **The lab.** The `flail` template, the chain drawn and read out, the
    spun test on the bench.
+   (As built, 2026-12-08: `lab::TEMPLATES` gains `flail`, one hand,
+   borrowing the mace's handling exactly as `hafted` did, so both shipped
+   flails move to it with no row changed; it takes a haft's shape (a blunt
+   first zone, then the cap) and a head on a chain, and a head on a chain
+   takes no other template. The lab page opens version 2 files: the haft
+   is edited as any weapon, the head and chain are kept and written back
+   (a node test: read, write, read equal), and the head is drawn hanging
+   from the cap, over its side and straight down at full stretch. The
+   readout adds the head's weight, the chain's length and weight, the reach
+   at full stretch (the hand to the head's far side) and the fastest spun
+   head for each named build, the judge's `Spec::most` at that build's
+   might (the default body about 17 m/s). `test body chest spun` (any
+   target and place) sweeps the head through at that speed for the
+   player's body by `strike::apply_flail`; on stone or timber, `stone::meet`
+   with the attack `flail`. A design under test lends its head and chain
+   to `lab::flail_of` on the test's thread. No new knobs.)
 
 **(owner, 2026-12-08, project-wide)** Minimal tests: only for the
 critical parts (the server's speed check and the new strike lines'

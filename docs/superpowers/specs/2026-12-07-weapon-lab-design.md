@@ -313,6 +313,23 @@ chipped off and nicked, by zone. A design not saved is tested by lending its
 model to `items::model` on the test's thread only; each distinct model is kept
 once, so testing the same design again costs nothing new.)
 
+(As built for the flail, its slice 5, 2026-12-08: the page reads and writes
+version 2 files. The held part is the design's voxels, edited as any
+weapon's; the head's voxels and the `chain` line are kept as the file gave
+them and written back (`writeText`; a node test reads, writes and reads
+both flails again). The head is drawn hanging from the chain's fixing, over
+the cap's side in a quarter turn and then straight down at full stretch,
+each link a thin box. The readout adds the head's weight, the chain's
+length and weight, the reach at full stretch (the hand to the head's far
+side), and the fastest each named build can spin the head
+(`lab::flail_figures`: `flail::Spec::most` at that build's might, the
+server's own bound). The bench's `spun` way (`test body chest spun`)
+sweeps the head through the place at that speed for the player's body, its
+chain straight out to the haft, by `strike::apply_flail` (the flail's
+judge, as a fight's line); on stone and timber the head meets at that
+speed (`stone::meet`, attack `flail`). A design not saved lends its head
+and chain to `lab::flail_of` on the test's thread, as its model.)
+
 ## 11. The port of today's weapons (a distinct, last step)
 
 - **(owner)** Every old-style weapon becomes a lab file, and the parts lists

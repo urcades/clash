@@ -47,12 +47,16 @@ pub const FILES: [(&str, &str); 3] = [
 /// A hold-and-swing template: the existing weapon whose handling a design
 /// borrows (its hands, speed, parry window, throw and attack rows; the
 /// force model then scales the attacks by the design's matter).
-pub const TEMPLATES: [(&str, &str); 5] = [
+pub const TEMPLATES: [(&str, &str); 6] = [
     ("sword", "broadsword"),
     ("great-sword", "zweihander"),
     ("hafted", "mace"),
     ("spear", "spear"),
     ("dagger", "dagger"),
+    // (the flail, slice 5: one hand; the keyed swings carried out by the
+    // haft, a held swing spins the head, no stab (the thrust jabs the
+    // haft); its handling the mace's, the head and chain the file's)
+    ("flail", "mace"),
 ];
 
 /// The purposes a lab voxel may have: the items' four, and `grip` (where
@@ -637,6 +641,14 @@ fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String>
     };
     let row = Weapon { grip_mm, length_mm, hands, speed_pm, zones, parts, plate: None, parry_ms };
     held_by_template(&d.template, &row)?;
+    // (the flail, slice 5: a head on a chain is a flail, and a flail has one)
+    match (d.template == "flail", d.chain.is_some()) {
+        (true, false) => {
+            return Err("the flail template hangs a head on a chain: a `clash-weapon 2` file with `part head`, its voxels and a `chain` line".into());
+        }
+        (false, true) => return Err(format!("a head on a chain is a flail: use the flail template, not {}", d.template)),
+        _ => {}
+    }
     let model = Model {
         weapon: d.name.clone(),
         centre0_mm: VOXEL_MM / 2 - base_grid,
@@ -752,6 +764,9 @@ pub fn held_by_template(template: &str, row: &Weapon) -> Result<(), String> {
         }
         "hafted" if !hafted => {
             return Err("the hafted template swings a head on a haft: a `blunt` first zone (the haft), then the head's zone, and no spearhead".into());
+        }
+        "flail" if !hafted => {
+            return Err("the flail template's held part is a haft: a `blunt` first zone (the haft), then the cap the chain hangs from, and no spearhead".into());
         }
         "sword" | "great-sword" if thrusts => {
             return Err(format!("a {template} does not thrust: its last zone is a spearhead; use the spear template, or make it edged"));
@@ -871,7 +886,8 @@ pub const PORTED: [(&str, &str); 20] = [
 
 /// The hands each template's weapon is held in (its reference's), for
 /// the port's shape rules: the port builds before the game's rows exist.
-const TEMPLATE_HANDS: [(&str, u8); 5] = [("sword", 1), ("great-sword", 2), ("hafted", 1), ("spear", 2), ("dagger", 1)];
+const TEMPLATE_HANDS: [(&str, u8); 6] =
+    [("sword", 1), ("great-sword", 2), ("hafted", 1), ("spear", 2), ("dagger", 1), ("flail", 1)];
 
 /// A ported weapon, built (parsed once; a file that does not build is a
 /// build mistake, and panics with its name).
@@ -947,8 +963,12 @@ pub fn reference_of(weapon: &str) -> Option<&'static str> {
     template_of(weapon).and_then(|t| reference(&t))
 }
 
-/// (The flail) A lab weapon's head and chain, when it has them.
+/// (The flail) A lab weapon's head and chain, when it has them (the
+/// design on the test bench first, slice 5).
 pub fn flail_of(weapon: &str) -> Option<Flail> {
+    if let Some(f) = bench::flail_under_test(weapon) {
+        return Some(f);
+    }
     if let Some(b) = shipped().iter().find(|b| b.name == weapon) {
         return b.flail.clone();
     }
@@ -1095,6 +1115,57 @@ pub fn seed_one(db: &fold3::schema::Db<crate::schema::Arena>, weapon: &str) -> R
     .map_err(|e| e.to_string())
 }
 
+/// (The flail, slice 5) What the lab reads out of a flail: its head's
+/// weight, its chain's length and weight, its reach at full stretch (from
+/// the hand to the head's far side: the haft's tip, the chain, the eye,
+/// the head's radius, mm), and the fastest each named build can spin the
+/// head (mm/s): the server's own bound ([`crate::flail::Spec::most`] at
+/// that body's [`crate::live::Might`], one hand), what a spin tends to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlailFigures {
+    pub head_g: i64,
+    pub chain_mm: i32,
+    pub chain_g: i64,
+    pub reach_mm: i64,
+    pub spun: Vec<(&'static str, i64)>,
+}
+
+/// The named builds' might ([`crate::strike::might_of`]'s rule, each at
+/// its own weight), worked out once.
+pub fn build_mights() -> &'static [(&'static str, crate::live::Might)] {
+    static MIGHTS: OnceLock<Vec<(&'static str, crate::live::Might)>> = OnceLock::new();
+    MIGHTS.get_or_init(|| {
+        crate::build::NAMED
+            .iter()
+            .map(|(name, build)| {
+                let might = if *build == crate::build::DEFAULT {
+                    crate::live::Might::DEFAULT
+                } else {
+                    crate::live::Might::of(build, crate::build::build_weight_g(build))
+                };
+                (*name, might)
+            })
+            .collect()
+    })
+}
+
+/// [`FlailFigures`] of a built design, or `None` when it has no head on a
+/// chain (or its haft is not live).
+pub fn flail_figures(b: &Built) -> Option<FlailFigures> {
+    let f = b.flail.as_ref()?;
+    let density = |m: &str| crate::arms::seed_item_material(m).map(|m| m.density);
+    let haft = crate::live::figures(&b.row, &density)?;
+    let spec = crate::flail::Spec::of(f);
+    let grip = b.row.hands.max(1);
+    Some(FlailFigures {
+        head_g: f.head_g,
+        chain_mm: f.chain.length_mm,
+        chain_g: i64::from(f.chain.links) * i64::from(f.chain.link_g),
+        reach_mm: (spec.reach(&haft) * 1000.0).round() as i64 + i64::from(f.radius_mm),
+        spun: build_mights().iter().map(|(n, m)| (*n, (spec.most(&haft, m.push(grip)) * 1000.0).round() as i64)).collect(),
+    })
+}
+
 /// What the lab shows of a design: its figures and its blows beside its
 /// template's, as JSON, or why it cannot be built.
 pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
@@ -1169,7 +1240,11 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
             })
             .collect();
         let reference_g = crate::arms::seed_row(reference).map_or(0, |r| crate::arms::weight_g(&r, &mat));
-        let warned = warnings(&design, &b, weight, reference_g);
+        // (the flail, slice 5: its head and chain read out; weighed whole
+        // against the mace it moves like)
+        let flail = flail_figures(&b);
+        let whole_g = weight + flail.as_ref().map_or(0, |f| f.head_g + f.chain_g);
+        let warned = warnings(&design, &b, whole_g, reference_g);
         Ok(Json::Obj(vec![
             ("name".into(), s(&b.name)),
             ("warnings".into(), Json::Arr(warned.iter().map(|w| s(w)).collect())),
@@ -1185,6 +1260,28 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
             ("driven".into(), s(family)),
             ("zones".into(), Json::Arr(zones)),
             ("blows".into(), Json::Arr(blows)),
+            (
+                "flail".into(),
+                match &flail {
+                    None => Json::Null,
+                    Some(f) => Json::Obj(vec![
+                        ("head_g".into(), int(f.head_g)),
+                        ("chain_mm".into(), int(f.chain_mm.into())),
+                        ("chain_g".into(), int(f.chain_g)),
+                        ("links".into(), int(b.flail.as_ref().map_or(0, |x| x.chain.links).into())),
+                        ("reach_mm".into(), int(f.reach_mm)),
+                        (
+                            "spun".into(),
+                            Json::Arr(
+                                f.spun
+                                    .iter()
+                                    .map(|(n, v)| Json::Obj(vec![("build".into(), s(n)), ("mm_s".into(), int(*v))]))
+                                    .collect(),
+                            ),
+                        ),
+                    ]),
+                },
+            ),
         ]))
     })
     .map_err(|e| e.to_string())

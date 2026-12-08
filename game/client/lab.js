@@ -12,6 +12,12 @@
 // The design is kept here as the weapon file's parts (docs/weapon-format.md);
 // the server derives everything else (/lab/readout) and keeps saved designs
 // (/lab/save). Plain JS and WebGL2, no build step, like the game's page.
+//
+// The flail, slice 5: a version 2 file (`part`, `chain`) opens too. The
+// held part is the design's voxels, edited as any weapon's; the head and
+// the chain are kept as the file gave them and written back, and drawn
+// hanging from the chain's fixing (`hanging`). Loaded with no page (a
+// test), only the file's reader and writer are set up, as `LabFile`.
 (() => {
   "use strict";
   const VOXEL_MM = 20;
@@ -23,6 +29,11 @@
     template: "sword",
     zones: [{ name: "blade", contact: "edged", pointed: false, soft: false, spikes: 0, pierce: 1000, area: null, reach: null }],
     voxels: new Map(), // "x,y,z" → { x, y, z, material, fill, purpose, zone, rgb }
+    // (version 2, the flail) the held part's name, the head's voxels (as
+    // the voxels), and the chain { from, to, links, length, material, grams }
+    part: null,
+    head: new Map(),
+    chain: null,
   });
   const key = (x, y, z) => `${x},${y},${z}`;
   const state = {
@@ -54,12 +65,16 @@
     return purpose === "edge" || purpose === "point" ? c.map((v) => v + (255 - v) * 0.3) : c;
   }
 
-  // The design as a weapon file.
-  function text() {
-    const d = state.design, out = ["clash-weapon 1", `name ${d.name}`, `voxel_mm ${VOXEL_MM}`, `template ${d.template}`];
-    const used = [...new Set([...d.voxels.values()].map((v) => v.material))].sort();
+  // The design as a weapon file (version 2 when it has a head on a chain).
+  const text = () => writeText(state.design, state.materials);
+  function writeText(d, materials) {
+    const two = !!d.chain;
+    const out = [`clash-weapon ${two ? 2 : 1}`, `name ${d.name}`, `voxel_mm ${VOXEL_MM}`, `template ${d.template}`];
+    const all = [...d.voxels.values(), ...(two ? d.head.values() : [])].map((v) => v.material);
+    if (two) all.push(d.chain.material);
+    const used = [...new Set(all)].sort();
     for (const m of used) {
-      const row = state.materials.get(m);
+      const row = materials.get(m);
       out.push(`material ${m} ${row ? row.row : "?"}`);
     }
     for (const z of d.zones) {
@@ -72,23 +87,46 @@
       if (z.reach !== null) line += ` reach ${z.reach}`;
       out.push(line);
     }
-    const vs = [...d.voxels.values()].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
-    for (const v of vs) out.push(`voxel ${v.x} ${v.y} ${v.z} ${v.material} ${v.fill} ${v.purpose} ${v.zone} ${rgbHex(v.rgb)}`);
+    const voxels = (m) => {
+      const vs = [...m.values()].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
+      for (const v of vs) out.push(`voxel ${v.x} ${v.y} ${v.z} ${v.material} ${v.fill} ${v.purpose} ${v.zone} ${rgbHex(v.rgb)}`);
+    };
+    if (two) out.push(`part ${d.part || "haft"}`);
+    voxels(d.voxels);
+    if (two) {
+      const c = d.chain;
+      out.push("part head");
+      voxels(d.head);
+      out.push(`chain ${d.part || "haft"} ${c.from.join(" ")} head ${c.to.join(" ")} links ${c.links} length ${c.length} ${c.material} ${c.grams}`);
+    }
     return out.join("\n") + "\n";
   }
 
   // A weapon file read into a design (the server checks it; this only
   // reads its words).
   function readText(t) {
-    const d = { name: "my-weapon", template: "sword", zones: [], voxels: new Map() };
-    let magic = false;
+    const d = { name: "my-weapon", template: "sword", zones: [], voxels: new Map(), part: null, head: new Map(), chain: null };
+    let magic = false, version = 1, into = d.voxels;
     for (const [n, raw] of t.split("\n").entries()) {
       const line = raw.split("#")[0].trim();
       if (!line) continue;
       const w = line.split(/\s+/);
       if (!magic) {
-        if (w[0] !== "clash-weapon" || w[1] !== "1") throw new Error(`line ${n + 1}: the first line must be \`clash-weapon 1\``);
+        if (w[0] !== "clash-weapon" || (w[1] !== "1" && w[1] !== "2")) throw new Error(`line ${n + 1}: the first line must be \`clash-weapon 1\` (or 2)`);
+        version = Number(w[1]);
         magic = true;
+        continue;
+      }
+      if (version >= 2 && w[0] === "part") {
+        if (!d.part) d.part = w[1];
+        else if (w[1] === "head") into = d.head;
+        else throw new Error(`line ${n + 1}: the second part is the head: \`part head\``);
+        continue;
+      }
+      if (version >= 2 && w[0] === "chain") {
+        // chain <part> x y z head x y z links N length MM <material> <grams>
+        if (w.length !== 15 || w[5] !== "head" || w[9] !== "links" || w[11] !== "length") throw new Error(`line ${n + 1}: a chain is \`chain <part> x y z head x y z links N length MM <material> <grams>\``);
+        d.chain = { from: w.slice(2, 5).map(Number), to: w.slice(6, 9).map(Number), links: Number(w[10]), length: Number(w[12]), material: w[13], grams: Number(w[14]) };
         continue;
       }
       if (w[0] === "name") d.name = w[1];
@@ -98,7 +136,7 @@
       else if (w[0] === "voxel") {
         const [x, y, z] = w.slice(1, 4).map(Number), material = w[4];
         const rgb = w[8] && w[8] !== "-" ? hexRgb(w[8]) : brushRgb(material, w[6]);
-        d.voxels.set(key(x, y, z), { x, y, z, material, fill: Number(w[5]), purpose: w[6], zone: w[7], rgb });
+        into.set(key(x, y, z), { x, y, z, material, fill: Number(w[5]), purpose: w[6], zone: w[7], rgb });
       } else throw new Error(`line ${n + 1}: not understood: ${line}`);
     }
     if (!magic) throw new Error("empty: the first line must be `clash-weapon 1`");
@@ -120,6 +158,12 @@
       } else throw new Error(`no such zone flag: ${f}`);
     }
     return z;
+  }
+
+  // (no page: a test reads and writes files, and nothing else is set up)
+  if (typeof document === "undefined") {
+    globalThis.LabFile = { readText, writeText };
+    return;
   }
 
   // ---------------------------------------------------------------------
@@ -181,7 +225,7 @@
     "edges <zone> [both|+x|-x]       the outermost voxels of each of its rows made edges, the rest plain",
     "tool <add|remove|paint> | view <look|purpose|zone|material>",
     "readout | save | export | try   read it; keep it; download it; save it and take it into the arena",
-    "test [target] [attack] [place] [cut|stab] [strength‰]   one blow on a still target (body, a suit, stone, post); what it did to the target and the weapon",
+    "test [target] [attack] [place] [cut|stab|spun] [strength‰]   one blow on a still target (body, a suit, stone, post); what it did to the target and the weapon (spun: a flail's head at the fastest a full spin gives)",
     "list | frame | camera <yaw> <pitch> <dist> | help",
   ].join("\n");
 
@@ -314,7 +358,7 @@
         for (const w of rest) {
           if (state.list.targets.includes(w)) t.target = w;
           else if (state.list.places.includes(w)) t.place = w;
-          else if (w === "cut" || w === "stab") t.way = w;
+          else if (w === "cut" || w === "stab" || w === "spun") t.way = w;
           else if (/^\d+$/.test(w)) t.strength = w;
           else t.attack = w;
         }
@@ -373,6 +417,13 @@
     for (const b of r.blows) {
       const f = (a) => (a ? `force ${a.force}, ${a.windup_ms}/${a.active_ms}/${a.recover_ms} ms` : "none");
       lines.push(`${b.attack}: ${f(b.design)}  (the ${r.borrows}: ${f(b.template)})`);
+    }
+    // (the flail, slice 5: the head, the chain, the reach, the spin)
+    if (r.flail) {
+      const f = r.flail;
+      lines.push(`head ${(f.head_g / 1000).toFixed(2)} kg on a chain of ${f.chain_mm} mm (${f.links} links, ${(f.chain_g / 1000).toFixed(2)} kg)`);
+      lines.push(`reach at full stretch ${f.reach_mm} mm (the hand to the head's far side)`);
+      lines.push(`fastest spun head: ${f.spun.map((s) => `${s.build} ${(s.mm_s / 1000).toFixed(1)} m/s`).join(", ")}`);
     }
     return lines.join("\n");
   }
@@ -567,23 +618,73 @@
     [[0, 0, 1], [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]],
     [[0, 0, -1], [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]]],
   ];
+  // (The flail, slice 5) The head and chain drawn still, hanging from the
+  // chain's fixing on the held part: over its side in a quarter turn
+  // (clear of the haft), then straight down at full stretch, the head's
+  // eye at its end. In voxels: { links: [[a, b], …], at } where `at` is
+  // where the head's cell 0 0 0's corner goes.
+  const DRAPE = 2.5; // voxels: the quarter turn's radius
+  function hanging(d) {
+    const c = d.chain;
+    if (!c || !d.head.size) return null;
+    const fix = c.from.map((v) => v + 0.5), len = c.length / VOXEL_MM, arc = (Math.PI / 2) * DRAPE;
+    const along = (s) => {
+      if (s <= arc) { const a = s / DRAPE; return [fix[0] + DRAPE * (1 - Math.cos(a)), fix[1] - DRAPE * Math.sin(a), fix[2]]; }
+      return [fix[0] + DRAPE, fix[1] - DRAPE - (s - arc), fix[2]];
+    };
+    const pts = [];
+    for (let i = 0; i <= c.links; i++) pts.push(along((len * i) / c.links));
+    const end = pts[pts.length - 1];
+    return { links: pts.slice(1).map((b, i) => [pts[i], b]), at: [0, 1, 2].map((i) => end[i] - c.to[i] - 0.5) };
+  }
   function bounds() {
-    const vs = [...state.design.voxels.values()];
+    const d = state.design, vs = [...d.voxels.values()];
     if (!vs.length) return { lo: [-2, -6, -1], hi: [2, 30, 1] };
     const lo = [0, 1, 2].map((i) => Math.min(...vs.map((v) => [v.x, v.y, v.z][i])));
     const hi = [0, 1, 2].map((i) => Math.max(...vs.map((v) => [v.x, v.y, v.z][i])) + 1);
+    const h = hanging(d);
+    if (h) for (const v of d.head.values()) for (let i = 0; i < 3; i++) {
+      const p = [v.x, v.y, v.z][i] + h.at[i];
+      lo[i] = Math.min(lo[i], Math.floor(p)); hi[i] = Math.max(hi[i], Math.ceil(p + 1));
+    }
     return { lo, hi };
+  }
+  // A map of voxels' faces (those not hidden by a neighbour), moved by `off`.
+  function cubes(map, off, colour, data) {
+    for (const v of map.values()) {
+      const c = colour(v).map((x) => x / 255), t = v.fill / VOXEL_MM, z0 = 0.5 - t / 2;
+      for (const [n, quad] of FACES) {
+        const nb = map.get(key(v.x + n[0], v.y + n[1], v.z + n[2]));
+        if (nb && (n[2] === 0 ? nb.fill >= v.fill : nb.fill === VOXEL_MM && v.fill === VOXEL_MM)) continue;
+        const p = quad.map(([a, b, cz]) => [v.x + a + off[0], v.y + b + off[1], v.z + z0 + cz * t + off[2]]);
+        for (const i of [0, 1, 2, 0, 2, 3]) data.push(...p[i], ...n, ...c);
+      }
+    }
+  }
+  // A link: a thin box from `a` to `b`, `r` voxels each side of its line,
+  // turned a quarter about it from the last (as a chain's links are).
+  function link(a, b, r, c, turn, data) {
+    const u = [0, 1, 2].map((i) => b[i] - a[i]), l = Math.hypot(...u) || 1;
+    const d = u.map((x) => x / l), ref = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const cr = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    let e = cr(d, ref), f = cr(d, e);
+    if (turn) [e, f] = [f, e];
+    const w = e.map((x) => x * r), th = f.map((x) => x * r * 0.35);
+    const corner = (s, i, j) => [0, 1, 2].map((k) => (s ? b : a)[k] + i * w[k] + j * th[k]);
+    const quads = [[[0, -1, -1], [1, -1, -1], [1, 1, -1], [0, 1, -1], f.map((x) => -x)], [[0, -1, 1], [0, 1, 1], [1, 1, 1], [1, -1, 1], f], [[0, -1, -1], [0, -1, 1], [1, -1, 1], [1, -1, -1], e.map((x) => -x)], [[0, 1, -1], [1, 1, -1], [1, 1, 1], [0, 1, 1], e]];
+    for (const q of quads) {
+      const n = q[4], p = q.slice(0, 4).map(([s, i, j]) => corner(s, i, j));
+      for (const k of [0, 1, 2, 0, 2, 3]) data.push(...p[k], ...n, ...c);
+    }
   }
   function rebuild() {
     const d = state.design, data = [];
-    for (const v of d.voxels.values()) {
-      const c = colourOf(v).map((x) => x / 255), t = v.fill / VOXEL_MM, z0 = 0.5 - t / 2;
-      for (const [n, quad] of FACES) {
-        const nb = d.voxels.get(key(v.x + n[0], v.y + n[1], v.z + n[2]));
-        if (nb && (n[2] === 0 ? nb.fill >= v.fill : nb.fill === VOXEL_MM && v.fill === VOXEL_MM)) continue;
-        const p = quad.map(([a, b, cz]) => [v.x + a, v.y + b, v.z + z0 + cz * t]);
-        for (const i of [0, 1, 2, 0, 2, 3]) data.push(...p[i], ...n, ...c);
-      }
+    cubes(d.voxels, [0, 0, 0], colourOf, data);
+    const h = hanging(d);
+    if (h) {
+      const m = state.materials.get(d.chain.material), c = (m ? hexRgb(m.rgb) : [110, 112, 118]).map((x) => x / 255);
+      h.links.forEach(([a, b], i) => link(a, b, 0.3, c, i % 2 === 1, data));
+      cubes(d.head, h.at, (v) => (state.view === "look" || state.view === "material" ? colourOf(v) : [150, 150, 160]), data);
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, faceBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.DYNAMIC_DRAW);

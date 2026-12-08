@@ -520,3 +520,43 @@ fn the_flails_hang_a_head_on_a_chain() {
     }
     assert!(parse(&FILES[1].1.replace("part head", "part tail")).is_err());
 }
+
+/// (The flail, slice 5) the readout's spun speeds are the server's bound
+/// for each named build, and its reach and head are the flail's.
+#[test]
+fn the_flails_readout_gives_the_servers_spin_bound_by_build() {
+    let j = readout(FILES[1].1).unwrap().to_string();
+    let b = shipped().iter().find(|b| b.name == "flail").unwrap();
+    let f = b.flail.as_ref().unwrap();
+    let spec = crate::flail::Spec::of(f);
+    let d = |m: &str| crate::arms::seed_item_material(m).map(|m| m.density);
+    let haft = crate::live::figures(&b.row, &d).unwrap();
+    let default = (spec.most(&haft, crate::live::Might::DEFAULT.push(1)) * 1000.0).round() as i64;
+    assert!(j.contains(&format!("{{\"build\":\"default\",\"mm_s\":{default}}}")), "{default} in {j}");
+    assert!(j.contains(&format!("\"head_g\":{}", f.head_g)), "{j}");
+    assert!(j.contains("\"chain_mm\":400"), "{j}");
+    let figs = flail_figures(b).unwrap();
+    assert_eq!(figs.spun.len(), crate::build::NAMED.len());
+    let herculean = figs.spun.iter().find(|(n, _)| *n == "herculean").unwrap().1;
+    assert!(herculean > default, "{herculean} {default}");
+    // (a weapon of one piece has none)
+    assert!(readout(&axe("t-no-chain", 12)).unwrap().to_string().contains("\"flail\":null"));
+    // the template and the chain go together
+    assert!(build(&parse(&FILES[1].1.replace("template flail", "template hafted")).unwrap()).unwrap_err().contains("flail template"));
+}
+
+/// (The flail, slice 5) the bench's spun blow lands the head at full spin
+/// by the flail's own judge.
+#[test]
+fn the_bench_spins_a_flails_head_into_the_chest() {
+    let f = FILES[1].1;
+    let j = bench(f, "body", "", "chest", "spun", 1000).unwrap();
+    assert!(j.contains("flail flail (spun) on body at the chest"), "{j}");
+    assert!(j.contains("fastest a full spin gives"), "{j}");
+    assert!(!j.contains("did not reach"), "{j}");
+    assert!(figure(&j, "force") > 0 && figure(&j, "absorbed") > 0, "{j}");
+    assert!(bench::flail_under_test("flail").is_none());
+    assert!(bench(&axe("t-unspun", 12), "body", "", "chest", "spun", 1000).unwrap_err().contains("flail"));
+    let stone = bench(f, "stone", "", "", "spun", 1000).unwrap();
+    assert!(stone.contains("stone"), "{stone}");
+}
