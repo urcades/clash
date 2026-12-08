@@ -242,6 +242,11 @@ Anti-goals
 5. **The lab.** The `flail` template, the chain drawn and read out, the
    spun test on the bench.
 
+**(owner, 2026-12-08, project-wide)** Minimal tests: only for the
+critical parts (the server's speed check and the new strike lines'
+parsing); the feel is judged by playing. Each slice is merged and
+deployed as soon as it works, for the owner to playtest.
+
 Later, each its own small step once these are played: the war flail;
 tangling a weapon and yanking it away; the clone using a flail; the
 three-chain flail; flails on the racks.
