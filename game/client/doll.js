@@ -189,7 +189,7 @@ window.Doll = (() => {
       back: view.back && view.back.weapon ? { item: view.back.item, weapon: view.back.weapon } : null,
       belt: (view.belt || []).map((r) => ({ slot: r.slot, item: r.item, weapon: ROLL })).concat((view.pouches || []).map((r) => ({ slot: r.slot, item: r.item, weapon: r.weapon }))).sort((a, b) => a.slot - b.slot),
       // (inventory, slice 1: the right hip, spot 0, and the back strap, 1)
-      hung: [0, 1].map((spot) => { const h = (view.hung || []).find((r) => r.spot === spot); return h ? { spot, item: h.item, weapon: h.weapon } : null; }),
+      hung: [0, 1, 2].map((spot) => { const h = (view.hung || []).find((r) => r.spot === spot); return h ? { spot, item: h.item, weapon: h.weapon } : null; }),
       quiver: view.quiver || 0,
       armour: (view.armour || []).slice().sort((a, b) => a.piece - b.piece),
       feet: (view.feet || []).slice(),
@@ -251,6 +251,8 @@ window.Doll = (() => {
       return null;
     }
     if (from.kind === "worn" && to.kind === "away") return { lines: [], strap: { what: STRIP, target: from.piece } };
+    // (inventory, slice 2: a quiver lying is put on at once)
+    if (from.kind === "feet" && to.kind === "doll" && from.quiver) return view.wornQuiver ? { refuse: "You wear a quiver already." } : one(`gear 1 ${from.id}`);
     if (from.kind === "feet" && to.kind === "doll") return { lines: [], strap: { what: WEAR, target: from.id, ...(from.piece !== undefined ? { piece: from.piece } : {}) } };
     return null;
   }
@@ -267,6 +269,7 @@ window.Doll = (() => {
     if (/belt is full/.test(m)) return "The belt is full.";
     if (/fit in a pouch/.test(m)) return "That's too big for a pouch."; // (inventory, slice 1)
     if (/does not hang there/.test(m)) return "That doesn't hang there.";
+    if (/quiver hangs there already/.test(m)) return "You wear a quiver already."; // (inventory, slice 2)
     if (/hangs there already/.test(m)) return "Something hangs there already.";
     if (/nothing hangs there/.test(m)) return "Nothing hangs there.";
     if (/doesn't fit|does not fit/.test(m)) return "It doesn't fit."; // (creatures 1a)
@@ -561,7 +564,10 @@ window.Doll = (() => {
     }
     d.right.append(belt);
     d.right.append(el("div", CSS.head, "Quiver"));
-    d.right.append(el("div", CSS.slot, g.quiver <= 0 ? "empty" : g.quiver === 1 ? "an arrow" : g.quiver <= 3 ? "a few arrows" : g.quiver <= 8 ? "some arrows" : "full"));
+    // (inventory, slice 2: the quiver worn, dragged off to your feet)
+    const count = g.quiver <= 0 ? "empty" : g.quiver === 1 ? "an arrow" : g.quiver <= 3 ? "a few arrows" : g.quiver <= 12 ? "some arrows" : g.quiver < 20 ? "many arrows" : "full";
+    if (view.wornQuiver) d.right.append(slot(s, "Worn", `quiver, ${count}`, { kind: "hung", spot: 2 }, { kind: "hung", spot: 2 }));
+    else d.right.append(el("div", CSS.slot, g.quiver > 0 ? `with the bow, ${count}` : "none worn"));
     d.right.append(el("div", CSS.head, "Worn"));
     if (!g.armour.length) d.right.append(el("div", "opacity:0.6;", "Nothing."));
     for (const a of g.armour) {
@@ -576,8 +582,9 @@ window.Doll = (() => {
     d.feet.append(el("span", "opacity:0.6;margin-right:6px;", "At your feet:"));
     if (!g.feet.length) d.feet.append(el("span", "opacity:0.35;", "drop things here"));
     for (const f of g.feet) {
-      const it = el("span", CSS.item + "margin-right:10px;", pieceWord(f.piece, f.suit));
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, piece: f.piece } }; d.ghost.textContent = pieceWord(f.piece, f.suit); });
+      const word = f.quiver ? "quiver" : pieceWord(f.piece, f.suit);
+      const it = el("span", CSS.item + "margin-right:10px;", word);
+      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, quiver: !!f.quiver, ...(f.piece !== undefined ? { piece: f.piece } : {}) } }; d.ghost.textContent = word; });
       d.feet.append(it);
     }
     d.msg.textContent = s.msg || "";

@@ -112,6 +112,7 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut backs = Vec::new();
     let mut hung = Vec::new();
     let mut pouches = Vec::new();
+    let mut with = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
         match row.at {
@@ -124,6 +125,8 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
             Place::Belt { body, slot } => pouches.push((body, slot, item, row.weapon)),
             // (inventory, slice 1: what hangs on the right hip and the back)
             Place::Hung { body, spot } => hung.push((body, spot, item, row.weapon)),
+            // (inventory, slice 2: a quiver with its bow)
+            Place::With { item: bow } => with.push((item, bow)),
             _ => {}
         }
     }
@@ -136,6 +139,9 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     }
     for (body, slot, item, weapon) in pouches {
         frame.push_str(&format!("{body} pouch {slot} {item} {weapon}\n"));
+    }
+    for (quiver, bow) in with {
+        frame.push_str(&format!("0 with {quiver} {bow}\n"));
     }
     Ok(frame)
 }
@@ -1303,7 +1309,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear"),
             ) => Some(word),
             _ => None,
         };
@@ -1852,6 +1858,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Unhang(body, spot, hand)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::gear::unhang(&db, body, spot, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Gear(body, loose)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::gear::put_on(&db, body, loose, now_ms())
                 } else {
                     Err("slow down".into())
                 }

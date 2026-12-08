@@ -1353,8 +1353,29 @@
   // in its belt pouches (body → [{ slot, item, weapon }]), the `holds`
   // frame's
   let hung = new Map(), pouches = new Map();
-  const hungBones = Array.from({ length: 4 }, () => new Float32Array(16));
-  const HUNG_DRAW = 960; // drawn ids 960..963: 960 + 2 × (body − 1) + spot
+  // (inventory, slice 2) each quiver that goes with its bow (bow → quiver),
+  // and the quiver body `body` shoots from with bow `bow`: the one it wears
+  // (its quiver place, spot 2), else its bow's
+  let withs = new Map();
+  const QUIVER_SPOT = 2, QUIVER_ITEM = "quiver";
+  const wornQuiver = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === QUIVER_SPOT); return h ? h.item : null; };
+  const quiverOf = (body, bow) => { const w = wornQuiver(body); return w !== null ? w : bow !== null && bow !== undefined ? (withs.has(bow) ? withs.get(bow) : null) : null; };
+  const hungBones = Array.from({ length: 6 }, () => new Float32Array(16));
+  const HUNG_DRAW = 960; // drawn ids 960..963: 960 + 2 × (body − 1) + spot; (slice 2) 964, 965 the quivers
+  // (inventory, slice 2) a worn quiver's matrix: its model's +y along the
+  // arrows' way at the first slot's tail, Bow.quiverAt
+  function quiverMatrix(bones, out) {
+    const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
+    if (torso < 0) return null;
+    const q = Bow.quiverAt(bones, torso, 7), d = q.dir, l = Math.hypot(d[0], d[1], d[2]) || 1;
+    const Y = d.map((c) => c / l), up = Math.abs(Y[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const X = [up[1] * Y[2] - up[2] * Y[1], up[2] * Y[0] - up[0] * Y[2], up[0] * Y[1] - up[1] * Y[0]], xl = Math.hypot(...X) || 1;
+    for (let k = 0; k < 3; k++) X[k] /= xl;
+    const Z = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
+    for (let r = 0; r < 3; r++) { out[r] = X[r]; out[4 + r] = Y[r]; out[8 + r] = Z[r]; out[12 + r] = q.tail[r] + Y[r] * 0.12; } // (below the nocks)
+    out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+    return out;
+  }
   const wrapState = Belt.create();
   const tuningValues = {};
   // The movement sample while the player wraps: a slow walk (Belt.moveInput).
@@ -1456,6 +1477,14 @@
   // strap, drawn on its body posed by `bones`
   function drawHung(bodies, id, bones) {
     const mine = hung.get(id) || [];
+    // (inventory, slice 2: the quiver on its place, over the right shoulder
+    // where its arrows are drawn, Bow.quiverAt)
+    {
+      const drawId = HUNG_DRAW + 4 + (id - 1), h = mine.find((r) => r.spot === QUIVER_SPOT);
+      const m = h ? quiverMatrix(bones, hungBones[4 + (id - 1)]) : null;
+      if (m && showItem(drawId, h.item, QUIVER_ITEM, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      else if (itemShown.has(drawId)) dropSet(drawId);
+    }
     for (let spot = 0; spot < 2; spot++) {
       const drawId = HUNG_DRAW + 2 * (id - 1) + spot, h = mine.find((r) => r.spot === spot);
       const row = h && arms.weapons[h.weapon], model = row ? models.get(h.weapon) : null;
@@ -1680,7 +1709,7 @@
     if (inp.pressed) {
       if (bowDraw && bowDraw.spanned && !bowDraw.fresh) bowDraw.fire = true; // (slice 5b: a spanned crossbow looses at a press)
       if (!bowDraw && now >= bowReadyAt && !fp.swing && Down.allows(downOf(PLAYER).state, "throw") && !Lodged.armHindered(arrowsBy, PLAYER)) { // (slice 3: an arrow in an arm draws no bow)
-        const q = Bow.quiver(arrowsBy, bow.item);
+        const q = Bow.quiver(arrowsBy, quiverOf(PLAYER, bow.item)); // (inventory, slice 2)
         if (q.length && net && net.send("nock 1")) bowDraw = { hand: inp.pressed.hand, since: now, arrow: q[0].arrow, bow };
       }
       inp.pressed = null;
@@ -1898,8 +1927,11 @@
     for (const body of [PLAYER, CLONE]) {
       const bow = Bow.carried(holds, stowed, arms, body, backs);
       const bones = body === PLAYER ? (posed && sets.has(PLAYER) ? posed.bones : null) : sets.has(CLONE) ? cloneBones : null;
-      if (bow !== null && bones && torso >= 0) carriers.set(bow, bones);
-      const w = bowWorld.get(body), next = w && w.arrow && bow !== null ? Bow.quiver(arrowsBy, bow).find((q) => !flying.has(q.arrow)) : null;
+      // (inventory, slice 2: the arrows drawn on the body that wears their
+      // quiver, or carries the bow it goes with)
+      const qv = quiverOf(body, bow);
+      if (qv !== null && bones && torso >= 0) carriers.set(qv, bones);
+      const w = bowWorld.get(body), next = w && w.arrow && bow !== null && qv !== null ? Bow.quiver(arrowsBy, qv).find((q) => !flying.has(q.arrow)) : null;
       if (next) onBow.set(next.arrow, w);
     }
     for (const [arrow, a] of arrowsBy) {
@@ -3158,6 +3190,7 @@
       belts = msg.belts || new Map(); // (blood, slice 2: the rolls on each belt)
       hung = msg.hung || new Map(); // (inventory, slice 1)
       pouches = msg.pouches || new Map();
+      withs = msg.withs || new Map();
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (done.owner === CLONE) cloneTake = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -3772,6 +3805,17 @@
         points.push(v.x * metres, v.y * metres, v.z * metres);
       }
       models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+      // (inventory, slice 2: the quiver, a leather tube, the browser's own
+      // model: about 9 cm across and 50 cm long at 20 mm voxels)
+      {
+        const qc = [], qs = Voxels.create(), qp = [], LEATHER = [112, 74, 44], DARK = [86, 56, 34];
+        for (let y = 0; y < Math.round(0.5 / metres); y++) for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) {
+          if (Math.abs(x) + Math.abs(z) > 3 || (Math.abs(x) < 2 && Math.abs(z) < 2 && y > 0)) continue;
+          qc.push({ part: 0, x, y, z, rgb: y % 8 === 0 ? DARK : LEATHER });
+        }
+        for (const v of qc) { Voxels.put(qs, v.part, v.x, v.y, v.z, 0, 0, v.rgb); qp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(QUIVER_ITEM, { cells: qc, set: qs, points: Float32Array.from(qp) });
+      }
       // (slice 4: spilled intestines, the browser's own model too)
       const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
       for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
@@ -5051,7 +5095,8 @@
   function archerCtx(view, geared, now) {
     if (!arms || !holds) return null;
     const bow = Bow.held(holds, arms, CLONE), carried = Bow.carried(holds, stowed, arms, CLONE, backs), st = stowed.get(CLONE);
-    const quiver = carried !== null ? Bow.quiver(arrowsBy, carried).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
+    const cq = quiverOf(CLONE, carried); // (inventory, slice 2)
+    const quiver = cq !== null ? Bow.quiver(arrowsBy, cq).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
     const lying = [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) }));
     const back = backs.get(CLONE), k = bowKnobs();
     const shield = Weapons.items(holds, CLONE, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield");
@@ -6920,9 +6965,11 @@
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false) continue;
       const item = floorItem.get(piece.id), at = piece.sim ? piece.sim.c : piece.at;
-      if (item === undefined || !shedBy.has(item) || !at) continue;
+      // (inventory, slice 2: a quiver lying, put on from here)
+      const isQuiver = piece.item === QUIVER_ITEM;
+      if (item === undefined || !(shedBy.has(item) || isQuiver) || !at) continue;
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
-      feet.push({ id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+      feet.push(isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
@@ -6942,7 +6989,9 @@
       stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null,
       belt: belts.get(PLAYER) || [],
       hung: hung.get(PLAYER) || [], pouches: pouches.get(PLAYER) || [], // (inventory, slice 1)
-      quiver: (bow !== null ? Bow.quiver(arrowsBy, bow).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length,
+      // (inventory, slice 2: the quiver it wears or its bow's, and the fistful)
+      quiver: (quiverOf(PLAYER, bow) !== null ? Bow.quiver(arrowsBy, quiverOf(PLAYER, bow)).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length,
+      wornQuiver: wornQuiver(PLAYER) !== null,
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,

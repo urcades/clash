@@ -458,7 +458,8 @@ window.Guard = (() => {
     let best = null, most = -Infinity;
     for (const e of items) {
       const v = heldWeight(arms, e);
-      if (v === null) loudOnce(`Guard.hand: no parts or materials to weigh "${e.weapon}"; it is taken as the lightest`);
+      // (inventory, slice 2: a quiver held has no weapon row: the lightest, quietly)
+      if (v === null && e.weapon !== "quiver") loudOnce(`Guard.hand: no parts or materials to weigh "${e.weapon}"; it is taken as the lightest`);
       const w = v === null ? -1 : v;
       if (w > most || (w === most && e.hand === "right")) { best = e.hand; most = w; }
     }

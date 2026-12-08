@@ -31,7 +31,7 @@
 //   string, the arrow in flight never thinner than FLIGHT_PX, the streak
 //   behind it along the path it has flown, streak).
 window.Bow = (() => {
-  const FIRST = 1 << 21, QUIVER = 10;
+  const FIRST = 1 << 21, QUIVER = 20; // (inventory, slice 2: a quiver holds 20)
   const G = 9.81;
   // the arrow the drag knob is stated for (kg): the seed's 64 g arrow
   const REF_KG = 0.064;

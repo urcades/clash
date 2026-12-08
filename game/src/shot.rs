@@ -67,8 +67,21 @@ pub const ARROW_PIERCE_PM: i32 = 250;
 pub const ATTACK: &str = "shot";
 /// The variant a shot names: its point leads.
 pub const VARIANT: &str = "point";
-/// Arrows a quiver holds.
-pub const QUIVER: u8 = 10;
+/// Arrows a quiver holds (inventory, slice 2: 20, was 10).
+pub const QUIVER: u8 = 20;
+/// Inventory, slice 2: the arrows each quiver starts with.
+pub const START_ARROWS: u8 = 10;
+/// Inventory, slice 2: the quiver's item name (no weapon row: the browser
+/// draws its own model).
+pub const QUIVER_ITEM: &str = "quiver";
+/// Inventory, slice 2: the quivers' ids, one per bow from here, in the
+/// bows' order ([`spawn_rows`]).
+pub const QUIVERS_FIRST: ItemId = FIRST + 900;
+/// Inventory, slice 2: the racks' loose arrows' ids from here: [`BUNDLE`]
+/// lying at the foot of each rack under its bow.
+pub const BUNDLE_FIRST: ItemId = FIRST + 1000;
+/// Arrows lying at the foot of each rack.
+pub const BUNDLE: u8 = 20;
 /// The first id a bow or an arrow takes: the bows, then their arrows.
 pub const FIRST: ItemId = 1 << 21;
 /// The rack places of the bows: the player's (on its wall, beyond the
@@ -235,24 +248,49 @@ pub fn lying(at_mm: [i32; 2], dir: [f64; 3], from_y: i32) -> [i32; 7] {
 pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
     // (slice 5: each `bows` row's block of ids in turn: its two bows, then
     // their arrows; the bow's first, as the bow's slice 1 numbered them)
+    // (inventory, slice 2: the arrows' ids as before, ten a bow, now in the
+    // bow's own quiver item, which goes with the bow; then the racks'
+    // loose arrows)
     let mut out = Vec::new();
     let mut base = FIRST;
+    let mut quiver_id = QUIVERS_FIRST;
     for (n, (weapon, _)) in crate::arms::BOWS.iter().enumerate() {
         let places = &PLACES[2 * n..2 * n + 2];
         for (i, &place) in places.iter().enumerate() {
             out.push((base + i as ItemId, ItemRow { weapon: (*weapon).into(), home: i32::from(place), at: Place::Rack(place) }));
         }
         for i in 0..places.len() {
-            for slot in 0..QUIVER {
+            let q = quiver_id + i as ItemId;
+            for slot in 0..START_ARROWS {
                 out.push((
-                    base + places.len() as ItemId + i as ItemId * ItemId::from(QUIVER) + ItemId::from(slot),
-                    ItemRow { weapon: ARROW.into(), home: -1, at: Place::Quiver { bow: base + i as ItemId, slot } },
+                    base + places.len() as ItemId + i as ItemId * ItemId::from(START_ARROWS) + ItemId::from(slot),
+                    ItemRow { weapon: ARROW.into(), home: -1, at: Place::Quiver { bow: q, slot } },
                 ));
             }
         }
-        base += places.len() as ItemId * (1 + ItemId::from(QUIVER));
+        for i in 0..places.len() {
+            out.push((quiver_id + i as ItemId, ItemRow { weapon: QUIVER_ITEM.into(), home: -1, at: Place::With { item: base + i as ItemId } }));
+        }
+        quiver_id += places.len() as ItemId;
+        base += places.len() as ItemId * (1 + ItemId::from(START_ARROWS));
+    }
+    for (rack, (x, z)) in bundle_spots().into_iter().enumerate() {
+        for k in 0..BUNDLE {
+            // side by side, a finger apart, along the wall
+            let at = lying([x + i32::from(k) * 25 - 250, z + i32::from(k % 3) * 30], [1.0, 0.0, 0.2 * f64::from(k % 3) - 0.2], 2000);
+            out.push((BUNDLE_FIRST + rack as ItemId * ItemId::from(BUNDLE) + ItemId::from(k), ItemRow { weapon: ARROW.into(), home: -1, at: Place::Stuck { at } }));
+        }
     }
     out
+}
+
+/// Inventory, slice 2: where each rack's loose arrows lie (x, z mm): at the
+/// foot of its wall under its bow (the browser's `Rack` lays the bows out
+/// 3.6 m from the middle, the player's on the `rack` anchor's wall, the
+/// clone's mirrored).
+fn bundle_spots() -> [(i32, i32); 2] {
+    let wall = crate::place::get().anchor("rack").map_or(-12000, |a| a[2]);
+    [(-3600, wall + 350), (3600, -wall - 350)]
 }
 
 /// Every bow and arrow as [`spawn_rows`] has them, whole, and none other
@@ -350,7 +388,38 @@ pub fn bow_worn(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<ItemI
     Ok(None)
 }
 
-/// The arrows in `bow`'s quiver, (slot, arrow), by slot, as committed in
+/// Inventory, slice 2: the quiver `body` shoots from with bow `bow`: the
+/// one it wears, else the one that goes with the bow; read with this
+/// transaction's writes.
+pub fn quiver_of(tx: &ArenaWrite<'_>, body: BodyId, bow: Option<ItemId>) -> fold3::Result<Option<ItemId>> {
+    if let Some((q, _)) = crate::gear::hung_at(tx, body, crate::gear::QUIVER)? {
+        return Ok(Some(q));
+    }
+    match bow {
+        Some(b) => with_bow(tx, b),
+        None => Ok(None),
+    }
+}
+
+/// Inventory, slice 2: the quiver that goes with bow `bow`, if any.
+pub fn with_bow(tx: &ArenaWrite<'_>, bow: ItemId) -> fold3::Result<Option<ItemId>> {
+    Ok(bodies::item_at(tx, &Place::With { item: bow })?.map(|(q, _)| q))
+}
+
+/// Inventory, slice 2: a bow `body` has just taken into its hands brings
+/// its quiver onto the body's quiver place when that is free.
+pub fn take_quiver(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
+    if crate::gear::hung_at(tx, body, crate::gear::QUIVER)?.is_some() {
+        return Ok(());
+    }
+    if let Some(q) = with_bow(tx, bow)? {
+        bodies::move_item(tx, q, Place::Hung { body, spot: crate::gear::QUIVER })?;
+    }
+    Ok(())
+}
+
+/// The arrows in quiver `bow` (inventory, slice 2: a quiver item's id; a
+/// gun's rounds keep their gun's), (slot, arrow), by slot, as committed in
 /// `r`.
 pub fn quiver(r: &ArenaRead<'_>, bow: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
@@ -392,18 +461,28 @@ fn free_slot(have: &[(u8, ItemId)], n: u16) -> Option<u8> {
 /// (throwing, slice 3), its own carried quiver. `None` when its bow's
 /// quiver is full.
 pub fn quiver_place(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<Place>> {
-    match bow_worn(tx, body)? {
-        Some(bow) => Ok(free_slot(&quiver(&tx.read(), bow)?, u16::from(QUIVER)).map(|slot| Place::Quiver { bow, slot })),
-        None => Ok(free_slot(&carried(&tx.read(), body)?, 256).map(|slot| Place::Carried { body, slot })),
+    // (inventory, slice 2: the quiver it wears, else its bow's; with none,
+    // a fistful of up to FISTFUL carried)
+    let bow = bow_worn(tx, body)?;
+    match quiver_of(tx, body, bow)? {
+        Some(q) => Ok(free_slot(&quiver(&tx.read(), q)?, u16::from(QUIVER)).map(|slot| Place::Quiver { bow: q, slot })),
+        None => Ok(free_slot(&carried(&tx.read(), body)?, u16::from(FISTFUL)).map(|slot| Place::Carried { body, slot })),
     }
 }
+
+/// Inventory, slice 2: the most arrows a body carries with no quiver.
+pub const FISTFUL: u8 = 10;
 
 /// Throwing, slice 3: `body` throws its bow `bow`: the arrows in its
 /// quiver stay with the body, in its carried quiver's free slots. (The
 /// slots are counted here: a range read does not see this write's rows.)
 pub fn carry_off(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
+    // (inventory, slice 2: its quiver, if it went with the bow, comes onto
+    // the body's quiver place when free; else its arrows are carried)
+    take_quiver(tx, body, bow)?;
+    let Some(q) = with_bow(tx, bow)? else { return Ok(()) };
     let mut have = carried(&tx.read(), body)?;
-    for (_, arrow) in quiver(&tx.read(), bow)? {
+    for (_, arrow) in quiver(&tx.read(), q)? {
         let Some(slot) = free_slot(&have, 256) else { break };
         if let Some(row) = tx.items.get(&arrow)? {
             tx.items.upsert(arrow, ItemRow { at: Place::Carried { body, slot }, ..row })?;
@@ -417,11 +496,15 @@ pub fn carry_off(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::R
 /// arrows it carries fill the bow's empty slots, in slot order; any that
 /// do not fit stay carried.
 pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3::Result<()> {
-    let mut have = quiver(&tx.read(), bow)?;
+    // (inventory, slice 2: the bow's quiver comes onto the body when its
+    // place is free; the carried arrows go into the quiver it shoots from)
+    take_quiver(tx, body, bow)?;
+    let Some(q) = quiver_of(tx, body, Some(bow))? else { return Ok(()) };
+    let mut have = quiver(&tx.read(), q)?;
     for (_, arrow) in carried(&tx.read(), body)? {
         let Some(slot) = free_slot(&have, u16::from(QUIVER)) else { break };
         if let Some(row) = tx.items.get(&arrow)? {
-            tx.items.upsert(arrow, ItemRow { at: Place::Quiver { bow, slot }, ..row })?;
+            tx.items.upsert(arrow, ItemRow { at: Place::Quiver { bow: q, slot }, ..row })?;
             have.push((slot, arrow));
         }
     }
@@ -503,7 +586,9 @@ pub fn draw(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
         let Some((bow, _)) = bow_held(tx, body)? else {
             return refuse("not holding a bow in both hands".into());
         };
-        if quiver(&r, bow)?.is_empty() {
+        // (inventory, slice 2: the quiver it wears, else its bow's)
+        let q = quiver_of(tx, body, Some(bow))?;
+        if q.map_or(Ok(true), |q| quiver(&r, q).map(|v| v.is_empty()))? {
             return refuse("the quiver is empty".into());
         }
         let had = r.draws.get(&body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
@@ -566,7 +651,8 @@ pub fn loose(db: &Db<Arena>, l: &Loose, now_ms: u64) -> Result<i32, String> {
         let Some((bow, row)) = bow_held(tx, l.body)? else {
             return refuse("not holding a bow in both hands".into());
         };
-        if !quiver(&r, bow)?.iter().any(|(_, a)| *a == l.arrow) {
+        let q = quiver_of(tx, l.body, Some(bow))?;
+        if !q.map_or(Ok(false), |q| quiver(&r, q).map(|v| v.iter().any(|(_, a)| *a == l.arrow)))? {
             return refuse(format!("arrow {} is not in the quiver", l.arrow));
         }
         let Some(d) = r.draws.get(&l.body)?.filter(|d| d.since_ms != 0) else {
@@ -923,15 +1009,19 @@ mod tests {
     #[test]
     fn the_spawn_rows_are_two_bows_and_twenty_arrows() {
         let rows = spawn_rows();
-        // (slice 5: then the longbows' block, the same shape)
-        assert_eq!(rows.len(), 66); // (slice 5b: and the crossbows')
-        assert_eq!(rows[22], (FIRST + 22, ItemRow { weapon: LONGBOW.into(), home: 64, at: Place::Rack(64) }));
-        assert_eq!(rows[43].1.at, Place::Quiver { bow: FIRST + 23, slot: 9 });
+        // (slice 5: then the longbows' block, the same shape; slice 5b: and
+        // the crossbows'; inventory, slice 2: each block ends in its two
+        // quivers, and the racks' loose arrows come last)
+        assert_eq!(rows.len(), 3 * 24 + 2 * BUNDLE as usize);
+        assert_eq!(rows[24], (FIRST + 22, ItemRow { weapon: LONGBOW.into(), home: 64, at: Place::Rack(64) }));
+        assert_eq!(rows[45].1.at, Place::Quiver { bow: QUIVERS_FIRST + 3, slot: 9 });
         assert_eq!(rows[0], (FIRST, ItemRow { weapon: BOW.into(), home: 36, at: Place::Rack(36) }));
         assert_eq!(rows[1].1.at, Place::Rack(37));
         assert!(rows[2..22].iter().all(|(_, r)| r.weapon == ARROW));
-        assert_eq!(rows[2].1.at, Place::Quiver { bow: FIRST, slot: 0 });
-        assert_eq!(rows[21].1.at, Place::Quiver { bow: FIRST + 1, slot: 9 });
+        assert_eq!(rows[2].1.at, Place::Quiver { bow: QUIVERS_FIRST, slot: 0 });
+        assert_eq!(rows[21].1.at, Place::Quiver { bow: QUIVERS_FIRST + 1, slot: 9 });
+        assert_eq!(rows[22], (QUIVERS_FIRST, ItemRow { weapon: QUIVER_ITEM.into(), home: -1, at: Place::With { item: FIRST } }));
+        assert!(matches!(rows[72].1.at, Place::Stuck { .. }));
         assert!(FIRST > crate::armour::STAND_FIRST + 10_000);
     }
 }
@@ -1708,11 +1798,13 @@ mod arena_tests {
         assert_eq!(land(&db, arrow, stuck), Err(format!("arrow {arrow} is not in flight")));
         // the quiver is full again? no: slot 0 is free
         fetch(&db, PLAYER, arrow).unwrap();
-        assert_eq!(at(&db, arrow), Place::Quiver { bow: FIRST, slot: 0 });
-        // a full quiver takes no more
+        assert_eq!(at(&db, arrow), Place::Quiver { bow: QUIVERS_FIRST, slot: 0 });
+        // (inventory, slice 2: a quiver holds twenty: the clone's arrow too)
         let other = FIRST + 12;
         db.write(|tx| bodies::move_item(tx, other, Place::Stuck { at: stuck })).unwrap();
-        assert_eq!(fetch(&db, PLAYER, other), Err("the quiver is full".into()));
+        fetch(&db, PLAYER, other).unwrap();
+        assert_eq!(at(&db, other), Place::Quiver { bow: QUIVERS_FIRST, slot: 10 });
+        db.write(|tx| bodies::move_item(tx, other, Place::Stuck { at: stuck })).unwrap();
         // the clone has no bow (throwing, slice 3: it carries the arrow)
         fetch(&db, CLONE, other).unwrap();
         assert_eq!(at(&db, other), Place::Carried { body: CLONE, slot: 0 });
@@ -1734,7 +1826,9 @@ mod arena_tests {
         let rows: Vec<(ItemId, ItemRow)> = db
             .read(|r| r.items.range(FIRST..crate::fire::FIRST).collect::<fold3::Result<_>>())
             .unwrap();
-        assert_eq!(rows, spawn_rows());
+        let mut want = spawn_rows();
+        want.sort_by_key(|(id, _)| *id);
+        assert_eq!(rows, want);
         assert!(db.read(|r| -> fold3::Result<bool> { Ok(r.draws.is_empty()? && r.loosed.is_empty()?) }).unwrap());
         crate::bodies::each_item_in_one_place(&db);
     }
@@ -1761,8 +1855,8 @@ mod arena_tests {
         // (hazards, slice 3: the torches and pots after, 38..47)
         assert_eq!(rack[..2], [(36, BOW.to_string()), (37, BOW.to_string())]);
         assert_eq!(rack.len(), 12);
-        assert_eq!(db.read(|r| quiver(r, FIRST)).unwrap().len(), 10);
-        assert_eq!(db.read(|r| quiver(r, FIRST + 1)).unwrap().len(), 10);
+        assert_eq!(db.read(|r| quiver(r, QUIVERS_FIRST)).unwrap().len(), 10);
+        assert_eq!(db.read(|r| quiver(r, QUIVERS_FIRST + 1)).unwrap().len(), 10);
     }
 
     /// An arrow lodged in a part goes with the nearest voxel left of that
@@ -1809,7 +1903,7 @@ mod arena_tests {
         stow(&db, PLAYER, RIGHT, T0).unwrap();
         assert_eq!(at(&db, FIRST), Place::OnBack { body: PLAYER });
         assert!(held(&db).is_empty());
-        assert_eq!(db.read(|r| quiver(r, FIRST)).unwrap().len(), 10);
+        assert_eq!(db.read(|r| quiver(r, QUIVERS_FIRST)).unwrap().len(), 10);
         // a draw with empty hands brings it back, in both hands
         rack_draw(&db, PLAYER, RIGHT, T0 + 5000).unwrap();
         assert_eq!(held(&db), [((PLAYER, LEFT), FIRST), ((PLAYER, RIGHT), FIRST)]);
@@ -1827,7 +1921,7 @@ mod arena_tests {
         })
         .unwrap();
         fetch(&db, PLAYER, FIRST + 2).unwrap();
-        assert_eq!(at(&db, FIRST + 2), Place::Quiver { bow: FIRST, slot: 0 });
+        assert_eq!(at(&db, FIRST + 2), Place::Quiver { bow: QUIVERS_FIRST, slot: 0 });
         // and back: the sword away, the bow in hand
         stow(&db, PLAYER, RIGHT, T0 + 15_000).unwrap();
         assert_eq!(at(&db, 1), Place::Stowed { body: PLAYER });

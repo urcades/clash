@@ -260,7 +260,7 @@ window.Net = (() => {
       // body → [{ spot, item, weapon }]; `<body> pouch <slot> <item>
       // <weapon>` per small thing in a belt pouch: `pouches`, a map body →
       // [{ slot, item, weapon }])
-      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map();
+      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map(), withs = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
         if (words.length === 5 && (words[1] === "hung" || words[1] === "pouch")) {
@@ -272,6 +272,13 @@ window.Net = (() => {
           continue;
         }
         if (words.length !== 4) continue;
+        // (inventory, slice 2: `0 with <quiver> <bow>`, a quiver that goes
+        // with its bow: `withs`, a map bow → quiver)
+        if (words[1] === "with") {
+          const n = ints(`${words[2]} ${words[3]}`);
+          if (n) withs.set(n[1], n[0]);
+          continue;
+        }
         if (words[1] === "back") {
           const n = ints(`${words[0]} ${words[2]}`);
           if (n && WEAPON_ID.test(words[3]) && words[3] !== "-") backs.set(n[0], { item: n[1], weapon: words[3] });
@@ -296,7 +303,7 @@ window.Net = (() => {
       for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
       for (const list of hung.values()) list.sort((a, b) => a.spot - b.spot);
       for (const list of pouches.values()) list.sort((a, b) => a.slot - b.slot);
-      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}) };
+      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs };
     }
     if (kind === "floor") {
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`

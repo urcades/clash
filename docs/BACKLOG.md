@@ -58,6 +58,7 @@ whole yet.
 | #26 | Weapon damage slices 4 to 7: thin blades snap and bone marks edges, stone scuffs, broken-off ends taken up, the whetstone (U) and the anvil (E) | not yet |
 | #25 | Armour finished (project 6): pieces knocked loose (straps cut when one blow tears or dents 15 % of a piece, `armour.knock_pm`; a blunt blow on plate past `armour.knock_units` per 1000 of the piece's voxels: a charged mace takes off a light helmet or a vambrace, a sledgehammer a heavy helmet or a light cuirass); stands refill a place left empty 60 s (`armour.refill_ms`); either body takes from the other's stand (E at its mannequins; what it wore of that kind drops at its feet); armour's mass holds a body against a parry's knock-back and a guard's push; a loose pair goes on in one drag; strap time per kind (helmet 1 s, cuirass 3 s); fixed a server panic when a spiked head met plate | not yet |
 | #27 | Inventory slice 1 (project 6): places on the body: the right hip, the back strap, small things (knives, rounds) in the belt pouches beside the rolls; Q falls back to them; TAB drags; save format 86 | not yet |
+| #29 | Inventory slice 2 (project 6): the quiver as a thing you wear: 20 arrows (10 to start), on your back where the arrows are drawn; on the rack it goes with its bow, and taking the bow puts it on you; take it off, drop it, put a lying one back on from TAB; 20 loose arrows lie at the foot of each rack wall for E; save format 87 | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -344,7 +345,15 @@ that each stand alone:
   slice 1: the spec's `Place::On` rename was not done (a new `Hung` place
   beside `Stowed`); a pouch thing is drawn where a roll hangs, upright; a
   blow does not meet what hangs (only the stowed item is solid); the clone
-  does not use them yet (slice 5). Next: slice 2, the quiver.
+  does not use them yet (slice 5). Slice 2 (the quiver) built (PR #29,
+  format 87): a quiver item (`Place::With` a bow on the rack, `Hung` spot 2
+  when worn) holding 20, 10 to start; taking a bow puts its quiver on when
+  you wear none; a bow thrown or dropped leaves the worn quiver on you; `gear
+  <body> <loose>` puts a lying quiver on; the TAB Quiver row drags it off and
+  a lying one onto the doll; 2 × 20 loose arrows lie at the racks' feet,
+  fetched with E. Left from slice 2: a quiver cut through does not spill its
+  arrows; a quiver held in the hand has no weight row; the browser's quiver
+  model is its own (no weapon file). Next: slice 3, the pack.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).
