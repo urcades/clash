@@ -338,6 +338,68 @@ fn forward_frame(
     });
 }
 
+/// Persistence: the loose bodies after connecting, as changes. A `pieces`
+/// frame's lines keyed by their id (the first word).
+fn piece_lines(frame: &str) -> BTreeMap<String, String> {
+    frame
+        .lines()
+        .skip(1)
+        .filter_map(|l| Some((l.split(' ').next()?.to_string(), l.to_string())))
+        .collect()
+}
+
+/// The `pieces~` frame between two keyed sets of `pieces` lines: each line
+/// new or changed whole, then `-<id>` for each id gone; `None` when nothing
+/// differs. The browser applies it to the whole it holds.
+pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::from("pieces~\n");
+    let mut any = false;
+    for (id, line) in now {
+        if last.get(id) != Some(line) {
+            out.push_str(line);
+            out.push('\n');
+            any = true;
+        }
+    }
+    for id in last.keys() {
+        if !now.contains_key(id) {
+            out.push('-');
+            out.push_str(id);
+            out.push('\n');
+            any = true;
+        }
+    }
+    any.then_some(out)
+}
+
+/// [`forward_frame`] for `pieces`, sending [`pieces_delta`]s.
+fn forward_pieces(sub: impl Wake, db: Arc<Db<Arena>>, out: Outbox, closed: Arc<AtomicBool>, first: String) {
+    std::thread::spawn(move || {
+        let mut last = piece_lines(&first);
+        while !closed.load(Ordering::Relaxed) {
+            match sub.wait() {
+                Ok(true) => match db.read(pieces_frame) {
+                    Ok(frame) => {
+                        let now = piece_lines(&frame);
+                        if let Some(delta) = pieces_delta(&last, &now) {
+                            if !out.text(&delta) {
+                                return;
+                            }
+                            last = now;
+                        }
+                    }
+                    Err(e) => {
+                        error(&out, &format!("could not read pieces: {e}"));
+                        return;
+                    }
+                },
+                Ok(false) => {}
+                Err(()) => break,
+            }
+        }
+    });
+}
+
 /// The arena, slices 4-5: the `blocks` frame, every changed block of the
 /// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
 /// (Hazards, slice 2) the `water` frame now (`water::frame`).
@@ -860,15 +922,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // The pieces, wounds, holds and rack frames are re-read whole when their
     // table commits and sent only if they differ from the last one sent
     // here (`holds` follows `holds` and `items`, `rack` follows `items`).
-    forward_frame(
-        pieces_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        pieces_now,
-        pieces_frame,
-        "pieces",
-    );
+    // (persistence: the pieces as changes only, so a floor kept full of
+    // items and debris costs a commit only its own lines)
+    forward_pieces(pieces_sub, db.clone(), out.clone(), closed.clone(), pieces_now);
     forward_frame(
         holds_sub,
         db.clone(),
@@ -1685,6 +1741,19 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Persistence: only lines new or changed go, then the ids gone.
+    #[test]
+    fn the_pieces_delta_sends_only_changes() {
+        let a = piece_lines("pieces\n1000 1 2 3 - 1 a\n1001 2 1 3 sword 0 b\n");
+        let b = piece_lines("pieces\n1001 2 1 3 sword 1 b\n1002 1 2 4 - 0 c\n");
+        assert_eq!(
+            pieces_delta(&a, &b).unwrap(),
+            "pieces~\n1001 2 1 3 sword 1 b\n1002 1 2 4 - 0 c\n-1000\n"
+        );
+        assert_eq!(pieces_delta(&b, &b), None);
+    }
+
     use super::*;
     use crate::bodies::{self, CLONE, PLAYER};
 

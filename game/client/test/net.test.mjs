@@ -449,3 +449,12 @@ test("(the arena, slices 4-5) the place frame's changes and the blocks frame: bl
   assert.deepEqual(Net.decode("blocks\n5 2 0\n"), { type: "blocks", changes: [[5, 2, 0]] });
   assert.deepEqual(Net.decode("blocks\n"), { type: "blocks", changes: [] });
 });
+
+// (persistence) a `pieces~` frame: changed lines and gone ids
+test("decodes_a_pieces_delta", () => {
+  const m = Net.decode("pieces~\n1002 2 1 5000 sword 1 0 0 0 0 0 0 10000 0 0 0 0 0 0 0\n-1000\n");
+  assert.equal(m.type, "pieces");
+  assert.equal(m.delta, true);
+  assert.deepEqual([...m.pieces.keys()], [1002]);
+  assert.deepEqual(m.gone, [1000]);
+});
