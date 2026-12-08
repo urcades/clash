@@ -29,9 +29,9 @@ inventory slices (see the status just below).
 
 ---
 
-## Status at a glance (checked 2026-12-08, 06:40 UTC)
+## Status at a glance (checked 2026-12-08, 14:45 UTC)
 
-Read this first. Checked against every merged pull request (#1 to #38) and
+Read this first. Checked against every merged pull request (#1 to #46) and
 every thread in the project, finished or not. "Live" means deployed to
 https://clash-49axq.bog.run; nothing below has been played by the owner as a
 whole yet.
@@ -66,12 +66,12 @@ whole yet.
 | #28, #30, #31, #32, #33 | Ideas logged in the side list, not designed or built: weather (#28); firearm quality of life, an automatic reload and gun sounds (#30), with on-body magazines (#32); arena selection, a square chamber, the ruin for weather and a firearms arena (#31), with modern gear for that arena (#33) | n/a |
 | #36 | Idea logged: a practice arena with no enemy, for movement, hazards, the first weather tests and maybe NPCs (under arena selection) | n/a |
 | #40 | The opponent and the loop (project 9) designed: the ring and the ladder (spec only, approved) | n/a |
-| #41 | The ladder, slice 1: the ring (the old square inside a walled ring with two staging halves) is the default place, `DUEL_PLACE=field` for the ruin; every run starts slight | not yet |
-| #42 | The ladder, slice 2: the loop in the ring (portcullis gates, the bell, the reprieve; each rung's opponent by kind, figures, armour and skill; no rack trips) | not yet |
-| #43 | The ladder, slice 3: the terminal (E in your half opens a panel; each win banks 3 points for muscle, endurance or speed; the body re-forms at once) | not yet |
-| #44 | The ladder, slice 4: temperament and openings (the clone presses on your wrapping, reeling or blood-blinded eyes; its boldness in the ring rises with size, reach and armour and falls with hurt and wind) | not yet |
-| #45 | The ladder, slice 5: mercy (a pleading opponent left alone 5 s yields, walks out through its gate and waits in its half; it returns 1 to 3 rungs later, scars and all) | not yet |
-| #46 | The ladder, slice 6: lasting marks and the run report (blood stays on your weapons through a reload; the death screen shows the run; ten best runs under the chooser) | not yet |
+| #41 | The ladder, slice 1: the ring (the old square inside a walled ring with two staging halves) is the default place, `DUEL_PLACE=field` for the ruin; every run starts slight | generation 33 |
+| #42 | The ladder, slice 2: the loop in the ring (portcullis gates, the bell, the reprieve; each rung's opponent by kind, figures, armour and skill; no rack trips) | generation 33 |
+| #43 | The ladder, slice 3: the terminal (E in your half opens a panel; each win banks 3 points for muscle, endurance or speed; the body re-forms at once) | generation 33 |
+| #44 | The ladder, slice 4: temperament and openings (the clone presses on your wrapping, reeling or blood-blinded eyes; its boldness in the ring rises with size, reach and armour and falls with hurt and wind) | generation 33 |
+| #45 | The ladder, slice 5: mercy (a pleading opponent left alone 5 s yields, walks out through its gate and waits in its half; it returns 1 to 3 rungs later, scars and all) | generation 33 |
+| #46 | The ladder, slice 6: lasting marks and the run report (blood stays on your weapons through a reload; the death screen shows the run; ten best runs under the chooser) | generation 33 |
 | #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | generation 32 |
 | #37 | Inventory slice 4 (project 6): what you carry off your hands (stowed, back, hips, pouches, the pack and what is in it) slows your walk at `gear.burden_pm` (250, as armour's), and counts in falls and in the water; looting: a weapon lying at your feet shows in TAB and drags into a hand, or through a free hand onto a place or into the pack | generation 32 |
 | #38 | Inventory slice 5 (project 6): the clone uses the gear: a one-handed weapon it would give up for another goes onto its right hip first, and it draws from the hip or back strap when disarmed or after a throw; sinking, it sheds a pack before its plate; its quiver and the rack's loose arrows already work for it by the same rules | generation 32 |
