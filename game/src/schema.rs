@@ -463,7 +463,7 @@ pub type ItemId = u32;
 /// third row, 48..53 the player's five, 53..58 the clone's. Firearms
 /// (ranged part 3, slice 1): 58 the player's gun, 59 the clone's; slice
 /// 3: 60, 61 the revolvers, 62, 63 the rifles.
-pub const RACK_PLACES: u8 = 68;
+pub const RACK_PLACES: u8 = 80;
 
 /// Where an item is. Every item is in exactly one place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
@@ -1470,7 +1470,7 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// (`heavy-round`, `rifle-round`), four more rack places (60..64).
 /// 82: the weapon lab, slice 5: the twenty melee weapons read from their
 /// weapon files (their parts, zones, grips and lengths, and their models).
-pub const FORMAT_VERSION: u64 = 84;
+pub const FORMAT_VERSION: u64 = 85;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
