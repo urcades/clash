@@ -928,6 +928,13 @@ Add to it as work goes; nothing here is scheduled.
   - A new firearms-only arena: lots of cover, destructible details such as
     thin walls and glass.
   Builds on the arena leftovers' "several or generated arenas" (above).
+  Added the same day, owner: "for the firearm-only level, the player and
+  opponent should be equipped with more modern armor variants, like urban
+  camoflogue fatigues, knee protectors, steel boots, plate carrier, molle
+  netting, modern helmet, etc." In short: in the firearms arena both
+  bodies wear modern gear (urban camo fatigues, knee pads, steel-toe boots,
+  a plate carrier, MOLLE webbing, a modern helmet). The plate carrier ties
+  in with the on-body magazines under firearm quality of life (above).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
