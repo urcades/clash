@@ -248,6 +248,23 @@ Anti-goals
    lab page refuses a version 2 file until slice 5.)
 2. **Swinging and spinning.** Click swings with the lagging head; hold to
    spin, release to throw it; the jab.
+   (As built, 2026-12-08: `game/client/flail.js`, one module for both
+   bodies, its state per fighter in `main.js`'s `flailStates`. A click is
+   the keyed swing as before, the head left to the chain. Held, a slash,
+   sweep, backhand or chop spins: the wrist turns the haft in a small cone
+   (`flail.spin_mm`, drawn on the item's matrix, `flailRoll`), at least as
+   fast as the chain swings of itself, then a lead ahead of the head; the
+   rest of the arm urges the head round with `flail.spin_push` of its
+   force at the hand, less as it nears the fastest the arm can whirl the
+   whole flail (Live.whirl's rule at the head's reach), about 11 m/s
+   after a second for the default body. The hold is still the swing's
+   charge: its stamina cost and its haft blow are unchanged; the ring
+   shows the spin's speed over that most. Let go, the wrist eases out over
+   120 ms and the head goes on along its tangent. The stab and lunge are
+   the haft's jab (the keyed stab, its iron cap blunt), no spin. The
+   chain's pull gives the arm toward the head (`flail.pull`, at most 0.35
+   rad, while carried or spinning). Slice 3 reads `flailStates.get(id)`:
+   `mode` (idle, swing, spin, release, jab) and `head` ({ at, v, speed }).)
 3. **Blows.** The new strike lines, the server's rebuild and check, the
    head's wounds on bodies, armour and matter; striking its own wielder.
 4. **Guards and shields.** The wrap, the shield square-on, no parry, no

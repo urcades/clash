@@ -70,6 +70,13 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.charge_ms", 900000, 1000, 10000000),
     knob("strike.charge_gain", 1500, 0, 10000),
     knob("strike.charge_quicken", 250, 0, 900),
+    // (the flail, slice 2: game/client/flail.js) held, a flail's haft's tip
+    // goes round a circle this big (mm × 1000); the arm urges the head round
+    // with this share of its force at the hand (thousandths); the chain's
+    // pull gives the arm toward the head by this share of it (thousandths)
+    knob("flail.spin_mm", 150000, 0, 400000),
+    knob("flail.spin_push", 250, 0, 5000),
+    knob("flail.pull", 300, 0, 3000),
     // a pointed zone pierces when the weapon travels within this cosine
     // of its own axis (a thrust); a pierced voxel costs this share of a
     // cut's unbound cost
@@ -1077,7 +1084,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 465); // (inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 468); // (the flail, slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1366,7 +1373,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 465);
+        assert_eq!(effective(&db).unwrap().len(), 468);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1385,7 +1392,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 465);
+        assert_eq!(all.len(), 468);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1450,7 +1457,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 465);
+        assert_eq!(all.len(), 468);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

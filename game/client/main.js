@@ -1299,6 +1299,9 @@
   // what holding an attack does (strike.charge_ms, strike.charge_quicken),
   // as Attack.start takes it
   const charging = { chargeMs: 900, quicken: 0.25 };
+  // what a flail does held and swung (the flail, slice 2: flail.spin_mm,
+  // flail.spin_push, flail.pull; Flail.DEFAULTS)
+  const flailKnobs = { ...Flail.DEFAULTS };
   // strike.thrust_cos: a point thrusts (pierces) only when it travels
   // within this cosine of the weapon's axis (Cut.markThrust, as the server)
   let thrustCos = Cut.THRUST_COS;
@@ -2610,16 +2613,18 @@
   function followHeld(id, bones) {
     for (const r of Object.values(lastHeld.get(id))) {
       if (!r || !r.c || !r.c.row) continue;
-      placeHeld(r, liveRoll(id, r.c.row, Attack.itemMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand)));
+      placeHeld(r, liveRoll(id, r.c.row, Attack.itemMatrix(rig, bones, r.c.row, (voxelMm || 25) / 1000, r.bones, r.c.held.hand), r.c.held.hand));
     }
   }
   // The edge leads (the force model, slice 1): item matrix `m` of body
   // `id`'s carried `row` turned about the weapon's own axis by its live
   // weapon's wrist turn (Live.edgeTurn, last frame's), in place; any other
   // as it is.
-  function liveRoll(id, row, m) {
+  // (the flail, slice 2: and a flail in `hand` turned by its wrist's
+  // circle while it spins or eases out of one, flailRoll)
+  function liveRoll(id, row, m, hand) {
     const L = liveStates.get(id);
-    return L && L.row === row && L.s.edge ? Live.rollMatrix(m, L.s.edge, (voxelMm || 25) / 2000) : m;
+    return flailRoll(id, row, L && L.row === row && L.s.edge ? Live.rollMatrix(m, L.s.edge, (voxelMm || 25) / 2000) : m, hand);
   }
   // Where dropped item `piece` (a Pieces record: its weapon `item`) of body
   // `id` starts (Pieces.dropRecord over that body's hands' last records):
@@ -3493,6 +3498,9 @@
         else if (key === "clash.give_mm") giveM = Math.max(0, value / 1000);
         else if (key === "strike.charge_ms") charging.chargeMs = mindKnobs.chargeMs = Math.max(1, value / 1000);
         else if (key === "strike.charge_quicken") charging.quicken = value / 1000;
+        else if (key === "flail.spin_mm") flailKnobs.spinMm = Math.max(0, value / 1000);
+        else if (key === "flail.spin_push") flailKnobs.push = Math.max(0, value / 1000);
+        else if (key === "flail.pull") flailKnobs.pull = Math.max(0, value / 1000);
         else if (key === "strike.thrust_cos") thrustCos = value / 1000;
         else if (key.startsWith("blood.") && key.slice(6) in bloodKnobs) bloodKnobs[key.slice(6)] = value / 1000;
         else if (key === "bleed.woozy_pm") stageKnobs.woozy = value / 1000;
@@ -4900,6 +4908,7 @@
         s = Object.assign(Chain.create(chain, anchor), { weapon, bones: [] });
         chains.set(b.id, s);
       } else Chain.step(s, chain, anchor, dt, ground);
+      flailSense(b.id, s, dt); // (slice 2: the head noted for the body that swings it)
       const ids = CHAIN_ID + 32 * b.id;
       for (let i = 0; i <= chain.links; i++) if (!s.bones[i]) s.bones[i] = new Float32Array(16);
       const head = chainModel(`head:${weapon}`, Chain.headCells(chain));
@@ -4910,6 +4919,55 @@
       }
     }
     for (const id of Array.from(chains.keys())) if (!seen.has(id)) chains.delete(id);
+  }
+
+  // ---- the flail swung (the flail, slice 2; flail.js) ----
+  // Per fighter id: what its held flail is doing (Flail.create's, with
+  // { row, hand, body (the drawn body its chain hangs from: chains' key),
+  // fig (Flail.figures), tau (its arm's push now) }). Slice 3's blows read
+  // the head from here: `flailStates.get(id).head` ({ at, v, speed }) and
+  // `.mode` ("idle" | "swing" | "spin" | "release" | "jab").
+  const flailStates = new Map(), flailClock = { now: 0, dt: 0 };
+  // Item matrix `m` of fighter `id`'s carried `row` in `hand`: a flail's
+  // turned by its wrist's circle (Flail.drive), its state kept up to its
+  // swing (Flail.frame); any other row as it is. Only the main drawn item
+  // (SWORD, CLONE_SWORD: of two, the right's) is driven.
+  function flailRoll(id, row, m, hand) {
+    if (!arms || !hand || !Flail.is(row) || (id !== PLAYER && id !== CLONE)) return m;
+    if (hand === "left" && Weapons.pair(holds, id) && !wears(id)) return m;
+    const f = id === PLAYER ? fp : fc, now = flailClock.now;
+    let fs = flailStates.get(id);
+    // (a new flail: the spin's way mirrored in the left hand)
+    if (!fs || fs.row !== row || fs.hand !== hand) flailStates.set(id, (fs = Object.assign(Flail.create(hand === "left" ? -1 : 1), { row, hand })));
+    fs.seen = now; // (drawn this frame: the HUD's spin is this one's)
+    const swing = f.swing && f.swing.hand === hand ? f.swing : null;
+    Flail.frame(fs, swing, swing ? Attack.phase(swing, now).stage : null, now);
+    fs.body = id === PLAYER ? SWORD : CLONE_SWORD;
+    fs.fig = Flail.figures(row, arms.materials);
+    fs.tau = Live.push(1, windStrength(id, now), muscleOf(id));
+    const chain = Chain.of(row), metres = (voxelMm || 25) / 1000;
+    const gripM = (Number(row.grip_mm) || 0) / 1000 + metres / 2;
+    return Flail.drive(fs, m, { chain, metres, gripM, tau: fs.tau, fig: fs.fig, now, dt: flailClock.dt, k: flailKnobs, c: chains.get(fs.body) });
+  }
+  // After chain state `c` of drawn body `body` is stepped by `dt`: the
+  // head noted on the flail state whose chain it is.
+  function flailSense(body, c, dt) {
+    for (const fs of flailStates.values()) if (fs.body === body) Flail.sense(fs, c, dt, Flail.most(fs.fig, fs.tau));
+  }
+  // The arm's give to fighter `id`'s flail's chain this frame (`row` the
+  // row it carries in `hand`, `bones` its last posed bones, `yaw` its
+  // heading): { hand, yaw, pitch } for Attack.lagArm, eased; toward none
+  // while a swing other than its spin runs (the haft goes where the swing
+  // says); null for any other row.
+  function flailPull(id, row, hand, bones, yaw, dt) {
+    const fs = flailStates.get(id);
+    if (!fs || fs.row !== row || fs.hand !== hand || !bones || !Flail.is(row)) return null;
+    const c = chains.get(fs.body), hb = hand === "left" ? leftHandBone : handBone, sh = shoulderAt(bones, hand);
+    if (!c || hb < 0 || !sh) return null;
+    const pulls = fs.mode === "idle" || fs.mode === "spin";
+    const delta = pulls ? Flail.pull(fs, c.anchor, fs.fig, fs.tau, flailKnobs) : [0, 0, 0];
+    const turn = Flail.armTurn(delta, sh, [bones[16 * hb + 12], bones[16 * hb + 13], bones[16 * hb + 14]], yaw);
+    return { hand, ...Flail.ease(fs, turn, dt) };
   }
 
   // A body's drawn instances, uploaded, with its paint put back on them.
@@ -5626,7 +5684,9 @@
     const report = reportOf(now);
     // (the bow, slice 1b: the draw's share of full, as its string shows it)
     // (throwing, slice 1: and a wind-up's share of full)
-    const charge = fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : throwWinds.has(PLAYER) ? throwShare(PLAYER, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : null;
+    // (the flail, slice 2: a spin's head speed over the most the arm can give it)
+    const spin = flailStates.get(PLAYER), spun = fp.swing && fp.swing.held && spin && spin.mode === "spin" && spin.seen === flailClock.now;
+    const charge = spun ? spin.share : fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : throwWinds.has(PLAYER) ? throwShare(PLAYER, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : null;
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
     let head = null;
@@ -7243,6 +7303,7 @@
     mechFrame(now); // (hazards, slice 4: the mechanisms)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
+    flailClock.now = now; flailClock.dt = Math.min(0.1, frameMs / 1000); // (the flail, slice 2: flailRoll's)
     blowsDue(performance.now()); // (blows heard once what they did has come)
     // the clone stands in the player's way, unless they already overlap
     const other = sets.has(CLONE) && cloneTop !== null ? { pos: cloneState.pos, top: Math.max(BLOCK_MIN_TOP, cloneTop) } : null;
@@ -8004,6 +8065,9 @@
       const playerLiveC = !crumpled() && playerUpright && !playerPair && row && held && !fp.swing && !Attack.stowRunning(playerMove, now) && !(playerGuardW > 0) ? { row, grip: carried.grip, hand: held.hand, weapon: held.weapon } : null;
       const playerLive = liveLag(PLAYER, playerLiveC, playerPose.yaw, Input.over(input) ? 0 : input.pitch, now, dt);
       if (playerLive) Attack.lagArm(rig, angles, liveStates.get(PLAYER).hand, playerLive.yaw, playerLive.pitch);
+      // (the flail, slice 2: the chain's pull gives the arm toward the head, Flail.pull)
+      const playerPull = !crumpled() && row && held ? flailPull(PLAYER, row, fp.swing ? fp.swing.hand : held.hand, playerBones, playerPose.yaw, dt) : null;
+      if (playerPull) Attack.lagArm(rig, angles, playerPull.hand, playerPull.yaw, playerPull.pitch);
       // (a clash's give: the weapon arm pushed along the knock, before the
       // left hand follows it; none, not a bit changed: Attack.give; knocked
       // open, thrown along the blow instead, or parried, thrown wide to its
@@ -8108,7 +8172,7 @@
           rewear();
         }
         if (weapon && showItem(SWORD, mainHeld.id, main.model, modelRows(main), false)) {
-          noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand)));
+          noteHeld(PLAYER, main, liveRoll(PLAYER, weapon, Attack.itemMatrix(rig, bones, weapon, (voxelMm || 25) / 1000, swordBones, mainHeld.hand), mainHeld.hand));
           gunMatrix(PLAYER, mainHeld.id, bones, swordBones); // (firearms: the gun along the look)
           if (!bowShown(PLAYER)) bodies.push({ id: SWORD, bones: swordBones, rest: swordRest, hide: NO_HIDE }); // (a bow in the pose: bowDrawPosed)
         }
@@ -8266,6 +8330,8 @@
           const cloneLiveC = !clonePair && !lies && sc && sc.held && !fc.swing && !(cloneGuardW > 0) && (!clonePose.posture || clonePose.posture.to === Clone.STANDING) ? { row: sc.row, grip: sc.grip, hand: sc.hand, weapon: sc.held.weapon } : null;
           const cloneLive = liveLag(CLONE, cloneLiveC, clonePose.yaw, clonePose.look.pitch, now, dt);
           clonePose.live = cloneLive ? { hand: liveStates.get(CLONE).hand, yaw: cloneLive.yaw, pitch: cloneLive.pitch } : null;
+          // (the flail, slice 2: the chain's pull on its arm, as the player's; Clone.finish turns it)
+          clonePose.spin = !lies && sc && sc.held ? flailPull(CLONE, sc.row, fc.swing ? fc.swing.hand : sc.hand, cloneBones, clonePose.yaw, dt) : null;
           Clone.finish(rig, clonePose, cloneAngles, holds, flinch, now, sc ? sc.row : null, !!sc && !!sc.second, sc ? sc.grip : undefined, fc.swing, CLONE, arms);
           Hands.carryBlend(cloneCarry, lies ? null : clonePair ? pairList(CLONE) : cc ? { item: cc.held.id, hand: cc.hand, grip: cc.grip } : null, !!fc.swing, cloneAngles, now);
           // (the bow, slice 1b: the same pose as the player's, from its own

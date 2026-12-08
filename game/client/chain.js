@@ -178,5 +178,5 @@ const Chain = (() => {
     return frame(x, y, o, out, LINK_THIN, sy);
   }
 
-  return { of, cellAt, apply, anchorOf, create, step, headSpeed, headCells, linkCells, linkLength, headMatrix, linkMatrix, SUBSTEPS };
+  return { of, cellAt, apply, anchorOf, create, step, headSpeed, headCells, linkCells, linkLength, headMatrix, linkMatrix, SUBSTEPS, MOST_DT };
 })();

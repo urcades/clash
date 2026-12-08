@@ -188,6 +188,9 @@ window.Clone = (() => {
     // trails, with no swing running and not crumpled: Attack.lagArm;
     // absent, not a bit changed)
     if (s.live && !swing && to !== CRUMPLED && row) window.Attack.lagArm(rig, angles, s.live.hand, s.live.yaw, s.live.pitch);
+    // (the flail, slice 2: `s.spin` = { hand, yaw, pitch }, the chain's
+    // pull on the arm, main.js's flailPull; absent, not a bit changed)
+    if (s.spin && to !== CRUMPLED && row) window.Attack.lagArm(rig, angles, s.spin.hand, s.spin.yaw, s.spin.pitch);
     // (a clash's give, `s.give` = { dir, amount (Bout.giving's), metres
     // (clash.give_mm) }: the weapon arm pushed along the knock, before a
     // second hand follows it; none, not a bit changed: Attack.give; not
