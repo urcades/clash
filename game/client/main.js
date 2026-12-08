@@ -4830,8 +4830,8 @@
     const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
     // (the first row only: the second row is not the clone's to choose from)
     // (the bow, slice 4: and its own bow, place 37, marked `bow`: Gear.bowScore)
-    const CLONE_BOW = 2 * Rack.ROW + 1;
-    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...(s.place === CLONE_BOW && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
+    const CLONE_BOW = 2 * Rack.ROW + 1; // (ranged part 3, slice 5: and its longbow, Rack.LONG_FIRST + 1)
+    const list = arms ? Rack.shown(rack, holds).filter((s) => s.place < Rack.ROW || s.place === CLONE_BOW || s.place === Rack.LONG_FIRST + 1).map((s) => ({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), ...((s.place === CLONE_BOW || s.place === Rack.LONG_FIRST + 1) && arms.bows && arms.bows[s.weapon] ? { bow: true } : {}) })) : [];
     // (firearms, slice 4: and its own guns, the second of each pair on the rack wall, marked `gun`)
     if (arms && arms.guns) for (const s of Rack.shown(rack, holds)) if (Rack.isGun(s.place) && (s.place - Rack.GUN_FIRST) % 2 === 1 && arms.guns[s.weapon]) list.push({ place: s.place, item: rack.get(s.place).item, weapon: s.weapon, row: arms.weapons[s.weapon] || null, pos: at.get(s.place), gun: true });
     // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)

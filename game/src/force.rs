@@ -627,8 +627,8 @@ mod tests {
         // 1: and the bow's two; hazards, slice 3: the torch's two and the
         // oil pot's two; weapons, batch 2: the épée's, the pickaxe's, the
         // glaive's and the colossal sword's two; firearms, slice 1: the
-        // pistol's two; slice 3: the revolver's and the rifle's two)
-        assert_eq!(seen, 44, "{seen}");
+        // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
+        assert_eq!(seen, 46, "{seen}");
     }
 
     #[test]

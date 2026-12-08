@@ -182,6 +182,17 @@ window.Weapons = (() => {
     draw({ put, span, run, grip, guard, pommel, n, g, v, len, row: (mm) => Math.max(0, Math.min(n - 1, Math.round(mm / v))) });
     return out;
   }
+  // A bow's stave (the bow, the longbow), its lower limb `lowMm` long.
+  function stave(d, lowMm) {
+    const low = -Math.round(lowMm / d.v); // (the lower limb's end row)
+    const bend = (y) => { const t = y >= 0 ? y / (d.n - 1) : (y + d.g) / (low + d.g); return -Math.round(3 * Math.max(0, t) * Math.max(0, t)); };
+    for (let y = low; y <= d.n - 1; y++) {
+      const handle = y < 0 && y >= -d.g;
+      d.put(handle ? 0 : bend(y), y, 0, handle ? LEATHER : WOOD);
+      if (handle) d.put(-1, y, 0, LEATHER);
+    }
+    for (let y = low + 1; y <= d.n - 2; y++) d.put(-4, y, 0, WRAP_PALE);
+  }
   const LOOKS = {
     // a sabre: a deep curve back from the edge, the blade swelling before a clipped point, a short guard, a hooked pommel
     scimitar: (d) => {
@@ -288,16 +299,9 @@ window.Weapons = (() => {
     // leather-bound handle, the two limbs bowed back toward the string a
     // little more toward their tips, the string straight between the tips
     // (drawn only, in the pale wrap's colour)
-    bow: (d) => {
-      const low = -Math.round(810 / d.v); // (the lower limb's end row)
-      const bend = (y) => { const t = y >= 0 ? y / (d.n - 1) : (y + d.g) / (low + d.g); return -Math.round(3 * Math.max(0, t) * Math.max(0, t)); };
-      for (let y = low; y <= d.n - 1; y++) {
-        const handle = y < 0 && y >= -d.g;
-        d.put(handle ? 0 : bend(y), y, 0, handle ? LEATHER : WOOD);
-        if (handle) d.put(-1, y, 0, LEATHER);
-      }
-      for (let y = low + 1; y <= d.n - 2; y++) d.put(-4, y, 0, WRAP_PALE);
-    },
+    bow: (d) => stave(d, 810),
+    // (ranged part 3, slice 5) the longbow: the same, its lower limb 1010 mm
+    longbow: (d) => stave(d, 1010),
     // (firearms, slice 1) the pistol, its barrel along the length (the
     // look, in the gun pose): a steel slide from behind the hand to the
     // muzzle, offset to the edge side of the hand; the dark grip under it
