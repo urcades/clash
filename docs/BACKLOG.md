@@ -468,7 +468,7 @@ it and stay here. Leftovers in the side list.
 ### 9. The opponent and the loop
 
 Designed 2026-12-08 (`specs/2026-12-08-ladder-design.md`, approved by the
-owner's review; where it and the list below differ, the design wins). The
+owner; where it and the list below differ, the design wins). The
 owner's loop: pick man or woman, start slight, fight a matched opponent in
 the plain square, win into a reprieve in your staging half (racks, stands,
 whetstone, anvil, a terminal to spend points awarded each win), ring the
