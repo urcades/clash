@@ -377,3 +377,45 @@ loose arrows all land in the halves by the rules they already had.
 - Left for slice 2, as the design has it: the opponent is still rolled as
   today (not yet slight at rung 1); it still walks out through its gate to
   its rack to regear; bows and guns are still on the racks.
+
+**Slice 2, the ladder (2026-12-08).** `game/src/ladder.rs`, the ring's
+plan's gates and bell, and the page's `ladderStep` in `main.js`.
+
+- **The gates:** an iron portcullis in a timber frame on the square's side
+  of each opening (`gate-s`, `gate-n`, `mech` slides, built raised and
+  down 3 m at the start), driven at 1.5 m/s by `mech::drive`.
+- **Between bouts:** once the opponent has lain dead `spawn.delay_ms`, the
+  page sends `open`: your gate rises and your body re-forms and regrows
+  with its scars at once (`growth::reform`, `blood::stub_heal`). E at the
+  bell (a post inside the square, east of your gate; the plan's
+  `use bell bell gate-s`, `Action::Bell`) lowers your gate, only between
+  bouts and from inside the square. The page waits 3 s, then sends
+  `spawn` at the `opponent-half` anchor (z +16 m); the server refuses a
+  spawn in the ring until your gate has been lowered since the death
+  (`ladder::ready`), makes the rung's opponent, and raises its gate. When
+  the page sees it inside the square it sends `shut` and its gate lowers.
+  `R` puts both gates down again (the mechanisms' rows cleared).
+- **The ramp** (`ladder::opponent`): the rung is the fallen plus one. Its
+  kind from humans only (rungs 1 to 3), orcs from 4, every kind from 6, at
+  the `spawn.<kind>` weights (`spawn.pin` still wins); a woman by
+  `spawn.female_pm`; the slight body plus 3 points a past win, each 4 % of
+  a slight figure on muscle, endurance or speed by its kind's lean (orc and
+  automaton muscle, skeleton and undead speed, humans even), held to what
+  its kind holds; a suit of one more kind of piece a rung from none at rung
+  1 (cloth to 3, mail from 4, light plate from 6, heavy plate from 8, each
+  kind at that or one below). Its loadout is drawn as before (melee and
+  shields; the great weapons its push unlocks).
+- **On the page:** in the ring the opponent's skill is 2 at rung 1 and
+  climbs one a rung to 10 (`clone.skill` is used off the ring); it makes no
+  rack or stand trips (its gear sees only what lies on the floor); the
+  rung shows top left ("rung 2"; between bouts "rung 1 won: rest, then
+  ring the bell by your gate"). The ` panel's blood aid gains "opponent
+  bleeds out (ends the bout)" (`bleed-to 0 2`), to test the loop.
+- Checked in a headless browser on the ring: the bout ended by the aid,
+  your gate rose, the bell lowered it, the rung 2 opponent stood in its
+  half, its gate rose, it walked in, its gate shut behind it, rung 2 and
+  skill 3 shown.
+- Left: bows and guns are still on the racks (the player may take them;
+  the opponent no longer goes for them); the rung counts corpses, so a
+  spared opponent (slice 5) will need its own count; the opponent's
+  points are spent but the player's terminal is slice 3.

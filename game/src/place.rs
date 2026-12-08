@@ -268,6 +268,8 @@ pub enum Action {
     Wind,
     Door,
     Push,
+    /// (The ladder, slice 2) the bell by your gate: the next bout.
+    Bell,
 }
 
 /// (Hazards, slice 4) A `use` line: the thing (a mechanism's name, or a
@@ -634,6 +636,7 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     "wind" => Action::Wind,
                     "door" => Action::Door,
                     "push" => Action::Push,
+                    "bell" => Action::Bell,
                     a => return Err(bad(&format!("action {a}"))),
                 };
                 use_targets.push(w[3].to_string());
