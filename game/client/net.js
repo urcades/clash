@@ -106,6 +106,15 @@ window.Net = (() => {
       // when the server sends them)
       return { type: "arms", weapons: arms.weapons, attacks: arms.attacks, materials: isObj(arms.materials) ? arms.materials : {}, ...(isObj(arms.bows) ? { bows: arms.bows } : {}), ...(isObj(arms.throws) ? { throws: arms.throws } : {}), ...(isObj(arms.guns) ? { guns: arms.guns } : {}) }; // (firearms, slice 1: the guns' rows)
     }
+    // (weapon damage, slice 2: what is left of an item, or "-": whole)
+    if (kind === "worn") {
+      const sp = rest.indexOf(" "), item = Number(rest.slice(0, sp)), body = rest.slice(sp + 1).trim();
+      if (sp < 0 || !Number.isSafeInteger(item)) return null;
+      if (body === "-") return { type: "worn", item, worn: null };
+      let worn;
+      try { worn = JSON.parse(body); } catch { return null; }
+      return { type: "worn", item, worn: worn && typeof worn === "object" ? worn : null };
+    }
     if (kind === "error") return { type: "error", message: rest };
     if (kind === "struck" || kind === "lived") {
       // (`lived`, the force model's slice 1: a live contact's reply, the
