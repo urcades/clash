@@ -295,7 +295,7 @@ window.Archer = (() => {
       const face = yawTo(M, P);
       // the draw: once nocked, standing, seeing or remembering you
       const muscle = num(ctx.muscle, 1000), drawPm = num(ctx.bow.row.draw_pm, 1000);
-      if (a.draw && (ctx.hindered || ctx.wind <= 0 || backing || ctx.swinging)) letDown();
+      if (a.draw && (ctx.hindered || (ctx.wind <= 0 && !(window.Bow.spans && window.Bow.spans(ctx.bow.row))) || backing || ctx.swinging)) letDown();
       if (!a.draw && !backing && quiver.length && !ctx.hindered && now >= a.readyAt && ctx.wind > 0 && ctx.sees !== false && you.alive !== false && dist <= knobs.farM + 1 && !ctx.swinging) { // (not at the dead)
         a.draw = { since: now, arrow: quiver[0] };
         lines.push("nock 2");
@@ -303,7 +303,9 @@ window.Archer = (() => {
       let loose = null, say = backing ? "too near: backing off" : dist > knobs.farM ? "in to its range" : "keeping its range";
       if (a.draw) {
         goal = M.slice();
-        const share = window.Bow.sharePm(k, drawPm, muscle, now - a.draw.since), cap = window.Bow.capPm(k, drawPm, muscle);
+        // (ranged part 3, slice 5b: a crossbow is spanned, all or nothing, at its full speed)
+        const span = window.Bow.spans && window.Bow.spans(ctx.bow.row);
+        const share = span ? window.Bow.spanSharePm(ctx.bow.row, muscle, now - a.draw.since) : window.Bow.sharePm(k, drawPm, muscle, now - a.draw.since), cap = span ? 1000 : window.Bow.capPm(k, drawPm, muscle);
         say = `drawing (${Math.round(share)} of ${Math.round(cap)})`;
         if (share >= cap) {
           const t = target(you), speed = (num(ctx.bow.row.speed_mm_s, 50000) / 1000) * (share / 1000);

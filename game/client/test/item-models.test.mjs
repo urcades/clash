@@ -75,6 +75,7 @@ const SECOND = {
   rifle: row(200, 600, 2, 300, [zone(0, 600, "blunt", 12, 900)]),
   // (ranged part 3, slice 5: the longbow)
   longbow: row(60, 950, 2, 230, [zone(0, 950, "blunt", 14, 2400)]),
+  crossbow: row(260, 540, 2, 400, [zone(0, 540, "blunt", 16, 3500)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 
