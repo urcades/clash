@@ -53,6 +53,7 @@ whole yet.
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
 | #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
 | #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
+| #23 | Weapon damage slices 1 to 3: lighter when broken, the browser's reach and weight follow the worn weapon, debris falls where it broke | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -65,6 +66,13 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
+- Finishing weapon damage (items as matter's leftovers): slices 1 to 3
+  merged (lighter when broken, the browser's worn reach and weight, debris
+  where it broke); next, a blunt blow snapping a thin blade, bone against
+  blades, stone scuffs, fighting with a broken-off end, then the whetstone
+  and the anvil (owner, 2026-12-08: a belt whetstone hones the held edge in
+  about 3 s anywhere, past forged keenness; an anvil by the rack beats out
+  dents; lost voxels stay lost).
 - Project 6 close-out: the true inventory (places on the body plus a worn
   pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
   off and pick up; loose arrows); armour, weapon damage and clone threads
@@ -602,14 +610,23 @@ Add to it as work goes; nothing here is scheduled.
   - The clone's rolled suit (now only at `clone.stand` 0).
   - The chooser shows the suits as a row of names.
   - Stone scuffs are not built; obsidian has no swing rows of its own.
-  - Lost voxels do not yet subtract a weapon's weight.
+  - ~~Lost voxels do not yet subtract a weapon's weight.~~ Done
+    2026-12-08 (weapon damage slice 1): a part that lost voxels is weighed
+    again from those it keeps (`items::worn_parts`), so a broken weapon
+    swings, balances and turns lighter, and a thrown one hits lighter.
   - Recorded in the items-as-matter spec (sections 14 and 15) and missing
-    here until 2026-12-08: the browser's reach and contact still follow the
-    weapon's row, not the worn item, so a shortened blade is cut short only
-    by the server; debris starts from the browser's default drop place, not
-    where the item broke; a thin steel blade cannot be snapped by one blunt
+    here until 2026-12-08: ~~the browser's reach and contact still follow
+    the weapon's row, not the worn item~~ (done 2026-12-08, slice 2: the
+    server sends a `worn` frame per item, and the browser cuts its zones,
+    parts and carried weight to it, `Weapons.wornRow`); ~~debris starts from
+    the browser's default drop place, not where the item broke~~ (done
+    2026-12-08, slice 3: from the hand that held the item it broke off); a thin steel blade cannot be snapped by one blunt
     blow (one edge voxel meets a blow); bone does not damage a blade
     (a non-goal of 6a-6c).
+  - Found 2026-12-08, failing on main since the lab port (PR 2): the
+    server test `the_arms_frame_names_each_weapons_weight` and 7 client
+    tests in figures, gloves, throw and weapons `.test.mjs` still expect
+    the old parts lists (the dagger's `pommel` part, old grams).
   - The clone picks the morning star over the mace beside a shield (reach).
   - Taking a one-handed weapon while a two-handed one is held leaves the
     two-handed one in the other hand (before 6c too).

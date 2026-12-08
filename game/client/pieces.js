@@ -633,7 +633,14 @@ window.Pieces = (() => {
       const own = mine ? handAt : swordAt;
       const follow = mine && !held && !piece.placed ? swordAt : mine && piece.go ? null : own;
       const fall = mine && held ? feetAt : dropAt;
-      if (mine && !held && !piece.placed && piece.fromHand && handAt) {
+      // (weapon damage, slice 3: what broke off a weapon starts where it
+      // broke, its body's hand, and falls at once)
+      const broke = piece.item === "debris" && !piece.placed && !piece.loaded ? (mine ? handAt : swordAt) : null;
+      if (broke) {
+        setAt(piece, broke);
+        piece.placed = piece.placedHere = true;
+        piece.go = true;
+      } else if (mine && !held && !piece.placed && piece.fromHand && handAt) {
         setAt(piece, handAt);
         piece.placed = piece.placedHere = true;
         piece.go = true; // (nothing to wait for: the player's own changes are shown at once)

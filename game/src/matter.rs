@@ -527,6 +527,8 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
         let Some(w) = r.weapons.get(&row.weapon)? else {
             return refuse(format!("item {item} has no weapon row"));
         };
+        // (weapon damage, slice 1: as heavy as what is left of it)
+        let w = crate::items::worn_row(&r, item, &row.weapon, w)?;
         let grams = crate::arms::weight_in(&r, &w)?;
         // (firearms, slice 2) a round brings its energy, at the speed it left at
         if crate::gun::is_round(&row.weapon) {
