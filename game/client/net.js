@@ -425,6 +425,14 @@ window.Net = (() => {
       const n = Number(rest.trim());
       return Number.isFinite(n) ? { type: "points", bank: n } : null;
     }
+    // (the ladder, slice 5) `ladder\n<bank> <state> <rung> <note>`: state 0
+    // a bout on, 1 the opponent yielding, 2 spared; note "spawned",
+    // "returns" (a spared one back) or "-"
+    if (kind === "ladder") {
+      const [b, st, r, note] = rest.trim().split(/\s+/);
+      const bank = Number(b), state = Number(st), rung = Number(r);
+      return [bank, state, rung].every(Number.isFinite) ? { type: "ladder", bank, state, rung, note: note && note !== "-" ? note : null } : null;
+    }
     if (kind === "report") {
       // (bodies, slice 4) the after-fight report: per fighter its death,
       // `d <body> <cause> <how> <attacker> <weapon> <contact> <eye> <part>

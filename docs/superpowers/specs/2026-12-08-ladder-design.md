@@ -461,3 +461,44 @@ plan's gates and bell, and the page's `ladderStep` in `main.js`.
 - Left: the clone's own temperament does not differ between opponents
   (every one starts from the same `clone.bold_pm`); grit does not offset
   pain yet beyond what `Feet.hurt` reads.
+
+**Slice 5, mercy (2026-12-08).**
+
+- **The yield:** the page watches a standing opponent: in plead mode with
+  no new wound on it for 5 s (`SPARE_MS`), it sends `yield`. The server
+  (`ladder::yield_now`) writes `ladder.yield` and raises the opponent's
+  gate. The opponent puts down what it holds and walks out (to the middle
+  of the gate's line, then to its half), striking at nothing. `shut` is
+  refused while it yields. Hitting it resets nothing on the server: a kill
+  before it is through is a kill.
+- **Spared:** once it is 1.5 m past the square's north face the page sends
+  a stance line and `spared` (`ladder::spared`): `ladder.spared` is
+  written, its gate lowers, and the bout is over. `ladder::ended_at`
+  (death or spare) now drives `open`, the bell and the spawn, so the
+  reprieve, the points and the bell run as after a kill. The readout says
+  "rung N won (spared)".
+- **Waiting:** at the next spawn the spared body is laid as a body piece
+  where it stands (as a corpse is, in its last pose), and
+  `ladder.wait.<piece>` holds the rung it comes back on: 1 to 3 rungs on.
+  With more than 3 waiting, the longest waiting comes back next.
+- **The return:** `ladder::returner` picks the longest-waiting one that is
+  due. The spawn makes that rung's opponent of its kind and form
+  (`opponent_as`), then `ladder::bring_back` / `respawn::take_body` puts
+  the piece's cells, paint and wounds on the new body, sets its formed
+  shape to the piece's figures and re-forms it to the rung's figures
+  (`growth::reform`: what can grow back grows, as scar), and removes the
+  piece. The page shows "the opponent you spared returns".
+- **The rung** is now the pieces plus `ladder.returned` plus one, and the
+  server tells the page (`ladder\n<bank> <state> <rung> <note>`, sent for
+  `points`, `yield`, `spared` and each ring spawn). A spawn after a spare
+  has no death row to clear, so the page makes the new clone when that
+  reply comes back.
+- Test aid: the ` panel's "opponent yields (spare it)" sends `yield`.
+- Checked in a headless browser: spared at rung 1 (it walked out, its gate
+  shut, 3 points banked), the bell, rung 2 killed, and at rung 3 the
+  spared one came back ("returns").
+- Left: a waiting body stands frozen in the pose it had (it does not sit
+  or wrap its wounds where you can see it); while it walks out it may
+  stop to pick a weapon back up; the yield needs the plead mode, which
+  needs it badly hurt and you standing over it calmly; `R` clears the
+  waiting rows, and its pieces go with every other piece.

@@ -46,9 +46,174 @@ pub fn rung_for(row: &MechRow, died_ms: u64) -> bool {
     row.rate < 0 && row.since_ms >= died_ms
 }
 
-/// The rung the next (or the standing) opponent is on: the fallen, plus one.
+/// The rung the next (or the standing) opponent is on: the bouts behind
+/// you, plus one. Each bout leaves a body piece (a corpse, or a spared
+/// opponent waiting in its half: slice 5); one that came back took its
+/// piece away, so the returns are counted with them.
 pub fn rung(r: &ArenaRead<'_>) -> fold3::Result<u32> {
-    Ok(crate::respawn::enemy_count(r)? + 1)
+    let back = u32::try_from(r.tuning.get(&RETURNED.to_string())?.unwrap_or(0)).unwrap_or(0);
+    Ok(crate::respawn::enemy_count(r)? + back + 1)
+}
+
+// The ladder, slice 5: mercy. A pleading opponent you leave alone for
+// `SPARE_MS` (the page's watch) yields (`yield`): its gate rises and it
+// walks out; once it is through (`spared`, from where it was last held)
+// its gate lowers and the bout is over, a win as a kill is. At the next
+// spawn it stays in its half, still (a body piece, as a corpse is), and
+// waits; after 1 to 3 more rungs it comes back as that rung's opponent,
+// the same body with its scars and lost parts, raised to the rung's
+// figures and kit ([`returner`], [`bring_back`]).
+
+/// ms the opponent yielded (its gate up for it), absent while it fights.
+pub const YIELD: &str = "ladder.yield";
+/// ms it went through its gate, spared; absent otherwise.
+pub const SPARED: &str = "ladder.spared";
+/// How many spared opponents have come back (their pieces gone).
+pub const RETURNED: &str = "ladder.returned";
+/// `ladder.wait.<piece>`: the rung a waiting spared body comes back on.
+pub const WAIT: &str = "ladder.wait.";
+/// At most this many wait; one more and the longest waiting comes back next.
+pub const WAITING_MAX: usize = 3;
+/// mm past the square's face (north) a spared opponent is through its gate.
+const THROUGH_MM: i32 = 1_500;
+
+fn row(r: &ArenaRead<'_>, k: &str) -> fold3::Result<Option<i64>> {
+    r.tuning.get(&k.to_string())
+}
+
+fn unset(tx: &mut crate::schema::ArenaWrite<'_>, k: &str) -> fold3::Result<()> {
+    if tx.read().tuning.get(&k.to_string())?.is_some() {
+        tx.tuning.remove(&k.to_string())?;
+    }
+    Ok(())
+}
+
+/// When the bout ended: the opponent's death, else when it was spared.
+pub fn ended_at(r: &ArenaRead<'_>) -> fold3::Result<Option<u64>> {
+    if let Some(d) = r.deaths.get(&crate::bodies::CLONE)? {
+        return Ok(Some(d.at_ms));
+    }
+    Ok(row(r, SPARED)?.and_then(|ms| u64::try_from(ms).ok()))
+}
+
+/// The ladder's state for the page: 0 a bout on (or over by a death), 1
+/// the opponent yielding, 2 spared.
+pub fn state(r: &ArenaRead<'_>) -> fold3::Result<u8> {
+    if r.deaths.get(&crate::bodies::CLONE)?.is_some() {
+        return Ok(0);
+    }
+    Ok(if row(r, SPARED)?.is_some() { 2 } else if row(r, YIELD)?.is_some() { 1 } else { 0 })
+}
+
+/// `yield`: the opponent pleads and you have left it alone (the page
+/// watched), so its gate rises for it.
+pub fn yield_now(db: &Db<Arena>, now: u64) -> Result<(), String> {
+    if !crate::place::is_ring() {
+        return Err("there are no gates here".into());
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        if r.deaths.get(&crate::bodies::CLONE)?.is_some() || r.deaths.get(&crate::bodies::PLAYER)?.is_some() {
+            return refuse("the bout is over".into());
+        }
+        if row(&r, YIELD)?.is_some() || row(&r, SPARED)?.is_some() {
+            return refuse("it has yielded".into());
+        }
+        drop(r);
+        tx.tuning.upsert(YIELD.to_string(), now as i64)?;
+        crate::mech::drive(tx, GATE_N, true, GATE_MM_S, now)
+    })
+    .map_err(crate::matter::refusal)
+}
+
+/// `spared`: the yielded opponent, held last at `at`, is through its
+/// gate, which lowers behind it: the bout is won.
+pub fn spared(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String> {
+    if !crate::place::is_ring() {
+        return Err("there are no gates here".into());
+    }
+    let Some(p) = at else { return Err("the opponent has not been seen".into()) };
+    if p[2] < SQUARE_MM + THROUGH_MM {
+        return Err("the opponent is not through its gate yet".into());
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        if r.deaths.get(&crate::bodies::CLONE)?.is_some() {
+            return refuse("the opponent is dead".into());
+        }
+        if row(&r, YIELD)?.is_none() {
+            return refuse("it has not yielded".into());
+        }
+        drop(r);
+        unset(tx, YIELD)?;
+        tx.tuning.upsert(SPARED.to_string(), now as i64)?;
+        crate::mech::drive(tx, GATE_N, false, GATE_MM_S, now)
+    })
+    .map_err(crate::matter::refusal)
+}
+
+/// The waiting spared bodies: (piece, the rung each comes back on), the
+/// longest waiting (lowest id) first.
+pub fn waiting(r: &ArenaRead<'_>) -> fold3::Result<Vec<(crate::schema::BodyId, u32)>> {
+    let mut out = Vec::new();
+    for row in r.tuning.iter() {
+        let (k, v) = row?;
+        if let Some(id) = k.strip_prefix(WAIT).and_then(|s| s.parse().ok()) {
+            if r.pieces.get(&id)?.is_some() {
+                out.push((id, u32::try_from(v).unwrap_or(0)));
+            }
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// Called by the spawn that leaves a spared opponent behind as piece
+/// `id` on `rung`'s close: it waits, to come back 1 to 3 rungs on (from
+/// `seed`); with more than [`WAITING_MAX`] waiting, the longest waiting
+/// comes back on the very next rung.
+pub fn wait(tx: &mut crate::schema::ArenaWrite<'_>, id: crate::schema::BodyId, rung: u32, seed: u64) -> fold3::Result<()> {
+    let back = rung + 1 + (seed % 3) as u32;
+    tx.tuning.upsert(format!("{WAIT}{id}"), i64::from(back))?;
+    let all = waiting(&tx.read())?;
+    if all.len() > WAITING_MAX
+        && let Some(&(old, _)) = all.first()
+    {
+        tx.tuning.upsert(format!("{WAIT}{old}"), i64::from(rung + 1))?;
+    }
+    unset(tx, SPARED)?;
+    unset(tx, YIELD)
+}
+
+/// A spawn after a kill: any yield or spare left over is done with.
+pub fn settle(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
+    unset(tx, SPARED)?;
+    unset(tx, YIELD)
+}
+
+/// The spared body that comes back on `rung`, if one is due: the longest
+/// waiting of those due; its kind and form.
+pub fn returner(r: &ArenaRead<'_>, rung: u32) -> fold3::Result<Option<(crate::schema::BodyId, u8, u8)>> {
+    for (id, back) in waiting(r)? {
+        if back <= rung {
+            let b = crate::build::of(r, id)?;
+            return Ok(Some((id, b.kind, b.form)));
+        }
+    }
+    Ok(None)
+}
+
+/// After the spawn of a returner: the new opponent takes on waiting piece
+/// `id`'s body (its cells, paint, wounds: scars and lost parts), regrown
+/// to its new figures; the piece goes.
+pub fn bring_back(db: &Db<Arena>, id: crate::schema::BodyId) -> Result<(), String> {
+    db.write(|tx| {
+        crate::respawn::take_body(tx, id)?;
+        unset(tx, &format!("{WAIT}{id}"))?;
+        let n = tx.read().tuning.get(&RETURNED.to_string())?.unwrap_or(0);
+        tx.tuning.upsert(RETURNED.to_string(), n + 1)
+    })
+    .map_err(crate::matter::refusal)
 }
 
 /// Whether the bell has rung for the dead opponent (the ring's spawn waits
@@ -57,8 +222,8 @@ pub fn ready(r: &ArenaRead<'_>) -> fold3::Result<bool> {
     if !crate::place::is_ring() {
         return Ok(true);
     }
-    let Some(death) = r.deaths.get(&crate::bodies::CLONE)? else { return Ok(false) };
-    Ok(crate::mech::row_named(r, GATE_S)?.is_some_and(|row| rung_for(&row, death.at_ms)))
+    let Some(ended) = ended_at(r)? else { return Ok(false) };
+    Ok(crate::mech::row_named(r, GATE_S)?.is_some_and(|row| rung_for(&row, ended)))
 }
 
 fn refuse<T>(why: String) -> fold3::Result<T> {
@@ -73,7 +238,7 @@ pub fn open(db: &Db<Arena>, now: u64) -> Result<(), String> {
         return Err("there are no gates here".into());
     }
     db.write(|tx| {
-        if tx.read().deaths.get(&crate::bodies::CLONE)?.is_none() {
+        if ended_at(&tx.read())?.is_none() {
             return refuse("the opponent still stands".into());
         }
         if tx.read().deaths.get(&crate::bodies::PLAYER)?.is_some() {
@@ -102,6 +267,10 @@ pub fn shut(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String
     db.write(|tx| {
         if tx.read().deaths.get(&crate::bodies::CLONE)?.is_some() {
             return refuse("the opponent is dead".into());
+        }
+        // (slice 5: its gate stays up for it while it walks out)
+        if row(&tx.read(), YIELD)?.is_some() {
+            return refuse("it has yielded".into());
         }
         crate::mech::drive(tx, GATE_N, false, GATE_MM_S, now)
     })
@@ -135,10 +304,21 @@ fn award(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
 
 /// `R`: the bank emptied (a new run).
 pub fn clear(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
-    for k in [BANK, PAID] {
-        if tx.read().tuning.get(&k.to_string())?.is_some() {
-            tx.tuning.remove(&k.to_string())?;
-        }
+    for k in [BANK, PAID, YIELD, SPARED, RETURNED] {
+        unset(tx, k)?;
+    }
+    let waits: Vec<String> = tx
+        .read()
+        .tuning
+        .iter()
+        .filter_map(|row| match row {
+            Ok((k, _)) if k.starts_with(WAIT) => Some(Ok(k)),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<fold3::Result<_>>()?;
+    for k in waits {
+        tx.tuning.remove(&k)?;
     }
     Ok(())
 }
@@ -284,6 +464,11 @@ pub fn suit_at(rung: u32, seed: u64) -> [u8; crate::armour::PIECES] {
 /// `rung − 1` wins spent by its kind's lean ([`spent`]), held to what its
 /// kind holds; and its suit ([`suit_at`]).
 pub fn opponent(r: &ArenaRead<'_>, seed: u64, rung: u32) -> fold3::Result<(Build, [u8; crate::armour::PIECES])> {
+    opponent_as(r, seed, rung, None)
+}
+
+/// [`opponent`], of the kind and form `make` when given (a returner's).
+pub fn opponent_as(r: &ArenaRead<'_>, seed: u64, rung: u32, make: Option<(u8, u8)>) -> fold3::Result<(Build, [u8; crate::armour::PIECES])> {
     let pin = crate::tuning::value_in(r, "spawn.pin")? / 1000;
     let female_pm = crate::tuning::value_in(r, "spawn.female_pm")? / 1000;
     let allowed = kinds_at(rung);
@@ -292,8 +477,13 @@ pub fn opponent(r: &ArenaRead<'_>, seed: u64, rung: u32) -> fold3::Result<(Build
         let w = if allowed.contains(&kind) { crate::tuning::value_in(r, key)? / 1000 } else { 0 };
         weights.push((kind, w));
     }
-    let kind = crate::creature::kind_of(seed, pin, &weights);
-    let form = if crate::creature::row(kind).forms { crate::creature::form_of(seed, pin, female_pm) } else { crate::sculpt::MALE };
+    let (kind, form) = match make {
+        Some(m) => m,
+        None => {
+            let kind = crate::creature::kind_of(seed, pin, &weights);
+            (kind, if crate::creature::row(kind).forms { crate::creature::form_of(seed, pin, female_pm) } else { crate::sculpt::MALE })
+        }
+    };
     let base = Build { kind, form, ..slight() };
     let build = crate::creature::held(spent(base, kind, POINTS_PER_WIN * rung.saturating_sub(1) as i32, seed));
     Ok((build, suit_at(rung, seed)))
