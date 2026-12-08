@@ -22,7 +22,8 @@ matter and the armour stand, the bow and throwing (projects 1 to 7), the arena
 and its hazards and living place (project 10, both parts), readout and bodies
 on the ground (project 11), creatures (project 8), fix-ups (project 12), the
 weapon lab (project 13), firearms, the longbow and the crossbow (project 7, part 3), the
-flail's first slice and a clearer first-person view; persistence, ranged
+flail (slice 1 on main, slices 2 to 5 on `claude/flail`) and a clearer
+first-person view; persistence, ranged
 grips and aiming, the clone's armour tactics, throwing knives and javelins
 (ranged complete), weapon damage and armour finished, the true inventory (all five slices),
 and the opponent and the loop: the ring and the arena ladder (project 9;
@@ -101,18 +102,22 @@ designed (#40) and all six slices built and live in generation 33 (#41 to
 temperament and openings, mercy, lasting marks and the run report).
 Leftovers are under project 9 below; none is being worked on.
 
-**Project 2, weapon variety, is done apart from the flail** (batch 1,
-batch 2 in #3, all ported into the weapon lab in #2). The flail is the one
-open piece.
+**Project 2, weapon variety, is built** (batch 1, batch 2 in #3, all
+ported into the weapon lab in #2, and the flail, slices 1 to 5). Flail
+slices 2 to 5 are built on the branch `claude/flail`, not yet merged or
+deployed (2026-12-08).
 
 **Not finished:**
 
-- The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
-  Planned in the approved design (#8), not started; no thread is working
-  on it. Slice 1 (#15) is the last flail work on main.
+- The flail: slices 2 to 5 built 2026-12-08 on `claude/flail`
+  (swinging and spinning; the head's blows; the chain wrapping guards and
+  shields; the flail in the lab), merged with main and tested; waiting to
+  be merged and deployed. Open call before that: a full spin into a bare
+  chest does little on the bench (force 586, no flesh reached; a heavy
+  two-handed mace swing is about 1047), so the spun blow may need to hit
+  harder (owner to decide: tune now or judge in play).
 
-Nothing else is in progress: no pull request is open and no thread is
-working on code.
+Nothing else is in progress.
 
 Finished threads with nothing left open: the arena ladder (design #40,
 slices #41 to #46, deployed as generation 33), persistence, inventory and gear
@@ -149,7 +154,7 @@ leftovers are in the side list.
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); a sound pass over everything built since is wanted (owner, 2026-12-07; its section) |
-| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; **done apart from the flail**: flail slices 2 to 5 planned, not started |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; flail slices 2 to 5 (swinging and spinning; the head's blows; the wrap; the lab) built 2026-12-08 on `claude/flail`, not yet merged, deployed or played |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
@@ -234,10 +239,26 @@ Left for later, by the owner's agreement:
   Expected to be data (a light weapon already loses clashes; a sharper edge
   value), not new physics. Not yet checked against the code.
 - The flail is the one entry that is not cheap.
-- Left after flail slice 1 (2026-12-08): the head does not strike (the haft
-  swings as a light mace); no spin-up; the chain passes through bodies and
-  held weapons (it meets only the floor); the lab page refuses a version 2
-  file; the flails are not on the racks; not yet played by the owner.
+- The flail, slices 2 to 5 (2026-12-08, `claude/flail`; the design's
+  section 10 has what was built): hold to spin the head up, release to
+  throw it, the thrust jabs the haft; the head strikes by its own mass and
+  speed, the server holding it to the fastest the arm can whirl the whole
+  flail (about 17 m/s for the default body) and refusing a stretched or
+  loose chain; it can strike its own wielder; the chain wraps a blade or a
+  shield's rim and the head lands behind, a blade cannot parry the head, a
+  shield can; the head meets the place's matter as itself; the `flail`
+  template, the chain drawn and read out, and `test ... spun` in the lab.
+  Knobs `flail.spin_mm`, `spin_push`, `pull`, `slack_mm`, `link_mm`,
+  `wrap_cost_pm`, `wrap_load_pm`.
+- Left after the flail: a full spin may hit too softly (above); the spin
+  is helped by a push standing in for the whole arm, to judge by eye; at
+  close range the keyed swing's haft blow can land beside the head's; the
+  head's ball is not kept out of weapons and shields in the browser; a
+  full wrap round a thin post stays wound until the chain goes slack; the
+  lab page cannot edit the head's voxels; none of it seen in real play
+  (the builders' browser ran at about one frame a second). Later, by the
+  design: the war flail, tangling and yanking a weapon away, the clone
+  using a flail, the three-chain flail, flails on the racks.
 
 Absorbs: the axe (3D design), the colossal weapon, rapiers and glaives (armour
 design conversation).
@@ -628,8 +649,9 @@ about gameplay, which is what I'm focused on honing at the moment."
   calibration is now 37.922 units per kN·s, a thrust share of 146 g).
 - Left, outside this project: bow, arrows, guns, shields, gloves, fist and
   torch keep their old rows (not melee); a design saved in the lab is not
-  put on a rack by itself (adding one is a small code change); the flail
-  (its own project) builds on the lab.
+  put on a rack by itself (adding one is a small code change). The flail
+  is a lab file on the `flail` template (version 2: a haft, a chain and a
+  head; built 2026-12-08, project 2).
 
 ---
 
