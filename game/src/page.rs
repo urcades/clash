@@ -78,6 +78,7 @@ const FILES: [&str; 76] = [
     include_str!("../client/sound-events.js"),
     include_str!("../client/sound.js"),
     include_str!("../client/chooser.js"),
+    include_str!("../client/terminal.js"),
     include_str!("../client/growth.js"),
     include_str!("../client/main.js"),
 ];

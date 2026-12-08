@@ -319,6 +319,16 @@ window.Panel = (() => {
       b.addEventListener("click", () => panel.send(`bleed-to ${pm}`));
       buttons.appendChild(b);
     }
+    // (the ladder, slice 2) ending a bout without a fight
+    const end = make("button", "padding:2px 6px;background:#3a2226;color:#e8eaed;border:1px solid #6a4a50;border-radius:3px;font:inherit;cursor:pointer;", "opponent bleeds out (ends the bout)");
+    end.type = "button";
+    end.addEventListener("click", () => panel.send("bleed-to 0 2"));
+    buttons.appendChild(end);
+    // (slice 5) and a spare without the pleading (it yields at once)
+    const spare = make("button", "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", "opponent yields (spare it)");
+    spare.type = "button";
+    spare.addEventListener("click", () => panel.send("yield"));
+    buttons.appendChild(spare);
     panel.bodies.appendChild(buttons);
   }
 

@@ -824,6 +824,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         };
         let (dp, dc) = (made(PLAYER)?, made(CLONE)?);
         crate::build::clear_all(tx)?;
+        // (the ladder, slice 3: a new run's bank)
+        crate::ladder::clear(tx)?;
         clear_body(tx, PLAYER, &dp)?;
         clear_body(tx, CLONE, &dc)?;
         fill_body(tx, PLAYER, "player", &dp)?;

@@ -106,6 +106,15 @@ pub fn formed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
     Ok(crate::creature::held(b))
 }
 
+/// (The ladder, slice 5) `body`'s voxels were made in `shape`'s frame,
+/// muscle and fat (a returner's, taken from its waiting piece).
+pub fn set_formed(tx: &mut ArenaWrite<'_>, body: BodyId, shape: &Build) -> fold3::Result<()> {
+    for (name, x) in [("frame", shape.frame), ("muscle", shape.muscle), ("fat", shape.fat)] {
+        tx.tuning.upsert(key(body, "formed", name), i64::from(x))?;
+    }
+    Ok(())
+}
+
 /// The rows of `body`'s life: its base, tallies and formed shape.
 fn life_keys(body: BodyId) -> Vec<String> {
     let mut out = Vec::new();
@@ -171,6 +180,36 @@ pub fn grow(tx: &mut ArenaWrite<'_>, body: BodyId, add: [i64; 5]) -> fold3::Resu
     for (name, v) in NAMES.iter().zip(grown.values()) {
         tx.tuning.upsert(format!("body.{body}.{name}"), i64::from(v))?;
     }
+    Ok(())
+}
+
+/// (The ladder, slice 3) `add` (thousandths, [`NAMES`] order) added to
+/// `body`'s base, outside the tallies' caps: the figures that follow are
+/// written at once, held to their range, and the body re-forms to them.
+pub fn raise_base(tx: &mut ArenaWrite<'_>, body: BodyId, add: [i32; 5]) -> fold3::Result<()> {
+    let r = tx.read();
+    let b = base(&r, body)?;
+    let t = tally(&r, body)?;
+    let shape = formed(&r, body)?;
+    let mut v = b.values();
+    for i in 0..5 {
+        v[i] += add[i].max(0);
+    }
+    let raised = b.with_values(v).clamped();
+    for (name, x) in NAMES.iter().zip(raised.values()) {
+        tx.tuning.upsert(key(body, "base", name), i64::from(x))?;
+    }
+    for (name, x) in [("frame", shape.frame), ("muscle", shape.muscle), ("fat", shape.fat)] {
+        let k = key(body, "formed", name);
+        if get(&r, &k)?.is_none() {
+            tx.tuning.upsert(k, i64::from(x))?;
+        }
+    }
+    let grown = grown(&raised, &t);
+    for (name, x) in NAMES.iter().zip(grown.values()) {
+        tx.tuning.upsert(format!("body.{body}.{name}"), i64::from(x))?;
+    }
+    reform(tx, body)?;
     Ok(())
 }
 

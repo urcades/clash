@@ -33,6 +33,7 @@ pub mod lodged;
 pub mod page;
 pub mod organs;
 pub mod pain;
+pub mod ladder;
 pub mod place;
 pub mod paint;
 pub mod parry;

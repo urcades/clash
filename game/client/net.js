@@ -420,6 +420,20 @@ window.Net = (() => {
       }
       return { type: "death", deaths };
     }
+    // (the ladder, slice 3) your banked points: `points\n<n>`
+    if (kind === "points") {
+      const n = Number(rest.trim());
+      return Number.isFinite(n) ? { type: "points", bank: n } : null;
+    }
+    // (the ladder, slice 5) `ladder\n<bank> <state> <rung> <note>`: state 0
+    // a bout on, 1 the opponent yielding, 2 spared; note "spawned",
+    // "returns" (a spared one back) or "-"
+    if (kind === "ladder") {
+      // (slice 6: then the run's kills and spares)
+      const [b, st, r, note, k, sp] = rest.trim().split(/\s+/);
+      const bank = Number(b), state = Number(st), rung = Number(r), kills = Number(k), spares = Number(sp);
+      return [bank, state, rung].every(Number.isFinite) ? { type: "ladder", bank, state, rung, note: note && note !== "-" ? note : null, kills: Number.isFinite(kills) ? kills : 0, spares: Number.isFinite(spares) ? spares : 0 } : null;
+    }
     if (kind === "report") {
       // (bodies, slice 4) the after-fight report: per fighter its death,
       // `d <body> <cause> <how> <attacker> <weapon> <contact> <eye> <part>

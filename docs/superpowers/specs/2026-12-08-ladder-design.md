@@ -377,3 +377,155 @@ loose arrows all land in the halves by the rules they already had.
 - Left for slice 2, as the design has it: the opponent is still rolled as
   today (not yet slight at rung 1); it still walks out through its gate to
   its rack to regear; bows and guns are still on the racks.
+
+**Slice 2, the ladder (2026-12-08).** `game/src/ladder.rs`, the ring's
+plan's gates and bell, and the page's `ladderStep` in `main.js`.
+
+- **The gates:** an iron portcullis in a timber frame on the square's side
+  of each opening (`gate-s`, `gate-n`, `mech` slides, built raised and
+  down 3 m at the start), driven at 1.5 m/s by `mech::drive`.
+- **Between bouts:** once the opponent has lain dead `spawn.delay_ms`, the
+  page sends `open`: your gate rises and your body re-forms and regrows
+  with its scars at once (`growth::reform`, `blood::stub_heal`). E at the
+  bell (a post inside the square, east of your gate; the plan's
+  `use bell bell gate-s`, `Action::Bell`) lowers your gate, only between
+  bouts and from inside the square. The page waits 3 s, then sends
+  `spawn` at the `opponent-half` anchor (z +16 m); the server refuses a
+  spawn in the ring until your gate has been lowered since the death
+  (`ladder::ready`), makes the rung's opponent, and raises its gate. When
+  the page sees it inside the square it sends `shut` and its gate lowers.
+  `R` puts both gates down again (the mechanisms' rows cleared).
+- **The ramp** (`ladder::opponent`): the rung is the fallen plus one. Its
+  kind from humans only (rungs 1 to 3), orcs from 4, every kind from 6, at
+  the `spawn.<kind>` weights (`spawn.pin` still wins); a woman by
+  `spawn.female_pm`; the slight body plus 3 points a past win, each 4 % of
+  a slight figure on muscle, endurance or speed by its kind's lean (orc and
+  automaton muscle, skeleton and undead speed, humans even), held to what
+  its kind holds; a suit of one more kind of piece a rung from none at rung
+  1 (cloth to 3, mail from 4, light plate from 6, heavy plate from 8, each
+  kind at that or one below). Its loadout is drawn as before (melee and
+  shields; the great weapons its push unlocks).
+- **On the page:** in the ring the opponent's skill is 2 at rung 1 and
+  climbs one a rung to 10 (`clone.skill` is used off the ring); it makes no
+  rack or stand trips (its gear sees only what lies on the floor); the
+  rung shows top left ("rung 2"; between bouts "rung 1 won: rest, then
+  ring the bell by your gate"). The ` panel's blood aid gains "opponent
+  bleeds out (ends the bout)" (`bleed-to 0 2`), to test the loop.
+- Checked in a headless browser on the ring: the bout ended by the aid,
+  your gate rose, the bell lowered it, the rung 2 opponent stood in its
+  half, its gate rose, it walked in, its gate shut behind it, rung 2 and
+  skill 3 shown.
+- Left: bows and guns are still on the racks (the player may take them;
+  the opponent no longer goes for them); the rung counts corpses, so a
+  spared opponent (slice 5) will need its own count; the opponent's
+  points are spent but the player's terminal is slice 3.
+
+**Slice 3, the terminal (2026-12-08).**
+
+- **The bank:** each win banks 3 points (`ladder.bank`), once per win
+  (`ladder.paid`, the rung last paid), when your gate opens (`open`). `R`
+  empties it (`ladder::clear` in `bodies::reset`). `points` asks for it
+  (replied `points\n<n>`); the rung readout shows it between bouts.
+- **The terminal:** an anvil-shaped stone (`terminal`, `terminal-top`)
+  against the outer east wall in your half (z −9.5 m), the plan's
+  `use terminal terminal gate-s` (`Action::Terminal`). E at it opens the
+  page's panel (`client/terminal.js`): the bank, muscle, endurance and
+  speed with − and +, Done and Cancel (keys: ↑↓, ←→ or 1–3, Enter, Esc).
+  Done sends `spend <m> <e> <s>` after a stance line; the server checks
+  you are within 2.5 m of the terminal's anchor and the bank holds them.
+- **Spending** (`growth::raise_base`): each point adds 4 % of the slight
+  body's figure to your base (outside use's caps; growth by use goes on
+  over it), the figures are written at once, held to their range, and the
+  body re-forms. Checked in a browser: 2 on muscle and 1 on speed took a
+  slight body from muscle 600 to 648 and speed 1120 to 1164.
+- Left: the weight readout is the weight at spawn, so it does not change
+  at the terminal; the panel shows figures, not what a point will make
+  them.
+
+**Slice 4, temperament and openings (2026-12-08).**
+
+- **Openings:** the player's look (`playerLook` in main.js) now carries
+  `healing` (wrapping a wound, strapping armour, pulling an arrow),
+  `staggered` (retching, or rising off the ground) and `blinded` (both
+  eyes shut with blood, half or more). `Blade.seen` reads them and
+  `Blade.weakness` counts each as a weakening, so the feet's
+  `WEAK_BOLD` per weakening makes the clone press in, as it already did
+  for a bare, opened, turned or busy player.
+- **Temper:** in the ring the clone's boldness is worked out each frame by
+  `Feet.temper` over `clone.bold_pm`: up to ±0.3 for its size (frame and
+  muscle) against yours, ±0.15 for the reach each holds, ±0.15 for armour
+  pieces worn; down up to 0.5 for its hurt (`Feet.hurt`) and 0.25 for its
+  wind spent. Off the ring `clone.bold_pm` is used as told. Checked in a
+  browser: an armed rung 1 opponent against a bare-handed player sits at
+  0.63. `window.duelLadder().bold` shows it.
+- Left: the clone's own temperament does not differ between opponents
+  (every one starts from the same `clone.bold_pm`); grit does not offset
+  pain yet beyond what `Feet.hurt` reads.
+
+**Slice 5, mercy (2026-12-08).**
+
+- **The yield:** the page watches a standing opponent: in plead mode with
+  no new wound on it for 5 s (`SPARE_MS`), it sends `yield`. The server
+  (`ladder::yield_now`) writes `ladder.yield` and raises the opponent's
+  gate. The opponent puts down what it holds and walks out (to the middle
+  of the gate's line, then to its half), striking at nothing. `shut` is
+  refused while it yields. Hitting it resets nothing on the server: a kill
+  before it is through is a kill.
+- **Spared:** once it is 1.5 m past the square's north face the page sends
+  a stance line and `spared` (`ladder::spared`): `ladder.spared` is
+  written, its gate lowers, and the bout is over. `ladder::ended_at`
+  (death or spare) now drives `open`, the bell and the spawn, so the
+  reprieve, the points and the bell run as after a kill. The readout says
+  "rung N won (spared)".
+- **Waiting:** at the next spawn the spared body is laid as a body piece
+  where it stands (as a corpse is, in its last pose), and
+  `ladder.wait.<piece>` holds the rung it comes back on: 1 to 3 rungs on.
+  With more than 3 waiting, the longest waiting comes back next.
+- **The return:** `ladder::returner` picks the longest-waiting one that is
+  due. The spawn makes that rung's opponent of its kind and form
+  (`opponent_as`), then `ladder::bring_back` / `respawn::take_body` puts
+  the piece's cells, paint and wounds on the new body, sets its formed
+  shape to the piece's figures and re-forms it to the rung's figures
+  (`growth::reform`: what can grow back grows, as scar), and removes the
+  piece. The page shows "the opponent you spared returns".
+- **The rung** is now the pieces plus `ladder.returned` plus one, and the
+  server tells the page (`ladder\n<bank> <state> <rung> <note>`, sent for
+  `points`, `yield`, `spared` and each ring spawn). A spawn after a spare
+  has no death row to clear, so the page makes the new clone when that
+  reply comes back.
+- Test aid: the ` panel's "opponent yields (spare it)" sends `yield`.
+- Checked in a headless browser: spared at rung 1 (it walked out, its gate
+  shut, 3 points banked), the bell, rung 2 killed, and at rung 3 the
+  spared one came back ("returns").
+- Left: a waiting body stands frozen in the pose it had (it does not sit
+  or wrap its wounds where you can see it); while it walks out it may
+  stop to pick a weapon back up; the yield needs the plead mode, which
+  needs it badly hurt and you standing over it calmly; `R` clears the
+  waiting rows, and its pieces go with every other piece.
+
+**Slice 6, lasting marks and the run report (2026-12-08).**
+
+- **Blood on your weapons** is kept in the browser, not on the server (a
+  change from the call in section 9: the server keeps no per-item paint
+  today, and adding it means a store format change). Every weapon's stains
+  (`Paint.weaponStains`) are saved every 3 s while they change, under
+  `clash.blood.<arena>` in localStorage, and put back as an item's kept
+  stains before it is first taken in hand (`Paint.keepWeapon`), so blood
+  stays on a weapon from bout to bout and through a reload in the same
+  browser. `R` forgets them. Another browser on the same arena does not
+  see them.
+- **The run's words:** dead in the ring, the death screen shows two lines
+  over its title: the rung reached, killed, spared, points earned (3 a win)
+  and spent, and your muscle, endurance and speed at the run's start and
+  now. The run's start figures are kept per arena (`clash.run.<arena>`),
+  taken once the first body of the run is known; `R` forgets them. The
+  server's `ladder` reply gains the run's kills and spares
+  (`ladder::tally`).
+- **Best runs:** your death in the ring keeps the run (rung, killed,
+  spared, date) among the ten best in this browser (`clash.best`), shown
+  under the body chooser in the ring.
+- Checked in a headless browser: after a kill and a death the screen read
+  "rung 1 reached · 1 killed · 0 spared · 3 points earned, 0 spent", and the
+  chooser after `R` listed the run.
+- Left: the after-fight report itself is unchanged (the run's lines are on
+  the death screen, over it); blood on the opponent's weapons is not kept.

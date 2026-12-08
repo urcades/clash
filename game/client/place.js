@@ -60,7 +60,7 @@ window.Place = (() => {
   const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water"];
   // (hazards, slice 4) the mechanisms' kinds and what E does at things
   const MECH_KINDS = ["turn", "slide", "hinge", "swing"];
-  const USE_ACTIONS = ["sluice", "lift", "drop", "wind", "door", "push"];
+  const USE_ACTIONS = ["sluice", "lift", "drop", "wind", "door", "push", "bell", "terminal"];
 
   const floorDiv = (a, b) => Math.floor(a / b);
   // the plan's hash (u32): the same in place.rs

@@ -24,14 +24,15 @@ on the ground (project 11), creatures (project 8), fix-ups (project 12), the
 weapon lab (project 13), firearms, the longbow and the crossbow (project 7, part 3), the
 flail's first slice and a clearer first-person view; persistence, ranged
 grips and aiming, the clone's armour tactics, throwing knives and javelins
-(ranged complete), weapon damage and armour finished, and the first two
-inventory slices (see the status just below).
+(ranged complete), weapon damage and armour finished, the true inventory (all five slices),
+and the opponent and the loop: the ring and the arena ladder (project 9;
+see the status just below).
 
 ---
 
-## Status at a glance (checked 2026-12-08, 06:40 UTC)
+## Status at a glance (checked 2026-12-08, 15:15 UTC)
 
-Read this first. Checked against every merged pull request (#1 to #38) and
+Read this first. Checked against every merged pull request (#1 to #47) and
 every thread in the project, finished or not. "Live" means deployed to
 https://clash-49axq.bog.run; nothing below has been played by the owner as a
 whole yet.
@@ -50,7 +51,7 @@ whole yet.
 | #8 | The flail design (spec only, approved) | n/a |
 | #9 | Firearms slice 4: the clone takes up guns and fires them | generation 27 |
 | #10 | The longbow (ranged part 3, slice 5a) | generation 28 |
-| #11, #12, #14, #17, #18, #24, #35 | Backlog updates (#17 added this table; #18 brought the items-as-matter leftovers up to date) | n/a |
+| #11, #12, #14, #17, #18, #24, #35, #39, #47 | Backlog updates (#17 added this table; #18 brought the items-as-matter leftovers up to date; #39 marked project 6 complete; #47 marked the ladder live) | n/a |
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | generation 30 |
@@ -66,7 +67,12 @@ whole yet.
 | #28, #30, #31, #32, #33 | Ideas logged in the side list, not designed or built: weather (#28); firearm quality of life, an automatic reload and gun sounds (#30), with on-body magazines (#32); arena selection, a square chamber, the ruin for weather and a firearms arena (#31), with modern gear for that arena (#33) | n/a |
 | #36 | Idea logged: a practice arena with no enemy, for movement, hazards, the first weather tests and maybe NPCs (under arena selection) | n/a |
 | #40 | The opponent and the loop (project 9) designed: the ring and the ladder (spec only, approved) | n/a |
-| #41 | The ladder, slice 1: the ring (the old square inside a walled ring with two staging halves) is the default place, `DUEL_PLACE=field` for the ruin; every run starts slight | not yet |
+| #41 | The ladder, slice 1: the ring (the old square inside a walled ring with two staging halves) is the default place, `DUEL_PLACE=field` for the ruin; every run starts slight | generation 33 |
+| #42 | The ladder, slice 2: the loop in the ring (portcullis gates, the bell, the reprieve; each rung's opponent by kind, figures, armour and skill; no rack trips) | generation 33 |
+| #43 | The ladder, slice 3: the terminal (E in your half opens a panel; each win banks 3 points for muscle, endurance or speed; the body re-forms at once) | generation 33 |
+| #44 | The ladder, slice 4: temperament and openings (the clone presses on your wrapping, reeling or blood-blinded eyes; its boldness in the ring rises with size, reach and armour and falls with hurt and wind) | generation 33 |
+| #45 | The ladder, slice 5: mercy (a pleading opponent left alone 5 s yields, walks out through its gate and waits in its half; it returns 1 to 3 rungs later, scars and all) | generation 33 |
+| #46 | The ladder, slice 6: lasting marks and the run report (blood stays on your weapons through a reload; the death screen shows the run; ten best runs under the chooser) | generation 33 |
 | #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | generation 32 |
 | #37 | Inventory slice 4 (project 6): what you carry off your hands (stowed, back, hips, pouches, the pack and what is in it) slows your walk at `gear.burden_pm` (250, as armour's), and counts in falls and in the water; looting: a weapon lying at your feet shows in TAB and drags into a hand, or through a free hand onto a place or into the pack | generation 32 |
 | #38 | Inventory slice 5 (project 6): the clone uses the gear: a one-handed weapon it would give up for another goes onto its right hip first, and it draws from the hip or back strap when disarmed or after a throw; sinking, it sheds a pack before its plate; its quiver and the rack's loose arrows already work for it by the same rules | generation 32 |
@@ -78,7 +84,9 @@ on slower cloud machines), so they are left as they are.
 
 Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
-#29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only).
+#29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
+generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
+#46, the arena ladder. Generation 33 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -87,12 +95,27 @@ the body, the quiver, the pack, weight and looting, the clone using it).
 Leftovers are noted under project 6 below and in the side list; none is
 being worked on.
 
-**In progress** (not done):
+**Project 9, the opponent and the loop, is complete** (2026-12-08):
+designed (#40) and all six slices built and live in generation 33 (#41 to
+#46: the ring, the loop with gates and the bell, the terminal,
+temperament and openings, mercy, lasting marks and the run report).
+Leftovers are under project 9 below; none is being worked on.
 
-- The flail: slices 2 to 5 (spin-up, the head striking, and the rest),
-  planned, not started.
+**Project 2, weapon variety, is done apart from the flail** (batch 1,
+batch 2 in #3, all ported into the weapon lab in #2). The flail is the one
+open piece.
 
-Finished threads with nothing left open: persistence, inventory and gear
+**Not finished:**
+
+- The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
+  Planned in the approved design (#8), not started; no thread is working
+  on it. Slice 1 (#15) is the last flail work on main.
+
+Nothing else is in progress: no pull request is open and no thread is
+working on code.
+
+Finished threads with nothing left open: the arena ladder (design #40,
+slices #41 to #46, deployed as generation 33), persistence, inventory and gear
 (#19, #27 to #38), the rest of ranged (knives and
 javelins, PR #22), ranged grips and aiming (#20), the clone's armour
 tactics (#21), weapon damage (#23, #26), the armour system (#25), flail
@@ -126,14 +149,14 @@ leftovers are in the side list.
 | # | Project | Needs first | State |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); a sound pass over everything built since is wanted (owner, 2026-12-07; its section) |
-| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; **in progress**: slices 2 to 5 |
+| 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; **done apart from the flail**: flail slices 2 to 5 planned, not started |
 | 3 | The force model | nothing | built and merged 2026-11-19, five slices; follow-ups listed in its section |
 | 4 | Stats | the force model | built and merged 2026-11-20, four slices (builds, choosing a body, growth through use, regrowth with scars): `docs/superpowers/specs/2026-11-19-stats-design.md`; leftovers in the side list |
 | 5 | Blood, pain and the insides | better after stats | built and merged 2026-11-23, four slices (blood and the clock, bandages, pain and adrenaline, the organs): `docs/superpowers/specs/2026-11-21-blood-pain-insides-design.md`; leftovers in the side list |
 | 6 | Items as matter | the force model | 6a-6c built and merged 2026-11-25, five slices (weapons as voxel objects; weapon damage; stone and obsidian; armour suits; the clone reads armour) and the spear through plate: `docs/superpowers/specs/2026-11-23-items-as-matter-design.md`; 6d (the armour stand) built and merged 2026-12-03, three slices: `docs/superpowers/specs/2026-12-01-armour-stand-design.md`; leftovers in the side list; persistence built (PR #19, generation 30); weapon damage finished (PRs #23, #26) and armour finished (PR #25), generation 31; the true inventory designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`), all five slices merged (PR #27, generation 31; PRs #29, #34, #37, #38, not yet deployed); **complete** 2026-12-08, leftovers in its section and the side list (the weapon lab moved out to project 13) |
 | 7 | Ranged | weapon variety; blood for lodged items | part 1, the bow, built and merged 2026-12-05, five slices (the bow; the draw seen; armour and shields, with plate through square on and head shots by the arrow's track; lodged arrows, pulled with E and torn; the clone shoots, closes, dresses and pulls): `docs/superpowers/specs/2026-12-03-ranged-bow-design.md`; leftovers in the side list; throwing (part 2), three slices (you throw; the clone throws, dodges and fetches; the bow thrown, its arrows kept), built and merged 2026-12-06 and deployed (generation 13): `docs/superpowers/specs/2026-12-05-throwing-design.md`; part 3 (`docs/superpowers/specs/2026-12-07-ranged-part-3-design.md`): firearms built and merged 2026-12-07/08 (pistol PR #1 and its fix PR #4; realistic rounds, hollow points and heavy blood PR #5; holes, ricochets, planks and bone fragments PR #6; revolver and rifle PR #7; the clone with guns PR #9; deployed generations 26 and 27) and the longbow (PR #10, generation 28) and the crossbow (PR #16, format 84) and throwing knives and javelins on the rack (PR #22, format 85), all deployed in generation 30 with ranged grips, a crosshair and F to aim (PR #20); **ranged is complete**; leftovers (knife strap, javelin carrier, bolts) in the side list |
 | 8 | Creatures | stats; blood for undead | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-creatures-design.md`): the woman (choosable, in the draw), the orc (hide, muscle, grit), the undead (ended only by brain or head, oozing dark), the skeleton (the humans' shared bones, a chest core, signal through bone), the automaton (a smooth metal doll in a flush bolted shell that knocks and pries off; oil, jams; owner's look change after slice 5); the spawn mix (human 50, orc 26, the rest 8 each) and the mind by kind; the opponent only (the woman excepted); slice 1 deployed and played, slices 2 to 5 and the doll built, merged and deployed 2026-12-07 (generation 23), not yet played as a whole; mobs set aside until there is a real level (owner, 2026-12-07; side list) |
-| 9 | The opponent and the loop | stats and pain | designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-ladder-design.md`): the ring (the old 24 m square inside a walled ring cut into two staging halves with gates) becomes the default place, the field on ice; the ladder (start slight, bout, reprieve in your half, a bell, a stronger opponent each rung, no end); the terminal for points per win; dynamic temperament and openings; mercy with spared opponents returning; lasting marks and best runs; six slices; slice 1 (the ring as the default place, the slight start) built 2026-12-08 |
+| 9 | The opponent and the loop | stats and pain | designed and approved 2026-12-08 (`docs/superpowers/specs/2026-12-08-ladder-design.md`): the ring (the old 24 m square inside a walled ring cut into two staging halves with gates) becomes the default place, the field on ice; the ladder (start slight, bout, reprieve in your half, a bell, a stronger opponent each rung, no end); the terminal for points per win; dynamic temperament and openings; mercy with spared opponents returning; lasting marks and best runs; six slices; slice 1 (the ring as the default place, the slight start, PR #41) slice 2 (the loop: gates, the bell, the rung's opponent, PR #42) slice 3 (the terminal and points per win, PR #43), slice 4 (temperament and openings, PR #44), slice 5 (mercy, PR #45) and slice 6 (lasting marks and the run report, PR #46) built 2026-12-08; **complete**, deployed in generation 33 (2026-12-08), not yet played by the owner; leftovers in its section |
 | 10 | The arena | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-arena-design.md`): one hand-built 64 m field with a ruin at the middle, heights and falls, everything as matter weapons meet; five slices (the place, walked; falls; the clone on the place; weapons meet matter; pieces fall); all five slices built and merged 2026-12-06 (the place walked; falls; the clone's map and way on it; weapons meet matter; pieces fall); deployed; moving surfaces later; part 2, hazards and the living place (water, ice, fire, mechanisms, the grown ruin), designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-hazards-design.md`); all five slices built (the place grows, with spikes, ice and hung things; water and ice; fire; mechanisms; the clone and the sim), merged and deployed 2026-12-06, not yet played by the owner |
 | 11 | Readout and bodies on the ground | nothing | designed and approved 2026-12-06 (`docs/superpowers/specs/2026-12-06-readout-and-bodies-design.md`): ragdolls for the dead and the living; down, rolling, crawling, rising and lying at will; blood in the world (running, drying, tracks, water tinted and washing); two logs and the after-fight report; the TAB paper doll; five slices built (ragdolls; down and up; blood in the world; the logs and the report; the TAB paper doll), merged and deployed 2026-12-07, not yet played by the owner |
 | 12 | Fix-ups | nothing | designed and approved 2026-12-07 (`docs/superpowers/specs/2026-12-07-fixups-design.md`): every recorded fix-up checked and settled; five slices (small fixes: the charge held over a spawn, the camera's sink, the clone's varied pick, its 2.8 m/s walk; blows: the stomp as the foot's own, armoured like a charged morning star, the spear driving down, a blow after a shove, mace heads drawn smaller; guards read by what they turn; ribs and the skull break; steps back and across), merged and deployed 2026-12-07, not yet played; the dagger and gloves against a mover left as they are (owner) |
@@ -485,6 +508,32 @@ The original list (deferred until stats and pain existed):
 - **Mercy:** sparing a pleading clone meaning something.
 - **The clone adapting** to the armour you wear, and attacking while you heal.
 - **A punching-bag menu** (armoured, blocking presets) from the original design.
+
+**Built 2026-12-08, all six slices** (PRs #41 to #46, deployed in
+generation 33; the design's per-slice notes have the detail). Left, from
+those notes, none being worked on:
+
+- Bows and guns are still on the ring's racks. The player may take them;
+  the opponent no longer goes for them. The design says they leave the
+  ring.
+- A spared opponent waiting in its half stands frozen in the pose it had
+  (it does not sit or wrap its wounds where you can see it); walking out
+  it may stop to pick a weapon back up; `R` clears the waiting rows.
+- Blood on your weapons is kept in the browser (`localStorage`, per
+  arena), not on the server, since the server would need a save format
+  change; another browser does not see it. Blood on the opponent's
+  weapons is not kept.
+- The yield needs plead mode, which needs the opponent badly hurt and you
+  standing over it calmly.
+- The weight readout is the weight at spawn, so it does not change at the
+  terminal; the terminal shows figures, not what a point will make them.
+- Every opponent starts from the same `clone.bold_pm`, so their
+  temperaments do not differ by nature; grit does not offset pain beyond
+  what `Feet.hurt` reads.
+- The after-fight report is unchanged (the run's lines are on the death
+  screen, over it).
+- The long ring for firearms and the no-enemy practice arena are planned
+  as their own designs (side list, arena selection).
 
 ### 10. The arena
 

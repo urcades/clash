@@ -371,6 +371,26 @@ fn set_linear(tx: &mut ArenaWrite<'_>, b: &Built, i: usize, rate: i64, window: (
     write(tx, i, MechRow { from: p.round() as i32, since_ms: now, rate, start_ms: window.0.max(now), stop_ms: window.1, mode: LINEAR })
 }
 
+/// (The ladder, slice 2) the slide named `name` sent up (`open`) or down
+/// at `rate` mm/s, from where it is at `now`; nothing when the plan has
+/// none. Its own writes, in the caller's transaction.
+pub fn drive(tx: &mut ArenaWrite<'_>, name: &str, open: bool, rate: i64, now: u64) -> fold3::Result<()> {
+    let b = crate::place::get();
+    let Some(i) = b.plan.mechs.iter().position(|d| d.name == name) else { return Ok(()) };
+    let k = Knobs::read(&tx.read())?;
+    set_linear(tx, b, i, if open { rate } else { -rate }, (now, FOREVER), now, &k)
+}
+
+/// (The ladder, slice 2) The stored motion of the mechanism named
+/// `name` (its start, as built, when it has none), or None when the plan
+/// has none.
+pub fn row_named(r: &ArenaRead<'_>, name: &str) -> fold3::Result<Option<MechRow>> {
+    let b = crate::place::get();
+    let Some(i) = b.plan.mechs.iter().position(|d| d.name == name) else { return Ok(None) };
+    let k = Knobs::read(r)?;
+    row_now(r, b, i, &k).map(Some)
+}
+
 /// When mechanism `i`'s driver turns, from `now` (its window rebased);
 /// always for one with no driver.
 fn window_of(r: &ArenaRead<'_>, b: &Built, i: usize, now: u64, k: &Knobs) -> fold3::Result<(u64, u64)> {
@@ -498,6 +518,10 @@ pub enum Done {
     Wind(bool),
     Door(bool),
     Pushed,
+    /// (The ladder, slice 2) the bell rung: your gate lowering.
+    Bell,
+    /// (The ladder, slice 3) the terminal: nothing here (the page's panel).
+    Terminal,
 }
 
 /// `body`, held last at `at` (feet, mm), does `use` line `u` at `now`
@@ -516,7 +540,7 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
         let chest = [p[0], p[1] + CHEST_MM, p[2]];
         match reach_to(&r, b, u, chest, now, &k)? {
             None => return refuse(format!("the {} is gone", def.thing)),
-            Some(d) if d > k.reach_mm as f64 => return refuse(format!("the {} is out of reach", def.thing)),
+            Some(d) if d > k.reach_mm as f64 => return refuse(format!("the {} is out of reach ({d:.0} mm from {p:?}, reach {})", def.thing, k.reach_mm)),
             _ => {}
         }
         let t = def.target;
@@ -582,6 +606,25 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
                 set_linear(tx, b, t, if close { -sign * k.door_mrad_s } else { sign * k.door_mrad_s }, (now, FOREVER), now, &k)?;
                 Ok(Done::Door(!close))
             }
+            Action::Bell => {
+                // (slice 5: or it was spared, through its gate)
+                let Some(ended) = crate::ladder::ended_at(&r)? else {
+                    return refuse("the opponent still stands: the bell rings between bouts".into());
+                };
+                if body != crate::bodies::PLAYER {
+                    return refuse("only you ring the bell".into());
+                }
+                if !crate::ladder::inside(p) {
+                    return refuse("ring the bell from inside the square".into());
+                }
+                if crate::ladder::rung_for(&row, ended) {
+                    return refuse("the bell has rung".into());
+                }
+                drop(r);
+                set_linear(tx, b, t, -crate::ladder::GATE_MM_S, (now, FOREVER), now, &k)?;
+                Ok(Done::Bell)
+            }
+            Action::Terminal => Ok(Done::Terminal),
             Action::Push => {
                 if td.kind != MechKind::Swing || loose(&r, b, t)? {
                     return refuse(format!("the {} does not swing", td.name));
