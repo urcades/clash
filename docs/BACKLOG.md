@@ -891,6 +891,16 @@ Add to it as work goes; nothing here is scheduled.
   - Each with a strength setting (gentle snow to a blizzard).
   Likely seams: the place's water (hazards) for standing rain, the movement
   model's ground for drifts, the senses for what the clone can see.
+- Firearm quality of life, added 2026-12-08 (logged, not designed or
+  built). Owner, in their words: "firearm quality of life improvements:
+  automatic reload when the end of a magazine is reached, more satisfying
+  firearm sound design (reloading, bullet hit sounds, shot sounds, manual
+  reload sound, holstering, etc." In short:
+  - An automatic reload when the magazine runs empty.
+  - More satisfying gun sounds: shots, bullet hits, reloading (automatic and
+    manual), holstering.
+  The sounds belong with project 1 (Sound): do them in that pass. See also
+  the firearms leftovers above (holes lost on reload).
 - Levelling up, for when the game is more than a test arena. Owner
   (2026-11-19): "more general experience points can be allocated as part of a
   leveling up experience, think like elden ring, but the stat increases
