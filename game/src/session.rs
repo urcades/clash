@@ -784,12 +784,15 @@ fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 }
 
 /// The `death` frame: every `deaths` row, in body order.
-/// (The ladder, slice 5) `ladder\n<bank> <state> <rung> <note>` to this
-/// page: [`crate::ladder::state`], and a note ("spawned", "returns" for
-/// a spared opponent back, else "-").
+/// (The ladder, slice 5) `ladder\n<bank> <state> <rung> <note> <kills>
+/// <spares>` to this page: [`crate::ladder::state`], a note ("spawned",
+/// "returns" for a spared opponent back, else "-"), and (slice 6) the run's
+/// kills and spares ([`crate::ladder::tally`]).
 fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
-    if let Ok((bank, state, rung)) = db.read(|r| -> fold3::Result<_> { Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?)) }) {
-        out.text(&format!("ladder\n{bank} {state} {rung} {note}"));
+    if let Ok((bank, state, rung, (kills, spares))) = db.read(|r| -> fold3::Result<_> {
+        Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?, crate::ladder::tally(r)?))
+    }) {
+        out.text(&format!("ladder\n{bank} {state} {rung} {note} {kills} {spares}"));
     }
 }
 

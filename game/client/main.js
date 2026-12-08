@@ -1254,7 +1254,7 @@
     // (slice 5, mercy: the server's state, 0 fighting, 1 yielding, 2 spared;
     // since when it has pleaded unhit, its wounds then; when `yield` and
     // `spared` were last sent; whether its hands were emptied)
-    state: 0, rung: null, askedAt: -Infinity, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
+    state: 0, rung: null, askedAt: -Infinity, kills: 0, spares: 0, runOver: false, runKept: false, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
   const SPARE_MS = 5000, THROUGH_Z = 13.8, LADDER_LINE_MS = 1000;
   const cloneWoundCount = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   const ladderEnded = () => deaths.has(CLONE) || ladder.state === 2;
@@ -1281,6 +1281,66 @@
       if (net.send("spared")) ladder.sparedAt = now;
     }
   }
+  // (slice 6) the run: its figures at its start (kept per arena, so a
+  // reload still knows them), its words on the death screen, and the ten
+  // best runs kept in this browser (an arena's store goes after a day idle)
+  const RUN_KEY = () => `clash.run.${arenaId}`, BEST_KEY = "clash.best", BEST_MAX = 10;
+  const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
+  const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
+  function runStart() {
+    const kept = store.get(RUN_KEY());
+    if (kept && kept.start) return kept.start;
+    const f = bodyFigures.get(PLAYER);
+    if (!f || chooser.open || !inRing() || (ladder.kills + ladder.spares) > 0 || !Number.isFinite(ladder.rung)) return null;
+    const start = figs(f);
+    store.set(RUN_KEY(), { start });
+    return start;
+  }
+  function runLines() {
+    const wins = ladder.kills + ladder.spares, earned = 3 * wins, spent = Math.max(0, earned - (terminal.bank | 0));
+    const kept = store.get(RUN_KEY()), a = kept && kept.start, b = figs(bodyFigures.get(PLAYER));
+    const f = (x) => (x ? `muscle ${x.muscle}  endurance ${x.endurance}  speed ${x.speed}` : "?");
+    return [
+      `rung ${rungNow()} reached · ${ladder.kills} killed · ${ladder.spares} spared · ${earned} points earned, ${spent} spent`,
+      a ? `from ${f(a)}  to ${f(b)}` : `now ${f(b)}`,
+    ];
+  }
+  function bestRuns() { const b = store.get(BEST_KEY); return Array.isArray(b) ? b : []; }
+  function keepBestRun() {
+    const runs = bestRuns().concat([{ rung: rungNow(), kills: ladder.kills, spares: ladder.spares, date: new Date().toISOString().slice(0, 10) }]);
+    runs.sort((x, y) => y.rung - x.rung || y.kills + y.spares - (x.kills + x.spares));
+    store.set(BEST_KEY, runs.slice(0, BEST_MAX));
+  }
+  // (slice 6) blood on your weapons kept through a reload: every weapon's
+  // stains (Paint.weaponStains) saved in this browser per arena every few
+  // seconds while they change, and put back as an item's kept stains before
+  // it is first taken in hand (Paint.keepWeapon); R forgets them
+  const bladeStore = {
+    key: () => `clash.blood.${arenaId}`, at: -Infinity, last: "", loaded: null,
+    fill(item) {
+      if (this.loaded === null) this.loaded = store.get(this.key()) || {};
+      if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
+    },
+    step(now) {
+      if (now - this.at < 3000) return;
+      this.at = now;
+      if (this.loaded === null) this.fill(null);
+      for (const id of Object.keys(this.loaded)) Paint.keepWeapon(paint, Number(id), this.loaded[id]);
+      const text = JSON.stringify(Paint.weaponStains(paint, bladeKept, bladeRows));
+      if (text !== this.last) { this.last = text; this.loaded = JSON.parse(text); try { localStorage.setItem(this.key(), text); } catch (e) { /* */ } }
+    },
+    clear() { this.loaded = {}; this.last = ""; store.drop(this.key()); },
+  };
+  // (slice 6) the best runs, under the chooser in the ring
+  const bestReadout = document.createElement("div");
+  bestReadout.style.cssText = "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);z-index:40;pointer-events:none;display:none;" +
+    "font:12px/1.35 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.55);padding:6px 10px;border-radius:4px;white-space:pre";
+  document.body.appendChild(bestReadout);
+  function bestStep() {
+    const show = chooser.open && inRing() && bestRuns().length > 0;
+    bestReadout.style.display = show ? "" : "none";
+    if (show) bestReadout.textContent = "best runs\n" + bestRuns().map((r, i) => `${String(i + 1).padStart(2)}. rung ${r.rung}  ${r.kills} killed  ${r.spares} spared  ${r.date}`).join("\n");
+  }
   // (slice 5) where a yielding opponent walks: to the middle of its gate's
   // line first when off it, then out to its half; spared, it stays
   function mercyGoal() {
@@ -1297,6 +1357,7 @@
   };
   window.duelLadder = () => ({ ...ladder, ring: inRing(), rung: rungNow(), dead: deaths.has(CLONE), s: gateRow("gate-s"), n: gateRow("gate-n"), offer: mechOffer(), skill: mindKnobs.skill, bold: mindKnobs.bold }); // (for the console and the browser checks)
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
+  window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
   function ladderStep(now) {
     if (!net || !net.connected()) return;
     if (!Number.isFinite(ladder.rung) && now - ladder.askedAt > 3000 && net.send("points")) ladder.askedAt = now; // (slice 5: its state, once a connect)
@@ -3264,6 +3325,8 @@
       terminal.bank = msg.bank;
       ladder.state = msg.state;
       ladder.rung = msg.rung;
+      ladder.kills = msg.kills; ladder.spares = msg.spares; // (slice 6: the run's tally)
+      if (ladder.runOver && !ladder.runKept) { ladder.runKept = true; keepBestRun(); }
       if (msg.state !== 1) ladder.dropped = false;
       if (msg.note && wasSpared && !deaths.has(CLONE)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
       if (msg.note === "returns") modeNote = { text: "the opponent you spared returns", since: performance.now() };
@@ -3463,6 +3526,8 @@
       if (Respawn.remade(before, deaths, deathsLive)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
       // (bodies, slice 4: a death in play: the after-fight report is asked for)
       if (deathsLive && [PLAYER, CLONE].some((id) => deaths.has(id) && !before.has(id)) && net) net.send("report");
+      // (the ladder, slice 6: your death ends the run: its tally asked for, then kept among the best)
+      if (deathsLive && deaths.has(PLAYER) && !before.has(PLAYER) && inRing() && net) { ladder.runOver = true; ladder.runKept = false; net.send("points"); }
       deathsLive = true;
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
     },
@@ -7545,6 +7610,8 @@
         openChooser(); // (stats and builds 2: a fresh start chooses a body)
         terminal.bank = 0; // (the ladder, slice 3: a new run's bank)
         ladder.state = 0; ladder.rung = null; ladder.pleadSince = null; // (slice 5)
+        ladder.kills = ladder.spares = 0; ladder.runOver = ladder.runKept = false; store.drop(RUN_KEY()); // (slice 6: a new run)
+        bladeStore.clear(); // (slice 6: its weapons' blood with it)
       }
     }
     // (the eye and test keys are taken while locked too, and do nothing)
@@ -7996,8 +8063,11 @@
     // (stage 3E: the clone dead for spawn.delay_ms, and the player not
     // locked: one `spawn` line, the new clone at Respawn.place and the dead
     // one's pose as drawn for its corpse)
+    bestStep(); // (slice 6)
     if (inRing()) {
       ladderStep(now);
+      runStart(); // (slice 6: its figures at the start, once known)
+      bladeStore.step(now); // (slice 6: its weapons' blood kept)
       mindKnobs.skill = Math.min(10, rungNow() + 1);
       mindKnobs.bold = ringTemper(now); // (slice 4: its temper, from the fight as it sees it)
       rungReadout.style.display = "";
@@ -8287,6 +8357,7 @@
         if (heldKey !== bladeHeld) {
           // the old item keeps its stains (on the rack, and when taken again)
           const to = mainHeld ? mainHeld.id : null, rows = mainHeld ? modelRows(main) : 0;
+          if (inRing()) bladeStore.fill(to); // (the ladder, slice 6: its blood from before a reload)
           Paint.swapBlade(paint, bladeKept, to, bladeRows, rows);
           bladeKept = to;
           bladeRows = rows;
@@ -8660,7 +8731,9 @@
     // (creatures 5: killed by the clone, the death screen names its kind,
     // "Decapitated by the orc's axe")
     const myDeath = deaths.get(PLAYER) || null;
-    const screen = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
+    const screen0 = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
+    // (the ladder, slice 6: dead in the ring, the run's words under it)
+    const screen = screen0 && myDeath && inRing() ? { ...screen0, run: runLines() } : screen0;
     const blind = screen && !screen.murk
       ? null
       : headBone >= 0
