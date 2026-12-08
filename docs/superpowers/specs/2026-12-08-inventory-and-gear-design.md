@@ -1,8 +1,8 @@
 # Inventory and gear: places on the body, a pack, a quiver
 
-**Status:** draft for the owner, 2026-12-08. The shape is the owner's
-pick ("Places on the body, plus a pack"); the rest is calls for the owner
-to check (section 1).
+**Status:** approved by the owner 2026-12-08 ("Approve as drafted"). The shape is the owner's
+pick ("Places on the body, plus a pack"), and every call in section 1
+is approved as written.
 
 Project 6 (items as matter), the last of it: the "inventory beyond the
 bandage belt" and the throwing leftover, "a quiver as its own item to
