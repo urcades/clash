@@ -47,7 +47,7 @@ and the clone are untouched. The player and the clone still run the same code
 
 ### 1. Upper arms hidden in first person
 
-`Camera.hidden(ids, { firstPerson })` also hides `left-arm` and `right-arm`
+`Camera.hidden(ids, { firstPerson })` also hides the upper arms
 (`upper-left-arm`, `upper-right-arm`). They are beside or behind the eye. In a raised strike they
 are the slabs at the top corners. Forearms, hands and fingers stay drawn. One
 line, playtest first, and keep it only if it reads well.
