@@ -150,6 +150,7 @@ window.Panel = (() => {
     addBlood(panel);
     addWater(panel);
     addFire(panel);
+    addLight(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -361,6 +362,42 @@ window.Panel = (() => {
     b.addEventListener("click", () => { if (panel.onKindle) panel.onKindle(); });
     panel.bodies.appendChild(b);
   }
+  // Weather and light, slice L1: the time of day (test aid): a slider over
+  // the hours, a button for each phase, and the hour running on (to watch
+  // the sun go round); `panel.onLight(hour, run)`, the page's, keeps them;
+  // `setLight` shows what it has.
+  const LIGHT_HOURS = [["dawn", 6.2], ["day", 10], ["noon", 12.5], ["dusk", 17.8], ["night", 23]];
+  function addLight(panel) {
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "time of day (test aid)"));
+    const label = make("div", "margin:2px 0;", "");
+    const slider = make("input", "width:100%;", "");
+    Object.assign(slider, { type: "range", min: "0", max: "24", step: "0.05" });
+    slider.addEventListener("input", () => { if (panel.onLight) panel.onLight(Number(slider.value)); });
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
+    for (const [name, hour] of LIGHT_HOURS) {
+      const b = make("button", style, name);
+      b.type = "button";
+      b.addEventListener("click", () => { if (panel.onLight) panel.onLight(hour); });
+      buttons.appendChild(b);
+    }
+    const run = make("button", style, "let the hours run");
+    run.type = "button";
+    run.addEventListener("click", () => { if (panel.onLight) panel.onLight(NaN, !panel.lightRun); });
+    buttons.appendChild(run);
+    panel.bodies.appendChild(label);
+    panel.bodies.appendChild(slider);
+    panel.bodies.appendChild(buttons);
+    panel.light = { label, slider, run };
+  }
+  function setLight(panel, hour, run, phase) {
+    if (!panel || !panel.light) return;
+    panel.lightRun = !!run;
+    const h = Math.floor(hour), m = Math.floor((hour - h) * 60);
+    panel.light.label.textContent = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}, ${phase}`;
+    if (document.activeElement !== panel.light.slider) panel.light.slider.value = String(hour);
+    panel.light.run.textContent = run ? "stop the hours" : "let the hours run";
+  }
   function setSluice(panel, shut) {
     if (!panel || !panel.sluice) return;
     panel.sluiceShut = !!shut;
@@ -438,5 +475,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, error, setOpen, setLab };
 })();

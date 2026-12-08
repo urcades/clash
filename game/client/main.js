@@ -2337,7 +2337,7 @@
     if (!showRackModel(MARK_ID, "bow:mark", markSet)) return;
     const m = (voxelMm || 25) / 1000;
     markBones.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, bowMark[0] + m / 2, bowMark[1] + m / 2, bowMark[2] + m / 2, 1]);
-    bodies.push({ id: MARK_ID, bones: markBones, rest: swordRest, hide: NO_HIDE });
+    bodies.push({ id: MARK_ID, bones: markBones, rest: swordRest, hide: NO_HIDE, noShadow: true }); // (L1: a mark, not a thing)
   }
   // Each bow on a back (the change-over), drawn as BACK_IDS[body]: where a
   // long item is stowed on the back (Attack.stowMatrix), a hand's width
@@ -3089,6 +3089,27 @@
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   panel.onKindle = kindleAid; // (hazards, slice 3: the fire test aid)
+  // (weather and light, slice L1) The time of day: the test aid's hour
+  // (the run draws one in slice 9), kept in the browser; while `run` the
+  // hour passes at LIGHT_RUN hours a second (to watch the sun go round).
+  const LIGHT_RUN = 0.2;
+  const lightState = { hour: Sky.DEFAULT_HOUR, run: false, at: 0 };
+  try { const h = Number(localStorage.getItem("duel.hour")); if (localStorage.getItem("duel.hour") !== null && Number.isFinite(h)) lightState.hour = h; } catch { /* (no storage: the default) */ }
+  panel.onLight = (hour, run) => {
+    if (Number.isFinite(hour)) lightState.hour = ((hour % 24) + 24) % 24;
+    if (run !== undefined) lightState.run = !!run;
+    try { localStorage.setItem("duel.hour", String(lightState.hour)); } catch { /* (not kept) */ }
+    Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
+  };
+  Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
+  function daylightFrame(now) {
+    if (lightState.run && lightState.at) {
+      lightState.hour = (lightState.hour + (LIGHT_RUN * Math.min(100, now - lightState.at)) / 1000) % 24;
+      if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
+    }
+    lightState.at = now;
+    return Sky.at(lightState.hour);
+  }
   let panelOpen = false;
 
   // (this page's own arena, Room.id; reaching sessionStorage itself may
@@ -3111,9 +3132,14 @@
   // the old room. A new place is drawn (in chunks, once) and the player
   // put at its start.
   let placeBuilt = null;
+  // (weather and light, slice L1) the place's sky map (Sky.map): the
+  // ambient's darker corners, under roofs and between walls
+  let skyMap = null;
   function usePlace(b) {
     Place.use(b);
     Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field);
+    skyMap = Sky.map(b);
+    Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
   }
   usePlace(Place.flat());
@@ -3168,6 +3194,7 @@
     const { keys, box } = Place.redraw(b, changes);
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
+    if (skyMap && box && Sky.touch(skyMap, b, box)) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
     if (nav && box) Nav.touch(nav, box[0] - 0.5, box[1] - 0.5, box[2] + 0.5, box[3] + 0.5);
     // (a weapon lodged in a block now gone is free: its swing runs on)
     for (const [id, st] of stuckBy) {
@@ -9736,7 +9763,7 @@
       if (sets.has(PLAYER)) {
         if (playerBody) placeBody(playerBody, bones); // where drops meet it
         const gloves = wears(PLAYER);
-        bodies.push({ id: PLAYER, bones, rest: playerRec.rest || rest, hide: hideOf(input.view === "first", gloves) });
+        bodies.push({ id: PLAYER, bones, rest: playerRec.rest || rest, hide: hideOf(input.view === "first", gloves), shadowHide: hideOf(false, gloves) }); // (L1: its shadow has a head)
         if (gloves) drawGloves(bodies, PLAYER_GLOVES, bones, playerGloveBones, playerRec);
         // the held weapon in the hand that holds it, in every view, drawn
         // with its grip's shape (the one-handed spear's `spear-1h` model);
@@ -10163,7 +10190,7 @@
         else if (!aimed && (b.id === SWORD || b.id === PLAYER_OFF)) b.clear = Camera.CLEAR_ITEM;
       }
     }
-    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, clear: b.clear });
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
@@ -10172,6 +10199,7 @@
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now),
+      light: daylightFrame(now), // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

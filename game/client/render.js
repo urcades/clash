@@ -106,6 +106,21 @@ window.Render = (() => {
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
   const MATERIALS = 24; // the most material rows the place's shader takes
+  // (weather and light, slice L1) the shadows and the ambient
+  const SHADOW_SIZE = 2048; // texels a side of each cascade
+  const CASCADES = [{ half: 8, snap: 1 }, { half: 48, snap: 3 }]; // m: each cascade's half-width, and the step its centre moves by (whole texels)
+  const SHADOW_DEPTH = 60; // m: the shadow's box reaches this far toward and away from the light
+  const FAR_SHADOW_VOXELS = 2000; // the far cascade's casters: bodies of at least this many voxels (a small item's shadow far off is not drawn)
+  const SHADOW_TURN = 0.002; // radians the light turns before its shadows are drawn again
+  const SKY_STEP = 0.2; // m: off a surface, where the sky map is read
+  const ROOFED = 0.8; // the share of the ambient a roof takes
+  const AMBIENT_FLOOR = 0.3; // the ambient's share left where no sky is seen (light come in from round about)
+  const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
+  // the light when the frame gives none: a clear day, as before the sky
+  const DEFAULT_LIGHT = Object.freeze({
+    key: [0.35 / 1.0124, 0.8 / 1.0124, 0.5 / 1.0124], color: [0.64, 0.61, 0.55], sky: [0.46, 0.51, 0.58], ground: [0.30, 0.28, 0.25],
+    zenith: [0.30, 0.50, 0.82], horizon: SKY, sun: [0.35 / 1.0124, 0.8 / 1.0124, 0.5 / 1.0124], moon: [0, -1, 0], sunColor: [0, 0, 0], moonColor: [0, 0, 0], stars: 0, turn: 0,
+  });
 
   // 1 on a cube face's border (within 12 % of a side), 0 inside it, the
   // step a pixel wide; q the point in the cube's own coordinates (−0.5..0.5:
@@ -118,6 +133,71 @@ window.Render = (() => {
   float e = max(min(a.x, a.y), min(max(a.x, a.y), a.z));
   float w = max(fwidth(e), 1e-4);
   return smoothstep(${EDGE} - w, ${EDGE} + w, e);
+}
+`;
+
+  // (weather and light, slice L1) The light of the sun or the moon, the
+  // sky's ambient and the shadows (frame.light: Sky.at's). `lightAt(n, f,
+  // p)` is the light (rgb) on a surface at world point p, n the normal it is
+  // lit by, f its geometric face's normal (the shadow map's offset); `wrap`
+  // softens the direct light's edge (the voxels' half-lit look).
+  // The key light: uKey toward it, uKeyColor its colour × strength (0 when
+  // below the horizon). Ambient: mix(uGroundAmb, uSkyAmb) by the normal's
+  // height, times how much sky the point sees (skySeen: the sky map's tops
+  // round it, Sky.map; under a roof a little, between high walls less).
+  // Shadows: two cascades of one depth atlas (SHADOW_SIZE square each, side
+  // by side), uShadowVP their light's view-projections; uShadowInfo is (on,
+  // cascade 0's texel in m, cascade 1's, SHADOW_SIZE).
+  const LIT = `uniform highp vec3 uKey;
+uniform vec3 uKeyColor;
+uniform vec3 uSkyAmb;
+uniform vec3 uGroundAmb;
+uniform highp sampler2DShadow uShadow;
+uniform highp mat4 uShadowVP[2];
+uniform highp vec4 uShadowInfo;
+uniform highp sampler2D uSkyMap;
+uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: none
+highp float skyTop(highp vec2 xz) { return texture(uSkyMap, (xz - uSkyBox.xy) * uSkyBox.zw).r; }
+// how much of the sky a point sees (0..1), from the tops of the columns round it
+float skySeen(highp vec3 p, vec3 n) {
+  if (!(uSkyBox.z > 0.0)) return 1.0;
+  highp vec3 q = p + n * ${SKY_STEP.toFixed(2)};
+  float over = smoothstep(0.02, 0.3, skyTop(q.xz) - q.y);
+  float seen = 0.0, sum = 0.0;
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.7853982;
+    vec2 d = vec2(cos(a), sin(a));
+    highp float e = max(max(skyTop(q.xz + d * 0.7) - q.y, 0.0) / 0.7, max(skyTop(q.xz + d * 2.2) - q.y, 0.0) / 2.2);
+    e = max(e, max(skyTop(q.xz + d * 5.0) - q.y, 0.0) / 5.0);
+    float w = 0.3 + max(dot(d, n.xz), 0.0);
+    seen += w * (1.0 - e / sqrt(1.0 + e * e));
+    sum += w;
+  }
+  return seen / sum * (1.0 - ${ROOFED.toFixed(2)} * over);
+}
+// how lit by the key light (0 in shadow .. 1), from the cascade that holds p
+float shadowAt(highp vec3 p, vec3 f) {
+  if (uShadowInfo.x < 0.5) return 1.0;
+  for (int i = 0; i < 2; i++) {
+    highp vec3 q = p + f * uShadowInfo[i + 1] * 1.5;
+    highp vec4 s = uShadowVP[i] * vec4(q, 1.0);
+    highp vec3 c = s.xyz * 0.5 + 0.5;
+    if (c.x > 0.01 && c.y > 0.01 && c.x < 0.99 && c.y < 0.99 && c.z < 1.0) {
+      highp vec2 uv = vec2((c.x + float(i)) * 0.5, c.y);
+      highp vec2 t = vec2(0.25, 0.5) / uShadowInfo.w;
+      highp float z = c.z - 0.0002;
+      return 0.25 * (texture(uShadow, vec3(uv + vec2(-t.x, -t.y), z)) + texture(uShadow, vec3(uv + vec2(t.x, -t.y), z))
+        + texture(uShadow, vec3(uv + vec2(-t.x, t.y), z)) + texture(uShadow, vec3(uv + vec2(t.x, t.y), z)));
+    }
+  }
+  return 1.0;
+}
+vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
+  float sees = skySeen(p, f);
+  vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(${AMBIENT_FLOOR.toFixed(2)}, 1.0, sees);
+  float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
+  float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
+  return amb + uKeyColor * d * sh;
 }
 `;
 
@@ -187,7 +267,7 @@ void main() {
   // outside) leaves the face normal alone.
   const VOXEL_FS = `#version 300 es
 precision mediump float;
-${HEARD}
+${HEARD}${LIT}
 in vec3 vNormal;
 in vec3 vSmooth;
 in vec3 vColor;
@@ -215,15 +295,16 @@ ${CUBE_EDGE}void main() {
     float fade = uClear.w * (1.0 - smoothstep(uClear.x, uClear.y, length(ndc))) * (1.0 - smoothstep(uClear.z, uClear.z + 0.35, vDepth));
     if (fade > bayer4(gl_FragCoord.xy)) discard;
   }
-  vec3 light = normalize(vec3(0.35, 0.8, 0.5));
   vec3 face = normalize(vNormal);
   vec3 m = mix(face, vSmooth, 0.75);
   float len = length(m);
   vec3 n = len > 1e-4 ? m / len : face;
-  float diffuse = 0.5 + 0.5 * dot(n, light);
   // (creatures, slice 3) an ao of 0 (Voxels.GLOW, below its floor) is a
-  // glow: drawn at its own colour, unlit
-  float shade = vAo < 0.05 ? 1.0 : (0.35 + 0.75 * diffuse) * mix(0.55, 1.0, vAo);
+  // glow: drawn at its own colour, unlit. (Weather and light, L1: the
+  // rest lit by the sun or the moon, the sky and the shadows, lightAt;
+  // the direct light wrapped a little past the edge, the old half-Lambert's
+  // softness)
+  vec3 shade = vAo < 0.05 ? vec3(1.0) : lightAt(n, face, vWorld, 0.35) * mix(0.55, 1.0, vAo);
   vec3 c = min(vColor * shade, vec3(1.0));
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
@@ -337,9 +418,12 @@ ${HEARD}
 in vec3 vColor;
 in highp vec3 vWorld;
 in vec3 vCorner;
+uniform vec3 uLit; // (L1) the light on plain things: 1 at a clear midday
 out vec4 outColor;
 ${CUBE_EDGE}void main() {
-  outColor = vec4(sensed(vColor, vWorld, cubeEdge(vCorner)), 1.0);
+  // (a spark, brighter than any drop or chip, is its own light)
+  vec3 c = max(vColor.r, max(vColor.g, vColor.b)) > 0.9 ? vColor : vColor * uLit;
+  outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
 }`;
 
   // The place: each face of a block, coloured by its material with a
@@ -378,7 +462,7 @@ void main() {
 }`;
   const PLACE_FS = `#version 300 es
 precision highp float;
-${HEARD}
+${HEARD}${LIT}
 in vec3 vPos;
 in vec3 vLocal;
 in vec4 vUV;
@@ -493,8 +577,10 @@ void main() {
     float cracked = h21(floor(q * 0.5)) < 0.22 * vHurt ? 1.0 - smoothstep(0.0, 0.05, line) : 0.0;
     c *= (1.0 - 0.1 * vHurt) * (1.0 - 0.55 * cracked);
   }
-  vec3 light = normalize(vec3(0.3, 0.8, 0.52));
-  float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
+  // (weather and light, L1) lit by the sun or the moon, the sky and the
+  // shadows (lightAt); an underside a little darker, as before
+  vec3 light = uKey;
+  vec3 shade = lightAt(vNormal, vNormal, vPos, 0.0) * (vNormal.y < -0.5 ? 0.94 : 1.0);
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
@@ -537,6 +623,7 @@ uniform float uTime;
 uniform vec3 uEye;
 uniform sampler2D uDye;
 uniform vec4 uDyeBox; // (bodies, slice 3) the dye's x0, z0 and 1 / its size (m)
+uniform vec3 uLit; // (L1) the light on plain things: 1 at a clear midday
 out vec4 outColor;
 void main() {
   vec2 q = vWorld.xz - vFlow * uTime;
@@ -545,7 +632,7 @@ void main() {
   // (bodies, slice 3) blood in the water: toward a dark red, a little thicker
   float dye = texture(uDye, (vWorld.xz - uDyeBox.xy) * uDyeBox.zw).r;
   base = mix(base, vec3(0.30, 0.03, 0.035), dye);
-  vec3 c = base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye);
+  vec3 c = (base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye)) * uLit;
   float edge = abs(normalize(uEye - vWorld).y);
   float a = mix(0.85, 0.55, edge) + 0.12 * dye;
   outColor = vec4(murked(c, vWorld), min(a, 0.95));
@@ -571,6 +658,7 @@ precision highp float;
 ${MURK}
 in vec3 vWorld;
 in vec2 vKind;
+uniform vec3 uLit; // (L1) the light on the smoke: 1 at a clear midday
 out vec4 outColor;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
@@ -587,7 +675,7 @@ void main() {
     outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen, 1.0);
   } else {
     float a = (1.0 - r) * (0.25 + 0.45 * s);
-    outColor = vec4(mix(vec3(0.2, 0.19, 0.18), uMurk.rgb, 1.0 - seen), a);
+    outColor = vec4(mix(vec3(0.2, 0.19, 0.18) * uLit, uMurk.rgb, 1.0 - seen), a);
   }
 }`;
   // Under the water, the eye sees through it: the screen tinted.
@@ -621,6 +709,49 @@ void main() {
   if (!(murkAmount(p) > 0.0)) discard;
   outColor = vec4(murked(uSky, p), 1.0);
 }`;
+  // (weather and light, slice L1) The sky itself, drawn first, over the
+  // whole screen, writing no depth: from the horizon's colour to the
+  // zenith's, darker below the horizon; the sun's disc and its glow, the
+  // moon's disc, the stars (square, a few pixels, turning about the pole
+  // with the hour) by night.
+  const HEAVEN_FS = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+uniform mat4 uInvViewProj;
+uniform vec3 uEye;
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uMoonDir;
+uniform vec3 uMoonColor;
+uniform vec2 uStars; // how many show (0..1), their turn (radians)
+out vec4 outColor;
+float h31(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+void main() {
+  vec4 q = uInvViewProj * vec4(vNdc, 1.0, 1.0);
+  vec3 d = normalize(q.xyz / q.w - uEye);
+  float up = d.y;
+  vec3 c = up >= 0.0 ? mix(uHorizon, uZenith, pow(up, 0.6)) : mix(uHorizon, uHorizon * 0.5, smoothstep(0.0, 0.3, -up));
+  float s = max(dot(d, uSunDir), 0.0);
+  float low = 1.0 - smoothstep(0.0, 0.5, uSunDir.y);
+  c += uSunColor * (pow(s, 10.0) * (0.05 + 0.12 * low) + pow(s, 200.0) * 0.25 + smoothstep(0.99955, 0.9998, s) * 2.0);
+  float m = max(dot(d, uMoonDir), 0.0);
+  c += uMoonColor * (pow(m, 80.0) * 0.05 + smoothstep(0.99965, 0.99985, m) * 0.85);
+  if (uStars.x > 0.0 && up > 0.0) {
+    float t = uStars.y;
+    vec3 r = vec3(d.x * cos(t) - d.y * sin(t), d.x * sin(t) + d.y * cos(t), d.z);
+    vec3 cell = floor(r * 420.0);
+    float h = h31(cell);
+    float star = smoothstep(0.9975, 1.0, h) * (0.4 + 0.6 * h31(cell + 7.0));
+    c += vec3(0.85, 0.88, 1.0) * star * 2.4 * uStars.x * smoothstep(0.0, 0.2, up) * (1.0 - m * m * m);
+  }
+  outColor = vec4(c, 1.0);
+}`;
+  // (L1) the shadow maps' programs: depth only
+  const SHADOW_FS = `#version 300 es
+precision mediump float;
+void main() {}`;
 
   function showError(message, detail) {
     console.error(message, detail || "");
@@ -706,6 +837,10 @@ void main() {
     const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
     const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
     const fireProg = program(gl, FIRE_VS, FIRE_FS, "fire", warnOptional);
+    // (weather and light, slice L1) the sky, and the shadow maps' programs
+    const heaven = program(gl, SKY_VS, HEAVEN_FS, "sky", warnOptional);
+    const shadowVoxel = program(gl, VOXEL_VS, SHADOW_FS, "voxel shadow", warnOptional);
+    const shadowPlace = program(gl, PLACE_VS, SHADOW_FS, "place shadow", warnOptional);
     // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
     const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
     gl.bindVertexArray(fireVao);
@@ -786,6 +921,38 @@ void main() {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array(1));
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
 
+    // (L1) the shadow maps: the live atlas (the cascades side by side) and
+    // the place's alone, kept until the light, a cascade's centre or the
+    // place changes, copied into the live one each frame before the things
+    // that move are drawn into it
+    const depthTex = (compare) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 2 * SHADOW_SIZE, SHADOW_SIZE);
+      const f = compare ? gl.LINEAR : gl.NEAREST;
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, f], [gl.TEXTURE_MAG_FILTER, f], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      if (compare) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+      }
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return { tex: t, fb, ok };
+    };
+    const live = depthTex(true), still = depthTex(false);
+    const shadowOk = !!(shadowVoxel && shadowPlace && live.ok && still.ok);
+    if (!shadowOk) warnOptional("The shadow maps could not be made.");
+    // (L1) the sky map (R32F, one texel per column, read nearest): 1 × 1 until set
+    const skyMap = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, skyMap);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array([-100]));
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     gl.clearColor(SKY[0], SKY[1], SKY[2], 1);
@@ -810,19 +977,35 @@ void main() {
       size: gl.getUniformLocation(prog, "uVoxel"),
       grow: gl.getUniformLocation(prog, "uGrow"),
     });
+    // (L1) the uniforms of a program lit by the sun, the sky and the shadows (LIT)
+    const lit = (prog) => ({
+      key: gl.getUniformLocation(prog, "uKey"), keyColor: gl.getUniformLocation(prog, "uKeyColor"),
+      skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
+      shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
+      skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
+    });
+    const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
-      voxel: { ...skinned(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
+      // (L1) the shadows: the programs, the two atlases, what the kept one
+      // was drawn for (per cascade), the matrices of this frame
+      shadow: shadowOk ? {
+        voxel: { ...skinned(shadowVoxel) }, place: { prog: shadowPlace, viewProj: gl.getUniformLocation(shadowPlace, "uViewProj"), model: gl.getUniformLocation(shadowPlace, "uModel") },
+        live, still, keys: [null, null], dir: null, vp: new Float32Array(32), info: [0, 0, 0, SHADOW_SIZE],
+      } : null,
+      sky: { map: skyMap, box: [0, 0, 0, 0] },
+      heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
+      voxel: { ...skinned(voxel), ...lit(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
-      drop: drop && { ...murk(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
+      drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
-      water: waterProg && { ...murk(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
-      fire: fireProg && { ...murk(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
+      water: waterProg && { ...murk(waterProg), lit: plainLit(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
+      fire: fireProg && { ...murk(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
-      sky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
+      murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
+        ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
@@ -910,6 +1093,7 @@ void main() {
     a.chunks = meshes.map((m) => uploadChunk(gl, m));
     a.falling = [];
     a.moving = [];
+    a.version++; // (L1: the shadows drawn again)
     placeMaterials(a, materials, field);
   }
   // (slice 3) a one-texel directory, 0: no face painted (before the paint's own)
@@ -929,6 +1113,7 @@ void main() {
       const i = a.chunks.findIndex((c) => c.key === m.key), c = uploadChunk(gl, m);
       if (i >= 0) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else a.chunks.push(c);
     }
+    a.version++; // (L1: the shadows drawn again)
   }
   // (slice 5) the pieces drawn falling (see the header)
   function setFalling(r, list) {
@@ -1140,29 +1325,197 @@ void main() {
   }
 
   const IDENTITY = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const IDENTITY2 = new Float32Array(32).fill(0).map((_, i) => (i % 16) % 5 === 0 ? 1 : 0);
   const LIFTED = new Float32Array(IDENTITY);
+
+  // (weather and light, slice L1) The sky map (Sky.map's: { x0, z0, cell,
+  // w, d, top }) uploaded, whole; null: none (every point sees the sky).
+  function setSkyMap(r, map) {
+    if (r.failed) return;
+    const gl = r.gl;
+    if (!map) { r.sky.box = [0, 0, 0, 0]; return; }
+    gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, map.w, map.d, 0, gl.RED, gl.FLOAT, map.top);
+    r.sky.box = [map.x0, map.z0, 1 / (map.w * map.cell), 1 / (map.d * map.cell)];
+  }
+
+  // An orthographic projection (column-major), as glOrtho.
+  function ortho(l, rt, b, t, n, f) {
+    const m = new Float32Array(16);
+    m[0] = 2 / (rt - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
+    m[12] = -(rt + l) / (rt - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n); m[15] = 1;
+    return m;
+  }
+
+  // (L1) The shadow maps for this frame: for each cascade, a box along the
+  // key light round a centre ahead of the eye (moved only by whole steps,
+  // so the shadows do not crawl); the place drawn into the kept atlas when
+  // the light, the box or the place changed, copied to the live one, then
+  // the bodies (their weapons and items), the falling pieces and the
+  // mechanisms' parts drawn into it. Whether there are shadows this frame
+  // (none with no key light, or no shadow maps).
+  function shadowPass(r, frame, light, eye, fwd) {
+    const s = r.shadow;
+    if (!s || !(light.key[1] > 0.02) || !(light.color[0] + light.color[1] + light.color[2] > 0.003)) return false;
+    const gl = r.gl, a = r.arena;
+    const L = light.key;
+    if (!s.dir || s.dir[0] * L[0] + s.dir[1] * L[1] + s.dir[2] * L[2] < Math.cos(SHADOW_TURN)) s.dir = L.slice();
+    const rot = window.Mat.lookAt([0, 0, 0], [-s.dir[0], -s.dir[1], -s.dir[2]], Math.abs(s.dir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0]);
+    const redo = [];
+    CASCADES.forEach((c, i) => {
+      const at = [eye[0] + fwd[0] * c.half * 0.6, Math.max(-2, Math.min(8, eye[1] + fwd[1] * c.half * 0.6)), eye[2] + fwd[2] * c.half * 0.6];
+      const v = window.Mat.transformPoint(rot, at), snap = (x) => Math.round(x / c.snap) * c.snap;
+      const x = snap(v[0]), y = snap(v[1]), z = snap(v[2]);
+      const vp = window.Mat.multiply(ortho(x - c.half, x + c.half, y - c.half, y + c.half, -(z + SHADOW_DEPTH), -(z - SHADOW_DEPTH)), rot);
+      s.vp.set(vp, 16 * i);
+      s.info[i + 1] = (2 * c.half) / SHADOW_SIZE;
+      const key = `${a.version}|${s.dir.join(",")}|${x},${y},${z}`;
+      if (s.keys[i] !== key) { s.keys[i] = key; redo.push(i); }
+    });
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 3.0);
+    gl.enable(gl.SCISSOR_TEST);
+    const place = s.place;
+    const drawChunks = (list, model) => {
+      for (const c of list) {
+        if (!c.count) continue;
+        if (model) {
+          if (c.lift !== undefined) { LIFTED[13] = c.lift; gl.uniformMatrix4fv(place.model, false, LIFTED); } else if (c.model) gl.uniformMatrix4fv(place.model, false, c.model); else continue;
+        }
+        gl.bindVertexArray(c.vao);
+        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+      }
+    };
+    const view = (i) => {
+      gl.viewport(i * SHADOW_SIZE, 0, SHADOW_SIZE, SHADOW_SIZE);
+      gl.scissor(i * SHADOW_SIZE, 0, SHADOW_SIZE, SHADOW_SIZE);
+    };
+    // the place alone, into the kept atlas, for the cascades that moved
+    if (redo.length) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, s.still.fb);
+      gl.useProgram(place.prog);
+      gl.uniformMatrix4fv(place.model, false, IDENTITY);
+      for (const i of redo) {
+        view(i);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
+        drawChunks(a.chunks, false);
+      }
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    // copied to the live one
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, s.still.fb);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, s.live.fb);
+    gl.blitFramebuffer(0, 0, 2 * SHADOW_SIZE, SHADOW_SIZE, 0, 0, 2 * SHADOW_SIZE, SHADOW_SIZE, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, s.live.fb);
+    // what moves, into the live one
+    const v = s.voxel;
+    for (let i = 0; i < CASCADES.length; i++) {
+      view(i);
+      if (a.falling.length || a.moving.length) {
+        gl.useProgram(place.prog);
+        gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
+        drawChunks(a.falling, true);
+        drawChunks(a.moving, true);
+      }
+      gl.useProgram(v.prog);
+      gl.uniformMatrix4fv(v.viewProj, false, s.vp, 16 * i, 16);
+      gl.uniform1f(v.size, r.voxelSize);
+      gl.uniform1f(v.grow, 1);
+      const half = CASCADES[i].half + 3;
+      for (const b of frame.bodies) {
+        const body = r.bodies.get(b.id);
+        if (!body || body.count === 0 || b.noShadow || (i > 0 && body.count < FAR_SHADOW_VOXELS)) continue;
+        // (a body well outside this cascade's box casts nothing in it)
+        const m = s.vp, o = 16 * i, bx = b.bones[12], by = b.bones[13], bz = b.bones[14];
+        const px = m[o] * bx + m[o + 4] * by + m[o + 8] * bz + m[o + 12], py = m[o + 1] * bx + m[o + 5] * by + m[o + 9] * bz + m[o + 13];
+        if (Math.abs(px) * CASCADES[i].half > half || Math.abs(py) * CASCADES[i].half > half) continue;
+        let mask = 0;
+        const hide = b.shadowHide || b.hide;
+        if (hide) for (const part of hide) if (part >= 0 && part < 16) mask |= 1 << part;
+        gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+        gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
+        gl.uniform1ui(v.hide, mask >>> 0);
+        gl.bindVertexArray(body.vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+      }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.enable(gl.CULL_FACE);
+    return true;
+  }
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
-    fit(r);
     const blind = frame.blind || null, noise = blind && frame.noise ? frame.noise : null;
+    const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
+    const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
+    const eye = window.Mat.invert(frame.view) || IDENTITY;
+    // (weather and light, slice L1) the shadow maps first, round the eye
+    // and ahead of it
+    const shadowed = shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
+    fit(r);
     // the sky: murked by the lesser eye (all of it only when both are blind)
-    const clear = blind ? window.Sight.murkColor(SKY, Math.min(blind.left, blind.right), blind.keep) : SKY;
+    const clear = blind ? window.Sight.murkColor(horizon, Math.min(blind.left, blind.right), blind.keep) : horizon;
     gl.clearColor(clear[0], clear[1], clear[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const viewProj = window.Mat.multiply(frame.proj, frame.view);
-
-    if (blind && r.sky) {
-      // where one eye's side shows sky, it is murked as the world is
-      const eye = window.Mat.invert(frame.view);
-      gl.useProgram(r.sky.prog);
-      setMurk(gl, r.sky, blind);
-      gl.uniformMatrix4fv(r.sky.invViewProj, false, window.Mat.invert(viewProj));
-      gl.uniform3f(r.sky.eye, eye[12], eye[13], eye[14]);
-      gl.uniform3f(r.sky.color, SKY[0], SKY[1], SKY[2]);
+    if (r.heaven) {
+      // (L1) the sky drawn: the gradient, the sun, the moon and the stars
+      const p = r.heaven;
+      gl.useProgram(p.prog);
+      gl.uniformMatrix4fv(p.invViewProj, false, invViewProj);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.uniform3fv(p.zenith, light.zenith);
+      gl.uniform3fv(p.horizon, horizon);
+      gl.uniform3fv(p.sunDir, light.sun);
+      gl.uniform3fv(p.sunColor, light.sunColor);
+      gl.uniform3fv(p.moonDir, light.moon);
+      gl.uniform3fv(p.moonColor, light.moonColor);
+      gl.uniform2f(p.stars, light.stars, light.turn);
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);
-      gl.bindVertexArray(r.sky.vao);
+      gl.bindVertexArray(p.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+    }
+    // (L1) the light's uniforms of a lit program, and its two textures (units 3 and 4)
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, r.shadow ? r.shadow.live.tex : null);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
+    gl.activeTexture(gl.TEXTURE0);
+    const setLight = (p) => {
+      gl.uniform3fv(p.key, light.key);
+      gl.uniform3fv(p.keyColor, light.color);
+      gl.uniform3fv(p.skyAmb, light.sky);
+      gl.uniform3fv(p.groundAmb, light.ground);
+      gl.uniform1i(p.shadowUnit, 3);
+      gl.uniform1i(p.skyUnit, 4);
+      gl.uniformMatrix4fv(p.shadowVP, false, r.shadow ? r.shadow.vp : IDENTITY2);
+      const info = r.shadow ? r.shadow.info : [0, 0, 0, 1];
+      gl.uniform4f(p.shadowInfo, shadowed ? 1 : 0, info[1], info[2], info[3]);
+      const b = r.sky.box;
+      gl.uniform4f(p.skyBox, b[0], b[1], b[2], b[3]);
+    };
+    // the plain things' light (drops, water, smoke): 1 at a clear midday
+    const plain = [0, 1, 2].map((k) => Math.min(1.2, (light.sky[k] * 0.8 + light.color[k] * 0.6) / LIT_DAY));
+
+    if (blind && r.murkSky) {
+      // where one eye's side shows sky, it is murked as the world is
+      const p = r.murkSky;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      gl.uniformMatrix4fv(p.invViewProj, false, invViewProj);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.uniform3f(p.color, horizon[0], horizon[1], horizon[2]);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.bindVertexArray(p.vao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
@@ -1170,6 +1523,7 @@ void main() {
 
     gl.useProgram(r.arena.prog);
     setMurk(gl, r.arena, blind, noise);
+    setLight(r.arena);
     gl.uniformMatrix4fv(r.arena.viewProj, false, viewProj);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, r.arena.atlas);
@@ -1231,6 +1585,7 @@ void main() {
       if (!body || body.count === 0) continue;
       gl.useProgram(r.voxel.prog);
       setMurk(gl, r.voxel, blind, noise);
+      setLight(r.voxel);
       const t = b.tint;
       if (t && t.amount > 0) {
         gl.uniform1i(r.voxel.tintPart, t.part >= 0 && t.part < 16 ? t.part : -1);
@@ -1263,6 +1618,7 @@ void main() {
       d.bytes.set(drops.shades.subarray(0, n), 12 * n);
       gl.useProgram(d.prog);
       setMurk(gl, d, blind, noise);
+      gl.uniform3fv(d.lit, plain);
       gl.uniformMatrix4fv(d.viewProj, false, viewProj);
       gl.uniform1f(d.size, r.voxelSize * DROP);
       gl.bindVertexArray(d.vao);
@@ -1290,9 +1646,10 @@ void main() {
     const wt = frame.water;
     if (r.water && wt && wt.count > 0) {
       // (hazards, slice 2) the water's surfaces, after what is solid
-      const p = r.water, eye = window.Mat.invert(frame.view);
+      const p = r.water;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
+      gl.uniform3fv(p.lit, plain);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.time, wt.time || 0);
       gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
@@ -1348,6 +1705,7 @@ void main() {
       const p = r.fire;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
+      gl.uniform3fv(p.lit, plain);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.pxPerM, (frame.proj[5] * r.canvas.height) / 2);
       gl.bindVertexArray(p.vao);
@@ -1391,7 +1749,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS };
+  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, SHADERS, RIBBON_FLOATS };
 })();

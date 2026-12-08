@@ -115,6 +115,57 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   snow catching the sun and the torches, wet stone shining, rain streaks
   lit by flames, fog lit from within.
 
+### As built (slice L1)
+
+- **`game/client/sky.js`** (new, before `render.js` in `page.rs`): pure.
+  `Sky.at(hour, weather)` gives the light: `sun`, `moon` (directions),
+  `key` (the one that casts shadows: the sun while up, else the moon),
+  `color` (its light, 0 below the horizon), `sky`/`ground` (ambient from
+  above/below), `zenith`/`horizon`, `sunColor`/`moonColor` (discs),
+  `stars`, `turn`, `phase`. Sunrise 6, noon 12 (about 61° up), sunset 18;
+  the moon opposite. Night keeps moonlight and starlight ambient (dim, not
+  black). The weather hook: `weather.overcast` (0..1: grey sky, the sun
+  spread into the ambient) and `weather.haze` ([r, g, b, amount]: fog's
+  colour). `Sky.map(built)` is the **sky map**: per 0.25 m column, the
+  highest top of any block (`top`, m; `Sky.LOW` over nothing);
+  `Sky.touch(map, built, box)` redoes the columns under a box (called when
+  blocks break); `Sky.topAt(map, x, z)`. Slice "the grid" can use it as
+  its open sky (a point is under sky when it is at or above its column's
+  top). Doors opening (`off`) do not touch it yet.
+- **`render.js`**: `frame.light` (Sky.at's object; none: a plain day as
+  before). The place and the voxels are lit by `lightAt(n, face, p, wrap)`
+  (GLSL in `LIT`): ambient by the normal's height times `skySeen` (the sky
+  map's tops round the point, 8 directions at 0.7/2.2/5 m; a roof over it
+  takes 80 %), plus the key light times the shadow. Drops, water and smoke
+  take a plain `uLit` (1 at a clear midday); flames, glows and sparks stay
+  their own light. The sky is drawn first (`HEAVEN_FS`: gradient, sun disc
+  and glow, moon, square stars turning with the hour); the murk's sky pass
+  draws over it as before.
+- **Shadows**: two cascades side by side in one depth atlas
+  (`SHADOW_SIZE` 2048 each; near ±8 m, far ±48 m, centred ahead of the
+  eye, moved in whole steps). The place's chunks are drawn into a kept
+  atlas only when the light turns (`SHADOW_TURN`), a cascade moves or the
+  place changes; each frame it is copied (blit) to the live atlas and the
+  bodies (weapons and items are bodies), falling pieces and mechanisms'
+  parts are drawn in. A body may carry `shadowHide` (parts hidden in view
+  but casting: the first-person head) and `noShadow` (the bow's mark).
+  The far cascade skips bodies under `FAR_SHADOW_VOXELS`.
+- **For L2 and L3**: a new light adds uniforms beside `uKey`/`uKeyColor`
+  in `LIT` and a term in `lightAt` (it is shared by `VOXEL_FS` and
+  `PLACE_FS`; `setLight` in `draw` sets the uniforms). The shadow atlas is
+  `r.shadow.live.tex` (texture unit 3 while drawing, compare mode), its
+  matrices `r.shadow.vp` (2 × mat4), `r.shadow.info`; `shadowPass` is the
+  place to add a flame's own (cube) shadow maps. The sky map is
+  `r.sky.map` (unit 4, R32F), its box `r.sky.box`; `Render.setSkyMap`.
+- **Test aid**: the backtick panel's "time of day": a slider, dawn / day /
+  noon / dusk / night, and "let the hours run" (0.2 h a second). Kept in
+  the browser (`localStorage` `duel.hour`), not sent to the server; slice
+  9's draw replaces it. No knobs added (the colours are rendering
+  constants in `sky.js`).
+- Measured (the built-in browser, hidden, Apple GPU; a draw plus a
+  forced sync, 146 bodies, 80 k voxels, the ring): about 3 ms a frame
+  with shadows, 2.6 ms without, at 1024 × 768; 4.1 ms at 2560 × 1440.
+
 ## 4. The grid
 
 - **(call)** **One 20 mm column grid over the place's open sky.** Each
