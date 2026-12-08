@@ -51,6 +51,8 @@ whole yet.
 | #13 | First person: the clear centre (upper arms hidden, own arms and items dithered near the eye) | generation 28 |
 | #15 | Flail slice 1: the chain, seen (flail and chain morning star, head hanging on a simulated chain) | generation 29 |
 | #16 | The crossbow (ranged part 3, slice 5b): spanned, held, loosed at full speed (it looses ordinary arrows; bolts not built) | not yet |
+| #19 | Persistence (project 6): dropped items, weapon debris and corpses never vanish; severed pieces kept up to 4,000 (`sever.max_pieces`, was 64); the `pieces` frame sent as changes only (`pieces~`) so a full floor stays cheap | not yet |
+| #21 | The clone's armour tactics: plate's gaps (armpits, inner elbows, backs of knees) by your pose and its bearing; battered pieces struck again | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -63,6 +65,11 @@ on slower cloud machines), so they are left as they are.
   javelins.
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest).
 - Hands on ranged weapons: better grips, a crosshair and zoomed aim.
+- Project 6 close-out: the true inventory (places on the body plus a worn
+  pack, owner's pick 2026-12-08) and physical gear (a quiver to wear, take
+  off and pick up; loose arrows); armour, weapon damage and clone threads
+  alongside.
+- The clone's armour tactics: plate's gaps and battered pieces (PR #21, not yet deployed).
 
 ---
 
@@ -305,9 +312,17 @@ that each stand alone:
   comes off only when destroyed; the clone dresses for your weapon and goes
   back mid-fight. Pieces knocked off went to the side list.
 - **6e. The weapon lab:** moved out to project 13 (2026-12-03).
-- **Persistence.** "It should all persist": dropped items and debris must
-  survive past today's 64-piece limit.
-- **Inventory** beyond the bandage belt: wanted in passing, never specified.
+- **Persistence.** "It should all persist". Built 2026-12-08 (PR #19):
+  dropped items and weapon debris are never taken; only severed pieces
+  count against `sever.max_pieces`, now 4,000; the `pieces` frame goes as
+  changes (`pieces~`). Measured in the browser's code: a whole frame of
+  2,000 pieces is ~700 KB and ~40 ms to read, a change ~0.4 KB. Not felt
+  live yet. Left: drawing hundreds of resting pieces is not measured at a
+  real frame rate; a deploy that bumps the save format still wipes the floor.
+- **Inventory** beyond the bandage belt. Owner, 2026-12-08: places on the
+  body (hip loops, a back strap, belt pouches, the quiver; all seen on the
+  body) plus a worn pack that holds more by size and is slower to reach
+  into; weight slows you. Design next.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).
@@ -335,9 +350,9 @@ owner's call) is being built slice by slice and merged as each is playable:
 - Merged 2026-12-08: the revolver (a round at a time) and the automatic
   rifle (PR 7); the clone takes up guns and fires them in bursts, reloading
   out of reach (PR 9); the longbow (PR 10).
-- Merged 2026-12-08: the crossbow, spanned, then held forever (PR 16, format 84);
-  not yet deployed.
-- In progress: throwing knives on a chest strap, then javelins.
+- Merged 2026-12-08: the crossbow, spanned, then held forever (PR 16, format 84).
+- Merged 2026-12-08: throwing knives and javelins on the rack, thrown with Y
+  (PR 22, format 85). The strap, the carrier and bolts are leftovers below.
 
 Leftovers of all three parts are in the side list.
 
@@ -566,8 +581,20 @@ Add to it as work goes; nothing here is scheduled.
     create rough weapons, then eventually create more honed weapons".
   - Armour put on and dropped freely, at any time, in the real game (owner);
     the debug arena's suits are chosen, rolled or set from the menu.
-  - The clone aiming at armpits, inner elbows and the backs of the knees (it
-    aims at the face and neck first), and reading damage on armour.
+  - ~~The clone aiming at armpits, inner elbows and the backs of the knees,
+    and reading damage on armour.~~ Built 2026-12-08 (the clone's armour
+    tactics, see the status table). Left from it:
+    - Untried against the server's voxels: whether its thrusts find the
+      gaps as aimed (each some 60 mm), and whether WORN (8: 3 a voxel
+      gone, 2 dented, 1 scored) is the right line for "battered". To judge
+      in play.
+    - The duel simulator does not judge the gaps: a thrust at the back of
+      a knee counts as turned by the plate there.
+    - It does not walk round to a gap (to the side for an armpit, behind
+      for a knee); it takes one only where its circling brings it.
+    - A battered piece is aimed at its part's middle, not at the dent.
+    - Holes worn through a piece do not change its rack pick
+      (`Blade.through` still reads a piece as whole).
   - Armour's mass in knock-back.
 - Left after 6a-6c were built (merged 2026-11-25):
   - Armour struck sheds no debris; bandages under plate are still drawn.
@@ -782,6 +809,9 @@ Add to it as work goes; nothing here is scheduled.
     sees you; it fires from up to 35 m.
   - The crossbow looses ordinary arrows: the design's heavier square-pointed
     bolts are not built.
+  - Knives and javelins: no chest strap of five knives (or drawing one with
+    Y on an empty hand), no javelin carrier on the back; knives do not go on
+    the belt; the clone's Gear never goes to the rack for them.
   - Pre-existing failures on main since the weapon lab merge: the server's
     `the_arms_frame_names_each_weapons_weight` and the client's
     `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.
@@ -808,9 +838,27 @@ Add to it as work goes; nothing here is scheduled.
   hands weren't well-designed for grasping ranged weapons, so I'd want to
   do a focused visual iteration pass on how hands interact with ranged
   weapons, how they're positioned in two handed holds, etc". Goes with the
-  item above.
-  **In progress** (2026-12-08): better grips on ranged weapons, a
-  crosshair and zoomed aim.
+  item above. **First pass built 2026-12-08** (with aiming, below): the
+  trigger hand's fist now closes round a gun's grip (raked, thumb high,
+  not the sword fist turned 90°); a long gun's butt sits in the shoulder
+  pocket with the body bladed 35° and the other hand under the fore-end;
+  a one-handed gun is held a little right of and under the eye. Left:
+  the rifle's support hand still lands near the magazine (the left arm's
+  shoulder limit stops it reaching further across, 5 to 8 cm short);
+  the hand has one finger joint and no thumb joint, so there is no
+  trigger finger or wrapped thumb without a rig change; the bows'
+  hands not touched.
+- Ranged aiming (owner, 2026-12-08: "revisit how the reticle/aiming
+  system is handled so ranged attacking is a little more useful"; owner
+  chose crosshair plus zoomed aim, no hip spread). **Built 2026-12-08:**
+  with a gun or bow in hand a crosshair shows in first and third person;
+  shots go toward what it is on (third person aims true now, the camera
+  over the right shoulder); it reddens over the clone and ticks on a hit;
+  it opens with the kick. `F` held with a gun or bow aims instead of
+  guarding: the view zooms 2x, turning slows to match, you walk, and the
+  gun comes up nearer the eye (`F` no longer lets a draw down). Left:
+  the red test is a capsule round the clone, a little generous at the
+  edges; the clone does not use the aimed pose.
 
 ---
 

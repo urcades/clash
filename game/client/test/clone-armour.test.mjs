@@ -65,13 +65,15 @@ test("a_strong_bodys_spear_thrust_gets_through_plate", () => {
   // and no gaps aimed at first when it gets through
   const seen = { ...Blade.seen({ self: { pos: [0, 0, 0] }, other: { pos: [0, 0, -1.5], look: { suit: heavy } } }) };
   assert.deepEqual(Blade.gaps(seen, row("spear"), 4000), []);
-  assert.deepEqual(Blade.gaps(seen, row("spear"), 1000).map((t) => t.part), ["neck"]);
+  assert.deepEqual(Blade.gaps(seen, row("spear"), 1000).map((t) => t.part), ["neck", "right-elbow", "left-elbow"]);
 });
 
 test("against_plate_its_gaps_are_the_face_and_neck_or_the_neck_alone", () => {
   const seen = (suit) => ({ ...Blade.seen({ self: { pos: [0, 0, 0] }, other: { pos: [0, 0, -1.5], look: suit ? { suit } : {} } }) });
-  assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(3)), row("broadsword")).map((t) => t.part), ["head", "neck"]);
-  assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(4)), row("broadsword")).map((t) => t.part), ["neck"]);
+  // (the clone's armour tactics: and, the guard lowered and seen from the
+  // front, the inner elbows)
+  assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(3)), row("broadsword")).map((t) => t.part), ["head", "neck", "right-elbow", "left-elbow"]);
+  assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(4)), row("broadsword")).map((t) => t.part), ["neck", "right-elbow", "left-elbow"]);
   // (none with a blunt head, none against mail or nothing)
   assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(4)), row("mace")), []);
   assert.deepEqual(Blade.gaps(seen(Blade.suitPieces(2)), row("broadsword")), []);
@@ -126,4 +128,43 @@ test("without_a_rack_against_light_plate_its_thrusts_find_the_face_and_neck", ()
   const after = simulate({ loadout: "dagger", scenario: "still", seed: 1, seconds: 40, suit: 3 });
   assert.equal(before.landed, 0);
   assert.ok(after.landed > after.turned, `${after.landed} landed, ${after.turned} turned`);
+});
+
+// The clone's armour tactics (2026-12-08): plate's gaps where the player's
+// pose and facing open them, and the pieces it sees battered.
+test("it_finds_plates_gaps_as_the_player_stands", () => {
+  const heavy = Blade.suitPieces(4);
+  // the player at the origin facing −z (yaw 0); joints posed, world
+  const joints = (rightUp) => ({
+    "right-shoulder": [0.2, 1.45, 0], "left-shoulder": [-0.2, 1.45, 0],
+    "right-elbow": rightUp ? [0.3, 1.42, -0.2] : [0.24, 1.15, 0], "left-elbow": [-0.24, 1.15, 0],
+    "right-knee": [0.1, 0.5, 0], "left-knee": [-0.1, 0.5, 0],
+  });
+  const seen = (at, rightUp, guard = null) => Blade.seen({ self: { pos: at }, other: { pos: [0, 0, 0], yaw: 0, top: 1.8, joints: joints(rightUp), look: { suit: heavy, guard } } });
+  const parts = (s) => Blade.gaps(s, row("broadsword")).map((t) => t.part);
+  // in front, arms hanging: the neck, the inner elbows
+  assert.deepEqual(parts(seen([0, 0, -1.5], false)), ["neck", "right-elbow", "left-elbow"]);
+  // its right arm raised, the clone on that side: the right armpit first
+  assert.deepEqual(parts(seen([1.5, 0, -0.3], true)).slice(0, 1), ["right-armpit"]);
+  // the same arm raised, seen from the other side: no armpit
+  assert.ok(!parts(seen([-1.5, 0, -0.3], true)).includes("right-armpit"));
+  // behind: the backs of the knees, before the neck; no inner elbows
+  const behind = parts(seen([0, 0, 1.5], false));
+  assert.deepEqual(behind, ["right-knee-back", "left-knee-back", "neck"]);
+  // where the knee is, as posed
+  const k = Blade.gaps(seen([0, 0, 1.5], false), row("broadsword"))[0];
+  assert.ok(Math.abs(k.h - 0.5) < 1e-9 && Math.abs(k.side - 0.1) < 1e-9);
+  // a thrust there gets through plate, a cut does not
+  assert.ok(Blade.through(row("broadsword"), "stab", heavy, "right-knee-back"));
+  assert.ok(!Blade.through(row("broadsword"), "slash", heavy, "right-knee-back"));
+});
+
+test("it_goes_for_the_piece_it_sees_battered", () => {
+  const heavy = Blade.suitPieces(4), wear = new Array(16).fill(0);
+  const seen = (w) => Blade.seen({ self: { pos: [0, 0, -1.5] }, other: { pos: [0, 0, 0], top: 1.8, look: { suit: heavy, wear: w } } });
+  assert.deepEqual(Blade.weakened(seen(wear)), []);
+  wear[11] = Blade.WORN; wear[2] = 3 * Blade.WORN;
+  assert.deepEqual(Blade.weakened(seen(wear)).map((t) => t.part), ["chest", "right-leg"]);
+  // (nothing worn, or no damage told: none)
+  assert.deepEqual(Blade.weakened(Blade.seen({ self: { pos: [0, 0, -1.5] }, other: { pos: [0, 0, 0], look: {} } })), []);
 });

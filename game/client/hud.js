@@ -209,6 +209,35 @@ window.Hud = (() => {
     }
   }
 
+  // (Ranged aiming, 2026-12-08) The crosshair at (x, y) for `cross` ({ red
+  // (it is on a body), tick (0..1: a hit's mark fading), gap (px more
+  // between the arms: the kick) }): four short arms round the centre dot,
+  // outlined, red over a body; a hit draws a small X outside them.
+  const CROSS_GAP = 4, CROSS_LEN = 8, TICK_IN = 9, TICK_OUT = 15;
+  const CROSS_RED = "rgba(255, 70, 50, 0.95)", TICK = "rgba(255, 255, 255, ";
+  function crosshair(ctx, x, y, { red = false, tick = 0, gap = 0 }) {
+    const g = CROSS_GAP + Math.max(0, Math.min(20, gap)), arms = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    const line = (w, style) => {
+      ctx.lineWidth = w;
+      ctx.strokeStyle = style;
+      ctx.beginPath();
+      for (const [dx, dy] of arms) { ctx.moveTo(x + dx * g, y + dy * g); ctx.lineTo(x + dx * (g + CROSS_LEN), y + dy * (g + CROSS_LEN)); }
+      ctx.stroke();
+    };
+    line(3.5, OUTLINE);
+    line(1.5, red ? CROSS_RED : PATH);
+    if (tick > 0) {
+      ctx.beginPath();
+      for (const [dx, dy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) { ctx.moveTo(x + dx * TICK_IN, y + dy * TICK_IN); ctx.lineTo(x + dx * TICK_OUT, y + dy * TICK_OUT); }
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = `rgba(0, 0, 0, ${0.75 * tick})`;
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = TICK + tick + ")";
+      ctx.stroke();
+    }
+  }
+
   // Blood, slice 1: a woozy player's view closing in from the edges
   // (Stage.vignette's { dark, clear }): black at the edges by `dark`, the
   // middle `clear` of the half-diagonal untouched.
@@ -224,7 +253,7 @@ window.Hud = (() => {
 
   // (blood, slice 2) With `wrap` (0..1 while the player wraps, else null)
   // the wrap's meter rings the same place the charge meter would.
-  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null }) {
+  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null, cross = null }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -301,6 +330,7 @@ window.Hud = (() => {
       ctx.fillStyle = PATH;
       ctx.fill();
     }
+    if (cross && !over) crosshair(ctx, width / 2, height / 2, cross);
     if (swap) hintAt(ctx, width, height, swap);
     if (label) {
       ctx.font = `${LABEL_PX}px ui-monospace, Menlo, Consolas, monospace`;

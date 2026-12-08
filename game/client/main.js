@@ -370,7 +370,7 @@
   // them yet, and these defaults stand until it does). The `over_*` values
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
-  Input.attach(input, canvas, () => cam.sensitivity);
+  Input.attach(input, canvas, () => cam.sensitivity / (1 + (AIM_ZOOM - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
   // the camera's last view matrix, where sounds are heard from)
@@ -1593,8 +1593,58 @@
       const y = playerPose.yaw;
       return [-Math.sin(y), 0, -Math.cos(y)];
     }
+    // (ranged aiming: toward what the crosshair is on, in either view; the
+    // look's own way when nothing is known or it is behind)
+    if (rangedAim) {
+      const d = [0, 1, 2].map((k) => rangedAim.point[k] - from[k]), l = Math.hypot(d[0], d[1], d[2]);
+      const cp = Math.cos(input.pitch), look = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+      if (l > 0.5 && (d[0] * look[0] + d[1] * look[1] + d[2] * look[2]) / l > 0.9) return d.map((c) => c / l);
+    }
     const cp = Math.cos(input.pitch);
     return [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+  }
+  // ---- (ranged grips and aiming, 2026-12-08) the crosshair and the zoomed aim ----
+  // With a gun or a bow in hand, in first or third person: a crosshair in
+  // the screen's middle; shots go toward what it is on (centreAim: the
+  // first block or body along the camera's middle line past the eye), so
+  // third person aims true too; it reddens over a body and ticks when a
+  // shot of the player's meets one. F held (in place of the guard) raises
+  // the gun to the eye and zooms the view AIM_ZOOM times, at a walk.
+  let lastCam = null, rangedAim = null, aimUp = 0, aimT = 0, hitTickAt = -Infinity;
+  const AIM_ZOOM = 2, AIM_EASE_MS = 140, AIM_FAR = 150, TICK_MS = 250;
+  const CLONE_R = 0.22, CLONE_H = 1.85;
+  const SHOULDER_BACK = 2, SHOULDER_OUT = 0.55, SHOULDER_UP = 0.2; // (m: the third-person camera with a gun or bow up)
+  const rangedUp = () => !!(arms && (Gun.held(holds, arms, PLAYER) || Bow.held(holds, arms, PLAYER)));
+  const aimWanted = () => !Input.over(input) && !fp.locked && Input.blockHeld(input) && rangedUp() && Down.allows(downOf(PLAYER).state, "guard");
+  function aimEase(now) {
+    const dt = Math.max(0, Math.min(100, now - (aimT || now)));
+    aimT = now;
+    aimUp = aimWanted() ? Math.min(1, aimUp + dt / AIM_EASE_MS) : Math.max(0, aimUp - dt / AIM_EASE_MS);
+  }
+  const aimFov = () => cam.fov_deg / (1 + (AIM_ZOOM - 1) * aimUp);
+  const aimWalk = (sample) => (aimUp > 0 ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
+  // The first thing along the camera's middle line: { point, body (CLONE
+  // or null), t (m from the camera) }; the far point when nothing.
+  function centreAim() {
+    if (!lastCam || Input.over(input)) return null;
+    const { pos, dir, skip } = lastCam, from = pos.map((v, k) => v + dir[k] * skip);
+    const m = Place.ray(Place.current(), from, dir, AIM_FAR - skip);
+    let t = m ? skip + m.t : AIM_FAR, body = null;
+    // (the clone: an upright capsule round its feet)
+    const c = cloneState.pos, alive = sets.has(CLONE);
+    if (alive && c) {
+      const ox = pos[0] - c[0], oz = pos[2] - c[2], a = dir[0] * dir[0] + dir[2] * dir[2];
+      const b = ox * dir[0] + oz * dir[2], q = ox * ox + oz * oz - CLONE_R * CLONE_R, disc = b * b - a * q;
+      if (a > 1e-9 && disc >= 0) {
+        const t0 = (-b - Math.sqrt(disc)) / a, t1 = (-b + Math.sqrt(disc)) / a;
+        for (const tc of [t0, t1]) {
+          if (!(tc > skip && tc < t)) continue;
+          const y = pos[1] + dir[1] * tc;
+          if (y >= c[1] && y <= c[1] + CLONE_H) { t = tc; body = CLONE; break; }
+        }
+      }
+    }
+    return { point: pos.map((v, k) => v + dir[k] * t), body, t };
   }
   // Where an arrow leaves from: in front of the eye along the aim.
   const bowFrom = (dir) => { const e = standEye || [player.p[0], player.p[1] + 1.6, player.p[2]]; return [e[0] + dir[0] * 0.45, e[1] - 0.08 + dir[1] * 0.45, e[2] + dir[2] * 0.45]; };
@@ -1755,6 +1805,7 @@
   // A shot: the arrow met body `hit.v` at `hit.u` of `seg`: the line runs
   // its tip from a little before there on through 0.8 m at its speed.
   function bowShot(arrow, f, seg, hit, now) {
+    if ((f.by || PLAYER) === PLAYER && hit.v && hit.v.id !== PLAYER) hitTickAt = now; // (ranged aiming: the crosshair's tick)
     const p0 = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * hit.u);
     const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
     const back = 0.1, ahead = 0.8, n = 9, samples = [];
@@ -2121,33 +2172,41 @@
     const kick = Gun.kickAt(body === PLAYER ? gunRecoil : cloneRecoil, now, muscleOf(body), gunHands(body, gun)); // (slice 4: the clone's own)
     // (slice 3: a gun held in both hands is shouldered, the trigger hand
     // nearer, the other on its fore-end)
-    const two = gunHands(body, gun) === 2, side = gun.hand ? "right" : "left";
-    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, two ? Gun.RIFLE_REACH : undefined, two ? Gun.RIFLE_BELOW : undefined);
-    if (two && p) Gun.support(rig, angles, p.palm, p.along, p.up, side === "right" ? "left" : "right", st.w);
+    // (ranged grips: a pistol in both hands wrapped, a long gun's butt in
+    // the shoulder; the gun's own way, which the drawn gun takes)
+    const side = gun.hand ? "right" : "left", kind = Gun.kindOf(gun.row, gunHands(body, gun));
+    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, kind, gun.weapon, (voxelMm || 25) / 1000, body === PLAYER ? aimUp : 0);
     st.look = look.slice();
+    st.barrel = p ? Bow.toWorld(p.barrel, yaw) : look.slice();
+    st.weapon = gun.weapon;
+    st.miss = p ? [p.miss, p.support] : null;
     st.kick = kick;
     st.item = gun.item;
     st.side = gun.hand ? "right" : "left";
   }
   // (for the console and the browser checks: the gun's state)
-  window.duelGun = () => ({ shows: [...gunShows].map(([b, st]) => ({ b, w: st.w, can: st.can, held: st.held, look: st.look })), swing: !!fp.swing, reload: gunReload.since, recoil: { ...gunRecoil } });
+  window.duelGun = () => ({ shows: [...gunShows].map(([b, st]) => ({ b, w: st.w, can: st.can, held: st.held, look: st.look, miss: st.miss, kind: st.weapon })), swing: !!fp.swing, reload: gunReload.since, recoil: { ...gunRecoil } });
   // Body `body`'s gun drawn in the pose (bones `bones`, world): its matrix
   // into `out` in place of the hand's carry, the grip in the palm, the
   // barrel (the model's y) along the look, lifted by the kick, the slide
   // (the model's −x) up. Whether it did (item `item` is the gun posed, the
   // pose shown at least half on).
-  const GUN_GRIP = [0.5, -1, 0];
   function gunMatrix(body, item, bones, out) {
     const st = gunShows.get(body);
     if (!st || !st.look || st.item !== item || !(st.w >= 0.5) || !rig || !out) return false;
-    const palm = Bow.palmAt(rig, bones, st.side);
-    if (!palm) return false;
+    const palm = Bow.palmAt(rig, bones, st.side), A = Bow.armsOf(rig);
+    if (!palm || !A) return false;
     const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((c) => c / l); };
-    const lk = st.look, flat = unit([-lk[0] * lk[1], 1 - lk[1] * lk[1], -lk[2] * lk[1]]);
+    // (ranged grips: the bore where the pose points it, lifted by the
+    // kick; the top turned with the trigger hand's fist round the grip)
+    const lk = st.barrel || st.look, flat = unit([-lk[0] * lk[1], 1 - lk[1] * lk[1], -lk[2] * lk[1]]);
     const Y = unit(lk.map((c, k) => c + flat[k] * 0.5 * (st.kick || 0)));
-    const upY = flat[0] * Y[0] + flat[1] * Y[1] + flat[2] * Y[2], U = unit(flat.map((c, k) => c - Y[k] * upY));
+    const o = 16 * A[st.side].hand, G = [0, Math.sin(15 * Math.PI / 180), Math.cos(15 * Math.PI / 180)];
+    const fist = [0, 1, 2].map((r) => bones[o + r] * G[0] + bones[o + 4 + r] * G[1] + bones[o + 8 + r] * G[2]);
+    const top = flat[0] * fist[0] + flat[1] * fist[1] + flat[2] * fist[2] > 0.3 ? fist : flat;
+    const upY = top[0] * Y[0] + top[1] * Y[1] + top[2] * Y[2], U = unit(top.map((c, k) => c - Y[k] * upY));
     const X = U.map((c) => -c), Z = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
-    const m = (voxelMm || 25) / 1000, g = GUN_GRIP;
+    const m = (voxelMm || 25) / 1000, g = Gun.GRIP_OF(st.weapon);
     const T = [0, 1, 2].map((r) => palm[r] - (g[0] * X[r] + g[1] * Y[r] + g[2] * Z[r]) * m);
     out.set([X[0], X[1], X[2], 0, Y[0], Y[1], Y[2], 0, Z[0], Z[1], Z[2], 0, T[0], T[1], T[2], 1]);
     return true;
@@ -2507,6 +2566,8 @@
   // (its armour voxels outside its skin: a voxel set drawn as body SHELL +
   // the wearer's id, posed with the wearer's bones; dressSet)
   let armourBy = new Map();
+  // (the clone's armour tactics) armour item → the most voxels it has been seen with
+  const armourSeen = new Map();
   const shells = new Map(), SHELL = 5000000;
   // (the armour stand, 6d) what hangs on each body's stand (the `stand`
   // lines after `armour`: body → [{ item, suit, piece }]); each piece's
@@ -2586,9 +2647,11 @@
   let handBone = -1, leftHandBone = -1; // the right and left hands' (a swing's noise, H's blow)
   let foreBones = [-1, -1]; // the left and right forearms' (H's blow)
   let torsoBone = -1, neckBone = -1; // the waist's and neck's (the clone's aim at the player's chest)
+  let jointBones = {}; // (the clone's armour tactics) joint name → bone index
   let handParts = [-1, -1]; // the left and right hands' part indices (which hands a body has: Hands.counts)
   const sets = new Map(); // body id → voxel set: made by a body's first snapshot or changes
   const pieces = Pieces.create(); // loose bodies from the server's `pieces` frame (ids 1000 and up)
+  let piecesWhole = new Map(); // (persistence) the server's whole `pieces` set, kept up by `pieces~` changes
   const blood = Blood.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the wounds and their drops
   const bloodKnobs = Blood.knobs(); // `blood.*` tuning values, in natural units
   const paint = Paint.create({ seed: (Math.random() * 2 ** 32) >>> 0 }); // the stains
@@ -2623,6 +2686,8 @@
     foreBones = [index("lower-left-arm"), index("lower-right-arm")];
     torsoBone = index("torso");
     neckBone = index("neck");
+    // (the clone's armour tactics: the joints whose plate leaves a gap)
+    jointBones = { "left-shoulder": index("upper-left-arm"), "right-shoulder": index("upper-right-arm"), "left-elbow": index("lower-left-arm"), "right-elbow": index("lower-right-arm"), "left-knee": rig.bones.findIndex((b) => b.id === "left-shin"), "right-knee": rig.bones.findIndex((b) => b.id === "right-shin") };
     handParts = [leftHandBone, handBone]; // (a part's bone is its own index)
     const ids = rig.parts.map((p) => p.id);
     hides = [false, true].map((firstPerson) => [false, true].map((gloves) => Camera.hidden(ids, { firstPerson, gloves })));
@@ -2813,7 +2878,7 @@
   }
   // (a testing aid, read only: where the two bodies are, for a browser
   // driven by a script)
-  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, clone: cloneState.pos.slice(), place: Place.current().plan.version });
+  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, pitch: input.pitch, aim: rangedAim, aimUp, hitAt: hitTickAt, clone: cloneState.pos.slice(), place: Place.current().plan.version });
   function toStart() {
     const s = startOf();
     Object.assign(player, Move.make(s.pos));
@@ -2905,6 +2970,12 @@
       } else applyChanges(msg.body, msg.changes);
     },
     pieces(msg) {
+      // (persistence: a `pieces~` changes the whole this page holds)
+      if (msg.delta) {
+        for (const id of msg.gone) piecesWhole.delete(id);
+        for (const [id, d] of msg.pieces) piecesWhole.set(id, d);
+      } else piecesWhole = msg.pieces;
+      msg = { ...msg, pieces: piecesWhole };
       const now = performance.now(), before = new Set(pieces.pieces.keys()), connecting = !pieces.connected;
       // (stats and builds 2: the pieces frame ends a connect's snapshots:
       // ask whether a life is in progress, to choose a body if not)
@@ -3061,7 +3132,7 @@
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
       // (slice 3a-1: an armour voxel keeps the body part it sits on; its
       // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material })), ver: ++itemVer });
+      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark })), ver: ++itemVer });
       else itemCells.delete(msg.item);
       const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
       if (ws) ws.dirty = true;
@@ -5042,6 +5113,15 @@
     }
     return out;
   }
+  // (The clone's armour tactics) Where a standing body's shoulders,
+  // elbows and knees are as posed (world [x, y, z]: each bone's joint), for
+  // its aim at plate's gaps; null when nothing is posed yet.
+  function standingJoints(bones) {
+    if (!bones) return null;
+    const out = {};
+    for (const [k, b] of Object.entries(jointBones)) if (b >= 0) out[k] = [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]];
+    return Object.keys(out).length ? out : null;
+  }
   function mindView(cloneCaps) {
     const st = cloneState, standing = !playerPose.posture || playerPose.posture.to === Clone.STANDING;
     const chest = Bout.chestOf(playerBones, torsoBone, neckBone);
@@ -5056,6 +5136,7 @@
       centre: playerBody && playerBody.placed ? playerBody.centre : null,
       head: playerHeadAt(null),
       parts: standing ? null : lyingParts(playerBody), // (bodies, slice 1: the lying aim)
+      joints: standing ? standingJoints(playerBones) : null, // (the clone's armour tactics: plate's gaps where they are)
       look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
     // (a weapon it can take up lies on the floor: not one still falling)
@@ -5086,8 +5167,21 @@
     // drawn on it; 0 where none is worn; only when something is)
     const worn = armourBy.get(PLAYER) || [], suit = new Array(16).fill(0);
     for (const a of worn) if (a.piece >= 0 && a.piece < 16 && Number.isInteger(a.suit)) suit[a.piece] = a.suit;
+    // (the clone's armour tactics: the damage seen on each piece, as drawn:
+    // 3 a voxel gone (fewer than the most it was seen with), 2 one dented,
+    // 1 one scored; Blade.weakened reads it)
+    const wear = new Array(16).fill(0);
+    for (const a of worn) {
+      const known = itemCells.get(a.item);
+      if (!known || !(a.piece >= 0 && a.piece < 16)) continue;
+      const n = known.cells.length, most = Math.max(armourSeen.get(a.item) || 0, n);
+      armourSeen.set(a.item, most);
+      let w = 3 * (most - n);
+      for (const c of known.cells) w += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
+      wear[a.piece] = w;
+    }
     // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
-    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit } : {}), ...(bowDraw ? { drawing: true } : {}), ...(throwWinds.has(PLAYER) ? { winding: true } : {}) }; // (throwing, slice 2: and a wind-up)
+    return { guard, opened: Guard.opened(playerGuard, now), recovering, wounds, limp, eyeGone, breath, ...(suit.some((x) => x > 0) ? { suit, wear } : {}), ...(bowDraw ? { drawing: true } : {}), ...(throwWinds.has(PLAYER) ? { winding: true } : {}) }; // (throwing, slice 2: and a wind-up)
   }
   // What the browser knows of the clone's body, for its feet (Feet.hurt):
   // its caps and part bits, the anatomy's part ids, its broken segments,
@@ -5202,7 +5296,7 @@
     if (!posed) return null;
     // (the bow, ranged slice 1: no crosshair, nor the melee reticle; its hit
     // mark is the bow's own, bowMarkAt)
-    if (!fp.swing && Bow.held(holds, arms, PLAYER)) return null;
+    if (!fp.swing && (Bow.held(holds, arms, PLAYER) || Gun.held(holds, arms, PLAYER))) return null; // (ranged grips: nor a gun's: it is fired, not swung)
     const swing = fp.swing;
     if (swing) {
       const ph = Attack.phase(swing, now);
@@ -5394,7 +5488,9 @@
     const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
       ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
-    Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
+    // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
+    const cross = rangedUp() ? { red: !!(rangedAim && rangedAim.body), tick: Math.max(0, 1 - (now - hitTickAt) / TICK_MS), gap: 150 * Math.abs(gunRecoil.up) } : null;
+    Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
@@ -5702,13 +5798,34 @@
   // off its feet): first person looks from it; third person
   // looks at it from behind and above, kept inside the arena; overhead looks
   // down at its own look-at point from outside the walls if need be.
+  // (a testing aid, for the browser checks: in third person, the camera
+  // `back` m from a point `ahead` m along the look and `drop` m under the
+  // eye, turned `yaw` (rad) round it from the look's own side and `up` m
+  // higher; duelOrbit() with no arguments puts it back)
+  let orbit = null;
+  window.duelOrbit = (yaw, back = 0.8, up = 0.1, ahead = 0.4, drop = 0.1) => { orbit = Number.isFinite(yaw) ? { yaw, back, up, ahead, drop } : null; };
   function view(eye, up = UP) {
     if (Input.over(input)) return Mat.lookAt(Overhead.eye(overFocus, cam), overFocus, UP);
     const cp = Math.cos(input.pitch);
     const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-    if (!input.third) return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], up);
+    if (orbit && input.third) { // (a testing aid: duelOrbit, a close look at the player's own hands)
+      const a = input.yaw + orbit.yaw, at = [eye[0] + dir[0] * orbit.ahead, eye[1] - orbit.drop, eye[2] + dir[2] * orbit.ahead];
+      return Mat.lookAt([at[0] - Math.sin(a) * orbit.back, at[1] + orbit.up, at[2] - Math.cos(a) * orbit.back], at, UP);
+    }
+    if (!input.third) { lastCam = { pos: eye.slice(), dir, skip: 0.2 }; return Mat.lookAt(eye, [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]], up); }
+    // (ranged aiming: with a gun or bow up, over the right shoulder and
+    // along the look, so the crosshair is not on the head)
+    if (rangedUp()) {
+      const right = [Math.cos(input.yaw), 0, -Math.sin(input.yaw)], back = SHOULDER_BACK * (1 - 0.4 * aimUp);
+      const want = [0, 1, 2].map((k) => eye[k] - dir[k] * back + right[k] * SHOULDER_OUT + (k === 1 ? SHOULDER_UP : 0));
+      const at = cameraHeld(eye, want);
+      lastCam = { pos: at.slice(), dir, skip: back + 0.3 };
+      return Mat.lookAt(at, [at[0] + dir[0], at[1] + dir[1], at[2] + dir[2]], UP);
+    }
     const want = [eye[0] - dir[0] * cam.third_back, eye[1] - dir[1] * cam.third_back + cam.third_up, eye[2] - dir[2] * cam.third_back];
-    return Mat.lookAt(cameraHeld(eye, want), eye, UP);
+    const at = cameraHeld(eye, want), to = [eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]], l = Math.hypot(to[0], to[1], to[2]) || 1;
+    lastCam = { pos: at.slice(), dir: to.map((c) => c / l), skip: l + 0.3 }; // (ranged aiming: the screen's middle passes the eye)
+    return Mat.lookAt(at, eye, UP);
   }
 
   // Guard.shove (a blow stopped on a guard pushes its body back) held by the
@@ -6906,7 +7023,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(gunWalk(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK)))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -7084,7 +7201,7 @@
     // (Guard.key, every frame) makes its first raise a press (`guard 1 2`)
     // (3D-4: F held raises nothing while every guarding hand is still
     // stowing or drawing: Attack.stowGuardBlocked)
-    const blockHeld = Input.blockHeld(input) && Down.allows(downOf(PLAYER).state, "guard") && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
+    const blockHeld = Input.blockHeld(input) && !rangedUp() && Down.allows(downOf(PLAYER).state, "guard") && !Attack.stowGuardBlocked(playerMove, guardHands(PLAYER), now) && !stuckBy.has(PLAYER) && !retchingNow(PLAYER, now); // (slice 4: nor retching) // (stuck: no guard, slice 5)
     if (blockHeld) bowLetDown(); // (the bow, ranged slice 1: block lets the draw down)
     if (blockHeld) throwLetDown(PLAYER); // (throwing, slice 1: and a wind-up)
     Guard.key(playerGuard, blockHeld, now);
@@ -8012,12 +8129,13 @@
     stuckFrame(fp, now); // (slice 5: a weapon stuck in a wall pulled, let go)
     stuckFrame(fc, now);
     aimFrame(now, posed);
+    aimEase(now); // (ranged aiming: F held with a gun or bow)
     paintFrame();
 
     const size = viewSize(), aspect = size.width / size.height;
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
-      : Mat.perspective(cam.fov_deg * DEG, aspect, 0.05, 100);
+      : Mat.perspective(aimFov() * DEG, aspect, 0.05, 100); // (ranged aiming: zoomed while F is held)
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
     // (slice 3: and trembles with pain's wear, Pain.shake)
@@ -8025,6 +8143,7 @@
     if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
+    rangedAim = rangedUp() ? centreAim() : null; // (ranged aiming: what the crosshair is on)
     const reach = !!aim.contact;
     // what the player cannot see: the blind side of the plane through the
     // eye along the camera in first person (its edge the screen's centre
