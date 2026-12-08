@@ -67,6 +67,24 @@ Zones are listed from the grip outward.
 - `zone`: the zone it is painted with, or `-`.
 - colour: six hex digits, or `-` (or nothing) for its material's colour.
 
+### Two parts and a chain (version 2: the flail)
+
+A version 2 file (`clash-weapon 2`) may give a second rigid part, a
+head, hung from the first on a chain:
+
+```
+part <name>                 the voxels after it are the held part's
+part head                   the voxels after it are the head's
+chain <name> <x y z> head <x y z> links N length MM <material> <grams per link>
+```
+
+The held part is read as any weapon is (its zones, grip, matter). The
+head's voxels are in its own grid, and its weight is theirs. The chain
+runs from a voxel of the held part to a voxel of the head: `links` links,
+`length` mm at full stretch, each link weighing the grams given. A chain
+pulls and never pushes. A version 1 file is read as before.
+`game/models/weapons/flail.txt` is an example.
+
 ## What a reader derives
 
 - **The base** (where the business end starts, 0 mm) is the low edge of the

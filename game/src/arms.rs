@@ -1193,6 +1193,31 @@ pub fn arms_json(r: &ArenaRead<'_>) -> fold3::Result<Json> {
         if let Some(t) = crate::lab::template_of(&id) {
             members.push(("lab", Json::Str(t.into())));
         }
+        // (the flail, slice 1: its head on its chain, for the browser to
+        // hang and swing: the chain's ends as voxel cells, the held part's
+        // in the item model's grid and the head's in its own)
+        if let Some(f) = crate::lab::flail_of(&id) {
+            let cell = |c: [i16; 3]| Json::Arr(c.iter().map(|&v| Json::Int(v.into())).collect());
+            let head = f
+                .head
+                .iter()
+                .map(|(c, rgb)| {
+                    Json::Arr(c.iter().map(|&v| Json::Int(v.into())).chain(rgb.iter().map(|&v| Json::Int(v.into()))).collect())
+                })
+                .collect();
+            members.push((
+                "chain",
+                obj(vec![
+                    ("from", cell(f.chain.from)),
+                    ("to", cell(f.chain.to)),
+                    ("links", Json::Int(f.chain.links.into())),
+                    ("length_mm", Json::Int(f.chain.length_mm.into())),
+                    ("link_g", Json::Int(f.chain.link_g.into())),
+                    ("head_g", Json::Int(f.head_g)),
+                    ("head", Json::Arr(head)),
+                ]),
+            ));
+        }
         // (stats and builds, 1c: a great weapon a strong enough arm may
         // hold in one hand: the push it takes, per mille of the default
         // body's, and its one-handed rows, derived; no weapon stores them)

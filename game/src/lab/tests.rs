@@ -506,3 +506,17 @@ fn port_split() {
         println!("{w} (from {lo:?}): {out:?}");
     }
 }
+
+/// (The flail, slice 1) the shipped flails read and build: the haft is the
+/// held part, the head hangs on its chain, and the head weighs its voxels.
+#[test]
+fn the_flails_hang_a_head_on_a_chain() {
+    for name in ["flail", "chain-morning-star"] {
+        let b = shipped().iter().find(|b| b.name == name).unwrap();
+        let f = b.flail.as_ref().expect("a head on a chain");
+        assert_eq!((f.chain.links, f.chain.length_mm), (6, 400));
+        assert!((800..1100).contains(&f.head_g), "{name}'s head {} g", f.head_g);
+        assert!(b.model.voxels.iter().all(|v| v.y <= 16), "{name}: the head is not in the held part's model");
+    }
+    assert!(parse(&FILES[1].1.replace("part head", "part tail")).is_err());
+}
