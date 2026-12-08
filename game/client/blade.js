@@ -351,7 +351,8 @@ window.Blade = (() => {
   // front (an inner elbow: within some 60 degrees)
   const ARMPIT_SIDE = 0.64, FRONT = 0.5;
 
-  // hooks for what the game cannot show yet (design 6.5): healing, a hand out at a rack
+  // hooks for what the game cannot show yet (design 6.5): a hand out at a rack
+  // (healing is seen now: the look's `healing`; HEALING stays for old callers)
   const HEALING = false, AT_RACK = false;
 
   // the variants (Attack.variant's names) said as a thrust or a punch on the HUD
@@ -386,6 +387,9 @@ window.Blade = (() => {
       feet, tall, guard: level, aim: g, family: hands.family || null, plate: hands.plate || null, opened: !!look.opened, busy: !!look.recovering, turned, down: !!you.down,
       armed: !!hands.armed, hand: hands.hand, gloves: !!hands.gloves, shield: hands.shield, bare: !hands.armed && !hands.gloves && !hands.shield,
       wounds: Array.isArray(look.wounds) ? look.wounds : [], limp: look.limp || null, eyeGone: look.eyeGone || null,
+      // (the ladder, slice 4: its openings, as its body shows them: hands at a
+      // wound or a strap, reeling (retching, or getting up), eyes shut with blood)
+      healing: !!look.healing, staggered: !!look.staggered, blinded: !!look.blinded,
       chest: Number.isFinite(you.chest) ? (you.chest - feet) / tall : PARTS.chest[0],
       // (slice 3b: the suit of each of its pieces as seen, when anything is worn)
       ...(worn(look.suit) ? { suit: look.suit.slice() } : {}),
@@ -491,7 +495,7 @@ window.Blade = (() => {
     return out;
   }
 
-  const weakness = (s) => [s.bare, s.opened, s.turned, s.busy, !!s.eyeGone, HEALING, AT_RACK].filter(Boolean).length;
+  const weakness = (s) => [s.bare, s.opened, s.turned, s.busy, !!s.eyeGone, !!s.healing || HEALING, !!s.staggered, !!s.blinded, AT_RACK].filter(Boolean).length;
 
   // Whether it has time for a heavy (6.3: knocked open, down, turned away,
   // far into a recovery) and the wind to spend on it.

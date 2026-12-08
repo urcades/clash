@@ -219,6 +219,30 @@ window.Feet = (() => {
     return { hurt: Math.min(1000, Math.round(h)), side: left > right ? "left" : right > left ? "right" : null };
   }
 
+  // The ladder, slice 4: its temper in the ring. Its boldness moves with
+  // the fight as it sees it: up with its size (frame and muscle) against
+  // the player's, its reach against theirs, more armour pieces on it than
+  // on them; down with its hurt (Feet.hurt's, 0..1000) and its wind spent
+  // (strength 0..1, 1 fresh). `base`: clone.bold_pm's (0..1). Pure.
+  //   t = { mine: { frame, muscle }, yours: { frame, muscle }, reach: [mine, yours],
+  //         suit: [mine, yours] (pieces worn), hurt, wind }
+  const TEMPER_SIZE = 0.3, TEMPER_REACH = 0.15, TEMPER_SUIT = 0.15, TEMPER_HURT = 0.5, TEMPER_WIND = 0.25;
+  function temper(base, t) {
+    const clamp = (v, a) => Math.max(-a, Math.min(a, v));
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    const size = (f) => (num(f && f.frame, 1000) + num(f && f.muscle, 1000)) / 2;
+    const mine = size(t.mine), yours = Math.max(1, size(t.yours));
+    let b = num(base, 0.4);
+    b += clamp((mine / yours - 1) * 2 * TEMPER_SIZE, TEMPER_SIZE);
+    const r = t.reach || [], rm = num(r[0], NaN), ry = num(r[1], NaN);
+    if (Number.isFinite(rm) && Number.isFinite(ry)) b += clamp(((rm - ry) / Math.max(0.5, ry)) * TEMPER_REACH * 2, TEMPER_REACH);
+    const sp = t.suit || [];
+    b += clamp(((num(sp[0], 0) - num(sp[1], 0)) / 8) * TEMPER_SUIT, TEMPER_SUIT);
+    b -= TEMPER_HURT * Math.min(1, Math.max(0, num(t.hurt, 0) / 1000));
+    b -= TEMPER_WIND * (1 - Math.min(1, Math.max(0, num(t.wind, 1))));
+    return Math.min(1, Math.max(0, b));
+  }
+
   // How careful being hurt makes it (0..1): nothing below HURT_FLOOR (a
   // scratch: slice 1's feet exactly), rising to clone.fear_pm (knobs.fear,
   // 0..1; not told: 0) at 1000 hurt, × (1.4 − boldness) (1 at the default
@@ -728,5 +752,5 @@ window.Feet = (() => {
     return { ...plain, goal: keep(b.goal), face: b.face, attack, crouch: plain.crouch, pace: null, intent: "in", mode: "fight", say: b.say, weak: 0 };
   }
 
-  return { create, decide, fears, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, fears, temper, TEMPER_SIZE, TEMPER_REACH, TEMPER_SUIT, TEMPER_HURT, TEMPER_WIND, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

@@ -441,3 +441,23 @@ plan's gates and bell, and the page's `ladderStep` in `main.js`.
 - Left: the weight readout is the weight at spawn, so it does not change
   at the terminal; the panel shows figures, not what a point will make
   them.
+
+**Slice 4, temperament and openings (2026-12-08).**
+
+- **Openings:** the player's look (`playerLook` in main.js) now carries
+  `healing` (wrapping a wound, strapping armour, pulling an arrow),
+  `staggered` (retching, or rising off the ground) and `blinded` (both
+  eyes shut with blood, half or more). `Blade.seen` reads them and
+  `Blade.weakness` counts each as a weakening, so the feet's
+  `WEAK_BOLD` per weakening makes the clone press in, as it already did
+  for a bare, opened, turned or busy player.
+- **Temper:** in the ring the clone's boldness is worked out each frame by
+  `Feet.temper` over `clone.bold_pm`: up to ±0.3 for its size (frame and
+  muscle) against yours, ±0.15 for the reach each holds, ±0.15 for armour
+  pieces worn; down up to 0.5 for its hurt (`Feet.hurt`) and 0.25 for its
+  wind spent. Off the ring `clone.bold_pm` is used as told. Checked in a
+  browser: an armed rung 1 opponent against a bare-handed player sits at
+  0.63. `window.duelLadder().bold` shows it.
+- Left: the clone's own temperament does not differ between opponents
+  (every one starts from the same `clone.bold_pm`); grit does not offset
+  pain yet beyond what `Feet.hurt` reads.
