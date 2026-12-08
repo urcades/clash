@@ -81,6 +81,12 @@ impl Client {
         loop {
             match self.raw_frame() {
                 Frame::Text(t) if t.starts_with("float\n") => continue,
+                // (inventory, slices 2 and 3: the holds frame's quivers with
+                // their bows and packs' contents are left out of what these
+                // tests compare)
+                Frame::Text(t) if t.starts_with("holds\n") => {
+                    return Frame::Text(t.lines().filter(|l| !l.starts_with("0 with ") && !l.starts_with("0 in ")).map(|l| format!("{l}\n")).collect());
+                }
                 f => return f,
             }
         }
@@ -1183,7 +1189,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 461);
+    assert_eq!(s.tuning.len() - 1, 464);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -3244,13 +3250,14 @@ fn items_are_sent_to_a_browser_that_asks() {
     }
     assert!(floor.starts_with("floor\narmour\nstand\n"), "{floor}");
     // (the bow, ranged slice 1: then the arrows, ten in each bow's quiver)
-    assert!(floor.contains("\narrows\n0 2097154 2097152 0\n"), "{floor}");
+    assert!(floor.contains("\narrows\n0 2097154 2098052 0\n"), "{floor}"); // (inventory, slice 2: in the bow's quiver item)
     // (bodies, slice 5: and a `shed` line, no loose armour pieces here)
     assert!(floor.contains("\nshed\narrows\n"), "{floor}");
     // (firearms, slice 1: and each pistol's 45 rounds, 15 loaded and 30 spare)
     // (slice 3: the revolvers' 24 heavy rounds and the rifles' 90 each)
     // (ranged part 3, slice 5: and the longbows' 20 arrows)
-    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20 + 90 + 48 + 180 + 20 + 20);
+    // (inventory, slice 2: and the 2 × 20 loose arrows at the racks)
+    assert_eq!(floor.lines().count(), 3 + 112 + 1 + 1 + 20 + 90 + 48 + 180 + 20 + 20 + 40); // (inventory, slice 2: and the racks' 40 loose arrows)
     assert!(a.quiet());
     // a changed voxel: that item again, whole
     db.write(|tx| tx.item_voxels.update(&(1, 0), |v| v.mark = 1)).unwrap();

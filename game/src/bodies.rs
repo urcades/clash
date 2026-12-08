@@ -317,7 +317,8 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::OnBack { .. }
         | Place::Carried { .. }
         | Place::Hung { .. }
-        | Place::With { .. } => Vec::new(),
+        | Place::With { .. }
+        | Place::InPack { .. } => Vec::new(),
     }
 }
 
@@ -483,6 +484,17 @@ pub fn remove_piece(tx: &mut ArenaWrite<'_>, id: BodyId) -> fold3::Result<()> {
     let Some((item, row)) = item_on_floor(tx, id)? else {
         return Ok(());
     };
+    // (inventory, slice 3: a pack that goes takes what is in it: home, or
+    // gone)
+    for (_, inside, row) in crate::gear::packed(tx, item)? {
+        match free_home(&row, &rack_taken(tx)?) {
+            Some(place) => move_item(tx, inside, Place::Rack(place))?,
+            None => {
+                tx.items.remove(&inside)?;
+                crate::items::forget(tx, inside)?;
+            }
+        }
+    }
     match free_home(&row, &rack_taken(tx)?) {
         Some(place) => move_item(tx, item, Place::Rack(place)),
         None => {
@@ -1379,6 +1391,13 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
                     assert!(spot < crate::gear::SPOTS, "item {id}");
                     assert_eq!(spot == crate::gear::QUIVER, row.weapon == crate::shot::QUIVER_ITEM, "item {id}");
+                    assert_eq!(spot == crate::gear::PACK, row.weapon == crate::gear::PACK_ITEM, "item {id}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (inventory, slice 3: in a pack)
+                Place::InPack { pack, .. } => {
+                    assert_ne!(row.weapon, crate::gear::PACK_ITEM, "item {id}: a pack in a pack");
+                    assert!(items.iter().any(|(i, p)| *i == pack && p.weapon == crate::gear::PACK_ITEM), "item {id}: no pack {pack}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 // (inventory, slice 2: a quiver with its bow)

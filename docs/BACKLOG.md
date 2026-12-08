@@ -64,6 +64,7 @@ whole yet.
 | #27 | Inventory slice 1 (project 6): places on the body: the right hip, the back strap, small things (knives, rounds) in the belt pouches beside the rolls; Q falls back to them; TAB drags; save format 86 | generation 31 |
 | #29 | Inventory slice 2 (project 6): the quiver as a thing you wear: 20 arrows (10 to start), on your back where the arrows are drawn; on the rack it goes with its bow, and taking the bow puts it on you; take it off, drop it, put a lying one back on from TAB; 20 loose arrows lie at the foot of each rack wall for E; save format 87 | not yet (merged after generation 31) |
 | #28, #30, #31, #32, #33 | Ideas logged in the side list, not designed or built: weather (#28); firearm quality of life, an automatic reload and gun sounds (#30), with on-body magazines (#32); arena selection, a square chamber, the ruin for weather and a firearms arena (#31), with modern gear for that arena (#33) | n/a |
+| #34 | Inventory slice 3 (project 6): the pack: two lie by each rack, put on from TAB in 2 s, worn on the back; holds things by their voxels (6,000, about two swords and a mace), each reach in or out 1.5 s, dragged in TAB; what is in it goes with it when dropped; save format 88. Also fixed: arrows and hung gear shared drawing slots (some hip, back and quiver things and the racks' loose arrows went undrawn); the server tests follow slice 2 | not yet |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -78,8 +79,8 @@ on, goes out with the next deploy.
 
 - Project 6 close-out, the true inventory and gear
   (`docs/superpowers/specs/2026-12-08-inventory-and-gear-design.md`):
-  slices 1 and 2 merged (PRs #27, #29); slice 3, the worn pack, is built
-  and open for merge (PR #34, not merged as of this check); then slice 4
+  slices 1 to 3 merged (PRs #27, #29, #34: places, the quiver, the worn
+  pack); then slice 4
   (weight you carry, and looting a body from TAB) and slice 5 (the clone
   uses all of it).
 - The flail: slices 2 to 5 (spin-up, the head striking, and the rest),
@@ -360,7 +361,16 @@ that each stand alone:
   a lying one onto the doll; 2 × 20 loose arrows lie at the racks' feet,
   fetched with E. Left from slice 2: a quiver cut through does not spill its
   arrows; a quiver held in the hand has no weight row; the browser's quiver
-  model is its own (no weapon file). Next: slice 3, the pack.
+  model is its own (no weapon file). Slice 3 (the pack) built (PR #34,
+  format 88): a `pack` item (`Hung` spot 3) holding things at
+  `Place::InPack` by their voxels up to 6,000; `pack` and `unpack` lines,
+  1.5 s each; two packs laid by each rack (`gear::lay_packs`, at the
+  server's start and after `R`, not in the spawn itself so the tests' piece
+  ids stay); the TAB Pack row. Left from slice 3: you do not walk slowly
+  while reaching in; putting a lying quiver or pack on is not checked for
+  reach on the server (the browser only offers what is at your feet); a
+  pack cut open does not spill; packs are drawn by the browser's own model.
+  Next: slice 4, weight and looting.
 
 Absorbs: `specs/2026-11-15-armour-and-weapon-damage-design.md`; "materials
 should definitely be a real physical property" (owner, 3D session).

@@ -531,6 +531,9 @@ pub enum Place {
     /// Inventory, slice 2: a quiver that goes with bow item `item` (on the
     /// rack, or with a bow taken by a body already wearing a quiver).
     With { item: ItemId },
+    /// Inventory, slice 3: an item in pack item `pack`, at its `n`th room
+    /// (wherever the pack is: worn, lying, held).
+    InPack { pack: ItemId, n: u8 },
 }
 
 /// The arena, slices 4-5 (`matter`): what a fight has done to one block of
@@ -1480,7 +1483,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 86: inventory, slice 1: `Place::Hung` (the right hip, the back strap).
 /// 87: inventory, slice 2: the quiver as an item (`Place::With`, the
 /// quiver spot), 20 arrows a quiver, the racks' loose arrows.
-pub const FORMAT_VERSION: u64 = 87;
+/// 88: inventory, slice 3: the pack (`Place::InPack`, the pack spot), two
+/// lying by each rack.
+pub const FORMAT_VERSION: u64 = 88;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

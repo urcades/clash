@@ -260,7 +260,7 @@ window.Net = (() => {
       // body → [{ spot, item, weapon }]; `<body> pouch <slot> <item>
       // <weapon>` per small thing in a belt pouch: `pouches`, a map body →
       // [{ slot, item, weapon }])
-      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map(), withs = new Map();
+      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map(), withs = new Map(), packs = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
         if (words.length === 5 && (words[1] === "hung" || words[1] === "pouch")) {
@@ -269,6 +269,15 @@ window.Net = (() => {
           const map = words[1] === "hung" ? hung : pouches, k = words[1] === "hung" ? "spot" : "slot";
           if (!map.has(n[0])) map.set(n[0], []);
           map.get(n[0]).push({ [k]: n[1], item: n[2], weapon: words[4] });
+          continue;
+        }
+        // (inventory, slice 3: `0 in <pack> <n> <item> <weapon>`, a thing in
+        // a pack: `packs`, a map pack → [{ n, item, weapon }])
+        if (words.length === 6 && words[1] === "in") {
+          const n = ints(`${words[2]} ${words[3]} ${words[4]}`);
+          if (!n || !WEAPON_ID.test(words[5])) continue;
+          if (!packs.has(n[0])) packs.set(n[0], []);
+          packs.get(n[0]).push({ n: n[1], item: n[2], weapon: words[5] });
           continue;
         }
         if (words.length !== 4) continue;
@@ -303,7 +312,7 @@ window.Net = (() => {
       for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
       for (const list of hung.values()) list.sort((a, b) => a.spot - b.spot);
       for (const list of pouches.values()) list.sort((a, b) => a.slot - b.slot);
-      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs };
+      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs, packs };
     }
     if (kind === "floor") {
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`

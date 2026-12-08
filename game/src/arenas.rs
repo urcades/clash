@@ -369,6 +369,8 @@ fn open_arena(path: &Path) -> Result<Db<Arena>, String> {
         .and_then(|()| arms::seed(&db))
         // (the weapon lab, slice 1: and the shipped lab weapons)
         .and_then(|()| crate::lab::seed(&db))
+        // (inventory, slice 3: the packs by the racks, if missing)
+        .and_then(|()| crate::gear::lay_packs(&db, false))
         .map_err(|e| format!("setting up {shown}: {e}"))?;
     Ok(db)
 }

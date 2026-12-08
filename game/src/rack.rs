@@ -579,10 +579,16 @@ pub(crate) fn still_moving(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold
 /// strikes nor guards until then.
 pub(crate) fn start_move(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<()> {
     let ms = crate::tuning::value_in(&tx.read(), "stow.move_ms")?.max(0) / 1000;
+    start_move_ms(tx, body, hand, now_ms, ms.unsigned_abs())
+}
+
+/// Inventory, slice 3: [`start_move`] taking `ms` (a reach into a pack, a
+/// pack put on).
+pub(crate) fn start_move_ms(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, now_ms: u64, ms: u64) -> fold3::Result<()> {
     tx.moves.upsert(
         body,
         Moving {
-            until_ms: now_ms.saturating_add(ms.unsigned_abs()),
+            until_ms: now_ms.saturating_add(ms),
             hand,
         },
     )

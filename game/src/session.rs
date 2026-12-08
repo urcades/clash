@@ -113,6 +113,7 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut hung = Vec::new();
     let mut pouches = Vec::new();
     let mut with = Vec::new();
+    let mut packed = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
         match row.at {
@@ -127,6 +128,8 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
             Place::Hung { body, spot } => hung.push((body, spot, item, row.weapon)),
             // (inventory, slice 2: a quiver with its bow)
             Place::With { item: bow } => with.push((item, bow)),
+            // (inventory, slice 3: what is in each pack)
+            Place::InPack { pack, n } => packed.push((pack, n, item, row.weapon)),
             _ => {}
         }
     }
@@ -142,6 +145,9 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     }
     for (quiver, bow) in with {
         frame.push_str(&format!("0 with {quiver} {bow}\n"));
+    }
+    for (pack, n, item, weapon) in packed {
+        frame.push_str(&format!("0 in {pack} {n} {item} {weapon}\n"));
     }
     Ok(frame)
 }
@@ -1309,7 +1315,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack"),
             ) => Some(word),
             _ => None,
         };
@@ -1470,7 +1476,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 ice_load.clear();
                 fire_seen.clear();
                 postures.forget(None);
-                bodies::reset(&db).map_err(|e| e.to_string())
+                // (inventory, slice 3: and the packs laid again by the racks)
+                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).map_err(|e| e.to_string())
             }
             Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {
@@ -1858,6 +1865,20 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::Unhang(body, spot, hand)) => {
                 if swap_rate.allow(Instant::now()) {
                     crate::gear::unhang(&db, body, spot, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Pack(body, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::gear::pack(&db, body, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Unpack(body, n, hand)) => {
+                if swap_rate.allow(Instant::now()) {
+                    crate::gear::unpack(&db, body, n, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
