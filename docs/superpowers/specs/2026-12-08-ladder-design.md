@@ -351,4 +351,29 @@ them only if its senses see you, as for everything else.
 
 ## 14. What was built
 
-(Filled in slice by slice.)
+**Slice 1, the ring (2026-12-08).** `game/models/ring.txt`, a plan in the
+field's format: the square (inner faces at ±12 m, walls 1 m thick, 4 m
+high), the ring (outer walls' inner faces at ±19 m, a 6 m corridor), the
+two half walls across it at the middle of the east and west, and a 4 m
+opening in the middle of the square's south and north walls. Anchors: the
+marks at z ∓5 m, the rack on the outer south wall (the opponent's mirrored
+on the north), the stand on the outer west wall at z −9.5 m (the
+opponent's mirrored: the outer east wall at +9.5 m), so the racks, the
+mannequins, the anvil (7.5 m east along your rack), the packs and the
+loose arrows all land in the halves by the rules they already had.
+
+- The server builds the ring unless started with `DUEL_PLACE=field` (the
+  ruin, on ice; `place::choose`, read once in `main.rs`). The ring's
+  stores live under `{data}/arenas-ring`, the field's under
+  `{data}/arenas` as before, so a store never meets the other plan and no
+  format change was needed. The tests, the duel simulator and every pin
+  still build the field (`place::choose` is never called there).
+- In the ring the chooser offers only the slight body, a man and a woman
+  (`wire::lineup_builds`); the suit step after it stays, for testing.
+- Differs from the design: the gates are open doorways (the portcullis
+  comes with the loop, slice 2); the field is chosen at server start, not
+  from the ` panel (a place per arena would mean every `place::get` caller
+  taking the arena: a later change if wanted).
+- Left for slice 2, as the design has it: the opponent is still rolled as
+  today (not yet slight at rung 1); it still walks out through its gate to
+  its rack to regear; bows and guns are still on the racks.
