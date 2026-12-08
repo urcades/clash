@@ -185,8 +185,15 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 }
 
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
-    let want = spawn_rows();
-    let have: Vec<ItemId> = tx.read().items.range(FIRST..).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
+    // (slice 6: the knives' and javelins' ids above the guns' are hurl's)
+    seed_block(tx, FIRST, crate::hurl::FIRST, spawn_rows())
+}
+
+/// The rows `want` written whole in ids `from..to`, and no other row there
+/// (a held one's hands go free): the guns', and (slice 6) the knives' and
+/// javelins'.
+pub fn seed_block(tx: &mut ArenaWrite<'_>, from: ItemId, to: ItemId, want: Vec<(ItemId, ItemRow)>) -> fold3::Result<()> {
+    let have: Vec<ItemId> = tx.read().items.range(from..to).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
     for id in have {
         if !want.iter().any(|(w, _)| *w == id) {
             for key in [(PLAYER, LEFT), (PLAYER, RIGHT), (CLONE, LEFT), (CLONE, RIGHT)] {
@@ -236,7 +243,7 @@ pub fn held(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, 
 /// loaded ones are those under its `mag`.
 pub fn rounds(r: &ArenaRead<'_>, gun: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
+    for row in r.items.range(FIRST..crate::hurl::FIRST) {
         let (id, i) = row?;
         if let Place::Quiver { bow, slot } = i.at
             && bow == gun

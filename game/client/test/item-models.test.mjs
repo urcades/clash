@@ -76,6 +76,8 @@ const SECOND = {
   // (ranged part 3, slice 5: the longbow)
   longbow: row(60, 950, 2, 230, [zone(0, 950, "blunt", 14, 2400)]),
   crossbow: row(260, 540, 2, 400, [zone(0, 540, "blunt", 16, 3500)]),
+  "throwing-knife": row(70, 150, 1, 1000, [zone(0, 150, "edged", 2, 25)]),
+  javelin: row(800, 1200, 1, 300, [zone(0, 1120, "blunt", 8, 2000), zone(1120, 1200, "piercing", 4, 1900)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 

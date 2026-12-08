@@ -337,6 +337,20 @@ window.Weapons = (() => {
       d.run(7, 16, () => [-15, 15], WOOD);
       d.span(d.n - 1, 5, 50, IRON);
     },
+    // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,
+    // a flat leaf blade to a keen point
+    "throwing-knife": (d) => {
+      d.grip(WRAP);
+      const half = (t) => 6 + 6 * Math.sin(Math.PI * Math.min(1, t * 1.4)) * (1 - t);
+      d.run(0, d.n - 1, (t) => [-half(t), half(t)], STEEL);
+    },
+    // (slice 6) a javelin: a pale ash shaft, a slim steel head
+    javelin: (d) => {
+      d.grip(WOOD);
+      const head = Math.round(80 / d.v);
+      d.run(0, d.n - 1 - head, () => [-10, 10], WOOD);
+      d.run(d.n - head, d.n - 1, (t) => [-10 * (1 - t) - 1, 10 * (1 - t) + 1], STEEL);
+    },
     // (ranged part 3, slice 5b) a crossbow: a wooden butt and tiller along
     // the look, a steel prod across its front (the model's z, level when
     // shouldered), the string back from the prod's tips to the nut, a
