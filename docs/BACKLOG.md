@@ -292,9 +292,9 @@ owner's call) is being built slice by slice and merged as each is playable:
   fragments (PR 6).
 - Merged 2026-12-08: the revolver (a round at a time) and the automatic
   rifle (PR 7); the clone takes up guns and fires them in bursts, reloading
-  out of reach (PR 9); the longbow (PR 10).
-- In progress: the crossbow (spanned, then held forever).
-- Next: throwing knives on a chest strap, javelins.
+  out of reach (PR 9); the longbow (PR 10); the crossbow, spanned then held
+  forever (PR 16).
+- In progress: throwing knives and javelins on the rack, thrown with Y.
 
 Leftovers of all three parts are in the side list.
 
@@ -730,6 +730,9 @@ Add to it as work goes; nothing here is scheduled.
     sees you; it fires from up to 35 m.
   - The crossbow looses ordinary arrows: the design's heavier square-pointed
     bolts are not built.
+  - Knives and javelins: no chest strap of five knives (or drawing one with
+    Y on an empty hand), no javelin carrier on the back; knives do not go on
+    the belt; the clone's Gear never goes to the rack for them.
   - Pre-existing failures on main since the weapon lab merge: the server's
     `the_arms_frame_names_each_weapons_weight` and the client's
     `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.

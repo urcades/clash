@@ -81,7 +81,11 @@ window.Rack = (() => {
   // player's then the clone's (the server's shot::PLACES 64, 65; ids from
   // shot.rs FIRST + 22, 23), drawn as GUN_BODY + 6, 7 (198, 199)
   // (slice 5b: then the crossbows, 66 and 67, ids FIRST + 44, 45; drawn 200, 201)
-  const WALL_N = GUNS + 4, LONG_FIRST = GUN_FIRST + GUNS, XBOW_FIRST = LONG_FIRST + 2, LONG_GAP = 0.8;
+  // (slice 6: then three throwing knives and three javelins each, 68..79,
+  // each pair the player's then the clone's, ids from the server's
+  // hurl::FIRST (1 << 24); drawn 202..213)
+  const HURL_FIRST = GUN_FIRST + GUNS + 4, HURL_ITEM = 1 << 24, HURLS = 12;
+  const WALL_N = GUNS + 4 + HURLS, LONG_FIRST = GUN_FIRST + GUNS, XBOW_FIRST = LONG_FIRST + 2, LONG_GAP = 0.8;
   const onWall = (place) => place >= GUN_FIRST && place < GUN_FIRST + WALL_N;
   const COUNT = GUN_FIRST + WALL_N;
   let anchors = null; // the place's anchors (mm), for the fire places
@@ -146,7 +150,7 @@ window.Rack = (() => {
       // height, past the third row's end)
       // (slice 3: the revolver and the rifle on along it, GUN_STEP apart)
       ...Array.from({ length: WALL_N }, (_, i) => {
-        const x = GUN_X + Math.floor(i / 2) * GUN_STEP + (i >= GUNS ? LONG_GAP : 0) + (i >= GUNS + 2 ? 0.5 : 0);
+        const x = GUN_X + Math.floor(i / 2) * GUN_STEP + (i >= GUNS ? LONG_GAP : 0) + (i >= GUNS + 2 ? 0.5 : 0) + (i >= GUNS + 4 ? 0.5 : 0);
         return i % 2 ? { place: GUN_FIRST + i, pos: [x, HEIGHT, -WALL_Z - OUT], yaw: 0 } : { place: GUN_FIRST + i, pos: [-x, HEIGHT, WALL_Z + OUT], yaw: Math.PI };
       })];
   };
@@ -202,7 +206,9 @@ window.Rack = (() => {
     [GUN_FIRST + 4, { item: GUN_ITEM + 142, weapon: "rifle" }], [GUN_FIRST + 5, { item: GUN_ITEM + 143, weapon: "rifle" }],
     // (ranged part 3, slice 5: the longbows, the server's shot::spawn_rows' second block)
     [LONG_FIRST, { item: BOW_FIRST + 22, weapon: "longbow" }], [LONG_FIRST + 1, { item: BOW_FIRST + 23, weapon: "longbow" }],
-    [XBOW_FIRST, { item: BOW_FIRST + 44, weapon: "crossbow" }], [XBOW_FIRST + 1, { item: BOW_FIRST + 45, weapon: "crossbow" }]]);
+    [XBOW_FIRST, { item: BOW_FIRST + 44, weapon: "crossbow" }], [XBOW_FIRST + 1, { item: BOW_FIRST + 45, weapon: "crossbow" }],
+    // (slice 6: the server's hurl::spawn_rows)
+    ...Array.from({ length: HURLS }, (_, i) => [HURL_FIRST + i, { item: HURL_ITEM + i, weapon: i < HURLS / 2 ? "throwing-knife" : "javelin" }])]);
   // Who holds what in a fresh arena (the server's SPAWN_HOLDS), as Net's
   // `holds` map ("body:hand" → { item, weapon }; hand 1 the right) for the
   // player's body id `player` and the clone's `clone`: each its broadsword
@@ -586,6 +592,6 @@ window.Rack = (() => {
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
     ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND, FIRE_FIRST, FIRE_ANCHORS, isFire,
-    THIRD, THIRD_FIRST, THIRD_ROW, BAR5, BAR6, THIRD_BODY, isThird, GUN_FIRST, isGun, LONG_FIRST, XBOW_FIRST, onWall,
+    THIRD, THIRD_FIRST, THIRD_ROW, BAR5, BAR6, THIRD_BODY, isThird, GUN_FIRST, isGun, LONG_FIRST, XBOW_FIRST, HURL_FIRST, onWall,
   };
 })();
