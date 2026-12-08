@@ -520,6 +520,8 @@ pub enum Done {
     Pushed,
     /// (The ladder, slice 2) the bell rung: your gate lowering.
     Bell,
+    /// (The ladder, slice 3) the terminal: nothing here (the page's panel).
+    Terminal,
 }
 
 /// `body`, held last at `at` (feet, mm), does `use` line `u` at `now`
@@ -621,6 +623,7 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
                 set_linear(tx, b, t, -crate::ladder::GATE_MM_S, (now, FOREVER), now, &k)?;
                 Ok(Done::Bell)
             }
+            Action::Terminal => Ok(Done::Terminal),
             Action::Push => {
                 if td.kind != MechKind::Swing || loose(&r, b, t)? {
                     return refuse(format!("the {} does not swing", td.name));

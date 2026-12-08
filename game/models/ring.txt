@@ -67,6 +67,13 @@ box bell-arm timber 2700 2440 -11540 2860 2600 -11200 160 160 340 0 0
 box bell iron 2580 1900 -11360 2980 2380 -11000 400 480 360 0 0
 use bell bell gate-s
 
+# ---- (slice 3) the terminal: an anvil-shaped stone against the outer
+# east wall in your half; E at it opens the page's panel to spend points
+# (its use line names your gate only because a use line names one)
+box terminal wall 17900 0 -10000 18900 700 -9000 1000 700 1000 0 0
+box terminal-top wall 17600 700 -10300 18900 950 -8700 1300 250 1600 0 0
+use terminal terminal gate-s
+
 # ---- the halves: the ring cut across at the middle of the west and east ----
 box half-w wall -19000 -1500 -500 -13000 4000 500 2000 500 1000 1 0
 box half-e wall 13000 -1500 -500 19000 4000 500 2000 500 1000 1 0
@@ -85,4 +92,6 @@ anchor rack 0 0 -19000 0
 # opponent stands in its half, behind its gate, facing in
 anchor bell 2780 0 -11180 0
 anchor opponent-half 0 0 16000 0
+# (slice 3) the terminal
+anchor terminal 18400 0 -9500 0
 anchor stand -19000 0 -9500 0

@@ -80,6 +80,8 @@ pub fn open(db: &Db<Arena>, now: u64) -> Result<(), String> {
             return refuse("you are dead".into());
         }
         crate::mech::drive(tx, GATE_S, true, GATE_MM_S, now)?;
+        // (slice 3: the win's points banked, once)
+        award(tx)?;
         crate::growth::reform(tx, crate::bodies::PLAYER)?;
         crate::blood::stub_heal(tx, crate::bodies::PLAYER)?;
         Ok(())
@@ -102,6 +104,77 @@ pub fn shut(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String
             return refuse("the opponent is dead".into());
         }
         crate::mech::drive(tx, GATE_N, false, GATE_MM_S, now)
+    })
+    .map_err(crate::matter::refusal)
+}
+
+/// The rows of your bank (the ladder, slice 3): the points banked and the
+/// last win paid (the fallen count when it was).
+pub const BANK: &str = "ladder.bank";
+pub const PAID: &str = "ladder.paid";
+/// mm: how near the terminal (its anchor) you spend from.
+pub const TERMINAL_REACH_MM: i32 = 2_500;
+
+/// Your banked points.
+pub fn bank(r: &ArenaRead<'_>) -> fold3::Result<i64> {
+    Ok(r.tuning.get(&BANK.to_string())?.unwrap_or(0))
+}
+
+/// The win the dead opponent was (its rung): its points banked once.
+fn award(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
+    let r = tx.read();
+    let win = i64::from(rung(&r)?);
+    let paid = r.tuning.get(&PAID.to_string())?.unwrap_or(0);
+    if win > paid {
+        let b = bank(&r)?;
+        tx.tuning.upsert(BANK.to_string(), b + i64::from(POINTS_PER_WIN) * (win - paid))?;
+        tx.tuning.upsert(PAID.to_string(), win)?;
+    }
+    Ok(())
+}
+
+/// `R`: the bank emptied (a new run).
+pub fn clear(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
+    for k in [BANK, PAID] {
+        if tx.read().tuning.get(&k.to_string())?.is_some() {
+            tx.tuning.remove(&k.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// `spend <muscle> <endurance> <speed>`: points from your bank, each a
+/// [`STEP_PM`] step of the slight body's figure on your base (outside
+/// growth's caps), the body re-formed at once. From within
+/// [`TERMINAL_REACH_MM`] of the terminal (`at`, where you were last held).
+pub fn spend(db: &Db<Arena>, at: Option<[i32; 3]>, steps: [i32; 3]) -> Result<i64, String> {
+    if !crate::place::is_ring() {
+        return Err("there is no terminal here".into());
+    }
+    let Some(t) = crate::place::get().anchor("terminal") else { return Err("there is no terminal here".into()) };
+    let Some(p) = at else { return Err("you have not been seen".into()) };
+    if (p[0] - t[0]).abs().max((p[2] - t[2]).abs()) > TERMINAL_REACH_MM {
+        return Err("the terminal is out of reach".into());
+    }
+    if steps.iter().any(|&s| s < 0) || steps.iter().all(|&s| s == 0) {
+        return Err("spend at least one point".into());
+    }
+    let want: i64 = steps.iter().map(|&s| i64::from(s)).sum();
+    db.write(|tx| {
+        let r = tx.read();
+        if r.deaths.get(&crate::bodies::PLAYER)?.is_some() {
+            return refuse("you are dead".into());
+        }
+        let have = bank(&r)?;
+        if want > have {
+            return refuse(format!("{want} points asked, {have} banked"));
+        }
+        drop(r);
+        let s0 = slight();
+        let add = [0, s0.muscle * STEP_PM / 1000 * steps[0], 0, s0.endurance * STEP_PM / 1000 * steps[1], s0.speed * STEP_PM / 1000 * steps[2]];
+        crate::growth::raise_base(tx, crate::bodies::PLAYER, add)?;
+        tx.tuning.upsert(BANK.to_string(), have - want)?;
+        Ok(have - want)
     })
     .map_err(crate::matter::refusal)
 }
