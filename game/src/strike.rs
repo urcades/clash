@@ -3036,7 +3036,7 @@ fn apply_as(
                 drag_pm: crate::tuning::value_in(&r, "shot.tissue_drag_pm")?,
                 cavity_mj: crate::tuning::value_in(&r, "shot.cavity_j")?,
                 neck_mm: crate::tuning::value_in(&r, "shot.neck_mm")? / 1000,
-                hollow_pm: crate::tuning::value_in(&r, "gun.hollow_pm")?,
+                hollow_pm: if crate::gun::hollow(&req.weapon) { crate::tuning::value_in(&r, "gun.hollow_pm")? } else { 1000 }, // (slice 3: a rifle round is jacketed)
                 head_pm: crate::tuning::value_in(&r, "shot.head_cavity_pm")?,
                 exit_pm: crate::tuning::value_in(&r, "shot.exit_pm")?,
                 fragments: crate::tuning::value_in(&r, "shot.fragments")?,

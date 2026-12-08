@@ -70,6 +70,9 @@ const SECOND = {
   "colossal-sword": row(450, 1700, 2, 1000, [zone(0, 1700, "edged", 4, 90)]),
   // (firearms, slice 1: the pistol; its round has no model: too small to draw)
   pistol: row(40, 150, 1, 300, [zone(0, 150, "blunt", 10, 600)]),
+  // (firearms, slice 3: the revolver and the rifle; their rounds have none)
+  revolver: row(50, 190, 1, 300, [zone(0, 190, "blunt", 10, 700)]),
+  rifle: row(200, 600, 2, 300, [zone(0, 600, "blunt", 12, 900)]),
 };
 const ROWS = { ...Object.fromEntries(Object.entries(ARMS.weapons).filter(([id]) => id !== "fist" && id !== "spear-1h")), ...SECOND };
 

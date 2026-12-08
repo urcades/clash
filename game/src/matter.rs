@@ -529,7 +529,7 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
         };
         let grams = crate::arms::weight_in(&r, &w)?;
         // (firearms, slice 2) a round brings its energy, at the speed it left at
-        if row.weapon == crate::gun::ROUND {
+        if crate::gun::is_round(&row.weapon) {
             let v = i64::from(l.speed_mm_s.max(0));
             let energy_mj = grams * v / 1000 * v / 1000 / 2;
             drop(r);

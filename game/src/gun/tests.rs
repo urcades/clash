@@ -349,7 +349,7 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
         fire_at(round, now).unwrap();
     }
     reload_start(&db, PLAYER, now).unwrap();
-    reload_stop(&db, PLAYER).unwrap();
+    reload_stop(&db, PLAYER, now + 10).unwrap();
     assert!(reload_done(&db, PLAYER, now + 5000).is_err());
     assert_eq!(loaded(&db).len(), 12);
     // R
@@ -366,4 +366,52 @@ fn no_gun_no_shot() {
     let e = fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, T0).unwrap_err();
     assert!(e.contains("not holding a gun"), "{e}");
     assert!(reload_start(&db, PLAYER, T0).unwrap_err().contains("not holding a gun"));
+}
+
+/// Slice 3: the revolver loads a round at a time (`round_ms`), a stopped
+/// reload keeps what it loaded; the rifle is held in two hands and its
+/// rounds leave at 850 m/s.
+#[test]
+fn the_revolver_loads_a_round_at_a_time_and_the_rifle_is_fast() {
+    let db = arena();
+    let rows = spawn_rows();
+    let gun_of = |w: &str| rows.iter().find(|(_, r)| r.weapon == w && r.home == i32::from(PLACES[0]) + 2 * GUNS.iter().position(|(g, _)| *g == w).unwrap() as i32).unwrap().0;
+    let revolver = gun_of(REVOLVER);
+    assert_eq!(rows.iter().filter(|(_, r)| matches!(r.at, Place::Quiver { bow, .. } if bow == revolver)).count(), 24);
+    db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        bodies::move_item(tx, revolver, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    let loaded = |db: &Db<Arena>, gun: ItemId, mag: u8| -> Vec<ItemId> {
+        db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < mag).map(|(_, id)| id).collect()
+    };
+    let fire_at = |round: ItemId, now: u64| fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, now);
+    let mut now = T0;
+    for round in loaded(&db, revolver, 6) {
+        assert_eq!(fire_at(round, now), Ok(440_000));
+        now += 300;
+    }
+    reload_start(&db, PLAYER, now).unwrap();
+    assert!(reload_done(&db, PLAYER, now + 200).unwrap_err().contains("in in"));
+    // (stopped after 1.2 s: two rounds in)
+    reload_stop(&db, PLAYER, now + 1200).unwrap();
+    assert_eq!(loaded(&db, revolver, 6).len(), 2);
+    reload_start(&db, PLAYER, now + 2000).unwrap();
+    reload_done(&db, PLAYER, now + 2000 + 5000).unwrap();
+    assert_eq!(loaded(&db, revolver, 6).len(), 6);
+    // the rifle: two hands, and fast
+    let rifle = gun_of(RIFLE);
+    db.write(|tx| {
+        bodies::move_item(tx, revolver, Place::Rack(PLACES[2]))?;
+        bodies::move_item(tx, rifle, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    assert!(row(RIFLE).unwrap().auto);
+    assert!(!hollow(RIFLE_ROUND) && hollow(HEAVY_ROUND) && hollow(ROUND));
+    let first = loaded(&db, rifle, 30)[0];
+    assert_eq!(fire_at(first, now + 9000), Ok(850_000));
+    let second = loaded(&db, rifle, 30)[0];
+    assert!(fire_at(second, now + 9050).is_err(), "within its 83 ms cycle");
+    assert!(fire_at(second, now + 9090).is_ok());
 }

@@ -413,3 +413,29 @@ that and from the materials, not from figures per gun.
   the server's muzzle speed, not the speed it arrived at; no rifle yet to
   crack stone.
 
+
+## 12. What was built: slice 3 (the revolver and the rifle)
+
+- **Two new guns, each a `GUNS` row** (`gun.rs`), two of each on the rack
+  wall beside the pistols (places 60..63; `RACK_PLACES` 64; format 81):
+  - **Revolver:** 440 m/s heavy hollow round (16 mm), six in the cylinder
+    and 18 spare, 250 ms between shots, a hard kick (120 mrad). It loads a
+    round at a time (`round_ms` 500): a reload held for 1.5 s loads three,
+    and one let go early keeps the rounds already in (`reload_stop`).
+  - **Rifle:** 850 m/s full-metal-jacket round (28 mm, not hollow:
+    `hollow_pm` 1000), 30 in the magazine and 60 spare, 83 ms between
+    shots, light kick (50 mrad), **automatic** (`auto`): held, it fires on.
+- **Two hands for the rifle.** It is a two-handed weapon (stock in wood,
+  barrel in steel; `one_handable` refuses guns). The page holds it lower
+  and further out (`RIFLE_REACH`, `RIFLE_BELOW`), the other hand on the
+  fore-end (`Gun.support`), and fires it from either button.
+- **The `guns` frame** names `auto` and `round_ms` for each gun, so the
+  page draws the reload ring for the time this reload will take
+  (`Gun.reloadMs`).
+- **Item ids:** each gun row has its own id block, so the pistols' ids are
+  unchanged (revolver rounds from `FIRST`+92, rifle rounds from +142).
+- **Checked in the browser:** the rifle held down fired 8 to 9 rounds in
+  1.5 s at the headless page's frame rate; the revolver fired once a press
+  (5/6 left); both poses keep the sight clear.
+- **Not yet.** The clone does not take up a gun (slice 4); a rifle's round
+  through stone at range is judged at muzzle speed.

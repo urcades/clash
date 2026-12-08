@@ -2008,6 +2008,7 @@
   const gunKnobs = () => Gun.knobs(tuningValues);
   const GUN_EASE_MS = 140;
   // How many hands hold body `body`'s gun.
+  let gunAuto = false; // (slice 3: a held button fires on, from its press until let go or empty)
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
@@ -2017,15 +2018,23 @@
   // with none loaded, a dry click. No swing is made of it.
   function gunInput(inp, now) {
     const gun = Gun.held(holds, arms, PLAYER);
-    if (!gun || !inp.pressed) return;
-    if (pressedHand(fp, inp.pressed) !== (gun.hand ? "right" : "left")) return;
-    inp.pressed = null;
-    fp.early = null;
+    if (!gun) return;
+    // (slice 3: a gun in both hands fires from either hand's button; one
+    // that fires on (the rifle) fires at its cycle while the button is held)
+    const two = gunHands(PLAYER, gun) === 2, mine = (hand) => two || hand === (gun.hand ? "right" : "left");
+    const press = !!inp.pressed && mine(pressedHand(fp, inp.pressed));
+    const holding = !press && Gun.auto(gun.row) && gunAuto && (Input.attackHeld(input, "right") && mine("right") || Input.attackHeld(input, "left") && mine("left"));
+    if (!press && !holding) { if (!Input.attackHeld(input, "right") && !Input.attackHeld(input, "left")) gunAuto = false; return; }
+    if (press) {
+      inp.pressed = null;
+      fp.early = null;
+      gunAuto = true;
+    }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
     gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
     const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), next = r.loaded.find((q) => !flying.has(q.round));
     const muzzle = gunFrom(bowAim(standEye || player.p));
-    if (!next) { noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
     const v = Gun.leaving(dir, gun.row.speed_mm_s / 1000, player.v);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
@@ -2066,8 +2075,8 @@
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
-      if (net && net.send("reload 1 0")) gunReload.since = now;
-    } else if (now - gunReload.since >= gunKnobs().reloadMs) {
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); }
+    } else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
       gunReload.since = null;
       gunReload.spent = true;
       if (net) net.send("reload 1 1");
@@ -2090,7 +2099,11 @@
     st.look = null;
     if (!gun || !(st.w > 0) || !rig) return;
     const kick = body === PLAYER ? Gun.kickAt(gunRecoil, now, muscleOf(PLAYER), gunHands(PLAYER, gun)) : 0;
-    Gun.pose(rig, angles, Bow.toBody(look, yaw), gun.hand ? "right" : "left", kick, st.w);
+    // (slice 3: a gun held in both hands is shouldered, the trigger hand
+    // nearer, the other on its fore-end)
+    const two = gunHands(body, gun) === 2, side = gun.hand ? "right" : "left";
+    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, two ? Gun.RIFLE_REACH : undefined, two ? Gun.RIFLE_BELOW : undefined);
+    if (two && p) Gun.support(rig, angles, p.palm, p.along, p.up, side === "right" ? "left" : "right", st.w);
     st.look = look.slice();
     st.kick = kick;
     st.item = gun.item;
@@ -5273,7 +5286,7 @@
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
     const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
-      ?? Lodged.progress(gunReload, now, gunKnobs().reloadMs); // (firearms, slice 1: and for a reload)
+      ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette });
   }
 

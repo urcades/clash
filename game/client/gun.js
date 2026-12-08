@@ -239,7 +239,9 @@ window.Gun = (() => {
   // "left") straight along the look `d` (unit, the body's frame) at the
   // eye line, the hand laid along it, lifted and drawn back by the kick
   // `kick` (0..1). Returns { palm, miss } (the body's frame) or null.
-  function pose(rig, angles, d, side, kick, w = 1) {
+  // (slice 3) `reach`: the share of the arm the palm reaches (a rifle's
+  // trigger hand nearer, its stock at the shoulder).
+  function pose(rig, angles, d, side, kick, w = 1, reach = REACH_SHARE, below = BELOW_EYE) {
     const B = window.Bow, A = B.armsOf(rig);
     if (!A || !window.Ik || !window.Rig) return null;
     const ids = side === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand"] : ["upper-right-arm", "lower-right-arm", "right-hand"];
@@ -248,9 +250,9 @@ window.Gun = (() => {
     for (const id of ids) was[id] = Array.from(angles[id]);
     const m = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
     const o = 16 * A.head, H = [m[o + 12], m[o + 13], m[o + 14]];
-    const eye = add(H, [0, -BELOW_EYE, 0]);
+    const eye = add(H, [0, -below, 0]);
     const L = A[side], S = [m[16 * L.arm + 12], m[16 * L.arm + 13], m[16 * L.arm + 14]];
-    const ln = B.line(eye, d, S, REACH_SHARE * L.l, 0);
+    const ln = B.line(eye, d, S, reach * L.l, 0);
     const up = ln.up;
     // (the kick: up and back, the hand turned up with it)
     const T = add(add(ln.grip, up, 0.05 * kick), d, -0.06 * kick);
@@ -259,13 +261,45 @@ window.Gun = (() => {
     const Rp = [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[16 * L.parent + i]);
     const miss = B.armOnto(rig, A, side, angles, Rp, S, T, along.map((x) => x / al));
     if (w < 1) for (const id of ids) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
-    return { palm: T, miss };
+    return { palm: T, miss, along: along.map((x) => x / al), up };
+  }
+  // (Slice 3) A two-handed gun's other hand (`side`) on its fore-end: the
+  // palm `ahead` m along `along` (unit, body frame) past the trigger
+  // hand's `palm`, a little under it; eased by `w`. Returns the miss (m).
+  // (the rifle shouldered lower than a pistol's sights, clear of the eye
+  // line: its stock comes back past the cheek)
+  const SUPPORT_M = 0.24, SUPPORT_BELOW = 0.03, RIFLE_REACH = 0.62, RIFLE_BELOW = 0.16;
+  function support(rig, angles, palm, along, up, side, w = 1, ahead = SUPPORT_M) {
+    const B = window.Bow, A = B.armsOf(rig);
+    if (!A || !window.Rig) return null;
+    const ids = side === "left" ? ["upper-left-arm", "lower-left-arm", "left-hand"] : ["upper-right-arm", "lower-right-arm", "right-hand"];
+    if (!ids.every((id) => angles[id])) return null;
+    const was = {};
+    for (const id of ids) was[id] = Array.from(angles[id]);
+    const m = window.Rig.matrices(rig, { pos: [0, 0, 0], yaw: 0 }, angles);
+    const L = A[side], S = [m[16 * L.arm + 12], m[16 * L.arm + 13], m[16 * L.arm + 14]];
+    const T = add(add(palm, along, ahead), up || [0, 1, 0], -SUPPORT_BELOW);
+    const Rp = [0, 1, 2, 4, 5, 6, 8, 9, 10].map((i) => m[16 * L.parent + i]);
+    const miss = B.armOnto(rig, A, side, angles, Rp, S, T, along);
+    if (w < 1) for (const id of ids) { const a = angles[id]; for (let i = 0; i < a.length; i++) a[i] = was[id][i] + (a[i] - was[id][i]) * Math.max(0, w); }
+    return miss;
+  }
+  // (Slice 3) Whether gun row `row` fires on while its button is held.
+  const auto = (row) => !!(row && row.auto);
+  // (Slice 3) How long a reload takes now: a round-at-a-time gun's
+  // (`round_ms`) a round for each empty slot there is a spare for; else
+  // the knob's whole load.
+  function reloadMs(row, loaded, spare, knobMs) {
+    const per = Number(row && row.round_ms) || 0;
+    if (!(per > 0)) return knobMs;
+    return per * Math.max(1, Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)));
   }
 
   return {
     FIRST, ROUND_DRAG, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose,
+    support, auto, reloadMs, RIFLE_REACH, RIFLE_BELOW, SUPPORT_M,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
 })();
