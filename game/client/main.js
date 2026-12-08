@@ -810,7 +810,7 @@
     if (!mech || !b || mech.b !== b || !onServerPlace()) return null;
     const o = Mech.offer(mech, player.p, performance.now());
     // (the ladder, slice 2: the bell only between bouts)
-    if (o && !deaths.has(CLONE) && b.plan.uses[o.use] && b.plan.uses[o.use].action === "bell") return null;
+    if (o && !ladderEnded() && b.plan.uses[o.use] && b.plan.uses[o.use].action === "bell") return null;
     return o;
   }
   const cloneKnobs = { evade: true, range: 1.8 }; // clone.evade, clone.evade_range_mm
@@ -1250,10 +1250,47 @@
   // (2 at rung 1 to 10 at rung 9; clone.skill off the ring), and in the
   // ring it makes no rack or stand trips (it arrives kitted).
   const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000, SQUARE_IN = 11.4;
-  const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity };
+  const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity,
+    // (slice 5, mercy: the server's state, 0 fighting, 1 yielding, 2 spared;
+    // since when it has pleaded unhit, its wounds then; when `yield` and
+    // `spared` were last sent; whether its hands were emptied)
+    state: 0, rung: null, askedAt: -Infinity, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
+  const SPARE_MS = 5000, THROUGH_Z = 13.8, LADDER_LINE_MS = 1000;
+  const cloneWoundCount = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
+  const ladderEnded = () => deaths.has(CLONE) || ladder.state === 2;
+  // (slice 5) the mercy watch, each frame while it stands: pleading, and no
+  // new wound on it, for SPARE_MS: `yield`; yielding, its hands emptied
+  // once and, through its gate, `spared` (after a stance line: the server
+  // judges where it was last held)
+  function mercyStep(now) {
+    if (ladder.state === 0) {
+      const wounds = cloneWoundCount();
+      if (cloneMode !== "plead" || wounds > ladder.pleadWounds || fp.locked) { ladder.pleadSince = null; ladder.pleadWounds = wounds; return; }
+      if (ladder.pleadSince === null) ladder.pleadSince = now;
+      if (now - ladder.pleadSince >= SPARE_MS && now - ladder.yieldAt > LADDER_LINE_MS && net.send("yield")) { ladder.yieldAt = now; ladder.state = 1; }
+      return;
+    }
+    if (ladder.state !== 1) return;
+    if (!ladder.dropped) {
+      ladder.dropped = true;
+      for (const n of [0, 1]) if (holds && holds.get(`${CLONE}:${n}`)) net.send(Rack.putLine(n === 1 ? "right" : "left", false, CLONE));
+    }
+    if (cloneState.pos[2] > THROUGH_Z && now - ladder.sparedAt > LADDER_LINE_MS) {
+      const told = Clone.line(cloneState);
+      if (net.send(told)) Clone.sent(cloneState, told, now);
+      if (net.send("spared")) ladder.sparedAt = now;
+    }
+  }
+  // (slice 5) where a yielding opponent walks: to the middle of its gate's
+  // line first when off it, then out to its half; spared, it stays
+  function mercyGoal() {
+    const p = cloneState.pos;
+    if (p[2] < SQUARE_IN && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], SQUARE_IN - 1)];
+    return [0, 16];
+  }
   let skillKnob = 5, boldKnob = 0.4, ladderPointsAt = null, lastSeen = null;
   const inRing = () => !!(Place.current() && Place.anchor(Place.current(), "bell"));
-  const rungNow = () => enemy + 1;
+  const rungNow = () => (Number.isFinite(ladder.rung) ? ladder.rung : enemy + 1); // (slice 5: the server's, once told: spared ones count)
   const gateRow = (name) => {
     const b = Place.current(), i = b && b.plan && b.plan.mechs ? b.plan.mechs.findIndex((d) => d.name === name) : -1;
     return i >= 0 && mech && mech.rows ? mech.rows[i] : null;
@@ -1262,10 +1299,12 @@
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
   function ladderStep(now) {
     if (!net || !net.connected()) return;
-    if (!deaths.has(CLONE)) {
+    if (!Number.isFinite(ladder.rung) && now - ladder.askedAt > 3000 && net.send("points")) ladder.askedAt = now; // (slice 5: its state, once a connect)
+    if (!ladderEnded()) {
       ladder.deadAt = null; ladder.opened = false; ladder.bellAt = null; ladder.spawnSent = false;
+      mercyStep(now);
       const n = gateRow("gate-n"), p = cloneState.pos;
-      if (n && n.rate > 0 && Math.abs(p[0]) < SQUARE_IN && Math.abs(p[2]) < SQUARE_IN && now - ladder.shutAt > LADDER_SHUT_MS) {
+      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < SQUARE_IN && Math.abs(p[2]) < SQUARE_IN && now - ladder.shutAt > LADDER_SHUT_MS) {
         // (where it stands first: a walking clone reports only when still)
         const told = Clone.line(cloneState);
         if (net.send(told)) Clone.sent(cloneState, told, now);
@@ -3217,6 +3256,18 @@
     points(msg) {
       terminal.bank = msg.bank;
       Terminal.draw(terminal, bodyFigures.get(PLAYER));
+    },
+    // (the ladder, slice 5) its state; a spawn after a spare makes the new
+    // one here (no death row went, so no `death` frame tells of it)
+    ladder(msg) {
+      const wasSpared = ladder.state === 2;
+      terminal.bank = msg.bank;
+      ladder.state = msg.state;
+      ladder.rung = msg.rung;
+      if (msg.state !== 1) ladder.dropped = false;
+      if (msg.note && wasSpared && !deaths.has(CLONE)) cloneReborn(Respawn.reborn(respawn, performance.now(), player.p));
+      if (msg.note === "returns") modeNote = { text: "the opponent you spared returns", since: performance.now() };
+      if (msg.note) ladder.state = 0;
     },
     lineup(msg) {
       Chooser.lineup(chooser, msg.bodies);
@@ -7493,6 +7544,7 @@
         playerState = "alive"; // (and unlocked at once: resetHere)
         openChooser(); // (stats and builds 2: a fresh start chooses a body)
         terminal.bank = 0; // (the ladder, slice 3: a new run's bank)
+        ladder.state = 0; ladder.rung = null; ladder.pleadSince = null; // (slice 5)
       }
     }
     // (the eye and test keys are taken while locked too, and do nothing)
@@ -7807,8 +7859,12 @@
     // (the bow, ranged slice 1: the test aid, clone.aid: 1 it stands
     // still, 2 it walks at the player; neither strikes, dashes nor runs)
     const aid = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000);
-    const decision = aid === 1 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false }
-      : aid === 2 ? { ...decision1, goal: [player.p[0], player.p[2]], pace: undefined, attack: null, dash: false, run: false, dashIn: false } : decision1;
+    // (the ladder, slice 5: yielding, it walks out through its gate and
+    // strikes at nothing; spared, it stands in its half)
+    const decision1b = inRing() && ladder.state === 1 ? { ...decision1, goal: mercyGoal(), face: undefined, crouch: false, pace: undefined, attack: null, take: null, dash: false, run: false, dashIn: false, mode: "yield" }
+      : inRing() && ladder.state === 2 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false } : decision1;
+    const decision = aid === 1 ? { ...decision1b, goal: null, attack: null, dash: false, run: false, dashIn: false }
+      : aid === 2 ? { ...decision1b, goal: [player.p[0], player.p[2]], pace: undefined, attack: null, dash: false, run: false, dashIn: false } : decision1b;
     sensed = senses.belief ? seen : null;
     // (its feet's state, said a moment on the HUD when it changes: 3E)
     if (decision.mode && decision.mode !== cloneMode) {
@@ -7946,7 +8002,8 @@
       mindKnobs.bold = ringTemper(now); // (slice 4: its temper, from the fight as it sees it)
       rungReadout.style.display = "";
       const banked = terminal.bank > 0 ? ` · ${terminal.bank} point${terminal.bank === 1 ? "" : "s"} to spend at the terminal` : "";
-      rungReadout.textContent = (deaths.has(CLONE) ? `rung ${rungNow()} won: rest, then ring the bell by your gate` : `rung ${rungNow()}`) + banked;
+      const spareNote = ladder.state === 1 ? ": it yields, let it go" : "";
+      rungReadout.textContent = (ladderEnded() ? `rung ${rungNow()} won${ladder.state === 2 ? " (spared)" : ""}: rest, then ring the bell by your gate` : `rung ${rungNow()}${spareNote}`) + banked;
     } else {
       mindKnobs.skill = skillKnob;
       mindKnobs.bold = boldKnob;

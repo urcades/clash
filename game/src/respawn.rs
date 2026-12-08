@@ -317,11 +317,15 @@ pub fn spawn_suited(
     let yaw_mrad = Pose::rest([x, 0, z], spawn.yaw_mrad).clamped().yaw_mrad;
     db.write(|tx| {
         let r = tx.read();
-        let Some(death) = r.deaths.get(&CLONE)? else {
+        // (the ladder, slice 5: or spared, through its gate: it is left
+        // in its half as a body piece, as a corpse is, and waits)
+        let spared = r.deaths.get(&CLONE)?.is_none();
+        let Some(ended_ms) = crate::ladder::ended_at(&r)? else {
             return refuse("the clone is alive".into());
         };
+        let bout = crate::ladder::rung(&r)?;
         let delay_ms = crate::tuning::value_in(&r, "spawn.delay_ms")?.max(0) / 1000;
-        let dead_ms = now_ms.saturating_sub(death.at_ms);
+        let dead_ms = now_ms.saturating_sub(ended_ms);
         if dead_ms < delay_ms.unsigned_abs() {
             return refuse(format!(
                 "the clone has lain dead {dead_ms} ms of {delay_ms}"
@@ -329,6 +333,11 @@ pub fn spawn_suited(
         }
         let id = bodies::new_body(tx)?;
         lay_corpse(tx, id, &corpse, now_ms)?;
+        if spared {
+            crate::ladder::wait(tx, id, bout, now_ms)?;
+        } else if crate::place::is_ring() {
+            crate::ladder::settle(tx)?;
+        }
         // (bodies, slice 4: its harms go with its corpse; for its killer
         // the next fight is a new life)
         crate::harms::move_to(tx, CLONE, id)?;
@@ -414,6 +423,47 @@ pub fn spawn_suited(
         Some(Refused(why)) => why.clone(),
         None => format!("could not spawn: {e}"),
     })
+}
+
+/// (The ladder, slice 5) the new clone, just spawned, takes on waiting
+/// piece `from`'s body: its cells, paint and wounds (scars, lost parts and
+/// all) over the fresh ones, its shape as the piece's figures made it, then
+/// re-formed to its new figures ([`crate::growth::reform`]: what can grow
+/// back grows, as scar where it fills a wound). The piece goes.
+pub fn take_body(tx: &mut ArenaWrite<'_>, from: BodyId) -> fold3::Result<()> {
+    let r = tx.read();
+    let voxels: Vec<(VoxelKey, VoxelRow)> = r.voxels.range(range_of(from)).collect::<fold3::Result<_>>()?;
+    if voxels.is_empty() {
+        return Ok(());
+    }
+    let paint: Vec<(VoxelKey, u8)> = r.paint_body.range(range_of(from)).collect::<fold3::Result<_>>()?;
+    let wounds = crate::wounds::of(&r, from)?;
+    let shape = crate::build::of(&r, from)?;
+    let old: Vec<VoxelKey> = r.voxels.range(range_of(CLONE)).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
+    let old_paint: Vec<VoxelKey> = r.paint_body.range(range_of(CLONE)).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
+    let old_wounds = crate::wounds::of(&r, CLONE)?;
+    drop(r);
+    for k in old {
+        tx.voxels.remove(&k)?;
+    }
+    for k in old_paint {
+        tx.paint_body.remove(&k)?;
+    }
+    for (seq, _) in old_wounds {
+        tx.wounds.remove(&(CLONE, seq))?;
+    }
+    for (k, row) in voxels {
+        tx.voxels.upsert(VoxelKey { body: CLONE, ..k }, row)?;
+    }
+    for (k, c) in paint {
+        tx.paint_body.upsert(VoxelKey { body: CLONE, ..k }, c)?;
+    }
+    for (seq, w) in wounds {
+        tx.wounds.upsert((CLONE, seq), w)?;
+    }
+    crate::growth::set_formed(tx, CLONE, &shape)?;
+    crate::growth::reform(tx, CLONE)?;
+    bodies::remove_piece(tx, from)
 }
 
 /// Which enemy stands now (stage 3E): how many corpses the clone has left,

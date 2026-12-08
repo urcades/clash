@@ -784,6 +784,15 @@ fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 }
 
 /// The `death` frame: every `deaths` row, in body order.
+/// (The ladder, slice 5) `ladder\n<bank> <state> <rung> <note>` to this
+/// page: [`crate::ladder::state`], and a note ("spawned", "returns" for
+/// a spared opponent back, else "-").
+fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
+    if let Ok((bank, state, rung)) = db.read(|r| -> fold3::Result<_> { Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?)) }) {
+        out.text(&format!("ladder\n{bank} {state} {rung} {note}"));
+    }
+}
+
 fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
     Ok(wire::death(&rows))
@@ -1315,7 +1324,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared"),
             ) => Some(word),
             _ => None,
         };
@@ -1598,14 +1607,30 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     db.read(|r| -> fold3::Result<(bool, u32)> { Ok((crate::ladder::ready(r)?, crate::ladder::rung(r)?)) })
                         .map_err(|e| format!("could not read the ladder: {e}"))
                         .and_then(|(ready, rung)| if ready { Ok(rung) } else { Err("ring the bell first".into()) })
-                        .and_then(|rung| db.read(|r| crate::ladder::opponent(r, seed, rung)).map_err(|e| format!("could not make the opponent: {e}")))
-                        .and_then(|(build, suit)| {
+                        // (slice 5: a spared one due back comes as this
+                        // rung's, its make kept and its body taken back)
+                        .and_then(|rung| {
+                            db.read(|r| -> fold3::Result<_> {
+                                let back = crate::ladder::returner(r, rung)?;
+                                Ok((back.map(|(id, _, _)| id), crate::ladder::opponent_as(r, seed, rung, back.map(|(_, k, f)| (k, f)))?))
+                            })
+                            .map_err(|e| format!("could not make the opponent: {e}"))
+                        })
+                        .and_then(|(back, (build, suit))| {
                             let loadout = db
                                 .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                                 .map_err(|e| format!("could not draw a loadout: {e}"))?;
-                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
+                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())?;
+                            if let Some(id) = back {
+                                crate::ladder::bring_back(&db, id)?;
+                            }
+                            Ok(back)
                         })
-                        .and_then(|()| crate::ladder::let_in(&db, now_ms()))
+                        .and_then(|back| {
+                            crate::ladder::let_in(&db, now_ms())?;
+                            send_ladder(&db, &out, if back.is_some() { "returns" } else { "spawned" });
+                            Ok(())
+                        })
                 } else if !crate::place::is_ring() && spawn_rate.allow(Instant::now()) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
@@ -1639,7 +1664,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (the ladder, slice 3) the bank, and spending it at the terminal
             Ok(ClientMsg::Points) => db.read(crate::ladder::bank).map(|n| {
                 out.text(&format!("points\n{n}"));
+                send_ladder(&db, &out, "-");
             }).map_err(|e| format!("could not read the bank: {e}")),
+            Ok(ClientMsg::Yield) => crate::ladder::yield_now(&db, now_ms()).map(|()| send_ladder(&db, &out, "-")),
+            Ok(ClientMsg::Spared) => crate::ladder::spared(&db, held.seen(bodies::CLONE).map(|(p, _)| p), now_ms()).map(|()| send_ladder(&db, &out, "-")),
             Ok(ClientMsg::Spend(steps)) => crate::ladder::spend(&db, held.seen(bodies::PLAYER).map(|(p, _)| p), steps).map(|n| {
                 out.text(&format!("points\n{n}"));
             }),

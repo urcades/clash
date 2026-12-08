@@ -607,7 +607,8 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
                 Ok(Done::Door(!close))
             }
             Action::Bell => {
-                let Some(death) = r.deaths.get(&crate::bodies::CLONE)? else {
+                // (slice 5: or it was spared, through its gate)
+                let Some(ended) = crate::ladder::ended_at(&r)? else {
                     return refuse("the opponent still stands: the bell rings between bouts".into());
                 };
                 if body != crate::bodies::PLAYER {
@@ -616,7 +617,7 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
                 if !crate::ladder::inside(p) {
                     return refuse("ring the bell from inside the square".into());
                 }
-                if crate::ladder::rung_for(&row, death.at_ms) {
+                if crate::ladder::rung_for(&row, ended) {
                     return refuse("the bell has rung".into());
                 }
                 drop(r);

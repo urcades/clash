@@ -106,6 +106,15 @@ pub fn formed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Build> {
     Ok(crate::creature::held(b))
 }
 
+/// (The ladder, slice 5) `body`'s voxels were made in `shape`'s frame,
+/// muscle and fat (a returner's, taken from its waiting piece).
+pub fn set_formed(tx: &mut ArenaWrite<'_>, body: BodyId, shape: &Build) -> fold3::Result<()> {
+    for (name, x) in [("frame", shape.frame), ("muscle", shape.muscle), ("fat", shape.fat)] {
+        tx.tuning.upsert(key(body, "formed", name), i64::from(x))?;
+    }
+    Ok(())
+}
+
 /// The rows of `body`'s life: its base, tallies and formed shape.
 fn life_keys(body: BodyId) -> Vec<String> {
     let mut out = Vec::new();
