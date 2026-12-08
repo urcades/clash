@@ -495,12 +495,14 @@ void main() {
   }
   vec3 light = normalize(vec3(0.3, 0.8, 0.52));
   float shade = 0.62 + 0.38 * max(dot(vNormal, light), 0.0) + (vNormal.y < -0.5 ? 0.0 : 0.06);
-  int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 3);
+  int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
   // (creatures, slice 4: look 3 is oil, near black, with a sheen; it never dries)
-  vec3 bloods[4] = vec3[4](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05), vec3(0.08, 0.07, 0.065));
-  c = mix(c, bloods[look], mixes[level]);
+  // (weapon damage, slice 5: look 4 is a scuff, a pale scrape where a
+  // weapon met the place, lighter than the stone, never as much as paint)
+  vec3 bloods[5] = vec3[5](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05), vec3(0.08, 0.07, 0.065), vec3(0.86, 0.84, 0.80));
+  c = mix(c, bloods[look], mixes[level] * (look == 4 ? 0.55 : 1.0));
   if (level > 0 && (look == 0 || look == 3)) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;

@@ -583,10 +583,11 @@ window.Weapons = (() => {
   // model colour `rgb`, its state (0 whole, 1 pushed in) and mark (0..3:
   // scuffed, nicked, scored): each mark level a shade darker, a pushed-in
   // one darker still; a whole unmarked voxel exactly its model colour.
-  const WEAR_SHADE = [1, 0.86, 0.74, 0.62], PUSHED_SHADE = 0.55;
+  const WEAR_SHADE = [1, 0.86, 0.74, 0.62], PUSHED_SHADE = 0.55, HONED_SHADE = 1.18;
   function wornRgb(rgb, state, mark) {
-    const k = WEAR_SHADE[Math.max(0, Math.min(3, mark | 0))] * (state === 1 ? PUSHED_SHADE : 1);
-    return k === 1 ? rgb : rgb.map((c) => Math.round(c * k));
+    // (weapon damage, slice 7: a honed edge, state 2, is drawn brighter)
+    const k = WEAR_SHADE[Math.max(0, Math.min(3, mark | 0))] * (state === 1 ? PUSHED_SHADE : state === 2 ? HONED_SHADE : 1);
+    return k === 1 ? rgb : rgb.map((c) => Math.min(255, Math.round(c * k)));
   }
 
   // What body `body` holds in `holds` (Net's map "body:hand" → { item,

@@ -2808,6 +2808,13 @@
   // old room before the frame names none.
   let serverPlace = null;
   const onServerPlace = () => !!serverPlace && Place.current() === serverPlace;
+  // Weapon damage, slice 5: a weapon met block `block` at world point
+  // `at` moving along `n` (into it): the face it met is scuffed there.
+  function scuffAt(block, at, n) {
+    if (!Number.isInteger(block) || block < 0 || !at || !n) return;
+    const k = [0, 1, 2].reduce((a, i) => (Math.abs(n[i]) > Math.abs(n[a]) ? i : a), 0);
+    Paint.scuff(paint, block, k * 2 + (n[k] < 0 ? 0 : 1), at);
+  }
   const blockNamed = (block) => (onServerPlace() && Number.isInteger(block) && block >= 0 ? block : null);
   // the met block's material's row (Place.matterOf; none in the old room)
   const matterAt = (block) => (Number.isInteger(block) && block >= 0 ? Place.matterOf(Place.current(), block) : null);
@@ -4263,6 +4270,7 @@
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
     if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
+    scuffAt(o.block, o.at, n); // (weapon damage, slice 5)
     if (st || !Live.sticks(L.row, o.end, before, axis, n, matterAt(o.block))) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
     const at = [0, 1, 2].map((k) => o.at[k] - n[k] * Math.max(0, o.depth)); // (on the surface)
@@ -4355,6 +4363,7 @@
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
     if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n, blockNamed(deeper.block)));
+    scuffAt(deeper.block, at, n); // (weapon damage, slice 5)
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
     // (a point driven in sticks; slice 4: an edge cutting into timber or
     // earth fast enough bites and lodges, held as a stuck point is)
@@ -6065,14 +6074,119 @@
   }
   // The weapons lying on the floor (items): { id, weapon, pos (world),
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
-  function floorItems() {
+  // (weapon damage, slice 6: with `debris`, what broke off a weapon too:
+  // the player may take it up, and the server makes it a weapon)
+  function floorItems(debris = false) {
     const out = [];
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
-      if (!arms.weapons[piece.item]) continue; // (items as matter, 2a: debris is no weapon to take)
+      if (!arms.weapons[piece.item] && !(debris && piece.item === "debris")) continue; // (items as matter, 2a: debris is no weapon to take)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;
+  }
+  // Weapon damage, slice 7: the whetstone and the anvil (the server's
+  // hone.rs). The anvil stands by the player's rack (hone::anvil: 7.5 m
+  // along its wall, 1 m out), drawn as a dark iron anvil on a stump.
+  const ANVIL_DRAW = 870, ANVIL_RGB = [52, 54, 60], ANVIL_FACE_RGB = [92, 96, 104], STUMP_RGB = [104, 74, 46];
+  function anvilAt() {
+    const a = Place.anchor(Place.current(), "rack"), z = a ? a.pos[2] : -12;
+    return [7.5, a ? a.pos[1] : 0, z + (z < 0 ? 1 : -1)];
+  }
+  // Its model cells, at the voxel size: a stump, then the anvil (base,
+  // waist, face) with its horn along +x.
+  function anvilCells() {
+    const n = (m) => Math.round((m * 1000) / (voxelMm || 20)), out = [];
+    const box = (x0, x1, y0, y1, z0, z1, rgb) => {
+      for (let x = n(x0); x < n(x1); x++) for (let y = n(y0); y < n(y1); y++) for (let z = n(z0); z < n(z1); z++) out.push({ x, y, z, rgb });
+    };
+    box(-0.12, 0.12, 0, 0.5, -0.12, 0.12, STUMP_RGB);
+    box(-0.16, 0.16, 0.5, 0.58, -0.09, 0.09, ANVIL_RGB);
+    box(-0.1, 0.1, 0.58, 0.64, -0.06, 0.06, ANVIL_RGB);
+    box(-0.24, 0.22, 0.64, 0.74, -0.08, 0.08, ANVIL_FACE_RGB);
+    box(0.22, 0.34, 0.66, 0.72, -0.04, 0.04, ANVIL_RGB);
+    return out;
+  }
+  let anvilShown = false;
+  const anvilM = new Float32Array(16);
+  function drawAnvil(bodies) {
+    if (voxelMm === null) return;
+    if (!anvilShown) {
+      try {
+        const set = Voxels.create();
+        for (const v of anvilCells()) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+        showBody(ANVIL_DRAW, set, Voxels.exposed(set, null, null));
+        anvilShown = true;
+      } catch (e) {
+        logOnce("anvil", e);
+        return;
+      }
+    }
+    const p = anvilAt();
+    anvilM.fill(0);
+    anvilM[0] = anvilM[5] = anvilM[10] = anvilM[15] = 1;
+    anvilM[12] = p[0]; anvilM[13] = p[1]; anvilM[14] = p[2];
+    bodies.push({ id: ANVIL_DRAW, bones: anvilM, rest: swordRest, hide: NO_HIDE });
+  }
+  const toolName = (weapon) => (/^broken-/.test(weapon) ? "broken-off end" : String(weapon).replace(/-/g, " "));
+  // What the player's hands hold, the right first (Weapons.heldIn's
+  // entries; a hand of the server's: 0 left, 1 right).
+  const handsHold = () => ["right", "left"].map((h) => Weapons.heldIn(holds, PLAYER, h, arms)).filter(Boolean);
+  const handNo = (e) => (e.hand === "left" ? 0 : 1);
+  // U held: the whetstone on the first edged or pointed thing a hand holds,
+  // for `wear.hone_ms`, then `hone 1 <hand>` once (U let go and held again
+  // hones again). A swing stops it. Whether U had the frame.
+  const honing = { t: 0, done: false };
+  function honeFrame(dt) {
+    const gHeld = !fp.locked && input.held.has("KeyU");
+    if (!gHeld || fp.swing) {
+      honing.t = 0;
+      if (!gHeld) honing.done = false;
+      return false;
+    }
+    const sharp = (e) => { const row = arms.weapons[e.weapon]; return !!row && Weapons.zones(row).some((z) => z.contact !== "blunt" || z.pointed); };
+    const e = handsHold().find(sharp);
+    putOffer = null;
+    if (!e) {
+      swapOffer = { text: "the whetstone: hold an edge to hone it", take: false };
+      return true;
+    }
+    const need = Math.max(0.1, (Number(tuningValues["wear.hone_ms"]) || 3000) / 1000);
+    if (!honing.done) honing.t += Math.min(Math.max(dt, 0), 0.1);
+    swapOffer = { text: honing.done ? `the ${toolName(e.weapon)} is honed` : `honing the ${toolName(e.weapon)} on the whetstone: ${Math.min(99, Math.round((100 * honing.t) / need))}%`, take: false };
+    if (!honing.done && honing.t >= need) {
+      honing.done = true;
+      if (net) net.send(`hone 1 ${handNo(e)}`);
+    }
+    return true;
+  }
+  // By the anvil (within `wear.anvil_reach_mm` of it from the feet), with
+  // nothing to take nearer: holding E for `wear.mend_ms` sends `mend 1
+  // <hand>` once for what a hand holds. Whether the anvil had the frame.
+  const mending = { t: 0, done: false };
+  function anvilFrame(dt, rackTarget) {
+    const p = anvilAt(), d = Math.hypot(player.p[0] - p[0], player.p[2] - p[2]);
+    const reach = (Number(tuningValues["wear.anvil_reach_mm"]) || 1600) / 1000;
+    const eHeld = !fp.locked && input.held.has("KeyE");
+    if (!eHeld) mending.done = false;
+    if (d > reach || (rackTarget && rackTarget.d <= d)) {
+      mending.t = 0;
+      return false;
+    }
+    const e = handsHold()[0];
+    putOffer = null;
+    if (!e) {
+      swapOffer = { text: "the anvil: hold a weapon to beat its dents out", take: false };
+      return true;
+    }
+    const need = Math.max(0.1, (Number(tuningValues["wear.mend_ms"]) || 4000) / 1000);
+    mending.t = eHeld && !mending.done ? mending.t + Math.min(Math.max(dt, 0), 0.1) : 0;
+    swapOffer = { text: mending.done ? `the ${toolName(e.weapon)} is beaten out` : eHeld ? `on the anvil: ${Math.min(99, Math.round((100 * mending.t) / need))}%` : `hold E: beat the dents out of the ${toolName(e.weapon)}`, take: true };
+    if (!mending.done && mending.t >= need) {
+      mending.done = true;
+      if (net) net.send(`mend 1 ${handNo(e)}`);
+    }
+    return true;
   }
   // This frame of the swap: what the player faces (none while a swing or a
   // charge runs, the panel is open or the socket is closed), and holding E
@@ -6082,6 +6196,8 @@
   // that hand; with nothing in reach it puts that hand's item down
   // (Rack.putLine: on its rack place near the rack, else at the feet).
   function swapFrame(dt, take, moving) {
+    // (weapon damage, slice 7: U held hones what a hand holds, anywhere)
+    if (honeFrame(dt)) return;
     // (the bow, slice 3: plain E with an arrow in the player pulls it)
     if (pullFrame(take)) return;
     // (none while locked: no target, no hint, and holding E counts nothing)
@@ -6091,7 +6207,7 @@
     // hand reaches on the floor, not the rack; rolling, crawling, rising, nothing)
     const st = downOf(PLAYER).state;
     const can = !fp.locked && Down.allows(st, "reach") && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
-    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems()) : null;
+    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems(true)) : null;
     // (creatures, slice 4: an automaton's plate under the look, pried with
     // E held, when nothing on the rack or the floor is nearer)
     if (pryFrame(swapTarget)) return;
@@ -6105,6 +6221,9 @@
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
     if (mechUseFrame(dt, swapTarget)) return;
+    // (weapon damage, slice 7) by the anvil, nothing nearer to take:
+    // holding E beats the dents out of what a hand holds
+    if (can && anvilFrame(dt, swapTarget)) return;
     // (hazards, slice 3) by a fire, with a torch, a bow or a weapon in hand
     // and nothing nearer to take: holding E lights or heats it
     if (can && lightFrame(dt, swapTarget)) return;
@@ -8141,6 +8260,7 @@
       drawSpills(bodies, posed); // (blood, slice 4)
       drawRack(bodies);
       drawStands(bodies); // (the armour stand, 6d)
+      drawAnvil(bodies); // (weapon damage, slice 7)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
