@@ -279,3 +279,17 @@ generation 38 (weather design, section 15):
 - The ring's floor "terraced/sloped from the walls, so that a small pool
   of water could accumulate if it was raining hard enough" (a side-view
   drawing: three shallow steps down to the middle).
+
+## 2026-12-09: an idea for the backlog
+
+- "some combination of strength and agility (do we have dexterity as a
+  stat?) should play into the 'charge up' times used to charge swings to
+  max velocity, or pull back arrows to max draw"
+- "at altars, I'd like the ability to spend points to regenerate critical
+  damage done to limbs that can't be simply wrapped or heal after a bout -
+  like spending points not on stats, but on prosthetics that replace limbs,
+  perhaps ones made from different materials, or with different
+  capabilities - like i can imagine an expensive fully steel arm that can
+  actually grasp weapons, or a coarser/cheaper hook/blade hand. Same
+  principles should apply to arms and legs alike. this is a rough idea, it
+  should be refined later"

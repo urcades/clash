@@ -24,7 +24,7 @@ Cross-checked against the weather project and its fix-ups (generations 37 and
 | 4. Small improvements | 70 | Finishing touches: a missing look, a missing case, the clone not doing what the player can. |
 | 5. Quality of life | 13 | Controls, readouts, menus and keys. |
 | 6. Larger additions | 36 | New mechanics inside the systems we have. |
-| 7. New projects | 8 | Ideas big enough for their own design conversation. |
+| 7. New projects | 9 | Ideas big enough for their own design conversation. |
 | 8. Open questions | 12 | Decisions only the owner can make. |
 
 ---
@@ -545,6 +545,14 @@ New mechanics inside the systems we have.
 
 **Creatures**
 
+- Charge-up times by strength and agility: "some combination of strength and
+  agility ... should play into the 'charge up' times used to charge swings to
+  max velocity, or pull back arrows to max draw" (owner, 2026-12-09). Today a
+  swing's charge is a flat 900 ms (`chargeMs`, main.js) for every body; the
+  bow's full draw already scales with muscle (`shot.draw_ms` × draw weight ÷
+  muscle, bow.js). There is no dexterity or agility figure: the figures are
+  frame, muscle, fat, endurance and speed; agility could be speed, or a new
+  figure beside reflexes and balance above.
 - The rarer kinds as women; a woman's softer jaw and brow; an orc's face (heavy
   brow, tusks). (creatures spec, section 17)
 - Plate for a skeleton; a dead skeleton falling apart at every joint, or pulling
@@ -619,6 +627,14 @@ Each needs its own design conversation first.
   rolling); maybe NPCs with a little talk, or one that triggers outfit changes.
   (owner, 2026-12-08)
 - **Weather, and day and night.** Done 2026-12-09 (generation 37); see section 1.
+- **Prosthetics.** At "altars", spend points not on figures but on replacing
+  a limb lost or wrecked beyond what a wrap or the healing after a bout can
+  mend: prosthetic arms and legs of different materials and capabilities,
+  "an expensive fully steel arm that can actually grasp weapons, or a
+  coarser/cheaper hook/blade hand"; the same for legs. A rough idea, to be
+  refined. There are no altars in the game yet: the ladder's terminal is
+  where points are spent today (guess: the altar is that, or replaces it).
+  (owner, 2026-12-09)
 - **Levelling up beyond the terminal.** "Think like elden ring, but the stat
   increases actually change your body". (owner, 2026-11-19)
 - **Recorded sound and music.** Recorded or designed samples to replace the
