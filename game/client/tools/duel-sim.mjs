@@ -114,8 +114,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js"]);
-const { Sky, Air, Sight } = globalThis;
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js"]);
+const { Sky, Air, Sight, WeatherMind } = globalThis;
 const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
@@ -307,6 +307,28 @@ const SIM_LIGHT = typeof process !== "undefined" && process.env && LIGHTS[proces
 // Cold.shrink, a shiver's drain and lost regain Cold.windOf, its pace and
 // stumbles Cold.pace). Unset: warm, every row as before.)
 const SIM_COLD = typeof process !== "undefined" && process.env && Number(process.env.DUEL_SIM_COLD) > 0 ? Math.min(1000, Number(process.env.DUEL_SIM_COLD)) / 1000 : 0;
+// (weather, slice 8: DUEL_SIM_WEATHER=ice | oil | trail | cold | fog | wind
+// runs the clone's weather reading (WeatherMind) before and after (its
+// knob clone.weather 0, then on) in that weather, as far as its choices
+// need it, not the voxels: `grip` the hold under both bodies' feet (Move
+// .grip's: ice 0.15, oil 0.3); `trail` the player's prints in the snow
+// at night, the moon hidden, each 0.7 m it walks, seen by the one
+// sight measure at the ground (Sight.seen, clone.sign_seen_pm) within
+// clone.sign_mm, the player running off out of sight and standing;
+// `chill` the clone held that cold (DUEL_SIM_COLD's); `light` a LIGHTS
+// entry (fog: fogbank); `wind` [x, y, z] m/s blowing every flight (Bow
+// .fly's air), the clone's aim leading it or not (with DUEL_SIM_BOW or
+// DUEL_SIM_THROW: their tables, without the lead and with it).)
+export const WEATHERS = {
+  ice: { grip: 0.15, name: "ice", rows: ["still", "across", "walkaway", "swing"] },
+  oil: { grip: 0.3, name: "oil", rows: ["still", "across", "walkaway", "swing"] },
+  trail: { trail: true, light: "dark", rows: ["hide", "hidecross"] },
+  cold: { chill: 0.6, rows: ["still", "across", "walkaway"] },
+  fog: { light: "fogbank", rows: ["still@12", "across@12", "still@12:orc", "walkaway"] },
+  wind: { wind: [8, 0, 0], rows: [] },
+};
+const SIM_WEATHER = typeof process !== "undefined" && process.env && WEATHERS[process.env.DUEL_SIM_WEATHER] ? WEATHERS[process.env.DUEL_SIM_WEATHER] : null;
+const SIGN_STEP = 0.7; // m the player walks between prints (two strides)
 const TORCH_LIGHT = [2.6, 2.6 * 0.56, 2.6 * 0.24], TORCH_REACH = 10; // (FireLight's TORCH: FLAME × its power)
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
 const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
@@ -583,6 +605,17 @@ export const BOW_SCENARIOS = {
   rackaway: { clone: "sword", rackside: true, move: (P, C, t, dt) => { if (Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) < 9) away(P, C, dt, WALK_V()); else turnTo(P, yawFacing(P.pos, C.pos), dt); } },
   rackrun: { clone: "sword", rackside: true, move: SCENARIOS.runaway },
 };
+// (weather, slice 8) the weather table's own player scripts (not in the default table)
+const WEATHER_MOVES = {
+  // (weather, slice 8: the player runs off for 4 s, back turned, then
+  // stands still facing away (`hide`), or runs off and then walks across
+  // for 5 s (`hidecross`): out of sight at night, its prints left in the snow)
+  hide: (P, C, t, dt) => { if (t < 4000) away(P, C, dt, Move.C.sv_maxspeed); },
+  hidecross: (P, C, t, dt) => {
+    if (t < 4000) away(P, C, dt, Move.C.sv_maxspeed);
+    else if (t < 9000) { const v = Move.C.sv_maxspeed * Move.C.WALK * SIM_PLAYER_PACE, lim = 10; P.pos[0] = Math.max(-lim, Math.min(lim, P.pos[0] + v * dt * (P.pos[0] > 0 ? -1 : 1) * (P.crossSign || (P.crossSign = P.pos[0] > 0 ? 1 : -1)))); }
+  },
+};
 // The scenarios each DUEL_SIM_BOW runs.
 export const BOW_RUNS = { clone: ["still", "walkin", "runin", "across", "roundin", "kitein", "inaway"], player: ["archer", "archerround", "archerback"], both: ["duel"], choose: ["rackstill", "rackaway", "rackrun"] };
 // (throwing, slice 2) The throwing duels: each { clone (a LOADOUTS or
@@ -717,8 +750,15 @@ let SIM_MUSCLE = 1000;
 // drive), its live weapon's push and its hold in a meeting by its muscle.
 // None: the default body, exactly as before.
 let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
-export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null, creature = null, light = SIM_LIGHT } = {}) {
+export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null, creature = null, light: light0 = SIM_LIGHT, weather = SIM_WEATHER } = {}) {
   const K = { ...KNOBS, ...knobs };
+  // (weather, slice 8: the weather it reads, and its knobs, K.wits: tuning values, { "clone.weather": 0 } for a before)
+  const light = weather && weather.light ? LIGHTS[weather.light] : light0;
+  const WK = WeatherMind.knobs(K.wits || {}), wits = WeatherMind.create();
+  const simCold = weather && weather.chill ? weather.chill : SIM_COLD;
+  const signs = [];
+  let signFrom = null;
+  const wtally = { doing: {}, refound: null, lostAt: null, dashes: 0, runS: 0 };
   // (L4: the light and the air the clone sees the player by; null: plain day)
   const sky = light ? Sky.at(light.hour) : null, simAir = Air.setFog(Air.make(), light && light.fog ? light.fog : 0);
   const simFog = light && light.banks ? Object.assign(Fog.make(), { share: light.fog }) : null;
@@ -735,6 +775,12 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const flames = light.torch === "player" ? [{ p: [P.pos[0] + 0.3, P.pos[1] + 1.5, P.pos[2]], color: TORCH_LIGHT, reach: TORCH_REACH }] : light.torch === "clone" ? [{ p: [C.pos[0] + 0.3, C.pos[1] + 1.5, C.pos[2]], color: TORCH_LIGHT, reach: TORCH_REACH }] : [];
     const L = Sight.lightOn(sky, flames, chest, light.shadow ? 0 : 1, 0, Sight.DEFAULTS);
     return Sight.seen({ through: Air.through(simAir, eye, chest), light: L, d: Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]), dazzled: light.torch === "clone", full: Sight.adapted(sky) }, Sight.DEFAULTS);
+  };
+  // (weather, slice 8: the same measure from `eye` to any point `p`: a print on the ground)
+  const lookAt = (eye, p) => {
+    if (!light) return 1;
+    const L = Sight.lightOn(sky, [], p, light.shadow ? 0 : 1, 0, Sight.DEFAULTS);
+    return Sight.seen({ through: Air.through(simAir, eye, p), light: L, d: Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]), dazzled: light.torch === "clone", full: Sight.adapted(sky) }, Sight.DEFAULTS);
   };
   // (creatures, slice 5: `kind` a kind's name; its flags (Creature.mind)
   // on the clone's view and its hazard layer, as main.js gives them; a
@@ -826,8 +872,10 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
-  const coldSt = Cold.stages(SIM_COLD), coldC = Cold.make();
-  if (SIM_COLD > 0) Cold.shrink(wind, coldSt);
+  const coldSt = Cold.stages(simCold), coldC = Cold.make();
+  if (simCold > 0) Cold.shrink(wind, coldSt);
+  // (weather, slice 8: its temper with the weather, as main.js's weatherTemper; a man unless `kind`)
+  if (weather && WK.on) K.bold = Math.min(1, Math.max(0, K.bold + WeatherMind.temper(kind || "man", { fog: light && light.fog ? light.fog : 0, snow: weather.trail ? 0.3 : 0 }, coldSt.shiver, WK)));
   // (creatures 5: a kind that never tires, as main.js's Wind.setTireless)
   if (kind && Object.hasOwn(KIND_ID, kind) && Creature.row(KIND_ID[kind]).tires === false) Wind.setTireless(wind, true);
   let mind = Mind.rested(0, K, rng);
@@ -942,7 +990,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       for (const a of mr.touched) Nav.touch(AR.nav, a[0], a[1], a[2], a[3]);
       if (!AR.nav.done) Nav.grow(AR.nav);
       for (const c of mr.caught) if (c.body === PLAYER && hz.caught === null) hz.caught = { at: now / 1000, mech: AR.b.plan.mechs[c.mech].name };
-    } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario] || CREATURE_MOVES[scenario])(P, C, now, dt);
+    } else (BS ? BS.move : TS ? TS.move : SCENARIOS[scenario] || CREATURE_MOVES[scenario] || WEATHER_MOVES[scenario])(P, C, now, dt);
     const ps = pswing(now);
     if (holds.get(`${PLAYER}:1`).weapon !== P.weapon) holds.set(`${PLAYER}:1`, { item: 91, weapon: P.weapon });
     if (P.shield && !holds.get(`${PLAYER}:0`)) holds.set(`${PLAYER}:0`, { item: 92, weapon: P.shield }); // (fix-ups 3: a shield in its left hand)
@@ -1038,6 +1086,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       const sMap = new Map(stowed ? [[CLONE, stowed]] : []), bMap = new Map(back ? [[CLONE, back]] : []);
       const struck = bst.struckAt > bst.struckSeen; bst.struckSeen = now;
       const actx = {
+        gale: weather && weather.wind && WK.windLead ? weather.wind : null, // (weather, slice 8)
         guard: geared.guard, bow: cBow, onBack: !!back, stowed: stowed ? stowed.weapon : null, changeOver: Bow.changeOver(holds, sMap, bMap, ARMS, CLONE, "right"),
         quiver: quiverOf(cBow ? cBow.item : back ? back.item : CBOW), lying: [...arrows].filter(([, a]) => a.kind === "stuck").map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) })),
         pullable: Lodged.pullable(arrows, CLONE, { left: true, right: true }), hindered: Lodged.armHindered(arrows, CLONE), muscle: SIM_MUSCLE, bowK: BK, dragC, pullMs: 1500,
@@ -1094,6 +1143,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       if (cWind && (!holds.get(`${CLONE}:${cWind.hand}`) || holds.get(`${CLONE}:${cWind.hand}`).item !== cWind.item)) cWind = null;
       const struck = bst.struckAt > tst.struckSeen; tst.struckSeen = now;
       const tctx = {
+        gale: weather && weather.wind && WK.windLead ? weather.wind : null, // (weather, slice 8)
         guard: aOut.guard, bow: !!Bow.held(holds, ARMS, CLONE), winding: cWind, mine, stowed: stowedT, throwK: TK, muscle: SIM_MUSCLE, armPm, wind: wind.wind,
         sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory", swinging: !!fc.swing, wrapping: false, locked: false, struck, pulling: !!arch.pull,
         shield: gear.shield, incoming: hurls.some((h) => h.by === PLAYER && !h.done), bowThrow,
@@ -1118,6 +1168,36 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const [verb, , n] = tOut.line.split(" ");
         if (verb === "draw") acts.push({ at: now + 500, run: () => { if (stowed && !holds.get(`${CLONE}:${n}`)) { holds.set(`${CLONE}:${n}`, stowed); stowed = null; tst.drawn++; bst.drew++; } } });
       }
+    }
+    // (weather, slice 8: WeatherMind over the Thrower, as main.js; the
+    // weather as far as its choices need it: the grip under it, the
+    // player's prints it sees, its chill, the air to where it thinks you are)
+    if (weather) {
+      if (weather.trail) {
+        if (!signFrom || Math.hypot(P.pos[0] - signFrom[0], P.pos[2] - signFrom[2]) >= SIGN_STEP) { signFrom = P.pos.slice(); signs.push({ pos: P.pos.slice(), t: now, kind: "snow" }); }
+      }
+      const eye = [C.pos[0], C.pos[1] + 1.6, C.pos[2]];
+      const seenSigns = [];
+      for (let i = signs.length - 1; i >= 0 && seenSigns.length < 8; i--) {
+        const sg = signs[i];
+        if (Math.hypot(sg.pos[0] - C.pos[0], sg.pos[2] - C.pos[2]) > WK.signM) continue;
+        if (lookAt(eye, [sg.pos[0], sg.pos[1] + 0.03, sg.pos[2]]) >= WK.signSeen) seenSigns.push(sg);
+      }
+      seenSigns.reverse();
+      const yp = seen.other.pos;
+      const wctx = {
+        grip: Number.isFinite(weather.grip) ? weather.grip : 1, footName: weather.name || null,
+        air: light ? Air.through(simAir, eye, [yp[0], yp[1] + 1.2, yp[2]]) : 1, lit: !!(light && light.torch === "clone"), shiver: coldSt.shiver,
+        fires: [], fireNear: false, signs: seenSigns, night: false, torch: null, freeHand: null, torches: [], takeReach: 1.4, hurt: 0,
+        fog: light && light.fog ? light.fog : 0, snow: weather.trail ? 0.3 : 0,
+      };
+      const wm = WeatherMind.decide(wits, seen, d, senses.belief, wctx, WK, now);
+      d = wm.decision;
+      if (wm.doing) add(wtally.doing, wm.doing, dt);
+      const kindNow = senses.belief ? senses.belief.kind : "sees";
+      if (kindNow === "lost" && wtally.lostAt === null) wtally.lostAt = now / 1000;
+      if (wtally.lostAt !== null && wtally.refound === null && kindNow === "sees") wtally.refound = now / 1000 - wtally.lostAt;
+      if (d.run) wtally.runS += dt;
     }
     // (slice 5, as main.js: by a wall that stopped its last swing before it
     // met anyone it orders no blow and steps off it a while; stuck, none)
@@ -1383,7 +1463,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const walk2 = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
     // (creatures 5: an automaton's oil running out: its pace by Creature.slowOf (auto.slow_pm 500), stopped dry)
     const walk3 = oilPm === null ? walk2 : walk2 * (1 - Creature.slowOf(Creature.AUTOMATON, { "auto.slow_pm": 500000 }, oilPm)) * (oilPm > 0 ? 1 : 0);
-    const walk = SIM_COLD > 0 ? walk3 * Cold.pace(coldC, CLONE, coldSt, now) : walk3; // (weather, slice 6)
+    const walk = simCold > 0 ? walk3 * Cold.pace(coldC, CLONE, coldSt, now) : walk3; // (weather, slice 6)
     // (the arena, slice 3: its goal by its way over the place, as main.js's cloneGoal)
     const cFrom = C.pos.slice();
     let routed = null;
@@ -1450,7 +1530,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const mine = f.by === CLONE ? "clone" : "player", them = f.by === CLONE ? "player" : "clone";
         const tPos = f.by === CLONE ? P.pos : C.pos, tYaw = f.by === CLONE ? P.yaw : C.yaw;
         const tShield = f.by === CLONE ? (BS && BS.shield) || null : guard.up && gear.shield ? (rows.find((r) => Weapons.style(r) === "shield") === ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield") : null;
-        for (const seg of Bow.fly(f.s, dt, dragC)) {
+        for (const seg of Bow.fly(f.s, dt, dragC, null, 1, weather && weather.wind ? weather.wind : null)) { // (weather, slice 8: the wind blows every arrow)
           const hit = arrowMeets(seg.from.p, seg.to.p, tPos, tYaw, tShield);
           const m = Bow.meets(seg.from.p, seg.to.p);
           if (hit) {
@@ -1502,7 +1582,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
         const tShield = h.by === CLONE ? (TS && TS.shield) || (BS && BS.shield) || null : guard.up && gear.shield ? (rows.find((r) => Weapons.style(r) === "shield") === ARMS.weapons["kite-shield"] ? "kite-shield" : "round-shield") : null;
         const c = Throw.dragPerM(TK, h.f.fig), at = (p, v, t) => { const a = Throw.attitude(h.f, t, v); return { at: a, b: Throw.blade(h.f, p, a) }; };
         let t = h.f.t;
-        for (const seg of Bow.fly(h.f.s, dt, c)) {
+        for (const seg of Bow.fly(h.f.s, dt, c, null, 1, weather && weather.wind ? weather.wind : null)) { // (weather, slice 8)
           const step = dt / Math.max(1, Math.ceil((Math.max(1, Math.hypot(...h.f.s.v) + 9.81 * dt) * dt) / Bow.STEP_M));
           const A = at(seg.from.p, seg.from.v, t), B = at(seg.to.p, seg.to.v, t + step);
           const mid = (b) => b.base.map((x, k) => (x + b.tip[k]) / 2);
@@ -1576,7 +1656,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const cWet = AR ? Water.body(AR.water, C.pos, Place.groundAt(AR.b, C.pos[0], C.pos[2], C.pos[1] + 0.05), now, { floats: cFloats, head: 1.62 }) : null;
     const cSmoke = AR ? Fire.smokeAt(AR.fire, AR.b, [C.pos[0], C.pos[1] + 1.6, C.pos[2]]) : 0;
     const wet = AR ? { swimming: !!cFeet.swim, under: cWet.under, smoky: cSmoke >= HK.thick } : {};
-    if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing || !!cWind, guarding: guard.up, ...wet, chill: SIM_COLD > 0 ? Cold.windOf(coldSt) : null }, now, Wind.DEFAULTS);
+    if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing || !!cWind, guarding: guard.up, ...wet, chill: simCold > 0 ? Cold.windOf(coldSt) : null }, now, Wind.DEFAULTS);
     if (AR) {
       const here = Hazard.at(AR.hazard, C.pos);
       if (here) add(hz.time, here.kind, dt);
@@ -1603,6 +1683,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
   if (AR) Place.use(Place.flat());
   return {
+    weather: weather ? { ...wtally, dashes: C.dashes || 0, says: st.says } : null, // (weather, slice 8)
     hazards: AR ? hz : null,
     creature: crx, // (creatures 5)
     arena: AR ? { ...ast, end: C.pos.slice(), you: P.pos.slice(), holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" ") } : null,
@@ -1620,6 +1701,31 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     dress: Dress.on(K) ? { took: dress.took, lines: dst.lines, firstTake: dst.firstTake, ended: dress.ended === null ? null : dress.ended / 1000, why: dress.why, broke: dress.broke, worn: Dress.KINDS.map((k) => cWorn[k[k.length - 1]]).join(""), back: { trips: dress.back.trips, took: dress.back.took, broke: dress.back.broke, why: dress.back.why.slice(), at: dst.backAt.slice() } } : null,
     gear: { trips: kit.trips, tripsPerMin: kit.trips / min, takes: gst.takes, shoves: kit.shoves, stows: gst.lines.filter((l) => l.startsWith("stow")).length, grips2: gst.lines.filter((l) => l === "grip 2 2").length, draws: gst.lines.filter((l) => l.startsWith("draw")).length, blowsDown: gst.blowsDown, landedDown: gst.landedDown, partsDown: gst.partsDown, shoveMet: gst.shoveMet, shoveMissed: gst.shoveMissed, follows: kit.follows, openBlows: gst.openBlows, openLanded: gst.openLanded, picks: kit.picks.slice(), holds: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" "), stowed: stowed && stowed.weapon, lines: gst.lines, judged: gst.judged || null, took: gst.took || null },
   };
+}
+
+// (weather, slice 8) DUEL_SIM_WEATHER's table: each of the weather's rows
+// (the sword against a scripted player) over the seeds, before (clone
+// .weather 0: the clone as slice 7 left it, in the same weather) and after:
+// blows landed of thrown, the first landed, its dashes, its running (s),
+// what WeatherMind had it do (s), and for `trail` when it saw you again
+// after it first lost you (s after; never; . it never lost you).
+export function weatherTable(seconds = 40, seeds = [1, 2, 3], weather = SIM_WEATHER) {
+  const out = [];
+  const pad = (x, n) => String(x).padEnd(n);
+  out.push(`${pad("row", 13)} ${pad("", 7)} ${pad("landed/blows", 13)} ${pad("first land", 11)} ${pad("dashes", 7)} ${pad("run s", 6)} ${pad("refound", 16)} doing (s)`);
+  for (const sc of weather.rows) {
+    for (const [label, knobs] of [["before", { wits: { "clone.weather": 0 } }], ["after", {}]]) {
+      const [sc0, kind0] = sc.split(":"), [scn, at] = sc0.split("@"); // (`still@12:orc`: 12 m apart, an orc)
+      const rs = seeds.map((seed) => simulate({ scenario: scn, seed, seconds, knobs, weather, ...(at ? { start: Number(at) } : {}), ...(kind0 ? { kind: kind0 } : {}) }));
+      const sum = (f) => rs.reduce((x, r) => x + (f(r) || 0), 0);
+      const lands = rs.map((r) => r.firstLandS).filter((x) => x !== null);
+      const ref = rs.map((r) => (r.weather.lostAt === null ? "." : r.weather.refound === null ? "never" : r.weather.refound.toFixed(1)));
+      const doing = {};
+      for (const r of rs) for (const [k, v] of Object.entries(r.weather.doing)) doing[k] = (doing[k] || 0) + v;
+      out.push(`${pad(sc, 13)} ${pad(label, 7)} ${pad(`${sum((r) => r.landed)}/${sum((r) => r.blows)}`, 13)} ${pad(lands.length ? `${(lands.reduce((a, b) => a + b, 0) / lands.length).toFixed(1)}s (${lands.length}/${rs.length})` : "never", 11)} ${pad(sum((r) => r.weather.dashes), 7)} ${pad(sum((r) => r.weather.runS).toFixed(1), 6)} ${pad(ref.join(","), 16)} ${Object.entries(doing).map(([k, v]) => `${k} ${(v / rs.length).toFixed(1)}`).join(", ") || "-"}`);
+    }
+  }
+  return out.join("\n");
 }
 
 export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null, playerBuild = null) {
@@ -1982,6 +2088,11 @@ export function arenaSpots() {
 if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_THROWER === "0" ? { thrower: 0 } : {};
+  if (SIM_WEATHER && SIM_WEATHER.wind) { // (weather, slice 8: in the wind, without its lead and with it)
+    console.log("-- its throws not led for the wind (clone.wind_lead 0) --");
+    console.log(throwTable(seconds, seeds, SIM_THROW, { ...knobs, wits: { "clone.wind_lead": 0 } }, process.argv[5] ? BUILDS[process.argv[5]] : null));
+    console.log("-- led for the wind --");
+  }
   console.log(throwTable(seconds, seeds, SIM_THROW, knobs, process.argv[5] ? BUILDS[process.argv[5]] : null));
 } else if (import.meta.url === `file://${process.argv[1]}` && process.env.DUEL_SIM_KIND === "1") {
   // (creatures, slice 1b: the creature rows)
@@ -1992,7 +2103,16 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
 } else if (import.meta.url === `file://${process.argv[1]}` && SIM_BOW) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const knobs = process.env.DUEL_SIM_ARCHER === "0" ? { archer: 0 } : {};
+  if (SIM_WEATHER && SIM_WEATHER.wind) { // (weather, slice 8: in the wind, without its lead and with it)
+    console.log("-- its arrows not led for the wind (clone.wind_lead 0) --");
+    console.log(bowTable(seconds, seeds, SIM_BOW, { ...knobs, wits: { "clone.wind_lead": 0 } }, process.argv[5] ? BUILDS[process.argv[5]] : null));
+    console.log("-- led for the wind --");
+  }
   console.log(bowTable(seconds, seeds, SIM_BOW, knobs, process.argv[5] ? BUILDS[process.argv[5]] : null));
+} else if (import.meta.url === `file://${process.argv[1]}` && SIM_WEATHER) {
+  // (weather, slice 8: the weather's rows, before and after)
+  const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
+  console.log(weatherTable(seconds, seeds, SIM_WEATHER));
 } else if (import.meta.url === `file://${process.argv[1]}`) {
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
   const only = process.argv[4] ? process.argv[4].split(",") : undefined;

@@ -7,10 +7,12 @@
 //   Archer.knobs(values) → { on (clone.archer), aimRad (clone.aim_mrad),
 //     nearM (clone.bow_near_mm), farM (clone.bow_far_mm), weaveM
 //     (clone.weave_mm) }
-//   Archer.aim(from, at, vel, speed, c, lead) → { dir, t }: the look (unit)
+//   Archer.aim(from, at, vel, speed, c, lead, wind) → { dir, t }: the look (unit)
 //     that puts an arrow loosed from `from` (m) at `speed` (m/s), under
 //     gravity and Bow's drag `c`, through `at` (m) moved on by `vel` ([x, z]
-//     m/s) for its flight's time `t` (s) less `lead` (s already led)
+//     m/s) for its flight's time `t` (s) less `lead` (s already led);
+//     (weather, slice 8) with `wind` ([x, y, z] m/s, Gale.at's: ctx.gale)
+//     aimed off by the drift that wind gives the flight (Archer.drift)
 //   Archer.spread(dir, rad, rng) → `dir` off by a human's spread: yaw and
 //     pitch each off by a normal error of `rad`
 //   Archer.decide(a, view, d, ctx, knobs, now, rng) → { decision, guard,
@@ -151,7 +153,7 @@ window.Archer = (() => {
     return { pitch: Math.max(-1.2, Math.min(1.2, pitch)), t };
   }
 
-  function aim(from, at, vel, speed, c, lead = 0) {
+  function aim(from, at, vel, speed, c, lead = 0, wind = null) {
     let to = at.slice(), r = arc(from, to, speed, c);
     const v = vel || [0, 0];
     for (let i = 0; i < 3; i++) {
@@ -159,9 +161,32 @@ window.Archer = (() => {
       to = [at[0] + v[0] * t, at[1], at[2] + v[1] * t];
       r = arc(from, to, speed, c);
     }
-    const dx = to[0] - from[0], dz = to[2] - from[2], h = Math.hypot(dx, dz) || 1;
-    const cp = Math.cos(r.pitch);
-    return { dir: [(dx / h) * cp, Math.sin(r.pitch), (dz / h) * cp], t: r.t, to };
+    const dirOf = (q, rr) => {
+      const dx = q[0] - from[0], dz = q[2] - from[2], h = Math.hypot(dx, dz) || 1, cp = Math.cos(rr.pitch);
+      return [(dx / h) * cp, Math.sin(rr.pitch), (dz / h) * cp];
+    };
+    // (weather, slice 8) the wind, led as a mover is: it aims upwind and
+    // high or low by the drift the wind would give that flight (Bow.step's
+    // air), found twice (the drift of the corrected flight)
+    let q = to;
+    if (wind && Math.hypot(wind[0], wind[1] || 0, wind[2]) > WIND_LEAD_FROM) {
+      for (let i = 0; i < 2; i++) {
+        const d = drift(from, dirOf(q, r), speed, c, wind, r.t);
+        q = [to[0] - d[0], to[1] - d[1], to[2] - d[2]];
+        r = arc(from, q, speed, c);
+      }
+    }
+    return { dir: dirOf(q, r), t: r.t, to };
+  }
+  // (weather, slice 8) How far wind `wind` ([x, y, z] m/s) carries a flight
+  // loosed from `from` along `dir` at `speed` over `t` s, against the same
+  // flight in still air: [x, y, z] m.
+  const WIND_LEAD_FROM = 0.3; // m/s: a lighter air is not allowed for
+  function drift(from, dir, speed, c, wind, t) {
+    const dt = 1 / 240, n = Math.min(2400, Math.max(1, Math.round(t / dt)));
+    let a = { p: from.slice(), v: dir.map((x) => x * speed) }, b = { p: from.slice(), v: dir.map((x) => x * speed) };
+    for (let i = 0; i < n; i++) { a = window.Bow.step(a, dt, c, wind); b = window.Bow.step(b, dt, c); }
+    return [a.p[0] - b.p[0], a.p[1] - b.p[1], a.p[2] - b.p[2]];
   }
 
   // A normal draw (Box-Muller) from `rng`.
@@ -312,8 +337,8 @@ window.Archer = (() => {
           const from0 = fromOf(me.pos, [ux, 0, uz]);
           const led = Array.isArray(you.vel) ? STRIKE_S : 0; // (Senses has led a seen mover already)
           // (aimed from where the arrow leaves along that aim: once more from there)
-          const aimed0 = aim(from0, t.at, you.vel || [0, 0], speed, ctx.dragC, led);
-          const aimed = aim(fromOf(me.pos, aimed0.dir), t.at, you.vel || [0, 0], speed, ctx.dragC, led);
+          const aimed0 = aim(from0, t.at, you.vel || [0, 0], speed, ctx.dragC, led, ctx.gale || null); // (weather, slice 8: and the wind it reads, ctx.gale)
+          const aimed = aim(fromOf(me.pos, aimed0.dir), t.at, you.vel || [0, 0], speed, ctx.dragC, led, ctx.gale || null);
           const dir = spread(aimed.dir, knobs.aimRad, rng), from = fromOf(me.pos, dir);
           const v = window.Bow.leaving(dir, num(ctx.bow.row.speed_mm_s, 50000) / 1000, share / 1000, ctx.vel || [0, 0, 0]);
           loose = { arrow: a.draw.arrow, share: Math.floor(share), from, dir, v, legs: t.legs };
@@ -347,5 +372,5 @@ window.Archer = (() => {
     return { decision: d, guard: ctx.guard, lines, say: null, loose: null, drawing: null };
   }
 
-  return { create, reset, knobs, aim, arc, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };
+  return { create, reset, knobs, aim, arc, drift, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };
 })();

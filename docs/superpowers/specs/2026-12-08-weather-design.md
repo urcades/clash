@@ -947,6 +947,61 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
 - The duel simulator models the weather as far as it needs for the
   clone's choices (depth, slip, sight, wind, cold), not the voxels.
 
+### As built (slice 8: the clone reads the weather)
+
+- **A layer of its own** (`game/client/weather-mind.js`, `WeatherMind`):
+  over the Thrower, under the hazards, wired alike in main.js and the duel
+  simulator. It is told only what a player could see or feel: the grip
+  under its feet, the air between its eye and where it thinks you are,
+  the prints and blood it sees by the one sight measure (`seenShare`), the
+  fires, its own chill, the wind. `decide(w, view, d, belief, ctx, k, now)`
+  returns `{ decision, say, light, doing }`; every choice is said on the
+  HUD (clone.show).
+- **Firmer ground**: Nav's route takes a `footing` cost a metre
+  (`WeatherMind.cost`: loose snow's drag, standing water or liquid over
+  0.3 m, the slip `clone.slip_cost` × (1 − grip), all × `clone.footing_pm`;
+  burning oil 30 more), and `Nav.clear` refuses a straight walk onto
+  footing worse by 0.75 than where it stands. main.js caches the footing
+  a 0.5 m cell, within 14 m, 300 new cells a frame.
+- **Care**: grip under `clone.care_grip_pm` (ice, oil, packed snow, wet
+  ground, blood): no dash, no lunge in, no run, its walk at most
+  `clone.care_walk_mm_s` ("careful on the oil").
+- **Sight**: having lost you, it follows the newest of your prints in the
+  snow or your blood it can see ("follows your tracks", "follows your
+  blood"); while it searches it looks all round for them, else only in its
+  field. Signs are logged where they fall (the player's footfalls in snow,
+  bloody prints, blood drops); a print counts while the snow there is
+  still packed and not filled in, blood for 300 s (less in rain).
+- **Fog and snow**: thick air (under `clone.close_air_pm`) between it and
+  where it thinks you are, and no flame on it: no run or dash, it comes
+  in at a walk ("closes in the fog unseen"). Carrying a flame it never
+  counts on that ("its torch shows it").
+- **Night**: out of the fight and not badly hurt, a free hand and no flame,
+  it fetches the nearest sconce torch within `clone.torch_mm` and lights
+  it at a fire (`light 2 <hand>`) (`clone.torch` 0: never).
+- **Cold**: shivering, out of the fight, it goes to a fire within
+  `clone.warm_mm` and stands by it, else keeps moving.
+- **Temperament**: `WeatherMind.temper` adds to its boldness: orc and
+  undead bolder by `clone.fog_bold_pm` in fog or a blizzard, a man or a
+  woman more careful by half that; shivering, less bold by
+  `clone.cold_bold_pm` × shiver (undead and automaton feel no cold).
+- **Wind**: the archer's `aim` takes the wind (`Archer.drift` flies the
+  arrow with and without it) and leads it when over 0.3 m/s; shots and
+  throws alike (`clone.wind_lead` 0: no lead).
+- **Knobs** (14, after `clone.douse_mm`): clone.weather, footing_pm,
+  slip_cost, care_grip_pm, care_walk_mm_s, close_air_pm, sign_mm,
+  sign_seen_pm, warm_mm, cold_bold_pm, fog_bold_pm, torch, torch_mm,
+  wind_lead.
+- **The simulator** (`DUEL_SIM_WEATHER=ice|oil|trail|cold|fog|wind node
+  game/client/tools/duel-sim.mjs 40 4`, the table before and after): grip,
+  darkness with hiding moves, chill, a fog bank, a steady wind.
+  40 s, 4 seeds, before → after: trail (hide) refound never → 1-2 s;
+  ice/oil dashes 37 → 0, run 21.6 s → 0; fog (orc) first blow 5.6 → 5.2 s;
+  wind bow hits 40 → 42 of 60.
+- **Not built**: lighting oil under you; luring you onto slick ground;
+  keeping to the dark when hurt; the gunner's wind; the simulator does not
+  model slipping itself, and looks for signs only in the clone's field.
+
 ## 13. How it is built and judged
 
 - **(owner)** All slices on one branch (`claude/weather`), then one merge

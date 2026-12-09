@@ -508,7 +508,7 @@
         face = Math.atan2(me[0] - you[0], me[2] - you[2]);
       }
     }
-    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop, danger: hazard ? Hazard.fn(hazard) : null }, now);
+    const r = Nav.route(cloneRouter, nav, me, goal, { ...navOpts(), maxDrop, danger: hazard ? Hazard.fn(hazard) : null, footing: cloneFooting(WeatherMind.knobs(tuningValues)) }, now); // (weather, slice 8: firmer ground)
     // (going its way round, well off you: it faces where it goes)
     if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
     return face === undefined ? r : { ...r, face };
@@ -951,6 +951,7 @@
   // (stage 3E-3: the clone's guard, Ward: its memory, the level and side its
   // guard is raised to while the mind raises it, the parry knobs it times by)
   const ward = Ward.create();
+  const wits = WeatherMind.create(); // (weather, slice 8: the clone reads the weather)
   let wardAim = null, parryWindowMs = 240, parryRestMs = 300;
   // (stage 3E-4: its wind and dash, Pace: its memory; clone.run_mm_s, its
   // run (m/s); whether it ran last frame, paid as a run by Wind.step)
@@ -3554,6 +3555,114 @@
     const light = Sight.lightOn(lastDaylight, flameLights, p, keyLit(p, now), roofed, sight);
     return Sight.seen({ clear: Sight.clearOf(eyes), through: Air.through(air, eye, p), light, d: Math.hypot(p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]), dazzled: carriesLight(viewer), full: Sight.adapted(lastDaylight) }, sight);
   }
+  // (weather, slice 8) What the clone reads of the weather (WeatherMind):
+  // only what a player could see or feel. The footing at p ({ drag, depth,
+  // grip, fire, name }: Snow.underFoot's drag, standing water or liquid,
+  // the hold its feet get there by Move.grip as Nav.stepBody's, burning
+  // oil there); what its way weighs on it (cloneFooting: a 0.5 m cell
+  // worked out at most FOOT_PER_FRAME new a frame and kept FOOT_KEEP_MS,
+  // only within FOOT_NEAR of it); the wind at its head when it leads its
+  // throws for it (cloneGale: the debris and streaks show the wind to a
+  // player); the player's prints in the snow and blood (addSign: where
+  // each fell) and those the clone sees now (cloneSigns: still there, in
+  // its field (all round while it searches, having lost you), within clone.sign_mm, lit at least clone.sign_seen_pm by
+  // the one sight measure, the newest few); its weather temper.
+  const FOOT_KEEP_MS = 3000, FOOT_PER_FRAME = 300, FOOT_NEAR = 14, FOOT_MOST = 20000;
+  const footCache = new Map();
+  let footNew = 0;
+  function footingAt(p) {
+    const b = Place.current();
+    const sn = snowUnder([p[0], p[1] + 0.1, p[2]]), u = Snow.underFoot(sn, snowKnobs);
+    const w = grid ? Grid.waterAt(grid, p[0], p[1] + 0.1, p[2]) : null, depth = w ? Math.max(0, w.top - w.floor) : 0;
+    const name = b ? Place.footing(b, p, HULL) : null, wet = wetFoot(p), slick = slickFoot(p);
+    const grip = Move.grip(name, wet, u.packed, slick);
+    let fire = false;
+    if (grid) for (const f of Grid.flamesOf(grid)) if (p[0] >= f[0] / 1000 - 0.2 && p[0] <= f[3] / 1000 + 0.2 && p[2] >= f[2] / 1000 - 0.2 && p[2] <= f[5] / 1000 + 0.2) { fire = true; break; }
+    const blood = w && w.kind && w.kind !== Grid.OIL && w.share > 0.3;
+    const what = name === "ice" ? "ice" : slick > 0.2 ? "oil" : u.packed > 0.3 ? "packed snow" : blood ? "blood" : wet > 0.3 ? "wet ground" : null;
+    return { drag: u.drag, depth, grip, fire, name: what };
+  }
+  function cloneFooting(k) {
+    if (!k.on || !(k.foot > 0) || !grid) return null;
+    const me = cloneState.pos;
+    return (x, y, z) => {
+      if (Math.abs(x - me[0]) > FOOT_NEAR || Math.abs(z - me[2]) > FOOT_NEAR) return 0;
+      const key = `${Math.round(x * 2)},${Math.round(z * 2)},${Math.round(y * 4)}`, c = footCache.get(key), t = performance.now();
+      if (c && t - c.at < FOOT_KEEP_MS) return c.v;
+      if (footNew >= FOOT_PER_FRAME) return c ? c.v : 0;
+      footNew++;
+      const v = WeatherMind.cost(footingAt([x, y, z]), k);
+      if (footCache.size > FOOT_MOST) footCache.clear();
+      footCache.set(key, { v, at: t });
+      return v;
+    };
+  }
+  function cloneGale() {
+    if (!WeatherMind.knobs(tuningValues).windLead || !cloneState.pos) return null;
+    return windAt([cloneState.pos[0], cloneState.pos[1] + 1.5, cloneState.pos[2]]);
+  }
+  const SIGN_MOST = 400, SIGN_LOOK = 8, SIGN_MS = 250, SIGN_COVER = 0.03, BLOOD_SIGN_MS = 300000;
+  const signs = [];
+  let signsSeen = [], signsAt = -Infinity;
+  function addSign(p, kind) {
+    if (!p) return;
+    signs.push({ pos: [p[0], p[1], p[2]], t: performance.now(), kind });
+    if (signs.length > SIGN_MOST) signs.splice(0, signs.length - SIGN_MOST);
+  }
+  function cloneSigns(now, k, eyes, eye) {
+    if (now - signsAt < SIGN_MS) return signsSeen;
+    // (having lost you it looks all about it, as it searches; else only in its field)
+    const searching = !!senses.belief && senses.belief.kind === "lost" && (eyes.left < Senses.SEES || eyes.right < Senses.SEES);
+    signsAt = now;
+    signsSeen = [];
+    const me = cloneState.pos, fl = Senses.field(eyes, null);
+    let looked = 0;
+    for (let i = signs.length - 1; i >= 0 && looked < SIGN_LOOK; i--) {
+      const sg = signs[i];
+      if (Math.hypot(sg.pos[0] - me[0], sg.pos[2] - me[2]) > k.signM) continue;
+      if (sg.kind === "snow") {
+        const at = snowUnder([sg.pos[0], sg.pos[1] + 0.3, sg.pos[2]]);
+        if (!at || !(at.packed > 0) || at.loose > SIGN_COVER) continue; // (gone, or snowed over)
+      } else if (now - sg.t > BLOOD_SIGN_MS * (rain.share > 0.3 ? 0.3 : 1)) continue; // (dried dark, or washed)
+      const bb = Senses.bearing({ pos: me, yaw: cloneState.yaw }, sg.pos);
+      if (!searching && !(bb >= 0 ? fl.left > 0 && bb <= fl.left : fl.right > 0 && -bb <= fl.right)) continue;
+      looked++;
+      if (seenShare(CLONE, eye, [sg.pos[0], sg.pos[1] + 0.03, sg.pos[2]], eyes, now) >= k.signSeen) signsSeen.push(sg);
+    }
+    signsSeen.reverse();
+    return signsSeen;
+  }
+  function cloneWeather(view, eyes, eye, k, now) {
+    const me = cloneState.pos, b = Place.current();
+    const here = footingAt(me);
+    const you = view && view.other ? view.other.pos : null;
+    const hd = (n) => holds && holds.get(`${CLONE}:${n}`);
+    const th = [0, 1].map((n) => hd(n)).findIndex((e) => e && e.weapon === "torch");
+    const torch = th >= 0 ? { hand: th, lit: Fire.itemLit(fire, hd(th).item) } : null;
+    const free = [0, 1].find((n) => !hd(n));
+    const at = new Map(Rack.places().map((p) => [p.place, p.pos]));
+    const torches = holds ? Rack.shown(rack, holds).filter((x) => Rack.isFire(x.place) && x.weapon === "torch" && rack.get(x.place)).map((x) => ({ place: x.place, item: rack.get(x.place).item, pos: at.get(x.place) })).filter((x) => x.pos) : [];
+    return {
+      grip: here.grip, footName: here.name,
+      air: you ? Air.through(air, eye, [you[0], you[1] + 1.2, you[2]]) : 1,
+      lit: carriesLight(CLONE), shiver: coldOf(CLONE, now).shiver,
+      fires: flameLights.filter((l) => l.kind === "block" || l.kind === "lamp"),
+      fireNear: !!b && Fire.near(fire, b, [me[0], me[1] + 1.2, me[2]], fireKnobs.reach) !== null,
+      signs: cloneSigns(now, k, eyes, eye),
+      night: Sight.adapted(lastDaylight) >= Sight.LIGHT_FULL * 0.7,
+      torch, freeHand: free === undefined ? null : free, torches, takeReach: Rack.REACH - 0.2,
+      hurt: Feet.hurt((view && view.self && view.self.body) || cloneBody()).hurt,
+      fog: grid ? Grid.fogOf(grid) / 1000 : 0, snow: snow.share,
+    };
+  }
+  // its boldness with the weather's (WeatherMind.temper): fog or a
+  // blizzard by its kind, its shiver
+  function weatherTemper(base, now) {
+    const k = WeatherMind.knobs(tuningValues);
+    if (!k.on) return base;
+    const kind = speakerOfBody(CLONE).creature;
+    return Math.min(1, Math.max(0, base + WeatherMind.temper(kind, { fog: grid ? Grid.fogOf(grid) / 1000 : 0, snow: snow.share }, coldOf(CLONE, now).shiver, k)));
+  }
   let panelOpen = false;
 
   // (this page's own arena, Room.id; reaching sessionStorage itself may
@@ -5531,6 +5640,7 @@
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
       Paint.land(paint, l, l.from === undefined ? 0 : Creature.row(kindOf(l.from)).oil ? 3 : Creature.row(kindOf(l.from)).dark ? 1 : 0);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
+      if (l.from === PLAYER && l.point && l.kind === "floor") addSign(l.point, "blood"); // (weather, slice 8: a drop the clone may follow)
     }
     const running = new Map();
     for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
@@ -5601,7 +5711,7 @@
       const b = 16 * footBones[n];
       if (bones[b + 13] > pos[1] + FOOT_DOWN) continue;
       const cells = Paint.rect(bones[b + 12] + fx * FOOT_AHEAD, bones[b + 14] + fz * FOOT_AHEAD, fx, fz, FOOT_W, FOOT_L);
-      if (planted) Paint.plant(paint, r.soles[n], cells, dir, on);
+      if (planted) { const pr = Paint.plant(paint, r.soles[n], cells, dir, on); if (id === PLAYER && pr.printed > 0) addSign([bones[b + 12], pos[1], bones[b + 14]], "blood"); } // (weather, slice 8: a bloody print)
       else if (Paint.smearFloor(paint, cells, slide, on).painted >= Paint.LOAD_MIN) { r.soles[n].load = Paint.PRINT_STEPS; r.soles[n].look = 0; }
     }
   }
@@ -6205,6 +6315,7 @@
     const struck = cloneHitAt > archerSeenAt;
     archerSeenAt = now;
     return {
+      gale: cloneGale(), // (weather, slice 8: the wind it reads, led as a mover)
       guard: geared.guard, bow, onBack: !!(back && arms.bows && arms.bows[back.weapon]), stowed: st ? st.weapon : null, changeOver: Bow.changeOver(holds, stowed, backs, arms, CLONE, "right"),
       quiver, lying, pullable: Lodged.pullable(arrowsBy, CLONE, fc.grasp), hindered: Lodged.armHindered(arrowsBy, CLONE), muscle: muscleOf(CLONE), bowK: k, dragC: Bow.dragPerM(k, Bow.massKg(arms)),
       pullMs: Lodged.knobs(tuningValues).pullMs, wind: cloneWind.wind, vel: cloneVel, youBow: !!Bow.held(holds, arms, PLAYER) || (!Gun.held(holds, arms, CLONE) && !!Gun.held(holds, arms, PLAYER)), shield, youSpeed: youSeenSpeed(),
@@ -6276,6 +6387,7 @@
     let incoming = false;
     for (const [, h] of hurled) if (h.by === PLAYER && !h.done) incoming = true;
     return {
+      gale: cloneGale(), // (weather, slice 8)
       guard: geared.guard, bow: !!Bow.held(holds, arms, CLONE), winding: w ? { hand: w.hand, item: w.item, since: w.since } : null, mine,
       stowed: st ? { weapon: st.weapon, shape: Throw.shapeOf(arms, st.weapon) } : null, throwK: k, muscle: muscleOf(CLONE), armPm: hit.some((a) => throwing.includes(a)) ? k.armPm : 1000,
       wind: cloneWind.wind, sees: !senses.belief || senses.belief.kind === "sees" || senses.belief.kind === "memory",
@@ -7537,6 +7649,7 @@
       noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
       // (weather, slice 3) a foot down in snow presses it: a print, along the stride
       if (net && snowUnder([p[0], p[1] + 0.3, p[2]])) {
+        if (id === PLAYER) addSign(p, "snow"); // (weather, slice 8: a print the clone may follow)
         const v = id === PLAYER ? [player.v[0], player.v[2]] : cloneFeet.slide || [Math.sin(cloneState.yaw), Math.cos(cloneState.yaw)];
         const line = Snow.foot(snow, id, feet.indexOf(p), p, Math.hypot(v[0], v[1]) > 0.2 ? v : [Math.sin(id === PLAYER ? bodyYaw() : cloneState.yaw), Math.cos(id === PLAYER ? bodyYaw() : cloneState.yaw)]);
         if (line) net.send(line);
@@ -9749,6 +9862,7 @@
     if (sensesPrime) {
       Senses.prime(senses, truth.other, now);
       Ward.reset(ward); // (a new clone answers no swing it has not seen)
+      WeatherMind.reset(wits); // (weather, slice 8)
       Pace.reset(pace);
       Gear.reset(kit);
       Dress.reset(dress);
@@ -9852,6 +9966,20 @@
       geared.decision = thrown.decision;
       geared.guard = thrown.guard;
       if (thrown.say) geared.say = geared.say ? `${geared.say} · ${thrown.say}` : thrown.say;
+    }
+    // (weather, slice 8: WeatherMind, over the Thrower: careful on slippery
+    // ground, a torch at night, your trail when it has lost you, a fire
+    // when chilled, closing unseen in thick air; what it is told is what a
+    // player could see or feel: cloneWeather)
+    footNew = 0;
+    {
+      const wk = WeatherMind.knobs(tuningValues), aidW = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0;
+      const wm = fighting && !retches && !chooser.open && !aidW && cloneState.pos ? WeatherMind.decide(wits, seen, geared.decision, senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
+      if (wm) {
+        geared.decision = wm.decision;
+        if (wm.say) geared.say = geared.say ? `${geared.say} · ${wm.say}` : wm.say;
+        if (wm.light !== null && net && !fc.swing && cloneOnFeet) net.send(`light ${CLONE} ${wm.light}`);
+      }
     }
     // (hazards, slice 5: Hazard, over the Thrower: it saves itself (out of
     // deep water, putting down what sinks it; to water aflame; out of smoke;
@@ -10039,14 +10167,14 @@
       runStart(); // (slice 6: its figures at the start, once known)
       bladeStore.step(now); // (slice 6: its weapons' blood kept)
       mindKnobs.skill = Math.min(10, rungNow() + 1);
-      mindKnobs.bold = ringTemper(now); // (slice 4: its temper, from the fight as it sees it)
+      mindKnobs.bold = weatherTemper(ringTemper(now), now); // (slice 4: its temper, from the fight as it sees it; weather, slice 8: and the weather)
       rungReadout.style.display = "";
       const banked = terminal.bank > 0 ? ` · ${terminal.bank} point${terminal.bank === 1 ? "" : "s"} to spend at the terminal` : "";
       const spareNote = ladder.state === 1 ? ": it yields, let it go" : "";
       rungReadout.textContent = (ladderEnded() ? `rung ${rungNow()} won${ladder.state === 2 ? " (spared)" : ""}: rest, then ring the bell by your gate` : `rung ${rungNow()}${spareNote}`) + banked;
     } else {
       mindKnobs.skill = skillKnob;
-      mindKnobs.bold = boldKnob;
+      mindKnobs.bold = weatherTemper(boldKnob, now); // (weather, slice 8)
       rungReadout.style.display = "none";
     }
     if (inRing()) { /* (the ladder's own call above) */ } else if (rig && cloneAngles && Respawn.step(respawn, { cloneDead: deaths.has(CLONE), playerLocked: fp.locked, connected: !!net && net.connected(), now, delayMs: spawnDelayMs })) {

@@ -54,6 +54,11 @@
 //     cost, not a wall, so a hazard is still crossed when the way round is
 //     dearer. A straight walk is not clear where it steps into more danger
 //     than it starts in, so the way is asked for. None: as before.
+//   (Weather, slice 8) Footing: route and clear take `opts.footing(x, y,
+//     z)` too, m of way a metre (deep snow, a puddle, slippery ground,
+//     burning oil: the clone's WeatherMind.cost). The way pays it as
+//     danger; a straight walk is not clear only onto footing FOOT_TOL worse
+//     than where it starts (snow lies unevenly everywhere). None: as before.
 window.Nav = (() => {
   const CELL = 0.5; // m: the map's grid
   const LEVELS = 6; // places one above another in a column, at most (hazards: the tower's five floors)
@@ -68,6 +73,7 @@ window.Nav = (() => {
   const LOOK = 8; // waypoints ahead it heads straight for when it can
   const EDGE = 0.75; // m from a jump's edge it jumps
   const DIRECT = 12; // m: a goal nearer than this on one clear level is walked straight to
+  const FOOT_TOL = 0.75; // (weather, slice 8) m of way a metre: footing this much worse than where it starts is not walked straight onto
   const LINE_STEP = 0.1; // m between the points a straight walk is tried at
   const LINE_HULL = 0.2; // m: the hull a straight walk is tried with (Clone.step slides along the rest)
   const SAFE_PAD = 0.2;
@@ -380,6 +386,8 @@ window.Nav = (() => {
     const dx = c[0] - a[0], dz = c[2] - a[2], len = Math.hypot(dx, dz), n = Math.max(1, Math.ceil(len / LINE_STEP));
     // (hazards, slice 5: no further into danger than where it starts)
     const risk = typeof o.danger === "function" ? o.danger : null, r0 = risk ? risk(a[0], a[1], a[2]) + 1e-6 : 0;
+    // (weather, slice 8: nor onto footing much worse than where it starts, FOOT_TOL)
+    const foot = typeof o.footing === "function" ? o.footing : null, f0 = foot ? foot(a[0], a[1], a[2]) + FOOT_TOL : 0;
     let y = a[1];
     for (let q = 1; q <= n; q++) {
       const x = a[0] + (dx * q) / n, z = a[2] + (dz * q) / n;
@@ -387,6 +395,7 @@ window.Nav = (() => {
       if (g === null || g < y - o.step - 1e-6) return false;
       if (Pl.hits(b, [x, g + o.step, z], o.height - o.step, hull)) return false;
       if (risk && risk(x, g, z) > r0) return false;
+      if (foot && foot(x, g, z) > f0) return false;
       y = g;
     }
     return Math.abs(y - (Number.isFinite(c[1]) ? c[1] : y)) <= o.step + 0.05 || !Number.isFinite(c[1]);
@@ -394,6 +403,11 @@ window.Nav = (() => {
 
   // ---- the walker's goal this frame ----
   const router = () => ({ way: null, at: 0, goal: null, foundAt: -Infinity, maxDrop: Infinity, direct: true });
+  // (weather, slice 8) what a way weighs a metre: the danger and the footing together
+  function weigh(o) {
+    const d = typeof o.danger === "function" ? o.danger : null, f = typeof o.footing === "function" ? o.footing : null;
+    return d && f ? (x, y, z) => d(x, y, z) + f(x, y, z) : d || f;
+  }
   function route(r, nav, pos, goal, opts, now) {
     if (!goal) { r.way = null; return { goal: null, jump: false }; }
     const o = opt(opts), b = nav ? nav.b : P().current();
@@ -408,7 +422,7 @@ window.Nav = (() => {
     if (r.way) for (let i = Math.max(0, r.at - 1); i < Math.min(r.way.length, r.at + 3); i++) if (Math.hypot(r.way[i].x - pos[0], r.way[i].z - pos[2]) < STRAY) stray = false;
     if (!r.way || moved || stray || maxDrop !== r.maxDrop || now - r.foundAt >= REPATH_MS) {
       const to = Number.isFinite(g3[1]) ? g3 : [goal[0], pos[1], goal[2]];
-      r.way = find(nav, pos, to, maxDrop, o.budget || 20000, typeof o.danger === "function" ? o.danger : null);
+      r.way = find(nav, pos, to, maxDrop, o.budget || 20000, weigh(o));
       r.at = 1; r.goal = to; r.foundAt = now; r.maxDrop = maxDrop; r.direct = false;
       if (!r.way || r.way.length < 2) { r.way = null; return direct; }
     }

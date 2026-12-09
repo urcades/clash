@@ -174,8 +174,8 @@ window.Thrower = (() => {
       if (share < 1000 && !early) return still(`winding up (${Math.round(share)})`);
       const { speed, c } = flight(ctx, w, share);
       const tg = A.target(you), led = Array.isArray(you.vel) ? A.STRIKE_S : 0;
-      const aimed0 = A.aim(A.fromOf(me.pos, [ux, 0, uz]), tg.at, you.vel || [0, 0], speed, c, led);
-      const aimed = A.aim(A.fromOf(me.pos, aimed0.dir), tg.at, you.vel || [0, 0], speed, c, led);
+      const aimed0 = A.aim(A.fromOf(me.pos, [ux, 0, uz]), tg.at, you.vel || [0, 0], speed, c, led, ctx.gale || null); // (weather, slice 8: and the wind, ctx.gale)
+      const aimed = A.aim(A.fromOf(me.pos, aimed0.dir), tg.at, you.vel || [0, 0], speed, c, led, ctx.gale || null);
       // (you got out of its reach while it wound up: let down; the bow is
       // thrown all the same)
       if (!w.bow && !reaches(A.fromOf(me.pos, aimed.dir), aimed.to, speed, c)) return letDown("you are out of its reach: let down");
