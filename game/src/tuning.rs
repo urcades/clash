@@ -932,6 +932,20 @@ pub const KNOBS: &[Knob] = &[
     knob("snow.mask_pm", 400000, 0, 1000000),
     knob("snow.shin_mm", 400000, 10000, 2000000),
     knob("snow.slow_pm", 450000, 0, 1000000),
+    // (weather, slice 4: the weather's wind, `gale.*`, as `wind.*` is a
+    // body's breath) the snow drifted into the lee a minute at a full wind
+    // (mm: the grid's rule) and the wind's strength under which no snow
+    // drifts (per mille). Read by the browser only: the wind's speed at a
+    // full strength (mm/s, before its gusts), the gust's speed over which a
+    // body is nudged (mm/s) and the share of the speed over it a body of
+    // the default weight is nudged at (per mille), and the share of a
+    // noise's reach a full wind takes (per mille: the clone's ears)
+    knob("gale.drift_mm_min", 40000, 0, 1000000),
+    knob("gale.drift_pm", 300000, 0, 999000),
+    knob("gale.speed_mm_s", 14000000, 0, 60000000),
+    knob("gale.nudge_mm_s", 11000000, 0, 60000000),
+    knob("gale.nudge_pm", 40000, 0, 1000000),
+    knob("gale.mask_pm", 450000, 0, 1000000),
     knob("water.clear_s", 180000, 1000, 3600000),
     knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
@@ -1172,7 +1186,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 506); // (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 512); // (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1461,7 +1475,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 506);
+        assert_eq!(effective(&db).unwrap().len(), 512);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1480,7 +1494,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 506);
+        assert_eq!(all.len(), 512);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1545,7 +1559,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 506);
+        assert_eq!(all.len(), 512);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

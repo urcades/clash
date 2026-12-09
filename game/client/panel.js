@@ -153,6 +153,7 @@ window.Panel = (() => {
     addLight(panel);
     addRain(panel);
     addSnow(panel);
+    addGale(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -469,6 +470,38 @@ window.Panel = (() => {
     panel.snow.label.textContent = (pm > 0 ? `snow (test aid): ${Math.round(pm / 10)} %` : "snow (test aid): none") + lying;
     if (document.activeElement !== panel.snow.slider) panel.snow.slider.value = String(pm);
   }
+  // (weather, slice 4) the wind (test aid): its strength, the bearing it
+  // blows toward (degrees: 0 toward +x, 90 toward +z) and its gustiness,
+  // three sliders sent together (`panel.onGale(pm, dir, gust)`: a `gale
+  // <pm> <dir> <gust>` line); `setGale` shows the grid's, and the gust now
+  function addGale(panel) {
+    const label = make("div", "margin:6px 0 2px;", "wind (test aid): none");
+    const row = (name, max, step, value) => {
+      const l = make("div", "font-size:11px;opacity:0.8;", name);
+      const s = make("input", "width:100%;", "");
+      Object.assign(s, { type: "range", min: "0", max: String(max), step: String(step), value: String(value) });
+      return [l, s];
+    };
+    const [l1, strength] = row("strength", 1000, 10, 0), [l2, dir] = row("toward (degrees)", 359, 1, 0), [l3, gust] = row("gusts", 1000, 10, 500);
+    const send = () => { if (panel.onGale) panel.onGale(Number(strength.value), Number(dir.value), Number(gust.value)); };
+    for (const s of [strength, dir, gust]) s.addEventListener("change", send);
+    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name, pm] of [["calm", 0], ["breeze", 250], ["windy", 550], ["gale", 1000]]) {
+      const b = make("button", style, name);
+      b.type = "button";
+      b.addEventListener("click", () => { strength.value = String(pm); send(); });
+      buttons.appendChild(b);
+    }
+    for (const el of [label, l1, strength, l2, dir, l3, gust, buttons]) panel.bodies.appendChild(el);
+    panel.gale = { label, strength, dir, gust };
+  }
+  function setGale(panel, pm, dir, gust, speedMs) {
+    if (!panel || !panel.gale) return;
+    const g = panel.gale;
+    g.label.textContent = pm > 0 ? `wind (test aid): ${Math.round(pm / 10)} % toward ${dir}°, gusts ${Math.round(gust / 10)} %, ${speedMs.toFixed(1)} m/s now` : "wind (test aid): none";
+    for (const [el, v] of [[g.strength, pm], [g.dir, dir], [g.gust, gust]]) if (document.activeElement !== el) el.value = String(v);
+  }
   function setFog(panel, amount, farSeen) {
     if (!panel || !panel.fog) return;
     panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Math.round(farSeen)} m` : "fog (test aid): none";
@@ -559,5 +592,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, setSnow, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, setSnow, setGale, error, setOpen, setLab };
 })();

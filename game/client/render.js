@@ -64,6 +64,13 @@
 // lies (Grid's, hundredths of a mm), and the field's corner (m); the lying
 // snow is drawn from its regions, sent by `setSnow(r, parts, clear)`
 // (Grid.snowParts).
+// (Weather, slice 4) `frame.wind` (optional) is `{ v, carried, drift, oct }`:
+// the wind in the open now ([x, z] m/s: the rain's streaks slant with it),
+// how far it has carried what falls ([x, z] m: the drops and the flakes
+// drift by it), and the snow drifted and its octant (Grid.driftOf: the
+// lying snow's lee shares add it). `frame.debris` (optional) is Debris's
+// instances `{ data, count }` (leaves, straw, grit), drawn as small voxel
+// bits, one instanced draw.
 // (Hazards, slice 3) `frame.fire` (optional) is `{ flames, smoke, tint }`:
 // Fire.points' points (6 floats each: x, y, z, size m, kind 0 flame / 1
 // glow / 2 smoke, shade), the flames and glows drawn added (light), the
@@ -754,6 +761,7 @@ uniform mat4 uViewProj;
 uniform highp vec3 uEye;
 uniform highp vec4 uRain; // x the strength (0..1), y the box's half width, z its half height (m), w the fall (m/s)
 uniform highp float uFallOff;
+uniform highp vec4 uWind; // (weather, slice 4) xy the wind (m/s, x and z), zw how far it has carried (m)
 uniform vec2 uViewport;
 uniform vec3 uRainLit;
 uniform highp sampler2D uSkyMap;
@@ -771,14 +779,14 @@ void main() {
   highp vec3 r = vec3(h1(id), h1(id + 71.31), h1(id + 213.77));
   highp float B = uRain.y, H = uRain.z;
   highp vec3 p;
-  p.x = uEye.x - B + mod(r.x * 2.0 * B - (uEye.x - B), 2.0 * B);
-  p.z = uEye.z - B + mod(r.z * 2.0 * B - (uEye.z - B), 2.0 * B);
+  p.x = uEye.x - B + mod(r.x * 2.0 * B + uWind.z - (uEye.x - B), 2.0 * B);
+  p.z = uEye.z - B + mod(r.z * 2.0 * B + uWind.w - (uEye.z - B), 2.0 * B);
   p.y = uEye.y - H + mod(r.y * 2.0 * H - uFallOff - (uEye.y - H), 2.0 * H);
   int v = gl_VertexID;
   float tail = (v == 1 || v == 2 || v == 4) ? 1.0 : 0.0;
   float side = (v == 0 || v == 1 || v == 3) ? -1.0 : 1.0;
   highp float len = uRain.w * 0.03 * (0.8 + 0.4 * h1(id + 5.3));
-  highp vec3 a = p, b = p + vec3(0.0, len, 0.0);
+  highp vec3 a = p, b = p + vec3(-uWind.x, uRain.w, -uWind.y) * (len / uRain.w); // (slice 4: slanted by the wind)
   highp float top = uSkyBox.z > 0.0 ? texture(uSkyMap, (p.xz - uSkyBox.xy) * uSkyBox.zw).r : -1e9;
   highp float flat_d = length(p.xz - uEye.xz);
   float fade = (1.0 - smoothstep(0.65 * B, B, flat_d)) * smoothstep(0.25, 1.0, distance(p, uEye)) * (1.0 - smoothstep(0.7 * H, H, abs(p.y - uEye.y)));
@@ -834,9 +842,11 @@ layout(location = 0) in uvec2 aCol;
 layout(location = 1) in ivec2 aFloor;
 layout(location = 2) in uvec4 aSnow;
 layout(location = 3) in float aFell;
+layout(location = 4) in ivec2 aLee; // (weather, slice 4) its lee share (per mille) and the octant it was worked out for
 uniform mat4 uViewProj;
 uniform highp vec2 uOrigin; // the field's corner (m)
 uniform highp vec2 uFallen;
+uniform highp vec2 uDrift; // (slice 4) the snow drifted (hundredths of a mm) and its octant
 uniform highp vec4 uDark; // (LIT's: the eye, xyz)
 out highp vec3 vPos;
 out float vPacked;
@@ -844,7 +854,7 @@ flat out uint vFace;
 void main() {
   vFace = aSnow.w;
   highp float s = float(aSnow.x), L = float(aSnow.y), P = float(aSnow.z) * 2000.0, d;
-  if (aFell < 0.0) d = min(floor(uFallen.x * s / 1000.0), uFallen.y);
+  if (aFell < 0.0) d = clamp(floor(uFallen.x * s / 1000.0) + (s > 0.0 && aLee.y == int(uDrift.y) ? floor(uDrift.x * float(aLee.x) / 1000.0) : 0.0), 0.0, uFallen.y);
   else d = P + min(L + floor(max(0.0, uFallen.x - aFell) * s / 1000.0), max(0.0, uFallen.y - P));
   highp float vox = floor(d / 2000.0 + 0.5), F = float(aFloor.x) / 1000.0;
   highp float y = max(vox > 0.0 ? F + vox * 0.02 : F - 0.05, float(aFloor.y) / 1000.0);
@@ -888,6 +898,7 @@ uniform mat4 uViewProj;
 uniform highp vec3 uEye;
 uniform highp vec4 uSnow; // x the strength (0..1), y the box's half width, z its half height (m), w the fall (m/s)
 uniform highp float uTime;
+uniform highp vec4 uWind; // (weather, slice 4) xy the wind (m/s), zw how far it has carried (m)
 uniform vec3 uFlakeLit;
 uniform highp sampler2D uSkyMap;
 uniform highp vec4 uSkyBox;
@@ -899,8 +910,9 @@ void main() {
   highp vec3 r = vec3(h1(id), h1(id + 71.31), h1(id + 213.77));
   highp float B = uSnow.y, H = uSnow.z, t = uTime;
   highp vec3 p;
-  p.x = uEye.x - B + mod(r.x * 2.0 * B + 0.3 * sin(t * (0.6 + 0.5 * r.y) + id) - (uEye.x - B), 2.0 * B);
-  p.z = uEye.z - B + mod(r.z * 2.0 * B + 0.3 * cos(t * (0.5 + 0.4 * r.x) + id * 1.7) - (uEye.z - B), 2.0 * B);
+  highp float carry = 0.8 + 0.4 * r.y; // (slice 4: each flake carried a little more or less)
+  p.x = uEye.x - B + mod(r.x * 2.0 * B + 0.3 * sin(t * (0.6 + 0.5 * r.y) + id) + uWind.z * carry - (uEye.x - B), 2.0 * B);
+  p.z = uEye.z - B + mod(r.z * 2.0 * B + 0.3 * cos(t * (0.5 + 0.4 * r.x) + id * 1.7) + uWind.w * carry - (uEye.z - B), 2.0 * B);
   p.y = uEye.y - H + mod(r.y * 2.0 * H - mod(t * uSnow.w * (0.8 + 0.4 * h1(id + 3.1)), 2.0 * H) - (uEye.y - H), 2.0 * H);
   highp float top = uSkyBox.z > 0.0 ? texture(uSkyMap, (p.xz - uSkyBox.xy) * uSkyBox.zw).r : -1e9;
   highp float dist = distance(p, uEye);
@@ -920,6 +932,51 @@ in vec3 vColor;
 out vec4 outColor;
 void main() {
   outColor = vec4(murked(aired(vColor, vWorld), vWorld), 1.0);
+}`;
+
+  // (weather, slice 4) What the wind blows: Debris's bits, each an
+  // instance of the cube sized by its kind (a leaf a flat bit three voxels
+  // across, a straw a thin stalk, grit a voxel), turned by its yaw, pitch
+  // and roll, coloured by its kind and shade; lit as the place is.
+  const DEBRIS_VS = `#version 300 es
+layout(location = 0) in vec3 aCorner;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in highp vec4 aAt; // x, y, z (m), yaw
+layout(location = 3) in vec4 aTurn; // pitch, roll, kind, shade
+uniform mat4 uViewProj;
+out highp vec3 vPos;
+out vec3 vN;
+out vec3 vColor;
+mat3 turn(float yaw, float pitch, float roll) {
+  float cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch), cr = cos(roll), sr = sin(roll);
+  mat3 Y = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
+  mat3 P = mat3(1.0, 0.0, 0.0, 0.0, cp, sp, 0.0, -sp, cp);
+  mat3 R = mat3(cr, sr, 0.0, -sr, cr, 0.0, 0.0, 0.0, 1.0);
+  return Y * P * R;
+}
+void main() {
+  int kind = int(aTurn.z + 0.5);
+  float sh = aTurn.w;
+  vec3 size = kind == 0 ? vec3(0.06, 0.008, 0.04) : kind == 1 ? vec3(0.08, 0.008, 0.016) : vec3(0.02);
+  vec3 c = kind == 0 ? (sh < 0.3 ? mix(vec3(0.40, 0.24, 0.09), vec3(0.55, 0.30, 0.08), sh / 0.3) : sh < 0.75 ? mix(vec3(0.62, 0.36, 0.09), vec3(0.66, 0.55, 0.18), (sh - 0.3) / 0.45) : mix(vec3(0.36, 0.38, 0.14), vec3(0.30, 0.22, 0.10), (sh - 0.75) / 0.25))
+    : kind == 1 ? mix(vec3(0.74, 0.64, 0.36), vec3(0.56, 0.46, 0.24), sh) : mix(vec3(0.34, 0.31, 0.27), vec3(0.52, 0.48, 0.41), sh);
+  mat3 m = turn(aAt.w, aTurn.x, aTurn.y);
+  vPos = aAt.xyz + m * (aCorner * size) + vec3(0.0, size.y * 0.5, 0.0);
+  vN = normalize(m * aNormal);
+  vColor = c;
+  gl_Position = uViewProj * vec4(vPos, 1.0);
+}`;
+  const DEBRIS_FS = `#version 300 es
+precision highp float;
+${HEARD}${LIT}
+in highp vec3 vPos;
+in vec3 vN;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  vec3 n = normalize(vN);
+  vec3 shade = lightAt(n, n, vPos, 0.4);
+  outColor = vec4(sensed(min(vColor * shade, vec3(1.0)), vPos, 0.0), 1.0);
 }`;
 
   // The sky where the eyes do not see: one triangle over the screen, drawn
@@ -1372,6 +1429,7 @@ void main() {
     const rainProg = program(gl, RAIN_VS, RAIN_FS, "rain", warnOptional); // (weather, slice 2)
     const snowProg = program(gl, SNOW_VS, SNOW_FS, "snow", warnOptional); // (weather, slice 3)
     const flakeProg = program(gl, FLAKE_VS, FLAKE_FS, "snowflakes", warnOptional);
+    const debrisProg = program(gl, DEBRIS_VS, DEBRIS_FS, "debris", warnOptional); // (weather, slice 4)
     // (weather and light, slice L1) the sky, and the shadow maps' programs
     const heaven = program(gl, SKY_VS, HEAVEN_FS, "sky", warnOptional);
     const shadowVoxel = program(gl, VOXEL_VS, SHADOW_FS, "voxel shadow", warnOptional);
@@ -1451,6 +1509,22 @@ void main() {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.bindVertexArray(null);
+    // (weather, slice 4) the blown bits: the cube, and each bit's place and turn an instance
+    const debrisVao = gl.createVertexArray(), debrisBuf = gl.createBuffer();
+    gl.bindVertexArray(debrisVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.bindBuffer(gl.ARRAY_BUFFER, debrisBuf);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 32, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 32, 16);
+    gl.vertexAttribDivisor(3, 1);
     gl.bindVertexArray(null);
 
     // the arena's paint, cleared until told otherwise
@@ -1568,7 +1642,7 @@ void main() {
       // (L3) light through the air: the programs, and the targets (made at the screen's size when first needed)
       air: airCopy ? {
         pass: { prog: airProg, ...lit(airProg), depth: gl.getUniformLocation(airProg, "uDepth"), div: gl.getUniformLocation(airProg, "uDiv"), full: gl.getUniformLocation(airProg, "uFull"), invViewProj: gl.getUniformLocation(airProg, "uInvViewProj"), march: gl.getUniformLocation(airProg, "uMarch"), ambAir: gl.getUniformLocation(airProg, "uAmbAir"),
-          even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes") },
+          even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes"), lean: gl.getUniformLocation(airProg, "uAirLean") },
         join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
         copy: { prog: airCopy, color: gl.getUniformLocation(airCopy, "uColor") },
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
@@ -1580,11 +1654,12 @@ void main() {
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), ...airSeen(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       water: waterProg && { ...murk(waterProg), ...airSeen(waterProg), ...lit(waterProg), lit: plainLit(waterProg), zenith: gl.getUniformLocation(waterProg, "uZenith"), horizon: gl.getUniformLocation(waterProg, "uHorizon"), gridVao, gridBuf, gridDrawn: null, gridCount: 0, viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
-      rain: rainProg && { ...murk(rainProg), ...airSeen(rainProg), ...lit(rainProg), viewProj: gl.getUniformLocation(rainProg, "uViewProj"), eye: gl.getUniformLocation(rainProg, "uEye"), rain: gl.getUniformLocation(rainProg, "uRain"), fallOff: gl.getUniformLocation(rainProg, "uFallOff"), viewport: gl.getUniformLocation(rainProg, "uViewport"), rainLit: gl.getUniformLocation(rainProg, "uRainLit"), vao: gl.createVertexArray() }, // null: no rain drawn
+      rain: rainProg && { ...murk(rainProg), ...airSeen(rainProg), ...lit(rainProg), viewProj: gl.getUniformLocation(rainProg, "uViewProj"), eye: gl.getUniformLocation(rainProg, "uEye"), rain: gl.getUniformLocation(rainProg, "uRain"), wind: gl.getUniformLocation(rainProg, "uWind"), fallOff: gl.getUniformLocation(rainProg, "uFallOff"), viewport: gl.getUniformLocation(rainProg, "uViewport"), rainLit: gl.getUniformLocation(rainProg, "uRainLit"), vao: gl.createVertexArray() }, // null: no rain drawn
       // (weather, slice 3) the lying snow (its regions: key → { vao, buf,
       // count }; the parts waiting to be sent; the quads' shared indices) and the flakes
-      snow: snowProg && { ...murk(snowProg), ...lit(snowProg), viewProj: gl.getUniformLocation(snowProg, "uViewProj"), origin: gl.getUniformLocation(snowProg, "uOrigin"), fallen: gl.getUniformLocation(snowProg, "uFallen"), regions: new Map(), waiting: new Map(), index: gl.createBuffer(), quads: 0 },
-      flake: flakeProg && { ...murk(flakeProg), ...airSeen(flakeProg), viewProj: gl.getUniformLocation(flakeProg, "uViewProj"), eye: gl.getUniformLocation(flakeProg, "uEye"), snow: gl.getUniformLocation(flakeProg, "uSnow"), time: gl.getUniformLocation(flakeProg, "uTime"), flakeLit: gl.getUniformLocation(flakeProg, "uFlakeLit"), skyUnit: gl.getUniformLocation(flakeProg, "uSkyMap"), skyBox: gl.getUniformLocation(flakeProg, "uSkyBox"), vao: flakeVao },
+      snow: snowProg && { ...murk(snowProg), ...lit(snowProg), viewProj: gl.getUniformLocation(snowProg, "uViewProj"), origin: gl.getUniformLocation(snowProg, "uOrigin"), fallen: gl.getUniformLocation(snowProg, "uFallen"), drift: gl.getUniformLocation(snowProg, "uDrift"), regions: new Map(), waiting: new Map(), index: gl.createBuffer(), quads: 0 },
+      flake: flakeProg && { ...murk(flakeProg), ...airSeen(flakeProg), viewProj: gl.getUniformLocation(flakeProg, "uViewProj"), eye: gl.getUniformLocation(flakeProg, "uEye"), snow: gl.getUniformLocation(flakeProg, "uSnow"), wind: gl.getUniformLocation(flakeProg, "uWind"), time: gl.getUniformLocation(flakeProg, "uTime"), flakeLit: gl.getUniformLocation(flakeProg, "uFlakeLit"), skyUnit: gl.getUniformLocation(flakeProg, "uSkyMap"), skyBox: gl.getUniformLocation(flakeProg, "uSkyBox"), vao: flakeVao },
+      debris: debrisProg && { ...murk(debrisProg), ...lit(debrisProg), viewProj: gl.getUniformLocation(debrisProg, "uViewProj"), vao: debrisVao, buf: debrisBuf }, // (weather, slice 4)
       fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
@@ -1725,7 +1800,7 @@ void main() {
         if (g) { gl.deleteBuffer(g.buf); gl.deleteVertexArray(g.vao); sn.regions.delete(key); }
         continue;
       }
-      const quads = data.length / 80;
+      const quads = data.length / (4 * (window.Grid ? window.Grid.SNOW_BYTES : 24));
       if (quads > sn.quads) {
         // the shared indices: 0 1 2, 0 2 3 a quad
         const q = Math.max(quads, sn.quads * 2, 4096), ix = new Uint32Array(q * 6);
@@ -1740,13 +1815,16 @@ void main() {
         gl.bindVertexArray(g.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, g.buf);
         gl.enableVertexAttribArray(0);
-        gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_SHORT, 20, 0);
+        const S = window.Grid ? window.Grid.SNOW_BYTES : 24;
+        gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_SHORT, S, 0);
         gl.enableVertexAttribArray(1);
-        gl.vertexAttribIPointer(1, 2, gl.SHORT, 20, 4);
+        gl.vertexAttribIPointer(1, 2, gl.SHORT, S, 4);
         gl.enableVertexAttribArray(2);
-        gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_SHORT, 20, 8);
+        gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_SHORT, S, 8);
         gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 20, 16);
+        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, S, 16);
+        gl.enableVertexAttribArray(4); // (weather, slice 4: the lee share)
+        gl.vertexAttribIPointer(4, 2, gl.SHORT, S, 20);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sn.index);
         gl.bindVertexArray(null);
         sn.regions.set(key, g);
@@ -2417,6 +2495,7 @@ void main() {
     gl.uniform1i(p.boxes, u.boxCount);
     gl.uniform4fv(p.plume, u.plumes);
     gl.uniform1i(p.plumes, u.plumeCount);
+    gl.uniform2f(p.lean, u.lean[0], u.lean[1]); // (weather, slice 4)
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // the join, over the scene
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.scene.fb);
@@ -2445,6 +2524,8 @@ void main() {
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
+    // (weather, slice 4) the wind's uniform (the rain's and the flakes')
+    const setWind = (loc, w) => gl.uniform4f(loc, w ? w.v[0] : 0, w ? w.v[1] : 0, w ? w.carried[0] : 0, w ? w.carried[1] : 0);
     const blind = frame.blind || null, noise = blind && frame.noise ? frame.noise : null;
     const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
@@ -2590,6 +2671,8 @@ void main() {
         gl.uniformMatrix4fv(p.viewProj, false, viewProj);
         gl.uniform2f(p.origin, sf.x0, sf.z0);
         gl.uniform2f(p.fallen, sf.fallen, sf.most);
+        const wd = frame.wind; // (slice 4)
+        gl.uniform2f(p.drift, wd ? wd.drift || 0 : 0, wd ? wd.oct || 0 : 0);
         // (a side faces whichever column is lower, so both faces are drawn; its normal faces the eye)
         gl.disable(gl.CULL_FACE);
         for (const g of p.regions.values()) {
@@ -2599,6 +2682,21 @@ void main() {
         }
         gl.enable(gl.CULL_FACE);
       }
+    }
+    // (weather, slice 4) what the wind blows, lit as the place is
+    const db = frame.debris;
+    if (r.debris && db && db.count > 0) {
+      const p = r.debris;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind, noise);
+      setLight(p);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.bufferData(gl.ARRAY_BUFFER, db.data.subarray(0, db.count * 8), gl.DYNAMIC_DRAW);
+      gl.bindVertexArray(p.vao);
+      gl.disable(gl.CULL_FACE);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, db.count);
+      gl.enable(gl.CULL_FACE);
     }
 
 
@@ -2768,6 +2866,7 @@ void main() {
       gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
       gl.uniform4f(p.rain, rn.share, RAIN_BOX, RAIN_TALL, RAIN_FALL);
       gl.uniform1f(p.fallOff, ((rn.time || 0) * RAIN_FALL) % (2 * RAIN_TALL));
+      setWind(p.wind, frame.wind); // (slice 4)
       gl.uniform2f(p.viewport, r.canvas.width, r.canvas.height);
       gl.uniform3f(p.rainLit, light.sky[0] * 0.75 + light.color[0] * 0.25, light.sky[1] * 0.75 + light.color[1] * 0.25, light.sky[2] * 0.75 + light.color[2] * 0.25);
       gl.bindVertexArray(p.vao);
@@ -2796,6 +2895,7 @@ void main() {
       gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
       gl.uniform4f(p.snow, sf.share, FLAKE_BOX, FLAKE_TALL, FLAKE_FALL);
       gl.uniform1f(p.time, (sf.time || 0) % 10000);
+      setWind(p.wind, frame.wind); // (slice 4)
       gl.uniform3f(p.flakeLit, light.sky[0] * 0.8 + light.color[0] * 0.45, light.sky[1] * 0.8 + light.color[1] * 0.45, light.sky[2] * 0.8 + light.color[2] * 0.45);
       gl.bindVertexArray(p.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, n);
@@ -2892,7 +2992,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
+  const SHADERS = { DEBRIS_VS, DEBRIS_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
   return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

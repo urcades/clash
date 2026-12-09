@@ -63,7 +63,7 @@ window.Sound = (() => {
     // (slice 6, the ladder and handling: the bell above all but a blow)
     bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3,
     // (weather, slice 2: the rain is a bed, kept: never counted or faded)
-    rain: 0.3, snow: 0.3 };
+    rain: 0.3, snow: 0.3, gale: 0.3 }; // (weather, slice 4: the wind, a bed too)
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -2901,6 +2901,46 @@ window.Sound = (() => {
       },
     };
   }
+  // (weather, slice 4) The wind, a bed (never placed or echoed) that
+  // follows the gusts as the play feels them (Gale's): `d.speed` (0..1: the
+  // wind at the ear over a full one: its roar and the rumble under it rise
+  // and brighten with it), `d.edge` (0..1: walls and gaps near, upwind: a
+  // whistle that sings in the strong gusts), `d.open` (0..1: under a roof
+  // or in a room, dulled), `d.rustle` (0..1: leaves and straw on the move
+  // near: a dry skitter). Quieter in shelter by `speed` itself (the ear's
+  // own wind). (GALE_LEVEL: each layer's level, to tune by ear.)
+  const GALE_LEVEL = { roar: 0.11, rumble: 0.1, whistle: 0.018, rustle: 0.02 };
+  function galeBed(v, d) {
+    const a = loop(v, 9.1), b = loop(v, 6.7);
+    const roar = layer(v, a, { type: "bandpass", freq: 420, q: 0.7 }), rumble = layer(v, b, { type: "lowpass", freq: 120, q: 0.7 });
+    const whistle = layer(v, b, { type: "bandpass", freq: 1700, q: 16 }), rustle = layer(v, a, { type: "highpass", freq: 3200, q: 0.6 });
+    let f = d;
+    function apply(tc) {
+      const k = Math.max(0, Math.min(1.6, f.speed || 0)), open = Math.max(0, Math.min(1, f.open ?? 1)), edge = Math.max(0, Math.min(1, f.edge || 0));
+      const dull = 0.35 + 0.65 * open;
+      glide(roar.g.gain, GALE_LEVEL.roar * Math.min(1.3, k) * dull, tc);
+      glide(roar.f.frequency, (220 + 650 * Math.min(1.4, k)) * (0.55 + 0.45 * open), tc);
+      glide(rumble.g.gain, GALE_LEVEL.rumble * Math.min(1.3, k * 1.1), tc);
+      glide(whistle.g.gain, GALE_LEVEL.whistle * edge * Math.max(0, k - 0.35) * Math.max(0, k - 0.35) * 3 * dull, tc);
+      glide(whistle.f.frequency, 1200 + 1100 * Math.min(1.4, k), tc);
+      glide(rustle.g.gain, GALE_LEVEL.rustle * Math.max(0, Math.min(1, f.rustle || 0)) * Math.min(1, k * 1.5), tc);
+    }
+    apply(2);
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        apply(0.35);
+      },
+      stop() {
+        for (const l of [roar, rumble, whistle, rustle]) glide(l.g.gain, 0, 0.8);
+        const end = st.ctx.currentTime + 3;
+        a.stop(end);
+        b.stop(end);
+        return 3;
+      },
+    };
+  }
   // (slice 3, held) A flail carried or spun, placed on its head: the
   // chain's links rattling as they move about the hand (more and quicker
   // the faster they move); spun, its head's whirr, a swell of air each turn
@@ -3514,7 +3554,7 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, rain: rainBed, snow: snowBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
+  const HELD = { bed, rain: rainBed, snow: snowBed, gale: galeBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
     swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld,
     charge: chargeHeld, handle: handleHeld, pry: pryHeld, wheeze: wheezeHeld };
 
@@ -3575,6 +3615,21 @@ window.Sound = (() => {
     const was = st.snowDesc;
     if (!st.snow || !st.snow.playing()) { st.snow = hold(d, null, true); st.snowDesc = d; return; }
     if (!was || Math.abs(was.strength - d.strength) > 0.02 || Math.abs(was.open - d.open) > 0.05) { st.snow.update(d); st.snowDesc = d; }
+  }
+
+  // (weather, slice 4) The wind over the listener (galeBed): `speed` (the
+  // wind at the ear over a full wind's), `edge`, `open`, `rustle` (0..1).
+  function setGale(speed, edge, open, rustle) {
+    if (!st.ctx) return;
+    const k = Math.max(0, Math.min(1.6, Number(speed) || 0));
+    const d = { kind: "gale", pos: null, echo: false, speed: k, edge: Math.max(0, Math.min(1, Number(edge) || 0)), open: Math.max(0, Math.min(1, Number(open) || 0)), rustle: Math.max(0, Math.min(1, Number(rustle) || 0)) };
+    if (k <= 0.01) {
+      if (st.gale) { st.gale.stop(); st.gale = null; }
+      return;
+    }
+    const was = st.galeDesc;
+    if (!st.gale || !st.gale.playing()) { st.gale = hold(d, null, true); st.galeDesc = d; return; }
+    if (!was || Math.abs(was.speed - d.speed) > 0.02 || Math.abs(was.edge - d.edge) > 0.05 || Math.abs(was.open - d.open) > 0.05 || Math.abs(was.rustle - d.rustle) > 0.05) { st.gale.update(d); st.galeDesc = d; }
   }
 
   // The interface layer's sounds: soft and dry, never placed or echoed.
@@ -3842,5 +3897,5 @@ window.Sound = (() => {
   }
 
   return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
-    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow };
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale };
 })();

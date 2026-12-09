@@ -1238,6 +1238,10 @@ pub enum ClientMsg {
     /// `grid::fill_snow`).
     Snow(u16),
     SnowFill(i32),
+    /// Weather, slice 4, a test aid (the ` menu): the wind's strength (per
+    /// mille), the bearing it blows toward (degrees) and its gustiness (per
+    /// mille) (`grid::set_wind`).
+    Gale(u16, u16, u16),
     /// Weather, slice 3: a foot or a body pressing the snow (`grid::press`:
     /// x, y, z mm; a unit direction per mille; half its length and width, mm).
     SnowPress([i32; 3], [i32; 2], i32, i32),
@@ -2227,6 +2231,15 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["snowdig", x, y, z, r, dx, dz, pm] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| "a snowdig line is `snowdig <x> <y> <z> <r> <dx> <dz> <pm>`".to_string());
             Ok(ClientMsg::SnowDig([n(x)?, n(y)?, n(z)?], n(r)?, [n(dx)?, n(dz)?], n(pm)?))
+        }
+        // (weather, slice 4) `gale <0..=1000> <0..360> <0..=1000>`
+        ["gale", pm, dir, gust] => {
+            let bad = "a gale line is `gale <0..=1000> <0..360> <0..=1000>`";
+            Ok(ClientMsg::Gale(
+                pm.parse().ok().filter(|v| *v <= 1000).ok_or(bad)?,
+                dir.parse().ok().filter(|v| *v < 360).ok_or(bad)?,
+                gust.parse().ok().filter(|v| *v <= 1000).ok_or(bad)?,
+            ))
         }
         // (weather, slice 2) `rain <0..=1000>`
         ["rain", pm] => Ok(ClientMsg::Rain(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a rain line is `rain <0..=1000>`")?)),

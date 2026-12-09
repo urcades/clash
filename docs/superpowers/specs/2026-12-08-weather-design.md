@@ -653,6 +653,62 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
 - Sound: the wind by strength and gusts (the sound pass's bed rises with
   it), leaves skittering; fog deadens nothing (a guess) but hides.
 
+### As built (slice 4: wind)
+
+- **Names.** `Wind` and `wind.*` are a body's breath, so the weather's
+  wind is the **gale**: knobs `gale.*`, the page's `Gale` (gale.js), the
+  blown bits `Debris` (debris.js).
+- **The server owns it.** The grid holds `wind` (per mille), `wind_dir`
+  (degrees, the bearing it blows toward: 0 is +x, 90 is +z) and `gust`
+  (per mille); change `gridc <step> wind <pm> <dir> <gust>`; the test aid
+  sends `gale <pm> <dir> <gust>` (panel: strength, toward, gusts; calm,
+  breeze, windy, gale). Slice 9 draws it per run. Saved in `GridClock`
+  (FORMAT_VERSION 92).
+- **Gusts and wander are the page's, from the grid's clock**
+  (`Grid.timeOf`): smooth hash noise, knots 1.7 s apart, a factor 1−0.4g
+  to 1+0.8g; the bearing wanders ±0.3 rad over 47 s. Every page and both
+  bodies feel the same gust at once. Full strength is `gale.speed_mm_s`
+  (14 m/s).
+- **Shelter** (`Gale.keep`, from the sky map): under a roof 0.12; behind a
+  wall upwind (looked for at 0.4..6 m) less by 0.9 × (1 − d / 6h).
+- **Drifts are worked out, not stored** (as the lying snow). One number,
+  `drifted`, grows while the wind is over `gale.drift_pm` by
+  `gale.drift_mm_min` × the strength over it, at most `fallen`. Each
+  column has a **lee share** (per mille, kept per chunk): the first top
+  300 mm higher upwind within 75 columns, looked at every 4th, gives
+  1500 × (76 − d) / 75; none gives −150 (the open loses a little). A
+  column's snow is `fallen × share + drifted × lee`, clamped. A new
+  octant first erodes the drift at 4×, then turns. Calm keeps the drifts;
+  `fill` and `R` reset them. Same integers on both sides (hashes match
+  node and Rust). The lying snow's mesh carries each corner's lee and the
+  octant it was made for; the shader adds the drift only where they agree.
+- **What it moves:** rain streaks slant and flakes drift (the carried
+  offset, a uniform); plumes lean (`uAirLean`, wind / 1.5 m a metre up,
+  at most 3) and flames lean (0.05 a m/s, at most 0.9, less in shelter);
+  torches gutter (the flicker ducks and leaps with the wind; they do not
+  go out). Debris: 1400 bits round the eye (leaves on grass and earth;
+  60 % straw, 40 % grit elsewhere), lifted, skittering, flying with drag
+  toward the wind, landing on snow, hidden when buried; one instanced
+  draw. Banners are fixed voxels and do not move.
+- **In play:** missiles (arrows and thrown things, `Bow.fly`) drag
+  against the air, not the ground (none under water). Over
+  `gale.nudge_mm_s` (11 m/s) a gust nudges a standing body by
+  (speed − 11) × `gale.nudge_pm` × (76.7 kg / its weight, 0.5..2.5)
+  m/s, at the chest, sheltered as above: Move's `env.nudge` for you,
+  Nav's `nudge` for the clone, one rule. The wind at the clone's ears
+  masks `gale.mask_pm` of what it hears at full strength, less in shelter.
+- **Sound:** a gale bed (roar, rumble, a whistle near edges, rustle with
+  the moving bits), quieter under a roof.
+- **Not built:** the flail's head is not blown (an iron head; slight);
+  loose chips, splinters and dust already in play are not blown; the hit
+  mark and the clone's aim ignore the wind (slice 8).
+- **Costs (busiest 5 s, this machine):** server grid step with snow,
+  wind and prints, microseconds. Worker step 0.5..2 ms steady; when the
+  drift turns to a new octant the whole lying snow is meshed again,
+  time-sliced, about 10 ms a step for 12 s (the same rebuild slice 3 does
+  when snow starts, 4 s, made longer by the lee shares). Page thread: the
+  gale frame (gusts, 1400 bits, shelter) about 0.5..0.7 ms a frame.
+
 ## 9. Cold (slice 6)
 
 - **(owner)** **A body's warmth**, a value per body: it falls by the

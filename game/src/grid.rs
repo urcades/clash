@@ -147,6 +147,10 @@ pub struct Knobs {
     /// (mm), and the most that lies (hundredths of a mm)
     pub snow_fall: i64,
     pub snow_most: i64,
+    /// (slice 4) the snow drifted into the lee a minute at a full wind (mm),
+    /// and the wind's strength under which no snow drifts (per mille)
+    pub drift_fall: i64,
+    pub drift_least: i64,
 }
 
 impl Knobs {
@@ -166,6 +170,8 @@ impl Knobs {
             puddle_ml: tuning::value_in(r, "rain.puddle_l")?,
             snow_fall: get("snow.fall_mm_min")?,
             snow_most: get("snow.most_mm")? * PER_MM,
+            drift_fall: get("gale.drift_mm_min")?,
+            drift_least: get("gale.drift_pm")?.clamp(0, 999),
         })
     }
     pub fn defaults() -> Knobs {
@@ -183,6 +189,8 @@ impl Knobs {
             puddle_ml: 1000,
             snow_fall: 20,
             snow_most: 500 * PER_MM,
+            drift_fall: 40,
+            drift_least: 300,
         }
     }
 }
@@ -222,6 +230,10 @@ pub enum Change {
     /// mm, up to `units` melted (less toward the rim), `water_pm` of it
     /// left as water on the stack.
     Melt { at: [i32; 3], r: i32, units: i32, water_pm: i32 },
+    /// (slice 4) the wind from this step on: its strength (per mille), the
+    /// bearing it blows toward (degrees, 0 toward +x, 90 toward +z) and its
+    /// gustiness (per mille).
+    Wind { pm: u16, dir: u16, gust: u16 },
 }
 
 impl Change {
@@ -234,6 +246,7 @@ impl Change {
             Change::Press { at, dir, hl, hw, keep_pm } => format!("gridc {step} press {} {} {} {} {} {hl} {hw} {keep_pm}", at[0], at[1], at[2], dir[0], dir[1]),
             Change::Dig { at, r, dir, bite } => format!("gridc {step} dig {} {} {} {r} {} {} {bite}", at[0], at[1], at[2], dir[0], dir[1]),
             Change::Melt { at, r, units, water_pm } => format!("gridc {step} melt {} {} {} {r} {units} {water_pm}", at[0], at[1], at[2]),
+            Change::Wind { pm, dir, gust } => format!("gridc {step} wind {pm} {dir} {gust}"),
         }
     }
 }
@@ -254,6 +267,27 @@ pub const PRESS_MM: i32 = 400;
 pub const MELT_MM: i32 = 1000;
 const FALL_PER: i64 = 1_200_000;
 pub const MELT_EVERY: u64 = 40;
+/// (Slice 4) The drifts' rule's constants (the same in grid.js): a column
+/// in the lee of a wall (a column [`WALL_MM`] higher upwind, looked for
+/// every [`LEE_STEP`] columns out to [`LEE_COLS`]) takes the snow drifted
+/// at up to [`LEE_PM`] per mille right behind it, less farther off; open
+/// ground gives [`OPEN_PM`] per mille of it; drifts wear away
+/// [`ERODE`] times as fast as they build when the wind turns; the
+/// octants' steps, the first toward +x, turning toward +z.
+pub const LEE_COLS: i32 = 75;
+pub const LEE_STEP: i32 = 4;
+pub const LEE_PM: i32 = 1500;
+pub const OPEN_PM: i32 = 150;
+pub const ERODE: i64 = 4;
+pub const OCTANTS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
+/// (a lee share not worked out yet)
+const NO_LEE: i16 = i16::MIN;
+
+/// (Slice 4) The octant a bearing (degrees) falls in.
+pub fn octant(dir: u16) -> u8 {
+    (((u32::from(dir) % 360 + 22) / 45) % 8) as u8
+}
+
 /// (no block over a column)
 const NO_TOP: i32 = i32::MIN;
 /// (a share not worked out yet)
@@ -390,6 +424,18 @@ pub struct Grid {
     pub fall_rem: u32,
     tops: FxMap<(i32, i32), Tops>,
     shares: FxMap<(i32, i32), Vec<u16>>,
+    /// (slice 4) the wind: its strength (per mille), the bearing it blows
+    /// toward (degrees: 0 toward +x, 90 toward +z) and its gustiness (per
+    /// mille); the snow drifted (hundredths of a mm at a lee share of 1000),
+    /// its remainder, and the octant it drifts toward; each chunk's lee
+    /// shares for that octant ([`NO_LEE`]: not worked out)
+    pub wind: u16,
+    pub wind_dir: u16,
+    pub gust: u16,
+    pub drifted: u32,
+    pub drift_rem: u32,
+    pub drift_oct: u8,
+    lees: FxMap<(i32, i32), Vec<i16>>,
 }
 
 impl Grid {
@@ -426,6 +472,13 @@ impl Grid {
             fall_rem: 0,
             tops: FxMap::default(),
             shares: FxMap::default(),
+            wind: 0,
+            wind_dir: 0,
+            gust: 0,
+            drifted: 0,
+            drift_rem: 0,
+            drift_oct: 0,
+            lees: FxMap::default(),
         }
     }
 
@@ -458,6 +511,7 @@ impl Grid {
         self.spans.clear();
         self.hollows = None;
         self.tops.clear();
+        self.lees.clear();
         self.shares.clear();
         self.active.extend(self.chunks.keys().copied());
         self.wake_all = true;
@@ -579,7 +633,7 @@ impl Grid {
 
     /// Whether anything is on the grid (or about to be).
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty() && self.pending.is_empty() && self.rain == 0 && self.snow == 0
+        self.chunks.is_empty() && self.pending.is_empty() && self.rain == 0 && self.snow == 0 && !(self.fallen > 0 && self.wind > 0)
     }
 
     /// The liquid on the grid, in all (hundredths of a mm over a column).
@@ -624,9 +678,11 @@ impl Grid {
             }
             Change::Rain { pm } => self.rain = pm.min(1000),
             Change::Snow { pm } => self.snow = pm.min(1000),
+            Change::Wind { pm, dir, gust } => (self.wind, self.wind_dir, self.gust) = (pm.min(1000), dir % 360, gust.min(1000)),
             Change::Fill { units } => {
                 self.fallen = units;
                 self.fall_rem = 0;
+                (self.drifted, self.drift_rem) = (0, 0);
                 let cks: Vec<u32> = self.chunks.keys().copied().collect();
                 for ck in cks {
                     let chunk = self.chunks.get_mut(&ck).unwrap();
@@ -745,14 +801,82 @@ impl Grid {
     /// is `c` (hundredths of a mm): the fallen snow's share (at most
     /// `snow.most_mm`), or a stack's own (`fell`): its packed and loose snow
     /// and what fell on it since, its loose held to the most.
-    pub fn snow_of(&self, c: Option<&GridCell>, s: u16, most: i64) -> i64 {
+    /// (Slice 4) The fallen snow's share is joined by the snow drifted, by
+    /// the column's lee share `lee` (per mille; none where `s` is 0); a
+    /// stack of its own keeps its own (a print does not drift).
+    pub fn snow_of(&self, c: Option<&GridCell>, s: u16, lee: i16, most: i64) -> i64 {
         match c {
             Some(c) if c.fell > 0 => {
                 let p = i64::from(c.packed) * VOX;
                 let grown = (i64::from(self.fallen) - (i64::from(c.fell) - 1)).max(0) * i64::from(s) / 1000;
                 p + (i64::from(c.loose) + grown).min((most - p).max(0))
             }
-            _ => (i64::from(self.fallen) * i64::from(s) / 1000).min(most),
+            _ => {
+                let drift = if s > 0 { (i64::from(self.drifted) * i64::from(lee)).div_euclid(1000) } else { 0 };
+                (i64::from(self.fallen) * i64::from(s) / 1000 + drift).clamp(0, most)
+            }
+        }
+    }
+
+    /// (Slice 4) Column (i, k)'s lee share for the octant the snow drifts
+    /// toward (per mille), kept per chunk; 0 while nothing has drifted.
+    pub fn lee_at(&mut self, w: &World<'_>, i: i32, k: i32) -> i16 {
+        if self.drifted == 0 || !self.in_field(i, k) {
+            return 0;
+        }
+        let (cx, cz, c) = (i.div_euclid(CHUNK), k.div_euclid(CHUNK), Self::col_of(i, k) as usize);
+        if let Some(v) = self.lees.get(&(cx, cz)).map(|s| s[c])
+            && v != NO_LEE
+        {
+            return v;
+        }
+        let v = self.lee_of(w, i, k);
+        self.lees.entry((cx, cz)).or_insert_with(|| vec![NO_LEE; CELLS])[c] = v;
+        v
+    }
+
+    /// (Slice 4) A column behind a wall (a top [`WALL_MM`] over its own,
+    /// upwind, looked for from the next column out every [`LEE_STEP`] to
+    /// [`LEE_COLS`]) takes [`LEE_PM`] of the drift right behind it, falling
+    /// to nothing at [`LEE_COLS`]; open ground loses [`OPEN_PM`] of it.
+    fn lee_of(&mut self, w: &World<'_>, i: i32, k: i32) -> i16 {
+        let Some((t, _)) = self.top_at(w, i, k) else { return 0 };
+        let (dx, dz) = OCTANTS[usize::from(self.drift_oct % 8)];
+        let mut d = 1;
+        while d <= LEE_COLS {
+            if self.top_at(w, i - dx * d, k - dz * d).is_some_and(|(n, _)| n >= t + WALL_MM) {
+                return i16::try_from(LEE_PM * (LEE_COLS + 1 - d) / LEE_COLS).unwrap_or(0);
+            }
+            d += LEE_STEP;
+        }
+        -(OPEN_PM as i16)
+    }
+
+    /// (Slice 4) The drift this step: while snow lies and the wind's
+    /// strength is over `gale.drift_pm`, the snow drifted grows by
+    /// `gale.drift_mm_min` a minute at a full wind (by the strength over
+    /// the least), up to the snow fallen; when the wind has turned to
+    /// another octant, the drifts wear away first ([`ERODE`] times as fast)
+    /// and then build toward the new one.
+    fn drift(&mut self, k: &Knobs) {
+        if self.fallen == 0 || k.drift_fall <= 0 || i64::from(self.wind) <= k.drift_least {
+            return;
+        }
+        let eff = (i64::from(self.wind) - k.drift_least) * 1000 / (1000 - k.drift_least).max(1);
+        let oct = octant(self.wind_dir);
+        if oct != self.drift_oct && self.drifted == 0 {
+            (self.drift_oct, self.drift_rem) = (oct, 0);
+            self.lees.clear();
+        }
+        if oct != self.drift_oct {
+            let rem = i64::from(self.drift_rem) + ERODE * 1000 * k.drift_fall * PER_MM;
+            self.drifted = u32::try_from((i64::from(self.drifted) - rem / FALL_PER).max(0)).unwrap_or(0);
+            self.drift_rem = u32::try_from(rem % FALL_PER).unwrap_or(0);
+        } else {
+            let rem = i64::from(self.drift_rem) + eff * k.drift_fall * PER_MM;
+            let was = self.drifted;
+            self.drifted = u32::try_from((i64::from(self.drifted) + rem / FALL_PER).min(i64::from(self.fallen).max(i64::from(was)))).unwrap_or(u32::MAX);
+            self.drift_rem = u32::try_from(rem % FALL_PER).unwrap_or(0);
         }
     }
 
@@ -761,9 +885,10 @@ impl Grid {
     fn snow_here(&mut self, w: &World<'_>, i: i32, k: i32, most: i64) -> Option<(i32, u32, i64, u16)> {
         let (t, _) = self.top_at(w, i, k)?;
         let s = self.share_at(w, i, k);
+        let lee = self.lee_at(w, i, k);
         let (ck, kk) = (self.chunk_of(i, k), key(Self::col_of(i, k), t));
         let c = self.cell(ck, kk).copied();
-        let snow = self.snow_of(c.as_ref(), s, most);
+        let snow = self.snow_of(c.as_ref(), s, lee, most);
         Some((t, kk, snow, c.filter(|c| c.fell > 0).map_or(0, |c| c.packed)))
     }
 
@@ -1088,6 +1213,8 @@ impl Grid {
             self.fallen = u32::try_from(fallen).unwrap_or(u32::MAX);
             self.fall_rem = u32::try_from(rem % FALL_PER).unwrap_or(0);
         }
+        // (slice 4) the wind drifts the snow lying
+        self.drift(k);
         self.step = s;
         if self.chunks.is_empty() {
             self.active.clear();
@@ -1311,7 +1438,9 @@ impl Grid {
             }
         }
         // (slice 3) and the snow fallen
-        sum.wrapping_add(mix(mix(mix(0x5e0f, self.fallen), self.fall_rem), u32::from(self.snow)))
+        let sum = sum.wrapping_add(mix(mix(mix(0x5e0f, self.fallen), self.fall_rem), u32::from(self.snow)));
+        // (slice 4) and the wind and the drift
+        sum.wrapping_add(mix(mix(mix(mix(mix(mix(0x3a1d, u32::from(self.wind)), u32::from(self.wind_dir)), u32::from(self.gust)), self.drifted), self.drift_rem), u32::from(self.drift_oct)))
     }
 
     /// The `grid` frame: everything, for a page that has nothing (or
@@ -1319,7 +1448,10 @@ impl Grid {
     /// (chunk, column, floor, mat, packed, loose, ice, water, kind, tint,
     /// the four outflows), then the changes still to come (`gridc` lines).
     pub fn frame(&self) -> String {
-        let mut out = format!("grid\nat {} {} {} {} {} {}\n", self.epoch, self.step, self.rain, self.snow, self.fallen, self.fall_rem);
+        let mut out = format!(
+            "grid\nat {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            self.epoch, self.step, self.rain, self.snow, self.fallen, self.fall_rem, self.wind, self.wind_dir, self.gust, self.drifted, self.drift_rem, self.drift_oct
+        );
         let mut cks: Vec<&u32> = self.chunks.keys().collect();
         cks.sort_unstable();
         for ck in cks {
@@ -1377,6 +1509,8 @@ impl Grid {
         g.epoch = clock.epoch;
         g.rain = clock.rain.min(1000);
         (g.snow, g.fallen, g.fall_rem) = (clock.snow.min(1000), clock.fallen, clock.fall_rem);
+        (g.wind, g.wind_dir, g.gust) = (clock.wind.min(1000), clock.wind_dir % 360, clock.gust.min(1000));
+        (g.drifted, g.drift_rem, g.drift_oct) = (clock.drifted, clock.drift_rem, clock.drift_oct % 8);
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
             let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
@@ -1405,7 +1539,7 @@ pub fn mix(h: u32, v: u32) -> u32 {
 pub fn clear(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
     tx.grid_cells.clear()?;
-    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), rain: clock.rain, snow: clock.snow, fallen: 0, fall_rem: 0 })
+    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), fallen: 0, fall_rem: 0, drifted: 0, drift_rem: 0, ..clock })
 }
 
 /// One arena's grid in memory, and what its pages are sent.
@@ -1510,7 +1644,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     let mut melts = false;
     for _ in 0..steps {
         h.grid.step(&w, &k);
-        if h.grid.step.is_multiple_of(HASH_EVERY) && (!h.grid.chunks.is_empty() || h.grid.fallen > 0) {
+        if h.grid.step.is_multiple_of(HASH_EVERY) && (!h.grid.chunks.is_empty() || h.grid.fallen > 0 || h.grid.wind > 0) {
             let (s, sum) = (h.grid.step, h.grid.hash());
             h.hashes.push_back((s, sum));
             while h.hashes.len() > 8 {
@@ -1525,9 +1659,10 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         melt_round_fires(db, &mut h, &w, &k, now_ms)?;
     }
     h.since_save += steps;
-    if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || h.grid.fallen != h.saved_fallen) {
+    let drift_sum = h.grid.fallen.wrapping_add(h.grid.drifted.wrapping_mul(7));
+    if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || drift_sum != h.saved_fallen) {
         h.since_save = 0;
-        h.saved_fallen = h.grid.fallen;
+        h.saved_fallen = drift_sum;
         save(db, &mut h.grid)?;
     }
     Ok(())
@@ -1583,7 +1718,21 @@ const CHANGES_KEPT: usize = 256;
 pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
     let dirty = std::mem::take(&mut g.dirty);
     let rows = g.rows(&dirty);
-    let (epoch, step, rain, snow, fallen, fall_rem) = (g.epoch, g.step, g.rain, g.snow, g.fallen, g.fall_rem);
+    let clock = GridClock {
+        step: g.step,
+        epoch: g.epoch,
+        rain: g.rain,
+        snow: g.snow,
+        fallen: g.fallen,
+        fall_rem: g.fall_rem,
+        wind: g.wind,
+        wind_dir: g.wind_dir,
+        gust: g.gust,
+        drifted: g.drifted,
+        drift_rem: g.drift_rem,
+        drift_oct: g.drift_oct,
+    };
+    let epoch = g.epoch;
     db.write(|tx| {
         if tx.read().grid_clock.get(&0)?.unwrap_or_default().epoch != epoch {
             return Ok(());
@@ -1596,7 +1745,7 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
                 }
             }
         }
-        tx.grid_clock.upsert(0, GridClock { step, epoch, rain, snow, fallen, fall_rem })
+        tx.grid_clock.upsert(0, clock)
     })
     .map_err(|e| format!("could not save the grid: {e}"))
 }
@@ -1677,6 +1826,23 @@ pub fn fill_snow(db: &Arc<Db<Arena>>, mm: i32) -> Result<(), String> {
     let h = host(db)?;
     push(&mut h.lock().unwrap_or_else(|e| e.into_inner()), Change::Fill { units: u32::try_from(i64::from(mm) * PER_MM).unwrap_or(0) });
     Ok(())
+}
+
+/// (Slice 4) A `wind <pm> <dir> <gust>` line (the test aid, until slice
+/// 9's draw): the wind from the grid's next step on (its strength and
+/// gustiness per mille, the bearing it blows toward in degrees), kept in
+/// the clock.
+pub fn set_wind(db: &Arc<Db<Arena>>, pm: u16, dir: u16, gust: u16) -> Result<(), String> {
+    if pm > 1000 || gust > 1000 || dir >= 360 {
+        return Err("the wind is 0 to 1000 per mille, toward 0 to 359 degrees, gusting 0 to 1000 per mille".into());
+    }
+    let h = host(db)?;
+    push(&mut h.lock().unwrap_or_else(|e| e.into_inner()), Change::Wind { pm, dir, gust });
+    db.write(|tx| {
+        let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+        tx.grid_clock.upsert(0, GridClock { wind: pm, wind_dir: dir, gust, ..clock })
+    })
+    .map_err(|e| format!("could not keep the wind: {e}"))
 }
 
 /// (Slice 3) Whether `dir` is a unit vector in per mille (give or take).

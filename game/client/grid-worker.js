@@ -23,7 +23,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     // (the worker keeps its own time: the page's clock is its own plus
     // `skew`, set by each `run`, whose levels and knobs it steps with until
     // the next)
-    let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity;
+    let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity, sentDrift = 0;
     function take(m) {
       if (m.t === "make") { G = window.Grid.make(m.b); return; }
       if (!G) return;
@@ -45,7 +45,9 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       const n = window.Grid.run(G, performance.now() + skew, args.levels, args.k, args.most);
       // (weather, slice 3) the snow's regions drawn again (a few chunks a run)
       const snowParts = window.Grid.snowMesh(G, args.eye);
-      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0) return;
+      // (weather, slice 4: and when the snow drifted moved, for the page's footing)
+      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0 && G.drifted === sentDrift) return;
+      sentDrift = G.drifted;
       const read = [], hand = [];
       for (const ck of G.redraw) {
         const p = window.Grid.readOf(G, ck);
@@ -64,7 +66,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       let stacks = 0;
       for (const c of G.chunks.values()) stacks += c.size;
       const stored = runs++ % STORED_EVERY === 0 ? window.Grid.stored(G) : -1;
-      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks, fallen: G.fallen, snow: G.snow, snowParts }, hand);
+      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks, fallen: G.fallen, snow: G.snow, snowParts, drifted: G.drifted, driftOct: G.driftOct }, hand);
     }
     setInterval(() => { try { tick(); } catch (err) { self.postMessage({ t: "error", why: String(err && err.stack || err) }); } }, window.Grid.STEP_MS);
     self.onmessage = (e) => {

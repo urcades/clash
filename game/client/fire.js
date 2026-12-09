@@ -99,7 +99,11 @@ window.Fire = (() => {
     if (buf && buf.length >= need) return buf;
     return new Float32Array(Math.max(need, buf ? buf.length * 2 : 256));
   }
-  function points(F, b, t, extra, out) {
+  // (weather, slice 4) `lean` (optional, [x, z] m a metre up: Gale.flameLean,
+  // or a function of the flame's place giving it): the flames bent
+  // downwind, more the higher they rise
+  function points(F, b, t, extra, out, lean) {
+    const leanAt = (p) => (!lean ? NO_LEAN : typeof lean === "function" ? lean(p) || NO_LEAN : lean);
     const o = out || { flames: { data: null, count: 0 }, smoke: { data: null, count: 0 } };
     const fl = [];
     const push = (x, y, z, size, kind, shade) => fl.push(x, y, z, size, kind, shade);
@@ -107,21 +111,22 @@ window.Fire = (() => {
       const w = box[3] - box[0], d = box[5] - box[2];
       const n = Math.max(1, Math.min(MOST_FLAMES, Math.round((w * d) / FLAME_M2)));
       const tall = oil > 0 ? 0.7 : 0.45;
+      const [lx, lz] = leanAt([(box[0] + box[3]) / 2, box[4], (box[2] + box[5]) / 2]);
       for (let i = 0; i < n; i++) {
         const u = rnd(id, i), v = rnd(i, id), ph = rnd(id + 7, i + 3) * 6.28;
         const flick = 0.5 + 0.5 * Math.sin(t * (7 + 5 * u) + ph);
         const x = box[0] + w * (0.15 + 0.7 * u), z = box[2] + d * (0.15 + 0.7 * v);
         const lift = ((t * (1.3 + u) + u) % 1);
-        push(x, box[4] + 0.05 + lift * tall, z, (0.28 + 0.2 * flick) * (1 - 0.6 * lift), 0, flick);
+        push(x + lx * lift * tall, box[4] + 0.05 + lift * tall * (1 - 0.3 * Math.min(1, Math.hypot(lx, lz))), z + lz * lift * tall, (0.28 + 0.2 * flick) * (1 - 0.6 * lift), 0, flick);
       }
-      push((box[0] + box[3]) / 2, box[4] + 0.3, (box[2] + box[5]) / 2, Math.min(2.5, 0.9 + Math.hypot(w, d)), 1, 0.5 + 0.5 * Math.sin(t * 9 + id));
+      push((box[0] + box[3]) / 2 + lx * 0.25, box[4] + 0.3, (box[2] + box[5]) / 2 + lz * 0.25, Math.min(2.5, 0.9 + Math.hypot(w, d)), 1, 0.5 + 0.5 * Math.sin(t * 9 + id));
     }
     for (let j = 0; extra && j < extra.length; j++) {
-      const e = extra[j], s = e.size || 0.25;
+      const e = extra[j], s = e.size || 0.25, [lx, lz] = leanAt(e.p);
       for (let i = 0; i < 3; i++) {
         const lift = ((t * (1.6 + 0.3 * i) + i / 3) % 1);
         const flick = 0.5 + 0.5 * Math.sin(t * (8 + i) + j * 1.7);
-        push(e.p[0] + (rnd(j, i) - 0.5) * s * 0.6, e.p[1] + lift * s * 1.6, e.p[2] + (rnd(i, j) - 0.5) * s * 0.6, s * (1.1 - 0.7 * lift), 0, flick);
+        push(e.p[0] + (rnd(j, i) - 0.5) * s * 0.6 + lx * lift * s * 1.6, e.p[1] + lift * s * 1.6, e.p[2] + (rnd(i, j) - 0.5) * s * 0.6 + lz * lift * s * 1.6, s * (1.1 - 0.7 * lift), 0, flick);
       }
       push(e.p[0], e.p[1] + s * 0.5, e.p[2], s * 3.5, 1, 0.5);
     }
@@ -147,6 +152,7 @@ window.Fire = (() => {
     o.smoke.count = sm.length / 6;
     return o;
   }
+  const NO_LEAN = [0, 0];
   function tint(F, b, eye) {
     const s = smokeAt(F, b, eye);
     if (s <= 0.02) return null;

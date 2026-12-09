@@ -300,6 +300,9 @@ window.Move = (() => {
   // both bodies: the clone's step (Nav.stepBody) takes it too.
   // (weather, slice 2) `wet` (0..1, optional): how wet with rain the
   // ground is there (main.js's wetFoot): the hold falls toward WET_GRIP.
+  // (weather, slice 4) env.nudge(p) (optional, Gale.nudge's [x, z] m/s for
+  // feet at p): a strong gust carries the body as a current does, swept
+  // against the place (dry ground or in the air; Nav.stepBody's the same).
   // (weather, slice 3) `packed` (0..1, optional): the share of the snow
   // under the feet that is packed (Snow.underFoot): the hold falls toward
   // SNOW_GRIP as well.
@@ -380,6 +383,9 @@ window.Move = (() => {
       if (w.speed > 0) airAccelerate(s, w.dir, w.speed, C.sv_airaccelerate, dt);
       tryMove(s, dt, env);
     }
+    // (weather, slice 4) a strong gust's nudge
+    const nd = env.nudge ? env.nudge(s.p) : null;
+    if (nd && (nd[0] || nd[1])) { sweep(s, 0, nd[0] * dt, env); sweep(s, 2, nd[1] * dt, env); }
     categorize(s, env);
     // FinishGravity
     if (!s.ground) s.v[1] -= g * 0.5 * dt;

@@ -155,10 +155,14 @@ window.Bow = (() => {
   const dragPerM = (k, kg) => (Math.max(0, k.dragPm) / 1e6) * (REF_KG / Math.max(1e-3, kg));
   // One step of `dt` s of state { p, v } (m, m/s): gravity and drag
   // (dv = −c |v| v dt, c the drag a metre), semi-implicit. A new state.
-  function step(s, dt, c) {
-    const sp = Math.hypot(s.v[0], s.v[1], s.v[2]);
+  // (Weather, slice 4) `wind` (optional, [x, y, z] m/s: Gale.at): the drag
+  // is the air's on the thing's speed through it, so a missile drifts
+  // downwind, a light or draggy one more.
+  function step(s, dt, c, wind) {
+    const wx = wind ? wind[0] : 0, wz = wind ? wind[2] : 0, rx = s.v[0] - wx, rz = s.v[2] - wz;
+    const sp = Math.hypot(rx, s.v[1], rz);
     const f = 1 / (1 + c * sp * dt);
-    const v = [s.v[0] * f, (s.v[1] - G * dt) * f, s.v[2] * f];
+    const v = [wx + rx * f, (s.v[1] - G * dt) * f, wz + rz * f];
     return { p: [s.p[0] + v[0] * dt, s.p[1] + v[1] * dt, s.p[2] + v[2] * dt], v };
   }
   // The flight of state `s` over `dt` s, in steps of at most STEP_M:
@@ -167,14 +171,17 @@ window.Bow = (() => {
   // its speed (Water's `arrow` knob), and under water the drag is
   // WATER_DRAG times the air's (at least WATER_DRAG_MIN a metre).
   const WATER_DRAG = 60, WATER_DRAG_MIN = 0.5;
-  function fly(s, dt, c, wet, keep = 1) {
+  // (Weather, slice 4) `wind` (optional): Gale.at's [x, y, z] m/s, or a
+  // function of the point giving it.
+  function fly(s, dt, c, wet, keep = 1, wind = null) {
     const sp = Math.max(1, Math.hypot(s.v[0], s.v[1], s.v[2]) + G * dt);
     const n = Math.max(1, Math.ceil((sp * dt) / STEP_M));
     const out = [];
     let cur = s;
     for (let i = 0; i < n; i++) {
       const inside = !!wet && wet(cur.p);
-      const next = step(cur, dt / n, inside ? Math.max(WATER_DRAG_MIN, c * WATER_DRAG) : c);
+      const w = inside || !wind ? null : typeof wind === "function" ? wind(cur.p) : wind;
+      const next = step(cur, dt / n, inside ? Math.max(WATER_DRAG_MIN, c * WATER_DRAG) : c, w);
       if (wet && !inside && wet(next.p)) next.v = next.v.map((x) => x * Math.max(0, Math.min(1, keep)));
       out.push({ from: cur, to: next });
       cur = next;

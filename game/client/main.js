@@ -386,7 +386,13 @@
   // before the feet that read it
   const snow = Snow.make();
   const snowKnobs = { ...Snow.DEFAULTS };
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips)
+  // (weather, slice 4) the wind (Gale: its gusts as the grid's clock has
+  // them, the same for both bodies) and what it blows (Debris: the page's
+  // own leaves, straw and grit); made here, before the feet it nudges
+  const gale = Gale.make();
+  const galeKnobs = { ...Gale.DEFAULTS };
+  const blown = Debris.make(1400);
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
@@ -448,7 +454,7 @@
   const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
   function placeClone(from, dt, jump) {
     cloneFeet.pos = cloneState.pos;
-    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs) }); // (weather, slice 2: one rule for both; slice 3: and the snow's)
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(CLONE, p) }); // (weather, slice 2: one rule for both; slice 3: and the snow's; slice 4: and the gusts')
   }
   // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
   // a frame once the place is known (navGrow), so no frame stalls; its way
@@ -752,8 +758,8 @@
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
-    flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share);
-    firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints);
+    flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share, Math.min(1, gale.speed / 16)); // (weather, slice 4: guttering in the wind)
+    firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints, gale.speed > 0.3 ? (p) => Gale.flameLean(gale, Gale.keep(gale, skyMap, p)) : null); // (slice 4: leaning downwind, less in shelter)
     return { flames: firePoints.flames, smoke: firePoints.smoke, tint: eye ? Fire.tint(fire, b, eye) : null };
   }
   // E by a fire: light the torch in a hand, an arrow on the bow, or heat
@@ -1455,6 +1461,7 @@
   window.duelLadder = () => ({ ...ladder, ring: inRing(), rung: rungNow(), dead: deaths.has(CLONE), s: gateRow("gate-s"), n: gateRow("gate-n"), offer: mechOffer(), skill: mindKnobs.skill, bold: mindKnobs.bold }); // (for the console and the browser checks)
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
+  window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
   function ladderStep(now) {
     if (!net || !net.connected()) return;
     if (!Number.isFinite(ladder.rung) && now - ladder.askedAt > 3000 && net.send("points")) ladder.askedAt = now; // (slice 5: its state, once a connect)
@@ -2098,7 +2105,7 @@
       const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
       const c = f.c !== undefined ? f.c : arrowC;
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
-      for (const seg of Bow.fly(f.s, dt, c, wet, waterKnobs.arrow)) {
+      for (const seg of Bow.fly(f.s, dt, c, wet, waterKnobs.arrow, windAt(f.s.p))) { // (weather, slice 4: carried by the wind)
         missilePasses(f, seg, by, what === "round"); // (the sound pass, slice 2: a hiss passing near, a splash)
         missileWet(f, seg, wet, by, what);
         const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
@@ -2757,7 +2764,7 @@
       const c = Throw.dragPerM(k, h.f.fig);
       let t = h.f.t;
       const wet = Water.flight(water, now, waterKnobs);
-      for (const seg of Bow.fly(h.f.s, dt, c, wet, waterKnobs.arrow)) { // (hazards, slice 2: as an arrow's)
+      for (const seg of Bow.fly(h.f.s, dt, c, wet, waterKnobs.arrow, windAt(h.f.s.p))) { // (hazards, slice 2: as an arrow's) (weather, slice 4: and the wind's)
         missileWet(h, seg, wet, h.by, "thrown"); // (the sound pass, slice 2)
         const step = dt / Math.max(1, Math.ceil((Math.max(1, Math.hypot(...h.f.s.v) + 9.81 * dt) * dt) / Bow.STEP_M));
         const A = hurledAt(h, seg.from.p, seg.from.v, t), B = hurledAt(h, seg.to.p, seg.to.v, t + step);
@@ -3292,6 +3299,70 @@
     const v = [(tip[0] - prev[0]) / dt, (tip[1] - prev[1]) / dt, (tip[2] - prev[2]) / dt];
     const line = Snow.blow(snow, id, [tip[0], at.floor, tip[2]], [v[0], v[2]], Math.hypot(v[0], v[1], v[2]), blunt, performance.now());
     if (line) net.send(line);
+  }
+  // (weather, slice 4) The wind: its strength, bearing and gustiness are
+  // the grid's (Grid.windOf: the server's `wind` changes), its gusts worked
+  // out from the grid's clock (Grid.timeOf), so both bodies, and every
+  // page, feel the same gust at once. Here each frame: the wind felt
+  // (Gale.frame), the plumes and flames leaning, the blown bits, the bed,
+  // the panel's line. It carries missiles (windAt, Bow.fly), nudges a body
+  // in a strong gust (galeNudge, Move's env and Nav's opts), masks what the
+  // clone hears (noiseAt). The drifts are the grid's (Grid.driftOf: drawn
+  // by the lying snow's lee shares). The test aid sends `gale <pm> <dir>
+  // <gust>` (until slice 9's draw).
+  panel.onGale = (pm, dir, gust) => {
+    if (net) net.send(`gale ${Math.max(0, Math.min(1000, Math.round(pm)))} ${((Math.round(dir) % 360) + 360) % 360} ${Math.max(0, Math.min(1000, Math.round(gust)))}`);
+  };
+  let galeAt = 0, galeShown = "";
+  // the wind at p (m): [x, y, z] m/s, or null in a calm
+  const windAt = (p) => (gale.speed > 0 && p ? Gale.at(gale, skyMap, p) : null);
+  // the nudge a strong gust gives body `id` with feet at p (none lying down)
+  function galeNudge(id, p) {
+    if (!(gale.speed > galeKnobs.nudgeAt)) return null;
+    const pose = id === PLAYER ? playerPose : clonePose;
+    if (pose && (pose.down || pose.dead)) return null;
+    const f = bodyFigures.get(id);
+    return Gale.nudge(gale, skyMap, p, (f && Number(f.weight) > 0 ? Number(f.weight) : 76705) / 1000, galeKnobs);
+  }
+  // a floor material's pattern by its name (the place's), kept
+  function patternOf(name) {
+    if (!name) return "";
+    let pat = materialPattern.get(name);
+    if (pat === undefined) {
+      const m = ((Place.current() && Place.current().plan && Place.current().plan.materials) || []).find((x) => x.name === name);
+      materialPattern.set(name, (pat = m ? m.pattern : ""));
+    }
+    return pat;
+  }
+  const blownWays = {
+    ground: (x, z, y) => { const b = Place.current(); return b ? Place.groundAt(b, x, z, y) : null; },
+    pattern: (x, y, z) => { const b = Place.current(); return b ? patternOf(Place.footing(b, [x, y, z], 0.01)) : ""; },
+    snow: (x, y, z) => { const at = snowy() ? Grid.snowAt(grid, x, y + 0.05, z, gridKnobs.snow_most) : null; return at ? at.depth : 0; },
+  };
+  let blownPlace = null;
+  let galeCost = 0; // (ms a frame on the page's thread, eased: for the console)
+  window.duelGale = () => ({ gale: { ...gale }, cost: galeCost, flying: blown.flying, moving: blown.moving, drift: grid ? Grid.driftOf(grid) : null }); // (for the console and the browser checks)
+  function galeFrame(now, eye) {
+    const t0 = performance.now();
+    const out = galeFrameOf(now, eye);
+    galeCost = galeCost * 0.95 + (performance.now() - t0) * 0.05;
+    return out;
+  }
+  function galeFrameOf(now, eye) {
+    const dt = galeAt ? (now - galeAt) / 1000 : 0;
+    galeAt = now;
+    Gale.frame(gale, grid ? Grid.windOf(grid) : null, grid ? Grid.timeOf(grid, now) : null, dt, galeKnobs);
+    Air.setLean(air, Gale.lean(gale));
+    const shown = `${gale.pm} ${grid ? Grid.windOf(grid).dir : 0} ${gale.gustPm} ${gale.speed.toFixed(1)}`;
+    if (shown !== galeShown) { galeShown = shown; Panel.setGale(panel, gale.pm, grid ? Grid.windOf(grid).dir : 0, gale.gustPm, gale.speed); }
+    // the blown bits round the eye (laid again for a new place)
+    if (blownPlace !== Place.current()) { blownPlace = Place.current(); blown.placed = false; }
+    if (blownPlace) Debris.frame(blown, gale, skyMap, eye, dt, now, blownWays);
+    // the bed: the wind at the ear, walls near upwind (a whistle), a roof
+    const kept = Gale.keep(gale, skyMap, eye), open = Rain.open(skyMap, eye) ? 1 : 0.35;
+    Sound.setGale((gale.speed * kept) / Math.max(1, galeKnobs.speed), gale.speed > 0 ? Math.min(1, 4 * kept * (1 - kept) + (kept < 0.97 ? 0.25 : 0)) : 0, open, Math.min(1, blown.moving / 40));
+    const d = grid ? Grid.driftOf(grid) : { drifted: 0, oct: 0 };
+    return { v: gale.v, carried: gale.carried, drift: d.drifted, oct: d.oct };
   }
   function airFrame(eye) {
     return Air.setSmoke(air, fire, Place.current(), flameLights, eye);
@@ -4079,6 +4150,7 @@
         else if (key.startsWith("water.")) { if (!Grid.knob(gridKnobs, key, value) && !Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rain.")) { if (!Grid.knob(gridKnobs, key, value)) Rain.knob(rainKnobs, key, value); } // (weather, slice 2)
         else if (key.startsWith("snow.")) { if (!Grid.knob(gridKnobs, key, value)) Snow.knob(snowKnobs, key, value); } // (weather, slice 3)
+        else if (key.startsWith("gale.")) { if (!Grid.knob(gridKnobs, key, value)) Gale.knob(galeKnobs, key, value); } // (weather, slice 4)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -7267,6 +7339,8 @@
     let masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.7, cloneState.pos[2]]) ? 1 : 0.5) : 1;
     // (weather, slice 3: the snowfall's hush and the snow lying at its ears muffle more)
     if (snow.share > 0 || snowy()) masked *= 1 - Snow.mask(snow, snowUnder(cloneState.pos), snowKnobs);
+    // (weather, slice 4: the wind at its ears masks more, less in shelter)
+    if (gale.speed > 0) masked *= 1 - Gale.mask(gale, Gale.keep(gale, skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.7, cloneState.pos[2]]), galeKnobs);
     if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.reachOf(kind)) * loud * masked, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
@@ -10483,6 +10557,7 @@
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
+    const windDrawn = galeFrame(now, eye); // (weather, slice 4: before the fires, which lean and gutter in it)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
     const daylight = daylightFrame(now);
@@ -10497,6 +10572,7 @@
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
+      wind: windDrawn, debris: Debris.instances(blown), // (weather, slice 4: the wind, what it blows)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

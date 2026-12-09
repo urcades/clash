@@ -464,6 +464,9 @@ window.Nav = (() => {
       p[0] = from[0] + (v[0] + dv[0] * k) * dt;
       p[2] = from[2] + (v[1] + dv[1] * k) * dt;
     }
+    // (weather, slice 4) a strong gust's nudge (Gale.nudge, o.nudge(from)), as Move's
+    const nd = o.nudge ? o.nudge(from) : null;
+    if (nd && dt > 0) { p[0] += nd[0] * dt; p[2] += nd[1] * dt; }
     const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
     if (!fitsAt(from[0], from[2], from[1])) {
       // (already in something, a stance kept from before: it walks out as it likes)

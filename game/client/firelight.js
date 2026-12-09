@@ -62,17 +62,24 @@ window.FireLight = (() => {
   }
 
   // a flame's flicker (0.7..1.1), its own phase from its seed
-  function flicker(t, seed) {
-    return 0.9 + 0.09 * Math.sin(t * 10.7 + seed) + 0.06 * Math.sin(t * 23.3 + seed * 2.7) + 0.04 * Math.sin(t * 4.1 + seed * 0.7);
+  // (weather, slice 4) `gutter` (0..1: the wind on the flames, Gale's): a
+  // flame in the wind gutters, its light ducking and leaping
+  function flicker(t, seed, gutter = 0) {
+    const f = 0.9 + 0.09 * Math.sin(t * 10.7 + seed) + 0.06 * Math.sin(t * 23.3 + seed * 2.7) + 0.04 * Math.sin(t * 4.1 + seed * 0.7);
+    if (!(gutter > 0)) return f;
+    const g = Math.min(1, gutter), duck = Math.max(0, Math.sin(t * 6.1 + seed * 1.9) * Math.sin(t * 2.3 + seed));
+    return Math.max(0.3, f + g * (0.22 * Math.sin(t * 17.3 + seed * 1.3) + 0.14 * Math.sin(t * 31.7 + seed * 3.1) - 0.45 * duck * duck));
   }
+  let gutterNow = 0;
   const keyOf = (tag, p) => `${tag}:${Math.round(p[0] / GROUP)},${Math.round(p[1] / GROUP)},${Math.round(p[2] / GROUP)}`;
   const seedOf = (p) => (p[0] * 12.9898 + p[2] * 78.233 + p[1] * 3.1) % 6.283;
   function light(p, base, power, reach, t, tag, skip, kind) {
-    const f = power * flicker(t, seedOf(p));
+    const f = power * flicker(t, seedOf(p), gutterNow);
     return { p, color: [base[0] * f, base[1] * f, base[2] * f], power: power * (base[0] + base[1] + base[2]), reach, key: keyOf(tag, p), skip: skip === undefined ? null : skip, kind };
   }
 
-  function gather(F, b, t, extra, lampList, share) {
+  function gather(F, b, t, extra, lampList, share, gutter = 0) {
+    gutterNow = Math.max(0, Math.min(1, Number(gutter) || 0));
     const out = [];
     // the burning blocks, those near one another as one fire
     const groups = [];

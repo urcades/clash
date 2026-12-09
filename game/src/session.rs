@@ -1840,6 +1840,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            Ok(ClientMsg::Gale(pm, dir, gust)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::grid::set_wind(&db, pm, dir, gust)
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::SnowFill(mm)) => {
                 if pour_rate.allow(Instant::now()) {
                     crate::grid::fill_snow(&db, mm)

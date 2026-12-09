@@ -39,6 +39,12 @@
 //     feet at (x, y, z) m, or null; Grid.snowMesh(G, most, eye) → the snow
 //     drawn, by region ({ key, data, index, count }: SNOW_FLOATS a vertex,
 //     Render.setSnow's layout), for the chunks that changed
+//   (slice 4) the wind and the drifts (grid.rs's, line for line):
+//     Grid.windOf(G) → { pm, dir, gust } (strength and gustiness per mille,
+//     the bearing it blows toward, degrees: 0 toward +x, 90 toward +z);
+//     Grid.driftOf(G) → { drifted, oct }: the snow drifted (hundredths of a
+//     mm at a lee share of 1000) and the octant it drifts toward; the snow
+//     lying (snowAt, the mesh) takes each column's lee share of it
 window.Grid = (() => {
   const VOXEL_MM = 20, CHUNK = 100, CELLS = CHUNK * CHUNK, PER_MM = 100, STEP_MS = 50, HASH_EVERY = 40;
   const WATER = 0, FEET_MM = 100;
@@ -46,7 +52,7 @@ window.Grid = (() => {
   const LEVEL = 250; // hundredths of a mm: a level within a voxel, as drawn (an eighth)
   const FILM_DRAWN = 0.8; // mm: the least water drawn over its floor
   const SETTLE = 20; // steps between a chunk's soaking and drying (a second), staggered by its key
-  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000, snow_fall: 20, snow_most: 50000 });
+  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000, snow_fall: 20, snow_most: 50000, drift_fall: 40, drift_least: 300 });
   const HOLLOW_TRIES = 12;
   const FEED_S = 10, FEED_SKEW = 21; // (slice 2) seconds between a hollow's feeds; steps between one hollow's and the next's
   const RAIN_EVERY = Number(globalThis.RAIN_EVERY || 30); // (slice 2) seconds between a hollow's feeds // (slice 2) candidate columns tried for each square's hollow
@@ -65,6 +71,9 @@ window.Grid = (() => {
     // (slice 3: snow)
     "snow.fall_mm_min": ["snow_fall", (v) => Math.floor(v / 1000)],
     "snow.most_mm": ["snow_most", (v) => Math.floor(v / 1000) * PER_MM],
+    // (slice 4: the wind's drifts)
+    "gale.drift_mm_min": ["drift_fall", (v) => Math.floor(v / 1000)],
+    "gale.drift_pm": ["drift_least", (v) => Math.max(0, Math.min(999, Math.floor(v / 1000)))],
   };
   function knob(knobs, key, value) {
     if (!Object.hasOwn(KEYS, key)) return false;
@@ -130,6 +139,10 @@ window.Grid = (() => {
       // remainder; each chunk's tops and shares (kept); the chunks whose
       // snow is drawn again, and their meshes (the worker's)
       snow: 0, fallen: 0, fallRem: 0, tops: new Map(), shares: new Map(), snowDirty: new Set(), snowMeshes: new Map(), snowRegions: new Set(), snowAll: false,
+      // (slice 4) the wind, the snow drifted and its octant, each chunk's
+      // lee shares (kept until the octant turns), and what the snow was
+      // last drawn with (whether lee shares were drawn, and their octant)
+      wind: 0, windDir: 0, gust: 0, drifted: 0, driftRem: 0, driftOct: 0, lees: new Map(), leeDrawn: "",
     };
   }
   const inField = (G, i, k) => i >= 0 && k >= 0 && i < G.w && k < G.d;
@@ -214,7 +227,8 @@ window.Grid = (() => {
     G.hollows = null;
     G.tops.clear(); // (slice 3)
     G.shares.clear();
-    lastTopsG = null; lastShG = null;
+    G.lees.clear(); // (slice 4)
+    lastTopsG = null; lastShG = null; lastLeeG = null;
     G.snowAll = true;
     lastSpansG = null;
     G.grateChunks.clear();
@@ -303,6 +317,8 @@ window.Grid = (() => {
     if (ch.kind === "press") press(G, ch.at, ch.dir, ch.hl, ch.hw, ch.keep, k.snow_most);
     if (ch.kind === "dig") dig(G, ch.at, ch.r, ch.dir, ch.bite, k.snow_most);
     if (ch.kind === "melt") melt(G, ch.at, ch.r, ch.units, ch.water, k.snow_most);
+    // (slice 4) the wind
+    if (ch.kind === "wind") { G.wind = Math.max(0, Math.min(1000, ch.pm | 0)); G.windDir = (((ch.dir | 0) % 360) + 360) % 360; G.gust = Math.max(0, Math.min(1000, ch.gust | 0)); }
   }
 
   // ---- (slice 3) the snow (grid.rs's rules, line for line) ----
@@ -370,20 +386,75 @@ window.Grid = (() => {
     const shelter = near > 0 ? (SHELTER + 1 - near) * SHELTER_PM : 0;
     return Math.max(0, Math.min(1200, 1000 + lie(i, k) - shelter));
   }
-  // the snow on a column of share s whose stack on its top is c (hundredths of a mm)
-  function snowOfCell(G, c, s, most) {
+  // the snow on a column of share s and lee share lee whose stack on its top is c (hundredths of a mm)
+  function snowOfCell(G, c, s, lee, most) {
     if (c && c.fell > 0) {
       const p = c.packed * VOX, grown = Math.floor((Math.max(0, G.fallen - (c.fell - 1)) * s) / 1000);
       return p + Math.min(c.loose + grown, Math.max(0, most - p));
     }
-    return Math.min(Math.floor((G.fallen * s) / 1000), most);
+    const drift = s > 0 ? Math.floor((G.drifted * lee) / 1000) : 0;
+    return Math.max(0, Math.min(Math.floor((G.fallen * s) / 1000) + drift, most));
+  }
+  // ---- (slice 4) the drifts (grid.rs's lee_at, lee_of, drift) ----
+  const LEE_COLS = 75, LEE_STEP = 4, LEE_PM = 1500, OPEN_PM = 150, ERODE = 4, NO_LEE = -32768;
+  const OCTANTS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  const octant = (dir) => Math.floor(((((dir | 0) % 360) + 360) % 360 + 22) / 45) % 8;
+  let lastLeeG = null, lastLeeK = 0, lastLee = null;
+  // column (i, k)'s lee share (per mille) for the octant drifted toward:
+  // 0 while nothing has drifted (`always`: worked out anyway, to draw)
+  function leeAt(G, i, k, always = false) {
+    if ((!always && G.drifted === 0) || !inField(G, i, k)) return 0;
+    const key = spansKey(Math.floor(i / CHUNK), Math.floor(k / CHUNK)), c = colOf(i, k);
+    let l = lastLeeG === G && lastLeeK === key ? lastLee : G.lees.get(key);
+    if (!l) G.lees.set(key, (l = new Int16Array(CELLS).fill(NO_LEE)));
+    lastLeeG = G; lastLeeK = key; lastLee = l;
+    if (l[c] !== NO_LEE) return l[c];
+    const v = leeOf(G, i, k);
+    l[c] = v;
+    return v;
+  }
+  // chunk (cx, cz)'s highest top (mm; NO_TOP none or out of the field), kept
+  // with its tops (which stand until the place changes)
+  function mostOf(G, cx, cz) {
+    if (cx < 0 || cz < 0 || cx * CHUNK >= G.w || cz * CHUNK >= G.d) return NO_TOP;
+    const t = topsFor(G, cx, cz);
+    if (t.most === undefined) { let m = NO_TOP; for (let c = 0; c < CELLS; c++) if (t.top[c] > m) m = t.top[c]; t.most = m; }
+    return t.most;
+  }
+  function leeOf(G, i, k) {
+    if (!topAt(G, i, k)) return 0;
+    const t = TT, [dx, dz] = OCTANTS[G.driftOct % 8];
+    // (the same answer, sooner: nothing upwind within reach, the chunks it
+    // could lie in, stands a wall above this top; LEE_COLS < CHUNK)
+    const cx = Math.floor(i / CHUNK), cz = Math.floor(k / CHUNK);
+    let most = Math.max(mostOf(G, cx, cz), mostOf(G, cx - dx, cz), mostOf(G, cx, cz - dz), mostOf(G, cx - dx, cz - dz));
+    if (most < t + WALL_MM) return -OPEN_PM;
+    for (let d = 1; d <= LEE_COLS; d += LEE_STEP) {
+      if (topAt(G, i - dx * d, k - dz * d) && TT >= t + WALL_MM) return Math.trunc((LEE_PM * (LEE_COLS + 1 - d)) / LEE_COLS);
+    }
+    return -OPEN_PM;
+  }
+  function drift(G, k) {
+    if (G.fallen === 0 || k.drift_fall <= 0 || G.wind <= k.drift_least) return;
+    const eff = Math.trunc(((G.wind - k.drift_least) * 1000) / Math.max(1, 1000 - k.drift_least));
+    const oct = octant(G.windDir);
+    if (oct !== G.driftOct && G.drifted === 0) { G.driftOct = oct; G.driftRem = 0; G.lees.clear(); lastLeeG = null; }
+    if (oct !== G.driftOct) {
+      const rem = G.driftRem + ERODE * 1000 * k.drift_fall * PER_MM;
+      G.drifted = Math.max(0, G.drifted - Math.floor(rem / FALL_PER));
+      G.driftRem = rem % FALL_PER;
+    } else {
+      const rem = G.driftRem + eff * k.drift_fall * PER_MM, was = G.drifted;
+      G.drifted = Math.min(G.drifted + Math.floor(rem / FALL_PER), Math.max(G.fallen, was));
+      G.driftRem = rem % FALL_PER;
+    }
   }
   // column (i, k)'s snow now: SH_T its top, SH_S its snow, SH_P its packed voxels; false over nothing
   let SH_T = 0, SH_S = 0, SH_P = 0, SH_M = 0;
   function snowHere(G, i, k, most) {
     if (!topAt(G, i, k)) return false;
-    const t = TT, m = TM, s = shareAt(G, i, k), c = cellAt(G, chunkOf(G, i, k), colOf(i, k), t);
-    SH_T = t; SH_M = m; SH_S = snowOfCell(G, c, s, most); SH_P = c && c.fell > 0 ? c.packed : 0;
+    const t = TT, m = TM, s = shareAt(G, i, k), lee = leeAt(G, i, k), c = cellAt(G, chunkOf(G, i, k), colOf(i, k), t);
+    SH_T = t; SH_M = m; SH_S = snowOfCell(G, c, s, lee, most); SH_P = c && c.fell > 0 ? c.packed : 0;
     return true;
   }
   function stamp(G, i, k, top, mat, packed, loose) {
@@ -414,6 +485,7 @@ window.Grid = (() => {
   function fill(G, units) {
     G.fallen = Math.max(0, units | 0);
     G.fallRem = 0;
+    G.drifted = 0; G.driftRem = 0; // (slice 4)
     G.snowOn = false; // (what is drawn is worked out again)
     for (const [ck, chunk] of [...G.chunks]) {
       let changed = false;
@@ -605,6 +677,7 @@ window.Grid = (() => {
       G.fallen = Math.min(G.fallen + Math.floor(rem / FALL_PER), Math.max(k.snow_most * 2, G.fallen));
       G.fallRem = rem % FALL_PER;
     }
+    drift(G, k); // (slice 4) the wind drifts the snow lying
     G.step = s;
     if (G.chunks.size === 0) { G.active.clear(); return; }
     const mats = G.b.plan.materials, soakOf = mats.map((m) => (m.pattern === "grass" ? k.soak_grass : m.pattern === "earth" ? k.soak_earth : 0));
@@ -747,7 +820,9 @@ window.Grid = (() => {
       sum = (sum + h) >>> 0;
     }
     // (slice 3) and the snow fallen
-    return (sum + mix(mix(mix(0x5e0f, G.fallen), G.fallRem), G.snow)) >>> 0;
+    sum = (sum + mix(mix(mix(0x5e0f, G.fallen), G.fallRem), G.snow)) >>> 0;
+    // (slice 4) and the wind and the drift
+    return (sum + mix(mix(mix(mix(mix(mix(0x3a1d, G.wind), G.windDir), G.gust), G.drifted), G.driftRem), G.driftOct)) >>> 0;
   }
 
   // ---- the wire ----
@@ -763,6 +838,10 @@ window.Grid = (() => {
     G.snow = Math.max(0, Math.min(1000, msg.snow | 0)); // (slice 3)
     G.fallen = Math.max(0, msg.fallen || 0);
     G.fallRem = Math.max(0, msg.fallRem || 0);
+    // (slice 4)
+    G.wind = Math.max(0, Math.min(1000, msg.wind | 0)); G.windDir = (msg.windDir | 0) % 360; G.gust = Math.max(0, Math.min(1000, msg.gust | 0));
+    G.drifted = Math.max(0, msg.drifted || 0); G.driftRem = Math.max(0, msg.driftRem || 0);
+    if ((msg.driftOct | 0) % 8 !== G.driftOct) { G.driftOct = (msg.driftOct | 0) % 8; G.lees.clear(); lastLeeG = null; }
     G.snowAll = true;
     for (const c of msg.cells) {
       let chunk = G.chunks.get(c.ck);
@@ -929,30 +1008,35 @@ window.Grid = (() => {
   // (u16: 0 a top, 1 a side across x, 2 across z), and the snow fallen when its stack was made (f32; −1: the fallen
   // snow's own, no stack). A top's floor is −32768 (it stands on its snow
   // alone); a side's corners 1 and 2 are the near column's, 0 and 3 the
-  // far one's, so the quad faces whichever is lower. Regions of SNOW_REGION chunks a side are sent whole. ----
-  const SNOW_BYTES = 20, SNOW_REGION = 4, SNOW_MESH_MS = 8, SIDE_HANG = 50;
+  // far one's, so the quad faces whichever is lower. Regions of SNOW_REGION chunks a side are sent whole.
+  // (Slice 4) then its column's lee share (i16, per mille) and the octant
+  // it was worked out for (i16; −1 none): the shader adds the snow
+  // drifted by it. ----
+  const SNOW_BYTES = 24, SNOW_REGION = 4, SNOW_MESH_MS = 8, SIDE_HANG = 50;
   let SV = new ArrayBuffer(SNOW_BYTES * 65536), SV16 = new Uint16Array(SV), SVI16 = new Int16Array(SV), SV32 = new Float32Array(SV), SVN = 0;
-  function snowVertex(i, k, F, clamp, s, L, P, S, face) {
+  function snowVertex(i, k, F, clamp, s, L, P, S, face, lee = 0, oct = -1) {
     if ((SVN + 1) * SNOW_BYTES > SV.byteLength) {
       const old = new Uint8Array(SV, 0, SVN * SNOW_BYTES);
       SV = new ArrayBuffer(SV.byteLength * 2); SV16 = new Uint16Array(SV); SVI16 = new Int16Array(SV); SV32 = new Float32Array(SV);
       new Uint8Array(SV).set(old);
     }
-    const o = SVN * 10;
+    const o = SVN * 12;
     SV16[o] = i; SV16[o + 1] = k;
     SVI16[o + 2] = Math.max(-32768, Math.min(32767, F)); SVI16[o + 3] = Math.max(-32768, Math.min(32767, clamp));
     SV16[o + 4] = s; SV16[o + 5] = Math.min(65535, L); SV16[o + 6] = Math.min(65535, P); SV16[o + 7] = face;
-    SV32[SVN * 5 + 4] = S;
+    SV32[SVN * 6 + 4] = S;
+    SVI16[o + 10] = lee; SVI16[o + 11] = oct;
     SVN++;
   }
   const E = CHUNK + 1, EC = E * E; // (a chunk's columns and the row and column past its +x and +z edges)
-  const PF = new Int32Array(EC), PS = new Uint16Array(EC), PP = new Uint16Array(EC), PL = new Uint32Array(EC), PSS = new Float64Array(EC), PK = new Float64Array(EC), PH = new Uint8Array(EC);
+  const PLE = new Int16Array(EC), PF = new Int32Array(EC), PS = new Uint16Array(EC), PP = new Uint16Array(EC), PL = new Uint32Array(EC), PSS = new Float64Array(EC), PK = new Float64Array(EC), PH = new Uint8Array(EC);
   function snowChunkMesh(G, ck) {
     const ci0 = (ck % G.cw) * CHUNK, ck0 = Math.floor(ck / G.cw) * CHUNK, ids = new Map();
+    const lees = G.leeDrawn !== "", oct = lees ? G.driftOct : -1; // (slice 4)
     let any = false;
     for (let a = 0; a < E; a++) for (let b = 0; b < E; b++) {
       const q = a * E + b, i = ci0 + b, k = ck0 + a;
-      PP[q] = 0; PL[q] = 0; PSS[q] = -1; PH[q] = 0; PS[q] = 0;
+      PP[q] = 0; PL[q] = 0; PSS[q] = -1; PH[q] = 0; PS[q] = 0; PLE[q] = 0;
       if (!topAt(G, i, k)) { PF[q] = NO_TOP; PK[q] = -1; continue; }
       const t = TT; // (shareAt may read other columns' tops)
       PF[q] = t;
@@ -964,13 +1048,18 @@ window.Grid = (() => {
         let id = ids.get(key);
         if (id === undefined) ids.set(key, (id = 1e12 + ids.size));
         PK[q] = id;
-      } else { PK[q] = t * 2048 + s; PH[q] = s > 0 ? 1 : 0; }
+      } else {
+        const lee = lees && s > 0 ? leeAt(G, i, k, true) : 0;
+        PLE[q] = lee;
+        PK[q] = (t * 2048 + s) * 4096 + lee + 2048;
+        PH[q] = s > 0 ? 1 : 0;
+      }
       if (PH[q] && a < CHUNK && b < CHUNK) any = true;
     }
     if (!any) return null;
     SVN = 0;
     let face = 0;
-    const vtx = (q, i, k, clamp) => snowVertex(i, k, PF[q], clamp, PS[q], PL[q], PP[q], PSS[q], face);
+    const vtx = (q, i, k, clamp) => snowVertex(i, k, PF[q], clamp, PS[q], PL[q], PP[q], PSS[q], face, PLE[q], oct);
     // (an edge's far side over nothing stands as the near side's floor, with no snow)
     const side = (qa, qb, ia, ka, ib, kb, ic, kc, id, kd) => {
       // (it hangs a little under the higher floor, to cover the ground's own step when the snow below it is thin)
@@ -1056,6 +1145,9 @@ window.Grid = (() => {
       G.snowAll = true;
     }
     const cd = ceilDiv(G.d, CHUNK);
+    // (slice 4) under a wind the lee shares are drawn, for the octant the snow drifts toward
+    const lee = G.wind > 0 || G.drifted > 0 ? `on ${G.driftOct}` : "";
+    if (lee !== G.leeDrawn) { G.leeDrawn = lee; G.snowAll = true; }
     if (G.snowAll) { G.snowAll = false; for (let ck = 0; ck < G.cw * cd; ck++) G.snowDirty.add(ck); }
     if (G.snowDirty.size) {
       const t0 = performance.now();
@@ -1107,7 +1199,7 @@ window.Grid = (() => {
       const pack = G.snowRead.get(ck);
       if (pack) for (let q = 0; q < pack.length; q += 5) if (pack[q] === col && pack[q + 1] === t) { c = { packed: pack[q + 2], loose: pack[q + 3], fell: pack[q + 4] }; break; }
     } else c = cellAt(G, ck, col, t);
-    const d = snowOfCell(G, c, s, most);
+    const d = snowOfCell(G, c, s, leeAt(G, i, k), most);
     if (!(d > 0)) return null;
     const packed = c && c.fell > 0 ? Math.min(d, c.packed * VOX) : 0;
     return { depth: d / PER_MM / 1000, packed: packed / PER_MM / 1000, loose: (d - packed) / PER_MM / 1000, floor: t / 1000 };
@@ -1147,6 +1239,11 @@ window.Grid = (() => {
     }
     // (slice 3) the snow fallen and falling, and its regions drawn again
     if (Number.isFinite(m.fallen)) { R.fallen = m.fallen; R.snow = m.snow; }
+    // (slice 4) the snow drifted, and its octant (the lee shares again when it turns)
+    if (Number.isFinite(m.drifted)) {
+      R.drifted = m.drifted;
+      if (m.driftOct !== R.driftOct) { R.driftOct = m.driftOct; R.lees.clear(); lastLeeG = null; }
+    }
     if (m.snowParts) for (const part of m.snowParts) R.snowParts.push(part);
     if (m.drawn) R.drawn = { data: m.drawn, count: m.count };
     if (m.stored >= 0) R.storedN = m.stored;
@@ -1172,14 +1269,18 @@ window.Grid = (() => {
     return { floor, h, extra: Float64Array.from(extra), snow: Float64Array.from(snow) };
   }
   const R_ = {
-    load(R, msg) { R.read.clear(); R.snowRead.clear(); R.loaded = true; R.want = false; R.step = msg.step; R.rain = Math.max(0, Math.min(1000, msg.rain | 0)); R.snow = Math.max(0, Math.min(1000, msg.snow | 0)); R.fallen = msg.fallen || 0; post(R, { t: "load", msg }); return R; },
+    load(R, msg) { R.read.clear(); R.snowRead.clear(); R.loaded = true; R.want = false; R.step = msg.step; R.rain = Math.max(0, Math.min(1000, msg.rain | 0)); R.snow = Math.max(0, Math.min(1000, msg.snow | 0)); R.fallen = msg.fallen || 0;
+      // (slice 4) the wind (the drift comes from the worker)
+      R.wind = Math.max(0, Math.min(1000, msg.wind | 0)); R.windDir = (msg.windDir | 0) % 360; R.gust = Math.max(0, Math.min(1000, msg.gust | 0));
+      post(R, { t: "load", msg }); return R; },
     change(R, ch) {
       if (ch && ch.kind === "rain") R.rain = Math.max(0, Math.min(1000, ch.pm | 0));
       if (ch && ch.kind === "snow") R.snow = Math.max(0, Math.min(1000, ch.pm | 0)); // (slice 3)
+      if (ch && ch.kind === "wind") { R.wind = Math.max(0, Math.min(1000, ch.pm | 0)); R.windDir = (((ch.dir | 0) % 360) + 360) % 360; R.gust = Math.max(0, Math.min(1000, ch.gust | 0)); } // (slice 4: a few steps early)
       if (R.loaded) post(R, { t: "change", ch });
       return true;
     },
-    clock(R, s, now) { post(R, { t: "clock", s, now }); },
+    clock(R, s, now) { R.server = { step: s, at: now }; post(R, { t: "clock", s, now }); }, // (slice 4: the page's own clock, for the wind's gusts)
     check(R, s, sum) { if (R.loaded) post(R, { t: "check", s, sum }); },
     run(R, now, levels, k = DEFAULTS, most = 8, eye = null) {
       // (the worker steps on its own clock; it is sent the page's now, the
@@ -1193,7 +1294,8 @@ window.Grid = (() => {
       R.spans.clear();
       R.tops.clear(); // (slice 3)
       R.shares.clear();
-      lastTopsG = null; lastShG = null;
+      R.lees.clear(); // (slice 4)
+      lastTopsG = null; lastShG = null; lastLeeG = null;
       lastSpansG = null;
       post(R, { t: "place", blocks: R.b.blocks, level: R.b.level, off: R.b.off });
     },
@@ -1225,6 +1327,12 @@ window.Grid = (() => {
   // here: at most a few chunks a call)
   const snowOf = (G) => (G ? G.snow || 0 : 0);
   const fallenOf = (G) => (G ? G.fallen || 0 : 0);
+  // (slice 4) the wind, the snow drifted, and the grid's time (s: the
+  // server's step and the page's time since, for the gusts; null before
+  // the server's clock comes)
+  const windOf = (G) => (G ? { pm: G.wind || 0, dir: G.windDir || 0, gust: G.gust || 0 } : { pm: 0, dir: 0, gust: 0 });
+  const driftOf = (G) => (G ? { drifted: G.drifted || 0, oct: G.driftOct || 0 } : { drifted: 0, oct: 0 });
+  const timeOf = (G, now) => (G && G.server ? (G.server.step + (now - G.server.at) / STEP_MS) * (STEP_MS / 1000) : null);
   function snowParts(G, eye) {
     if (!G) return [];
     if (G.remote) { const p = G.snowParts; G.snowParts = []; return p; }
@@ -1240,5 +1348,6 @@ window.Grid = (() => {
     run: either("run", run), placeChanged: either("placeChanged", placeChanged), waterAt: either("waterAt", waterAt), stored: either("stored", stored),
     remote, readOf, placeOf, rainOf,
     snowOf, fallenOf, snowAt, snowMesh, snowParts, SNOW_BYTES, SNOW_REGION, PRESS_MM, // (slice 3)
+    windOf, driftOf, timeOf, octant, OCTANTS, // (slice 4)
   };
 })();
