@@ -58,7 +58,7 @@ window.Grid = (() => {
   const LEVEL = 250; // hundredths of a mm: a level within a voxel, as drawn (an eighth)
   const FILM_DRAWN = 0.8; // mm: the least water drawn over its floor
   const SETTLE = 20; // steps between a chunk's soaking and drying (a second), staggered by its key
-  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000, snow_fall: 20, snow_most: 50000, drift_fall: 40, drift_least: 300,
+  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000, pool_ml: 60000, snow_fall: 20, snow_most: 50000, drift_fall: 40, drift_least: 300,
     blood_film: 1000, blood_dry: 200, blood_flow_pm: 500, oil_film: 300, oil_dry: 100, wash: 600, oil_burn: 1200, oil_least: 50 }); // (slice 7: the liquids by kind)
   const HOLLOW_TRIES = 12;
   const FEED_S = 10, FEED_SKEW = 21; // (slice 2) seconds between a hollow's feeds; steps between one hollow's and the next's
@@ -74,6 +74,7 @@ window.Grid = (() => {
     "water.seep_mm_min": ["seep", (v) => Math.floor((v * PER_MM) / 1000)],
     "rain.hollow_l_min": ["hollow_ml_min", (v) => Math.floor(v)],
     "rain.puddle_l": ["puddle_ml", (v) => Math.floor(v)],
+    "rain.pool_l": ["pool_ml", (v) => Math.floor(v)], // (fix 9)
     "rain.hollow_m": ["hollow_chunks", (v) => Math.max(1, Math.min(64, Math.floor(Math.floor(v / 1000) / 2)))],
     // (slice 3: snow)
     "snow.fall_mm_min": ["snow_fall", (v) => Math.floor(v / 1000)],
@@ -707,9 +708,21 @@ window.Grid = (() => {
         if (mats[ct[1]] && mats[ct[1]].pattern === "water") continue;
         if (best === null || ct[0] < best.top) best = { i, k, top: ct[0] };
       }
-      if (best) out.push(best);
+      if (best) out.push(caught(G, best));
     }
     return out;
+  }
+  // (fix 9, 2026-12-09) A hollow in a `catch`'s footprint (the plan's: a
+  // stepped floor) gives its rain at the catch's point instead, its
+  // lowest, as part of one pool (rain.pool_l, not a puddle's
+  // rain.puddle_l); grid.rs's `caught`.
+  function caught(G, h) {
+    const x = G.fx0 + h.i * VOXEL_MM + VOXEL_MM / 2, z = G.fz0 + h.k * VOXEL_MM + VOXEL_MM / 2;
+    const c = (G.b.plan.catches || []).find((c) => x >= c.at[0] && x < c.at[2] && z >= c.at[1] && z < c.at[3]);
+    if (!c) return h;
+    const i = Math.floor((c.to[0] - G.fx0) / VOXEL_MM), k = Math.floor((c.to[1] - G.fz0) / VOXEL_MM);
+    const ct = inField(G, i, k) ? columnTop(G, i, k) : null;
+    return ct ? { i, k, top: ct[0], pool: true } : h;
   }
   // (slice 2) the rain this step: each hollow, every FEED_S seconds (at
   // the steps where its number × FEED_SKEW and the step sum to a multiple
@@ -721,7 +734,7 @@ window.Grid = (() => {
   function rainOn(G, s, k) {
     if (!(G.rain > 0) || !(k.hollow_ml_min > 0) || !(k.puddle_ml > 0)) return;
     if (!G.hollows || G.hollowsN !== k.hollow_chunks) { G.hollows = hollowsOf(G, k.hollow_chunks); G.hollowsN = k.hollow_chunks; }
-    const units = idiv(G.rain * k.hollow_ml_min * 250 * FEED_S, 60000), full = idiv(G.rain * k.puddle_ml * 250, 1000);
+    const units = idiv(G.rain * k.hollow_ml_min * 250 * FEED_S, 60000), puddle = idiv(G.rain * k.puddle_ml * 250, 1000), pool = idiv(G.rain * k.pool_ml * 250, 1000);
     if (units <= 0) return;
     for (let n = 0; n < G.hollows.length; n++) {
       if ((s + n * FEED_SKEW) % (SETTLE * FEED_S) !== 0) continue;
@@ -733,6 +746,7 @@ window.Grid = (() => {
         const chunk = G.chunks.get((cz + dz) * G.cw + cx + dx);
         if (chunk) for (const c of chunk.list) held += c.water;
       }
+      const full = h.pool ? pool : puddle; // (fix 9: a catch's pool)
       if (held >= full) continue;
       add(G, h.i, h.k, h.top, Math.min(units, full - held));
     }

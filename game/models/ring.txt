@@ -28,6 +28,20 @@ matter timber 90 140 120 250 4 5000
 
 ground 250 -1500 4000 0 1 floor floor 4000 0
 
+# ---- (weather fix-ups, fix 9) the square's floor terraced: a band 2 m
+# wide along its walls at the old floor (0: the gates' sills, the bell, the
+# grates as they were), then three steps of 50 mm down toward the middle,
+# each tread 2 m wide (-50 from 10 m out of the middle, -100 from 8 m), the
+# middle 12 m square at -150: a very shallow stepped basin where hard rain
+# gathers into a pool. (Each dip lowers the ground inside it; a blend of
+# 1 mm is a sharp step.)
+dip -10000 -10000 10000 10000 50 1
+dip -8000 -8000 8000 8000 50 1
+dip -6000 -6000 6000 6000 50 1
+# the rain falling in the square runs down the steps to the middle: the
+# grid's hollows in it give their rain there, one pool (rain.pool_l)
+catch square -12000 -12000 12000 12000 0 0
+
 # ---- the outer walls ----
 box outer-s wall -20000 -1500 -20000 20000 4000 -19000 2000 500 1000 1 0
 box outer-n wall -20000 -1500 19000 20000 4000 20000 2000 500 1000 1 0

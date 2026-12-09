@@ -1605,7 +1605,7 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 94: weather, slice 6 (cold): the `warmth` table.
 /// 95: weather, slice 7 (liquids): `GridCell::dye`.
 /// 96: weather, slice 9 (the run's draw): the `run_weather` table.
-pub const FORMAT_VERSION: u64 = 96;
+pub const FORMAT_VERSION: u64 = 97;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

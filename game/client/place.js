@@ -96,7 +96,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], catches: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -170,6 +170,17 @@ window.Place = (() => {
           const [x0, z0, x1, z1] = ints(2, 4);
           if (!(x1 > x0 && z1 > z0)) bad("a grate's footprint");
           plan.grates.push({ name: w[1], at: [x0, z0, x1, z1] });
+          break;
+        }
+        case "catch": {
+          // (weather fix-ups, fix 9) where the rain falling in a footprint
+          // runs to (a stepped floor's lowest point): not a block (the
+          // digest does not see it); the grid's hollows in it give their
+          // rain there, as one pool (grid.js's hollowsOf, rain.pool_l)
+          if (w.length !== 8) bad("catch <name> <x0> <z0> <x1> <z1> <x> <z>");
+          const [x0, z0, x1, z1, x, z] = ints(2, 6);
+          if (!(x1 > x0 && z1 > z0 && x >= x0 && x < x1 && z >= z0 && z < z1)) bad("a catch's footprint, its point inside it");
+          plan.catches.push({ name: w[1], at: [x0, z0, x1, z1], to: [x, z] });
           break;
         }
         case "flow": {

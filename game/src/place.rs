@@ -185,6 +185,17 @@ pub struct Grate {
     pub at: [i32; 4],
 }
 
+/// (Weather fix-ups, fix 9) Where the rain falling in a footprint runs to
+/// (a `catch` line): its footprint (x0 z0 x1 z1, mm) and the point (x z,
+/// mm: a stepped floor's lowest). Not a block: the grid's hollows in it
+/// give their rain at the point, as one pool (`grid`, `rain.pool_l`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Catch {
+    pub name: String,
+    pub at: [i32; 4],
+    pub to: [i32; 2],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub name: String,
@@ -213,6 +224,8 @@ pub struct Plan {
     pub flows: Vec<Flow>,
     /// (Weather, slice 1) the drainage grates.
     pub grates: Vec<Grate>,
+    /// (Weather fix-ups, fix 9) where the rain in a footprint runs to.
+    pub catches: Vec<Catch>,
     /// (Hazards, slice 3) by material (its index): its `burn` row.
     pub burn: Vec<Option<Burn>>,
     /// The rooms that hold smoke, and the parts burning from the start
@@ -562,6 +575,19 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     return Err(bad("a grate's footprint"));
                 }
                 plan.grates.push(Grate { name: w[1].into(), at: [v[0], v[1], v[2], v[3]] });
+            }
+            // (weather fix-ups, fix 9) where the rain falling in a
+            // footprint runs to: not a block (the digest does not see it);
+            // the grid's hollows in it give their rain at its point
+            "catch" => {
+                if w.len() != 8 {
+                    return Err(bad("catch <name> <x0> <z0> <x1> <z1> <x> <z>"));
+                }
+                let v = ints(2, 6)?;
+                if !(v[2] > v[0] && v[3] > v[1] && v[4] >= v[0] && v[4] < v[2] && v[5] >= v[1] && v[5] < v[3]) {
+                    return Err(bad("a catch's footprint, its point inside it"));
+                }
+                plan.catches.push(Catch { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], to: [v[4], v[5]] });
             }
             "flow" => {
                 if w.len() != 9 {
