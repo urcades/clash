@@ -1423,17 +1423,21 @@ void main() {
   bool keyOn = dot(uKeyColor, vec3(1.0)) > 0.0;
   vec3 keyL = uKeyColor * mix(1.0, hg, ${AIR_FORWARD.toFixed(2)}) * ${AIR_BRIGHT.toFixed(2)};
   // the flames this ray passes within reach of: where it passes nearest (t0), how near (h²)
-  highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}];
+  highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}], shs[${FLAMES_MAX}];
   int mask = 0;
   for (int i = 0; i < ${FLAMES_MAX}; i++) {
     if (i >= uFlames) break;
     highp vec3 c = uFlame[i].xyz - o;
     highp float t0 = dot(c, d), h2 = max(dot(c, c) - t0 * t0, 0.0), r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
-    t0s[i] = t0; h2s[i] = h2; ws[i] = 0.0;
+    t0s[i] = t0; h2s[i] = h2; ws[i] = 0.0; shs[i] = 1.0;
     if (h2 >= r * r) continue;
     highp float w = sqrt(r * r - h2);
     ws[i] = w;
-    if (t0 + w > 0.0 && t0 - w < L) mask |= 1 << i;
+    if (t0 + w > 0.0 && t0 - w < min(dist, L)) {
+      mask |= 1 << i;
+      // (fix 2: its shadow read once, where the ray passes nearest, a little before a surface the ray ends on)
+      if (uFlameColor[i].w >= 0.0) shs[i] = flameShadow(floor(uFlameColor[i].w), o + d * clamp(t0, 0.0, max(dist - 0.3, 0.0)) - uFlame[i].xyz, uFlame[i].w);
+    }
   }
   int n = int(uMarch.x);
   float j = ign(vec2(px));
@@ -1446,31 +1450,30 @@ void main() {
     highp vec3 p = o + d * (L * pow((float(k) + j) / float(n), 1.5));
     highp vec2 sg = airAt(p);
     highp float dt = tb - ta;
+    // (fix-ups: the glow) each flame's light in this step: summed over the part of the
+    // step within its reach, taken by the air where the step passes
+    // nearest the flame (not where the step's jittered sample fell: one
+    // sample in a fire's plume once lit the whole reach, a dome with a
+    // dithered edge)
+    if (mask != 0) for (int i = 0; i < ${FLAMES_MAX}; i++) {
+      if (i >= uFlames) break;
+      if ((mask & (1 << i)) == 0) continue;
+      highp float u0 = max(ta - t0s[i], -ws[i]), u1 = min(min(tb, dist) - t0s[i], ws[i]);
+      if (!(u1 > u0)) continue;
+      highp vec2 sf = airAt(o + d * (t0s[i] + clamp(0.0, u0, u1)));
+      if (!(sf.y > 1e-5)) continue;
+      highp float aa = sqrt(1.0 + K * h2s[i]), sk = sqrt(K);
+      // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
+      highp float r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
+      highp float lit = max((atan(sk * u1 / aa) - atan(sk * u0 / aa)) / (sk * aa) - (u1 - u0) / (1.0 + K * r * r), 0.0);
+      S += T * exp(-sf.x * (t0s[i] + 0.5 * (u0 + u1) - ta)) * sf.y * uFlameColor[i].rgb * (${AIR_FLAME.toFixed(2)} * shs[i] * lit);
+    }
     if (!(sg.x > 1e-5)) continue;
     highp float ext = exp(-sg.x * dt), took = (1.0 - ext) / sg.x; // ∫ T over the step, per T at its start
     float roof = uSkyBox.z > 0.0 && skyTop(p.xz) > p.y + 0.1 ? ${AIR_ROOFED.toFixed(2)} : 1.0;
     vec3 li = uAmbAir * roof;
     if (keyOn) li += keyL * keySeen(p);
     S += T * sg.y * li * took;
-    // each flame once, in the step the ray passes nearest it: its light
-    // summed over all the ray within its reach, the air there taken as this
-    // step's, its shadow (a flame that casts one) read where the ray passes
-    // nearest
-    if (mask != 0) for (int i = 0; i < ${FLAMES_MAX}; i++) {
-      if (i >= uFlames) break;
-      if ((mask & (1 << i)) == 0) continue;
-      highp float tn = clamp(t0s[i], 0.0, L * 0.9999);
-      if (tn < ta || tn >= tb) continue;
-      highp float u0 = max(-t0s[i], -ws[i]), u1 = min(dist - t0s[i], ws[i]);
-      if (!(u1 > u0)) continue;
-      highp float aa = sqrt(1.0 + K * h2s[i]), sk = sqrt(K);
-      // (fix 2: its shadow read a little before a surface the ray ends on, not on it: a wall the flame lights at a slant shadowed itself)
-      float sh = uFlameColor[i].w >= 0.0 ? flameShadow(floor(uFlameColor[i].w), o + d * min(tn, max(dist - 0.3, 0.0)) - uFlame[i].xyz, uFlame[i].w) : 1.0;
-      // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
-      highp float r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
-      highp float lit = max((atan(sk * u1 / aa) - atan(sk * u0 / aa)) / (sk * aa) - (u1 - u0) / (1.0 + K * r * r), 0.0);
-      S += T * exp(-sg.x * (tn - ta)) * sg.y * uFlameColor[i].rgb * (${AIR_FLAME.toFixed(2)} * sh * lit);
-    }
     T *= ext;
     if (T < 0.005) break;
   }
