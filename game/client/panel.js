@@ -151,6 +151,7 @@ window.Panel = (() => {
     addWater(panel);
     addFire(panel);
     addLight(panel);
+    addRain(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -405,6 +406,32 @@ window.Panel = (() => {
     panel.bodies.appendChild(fog);
     panel.fog = { label: fogLabel, slider: fog };
   }
+  // (weather, slice 2) the rain (test aid, until slice 9's draw): its
+  // strength, sent when let go (`panel.onRain(pm)`, the page's: a `rain
+  // <pm>` line), and off; `setRain` shows the grid's
+  function addRain(panel) {
+    const label = make("div", "margin:6px 0 2px;", "rain (test aid): none");
+    const slider = make("input", "width:100%;", "");
+    Object.assign(slider, { type: "range", min: "0", max: "1000", step: "10", value: "0" });
+    slider.addEventListener("change", () => { if (panel.onRain) panel.onRain(Number(slider.value)); });
+    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name, pm] of [["no rain", 0], ["light", 250], ["steady", 550], ["heavy", 1000]]) {
+      const b = make("button", style, name);
+      b.type = "button";
+      b.addEventListener("click", () => { if (panel.onRain) panel.onRain(pm); });
+      buttons.appendChild(b);
+    }
+    panel.bodies.appendChild(label);
+    panel.bodies.appendChild(slider);
+    panel.bodies.appendChild(buttons);
+    panel.rain = { label, slider };
+  }
+  function setRain(panel, pm) {
+    if (!panel || !panel.rain) return;
+    panel.rain.label.textContent = pm > 0 ? `rain (test aid): ${Math.round(pm / 10)} %` : "rain (test aid): none";
+    if (document.activeElement !== panel.rain.slider) panel.rain.slider.value = String(pm);
+  }
   function setFog(panel, amount, farSeen) {
     if (!panel || !panel.fog) return;
     panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Math.round(farSeen)} m` : "fog (test aid): none";
@@ -495,5 +522,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, error, setOpen, setLab };
 })();

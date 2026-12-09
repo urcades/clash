@@ -61,7 +61,9 @@ window.Sound = (() => {
     // not swamp the mix; fires and flames are background kinds too)
     break: 0.9, rubble: 0.9, splash: 0.8, mech: 0.8, rush: 0.7, fire: 0.7, slip: 0.6, works: 0.5, swim: 0.45, skid: 0.4, blaze: 0.35, flame: 0.3,
     // (slice 6, the ladder and handling: the bell above all but a blow)
-    bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3 };
+    bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3,
+    // (weather, slice 2: the rain is a bed, kept: never counted or faded)
+    rain: 0.3 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -2804,6 +2806,60 @@ window.Sound = (() => {
       },
     };
   }
+  // (weather, slice 2) The rain, a bed (never placed or echoed) that
+  // follows the open sky: `d.strength` (0..1), `d.open` (0..1: how much of
+  // the sky over and round the listener is open: out in it, the hiss of
+  // drops on everything and their patter on the ground near; under a roof
+  // or in a room, dulled and lower), `d.roof` (0..1: a roof right overhead:
+  // the drum of drops on it, low taps at no fixed time), `d.water` (0..1:
+  // puddles near: a brighter plip among the patter). (RAIN_LEVEL: each
+  // layer's level, to tune by ear.)
+  const RAIN_LEVEL = { hiss: 0.075, patter: 0.06, dull: 0.07, drum: 0.05, plip: 0.016 };
+  function rainBed(v, d) {
+    const a = loop(v, 9.1), b = loop(v, 6.7);
+    const hiss = layer(v, a, { type: "bandpass", freq: 4200, q: 0.45 }), patter = layer(v, b, { type: "bandpass", freq: 1100, q: 0.8 });
+    const dull = layer(v, a, { type: "lowpass", freq: 650, q: 0.6 }), drum = layer(v, b, { type: "lowpass", freq: 220, q: 0.9 });
+    let f = d, stopped = false, timer = null;
+    function apply(tc) {
+      const k = Math.max(0, Math.min(1, f.strength || 0)), open = Math.max(0, Math.min(1, f.open ?? 1)), roof = Math.max(0, Math.min(1, f.roof || 0));
+      const loud = Math.sqrt(k);
+      glide(hiss.g.gain, RAIN_LEVEL.hiss * loud * open, tc);
+      glide(patter.g.gain, RAIN_LEVEL.patter * loud * (0.3 + 0.7 * open), tc);
+      glide(patter.f.frequency, 800 + 700 * k, tc);
+      glide(dull.g.gain, RAIN_LEVEL.dull * loud * (1 - open) * (0.5 + 0.5 * k), tc);
+      glide(drum.g.gain, RAIN_LEVEL.drum * loud * roof, tc);
+    }
+    // the taps: on a roof overhead low knocks; out in the open, near
+    // puddles, small bright plips; quicker the harder it rains
+    function taps() {
+      if (stopped) return;
+      const k = Math.max(0, Math.min(1, f.strength || 0)), roof = Math.max(0, Math.min(1, f.roof || 0)), water = Math.max(0, Math.min(1, f.water || 0));
+      if (k > 0.02) {
+        const at = Math.max(0, st.ctx.currentTime - v.at + 0.005);
+        if (roof > 0.1) clicks(v, { delay: at, n: 1 + Math.round(3 * k * Math.random()), gap: 0.03, spread: 0.9, freq: 260 + 160 * Math.random(), gain: RAIN_LEVEL.drum * roof * (0.6 + 0.6 * k), dur: 0.018 });
+        if (water > 0.05) clicks(v, { delay: at + 0.02, n: 1, gap: 0.01, freq: 2200 + 1600 * Math.random(), gain: RAIN_LEVEL.plip * water * k, dur: 0.008 });
+      }
+      timer = setTimeout(taps, (k > 0.02 ? 60 + 260 * (1 - k) : 400) * (0.5 + Math.random()));
+    }
+    apply(2.5); // (it comes up slowly)
+    timer = setTimeout(taps, 300);
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        apply(0.8);
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        for (const l of [hiss, patter, dull, drum]) glide(l.g.gain, 0, 0.6);
+        const end = st.ctx.currentTime + 2.5;
+        a.stop(end);
+        b.stop(end);
+        return 2.5;
+      },
+    };
+  }
   // (slice 3, held) A flail carried or spun, placed on its head: the
   // chain's links rattling as they move about the hand (more and quicker
   // the faster they move); spun, its head's whirr, a swell of air each turn
@@ -3417,7 +3473,7 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
+  const HELD = { bed, rain: rainBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
     swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld,
     charge: chargeHeld, handle: handleHeld, pry: pryHeld, wheeze: wheezeHeld };
 
@@ -3438,6 +3494,25 @@ window.Sound = (() => {
     st.bedPlace = name;
   }
   const place = () => st.place;
+  // (weather, slice 2) The rain over the listener (a bed, as the place's):
+  // its strength (0..1; 0 lets it die away), how open the sky is round the
+  // listener, a roof overhead, puddles near (0..1 each). Called every frame
+  // by the game: cheap when nothing changed.
+  function setRain(strength, open, roof, water) {
+    if (!st.ctx) return;
+    const k = Math.max(0, Math.min(1, Number(strength) || 0));
+    const d = { kind: "rain", pos: null, echo: false, strength: k, open: Math.max(0, Math.min(1, Number(open) || 0)), roof: Math.max(0, Math.min(1, Number(roof) || 0)), water: Math.max(0, Math.min(1, Number(water) || 0)) };
+    if (k <= 0) {
+      if (st.rain) { st.rain.stop(); st.rain = null; }
+      return;
+    }
+    const was = st.rainDesc;
+    if (!st.rain || !st.rain.playing()) { st.rain = hold(d, null, true); st.rainDesc = d; return; }
+    if (!was || Math.abs(was.strength - d.strength) > 0.02 || Math.abs(was.open - d.open) > 0.05 || Math.abs(was.roof - d.roof) > 0.05 || Math.abs(was.water - d.water) > 0.1) {
+      st.rain.update(d);
+      st.rainDesc = d;
+    }
+  }
 
   // The interface layer's sounds: soft and dry, never placed or echoed.
   // A click (a small wooden tick), a confirmation (two rising ticks), a
@@ -3704,5 +3779,5 @@ window.Sound = (() => {
   }
 
   return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
-    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place };
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain };
 })();

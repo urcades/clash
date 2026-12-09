@@ -950,9 +950,10 @@ window.Weapons = (() => {
   // thousandths), at `armour.burden_pm` of that: worn on the body, it
   // weighs less on the feet than its weight held out would. 0 with none.
   const MAIL = 7, CLOTH = 8;
-  function armourBurden(cells, tuning) {
+  // (weather, slice 2: `wet`, a multiplier on the cloth's weight: soaked)
+  function armourBurden(cells, tuning, wet = 1) {
     const t = (k, d) => (Number.isFinite(tuning[k]) ? tuning[k] : d);
-    const g = { plate: t("armour.plate_g", 4600) / 1000, mail: t("armour.mail_g", 5000) / 1000, cloth: t("armour.cloth_g", 1250) / 1000 };
+    const g = { plate: t("armour.plate_g", 4600) / 1000, mail: t("armour.mail_g", 5000) / 1000, cloth: (t("armour.cloth_g", 1250) / 1000) * wet };
     let sum = 0;
     for (const c of cells) sum += c.material === MAIL ? g.mail : c.material === CLOTH ? g.cloth : g.plate;
     return (sum * t("armour.burden_pm", 250)) / 1000;

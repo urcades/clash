@@ -1230,6 +1230,9 @@ pub enum ClientMsg {
     /// Weather, slice 1, a test aid (the ` menu): litres poured at (x, y,
     /// z) mm onto the grid (`grid::pour`).
     Pour([i32; 3], i64),
+    /// Weather, slice 2, a test aid (the ` menu): the rain's strength, per
+    /// mille (`grid::set_rain`).
+    Rain(u16),
     /// Weather, slice 1: the page's grid differs from the server's: send
     /// it the whole grid again.
     GridSync,
@@ -2201,6 +2204,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?)))
         }
         ["grid-sync"] => Ok(ClientMsg::GridSync),
+        // (weather, slice 2) `rain <0..=1000>`
+        ["rain", pm] => Ok(ClientMsg::Rain(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a rain line is `rain <0..=1000>`")?)),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
         ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(

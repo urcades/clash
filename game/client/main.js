@@ -381,7 +381,7 @@
   // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
   // null: none yet, or the player already overlaps it (then it lets go)
   let blocker = null;
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL) };
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p) }; // (weather, slice 2: wet ground holds the feet less)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
@@ -443,7 +443,7 @@
   const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
   function placeClone(from, dt, jump) {
     cloneFeet.pos = cloneState.pos;
-    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]) });
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p) }); // (weather, slice 2: one rule for both)
   }
   // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
   // a frame once the place is known (navGrow), so no frame stalls; its way
@@ -580,6 +580,7 @@
     return g;
   }
   Place.listen((b) => {
+    if (typeof materialPattern !== "undefined") materialPattern.clear(); // (weather, slice 2)
     water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); dye = Dye.make(b, water);
     const was = grid;
     if (was && was.remote) was.worker.terminate();
@@ -689,7 +690,8 @@
     const d = downOf(id), down = !!down0 || Down.lying(d), rolls = Down.rolling(d) ? 4 : 0;
     const on = fireOn(id, p, down), was = heatSent.get(id);
     const line = (flags) => net.send(`heat ${id} ${Math.round(p[0] * 1000)} ${Math.round(p[1] * 1000)} ${Math.round(p[2] * 1000)} ${flags}`);
-    if (!on.by && !on.afire && on.smoke <= 0) {
+    // (weather, slice 2: and while it carries a flame in the rain, which may put it out)
+    if (!on.by && !on.afire && on.smoke <= 0 && !(rain.share > 0 && carriesLight(id))) {
       if (was) { heatSent.delete(id); line(down ? 1 : 0); }
       return;
     }
@@ -1208,7 +1210,7 @@
   };
   const burdenOf0 = (id) => {
     const held = arms ? Weapons.carried(arms, holds, id) : null;
-    const worn = Weapons.armourBurden(armourOn(id), tuningValues) + gearBurden(id); // (inventory, slice 4: and what it carries)
+    const worn = Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs)) + gearBurden(id); // (inventory, slice 4: and what it carries) (weather, slice 2: soaked cloth heavier)
     return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
   };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
@@ -3187,6 +3189,49 @@
     Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
   };
   Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
+  // (weather, slice 2) The rain (Rain): its strength is the grid's (the
+  // server's `rain` changes: Grid.rainOf), the same on every page; here
+  // what the page makes of it each frame: the drawn strength, the wet
+  // ground and bodies, the air's falling rain, the sky's cloud, the sound,
+  // the drops on the view. The test aid sends `rain <pm>` (until slice 9's
+  // draw).
+  const rain = Rain.make();
+  const rainKnobs = { ...Rain.DEFAULTS };
+  const materialPattern = new Map(); // a material's name → its pattern (the place's)
+  panel.onRain = (pm) => { if (net) net.send(`rain ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
+  let rainShown = -1, rainAt = 0;
+  // how wet the ground under feet at p is for their hold (Move.grip's `wet`)
+  function wetFoot(p) {
+    if (!(rain.ground > 0)) return 0;
+    const b = Place.current();
+    if (!b) return 0;
+    const name = Place.footing(b, p, HULL);
+    if (!name) return 0;
+    let pat = materialPattern.get(name);
+    if (pat === undefined) {
+      const m = ((b.plan && b.plan.materials) || []).find((x) => x.name === name);
+      materialPattern.set(name, (pat = m ? m.pattern : ""));
+    }
+    return Rain.footing(rain, pat, Rain.open(skyMap, [p[0], p[1] + 0.1, p[2]]));
+  }
+  function rainFrame(now, eye) {
+    const dt = rainAt ? (now - rainAt) / 1000 : 0;
+    rainAt = now;
+    Rain.frame(rain, grid ? Grid.rainOf(grid) : 0, dt);
+    Air.setFalling(air, "rain", Rain.sigma(rain, rainKnobs));
+    if (rain.pm !== rainShown) { rainShown = rain.pm; Panel.setRain(panel, rain.pm); }
+    // the bodies soak under the open rain and dry under a roof
+    Rain.soak(rain, PLAYER, Rain.open(skyMap, [player.p[0], player.p[1] + 1.8, player.p[2]]), dt, rainKnobs);
+    Rain.soak(rain, CLONE, Rain.open(skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.8, cloneState.pos[2]]), dt, rainKnobs);
+    // the sound: how open the sky is round the ear (its column and four
+    // round it, 2 m out), a roof overhead, puddles at the feet
+    let open = 0;
+    for (const [dx, dz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) open += Rain.open(skyMap, [eye[0] + dx, eye[1], eye[2] + dz]) ? 0.2 : 0;
+    const top = skyMap ? Sky.topAt(skyMap, eye[0], eye[2]) : -Infinity, roof = top > eye[1] && top < eye[1] + 6 ? 1 : 0;
+    const puddle = grid && Grid.waterAt(grid, player.p[0], player.p[1], player.p[2]) ? 1 : 0;
+    Sound.setRain(rain.share, open, roof, puddle);
+    return { share: rain.share, wet: rain.ground, time: now / 1000, open: Rain.open(skyMap, eye) };
+  }
   function airFrame(eye) {
     return Air.setSmoke(air, fire, Place.current(), flameLights, eye);
   }
@@ -3196,7 +3241,7 @@
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    return (lastDaylight = Sky.at(lightState.hour));
+    return (lastDaylight = Sky.at(lightState.hour, { overcast: Rain.overcast(rain) })); // (weather, slice 2: cloud under the rain)
   }
   // (weather and light, slice L4) Darkness and sight: the one measure
   // (Sight.seen) of how much of a thing at `p` body `viewer`'s eye at `eye`
@@ -3971,6 +4016,7 @@
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("water.")) { if (!Grid.knob(gridKnobs, key, value) && !Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
+        else if (key.startsWith("rain.")) { if (!Grid.knob(gridKnobs, key, value)) Rain.knob(rainKnobs, key, value); } // (weather, slice 2)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -6289,6 +6335,22 @@
   // `size`, from viewSize; `blind`: Sight.frame's, the path fading where the
   // player cannot see; the HUD itself is never murked; `screen`:
   // Mortal.screen's, drawn over it, or null).
+  // (weather, slice 2) the drops gathered on the view (more looking up),
+  // under what the HUD shows
+  let viewDropsAt = 0;
+  function rainOnView(now, size, open) {
+    const dt = viewDropsAt ? (now - viewDropsAt) / 1000 : 0;
+    viewDropsAt = now;
+    if (!rain.drops.length && !(rain.share > 0)) return;
+    const dpr = window.devicePixelRatio || 1;
+    hud.save();
+    hud.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hud.globalCompositeOperation = "destination-over";
+    // (as bright as the sky and the sun or moon over the eye make them)
+    const L = lastDaylight, lit = L && L.sky && L.color ? Math.min(1, (L.sky[0] + L.sky[1] + L.sky[2] + L.color[0] + L.color[1] + L.color[2]) / 2.4) : 1;
+    Rain.view(rain, hud, size.width, size.height, dt, open, input.pitch, lit);
+    hud.restore();
+  }
   function drawHud(now, posed, viewProj, size, blind, screen) {
     const dpr = window.devicePixelRatio || 1;
     const { width, height } = size;
@@ -7129,7 +7191,10 @@
   function noiseAt(kind, pos, reach, by = 0, loud = 1, detail = undefined, sounds = true) {
     const t = performance.now();
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
-    if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.reachOf(kind)) * loud, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
+    // (weather, slice 2: the rain's own noise masks a share of what the
+    // clone would hear, all of it out in the rain, half under a roof)
+    const masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.7, cloneState.pos[2]]) ? 1 : 0.5) : 1;
+    if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.reachOf(kind)) * loud * masked, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
   }
@@ -7526,7 +7591,7 @@
   // armour's and its gear's burdens are at `armour.burden_pm` / `gear.burden_pm`
   // of their weight, about a quarter: taken back to the weight), a `pack`.
   function bodyLoad(id) {
-    const burden = arms ? Weapons.armourBurden(armourOn(id), tuningValues) + gearBurden(id) : 0;
+    const burden = arms ? Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs)) + gearBurden(id) : 0;
     return { armour: armourKind(id), load: Math.round(burden / 25) / 10, pack: wornPack(id) !== null };
   }
   // What a body's fluid is: an undead's ooze, an automaton's oil, else blood.
@@ -10335,6 +10400,7 @@
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
+    const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const daylight = daylightFrame(now);
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
@@ -10345,10 +10411,12 @@
       flameLights, // (slice L2: the flames' light)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
+      rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
+    rainOnView(now, size, rainDrawn.open && !Input.over(input)); // (weather, slice 2: drops on the view)
   }
   requestAnimationFrame(frame);
 })();

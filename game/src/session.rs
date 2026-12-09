@@ -1824,6 +1824,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            Ok(ClientMsg::Rain(pm)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::grid::set_rain(&db, pm)
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::GridSync) => {
                 grid_sync.store(true, Ordering::Relaxed);
                 Ok(())

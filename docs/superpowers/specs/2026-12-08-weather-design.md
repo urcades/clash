@@ -482,6 +482,56 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   timber (a held sound per nearby surface type), puddles splashing under
   feet (the sound pass's water sounds).
 
+### As built (slice 2)
+
+- **The water rule chosen (cheaper than drop-by-drop).** Rain on every
+  open column cost 27 ms a step on the field, over the 2 ms budget, and
+  spread water thinly that the dry rule then ate. Instead the field is cut
+  into squares (`rain.hollow_m`, 12 m); in each, 12 columns picked by the
+  grid's hash, and the one with the lowest open top (no grate, basin or
+  water material) is its **hollow**. Every 10 s (`FEED_S`, staggered by
+  `FEED_SKEW` steps) a hollow takes 10 s of `rain.hollow_l_min` × the
+  strength, while its chunk and the eight round it hold less than
+  `rain.puddle_l` × the strength. So puddles gather in low spots, run off
+  down the field's terraces, drain at the grates, soak into earth and grass;
+  a full puddle sleeps. The rest of the open ground reads wet by a shader
+  tint and sheen, not water. Same integers on both sides (`rain_on` /
+  `rainOn`); the hashes match (grid test and node).
+- `water.seep_mm_min` (0.5 mm a minute): every floor loses that much,
+  counted as dried, so the field does not flood. A stack that only thins at
+  settle no longer wakes its neighbours (only one that empties).
+- The strength is the grid's: `Change::Rain { pm }`, `gridc <step> rain
+  <pm>`, the frame header `at <epoch> <step> <rain>`, kept in
+  `GridClock::rain` (FORMAT_VERSION 90). `grid::set_rain(db, pm)`,
+  `grid::rain_in(r)`; the page's `Grid.rainOf(G)`. Test aid: `rain <pm>`
+  (panel: slider and none/light/steady/heavy).
+- Browser `Rain` (rain.js): eased strength, how wet the open ground is
+  (wets in about 25 s, dries in 4 min), each body's soak (`rain.wet_s`,
+  `rain.dry_s`), `sigma` for `Air.setFalling(A, "rain", σ)` (`rain.sight_m`),
+  `overcast` for `Sky.at(hour, { overcast })`, `footing` (stone, wood grain,
+  iron, ice: full; earth and grass: half), `mask`, `clothWeight`, `view`
+  (drops on the view, more looking up, dimmed at night).
+- Play: wet open ground grips at `move.WET_GRIP` (0.6) for both bodies
+  (Move.grip's `wet`, Nav's `o.wet`); soaked cloth weighs up to
+  1 + `rain.cloth_wet_pm` (worn cloth only, in `armourBurden`); the rain
+  masks `rain.mask_pm` of what the clone hears (half under a roof); fires
+  open to the sky go out by `rain.fire_out_pm` (items lying lit, burning
+  blocks not lit by the plan, a held torch or a burning body; the plan's
+  lamps stay lit). Puddles slow by the existing wading rule.
+- Drawn: up to 9000 streaks round the eye, made in the vertex shader, not
+  drawn under a column's top on the sky map, lit by the sky and the flames;
+  wet open ground darker by material, with a sky, sun and flame sheen.
+- Sound: one held bed (`Sound.setRain(strength, open, roof, water)`):
+  hiss and patter in the open, dulled indoors, a drum and taps under a
+  roof, plips by puddles.
+- Costs (node, the worker's tick with its mesh; server release): heavy
+  rain on the field 1.6 ms a tick (busiest 5 s 1.9), server 0.16 ms
+  (busiest 0.37); light (300) field 0.3 / 0.03 ms; ring heavy 0.6 / 0.06,
+  light 0.1 / 0.01. Main thread unchanged (~0.02 ms).
+- Not done: blood paint washed off, lying cloth soaking, splashes under
+  feet, per-surface rain sounds (one bed instead), the clone choosing
+  cover (slice 8).
+
 ## 7. Snow (slice 3)
 
 - **(owner)** Flakes fall as single voxels (drawn falling, a voxel on

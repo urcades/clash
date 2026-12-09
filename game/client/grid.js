@@ -29,6 +29,9 @@
 //     placeChanged, waterAt, mesh and stored take it as they take G
 //   Grid.readOf(G, ck), Grid.placeOf(b): the worker's read copy of a
 //     chunk, and what it is sent of the place
+//   (slice 2) Grid.rainOf(G): the rain's strength (per mille), from the
+//     `rain` changes and the frame; it gathers into the hollows (grid.rs's
+//     hollows_of), and water seeps from any floor (`seep`)
 window.Grid = (() => {
   const VOXEL_MM = 20, CHUNK = 100, CELLS = CHUNK * CHUNK, PER_MM = 100, STEP_MS = 50, HASH_EVERY = 40;
   const WATER = 0, FEET_MM = 100;
@@ -36,7 +39,10 @@ window.Grid = (() => {
   const LEVEL = 250; // hundredths of a mm: a level within a voxel, as drawn (an eighth)
   const FILM_DRAWN = 0.8; // mm: the least water drawn over its floor
   const SETTLE = 20; // steps between a chunk's soaking and drying (a second), staggered by its key
-  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50 });
+  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000 });
+  const HOLLOW_TRIES = 12;
+  const FEED_S = 10, FEED_SKEW = 21; // (slice 2) seconds between a hollow's feeds; steps between one hollow's and the next's
+  const RAIN_EVERY = Number(globalThis.RAIN_EVERY || 30); // (slice 2) seconds between a hollow's feeds // (slice 2) candidate columns tried for each square's hollow
   const KEYS = {
     "water.flow_pm": ["flow_pm", (v) => Math.floor(v / 1000)], "water.keep_pm": ["keep_pm", (v) => Math.floor(v / 1000)],
     "water.film_um": ["film", (v) => Math.floor(Math.floor(v / 1000) * PER_MM / 1000)],
@@ -44,6 +50,11 @@ window.Grid = (() => {
     "water.still_um": ["still", (v) => Math.floor(Math.floor(v / 1000) * PER_MM / 1000)],
     "water.soak_grass_mm_min": ["soak_grass", (v) => Math.floor(v / 1000) * PER_MM], "water.soak_earth_mm_min": ["soak_earth", (v) => Math.floor(v / 1000) * PER_MM],
     "water.pour_l": ["pour", (v) => Math.floor(v / 1000)],
+    // (slice 2: rain)
+    "water.seep_mm_min": ["seep", (v) => Math.floor((v * PER_MM) / 1000)],
+    "rain.hollow_l_min": ["hollow_ml_min", (v) => Math.floor(v)],
+    "rain.puddle_l": ["puddle_ml", (v) => Math.floor(v)],
+    "rain.hollow_m": ["hollow_chunks", (v) => Math.max(1, Math.min(64, Math.floor(Math.floor(v / 1000) / 2)))],
   };
   function knob(knobs, key, value) {
     if (!Object.hasOwn(KEYS, key)) return false;
@@ -103,6 +114,8 @@ window.Grid = (() => {
       marks: new Map(), marksCk: -1, marksLast: null, wakeAll: true, knobsAt: "", basinOf: new Map(),
       // the page's: the server's clock, the sums to check, the chunks to draw again, their meshes
       grateChunks: new Map(), basinChunks: new Map(), server: null, sums: new Map(), want: false, loaded: false, redraw: new Set(), meshes: new Map(), drawn: null,
+      // (slice 2) the rain's strength (per mille) and the hollows it gathers into
+      rain: 0, hollows: null, hollowsN: 0,
     };
   }
   const inField = (G, i, k) => i >= 0 && k >= 0 && i < G.w && k < G.d;
@@ -184,6 +197,7 @@ window.Grid = (() => {
   }
   function placeChanged(G) {
     G.spans.clear();
+    G.hollows = null;
     lastSpansG = null;
     G.grateChunks.clear();
     G.basinChunks.clear();
@@ -264,6 +278,76 @@ window.Grid = (() => {
         add(G, ci + di, ck + dk, ch.at[1] + FEET_MM, each + extra);
       }
     }
+    if (ch.kind === "rain") G.rain = Math.max(0, Math.min(1000, ch.pm | 0));
+  }
+  // (slice 2) the highest top over column (i, k)'s middle, straight from
+  // the place's blocks (no chunk's spans made): [top, material] or null
+  function columnTop(G, i, k) {
+    const b = G.b, B = b.blocks, half = VOXEL_MM / 2;
+    const x = G.fx0 + i * VOXEL_MM + half, z = G.fz0 + k * VOXEL_MM + half;
+    const ids = new Set();
+    window.Place.nearGround(b, (x - 1) / 1000, (z - 1) / 1000, (x + 1) / 1000, (z + 1) / 1000, (id) => { ids.add(id); });
+    window.Place.near(b, (x - 1) / 1000, (z - 1) / 1000, (x + 1) / 1000, (z + 1) / 1000, (id) => { ids.add(id); });
+    let best = null;
+    for (const id of ids) {
+      if (b.mechOf && b.mechOf[id] >= 0) continue;
+      if (b.level[id] >= window.Place.GONE) continue;
+      const o = 7 * id, m = B[o + 6];
+      const a0 = ceilDiv(B[o] - G.fx0 - half, VOXEL_MM), a1 = ceilDiv(B[o + 3] - G.fx0 - half, VOXEL_MM) - 1;
+      const c0 = ceilDiv(B[o + 2] - G.fz0 - half, VOXEL_MM), c1 = ceilDiv(B[o + 5] - G.fz0 - half, VOXEL_MM) - 1;
+      if (i < a0 || i > a1 || k < c0 || k > c1) continue;
+      if (best === null || B[o + 4] > best[0] || (B[o + 4] === best[0] && m < best[1])) best = [B[o + 4], m];
+    }
+    return best;
+  }
+  // (slice 2) the hollows (grid.rs's hollows_of, the same picks): the
+  // field cut into squares of n chunks a side; in each, of HOLLOW_TRIES
+  // columns picked by mix, the one whose highest top is lowest
+  function hollowsOf(G, n) {
+    const side = n * CHUNK, rw = ceilDiv(G.w, side), rd = ceilDiv(G.d, side), out = [];
+    const bs = G.b.plan.basins || [], mats = G.b.plan.materials;
+    for (let rz = 0; rz < rd; rz++) for (let rx = 0; rx < rw; rx++) {
+      let best = null;
+      for (let t = 0; t < HOLLOW_TRIES; t++) {
+        const h = mix(mix(mix(0x005eed0d, rx), rz), t);
+        const i = rx * side + (h % side), k = rz * side + (mix(h, 0x9e37) % side);
+        if (!inField(G, i, k) || inGrate(G, i, k)) continue;
+        const x = G.fx0 + i * VOXEL_MM + VOXEL_MM / 2, z = G.fz0 + k * VOXEL_MM + VOXEL_MM / 2;
+        if (bs.some((w) => x >= w.at[0] && x < w.at[2] && z >= w.at[1] && z < w.at[3])) continue;
+        const ct = columnTop(G, i, k);
+        if (!ct) continue;
+        if (mats[ct[1]] && mats[ct[1]].pattern === "water") continue;
+        if (best === null || ct[0] < best.top) best = { i, k, top: ct[0] };
+      }
+      if (best) out.push(best);
+    }
+    return out;
+  }
+  // (slice 2) the rain this step: each hollow, every FEED_S seconds (at
+  // the steps where its number × FEED_SKEW and the step sum to a multiple
+  // of SETTLE × FEED_S), while the water held in its chunk and the eight
+  // round it is under its puddle (rain.puddle_l × the strength's share),
+  // takes FEED_S seconds of rain.hollow_l_min × the share (at most what
+  // the puddle lacks) on its column. A puddle filled rests (and sleeps);
+  // what seeps away is made up now and then.
+  function rainOn(G, s, k) {
+    if (!(G.rain > 0) || !(k.hollow_ml_min > 0) || !(k.puddle_ml > 0)) return;
+    if (!G.hollows || G.hollowsN !== k.hollow_chunks) { G.hollows = hollowsOf(G, k.hollow_chunks); G.hollowsN = k.hollow_chunks; }
+    const units = idiv(G.rain * k.hollow_ml_min * 250 * FEED_S, 60000), full = idiv(G.rain * k.puddle_ml * 250, 1000);
+    if (units <= 0) return;
+    for (let n = 0; n < G.hollows.length; n++) {
+      if ((s + n * FEED_SKEW) % (SETTLE * FEED_S) !== 0) continue;
+      const h = G.hollows[n], cx = Math.floor(h.i / CHUNK), cz = Math.floor(h.k / CHUNK);
+      // (what its own chunk and the eight round it hold)
+      let held = 0;
+      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+        if (cx + dx < 0 || cx + dx >= G.cw || cz + dz < 0) continue;
+        const chunk = G.chunks.get((cz + dz) * G.cw + cx + dx);
+        if (chunk) for (const c of chunk.list) held += c.water;
+      }
+      if (held >= full) continue;
+      add(G, h.i, h.k, h.top, Math.min(units, full - held));
+    }
   }
   // A chunk's settling, once a second (at the steps where its key and the
   // step sum to a multiple of SETTLE): what soaks into its floors (a
@@ -284,8 +368,15 @@ window.Grid = (() => {
           const a = Math.min(c.water, idiv(rate * n * SETTLE * STEP_MS, 60000) - idiv(rate * (n - 1) * SETTLE * STEP_MS, 60000));
           if (a > 0) { c.water -= a; G.soaked += a; changed = true; }
         }
+        // (slice 2) what seeps away on any floor
+        if (k.seep > 0) {
+          const a = Math.min(c.water, idiv(k.seep * n * SETTLE * STEP_MS, 60000) - idiv(k.seep * (n - 1) * SETTLE * STEP_MS, 60000));
+          if (a > 0) { c.water -= a; G.dried += a; changed = true; }
+        }
         if (c.water > 0 && c.water < k.dry) { G.dried += c.water; c.water = 0; changed = true; }
-        if (c.water !== was) wake(G, ci0 + (c.col % CHUNK), ck0 + Math.floor(c.col / CHUNK), s);
+        // (slice 2: a stack only thinned does not wake its neighbours (its
+        // top fell no more than theirs did); one dried away does)
+        if (c.water !== was && c.water === 0) wake(G, ci0 + (c.col % CHUNK), ck0 + Math.floor(c.col / CHUNK), s);
         if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.packed > 0 || c.loose > 0 || c.ice > 0)) chunk.remove(c);
       }
       if (changed) {
@@ -310,6 +401,7 @@ window.Grid = (() => {
       G.pending = G.pending.filter((p) => p.step > s);
       for (const p of due) apply(G, p);
     }
+    rainOn(G, s, k); // (slice 2)
     G.step = s;
     if (G.chunks.size === 0) { G.active.clear(); return; }
     const mats = G.b.plan.materials, soakOf = mats.map((m) => (m.pattern === "grass" ? k.soak_grass : m.pattern === "earth" ? k.soak_earth : 0));
@@ -462,6 +554,7 @@ window.Grid = (() => {
     G.sums.clear();
     G.epoch = msg.epoch;
     G.step = msg.step;
+    G.rain = Math.max(0, Math.min(1000, msg.rain | 0));
     for (const c of msg.cells) {
       let chunk = G.chunks.get(c.ck);
       if (!chunk) G.chunks.set(c.ck, (chunk = new Chunk()));
@@ -667,8 +760,8 @@ window.Grid = (() => {
     return { floor, h, extra: Float64Array.from(extra) };
   }
   const R_ = {
-    load(R, msg) { R.read.clear(); R.loaded = true; R.want = false; R.step = msg.step; post(R, { t: "load", msg }); return R; },
-    change(R, ch) { if (R.loaded) post(R, { t: "change", ch }); return true; },
+    load(R, msg) { R.read.clear(); R.loaded = true; R.want = false; R.step = msg.step; R.rain = Math.max(0, Math.min(1000, msg.rain | 0)); post(R, { t: "load", msg }); return R; },
+    change(R, ch) { if (ch && ch.kind === "rain") R.rain = Math.max(0, Math.min(1000, ch.pm | 0)); if (R.loaded) post(R, { t: "change", ch }); return true; },
     clock(R, s, now) { post(R, { t: "clock", s, now }); },
     check(R, s, sum) { if (R.loaded) post(R, { t: "check", s, sum }); },
     run(R, now, levels, k = DEFAULTS, most = 8) {
@@ -703,6 +796,9 @@ window.Grid = (() => {
   // a call taken by a remote grid's own, where it has one
   const either = (name, local) => (G, ...a) => (G && G.remote ? R_[name](G, ...a) : local(G, ...a));
 
+  // (slice 2) the rain's strength now, per mille (a remote grid's as its
+  // changes come: a few steps early)
+  const rainOf = (G) => (G ? G.rain || 0 : 0);
   let now0 = null;
   const use = (G) => { now0 = G; };
   const current = () => now0;
@@ -711,6 +807,6 @@ window.Grid = (() => {
     VOXEL_MM, CHUNK, PER_MM, STEP_MS, HASH_EVERY, LAG, DEFAULTS, knob, make, step, wanted, mesh, hash, idiv, use, current,
     load: either("load", load), change: either("change", change), clock: either("clock", clock), check: either("check", check),
     run: either("run", run), placeChanged: either("placeChanged", placeChanged), waterAt: either("waterAt", waterAt), stored: either("stored", stored),
-    remote, readOf, placeOf,
+    remote, readOf, placeOf, rainOf,
   };
 })();

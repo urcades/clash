@@ -629,11 +629,13 @@ pub struct GridChunk {
 }
 
 /// Weather, slice 1: the grid's clock: its step, and its epoch (moved on
-/// by `R`, so a grid kept in memory knows to start again).
+/// by `R`, so a grid kept in memory knows to start again). (Weather, slice
+/// 2) `rain`: the rain's strength, per mille (0 none; `R` keeps it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct GridClock {
     pub step: u64,
     pub epoch: u32,
+    pub rain: u16,
 }
 
 /// Hazards, slice 4 (`mechs`): a mechanism's motion, from which its pose
@@ -1526,7 +1528,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// lying by each rack.
 /// 89: weather, slice 1 (the grid): the `grid_cells` and `grid_clock`
 /// tables.
-pub const FORMAT_VERSION: u64 = 89;
+/// 90: weather, slice 2 (rain): `GridClock::rain`.
+pub const FORMAT_VERSION: u64 = 90;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

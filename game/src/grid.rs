@@ -130,6 +130,16 @@ pub struct Knobs {
     /// a minute, by pattern: grass, earth
     pub soak_grass: i64,
     pub soak_earth: i64,
+    /// (slice 2) a minute, on every floor (into its joints, and into the
+    /// air): counted as dried
+    pub seep: i64,
+    /// (slice 2) the rain caught by each hollow at full strength: thousandths
+    /// of a litre a minute
+    pub hollow_ml_min: i64,
+    /// (slice 2) the side of the square each hollow gathers from, in chunks
+    pub hollow_chunks: i32,
+    /// (slice 2) the water a hollow's puddle holds at full strength (ml)
+    pub puddle_ml: i64,
 }
 
 impl Knobs {
@@ -143,10 +153,14 @@ impl Knobs {
             still: get("water.still_um")? * PER_MM / 1000,
             soak_grass: get("water.soak_grass_mm_min")? * PER_MM,
             soak_earth: get("water.soak_earth_mm_min")? * PER_MM,
+            seep: tuning::value_in(r, "water.seep_mm_min")? * PER_MM / 1000,
+            hollow_ml_min: tuning::value_in(r, "rain.hollow_l_min")?,
+            hollow_chunks: i32::try_from((get("rain.hollow_m")? / 2).clamp(1, 64)).unwrap_or(6),
+            puddle_ml: tuning::value_in(r, "rain.puddle_l")?,
         })
     }
     pub fn defaults() -> Knobs {
-        Knobs { flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100 }
+        Knobs { flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000 }
     }
 }
 
@@ -165,15 +179,34 @@ pub enum Change {
     /// column) spread over the 9 × 9 columns round it, each onto its
     /// highest floor under y + 100 mm.
     Pour { at: [i32; 3], units: i64 },
+    /// (slice 2) the rain's strength from this step on, per mille.
+    Rain { pm: u16 },
 }
 
 impl Change {
     pub fn line(&self, step: u64) -> String {
         match self {
             Change::Pour { at, units } => format!("gridc {step} pour {} {} {} {units}", at[0], at[1], at[2]),
+            Change::Rain { pm } => format!("gridc {step} rain {pm}"),
         }
     }
 }
+
+/// (Slice 2) A hollow: a column the rain round it gathers into, and its top
+/// (mm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hollow {
+    pub i: i32,
+    pub k: i32,
+    pub top: i32,
+}
+
+/// (Slice 2) Candidate columns tried for each square's hollow.
+pub const HOLLOW_TRIES: u32 = 12;
+/// (Slice 2) Seconds between a hollow's feeds, and steps between one
+/// hollow's feed and the next's.
+pub const FEED_S: u64 = 10;
+pub const FEED_SKEW: u64 = 21;
 
 /// One column's spans: (bottom, top, material) of each block over it.
 struct Spans {
@@ -269,6 +302,11 @@ pub struct Grid {
     marks: FxMap<u32, Vec<i64>>,
     wake_all: bool,
     knobs_at: Option<Knobs>,
+    /// (slice 2) the rain's strength, per mille, and the hollows it gathers
+    /// into (worked out when first rained on, again when a block changes or
+    /// the square's size does; None: not yet)
+    pub rain: u16,
+    hollows: Option<(i32, Vec<Hollow>)>,
 }
 
 impl Grid {
@@ -298,6 +336,8 @@ impl Grid {
             marks: FxMap::default(),
             wake_all: true,
             knobs_at: None,
+            rain: 0,
+            hollows: None,
         }
     }
 
@@ -328,6 +368,7 @@ impl Grid {
     /// Forget the floors (a block changed).
     pub fn place_changed(&mut self) {
         self.spans.clear();
+        self.hollows = None;
         self.active.extend(self.chunks.keys().copied());
         self.wake_all = true;
     }
@@ -448,7 +489,7 @@ impl Grid {
 
     /// Whether anything is on the grid (or about to be).
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty() && self.pending.is_empty()
+        self.chunks.is_empty() && self.pending.is_empty() && self.rain == 0
     }
 
     /// The liquid on the grid, in all (hundredths of a mm over a column).
@@ -491,6 +532,118 @@ impl Grid {
                     }
                 }
             }
+            Change::Rain { pm } => self.rain = pm.min(1000),
+        }
+    }
+
+    /// (Slice 2) The highest top over column (i, k)'s middle, straight
+    /// from the place's blocks (no chunk's spans made), with its material.
+    fn column_top(&self, w: &World<'_>, i: i32, k: i32) -> Option<(i32, i32)> {
+        let half = VOXEL_MM / 2;
+        let (x, z) = (self.fx0 + i * VOXEL_MM + half, self.fz0 + k * VOXEL_MM + half);
+        let mut ids = Vec::new();
+        w.b.near_ids(x - 1, z - 1, x + 1, z + 1, |id| ids.push(id));
+        ids.sort_unstable();
+        ids.dedup();
+        let mut best: Option<(i32, i32)> = None;
+        for id in ids {
+            if w.b.mech_of.get(id as usize).copied().flatten().is_some() {
+                continue;
+            }
+            let Some(bx) = crate::matter::box_of(w.b, w.ch, id) else { continue };
+            let m = w.b.block(id).map_or(0, |kk| kk[6]);
+            let (a0, a1) = (ceil_div(bx[0] - self.fx0 - half, VOXEL_MM), ceil_div(bx[3] - self.fx0 - half, VOXEL_MM) - 1);
+            let (c0, c1) = (ceil_div(bx[2] - self.fz0 - half, VOXEL_MM), ceil_div(bx[5] - self.fz0 - half, VOXEL_MM) - 1);
+            if i < a0 || i > a1 || k < c0 || k > c1 {
+                continue;
+            }
+            if best.is_none_or(|(t, bm)| bx[4] > t || (bx[4] == t && m < bm)) {
+                best = Some((bx[4], m));
+            }
+        }
+        best
+    }
+
+    /// (Slice 2) The hollows: the field cut into squares of `n` chunks a
+    /// side; in each, of [`HOLLOW_TRIES`] columns picked by the grid's mix
+    /// (the same on both sides), the one whose highest top is lowest (the
+    /// first of equals), leaving out grates, basins and water's own
+    /// material. Rain falls on the whole square; what reaches the ground
+    /// runs to its low places: the grid adds it at the hollow and lets the
+    /// water find its way from there.
+    fn hollows_of(&self, w: &World<'_>, n: i32) -> Vec<Hollow> {
+        let side = n * CHUNK;
+        let (rw, rd) = (ceil_div(self.w, side), ceil_div(self.d, side));
+        let mut out = Vec::new();
+        for rz in 0..rd {
+            for rx in 0..rw {
+                let mut best: Option<Hollow> = None;
+                for t in 0..HOLLOW_TRIES {
+                    let h = mix(mix(mix(0x005e_ed0d, rx as u32), rz as u32), t);
+                    let (i, k) = (rx * side + (h % side as u32) as i32, rz * side + (mix(h, 0x9e37) % side as u32) as i32);
+                    if !self.in_field(i, k) || self.in_grate(i, k) {
+                        continue;
+                    }
+                    let (x, z) = (self.fx0 + i * VOXEL_MM + VOXEL_MM / 2, self.fz0 + k * VOXEL_MM + VOXEL_MM / 2);
+                    if w.b.plan.basins.iter().any(|bs| x >= bs.at[0] && x < bs.at[2] && z >= bs.at[1] && z < bs.at[3]) {
+                        continue;
+                    }
+                    let Some((top, m)) = self.column_top(w, i, k) else { continue };
+                    if w.b.plan.materials.get(m as usize).is_some_and(|mm| mm.pattern == "water") {
+                        continue;
+                    }
+                    if best.is_none_or(|b| top < b.top) {
+                        best = Some(Hollow { i, k, top });
+                    }
+                }
+                out.extend(best);
+            }
+        }
+        out
+    }
+
+    /// (Slice 2) The rain this step: each hollow, every [`FEED_S`] seconds
+    /// (at the steps where its number × [`FEED_SKEW`] and the step sum to a
+    /// multiple of [`SETTLE`] × [`FEED_S`]), while the water held in its
+    /// chunk and the eight round it is under its puddle (`rain.puddle_l` ×
+    /// the strength's share), takes [`FEED_S`] seconds of
+    /// `rain.hollow_l_min` × the share (at most what the puddle lacks) on
+    /// its column. A puddle filled rests (and sleeps); what seeps away is
+    /// made up now and then.
+    fn rain_on(&mut self, w: &World<'_>, s: u64, k: &Knobs) {
+        if self.rain == 0 || k.hollow_ml_min <= 0 || k.puddle_ml <= 0 {
+            return;
+        }
+        if self.hollows.as_ref().is_none_or(|(n, _)| *n != k.hollow_chunks) {
+            self.hollows = Some((k.hollow_chunks, self.hollows_of(w, k.hollow_chunks)));
+        }
+        // (a litre is 250 000 units; a second is a sixtieth of the minute)
+        let units = i64::from(self.rain) * k.hollow_ml_min * 250 * FEED_S as i64 / 60_000;
+        let full = i64::from(self.rain) * k.puddle_ml * 250 / 1000;
+        if units <= 0 {
+            return;
+        }
+        let due: Vec<Hollow> = self.hollows.as_ref().map_or(Vec::new(), |(_, hs)| {
+            hs.iter().enumerate().filter(|(n, _)| (s + *n as u64 * FEED_SKEW).is_multiple_of(SETTLE * FEED_S)).map(|(_, h)| *h).collect()
+        });
+        for h in due {
+            let (cx, cz) = (h.i / CHUNK, h.k / CHUNK);
+            // (what its own chunk and the eight round it hold)
+            let mut held: i64 = 0;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    if cx + dx < 0 || cx + dx >= self.cw || cz + dz < 0 {
+                        continue;
+                    }
+                    if let Some(c) = self.chunks.get(&(((cz + dz) * self.cw + cx + dx) as u32)) {
+                        held += c.values().map(|c| i64::from(c.water)).sum::<i64>();
+                    }
+                }
+            }
+            if held >= full {
+                continue;
+            }
+            self.add(w, h.i, h.k, h.top, units.min(full - held));
         }
     }
 
@@ -522,12 +675,24 @@ impl Grid {
                         changed = true;
                     }
                 }
+                // (slice 2) what seeps away on any floor
+                if k.seep > 0 {
+                    let a = (per(k.seep, n) - per(k.seep, n - 1)).min(i64::from(c.water));
+                    if a > 0 {
+                        c.water -= a as u32;
+                        self.dried += a;
+                        changed = true;
+                    }
+                }
                 if c.water > 0 && i64::from(c.water) < k.dry {
                     self.dried += i64::from(c.water);
                     c.water = 0;
                     changed = true;
                 }
-                if c.water != was {
+                // (slice 2: a stack only thinned does not wake its
+                // neighbours (its top fell no more than theirs did); one
+                // dried away does)
+                if c.water != was && c.water == 0 {
                     woken.push(c.col);
                 }
             }
@@ -557,6 +722,8 @@ impl Grid {
         for c in due {
             self.apply(w, c);
         }
+        // (slice 2) the rain gathered into the hollows
+        self.rain_on(w, s, k);
         self.step = s;
         if self.chunks.is_empty() {
             self.active.clear();
@@ -787,7 +954,7 @@ impl Grid {
     /// (chunk, column, floor, mat, packed, loose, ice, water, kind, tint,
     /// the four outflows), then the changes still to come (`gridc` lines).
     pub fn frame(&self) -> String {
-        let mut out = format!("grid\nat {} {}\n", self.epoch, self.step);
+        let mut out = format!("grid\nat {} {} {}\n", self.epoch, self.step, self.rain);
         let mut cks: Vec<&u32> = self.chunks.keys().collect();
         cks.sort_unstable();
         for ck in cks {
@@ -843,6 +1010,7 @@ impl Grid {
         let clock = r.grid_clock.get(&0)?.unwrap_or_default();
         g.step = clock.step;
         g.epoch = clock.epoch;
+        g.rain = clock.rain.min(1000);
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
             let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
@@ -871,7 +1039,7 @@ pub fn mix(h: u32, v: u32) -> u32 {
 pub fn clear(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
     tx.grid_cells.clear()?;
-    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1) })
+    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), rain: clock.rain })
 }
 
 /// One arena's grid in memory, and what its pages are sent.
@@ -993,7 +1161,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
 pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
     let dirty = std::mem::take(&mut g.dirty);
     let rows = g.rows(&dirty);
-    let (epoch, step) = (g.epoch, g.step);
+    let (epoch, step, rain) = (g.epoch, g.step, g.rain);
     db.write(|tx| {
         if tx.read().grid_clock.get(&0)?.unwrap_or_default().epoch != epoch {
             return Ok(());
@@ -1006,7 +1174,7 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
                 }
             }
         }
-        tx.grid_clock.upsert(0, GridClock { step, epoch })
+        tx.grid_clock.upsert(0, GridClock { step, epoch, rain })
     })
     .map_err(|e| format!("could not save the grid: {e}"))
 }
@@ -1031,6 +1199,36 @@ pub fn pour(db: &Arc<Db<Arena>>, at: [i32; 3], litres: i64) -> Result<(), String
         h.changes.pop_front();
     }
     Ok(())
+}
+
+/// (Slice 2) A `rain <pm>` line (the test aid, until slice 9's draw): the
+/// rain's strength from the grid's next step on (sent to the pages as a
+/// change), and kept in the grid's clock at once (the fire reads it there).
+pub fn set_rain(db: &Arc<Db<Arena>>, pm: u16) -> Result<(), String> {
+    if pm > 1000 {
+        return Err("the rain is 0 to 1000 per mille".into());
+    }
+    let h = host(db)?;
+    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+    let s = h.grid.step + 1;
+    let c = Change::Rain { pm };
+    h.grid.pending.push((s, c));
+    h.seq += 1;
+    let seq = h.seq;
+    h.changes.push_back((seq, c.line(s)));
+    while h.changes.len() > 64 {
+        h.changes.pop_front();
+    }
+    db.write(|tx| {
+        let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+        tx.grid_clock.upsert(0, GridClock { rain: pm, ..clock })
+    })
+    .map_err(|e| format!("could not keep the rain: {e}"))
+}
+
+/// (Slice 2) The rain's strength now (per mille), as the grid's clock keeps it.
+pub fn rain_in(r: &ArenaRead<'_>) -> fold3::Result<i64> {
+    Ok(r.grid_clock.get(&0)?.map_or(0, |c| i64::from(c.rain.min(1000))))
 }
 
 /// The stack under a body's feet at `pos` (mm) on `db`'s grid: its top
@@ -1114,6 +1312,33 @@ mod tests {
         let (lo, hi) = (tops.iter().min().unwrap(), tops.iter().max().unwrap());
         println!("the puddle: {} stacks, tops {lo}..{hi}", tops.len());
         assert!(hi - lo <= 300, "{lo}..{hi}");
+    }
+
+    /// (Slice 2) Rain gathers into the hollows' puddles, and what falls is
+    /// what is stored, ran out, soaked, seeped or dried: no water made or
+    /// lost by the rule. (The hashes printed are grid.js's: the page's
+    /// grid steps the same.)
+    #[test]
+    fn rain_fills_the_hollows_and_conserves_water() {
+        let (b, ch, levels) = world_parts();
+        let w = World { b, ch: &ch, levels: &levels };
+        let k = Knobs::defaults();
+        let mut g = Grid::new(b);
+        g.pending.push((1, Change::Rain { pm: 1000 }));
+        g.pending.push((2400, Change::Rain { pm: 300 }));
+        let t0 = std::time::Instant::now();
+        for n in 0..3600 {
+            g.step(&w, &k);
+            assert_eq!(g.poured, g.stored() + g.drained + g.soaked + g.dried, "step {n}");
+            if (n + 1) % 600 == 0 {
+                println!("hash at step {}: {} ({} stacks, {:?})", g.step, g.hash(), g.chunks.values().map(|c| c.len()).sum::<usize>(), t0.elapsed());
+            }
+        }
+        let hollows = g.hollows.as_ref().map_or(0, |(_, h)| h.len());
+        println!("{hollows} hollows; poured {} l, stored {} l", g.poured / 250_000, g.stored() / 250_000);
+        assert!(hollows > 20, "the field has its hollows");
+        assert!(g.stored() > 0, "puddles stand");
+        assert_eq!(g.rain, 300);
     }
 
     /// The design's second: a body's depth read from the grid.

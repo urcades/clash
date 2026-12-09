@@ -506,16 +506,21 @@ window.Net = (() => {
     // a `c <chunk> <col> <floor> <mat> <packed> <loose> <ice> <water> <kind>
     // <tint> <f0> <f1> <f2> <f3>` line a stack, then `gridc` lines), a
     // change `gridc <step> pour <x> <y> <z> <units>`, the server's step
-    // `gridt <step>`, its sum `gridh <step> <sum>`
+    // `gridt <step>`, its sum `gridh <step> <sum>`. (Slice 2) `at <epoch>
+    // <step> <rain>`; a change `gridc <step> rain <pm>`
     const gridChange = (line) => {
       const w = line.trim().split(/\s+/);
+      if (w[0] === "gridc" && w[2] === "rain" && w.length === 4) {
+        const st = Number(w[1]), pm = Number(w[3]);
+        return Number.isInteger(st) && Number.isInteger(pm) ? { step: st, kind: "rain", pm } : null;
+      }
       if (w[0] !== "gridc" || w[2] !== "pour" || w.length !== 7) return null;
       const n = w.slice(3).map(Number), st = Number(w[1]);
       if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
       return { step: st, kind: "pour", at: [n[0], n[1], n[2]], units: n[3] };
     };
     if (kind === "grid") {
-      const lines = rest.split("\n"), head = /^at (\d+) (\d+)$/.exec((lines[0] || "").trim());
+      const lines = rest.split("\n"), head = /^at (\d+) (\d+)(?: (\d+))?$/.exec((lines[0] || "").trim());
       if (!head) return null;
       const cells = [], changes = [];
       for (const line of lines.slice(1)) {
@@ -526,7 +531,7 @@ window.Net = (() => {
         if (!n.every(Number.isInteger)) continue;
         cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14) });
       }
-      return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), cells, changes };
+      return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]), cells, changes };
     }
     if (kind.startsWith("gridc ")) { const c = gridChange(kind); return c ? { type: "gridChange", change: c } : null; }
     if (kind.startsWith("gridt ")) { const st = Number(kind.slice(6)); return Number.isInteger(st) ? { type: "gridClock", step: st } : null; }

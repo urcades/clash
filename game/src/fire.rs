@@ -130,6 +130,9 @@ pub struct Knobs {
     pub thick_pm: i64,
     pub touch: i64,
     pub pain: i64,
+    /// (weather, slice 2) per mille a second at full rain: a fire open to
+    /// it put out
+    pub rain_out_pm: i64,
 }
 
 impl Knobs {
@@ -162,8 +165,42 @@ impl Knobs {
             thick_pm: get("fire.thick_pm")?,
             touch: get("fire.touch")?,
             pain: get("fire.pain")?,
+            rain_out_pm: get("rain.fire_out_pm")?,
         })
     }
+}
+
+/// (Weather, slice 2) Whether point `p` (mm) is open to the sky: no block
+/// over it (none whose bottom is at or above it, over its column).
+pub fn open_sky(b: &Built, ch: &Changes, p: [i32; 3]) -> bool {
+    let mut open = true;
+    b.near_ids(p[0] - 1, p[2] - 1, p[0] + 1, p[2] + 1, |id| {
+        if !open {
+            return;
+        }
+        if let Some(o) = matter::box_of(b, ch, id)
+            && o[0] <= p[0]
+            && p[0] < o[3]
+            && o[2] <= p[2]
+            && p[2] < o[5]
+            && o[1] >= p[1]
+        {
+            open = false;
+        }
+    });
+    open
+}
+
+/// (Weather, slice 2) Whether the rain (`rain` per mille) puts out a fire
+/// open to it over `dt_ms`: a chance of `rain.fire_out_pm` a second at full
+/// strength, drawn from `key` and the time (the same draw for the same
+/// fire and moment).
+fn rained_out(rain: i64, k: &Knobs, dt_ms: i64, key: u32, now_ms: u64) -> bool {
+    if rain <= 0 || k.rain_out_pm <= 0 || dt_ms <= 0 {
+        return false;
+    }
+    let chance = rain.min(1000) * k.rain_out_pm.min(1000) * dt_ms.min(10_000) / 1000; // (millionths)
+    i64::from(crate::place::hash(key as i32, (now_ms / 50) as i32, 0x0a1d) % 1_000_000) < chance
 }
 
 fn refuse<T>(why: String) -> fold3::Result<T> {
@@ -306,6 +343,7 @@ pub fn step(tx: &mut ArenaWrite<'_>, now_ms: u64) -> fold3::Result<()> {
     let fires: HashMap<u32, FireRow> = r.fires.iter().collect::<fold3::Result<_>>()?;
     let dt = STEP_MS as i64;
     let srcs = sources(&r, b, &ch, &fires, now_ms, &k)?;
+    let rain = crate::grid::rain_in(&r)?; // (weather, slice 2)
     // (the heat each block takes this step, from every fire that reaches it)
     let ice = b.plan.materials.iter().position(|m| m.name == crate::water::ICE);
     let mut add: HashMap<u32, i64> = HashMap::new();
@@ -343,7 +381,11 @@ pub fn step(tx: &mut ArenaWrite<'_>, now_ms: u64) -> fold3::Result<()> {
         let at = r.items.get(item)?.map(|i| i.at);
         let drowned = match &at {
             Some(p) => match lying_at(&r, p)? {
-                Some(q) => crate::water::level_at(&r, q[0], q[2], now_ms)?.is_some_and(|l| l > q[1]),
+                Some(q) => {
+                    crate::water::level_at(&r, q[0], q[2], now_ms)?.is_some_and(|l| l > q[1])
+                        // (weather, slice 2: a lit thing lying in the rain goes out)
+                        || (f.lit_until > now_ms && rain > 0 && open_sky(b, &ch, q) && rained_out(rain, &k, dt, *item, now_ms))
+                }
                 None => false,
             },
             None => true,
@@ -365,6 +407,18 @@ pub fn step(tx: &mut ArenaWrite<'_>, now_ms: u64) -> fold3::Result<()> {
         let mut f = was;
         let burn = b.burn(kk[6]);
         let under = under_of.get(&id).copied().unwrap_or(false);
+        // (weather, slice 2) a fire open to the rain goes out by its
+        // strength (a brazier's or a candle's, the plan's, burns on)
+        if f.lit
+            && !under
+            && rain > 0
+            && !lit_by_plan(b, id)
+            && open_sky(b, &ch, [(bx[0] + bx[3]) / 2, bx[4], (bx[2] + bx[5]) / 2])
+            && rained_out(rain, &k, dt, id, now_ms)
+        {
+            f.lit = false;
+            f.heat = 0;
+        }
         if under {
             f = FireRow { oil_ml: 0, ..FireRow::default() };
         } else {
@@ -1102,10 +1156,22 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
     let lying = flags & LYING != 0;
     // (the voxel counts this line, by part, worked out before the write so
     // the carried shares are this connection's)
-    let r0 = db.read(|r| -> fold3::Result<(u16, Knobs, Option<i32>, i64)> {
-        Ok((flames_on(r, pos, lying, now_ms)?, Knobs::read(r)?, crate::water::level_at(r, pos[0], pos[2], now_ms)?, smoke_at(r, [pos[0], pos[1] + 1600, pos[2]])?))
+    let r0 = db.read(|r| -> fold3::Result<(u16, Knobs, Option<i32>, i64, i64)> {
+        Ok((
+            flames_on(r, pos, lying, now_ms)?,
+            Knobs::read(r)?,
+            crate::water::level_at(r, pos[0], pos[2], now_ms)?,
+            smoke_at(r, [pos[0], pos[1] + 1600, pos[2]])?,
+            crate::grid::rain_in(r)?,
+        ))
     });
-    let (touched, k, level, smoke) = r0.map_err(|e| e.to_string())?;
+    let (touched, k, level, smoke, rain) = r0.map_err(|e| e.to_string())?;
+    // (weather, slice 2) the rain on a body under the open sky: by its
+    // strength it puts out the body's flames and what burns in its hands
+    let rained = rain > 0 && {
+        let ch = db.read(matter::read).map_err(|e| e.to_string())?;
+        open_sky(crate::place::get(), &ch, [pos[0], pos[1] + 1900, pos[2]]) && rained_out(rain, &k, dt, body ^ 0x0b0d, now_ms)
+    };
     let mut counts: Vec<(PartIx, u8, i64)> = Vec::new();
     let pre = db.read(|r| r.burning.get(&body)).map_err(|e| e.to_string())?.unwrap_or_default();
     for part in 0..16 as PartIx {
@@ -1143,7 +1209,8 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
         let mut row = r.burning.get(&body)?.unwrap_or_default();
         let before = row.clone();
         // (water puts it out)
-        let doused = level.is_some_and(|l| i64::from(l) - i64::from(pos[1]) >= k.douse_mm);
+        let doused = level.is_some_and(|l| i64::from(l) - i64::from(pos[1]) >= k.douse_mm)
+            || (rained && (row.aflame != 0 || burning_in(&r, body, None, now_ms, &k)?.is_some()));
         if doused {
             douse(tx, body, &mut row, now_ms)?;
         } else {

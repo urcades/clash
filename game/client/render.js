@@ -54,6 +54,10 @@
 // or null): the eye is under water, the screen tinted so, last. (Weather,
 // slice 1) `frame.water.grid` ({ data, count }, Grid.mesh's, the same
 // 6 floats): the grid's voxel water, drawn with it.
+// (Weather, slice 2) `frame.rain` (optional) is `{ share, wet, time }`:
+// the falling rain's strength (0..1: drawn as streaks where the sky is
+// open), how wet the open ground is (0..1: the place drawn darker and
+// shining there), and the page's clock (s, the drops' fall).
 // (Hazards, slice 3) `frame.fire` (optional) is `{ flames, smoke, tint }`:
 // Fire.points' points (6 floats each: x, y, z, size m, kind 0 flame / 1
 // glow / 2 smoke, shade), the flames and glows drawn added (light), the
@@ -118,6 +122,10 @@ window.Render = (() => {
   const SKY_STEP = 0.2; // m: off a surface, where the sky map is read
   const ROOFED = 0.8; // the share of the ambient a roof takes
   const AMBIENT_FLOOR = 0.3; // the ambient's share left where no sky is seen (light come in from round about)
+  // (weather, slice 2) the falling rain: the most drops drawn (at full
+  // strength), the box round the eye they are drawn in (half its width and
+  // half its height, m), how fast they fall (m/s)
+  const RAIN_MOST = 9000, RAIN_BOX = 12, RAIN_TALL = 7, RAIN_FALL = 8.5;
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
   // (weather and light, slice L3) light through the air (Air's: frame.air)
   const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG pixels, else the second
@@ -574,6 +582,7 @@ uniform vec3 uMatColor[${MATERIALS}];
 uniform float uMatVary[${MATERIALS}];
 uniform int uMatPattern[${MATERIALS}];
 uniform vec4 uField; // x0, z0, x1, z1: the field's walls
+uniform float uWet; // (weather, slice 2) how wet the open ground is (0..1)
 out vec4 outColor;
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
@@ -672,10 +681,41 @@ void main() {
     float cracked = h21(floor(q * 0.5)) < 0.22 * vHurt ? 1.0 - smoothstep(0.0, 0.05, line) : 0.0;
     c *= (1.0 - 0.1 * vHurt) * (1.0 - 0.55 * cracked);
   }
+  // (weather, slice 2) wet with rain where the sky is open over it (a
+  // side: the column just out from it): darker (stone and earth drink it,
+  // iron less), and shining: the sky, the sun or moon and the flames caught
+  // in it by the angle
+  float wet = 0.0;
+  if (uWet > 0.0 && vNormal.y > -0.5) {
+    highp vec3 q = vPos + vNormal * 0.03;
+    float open = uSkyBox.z > 0.0 ? 1.0 - smoothstep(0.0, 0.05, skyTop(q.xz) - q.y) : 1.0;
+    wet = uWet * open * (vNormal.y > 0.5 ? 1.0 : 0.55);
+    float drinks = pattern == 8 ? 0.12 : pattern == 7 || pattern == 12 ? 0.0 : pattern == 0 || pattern == 1 ? 0.28 : 0.36;
+    c *= 1.0 - drinks * wet;
+  }
   // (weather and light, L1) lit by the sun or the moon, the sky and the
   // shadows (lightAt); an underside a little darker, as before
   vec3 light = uKey;
   vec3 shade = lightAt(vNormal, vNormal, vPos, 0.0) * (vNormal.y < -0.5 ? 0.94 : 1.0);
+  vec3 sheen = vec3(0.0);
+  if (wet > 0.0) {
+    // (grass shines least: its blades break the film)
+    float gloss = pattern == 0 ? 0.35 : pattern == 1 ? 0.6 : 1.0;
+    highp vec3 v = normalize(uDark.xyz - vPos);
+    vec3 rf = reflect(-v, vNormal);
+    float fres = 0.04 + 0.96 * pow(1.0 - max(dot(v, vNormal), 0.0), 5.0);
+    sheen = uSkyAmb * fres * 0.55 * skySeen(vPos, vNormal);
+    if (dot(uKeyColor, vec3(1.0)) > 0.0) sheen += uKeyColor * pow(max(dot(rf, uKey), 0.0), 60.0) * 0.9 * shadowAt(vPos, vNormal);
+    for (int i = 0; i < ${FLAMES_MAX}; i++) {
+      if (i >= uFlames) break;
+      highp vec3 f = uFlame[i].xyz - vPos;
+      highp float r = uFlame[i].w, d2 = dot(f, f);
+      if (d2 >= r * r) continue;
+      float x = 1.0 - d2 / (r * r);
+      sheen += uFlameColor[i].rgb * pow(max(dot(rf, f * inversesqrt(max(d2, 1e-4))), 0.0), 24.0) * x * x * 1.4;
+    }
+    sheen *= wet * gloss * darkSeen(shade, vPos);
+  }
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
@@ -687,7 +727,87 @@ void main() {
   if (level > 0 && (look == 0 || look == 3)) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
-  outColor = vec4(sensed(min(c * shade, vec3(1.0)), vPos, edge), 1.0);
+  outColor = vec4(sensed(min(c * shade + sheen, vec3(1.0)), vPos, edge), 1.0);
+}`;
+
+  // (weather, slice 2) The falling rain: thin streaks, one an instance,
+  // made in the shader from the instance's number (no buffer): each drop
+  // keeps its place in a lattice of boxes uRain.y wide, 2 uRain.z tall,
+  // repeating over the world and falling at uRain.w m/s (uFallOff: how far
+  // the lattice has fallen, wrapped), drawn in the box round the eye. A
+  // drop under its column's top on the sky map (a roof, the ground) is not
+  // drawn: rain falls only where the sky is open. Lit by the sky (uRainLit)
+  // and each flame near it; a streak about 2 px wide, its length its fall
+  // in a frame's time.
+  const RAIN_VS = `#version 300 es
+uniform mat4 uViewProj;
+uniform highp vec3 uEye;
+uniform highp vec4 uRain; // x the strength (0..1), y the box's half width, z its half height (m), w the fall (m/s)
+uniform highp float uFallOff;
+uniform vec2 uViewport;
+uniform vec3 uRainLit;
+uniform highp sampler2D uSkyMap;
+uniform highp vec4 uSkyBox;
+uniform highp vec4 uFlame[${FLAMES_MAX}];
+uniform vec4 uFlameColor[${FLAMES_MAX}];
+uniform int uFlames;
+out vec3 vWorld;
+out vec3 vColor;
+out float vAlpha;
+out float vAcross;
+highp float h1(highp float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
+void main() {
+  highp float id = float(gl_InstanceID);
+  highp vec3 r = vec3(h1(id), h1(id + 71.31), h1(id + 213.77));
+  highp float B = uRain.y, H = uRain.z;
+  highp vec3 p;
+  p.x = uEye.x - B + mod(r.x * 2.0 * B - (uEye.x - B), 2.0 * B);
+  p.z = uEye.z - B + mod(r.z * 2.0 * B - (uEye.z - B), 2.0 * B);
+  p.y = uEye.y - H + mod(r.y * 2.0 * H - uFallOff - (uEye.y - H), 2.0 * H);
+  int v = gl_VertexID;
+  float tail = (v == 1 || v == 2 || v == 4) ? 1.0 : 0.0;
+  float side = (v == 0 || v == 1 || v == 3) ? -1.0 : 1.0;
+  highp float len = uRain.w * 0.03 * (0.8 + 0.4 * h1(id + 5.3));
+  highp vec3 a = p, b = p + vec3(0.0, len, 0.0);
+  highp float top = uSkyBox.z > 0.0 ? texture(uSkyMap, (p.xz - uSkyBox.xy) * uSkyBox.zw).r : -1e9;
+  highp float flat_d = length(p.xz - uEye.xz);
+  float fade = (1.0 - smoothstep(0.65 * B, B, flat_d)) * smoothstep(0.25, 1.0, distance(p, uEye)) * (1.0 - smoothstep(0.7 * H, H, abs(p.y - uEye.y)));
+  if (p.y < top || fade <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vAlpha = 0.0; vAcross = 0.0; vWorld = p; return; }
+  highp vec4 ca = uViewProj * vec4(a, 1.0), cb = uViewProj * vec4(b, 1.0);
+  if (ca.w < 0.05 || cb.w < 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vAlpha = 0.0; vAcross = 0.0; vWorld = p; return; }
+  highp vec2 sa = ca.xy / ca.w, sb = cb.xy / cb.w;
+  highp vec2 d = (sb - sa) * uViewport;
+  highp vec2 n = length(d) > 1e-4 ? normalize(vec2(-d.y, d.x)) : vec2(1.0, 0.0);
+  highp vec4 c = tail > 0.5 ? cb : ca;
+  c.xy += n * side * 2.0 / uViewport * c.w;
+  gl_Position = c;
+  vWorld = tail > 0.5 ? b : a;
+  vAcross = side;
+  // the light on it: the sky's, and each flame near
+  vec3 l = uRainLit;
+  for (int i = 0; i < ${FLAMES_MAX}; i++) {
+    if (i >= uFlames) break;
+    highp vec3 f = p - uFlame[i].xyz;
+    highp float rr = uFlame[i].w, d2 = dot(f, f);
+    if (d2 >= rr * rr) continue;
+    float x = 1.0 - d2 / (rr * rr);
+    l += uFlameColor[i].rgb * x * x / (1.0 + d2 * ${FLAME_FALL.toFixed(3)}) * 1.6;
+  }
+  vColor = l * 1.45 + 0.04;
+  vAlpha = (0.32 + 0.18 * h1(id + 9.1)) * fade * mix(0.5, 1.0, tail);
+}`;
+  const RAIN_FS = `#version 300 es
+precision highp float;
+${MURK}
+${AIR_SEEN}
+in vec3 vWorld;
+in vec3 vColor;
+in float vAlpha;
+in float vAcross;
+out vec4 outColor;
+void main() {
+  float e = 1.0 - abs(vAcross);
+  outColor = vec4(murked(aired(vColor, vWorld), vWorld), vAlpha * e);
 }`;
 
   // The sky where the eyes do not see: one triangle over the screen, drawn
@@ -1137,6 +1257,7 @@ void main() {
     const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
     const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
     const fireProg = program(gl, FIRE_VS, FIRE_FS, "fire", warnOptional);
+    const rainProg = program(gl, RAIN_VS, RAIN_FS, "rain", warnOptional); // (weather, slice 2)
     // (weather and light, slice L1) the sky, and the shadow maps' programs
     const heaven = program(gl, SKY_VS, HEAVEN_FS, "sky", warnOptional);
     const shadowVoxel = program(gl, VOXEL_VS, SHADOW_FS, "voxel shadow", warnOptional);
@@ -1336,6 +1457,7 @@ void main() {
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), ...airSeen(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
       water: waterProg && { ...murk(waterProg), ...airSeen(waterProg), ...lit(waterProg), lit: plainLit(waterProg), zenith: gl.getUniformLocation(waterProg, "uZenith"), horizon: gl.getUniformLocation(waterProg, "uHorizon"), gridVao, gridBuf, gridDrawn: null, gridCount: 0, viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
+      rain: rainProg && { ...murk(rainProg), ...airSeen(rainProg), ...lit(rainProg), viewProj: gl.getUniformLocation(rainProg, "uViewProj"), eye: gl.getUniformLocation(rainProg, "uEye"), rain: gl.getUniformLocation(rainProg, "uRain"), fallOff: gl.getUniformLocation(rainProg, "uFallOff"), viewport: gl.getUniformLocation(rainProg, "uViewport"), rainLit: gl.getUniformLocation(rainProg, "uRainLit"), vao: gl.createVertexArray() }, // null: no rain drawn
       fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
@@ -1343,7 +1465,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeCount: cubeData.length / 6,
@@ -2242,6 +2364,7 @@ void main() {
     gl.uniform1i(r.arena.atlasUnit, 0);
     gl.uniform1i(r.arena.wallUnit, 1);
     gl.uniform1i(r.arena.dirUnit, 2);
+    gl.uniform1f(r.arena.wet, frame.rain ? Math.max(0, Math.min(1, frame.rain.wet || 0)) : 0); // (weather, slice 2)
     const mats = r.arena.materials;
     if (mats) {
       gl.uniform3fv(r.arena.matColor, mats.colors);
@@ -2419,6 +2542,37 @@ void main() {
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
     }
+    const rn = frame.rain;
+    if (r.rain && rn && rn.share > 0 && !blind) {
+      // (weather, slice 2) the falling rain, after the water
+      const p = r.rain, n = Math.round(Math.min(1, rn.share) * RAIN_MOST);
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind);
+      setAirSeen(p);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, r.shadow ? r.shadow.live.tex : null);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, r.cube ? r.cube.live.tex : r.shadow ? r.shadow.live.tex : null);
+      gl.activeTexture(gl.TEXTURE0);
+      setLight(p);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.uniform4f(p.rain, rn.share, RAIN_BOX, RAIN_TALL, RAIN_FALL);
+      gl.uniform1f(p.fallOff, ((rn.time || 0) * RAIN_FALL) % (2 * RAIN_TALL));
+      gl.uniform2f(p.viewport, r.canvas.width, r.canvas.height);
+      gl.uniform3f(p.rainLit, light.sky[0] * 0.75 + light.color[0] * 0.25, light.sky[1] * 0.75 + light.color[1] * 0.25, light.sky[2] * 0.75 + light.color[2] * 0.25);
+      gl.bindVertexArray(p.vao);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.disable(gl.CULL_FACE);
+      gl.depthMask(false);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+    }
     const rb = frame.ribbons;
     if (r.ribbon && rb && rb.count > 0) {
       const p = r.ribbon;
@@ -2511,7 +2665,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
+  const SHADERS = { RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
   return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, SHADERS, RIBBON_FLOATS };
 })();
