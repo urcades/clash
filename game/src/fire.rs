@@ -312,6 +312,16 @@ fn sources(r: &ArenaRead<'_>, b: &Built, ch: &Changes, fires: &HashMap<u32, Fire
     Ok(out)
 }
 
+/// (Weather, slice 3) Where every fire is at `now_ms` (its source's box's
+/// top middle, mm): what melts the snow round it.
+pub fn flame_points(r: &ArenaRead<'_>, now_ms: u64) -> fold3::Result<Vec<[i32; 3]>> {
+    let b = crate::place::get();
+    let k = Knobs::read(r)?;
+    let ch = matter::read(r)?;
+    let fires: HashMap<u32, FireRow> = r.fires.iter().collect::<fold3::Result<_>>()?;
+    Ok(sources(r, b, &ch, &fires, now_ms, &k)?.into_iter().map(|(_, bx, _)| [(bx[0] + bx[3]) / 2, bx[4], (bx[2] + bx[5]) / 2]).collect())
+}
+
 /// Whether block `id` (its plan block `kk`) is burning by the plan (a `lit`
 /// part's).
 fn lit_by_plan(b: &Built, id: u32) -> bool {

@@ -76,6 +76,9 @@ pub const WATER: u8 = 0;
 const FEET_MM: i32 = 100;
 /// The most pours one connection may make a second.
 pub const PER_SECOND: u32 = 4;
+/// (Slice 3) The most presses and digs one connection may make a second
+/// (both bodies' feet, a lying body, blows; over it they are dropped).
+pub const SNOW_PER_SECOND: u32 = 40;
 /// Steps between a chunk's soaking and drying (a second): a chunk settles
 /// at the steps where its key and the step sum to a multiple of this.
 pub const SETTLE: u64 = 20;
@@ -140,6 +143,10 @@ pub struct Knobs {
     pub hollow_chunks: i32,
     /// (slice 2) the water a hollow's puddle holds at full strength (ml)
     pub puddle_ml: i64,
+    /// (slice 3) the snow fallen a minute on open ground at full strength
+    /// (mm), and the most that lies (hundredths of a mm)
+    pub snow_fall: i64,
+    pub snow_most: i64,
 }
 
 impl Knobs {
@@ -157,10 +164,26 @@ impl Knobs {
             hollow_ml_min: tuning::value_in(r, "rain.hollow_l_min")?,
             hollow_chunks: i32::try_from((get("rain.hollow_m")? / 2).clamp(1, 64)).unwrap_or(6),
             puddle_ml: tuning::value_in(r, "rain.puddle_l")?,
+            snow_fall: get("snow.fall_mm_min")?,
+            snow_most: get("snow.most_mm")? * PER_MM,
         })
     }
     pub fn defaults() -> Knobs {
-        Knobs { flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, seep: 50, hollow_ml_min: 3000, hollow_chunks: 6, puddle_ml: 1000 }
+        Knobs {
+            flow_pm: 250,
+            keep_pm: 900,
+            film: 800,
+            dry: 600,
+            still: 20,
+            soak_grass: 200,
+            soak_earth: 100,
+            seep: 50,
+            hollow_ml_min: 3000,
+            hollow_chunks: 6,
+            puddle_ml: 1000,
+            snow_fall: 20,
+            snow_most: 500 * PER_MM,
+        }
     }
 }
 
@@ -181,6 +204,24 @@ pub enum Change {
     Pour { at: [i32; 3], units: i64 },
     /// (slice 2) the rain's strength from this step on, per mille.
     Rain { pm: u16 },
+    /// (slice 3) the snowfall's strength from this step on, per mille.
+    Snow { pm: u16 },
+    /// (slice 3, the test aid) the snow fallen set to `units` (hundredths of
+    /// a mm at a full share), every stack's own snow gone with it.
+    Fill { units: u32 },
+    /// (slice 3) snow pressed under a foot or a body: the columns in the
+    /// box round (x, z) mm, `hl` mm along `dir` (a unit vector, per mille)
+    /// and `hw` across, whose snow lies on a floor within [`PRESS_MM`] of
+    /// y: their loose snow packed, `keep_pm` of it left as packed voxels.
+    Press { at: [i32; 3], dir: [i32; 2], hl: i32, hw: i32, keep_pm: i32 },
+    /// (slice 3) a blow into the snow at (x, y, z) mm: within `r` mm, up to
+    /// `bite` (hundredths of a mm, less toward the rim) knocked out, and
+    /// thrown along `dir` (per mille) to land as loose snow 1.5 r on.
+    Dig { at: [i32; 3], r: i32, dir: [i32; 2], bite: i32 },
+    /// (slice 3) a fire's heat on the snow round (x, y, z) mm: within `r`
+    /// mm, up to `units` melted (less toward the rim), `water_pm` of it
+    /// left as water on the stack.
+    Melt { at: [i32; 3], r: i32, units: i32, water_pm: i32 },
 }
 
 impl Change {
@@ -188,8 +229,41 @@ impl Change {
         match self {
             Change::Pour { at, units } => format!("gridc {step} pour {} {} {} {units}", at[0], at[1], at[2]),
             Change::Rain { pm } => format!("gridc {step} rain {pm}"),
+            Change::Snow { pm } => format!("gridc {step} snow {pm}"),
+            Change::Fill { units } => format!("gridc {step} fill {units}"),
+            Change::Press { at, dir, hl, hw, keep_pm } => format!("gridc {step} press {} {} {} {} {} {hl} {hw} {keep_pm}", at[0], at[1], at[2], dir[0], dir[1]),
+            Change::Dig { at, r, dir, bite } => format!("gridc {step} dig {} {} {} {r} {} {} {bite}", at[0], at[1], at[2], dir[0], dir[1]),
+            Change::Melt { at, r, units, water_pm } => format!("gridc {step} melt {} {} {} {r} {units} {water_pm}", at[0], at[1], at[2]),
         }
     }
+}
+
+/// (Slice 3) The snow's rules' constants (the same in grid.js): a 20 mm
+/// voxel in hundredths of a mm; a column's share of the snow falls toward
+/// a wall (a column [`WALL_MM`] or more higher) within [`SHELTER`] columns,
+/// [`SHELTER_PM`] per mille a column nearer; the fallen snow's lie varies
+/// over a lattice of [`NOISE`] columns (a smooth mix, in steps); the
+/// floors a press, a blow or a fire's heat reaches (mm from its height);
+/// a minute's steps times a full strength; steps between a fire's melts.
+pub const VOX: i64 = VOXEL_MM as i64 * PER_MM;
+pub const SHELTER: i32 = 5;
+pub const WALL_MM: i32 = 300;
+pub const SHELTER_PM: i32 = 150;
+pub const NOISE: i32 = 150;
+pub const PRESS_MM: i32 = 400;
+pub const MELT_MM: i32 = 1000;
+const FALL_PER: i64 = 1_200_000;
+pub const MELT_EVERY: u64 = 40;
+/// (no block over a column)
+const NO_TOP: i32 = i32::MIN;
+/// (a share not worked out yet)
+const NO_SHARE: u16 = u16::MAX;
+
+/// (Slice 3) A chunk's columns' highest tops (mm, [`NO_TOP`] none) and
+/// their materials: where the snow lies.
+struct Tops {
+    top: Vec<i32>,
+    mat: Vec<u8>,
 }
 
 /// (Slice 2) A hollow: a column the rain round it gathers into, and its top
@@ -307,6 +381,15 @@ pub struct Grid {
     /// the square's size does; None: not yet)
     pub rain: u16,
     hollows: Option<(i32, Vec<Hollow>)>,
+    /// (slice 3) the snowfall's strength (per mille), the snow fallen on
+    /// open ground (hundredths of a mm at a full share) and its remainder;
+    /// each chunk's tops and its columns' shares of the fallen snow
+    /// ([`NO_SHARE`]: not worked out), kept until a block changes
+    pub snow: u16,
+    pub fallen: u32,
+    pub fall_rem: u32,
+    tops: FxMap<(i32, i32), Tops>,
+    shares: FxMap<(i32, i32), Vec<u16>>,
 }
 
 impl Grid {
@@ -338,6 +421,11 @@ impl Grid {
             knobs_at: None,
             rain: 0,
             hollows: None,
+            snow: 0,
+            fallen: 0,
+            fall_rem: 0,
+            tops: FxMap::default(),
+            shares: FxMap::default(),
         }
     }
 
@@ -369,6 +457,8 @@ impl Grid {
     pub fn place_changed(&mut self) {
         self.spans.clear();
         self.hollows = None;
+        self.tops.clear();
+        self.shares.clear();
         self.active.extend(self.chunks.keys().copied());
         self.wake_all = true;
     }
@@ -489,7 +579,7 @@ impl Grid {
 
     /// Whether anything is on the grid (or about to be).
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty() && self.pending.is_empty() && self.rain == 0
+        self.chunks.is_empty() && self.pending.is_empty() && self.rain == 0 && self.snow == 0
     }
 
     /// The liquid on the grid, in all (hundredths of a mm over a column).
@@ -520,7 +610,7 @@ impl Grid {
         self.wake(i, k, (self.step + 1) as i64);
     }
 
-    fn apply(&mut self, w: &World<'_>, c: Change) {
+    fn apply(&mut self, w: &World<'_>, c: Change, k: &Knobs) {
         match c {
             Change::Pour { at, units } => {
                 let (ci, ck) = self.column(at[0], at[2]);
@@ -533,6 +623,271 @@ impl Grid {
                 }
             }
             Change::Rain { pm } => self.rain = pm.min(1000),
+            Change::Snow { pm } => self.snow = pm.min(1000),
+            Change::Fill { units } => {
+                self.fallen = units;
+                self.fall_rem = 0;
+                let cks: Vec<u32> = self.chunks.keys().copied().collect();
+                for ck in cks {
+                    let chunk = self.chunks.get_mut(&ck).unwrap();
+                    let mut changed = false;
+                    for c in chunk.values_mut() {
+                        if c.fell > 0 || c.packed > 0 || c.loose > 0 {
+                            (c.packed, c.loose, c.fell) = (0, 0, 0);
+                            changed = true;
+                        }
+                    }
+                    chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.ice > 0);
+                    if changed {
+                        self.dirty.insert(ck);
+                    }
+                    if chunk.is_empty() {
+                        self.chunks.remove(&ck);
+                        self.marks.remove(&ck);
+                    }
+                }
+            }
+            Change::Press { at, dir, hl, hw, keep_pm } => self.press(w, at, dir, hl, hw, keep_pm, k.snow_most),
+            Change::Dig { at, r, dir, bite } => self.dig(w, at, r, dir, bite, k.snow_most),
+            Change::Melt { at, r, units, water_pm } => self.melt(w, at, r, units, water_pm, k.snow_most),
+        }
+    }
+
+    // ---- (slice 3) the snow ----
+
+    /// Chunk (cx, cz)'s tops, worked out when first asked.
+    fn tops_for(&mut self, w: &World<'_>, cx: i32, cz: i32) -> &Tops {
+        if !self.tops.contains_key(&(cx, cz)) {
+            let sp = self.spans_for(w, cx * CHUNK, cz * CHUNK);
+            let mut t = Tops { top: vec![NO_TOP; CELLS], mat: vec![0; CELLS] };
+            for c in 0..CELLS {
+                if let Some((f, m)) = floor_below(sp.col(c), i32::MAX) {
+                    t.top[c] = f;
+                    t.mat[c] = u8::try_from(m).unwrap_or(255);
+                }
+            }
+            self.tops.insert((cx, cz), t);
+        }
+        &self.tops[&(cx, cz)]
+    }
+
+    /// Column (i, k)'s highest top (mm) and its material: where its snow
+    /// lies; None over nothing or out of the field.
+    pub fn top_at(&mut self, w: &World<'_>, i: i32, k: i32) -> Option<(i32, u8)> {
+        if !self.in_field(i, k) {
+            return None;
+        }
+        let c = Self::col_of(i, k) as usize;
+        let t = self.tops_for(w, i.div_euclid(CHUNK), k.div_euclid(CHUNK));
+        (t.top[c] != NO_TOP).then(|| (t.top[c], t.mat[c]))
+    }
+
+    /// The fallen snow's lie over a lattice of [`NOISE`] columns: a smooth
+    /// mix of its corners' draws, in four steps (per mille of the share).
+    fn lie(i: i32, k: i32) -> i32 {
+        let (li, lk, fx, fz) = (i.div_euclid(NOISE), k.div_euclid(NOISE), i64::from(i.rem_euclid(NOISE)), i64::from(k.rem_euclid(NOISE)));
+        let v = |a: i32, b: i32| i64::from(mix(mix(0x5a0f_11ce, a as u32), b as u32) % 1000);
+        let l = i64::from(NOISE);
+        let n = ((v(li, lk) * (l - fx) + v(li + 1, lk) * fx) * (l - fz) + (v(li, lk + 1) * (l - fx) + v(li + 1, lk + 1) * fx) * fz) / (l * l);
+        if n >= 720 {
+            120
+        } else if n >= 620 {
+            60
+        } else if n < 180 {
+            -60
+        } else {
+            0
+        }
+    }
+
+    /// Column (i, k)'s share of the fallen snow (per mille): none over
+    /// nothing, on water, a grate or a basin; less near a wall (a column
+    /// [`WALL_MM`] higher within [`SHELTER`] columns: [`SHELTER_PM`] a
+    /// column nearer); more or less by its lie.
+    pub fn share_at(&mut self, w: &World<'_>, i: i32, k: i32) -> u16 {
+        if !self.in_field(i, k) {
+            return 0;
+        }
+        let (cx, cz, c) = (i.div_euclid(CHUNK), k.div_euclid(CHUNK), Self::col_of(i, k) as usize);
+        if let Some(v) = self.shares.get(&(cx, cz)).map(|s| s[c])
+            && v != NO_SHARE
+        {
+            return v;
+        }
+        let v = self.share_of(w, i, k);
+        self.shares.entry((cx, cz)).or_insert_with(|| vec![NO_SHARE; CELLS])[c] = v;
+        v
+    }
+
+    fn share_of(&mut self, w: &World<'_>, i: i32, k: i32) -> u16 {
+        let Some((t, m)) = self.top_at(w, i, k) else { return 0 };
+        if w.b.plan.materials.get(usize::from(m)).is_some_and(|mm| mm.pattern == "water") || self.in_grate(i, k) {
+            return 0;
+        }
+        let (x, z) = (self.fx0 + i * VOXEL_MM + VOXEL_MM / 2, self.fz0 + k * VOXEL_MM + VOXEL_MM / 2);
+        if w.b.plan.basins.iter().any(|bs| x >= bs.at[0] && x < bs.at[2] && z >= bs.at[1] && z < bs.at[3]) {
+            return 0;
+        }
+        let mut near = 0;
+        'out: for d in 1..=SHELTER {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if self.top_at(w, i + dx * d, k + dz * d).is_some_and(|(n, _)| n >= t + WALL_MM) {
+                    near = d;
+                    break 'out;
+                }
+            }
+        }
+        let shelter = if near > 0 { (SHELTER + 1 - near) * SHELTER_PM } else { 0 };
+        u16::try_from((1000 + Self::lie(i, k) - shelter).clamp(0, 1200)).unwrap_or(0)
+    }
+
+    /// The snow on a column whose share is `s` and whose stack on its top
+    /// is `c` (hundredths of a mm): the fallen snow's share (at most
+    /// `snow.most_mm`), or a stack's own (`fell`): its packed and loose snow
+    /// and what fell on it since, its loose held to the most.
+    pub fn snow_of(&self, c: Option<&GridCell>, s: u16, most: i64) -> i64 {
+        match c {
+            Some(c) if c.fell > 0 => {
+                let p = i64::from(c.packed) * VOX;
+                let grown = (i64::from(self.fallen) - (i64::from(c.fell) - 1)).max(0) * i64::from(s) / 1000;
+                p + (i64::from(c.loose) + grown).min((most - p).max(0))
+            }
+            _ => (i64::from(self.fallen) * i64::from(s) / 1000).min(most),
+        }
+    }
+
+    /// Column (i, k)'s snow now: its top (mm), the stack's key there, its
+    /// snow (hundredths of a mm) and its packed voxels; None over nothing.
+    fn snow_here(&mut self, w: &World<'_>, i: i32, k: i32, most: i64) -> Option<(i32, u32, i64, u16)> {
+        let (t, _) = self.top_at(w, i, k)?;
+        let s = self.share_at(w, i, k);
+        let (ck, kk) = (self.chunk_of(i, k), key(Self::col_of(i, k), t));
+        let c = self.cell(ck, kk).copied();
+        let snow = self.snow_of(c.as_ref(), s, most);
+        Some((t, kk, snow, c.filter(|c| c.fell > 0).map_or(0, |c| c.packed)))
+    }
+
+    /// Column (i, k)'s snow set: `packed` voxels and `loose` (hundredths of
+    /// a mm) from now on (its stack's own from here: `fell`).
+    fn stamp(&mut self, i: i32, k: i32, top: i32, mat: u8, packed: u16, loose: i64) {
+        let ck = self.chunk_of(i, k);
+        let fell = self.fallen.saturating_add(1);
+        let c = self.chunks.entry(ck).or_default().entry(key(Self::col_of(i, k), top)).or_insert(GridCell {
+            col: Self::col_of(i, k),
+            floor: top,
+            mat,
+            kind: WATER,
+            ..GridCell::default()
+        });
+        c.packed = packed;
+        c.loose = u32::try_from(loose.max(0)).unwrap_or(u32::MAX);
+        c.fell = fell;
+        self.dirty.insert(ck);
+    }
+
+    /// The columns whose middles lie in the box round (x, z) (`r` mm each
+    /// way), k then i: (i, k, the middle's offsets from (x, z)).
+    fn columns_round(&self, x: i32, z: i32, r: i32) -> Vec<(i32, i32, i32, i32)> {
+        let (i0, k0) = self.column(x - r, z - r);
+        let (i1, k1) = self.column(x + r, z + r);
+        let mut out = Vec::new();
+        for k in k0.max(0)..=k1.min(self.d - 1) {
+            for i in i0.max(0)..=i1.min(self.w - 1) {
+                let (cx, cz) = (self.fx0 + i * VOXEL_MM + VOXEL_MM / 2, self.fz0 + k * VOXEL_MM + VOXEL_MM / 2);
+                out.push((i, k, cx - x, cz - z));
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn press(&mut self, w: &World<'_>, at: [i32; 3], dir: [i32; 2], hl: i32, hw: i32, keep_pm: i32, most: i64) {
+        for (i, k, rx, rz) in self.columns_round(at[0], at[2], hl + hw) {
+            let u = (i64::from(rx) * i64::from(dir[0]) + i64::from(rz) * i64::from(dir[1])) / 1000;
+            let v = (i64::from(rz) * i64::from(dir[0]) - i64::from(rx) * i64::from(dir[1])) / 1000;
+            if u.abs() > i64::from(hl) || v.abs() > i64::from(hw) {
+                continue;
+            }
+            let Some((t, _, snow, p)) = self.snow_here(w, i, k, most) else { continue };
+            if snow <= 0 || (t - at[1]).abs() > PRESS_MM {
+                continue;
+            }
+            let packed = i64::from(p) * VOX + (snow - i64::from(p) * VOX) * i64::from(keep_pm) / 1000;
+            let np = ((packed + VOX / 2) / VOX).min(snow / VOX).max(i64::from(p));
+            let mat = self.top_at(w, i, k).map_or(255, |(_, m)| m);
+            self.stamp(i, k, t, mat, u16::try_from(np).unwrap_or(u16::MAX), (packed - np * VOX).max(0));
+        }
+    }
+
+    /// What a blow or a fire takes from the snow round `at` within `r`
+    /// (up to `units` at the middle, (r² − d²) / r² of it), the floors
+    /// within `reach` of its height: the columns changed, with their tops
+    /// and what each lost.
+    fn take(&mut self, w: &World<'_>, at: [i32; 3], r: i32, units: i64, reach: i32, most: i64) -> Vec<(i32, i32, i32, i64)> {
+        let r2 = i64::from(r) * i64::from(r);
+        let mut out = Vec::new();
+        if r <= 0 || units <= 0 {
+            return out;
+        }
+        for (i, k, rx, rz) in self.columns_round(at[0], at[2], r) {
+            let d2 = i64::from(rx) * i64::from(rx) + i64::from(rz) * i64::from(rz);
+            if d2 >= r2 {
+                continue;
+            }
+            let Some((t, _, snow, p)) = self.snow_here(w, i, k, most) else { continue };
+            if snow <= 0 || (t - at[1]).abs() > reach {
+                continue;
+            }
+            let lost = (units * (r2 - d2) / r2).min(snow);
+            if lost <= 0 {
+                continue;
+            }
+            let left = snow - lost;
+            let np = i64::from(p).min(left / VOX);
+            let mat = self.top_at(w, i, k).map_or(255, |(_, m)| m);
+            self.stamp(i, k, t, mat, u16::try_from(np).unwrap_or(u16::MAX), left - np * VOX);
+            out.push((i, k, t, lost));
+        }
+        out
+    }
+
+    fn dig(&mut self, w: &World<'_>, at: [i32; 3], r: i32, dir: [i32; 2], bite: i32, most: i64) {
+        let thrown: i64 = self.take(w, at, r, i64::from(bite), PRESS_MM, most).iter().map(|t| t.3).sum();
+        if thrown <= 0 {
+            return;
+        }
+        // (it lands as loose snow round a point 1.5 r on along `dir`, within
+        // r / 2 of it, shared out: the first column takes what is over)
+        let (tx, tz) = (at[0] + dir[0] * r * 3 / 2000, at[2] + dir[1] * r * 3 / 2000);
+        let h = (r / 2).max(VOXEL_MM);
+        let mut lands = Vec::new();
+        for (i, k, rx, rz) in self.columns_round(tx, tz, h) {
+            if i64::from(rx) * i64::from(rx) + i64::from(rz) * i64::from(rz) >= i64::from(h) * i64::from(h) {
+                continue;
+            }
+            if let Some((t, _)) = self.top_at(w, i, k)
+                && (t - at[1]).abs() <= PRESS_MM
+                && self.share_at(w, i, k) > 0
+            {
+                lands.push((i, k));
+            }
+        }
+        if lands.is_empty() {
+            return;
+        }
+        let count = lands.len() as i64;
+        let each = thrown / count;
+        for (n, (i, k)) in lands.into_iter().enumerate() {
+            let add = if n == 0 { thrown - each * (count - 1) } else { each };
+            let Some((t, _, snow, p)) = self.snow_here(w, i, k, most) else { continue };
+            let mat = self.top_at(w, i, k).map_or(255, |(_, m)| m);
+            self.stamp(i, k, t, mat, p, snow - i64::from(p) * VOX + add);
+        }
+    }
+
+    fn melt(&mut self, w: &World<'_>, at: [i32; 3], r: i32, units: i32, water_pm: i32, most: i64) {
+        for (i, k, t, lost) in self.take(w, at, r, i64::from(units), MELT_MM, most) {
+            self.add(w, i, k, t, lost * i64::from(water_pm) / 1000);
         }
     }
 
@@ -696,7 +1051,7 @@ impl Grid {
                     woken.push(c.col);
                 }
             }
-            chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0);
+            chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0);
             let empty = chunk.is_empty();
             for col in woken {
                 let (i, kz) = self.ik(ck, col);
@@ -720,10 +1075,19 @@ impl Grid {
         let due: Vec<Change> = self.pending.iter().filter(|(at, _)| *at <= s).map(|(_, c)| *c).collect();
         self.pending.retain(|(at, _)| *at > s);
         for c in due {
-            self.apply(w, c);
+            self.apply(w, c, k);
         }
         // (slice 2) the rain gathered into the hollows
         self.rain_on(w, s, k);
+        // (slice 3) the snow falls: `snow.fall_mm_min` a minute at full
+        // strength, until the most that lies (twice `snow.most_mm`: a
+        // sheltered column's share still grows)
+        if self.snow > 0 && k.snow_fall > 0 {
+            let rem = i64::from(self.fall_rem) + i64::from(self.snow) * k.snow_fall * PER_MM;
+            let fallen = (i64::from(self.fallen) + rem / FALL_PER).min((k.snow_most * 2).max(i64::from(self.fallen)));
+            self.fallen = u32::try_from(fallen).unwrap_or(u32::MAX);
+            self.fall_rem = u32::try_from(rem % FALL_PER).unwrap_or(0);
+        }
         self.step = s;
         if self.chunks.is_empty() {
             self.active.clear();
@@ -920,7 +1284,7 @@ impl Grid {
         // the empty stacks go (each was stepped, so its chunk moved)
         for (ck, kk) in empties {
             let Some(chunk) = self.chunks.get_mut(&ck) else { continue };
-            if chunk.get(&kk).is_some_and(|c| c.water == 0 && c.flow == [0; 4] && c.packed == 0 && c.loose == 0 && c.ice == 0) {
+            if chunk.get(&kk).is_some_and(|c| c.water == 0 && c.flow == [0; 4] && c.packed == 0 && c.loose == 0 && c.ice == 0 && c.fell == 0) {
                 chunk.remove(&kk);
             }
             if chunk.is_empty() {
@@ -940,13 +1304,14 @@ impl Grid {
         for (&ck, chunk) in &self.chunks {
             for c in chunk.values() {
                 let mut h = 0x811c_9dc5u32;
-                for v in [ck, u32::from(c.col), c.floor as u32, u32::from(c.mat), u32::from(c.packed), c.loose, u32::from(c.ice), c.water, u32::from(c.kind), u32::from(c.tint), c.flow[0] as u32, c.flow[1] as u32, c.flow[2] as u32, c.flow[3] as u32] {
+                for v in [ck, u32::from(c.col), c.floor as u32, u32::from(c.mat), u32::from(c.packed), c.loose, u32::from(c.ice), c.water, u32::from(c.kind), u32::from(c.tint), c.flow[0] as u32, c.flow[1] as u32, c.flow[2] as u32, c.flow[3] as u32, c.fell] {
                     h = mix(h, v);
                 }
                 sum = sum.wrapping_add(h);
             }
         }
-        sum
+        // (slice 3) and the snow fallen
+        sum.wrapping_add(mix(mix(mix(0x5e0f, self.fallen), self.fall_rem), u32::from(self.snow)))
     }
 
     /// The `grid` frame: everything, for a page that has nothing (or
@@ -954,7 +1319,7 @@ impl Grid {
     /// (chunk, column, floor, mat, packed, loose, ice, water, kind, tint,
     /// the four outflows), then the changes still to come (`gridc` lines).
     pub fn frame(&self) -> String {
-        let mut out = format!("grid\nat {} {} {}\n", self.epoch, self.step, self.rain);
+        let mut out = format!("grid\nat {} {} {} {} {} {}\n", self.epoch, self.step, self.rain, self.snow, self.fallen, self.fall_rem);
         let mut cks: Vec<&u32> = self.chunks.keys().collect();
         cks.sort_unstable();
         for ck in cks {
@@ -962,8 +1327,8 @@ impl Grid {
             cells.sort_unstable_by_key(|c| key(c.col, c.floor));
             for c in cells {
                 out.push_str(&format!(
-                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3]
+                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3], c.fell
                 ));
             }
         }
@@ -1011,6 +1376,7 @@ impl Grid {
         g.step = clock.step;
         g.epoch = clock.epoch;
         g.rain = clock.rain.min(1000);
+        (g.snow, g.fallen, g.fall_rem) = (clock.snow.min(1000), clock.fallen, clock.fall_rem);
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
             let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
@@ -1039,7 +1405,7 @@ pub fn mix(h: u32, v: u32) -> u32 {
 pub fn clear(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
     tx.grid_cells.clear()?;
-    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), rain: clock.rain })
+    tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), rain: clock.rain, snow: clock.snow, fallen: 0, fall_rem: 0 })
 }
 
 /// One arena's grid in memory, and what its pages are sent.
@@ -1056,6 +1422,8 @@ pub struct Host {
     /// the sums at every [`HASH_EVERY`]th step, for the pages
     pub hashes: VecDeque<(u64, u32)>,
     since_save: u64,
+    /// (slice 3) the snow fallen when last saved (a fill is saved too)
+    saved_fallen: u32,
 }
 
 type Entry = (Weak<Db<Arena>>, Arc<Mutex<Host>>);
@@ -1089,6 +1457,7 @@ pub fn host(db: &Arc<Db<Arena>>) -> Result<Arc<Mutex<Host>>, String> {
         changes: VecDeque::new(),
         hashes: VecDeque::new(),
         since_save: 0,
+        saved_fallen: u32::MAX,
     }));
     all.push((Arc::downgrade(db), h.clone()));
     Ok(h)
@@ -1138,30 +1507,83 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         h.sig = Some(sig);
     }
     let w = World { b, ch: &ch, levels: &levels };
+    let mut melts = false;
     for _ in 0..steps {
         h.grid.step(&w, &k);
-        if h.grid.step.is_multiple_of(HASH_EVERY) && !h.grid.chunks.is_empty() {
+        if h.grid.step.is_multiple_of(HASH_EVERY) && (!h.grid.chunks.is_empty() || h.grid.fallen > 0) {
             let (s, sum) = (h.grid.step, h.grid.hash());
             h.hashes.push_back((s, sum));
             while h.hashes.len() > 8 {
                 h.hashes.pop_front();
             }
         }
+        melts |= h.grid.step.is_multiple_of(MELT_EVERY);
+    }
+    // (slice 3) every fire melts the snow round it, every MELT_EVERY steps:
+    // a change, sent to the pages (the fires are the server's)
+    if melts && h.grid.fallen > 0 {
+        melt_round_fires(db, &mut h, &w, &k, now_ms)?;
     }
     h.since_save += steps;
-    if h.since_save >= SAVE_EVERY && !h.grid.dirty.is_empty() {
+    if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || h.grid.fallen != h.saved_fallen) {
         h.since_save = 0;
+        h.saved_fallen = h.grid.fallen;
         save(db, &mut h.grid)?;
     }
     Ok(())
 }
+
+/// (Slice 3) The most fires that melt the snow at once.
+const MELT_MOST: usize = 16;
+
+/// (Slice 3) A `Melt` for each fire (a burning block, a lit thing lying)
+/// whose own column still holds snow: `snow.melt_mm_min` over the
+/// [`MELT_EVERY`] steps at its middle, within `snow.melt_r_mm`,
+/// `snow.water_pm` of it left as water.
+fn melt_round_fires(db: &Arc<Db<Arena>>, h: &mut Host, w: &World<'_>, k: &Knobs, now_ms: u64) -> Result<(), String> {
+    let (points, rate, r, water_pm) = db
+        .read(|rd| {
+            let get = |key: &str| tuning::value_in(rd, key).map(|v| v / 1000);
+            Ok((crate::fire::flame_points(rd, now_ms)?, get("snow.melt_mm_min")?, get("snow.melt_r_mm")?, get("snow.water_pm")?))
+        })
+        .map_err(|e: fold3::Error| format!("could not read the fires for the snow: {e}"))?;
+    let units = rate * PER_MM * (MELT_EVERY * STEP_MS) as i64 / 60_000;
+    if units <= 0 || r <= 0 {
+        return Ok(());
+    }
+    for p in points.into_iter().take(MELT_MOST) {
+        let (i, kk) = h.grid.column(p[0], p[2]);
+        let Some((t, _, snow, _)) = h.grid.snow_here(w, i, kk, k.snow_most) else { continue };
+        if snow <= 0 || (t - p[1]).abs() > MELT_MM {
+            continue;
+        }
+        let c = Change::Melt { at: p, r: i32::try_from(r.min(3000)).unwrap_or(700), units: i32::try_from(units.min(100_000)).unwrap_or(0), water_pm: i32::try_from(water_pm.clamp(0, 1000)).unwrap_or(0) };
+        push(h, c);
+    }
+    Ok(())
+}
+
+/// A change made at the grid's next step, and sent to the pages.
+fn push(h: &mut Host, c: Change) {
+    let s = h.grid.step + 1;
+    h.grid.pending.push((s, c));
+    h.seq += 1;
+    let seq = h.seq;
+    h.changes.push_back((seq, c.line(s)));
+    while h.changes.len() > CHANGES_KEPT {
+        h.changes.pop_front();
+    }
+}
+
+/// The changes kept for the pages (a page that misses one asks for all).
+const CHANGES_KEPT: usize = 256;
 
 /// Write the chunks that changed and the clock (unless `R` cleared the
 /// store since: then nothing).
 pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
     let dirty = std::mem::take(&mut g.dirty);
     let rows = g.rows(&dirty);
-    let (epoch, step, rain) = (g.epoch, g.step, g.rain);
+    let (epoch, step, rain, snow, fallen, fall_rem) = (g.epoch, g.step, g.rain, g.snow, g.fallen, g.fall_rem);
     db.write(|tx| {
         if tx.read().grid_clock.get(&0)?.unwrap_or_default().epoch != epoch {
             return Ok(());
@@ -1174,7 +1596,7 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
                 }
             }
         }
-        tx.grid_clock.upsert(0, GridClock { step, epoch, rain })
+        tx.grid_clock.upsert(0, GridClock { step, epoch, rain, snow, fallen, fall_rem })
     })
     .map_err(|e| format!("could not save the grid: {e}"))
 }
@@ -1195,7 +1617,7 @@ pub fn pour(db: &Arc<Db<Arena>>, at: [i32; 3], litres: i64) -> Result<(), String
     h.seq += 1;
     let seq = h.seq;
     h.changes.push_back((seq, c.line(s)));
-    while h.changes.len() > 64 {
+    while h.changes.len() > CHANGES_KEPT {
         h.changes.pop_front();
     }
     Ok(())
@@ -1216,7 +1638,7 @@ pub fn set_rain(db: &Arc<Db<Arena>>, pm: u16) -> Result<(), String> {
     h.seq += 1;
     let seq = h.seq;
     h.changes.push_back((seq, c.line(s)));
-    while h.changes.len() > 64 {
+    while h.changes.len() > CHANGES_KEPT {
         h.changes.pop_front();
     }
     db.write(|tx| {
@@ -1229,6 +1651,71 @@ pub fn set_rain(db: &Arc<Db<Arena>>, pm: u16) -> Result<(), String> {
 /// (Slice 2) The rain's strength now (per mille), as the grid's clock keeps it.
 pub fn rain_in(r: &ArenaRead<'_>) -> fold3::Result<i64> {
     Ok(r.grid_clock.get(&0)?.map_or(0, |c| i64::from(c.rain.min(1000))))
+}
+
+/// (Slice 3) A `snow <pm>` line (the test aid, until slice 9's draw): the
+/// snowfall's strength from the grid's next step on, kept in the clock.
+pub fn set_snow(db: &Arc<Db<Arena>>, pm: u16) -> Result<(), String> {
+    if pm > 1000 {
+        return Err("the snow is 0 to 1000 per mille".into());
+    }
+    let h = host(db)?;
+    push(&mut h.lock().unwrap_or_else(|e| e.into_inner()), Change::Snow { pm });
+    db.write(|tx| {
+        let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+        tx.grid_clock.upsert(0, GridClock { snow: pm, ..clock })
+    })
+    .map_err(|e| format!("could not keep the snow: {e}"))
+}
+
+/// (Slice 3) A `snowfill <mm>` line (the test aid): the snow fallen set so
+/// open ground away from walls holds `mm` (every trodden or dug stack gone).
+pub fn fill_snow(db: &Arc<Db<Arena>>, mm: i32) -> Result<(), String> {
+    if !(0..=2000).contains(&mm) {
+        return Err("a fill is 0 to 2000 mm".into());
+    }
+    let h = host(db)?;
+    push(&mut h.lock().unwrap_or_else(|e| e.into_inner()), Change::Fill { units: u32::try_from(i64::from(mm) * PER_MM).unwrap_or(0) });
+    Ok(())
+}
+
+/// (Slice 3) Whether `dir` is a unit vector in per mille (give or take).
+fn unit(dir: [i32; 2]) -> bool {
+    let n = i64::from(dir[0]) * i64::from(dir[0]) + i64::from(dir[1]) * i64::from(dir[1]);
+    (900 * 900..=1100 * 1100).contains(&n)
+}
+
+/// (Slice 3) A `press <x> <y> <z> <dx> <dz> <hl> <hw>` line: a foot or a
+/// body pressing the snow (`Change::Press`, `snow.pack_pm` of its loose
+/// snow kept as packed).
+pub fn press(db: &Arc<Db<Arena>>, at: [i32; 3], dir: [i32; 2], hl: i32, hw: i32) -> Result<(), String> {
+    if !unit(dir) || !(10..=1200).contains(&hl) || !(10..=500).contains(&hw) {
+        return Err("a press is a unit direction (per mille), 10 to 1200 mm long and 10 to 500 mm wide".into());
+    }
+    let keep = db.read(|r| tuning::value_in(r, "snow.pack_pm")).map_err(|e| e.to_string())? / 1000;
+    let h = host(db)?;
+    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+    if h.grid.fallen == 0 && h.grid.snow == 0 {
+        return Ok(());
+    }
+    push(&mut h, Change::Press { at, dir, hl, hw, keep_pm: i32::try_from(keep.clamp(0, 1000)).unwrap_or(350) });
+    Ok(())
+}
+
+/// (Slice 3) A `dig <x> <y> <z> <r> <dx> <dz> <pm>` line: a blow into the
+/// snow (`Change::Dig`, `pm` of `snow.bite_mm` at its middle).
+pub fn dig(db: &Arc<Db<Arena>>, at: [i32; 3], r: i32, dir: [i32; 2], pm: i32) -> Result<(), String> {
+    if !unit(dir) || !(10..=600).contains(&r) || !(0..=1000).contains(&pm) {
+        return Err("a dig is 10 to 600 mm round, a unit direction (per mille) and 0 to 1000 per mille of the bite".into());
+    }
+    let bite = db.read(|r| tuning::value_in(r, "snow.bite_mm")).map_err(|e| e.to_string())? / 1000 * PER_MM * i64::from(pm) / 1000;
+    let h = host(db)?;
+    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+    if h.grid.fallen == 0 && h.grid.snow == 0 || bite <= 0 {
+        return Ok(());
+    }
+    push(&mut h, Change::Dig { at, r, dir, bite: i32::try_from(bite.min(200_000)).unwrap_or(0) });
+    Ok(())
 }
 
 /// The stack under a body's feet at `pos` (mm) on `db`'s grid: its top

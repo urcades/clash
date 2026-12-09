@@ -514,24 +514,38 @@ window.Net = (() => {
         const st = Number(w[1]), pm = Number(w[3]);
         return Number.isInteger(st) && Number.isInteger(pm) ? { step: st, kind: "rain", pm } : null;
       }
+      // (weather, slice 3) `gridc <step> snow <pm>`, `fill <units>`, `press
+      // <x> <y> <z> <dx> <dz> <hl> <hw> <keep>`, `dig <x> <y> <z> <r> <dx>
+      // <dz> <bite>`, `melt <x> <y> <z> <r> <units> <water>`
+      const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6 };
+      if (w[0] === "gridc" && Object.hasOwn(SNOW, w[2]) && w.length === 3 + SNOW[w[2]]) {
+        const st = Number(w[1]), n = w.slice(3).map(Number);
+        if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
+        if (w[2] === "snow") return { step: st, kind: "snow", pm: n[0] };
+        if (w[2] === "fill") return { step: st, kind: "fill", units: n[0] };
+        if (w[2] === "press") return { step: st, kind: "press", at: n.slice(0, 3), dir: [n[3], n[4]], hl: n[5], hw: n[6], keep: n[7] };
+        if (w[2] === "dig") return { step: st, kind: "dig", at: n.slice(0, 3), r: n[3], dir: [n[4], n[5]], bite: n[6] };
+        return { step: st, kind: "melt", at: n.slice(0, 3), r: n[3], units: n[4], water: n[5] };
+      }
       if (w[0] !== "gridc" || w[2] !== "pour" || w.length !== 7) return null;
       const n = w.slice(3).map(Number), st = Number(w[1]);
       if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
       return { step: st, kind: "pour", at: [n[0], n[1], n[2]], units: n[3] };
     };
     if (kind === "grid") {
-      const lines = rest.split("\n"), head = /^at (\d+) (\d+)(?: (\d+))?$/.exec((lines[0] || "").trim());
+      const lines = rest.split("\n"), head = /^at (\d+) (\d+)(?: (\d+))?(?: (\d+) (\d+) (\d+))?$/.exec((lines[0] || "").trim());
       if (!head) return null;
       const cells = [], changes = [];
       for (const line of lines.slice(1)) {
         if (line.startsWith("gridc ")) { const c = gridChange(line); if (c) changes.push(c); continue; }
         const w = line.trim().split(/\s+/);
-        if (w[0] !== "c" || w.length !== 15) continue;
+        if (w[0] !== "c" || (w.length !== 15 && w.length !== 16)) continue; // (weather, slice 3: and `fell`)
         const n = w.slice(1).map(Number);
         if (!n.every(Number.isInteger)) continue;
-        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14) });
+        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14), fell: n.length > 14 ? n[14] : 0 });
       }
-      return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]), cells, changes };
+      return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]),
+        snow: head[4] === undefined ? 0 : Number(head[4]), fallen: head[5] === undefined ? 0 : Number(head[5]), fallRem: head[6] === undefined ? 0 : Number(head[6]), cells, changes }; // (weather, slice 3)
     }
     if (kind.startsWith("gridc ")) { const c = gridChange(kind); return c ? { type: "gridChange", change: c } : null; }
     if (kind.startsWith("gridt ")) { const st = Number(kind.slice(6)); return Number.isInteger(st) ? { type: "gridClock", step: st } : null; }

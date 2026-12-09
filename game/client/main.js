@@ -381,7 +381,12 @@
   // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
   // null: none yet, or the player already overlaps it (then it lets go)
   let blocker = null;
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p) }; // (weather, slice 2: wet ground holds the feet less)
+  // (weather, slice 3) the snow (Snow): what the page makes of the grid's
+  // snow (its strength drawn, the feet in it, the prints sent); made here,
+  // before the feet that read it
+  const snow = Snow.make();
+  const snowKnobs = { ...Snow.DEFAULTS };
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
@@ -443,7 +448,7 @@
   const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
   function placeClone(from, dt, jump) {
     cloneFeet.pos = cloneState.pos;
-    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p) }); // (weather, slice 2: one rule for both)
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs) }); // (weather, slice 2: one rule for both; slice 3: and the snow's)
   }
   // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
   // a frame once the place is known (navGrow), so no frame stalls; its way
@@ -585,6 +590,7 @@
     const was = grid;
     if (was && was.remote) was.worker.terminate();
     grid = makeGrid(b, true);
+    snowClear = true; // (weather, slice 3: the snow drawn anew)
     if (was && was.loaded && net) askGrid(performance.now(), true);
   });
   function askGrid(now, force) {
@@ -595,17 +601,18 @@
   // each frame: the grid on toward the server's clock (the basins' levels
   // now, mm), and asked again whole if it went astray
   let gridCost = 0;
-  function gridFrame(now) {
+  function gridFrame(now, eye) {
     if (!grid) return;
     if (grid.remote && grid.failed) {
       // (the worker broke: a grid of the page's own, the whole asked again)
       grid.worker.terminate();
       grid = makeGrid(grid.b, false);
+      snowClear = true;
       askGrid(now, true);
     }
     const t0 = performance.now();
     const levels = water ? water.basins.map((_, i) => Math.round(Water.level(water, i, now, waterKnobs) * 1000)) : null;
-    Grid.run(grid, now, levels, gridKnobs, 6);
+    Grid.run(grid, now, levels, gridKnobs, 6, eye ? [eye[0], eye[1], eye[2]] : null); // (weather, slice 3: the eye, its snow drawn first)
     gridCost = gridCost * 0.95 + (performance.now() - t0) * 0.05;
     if (Grid.wanted(grid)) askGrid(now, false);
   }
@@ -632,7 +639,7 @@
   const UNDER_TINT = [0.1, 0.22, 0.25, 0.55];
   function waterFrame(eye, now) {
     if (!water) return null;
-    gridFrame(now);
+    gridFrame(now, eye);
     const s = Water.surfaces(water, now, waterKnobs, waterVerts);
     waterVerts = s.data;
     // (slice 3) the blood in it drawn, and the eye under it sees it reddened
@@ -3232,6 +3239,60 @@
     Sound.setRain(rain.share, open, roof, puddle);
     return { share: rain.share, wet: rain.ground, time: now / 1000, open: Rain.open(skyMap, eye) };
   }
+  // (weather, slice 3) The snow: its strength and what lies are the
+  // grid's (Grid.snowOf, Grid.fallenOf, Grid.snowAt: the server's `snow`
+  // changes and its rules, the same on every page); here each frame the
+  // drawn strength, the air's falling snow, the lying snow's regions sent
+  // to be drawn, the hush. The prints (feet, a body lying, blows) are sent
+  // as `snowpress` and `snowdig` lines; the server applies them for every
+  // page. The test aid sends `snow <pm>` and `snowfill <mm>`.
+  panel.onSnow = (pm) => { if (net) net.send(`snow ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
+  panel.onSnowFill = (mm) => { if (net) net.send(`snowfill ${Math.max(0, Math.min(2000, Math.round(mm)))}`); };
+  let snowShown = "", snowAt = 0, snowClear = true;
+  // the snow at p (m) (Grid.snowAt), or null; nothing asked while none lies
+  const snowy = () => !!grid && (Grid.fallenOf(grid) > 0 || (grid.remote ? grid.snowRead.size > 0 : grid.chunks.size > 0));
+  function snowUnder(p) {
+    return p && snowy() ? Grid.snowAt(grid, p[0], p[1], p[2], gridKnobs.snow_most) : null;
+  }
+  function snowFrame(now, eye) {
+    const dt = snowAt ? (now - snowAt) / 1000 : 0;
+    snowAt = now;
+    Snow.frame(snow, grid ? Grid.snowOf(grid) : 0, dt);
+    Air.setFalling(air, "snow", Snow.sigma(snow, snowKnobs));
+    const parts = grid ? Grid.snowParts(grid, eye) : [];
+    if (parts.length || snowClear) { Render.setSnow(renderer, parts, snowClear); snowClear = false; }
+    const fallen = grid ? Grid.fallenOf(grid) : 0, here = snowUnder(player.p);
+    const shown = `${snow.pm} ${Math.round(here ? here.depth * 1000 : 0)}`;
+    if (shown !== snowShown) { snowShown = shown; Panel.setSnow(panel, snow.pm, here ? here.depth : 0); }
+    let open = 0;
+    if (snow.share > 0) for (const [dx, dz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) open += Rain.open(skyMap, [eye[0] + dx, eye[1], eye[2] + dz]) ? 0.2 : 0;
+    Sound.setSnow(snow.share, open, here ? Math.min(1, here.depth / 0.15) : 0);
+    if (!grid) return null;
+    return { share: snow.share, time: now / 1000, fallen, most: gridKnobs.snow_most, x0: grid.fx0 / 1000, z0: grid.fz0 / 1000 };
+  }
+  // A body lying in the snow prints it (and drags a furrow as it is
+  // moved), from its feet to its head; both bodies, by the same rule.
+  function snowBody(id, bones) {
+    if (!net || !bones || head < 0 || !snowy()) return;
+    const rec = mortals.get(id);
+    if (!rec || !(rec.pose.down || rec.pose.dead)) return;
+    const feet = footBones.filter((b) => b >= 0).map((b) => [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]]);
+    if (!feet.length) return;
+    const from = [0, 1, 2].map((k) => feet.reduce((a, f) => a + f[k], 0) / feet.length), to = [bones[16 * head + 12], bones[16 * head + 13], bones[16 * head + 14]];
+    if (!snowUnder([(from[0] + to[0]) / 2, Math.min(from[1], to[1]) + 0.3, (from[2] + to[2]) / 2])) return;
+    const line = Snow.lying(snow, id, from, to, performance.now());
+    if (line) net.send(line);
+  }
+  // A weapon's point or head going through the snow (`tip` now, `prev` a
+  // frame before, `dt` s between) knocks it out, thrown the way it goes.
+  function snowSweep(id, tip, prev, dt, blunt) {
+    if (!net || !tip || !prev || !(dt > 0) || !snowy()) return;
+    const at = Grid.snowAt(grid, tip[0], tip[1] + 0.6, tip[2], gridKnobs.snow_most);
+    if (!at || tip[1] > at.floor + at.depth) return;
+    const v = [(tip[0] - prev[0]) / dt, (tip[1] - prev[1]) / dt, (tip[2] - prev[2]) / dt];
+    const line = Snow.blow(snow, id, [tip[0], at.floor, tip[2]], [v[0], v[2]], Math.hypot(v[0], v[1], v[2]), blunt, performance.now());
+    if (line) net.send(line);
+  }
   function airFrame(eye) {
     return Air.setSmoke(air, fire, Place.current(), flameLights, eye);
   }
@@ -3241,7 +3302,7 @@
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    return (lastDaylight = Sky.at(lightState.hour, { overcast: Rain.overcast(rain) })); // (weather, slice 2: cloud under the rain)
+    return (lastDaylight = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) })); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
   }
   // (weather and light, slice L4) Darkness and sight: the one measure
   // (Sight.seen) of how much of a thing at `p` body `viewer`'s eye at `eye`
@@ -4017,6 +4078,7 @@
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
         else if (key.startsWith("water.")) { if (!Grid.knob(gridKnobs, key, value) && !Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rain.")) { if (!Grid.knob(gridKnobs, key, value)) Rain.knob(rainKnobs, key, value); } // (weather, slice 2)
+        else if (key.startsWith("snow.")) { if (!Grid.knob(gridKnobs, key, value)) Snow.knob(snowKnobs, key, value); } // (weather, slice 3)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -4778,6 +4840,12 @@
     if (!(speed > 0) || !SoundEvents.due(layers.last, `scrape:${id}:${hand}`, now, SCRAPE_GAP_MS)) return;
     lastImpact.set(id, now); // (its marks are the stone's: weaponDamage)
     const part = SoundEvents.strikingPart(row, more.blunt ? "blunt" : null);
+    // (weather, slice 3) a blow into the ground under snow knocks it out,
+    // thrown away from the body
+    if (surface === "floor" && net && snowUnder([at[0], at[1] + 0.3, at[2]])) {
+      const p = id === PLAYER ? player.p : cloneState.pos, line = Snow.blow(snow, id, at, [at[0] - p[0], at[2] - p[2]], Math.max(speed, 2), !!more.blunt, now);
+      if (line) net.send(line);
+    }
     noiseAt("impact", at, undefined, id, 1, { weapon, material: matterSound(more.block, surface), own: part && part.material, weight: gramsOf(weapon), speed, slide: !!more.slide, stuck: !!more.stuck, surface, blunt: !!more.blunt });
   }
   const lastImpact = new Map(); // (by fighter: when its weapon last met the place)
@@ -4896,6 +4964,7 @@
   // the turn that holds it where it stuck (Live.holdAt).
   function liveWalls(f, L, blade, axis, now, dt) {
     const sh = shoulderAt(f.bones, L.hand), tip = blade.tip;
+    if (L.prevTip) snowSweep(f.id, tip, L.prevTip, dt, false); // (weather, slice 3)
     const vel = L.prevTip && dt > 0 ? [0, 1, 2].map((k) => (tip[k] - L.prevTip[k]) / dt) : [0, 0, 0];
     const before = L.vel || vel; // (its speed before this frame's meeting)
     L.prevTip = tip.slice();
@@ -5000,6 +5069,8 @@
   // end until the pull begins: startPull). A swing stopped before it met
   // anyone is the clone's care by that wall (cloneShy).
   function swingWall(f, cut, swing, weapon, blade, ph, now) {
+    // (weather, slice 3) its point or head through the snow
+    if (cut.prevBlade && Number.isFinite(cut.prevAt) && now > cut.prevAt) snowSweep(f.id, blade.tip, cut.prevBlade.tip, (now - cut.prevAt) / 1000, !!weapon && Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed));
     if (!cut.prevBlade || !Live.lives(weapon)) return -1;
     const g = Live.crossing(cut.prevBlade, blade);
     if (g < 0) return -1;
@@ -7193,7 +7264,9 @@
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     // (weather, slice 2: the rain's own noise masks a share of what the
     // clone would hear, all of it out in the rain, half under a roof)
-    const masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.7, cloneState.pos[2]]) ? 1 : 0.5) : 1;
+    let masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cloneState.pos[0], cloneState.pos[1] + 1.7, cloneState.pos[2]]) ? 1 : 0.5) : 1;
+    // (weather, slice 3: the snowfall's hush and the snow lying at its ears muffle more)
+    if (snow.share > 0 || snowy()) masked *= 1 - Snow.mask(snow, snowUnder(cloneState.pos), snowKnobs);
     if (pos) Senses.hear(senses, { kind, pos, reach: (reach ?? Noise.reachOf(kind)) * loud * masked, t, by }, { id: CLONE, pos: cloneState.pos }, mindKnobs, Math.random);
     if (!pos || !Noise.wanted(Sight.blind(sightState, PLAYER, playerCaps, 0, t, sight), Sight.blind(sightState, PLAYER, playerCaps, 1, t, sight))) return;
     Noise.push(noises, { kind, pos, reach, t: t / 1000 });
@@ -7216,7 +7289,15 @@
     // (a body down, falling or dead makes no step sound: its noise for the
     // clone's ears and the outlines is as it was)
     const rec = mortals.get(id), silent = !!rec && (rec.pose.down || rec.pose.dead);
-    for (const p of Noise.footfalls(prev, lands, feet)) noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
+    for (const p of Noise.footfalls(prev, lands, feet)) {
+      noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
+      // (weather, slice 3) a foot down in snow presses it: a print, along the stride
+      if (net && snowUnder([p[0], p[1] + 0.3, p[2]])) {
+        const v = id === PLAYER ? [player.v[0], player.v[2]] : cloneFeet.slide || [Math.sin(cloneState.yaw), Math.cos(cloneState.yaw)];
+        const line = Snow.foot(snow, id, feet.indexOf(p), p, Math.hypot(v[0], v[1]) > 0.2 ? v : [Math.sin(id === PLAYER ? bodyYaw() : cloneState.yaw), Math.cos(id === PLAYER ? bodyYaw() : cloneState.yaw)]);
+        if (line) net.send(line);
+      }
+    }
   }
 
   // The facts of body `id`'s footfall (foot `n`: 0 left, 1 right) for its
@@ -7235,7 +7316,7 @@
     // (the sound pass, slice 4) its armour, its load and its pack, the
     // water over the foot (wading), what walks
     const p = id === PLAYER ? player.p : cloneState.pos, level = p ? waterLevelAt(p[0], p[2]) : null;
-    const more = { ...bodyLoad(id), depth: level !== null && p ? Math.max(0, level - p[1]) : 0, creature: speakerOfBody(id).creature };
+    const more = { ...bodyLoad(id), depth: level !== null && p ? Math.max(0, level - p[1]) : 0, creature: speakerOfBody(id).creature, ...Snow.facts(p ? snowUnder([p[0], p[1] + 0.3, p[2]]) : null) }; // (weather, slice 3: the snow under it)
     if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]), foot, limp, landing, dashing: !!player.boost, crouched: playerCrouch.drop > 0, ...more };
     return { running: cloneRan, speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0, ...more }; // (its own word: its walk, 2.8 m/s since fix-ups call 6, is over the voice's RUN_SPEED)
   }
@@ -10300,6 +10381,8 @@
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);
       if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);
       if (sets.has(CLONE) && cloneBones) footfallNoise(CLONE, clonePose.feet, cloneBones);
+      if (posed) snowBody(PLAYER, posed.bones); // (weather, slice 3: a body lying in the snow)
+      if (sets.has(CLONE) && cloneBones) snowBody(CLONE, cloneBones);
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
       drawRack(bodies);
@@ -10401,6 +10484,7 @@
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
+    const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
     const daylight = daylightFrame(now);
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
@@ -10412,6 +10496,7 @@
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
+      snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

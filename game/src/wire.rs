@@ -1233,6 +1233,17 @@ pub enum ClientMsg {
     /// Weather, slice 2, a test aid (the ` menu): the rain's strength, per
     /// mille (`grid::set_rain`).
     Rain(u16),
+    /// Weather, slice 3, a test aid (the ` menu): the snowfall's strength,
+    /// per mille (`grid::set_snow`), and the snow set to a depth (mm,
+    /// `grid::fill_snow`).
+    Snow(u16),
+    SnowFill(i32),
+    /// Weather, slice 3: a foot or a body pressing the snow (`grid::press`:
+    /// x, y, z mm; a unit direction per mille; half its length and width, mm).
+    SnowPress([i32; 3], [i32; 2], i32, i32),
+    /// Weather, slice 3: a blow into the snow (`grid::dig`: x, y, z mm; its
+    /// radius, mm; the way it throws, per mille; how hard, per mille).
+    SnowDig([i32; 3], i32, [i32; 2], i32),
     /// Weather, slice 1: the page's grid differs from the server's: send
     /// it the whole grid again.
     GridSync,
@@ -2204,6 +2215,19 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?)))
         }
         ["grid-sync"] => Ok(ClientMsg::GridSync),
+        // (weather, slice 3) `snow <0..=1000>`, `snowfill <mm>`, `snowpress
+        // <x> <y> <z> <dx> <dz> <hl> <hw>`, `snowdig <x> <y> <z> <r> <dx>
+        // <dz> <pm>`
+        ["snow", pm] => Ok(ClientMsg::Snow(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a snow line is `snow <0..=1000>`")?)),
+        ["snowfill", mm] => Ok(ClientMsg::SnowFill(mm.parse().map_err(|_| "a snowfill line is `snowfill <mm>`")?)),
+        ["snowpress", x, y, z, dx, dz, hl, hw] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a snowpress line is `snowpress <x> <y> <z> <dx> <dz> <hl> <hw>`".to_string());
+            Ok(ClientMsg::SnowPress([n(x)?, n(y)?, n(z)?], [n(dx)?, n(dz)?], n(hl)?, n(hw)?))
+        }
+        ["snowdig", x, y, z, r, dx, dz, pm] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a snowdig line is `snowdig <x> <y> <z> <r> <dx> <dz> <pm>`".to_string());
+            Ok(ClientMsg::SnowDig([n(x)?, n(y)?, n(z)?], n(r)?, [n(dx)?, n(dz)?], n(pm)?))
+        }
         // (weather, slice 2) `rain <0..=1000>`
         ["rain", pm] => Ok(ClientMsg::Rain(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a rain line is `rain <0..=1000>`")?)),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),

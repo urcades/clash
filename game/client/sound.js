@@ -63,7 +63,7 @@ window.Sound = (() => {
     // (slice 6, the ladder and handling: the bell above all but a blow)
     bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3,
     // (weather, slice 2: the rain is a bed, kept: never counted or faded)
-    rain: 0.3 };
+    rain: 0.3, snow: 0.3 };
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -449,8 +449,10 @@ window.Sound = (() => {
       tone(v, { delay: 0.05, dur: 0.05 * vary(0.15), freq: 95 * vary(0.1), to: 50, gain: 0.025 * vary(0.2) });
       return;
     }
-    noise(v, { dur: (run ? 0.05 : 0.07) * vary(0.2), freq: (run ? 1500 : 950) * (d.crouched ? 0.8 : 1) * vary(0.15), q: 1.1, gain: (run ? 0.11 : 0.06) * (0.8 + 0.2 * w) * vary(0.2) });
-    tone(v, { dur: 0.08 * (0.9 + 0.12 * w) * vary(0.15), freq: (115 / Math.pow(w, 0.3)) * vary(0.1), to: 55 / Math.pow(w, 0.2), gain: (run ? 0.09 : 0.055) * Math.pow(w, 1.1) * vary(0.2) });
+    // (weather, slice 3) snow under the foot takes the scuff and softens the thump
+    const hush = d.snow > 0.01 ? 1 - Math.min(0.85, d.snow / 0.08) : 1;
+    noise(v, { dur: (run ? 0.05 : 0.07) * vary(0.2), freq: (run ? 1500 : 950) * (d.crouched ? 0.8 : 1) * vary(0.15), q: 1.1, gain: (run ? 0.11 : 0.06) * (0.8 + 0.2 * w) * hush * vary(0.2) });
+    tone(v, { dur: 0.08 * (0.9 + 0.12 * w) * vary(0.15), freq: (115 / Math.pow(w, 0.3)) * vary(0.1), to: 55 / Math.pow(w, 0.2), gain: (run ? 0.09 : 0.055) * Math.pow(w, 1.1) * (0.4 + 0.6 * hush) * vary(0.2) });
     if (d.landing) {
       tone(v, { delay: (0.03 + Math.random() * 0.03), dur: 0.09 * vary(0.15), freq: 100 * vary(0.1), to: 48, gain: 0.06 * vary(0.2) });
       noise(v, { delay: 0.02, dur: 0.08 * vary(0.2), type: "lowpass", freq: 450 * vary(0.15), q: 0.7, gain: 0.04 * vary(0.2), attack: 0.01 });
@@ -477,6 +479,18 @@ window.Sound = (() => {
       noise(v, { dur, freq: [[0, (1500 - 500 * k) * vary(0.15)], [dur, 700]], q: 0.8, gain: (0.03 + 0.07 * k) * r * vary(0.2), attack: 0.01 + 0.03 * k });
       noise(v, { delay: 0.01, dur: dur * 0.8, type: "lowpass", freq: 380, q: 1, gain: 0.04 * k * vary(0.2), attack: 0.02 });
       clicks(v, { delay: dur * 0.3, n: 3 + Math.round(4 * k), gap: 0.025, spread: 0.8, freq: 2200, gain: 0.008 + 0.01 * k });
+    }
+    if (d.snow > 0.01) {
+      // (weather, slice 3) snow: loose, a soft crunch, longer and lower the
+      // deeper the foot goes; packed, a dry squeak and a short creak
+      const k = Math.min(1, d.snow / 0.4), p = Math.max(0, Math.min(1, d.packed || 0)), dur = (0.1 + 0.18 * k) * vary(0.15);
+      noise(v, { dur, freq: [[0, (1900 - 700 * k) * vary(0.12)], [dur, 900 - 300 * k]], q: 0.9, gain: (0.035 + 0.03 * k) * (1 - 0.6 * p) * r * vary(0.2), attack: 0.012 + 0.02 * k });
+      clicks(v, { delay: 0.005, n: 4 + Math.round(6 * k), gap: dur / (6 + 6 * k), spread: 0.9, freq: 2600 - 900 * k, gain: (0.012 + 0.008 * k) * (1 - 0.5 * p) * r, dur: 0.006 });
+      noise(v, { delay: 0.01, dur: dur * 0.8, type: "lowpass", freq: 320, q: 0.8, gain: 0.03 * k * vary(0.2), attack: 0.02 });
+      if (p > 0.2) {
+        tone(v, { delay: 0.01, dur: 0.06 * vary(0.2), type: "triangle", freq: (900 + 500 * Math.random()) * vary(0.05), to: 1300 + 400 * Math.random(), gain: 0.012 * p * r * vary(0.3), attack: 0.008 });
+        clicks(v, { delay: 0.03, n: 3, gap: 0.012, spread: 0.5, freq: 1800, gain: 0.008 * p * r, dur: 0.005 });
+      }
     }
     if (d.creature === "skeleton") {
       tone(v, { dur: 0.025 * vary(0.2), type: "triangle", freq: 900 * vary(0.12), to: 650, gain: 0.02 * r * vary(0.2), attack: 0.001 });
@@ -2860,6 +2874,33 @@ window.Sound = (() => {
       },
     };
   }
+  // (weather, slice 3) The snowfall, a bed as the rain's: no patter, a
+  // hush (a faint, low, airy breath that the open sky round the listener
+  // lets in: `d.strength`, `d.open`, 0..1). (SNOW_LEVEL, to tune by ear.)
+  const SNOW_LEVEL = { hush: 0.03, air: 0.012 };
+  function snowBed(v, d) {
+    const a = loop(v, 8.3);
+    const hush = layer(v, a, { type: "lowpass", freq: 380, q: 0.5 }), air = layer(v, a, { type: "bandpass", freq: 2400, q: 0.35 });
+    let f = d;
+    function apply(tc) {
+      const k = Math.max(0, Math.min(1, f.strength || 0)), open = Math.max(0, Math.min(1, f.open ?? 1)), loud = Math.sqrt(k);
+      glide(hush.g.gain, SNOW_LEVEL.hush * loud * (0.4 + 0.6 * open), tc);
+      glide(air.g.gain, SNOW_LEVEL.air * loud * open, tc);
+    }
+    apply(3);
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        apply(1.2);
+      },
+      stop() {
+        for (const l of [hush, air]) glide(l.g.gain, 0, 0.8);
+        a.stop(st.ctx.currentTime + 3);
+        return 3;
+      },
+    };
+  }
   // (slice 3, held) A flail carried or spun, placed on its head: the
   // chain's links rattling as they move about the hand (more and quicker
   // the faster they move); spun, its head's whirr, a swell of air each turn
@@ -3473,7 +3514,7 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, rain: rainBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
+  const HELD = { bed, rain: rainBed, snow: snowBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
     swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld,
     charge: chargeHeld, handle: handleHeld, pry: pryHeld, wheeze: wheezeHeld };
 
@@ -3485,7 +3526,7 @@ window.Sound = (() => {
     if (!Object.prototype.hasOwnProperty.call(ACOUSTICS, name)) return;
     if (name !== st.place) {
       st.place = name;
-      if (st.verbs) for (const [n, g] of Object.entries(st.verbs)) glide(g.gain, n === name ? ACOUSTICS[n].back : 0, 0.4);
+      if (st.verbs) for (const [n, g] of Object.entries(st.verbs)) glide(g.gain, n === name ? ACOUSTICS[n].back * (st.snowDamp ?? 1) : 0, 0.4); // (weather, slice 3: snow damps it)
     }
     if (!st.ctx) return;
     const d = { kind: "bed", place: name, pos: null, echo: false };
@@ -3512,6 +3553,28 @@ window.Sound = (() => {
       st.rain.update(d);
       st.rainDesc = d;
     }
+  }
+
+  // (weather, slice 3) The snow: the snowfall over the listener (a bed, as
+  // the rain's: its strength and how open the sky is round it, 0..1) and
+  // the snow lying round it (0..1), which damps the place's echo (snow
+  // swallows sound). Called every frame by the game: cheap when nothing
+  // changed.
+  function setSnow(strength, open, lying) {
+    if (!st.ctx) return;
+    const k = Math.max(0, Math.min(1, Number(strength) || 0)), damp = 1 - 0.6 * Math.max(0, Math.min(1, Number(lying) || 0));
+    if (st.verbs && Math.abs((st.snowDamp ?? 1) - damp) > 0.05) {
+      st.snowDamp = damp;
+      for (const [n, g] of Object.entries(st.verbs)) glide(g.gain, n === st.place ? ACOUSTICS[n].back * damp : 0, 1.5);
+    }
+    const d = { kind: "snow", pos: null, echo: false, strength: k, open: Math.max(0, Math.min(1, Number(open) || 0)) };
+    if (k <= 0) {
+      if (st.snow) { st.snow.stop(); st.snow = null; }
+      return;
+    }
+    const was = st.snowDesc;
+    if (!st.snow || !st.snow.playing()) { st.snow = hold(d, null, true); st.snowDesc = d; return; }
+    if (!was || Math.abs(was.strength - d.strength) > 0.02 || Math.abs(was.open - d.open) > 0.05) { st.snow.update(d); st.snowDesc = d; }
   }
 
   // The interface layer's sounds: soft and dry, never placed or echoed.
@@ -3779,5 +3842,5 @@ window.Sound = (() => {
   }
 
   return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
-    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain };
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow };
 })();

@@ -43,13 +43,16 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       if (!G || !args || skew === null) return;
       const t0 = performance.now();
       const n = window.Grid.run(G, performance.now() + skew, args.levels, args.k, args.most);
-      if (n === 0 && G.redraw.size === 0 && !G.want) return;
+      // (weather, slice 3) the snow's regions drawn again (a few chunks a run)
+      const snowParts = window.Grid.snowMesh(G, args.eye);
+      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0) return;
       const read = [], hand = [];
       for (const ck of G.redraw) {
         const p = window.Grid.readOf(G, ck);
         read.push([ck, p]);
-        if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer);
+        if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer, p.snow.buffer);
       }
+      for (const part of snowParts) if (part.data) hand.push(part.data.buffer);
       let drawn = null, count = 0;
       if (G.redraw.size && t0 - meshAt >= MESH_MS) {
         meshAt = t0;
@@ -61,7 +64,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       let stacks = 0;
       for (const c of G.chunks.values()) stacks += c.size;
       const stored = runs++ % STORED_EVERY === 0 ? window.Grid.stored(G) : -1;
-      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks }, hand);
+      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks, fallen: G.fallen, snow: G.snow, snowParts }, hand);
     }
     setInterval(() => { try { tick(); } catch (err) { self.postMessage({ t: "error", why: String(err && err.stack || err) }); } }, window.Grid.STEP_MS);
     self.onmessage = (e) => {

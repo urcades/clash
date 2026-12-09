@@ -607,7 +607,9 @@ pub struct WaterRow {
 /// on) and that floor's material, packed snow and ice (20 mm voxels),
 /// loose snow and liquid (hundredths of a mm), the liquid's kind and tint,
 /// and the liquid's outflow toward +x, −x, +z, −z (hundredths of a mm a
-/// step).
+/// step). (Weather, slice 3) `fell`: a stack whose snow a body, a blow or
+/// a fire changed: the grid's `fallen` then, plus one (0: its snow is the
+/// fallen snow's, worked out, not kept).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct GridCell {
     pub col: u16,
@@ -620,6 +622,7 @@ pub struct GridCell {
     pub kind: u8,
     pub tint: u8,
     pub flow: [i32; 4],
+    pub fell: u32,
 }
 
 /// Weather, slice 1: a chunk's stacks (a `grid_cells` row).
@@ -631,11 +634,18 @@ pub struct GridChunk {
 /// Weather, slice 1: the grid's clock: its step, and its epoch (moved on
 /// by `R`, so a grid kept in memory knows to start again). (Weather, slice
 /// 2) `rain`: the rain's strength, per mille (0 none; `R` keeps it).
+/// (Slice 3) `snow`: the snowfall's strength, per mille (`R` keeps it);
+/// `fallen`: the snow fallen on open ground (hundredths of a mm, at a full
+/// share) and what is left over of a hundredth (`fall_rem`); `R` clears
+/// both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct GridClock {
     pub step: u64,
     pub epoch: u32,
     pub rain: u16,
+    pub snow: u16,
+    pub fallen: u32,
+    pub fall_rem: u32,
 }
 
 /// Hazards, slice 4 (`mechs`): a mechanism's motion, from which its pose
@@ -1529,7 +1539,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 89: weather, slice 1 (the grid): the `grid_cells` and `grid_clock`
 /// tables.
 /// 90: weather, slice 2 (rain): `GridClock::rain`.
-pub const FORMAT_VERSION: u64 = 90;
+/// 91: weather, slice 3 (snow): `GridCell::fell`, `GridClock::snow`,
+/// `fallen`, `fall_rem`.
+pub const FORMAT_VERSION: u64 = 91;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

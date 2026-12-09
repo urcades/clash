@@ -1363,6 +1363,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut fire_seen = crate::fire::Seen::default();
     let mut heat_rate = Rate::per_second(crate::fire::PER_SECOND);
     let mut pour_rate = Rate::per_second(crate::grid::PER_SECOND);
+    // (weather, slice 3) feet, bodies and blows in the snow: both bodies' steps
+    let mut snow_rate = Rate::per_second(crate::grid::SNOW_PER_SECOND);
     let mut wet_rate = Rate::per_second(crate::water::PER_SECOND);
     // (hazards, slice 4) E at things, plates, and bodies caught; when each
     // (mechanism, body) was last struck, and each fall that struck a body
@@ -1829,6 +1831,34 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     crate::grid::set_rain(&db, pm)
                 } else {
                     Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Snow(pm)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::grid::set_snow(&db, pm)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::SnowFill(mm)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::grid::fill_snow(&db, mm)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::SnowPress(at, dir, hl, hw)) => {
+                if snow_rate.allow(Instant::now()) {
+                    crate::grid::press(&db, at, dir, hl, hw)
+                } else {
+                    Ok(())
+                }
+            }
+            Ok(ClientMsg::SnowDig(at, r, dir, pm)) => {
+                if snow_rate.allow(Instant::now()) {
+                    crate::grid::dig(&db, at, r, dir, pm)
+                } else {
+                    Ok(())
                 }
             }
             Ok(ClientMsg::GridSync) => {

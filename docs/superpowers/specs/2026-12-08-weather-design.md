@@ -559,6 +559,78 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   hiss, muffled distance (snow deadens the echo, the sound pass's place
   rule).
 
+### As built (slice 3)
+
+- **What lies is worked out, not stored (cheaper than a stack a column).**
+  The field has 10 million columns; storing snow in each was out of
+  budget. The grid keeps one number, `fallen` (hundredths of a mm at a
+  full share), grown each step by `snow.fall_mm_min` × the strength. Each
+  column's snow is its **share** of it (per mille, at most
+  `snow.most_mm`): its highest top, 0 over water, grates and basins; less
+  within 5 columns of a top 300 mm higher (sheltered, about 150 per mille a
+  column nearer); ±60..120 per mille of lie on a 3 m lattice (hashed),
+  so it lies unevenly. Only a column a foot, a body, a blow or a fire has
+  touched is stored (`GridCell::fell`: packed voxels and loose snow, and
+  the `fallen` when it was made, so snow keeps falling on a print). Same
+  integers on both sides; the hashes match (grid test and node, and the
+  shares over the whole field).
+- Changes (`gridc <step> …`): `snow <pm>`, `fill <units>` (the test aid:
+  the snow lying set to a depth; prints wiped), `press x y z dx dz hl hw
+  keep` (an oriented rectangle: the snow under it packed to
+  `snow.pack_pm` of its depth, in whole voxels), `dig x y z r dx dz bite`
+  (snow taken in a round, deepest at its middle, up to `snow.bite_mm`; the
+  same snow laid loose 1.5 r along the blow), `melt x y z r units water`
+  (each fire, every 2 s, up to 16: `snow.melt_mm_min` within
+  `snow.melt_r_mm`, `snow.water_pm` of it added to the grid's water).
+  Header `at <epoch> <step> <rain> <snow> <fallen> <fall_rem>`, a `c` line
+  ends with `fell` (FORMAT_VERSION 91). Pages send `snowpress x y z dx dz
+  hl hw` and `snowdig x y z r dx dz pm` (`grid::press`, `grid::dig`, at
+  most 40 a second a connection); test aid `snow <pm>`, `snowfill <mm>`.
+- API: Rust `grid::set_snow`, `fill_snow`, `press`, `dig`,
+  `Grid::share_at`, `top_at`, `snow_of`; browser `Grid.snowOf`,
+  `Grid.fallenOf`, `Grid.snowAt(G, x, y, z)` → `{ depth, packed, loose,
+  floor }`, `Grid.snowParts`; `Snow` (snow.js): `underFoot`, `mask`,
+  `sigma`, `overcast`, `foot`, `lying`, `blow`, `facts`. Slice 4's drift
+  hook: a `Change` that moves loose snow is a `take` at one place and the
+  same units laid at another (dig's two halves), on stored stacks.
+  Slice 8's trail: the stored stacks with `fell` and packed voxels are the
+  prints, in order of `fell`.
+- Drawn: per chunk, tops merged into rectangles and sides into runs (a
+  side only where two columns differ), 20 mm voxels; every corner's height
+  worked out in the shader from `fallen`, so falling snow needs no new
+  mesh, only a print does (the chunk and the two it borders). Meshed in
+  the worker (about 8 ms a run, nearest the eye first), sent in regions of
+  4 × 4 chunks, uploaded 3 a frame. A side hangs 50 mm under the higher
+  floor and stands 2 mm toward the eye, over the ground's own 25 mm steps.
+  Flakes: up to 6000 voxels round the eye (instanced cubes, swaying,
+  1.1 m/s), not under a roof. Lit as the place is (sun, sky, shadows,
+  flames); packed snow greyer.
+- Play (both bodies): loose snow drags the stride (to 1 − `snow.slow_pm`
+  at `snow.shin_mm` loose depth; Move's wish speed, Nav's step); packed
+  snow holds at `move.SNOW_GRIP` (Move.grip's `packed`); a foot down
+  presses a print along the stride; a body down or dead presses its length
+  (feet to head) and drags a furrow as it moves; a blow into the ground or
+  a point or head swept through the snow digs (blunt heads wider). The
+  snowfall's σ (`snow.sight_m`, Air), the sky overcast, and the snow
+  masks up to `snow.mask_pm` of what the clone hears (falling, and lying
+  at its ears). Fire melts snow into grid water; torches are not put out.
+- Sound: a step in snow takes the stone scuff and softens the thump; loose
+  snow a crunch (longer and lower deeper), packed a squeak; the snowfall a
+  hush bed (`Sound.setSnow(strength, open, lying)`), and snow lying damps
+  the place's echo.
+- Costs (heavy snow, 500 mm over the field, two bodies trampling, a blow a
+  half second, a body print every 2 s, 4 fires melting): server 0.06 ms a
+  step (busiest 5 s 0.34; the first press in a chunk 20 ms once, its tops
+  and shares); worker 0.1 ms a step + 1.6 ms of meshing a run (busiest
+  5 s about 1.2 ms a step all told); the whole field's first mesh about
+  2 s of worker time, spread 8 ms a run. Page: the regions' uploads and
+  one instanced draw; not timed (the pane was throttled). A full `grid`
+  frame with 28 000 prints is 1.3 MB.
+- Not done: snow settling on a body or the view, drifts (slice 4),
+  clods thrown as falling voxels (the dug snow lands at once), snow on
+  a basin's dry floor (basins take none), thrown things and missiles
+  digging, the clone's own reading of the snow (slice 8).
+
 ## 8. Wind and fog (slices 4 and 5)
 
 - **(owner)** **Wind**: a direction and a strength, gusting, wandering

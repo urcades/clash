@@ -105,11 +105,14 @@ window.Move = (() => {
     // its wettest (env.wet's share: stone, timber and iron all of it, earth
     // and grass half)
     WET_GRIP: 0.6,
+    // (weather, slice 3) how well feet hold on packed snow (a trodden
+    // path), at its most packed (env.snow's `packed` share)
+    SNOW_GRIP: 0.4,
   };
   C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
 
   // the `C` fields the tuning panel may set
-  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS", "ICE_GRIP", "WET_GRIP"];
+  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS", "ICE_GRIP", "WET_GRIP", "SNOW_GRIP"];
   // Set one of them (any other key is ignored), and the jump's speed with it.
   function applyTuning(key, value) {
     if (!TUNABLE.includes(key)) return;
@@ -297,10 +300,14 @@ window.Move = (() => {
   // both bodies: the clone's step (Nav.stepBody) takes it too.
   // (weather, slice 2) `wet` (0..1, optional): how wet with rain the
   // ground is there (main.js's wetFoot): the hold falls toward WET_GRIP.
-  function grip(name, wet = 0) {
+  // (weather, slice 3) `packed` (0..1, optional): the share of the snow
+  // under the feet that is packed (Snow.underFoot): the hold falls toward
+  // SNOW_GRIP as well.
+  function grip(name, wet = 0, packed = 0) {
     if (name === "ice") return Math.max(0, Math.min(1, C.ICE_GRIP));
-    const w = Math.max(0, Math.min(1, Number(wet) || 0));
-    return w > 0 ? 1 - w * (1 - Math.max(0, Math.min(1, C.WET_GRIP))) : 1;
+    const w = Math.max(0, Math.min(1, Number(wet) || 0)), k = Math.max(0, Math.min(1, Number(packed) || 0));
+    const hold = w > 0 ? 1 - w * (1 - Math.max(0, Math.min(1, C.WET_GRIP))) : 1;
+    return k > 0 ? hold * (1 - k * (1 - Math.max(0, Math.min(1, C.SNOW_GRIP)))) : hold;
   }
 
   // ---- one tick ----
@@ -313,7 +320,8 @@ window.Move = (() => {
   // env: { hits(p, height), autohop, footing(p) (optional: the name of the
   // material under the feet; on ice the friction and the stride's push are
   // × grip), water(p) (optional, hazards slice 2: Water.body's for feet at
-  // p; in water the tick is `water`'s, s.swim set while afloat) }
+  // p; in water the tick is `water`'s, s.swim set while afloat), snow(p)
+  // (optional, weather slice 3: Snow.underFoot's { drag, packed }) }
   // `s.dashes` and `s.hops` count the dashes and jumps that start (several
   // ticks run a frame; `s.hopped` is this tick's alone).
   function step(s, input, env) {
@@ -348,7 +356,10 @@ window.Move = (() => {
     }
     s.oldJump = input.jump;
     // (hazards: on ice the feet hold poorly)
-    const hold = s.ground && env.footing ? grip(env.footing(s.p), env.wet ? env.wet(s.p) : 0) : 1;
+    // (weather, slice 3) in snow: loose snow drags the stride, packed snow slips
+    const sn = s.ground && env.snow ? env.snow(s.p) : null;
+    if (sn && sn.drag < 1) w.speed *= Math.max(0, sn.drag);
+    const hold = s.ground && env.footing ? grip(env.footing(s.p), env.wet ? env.wet(s.p) : 0, sn ? sn.packed : 0) : 1;
     if (s.ground) {
       s.v[1] = 0;
       // under a cap the stop speed is held to the wish speed, else the

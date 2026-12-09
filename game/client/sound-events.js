@@ -173,6 +173,10 @@ window.SoundEvents = (() => {
       pack: !!d.pack,
       depth: num(d.depth) ?? 0,
       creature: SPEAKERS.includes(d.creature) ? d.creature : null,
+      // (weather, slice 3) the snow under the foot (`snow`, m) and how much
+      // of it is packed (`packed`, 0..1: a trodden path squeaks)
+      snow: num(d.snow) ?? 0,
+      packed: unit(d.packed) ?? 0,
     };
     f.weight = num(d.weight) ?? stepWeight(f);
     return f;
