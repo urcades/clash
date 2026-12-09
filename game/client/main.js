@@ -1098,8 +1098,8 @@
   const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
   // (stats and builds, slice 2) Choosing a body: at a fresh arena's first
   // connect (the server answers `life 0`) and after R (a fresh start: from a
-  // death, "press R"), the six named bodies stand in a row (Chooser) until
-  // one is picked (`choose <name>`). Meanwhile the player is locked and the
+  // death, "press R"), the new-game screens (Chooser: title, body, kit,
+  // start) until Start sends the body (`choose <name>`) and its kit. Meanwhile the player is locked and the
   // clone holds still and orders nothing (its `fighting` held, given back
   // with a fresh mind on the pick). A reconnect into a life in progress is
   // answered `life 1` and asks nothing.
@@ -1120,12 +1120,14 @@
     chooserFighting = fighting;
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
+    statsReadout.style.display = "none"; // (the new-game screens: the debug figures hide while they are open)
     Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
   }
   function closeChooser(now) {
     if (!chooser.open) return;
     Chooser.setOpen(chooser, false);
+    statsReadout.style.display = "";
     Sound.ui("close"); // (the sound pass, slice 6)
     fighting = chooserFighting === null ? true : chooserFighting;
     chooserFighting = null;
@@ -1133,25 +1135,20 @@
     feet = Feet.create();
     sensesPrime = true;
   }
-  function pickBody(i) {
-    const b = Chooser.byIndex(chooser, i);
-    if (!b) return;
-    // (creatures 1a: `choose <name> female` for a woman)
-    if (!(net && net.send(Chooser.chooseLine(b)))) { Panel.error(panel, "not connected: no body was chosen"); return; }
-    // (items as matter, slice 3a-1: then its suit)
-    chooser.step = "suit";
-    Chooser.draw(chooser);
-  }
-  // (slice 3a-1) the suit picked after the body: the player's, made for it
-  function pickSuit(i) {
-    if (!(net && net.send(`suit 1 ${i}`))) { Panel.error(panel, "not connected: no suit was chosen"); return; }
+  // (the new-game screens) Start: the body chosen (`choose <name>
+  // [female]`), then its kit; nothing was sent before
+  function startChosen() {
+    const lines = Chooser.startLines(chooser);
+    if (!lines.length) return;
+    if (!(net && net.connected && net.connected())) { Panel.error(panel, "not connected: nothing was started"); return; }
+    for (const line of lines) net.send(line);
     closeChooser(performance.now());
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
     if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
   }
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
-  Chooser.mount(chooser, { onPick: pickBody, onSuit: pickSuit });
+  Chooser.mount(chooser, { onStart: startChosen });
   // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
   // (mechUseFrame), Done spends (`spend <m> <e> <s>`, from where you stand)
   const terminal = Terminal.create();
@@ -1465,16 +1462,6 @@
     },
     clear() { this.loaded = {}; this.last = ""; store.drop(this.key()); },
   };
-  // (slice 6) the best runs, under the chooser in the ring
-  const bestReadout = document.createElement("div");
-  bestReadout.style.cssText = "position:fixed;left:50%;bottom:36px;transform:translateX(-50%);z-index:40;pointer-events:none;display:none;" +
-    "font:12px/1.35 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.55);padding:6px 10px;border-radius:4px;white-space:pre";
-  document.body.appendChild(bestReadout);
-  function bestStep() {
-    const show = chooser.open && inRing() && bestRuns().length > 0;
-    bestReadout.style.display = show ? "" : "none";
-    if (show) bestReadout.textContent = "best runs\n" + bestRuns().map((r, i) => `${String(i + 1).padStart(2)}. rung ${r.rung}  ${r.kills} killed  ${r.spares} spared  ${r.date}`).join("\n");
-  }
   // (slice 5) where a yielding opponent walks: to the middle of its gate's
   // line first when off it, then out to its half; spared, it stays
   function mercyGoal() {
@@ -10369,7 +10356,6 @@
     // (stage 3E: the clone dead for spawn.delay_ms, and the player not
     // locked: one `spawn` line, the new clone at Respawn.place and the dead
     // one's pose as drawn for its corpse)
-    bestStep(); // (slice 6)
     if (inRing()) {
       ladderStep(now);
       runStart(); // (slice 6: its figures at the start, once known)

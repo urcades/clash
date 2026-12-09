@@ -1,95 +1,100 @@
-// Stats and builds, slice 2: choosing a body. At the start of a fresh
-// arena (the server says `life 0`) and after `R` (a fresh start: today's
-// way on from a death, "YOU DIED — press R"), the six named bodies stand
-// in a row, each drawn from its own sculpted voxels as the server makes
-// them (front view, shaded as the game shades it: Voxels.exposed with its
-// look), with its name, its five figures and its weight as numbers. The
-// player picks one; nothing else happens until it does (main.js locks the
-// player and holds the clone).
+// The new-game screens (docs/superpowers/specs/2026-12-09-new-game-
+// screens-design.md): at the start of a fresh arena (the server says
+// `life 0`) and after `R` (a fresh start: today's way on from a death,
+// "YOU DIED — press R"), four flat blue screens, one at a time (`step`):
 //
-//   Chooser.create() → state { open, bodies: [{ index, name, figures,
-//     voxels }], sel, asked }
+//   "title": CLASH and a New Game button (Enter);
+//   "body":  the slight man and the slight woman, side by side (←/→ or A D
+//            move, 1/2 or Enter choose, or click one);
+//   "kit":   the chosen body five times, once in each starting kit (←/→,
+//            1–5 or Enter, or click one);
+//   "start": the chosen body in its kit, and a Start button (Enter).
+//
+// Back (top left) or Esc goes to the step before; the small Title link to
+// the first. Nothing is sent to the server until Start: main.js then sends
+// the body (`choose`) and the kit, and closes the screens. Meanwhile the
+// player is locked and the clone holds still (main.js).
+//
+// The bodies are drawn from their own sculpted voxels as the server makes
+// them (front view, shaded as the game shades it: Voxels.exposed with its
+// look), small, standing on the blue.
+//
+//   Chooser.create() → state { open, step, bodies: [{ index, name, form,
+//     figures, voxels }], sel, kit, kits }
 //   Chooser.lineup(s, bodies): the `lineup` frame's names and figures
 //   Chooser.body(s, index, voxels): one named body's voxels (kind 4)
-//   Chooser.ready(s) → whether every body has its voxels
-//   Chooser.key(s, code) → { pick: index } for a choice, else null (the
-//     selection moves): ←/→ or A/D move, 1..6 pick that body, Enter or
-//     Space pick the selected one
+//   Chooser.offered(s) → the bodies offered: the slight man, the slight
+//     woman (the other bodies stay for the clone and the test aids)
+//   Chooser.ready(s) → whether the offered bodies have their voxels
+//   Chooser.key(s, code) → { start: true } on Start, else null (the step
+//     or the selection moves)
+//   Chooser.chosen(s) → the body chosen; Chooser.startLines(s) → the lines
+//     Start sends
 //   Chooser.project(voxels, origins, look) → the body's front view:
 //     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi }
-//   Chooser.text(body) → its label lines: name; figures; weight
-//   Chooser.mount(s, { origins, onPick, onSuit }) / Chooser.draw(s) /
-//     Chooser.setOpen(s, open): the DOM overlay (browser only)
-//
-// Creatures, slice 1a: two rows of six, the men and the women (a lineup
-// body's `form`, 1 a woman; none a man). One row shows at a time; ↑/↓ or
-// W/S move between them (`row`, kept while the page lives, so the row
-// shown first is the one last chosen); ←/→, A/D and 1–6 move and pick
-// within the row; Chooser.key's { pick } is the body's lineup index.
-//
-// Items as matter, slice 3a-1: after a body is picked, the suit (`step`
-// "suit"): none, padded cloth, mail, light plate, heavy plate (SUITS), the
-// last one picked selected to start (`suit`, kept while the page lives);
-// ←/→ or A D move, 1..5 pick that suit, Enter or Space the selected one,
-// Escape or Backspace back to the bodies; Chooser.key then answers
-// { suit: index }.
+//   Chooser.mount(s, { onStart }) / Chooser.draw(s) / Chooser.setOpen(s,
+//     open): the DOM screens (browser only)
 window.Chooser = (() => {
-  const SUITS = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
-  const create = () => ({ open: false, bodies: [], sel: 0, row: 0, asked: false, dom: null, drawn: false, step: "body", suit: 0 });
-  const ROWS = ["men", "women"];
-  // (creatures 1a) a body's row: its form; the rows that have bodies; the
-  // bodies of the row shown, in lineup order
+  // (slice 1: today's suits stand in for the kits)
+  const KITS = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
+  const STEPS = ["title", "body", "kit", "start"];
+  const FORMS = ["Man", "Woman"];
+  const create = () => ({ open: false, step: "title", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
-  const rows = (s) => [0, 1].filter((r) => s.bodies.some((b) => formOf(b) === r));
-  const shown = (s) => s.bodies.filter((b) => formOf(b) === s.row);
 
   function lineup(s, bodies) {
     const had = new Map(s.bodies.map((b) => [b.index, b.voxels]));
     s.bodies = bodies.slice().sort((a, b) => a.index - b.index).map((b) => ({ ...b, voxels: had.get(b.index) || null }));
+    s.views.clear();
     s.drawn = false;
   }
   function body(s, index, voxels) {
     let b = s.bodies.find((x) => x.index === index);
     if (!b) s.bodies.push((b = { index, name: `body ${index}`, figures: null, voxels: null }));
     b.voxels = voxels;
+    s.views.clear();
     s.drawn = false;
   }
-  const ready = (s) => s.bodies.length > 0 && s.bodies.every((b) => b.voxels && b.figures);
+  // The man, then the woman: the slight body of each form (any body of
+  // that form if the lineup has no slight one).
+  function offered(s) {
+    return [0, 1].map((f) => s.bodies.find((b) => formOf(b) === f && b.name === "slight") || s.bodies.find((b) => formOf(b) === f)).filter(Boolean);
+  }
+  const ready = (s) => offered(s).length > 0 && offered(s).every((b) => b.voxels);
+  const chosen = (s) => offered(s)[s.sel] || null;
 
+  // How many choices the step has (the title and Start: one).
+  const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? s.kits.length : 1);
+  function back(s) {
+    const i = STEPS.indexOf(s.step);
+    if (i > 0) s.step = STEPS[i - 1];
+    s.drawn = false;
+  }
+  function next(s) {
+    const i = STEPS.indexOf(s.step);
+    if (i < STEPS.length - 1) s.step = STEPS[i + 1];
+    s.drawn = false;
+  }
   function key(s, code) {
-    if (s.step === "suit") {
-      const m = SUITS.length;
-      if (code === "ArrowLeft" || code === "KeyA") { s.suit = (s.suit + m - 1) % m; return null; }
-      if (code === "ArrowRight" || code === "KeyD") { s.suit = (s.suit + 1) % m; return null; }
-      const d = /^Digit([1-9])$/.exec(code);
-      if (d && Number(d[1]) <= m) { s.suit = Number(d[1]) - 1; return { suit: s.suit }; }
-      if (code === "Enter" || code === "Space" || code === "NumpadEnter") return { suit: s.suit };
-      if (code === "Escape" || code === "Backspace") { s.step = "body"; return null; }
-      return null;
-    }
-    // (creatures 1a: ↑/↓ or W/S to the other row, the same place along it)
-    const have = rows(s);
-    if (code === "ArrowUp" || code === "KeyW" || code === "ArrowDown" || code === "KeyS") {
-      const at = have.indexOf(s.row), step = code === "ArrowUp" || code === "KeyW" ? have.length - 1 : 1;
-      if (have.length > 1) { s.row = have[(Math.max(0, at) + step) % have.length]; s.drawn = false; }
-      return null;
-    }
-    if (!have.includes(s.row) && have.length) s.row = have[0];
-    const row = shown(s), n = row.length;
-    if (!n) return null;
-    if (s.sel >= n) s.sel = n - 1;
-    const pick = () => ({ pick: row[s.sel].index });
-    if (code === "ArrowLeft" || code === "KeyA") { s.sel = (s.sel + n - 1) % n; return null; }
-    if (code === "ArrowRight" || code === "KeyD") { s.sel = (s.sel + 1) % n; return null; }
-    const digit = /^Digit([1-9])$/.exec(code);
-    if (digit && Number(digit[1]) <= n) { s.sel = Number(digit[1]) - 1; return pick(); }
-    if (code === "Enter" || code === "Space" || code === "NumpadEnter") return pick();
+    if (code === "Escape" || code === "Backspace") { back(s); return null; }
+    const enter = code === "Enter" || code === "Space" || code === "NumpadEnter";
+    if (s.step === "title") { if (enter) next(s); return null; }
+    if (s.step === "start") return enter ? { start: true } : null;
+    const n = count(s), field = s.step === "body" ? "sel" : "kit";
+    if (s[field] >= n) s[field] = n - 1;
+    if (code === "ArrowLeft" || code === "KeyA") { s[field] = (s[field] + n - 1) % n; return null; }
+    if (code === "ArrowRight" || code === "KeyD") { s[field] = (s[field] + 1) % n; return null; }
+    const d = /^Digit([1-9])$/.exec(code);
+    if (d && Number(d[1]) <= n) { s[field] = Number(d[1]) - 1; next(s); return null; }
+    if (enter && (s.step !== "body" || ready(s))) next(s);
     return null;
   }
-  // The lineup body of index `index` (a pick's), or null.
-  const byIndex = (s, index) => s.bodies.find((b) => b.index === index) || null;
   // The line that chooses body `b`: `choose <name>`, ` female` for a woman.
   const chooseLine = (b) => `choose ${b.name}${formOf(b) === 1 ? " female" : ""}`;
+  // What Start sends: the body, then its kit (slice 1: today's suit line).
+  const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `suit 1 ${s.kit}`] : []);
+  // A kit's name as the screens show it.
+  const kitName = (s, i) => { const n = s.kits[i] || `kit ${i + 1}`; return n[0].toUpperCase() + n.slice(1); };
 
   // The front view (the body faces +z, the viewer; its left, +x, on the
   // viewer's right): every exposed voxel at its body-space cell with its
@@ -116,143 +121,165 @@ window.Chooser = (() => {
     return { cells, lo, hi };
   }
 
-  function text(b) {
-    const f = b.figures || {};
-    const kg = Number.isFinite(f.weight) ? (f.weight / 1000).toFixed(1) : "?";
-    return [
-      b.name,
-      `frame ${f.frame}  muscle ${f.muscle}  fat ${f.fat}`,
-      `endurance ${f.endurance}  speed ${f.speed}`,
-      `${kg} kg`,
-    ];
-  }
-
-  const api = { create, lineup, body, ready, key, project, text, byIndex, chooseLine, shown, SUITS, ROWS };
+  const api = { create, lineup, body, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
   if (typeof document === "undefined") return api;
 
-  // The overlay: a dark full-window layer, a title, one column per body
-  // (a canvas and its label), clicked to pick; the selected one framed.
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
   // when the page has the sound code; nothing in a test
   const uiSound = (n) => { try { if (typeof window !== "undefined" && window.Sound && window.Sound.ui) window.Sound.ui(n); } catch { /* (never stops the page) */ } };
-  function mount(s, { onPick, onSuit }) {
+  const BLUE = "#0a4796";
+  const SERIF = "Georgia,'Times New Roman',Times,serif";
+  const BUTTON = `background:#fff;color:${BLUE};border:none;border-radius:3px;padding:7px 22px;font:600 15px ${SERIF};cursor:pointer;letter-spacing:0.02em;`;
+
+  function mount(s, { onStart }) {
     const root = document.createElement("div");
-    root.style.cssText = "position:fixed;inset:0;z-index:20;display:none;background:rgba(10,11,14,0.93);color:#e8eaed;" +
-      "font:13px/1.45 system-ui,-apple-system,'Segoe UI',sans-serif;flex-direction:column;align-items:center;justify-content:center;";
-    const title = document.createElement("div");
-    title.style.cssText = "font-size:20px;font-weight:600;margin-bottom:6px;";
-    title.textContent = "Choose a body";
-    const hint = document.createElement("div");
-    hint.style.cssText = "opacity:0.7;margin-bottom:16px;";
-    hint.textContent = "← → or A D to look along the row · ↑ ↓ or W S: men or women · 1–6 or Enter to choose · or click a body";
+    root.style.cssText = `position:fixed;inset:0;z-index:25;display:none;background:${BLUE};color:#fff;` +
+      `font:14px/1.4 ${SERIF};flex-direction:column;align-items:center;justify-content:center;user-select:none;`;
+    const backButton = document.createElement("button");
+    backButton.textContent = "← Back";
+    backButton.style.cssText = BUTTON + "position:absolute;left:18px;top:16px;padding:5px 14px;font-size:13px;";
+    const titleLink = document.createElement("a");
+    titleLink.textContent = "Title";
+    titleLink.href = "#";
+    titleLink.style.cssText = "position:absolute;right:20px;top:20px;color:#fff;opacity:0.8;font-size:13px;";
+    const heading = document.createElement("div");
     const row = document.createElement("div");
-    row.style.cssText = "display:flex;gap:0;align-items:flex-end;justify-content:center;width:100vw;box-sizing:border-box;padding:0 6px;";
-    root.append(title, hint, row);
+    row.style.cssText = "display:flex;gap:18px;align-items:flex-end;justify-content:center;max-width:100vw;box-sizing:border-box;padding:0 12px;";
+    const label = document.createElement("div");
+    label.style.cssText = "margin-top:10px;font-size:16px;min-height:22px;";
+    const action = document.createElement("button");
+    action.style.cssText = BUTTON + "margin-top:18px;";
+    const hint = document.createElement("div");
+    hint.style.cssText = "position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:12px;opacity:0.6;";
+    root.append(backButton, titleLink, heading, row, label, action, hint);
     document.body.appendChild(root);
-    // (slice 3a-1: the suits, under the bodies once one is picked)
-    const suits = document.createElement("div");
-    suits.style.cssText = "display:none;gap:8px;justify-content:center;margin-top:14px;";
-    const suitButtons = SUITS.map((name, i) => {
-      const b = document.createElement("div");
-      b.textContent = `${i + 1}  ${name}`;
-      b.style.cssText = "padding:6px 12px;border:2px solid transparent;border-radius:6px;cursor:pointer;";
-      b.addEventListener("mouseenter", () => { s.suit = i; draw(s); });
-      b.addEventListener("click", (e) => { e.stopPropagation(); s.suit = i; draw(s); uiSound("confirm"); if (s.onSuit) s.onSuit(i); });
-      suits.appendChild(b);
-      return b;
-    });
-    root.append(suits);
-    s.dom = { root, row, cols: [], hint, title, suits, suitButtons };
-    s.onPick = onPick;
-    s.onSuit = onSuit;
-    // keys while open are the chooser's alone
+    s.dom = { root, backButton, titleLink, heading, row, label, action, hint, cols: [], step: null };
+    s.onStart = onStart;
+    const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
+    const state = () => `${s.step}:${s.sel}:${s.kit}`;
+    const go = (r, was) => {
+      draw(s);
+      if (r && r.start) { uiSound("confirm"); if (s.onStart) s.onStart(); return; }
+      if (STEPS.indexOf(s.step) > STEPS.indexOf(was.split(":")[0])) uiSound("confirm");
+      else moved(was);
+    };
+    backButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); back(s); go(null, was); });
+    titleLink.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const was = state(); s.step = "title"; s.drawn = false; go(null, was); });
+    action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
+    // keys while open are the screens' alone
     const keys = (e) => {
       if (!s.open) return;
       e.stopImmediatePropagation();
       e.preventDefault();
       if (e.type !== "keydown" || e.repeat) return;
-      const was = `${s.step}:${s.row}:${s.sel}:${s.suit}`;
-      const r = key(s, e.code);
-      draw(s);
-      uiSound(r && (r.pick !== undefined || r.suit !== undefined) ? "confirm" : was !== `${s.step}:${s.row}:${s.sel}:${s.suit}` ? "click" : "refuse");
-      if (r && r.pick !== undefined && s.onPick) s.onPick(r.pick);
-      if (r && r.suit !== undefined && s.onSuit) s.onSuit(r.suit);
+      const was = state();
+      go(key(s, e.code), was);
     };
     window.addEventListener("keydown", keys, true);
     window.addEventListener("keyup", keys, true);
-    // a resized window draws the row anew at its new scale
+    // a resized window draws the figures anew at their new scale
     window.addEventListener("resize", () => { s.drawn = false; draw(s); });
   }
 
-  function columns(s) {
+  // The figures a step shows: [{ key, body, kit }] (kit null: bare).
+  function figures(s) {
+    if (s.step === "body") return offered(s).map((b) => ({ key: `${b.index}`, body: b, kit: null }));
+    const b = chosen(s);
+    if (!b) return [];
+    if (s.step === "kit") return s.kits.map((_, k) => ({ key: `${b.index}:${k}`, body: b, kit: k }));
+    if (s.step === "start") return [{ key: `${b.index}:${s.kit}`, body: b, kit: s.kit }];
+    return [];
+  }
+  // A figure's front view, made once.
+  function view(s, f) {
+    if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures)));
+    return s.views.get(f.key);
+  }
+
+  function columns(s, figs) {
     const d = s.dom;
     d.row.textContent = "";
-    d.cols = shown(s).map((b, i) => {
+    d.cols = figs.map((f, i) => {
       const col = document.createElement("div");
-      col.style.cssText = "display:flex;flex-direction:column;align-items:center;cursor:pointer;padding:8px 2px;border-radius:6px;border:2px solid transparent;flex:1 1 0;min-width:0;box-sizing:border-box;overflow:hidden;";
+      col.style.cssText = "display:flex;flex-direction:column;align-items:center;padding:8px 10px 6px;border-bottom:3px solid transparent;cursor:pointer;";
       const canvas = document.createElement("canvas");
-      const label = document.createElement("div");
-      label.style.cssText = "text-align:center;white-space:pre-wrap;font-size:12px;font-variant-numeric:tabular-nums;margin-top:6px;max-width:100%;";
-      col.append(canvas, label);
-      col.addEventListener("mouseenter", () => { s.sel = i; draw(s); });
-      col.addEventListener("click", (e) => { e.stopPropagation(); if (s.step !== "body") return; s.sel = i; draw(s); uiSound("confirm"); if (s.onPick) s.onPick(b.index); });
+      const name = document.createElement("div");
+      name.style.cssText = "margin-top:8px;font-size:15px;white-space:nowrap;";
+      col.append(canvas, name);
+      if (s.step === "body" || s.step === "kit") {
+        const field = s.step === "body" ? "sel" : "kit";
+        col.addEventListener("mouseenter", () => { if (s[field] !== i) { s[field] = i; draw(s); } });
+        col.addEventListener("click", (e) => { e.stopPropagation(); s[field] = i; next(s); draw(s); uiSound("confirm"); });
+      } else col.style.cursor = "default";
       d.row.appendChild(col);
-      return { col, canvas, label };
+      return { col, canvas, name };
     });
   }
 
+  function paint(s, figs) {
+    const d = s.dom, views = figs.map((f) => view(s, f));
+    // one scale for all on the screen, so sizes compare; small: the
+    // tallest fits 40% of the window's height, the row its width
+    const tall = Math.max(...views.map((v) => v.hi[1] - v.lo[1] + 1));
+    const wide = Math.max(...views.map((v) => v.hi[0] - v.lo[0] + 1));
+    const each = (window.innerWidth - 40) / Math.max(2, figs.length) - 40;
+    const px = Math.max(1, Math.floor(Math.min((window.innerHeight * 0.4) / (tall + 1), each / wide)));
+    const floor = Math.min(...views.map((v) => v.lo[1]));
+    views.forEach((v, i) => {
+      const c = d.cols[i].canvas;
+      c.width = wide * px; c.height = (tall + 1) * px;
+      // (the page styles every canvas to fill the window: this one keeps its own size)
+      c.style.cssText = `width:${c.width}px;height:${c.height}px;flex:none;display:block;image-rendering:pixelated;position:static;`;
+      const g = c.getContext("2d");
+      g.clearRect(0, 0, c.width, c.height);
+      const cx = c.width / 2 - ((v.lo[0] + v.hi[0]) / 2) * px;
+      for (const q of v.cells) {
+        g.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
+        g.fillRect(Math.round(cx + q.x * px - px / 2), Math.round((floor + tall - q.y) * px), px, px);
+      }
+    });
+  }
+
+  const HEADINGS = { title: "CLASH", body: "Select Body", kit: "Select Starting Class", start: "Start" };
+  const HINTS = {
+    title: "Enter: new game",
+    body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
+    kit: "← → to look · 1–5 or Enter to choose · or click one · Esc: back",
+    start: "Enter: start · Esc: back",
+  };
   function draw(s) {
     const d = s.dom;
     if (!d || !s.open) return;
-    const row = shown(s);
-    if (d.cols.length !== row.length || d.row.dataset.form !== String(s.row)) { columns(s); d.row.dataset.form = String(s.row); s.drawn = false; }
-    if (!s.drawn && ready(s) && s.origins) {
-      // one scale for all, so sizes compare: the tallest fits 60% of the
-      // window's height, the widest a sixth of its width (creatures 1a:
-      // over both rows, so a woman and a man compare too)
-      const all = s.bodies.map((b) => project(b.voxels, s.origins, window.Voxels.look(b.figures)));
-      const views = row.map((b) => all[s.bodies.indexOf(b)]);
-      const tall = Math.max(...all.map((v) => v.hi[1] - v.lo[1] + 1));
-      const wide = Math.max(...all.map((v) => v.hi[0] - v.lo[0] + 1));
-      // (the title and the labels keep about 250 px of the height)
-      const px = Math.max(1, Math.floor(Math.min(Math.max(window.innerHeight * 0.35, window.innerHeight - 250) / (tall + 1), (window.innerWidth / Math.max(1, row.length) - 24) / wide)));
-      const floor = Math.min(...all.map((v) => v.lo[1]));
-      views.forEach((v, i) => {
-        const c = d.cols[i].canvas;
-        c.width = wide * px; c.height = (tall + 1) * px;
-        // (the page styles every canvas to fill the window: this one keeps its own size)
-        c.style.cssText = `width:${c.width}px;height:${c.height}px;flex:none;display:block;image-rendering:pixelated;`;
-        const g = c.getContext("2d");
-        const cx = c.width / 2 - ((v.lo[0] + v.hi[0]) / 2) * px;
-        for (const q of v.cells) {
-          g.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
-          g.fillRect(Math.round(cx + q.x * px - px / 2), Math.round((floor + tall - q.y) * px), px, px);
-        }
-      });
-      s.drawn = true;
-    }
+    const figs = figures(s);
+    if (d.step !== s.step || d.cols.length !== figs.length) { columns(s, figs); d.step = s.step; s.drawn = false; }
+    const title = s.step === "title";
+    d.heading.textContent = HEADINGS[s.step];
+    d.heading.style.cssText = title
+      ? "font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
+      : "font-size:34px;font-weight:600;margin-bottom:26px;";
+    d.backButton.style.display = title ? "none" : "";
+    d.titleLink.style.display = title ? "none" : "";
+    d.row.style.display = figs.length ? "flex" : "none";
+    const has = figs.length > 0 && figs.every((f) => f.body.voxels);
+    if (!s.drawn && has && s.origins) { paint(s, figs); s.drawn = true; }
+    const pick = s.step === "body" ? s.sel : s.step === "kit" ? s.kit : -1;
     d.cols.forEach((c, i) => {
-      // (a figure and its number never part when a narrow column wraps the line)
-      c.label.textContent = text(row[i]).map((l) => l.replace(/([a-z]+) (\d)/g, "$1\u00a0$2")).join("\n");
-      c.col.style.borderColor = i === s.sel ? "#e8c46a" : "transparent";
-      c.col.style.background = i === s.sel ? "rgba(232,196,106,0.08)" : "transparent";
+      const f = figs[i];
+      c.name.textContent = s.step === "body" ? FORMS[formOf(f.body)] : kitName(s, f.kit);
+      c.name.style.display = s.step === "start" ? "none" : "";
+      c.col.style.borderBottomColor = i === pick ? "#fff" : "transparent";
+      c.name.style.opacity = pick < 0 || i === pick ? "1" : "0.65";
     });
-    d.hint.textContent = s.step === "suit"
-      ? "← → or A D to look along the suits · 1–5 or Enter to choose · or click a suit · Esc: back to the bodies"
-      : ready(s)
-        ? `← → or A D to look along the row · ${rows(s).length > 1 ? "↑ ↓ or W S: men or women · " : ""}1–6 or Enter to choose · or click a body`
-        : "bringing the bodies…";
-    d.title.textContent = s.step === "suit" ? "Choose a suit" : rows(s).length > 1 ? `Choose a body: the ${ROWS[s.row]}` : "Choose a body";
-    d.suits.style.display = s.step === "suit" ? "flex" : "none";
-    d.suitButtons.forEach((b, i) => {
-      b.style.borderColor = i === s.suit ? "#e8c46a" : "#3a3d44";
-      b.style.background = i === s.suit ? "rgba(232,196,106,0.12)" : "transparent";
-    });
+    d.label.style.display = s.step === "start" ? "" : "none";
+    d.label.textContent = s.step === "start" && chosen(s) ? `${FORMS[formOf(chosen(s))]} · ${kitName(s, s.kit)}` : "";
+    d.action.textContent = title ? "New Game" : s.step === "start" ? "Start" : "Choose";
+    d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : HINTS[s.step];
   }
 
   function setOpen(s, open, origins) {
     s.open = !!open;
-    if (s.open) s.step = "body";
+    if (s.open) { s.step = "title"; s.drawn = false; }
     if (origins) s.origins = origins;
     if (!s.dom) return;
     s.dom.root.style.display = s.open ? "flex" : "none";

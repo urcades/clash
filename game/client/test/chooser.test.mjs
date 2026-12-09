@@ -22,24 +22,43 @@ test("the_servers_answers_are_read", () => {
   assert.deepEqual(b.voxels[0], { part: 2, x: -1, y: 5, z: 1, tissue: 0, state: 0, mark: 0 });
 });
 
-test("keys_move_along_the_row_and_choose", () => {
+// The new-game screens: the title, the body (the slight man or woman),
+// the kit, Start; Esc goes back a step; nothing but Start answers.
+test("the_screens_go_title_body_kit_start_and_back", () => {
   const s = Chooser.create();
-  Chooser.lineup(s, ["default", "slight", "emaciated", "muscled", "herculean", "pudgy"].map((name, index) => ({ index, name, figures: { weight: 1 } })));
-  assert.equal(Chooser.ready(s), false);
-  assert.equal(Chooser.key(s, "ArrowRight"), null);
-  assert.equal(s.sel, 1);
-  Chooser.key(s, "KeyA"); Chooser.key(s, "KeyA");
-  assert.equal(s.sel, 5, "wraps round");
-  assert.deepEqual(Chooser.key(s, "Enter"), { pick: 5 });
-  assert.deepEqual(Chooser.key(s, "Digit5"), { pick: 4 });
-  assert.equal(s.sel, 4);
-  assert.equal(Chooser.key(s, "Digit9"), null);
-  assert.equal(Chooser.key(s, "KeyW"), null);
+  const names = ["default", "slight", "emaciated"];
+  Chooser.lineup(s, [...names.map((name, index) => ({ index, name, figures: { weight: 1 } })), ...names.map((name, i) => ({ index: 3 + i, name, form: 1, figures: { weight: 1 } }))]);
+  assert.deepEqual(Chooser.offered(s).map((b) => b.index), [1, 4], "the slight man and the slight woman");
+  assert.equal(s.step, "title");
+  assert.equal(Chooser.key(s, "Enter"), null);
+  assert.equal(s.step, "body");
+  assert.equal(Chooser.key(s, "Enter"), null);
+  assert.equal(s.step, "body", "not before the bodies' voxels");
   for (const b of s.bodies) Chooser.body(s, b.index, [{ part: 0, x: 0, y: 0, z: 0, tissue: 0 }]);
   assert.equal(Chooser.ready(s), true);
-  assert.deepEqual(Chooser.text({ name: "pudgy", figures: { frame: 1200, muscle: 1000, fat: 2000, endurance: 750, speed: 880, weight: 108345 } }), [
-    "pudgy", "frame 1200  muscle 1000  fat 2000", "endurance 750  speed 880", "108.3 kg",
-  ]);
+  Chooser.key(s, "ArrowRight");
+  assert.equal(s.sel, 1);
+  Chooser.key(s, "KeyD");
+  assert.equal(s.sel, 0, "wraps round");
+  Chooser.key(s, "Digit2");
+  assert.equal(s.step, "kit");
+  assert.equal(Chooser.chosen(s).index, 4);
+  Chooser.key(s, "ArrowLeft");
+  assert.equal(s.kit, s.kits.length - 1);
+  assert.equal(Chooser.key(s, "Digit9"), null);
+  assert.equal(s.step, "kit");
+  Chooser.key(s, "Digit3");
+  assert.equal(s.step, "start");
+  Chooser.key(s, "Escape");
+  assert.equal(s.step, "kit");
+  Chooser.key(s, "Enter");
+  assert.deepEqual(Chooser.key(s, "Enter"), { start: true });
+  assert.equal(Chooser.startLines(s)[0], "choose slight female");
+  assert.equal(Chooser.chooseLine(Chooser.offered(s)[0]), "choose slight");
+  Chooser.key(s, "Escape"); Chooser.key(s, "Escape"); Chooser.key(s, "Backspace");
+  assert.equal(s.step, "title");
+  Chooser.key(s, "Escape");
+  assert.equal(s.step, "title");
 });
 
 test("a_body_is_seen_from_the_front_nearest_last", () => {
@@ -66,52 +85,12 @@ test("the_menu_sends_a_bodys_figures_within_their_ranges", () => {
   assert.equal(Panel.NAMED.length, 6);
 });
 
-// Items as matter, slice 3a-1: after a body, the suit: the keys move along
-// the five suits and choose one; the last one picked stays selected.
-test("after_a_body_the_keys_choose_a_suit", () => {
-  const s = Chooser.create();
-  assert.deepEqual(Chooser.SUITS, ["none", "padded cloth", "mail", "light plate", "heavy plate"]);
-  s.step = "suit";
-  assert.equal(Chooser.key(s, "ArrowRight"), null);
-  assert.equal(Chooser.key(s, "KeyD"), null);
-  assert.equal(s.suit, 2);
-  assert.deepEqual(Chooser.key(s, "Enter"), { suit: 2 });
-  assert.deepEqual(Chooser.key(s, "Digit4"), { suit: 3 });
-  assert.equal(Chooser.key(s, "ArrowLeft"), null);
-  assert.equal(s.suit, 2);
-  assert.equal(Chooser.key(s, "ArrowLeft") || Chooser.key(s, "ArrowLeft") || Chooser.key(s, "ArrowLeft"), null);
-  assert.equal(s.suit, 4, "round from none to heavy plate");
-  assert.equal(Chooser.key(s, "Digit6"), null, "there are five");
-  assert.equal(Chooser.key(s, "Escape"), null);
-  assert.equal(s.step, "body");
-});
-
-// Creatures, slice 1a: two rows, the men and the women; ↑/↓ or W/S move
-// between them, the place along the row kept; a pick is the body's lineup
-// index, and a woman's line ends ` female`.
-test("two_rows_the_men_and_the_women", () => {
+// Creatures, slice 1a: a woman's line ends ` female`.
+test("a_womans_lineup_line_ends_female", () => {
   const m = Net.decode("lineup\n0 default 1000 1000 1000 1000 1000 76705\n6 default 1000 1000 1000 1000 1000 77413 female\n7 slight 850 600 500 1300 1120 60000 female\n6 x 1 1 1 1 1 1 male\n");
   assert.equal(m.bodies.length, 3);
   assert.equal(m.bodies[0].form, undefined);
   assert.equal(m.bodies[1].form, 1);
-  const s = Chooser.create();
-  const names = ["default", "slight", "emaciated", "muscled", "herculean", "pudgy"];
-  Chooser.lineup(s, [...names.map((name, index) => ({ index, name, figures: { weight: 1 } })), ...names.map((name, i) => ({ index: 6 + i, name, form: 1, figures: { weight: 1 } }))]);
-  assert.equal(s.row, 0);
-  assert.deepEqual(Chooser.shown(s).map((b) => b.index), [0, 1, 2, 3, 4, 5]);
-  Chooser.key(s, "ArrowRight");
-  assert.equal(Chooser.key(s, "ArrowDown"), null);
-  assert.equal(s.row, 1);
-  assert.deepEqual(Chooser.shown(s).map((b) => b.index), [6, 7, 8, 9, 10, 11]);
-  assert.deepEqual(Chooser.key(s, "Enter"), { pick: 7 }, "the same place along the row");
-  assert.deepEqual(Chooser.key(s, "Digit6"), { pick: 11 });
-  assert.equal(Chooser.chooseLine(Chooser.byIndex(s, 11)), "choose pudgy female");
-  assert.equal(Chooser.chooseLine(Chooser.byIndex(s, 4)), "choose herculean");
-  Chooser.key(s, "KeyW");
-  assert.equal(s.row, 0);
-  Chooser.key(s, "KeyS"); Chooser.key(s, "ArrowUp");
-  assert.equal(s.row, 0);
-  assert.deepEqual(Chooser.key(s, "Digit1"), { pick: 0 });
 });
 
 test("the_kind_frame_is_read", () => {
