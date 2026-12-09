@@ -31,6 +31,30 @@ later work may already have done.
 Built and deployed, not yet played, or flagged for the owner's eye. Play these
 before deciding anything below that touches them.
 
+**Weather and light** (generation 37; `docs/superpowers/specs/2026-12-08-weather-design.md`,
+each slice's "As built" note)
+
+- Cold may be too harsh: a bare body in snow and wind at night goes numb in about a
+  minute (`cold.*` knobs). (slice 6)
+- A big poured blood pool looks like a thick terraced mound; `liquid.blood_film`
+  may need lowering. (slice 7)
+- Fog banks read as gentle variation, not walls (`fog.bank_pm`). (slice 5)
+- Breath puffs are small; snow shows faint straight lines across its surface;
+  torch-halo shots showed faint streaks on a tower. (slices 6, 3, L3)
+- None of the weather sounds were heard by ear; 60 fps never measured in a visible
+  window (every builder's pane was hidden).
+- Over budget, briefly: turning the wind's direction remeshes drifts at about 10 ms
+  a worker step for 12 s; a very heavy bleed in rain about 3 ms a worker step.
+- Rain fills hashed hollows only (rain everywhere cost 27 ms a step); the rest of
+  the ground only looks wet. Lying snow is a shared amount, only touched columns
+  stored. The field's stream, race, ditch, cistern and undercroft stay
+  level-driven (making them voxel water would move pinned tests).
+- Not built (from the notes): snow on bodies and the view, flying clods, missiles
+  digging snow, banners in the wind, the clone lighting oil under you or luring you
+  onto slick ground or keeping to the dark, wind for the gunner, strength wandering
+  within a bout, best runs recording their weather, fire put out by water on the
+  grid, moving mechanisms in the grid.
+
 **The flail** (generation 34)
 
 - A full spin into a bare chest does little on the bench (force 586, no flesh
@@ -554,11 +578,7 @@ Each needs its own design conversation first.
   movement" (walking, running, jumping, falls, climbing, scaling, crawling,
   rolling); maybe NPCs with a little talk, or one that triggers outfit changes.
   (owner, 2026-12-08)
-- **Weather.** "Fog that meaningfully obscures vision, rain that accumulates water
-  over time... snow that accumulates into thick drifts that slow movement", each with
-  a strength setting; rain should wash blood away. First tests in the practice
-  arena. (owner, 2026-12-08; side list: project 11)
-- **Day and night.** (side list: hazards)
+- **Weather, and day and night.** Done 2026-12-09 (generation 37); see section 1.
 - **Levelling up beyond the terminal.** "Think like elden ring, but the stat
   increases actually change your body". (owner, 2026-11-19)
 - **Recorded sound and music.** Recorded or designed samples to replace the

@@ -88,7 +88,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix. Generation 36 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project. Generation 37 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -122,8 +122,24 @@ ladder, the interface and a sweep. The audit
 sounded, 4 silent with a reason. Minimal tests by the owner's rule; every
 level is a first guess, to be judged by ear in play.
 
-Nothing is in progress. To judge in play first: the sound pass (generation
-35) and the flail (generation 34).
+**Weather and light is built** (2026-12-09, generation 37): designed and
+approved (`docs/superpowers/specs/2026-12-08-weather-design.md`), thirteen
+slices built on `claude/weather` and merged at once (the owner's call):
+light first (L1 sky, sun, moon and time of day with shadow cascades; L2
+flames cast light and shadows, ring sconce torches at night; L3 light
+through the air: shafts, halos, fire in its own smoke; L4 darkness and
+sight as one rule for the view and the clone), then the weather (1 a 20 mm
+grid of voxel water with drainage grates, made fast in a Web Worker; 2
+rain; 3 snow that piles in voxels and takes prints, body shapes and
+craters; 4 wind with blown debris and drifts; 5 fog with drifting banks;
+6 cold as a body state; 7 blood, oil and other liquids on the grid; 8 the
+clone reads the weather; 9 each run draws a weather and starting hour that
+last all its fights, about an hour passing per bout). Each slice's "As
+built" note in the design lists what was cut. Minimal tests by the owner's
+rule; nothing played by keys yet.
+
+Nothing is in progress. To judge in play first: weather and light
+(generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun
 blow may need to hit harder; the owner chose to judge it in play.
@@ -1032,7 +1048,7 @@ Add to it as work goes; nothing here is scheduled.
   - Pre-existing failures on main since the weapon lab merge: the server's
     `the_arms_frame_names_each_weapons_weight` and the client's
     `a_strong_enough_body_unlocks_a_great_weapons_one_hand`.
-- Weather, added 2026-12-08 (logged, not designed or built). Owner, in
+- Weather, added 2026-12-08; designed, built and deployed 2026-12-09 (generation 37, `docs/superpowers/specs/2026-12-08-weather-design.md`); the original note follows. Owner, in
   their words: "weather effects, fog that meaningfully obscures vision, rain
   that accumulates water over time, obscures vision with droplets,
   especially when looking up, snow that accumulates into thick drifts that
