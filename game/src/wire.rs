@@ -96,6 +96,28 @@ pub fn item_voxels(item: ItemId, voxels: &[ItemVoxel]) -> Vec<u8> {
     out
 }
 
+/// The new-game screens, slice 3: frame 6, what starting kit `kit` looks
+/// like on lineup body `index` (`kits::look`), for the screens' figures:
+/// a snapshot's header with `index × 16 + kit` where a snapshot has its
+/// body, then frame 5's `ITEM_RECORD` bytes a cell (x, y, z in its part's
+/// frame; material, purpose, zone, state and mark 0; its colour; its
+/// part).
+pub fn kit_look(index: u32, kit: u8, cells: &[crate::kits::LookCell]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(9 + ITEM_RECORD * cells.len());
+    out.push(6);
+    out.extend((index * 16 + u32::from(kit)).to_le_bytes());
+    out.extend((cells.len() as u32).to_le_bytes());
+    for (part, at, rgb) in cells {
+        for c in at {
+            out.extend(c.to_le_bytes());
+        }
+        out.extend([0, 0, 0, 0, 0]);
+        out.extend(rgb);
+        out.push(*part as u8);
+    }
+    out
+}
+
 /// Items as matter, slice 3a-1: the `armour` text frame, one `<body>
 /// <item> <piece> <suit>` line per armour piece worn (piece 0..16,
 /// `armour::PIECE_NAMES`; slice 3b: the suit the piece is from, 0..4,

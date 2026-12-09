@@ -75,6 +75,18 @@ test("a_body_is_seen_from_the_front_nearest_last", () => {
   assert.ok(front.rgb[0] > back.rgb[0], `${front.rgb} ${back.rgb}`);
 });
 
+// (the new-game screens, slice 3) a kit's look: frame 6, drawn over the body
+test("a_kits_look_is_read_and_drawn_over_the_body", () => {
+  const buf = new Uint8Array([6, 18, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 9, 0, 0, 0, 0, 0, 0, 10, 20, 30, 0]).buffer;
+  assert.deepEqual(Net.decode(buf), { type: "kitLook", index: 1, kit: 2, cells: [{ part: 0, x: 1, y: 2, z: 9, rgb: [10, 20, 30] }] });
+  const vox = [{ part: 0, x: 0, y: 0, z: 0, tissue: 0 }];
+  const v = Chooser.project(vox, [[0, 0, 0]], null, [{ part: 0, x: 0, y: 0, z: 0, rgb: [200, 0, 0] }, { part: 0, x: 0, y: 5, z: 3, rgb: [0, 200, 0] }]);
+  assert.equal(v.cells.length, 2, "the kit's cell in place of the body's");
+  assert.ok(v.cells.every((c) => c.rgb[2] === 0));
+  assert.deepEqual(v.hi, [0, 5]);
+  assert.equal(v.cells[v.cells.length - 1].z, 3, "nearest last");
+});
+
 test("the_menu_sends_a_bodys_figures_within_their_ranges", () => {
   const now = { frame: 1200, muscle: 7200, fat: 500, endurance: 800, speed: 950, weight: 134764 };
   assert.equal(Panel.figuresLine(2, now, "fat", "900"), "figures 2 1200 7200 900 800 950");

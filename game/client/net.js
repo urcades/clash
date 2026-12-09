@@ -759,6 +759,13 @@ window.Net = (() => {
     if (kind === 3) return decodePaint(view);
     if (data.byteLength < HEADER) return null;
     if (kind === 5) return decodeItem(view);
+    // (the new-game screens, slice 3) kind 6: a starting kit's look on a
+    // lineup body (`index × 16 + kit` where an item has its id), its cells
+    // laid out as an item's voxels
+    if (kind === 6) {
+      const it = decodeItem(view);
+      return it && { type: "kitLook", index: Math.floor(it.item / 16), kit: it.item % 16, cells: it.voxels.map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) };
+    }
     if (kind !== 1 && kind !== 2 && kind !== 4) return null;
     const body = view.getUint32(1, true), count = view.getUint32(5, true);
     if (data.byteLength < HEADER + VOXEL * count) return null;

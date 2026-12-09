@@ -70,6 +70,71 @@ pub fn names() -> String {
     out
 }
 
+/// One cell of a kit's look: the body part it is drawn on, its cell in
+/// that part's frame, its colour.
+pub type LookCell = (crate::schema::PartIx, [i16; 3], [u8; 3]);
+
+/// (slice 3) What kit `kit` looks like on a body of `build`'s make, for
+/// the screens' figures: its armour as [`crate::armour::build`] makes it
+/// for that body (what the kit line puts on), and each weapon it holds
+/// upright in front of its hand, the hand at the weapon's own hold (the
+/// bow in the left hand, as an archer stands). The pack and the quiver
+/// hang behind and are not drawn. Made once per body shape and kit.
+pub fn look(build: &crate::build::Build, kit: u8) -> std::sync::Arc<Vec<LookCell>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static MADE: OnceLock<Mutex<HashMap<([i32; 5], u8, u8), Arc<Vec<LookCell>>>>> = OnceLock::new();
+    let key = (build.shape_key(), build.form, kit);
+    let made = MADE.get_or_init(Default::default);
+    if let Some(m) = made.lock().expect("the looks' lock").get(&key) {
+        return m.clone();
+    }
+    let m = Arc::new(make_look(build, kit));
+    made.lock().expect("the looks' lock").insert(key, m.clone());
+    m
+}
+
+fn make_look(build: &crate::build::Build, kit: u8) -> Vec<LookCell> {
+    let Some(k) = KITS.get(usize::from(kit)) else { return Vec::new() };
+    let fills = crate::voxels::fills_for(build);
+    let mut out: Vec<LookCell> = Vec::new();
+    for (_, _, cells) in crate::armour::build(&fills, &pieces(k)) {
+        out.extend(cells.into_iter().map(|c| (c.part, c.at, c.rgb)));
+    }
+    let og = crate::armour::origins();
+    let body_z = fills.iter().enumerate().flat_map(|(p, f)| f.iter().map(move |((_, _, z), _)| og[p][2] + i32::from(*z)));
+    let kit_z = out.iter().map(|(p, at, _)| og[*p as usize][2] + i32::from(at[2]));
+    let nearest = body_z.chain(kit_z).max().unwrap_or(0);
+    let bow = |w: &str| w == crate::shot::BOW || w == crate::shot::LONGBOW;
+    let mut held: Vec<(&str, crate::schema::PartIx)> = Vec::new();
+    if let Some((w, _)) = k.right {
+        held.push((w, if bow(w) { crate::anatomy::LEFT_HAND } else { crate::anatomy::RIGHT_HAND }));
+    }
+    if let Some(w) = k.left {
+        held.push((w, crate::anatomy::LEFT_HAND));
+    }
+    for (weapon, hand) in held {
+        let (Some(m), Some(row)) = (crate::items::model(weapon), crate::arms::seed_row(weapon)) else { continue };
+        let cells = &fills[hand as usize];
+        if cells.is_empty() {
+            continue;
+        }
+        let n = cells.len() as i32;
+        let mid = |f: fn(&(i16, i16, i16)) -> i16| cells.iter().map(|(c, _)| i32::from(f(c))).sum::<i32>() / n;
+        // in front of all the body and its armour, so drawn over them
+        let front = nearest - og[hand as usize][2] + 1;
+        let (hx, hy) = (mid(|c| c.0), mid(|c| c.1));
+        let vm = crate::items::models().voxel_mm.max(1);
+        let grip = (crate::items::hand_mm(&row) - m.centre0_mm).div_euclid(vm);
+        for v in &m.voxels {
+            let at = [hx + i32::from(v.x), hy + i32::from(v.y) - grip, front + i32::from(v.z)];
+            let [Ok(x), Ok(y), Ok(z)] = at.map(i16::try_from) else { continue };
+            out.push((hand, [x, y, z], v.rgb));
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 struct Refused(String);
 
@@ -222,3 +287,4 @@ mod tests {
         assert!(choose(&arena(), KITS.len() as u8, 0).is_err());
     }
 }
+

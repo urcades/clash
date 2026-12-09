@@ -4036,6 +4036,10 @@
       if (origins) chooser.origins = origins;
       Chooser.draw(chooser);
     },
+    kitLook(msg) {
+      Chooser.look(chooser, msg.index, msg.kit, msg.cells);
+      Chooser.draw(chooser);
+    },
     kits(msg) {
       Chooser.kits(chooser, msg.kits);
       Chooser.draw(chooser);

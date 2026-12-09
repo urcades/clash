@@ -24,6 +24,7 @@
 //   Chooser.lineup(s, bodies): the `lineup` frame's names and figures
 //   Chooser.body(s, index, voxels): one named body's voxels (kind 4)
 //   Chooser.kits(s, names): the `kits` frame's names
+//   Chooser.look(s, index, kit, cells): a kit's look on a body (kind 6)
 //   Chooser.offered(s) → the bodies offered: the slight man, the slight
 //     woman (the other bodies stay for the clone and the test aids)
 //   Chooser.ready(s) → whether the offered bodies have their voxels
@@ -31,8 +32,10 @@
 //     or the selection moves)
 //   Chooser.chosen(s) → the body chosen; Chooser.startLines(s) → the lines
 //     Start sends
-//   Chooser.project(voxels, origins, look) → the body's front view:
-//     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi }
+//   Chooser.project(voxels, origins, look, over) → the body's front view:
+//     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi };
+//     `over` (optional): a kit's cells [{ part, x, y, z, rgb }], drawn in
+//     place of the body's where they meet, lit by their open sides
 //   Chooser.mount(s, { onStart }) / Chooser.draw(s) / Chooser.setOpen(s,
 //     open): the DOM screens (browser only)
 window.Chooser = (() => {
@@ -41,7 +44,7 @@ window.Chooser = (() => {
   const KITS = ["naked", "page", "ranger", "knight", "fighter"];
   const STEPS = ["title", "body", "kit", "start"];
   const FORMS = ["Man", "Woman"];
-  const create = () => ({ open: false, step: "title", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), asked: false, dom: null, drawn: false, views: new Map() });
+  const create = () => ({ open: false, step: "title", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -95,6 +98,13 @@ window.Chooser = (() => {
   const chooseLine = (b) => `choose ${b.name}${formOf(b) === 1 ? " female" : ""}`;
   // What Start sends: the body, then its kit (`kit <n>`).
   const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `kit ${s.kit}`] : []);
+  // (slice 3) What kit `kit` looks like on lineup body `index`: its
+  // armour's and its held weapons' cells (kind 6), drawn over the body.
+  function look(s, index, kit, cells) {
+    s.looks.set(`${index}:${kit}`, cells);
+    s.views.delete(`${index}:${kit}`);
+    s.drawn = false;
+  }
   // The `kits` frame's names.
   function kits(s, names) {
     if (!names.length) return;
@@ -109,7 +119,7 @@ window.Chooser = (() => {
   // viewer's right): every exposed voxel at its body-space cell with its
   // drawn colour, lit from the front and above by its smooth normal and
   // darkened by its ambient occlusion, as the game draws it.
-  function project(voxels, origins, look) {
+  function project(voxels, origins, look, over) {
     const V = window.Voxels, set = V.create();
     for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
     const ex = V.exposed(set, origins, null, undefined, look);
@@ -126,11 +136,41 @@ window.Chooser = (() => {
       lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
       lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);
     }
+    if (over && over.length) {
+      // a kit's cells: in place of the body's cell where one is, each lit
+      // by the open sides around it (no occlusion)
+      const at = (x, y, z) => `${x},${y},${z}`;
+      const mine = new Map();
+      for (const c of over) {
+        const o = origins[c.part] || [0, 0, 0];
+        mine.set(at(o[0] + c.x, o[1] + c.y, o[2] + c.z), c.rgb);
+      }
+      const body = new Set();
+      for (const v of voxels) { const o = origins[v.part] || [0, 0, 0]; body.add(at(o[0] + v.x, o[1] + v.y, o[2] + v.z)); }
+      const kept = cells.filter((c) => !mine.has(at(c.x, c.y, c.z)));
+      cells.length = 0; cells.push(...kept);
+      const SIDES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+      for (const [k, rgb] of mine) {
+        const [x, y, z] = k.split(",").map(Number);
+        const n = [0, 0, 0];
+        let open = 0;
+        for (const d of SIDES) {
+          const q = at(x + d[0], y + d[1], z + d[2]);
+          if (!mine.has(q) && !body.has(q)) { n[0] += d[0]; n[1] += d[1]; n[2] += d[2]; open++; }
+        }
+        if (!open) continue;
+        const len = Math.hypot(n[0], n[1], n[2]) || 1;
+        const lit = 0.42 + 0.58 * Math.max(0, (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / len);
+        cells.push({ x, y, z, rgb: rgb.map((c) => Math.min(255, Math.round(c * lit))) });
+        lo[0] = Math.min(lo[0], x); hi[0] = Math.max(hi[0], x);
+        lo[1] = Math.min(lo[1], y); hi[1] = Math.max(hi[1], y);
+      }
+    }
     cells.sort((a, b) => a.z - b.z);
     return { cells, lo, hi };
   }
 
-  const api = { create, lineup, body, kits, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
+  const api = { create, lineup, body, kits, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -201,7 +241,7 @@ window.Chooser = (() => {
   }
   // A figure's front view, made once.
   function view(s, f) {
-    if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures)));
+    if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures), f.kit === null ? null : s.looks.get(f.key)));
     return s.views.get(f.key);
   }
 

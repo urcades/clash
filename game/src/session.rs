@@ -1525,6 +1525,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 out.text(&wire::lineup_names());
                 // (the new-game screens: and the starting kits' names)
                 out.text(&crate::kits::names());
+                // (slice 3: and how each kit looks on the bodies offered,
+                // the slight ones)
+                for (i, (name, b)) in wire::lineup_builds().iter().enumerate() {
+                    if *name != "slight" {
+                        continue;
+                    }
+                    for k in 0..crate::kits::KITS.len() as u8 {
+                        out.send(&Frame::Binary(wire::kit_look(i as u32, k, &crate::kits::look(b, k))));
+                    }
+                }
                 for (i, (_, b)) in wire::lineup_builds().iter().enumerate() {
                     out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
                 }
