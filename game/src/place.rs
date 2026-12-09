@@ -29,33 +29,43 @@ const PLAN: &str = include_str!("../models/place.txt");
 pub const RING_FILE: &str = "game/models/ring.txt";
 const RING: &str = include_str!("../models/ring.txt");
 
-/// The plans by name: the field (the arena, project 10) and the ring.
-pub const PLACES: [&str; 2] = ["field", "ring"];
-static CHOSEN: OnceLock<bool> = OnceLock::new(); // true: the ring
+/// (Deathmatch, slice 1) the hall (`game/models/hall.txt`): the
+/// deathmatch's arena, walkable in the duel with `DUEL_PLACE=hall`.
+pub const HALL_FILE: &str = "game/models/hall.txt";
+const HALL: &str = include_str!("../models/hall.txt");
+
+/// The plans by name: the field (the arena, project 10), the ring and the
+/// hall.
+pub const PLACES: [&str; 3] = ["field", "ring", "hall"];
+static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
 /// first [`get`]: false when the name is unknown or a plan is already
 /// chosen. Never called (every test), the field.
 pub fn choose(name: &str) -> bool {
-    let ring = match name {
-        "field" => false,
-        "ring" => true,
-        _ => return false,
+    let Some(i) = PLACES.iter().position(|p| *p == name) else {
+        return false;
     };
-    CHOSEN.set(ring).is_ok()
+    CHOSEN.set(i).is_ok()
 }
 
 /// Whether the server plays in the ring (the ladder, slice 1).
 pub fn is_ring() -> bool {
-    CHOSEN.get().copied().unwrap_or(false)
+    CHOSEN.get() == Some(&1)
+}
+
+/// (Deathmatch, slice 1) Whether the server plays in the hall. Elsewhere
+/// it plays as the field does (no ladder); its racks hang no firearms.
+pub fn is_hall() -> bool {
+    CHOSEN.get() == Some(&2)
 }
 
 /// The chosen plan's text and file, for messages.
 fn plan() -> (&'static str, &'static str) {
-    if is_ring() {
-        (RING, RING_FILE)
-    } else {
-        (PLAN, PLAN_FILE)
+    match CHOSEN.get().copied().unwrap_or(0) {
+        1 => (RING, RING_FILE),
+        2 => (HALL, HALL_FILE),
+        _ => (PLAN, PLAN_FILE),
     }
 }
 
@@ -1312,6 +1322,25 @@ mod tests {
         for name in ["player", "clone", "rack", "stand"] {
             assert!(b.anchor(name).is_some(), "the ring has no `{name}` anchor");
         }
+    }
+
+    /// (Deathmatch, slice 1) The hall builds, with the duel's marks, rack
+    /// and stand, its twelve spawns, and its levels where its header says.
+    #[test]
+    fn the_hall_builds_with_its_levels_and_spawns() {
+        let b = parse(HALL).and_then(build).unwrap();
+        for name in ["player", "clone", "rack", "stand", "great-rack"] {
+            assert!(b.anchor(name).is_some(), "the hall has no `{name}` anchor");
+        }
+        assert_eq!((1..=12).filter(|i| b.anchor(&format!("spawn-{i}")).is_some()).count(), 12);
+        assert_eq!(b.top(3000, -5000), -400, "the court's middle");
+        assert_eq!(b.ground_at(0, -5000, 1000), Some(-400), "under the bridge: the court");
+        assert_eq!(b.top(-15000, -15000), -250, "the court's outer step");
+        assert_eq!(b.top(0, -22000), 4000, "the south walkway");
+        assert_eq!(b.top(0, -23850), 5000, "its parapet on the moat side");
+        assert_eq!(b.standing_top(-22000, -9000, 2000), 4000, "the west walkway");
+        assert_eq!(b.top(-5000, 0), 8000, "the bridge");
+        assert_eq!(b.standing_top(0, -27000, 2000), -4000, "the moat's floor, between its spikes");
     }
 
     #[test]

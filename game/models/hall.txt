@@ -1,0 +1,340 @@
+# The hall (deathmatch, slice 1: docs/superpowers/specs/2026-12-09-
+# deathmatch-design.md, section 5): an open-air concrete arena on an island
+# in a spiked moat. The lines are the field's (`place.txt`'s header says
+# them); the server builds this plan when started with DUEL_PLACE=hall
+# (the ring stays the default). Every number moves after the owner walks it.
+#
+# Units: millimetres; x right, y up, z toward the opponent's side. The
+# island's deck (the terrace and the galleries) is at 0.
+#   the island: 48 m square (±24 m), its edge a sheer 4 m face
+#   the moat: 6 m wide (24 to 30 m out), its floor at -4 m, iron spikes
+#   on it every 300 mm (100 mm square points, 300 tall); beyond it a
+#   low concrete rim to the field's edge (31 m): no way out
+#   the court: 36 m square (±18 m), sunk 250 mm under the deck (a body
+#   steps 300), then three steps of 50 mm down toward the middle (the
+#   ring's terraces, 4 m treads): -250 to 14 m out, -300 to 10 m, -350 to
+#   6 m, -400 inside;
+#   the rain in it runs to the middle (a catch)
+#   the terrace: a 2.5 m band of deck round the court (18 to 20.5 m)
+#   the low walkway: a 3.5 m slab (20.5 to 24 m out) whose top is 4 m up,
+#   round the island on piers; parapets 1 m high, 300 thick on both edges,
+#   with 3 m gaps on the court side (three a side; on the east the broad
+#   stair's) and 4 m openings on the moat side (two a side): from there
+#   it is 8 m down onto the spikes
+#   the galleries under it: 3 m deep, 3.7 m high, a wall along the island's
+#   edge; four alcoves between cross walls: south and north (x ±15 m) hold
+#   the duel's two racks on that wall, west and east (z ±7 m) its armour
+#   stands
+#   the columns: eight in a ring about 11 m round the middle, 12 m tall:
+#   six 3 m square, and two (west and east, on the x axis, from 9 m out)
+#   4.6 m square, hollow, with a narrow switchback stair inside (four
+#   flights of eight 250 mm steps, 2 m wide) from a door at the court up
+#   to a door onto the bridges at 8 m (a body's hull needs 300 mm treads
+#   and room to turn: a 3 m column would not hold it)
+#   the bridges: two, 2 m wide, slabs whose tops are 8 m up (8.4 m over
+#   the court's middle), no parapet, crossing at the middle: one along x
+#   between the stair columns, one along z between the north and south
+#   columns (its ends are blind)
+#   the broad stair: 4 m wide, sixteen 270 mm steps from the court's east
+#   edge up to the east walkway
+#   the light: a torch on each column's court face and in each alcove
+#   (lamp-* anchors, lit at dusk), and four braziers burning in the court
+#   the spawns: twelve `spawn-*` anchors over the three levels (court and
+#   terrace, walkway, bridges), each facing the middle, for the deathmatch
+#   slices; and `great-rack` where the bridges cross (its rack comes with
+#   the many-body slices)
+#
+# Concrete is a pale stone drawn as cast panels (the flag pattern's thin
+# joints, blocks 1.5 m by 1 m); it is marked by blows but never goes.
+
+plan 1
+field -31000 -6000 -31000 31000 20000 31000
+
+material concrete stone flag 184 180 171 5 2300
+material iron stone iron 70 68 66 10 7800
+material timber timber grain 102 72 46 12 600
+material coal stone coal 38 34 32 20 1350
+material spikes stone iron 92 84 78 12 7800
+matter concrete 3000 300 3000 1000 3 0
+matter iron 0 0 0 1200 0 0
+matter timber 90 140 120 250 4 5000
+matter coal 0 200 0 500 4 0
+matter spikes 0 0 0 1200 0 0
+burn timber 700 120 30000 0 6
+burn coal 900 200 0 0 1
+
+# ---- the ground: the moat's floor everywhere, the island's deck held at
+# 0, the court sunk and stepped toward its middle ----
+ground 250 -6000 4000 0 1 concrete concrete 4000 0
+flat -31000 -31000 31000 31000 -4000 1
+flat -24000 -24000 24000 24000 0 1
+dip -18000 -18000 18000 18000 250 1
+dip -14000 -14000 14000 14000 50 1
+dip -10000 -10000 10000 10000 50 1
+dip -6000 -6000 6000 6000 50 1
+# the rain in the court runs down its steps to the middle, one pool; the
+# rain on the rest of the island runs off into the moat, gathered into a
+# pool along each side
+catch court -18000 -18000 18000 18000 0 0
+catch moat-s -31000 -31000 31000 -24000 0 -27000
+catch moat-n -31000 24000 31000 31000 0 27000
+catch moat-w -31000 -24000 -24000 24000 -27000 0
+catch moat-e 24000 -24000 31000 24000 27000 0
+
+# ---- the moat: its spikes, and the rim beyond it ----
+box rim-s concrete -31000 -4000 -31000 31000 1000 -30000 1500 1000 1000 0 0
+box rim-n concrete -31000 -4000 30000 31000 1000 31000 1500 1000 1000 0 0
+box rim-w concrete -31000 -4000 -30000 -30000 1000 30000 1000 1000 1500 0 0
+box rim-e concrete 30000 -4000 -30000 31000 1000 30000 1000 1000 1500 0 0
+grid moat-spikes-s spikes -29800 -4000 -29800 29800 -3700 -24200 300 300 100 300 100
+grid moat-spikes-n spikes -29800 -4000 24200 29800 -3700 29800 300 300 100 300 100
+grid moat-spikes-w spikes -29800 -4000 -23800 -24200 -3700 23800 300 300 100 300 100
+grid moat-spikes-e spikes 24200 -4000 -23800 29800 -3700 23800 300 300 100 300 100
+
+# ---- the galleries under the walkway: the wall along the island's edge,
+# the alcoves' cross walls, the piers along the walkway's inner edge ----
+box gallery-s concrete -24000 0 -24000 24000 3700 -23500 1500 1000 500 0 0
+box gallery-n concrete -24000 0 23500 24000 3700 24000 1500 1000 500 0 0
+box gallery-w concrete -24000 0 -23500 -23500 3700 23500 500 1000 1500 0 0
+box gallery-e concrete 23500 0 -23500 24000 3700 23500 500 1000 1500 0 0
+box alcove-sw concrete -15500 0 -23500 -15000 3700 -20500 500 1000 1500 0 0
+box alcove-se concrete 15000 0 -23500 15500 3700 -20500 500 1000 1500 0 0
+box alcove-nw concrete -15500 0 20500 -15000 3700 23500 500 1000 1500 0 0
+box alcove-ne concrete 15000 0 20500 15500 3700 23500 500 1000 1500 0 0
+box alcove-ws concrete -23500 0 -7500 -20500 3700 -7000 1500 1000 500 0 0
+box alcove-wn concrete -23500 0 7000 -20500 3700 7500 1500 1000 500 0 0
+box alcove-es concrete 20500 0 -7500 23500 3700 -7000 1500 1000 500 0 0
+box alcove-en concrete 20500 0 7000 23500 3700 7500 1500 1000 500 0 0
+box pier-1 concrete -18300 0 -21100 -17700 3700 -20500 600 1000 600 0 0
+box pier-2 concrete -21100 0 -18300 -20500 3700 -17700 600 1000 600 0 0
+box pier-3 concrete -18300 0 20500 -17700 3700 21100 600 1000 600 0 0
+box pier-4 concrete 20500 0 -18300 21100 3700 -17700 600 1000 600 0 0
+box pier-5 concrete -12300 0 -21100 -11700 3700 -20500 600 1000 600 0 0
+box pier-6 concrete -21100 0 -12300 -20500 3700 -11700 600 1000 600 0 0
+box pier-7 concrete -12300 0 20500 -11700 3700 21100 600 1000 600 0 0
+box pier-8 concrete 20500 0 -12300 21100 3700 -11700 600 1000 600 0 0
+box pier-9 concrete -6300 0 -21100 -5700 3700 -20500 600 1000 600 0 0
+box pier-10 concrete -21100 0 -6300 -20500 3700 -5700 600 1000 600 0 0
+box pier-11 concrete -6300 0 20500 -5700 3700 21100 600 1000 600 0 0
+box pier-12 concrete 20500 0 -6300 21100 3700 -5700 600 1000 600 0 0
+box pier-13 concrete -300 0 -21100 300 3700 -20500 600 1000 600 0 0
+box pier-14 concrete -21100 0 -300 -20500 3700 300 600 1000 600 0 0
+box pier-15 concrete -300 0 20500 300 3700 21100 600 1000 600 0 0
+box pier-16 concrete 20500 0 -300 21100 3700 300 600 1000 600 0 0
+box pier-17 concrete 5700 0 -21100 6300 3700 -20500 600 1000 600 0 0
+box pier-18 concrete -21100 0 5700 -20500 3700 6300 600 1000 600 0 0
+box pier-19 concrete 5700 0 20500 6300 3700 21100 600 1000 600 0 0
+box pier-20 concrete 20500 0 5700 21100 3700 6300 600 1000 600 0 0
+box pier-21 concrete 11700 0 -21100 12300 3700 -20500 600 1000 600 0 0
+box pier-22 concrete -21100 0 11700 -20500 3700 12300 600 1000 600 0 0
+box pier-23 concrete 11700 0 20500 12300 3700 21100 600 1000 600 0 0
+box pier-24 concrete 20500 0 11700 21100 3700 12300 600 1000 600 0 0
+box pier-25 concrete 17700 0 -21100 18300 3700 -20500 600 1000 600 0 0
+box pier-26 concrete -21100 0 17700 -20500 3700 18300 600 1000 600 0 0
+box pier-27 concrete 17700 0 20500 18300 3700 21100 600 1000 600 0 0
+box pier-28 concrete 20500 0 17700 21100 3700 18300 600 1000 600 0 0
+box pier-29 concrete -21100 0 -21100 -20500 3700 -20500 600 1000 600 0 0
+box pier-30 concrete -21100 0 20500 -20500 3700 21100 600 1000 600 0 0
+box pier-31 concrete 20500 0 -21100 21100 3700 -20500 600 1000 600 0 0
+box pier-32 concrete 20500 0 20500 21100 3700 21100 600 1000 600 0 0
+
+# ---- the low walkway: its slab (top 4 m up), its parapets with their
+# gaps (court side) and openings (moat side) ----
+box walk-s concrete -24000 3700 -24000 24000 4000 -20500 1500 300 1750 0 0
+box walk-n concrete -24000 3700 20500 24000 4000 24000 1500 300 1750 0 0
+box walk-w concrete -24000 3700 -20500 -20500 4000 20500 1750 300 1500 0 0
+box walk-e concrete 20500 3700 -20500 24000 4000 20500 1750 300 1500 0 0
+box rail-s1 concrete -20800 4000 -20800 -12000 5000 -20500 1500 1000 300 0 0
+box rail-s2 concrete -9000 4000 -20800 -1500 5000 -20500 1500 1000 300 0 0
+box rail-s3 concrete 1500 4000 -20800 9000 5000 -20500 1500 1000 300 0 0
+box rail-s4 concrete 12000 4000 -20800 20800 5000 -20500 1500 1000 300 0 0
+box rail-n1 concrete -20800 4000 20500 -12000 5000 20800 1500 1000 300 0 0
+box rail-n2 concrete -9000 4000 20500 -1500 5000 20800 1500 1000 300 0 0
+box rail-n3 concrete 1500 4000 20500 9000 5000 20800 1500 1000 300 0 0
+box rail-n4 concrete 12000 4000 20500 20800 5000 20800 1500 1000 300 0 0
+box rail-w1 concrete -20800 4000 -20500 -20500 5000 -12000 300 1000 1500 0 0
+box rail-w2 concrete -20800 4000 -9000 -20500 5000 -1500 300 1000 1500 0 0
+box rail-w3 concrete -20800 4000 1500 -20500 5000 9000 300 1000 1500 0 0
+box rail-w4 concrete -20800 4000 12000 -20500 5000 20500 300 1000 1500 0 0
+box rail-e1 concrete 20500 4000 -20500 20800 5000 -12000 300 1000 1500 0 0
+box rail-e2 concrete 20500 4000 -9000 20800 5000 -2000 300 1000 1500 0 0
+box rail-e3 concrete 20500 4000 2000 20800 5000 9000 300 1000 1500 0 0
+box rail-e4 concrete 20500 4000 12000 20800 5000 20500 300 1000 1500 0 0
+box wall-s1 concrete -24000 4000 -24000 -18000 5000 -23700 1500 1000 300 0 0
+box wall-s2 concrete -14000 4000 -24000 14000 5000 -23700 1500 1000 300 0 0
+box wall-s3 concrete 18000 4000 -24000 24000 5000 -23700 1500 1000 300 0 0
+box wall-n1 concrete -24000 4000 23700 -18000 5000 24000 1500 1000 300 0 0
+box wall-n2 concrete -14000 4000 23700 14000 5000 24000 1500 1000 300 0 0
+box wall-n3 concrete 18000 4000 23700 24000 5000 24000 1500 1000 300 0 0
+box wall-w1 concrete -24000 4000 -23700 -23700 5000 -18000 300 1000 1500 0 0
+box wall-w2 concrete -24000 4000 -14000 -23700 5000 14000 300 1000 1500 0 0
+box wall-w3 concrete -24000 4000 18000 -23700 5000 23700 300 1000 1500 0 0
+box wall-e1 concrete 23700 4000 -23700 24000 5000 -18000 300 1000 1500 0 0
+box wall-e2 concrete 23700 4000 -14000 24000 5000 14000 300 1000 1500 0 0
+box wall-e3 concrete 23700 4000 18000 24000 5000 23700 300 1000 1500 0 0
+
+# ---- the broad stair: from the court's east edge up to the east walkway
+# (stands in the ground: none under it) ----
+stair broad-stair concrete 15700 -320 -2000 20500 2000 px 16 270 0 300 270 4000 1
+
+# ---- the columns: north and south (3 m), the four on the diagonals
+# (3 m), standing in the ground ----
+box column-n concrete -1500 -1000 9500 1500 11700 12500 1500 1000 1500 0 1
+box column-s concrete -1500 -1000 -12500 1500 11700 -9500 1500 1000 1500 0 1
+box column-sw concrete -9250 -1000 -9250 -6250 11700 -6250 1500 1000 1500 0 1
+box column-nw concrete -9250 -1000 6250 -6250 11700 9250 1500 1000 1500 0 1
+box column-se concrete 6250 -1000 -9250 9250 11700 -6250 1500 1000 1500 0 1
+box column-ne concrete 6250 -1000 6250 9250 11700 9250 1500 1000 1500 0 1
+
+# ---- the stair columns, west and east (4.6 m square, 300 walls): a door
+# 2 m wide on the court face (its sill at 0, a step before it), and a
+# door as wide over it onto the bridge at 8 m; inside, a floor at 0 and
+# four flights of eight steps (250 up, 300 deep) in two lanes, 2 m wide,
+# with landings 800 deep at each end: up to 2 m at the far end, 4 m at the
+# near, 6 m far, 8 m near (each flight and landing a 150 mm slab over the
+# one beneath, 3.85 m clear) ----
+box stairs-w-floor concrete -13300 -1000 -2000 -9300 0 2000 2000 1000 2000 0 1
+box stairs-w-out concrete -13600 -1000 -2300 -13300 11700 2300 300 1000 1500 0 1
+box stairs-w-side-s concrete -13300 -1000 -2300 -9300 11700 -2000 1500 1000 300 0 1
+box stairs-w-side-n concrete -13300 -1000 2000 -9300 11700 2300 1500 1000 300 0 1
+box stairs-w-in-s concrete -9300 -1000 -2300 -9000 11700 -1000 300 1000 1300 0 1
+box stairs-w-in-n concrete -9300 -1000 1000 -9000 11700 2300 300 1000 1300 0 1
+box stairs-w-step concrete -9000 -350 -1000 -8600 -100 1000 400 300 2000 0 0
+box stairs-w-sill concrete -9300 -1000 -1000 -9000 0 1000 300 1000 2000 0 1
+box stairs-w-lintel concrete -9300 2400 -1000 -9000 8000 1000 300 1000 2000 0 0
+box stairs-w-head concrete -9300 10400 -1000 -9000 11700 1000 300 1000 2000 0 0
+box stairs-w-roof concrete -13600 11700 -2300 -9000 12000 2300 2300 300 2300 0 0
+stair stairs-w-1 concrete -12500 0 -2000 -10100 0 nx 8 250 0 300 250 2000 0
+box stairs-w-landing-1 concrete -13300 1850 -2000 -12500 2000 2000 800 150 2000 0 0
+stair stairs-w-2 concrete -12500 2000 0 -10100 2000 px 8 250 150 300 150 2000 0
+box stairs-w-landing-2 concrete -10100 3850 -2000 -9300 4000 2000 800 150 2000 0 0
+stair stairs-w-3 concrete -12500 4000 -2000 -10100 0 nx 8 250 150 300 150 2000 0
+box stairs-w-landing-3 concrete -13300 5850 -2000 -12500 6000 2000 800 150 2000 0 0
+stair stairs-w-4 concrete -12500 6000 0 -10100 2000 px 8 250 150 300 150 2000 0
+box stairs-w-landing-4 concrete -10100 7850 -2000 -9300 8000 2000 800 150 2000 0 0
+box stairs-e-floor concrete 9300 -1000 -2000 13300 0 2000 2000 1000 2000 0 1
+box stairs-e-out concrete 13300 -1000 -2300 13600 11700 2300 300 1000 1500 0 1
+box stairs-e-side-s concrete 9300 -1000 -2300 13300 11700 -2000 1500 1000 300 0 1
+box stairs-e-side-n concrete 9300 -1000 2000 13300 11700 2300 1500 1000 300 0 1
+box stairs-e-in-s concrete 9000 -1000 -2300 9300 11700 -1000 300 1000 1300 0 1
+box stairs-e-in-n concrete 9000 -1000 1000 9300 11700 2300 300 1000 1300 0 1
+box stairs-e-step concrete 8600 -350 -1000 9000 -100 1000 400 300 2000 0 0
+box stairs-e-sill concrete 9000 -1000 -1000 9300 0 1000 300 1000 2000 0 1
+box stairs-e-lintel concrete 9000 2400 -1000 9300 8000 1000 300 1000 2000 0 0
+box stairs-e-head concrete 9000 10400 -1000 9300 11700 1000 300 1000 2000 0 0
+box stairs-e-roof concrete 9000 11700 -2300 13600 12000 2300 2300 300 2300 0 0
+stair stairs-e-1 concrete 10100 0 -2000 12500 0 px 8 250 0 300 250 2000 0
+box stairs-e-landing-1 concrete 12500 1850 -2000 13300 2000 2000 800 150 2000 0 0
+stair stairs-e-2 concrete 10100 2000 0 12500 2000 nx 8 250 150 300 150 2000 0
+box stairs-e-landing-2 concrete 9300 3850 -2000 10100 4000 2000 800 150 2000 0 0
+stair stairs-e-3 concrete 10100 4000 -2000 12500 0 px 8 250 150 300 150 2000 0
+box stairs-e-landing-3 concrete 12500 5850 -2000 13300 6000 2000 800 150 2000 0 0
+stair stairs-e-4 concrete 10100 6000 0 12500 2000 nx 8 250 150 300 150 2000 0
+box stairs-e-landing-4 concrete 9300 7850 -2000 10100 8000 2000 800 150 2000 0 0
+
+# ---- the bridges: slabs whose tops are 8 m up, crossing at the middle
+# (the x bridge whole between the stair columns' doors, the z bridge in two
+# halves from the north and south columns to it) ----
+box bridge-x concrete -9000 7700 -1000 9000 8000 1000 1500 300 1000 0 0
+box bridge-z-s concrete -1000 7700 -9500 1000 8000 -1000 1000 300 1500 0 0
+box bridge-z-n concrete -1000 7700 1000 1000 8000 9500 1000 300 1500 0 0
+
+# ---- the braziers: iron on a leg, coal burning in the bowl, on the
+# court's middle step ----
+box brazier-1-leg iron -4550 -400 -4550 -4450 300 -4450 100 750 100 0 0
+box brazier-1-bowl iron -4800 300 -4800 -4200 450 -4200 600 150 600 0 0
+box brazier-1-coal coal -4700 450 -4700 -4300 530 -4300 400 80 400 0 0
+box brazier-2-leg iron -4550 -400 4450 -4450 300 4550 100 750 100 0 0
+box brazier-2-bowl iron -4800 300 4200 -4200 450 4800 600 150 600 0 0
+box brazier-2-coal coal -4700 450 4300 -4300 530 4700 400 80 400 0 0
+box brazier-3-leg iron 4450 -400 -4550 4550 300 -4450 100 750 100 0 0
+box brazier-3-bowl iron 4200 300 -4800 4800 450 -4200 600 150 600 0 0
+box brazier-3-coal coal 4300 450 -4700 4700 530 -4300 400 80 400 0 0
+box brazier-4-leg iron 4450 -400 4450 4550 300 4550 100 750 100 0 0
+box brazier-4-bowl iron 4200 300 4200 4800 450 4800 600 150 600 0 0
+box brazier-4-coal coal 4300 450 4300 4700 530 4700 400 80 400 0 0
+lit brazier-1-coal
+lit brazier-2-coal
+lit brazier-3-coal
+lit brazier-4-coal
+
+# ---- the lamps: torches in iron sconces on each column's court face and
+# in each alcove (the browser lights them at dusk: FireLight's lamp-*
+# anchors, each a flame); timber, so a fire reaching one burns it ----
+box lamp-column-n-bracket iron -75 2100 9340 75 2250 9500 150 150 160 0 0
+box lamp-column-n-torch timber -30 2250 9370 30 2460 9430 60 210 60 0 0
+box lamp-column-s-bracket iron -75 2100 -9500 75 2250 -9340 150 150 160 0 0
+box lamp-column-s-torch timber -30 2250 -9430 30 2460 -9370 60 210 60 0 0
+box lamp-column-w-bracket iron -9000 2100 -1575 -8840 2250 -1425 160 150 150 0 0
+box lamp-column-w-torch timber -8930 2250 -1530 -8870 2460 -1470 60 210 60 0 0
+box lamp-column-e-bracket iron 8840 2100 1425 9000 2250 1575 160 150 150 0 0
+box lamp-column-e-torch timber 8870 2250 1470 8930 2460 1530 60 210 60 0 0
+box lamp-column-sw-bracket iron -6250 2100 -7825 -6090 2250 -7675 160 150 150 0 0
+box lamp-column-sw-torch timber -6180 2250 -7780 -6120 2460 -7720 60 210 60 0 0
+box lamp-column-se-bracket iron 6090 2100 -7825 6250 2250 -7675 160 150 150 0 0
+box lamp-column-se-torch timber 6120 2250 -7780 6180 2460 -7720 60 210 60 0 0
+box lamp-column-nw-bracket iron -6250 2100 7675 -6090 2250 7825 160 150 150 0 0
+box lamp-column-nw-torch timber -6180 2250 7720 -6120 2460 7780 60 210 60 0 0
+box lamp-column-ne-bracket iron 6090 2100 7675 6250 2250 7825 160 150 150 0 0
+box lamp-column-ne-torch timber 6120 2250 7720 6180 2460 7780 60 210 60 0 0
+box lamp-alcove-s1-bracket iron -9075 2100 -23500 -8925 2250 -23340 150 150 160 0 0
+box lamp-alcove-s1-torch timber -9030 2250 -23430 -8970 2460 -23370 60 210 60 0 0
+box lamp-alcove-s2-bracket iron 8925 2100 -23500 9075 2250 -23340 150 150 160 0 0
+box lamp-alcove-s2-torch timber 8970 2250 -23430 9030 2460 -23370 60 210 60 0 0
+box lamp-alcove-n1-bracket iron -9075 2100 23340 -8925 2250 23500 150 150 160 0 0
+box lamp-alcove-n1-torch timber -9030 2250 23370 -8970 2460 23430 60 210 60 0 0
+box lamp-alcove-n2-bracket iron 8925 2100 23340 9075 2250 23500 150 150 160 0 0
+box lamp-alcove-n2-torch timber 8970 2250 23370 9030 2460 23430 60 210 60 0 0
+box lamp-alcove-w-bracket iron -23500 2100 3925 -23340 2250 4075 160 150 150 0 0
+box lamp-alcove-w-torch timber -23430 2250 3970 -23370 2460 4030 60 210 60 0 0
+box lamp-alcove-e-bracket iron 23340 2100 -4075 23500 2250 -3925 160 150 150 0 0
+box lamp-alcove-e-torch timber 23370 2250 -4030 23430 2460 -3970 60 210 60 0 0
+anchor lamp-column-n 0 2560 9400 3142
+anchor lamp-column-s 0 2560 -9400 0
+anchor lamp-column-w -8900 2560 -1500 1571
+anchor lamp-column-e 8900 2560 1500 -1571
+anchor lamp-column-sw -6150 2560 -7750 1571
+anchor lamp-column-se 6150 2560 -7750 -1571
+anchor lamp-column-nw -6150 2560 7750 1571
+anchor lamp-column-ne 6150 2560 7750 -1571
+anchor lamp-alcove-s1 -9000 2560 -23400 0
+anchor lamp-alcove-s2 9000 2560 -23400 0
+anchor lamp-alcove-n1 -9000 2560 23400 3142
+anchor lamp-alcove-n2 9000 2560 23400 3142
+anchor lamp-alcove-w -23400 2560 4000 1571
+anchor lamp-alcove-e 23400 2560 -4000 -1571
+
+# ---- named places ----
+# the duel's marks: you 5 m south of the middle and 3 m west (clear of the
+# bridge over the middle) facing north, the opponent mirrored through the
+# middle facing south, on the court's middle step
+anchor player -3000 -400 -5000 3142
+anchor clone 3000 -400 5000 0
+# your rack on the south alcove's wall (the opponent's mirrored through the
+# middle, on the north alcove's); your armour stand on the west alcove's
+# wall (the opponent's mirrored: the east alcove's)
+anchor rack 0 0 -23500 0
+anchor stand -23500 0 -1500 0
+# the braziers, as the field names its own
+anchor brazier-1 -4500 530 -4500 0
+anchor brazier-2 -4500 530 4500 0
+anchor brazier-3 4500 530 -4500 0
+anchor brazier-4 4500 530 4500 0
+# (for the deathmatch slices) where the great weapons' rack will stand,
+# where the bridges cross
+anchor great-rack 0 8000 0 0
+# (for the deathmatch slices) the spawns, each facing the middle: four on
+# the court's outer step, two on the terrace, four on the walkway, two on
+# the bridges
+anchor spawn-1 -15000 -250 -15000 -2356
+anchor spawn-2 15000 -250 -15000 2356
+anchor spawn-3 -15000 -250 15000 -785
+anchor spawn-4 15000 -250 15000 785
+anchor spawn-5 -19250 0 9000 -1133
+anchor spawn-6 19250 0 -9000 2008
+anchor spawn-7 0 4000 -22250 3142
+anchor spawn-8 0 4000 22250 0
+anchor spawn-9 -22250 4000 -9000 -1955
+anchor spawn-10 22250 4000 9000 1186
+anchor spawn-11 -5000 8000 0 -1571
+anchor spawn-12 0 8000 5000 0

@@ -165,6 +165,58 @@ Tests stay minimal, as for weather; a few server rules (kill credit, the
 move check, the lag check) earn tests because they are costly to get
 wrong.
 
+### As built (slice 1)
+
+The hall, walkable in today's duel with `DUEL_PLACE=hall` (the ring stays
+the default). Its plan is `game/models/hall.txt`, written in the field's
+plan lines; its header gives every number.
+
+- **The place choice:** `place::PLACES` is now `field`, `ring`, `hall`;
+  `place::is_hall()` is new; `is_ring()` is unchanged. The hall's store is
+  `{data}/arenas-hall` (main.rs already names it from the place). In the
+  hall the server behaves as in the field: no ladder, no bell, the clone
+  respawns with a drawn loadout and fights from its mark.
+- **Firearms:** `gun::seed` hangs no guns in the hall (`is_hall`). Bows,
+  crossbows, knives and javelins stay on the racks.
+- **The numbers used:** island 48 m square; moat 6 m wide, floor 4 m
+  down, iron spikes 100 mm square and 300 tall every 300 mm, then a 1 m
+  rim to the field's edge at 31 m. Court 36 m, 250 mm under the deck,
+  then three 50 mm steps to -400 in the middle (catch to the middle). A
+  2.5 m terrace round it. Low walkway 3.5 m wide (2.9 m between
+  parapets), top 4 m up, on piers; 1 m parapets with three 3 m gaps a
+  side on the court side and two 4 m openings a side on the moat side
+  (8 m onto the spikes). Galleries under it, 3 m deep, 3.7 m high: the
+  south and north alcoves hold the duel's two racks (`rack` z -23.5 m),
+  the west and east ones the armour stands. Eight columns 12 m tall about
+  11 m from the middle: six 3 m square; the west and east ones 4.6 m
+  square (not 3 m) because the switchback stair inside needs 300 mm treads
+  and 800 mm landings for a body's 0.8 m hull. Two bridges 2 m wide, top
+  at 8 m (8.4 m over the court's middle), crossing at the middle; the z
+  bridge's ends are blind. Broad stair 4 m wide, sixteen 270 mm steps, on
+  the east. Fourteen torches (`lamp-*`: eight columns, six alcoves) and
+  four lit braziers. Concrete is a new `concrete` material (pale, the flag
+  pattern, cast-panel blocks) with a matter row that marks but never goes.
+- **For later slices:** `anchor spawn-1` .. `spawn-12` (four on the
+  court's outer step, two on the terrace, four on the walkway, two on the
+  bridges; each facing the middle; yaw as a body's) and `anchor
+  great-rack` where the bridges cross. Spawns are anchors, not a new line,
+  so neither parser changed. A test: `the_hall_builds_with_its_levels_and_spawns`.
+- **Falls, walked in the page (fighter's kit unless named):** 4 m off the
+  walkway onto the terrace: down, both feet wounded and bleeding, a boot
+  knocked off. 8.4 m off a bridge: down, both feet deep wounds; not near
+  death (the fall rules' knobs, not the plan's). 8 m into the moat in
+  plate: feet only (the points missed or the boots took them); naked: legs
+  deep wounds, arteries cut, bled out about a minute later. Spikes at 400
+  mm with 50 mm points (the first try) missed the feet: changed to the
+  numbers above.
+- **Left:** the east and west racks and the great-weapon rack (the rack
+  layout knows two walls); the moat filling until it hides the spikes
+  (rain gathers in a pool per side, the grid's pool cap holds it shallow);
+  the wind strongest on the bridges (wind is one value for the place);
+  `?place=hall` per page: the plan is one global `OnceLock` read by about
+  70 `place::get()` callers, so a place per arena means passing the arena's
+  plan through all of them (slice 3's shared store will need that anyway).
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried

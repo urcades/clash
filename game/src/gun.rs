@@ -186,7 +186,9 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     // (slice 6: the knives' and javelins' ids above the guns' are hurl's)
-    seed_block(tx, FIRST, crate::hurl::FIRST, spawn_rows())
+    // (deathmatch, slice 1: the hall's racks hang no firearms)
+    let want = if crate::place::is_hall() { Vec::new() } else { spawn_rows() };
+    seed_block(tx, FIRST, crate::hurl::FIRST, want)
 }
 
 /// The rows `want` written whole in ids `from..to`, and no other row there

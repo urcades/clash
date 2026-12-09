@@ -6,7 +6,7 @@ fn main() {
     let listener = kit::listen().expect("listen");
     let data = kit::data_dir().expect("data directory");
     // (the ladder, slice 1) the place: the ring unless DUEL_PLACE names
-    // another (`field`, the ruin's, on ice)
+    // another (`field`, the ruin's, on ice; deathmatch, slice 1: `hall`)
     let place = std::env::var("DUEL_PLACE").unwrap_or_else(|_| "ring".into());
     if !duel::place::choose(&place) {
         eprintln!("DUEL_PLACE={place}: not a place (one of {}).", duel::place::PLACES.join(", "));
