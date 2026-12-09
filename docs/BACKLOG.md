@@ -88,7 +88,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project. Generation 37 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project; generation 38 (2026-12-09, main at ecfcea8) added the nine weather fix-ups from the owner's first play. Generation 38 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -137,6 +137,15 @@ clone reads the weather; 9 each run draws a weather and starting hour that
 last all its fights, about an hour passing per bout). Each slice's "As
 built" note in the design lists what was cut. Minimal tests by the owner's
 rule; nothing played by keys yet.
+
+**Weather fix-ups** (2026-12-09, generation 38), the nine the owner found in
+play, notes in section 15 of the weather design: blood stains snow and a
+corpse no longer melts a tract; soft flame shadows; snow settles on still
+bodies, items and the view; fine 20 mm snow shading near the eye; every
+torch lights its wall from anywhere (32 flames, darkness judged by light
+all round); breath as faint mist; voxel flames; melee blows on walls and
+floors heard and marked, grazing blows glance; the ring's floor steps down
+three 50 mm terraces to a middle where hard rain pools.
 
 Nothing is in progress. To judge in play first: weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

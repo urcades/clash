@@ -31,6 +31,21 @@ later work may already have done.
 Built and deployed, not yet played, or flagged for the owner's eye. Play these
 before deciding anything below that touches them.
 
+**Weather fix-ups** (generation 38; weather design section 15)
+
+- The ring's pool is small: about 2 m², 8-15 mm deep, because the earth floor
+  soaks and dries it (`rain.pool_l`, the earth's soak and dry rates). The flat 2 m
+  band along the walls before the steps is the builder's reading of the drawing.
+- The brazier melts a deep cone-shaped pit in the snow round its foot.
+- The gate still throws a large soft curve on the wall behind it.
+- The broadsword's swings never reach the floor (pinned paths); kicks pass through
+  walls; a bare fist on stone doesn't hurt the hand.
+- Fine snow is shading only, within 2.5-4.5 m: silhouettes stay smooth; no new
+  mounds against things.
+- Not seen on screen: caps on the gate top, racks and moving parts; a whole body
+  in snow; held torches, burning bodies and oil fires as voxel flames; blunt dents
+  on walls; breath by day; any sound by ear; 60 fps in a full blizzard.
+
 **Weather and light** (generation 37; `docs/superpowers/specs/2026-12-08-weather-design.md`,
 each slice's "As built" note)
 

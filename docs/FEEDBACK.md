@@ -255,3 +255,27 @@ status to "done".
 11. **Non-humanoid creatures** that obey the same combat physics:
     flying creatures, animals, robots, many-legged creatures, chimeras,
     giants.
+
+## 2026-12-09: after playing weather and light (generation 37)
+
+"so far this is playing extremely well - the new effects add an incredible
+new foreboding/dramatic mood to the game." Nine things, each fixed in
+generation 38 (weather design, section 15):
+
+- Blood on snow: "i'd expect sprays, gibs, bleeding to all affect + coat
+  snow voxels as though they were physical surfaces"; a kill seemed to
+  "melt" a tract of snow.
+- Shadows "harder than I'd expect them to be".
+- Snow doesn't settle on bodies, the gate top, racked weapons, or the
+  player standing still.
+- Ground snow gathers "in coarse sheets"; finer, if performant.
+- From the ring's middle the torch-lit edges darken: "it's almost like
+  lack of local lighting dims the entire scene".
+- Breath "could have less opacity, so they feel more like 'mist'".
+- "I'd prefer if flames were blocky and voxel-like, while producing the
+  same lighting effects."
+- Melee swings at walls and floors make no sound and no marks, unlike
+  walking into walls or dragging a sword along them.
+- The ring's floor "terraced/sloped from the walls, so that a small pool
+  of water could accumulate if it was raining hard enough" (a side-view
+  drawing: three shallow steps down to the middle).
