@@ -13,6 +13,9 @@ section in `BACKLOG.md`; `(side list: ...)` is the side list's group there;
 owner's own idea. "(guess)" marks a guess. "(check: ...)" marks an item that
 later work may already have done.
 
+Cross-checked against the weather project and its fix-ups (generations 37 and
+38) on 2026-12-09: no item is wholly cleared; six are partly done and say so.
+
 | Tier | Items | In short |
 |---|---|---|
 | 1. Judge in play first | 9 | The flail and the sound pass, unplayed; a few older calls with no verdict on record. |
@@ -64,8 +67,8 @@ each slice's "As built" note)
   the ground only looks wet. Lying snow is a shared amount, only touched columns
   stored. The field's stream, race, ditch, cistern and undercroft stay
   level-driven (making them voxel water would move pinned tests).
-- Not built (from the notes): snow on bodies and the view, flying clods, missiles
-  digging snow, banners in the wind, the clone lighting oil under you or luring you
+  (Snow on bodies and the view, listed here before, was built by fix-up 3.)
+- Not built (from the notes): flying clods, missiles digging snow, banners in the wind, the clone lighting oil under you or luring you
   onto slick ground or keeping to the dark, wind for the gunner, strength wandering
   within a bout, best runs recording their weather, fire put out by water on the
   grid, moving mechanisms in the grid.
@@ -139,7 +142,9 @@ Wrong behaviour, bugs, and things that look or act broken.
 - Blood under the gallery or bridge also shows on the deck above it. (side list:
   arena slice 1)
 - Wet and tacky blood is the page's only: a reload dries it all. (side list:
-  project 11)
+  project 11) (partly done by weather slice 7: spilt blood is now the server's
+  grid water, so its pools and puddles survive a reload; the paint's wetness
+  still dries)
 - The automaton's oil stains draw as dried blood after a reload. (side list:
   creatures)
 - A cleanly severed stump bleeds until death or R; a large wound that only partly
@@ -314,8 +319,10 @@ Finishing touches to systems that work.
 - It does not pry an automaton's plates. (side list: creatures)
 - It knows nothing of breaking: it does not cut the bridge, nor keep out from under
   a piece. (side list: arena slices 4 and 5)
-- With hazards: no roll when aflame; it does not light torches, throw oil pots or
-  spring the trap; smoke does not blind it. (side list: hazards)
+- With hazards: no roll when aflame; it does not throw oil pots or spring the
+  trap. (side list: hazards) (partly done by weather slices L4 and 8: smoke now
+  hides you from it by the one sight measure, and at night it fetches a sconce
+  torch and lights it at a fire)
 - It does not plan around pain or retching beyond its refusals, and does not know of
   broken ribs or skull. (side list: blood; side list: project 12)
 - It walks back from its stand, so its first blow comes about 10 s later. (side
@@ -402,15 +409,18 @@ Finishing touches to systems that work.
 **The place and hazards**
 
 - Spikes strike only falls, not a walk or a push into them. (side list: hazards)
-- Items and pieces do not float; no wet look; oil spilt on water is lost. (side
-  list: hazards)
+- Items and pieces do not float, and do not look wet. (side list: hazards)
+  (partly done by weather slices 2 and 7: oil on water floats and burns; open
+  ground looks wet in rain)
 - Fire: braziers and candles burn contained; burnt timber is gone, not charcoal; no
   embers; a pot on its shelf does not break. (side list: hazards)
 - Mechanisms: turning parts stay solid where built; the wheel's paddles carry no
   one; doors cannot be barred; the chandelier does not scatter its candles. (side
   list: hazards)
 - The place does not mark thrown things; edge bites in blocks only in clicked
-  swings. (side list: arena slices 4 and 5)
+  swings. (side list: arena slices 4 and 5) (partly done by fix-up 8: every
+  swing's blow on a wall or floor is now heard and leaves a scratch, dent or
+  scrape; these are the page's scuffs, not bites taken out of the block)
 
 **The ladder**
 
@@ -545,11 +555,14 @@ New mechanics inside the systems we have.
 - Loose pieces of the place as improvised weapons. (side list: arena)
 - Falling onto another body. (side list: arena slices 2 and 3)
 - No knock-down on ice (the game has no temporary knock-down). (side list: hazards)
-- Cold as a body state: chill, numb hands, death in icy water. (side list: hazards)
+- Death in icy water, and water freezing in the cold. (side list: hazards)
+  (partly done by weather slice 6: chill, shivering, numb hands and a tiring
+  cold body are built, one rule for both bodies)
 - Thrown water (buckets); fire spread by wind. (side list: hazards)
 - General heat: a forge, metal glowing, tempering. (side list: hazards)
 - The clone planning around hazards: luring, setting fires ahead. (side list:
-  hazards)
+  hazards) (weather slice 8 gave it care on slick ground and firmer routes, not
+  this)
 - One water level per basin; the current goes by flow box. (side list: hazards)
   (guess: only matters if water grows)
 
