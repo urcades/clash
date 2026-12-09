@@ -586,6 +586,15 @@ pub const KNOBS: &[Knob] = &[
     // (slice 2b) what a meeting with stone puts on a weapon, per mille of
     // what it brought: stone gives nothing back, a weapon does
     knob("wear.stone_pm", 1500, 0, 100000),
+    // (fix 8, 2026-12-09) a swing's blow on a wall or the floor: it stops
+    // there when at least glance_pm of its speed goes into the surface,
+    // else it glances along it and goes on; its mark (a scratch, a dent, a
+    // scrape) is mark_mm long for each m/s it came in with (drawn by the
+    // page only); a weapon leaned on a wall sends its stone line at most
+    // every live_ms (the stone lines' limit is kept for the blows)
+    knob("wall.glance_pm", 350, 0, 1000),
+    knob("wall.mark_mm", 25, 0, 100),
+    knob("wall.live_ms", 250, 0, 5000),
     // weapon damage, slice 4: a thin blade snaps across at one blunt blow
     // (a mace on a rapier). A struck row of a blade whose metal voxels are
     // all at most snap_fill_mm thick snaps when the blow is at least
@@ -1325,7 +1334,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 591); // (weather, slice 9: weather.*: 13) (weather, slice 8: clone.weather, footing_pm, slip_cost, care_grip_pm, care_walk_mm_s, close_air_pm, sign_mm, sign_seen_pm, warm_mm, cold_bold_pm, fog_bold_pm, torch, torch_mm, wind_lead: 14) (weather, slice 7: move.OIL_GRIP, liquid.*: 12) (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 594); // (fix 8: wall.*: 3) (weather, slice 9: weather.*: 13) (weather, slice 8: clone.weather, footing_pm, slip_cost, care_grip_pm, care_walk_mm_s, close_air_pm, sign_mm, sign_seen_pm, warm_mm, cold_bold_pm, fog_bold_pm, torch, torch_mm, wind_lead: 14) (weather, slice 7: move.OIL_GRIP, liquid.*: 12) (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1614,7 +1623,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 591);
+        assert_eq!(effective(&db).unwrap().len(), 594);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1633,7 +1642,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 591);
+        assert_eq!(all.len(), 594);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1698,7 +1707,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 591);
+        assert_eq!(all.len(), 594);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

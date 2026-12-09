@@ -79,7 +79,7 @@ window.Bout = (() => {
     // (the force model, slice 5: a live weapon's path is cut where it
     // meets a wall or the floor, Live.cutAtWalls: the swing stops there,
     // and nothing past the stop is sent to be judged)
-    const walls = window.Live && window.Live.lives(weapon) ? window.Live.cutAtWalls(samples) : null;
+    const walls = window.Live && window.Live.meetsWalls(weapon) ? window.Live.cutAtWalls(samples) : null; // (fix 8: a fist's too)
     if (walls && walls.cut) {
       samples = walls.samples;
       near = Cut.nearby(samples, env.bodies, reach);
