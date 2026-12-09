@@ -98,3 +98,52 @@ On a branch, in two or three small slices refreshed to 8095:
 3. Screen 3's figures drawn wearing their kits.
 
 Then one merge and deploy on the owner's word.
+
+## 8. As built
+
+Three slices on `claude/new-game`, one commit each.
+
+1. **The screens** (`game/client/chooser.js`, rewritten): title, body,
+   kit, start, on #0a4796 with serif type and small white buttons. Each
+   step has one row of figures, a name under each, and one button: New
+   Game, Choose, Choose, Start. Back (top left), Esc or Backspace go back
+   a step. The small Title link (top right) goes to screen 1. A faint key
+   hint sits on the lower edge. The bodies offered are the lineup's
+   `slight` man and woman. Start sends `choose`, then the kit line. The
+   lab's `?lab=` line follows, as before. The best runs readout is gone.
+   The debug figures line hides while the screens are open. R goes back
+   to the title.
+2. **The kits** (`game/src/kits.rs`, `KITS`: one row per kit with its
+   sixteen pieces, right hand and grip, left hand, and pack). `kit <n>`
+   after `choose` runs in one transaction. It sets the suit piece by
+   piece, then sends what the hands held home to its rack place, or to
+   the feet. The weapons are fresh items, as the lab's "try it" gives
+   them. The ranger's bow is the player's own short bow from its rack, and
+   it brings its quiver of 10 arrows onto the body. The pack is one of the
+   two lying by the player's rack. The spear is held one-handed beside the
+   kite shield. The lineup reply also sends a `kits` text frame with the
+   names. A test checks each kit's armour, hands, pack and quiver, and
+   that each item is in one place, before and after R.
+3. **The dressed figures**: the lineup reply also sends a binary frame 6
+   for each kit on each slight body (laid out as an item's voxels). It
+   holds the kit's armour cells as `armour::build` makes them for that
+   body, which is what the kit line puts on. It also holds each weapon's
+   model cells. Screen 3 and screen 4 draw these over the body.
+
+Departures and guesses:
+
+- **Cloth and mail make no gauntlets or boots** (`armour::spec`). So the
+  page's "all sixteen" is fourteen pieces, and the ranger's cloth boots
+  are bare feet. The rows still name those pieces, and the kit leaves
+  them bare. Cloth boots would need a change to the suits, which the
+  clone's roll also uses.
+- **The weapons in the figures are an approximation.** Each is drawn
+  upright, in front of the body, with its own hold at the hand's middle.
+  The game's grip pose is not used. The bow is in the left hand. The
+  pack and the quiver hang behind and are not drawn. Armour cells are lit
+  by their open sides, with no ambient occlusion.
+- The labels are "Man" and "Woman". Screen 4's heading is "Start", with
+  "Woman · Knight" under the figure. **(guess)**
+- When the kit takes the sword from the player's hand at Start, the
+  browser logged one refused live contact ("the weapon cannot move that
+  fast").
