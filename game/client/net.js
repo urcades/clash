@@ -502,6 +502,38 @@ window.Net = (() => {
       }
       return { type: "organs", organs };
     }
+    // (weather, slice 1) the grid: `grid` (everything: `at <epoch> <step>`,
+    // a `c <chunk> <col> <floor> <mat> <packed> <loose> <ice> <water> <kind>
+    // <tint> <f0> <f1> <f2> <f3>` line a stack, then `gridc` lines), a
+    // change `gridc <step> pour <x> <y> <z> <units>`, the server's step
+    // `gridt <step>`, its sum `gridh <step> <sum>`
+    const gridChange = (line) => {
+      const w = line.trim().split(/\s+/);
+      if (w[0] !== "gridc" || w[2] !== "pour" || w.length !== 7) return null;
+      const n = w.slice(3).map(Number), st = Number(w[1]);
+      if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
+      return { step: st, kind: "pour", at: [n[0], n[1], n[2]], units: n[3] };
+    };
+    if (kind === "grid") {
+      const lines = rest.split("\n"), head = /^at (\d+) (\d+)$/.exec((lines[0] || "").trim());
+      if (!head) return null;
+      const cells = [], changes = [];
+      for (const line of lines.slice(1)) {
+        if (line.startsWith("gridc ")) { const c = gridChange(line); if (c) changes.push(c); continue; }
+        const w = line.trim().split(/\s+/);
+        if (w[0] !== "c" || w.length !== 15) continue;
+        const n = w.slice(1).map(Number);
+        if (!n.every(Number.isInteger)) continue;
+        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14) });
+      }
+      return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), cells, changes };
+    }
+    if (kind.startsWith("gridc ")) { const c = gridChange(kind); return c ? { type: "gridChange", change: c } : null; }
+    if (kind.startsWith("gridt ")) { const st = Number(kind.slice(6)); return Number.isInteger(st) ? { type: "gridClock", step: st } : null; }
+    if (kind.startsWith("gridh ")) {
+      const w = kind.split(" ").map(Number);
+      return w.length === 3 && Number.isInteger(w[1]) && Number.isInteger(w[2]) ? { type: "gridSum", step: w[1], sum: w[2] } : null;
+    }
     if (kind === "water") {
       // (hazards, slice 2) `sluice <0|1>` (1 shut), then one `<basin>
       // <level_mm> <toward_mm>` line per basin of the plan; the levels as

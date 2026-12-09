@@ -2202,7 +2202,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 88); // (88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
+        assert_eq!(FORMAT_VERSION, 89); // (89: weather, slice 1, the grid; 88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`

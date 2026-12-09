@@ -47,10 +47,13 @@
 // to where the part is now) }, updated by key as setFalling's; their
 // patterns keep to the part (its built place), their light to the world.
 // (Hazards, slice 2) `frame.water` (optional) is `{ data, count, time,
-// under }`: the water's surfaces, `count` vertices of 5 floats (x, y, z,
-// the current's vx, vz: Water.surfaces), drawn translucent after the
-// solid things with ripples drifting at `time` (s); `under` ([r, g, b, a]
-// or null): the eye is under water, the screen tinted so, last.
+// under }`: the water's surfaces, `count` vertices of 6 floats (x, y, z,
+// the current's vx, vz, the face: 0 a top, 1–4 a side: Water.surfaces),
+// drawn translucent after the solid things with ripples drifting at `time`
+// (s), lit as the place is and catching the sky; `under` ([r, g, b, a]
+// or null): the eye is under water, the screen tinted so, last. (Weather,
+// slice 1) `frame.water.grid` ({ data, count }, Grid.mesh's, the same
+// 6 floats): the grid's voxel water, drawn with it.
 // (Hazards, slice 3) `frame.fire` (optional) is `{ flames, smoke, tint }`:
 // Fire.points' points (6 floats each: x, y, z, size m, kind 0 flame / 1
 // glow / 2 smoke, shade), the flames and glows drawn added (light), the
@@ -695,39 +698,66 @@ void main() {
   // level (Water.surfaces lays them out: x, y, z, then the current's vx,
   // vz), translucent, ripples drifting with the current; drawn after what
   // is solid, both faces (seen from under too), writing no depth.
+  // (Weather, slice 1) the grid's water is drawn by the same program: its
+  // tops and its sides (the face: 0 up, 1 +x, 2 −x, 3 +z, 4 −z), lit by
+  // the sun or the moon, the sky and the flames (LIT), the sky and the sun
+  // caught in it by the angle (a Fresnel share).
   const WATER_VS = `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aFlow;
+layout(location = 2) in float aFace;
 uniform mat4 uViewProj;
 out vec3 vWorld;
 out vec2 vFlow;
+flat out int vFace;
 void main() {
   vWorld = aPos;
   vFlow = aFlow;
+  vFace = int(aFace + 0.5);
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
   const WATER_FS = `#version 300 es
 precision highp float;
 ${MURK}
+${LIT}
 in vec3 vWorld;
 in vec2 vFlow;
+flat in int vFace;
 uniform float uTime;
 uniform vec3 uEye;
 uniform sampler2D uDye;
 uniform vec4 uDyeBox; // (bodies, slice 3) the dye's x0, z0 and 1 / its size (m)
 uniform vec3 uLit; // (L1) the light on plain things: 1 at a clear midday
+uniform vec3 uZenith; // (weather, slice 1) the sky it catches
+uniform vec3 uHorizon;
 ${AIR_SEEN}
 out vec4 outColor;
 void main() {
   vec2 q = vWorld.xz - vFlow * uTime;
   float r = sin(q.x * 3.1 + uTime * 1.3) * sin(q.y * 2.7 - uTime * 1.1) + 0.5 * sin((q.x + q.y) * 5.3 + uTime * 2.0);
+  // the ripples' slope, for what the surface catches
+  vec2 slope = vec2(3.1 * cos(q.x * 3.1 + uTime * 1.3) * sin(q.y * 2.7 - uTime * 1.1) + 2.65 * cos((q.x + q.y) * 5.3 + uTime * 2.0),
+                    2.7 * sin(q.x * 3.1 + uTime * 1.3) * cos(q.y * 2.7 - uTime * 1.1) + 2.65 * cos((q.x + q.y) * 5.3 + uTime * 2.0));
+  vec3 n = vFace == 0 ? normalize(vec3(-slope.x * 0.025, 1.0, -slope.y * 0.025))
+    : vFace == 1 ? vec3(1.0, 0.0, 0.0) : vFace == 2 ? vec3(-1.0, 0.0, 0.0) : vFace == 3 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
+  vec3 flat_n = vFace == 0 ? vec3(0.0, 1.0, 0.0) : n;
   vec3 base = vec3(0.16, 0.30, 0.34);
   // (bodies, slice 3) blood in the water: toward a dark red, a little thicker
   float dye = texture(uDye, (vWorld.xz - uDyeBox.xy) * uDyeBox.zw).r;
   base = mix(base, vec3(0.30, 0.03, 0.035), dye);
-  vec3 c = (base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye)) * uLit;
-  float edge = abs(normalize(uEye - vWorld).y);
-  float a = mix(0.85, 0.55, edge) + 0.12 * dye;
+  vec3 light = lightAt(flat_n, flat_n, vWorld, 0.2);
+  vec3 c = (base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye)) * light * 0.8;
+  // what the surface catches: the sky by the angle, the key light's glint
+  vec3 v = normalize(uEye - vWorld);
+  float cosv = max(dot(v, n), 0.0);
+  float fres = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
+  vec3 rf = reflect(-v, n);
+  vec3 sky = mix(uHorizon, uZenith, clamp(rf.y, 0.0, 1.0)) * skySeen(vWorld, flat_n);
+  float glint = pow(max(dot(rf, uKey), 0.0), 120.0) * (dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(vWorld, flat_n) : 0.0);
+  c = mix(c, sky, fres * 0.85) + uKeyColor * glint * 1.5;
+  c *= darkSeen(light, vWorld);
+  float edge = abs(v.y);
+  float a = (vFace == 0 ? mix(0.85, 0.55, edge) : 0.7) + 0.12 * dye + fres * 0.2;
   outColor = vec4(murked(aired(c, vWorld), vWorld), min(a, 0.95));
 }`;
   // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
@@ -1124,15 +1154,24 @@ void main() {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 16);
     gl.bindVertexArray(null);
-    // the water's surfaces: 5 floats a vertex (x, y, z, vx, vz)
-    const waterVao = gl.createVertexArray(), waterBuf = gl.createBuffer();
-    gl.bindVertexArray(waterVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, waterBuf);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
-    gl.bindVertexArray(null);
+    // the water's surfaces: 6 floats a vertex (x, y, z, vx, vz, face);
+    // (weather, slice 1) a second buffer for the grid's water, sent only
+    // when it is drawn anew
+    const waterVaoOf = (buf) => {
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 12);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 20);
+      gl.bindVertexArray(null);
+      return vao;
+    };
+    const waterBuf = gl.createBuffer(), waterVao = waterVaoOf(waterBuf);
+    const gridBuf = gl.createBuffer(), gridVao = waterVaoOf(gridBuf);
 
     const cubeData = cube();
     const cubeBuf = gl.createBuffer();
@@ -1296,7 +1335,7 @@ void main() {
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
       ribbon: ribbon && { ...murk(ribbon), ...airSeen(ribbon), viewProj: gl.getUniformLocation(ribbon, "uViewProj"), viewport: gl.getUniformLocation(ribbon, "uViewport"), pxPerM: gl.getUniformLocation(ribbon, "uPxPerM"), vao: ribbonVao, buf: ribbonBuf }, // null: no ribbons
-      water: waterProg && { ...murk(waterProg), ...airSeen(waterProg), lit: plainLit(waterProg), viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
+      water: waterProg && { ...murk(waterProg), ...airSeen(waterProg), ...lit(waterProg), lit: plainLit(waterProg), zenith: gl.getUniformLocation(waterProg, "uZenith"), horizon: gl.getUniformLocation(waterProg, "uHorizon"), gridVao, gridBuf, gridDrawn: null, gridCount: 0, viewProj: gl.getUniformLocation(waterProg, "uViewProj"), time: gl.getUniformLocation(waterProg, "uTime"), eye: gl.getUniformLocation(waterProg, "uEye"), dye: gl.getUniformLocation(waterProg, "uDye"), dyeBox: gl.getUniformLocation(waterProg, "uDyeBox"), dyeTex, dyeSize: [1, 1], dyeAt: [0, 0, 1, 1], vao: waterVao, buf: waterBuf }, // null: no water drawn
       fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
@@ -2321,7 +2360,7 @@ void main() {
     };
     if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
     const wt = frame.water;
-    if (r.water && wt && wt.count > 0) {
+    if (r.water && wt && (wt.count > 0 || (wt.grid && wt.grid.count > 0))) {
       // (hazards, slice 2) the water's surfaces, after what is solid
       const p = r.water;
       gl.useProgram(p.prog);
@@ -2344,14 +2383,38 @@ void main() {
       if (dy) p.dyeAt = [dy.x0, dy.z0, 1 / (dy.w * dy.cell), 1 / (dy.d * dy.cell)];
       gl.uniform1i(p.dye, 0);
       gl.uniform4f(p.dyeBox, p.dyeAt[0], p.dyeAt[1], p.dyeAt[2], p.dyeAt[3]);
-      gl.bindVertexArray(p.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
-      gl.bufferData(gl.ARRAY_BUFFER, wt.data.subarray(0, wt.count * 5), gl.DYNAMIC_DRAW);
+      // (weather, slice 1) lit as the place is: its textures again (the
+      // air's pass may have bound others)
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, r.shadow ? r.shadow.live.tex : null);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, r.cube ? r.cube.live.tex : r.shadow ? r.shadow.live.tex : null);
+      gl.activeTexture(gl.TEXTURE0);
+      setLight(p);
+      gl.uniform3f(p.zenith, light.zenith[0], light.zenith[1], light.zenith[2]);
+      gl.uniform3f(p.horizon, horizon[0], horizon[1], horizon[2]);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
-      gl.drawArrays(gl.TRIANGLES, 0, wt.count);
+      if (wt.count > 0) {
+        gl.bindVertexArray(p.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+        gl.bufferData(gl.ARRAY_BUFFER, wt.data.subarray(0, wt.count * 6), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, wt.count);
+      }
+      const gw = wt.grid;
+      if (gw && gw.count > 0) {
+        if (p.gridDrawn !== gw.data) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.gridBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, gw.data, gl.DYNAMIC_DRAW);
+          p.gridDrawn = gw.data;
+        }
+        gl.bindVertexArray(p.gridVao);
+        gl.drawArrays(gl.TRIANGLES, 0, gw.count);
+      }
       gl.depthMask(true);
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);

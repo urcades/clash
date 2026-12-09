@@ -177,6 +177,14 @@ pub struct Flow {
     pub speed_mm_s: i32,
 }
 
+/// (Weather, slice 1) A drainage grate in the floor (a `grate` line):
+/// its footprint (x0 z0 x1 z1, mm). Not a block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grate {
+    pub name: String,
+    pub at: [i32; 4],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub name: String,
@@ -203,6 +211,8 @@ pub struct Plan {
     /// (Hazards, slice 1) the water's basins and the stream's course.
     pub basins: Vec<Basin>,
     pub flows: Vec<Flow>,
+    /// (Weather, slice 1) the drainage grates.
+    pub grates: Vec<Grate>,
     /// (Hazards, slice 3) by material (its index): its `burn` row.
     pub burn: Vec<Option<Burn>>,
     /// The rooms that hold smoke, and the parts burning from the start
@@ -539,6 +549,19 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     return Err(bad("a fill's level between its basin's bottom and brim"));
                 }
                 basin.shut = v[0];
+            }
+            // (weather, slice 1) a drainage grate in the floor: not a
+            // block (the digest does not see it); the grid's liquid that
+            // reaches it is gone, and the page draws it as iron bars
+            "grate" => {
+                if w.len() != 6 {
+                    return Err(bad("grate <name> <x0> <z0> <x1> <z1>"));
+                }
+                let v = ints(2, 4)?;
+                if !(v[2] > v[0] && v[3] > v[1]) {
+                    return Err(bad("a grate's footprint"));
+                }
+                plan.grates.push(Grate { name: w[1].into(), at: [v[0], v[1], v[2], v[3]] });
             }
             "flow" => {
                 if w.len() != 9 {

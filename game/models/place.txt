@@ -58,6 +58,10 @@
 #   flow <name> <x0> <z0> <x1> <z1> <dx> <dz> <speed_mm_s>
 #       (hazards) a stretch of the stream's course: the way it runs
 #       (thousandths, x and z) and how fast: the current where it is wet
+#   grate <name> <x0> <z0> <x1> <z1>
+#       (weather, slice 1) a drainage grate in the floor: not a block (the
+#       digest does not see it); the grid's water that reaches it is gone
+#       (game/src/grid.rs); the page draws it as iron bars
 #   matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>
 #       (slices 4-5) how a material's blocks take what meets them: the
 #       force (whole units, as a clash's blow) that takes a block one level
@@ -193,6 +197,12 @@ box wall-s ashlar -33000 -600 -33000 33000 6000 -32000 1000 500 1000 1 0
 box wall-n ashlar -33000 -600 32000 33000 6000 33000 1000 500 1000 1 0
 box wall-w ashlar -33000 -600 -32000 -32000 6000 32000 1000 500 1000 1 0
 box wall-e ashlar 32000 -600 -32000 33000 6000 32000 1000 500 1000 1 0
+
+# (weather, slice 1) the drainage grates along the walls' feet, 300 mm wide
+grate wall-s-grate -32000 -32000 32000 -31700
+grate wall-n-grate -32000 31700 32000 32000
+grate wall-w-grate -32000 -31700 -31700 31700
+grate wall-e-grate 31700 -31700 32000 31700
 
 # ---- the keep: 20 × 20 m at the middle ----
 # its ground floor: flags on the level ground; (hazards) open over the

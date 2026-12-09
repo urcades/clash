@@ -865,6 +865,18 @@ pub const KNOBS: &[Knob] = &[
     // (bodies, slice 3) read by the browser only: how long blood in the
     // water takes to fade (s, to e⁻¹), and how many drops redden a metre
     // of depth by two-thirds (the water's tint, Dye)
+    // (weather, slice 1: the grid's water, `grid.rs` and the browser's
+    // Grid) the push of a top's difference on a stack's outflow a step
+    // (per mille), what of its outflow it keeps from step to step (per
+    // mille), the film too thin to run (µm), how fast water soaks into
+    // grass and earth (mm a minute; stone, flag, iron and timber never),
+    // and the test aid's pour (litres)
+    knob("water.flow_pm", 250000, 0, 1000000),
+    knob("water.keep_pm", 900000, 0, 990000),
+    knob("water.film_um", 2000000, 0, 20000000),
+    knob("water.soak_grass_mm_min", 2000, 0, 1000000),
+    knob("water.soak_earth_mm_min", 1000, 0, 1000000),
+    knob("water.pour_l", 50000, 1000, 2000000),
     knob("water.clear_s", 180000, 1000, 3600000),
     knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
@@ -1105,7 +1117,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 475); // (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 481); // (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1394,7 +1406,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 475);
+        assert_eq!(effective(&db).unwrap().len(), 481);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1413,7 +1425,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 475);
+        assert_eq!(all.len(), 481);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1478,7 +1490,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 475);
+        assert_eq!(all.len(), 481);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

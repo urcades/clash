@@ -96,7 +96,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -160,6 +160,16 @@ window.Place = (() => {
           if (!basin) bad(`no basin ${w[1]}`);
           if (!(basin.bottom <= level && level <= basin.brim)) bad("a fill's level between its basin's bottom and brim");
           basin.shut = level;
+          break;
+        }
+        case "grate": {
+          // (weather, slice 1) a drainage grate in the floor: not a block
+          // (the digest does not see it); the grid's liquid that reaches it
+          // is gone; drawn as iron bars (mesh)
+          if (w.length !== 6) bad("grate <name> <x0> <z0> <x1> <z1>");
+          const [x0, z0, x1, z1] = ints(2, 4);
+          if (!(x1 > x0 && z1 > z0)) bad("a grate's footprint");
+          plan.grates.push({ name: w[1], at: [x0, z0, x1, z1] });
           break;
         }
         case "flow": {
@@ -754,6 +764,9 @@ window.Place = (() => {
   // out) }. (Hazards, slice 4: a mechanism's blocks are not in the chunks
   // unless it has come loose: they are drawn moving, by themselves.)
   const CHUNK = 8000;
+  // (weather, slice 1) a grate's bars: their width and pitch along it, how
+  // far they stand proud of the floor, how high a floor is looked for (mm, m)
+  const GRATE_BAR = 24, GRATE_PITCH = 70, GRATE_UP = 6, GRATE_REACH = 2;
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
     const { keys = null, skip = null, only = null, whole = false } = opts;
@@ -838,6 +851,47 @@ window.Place = (() => {
           if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only && !b.plan.parts[b.boxes[b.owner[id]].part].ceiling) continue; // its bottom, on or in the ground (not a cellar's ceiling)
           if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
           face(id, k, side);
+        }
+      }
+    }
+    // (weather, slice 1) the drainage grates: iron bars across each, laid
+    // on the floor there and standing GRATE_UP proud of it (not blocks:
+    // their faces carry block number `count`, which no paint has); none
+    // over the water's basins
+    if (!only) {
+      const iron = b.plan.materials.findIndex((m) => m.name === "iron");
+      for (const g of iron >= 0 ? b.plan.grates || [] : []) {
+        const [gx0, gz0, gx1, gz1] = g.at, alongX = gx1 - gx0 >= gz1 - gz0;
+        const len = alongX ? gx1 - gx0 : gz1 - gz0;
+        for (let a = GRATE_PITCH / 2; a + GRATE_BAR / 2 <= len; a += GRATE_PITCH) {
+          const box = alongX ? [gx0 + a - GRATE_BAR / 2, 0, gz0, gx0 + a + GRATE_BAR / 2, 0, gz1] : [gx0, 0, gz0 + a - GRATE_BAR / 2, gx1, 0, gz0 + a + GRATE_BAR / 2];
+          const mx = (box[0] + box[3]) / 2000, mz = (box[2] + box[5]) / 2000;
+          if ((b.plan.basins || []).some((w) => mx * 1000 >= w.at[0] && mx * 1000 < w.at[2] && mz * 1000 >= w.at[1] && mz * 1000 < w.at[3])) continue;
+          const top = groundAt(b, mx, mz, GRATE_REACH);
+          if (top === null) continue;
+          box[1] = Math.round(top * 1000) - GRATE_UP;
+          box[4] = Math.round(top * 1000) + GRATE_UP;
+          const key = `${Math.floor(box[0] / CHUNK)},${Math.floor(box[2] / CHUNK)}`;
+          if (keys && !keys.has(key)) continue;
+          let c = chunks.get(key);
+          if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], block: [], faces: 0 }));
+          const shade = hash(Math.round(box[0]), Math.round(box[2]), 98) & 255;
+          for (const [k, side] of [[1, 1], [alongX ? 0 : 2, 1], [alongX ? 0 : 2, -1]]) {
+            const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
+            const lo = [box[0], box[1], box[2]], hi = [box[3], box[4], box[5]];
+            const plane = side > 0 ? hi[k] : lo[k], w = hi[ua] - lo[ua], h = hi[va] - lo[va];
+            let corners = [[lo[ua], lo[va]], [hi[ua], lo[va]], [hi[ua], hi[va]], [lo[ua], hi[va]]];
+            if (k === 2 ? side < 0 : side > 0) corners = corners.reverse();
+            for (const [cu, cv] of corners) {
+              const p = [0, 0, 0];
+              p[k] = plane; p[ua] = cu; p[va] = cv;
+              c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
+              c.uv.push(cu - lo[ua], cv - lo[va], w, h);
+              c.info.push(k * 2 + (side > 0 ? 0 : 1), iron, shade, 0);
+              c.block.push(b.count);
+            }
+            c.faces++;
+          }
         }
       }
     }

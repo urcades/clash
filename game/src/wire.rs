@@ -1227,6 +1227,12 @@ pub enum ClientMsg {
     /// Hazards, slice 3, a test aid (the ` menu): the block named set
     /// alight (`fire::kindle`).
     Kindle(u32),
+    /// Weather, slice 1, a test aid (the ` menu): litres poured at (x, y,
+    /// z) mm onto the grid (`grid::pour`).
+    Pour([i32; 3], i64),
+    /// Weather, slice 1: the page's grid differs from the server's: send
+    /// it the whole grid again.
+    GridSync,
     /// Hazards, slice 4: a body does what E does at the plan's `use` thing
     /// named by its number (`mech::use_thing`).
     Use(BodyId, u16),
@@ -2189,6 +2195,12 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Plate(fighter(body)?, [n(x)?, n(y)?, n(z)?]))
         }
         ["caught", ..] => parse_caught(line),
+        // (weather, slice 1) `pour <x> <y> <z> <litres>`; `grid-sync`
+        ["pour", x, y, z, l] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a pour line is `pour <x> <y> <z> <litres>` (mm)".to_string());
+            Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?)))
+        }
+        ["grid-sync"] => Ok(ClientMsg::GridSync),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),
         ["sluice", "1"] => Ok(ClientMsg::Sluice(true)),
         ["grit", body, pm] => Ok(ClientMsg::Grit(

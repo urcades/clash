@@ -80,7 +80,7 @@ impl Client {
         }
         loop {
             match self.raw_frame() {
-                Frame::Text(t) if t.starts_with("float\n") => continue,
+                Frame::Text(t) if t.starts_with("float\n") || grid_frame(&t) => continue,
                 // (inventory, slices 2 and 3: the holds frame's quivers with
                 // their bows and packs' contents are left out of what these
                 // tests compare)
@@ -171,7 +171,7 @@ impl Client {
                 break true;
             }
             match self.raw_frame() {
-                Frame::Text(t) if t.starts_with("float\n") => {}
+                Frame::Text(t) if t.starts_with("float\n") || grid_frame(&t) => {}
                 f => self.1 = Some(f),
             }
         };
@@ -180,6 +180,12 @@ impl Client {
             .unwrap();
         quiet
     }
+}
+
+/// (weather, slice 1) the grid's frames (`grid`, `gridc`, `gridt`,
+/// `gridh`), sent on their own clock, are left out of what these tests read
+fn grid_frame(t: &str) -> bool {
+    t.starts_with("grid\n") || t.starts_with("gridc ") || t.starts_with("gridt ") || t.starts_with("gridh ")
 }
 
 struct State {
@@ -1189,7 +1195,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 475); // (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    assert_eq!(s.tuning.len() - 1, 481); // (weather, slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

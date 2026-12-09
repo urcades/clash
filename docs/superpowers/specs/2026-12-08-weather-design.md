@@ -356,6 +356,61 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
 - Fire: water on a burning column or thing puts it out (as today); fire
   dries wet columns over time.
 
+### As built (slice 1)
+
+- **The grid** (`game/src/grid.rs`, `game/client/grid.js`, line for line
+  the same integer rules). Stacks on 20 mm columns over each floor in the
+  column (a column can hold several, one per floor), sparse, in 2 m chunks
+  (100 × 100 columns); only chunks that changed last step, and their four
+  neighbours, are stepped (20 steps a second). A stack holds `packed`,
+  `loose`, `ice` (unused yet), `water` (hundredths of a mm), `kind`,
+  `tint` and its four outflows. The flow is an integer pipe model: each
+  step a stack's outflow to a neighbour keeps `water.keep_pm` of last
+  step's and adds `water.flow_pm` of the difference in tops; a film under
+  `water.film_um` does not move; a step up past its top stops it; a
+  column with nothing under it (a ledge out of the place) takes it away.
+- **Stored**: tables `grid_cells` (a chunk's stacks) and `grid_clock` (the
+  step, and an epoch `R` raises; `R` empties the grid). Saved every second
+  while it changes. `FORMAT_VERSION` 89.
+- **Sync**: the server steps by its clock; a change (a pour) is applied
+  at the next step and sent as `gridc <step> pour x y z units`; the page
+  steps the same rules 3 steps behind, checks the server's sum (`gridh`,
+  every 40 steps) and asks for the whole grid (`grid-sync` → `grid`) on a
+  mismatch. `gridt` keeps the page's clock.
+- **The API later slices use**: a new `Change` kind (Rust `grid::Change`,
+  JS `Grid.change`'s `kind`) to add rain, snow or a spilled liquid at a
+  point; the stack's `packed`/`loose`/`ice`/`kind`/`tint` fields are there
+  for snow, ice and liquids. A body's depth: `grid::water_at(db, pos, now)`
+  → `(top_mm, floor_mm)` and `Grid.waterAt(G, x, y, z)` → `{ top, floor }`
+  (m); `Water.at` and the server's `wet` fall back to them where no basin
+  is wet, so wading, floating, drowning, sounds and missiles follow it.
+- **Grates** are a plan layer (`grate <name> x0 z0 x1 z1`), not blocks: the
+  field's digest and the pinned place tests do not move. Ring: 12 (the
+  outer corridor's walls' feet, both edges of the square); field: 4 (the
+  walls' feet). Drawn as iron bars 6 mm proud of the floor.
+- **A call, not built as designed: the hazards' water stays as it was.**
+  The stream, race, ditch, cistern and undercroft keep their levels
+  (`water.rs`, the sluice drives them); free water flowing into a basin
+  under its level is taken away. Making them voxel water would move the
+  pinned water tests; that waits for the owner's word.
+- **Drawing**: the grid's tops and sides, merged into runs per chunk,
+  drawn by the water's program, now lit by the sun, moon and flames (L1,
+  L2) and catching the sky.
+- **Test aid**: "pour water here" in the backtick panel (`water.pour_l`
+  litres where you look). Sounds: a splash where it is poured; wading
+  sounds follow the grid through `Water.at`.
+- **Knobs**: `water.flow_pm`, `water.keep_pm`, `water.film_um`,
+  `water.soak_grass_mm_min`, `water.soak_earth_mm_min`, `water.pour_l`.
+- **Costs**: the server (release) about 1.5 ms a step for 7 000 stacks; the
+  page about 2× that in node. A 50 l pour on the field's flat floor
+  spreads to 30 000 to 50 000 stacks of 2 to 5 mm before it drains or
+  soaks: there the page's step is 10 to 30 ms (node), over budget. Not
+  coarsened: for the owner (a thicker film, a coarser grid, fewer steps a
+  second, or stepping in a worker).
+- **Not yet**: mechanisms' moving blocks are not floors for the grid;
+  basins never flow out; the grid's water does not douse fires; snow and
+  ice fields are unused.
+
 ## 6. Rain (slice 2)
 
 - Drops fall at a strength (drizzle to a downpour), drawn as streaks; each

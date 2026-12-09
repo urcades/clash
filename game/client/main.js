@@ -561,7 +561,37 @@
   // (the readout and bodies, slice 3) the blood in the water (Dye), made with it
   let dye = null;
   const dyeKnobs = { ...Dye.DEFAULTS };
-  Place.listen((b) => { water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); dye = Dye.make(b, water); });
+  // (weather, slice 1) the grid (Grid): the server's voxel water, stepped
+  // here by the same rules a few steps behind; Water reads it where no
+  // basin is wet (water.grid), so wading, floating, sounds and missiles
+  // follow it. Made anew with the place (the server sends it whole again).
+  let grid = null, gridAsked = -Infinity;
+  const gridKnobs = { ...Grid.DEFAULTS };
+  Place.listen((b) => {
+    water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); dye = Dye.make(b, water);
+    const was = grid;
+    grid = Grid.make(b);
+    water.grid = grid;
+    Grid.use(grid);
+    if (was && was.loaded && net) askGrid(performance.now(), true);
+  });
+  function askGrid(now, force) {
+    if (!net || (!force && now - gridAsked < 1000)) return;
+    gridAsked = now;
+    try { net.send("grid-sync"); } catch { /* (asked again later) */ }
+  }
+  // each frame: the grid on toward the server's clock (the basins' levels
+  // now, mm), and asked again whole if it went astray
+  let gridCost = 0;
+  function gridFrame(now) {
+    if (!grid) return;
+    const t0 = performance.now();
+    const levels = water ? water.basins.map((_, i) => Math.round(Water.level(water, i, now, waterKnobs) * 1000)) : null;
+    Grid.run(grid, now, levels, gridKnobs, 6);
+    gridCost = gridCost * 0.95 + (performance.now() - t0) * 0.05;
+    if (Grid.wanted(grid)) askGrid(now, false);
+  }
+  window.duelGrid = () => ({ grid, cost: gridCost, stored: grid ? Grid.stored(grid) : 0 });
   function wetAt(p, how) {
     if (!water) return Water.DRY;
     const b = Place.current();
@@ -582,12 +612,13 @@
   const UNDER_TINT = [0.1, 0.22, 0.25, 0.55];
   function waterFrame(eye, now) {
     if (!water) return null;
+    gridFrame(now);
     const s = Water.surfaces(water, now, waterKnobs, waterVerts);
     waterVerts = s.data;
     // (slice 3) the blood in it drawn, and the eye under it sees it reddened
     const under = eye && Water.under(water, eye, now, waterKnobs), red = under && dye ? Dye.at(dye, eye[0], eye[2]) : 0;
     const tint = !under ? null : red > 0 ? UNDER_TINT.map((c, i) => (i < 3 ? c + (UNDER_BLOOD[i] - c) * red : Math.min(0.8, c + 0.2 * red))) : UNDER_TINT;
-    return { data: s.data, count: s.count, time: now / 1000, under: tint, dye: dye ? Dye.texture(dye) : null };
+    return { data: s.data, count: s.count, grid: grid ? Grid.mesh(grid) : null, time: now / 1000, under: tint, dye: dye ? Dye.texture(dye) : null };
   }
   const UNDER_BLOOD = [0.3, 0.03, 0.035];
   // `wet` lines: while a body is in water or stands on ice, a few a second
@@ -731,6 +762,20 @@
     const under = hit ? null : Place.segment(b, [player.p[0], player.p[1] + 0.1, player.p[2]], [player.p[0], player.p[1] - 0.5, player.p[2]]);
     const at = hit || under;
     if (at && at.block !== undefined && at.block !== null) net.send(`kindle ${at.block}`);
+  }
+  // (weather, slice 1) the grid's test aid: `water.pour_l` litres poured
+  // where the player looks (within 8 m, a little back toward it off what it
+  // meets), else 1.5 m ahead of its feet
+  function pourAid() {
+    const b = Place.current();
+    if (!b || !net) return;
+    const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    const eye = [player.p[0], player.p[1] + 1.5, player.p[2]];
+    const hit = Place.segment(b, eye, [eye[0] + dir[0] * 8, eye[1] + dir[1] * 8, eye[2] + dir[2] * 8]);
+    const flat = Math.hypot(dir[0], dir[2]) || 1;
+    const at = hit ? hit.at.map((v, i) => v - dir[i] * 0.15) : [player.p[0] + (dir[0] / flat) * 1.5, player.p[1] + 0.3, player.p[2] + (dir[2] / flat) * 1.5];
+    net.send(`pour ${Math.round(at[0] * 1000)} ${Math.round(at[1] * 1000)} ${Math.round(at[2] * 1000)} ${Math.max(1, gridKnobs.pour)}`);
+    noiseAt("splash", at, undefined, 0, 1, { what: "item", mass: 40, speed: 3 });
   }
   // (hazards, slice 4) the mechanisms (Mech): the server's `mech` frame
   // kept (`mechMsg` at `mechAt`, put on the place again whenever it
@@ -3098,6 +3143,7 @@
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   panel.onKindle = kindleAid; // (hazards, slice 3: the fire test aid)
+  panel.onPour = pourAid; // (weather, slice 1: the grid's test aid)
   // (weather and light, slice L1) The time of day: the test aid's hour
   // (the run draws one in slice 9), kept in the browser; while `run` the
   // hour passes at LIGHT_RUN hours a second (to watch the sun go round).
@@ -3247,6 +3293,7 @@
       }
     }
     const { keys, box } = Place.redraw(b, changes);
+    if (grid) Grid.placeChanged(grid); // (weather, slice 1: the grid's floors again)
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
     if (skyMap && box && Sky.touch(skyMap, b, box)) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
@@ -3493,6 +3540,19 @@
     },
     organs(msg) {
       Organs.take(organsState, msg.organs, performance.now());
+    },
+    // (weather, slice 1) the grid: all of it, a change, the server's clock, its sum
+    grid(msg) {
+      if (grid) Grid.load(grid, msg);
+    },
+    gridChange(msg) {
+      if (grid && !Grid.change(grid, msg.change)) askGrid(performance.now(), false);
+    },
+    gridClock(msg) {
+      if (grid) Grid.clock(grid, msg.step, performance.now());
+    },
+    gridSum(msg) {
+      if (grid) Grid.check(grid, msg.step, msg.sum);
     },
     water(msg) {
       // (hazards, slice 2) the basins' levels and the sluice, kept for when
@@ -3891,7 +3951,7 @@
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
-        else if (key.startsWith("water.")) { if (!Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
+        else if (key.startsWith("water.")) { if (!Grid.knob(gridKnobs, key, value) && !Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)

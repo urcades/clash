@@ -173,3 +173,20 @@ anchor lamp-ring-s1 -9500 2560 -18900 0
 anchor lamp-ring-s2 9500 2560 -18900 0
 anchor lamp-ring-n1 -9500 2560 18900 3142
 anchor lamp-ring-n2 9500 2560 18900 3142
+
+# ---- (weather, slice 1) the drainage grates: iron grates in the floor, 300
+# mm wide, along the outer corridor's walls (both its faces) and inside the
+# square's walls. Not blocks: the grid's water that reaches one is gone
+# (game/src/grid.rs), and the page draws each as iron bars.
+grate ring-s -19000 -19000 19000 -18700
+grate ring-n -19000 18700 19000 19000
+grate ring-w -19000 -18700 -18700 18700
+grate ring-e 18700 -18700 19000 18700
+grate square-out-s -13300 -13300 13300 -13000
+grate square-out-n -13300 13000 13300 13300
+grate square-out-w -13300 -13000 -13000 13000
+grate square-out-e 13000 -13000 13300 13000
+grate square-in-s -12000 -12000 12000 -11700
+grate square-in-n -12000 11700 12000 12000
+grate square-in-w -12000 -11700 -11700 11700
+grate square-in-e 11700 -11700 12000 11700

@@ -840,6 +840,8 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         // (hazards, slice 2: the water at its plan levels, the sluice open)
         tx.water.clear()?;
         tx.sluice.clear()?;
+        // (weather, slice 1: the grid cleared: a new run)
+        crate::grid::clear(tx)?;
         // (hazards, slice 3: nothing burning, no smoke)
         crate::fire::clear(tx)?;
         // (hazards, slice 4: every mechanism at its start)

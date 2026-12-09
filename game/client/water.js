@@ -18,8 +18,10 @@
 //   Water.set(W, msg, now): the `water` frame's levels (msg.levels:
 //     [{ basin, level, toward }] mm; msg.shut), from `now` (ms)
 //   Water.level(W, i, now, k) → basin i's level (m) at `now`
-//   Water.at(W, x, z, now, k) → { basin, level, bottom, flow: [vx, vz]
-//     (m/s) } where a wet basin is, else null
+//   Water.at(W, x, z, now, k, y) → { basin, level, bottom, flow: [vx, vz]
+//     (m/s) } where a wet basin is, else null; (weather, slice 1) else the
+//     grid's water (W.grid: Grid.waterAt, on the highest floor under y),
+//     basin −1
 //   Water.surface(W, p, now, k) → the level over p (m), or null
 //   Water.under(W, p, now, k) → whether point p is under water
 //   Water.body(W, p, bed, now, o, k) → how a body with feet at p, the
@@ -125,19 +127,24 @@ window.Water = (() => {
     return DRY.flow;
   }
 
-  function at(W, x, z, now, k = DEFAULTS) {
+  // (weather, slice 1) where no basin is wet, the grid's water (W.grid,
+  // Grid's): the stack on the highest floor under y (m; none given: the
+  // column's highest), basin −1, no current
+  function at(W, x, z, now, k = DEFAULTS, y) {
     if (!W) return null;
     const i = basinAt(W, x, z);
-    if (i < 0) return null;
-    const bs = W.basins[i], lv = level(W, i, now, k);
-    if (!(lv > bs.bottom + 1e-6)) return null;
-    return { basin: i, level: lv, bottom: bs.bottom, flow: flowAt(W, x, z) };
+    if (i >= 0) {
+      const bs = W.basins[i], lv = level(W, i, now, k);
+      if (lv > bs.bottom + 1e-6) return { basin: i, level: lv, bottom: bs.bottom, flow: flowAt(W, x, z) };
+    }
+    const g = W.grid && window.Grid ? window.Grid.waterAt(W.grid, x, y === undefined ? 1e3 : y, z) : null;
+    return g ? { basin: -1, level: g.top, bottom: g.floor, flow: DRY.flow } : null;
   }
-  const surface = (W, p, now, k) => { const a = at(W, p[0], p[2], now, k); return a ? a.level : null; };
-  const under = (W, p, now, k) => { const a = at(W, p[0], p[2], now, k); return !!a && p[1] < a.level; };
+  const surface = (W, p, now, k) => { const a = at(W, p[0], p[2], now, k, p[1]); return a ? a.level : null; };
+  const under = (W, p, now, k) => { const a = at(W, p[0], p[2], now, k, p[1]); return !!a && p[1] < a.level; };
 
   function body(W, p, bed, now, o = {}, k = DEFAULTS) {
-    const a = at(W, p[0], p[2], now, k);
+    const a = at(W, p[0], p[2], now, k, p[1]);
     if (!a) return DRY;
     const depth = a.level - p[1];
     if (!(depth > 0)) return DRY;
@@ -170,19 +177,19 @@ window.Water = (() => {
   const floats = (d) => !(Number(d) >= KG_M3);
 
   // the surfaces to draw (Render's frame.water): a quad (two triangles,
-  // 5 floats a vertex: x, y, z, the current's vx, vz at its middle) for
-  // each wet basin at its level, into `out` (grown when short) → { data,
-  // count (vertices) }
+  // 6 floats a vertex: x, y, z, the current's vx, vz at its middle, the
+  // face: 0, up) for each wet basin at its level, into `out` (grown when
+  // short) → { data, count (vertices) }
   function surfaces(W, now, k = DEFAULTS, out = null) {
     const n = W ? W.basins.length : 0;
-    let data = out && out.length >= n * 30 ? out : new Float32Array(Math.max(30, n * 30));
+    let data = out && out.length >= n * 36 ? out : new Float32Array(Math.max(36, n * 36));
     let count = 0;
     for (let i = 0; i < n; i++) {
       const bs = W.basins[i], lv = level(W, i, now, k);
       if (!(lv > bs.bottom + 1e-6)) continue;
       const [x0, z0, x1, z1] = bs.at, f = flowAt(W, (x0 + x1) / 2, (z0 + z1) / 2);
       for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z0], [x1, z1], [x0, z1]]) {
-        data.set([x, lv, z, f[0], f[1]], count * 5);
+        data.set([x, lv, z, f[0], f[1], 0], count * 6);
         count++;
       }
     }

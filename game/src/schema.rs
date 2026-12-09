@@ -602,6 +602,40 @@ pub struct WaterRow {
     pub at_ms: u64,
 }
 
+/// Weather, slice 1 (`grid`): one stack on the grid, a surface's in a
+/// 20 mm column: its column in the chunk, its floor (mm, the top it sits
+/// on) and that floor's material, packed snow and ice (20 mm voxels),
+/// loose snow and liquid (hundredths of a mm), the liquid's kind and tint,
+/// and the liquid's outflow toward +x, −x, +z, −z (hundredths of a mm a
+/// step).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct GridCell {
+    pub col: u16,
+    pub floor: i32,
+    pub mat: u8,
+    pub packed: u16,
+    pub loose: u32,
+    pub ice: u16,
+    pub water: u32,
+    pub kind: u8,
+    pub tint: u8,
+    pub flow: [i32; 4],
+}
+
+/// Weather, slice 1: a chunk's stacks (a `grid_cells` row).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct GridChunk {
+    pub cells: Vec<GridCell>,
+}
+
+/// Weather, slice 1: the grid's clock: its step, and its epoch (moved on
+/// by `R`, so a grid kept in memory knows to start again).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct GridClock {
+    pub step: u64,
+    pub epoch: u32,
+}
+
 /// Hazards, slice 4 (`mechs`): a mechanism's motion, from which its pose
 /// at any time is worked out (`mech::pose_at`): mode 0, linear: `from`
 /// (mm or mrad) at `since_ms`, moving at `rate` a second while the time is
@@ -1076,6 +1110,11 @@ pub struct Arena {
     /// the plan ([`MechRow`]; no row: at its start pose, still, or the
     /// wheel turning with the sluice open); `R` clears it.
     pub mechs: Table<u32, MechRow>,
+    /// Weather, slice 1 (`grid`): the 20 mm grid's stacks, by chunk (its
+    /// key in the grid, [`GridChunk`]); kept with the run, `R` clears it.
+    pub grid_cells: Table<u32, GridChunk>,
+    /// Weather, slice 1: the grid's clock under key 0 ([`GridClock`]).
+    pub grid_clock: Table<u8, GridClock>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1485,7 +1524,9 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// quiver spot), 20 arrows a quiver, the racks' loose arrows.
 /// 88: inventory, slice 3: the pack (`Place::InPack`, the pack spot), two
 /// lying by each rack.
-pub const FORMAT_VERSION: u64 = 88;
+/// 89: weather, slice 1 (the grid): the `grid_cells` and `grid_clock`
+/// tables.
+pub const FORMAT_VERSION: u64 = 89;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

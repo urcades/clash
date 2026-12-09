@@ -345,13 +345,17 @@ impl Load {
 /// One transaction.
 pub fn wet(db: &Db<Arena>, body: BodyId, pos: [i32; 3], drowning: bool, now_ms: u64, load: &mut Load) -> Result<(), String> {
     let was = load.seen.insert(body, now_ms);
+    // (weather, slice 1) the grid's water under its feet, read before the
+    // write (the grid's lock is never taken inside a transaction)
+    let on_grid = crate::grid::water_at(db, pos, now_ms).map_err(|e| format!("could not read the grid: {e}"))?.map(|(top, _)| top);
     db.write(|tx| -> fold3::Result<Result<(), String>> {
         let r = tx.read();
         if !r.bodies.contains(&body)? {
             return Ok(Err(format!("no body {body}")));
         }
         let k = Knobs::read(&r)?;
-        let level = level_at(&r, pos[0], pos[2], now_ms)?;
+        // (weather, slice 1: or the grid's water on the floor under it)
+        let level = level_at(&r, pos[0], pos[2], now_ms)?.or(on_grid);
         let mut refused = None;
         if drowning {
             if level.is_some_and(|l| i64::from(l) - i64::from(pos[1]) >= k.under_mm) {

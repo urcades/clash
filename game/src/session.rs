@@ -1108,6 +1108,59 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
         });
     }
+    // (weather, slice 1) the grid: stepped by the server from its clock
+    // (`grid::tick`; two pages on one arena do not step it twice); this
+    // page is sent the whole grid first and again when it is loaded anew
+    // (`R`) or the page asks (`grid-sync`), then the changes made (`gridc`),
+    // the clock each second (`gridt`) and the sums (`gridh`)
+    let grid_sync = Arc::new(AtomicBool::new(true));
+    {
+        let (out, closed, db, sync) = (out.clone(), closed.clone(), db.clone(), grid_sync.clone());
+        std::thread::spawn(move || {
+            let (mut generation, mut seq, mut summed, mut ticks) = (0u64, 0u64, 0u64, 0u64);
+            while !closed.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(crate::grid::STEP_MS));
+                if let Err(e) = crate::grid::tick(&db, now_ms()) {
+                    error(&out, &e);
+                    continue;
+                }
+                let Ok(h) = crate::grid::host(&db) else { continue };
+                let mut lines: Vec<String> = Vec::new();
+                {
+                    let h = h.lock().unwrap_or_else(|e| e.into_inner());
+                    if h.generation != generation || sync.swap(false, Ordering::Relaxed) {
+                        generation = h.generation;
+                        seq = h.seq;
+                        summed = h.grid.step;
+                        lines.push(h.grid.frame());
+                        lines.push(format!("gridt {}", h.grid.step));
+                    } else {
+                        for (n, line) in &h.changes {
+                            if *n > seq {
+                                lines.push(line.clone());
+                            }
+                        }
+                        seq = h.seq;
+                        for (st, sum) in &h.hashes {
+                            if *st > summed {
+                                lines.push(format!("gridh {st} {sum}"));
+                                summed = *st;
+                            }
+                        }
+                        if ticks.is_multiple_of(20) {
+                            lines.push(format!("gridt {}", h.grid.step));
+                        }
+                    }
+                }
+                ticks += 1;
+                for line in lines {
+                    if !out.text(&line) {
+                        return;
+                    }
+                }
+            }
+        });
+    }
     forward_frame(float_sub, db.clone(), out.clone(), closed.clone(), float_now, crate::water::float_frame, "the floats");
     forward_frame(mech_sub, db.clone(), out.clone(), closed.clone(), mech_now, mech_frame, "the mechanisms");
     forward_frame(
@@ -1309,6 +1362,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut ice_load = crate::water::Load::default();
     let mut fire_seen = crate::fire::Seen::default();
     let mut heat_rate = Rate::per_second(crate::fire::PER_SECOND);
+    let mut pour_rate = Rate::per_second(crate::grid::PER_SECOND);
     let mut wet_rate = Rate::per_second(crate::water::PER_SECOND);
     // (hazards, slice 4) E at things, plates, and bodies caught; when each
     // (mechanism, body) was last struck, and each fall that struck a body
@@ -1761,6 +1815,18 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 } else {
                     Err("slow down".into())
                 }
+            }
+            // (weather, slice 1) the grid's test aid, and a page's ask for all of it
+            Ok(ClientMsg::Pour(at, litres)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::grid::pour(&db, at, litres)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::GridSync) => {
+                grid_sync.store(true, Ordering::Relaxed);
+                Ok(())
             }
             Ok(ClientMsg::Kindle(block)) => db.write(|tx| crate::fire::kindle(tx, block, now_ms())).map_err(|e| e.to_string()),
             // (blood, slice 1) both bodies' blood brought up to now
