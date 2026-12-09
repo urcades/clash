@@ -1,0 +1,346 @@
+//! Deathmatch, slice 2: extra fighters in one arena, beside the duel's
+//! two (`docs/superpowers/specs/2026-12-09-deathmatch-design.md`).
+//!
+//! Body 1 is the page's own body and body 2 the duel's clone; bodies 3 up
+//! to [`bodies::MAX_FIGHTERS`] are extra fighters, each the slight body in
+//! a kit drawn at random, made by a `fighter` line (a test aid of the `
+//! menu) and driven by the page's clone wiring as the clone is. A dead one
+//! is laid down as a corpse (`corpse <body> <pose>`, as the clone's
+//! `spawn` lays its own) and its id is free again; for now none is made
+//! again. `fighter-off <body>` takes one away whole; `R` takes them all.
+
+use std::collections::HashSet;
+
+use fold3::schema::Db;
+
+use crate::bodies::{self, CLONE, MAX_FIGHTERS};
+use crate::pose::{self, Pose};
+use crate::schema::{Arena, ArenaWrite, BodyId, ItemId, Place, Stance};
+
+/// The most `fighter`, `fighter-off` and `corpse` lines one connection may
+/// send in a second.
+pub const PER_SECOND: u32 = 4;
+
+/// Clear height looked for above a spawn: the standing top there.
+const STAND_CLEAR_MM: i32 = 2_000;
+
+/// How far apart extra fighters stand round the clone's mark in a place
+/// with no spawns (mm).
+const ROUND_MM: i32 = 1_500;
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(Refused(why)))
+}
+
+fn said(e: fold3::Error, what: &str) -> String {
+    match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not {what}: {e}"),
+    }
+}
+
+/// Whether `body` is an extra fighter's id (3 up to `MAX_FIGHTERS`).
+pub fn is_extra(body: BodyId) -> bool {
+    body > CLONE && body <= MAX_FIGHTERS
+}
+
+/// The kits an extra fighter is drawn from: every kit but a bow's (the
+/// bow is the player's own, with its quiver: `kits::arm`).
+fn kits() -> Vec<&'static crate::kits::Kit> {
+    crate::kits::KITS.iter().filter(|k| !k.right.is_some_and(|(w, _)| w == crate::shot::BOW || w == crate::shot::LONGBOW)).collect()
+}
+
+/// Where extra fighter `body` stands when made: one of the place's
+/// `spawn-1`.. anchors (the hall's twelve), drawn from `seed` among those
+/// no fighter stands within 2 m of, or the first; with none, round the
+/// clone's mark. Feet mm and yaw mrad.
+fn spot(tx: &ArenaWrite<'_>, body: BodyId, seed: u64) -> fold3::Result<([i32; 3], i32)> {
+    let b = crate::place::get();
+    let spawns: Vec<[i32; 4]> = (1..=99).map_while(|n| b.anchor(&format!("spawn-{n}"))).collect();
+    let mut taken: Vec<[i32; 3]> = Vec::new();
+    for other in bodies::FIGHTERS {
+        if other != body
+            && let Some(s) = tx.stance.get(&other)?
+        {
+            taken.push(s.pos_mm);
+        }
+    }
+    let at = if spawns.is_empty() {
+        let c = b.anchor("clone").unwrap_or([0, 0, 0, 0]);
+        // round the clone's mark, a sixth of a turn a body
+        let turn = f64::from(body as i32 - 2) * std::f64::consts::TAU / 6.0;
+        let x = c[0] + (f64::from(ROUND_MM) * turn.cos()) as i32;
+        let z = c[2] + (f64::from(ROUND_MM) * turn.sin()) as i32;
+        [x, 0, z, c[3]]
+    } else {
+        let free: Vec<[i32; 4]> = spawns
+            .iter()
+            .copied()
+            .filter(|s| taken.iter().all(|t| (i64::from(t[0] - s[0])).pow(2) + (i64::from(t[2] - s[2])).pow(2) > 2_000 * 2_000))
+            .collect();
+        let from = if free.is_empty() { &spawns } else { &free };
+        from[(seed % from.len() as u64) as usize]
+    };
+    let [x, _, z, yaw] = at;
+    Ok((crate::place::hold(b, [x, b.standing_top(x, z, STAND_CLEAR_MM), z], None, 0), yaw))
+}
+
+/// A `fighter` line: a new extra fighter on the first free id (3 up to
+/// `MAX_FIGHTERS`), in one transaction: the slight body, a kit drawn from
+/// `seed` (not the bow's), a full belt, standing at [`spot`]. Returns its
+/// id and stance. Refused when every id has a body.
+pub fn add(db: &Db<Arena>, seed: u64) -> Result<(BodyId, Stance), String> {
+    db.write(|tx| {
+        let r = tx.read();
+        let mut free = None;
+        for body in CLONE + 1..=MAX_FIGHTERS {
+            if !r.bodies.contains(&body)? {
+                free = Some(body);
+                break;
+            }
+        }
+        drop(r);
+        let Some(body) = free else {
+            return refuse(format!("{MAX_FIGHTERS} bodies already fight"));
+        };
+        let build = crate::ladder::slight();
+        bodies::remake(tx, body, "fighter", &build)?;
+        let list = kits();
+        let kit = list[(seed % list.len() as u64) as usize];
+        crate::kits::arm(tx, body, kit, &build)?;
+        crate::bandage::stock(tx, body, crate::bandage::START)?;
+        let (pos_mm, yaw_mrad) = spot(tx, body, seed >> 8)?;
+        let stance = Stance { pos_mm, yaw_mrad: Pose::rest(pos_mm, yaw_mrad).clamped().yaw_mrad, pitch_mrad: 0, roll_mrad: 0, posture: bodies::STANDING };
+        tx.stance.upsert(body, stance.clone())?;
+        Ok((body, stance))
+    })
+    .map_err(|e| said(e, "make a fighter"))
+}
+
+/// Whether item place `at` is on `body` (held, worn, stowed, hung, on its
+/// belt or back, its armour, lodged in it or carried by it).
+fn on(at: &Place, body: BodyId) -> bool {
+    match at {
+        Place::Held { body: b, .. }
+        | Place::Worn { body: b }
+        | Place::Stowed { body: b }
+        | Place::Belt { body: b, .. }
+        | Place::Armour { body: b, .. }
+        | Place::Lodged { body: b, .. }
+        | Place::OnBack { body: b }
+        | Place::Carried { body: b, .. }
+        | Place::Hung { body: b, .. }
+        // (its armour stand: `armour::dress` dresses it from one)
+        | Place::Stand { body: b, .. } => *b == body,
+        _ => false,
+    }
+}
+
+/// Whether item place `at` is inside or with an item of `of` (in a pack,
+/// a bow's quiver, a quiver with its bow, an arrow in a shield).
+fn within(at: &Place, of: &HashSet<ItemId>) -> bool {
+    match at {
+        Place::InPack { pack: i, .. } | Place::Quiver { bow: i, .. } | Place::With { item: i } | Place::InShield { item: i, .. } => of.contains(i),
+        _ => false,
+    }
+}
+
+/// Every row extra fighter `body` has, gone, with every item on it (and
+/// what is inside those): its id free for the next. Nothing for a body
+/// with no row.
+pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    let r = tx.read();
+    if !r.bodies.contains(&body)? {
+        return Ok(());
+    }
+    let items: Vec<(ItemId, Place)> = r.items.iter().map(|row| row.map(|(k, i)| (k, i.at))).collect::<fold3::Result<_>>()?;
+    let mut gone: HashSet<ItemId> = items.iter().filter(|(_, at)| on(at, body)).map(|(k, _)| *k).collect();
+    loop {
+        let more: Vec<ItemId> = items.iter().filter(|(k, at)| !gone.contains(k) && within(at, &gone)).map(|(k, _)| *k).collect();
+        if more.is_empty() {
+            break;
+        }
+        gone.extend(more);
+    }
+    for hand in [bodies::LEFT, bodies::RIGHT] {
+        if r.holds.get(&(body, hand))?.is_some() {
+            tx.holds.remove(&(body, hand))?;
+        }
+    }
+    for id in gone {
+        tx.items.remove(&id)?;
+        crate::items::forget(tx, id)?;
+    }
+    clear_rows(tx, body)
+}
+
+/// [`unmake`]'s rows but not its items (for `R`, whose seed takes the
+/// items back): its body's rows, its suit, stance, guard, clash, move,
+/// make and figures.
+pub(crate) fn clear_rows(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    let r = tx.read();
+    if r.suits.get(&body)?.is_some() {
+        tx.suits.remove(&body)?;
+    }
+    if r.stance.get(&body)?.is_some() {
+        tx.stance.remove(&body)?;
+    }
+    if r.guards.get(&body)?.is_some() {
+        tx.guards.remove(&body)?;
+    }
+    if r.clashes.get(&body)?.is_some() {
+        tx.clashes.remove(&body)?;
+    }
+    if r.moves.get(&body)?.is_some() {
+        tx.moves.remove(&body)?;
+    }
+    drop(r);
+    crate::growth::reset_life(tx, body)?;
+    crate::build::write(tx, body, &crate::build::DEFAULT)?;
+    bodies::unmake_rows(tx, body)?;
+    if tx.profiles.get(&body)?.is_some() {
+        tx.profiles.remove(&body)?;
+    }
+    Ok(())
+}
+
+/// A `fighter-off <body>` line: extra fighter `body` taken away whole
+/// ([`unmake`]), in one transaction.
+pub fn remove(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
+    if !is_extra(body) {
+        return Err(format!("body {body} is no extra fighter"));
+    }
+    db.write(|tx| unmake(tx, body)).map_err(|e| said(e, "take the fighter away"))
+}
+
+/// A `corpse <body> <pose>` line: dead extra fighter `body` laid down
+/// where it lies, as the clone's `spawn` lays its corpse: its voxels,
+/// wounds, armour and arrows a loose body of kind `Body` drawn in `corpse`
+/// (its pose as the page drew it), what it held, stowed or hung on the
+/// floor beside it, its belt's rolls too; then [`unmake`]. One
+/// transaction. Refused while it lives.
+pub fn lay_down(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64) -> Result<(), String> {
+    if !is_extra(body) {
+        return Err(format!("body {body} is no extra fighter"));
+    }
+    pose::check(corpse)?;
+    let corpse = corpse.clone().clamped();
+    db.write(|tx| {
+        let r = tx.read();
+        if !r.bodies.contains(&body)? {
+            return refuse(format!("body {body} is not here"));
+        }
+        if r.deaths.get(&body)?.is_none() {
+            return refuse(format!("body {body} is alive"));
+        }
+        drop(r);
+        let id = bodies::new_body(tx)?;
+        crate::respawn::lay_corpse(tx, body, id, &corpse, now_ms)?;
+        crate::harms::move_to(tx, body, id)?;
+        crate::armour::to_corpse(tx, body, id)?;
+        crate::shot::to_corpse(tx, body, id)?;
+        crate::respawn::drop_belongings(tx, body, &corpse, now_ms)?;
+        for (_, roll) in crate::bandage::pouches_of(&tx.read(), body)? {
+            bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
+        }
+        unmake(tx, body)
+    })
+    .map_err(|e| said(e, "lay the fighter down"))
+}
+
+/// The `fighter` reply: `fighter <body> <x> <y> <z> <yaw>` (feet mm, yaw
+/// mrad), to the page that asked.
+pub fn line(body: BodyId, s: &Stance) -> String {
+    format!("fighter\n{body} {} {} {} {}", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema;
+
+    #[test]
+    fn extra_fighters_come_on_free_ids_and_go_whole() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let before = db.read(|r| r.items.iter().count());
+        let (a, _) = add(&db, 7).unwrap();
+        let (b, _) = add(&db, 8).unwrap();
+        assert_eq!((a, b), (3, 4));
+        db.read(|r| -> fold3::Result<()> {
+            assert_eq!(bodies::fighters(r)?, vec![bodies::PLAYER, CLONE, 3, 4]);
+            assert!(r.holds.get(&(3, bodies::RIGHT))?.is_some(), "it holds its kit's weapon");
+            Ok(())
+        })
+        .unwrap();
+        for _ in 5..=MAX_FIGHTERS {
+            add(&db, 1).unwrap();
+        }
+        assert!(add(&db, 1).is_err(), "six at most");
+        remove(&db, 3).unwrap();
+        remove(&db, 4).unwrap();
+        remove(&db, 5).unwrap();
+        remove(&db, 6).unwrap();
+        db.read(|r| -> fold3::Result<()> {
+            assert_eq!(bodies::fighters(r)?, vec![bodies::PLAYER, CLONE]);
+            assert_eq!(r.items.iter().count(), before, "its items went with it");
+            assert!(r.voxels.iter().all(|row| row.is_ok_and(|(k, _)| k.body != 3)));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(add(&db, 2).unwrap().0, 3, "its id is free again");
+        assert!(remove(&db, CLONE).is_err(), "the clone is the duel's");
+    }
+
+    #[test]
+    fn a_dead_extra_fighter_is_laid_down_as_a_corpse() {
+        use crate::schema::{Cause, Contact, Death};
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let (a, _) = add(&db, 7).unwrap();
+        let pose = Pose::rest([1500, 200, 2500], 700);
+        assert!(lay_down(&db, a, &pose, 5).is_err(), "only a dead one");
+        db.write(|tx| {
+            tx.deaths.upsert(
+                a,
+                Death {
+                    attacker: bodies::PLAYER,
+                    weapon: "broadsword".into(),
+                    attack: "heavy".into(),
+                    variant: "stab".into(),
+                    cause: Cause::Heart,
+                    contact: Contact::Edged,
+                    eye: false,
+                    at_ms: 1,
+                    part: crate::schema::NO_PART,
+                    inner: false,
+                    how: 0,
+                },
+            )
+        })
+        .unwrap();
+        lay_down(&db, a, &pose, 5).unwrap();
+        db.read(|r| -> fold3::Result<()> {
+            assert!(!r.bodies.contains(&a)?, "its body is gone");
+            assert!(r.deaths.get(&a)?.is_none());
+            let corpses: Vec<_> = r.pieces.iter().filter_map(|row| row.ok()).filter(|(_, p)| p.origin == a && p.kind == crate::schema::Kind::Body).collect();
+            assert_eq!(corpses.len(), 1, "one corpse of it");
+            assert!(r.bodies.contains(&corpses[0].0)?, "the corpse is a body");
+            Ok(())
+        })
+        .unwrap();
+    }
+}

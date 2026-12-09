@@ -6,7 +6,9 @@
 use fold3::schema::Db;
 
 use crate::arms;
-use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
+use crate::bodies::{self, LEFT, RIGHT};
+#[cfg(test)]
+use crate::bodies::{CLONE, PLAYER};
 use crate::caps;
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Moving, Place, RACK_PLACES, Weapon,
@@ -249,9 +251,9 @@ pub fn swap(
     hand: Option<u8>,
     now_ms: u64,
 ) -> Result<(), String> {
-    if body != PLAYER && body != CLONE {
+    if !bodies::is_fighter(body) {
         return Err(format!(
-            "only the player or the clone swaps, not body {body}"
+            "only a fighter swaps, not body {body}"
         ));
     }
     if let Take::Rack(place) = take
@@ -445,9 +447,9 @@ fn give_up(
 /// or draw is still being made (stage 3D-4, `swap`'s text). A stowed item
 /// is in no hand and is never put down.
 pub fn put(db: &Db<Arena>, body: BodyId, hand: u8, to: PutTo, now_ms: u64) -> Result<(), String> {
-    if body != PLAYER && body != CLONE {
+    if !bodies::is_fighter(body) {
         return Err(format!(
-            "only the player or the clone puts down, not body {body}"
+            "only a fighter puts down, not body {body}"
         ));
     }
     if hand > RIGHT {
@@ -536,9 +538,9 @@ pub(crate) fn draw_into(tx: &mut ArenaWrite<'_>, body: BodyId, hand: u8, item: I
 /// player nor the clone; `hand` is not 0 or 1 (both before the
 /// transaction); then, in it, dead or unconscious (`swap`'s texts).
 fn sheathe_checks(body: BodyId, hand: u8, verb: &str) -> Result<(), String> {
-    if body != PLAYER && body != CLONE {
+    if !bodies::is_fighter(body) {
         return Err(format!(
-            "only the player or the clone {verb}s, not body {body}"
+            "only a fighter {verb}s, not body {body}"
         ));
     }
     if hand > RIGHT {
@@ -1157,10 +1159,10 @@ mod tests {
         let db = arena();
         refused(
             &db,
-            3,
+            9,
             Take::Rack(1),
             T0,
-            "only the player or the clone swaps, not body 3",
+            "only a fighter swaps, not body 9",
         );
         // (the bow, ranged slice 1: 36 and 37 are the bows')
         refused(&db, PLAYER, Take::Rack(80), T0, "there is no rack place 80"); // (firearms, slice 1: 58, 59 the guns; slice 3: 60..63; the longbows 64, 65)
@@ -2402,10 +2404,10 @@ mod tests {
         let db = arena();
         put_refused(
             &db,
-            3,
+            9,
             RIGHT,
             T0,
-            "only the player or the clone puts down, not body 3",
+            "only a fighter puts down, not body 9",
         );
         put_refused(&db, PLAYER, 2, T0, "there is no hand 2");
         db.write(|tx| {
@@ -2730,10 +2732,10 @@ mod tests {
         sheathe_refused(
             &db,
             false,
-            3,
+            9,
             RIGHT,
             T0,
-            "only the player or the clone stows, not body 3",
+            "only a fighter stows, not body 9",
         );
         sheathe_refused(&db, false, PLAYER, 2, T0, "there is no hand 2");
         sheathe_refused(&db, false, PLAYER, LEFT, T0, "hand 0 holds nothing");
@@ -2785,10 +2787,10 @@ mod tests {
         sheathe_refused(
             &db,
             true,
-            3,
+            9,
             RIGHT,
             T0,
-            "only the player or the clone draws, not body 3",
+            "only a fighter draws, not body 9",
         );
         sheathe_refused(&db, true, PLAYER, 2, T0, "there is no hand 2");
         sheathe_refused(&db, true, PLAYER, LEFT, T0, "nothing is stowed");

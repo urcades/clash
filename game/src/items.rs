@@ -563,9 +563,8 @@ pub fn give(
     weapon: &str,
     now_ms: u64,
 ) -> Result<(), String> {
-    use crate::bodies::{CLONE, PLAYER};
-    if body != PLAYER && body != CLONE {
-        return Err(format!("only the player or the clone is given an item, not body {body}"));
+    if !crate::bodies::is_fighter(body) {
+        return Err(format!("only a fighter is given an item, not body {body}"));
     }
     if hand > 1 {
         return Err(format!("there is no hand {hand}"));

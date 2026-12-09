@@ -221,7 +221,11 @@ pub fn stopped(rows: &[(u32, Harm)], now: u16, dead: bool) -> Vec<u16> {
 /// cause in words, the rest ints; `stopped` as [`stopped`] says).
 pub fn report(r: &ArenaRead<'_>, now_ms: u64) -> fold3::Result<String> {
     let mut out = String::from("report\n");
-    for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+    for body in crate::bodies::FIGHTERS {
+        // (deathmatch, slice 2: every fighter standing; the duel's two always are)
+        if body > crate::bodies::CLONE && !r.bodies.contains(&body)? {
+            continue;
+        }
         let death = r.deaths.get(&body)?;
         if let Some(d) = &death {
             out.push_str(&death_line(body, d));

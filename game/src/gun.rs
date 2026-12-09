@@ -28,7 +28,9 @@
 
 use fold3::schema::Db;
 
-use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
+use crate::bodies::{self, LEFT, RIGHT};
+#[cfg(test)]
+use crate::bodies::{CLONE, PLAYER};
 use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, Draw, ItemId, ItemRow, Loosed, Place};
 
 /// The pistol's weapon row.
@@ -198,7 +200,7 @@ pub fn seed_block(tx: &mut ArenaWrite<'_>, from: ItemId, to: ItemId, want: Vec<(
     let have: Vec<ItemId> = tx.read().items.range(from..to).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
     for id in have {
         if !want.iter().any(|(w, _)| *w == id) {
-            for key in [(PLAYER, LEFT), (PLAYER, RIGHT), (CLONE, LEFT), (CLONE, RIGHT)] {
+            for key in bodies::FIGHTERS.flat_map(|b| [(b, LEFT), (b, RIGHT)]) {
                 if tx.holds.get(&key)? == Some(id) {
                     tx.holds.remove(&key)?;
                 }
@@ -284,7 +286,7 @@ fn refusal(e: fold3::Error) -> String {
 /// knocked open, blocking, clashed, flinched, retching, moving an item or
 /// mid-swing.
 fn unable(r: &ArenaRead<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<Option<String>> {
-    if body != PLAYER && body != CLONE {
+    if !bodies::is_fighter(body) {
         return Ok(Some(format!("body {body} is no fighter")));
     }
     let (_, held) = crate::caps::read(r, body)?;

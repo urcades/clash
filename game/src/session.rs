@@ -792,6 +792,16 @@ fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// <spares>` to this page: [`crate::ladder::state`], a note ("spawned",
 /// "returns" for a spared opponent back, else "-"), and (slice 6) the run's
 /// kills and spares ([`crate::ladder::tally`]).
+/// (Deathmatch, slice 2) Whether a line about `body` may go now: the
+/// duel's two count against `shared`, as they always have; each extra
+/// fighter has a `per`-a-second limit of its own for each kind of line.
+fn allow(shared: &mut Rate, extra: &mut std::collections::HashMap<(&'static str, BodyId), Rate>, kind: &'static str, per: u32, body: BodyId) -> bool {
+    if body <= bodies::CLONE {
+        return shared.allow(Instant::now());
+    }
+    extra.entry((kind, body)).or_insert_with(|| Rate::per_second(per)).allow(Instant::now())
+}
+
 fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
     if let Ok((bank, state, rung, (kills, spares))) = db.read(|r| -> fold3::Result<_> {
         Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?, crate::ladder::tally(r)?))
@@ -1361,6 +1371,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
+    // (deathmatch, slice 2: the extra fighters' lines)
+    let mut fighter_rate = Rate::per_second(crate::fighters::PER_SECOND);
+    // (and each extra fighter's own limits, so the duel's two keep theirs: `allow`)
+    let mut extra_rates: std::collections::HashMap<(&'static str, BodyId), Rate> = std::collections::HashMap::new();
     // (stats and builds, slice 3: a browser reports each body's effort
     // every couple of seconds; a few a second at most)
     let mut grow_rate = Rate::per_second(4);
@@ -1398,7 +1412,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "fighter-off" | "corpse" | "choose" | "figures" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
@@ -1430,7 +1444,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // connection last held the body)
             Ok(ClientMsg::Stone(m)) => {
                 let rate = if m.attack.is_some() { &mut blow_rate } else { &mut stone_rate };
-                if rate.allow(Instant::now()) {
+                if allow(rate, &mut extra_rates, if m.attack.is_some() { "blow" } else { "stone" }, crate::stone::PER_SECOND, m.body) {
                     let at = held.seen(m.body).map(|(p, _)| p);
                     crate::stone::meet(&db, &m, at, now_ms()).map(|_| ())
                 } else {
@@ -1602,7 +1616,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (the arena, slice 2: a landing, struck by the place; no reply,
             // the frames show what it did)
             Ok(ClientMsg::Fall(l)) => {
-                if fall_rate.allow(Instant::now()) {
+                if allow(&mut fall_rate, &mut extra_rates, "fall", crate::fall::PER_SECOND, l.body) {
                     crate::fall::land(&db, &l, now_ms()).map(|_| ())
                 } else {
                     Err("slow down".into())
@@ -1610,7 +1624,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Stance(body, stance)) => {
                 let rate = if body == bodies::PLAYER { &mut player_stance_rate } else { &mut stance_rate };
-                if rate.allow(Instant::now()) {
+                if allow(rate, &mut extra_rates, "stance", bodies::STANCES_PER_SECOND, body) {
                     let posture = stance.posture;
                     bodies::set_stance(&db, body, stance).map(|()| postures.set(body, posture))
                 } else {
@@ -1628,7 +1642,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // the player or the clone swaps; the rate is the connection's
             Ok(ClientMsg::Swap(body, take, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     // (weapon damage, slice 6: a broken-off end taken up is
                     // made a weapon first, and the page told its rows)
                     let armed = match take {
@@ -1648,7 +1662,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // a put-down counts with the swaps
             Ok(ClientMsg::Put(body, hand, to)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     rack::put(&db, body, hand, to, now_ms())
                 } else {
                     Err("slow down".into())
@@ -1656,14 +1670,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // a stow or a draw counts with the swaps (stage 3D-4)
             Ok(ClientMsg::Stow(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     rack::stow(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Draw(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     rack::draw(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
@@ -1671,7 +1685,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // either body grips (the clone's, stage 3E-5: its page's mind)
             Ok(ClientMsg::Grip(body, n)) => {
-                if grip_rate.allow(Instant::now()) {
+                if allow(&mut grip_rate, &mut extra_rates, "grip", rack::GRIPS_PER_SECOND, body) {
                     rack::grip(&db, body, n, now_ms())
                 } else {
                     Err("slow down".into())
@@ -1679,7 +1693,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             // either body's guard, stamped with the server's clock on arrival
             Ok(ClientMsg::Guard(body, up)) => {
-                if guard_rate.allow(Instant::now()) {
+                if allow(&mut guard_rate, &mut extra_rates, "guard", guard::PER_SECOND, body) {
                     guard::set(&db, body, up, now_ms())
                 } else {
                     Err("slow down".into())
@@ -1688,7 +1702,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // a guard raised by a fresh press: the same rate, the same label
             // (slice 2: from the ground, no parry: a press there only raises it)
             Ok(ClientMsg::GuardPress(body)) => {
-                if guard_rate.allow(Instant::now()) {
+                if allow(&mut guard_rate, &mut extra_rates, "guard", guard::PER_SECOND, body) {
                     if postures.get(body) == crate::down::DOWN {
                         guard::set(&db, body, true, now_ms())
                     } else {
@@ -1767,6 +1781,37 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (deathmatch, slice 2: the ` menu's extra fighters; each answered
+            // only to this page)
+            Ok(ClientMsg::Fighter) => {
+                if fighter_rate.allow(Instant::now()) {
+                    crate::fighters::add(&db, rolls.next_u64()).map(|(body, stance)| {
+                        postures.forget(Some(body));
+                        held.forget(Some(body));
+                        out.text(&crate::fighters::line(body, &stance));
+                    })
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::FighterOff(body)) => {
+                if fighter_rate.allow(Instant::now()) {
+                    postures.forget(Some(body));
+                    held.forget(Some(body));
+                    crate::fighters::remove(&db, body)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Corpse(body, pose)) => {
+                if fighter_rate.allow(Instant::now()) {
+                    postures.forget(Some(body));
+                    held.forget(Some(body));
+                    crate::fighters::lay_down(&db, body, &pose, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             // (the ladder, slice 2) the gates between bouts
             Ok(ClientMsg::Open) => crate::ladder::open(&db, now_ms()),
             // (the ladder, slice 3) the bank, and spending it at the terminal
@@ -1783,7 +1828,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (hazards, slice 2) a body in water or on ice: its drowning
             // held to the levels, its weight on the ice; and the sluice
             Ok(ClientMsg::Wet(body, pos, under)) => {
-                if wet_rate.allow(Instant::now()) {
+                if allow(&mut wet_rate, &mut extra_rates, "wet", crate::water::PER_SECOND, body) {
                     crate::water::wet(&db, body, pos, under, now_ms(), &mut ice_load)
                 } else {
                     Err("slow down".into())
@@ -1833,7 +1878,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // what a hand holds at a fire (answered `lit <body> <what>`);
             // the test aid that sets a block alight
             Ok(ClientMsg::Heat(body, pos, flags)) => {
-                if heat_rate.allow(Instant::now()) {
+                if allow(&mut heat_rate, &mut extra_rates, "heat", crate::fire::PER_SECOND, body) {
                     crate::fire::heat(&db, body, pos, flags, now_ms(), &mut fire_seen)
                 } else {
                     Err("slow down".into())
@@ -1951,7 +1996,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (blood, slice 1) both bodies' blood brought up to now
             Ok(ClientMsg::Pulse) => {
                 if pulse_rate.allow(Instant::now()) {
-                    crate::blood::pulse(&db, &[bodies::PLAYER, bodies::CLONE], now_ms())
+                    // (deathmatch, slice 2: every fighter standing, the duel's two first)
+                    db.read(bodies::fighters)
+                        .map_err(|e| format!("could not read the fighters: {e}"))
+                        .and_then(|list| crate::blood::pulse(&db, &list, now_ms()))
                 } else {
                     Err("slow down".into())
                 }
@@ -2023,7 +2071,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // splashes the bodies near, where this connection holds them)
             Ok(ClientMsg::Landed(item, at, stuck)) => {
                 if crate::fire::is_pot(&db, item) {
-                    let near: Vec<(BodyId, [i32; 3])> = [bodies::PLAYER, bodies::CLONE].into_iter().filter_map(|b| held.seen(b).map(|(p, _)| (b, p))).collect();
+                    let near: Vec<(BodyId, [i32; 3])> = bodies::FIGHTERS.filter_map(|b| held.seen(b).map(|(p, _)| (b, p))).collect();
                     crate::fire::break_pot(&db, item, [at[0], at[1], at[2]], &near, now_ms())
                 } else {
                     crate::throw::land(&db, item, at, stuck, now_ms())

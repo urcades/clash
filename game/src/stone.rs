@@ -27,7 +27,8 @@
 
 use fold3::schema::Db;
 
-use crate::bodies::{CLONE, PLAYER};
+#[cfg(test)]
+use crate::bodies::PLAYER;
 use crate::clash;
 use crate::damage::{At, Side, Want, own_along};
 use crate::schema::{Arena, BodyId, Contact};
@@ -79,8 +80,8 @@ fn normal(surface: u8) -> [i32; 3] {
 /// holding nothing, or an item with no voxels (the gloves), is nothing to
 /// mark: no error. Returns what the block took (none without one).
 pub fn meet(db: &Db<Arena>, m: &Meeting, at: Option<[i32; 3]>, now_ms: u64) -> Result<crate::matter::Hit, String> {
-    if m.body != PLAYER && m.body != CLONE {
-        return Err(format!("only the player's or the clone's weapon meets stone, not body {}", m.body));
+    if !crate::bodies::is_fighter(m.body) {
+        return Err(format!("only a fighter's weapon meets stone, not body {}", m.body));
     }
     let b = crate::place::get();
     if let Some(id) = m.block

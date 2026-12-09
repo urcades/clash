@@ -585,7 +585,7 @@ pub fn spawn_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
 /// weights, as `r` holds them.
 pub fn frame_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, Build, i64)>> {
     let mut out = Vec::new();
-    for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+    for body in crate::bodies::FIGHTERS {
         if r.bodies.contains(&body)? {
             out.push((body, of(r, body)?, spawn_weight_g(r, body)?));
         }

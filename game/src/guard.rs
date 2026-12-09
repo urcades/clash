@@ -294,8 +294,8 @@ fn change(
     pressed: bool,
     now_ms: u64,
 ) -> Result<(), String> {
-    if body != crate::bodies::PLAYER && body != crate::bodies::CLONE {
-        return Err(format!("only body 1 or 2 guards, not {body}"));
+    if !crate::bodies::is_fighter(body) {
+        return Err(format!("only a fighter guards, not body {body}"));
     }
     db.write(|tx| {
         let r = tx.read();
@@ -791,11 +791,11 @@ mod tests {
         let db = arena();
         assert_eq!(
             set(&db, 9, true, T0),
-            Err("only body 1 or 2 guards, not 9".to_string())
+            Err("only a fighter guards, not body 9".to_string())
         );
         assert_eq!(
             set(&db, 1000, false, T0),
-            Err("only body 1 or 2 guards, not 1000".to_string())
+            Err("only a fighter guards, not body 1000".to_string())
         );
         db.read(|r| assert_eq!(r.guards.len().unwrap(), 0));
     }
@@ -995,7 +995,7 @@ mod tests {
         // body 9
         assert_eq!(
             refusals(&|_: &Db<Arena>| {}, 9, T0),
-            "only body 1 or 2 guards, not 9"
+            "only a fighter guards, not body 9"
         );
         // loose: a `pieces` row under the body's id, written directly
         let loose = |db: &Db<Arena>| {

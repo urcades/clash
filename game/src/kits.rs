@@ -180,11 +180,11 @@ fn give(tx: &mut ArenaWrite<'_>, k: &Kit, now_ms: u64) -> fold3::Result<()> {
                 crate::bodies::set_grip(tx, PLAYER, bow, grip, RIGHT)?;
             }
         } else {
-            fresh(tx, weapon, grip, RIGHT)?;
+            fresh(tx, PLAYER, weapon, grip, RIGHT)?;
         }
     }
     if let Some(weapon) = k.left {
-        fresh(tx, weapon, 1, LEFT)?;
+        fresh(tx, PLAYER, weapon, 1, LEFT)?;
     }
     if k.pack && crate::gear::hung_at(tx, PLAYER, crate::gear::PACK)?.is_none() {
         for id in crate::gear::PACK_FIRST..crate::gear::PACK_FIRST + ItemId::from(crate::gear::PACKS_EACH) {
@@ -198,8 +198,24 @@ fn give(tx: &mut ArenaWrite<'_>, k: &Kit, now_ms: u64) -> fold3::Result<()> {
     Ok(())
 }
 
-/// A fresh, whole `weapon` in the player's `hand`, held in `grip` hands.
-fn fresh(tx: &mut ArenaWrite<'_>, weapon: &str, grip: u8, hand: u8) -> fold3::Result<()> {
+/// (Deathmatch, slice 2) An extra fighter, `body`, just written as
+/// `build` in this transaction, given kit `k`: its armour, and fresh
+/// weapons in its hands (a bow kit's bow is the player's own, with its
+/// quiver, so a fighter is given no bow kit: [`crate::fighters`] draws
+/// among the others); no pack.
+pub fn arm(tx: &mut ArenaWrite<'_>, body: crate::schema::BodyId, k: &Kit, build: &crate::build::Build) -> fold3::Result<()> {
+    crate::armour::set_suit_built(tx, body, pieces(k), build)?;
+    if let Some((weapon, grip)) = k.right {
+        fresh(tx, body, weapon, grip, RIGHT)?;
+    }
+    if let Some(weapon) = k.left {
+        fresh(tx, body, weapon, 1, LEFT)?;
+    }
+    Ok(())
+}
+
+/// A fresh, whole `weapon` in `body`'s `hand`, held in `grip` hands.
+fn fresh(tx: &mut ArenaWrite<'_>, body: crate::schema::BodyId, weapon: &str, grip: u8, hand: u8) -> fold3::Result<()> {
     if tx.weapons.get(&weapon.to_string())?.is_none() {
         return Err(fold3::Error::reject(Refused(format!("there is no weapon {weapon:?}"))));
     }
@@ -207,9 +223,9 @@ fn fresh(tx: &mut ArenaWrite<'_>, weapon: &str, grip: u8, hand: u8) -> fold3::Re
     while tx.items.get(&id)?.is_some() {
         id = id.saturating_add(1);
     }
-    tx.items.upsert(id, ItemRow { weapon: weapon.to_string(), home: -1, at: Place::Held { body: PLAYER, hand } })?;
+    tx.items.upsert(id, ItemRow { weapon: weapon.to_string(), home: -1, at: Place::Held { body, hand } })?;
     crate::items::fresh(tx, id, weapon)?;
-    crate::bodies::set_grip(tx, PLAYER, id, grip, hand)
+    crate::bodies::set_grip(tx, body, id, grip, hand)
 }
 
 #[cfg(test)]

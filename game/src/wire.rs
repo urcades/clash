@@ -1,7 +1,9 @@
 //! The bytes and lines that cross the WebSocket. See the stage-1 plan for
 //! the table of frames.
 
-use crate::bodies::{CLONE, PLAYER};
+use crate::bodies::PLAYER;
+#[cfg(test)]
+use crate::bodies::CLONE;
 use crate::clash::{Clash, WeaponState};
 use crate::paint::{ArenaCell, Entry, FaceCell, MAX_ENTRIES};
 use crate::pose::{POSE_INTS, parse_pose};
@@ -1331,6 +1333,13 @@ pub enum ClientMsg {
     /// A new clone after a kill (stage 3E): where it stands and the dead
     /// one's pose; whether it may come is `respawn::spawn`'s to say.
     Spawn(Box<crate::respawn::Spawn>),
+    /// (Deathmatch, slice 2) `fighter`: a new extra fighter (`fighters::add`).
+    Fighter,
+    /// `fighter-off <body>`: extra fighter `body` taken away whole.
+    FighterOff(BodyId),
+    /// `corpse <body> <pose>`: dead extra fighter `body` laid down in the
+    /// pose its page drew it in (`fighters::lay_down`).
+    Corpse(BodyId, Box<crate::pose::Pose>),
     /// Blood, slice 1: settle both bodies' blood now (`blood::pulse`),
     /// sent by the browser while a body bleeds.
     Pulse,
@@ -1562,6 +1571,21 @@ pub const WRAP_STOP: u8 = 2;
 /// way it faces (mrad), then the dead clone's pose as a strike sends one
 /// (`pose::POSE_INTS` integers). Whether it is usable is
 /// `respawn::spawn`'s to say (the pose's own limits are checked here).
+/// (Deathmatch, slice 2) `corpse <body> <pose>`: a fighter's id and a pose.
+fn parse_corpse(line: &str) -> Result<ClientMsg, String> {
+    const USAGE: &str = "a corpse line is `corpse <body>` and a pose";
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() != 2 + crate::pose::POSE_INTS {
+        return Err(USAGE.into());
+    }
+    let body = fighter(words[1])?;
+    let mut ints = Vec::with_capacity(crate::pose::POSE_INTS);
+    for w in &words[2..] {
+        ints.push(w.parse::<i64>().map_err(|_| format!("{:?} is not an integer", clip(w)))?);
+    }
+    Ok(ClientMsg::Corpse(body, Box::new(crate::pose::parse_pose(&ints)?)))
+}
+
 fn parse_spawn(line: &str) -> Result<ClientMsg, String> {
     const USAGE: &str = "a spawn line is `spawn <x> <z> <yaw>` and a pose";
     let words: Vec<&str> = line.split_whitespace().collect();
@@ -1612,8 +1636,8 @@ fn parse_swap(words: &[&str]) -> Result<ClientMsg, String> {
     let (body, rest) = match words {
         ["swap", first, rest @ ..] if first.parse::<BodyId>().is_ok() => {
             let body: BodyId = first.parse().expect("checked");
-            if body != PLAYER && body != CLONE {
-                return Err(format!("only body 1 or 2 swaps, not {:?}", clip(first)));
+            if !crate::bodies::is_fighter(body) {
+                return Err(format!("only a fighter swaps, not {:?}", clip(first)));
             }
             (body, rest)
         }
@@ -1655,8 +1679,8 @@ fn parse_put(words: &[&str]) -> Result<ClientMsg, String> {
         ["put", hand, to] => (PLAYER, hand, to),
         ["put", body, hand, to] => {
             let body: BodyId = body.parse().map_err(|_| USAGE.to_string())?;
-            if body != PLAYER && body != CLONE {
-                return Err(format!("only body 1 or 2 puts down, not {body}"));
+            if !crate::bodies::is_fighter(body) {
+                return Err(format!("only a fighter puts down, not {body}"));
             }
             (body, hand, to)
         }
@@ -1682,8 +1706,8 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
         [_, hand] => (PLAYER, hand),
         [_, body, hand] => {
             let body: BodyId = body.parse().map_err(|_| usage.clone())?;
-            if body != PLAYER && body != CLONE {
-                return Err(format!("only body 1 or 2 {verb}s, not {body}"));
+            if !crate::bodies::is_fighter(body) {
+                return Err(format!("only a fighter {verb}s, not {body}"));
             }
             (body, hand)
         }
@@ -1859,7 +1883,7 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
 fn parse_warm(line: &str) -> Result<ClientMsg, String> {
     let bad = "a warm line is `warm <hour_cm> (<body> <wet> <wind> <fire> <effort> <roof>)+`";
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.len() < 8 || (words.len() - 2) % 6 != 0 || words.len() > 14 {
+    if words.len() < 8 || (words.len() - 2) % 6 != 0 || words.len() > 2 + 6 * crate::bodies::MAX_FIGHTERS as usize {
         return Err(bad.into());
     }
     let hour: u16 = words[1].parse().ok().filter(|v| *v <= 2400).ok_or(bad)?;
@@ -1888,11 +1912,13 @@ pub fn warmth(rows: &[crate::cold::FrameRow]) -> String {
     out
 }
 
+/// A fighter's body id on a line: `1` up to `bodies::MAX_FIGHTERS`
+/// (deathmatch, slice 2: the duel's two and the extra fighters), written
+/// plainly (no sign, no leading zero).
 fn fighter(word: &str) -> Result<BodyId, String> {
-    match word {
-        "1" => Ok(PLAYER),
-        "2" => Ok(CLONE),
-        _ => Err(format!("{word:?} is not body 1 or 2")),
+    match word.parse::<BodyId>() {
+        Ok(b) if crate::bodies::is_fighter(b) && b.to_string() == word => Ok(b),
+        _ => Err(format!("{:?} is not a fighter (1 to {})", clip(word), crate::bodies::MAX_FIGHTERS)),
     }
 }
 
@@ -1978,12 +2004,13 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["stow" | "draw", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
+        ["fighter"] => Ok(ClientMsg::Fighter),
+        ["fighter-off", body] => Ok(ClientMsg::FighterOff(fighter(body)?)),
+        ["corpse", ..] => parse_corpse(line),
         ["grip", "1"] => Ok(ClientMsg::Grip(PLAYER, 1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(PLAYER, 2)),
-        ["grip", "1", "1"] => Ok(ClientMsg::Grip(PLAYER, 1)),
-        ["grip", "1", "2"] => Ok(ClientMsg::Grip(PLAYER, 2)),
-        ["grip", "2", "1"] => Ok(ClientMsg::Grip(CLONE, 1)),
-        ["grip", "2", "2"] => Ok(ClientMsg::Grip(CLONE, 2)),
+        // (deathmatch, slice 2: any fighter's grip, `grip <body> <1|2>`)
+        ["grip", body, n @ ("1" | "2")] if fighter(body).is_ok() => Ok(ClientMsg::Grip(fighter(body)?, if *n == "1" { 1 } else { 2 })),
         ["grip", ..] => Err("a grip line is `grip 1` or `grip 2`".into()),
         ["eye", "left"] => Ok(ClientMsg::Eye(0)),
         ["eye", "right"] => Ok(ClientMsg::Eye(1)),
@@ -2002,11 +2029,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["spared"] => Ok(ClientMsg::Spared),
         ["items"] => Ok(ClientMsg::Items),
         ["stone", body, hand, attack, along, axis, speed, surface, block @ ..] if block.len() <= 1 => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a stone line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a stone line names a fighter".to_string())?;
             let hand = match *hand {
                 "0" => 0,
                 "1" => 1,
@@ -2066,11 +2089,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             _ => Err(format!("a kit line is `kit <0..{}>`", crate::kits::KITS.len() - 1)),
         },
         ["suit", body, suit] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a suit line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a suit line names a fighter".to_string())?;
             match suit.parse::<u8>() {
                 // (creatures, slice 4: the works plate is its kind's, bolted, not chosen)
                 Ok(s) if s < crate::armour::WORKS => Ok(ClientMsg::Suit(body, s)),
@@ -2078,11 +2097,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
         }
         ["don", body, suit, piece] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a don line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a don line names a fighter".to_string())?;
             match (suit.parse::<u8>(), piece.parse::<u8>()) {
                 (Ok(s), Ok(p)) if (1..crate::armour::WORKS).contains(&s) && usize::from(p) < crate::armour::PIECES => {
                     Ok(ClientMsg::Don(body, s, p))
@@ -2092,11 +2107,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         }
         // (armour, finished: a take at the other body's stand)
         ["don", body, suit, piece, from] => {
-            let who = |b: &str| match b {
-                "1" => Ok(PLAYER),
-                "2" => Ok(CLONE),
-                _ => Err("a don line names body 1 or 2".to_string()),
-            };
+            let who = |b: &str| fighter(b).map_err(|_| "a don line names a fighter".to_string());
             let (body, from) = (who(body)?, who(from)?);
             match (suit.parse::<u8>(), piece.parse::<u8>()) {
                 (Ok(s), Ok(p)) if (1..crate::armour::WORKS).contains(&s) && usize::from(p) < crate::armour::PIECES => {
@@ -2106,11 +2117,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
         }
         ["lab", weapon, body, hand] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a lab line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a lab line names a fighter".to_string())?;
             match *hand {
                 "0" => Ok(ClientMsg::Lab(weapon.to_string(), body, 0)),
                 "1" => Ok(ClientMsg::Lab(weapon.to_string(), body, 1)),
@@ -2118,11 +2125,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
         }
         ["obsidian", body, hand] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("an obsidian line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "an obsidian line names a fighter".to_string())?;
             match *hand {
                 "0" => Ok(ClientMsg::Obsidian(body, 0)),
                 "1" => Ok(ClientMsg::Obsidian(body, 1)),
@@ -2134,20 +2137,12 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["choose", ..] => Err("a choose line is `choose <body> [female]`".into()),
         ["figures", body, f, m, fat, e, sp] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| format!("{w:?} is not an integer"));
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a figures line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a figures line names a fighter".to_string())?;
             Ok(ClientMsg::Figures(body, [n(f)?, n(m)?, n(fat)?, n(e)?, n(sp)?]))
         }
         ["grow", body, wind, full, run, dashes] => {
             let n = |w: &str| w.parse::<i64>().ok().filter(|v| *v >= 0).ok_or_else(|| format!("{w:?} is not a whole number"));
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a grow line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a grow line names a fighter".to_string())?;
             Ok(ClientMsg::Grow(body, [n(wind)?, n(full)?, n(run)?, n(dashes)?]))
         }
         ["grow", ..] => Err("a grow line is `grow <body> <wind> <full_ms> <run_mm> <dashes>`".into()),
@@ -2167,11 +2162,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             .map(ClientMsg::BloodTo)
             .ok_or_else(|| "a bleed-to line is `bleed-to <0..=1000>`".into()),
         ["undead", body, on] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("an undead line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "an undead line names a fighter".to_string())?;
             match *on {
                 "0" => Ok(ClientMsg::Undead(body, false)),
                 "1" => Ok(ClientMsg::Undead(body, true)),
@@ -2179,11 +2170,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             }
         }
         ["kind", body, kind] => {
-            let body = match *body {
-                "1" => PLAYER,
-                "2" => CLONE,
-                _ => return Err("a kind line names body 1 or 2".into()),
-            };
+            let body = fighter(body).map_err(|_| "a kind line names a fighter".to_string())?;
             kind.parse::<u8>()
                 .ok()
                 .filter(|k| crate::creature::settable(*k))
@@ -2408,7 +2395,7 @@ mod tests {
         assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
-        assert!(parse("kind 3 2").is_err());
+        assert!(parse("kind 9 2").is_err());
         // (slice 3: the skeleton has a row; slice 4: the automaton)
         assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
         assert_eq!(parse("kind 2 4"), Ok(ClientMsg::Kind(CLONE, 4)));
@@ -2445,15 +2432,15 @@ mod tests {
         assert_eq!(floor(&[]), "floor\n");
         assert_eq!(parse("items"), Ok(ClientMsg::Items));
         assert_eq!(parse("lab lab-falchion 1 1"), Ok(ClientMsg::Lab("lab-falchion".into(), PLAYER, 1)));
-        assert!(parse("lab lab-falchion 3 1").is_err());
+        assert!(parse("lab lab-falchion 9 1").is_err());
         assert_eq!(parse("obsidian 1 0"), Ok(ClientMsg::Obsidian(PLAYER, 0)));
         assert_eq!(parse("obsidian 2 1"), Ok(ClientMsg::Obsidian(CLONE, 1)));
-        assert!(parse("obsidian 3 1").is_err());
+        assert!(parse("obsidian 9 1").is_err());
         assert!(parse("obsidian 1 2").is_err());
         assert_eq!(parse("suit 1 3"), Ok(ClientMsg::Suit(PLAYER, 3)));
         assert_eq!(parse("suit 2 0"), Ok(ClientMsg::Suit(CLONE, 0)));
         assert!(parse("suit 2 5").is_err());
-        assert!(parse("suit 3 1").is_err());
+        assert!(parse("suit 9 1").is_err());
         assert_eq!(armour(&[(1, 50, 2, 4)]), "armour\n1 50 2 4\n");
         // (the armour stand, 6d)
         assert_eq!(parse("don 1 3 0"), Ok(ClientMsg::Don(PLAYER, 3, 0)));
@@ -2461,7 +2448,7 @@ mod tests {
         assert!(parse("don 1 0 0").is_err());
         assert!(parse("don 1 5 0").is_err());
         assert!(parse("don 1 3 16").is_err());
-        assert!(parse("don 3 3 0").is_err());
+        assert!(parse("don 9 3 0").is_err());
         assert_eq!(stand(&[(2, 1 << 20, 4, 15)]), "stand\n2 1048576 4 15\n");
         assert_eq!(
             parse("stone 2 1 heavy-2h 1000 300 9000 3"),
@@ -2486,7 +2473,7 @@ mod tests {
         assert_eq!(parse("meets 40 61000 3 point"), Ok(ClientMsg::Meets(40, 61000, 3, "point".into())));
         assert!(parse("meets 40 61000 6 point").is_err());
         assert!(parse("meets 40 61000 3 flat").is_err());
-        assert!(parse("stone 3 0 - 0 0 0 0").is_err());
+        assert!(parse("stone 9 0 - 0 0 0 0").is_err());
         assert!(parse("stone 1 0 -").is_err());
     }
 
@@ -2754,12 +2741,12 @@ mod tests {
         assert!(parse("choose pudgy male").is_err());
         assert!(parse("choose pudgy female 2").is_err());
         assert_eq!(parse("figures 2 1200 7200 500 800 950"), Ok(ClientMsg::Figures(CLONE, [1200, 7200, 500, 800, 950])));
-        assert!(parse("figures 3 1 1 1 1 1").is_err());
+        assert!(parse("figures 9 1 1 1 1 1").is_err());
         assert!(parse("figures 1 x 1 1 1 1").is_err());
         // (slice 3)
         assert_eq!(parse("grow 1 250 0 3000 1"), Ok(ClientMsg::Grow(PLAYER, [250, 0, 3000, 1])));
         assert!(parse("grow 1 -5 0 0 0").is_err());
-        assert!(parse("grow 3 0 0 0 0").is_err());
+        assert!(parse("grow 9 0 0 0 0").is_err());
         let l = lineup_names();
         assert!(l.starts_with("lineup\n0 default 1000 1000 1000 1000 1000 76705\n"), "{l}");
         // (creatures 1a: the six men, then the six women)
@@ -3674,7 +3661,7 @@ mod tests {
             Ok(ClientMsg::Swap(PLAYER, Take::Rack(3), None))
         );
         for bad in [
-            "swap 3 rack 1",
+            "swap 9 rack 1",
             "swap rack 1 2",
             "swap 2 rack",
             "swap 2",
@@ -3713,7 +3700,7 @@ mod tests {
             "swap 2 rack 4 0 1",
             "swap 2 rack 4 0 x",
             "swap rack 4 0 1",
-            "swap 3 rack 4 0",
+            "swap 9 rack 4 0",
             "swap 2 floor 205 2",
         ] {
             let err = parse(bad).expect_err(bad);
@@ -3776,7 +3763,7 @@ mod tests {
             "draw 01",
             "stow -1",
             "stow left",
-            "stow 3 0",
+            "stow 9 0",
             "draw x 1",
             "stow 2 2",
             "stow 1 0 1",
@@ -3813,7 +3800,7 @@ mod tests {
             "put 0 Home",
             "put 01 home",
             "put -1 feet",
-            "put 3 0 home",
+            "put 9 0 home",
             "put x 0 home",
             "put 2 2 home",
             "put 1 0 feet x",
@@ -3837,7 +3824,7 @@ mod tests {
         assert_eq!(parse("grip 2 2"), Ok(ClientMsg::Grip(CLONE, 2)));
         assert_eq!(parse("grip 2 1"), Ok(ClientMsg::Grip(CLONE, 1)));
         for bad in [
-            "grip 3", "grip", "grip 3 2", "grip 2 3", "grip 0", "grip x", "grip -1", "grip 01", "grip 2 2 2",
+            "grip 9", "grip", "grip 9 2", "grip 2 3", "grip 0", "grip x", "grip -1", "grip 01", "grip 2 2 2",
         ] {
             assert_eq!(
                 parse(bad),
@@ -3913,7 +3900,7 @@ mod tests {
         }
         for bad in [
             "fall".to_string(),
-            format!("fall 3 3000 1 {}", pose.join(" ")),
+            format!("fall 9 3000 1 {}", pose.join(" ")),
             format!("fall 1 3000 2 {}", pose.join(" ")),
             format!("fall 1 high 0 {}", pose.join(" ")),
             format!("fall 1 3000 0 {}", pose[1..].join(" ")),

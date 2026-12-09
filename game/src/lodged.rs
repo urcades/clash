@@ -837,7 +837,7 @@ mod tests {
         // (bodies, slice 5: a chosen arrow)
         assert_eq!(parse("pull 1 2097154"), Ok(ClientMsg::PullAt(PLAYER, WRAP_START, [0, 0], 2_097_154)));
         assert_eq!(parse("pull-done 2 5 -6 7"), Ok(ClientMsg::PullAt(CLONE, WRAP_DONE, [5, -6], 7)));
-        for bad in ["pull 3", "pull-done 1 0", "pull-done 1 0 99999", "pull-from 1 x 0 0"] {
+        for bad in ["pull 9", "pull-done 1 0", "pull-done 1 0 99999", "pull-from 1 x 0 0"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }

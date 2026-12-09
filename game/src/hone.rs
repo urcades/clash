@@ -54,9 +54,8 @@ pub fn mended(v: &ItemVoxel) -> Option<ItemVoxel> {
 }
 
 fn work(db: &Db<Arena>, body: BodyId, hand: u8, what: &str, f: fn(&ItemVoxel) -> Option<ItemVoxel>) -> Result<u32, String> {
-    use crate::bodies::{CLONE, PLAYER};
-    if body != PLAYER && body != CLONE {
-        return Err(format!("only the player or the clone tends a weapon, not body {body}"));
+    if !crate::bodies::is_fighter(body) {
+        return Err(format!("only a fighter tends a weapon, not body {body}"));
     }
     if hand > 1 {
         return Err(format!("there is no hand {hand}"));

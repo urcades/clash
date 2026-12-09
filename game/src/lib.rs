@@ -18,6 +18,7 @@ pub mod creature;
 pub mod damage;
 pub mod down;
 pub mod fall;
+pub mod fighters;
 pub mod flail;
 pub mod force;
 pub mod gear;

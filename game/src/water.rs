@@ -239,7 +239,7 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
 /// clone.
 pub fn float_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut out = String::from("float\n");
-    for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+    for body in crate::bodies::FIGHTERS {
         if r.bodies.contains(&body)?
             && let Some(d) = density(r, body)?
         {

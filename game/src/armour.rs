@@ -871,8 +871,8 @@ pub fn don_from(
     now_ms: u64,
 ) -> Result<(), String> {
     use crate::bodies::{CLONE, PLAYER};
-    if body != PLAYER && body != CLONE {
-        return Err(format!("only the player or the clone takes from a stand, not body {body}"));
+    if !crate::bodies::is_fighter(body) {
+        return Err(format!("only a fighter takes from a stand, not body {body}"));
     }
     if from != PLAYER && from != CLONE {
         return Err(format!("there is no stand of body {from}"));
@@ -1142,9 +1142,8 @@ pub fn set_suit_built(
 /// What `body` (1 the player, 2 the clone) is given by a `suit` line: the
 /// whole of suit `suit` (0..=4), in one transaction.
 pub fn choose(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, suit: u8) -> Result<(), String> {
-    use crate::bodies::{CLONE, PLAYER};
-    if body != PLAYER && body != CLONE {
-        return Err(format!("only the player or the clone wears a suit, not body {body}"));
+    if !crate::bodies::is_fighter(body) {
+        return Err(format!("only a fighter wears a suit, not body {body}"));
     }
     if usize::from(suit) >= SUITS.len() {
         return Err(format!("there is no suit {suit}"));

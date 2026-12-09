@@ -1075,7 +1075,7 @@ fn a_refused_put_is_labelled() {
             "put 0 rack",
             "a put line is `put [<body>] <0|1> <home|feet>`",
         ),
-        ("put 3 0 home", "only body 1 or 2 puts down, not 3"),
+        ("put 9 0 home", "only a fighter puts down, not 9"),
         ("put 2 0 feet", "hand 0 holds nothing"),
         ("put 0 feet", "hand 0 holds nothing"),
         ("swap rack 0", "rack place 0 is empty"),
@@ -1808,7 +1808,7 @@ fn a_refused_guard_is_labelled() {
     })
     .unwrap();
     for (line, why) in [
-        ("guard 9 1", "only body 1 or 2 guards, not 9"),
+        ("guard 9 1", "only a fighter guards, not body 9"),
         ("guard 1", "a guard line is `guard <body> <0|1|2>`"),
         ("guard 1 up", "a guard line is `guard <body> <0|1|2>`"),
         ("guard 2 1", "body 2 is opened"),
@@ -1955,7 +1955,7 @@ fn a_refused_pressed_guard_is_labelled() {
     })
     .unwrap();
     for (line, why) in [
-        ("guard 9 2", "only body 1 or 2 guards, not 9"),
+        ("guard 9 2", "only a fighter guards, not body 9"),
         ("guard 2 2", "body 2 is opened"),
         ("guard 1 3", "a guard line is `guard <body> <0|1|2>`"),
     ] {

@@ -37,7 +37,9 @@
 
 use fold3::schema::Db;
 
-use crate::bodies::{self, CLONE, LEFT, PLAYER, RIGHT};
+use crate::bodies::{self, LEFT, PLAYER, RIGHT};
+#[cfg(test)]
+use crate::bodies::CLONE;
 use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, Draw, ItemId, ItemRow, Loosed, Place, Weapon};
 
 /// The shapes ([`crate::schema::ThrowRow::shape`]): point first, no tumble.
@@ -212,7 +214,7 @@ fn thrown_by(r: &ArenaRead<'_>, body: BodyId, hand: u8) -> fold3::Result<(ItemId
 /// alive and awake, not knocked open, clashed, flinched, retching or
 /// moving an item, its guard is down and it is not mid-swing.
 fn unable(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<Option<String>> {
-    if body != PLAYER && body != CLONE {
+    if !bodies::is_fighter(body) {
         return Ok(Some(format!("body {body} is no fighter")));
     }
     let (_, held) = crate::caps::read(r, body)?;

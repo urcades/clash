@@ -18,6 +18,32 @@ use crate::{caps, paint, strike, voxels, wounds};
 pub const PLAYER: BodyId = 1;
 pub const CLONE: BodyId = 2;
 
+/// (Deathmatch, slice 2) The most fighters an arena holds: body 1 (the
+/// page's own body), 2 (the duel's clone) and the extra fighters 3 up to
+/// this, which a `fighter` line spawns ([`add_fighter`]). Pieces, items and
+/// corpses are `FIRST_PIECE` and up.
+pub const MAX_FIGHTERS: BodyId = 6;
+
+/// Every fighter id, 1 to [`MAX_FIGHTERS`] (whether it stands now or not).
+pub const FIGHTERS: std::ops::RangeInclusive<BodyId> = PLAYER..=MAX_FIGHTERS;
+
+/// Whether `body` is a fighter's id: one a page moves, swings and dresses.
+pub fn is_fighter(body: BodyId) -> bool {
+    FIGHTERS.contains(&body)
+}
+
+/// The fighters standing in the arena now (each id of [`FIGHTERS`] with a
+/// `bodies` row), in id order: the duel's two, and any extra ones.
+pub fn fighters(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<Vec<BodyId>> {
+    let mut out = Vec::new();
+    for body in FIGHTERS {
+        if r.bodies.contains(&body)? {
+            out.push(body);
+        }
+    }
+    Ok(out)
+}
+
 /// The hands of `holds` keys.
 pub const LEFT: u8 = 0;
 pub const RIGHT: u8 = 1;
@@ -616,7 +642,7 @@ pub const STANCES_PER_SECOND: u32 = 5;
 /// [`crate::down::RISING`]. Refused, with nothing written, otherwise. A
 /// stance already stored is not written again.
 pub fn set_stance(db: &Db<Arena>, body: BodyId, stance: Stance) -> Result<(), String> {
-    if body != CLONE && body != PLAYER {
+    if !is_fighter(body) {
         return Err(format!("body {body} has no stance"));
     }
     if stance.posture > crate::down::RISING {
@@ -823,7 +849,32 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
             })
         };
         let (dp, dc) = (made(PLAYER)?, made(CLONE)?);
+        // (deathmatch, slice 2: every extra fighter goes, and its belt's
+        // rolls and its stand's pieces; the seed below takes its other items back, as it does
+        // every item not its own)
+        let mut extras: Vec<BodyId> = Vec::new();
+        for body in CLONE + 1..=MAX_FIGHTERS {
+            if r.bodies.contains(&body)? {
+                extras.push(body);
+            }
+        }
+        let belted: Vec<ItemId> = r
+            .items
+            .iter()
+            .filter_map(|row| match row {
+                Ok((id, ItemRow { at: Place::Belt { body, .. } | Place::Stand { body, .. }, .. })) if extras.contains(&body) => Some(Ok(id)),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<fold3::Result<_>>()?;
         crate::build::clear_all(tx)?;
+        for body in extras {
+            crate::fighters::clear_rows(tx, body)?;
+        }
+        for id in belted {
+            tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
+        }
         // (the ladder, slice 3: a new run's bank)
         crate::ladder::clear(tx)?;
         clear_body(tx, PLAYER, &dp)?;
@@ -1055,6 +1106,12 @@ fn fill_body(
         crate::blood::none(tx, body)?;
     }
     strike::write_signal(tx, body, [true; 16])
+}
+
+/// (Deathmatch, slice 2) [`remove_body`] keeping nothing: every row of
+/// `body` gone (an extra fighter taken away, `fighters::unmake`).
+pub(crate) fn unmake_rows(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    remove_body(tx, body, &HashSet::new())
 }
 
 /// Remove `body`'s rows from every table (its wounds and paint too), as

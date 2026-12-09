@@ -429,8 +429,8 @@ fn seed(tx: &mut ArenaWrite<'_>, all: bool) -> fold3::Result<()> {
 }
 
 fn checks(body: BodyId, hand: u8, spot: u8) -> Result<(), String> {
-    if body != bodies::PLAYER && body != bodies::CLONE {
-        return Err(format!("only the player or the clone hangs things, not body {body}"));
+    if !bodies::is_fighter(body) {
+        return Err(format!("only a fighter hangs things, not body {body}"));
     }
     if hand != LEFT && hand != RIGHT {
         return Err(format!("there is no hand {hand}"));
