@@ -93,6 +93,9 @@ pub const PER_SECOND: u32 = 4;
 /// (Slice 3) The most presses and digs one connection may make a second
 /// (both bodies' feet, a lying body, blows; over it they are dropped).
 pub const SNOW_PER_SECOND: u32 = 40;
+/// (Fix-ups: blood on snow) The most `snowblood` lines one connection may
+/// send a second (each up to 32 spots).
+pub const STAIN_PER_SECOND: u32 = 20;
 /// Steps between a chunk's soaking and drying (a second): a chunk settles
 /// at the steps where its key and the step sum to a multiple of this.
 pub const SETTLE: u64 = 20;
@@ -288,6 +291,11 @@ pub enum Change {
     /// (slice 7) a flame at (x, y, z) mm lights the oil within `r` mm whose
     /// floor is within [`PRESS_MM`] of y.
     Ignite { at: [i32; 3], r: i32 },
+    /// (fix-ups: blood on snow) a liquid of `kind` landed on the snow at
+    /// up to [`STAIN_SPOTS`] spots, the first `count` of `spots` (x, y, z
+    /// mm, y its surface, and how much, 1..=15), each on its column's snow
+    /// (`Grid::stain`: the four round it take a share as it soaks in).
+    Stain { kind: u8, count: u8, spots: [[i32; 4]; STAIN_SPOTS] },
 }
 
 impl Change {
@@ -304,6 +312,13 @@ impl Change {
             Change::Fog { pm } => format!("gridc {step} fog {pm}"),
             Change::Spill { at, units, kind } => format!("gridc {step} spill {} {} {} {units} {kind}", at[0], at[1], at[2]),
             Change::Ignite { at, r } => format!("gridc {step} ignite {} {} {} {r}", at[0], at[1], at[2]),
+            Change::Stain { kind, count, spots } => {
+                let mut out = format!("gridc {step} stain {kind}");
+                for s in spots.iter().take(usize::from(*count)) {
+                    out.push_str(&format!(" {} {} {} {}", s[0], s[1], s[2], s[3]));
+                }
+                out
+            }
         }
     }
 }
@@ -324,6 +339,16 @@ pub const PRESS_MM: i32 = 400;
 pub const MELT_MM: i32 = 1000;
 const FALL_PER: i64 = 1_200_000;
 pub const MELT_EVERY: u64 = 40;
+/// (Fix-ups: blood on snow, the same in grid.js) a stain lands on snow
+/// lying on a floor at most this far under where it landed (mm); a spill
+/// stains 1 a this many units (a millilitre), 1 to 6 at once; a stain
+/// under this much snow fallen since (at a full share, hundredths of a mm)
+/// is buried, and new blood starts it again.
+pub const STAIN_OVER_MM: i32 = 800;
+pub const SPILL_STAIN: i64 = 250;
+pub const STAIN_BURIED: u32 = 1500;
+/// (Fix-ups) The most spots one `Change::Stain` carries.
+pub const STAIN_SPOTS: usize = 8;
 /// (Slice 4) The drifts' rule's constants (the same in grid.js): a column
 /// in the lee of a wall (a column [`WALL_MM`] higher upwind, looked for
 /// every [`LEE_STEP`] columns out to [`LEE_COLS`]) takes the snow drifted
@@ -788,6 +813,18 @@ impl Grid {
                         self.add_as(w, ci + di, ck + dk, at[1] + FEET_MM, each + extra, kind.min(OIL));
                     }
                 }
+                // (fix-ups: blood on snow) and where snow lies, it is stained
+                // (a pool's heart under a body: more as more is spilt)
+                if kind != WATER {
+                    let n = u8::try_from((units / SPILL_STAIN).clamp(1, 6)).unwrap_or(1);
+                    self.stain(w, ci, ck, at[1], kind.min(OIL), n, k.snow_most, true);
+                }
+            }
+            Change::Stain { kind, count, spots } => {
+                for s in spots.iter().take(usize::from(count)) {
+                    let (ci, ck) = self.column(s[0], s[2]);
+                    self.stain(w, ci, ck, s[1], kind.clamp(1, OIL), u8::try_from(s[3].clamp(1, 15)).unwrap_or(1), k.snow_most, false);
+                }
             }
             Change::Ignite { at, r } => self.ignite(w, at, r, k),
             Change::Rain { pm } => self.rain = pm.min(1000),
@@ -803,8 +840,8 @@ impl Grid {
                     let chunk = self.chunks.get_mut(&ck).unwrap();
                     let mut changed = false;
                     for c in chunk.values_mut() {
-                        if c.fell > 0 || c.packed > 0 || c.loose > 0 {
-                            (c.packed, c.loose, c.fell) = (0, 0, 0);
+                        if c.fell > 0 || c.packed > 0 || c.loose > 0 || c.stain > 0 {
+                            (c.packed, c.loose, c.fell, c.stain, c.bled) = (0, 0, 0, 0, 0);
                             changed = true;
                         }
                     }
@@ -1283,6 +1320,55 @@ impl Grid {
         }
     }
 
+    /// (Fix-ups: blood on snow) Column (i, k)'s snow stained by `n` of a
+    /// liquid of `kind` landed at height y (mm: on its snow, or for a
+    /// spill, at the feet: `spill`), and the four columns round it by a
+    /// quarter of what it gained (its amount over 4, before and after), where snow lies on a floor at most
+    /// [`STAIN_OVER_MM`] under y and not over [`FEET_MM`] above it. A
+    /// stain's amount is at most 15; a mix takes the higher kind; `bled`
+    /// marks the snow fallen then.
+    #[allow(clippy::too_many_arguments)]
+    fn stain(&mut self, w: &World<'_>, i: i32, k: i32, y: i32, kind: u8, n: u8, most: i64, spill: bool) {
+        let mut m = n;
+        for (q, (di, dk)) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].into_iter().enumerate() {
+            let Some((t, kk, snow, _)) = self.snow_here(w, i + di, k + dk, most) else {
+                if q == 0 {
+                    return;
+                }
+                continue;
+            };
+            if snow < VOX / 2 || t > y + FEET_MM || (!spill && y - t > STAIN_OVER_MM) || (spill && (t - y).abs() > PRESS_MM) {
+                if q == 0 {
+                    return;
+                }
+                continue;
+            }
+            let mat = self.top_at(w, i + di, k + dk).map_or(255, |(_, m)| m);
+            let ck = self.chunk_of(i + di, k + dk);
+            let bled = self.fallen.saturating_add(1);
+            let c = self.chunks.entry(ck).or_default().entry(kk).or_insert(GridCell {
+                col: Self::col_of(i + di, k + dk),
+                floor: t,
+                mat,
+                kind: WATER,
+                ..GridCell::default()
+            });
+            let buried = c.stain > 0 && bled.saturating_sub(c.bled) > STAIN_BURIED;
+            let (was_kind, was_n) = if buried { (0, 0) } else { (c.stain >> 4, c.stain & 15) };
+            let now_n = (was_n + m).min(15);
+            c.stain = (was_kind.max(kind) << 4) | now_n;
+            c.bled = bled;
+            self.dirty.insert(ck);
+            if q == 0 {
+                // (the four round take a quarter of what the middle gained: it soaks out)
+                m = now_n / 4 - was_n / 4;
+                if m == 0 {
+                    return;
+                }
+            }
+        }
+    }
+
     fn melt(&mut self, w: &World<'_>, at: [i32; 3], r: i32, units: i32, water_pm: i32, most: i64) {
         for (i, k, t, lost) in self.take(w, at, r, i64::from(units), MELT_MM, most) {
             self.add(w, i, k, t, lost * i64::from(water_pm) / 1000);
@@ -1480,7 +1566,7 @@ impl Grid {
                     woken.push(c.col);
                 }
             }
-            chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0);
+            chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0 || c.stain > 0);
             let empty = chunk.is_empty();
             for col in woken {
                 let (i, kz) = self.ik(ck, col);
@@ -1761,7 +1847,7 @@ impl Grid {
         // the empty stacks go (each was stepped, so its chunk moved)
         for (ck, kk) in empties {
             let Some(chunk) = self.chunks.get_mut(&ck) else { continue };
-            if chunk.get(&kk).is_some_and(|c| c.water == 0 && c.flow == [0; 4] && c.packed == 0 && c.loose == 0 && c.ice == 0 && c.fell == 0) {
+            if chunk.get(&kk).is_some_and(|c| c.water == 0 && c.flow == [0; 4] && c.packed == 0 && c.loose == 0 && c.ice == 0 && c.fell == 0 && c.stain == 0) {
                 chunk.remove(&kk);
             }
             if chunk.is_empty() {
@@ -1789,6 +1875,10 @@ impl Grid {
                 // (slice 7) and the dye, where there is any
                 if c.dye > 0 {
                     h = mix(h, c.dye);
+                }
+                // (fix-ups) and the stain on its snow, where there is one
+                if c.stain > 0 {
+                    h = mix(mix(h, u32::from(c.stain)), c.bled);
                 }
                 sum = sum.wrapping_add(h);
             }
@@ -1822,8 +1912,8 @@ impl Grid {
             cells.sort_unstable_by_key(|c| key(c.col, c.floor));
             for c in cells {
                 out.push_str(&format!(
-                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3], c.fell, c.dye
+                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3], c.fell, c.dye, c.stain, c.bled
                 ));
             }
         }
@@ -2459,6 +2549,25 @@ pub fn dig(db: &Arc<Db<Arena>>, at: [i32; 3], r: i32, dir: [i32; 2], pm: i32) ->
     Ok(())
 }
 
+/// (Fix-ups: blood on snow) A `snowblood <kind> <x> <y> <z> <n> …` line:
+/// drops of a liquid landed on the snow (a `Change::Stain` each
+/// [`STAIN_SPOTS`]).
+pub fn stain(db: &Arc<Db<Arena>>, kind: u8, spots: &[[i32; 4]]) -> Result<(), String> {
+    let h = host(db)?;
+    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+    if h.grid.fallen == 0 && h.grid.snow == 0 {
+        return Ok(());
+    }
+    for group in spots.chunks(STAIN_SPOTS) {
+        let mut out = [[0; 4]; STAIN_SPOTS];
+        for (o, s) in out.iter_mut().zip(group) {
+            *o = [s[0], s[1], s[2], s[3].clamp(1, 15)];
+        }
+        push(&mut h, Change::Stain { kind: kind.clamp(1, OIL), count: u8::try_from(group.len()).unwrap_or(0), spots: out });
+    }
+    Ok(())
+}
+
 /// The stack under a body's feet at `pos` (mm) on `db`'s grid: its top
 /// and floor (mm). None with no grid kept or no liquid there. (The grid's
 /// lock is taken first, then the store read: never inside a transaction.)
@@ -2604,6 +2713,38 @@ mod tests {
         assert!(g.burning.is_empty(), "and burnt out");
         let blood = g.chunks.values().flat_map(|c| c.values()).filter(|c| c.kind == BLOOD && c.dye > 0).count();
         println!("blood stacks left {blood}; drained {} l, soaked {} l, dried {} l", g.drained / 250_000, g.soaked / 250_000, g.dried / 250_000);
+    }
+
+    /// (Fix-ups: blood on snow) drops landing on the snow stain their
+    /// column and a share of the four round it; on bare ground, nothing;
+    /// the stain is in the hash (the page's grid keeps the same rule).
+    #[test]
+    fn blood_on_the_snow_stains_its_columns() {
+        let (b, ch, levels) = world_parts();
+        let w = World { b, ch: &ch, levels: &levels };
+        let k = Knobs::defaults();
+        let grass = b.ground_at(-31_400, 0, 3000).unwrap();
+        let spots = |n| {
+            let mut s = [[0; 4]; STAIN_SPOTS];
+            s[0] = [-31_400, grass + 200, 3000, n];
+            s
+        };
+        // bare: no stain
+        let mut g = Grid::new(b);
+        g.pending.push((1, Change::Stain { kind: BLOOD, count: 1, spots: spots(8) }));
+        g.step(&w, &k);
+        assert!(g.chunks.values().flat_map(|c| c.values()).all(|c| c.stain == 0), "no snow, no stain");
+        // 200 mm of snow: stained, the four round it a quarter as much
+        let mut g = Grid::new(b);
+        g.pending.push((1, Change::Fill { units: 200 * u32::try_from(PER_MM).unwrap() }));
+        g.step(&w, &k);
+        let before = g.hash();
+        g.pending.push((g.step + 1, Change::Stain { kind: BLOOD, count: 1, spots: spots(8) }));
+        g.step(&w, &k);
+        let mut n: Vec<u8> = g.chunks.values().flat_map(|c| c.values()).filter(|c| c.stain > 0).map(|c| c.stain).collect();
+        n.sort_unstable();
+        assert_eq!(n, vec![(BLOOD << 4) | 2, (BLOOD << 4) | 2, (BLOOD << 4) | 2, (BLOOD << 4) | 2, (BLOOD << 4) | 8], "the column and the four round it");
+        assert_ne!(g.hash(), before, "the stain is in the hash");
     }
 
     /// The design's second: a body's depth read from the grid.

@@ -142,6 +142,10 @@ window.Render = (() => {
   // (weather, slice 3) the falling snow: the most flakes drawn, their box
   // round the eye (half width, half height, m), their fall (m/s); the
   // snow's regions sent to the GPU a frame (the rest wait)
+  // (fix-ups: fine snow) within FINE_NEAR m of the eye the loose snow's top
+  // shows its 20 mm steps, fading out by FINE_FAR
+  const FINE_NEAR = 2.5, FINE_FAR = 4.5;
+  const STAIN_COVERED = 1500; // (fix-ups) hundredths of a mm: a stain on the snow is buried under this much snow fallen since
   const FLAKES_MOST = 6000, FLAKE_BOX = 10, FLAKE_TALL = 6, FLAKE_FALL = 1.1, SNOW_UPLOADS = 3;
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
   // (weather and light, slice L3) light through the air (Air's: frame.air)
@@ -439,8 +443,10 @@ out vec3 vWorld;
 out vec3 vCorner;
 flat out float vTint;
 out float vDepth;
+flat out vec3 vCell; // (fix-ups: snow on things) the voxel, for its own share of a cap
 void main() {
   uint part = min(aPart, 15u);
+  vCell = aCell + vec3(float(part) * 37.0, 0.0, 0.0);
   vDepth = 0.0;
   vColor = aColor;
   vCorner = aCorner;
@@ -487,6 +493,8 @@ in highp vec3 vWorld;
 in vec3 vCorner;
 flat in float vTint;
 in float vDepth;
+flat in vec3 vCell;
+uniform float uSnowCap; // (fix-ups) the snow settled on this body or thing: 0 none, 1 a voxel's top each covered
 uniform vec4 uTint; // the tint's colour and amount
 uniform vec4 uClear; // the clear centre: in, out (half-heights), near (m), strength (0: off)
 uniform vec2 uViewport;
@@ -517,6 +525,12 @@ ${CUBE_EDGE}void main() {
   // softness)
   vec3 shade = vAo < 0.05 ? vec3(1.0) : lightAt(n, face, vWorld, 0.35) * mix(0.55, 1.0, vAo);
   vec3 c = min(vColor * shade, vec3(1.0));
+  // (fix-ups: snow on things) a voxel's top facing the sky, kept still in
+  // the snowfall, whitens voxel by voxel as the snow settles (a share of
+  // them first, all at uSnowCap 1)
+  if (uSnowCap > 0.0 && face.y > 0.6 && vAo >= 0.05 && fract(sin(dot(vCell, vec3(12.9898, 78.233, 37.719))) * 43758.5453) < uSnowCap * 1.15 - 0.1) {
+    c = min(vec3(0.86, 0.88, 0.92) * lightAt(vec3(0.0, 1.0, 0.0), face, vWorld, 0.5), vec3(1.0));
+  }
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
 }`;
@@ -692,6 +706,7 @@ uniform float uMatVary[${MATERIALS}];
 uniform int uMatPattern[${MATERIALS}];
 uniform vec4 uField; // x0, z0, x1, z1: the field's walls
 uniform float uWet; // (weather, slice 2) how wet the open ground is (0..1)
+uniform float uSnowCap; // (fix-ups: snow on things) a mechanism's part kept still in the snowfall: 0 none .. 1 its open tops white
 out vec4 outColor;
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
@@ -834,6 +849,13 @@ void main() {
   vec3 bloods[5] = vec3[5](vec3(0.42, 0.03, 0.04), vec3(0.29, 0.03, 0.035), vec3(0.20, 0.08, 0.05), vec3(0.08, 0.07, 0.065), vec3(0.86, 0.84, 0.80));
   c = mix(c, bloods[look], mixes[level] * (look == 4 ? 0.55 : 1.0));
   if (level > 0 && (look == 0 || look == 3)) c += vec3(0.05, 0.02, 0.02) * pow(max(dot(vNormal, light), 0.0), 8.0);
+  // (fix-ups: snow on things) a mechanism's top open to the sky whitens,
+  // 20 mm voxel by voxel, as the snow settles on it
+  if (uSnowCap > 0.0 && vNormal.y > 0.6) {
+    highp vec3 q = vPos + vNormal * 0.03;
+    vec3 v = floor(vPos * 50.0 - vNormal * 0.5);
+    if ((uSkyBox.z <= 0.0 || skyTop(q.xz) <= q.y + 0.05) && h21(v.xz + v.y * 7.3) < uSnowCap * 1.15 - 0.1) { c = vec3(0.86, 0.88, 0.92); sheen = vec3(0.0); }
+  }
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
   outColor = vec4(sensed(min(c * shade + sheen, vec3(1.0)), vPos, edge), 1.0);
@@ -935,6 +957,7 @@ layout(location = 1) in ivec2 aFloor;
 layout(location = 2) in uvec4 aSnow;
 layout(location = 3) in float aFell;
 layout(location = 4) in ivec2 aLee; // (weather, slice 4) its lee share (per mille) and the octant it was worked out for
+layout(location = 5) in float aBled; // (fix-ups) the snow fallen when its stain last landed (−1 none)
 uniform mat4 uViewProj;
 uniform highp vec2 uOrigin; // the field's corner (m)
 uniform highp vec2 uFallen;
@@ -944,9 +967,11 @@ out highp vec3 vPos;
 out float vPacked;
 flat out uint vFace;
 flat out uint vStain; // (weather, slice 7) a liquid on the column: kind × 16 + how much (sixteenths)
+out float vStainSeen; // (fix-ups) how much of a stain that landed on it the snow since leaves seen
 void main() {
   vFace = aSnow.w & 3u;
   vStain = aSnow.w >> 2u;
+  vStainSeen = aBled < 0.0 ? 1.0 : 1.0 - smoothstep(0.0, ${STAIN_COVERED.toFixed(1)}, max(0.0, uFallen.x - aBled) * float(aSnow.x) / 1000.0);
   highp float s = float(aSnow.x), L = float(aSnow.y), P = float(aSnow.z) * 2000.0, d;
   if (aFell < 0.0) d = clamp(floor(uFallen.x * s / 1000.0) + (s > 0.0 && aLee.y == int(uDrift.y) ? floor(uDrift.x * float(aLee.x) / 1000.0) : 0.0), 0.0, uFallen.y);
   else d = P + min(L + floor(max(0.0, uFallen.x - aFell) * s / 1000.0), max(0.0, uFallen.y - P));
@@ -966,8 +991,21 @@ in highp vec3 vPos;
 in float vPacked;
 flat in uint vFace;
 flat in uint vStain;
+in float vStainSeen;
+uniform highp vec2 uDrift; // (fix-ups: fine snow) y: the wind's octant, the way the ripples run
 out vec4 outColor;
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// (fix-ups: fine snow) the lie of the loose snow's top, in 20 mm voxels
+// (0..2) for column c (in 20 mm): ridges running with the wind (w), a few
+// voxels across and tens long, bumps of a few voxels, and a voxel here and
+// there; drawn only near the eye (no geometry: each column's top and the
+// side it shows to a lower neighbour shaded as if stepped)
+float fineAt(vec2 c, vec2 w) {
+  vec2 q = vec2(dot(c, w), dot(c, vec2(-w.y, w.x)));
+  float rip = sin(q.y * 0.75 + 2.2 * sin(q.x * 0.09 + h21(floor(q / 60.0)) * 6.28) + h21(floor(vec2(q.x / 30.0, q.y / 9.0))) * 2.0);
+  float bump = h21(floor(c / 4.0)) - 0.5, grain = h21(c) - 0.5;
+  return floor(clamp(1.1 + 0.9 * rip + 0.9 * bump + 0.35 * grain, 0.0, 2.99));
+}
 void main() {
   // (a side faces the lower column, the side the eye sees it from)
   highp vec3 e = uDark.xyz - vPos;
@@ -975,13 +1013,36 @@ void main() {
   // a speck per voxel of the surface, and a glint now and then
   vec3 cell = floor(vPos * 50.0 - n * 0.5);
   float speck = h21(cell.xz + cell.y * 17.0);
-  vec3 c = mix(vec3(0.86, 0.88, 0.92), vec3(0.70, 0.73, 0.78), vPacked) * (0.93 + 0.09 * speck);
+  // (fix-ups: fine snow) near the eye, the loose snow's top in 20 mm steps
+  float fine = vFace == 0u ? (1.0 - smoothstep(${FINE_NEAR.toFixed(2)}, ${FINE_FAR.toFixed(2)}, length(e))) * (1.0 - vPacked) : 0.0;
+  float lift = 0.0;
+  if (fine > 0.01) {
+    float a = uDrift.y * 0.7853982;
+    vec2 w = vec2(cos(a), sin(a)), cc = cell.xz, f = fract(vPos.xz * 50.0);
+    float h = fineAt(cc, w);
+    float px = fineAt(cc + vec2(1.0, 0.0), w), mx = fineAt(cc - vec2(1.0, 0.0), w), pz = fineAt(cc + vec2(0.0, 1.0), w), mz = fineAt(cc - vec2(0.0, 1.0), w);
+    // (a step's side: the edge of this column toward a lower neighbour)
+    vec3 m = vec3(0.0, 1.0, 0.0);
+    float edge = 0.3;
+    if (f.x > 1.0 - edge && px < h) m = vec3(1.0, 0.7, 0.0);
+    else if (f.x < edge && mx < h) m = vec3(-1.0, 0.7, 0.0);
+    else if (f.y > 1.0 - edge && pz < h) m = vec3(0.0, 0.7, 1.0);
+    else if (f.y < edge && mz < h) m = vec3(0.0, 0.7, -1.0);
+    n = normalize(mix(n, normalize(m), fine));
+    // (a column higher than those round it catches more light; one in a
+    // hollow less)
+    lift = (h - 0.25 * (px + mx + pz + mz) + 0.5 * (h - 1.0)) * fine;
+  }
+  vec3 c = mix(vec3(0.86, 0.88, 0.92), vec3(0.70, 0.73, 0.78), vPacked) * (0.93 + 0.09 * speck) * (1.0 + 0.045 * lift);
   // (weather, slice 7) blood soaked into the snow, red, patchy by the voxel
-  if (vStain > 0u) {
+  // (fix-ups: blood on snow) a column a drop landed on is bright red; more
+  // soaks darker (and spreads to the columns round it: the grid's); the
+  // snow fallen since buries it
+  if (vStain > 0u && vStainSeen > 0.01) {
     uint kind = vStain >> 4u;
-    float much = float(vStain & 15u) / 15.0 * (0.75 + 0.35 * speck);
-    vec3 tint = kind == 1u ? vec3(0.62, 0.05, 0.06) : kind == 2u ? vec3(0.25, 0.04, 0.035) : kind == 3u ? vec3(0.62, 0.55, 0.25) : vec3(0.10, 0.09, 0.08);
-    c = mix(c, tint, clamp(much, 0.0, 0.92));
+    float much = float(vStain & 15u) / 15.0;
+    vec3 tint = kind == 1u ? mix(vec3(0.78, 0.05, 0.06), vec3(0.32, 0.02, 0.03), smoothstep(0.2, 1.0, much)) : kind == 2u ? vec3(0.25, 0.04, 0.035) : kind == 3u ? vec3(0.62, 0.55, 0.25) : vec3(0.10, 0.09, 0.08);
+    c = mix(c, tint * (0.9 + 0.2 * speck), clamp(0.72 + 0.25 * much, 0.0, 0.96) * vStainSeen);
   }
   // (snow takes light in and gives it out round about: a side is lit
   // nearly as its top is, a little less)
@@ -1880,7 +1941,7 @@ void main() {
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
       } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
-      voxel: { ...skinned(voxel), ...lit(voxel), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
+      voxel: { ...skinned(voxel), ...lit(voxel), snowCap: gl.getUniformLocation(voxel, "uSnowCap"), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
@@ -1901,7 +1962,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeCount: cubeData.length / 6,
@@ -2034,7 +2095,7 @@ void main() {
         if (g) { gl.deleteBuffer(g.buf); gl.deleteVertexArray(g.vao); sn.regions.delete(key); }
         continue;
       }
-      const quads = data.length / (4 * (window.Grid ? window.Grid.SNOW_BYTES : 24));
+      const quads = data.length / (4 * (window.Grid ? window.Grid.SNOW_BYTES : 28));
       if (quads > sn.quads) {
         // the shared indices: 0 1 2, 0 2 3 a quad
         const q = Math.max(quads, sn.quads * 2, 4096), ix = new Uint32Array(q * 6);
@@ -2049,7 +2110,7 @@ void main() {
         gl.bindVertexArray(g.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, g.buf);
         gl.enableVertexAttribArray(0);
-        const S = window.Grid ? window.Grid.SNOW_BYTES : 24;
+        const S = window.Grid ? window.Grid.SNOW_BYTES : 28;
         gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_SHORT, S, 0);
         gl.enableVertexAttribArray(1);
         gl.vertexAttribIPointer(1, 2, gl.SHORT, S, 4);
@@ -2059,6 +2120,8 @@ void main() {
         gl.vertexAttribPointer(3, 1, gl.FLOAT, false, S, 16);
         gl.enableVertexAttribArray(4); // (weather, slice 4: the lee share)
         gl.vertexAttribIPointer(4, 2, gl.SHORT, S, 20);
+        gl.enableVertexAttribArray(5); // (fix-ups: when its stain landed)
+        gl.vertexAttribPointer(5, 1, gl.FLOAT, false, S, 24);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, sn.index);
         gl.bindVertexArray(null);
         sn.regions.set(key, g);
@@ -2881,6 +2944,7 @@ void main() {
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
       gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
+      gl.uniform1f(r.arena.snowCap, 0);
       for (const c of r.arena.chunks) {
         if (!c.count) continue;
         gl.bindVertexArray(c.vao);
@@ -2895,12 +2959,17 @@ void main() {
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
       // (hazards, slice 4) the mechanisms' parts, each where it is now
+      // (fix-ups: snow on things) the snow fallen since each last moved settles on its tops
+      const fell = frame.snow && frame.snow.fell > 0 ? frame.snow.fell : 0, capS = window.Snow ? window.Snow.CAP_S : 45;
       for (const c of r.arena.moving) {
         if (!c.count || !c.model) continue;
+        if (!c.still || c.still.some((v, k) => Math.abs(v - c.model[k]) > 1e-4) || fell < c.stillAt) { c.still = Array.from(c.model); c.stillAt = fell; }
+        gl.uniform1f(r.arena.snowCap, Math.min(1, (fell - c.stillAt) / capS));
         gl.uniformMatrix4fv(r.arena.model, false, c.model);
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
+      gl.uniform1f(r.arena.snowCap, 0);
     }
     // (weather, slice 3) the lying snow, solid, lit as the place is
     const sf = frame.snow;
@@ -2973,6 +3042,7 @@ void main() {
       const cl = frame.clear && b.clear > 0 ? frame.clear : null;
       gl.uniform4f(r.voxel.clear, cl ? cl[0] : 0, cl ? cl[1] : 0, cl ? cl[2] : 0, cl ? cl[3] * Math.min(1, b.clear) : 0);
       gl.uniform2f(r.voxel.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.uniform1f(r.voxel.snowCap, b.snow > 0 ? Math.min(1, b.snow) : 0); // (fix-ups: snow on things)
       drawWith(r.voxel, b, body, 1);
       const lit = hl && r.highlights.get(b.id);
       if (lit && lit.count > 0) {

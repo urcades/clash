@@ -141,7 +141,7 @@ window.Grid = (() => {
     }
   }
   const cellOf = (col, floor, mat) => ({
-    col, floor, mat, packed: 0, loose: 0, ice: 0, water: 0, kind: WATER, tint: 0, flow: [0, 0, 0, 0], fell: 0, dye: 0,
+    col, floor, mat, packed: 0, loose: 0, ice: 0, water: 0, kind: WATER, tint: 0, flow: [0, 0, 0, 0], fell: 0, dye: 0, stain: 0, bled: 0,
     nf: [0, 0, 0, 0], nt: [0, 0, 0, 0], nck: [0, 0, 0, 0], nd: -1, ck: 0, next: null, at: 0, // (the step's scratch)
     ny: [0, 0, 0, 0], ok: 0, // (slice 7: the dye carried each way, and its kind)
   });
@@ -346,7 +346,10 @@ window.Grid = (() => {
         const extra = di === 0 && dk === 0 ? ch.units - each * 9 : 0;
         add(G, ci + di, ck + dk, ch.at[1] + FEET_MM, each + extra, Math.min(OIL, ch.liquid));
       }
+      // (fix-ups: blood on snow) and where snow lies, it is stained
+      if (ch.liquid !== WATER) stain(G, ci, ck, ch.at[1], Math.min(OIL, ch.liquid), Math.max(1, Math.min(6, idiv(ch.units, SPILL_STAIN))), k.snow_most, true);
     }
+    if (ch.kind === "stain") for (const s of ch.spots) { const [ci, ck] = column(G, s[0], s[2]); stain(G, ci, ck, s[1], Math.max(1, Math.min(OIL, ch.liquid)), Math.max(1, Math.min(15, s[3])), k.snow_most, false); }
     if (ch.kind === "ignite") ignite(G, ch.at, ch.r, k);
     if (ch.kind === "rain") G.rain = Math.max(0, Math.min(1000, ch.pm | 0));
     // (slice 3) the snow's changes
@@ -610,7 +613,7 @@ window.Grid = (() => {
       let changed = false;
       for (let q = chunk.list.length - 1; q >= 0; q--) {
         const c = chunk.list[q];
-        if (c.fell > 0 || c.packed > 0 || c.loose > 0) { c.packed = 0; c.loose = 0; c.fell = 0; changed = true; }
+        if (c.fell > 0 || c.packed > 0 || c.loose > 0 || c.stain > 0) { c.packed = 0; c.loose = 0; c.fell = 0; c.stain = 0; c.bled = 0; changed = true; }
         if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.ice > 0)) chunk.remove(c);
       }
       if (changed) G.redraw.add(ck);
@@ -663,6 +666,33 @@ window.Grid = (() => {
       const [i, k] = lands[n], add = n === 0 ? thrown - each * (count - 1) : each;
       if (!snowHere(G, i, k, most)) continue;
       stamp(G, i, k, SH_T, SH_M, SH_P, SH_S - SH_P * VOX + add);
+    }
+  }
+  // (fix-ups: blood on snow, grid.rs's stain) column (i, k)'s snow stained
+  // by n of a liquid of `kind` landed at height y (mm), the four round it
+  // by a quarter of what it gained
+  const STAIN_OVER_MM = 800, SPILL_STAIN = 250, STAIN_BURIED = 1500;
+  function stain(G, i, k, y, kind, n, most, spill) {
+    let m = n;
+    const round = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+    for (let q = 0; q < 5; q++) {
+      const [di, dk] = round[q];
+      if (!snowHere(G, i + di, k + dk, most)) { if (q === 0) return; continue; }
+      const t = SH_T, snow = SH_S, mat = SH_M;
+      if (snow < VOX / 2 || t > y + FEET_MM || (!spill && y - t > STAIN_OVER_MM) || (spill && Math.abs(t - y) > PRESS_MM)) { if (q === 0) return; continue; }
+      const ck = chunkOf(G, i + di, k + dk), col = colOf(i + di, k + dk), bled = Math.min(4294967295, G.fallen + 1);
+      let chunk = G.chunks.get(ck);
+      if (!chunk) G.chunks.set(ck, (chunk = new Chunk()));
+      const c = chunk.find(col, t) || chunk.add(cellOf(col, t, mat));
+      const buried = c.stain > 0 && bled - c.bled > STAIN_BURIED;
+      const wk = buried ? 0 : c.stain >> 4, wn = buried ? 0 : c.stain & 15;
+      const nn = Math.min(15, wn + m);
+      c.stain = (Math.max(wk, kind) << 4) | nn;
+      c.bled = bled;
+      G.redraw.add(ck);
+      snowTouched(G, ck);
+      // (the four round take a quarter of what the middle gained: it soaks out)
+      if (q === 0) { m = (nn >> 2) - (wn >> 2); if (m === 0) return; }
     }
   }
   function melt(G, at, r, units, water, most) {
@@ -787,7 +817,7 @@ window.Grid = (() => {
         // (slice 2: a stack only thinned does not wake its neighbours (its
         // top fell no more than theirs did); one dried away does)
         if (c.water !== was && c.water === 0) wake(G, ci0 + (c.col % CHUNK), ck0 + Math.floor(c.col / CHUNK), s);
-        if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0)) chunk.remove(c);
+        if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0 || c.stain > 0)) chunk.remove(c);
       }
       if (changed) {
         G.active.add(ck);
@@ -963,7 +993,7 @@ window.Grid = (() => {
     // the empty stacks go (each was stepped, so its chunk moved)
     for (let q = 0; q < empties.length; q++) {
       const c = empties[q];
-      if (c.water > 0 || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0) continue;
+      if (c.water > 0 || c.packed > 0 || c.loose > 0 || c.ice > 0 || c.fell > 0 || c.stain > 0) continue;
       const chunk = G.chunks.get(c.ck);
       chunk.remove(c);
       if (chunk.size === 0) { G.chunks.delete(c.ck); G.marks.delete(c.ck); G.marksLast = null; }
@@ -981,6 +1011,7 @@ window.Grid = (() => {
       h = mix(mix(mix(mix(mix(mix(mix(h, c.col), c.floor >>> 0), c.mat), c.packed), c.loose), c.ice), c.water);
       h = mix(mix(mix(mix(mix(mix(mix(h, c.kind), c.tint), c.flow[0]), c.flow[1]), c.flow[2]), c.flow[3]), c.fell);
       if (c.dye > 0) h = mix(h, c.dye); // (slice 7)
+      if (c.stain > 0) h = mix(mix(h, c.stain), c.bled); // (fix-ups: the stain on its snow)
       sum = (sum + h) >>> 0;
     }
     // (slice 3) and the snow fallen
@@ -1014,7 +1045,7 @@ window.Grid = (() => {
     for (const c of msg.cells) {
       let chunk = G.chunks.get(c.ck);
       if (!chunk) G.chunks.set(c.ck, (chunk = new Chunk()));
-      chunk.add(Object.assign(cellOf(c.col, c.floor, c.mat), { packed: c.packed, loose: c.loose, ice: c.ice, water: c.water, kind: c.kind, tint: c.tint, flow: c.flow.slice(), fell: c.fell || 0, dye: c.dye || 0 }));
+      chunk.add(Object.assign(cellOf(c.col, c.floor, c.mat), { packed: c.packed, loose: c.loose, ice: c.ice, water: c.water, kind: c.kind, tint: c.tint, flow: c.flow.slice(), fell: c.fell || 0, dye: c.dye || 0, stain: c.stain || 0, bled: c.bled || 0 }));
       G.active.add(c.ck);
       if (c.tint > 0) G.burning.add(c.ck); // (slice 7)
     }
@@ -1184,24 +1215,27 @@ window.Grid = (() => {
   // (Slice 4) then its column's lee share (i16, per mille) and the octant
   // it was worked out for (i16; −1 none): the shader adds the snow
   // drifted by it. ----
-  const SNOW_BYTES = 24, SNOW_REGION = 4, SNOW_MESH_MS = 8, SIDE_HANG = 50;
+  const SNOW_BYTES = 28, SNOW_REGION = 4, SNOW_MESH_MS = 8, SIDE_HANG = 50;
   let SV = new ArrayBuffer(SNOW_BYTES * 65536), SV16 = new Uint16Array(SV), SVI16 = new Int16Array(SV), SV32 = new Float32Array(SV), SVN = 0;
-  function snowVertex(i, k, F, clamp, s, L, P, S, face, lee = 0, oct = -1) {
+  // (fix-ups: blood on snow) B: the snow fallen when its stain last landed (−1 none)
+  function snowVertex(i, k, F, clamp, s, L, P, S, face, lee = 0, oct = -1, B = -1) {
     if ((SVN + 1) * SNOW_BYTES > SV.byteLength) {
       const old = new Uint8Array(SV, 0, SVN * SNOW_BYTES);
       SV = new ArrayBuffer(SV.byteLength * 2); SV16 = new Uint16Array(SV); SVI16 = new Int16Array(SV); SV32 = new Float32Array(SV);
       new Uint8Array(SV).set(old);
     }
-    const o = SVN * 12;
+    const o = SVN * 14;
     SV16[o] = i; SV16[o + 1] = k;
     SVI16[o + 2] = Math.max(-32768, Math.min(32767, F)); SVI16[o + 3] = Math.max(-32768, Math.min(32767, clamp));
     SV16[o + 4] = s; SV16[o + 5] = Math.min(65535, L); SV16[o + 6] = Math.min(65535, P); SV16[o + 7] = face;
-    SV32[SVN * 6 + 4] = S;
+    SV32[SVN * 7 + 4] = S;
     SVI16[o + 10] = lee; SVI16[o + 11] = oct;
+    SV32[SVN * 7 + 6] = B;
     SVN++;
   }
   const E = CHUNK + 1, EC = E * E; // (a chunk's columns and the row and column past its +x and +z edges)
   const PT = new Uint8Array(EC); // (slice 7) each column's stain (kind × 16 + amount)
+  const PB = new Float64Array(EC); // (fix-ups) the snow fallen when its stain landed
   const PLE = new Int16Array(EC), PF = new Int32Array(EC), PS = new Uint16Array(EC), PP = new Uint16Array(EC), PL = new Uint32Array(EC), PSS = new Float64Array(EC), PK = new Float64Array(EC), PH = new Uint8Array(EC);
   function snowChunkMesh(G, ck) {
     const ci0 = (ck % G.cw) * CHUNK, ck0 = Math.floor(ck / G.cw) * CHUNK, ids = new Map();
@@ -1209,7 +1243,7 @@ window.Grid = (() => {
     let any = false;
     for (let a = 0; a < E; a++) for (let b = 0; b < E; b++) {
       const q = a * E + b, i = ci0 + b, k = ck0 + a;
-      PP[q] = 0; PL[q] = 0; PSS[q] = -1; PH[q] = 0; PS[q] = 0; PLE[q] = 0; PT[q] = 0;
+      PP[q] = 0; PL[q] = 0; PSS[q] = -1; PH[q] = 0; PS[q] = 0; PLE[q] = 0; PT[q] = 0; PB[q] = -1;
       if (!topAt(G, i, k)) { PF[q] = NO_TOP; PK[q] = -1; continue; }
       const t = TT; // (shareAt may read other columns' tops)
       PF[q] = t;
@@ -1218,9 +1252,11 @@ window.Grid = (() => {
       // (slice 7) a liquid on the column stains its snow: its kind and how
       // much (sixteenths, by the dye's depth: 4 mm and more the most)
       PT[q] = c && c.dye > 0 && c.kind !== WATER ? c.kind * 16 + Math.min(15, 1 + Math.floor(c.dye / 27)) : 0;
+      // (fix-ups: blood on snow) what landed on it wins, by the snow fallen since
+      if (c && c.stain > 0) { PT[q] = c.stain; PB[q] = c.bled - 1; }
       if (c && c.fell > 0) {
         PP[q] = c.packed; PL[q] = c.loose; PSS[q] = c.fell - 1; PH[q] = 1;
-        const key = `${t},${s},${c.packed},${c.loose},${c.fell},${PT[q]}`;
+        const key = `${t},${s},${c.packed},${c.loose},${c.fell},${PT[q]},${PB[q]}`;
         let id = ids.get(key);
         if (id === undefined) ids.set(key, (id = 1e12 + ids.size));
         PK[q] = id;
@@ -1228,6 +1264,7 @@ window.Grid = (() => {
         const lee = lees && s > 0 ? leeAt(G, i, k, true) : 0;
         PLE[q] = lee;
         PK[q] = ((t * 2048 + s) * 4096 + lee + 2048) * 128 + PT[q];
+        if (PB[q] >= 0) { const key = `b${t},${s},${lee},${PT[q]},${PB[q]}`; let id = ids.get(key); if (id === undefined) ids.set(key, (id = 1e12 + ids.size)); PK[q] = id; }
         PH[q] = s > 0 ? 1 : 0;
       }
       if (PH[q] && a < CHUNK && b < CHUNK) any = true;
@@ -1235,7 +1272,7 @@ window.Grid = (() => {
     if (!any) return null;
     SVN = 0;
     let face = 0;
-    const vtx = (q, i, k, clamp) => snowVertex(i, k, PF[q], clamp, PS[q], PL[q], PP[q], PSS[q], face + 4 * PT[q], PLE[q], oct);
+    const vtx = (q, i, k, clamp) => snowVertex(i, k, PF[q], clamp, PS[q], PL[q], PP[q], PSS[q], face + 4 * PT[q], PLE[q], oct, PB[q]);
     // (an edge's far side over nothing stands as the near side's floor, with no snow)
     const side = (qa, qb, ia, ka, ib, kb, ic, kc, id, kd) => {
       // (it hangs a little under the higher floor, to cover the ground's own step when the snow below it is thin)
@@ -1373,7 +1410,12 @@ window.Grid = (() => {
     let c = null;
     if (G.remote) {
       const pack = G.snowRead.get(ck);
-      if (pack) for (let q = 0; q < pack.length; q += 5) if (pack[q] === col && pack[q + 1] === t) { c = { packed: pack[q + 2], loose: pack[q + 3], fell: pack[q + 4] }; break; }
+      if (pack) {
+        // (fix-ups: looked up by column, the pack's index made once: a spray's drops look up many)
+        if (!pack.byCol) { pack.byCol = new Map(); for (let q = pack.length - 5; q >= 0; q -= 5) { pack.byCol.set(pack[q] * 1e7 + pack[q + 1], q); } }
+        const q = pack.byCol.get(col * 1e7 + t);
+        if (q !== undefined) c = { packed: pack[q + 2], loose: pack[q + 3], fell: pack[q + 4] };
+      }
     } else c = cellAt(G, ck, col, t);
     const d = snowOfCell(G, c, s, leeAt(G, i, k), most);
     if (!(d > 0)) return null;

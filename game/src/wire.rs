@@ -1260,6 +1260,10 @@ pub enum ClientMsg {
     /// Weather, slice 3: a blow into the snow (`grid::dig`: x, y, z mm; its
     /// radius, mm; the way it throws, per mille; how hard, per mille).
     SnowDig([i32; 3], i32, [i32; 2], i32),
+    /// Weather fix-ups: blood (or another liquid, by its kind 1..=4) landed
+    /// on the snow (`grid::stain`): each spot x, y, z mm (its surface) and
+    /// how much, 1..=15.
+    SnowBlood(u8, Vec<[i32; 4]>),
     /// Weather, slice 1: the page's grid differs from the server's: send
     /// it the whole grid again.
     GridSync,
@@ -1867,6 +1871,27 @@ fn fighter(word: &str) -> Result<BodyId, String> {
     }
 }
 
+/// (Weather fix-ups) A `snowblood <kind> (<x> <y> <z> <n>)…` line: at most
+/// 32 spots, each x, y, z mm and 1..=15.
+fn parse_snowblood(line: &str) -> Result<ClientMsg, String> {
+    let bad = "a snowblood line is `snowblood <1..=4> (<x> <y> <z> <1..=15>)…`, at most 32 spots";
+    let words: Vec<&str> = line.split_whitespace().take(2 + 4 * 32 + 1).collect();
+    let (kind, rest) = match words.as_slice() {
+        ["snowblood", kind, rest @ ..] => (kind, rest),
+        _ => return Err(bad.into()),
+    };
+    let kind = kind.parse::<u8>().ok().filter(|k| (1..=4).contains(k)).ok_or(bad)?;
+    if rest.is_empty() || rest.len() % 4 != 0 || rest.len() > 4 * 32 {
+        return Err(bad.into());
+    }
+    let n: Vec<i32> = rest.iter().map(|w| w.parse::<i32>().map_err(|_| bad.to_string())).collect::<Result<_, _>>()?;
+    let spots: Vec<[i32; 4]> = n.chunks(4).map(|s| [s[0], s[1], s[2], s[3]]).collect();
+    if spots.iter().any(|s| !(1..=15).contains(&s[3])) {
+        return Err(bad.into());
+    }
+    Ok(ClientMsg::SnowBlood(kind, spots))
+}
+
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
     // no other request has more than nine words (a `stone` line naming its
     // block, the arena slice 4); a tenth makes any unknown
@@ -1883,6 +1908,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (weather, slice 6) `warm <hour_cm> (<body> <wet> <wind> <fire>
         // <effort> <roof>)+`, `coldair <deci-°C> | off`, `chill <body> <pm>`
         ["warm", ..] => parse_warm(line),
+        // (weather fix-ups) `snowblood <kind> (<x> <y> <z> <n>)…`
+        ["snowblood", ..] => parse_snowblood(line),
         ["coldair", "off"] => Ok(ClientMsg::ColdAir(None)),
         ["coldair", dc] => Ok(ClientMsg::ColdAir(Some(
             dc.parse::<i32>().ok().filter(|v| (-600..=600).contains(v)).ok_or("a coldair line is `coldair <-600..=600 tenths of a degree> | off`")? * 100,

@@ -25,10 +25,25 @@
 //   Snow.lying(S, id, from, to, now) → a `snowpress` line for a body lying
 //     from `from` (its feet) to `to` (its head), each m, when it has moved
 //     since its last print (a furrow as it is dragged), or null
+//   Snow.shape(S, id, segs, sig, now) → (fix-ups) the `snowpress` lines of
+//     a body lying in the snow, its own shape: one a segment ({ a, b (m),
+//     hw (m, half its width) }: a limb, the trunk, the head), once the body
+//     has lain still SETTLE_MS (`sig`, a point that moves with it, moving
+//     under SETTLE_M a frame) and has moved BODY_MOVE since its last print;
+//     [] otherwise
 //   Snow.blow(S, id, at, dir, speed, blunt, now) → a `snowdig` line for a
 //     weapon meeting the snow at `at` (m) going `dir` ([x, z]) at `speed`
 //     m/s, or null (a bite every BLOW_GAP_MS a body)
 //   Snow.facts(at) → { snow, packed } for a footfall's sound (m, 0..1)
+//   Snow.settle(S, id, bones, fallen, open) → (fix-ups: snow on things)
+//     0..1: the snow settled on body or thing `id` (a voxel's top each
+//     covered at 1), from the snowfall (`fallen`: seconds of a full
+//     snowfall, the page's S.fell) since it last moved: any of its bones' places
+//     (`bones`, column-major matrices) SHAKE_M from where they were shakes
+//     it all off; none while not `open` to the sky
+//   Snow.view(S, ctx, w, h, dt, open, still, lit) → (fix-ups) the snow
+//     settled on the view while you stand still, drawn on the HUD's canvas;
+//     brushed off as you move
 window.Snow = (() => {
   const DEFAULTS = Object.freeze({ sight_m: 25, mask: 0.4, shin: 0.4, slow: 0.45 });
   const KEYS = {
@@ -95,6 +110,26 @@ window.Snow = (() => {
     const hl = Math.max(200, Math.min(1200, mm(len / 2 + BODY_PAST)));
     return `snowpress ${mm(mid[0])} ${mm(mid[1])} ${mm(mid[2])} ${u[0]} ${u[1]} ${hl} ${BODY_HW}`;
   }
+  // (fix-ups) a body's own shape, pressed once it lies still
+  const SETTLE_MS = 300, SETTLE_M = 0.02;
+  function shape(S, id, segs, sig, now) {
+    const key = `${id}:shape`, st = S.prints.get(key) || { sig: null, still: now, printed: null };
+    S.prints.set(key, st);
+    if (!sig) return [];
+    if (!st.sig || Math.hypot(sig[0] - st.sig[0], sig[1] - st.sig[1], sig[2] - st.sig[2]) > SETTLE_M) st.still = now;
+    st.sig = sig.slice();
+    if (now - st.still < SETTLE_MS) return [];
+    if (st.printed && Math.hypot(sig[0] - st.printed[0], sig[2] - st.printed[2]) < BODY_MOVE && Math.abs(sig[1] - st.printed[1]) < BODY_MOVE) return [];
+    st.printed = sig.slice();
+    const out = [];
+    for (const g of segs) {
+      const mid = [(g.a[0] + g.b[0]) / 2, Math.min(g.a[1], g.b[1]), (g.a[2] + g.b[2]) / 2];
+      const len = Math.hypot(g.b[0] - g.a[0], g.b[2] - g.a[2]), u = unit([g.b[0] - g.a[0], g.b[2] - g.a[2]]);
+      const hl = Math.max(20, Math.min(1200, mm(len / 2 + g.hw * 0.5))), hw = Math.max(20, Math.min(500, mm(g.hw)));
+      out.push(`snowpress ${mm(mid[0])} ${mm(mid[1])} ${mm(mid[2])} ${u[0]} ${u[1]} ${hl} ${hw}`);
+    }
+    return out;
+  }
   function blow(S, id, at, dir, speed, blunt, now) {
     if (!at || !(speed >= BITE_SPEED)) return null;
     if (now - (S.bites.get(id) ?? -Infinity) < BLOW_GAP_MS) return null;
@@ -102,7 +137,62 @@ window.Snow = (() => {
     const u = unit(dir || [1, 0]), pm = Math.max(100, Math.min(1000, Math.round((speed / 8) * 1000)));
     return `snowdig ${mm(at[0])} ${mm(at[1])} ${mm(at[2])} ${blunt ? BITE_BLUNT : BITE_BLADE} ${u[0]} ${u[1]} ${pm}`;
   }
+  // (fix-ups) snow on things: seconds of a full snowfall that cover a
+  // still thing's tops; how far a bone moves to shake it off (m); the most
+  // bones looked at
+  const CAP_S = 45, SHAKE_M = 0.04, CAP_BONES = 24;
+  function settle(S, id, bones, fallen, open) {
+    if (!S.caps) S.caps = new Map();
+    let c = S.caps.get(id);
+    const n = bones ? Math.min(CAP_BONES, Math.floor(bones.length / 16)) : 0;
+    if (!c || c.at.length !== 3 * n) { c = { at: new Float32Array(3 * n), from: fallen }; for (let b = 0; b < n; b++) for (let k = 0; k < 3; k++) c.at[3 * b + k] = bones[16 * b + 12 + k]; S.caps.set(id, c); }
+    let moved = false;
+    for (let b = 0; b < n && !moved; b++) {
+      const dx = bones[16 * b + 12] - c.at[3 * b], dy = bones[16 * b + 13] - c.at[3 * b + 1], dz = bones[16 * b + 14] - c.at[3 * b + 2];
+      if (dx * dx + dy * dy + dz * dz > SHAKE_M * SHAKE_M) moved = true;
+    }
+    if (moved || !open || fallen < c.from) {
+      for (let b = 0; b < n; b++) for (let k = 0; k < 3; k++) c.at[3 * b + k] = bones[16 * b + 12 + k];
+      c.from = fallen;
+      return 0;
+    }
+    return Math.min(1, (fallen - c.from) / CAP_S);
+  }
+  // (fix-ups) snow on the view: flakes stuck to it (a share of the screen
+  // each, where, how big, how white), gathering at about VIEW_RATE a
+  // second in a full snowfall while you stand still and are open to the
+  // sky, at most VIEW_MOST; moving, they slide off in about VIEW_OFF s
+  const VIEW_RATE = 4, VIEW_MOST = 90, VIEW_OFF = 0.35;
+  function view(S, ctx, w, h, dt, open, still, lit) {
+    if (!S.onView) S.onView = [];
+    const v = S.onView, t = Math.max(0, Math.min(0.25, dt || 0));
+    if (open && still && S.share > 0 && v.length < VIEW_MOST) {
+      S.viewDue = (S.viewDue || 0) + t * VIEW_RATE * S.share;
+      while (S.viewDue >= 1 && v.length < VIEW_MOST) {
+        S.viewDue -= 1;
+        // (more toward the top and the edges, as on a brow or a hood)
+        const edge = Math.random() < 0.6, x = edge ? (Math.random() < 0.5 ? Math.random() * 0.18 : 1 - Math.random() * 0.18) : Math.random();
+        const y = edge ? Math.random() : Math.random() * Math.random() * 0.35;
+        v.push({ x, y, s: 3 + Math.floor(Math.random() * 4), a: 0, life: 1 });
+      }
+    }
+    for (let i = v.length - 1; i >= 0; i--) {
+      const f = v[i];
+      if (still && open) f.a = Math.min(1, f.a + t * 2);
+      else { f.life -= t / VIEW_OFF; f.y += t * 0.6; }
+      if (f.life <= 0) v.splice(i, 1);
+    }
+    if (!v.length || !ctx) return;
+    const shade = Math.round(150 + 105 * Math.max(0, Math.min(1, lit)));
+    for (const f of v) {
+      ctx.fillStyle = `rgba(${shade}, ${shade}, ${Math.min(255, shade + 8)}, ${(0.85 * f.a * Math.max(0, f.life)).toFixed(3)})`;
+      const px = Math.round(f.x * w), py = Math.round(f.y * h);
+      // (a flake of a few voxels: a square and a neighbour)
+      ctx.fillRect(px, py, f.s, f.s);
+      ctx.fillRect(px + f.s, py + (f.s >> 1), f.s >> 1, f.s >> 1);
+    }
+  }
   const facts = (at) => (at && at.depth > 0 ? { snow: at.depth, packed: Math.min(1, at.packed / at.depth) } : { snow: 0, packed: 0 });
 
-  return { DEFAULTS, knob, make, frame, sigma, overcast, underFoot, mask, foot, lying, blow, facts };
+  return { DEFAULTS, knob, make, frame, sigma, overcast, underFoot, mask, foot, lying, shape, blow, facts, settle, view, CAP_S };
 })();

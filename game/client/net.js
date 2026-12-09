@@ -521,6 +521,14 @@ window.Net = (() => {
       // (weather, slice 5) `gridc <step> fog <pm>`
       // (weather, slice 7) `gridc <step> spill <x> <y> <z> <units> <kind>`,
       // `ignite <x> <y> <z> <r>`
+      // (fix-ups) `gridc <step> stain <kind> (<x> <y> <z> <n>)…`, up to 8 spots
+      if (w[0] === "gridc" && w[2] === "stain" && w.length >= 8 && (w.length - 4) % 4 === 0) {
+        const st = Number(w[1]), n = w.slice(3).map(Number);
+        if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
+        const spots = [];
+        for (let q = 1; q + 3 < n.length; q += 4) spots.push(n.slice(q, q + 4));
+        return { step: st, kind: "stain", liquid: n[0], spots };
+      }
       const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6, wind: 3, fog: 1, spill: 5, ignite: 4 };
       if (w[0] === "gridc" && Object.hasOwn(SNOW, w[2]) && w.length === 3 + SNOW[w[2]]) {
         const st = Number(w[1]), n = w.slice(3).map(Number);
@@ -547,10 +555,10 @@ window.Net = (() => {
       for (const line of lines.slice(1)) {
         if (line.startsWith("gridc ")) { const c = gridChange(line); if (c) changes.push(c); continue; }
         const w = line.trim().split(/\s+/);
-        if (w[0] !== "c" || w.length < 15 || w.length > 17) continue; // (weather, slice 3: and `fell`; slice 7: and `dye`)
+        if (w[0] !== "c" || w.length < 15 || w.length > 19) continue; // (weather, slice 3: and `fell`; slice 7: and `dye`; fix-ups: `stain`, `bled`)
         const n = w.slice(1).map(Number);
         if (!n.every(Number.isInteger)) continue;
-        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14), fell: n.length > 14 ? n[14] : 0, dye: n.length > 15 ? n[15] : 0 });
+        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14), fell: n.length > 14 ? n[14] : 0, dye: n.length > 15 ? n[15] : 0, stain: n.length > 16 ? n[16] : 0, bled: n.length > 17 ? n[17] : 0 });
       }
       return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]),
         snow: head[4] === undefined ? 0 : Number(head[4]), fallen: head[5] === undefined ? 0 : Number(head[5]), fallRem: head[6] === undefined ? 0 : Number(head[6]), cells, changes, // (weather, slice 3)

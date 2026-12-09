@@ -1195,3 +1195,68 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   light is FireLight's, unchanged.
 - The fire test's count of a torch's points changed (now 20..64 voxels,
   each a flame, 8..70 mm).
+
+### As built (the glow: no dome round the brazier)
+
+- **Cause** (made visible by f3af79c, not started by it): the air pass
+  added each flame's in-scatter once, over its whole reach, at the air of
+  one jittered sample. Under the brazier's plume that sample landed in
+  smoke on some pixels and not on others, so the whole 6 m reach lit or
+  did not: a dome with a dithered edge. f3af79c's softer, wider flame
+  made it plain.
+- **Built** (`render.js`, `airFs`, commit 1b9efc7): each of the 24 steps
+  takes the part of each flame's chord it holds, lit by the air where the
+  step passes nearest the flame, attenuated to that point; the flame's
+  shadow is read once. The glow now fades smoothly into the smoke.
+
+### As built (fix 1: blood on snow)
+
+- **Cause.** Drops landed on the ground under the snow (the place's hits),
+  so the paint they left was hidden; the grid's dye showed only for a pool.
+  A body lying down pressed Snow.lying's one box, 0.44 m wide and 2.4 m
+  long, again every 0.12 m while it fell: the "melted tract".
+- **Built.** On snow, `Blood.step` hits the snow's surface (`snowHitter`,
+  `Grid.snowAt`); a landing there stains, not paints. The page gathers the
+  spots by column and sends `snowblood <kind> (x y z n)…` (at most 2 lines
+  of 32 a 120 ms; the server `STAIN_PER_SECOND` 20 lines a second). The
+  server's `grid::stain` makes `Change::Stain` (up to `STAIN_SPOTS` 8 spots
+  each, so a spray does not flood the 256-change ring); both grids apply it
+  by one rule (`Grid::stain`, `grid.js stain`): the column gets n (to 15),
+  the four round it a quarter of what it gained; a spill of blood, ooze or
+  oil stains the snow it lies on too. `GridCell` gains `stain` (kind << 4 |
+  1..15) and `bled` (the `fallen` then); the stain survives a press or a
+  dig, is in the hash, is cleared by `snowfill`, and is buried (fades in
+  the shader) as `STAIN_COVERED`/`STAIN_BURIED` (15 mm) more snow falls.
+  The shader draws it bright red, darker as it soaks (more drops).
+  `FORMAT_VERSION` 96 → 97.
+- A body down prints each bone's segment (`Snow.shape`), once it has lain
+  still 300 ms, and again only if it moves 0.12 m; a dead body's corpse
+  pieces print the same way. One rule for both bodies.
+- Test: `blood_on_the_snow_stains_its_columns` (grid.rs).
+
+### As built (fix 3: snow on things)
+
+- The place's own tops (gate tops, wall tops, ledges, stairs) already take
+  the grid's snow. New, page-side only, no knobs: `Snow.settle` gives each
+  drawn body and thing (bodies, worn, held, racked and lying items, corpse
+  pieces) a cover 0..1, from the seconds of full snowfall (`snow.fell`, the
+  page's clock × the snowfall's share) since it last moved: any of its
+  first 24 bones moving 4 cm shakes it all off (a step, a swing, a blow, a
+  fall); none while its highest bone is under a roof. `VOXEL_FS` whitens
+  the up-facing voxel tops, voxel by voxel, a share of them first, all at
+  `CAP_S` 45 s. The mechanisms' parts (the portcullis, doors, the chandelier,
+  levers) the same in `PLACE_FS`, by their model matrices. Snow on the
+  view (`Snow.view`): while you stand still and do not turn, under the
+  open sky, flakes of a few pixels gather at the top and the edges (at
+  most 90), and slide off within 0.35 s once you move.
+
+### As built (fix 4: finer snow near the eye)
+
+- Draw only; no server rule changed; no worker cost. `SNOW_FS`, within
+  `FINE_NEAR` 2.5 m of the eye fading out by `FINE_FAR` 4.5 m, on loose
+  snow (not packed): each 20 mm column's top has a height of 0..2 voxels
+  (`fineAt`: ridges running with the wind's octant, a few voxels across
+  and tens long, bumps of 4 voxels, a little grain) and is shaded as a
+  stepped voxel: its edge toward a lower neighbour as a step's side,
+  higher columns brighter. No geometry, so the silhouette stays smooth;
+  mounds against things are the grid's drifts, as before.

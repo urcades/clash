@@ -1492,6 +1492,7 @@
   window.duelLadder = () => ({ ...ladder, ring: inRing(), rung: rungNow(), dead: deaths.has(CLONE), s: gateRow("gate-s"), n: gateRow("gate-n"), offer: mechOffer(), skill: mindKnobs.skill, bold: mindKnobs.bold }); // (for the console and the browser checks)
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
+  window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
   window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
   function ladderStep(now) {
     if (!net || !net.connected()) return;
@@ -3327,6 +3328,7 @@
     const dt = snowAt ? (now - snowAt) / 1000 : 0;
     snowAt = now;
     Snow.frame(snow, grid ? Grid.snowOf(grid) : 0, dt);
+    snow.fell = (snow.fell || 0) + Math.min(0.25, dt) * (snow.share || 0); // (fix-ups) seconds of full snowfall, for the snow on things
     Air.setFalling(air, "snow", Snow.sigma(snow, snowKnobs));
     const parts = grid ? Grid.snowParts(grid, eye) : [];
     if (parts.length || snowClear) { Render.setSnow(renderer, parts, snowClear); snowClear = false; }
@@ -3337,7 +3339,7 @@
     if (snow.share > 0) for (const [dx, dz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) open += Rain.open(skyMap, [eye[0] + dx, eye[1], eye[2] + dz]) ? 0.2 : 0;
     Sound.setSnow(snow.share, open, here ? Math.min(1, here.depth / 0.15) : 0);
     if (!grid) return null;
-    return { share: snow.share, time: now / 1000, fallen, most: gridKnobs.snow_most, x0: grid.fx0 / 1000, z0: grid.fz0 / 1000 };
+    return { share: snow.share, time: now / 1000, fell: snow.fell, fallen, most: gridKnobs.snow_most, x0: grid.fx0 / 1000, z0: grid.fz0 / 1000 };
   }
   // (weather, slice 6) The cold. The server keeps each body's chill
   // (cold.rs); about twice a second this page says what only it sees of
@@ -3416,18 +3418,33 @@
     const air = Cold.airOf(coldState, PLAYER), shown = `${air === null ? "-" : air.toFixed(1)} ${Math.round(Cold.chill(coldState, PLAYER, now) * 1000)}`;
     if (shown !== coldAirShown) { coldAirShown = shown; Panel.setCold(panel, air, Cold.chill(coldState, PLAYER, now)); }
   }
-  // A body lying in the snow prints it (and drags a furrow as it is
-  // moved), from its feet to its head; both bodies, by the same rule.
-  function snowBody(id, bones) {
-    if (!net || !bones || head < 0 || !snowy()) return;
-    const rec = mortals.get(id);
-    if (!rec || !(rec.pose.down || rec.pose.dead)) return;
-    const feet = footBones.filter((b) => b >= 0).map((b) => [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]]);
-    if (!feet.length) return;
-    const from = [0, 1, 2].map((k) => feet.reduce((a, f) => a + f[k], 0) / feet.length), to = [bones[16 * head + 12], bones[16 * head + 13], bones[16 * head + 14]];
-    if (!snowUnder([(from[0] + to[0]) / 2, Math.min(from[1], to[1]) + 0.3, (from[2] + to[2]) / 2])) return;
-    const line = Snow.lying(snow, id, from, to, performance.now());
-    if (line) net.send(line);
+  // A body lying in the snow prints it with its own shape (fix-ups: not a
+  // wide box from its feet to its head, pressed again at every jolt of its
+  // fall: that was a tract cleared round a corpse): each limb, the trunk
+  // and the head pressed under where it lies, once it has lain still, and
+  // again when it is moved on; both bodies, by the same rule.
+  const SNOW_HALF = { hips: 0.16, head: 0.1, neck: 0.06, torso: 0.17, "upper-left-arm": 0.06, "upper-right-arm": 0.06, "lower-left-arm": 0.05, "lower-right-arm": 0.05, "left-hand": 0.045, "right-hand": 0.045, "left-fingers": 0.04, "right-fingers": 0.04, "left-leg": 0.08, "right-leg": 0.08, "left-foot": 0.05, "right-foot": 0.05 };
+  const SNOW_LYING_OVER = 0.15; // m: a segment this far over the snow's surface (or less) presses it
+  function snowBody(id, bones, corpse = false) {
+    if (!net || !bones || !rig || head < 0 || !snowy()) return;
+    const rec = corpse ? null : mortals.get(id);
+    if (!corpse && (!rec || !(rec.pose.down || rec.pose.dead))) return;
+    const at = (b) => [bones[16 * b + 12], bones[16 * b + 13], bones[16 * b + 14]];
+    const segs = [];
+    rig.parts.forEach((p, i) => {
+      // (each part's parent, from its pivot to this part's: the parent's own length, its width)
+      const par = p.parent === null || p.parent === undefined ? null : rig.parts[p.parent];
+      if (!par || !SNOW_HALF[par.id] || 16 * i + 16 > bones.length) return;
+      segs.push({ a: at(p.parent), b: at(i), hw: SNOW_HALF[par.id] });
+    });
+    // the head itself: up its own axis from the neck's joint
+    const hb = at(head), up = [bones[16 * head + 4], bones[16 * head + 5], bones[16 * head + 6]];
+    segs.push({ a: hb, b: [hb[0] + up[0] * 0.22, hb[1] + up[1] * 0.22, hb[2] + up[2] * 0.22], hw: 0.1 });
+    // (each foot: its own length forward of the ankle, along its axis)
+    for (const f of footBones) if (f >= 0) { const fa = at(f), fw = [-bones[16 * f + 8], -bones[16 * f + 9], -bones[16 * f + 10]]; segs.push({ a: fa, b: [fa[0] + fw[0] * 0.2, fa[1] + fw[1] * 0.2, fa[2] + fw[2] * 0.2], hw: 0.05 }); }
+    const low = segs.filter((g) => { const p = [(g.a[0] + g.b[0]) / 2, Math.min(g.a[1], g.b[1]), (g.a[2] + g.b[2]) / 2], u = snowUnder([p[0], p[1] + 0.3, p[2]]); return u && p[1] - g.hw <= u.floor + u.depth + SNOW_LYING_OVER; });
+    const lines = Snow.shape(snow, id, low.length ? low : [], hb, performance.now());
+    for (const line of lines) net.send(line);
   }
   // A weapon's point or head going through the snow (`tip` now, `prev` a
   // frame before, `dt` s between) knocks it out, thrown the way it goes.
@@ -5652,6 +5669,53 @@
     return !a || !(y < a.level) ? 0 : a.flow[0] || a.flow[1] ? 2 : 1;
   };
   let paintBasins = null; // the water whose basins Paint washes in
+  // (weather fix-ups: blood on snow) Drops meet the snow's surface, not the
+  // ground under it: `snowHitter(hit)` is `hit` with the snow lying under
+  // each drop (Grid.snowAt, one look a column a frame) in front; a drop
+  // that meets it lands as { kind: "snow", point, t }. Each landing adds to
+  // its 20 mm column's stain, sent to the server as `snowblood` lines (the
+  // grid's `stain` change, the same on every page) a few times a second.
+  const SNOW_STAIN_MS = 120, SNOW_STAIN_SPOTS = 32, SNOW_STAIN_LINES = 2; // (under the server's 20 lines a second)
+  const snowStains = new Map(); // column key → [x, y, z (mm), n, kind]
+  let snowStainAt = 0;
+  function snowHitter(hit) {
+    const tops = new Map();
+    const surface = (x, z, y) => {
+      const key = Math.floor(x * 50) * 100003 + Math.floor(z * 50);
+      if (tops.has(key)) return tops.get(key);
+      const at = Grid.snowAt(grid, x, y, z, gridKnobs.snow_most), s = at && at.depth >= 0.01 ? at.floor + at.depth : null;
+      tops.set(key, s);
+      return s;
+    };
+    return (p0, p1, skip) => {
+      const h = hit(p0, p1, skip);
+      if (!(p1[1] < p0[1] + 1e-6)) return h; // (only a drop going down meets the snow)
+      const s = surface(p1[0], p1[2], p0[1]);
+      if (s === null || !(p1[1] < s)) return h;
+      const t = p0[1] <= s ? 0 : (p0[1] - s) / (p0[1] - p1[1]);
+      if (h && h.t < t) return h;
+      return { kind: "snow", point: [p0[0] + (p1[0] - p0[0]) * t, s, p0[2] + (p1[2] - p0[2]) * t], t };
+    };
+  }
+  function snowStain(p, kind) {
+    const key = Math.floor(p[0] * 50) * 100003 + Math.floor(p[2] * 50), was = snowStains.get(key);
+    if (was) { was[3] = Math.min(15, was[3] + 1); was[4] = Math.max(was[4], kind); return; }
+    if (snowStains.size < 4000) snowStains.set(key, [Math.round(p[0] * 1000), Math.round(p[1] * 1000), Math.round(p[2] * 1000), 1, kind]);
+  }
+  function snowStainSend(now) {
+    if (!snowStains.size || !net || !net.connected() || now - snowStainAt < SNOW_STAIN_MS) return;
+    snowStainAt = now;
+    for (let n = 0; n < SNOW_STAIN_LINES && snowStains.size; n++) {
+      const kind = snowStains.values().next().value[4], spots = [];
+      for (const [key, s] of snowStains) {
+        if (s[4] !== kind) continue;
+        spots.push(s[0], s[1], s[2], s[3]);
+        snowStains.delete(key);
+        if (spots.length >= 4 * SNOW_STAIN_SPOTS) break;
+      }
+      net.send(`snowblood ${kind} ${spots.join(" ")}`);
+    }
+  }
   const stainQueue = [], STAINS_A_FRAME = 48; // (weather, slice 7) the grid's stains waiting for the painter (flat: x y z level kind)
   const bloodCost = { ms: 0, frames: 0, upload: 0 }; // (slice 3) the measure: paint, dye and their uploads
   function bloodFrame(dt, now, posed) {
@@ -5661,7 +5725,8 @@
     // (`stamp`: a body placed again gets a new one, so a resting corpse's
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
-    Blood.step(blood, dt, Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null));
+    const hit = Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null);
+    Blood.step(blood, dt, snowy() ? snowHitter(hit) : hit);
     Gun.debrisStep(debris, dt); // (firearms, slice 2: chips and sparks)
     // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
@@ -5671,6 +5736,13 @@
     for (const l of Blood.takeLandings(blood)) {
       // (slice 3) a drop into water reddens it; the rest paint
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }
+      // (fix-ups) a drop on the snow stains the snow (the grid's, for every page)
+      if (l.kind === "snow") {
+        const row = l.from === undefined ? null : Creature.row(kindOf(l.from));
+        snowStain(l.point, row && row.oil ? Grid.OIL : row && row.dark ? Grid.OOZE : Grid.BLOOD);
+        if (l.from === PLAYER) addSign(l.point, "blood"); // (weather, slice 8: a drop the clone may follow)
+        continue;
+      }
       Paint.land(paint, l, l.from === undefined ? 0 : Creature.row(kindOf(l.from)).oil ? 3 : Creature.row(kindOf(l.from)).dark ? 1 : 0);
       dripLanded(l, now); // (extra layers: heard only in a run after a deep cut)
       if (l.from === PLAYER && l.point && l.kind === "floor") addSign(l.point, "blood"); // (weather, slice 8: a drop the clone may follow)
@@ -5704,6 +5776,7 @@
     }
     const line = Paint.line(batch);
     if (line && !net.send(line)) Paint.putBack(paint, batch);
+    snowStainSend(now);
     bloodCost.ms += performance.now() - t0;
     bloodCost.frames++;
   }
@@ -6796,6 +6869,44 @@
   // (weather, slice 2) the drops gathered on the view (more looking up),
   // under what the HUD shows
   let viewDropsAt = 0;
+  // (fix-ups) Snow settles on what keeps still under the open sky: each
+  // drawn body, worn or held thing, racked or lying item (Snow.settle, by
+  // its bones: one rule for the player and the clone), shaken off as it
+  // moves; and on the view while you stand still (Snow.view). The
+  // mechanisms' tops are the renderer's (by their parts' moves).
+  const capOpen = new Map(); // id → [open, when looked]
+  function snowCapFrame(bodies, now) {
+    const fell = snow.fell || 0;
+    if (!(fell > 0)) return;
+    for (const b of bodies) {
+      if (!b.bones || b.bones.length < 16) continue;
+      let o = capOpen.get(b.id);
+      if (!o || now - o[1] > 500) {
+        // (open over its highest bone)
+        let top = 0;
+        for (let k = 1; k < Math.min(24, b.bones.length / 16); k++) if (b.bones[16 * k + 13] > b.bones[16 * top + 13]) top = k;
+        o = [Rain.open(skyMap, [b.bones[16 * top + 12], b.bones[16 * top + 13] + 0.3, b.bones[16 * top + 14]]), now];
+        capOpen.set(b.id, o);
+      }
+      b.snow = Snow.settle(snow, b.id, b.bones, fell, o[0]);
+    }
+  }
+  let snowViewAt = 0, snowViewYaw = 0;
+  function snowOnView(now, size, eye) {
+    const dt = snowViewAt ? (now - snowViewAt) / 1000 : 0;
+    snowViewAt = now;
+    if (!(snow.share > 0) && !(snow.onView && snow.onView.length)) return;
+    const turn = Math.abs(input.yaw - snowViewYaw);
+    snowViewYaw = input.yaw;
+    const still = Math.hypot(player.v[0], player.v[2]) < 0.2 && turn < 0.02 && !Input.over(input) && !input.third && !deaths.has(PLAYER);
+    const dpr = window.devicePixelRatio || 1;
+    hud.save();
+    hud.setTransform(dpr, 0, 0, dpr, 0, 0);
+    hud.globalCompositeOperation = "destination-over";
+    const L = lastDaylight, lit = L && L.sky && L.color ? Math.min(1, (L.sky[0] + L.sky[1] + L.sky[2] + L.color[0] + L.color[1] + L.color[2]) / 2.4) : 1;
+    Snow.view(snow, hud, size.width, size.height, dt, Rain.open(skyMap, eye), still, lit);
+    hud.restore();
+  }
   function rainOnView(now, size, open) {
     const dt = viewDropsAt ? (now - viewDropsAt) / 1000 : 0;
     viewDropsAt = now;
@@ -10805,6 +10916,8 @@
           v.placedAt = piece.at;
         }
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
+        // (fix-ups) a corpse lying in the snow prints its own shape, as a body down does
+        if (piece.kind === Pieces.BODY && bones.length >= 16 * rig.parts.length) snowBody(piece.id, bones, true);
       }
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);
       if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);
@@ -10911,6 +11024,7 @@
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
+    snowCapFrame(bodies, now); // (fix-ups: snow settles on what keeps still)
     const windDrawn = galeFrame(now, eye); // (weather, slice 4: before the fires, which lean and gutter in it)
     fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
@@ -10934,6 +11048,7 @@
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
     rainOnView(now, size, rainDrawn.open && !Input.over(input)); // (weather, slice 2: drops on the view)
+    snowOnView(now, size, eye); // (fix-ups: snow settled on the view)
   }
   requestAnimationFrame(frame);
 })();
