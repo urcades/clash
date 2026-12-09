@@ -57,6 +57,7 @@ pub mod throw;
 pub mod tuning;
 pub mod voxels;
 pub mod water;
+pub mod weather;
 pub mod fire;
 pub mod gun;
 pub mod hurl;
@@ -146,8 +147,15 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
             return Some(stream);
         };
         match arenas.enter(req.param("arena").unwrap_or("")) {
-            // the lease is held until the socket closes
-            Ok(lease) => session::run(lease.db().clone(), stream, &offer),
+            // the lease is held until the socket closes; (weather, slice 9)
+            // a run with no weather yet draws one as a page enters
+            Ok(lease) => {
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+                if let Err(e) = weather::ensure(lease.db(), seed) {
+                    eprintln!("could not draw the run's weather: {e}");
+                }
+                session::run(lease.db().clone(), stream, &offer)
+            }
             // an id no page of ours sends: refused before the socket opens
             Err(why @ arenas::Refused::BadId) => {
                 let res = Response { status: "400 Bad Request", ..Response::text(format!("{why}\n")) };

@@ -80,7 +80,8 @@ impl Client {
         }
         loop {
             match self.raw_frame() {
-                Frame::Text(t) if t.starts_with("float\n") || grid_frame(&t) => continue,
+                // (weather, slice 9: the run's weather frame, left out too)
+                Frame::Text(t) if t.starts_with("float\n") || t.starts_with("weather\n") || grid_frame(&t) => continue,
                 // (inventory, slices 2 and 3: the holds frame's quivers with
                 // their bows and packs' contents are left out of what these
                 // tests compare)
@@ -171,7 +172,7 @@ impl Client {
                 break true;
             }
             match self.raw_frame() {
-                Frame::Text(t) if t.starts_with("float\n") || grid_frame(&t) => {}
+                Frame::Text(t) if t.starts_with("float\n") || t.starts_with("weather\n") || grid_frame(&t) => {}
                 f => self.1 = Some(f),
             }
         };
@@ -1195,7 +1196,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 578); // (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    assert_eq!(s.tuning.len() - 1, 591); // (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

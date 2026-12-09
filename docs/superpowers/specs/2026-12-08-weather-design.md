@@ -933,6 +933,80 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   grid.
 - **(call)** The run report and the death screen name the run's weather.
 
+### As built (slice 9: the run's weather and the test aid)
+
+- **The server draws it** (`game/src/weather.rs`): table `run_weather`
+  (one row, `RunWeather`: the draw's seed, `kind` clear / rain / snow /
+  fog / wind, `windy`, the grid's rain, snow, fog, wind, bearing and
+  gusts now, the hour now and at the draw (hundredths), the bouts since,
+  `forced`; FORMAT_VERSION 96). `weather::draw(seed, odds)`: the kind by
+  `weather.clear_pm` .. `wind_pm` (20/25/25/15/15), the wind with rain or
+  snow by `weather.windy_pm` (half), a strength in `weather.least_pm`..1000
+  (wind alone at least 300; the wind with rain or snow at most 900; fog
+  drifts at most 100; clear has light airs under `least_pm`), a bearing, a
+  gustiness 150..850, and a starting hour in its time's window (dawn
+  5..7 h, day 7.5..16, dusk 17..19, night 20..4, by `weather.dawn_pm` ..
+  `night_pm`: 15/40/20/25).
+- **When**: a server arena draws one the first time a page enters
+  (`weather::ensure`, seeded from the clock); `R` draws again inside
+  `bodies::reset` (`weather::new_run`, the seed drawn from the last), and
+  the new weather goes into the grid's clock in the same write as
+  `grid::clear` (it now takes the run's weather). Death does not draw:
+  the run ends at `R`, as the ladder has it. A store with no row (the
+  tests' arenas) draws nothing and `R` leaves the grid's weather alone.
+- **What persists and what wanders**: the kind (and whether it is windy)
+  lasts the run. At every spawn (`weather::next_bout`, the ring's and the
+  field's) the strength takes a step of a random walk (at most
+  `weather.wander_pm`, 150, within the kind's range), so does the wind's,
+  the bearing turns up to 30°, the gusts move up to 100 ‰, and the hour
+  moves on `weather.bout_cm` (an hour), wrapping through dusk, night and
+  dawn. The grid is set from the row by the old setters (`grid::set_rain`
+  .. `set_fog`), so the pages get it as before.
+- **The hour is the server's.** The `weather` frame (`weather\n<kind>
+  <windy> <rain> <snow> <fog> <wind> <dir> <gust> <hour_cm> <start_cm>
+  <bouts> <forced>`, sent whenever the row changes) gives the page its
+  hour: at once on a new run or the test aid, eased at 0.1 h a second
+  after a bout. The sky, the light and the ring's lamps (L2's
+  `FireLight.lampShare`) follow it. The cold uses the run's hour
+  (`weather::hour_of` in `cold::warm`); the page's `warm` line still says
+  its hour, which is now the same (used only where no weather was drawn).
+  The old browser-only `duel.hour` is gone.
+- **Seen**: no menu, no indicator. The death screen in the ring has a
+  third run line, "the weather: heavy snow and wind, from dusk into
+  night" (`RunWeather.name`, `RunWeather.timeOf`).
+- **Browser** `game/client/run-weather.js` (`RunWeather`, after `sky.js`):
+  the names, `draw` (the server's draw, the same integers, for the
+  simulator), `name(w)` ("a blizzard" for snow and wind both at 600 ‰ or
+  more), `timeOf`, `toward` (the hour's easing).
+- **Test aid** (the ` menu, "weather (test aid): the run's draw"): what the
+  run drew and its numbers, "draw again" (`weather draw`), a strength and
+  a wind slider and clear / rain / snow / fog / wind / blizzard (`weather
+  set <kind> <pm> <wind>`), "let it wander" (`weather free`); the time of
+  day under it (its slider and buttons send `weather hour <cm>`; "let the
+  hours run" sends the hour every 2 s); then the old sliders as overrides
+  (fog, rain, snow, wind, cold). A set, an hour or an override is held
+  (`forced`): nothing wanders and the hour stands until "let it wander",
+  "draw again" or `R`. No keys.
+- **Duel simulator**: `DUEL_SIM_WEATHER=draw node game/client/tools/
+  duel-sim.mjs 40 8` draws a run a seed and plays still / across /
+  walkaway in it (`drawnWeather`: wet or snowy footing, fog and falling
+  snow as air, the hour's light, a guessed chill, the wind), then a table
+  per weather.
+- **Knobs** (13): `weather.clear_pm`, `rain_pm`, `snow_pm`, `fog_pm`,
+  `wind_pm`, `windy_pm`, `dawn_pm`, `day_pm`, `dusk_pm`, `night_pm`,
+  `least_pm`, `wander_pm`, `bout_cm`.
+- **Tests**: the draw follows the odds over 20 000 seeds; the run's row is
+  read back after the store is opened again, lasts 30 bouts (kind kept,
+  an hour a bout, the grid following), and `R` draws again (the grid in
+  memory read again with it).
+- **Found on the way**: inside one fold3 transaction a read does not see
+  the transaction's own writes, so writing the grid's clock twice in `R`
+  (once in `grid::clear`, once for the weather) lost the epoch's move and
+  the grid in memory was never read again; hence the one write.
+- **Not built**: the strength does not wander within a bout (only between
+  bouts); best runs (`clash.best`) do not keep the weather; the death
+  screen's line was not seen in a browser.
+
 ## 12. The clone reads the weather (slice 8)
 
 - **(owner)** It prefers firmer ground (its path cost rises with snow

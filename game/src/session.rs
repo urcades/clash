@@ -1162,6 +1162,15 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         });
     }
     forward_frame(float_sub, db.clone(), out.clone(), closed.clone(), float_now, crate::water::float_frame, "the floats");
+    // (weather, slice 9) the run's weather and hour; sent again whenever
+    // the run's row changes (a draw, a bout, the test aid)
+    match db.read(|r| -> fold3::Result<_> { Ok((r.run_weather.subscribe(), crate::weather::frame(r)?)) }) {
+        Ok((sub, now)) => {
+            out.text(&now);
+            forward_frame(sub, db.clone(), out.clone(), closed.clone(), now, crate::weather::frame, "the run's weather");
+        }
+        Err(e) => error(&out, &format!("could not read the run's weather: {e}")),
+    }
     forward_frame(mech_sub, db.clone(), out.clone(), closed.clone(), mech_now, mech_frame, "the mechanisms");
     forward_frame(
         breaks_sub,
@@ -1702,6 +1711,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                         })
                         .and_then(|back| {
                             crate::ladder::let_in(&db, now_ms())?;
+                            // (weather, slice 9: a new bout: the run's
+                            // weather wanders, the hour moves on)
+                            crate::weather::next_bout(&db)?;
                             send_ladder(&db, &out, if back.is_some() { "returns" } else { "spawned" });
                             Ok(())
                         })
@@ -1727,7 +1739,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                             // the armour stand, 6d slice 2: none while
                             // clone.stand is on, as it dresses at its stand)
                             let suit = db.read(|r| crate::armour::spawn_suit(r, seed)).map_err(|e| format!("could not read clone.stand: {e}"))?;
-                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())
+                            crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())?;
+                            // (weather, slice 9: a new bout)
+                            crate::weather::next_bout(&db)
                         })
                 } else {
                     Err("slow down".into())
@@ -1830,21 +1844,21 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Rain(pm)) => {
                 if pour_rate.allow(Instant::now()) {
-                    crate::grid::set_rain(&db, pm)
+                    crate::grid::set_rain(&db, pm).and_then(|()| crate::weather::note(&db, |w| w.rain = pm))
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Snow(pm)) => {
                 if pour_rate.allow(Instant::now()) {
-                    crate::grid::set_snow(&db, pm)
+                    crate::grid::set_snow(&db, pm).and_then(|()| crate::weather::note(&db, |w| w.snow = pm))
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Gale(pm, dir, gust)) => {
                 if pour_rate.allow(Instant::now()) {
-                    crate::grid::set_wind(&db, pm, dir, gust)
+                    crate::grid::set_wind(&db, pm, dir, gust).and_then(|()| crate::weather::note(&db, |w| (w.wind, w.wind_dir, w.gust) = (pm, dir, gust)))
                 } else {
                     Err("slow down".into())
                 }
@@ -1868,7 +1882,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }),
             Ok(ClientMsg::Fog(pm)) => {
                 if pour_rate.allow(Instant::now()) {
-                    crate::grid::set_fog(&db, pm)
+                    crate::grid::set_fog(&db, pm).and_then(|()| crate::weather::note(&db, |w| w.fog = pm))
                 } else {
                     Err("slow down".into())
                 }
@@ -1897,6 +1911,14 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Ok(ClientMsg::GridSync) => {
                 grid_sync.store(true, Ordering::Relaxed);
                 Ok(())
+            }
+            // (weather, slice 9) the run's weather's test aid
+            Ok(ClientMsg::Weather(a)) => {
+                if pour_rate.allow(Instant::now()) {
+                    crate::weather::aid(&db, a, rolls.next_u64())
+                } else {
+                    Err("slow down".into())
+                }
             }
             Ok(ClientMsg::Kindle(block)) => db.write(|tx| crate::fire::kindle(tx, block, now_ms())).map_err(|e| e.to_string()),
             // (blood, slice 1) both bodies' blood brought up to now

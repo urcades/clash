@@ -255,6 +255,31 @@ pub struct Warmth {
     pub air_mc: i32,
 }
 
+/// Weather, slice 9 (the `run_weather` row, key 0): the run's weather,
+/// drawn when a run starts (`weather::draw`) and kept the whole run. `seed`
+/// the draw's (each bout's wander steps from it); `kind` the weather drawn
+/// (`weather::CLEAR` .. `weather::WIND`), `windy` 1 when wind blows with
+/// rain or snow; the grid's inputs now (per mille; `wind_dir` degrees
+/// toward), wandering bout to bout; the hour now and at the draw
+/// (hundredths of an hour, 0..2400); the bouts since the draw; `forced` 1
+/// when the test aid set it (then nothing wanders and the hour stands).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct RunWeather {
+    pub seed: u64,
+    pub kind: u8,
+    pub windy: u8,
+    pub rain: u16,
+    pub snow: u16,
+    pub fog: u16,
+    pub wind: u16,
+    pub wind_dir: u16,
+    pub gust: u16,
+    pub hour_cm: u16,
+    pub start_cm: u16,
+    pub bouts: u32,
+    pub forced: u8,
+}
+
 /// Where a body stands and how: its root position (mm), yaw, pitch and
 /// roll (mrad, wrapped into one turn about 0), and its posture
 /// (`bodies::STANDING` .. `bodies::CRUMPLED`).
@@ -1083,6 +1108,9 @@ pub struct Arena {
     /// Weather, slice 6: each body's chill ([`Warmth`]); no row is warm.
     /// Removed with the body.
     pub warmth: Table<BodyId, Warmth>,
+    /// Weather, slice 9: the run's weather ([`RunWeather`], key 0); kept
+    /// through `R`, which draws it again (`weather::new_run`).
+    pub run_weather: Table<u8, RunWeather>,
     /// Blood, slice 4: a body retching from a stomach or intestine wound
     /// ([`Retch`]); a row whose wound is closed or gone is no retching.
     pub retches: Table<BodyId, Retch>,
@@ -1576,7 +1604,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 93: weather, slice 5 (fog): `GridClock::fog`.
 /// 94: weather, slice 6 (cold): the `warmth` table.
 /// 95: weather, slice 7 (liquids): `GridCell::dye`.
-pub const FORMAT_VERSION: u64 = 95;
+/// 96: weather, slice 9 (the run's draw): the `run_weather` table.
+pub const FORMAT_VERSION: u64 = 96;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

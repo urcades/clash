@@ -1902,9 +1902,15 @@ pub fn mix(h: u32, v: u32) -> u32 {
 }
 
 /// `R`: the grid cleared, its epoch moved on (a grid in memory starts
-/// again from the empty store).
-pub fn clear(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
-    let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+/// again from the empty store); (weather, slice 9) with the new run's
+/// weather in its clock when one was drawn (`weather::new_run`: one write
+/// of the clock, as a transaction does not read its own writes).
+pub fn clear(tx: &mut ArenaWrite<'_>, run: Option<&crate::schema::RunWeather>) -> fold3::Result<()> {
+    let mut clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+    if let Some(w) = run {
+        (clock.rain, clock.snow, clock.fog) = (w.rain.min(1000), w.snow.min(1000), w.fog.min(1000));
+        (clock.wind, clock.wind_dir, clock.gust) = (w.wind.min(1000), w.wind_dir % 360, w.gust.min(1000));
+    }
     tx.grid_cells.clear()?;
     tx.grid_clock.upsert(0, GridClock { step: clock.step, epoch: clock.epoch.wrapping_add(1), fallen: 0, fall_rem: 0, drifted: 0, drift_rem: 0, ..clock })
 }

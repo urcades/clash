@@ -379,33 +379,64 @@ window.Panel = (() => {
     b.addEventListener("click", () => { if (panel.onKindle) panel.onKindle(); });
     panel.bodies.appendChild(b);
   }
-  // Weather and light, slice L1: the time of day (test aid): a slider over
-  // the hours, a button for each phase, and the hour running on (to watch
-  // the sun go round); `panel.onLight(hour, run)`, the page's, keeps them;
-  // `setLight` shows what it has.
+  // Weather, slice 9: the run's weather (test aid), one panel: what the
+  // run drew (`setWeather`), the weather forced (a kind at the strength
+  // and wind of the two sliders: `weather set <kind> <pm> <wind>`), drawn
+  // again (`weather draw`) or let wander again from the next bout
+  // (`weather free`), all sent through `panel.onWeather(line)`; then the
+  // time of day, and the fine overrides under it (fog, rain, snow, wind,
+  // cold: each holds the run's weather as set). (Weather and light, slice
+  // L1: the time of day: a slider over the hours, a button for each phase,
+  // and the hour running on (to watch the sun go round); `panel.onLight(
+  // hour, run, send)`, the page's, sends the hour (`weather hour <cm>`);
+  // `setLight` shows what it has.)
   const LIGHT_HOURS = [["dawn", 6.2], ["day", 10], ["noon", 12.5], ["dusk", 17.8], ["night", 23]];
+  const WEATHER_KINDS = [["clear", 0, null], ["rain", 1, null], ["snow", 2, null], ["fog", 3, null], ["wind", 4, null], ["blizzard", 2, [900, 850]]];
   function addLight(panel) {
-    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "time of day (test aid)"));
+    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
+    const button = (name, act, parent) => {
+      const b = make("button", style, name);
+      b.type = "button";
+      b.addEventListener("click", act);
+      parent.appendChild(b);
+      return b;
+    };
+    const send = (line) => { if (panel.onWeather) panel.onWeather(line); };
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:10px 0 2px;", "weather (test aid): the run's draw"));
+    const drawn = make("div", "margin:2px 0;", "no weather drawn");
+    const how = make("div", "margin:0 0 4px;font-size:11px;opacity:0.8;", "");
+    const runRow = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    button("draw again", () => send("draw"), runRow);
+    const free = button("let it wander", () => send("free"), runRow);
+    const row = (name, value) => {
+      const l = make("div", "font-size:11px;opacity:0.8;", name);
+      const sl = make("input", "width:100%;", "");
+      Object.assign(sl, { type: "range", min: "0", max: "1000", step: "10", value: String(value) });
+      return [l, sl];
+    };
+    const [l1, strength] = row("strength (the kind set below)", 600), [l2, wind] = row("wind with it", 0);
+    const kinds = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name, kind, fixed] of WEATHER_KINDS) {
+      button(name, () => {
+        if (fixed) { strength.value = String(fixed[0]); wind.value = String(fixed[1]); }
+        send(`set ${kind} ${kind === 0 ? 0 : Number(strength.value)} ${Number(wind.value)}`);
+      }, kinds);
+    }
+    for (const el of [drawn, how, runRow, l1, strength, l2, wind, make("div", "font-size:11px;opacity:0.8;", "set (held: nothing wanders, the hour stands)"), kinds]) panel.bodies.appendChild(el);
+    panel.weather = { drawn, how, free, strength, wind };
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:8px 0 2px;", "time of day"));
     const label = make("div", "margin:2px 0;", "");
     const slider = make("input", "width:100%;", "");
     Object.assign(slider, { type: "range", min: "0", max: "24", step: "0.05" });
-    slider.addEventListener("input", () => { if (panel.onLight) panel.onLight(Number(slider.value)); });
+    slider.addEventListener("change", () => { if (panel.onLight) panel.onLight(Number(slider.value)); });
     const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
-    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
-    for (const [name, hour] of LIGHT_HOURS) {
-      const b = make("button", style, name);
-      b.type = "button";
-      b.addEventListener("click", () => { if (panel.onLight) panel.onLight(hour); });
-      buttons.appendChild(b);
-    }
-    const run = make("button", style, "let the hours run");
-    run.type = "button";
-    run.addEventListener("click", () => { if (panel.onLight) panel.onLight(NaN, !panel.lightRun); });
-    buttons.appendChild(run);
+    for (const [name, hour] of LIGHT_HOURS) button(name, () => { if (panel.onLight) panel.onLight(hour); }, buttons);
+    const run = button("let the hours run", () => { if (panel.onLight) panel.onLight(NaN, !panel.lightRun); }, buttons);
     panel.bodies.appendChild(label);
     panel.bodies.appendChild(slider);
     panel.bodies.appendChild(buttons);
     panel.light = { label, slider, run };
+    panel.bodies.appendChild(make("div", "font-weight:600;margin:8px 0 2px;", "overrides (each holds the run's weather as set)"));
     // (slice L3) the fog (test aid; weather, slice 5: the weather's fog,
     // until slice 9's draw): 0 none .. 1 a few metres, sent when let go
     // (`panel.onFog(amount)`: a `fog <pm>` line); whether its banks drift
@@ -429,7 +460,7 @@ window.Panel = (() => {
   // strength, sent when let go (`panel.onRain(pm)`, the page's: a `rain
   // <pm>` line), and off; `setRain` shows the grid's
   function addRain(panel) {
-    const label = make("div", "margin:6px 0 2px;", "rain (test aid): none");
+    const label = make("div", "margin:6px 0 2px;", "rain: none");
     const slider = make("input", "width:100%;", "");
     Object.assign(slider, { type: "range", min: "0", max: "1000", step: "10", value: "0" });
     slider.addEventListener("change", () => { if (panel.onRain) panel.onRain(Number(slider.value)); });
@@ -448,15 +479,15 @@ window.Panel = (() => {
   }
   function setRain(panel, pm) {
     if (!panel || !panel.rain) return;
-    panel.rain.label.textContent = pm > 0 ? `rain (test aid): ${Math.round(pm / 10)} %` : "rain (test aid): none";
+    panel.rain.label.textContent = pm > 0 ? `rain: ${Math.round(pm / 10)} %` : "rain: none";
     if (document.activeElement !== panel.rain.slider) panel.rain.slider.value = String(pm);
   }
-  // (weather, slice 3) the snow (test aid): the snowfall's strength
+  // (weather, slice 3) the snow: the snowfall's strength
   // (`panel.onSnow(pm)`: a `snow <pm>` line) and off, and the snow lying
   // filled to a depth at once (`panel.onSnowFill(mm)`: a `snowfill <mm>`
   // line; 0 clears it, footprints and all); `setSnow` shows the grid's
   function addSnow(panel) {
-    const label = make("div", "margin:6px 0 2px;", "snow (test aid): none");
+    const label = make("div", "margin:6px 0 2px;", "snow: none");
     const slider = make("input", "width:100%;", "");
     Object.assign(slider, { type: "range", min: "0", max: "1000", step: "10", value: "0" });
     slider.addEventListener("change", () => { if (panel.onSnow) panel.onSnow(Number(slider.value)); });
@@ -484,15 +515,15 @@ window.Panel = (() => {
   function setSnow(panel, pm, depthM) {
     if (!panel || !panel.snow) return;
     const lying = depthM > 0.001 ? `, ${Math.round(depthM * 1000)} mm lying` : "";
-    panel.snow.label.textContent = (pm > 0 ? `snow (test aid): ${Math.round(pm / 10)} %` : "snow (test aid): none") + lying;
+    panel.snow.label.textContent = (pm > 0 ? `snow: ${Math.round(pm / 10)} %` : "snow: none") + lying;
     if (document.activeElement !== panel.snow.slider) panel.snow.slider.value = String(pm);
   }
-  // (weather, slice 4) the wind (test aid): its strength, the bearing it
+  // (weather, slice 4) the wind: its strength, the bearing it
   // blows toward (degrees: 0 toward +x, 90 toward +z) and its gustiness,
   // three sliders sent together (`panel.onGale(pm, dir, gust)`: a `gale
   // <pm> <dir> <gust>` line); `setGale` shows the grid's, and the gust now
   function addGale(panel) {
-    const label = make("div", "margin:6px 0 2px;", "wind (test aid): none");
+    const label = make("div", "margin:6px 0 2px;", "wind: none");
     const row = (name, max, step, value) => {
       const l = make("div", "font-size:11px;opacity:0.8;", name);
       const s = make("input", "width:100%;", "");
@@ -513,13 +544,13 @@ window.Panel = (() => {
     for (const el of [label, l1, strength, l2, dir, l3, gust, buttons]) panel.bodies.appendChild(el);
     panel.gale = { label, strength, dir, gust };
   }
-  // (weather, slice 6) the cold (test aid): the place's air set outright
+  // (weather, slice 6) the cold: the place's air set outright
   // (°C, sent when let go: `panel.onColdAir(c)`, a `coldair <dc>` line;
   // null back to the weather's) and your own chill set (`panel.onChill(pm)`:
   // a `chill 1 <pm>` line: "chill me" to the numb line, "warm me" to none);
   // `setCold` shows the air at you and your chill (a test aid: numbers)
   function addCold(panel) {
-    const label = make("div", "margin:6px 0 2px;", "cold (test aid): the weather's air");
+    const label = make("div", "margin:6px 0 2px;", "cold: the weather's air");
     const slider = make("input", "width:100%;", "");
     Object.assign(slider, { type: "range", min: "-20", max: "30", step: "1", value: "10" });
     slider.addEventListener("change", () => { if (panel.onColdAir) panel.onColdAir(Number(slider.value)); });
@@ -539,17 +570,17 @@ window.Panel = (() => {
   }
   function setCold(panel, air, chill) {
     if (!panel || !panel.cold) return;
-    panel.cold.label.textContent = air === null ? "cold (test aid): warm" : `cold (test aid): air ${air.toFixed(1)} °C here, chill ${Math.round(chill * 1000)} ‰`;
+    panel.cold.label.textContent = air === null ? "cold: warm" : `cold: air ${air.toFixed(1)} °C here, chill ${Math.round(chill * 1000)} ‰`;
   }
   function setGale(panel, pm, dir, gust, speedMs) {
     if (!panel || !panel.gale) return;
     const g = panel.gale;
-    g.label.textContent = pm > 0 ? `wind (test aid): ${Math.round(pm / 10)} % toward ${dir}°, gusts ${Math.round(gust / 10)} %, ${speedMs.toFixed(1)} m/s now` : "wind (test aid): none";
+    g.label.textContent = pm > 0 ? `wind: ${Math.round(pm / 10)} % toward ${dir}°, gusts ${Math.round(gust / 10)} %, ${speedMs.toFixed(1)} m/s now` : "wind: none";
     for (const [el, v] of [[g.strength, pm], [g.dir, dir], [g.gust, gust]]) if (document.activeElement !== el) el.value = String(v);
   }
   function setFog(panel, amount, farSeen, drift) {
     if (!panel || !panel.fog) return;
-    panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Number.isFinite(farSeen) ? Math.round(farSeen) : "∞"} m here` : "fog (test aid): none";
+    panel.fog.label.textContent = amount > 0 ? `fog: ${Math.round(amount * 100)} %, seen to about ${Number.isFinite(farSeen) ? Math.round(farSeen) : "∞"} m here` : "fog: none";
     if (document.activeElement !== panel.fog.slider) panel.fog.slider.value = String(amount);
     if (drift !== undefined) panel.fog.drift.checked = !!drift;
   }
@@ -560,6 +591,22 @@ window.Panel = (() => {
     panel.light.label.textContent = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}, ${phase}`;
     if (document.activeElement !== panel.light.slider) panel.light.slider.value = String(hour);
     panel.light.run.textContent = run ? "stop the hours" : "let the hours run";
+  }
+  // (weather, slice 9) the run's weather as the server said (`w`: the
+  // `weather` frame's, null none drawn; `name` its words)
+  function setWeather(panel, w, name) {
+    if (!panel || !panel.weather) return;
+    const p = panel.weather;
+    if (!w) { p.drawn.textContent = "no weather drawn (R draws one)"; p.how.textContent = ""; return; }
+    const hm = (cm) => `${String(Math.floor(cm / 100)).padStart(2, "0")}:${String(Math.floor(((cm % 100) * 60) / 100)).padStart(2, "0")}`;
+    const kinds = ["clear", "rain", "snow", "fog", "wind"];
+    p.drawn.textContent = `this run: ${name} (${kinds[w.kind] || "?"}${w.windy ? " with wind" : ""}), bout ${w.bouts + 1}`;
+    p.how.textContent = `${w.forced ? "set by hand: held" : "drawn: wanders a bout at a time"} · began ${hm(w.startCm)}, now ${hm(w.hourCm)} · rain ${w.rain} snow ${w.snow} fog ${w.fog} wind ${w.wind} toward ${w.windDir}° gusts ${w.gust} ‰`;
+    const main = [0, w.rain, w.snow, w.fog, w.wind][w.kind] || 0;
+    if (document.activeElement !== p.strength) p.strength.value = String(main);
+    if (document.activeElement !== p.wind) p.wind.value = String(w.kind === 4 ? 0 : w.wind);
+    p.free.disabled = !w.forced;
+    p.free.style.opacity = w.forced ? "1" : "0.5";
   }
   function setSluice(panel, shut) {
     if (!panel || !panel.sluice) return;
@@ -638,5 +685,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, setSnow, setGale, setCold, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setWeather, setFog, setRain, setSnow, setGale, setCold, error, setOpen, setLab };
 })();

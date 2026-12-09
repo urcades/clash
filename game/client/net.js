@@ -618,6 +618,15 @@ window.Net = (() => {
       }
       return { type: "float", floats };
     }
+    if (kind === "weather") {
+      // (weather, slice 9) the run's weather: `<kind> <windy> <rain> <snow>
+      // <fog> <wind> <wind_dir> <gust> <hour_cm> <start_cm> <bouts>
+      // <forced>`, or `-` (none drawn)
+      const n = ints(rest.trim());
+      if (!n || n.length !== 12) return { type: "weather", weather: null };
+      const [k, windy, rain, snow, fog, wind, windDir, gust, hourCm, startCm, bouts, forced] = n;
+      return { type: "weather", weather: { kind: k, windy, rain, snow, fog, wind, windDir, gust, hourCm, startCm, bouts, forced } };
+    }
     if (kind === "warmth") {
       // (weather, slice 6) one `<body> <chill_pm> <rate_pm_min> <air_dc>`
       // line per body with a chill

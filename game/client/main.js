@@ -1431,9 +1431,12 @@
     const wins = ladder.kills + ladder.spares, earned = 3 * wins, spent = Math.max(0, earned - (terminal.bank | 0));
     const kept = store.get(RUN_KEY()), a = kept && kept.start, b = figs(bodyFigures.get(PLAYER));
     const f = (x) => (x ? `muscle ${x.muscle}  endurance ${x.endurance}  speed ${x.speed}` : "?");
+    // (weather, slice 9: and the run's weather, and its time from the draw to now)
+    const w = runWeather, from = w ? RunWeather.timeOf(w.startCm) : "", to = w ? RunWeather.timeOf(w.hourCm) : "";
     return [
       `rung ${rungNow()} reached · ${ladder.kills} killed · ${ladder.spares} spared · ${earned} points earned, ${spent} spent`,
       a ? `from ${f(a)}  to ${f(b)}` : `now ${f(b)}`,
+      ...(w ? [`the weather: ${RunWeather.name(w)}, ${from === to ? `at ${to}` : `from ${from} into ${to}`}`] : []),
     ];
   }
   function bestRuns() { const b = store.get(BEST_KEY); return Array.isArray(b) ? b : []; }
@@ -3207,18 +3210,29 @@
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   panel.onKindle = kindleAid; // (hazards, slice 3: the fire test aid)
   panel.onPour = (kind) => pourAid(kind || 0); // (weather, slice 1: the grid's test aid; slice 7: blood and oil)
-  // (weather and light, slice L1) The time of day: the test aid's hour
-  // (the run draws one in slice 9), kept in the browser; while `run` the
-  // hour passes at LIGHT_RUN hours a second (to watch the sun go round).
-  const LIGHT_RUN = 0.2;
-  const lightState = { hour: Sky.DEFAULT_HOUR, run: false, at: 0 };
-  try { const h = Number(localStorage.getItem("duel.hour")); if (localStorage.getItem("duel.hour") !== null && Number.isFinite(h)) lightState.hour = h; } catch { /* (no storage: the default) */ }
+  // (weather and light, slice L1) The time of day. (Weather, slice 9: the
+  // run's, the server's: the `weather` frame's hour, which the page's
+  // follows at LIGHT_EASE hours a second (a bout's hour passes over a few
+  // seconds), at once on the first frame and when the test aid sets it.)
+  // While the test aid's `run` is on the hour passes at LIGHT_RUN hours a
+  // second here, and is sent to the server every LIGHT_SEND_MS.
+  const LIGHT_RUN = 0.2, LIGHT_EASE = 0.1, LIGHT_SEND_MS = 2000;
+  const lightState = { hour: Sky.DEFAULT_HOUR, target: null, run: false, at: 0, sentAt: -Infinity };
+  // (weather, slice 9) the run's weather as the server last said (null:
+  // none drawn); the test aid sends `weather draw | free | hour <cm> | set
+  // <kind> <pm> <wind>`
+  let runWeather = null;
+  const hourLine = (h) => `weather hour ${Math.max(0, Math.min(2399, Math.round((((h % 24) + 24) % 24) * 100)))}`;
   panel.onLight = (hour, run) => {
-    if (Number.isFinite(hour)) lightState.hour = ((hour % 24) + 24) % 24;
     if (run !== undefined) lightState.run = !!run;
-    try { localStorage.setItem("duel.hour", String(lightState.hour)); } catch { /* (not kept) */ }
+    if (Number.isFinite(hour)) {
+      lightState.hour = lightState.target = ((hour % 24) + 24) % 24;
+      if (net) net.send(hourLine(lightState.hour));
+    }
+    if (run === false && net) net.send(hourLine(lightState.hour));
     Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   };
+  panel.onWeather = (line) => { if (net) net.send(`weather ${line}`); };
   Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   // (weather and light, slice L3) The air (Air): the fog (weather, slice
   // 5: the grid's, fogFrame), what falls (slices 2 and 3: Air.setFalling)
@@ -3519,6 +3533,11 @@
     if (lightState.run && lightState.at) {
       lightState.hour = (lightState.hour + (LIGHT_RUN * Math.min(100, now - lightState.at)) / 1000) % 24;
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
+      if (net && now - lightState.sentAt >= LIGHT_SEND_MS && net.send(hourLine(lightState.hour))) lightState.sentAt = now;
+    } else if (lightState.target !== null && lightState.at && lightState.hour !== lightState.target) {
+      // (weather, slice 9) toward the run's hour
+      lightState.hour = RunWeather.toward(lightState.hour, lightState.target, Math.min(100, now - lightState.at) / 1000, LIGHT_EASE);
+      if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, false, Sky.phase(lightState.hour));
     }
     lightState.at = now;
     return (lastDaylight = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) })); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
@@ -4035,6 +4054,20 @@
       // (hazards, slice 2) each body's density: under water's, it floats
       densityOf.clear();
       for (const [id, d] of msg.floats) densityOf.set(id, d);
+    },
+    weather(msg) {
+      // (weather, slice 9) the run's weather: its hour is the page's
+      const was = runWeather;
+      runWeather = msg.weather;
+      if (runWeather && !lightState.run) {
+        const h = runWeather.hourCm / 100;
+        // (a new run, or the test aid's hour: at once; a bout's hour: eased)
+        const fresh = !was || lightState.target === null || runWeather.startCm !== was.startCm || runWeather.bouts < was.bouts;
+        if (fresh || (runWeather.forced && runWeather.hourCm !== was.hourCm)) lightState.hour = h;
+        lightState.target = h;
+      }
+      Panel.setWeather(panel, runWeather, runWeather ? RunWeather.name(runWeather) : null);
+      Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
     },
     warmth(msg) {
       // (weather, slice 6) each body's chill (Cold): its wind store follows

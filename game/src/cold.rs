@@ -3,8 +3,9 @@
 //! millionths of a deadly chill; no row is a warm body), one rule for the
 //! player and the clone.
 //!
-//! - **The air**: its temperature from the hour (the page's: the server
-//!   knows no hour, so each `warm` line says it) and the grid's weather:
+//! - **The air**: its temperature from the hour (weather, slice 9: the
+//!   run's, `weather::hour_of`; the `warm` line's where none was drawn)
+//!   and the grid's weather:
 //!   `cold.night_c` at 4 h to `cold.day_c` at 16 h on a cosine, less
 //!   `cold.rain_c`, `cold.snow_c` and `cold.fog_c` × their strengths. Under
 //!   a roof it is brought `cold.roof_pm` of the way to comfort. A test aid
@@ -258,6 +259,9 @@ pub fn warm(db: &Db<Arena>, hour_cm: u16, facts: &[(BodyId, Facts)], now_ms: u64
         let r = tx.read();
         let k = Knobs::read(&r)?;
         let clock = r.grid_clock.get(&0)?.unwrap_or_default();
+        // (weather, slice 9: the run's hour is the one hour; the page's
+        // only where no weather was drawn)
+        let hour_cm = crate::weather::hour_of(&r)?.unwrap_or(hour_cm);
         let mut writes = Vec::new();
         for (body, f) in facts {
             if !r.bodies.contains(body)? || r.deaths.get(body)?.is_some() {

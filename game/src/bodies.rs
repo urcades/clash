@@ -841,7 +841,10 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.water.clear()?;
         tx.sluice.clear()?;
         // (weather, slice 1: the grid cleared: a new run)
-        crate::grid::clear(tx)?;
+        // (weather, slice 9: a new run draws its weather and hour again,
+        // the grid's clock taking it)
+        let run = crate::weather::new_run(tx)?;
+        crate::grid::clear(tx, run.as_ref())?;
         // (hazards, slice 3: nothing burning, no smoke)
         crate::fire::clear(tx)?;
         // (hazards, slice 4: every mechanism at its start)

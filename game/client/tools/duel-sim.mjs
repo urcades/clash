@@ -114,8 +114,8 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js"]);
-const { Sky, Air, Sight, WeatherMind } = globalThis;
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js", "run-weather.js"]);
+const { Sky, Air, Sight, WeatherMind, RunWeather } = globalThis;
 const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
@@ -328,6 +328,29 @@ export const WEATHERS = {
   wind: { wind: [8, 0, 0], rows: [] },
 };
 const SIM_WEATHER = typeof process !== "undefined" && process.env && WEATHERS[process.env.DUEL_SIM_WEATHER] ? WEATHERS[process.env.DUEL_SIM_WEATHER] : null;
+// (weather, slice 9: DUEL_SIM_WEATHER=draw draws a run's weather and hour
+// a seed, as the server does (RunWeather.draw, the weather.* knobs'
+// defaults), and runs DRAW_ROWS in it as far as the clone's choices need
+// it (drawnWeather): the hold underfoot (wet: move.WET_GRIP; snow:
+// move.SNOW_GRIP), the air (fog by its density, laid in banks; falling
+// snow as a fog of 0.3 of its strength, rain 0.15), the hour's light, the
+// chill a body comes to in it (a guess from the cold's air: rain, snow,
+// night), the wind blowing every flight; then the table per weather.)
+const SIM_DRAW = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_WEATHER === "draw";
+const DRAW_ROWS = ["still", "across", "walkaway"];
+export function drawnWeather(seed) {
+  const w = RunWeather.draw(BigInt(seed) * 7919n + 13n), s = (pm) => pm / 1000;
+  const fog = w.fog ? s(w.fog) : w.snow ? 0.3 * s(w.snow) : w.rain ? 0.15 * s(w.rain) : 0;
+  const hour = w.hourCm / 100, night = hour < 6 || hour >= 19;
+  const speed = 14 * s(w.wind), a = (w.windDir * Math.PI) / 180;
+  const chill = Math.min(0.9, (w.snow ? 0.25 + 0.35 * s(w.snow) : 0) + (w.rain ? 0.1 + 0.2 * s(w.rain) : 0) + (night ? 0.1 : 0) + 0.15 * s(w.wind));
+  return {
+    draw: w, words: RunWeather.name(w), kind: RunWeather.KINDS[w.kind], time: RunWeather.timeOf(w.hourCm),
+    light: { hour, ...(fog > 0 ? { fog, banks: w.fog > 0 } : {}) },
+    grip: w.rain ? 0.6 : w.snow ? 0.4 : 1, name: w.rain ? "wet" : w.snow ? "snow" : null,
+    chill: chill > 0.05 ? chill : 0, wind: speed > 0.3 ? [speed * Math.cos(a), 0, speed * Math.sin(a)] : null, rows: DRAW_ROWS,
+  };
+}
 const SIGN_STEP = 0.7; // m the player walks between prints (two strides)
 const TORCH_LIGHT = [2.6, 2.6 * 0.56, 2.6 * 0.24], TORCH_REACH = 10; // (FireLight's TORCH: FLAME × its power)
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
@@ -753,7 +776,7 @@ let SIM_PLAYER_PACE = 1, SIM_PLAYER_MUSCLE = 1000;
 export function simulate({ loadout = "sword", scenario = "still", seed = 1, seconds = 40, knobs = {}, start = 3.5, trace = false, nearPlayers = false, racks = 2, fall = FALLS[(seed - 1) % FALLS.length], build = null, playerBuild = null, suit = SUITED[scenario] || 0, bow = null, throwing = null, arena = null, kind = null, creature = null, light: light0 = SIM_LIGHT, weather = SIM_WEATHER } = {}) {
   const K = { ...KNOBS, ...knobs };
   // (weather, slice 8: the weather it reads, and its knobs, K.wits: tuning values, { "clone.weather": 0 } for a before)
-  const light = weather && weather.light ? LIGHTS[weather.light] : light0;
+  const light = weather && weather.light ? (typeof weather.light === "object" ? weather.light : LIGHTS[weather.light]) : light0; // (weather, slice 9: a drawn run's light is its own)
   const WK = WeatherMind.knobs(K.wits || {}), wits = WeatherMind.create();
   const simCold = weather && weather.chill ? weather.chill : SIM_COLD;
   const signs = [];
@@ -1728,6 +1751,36 @@ export function weatherTable(seconds = 40, seeds = [1, 2, 3], weather = SIM_WEAT
   return out.join("\n");
 }
 
+// (weather, slice 9) DUEL_SIM_WEATHER=draw's table: a run drawn a seed
+// (drawnWeather), each of DRAW_ROWS played in it (the sword against a
+// scripted player, the clone reading the weather), then per weather: the
+// runs drawn (and their times), blows landed of thrown, the first landed,
+// its dashes, its running (s), what WeatherMind had it do (s a run).
+export function drawTable(seconds = 40, seeds = [1, 2, 3]) {
+  const out = [], pad = (x, n) => String(x).padEnd(n), groups = new Map();
+  out.push("the runs drawn:");
+  for (const seed of seeds) {
+    const weather = drawnWeather(seed), w = weather.draw;
+    out.push(`  seed ${pad(seed, 4)} ${pad(weather.words, 28)} ${weather.time} (${String(Math.floor(w.hourCm / 100)).padStart(2, "0")}:${String(Math.floor(((w.hourCm % 100) * 60) / 100)).padStart(2, "0")})${weather.wind ? `, wind ${Math.hypot(weather.wind[0], weather.wind[2]).toFixed(1)} m/s` : ""}${weather.chill ? `, chill ${Math.round(weather.chill * 1000)}` : ""}`);
+    const key = weather.kind + (w.windy ? "+wind" : "");
+    if (!groups.has(key)) groups.set(key, { runs: 0, times: [], rs: [] });
+    const g = groups.get(key);
+    g.runs++;
+    g.times.push(weather.time);
+    for (const scenario of DRAW_ROWS) g.rs.push(simulate({ scenario, seed, seconds, weather }));
+  }
+  out.push("");
+  out.push(`${pad("weather", 11)} ${pad("runs", 5)} ${pad("times", 24)} ${pad("landed/blows", 13)} ${pad("first land", 13)} ${pad("dashes", 7)} ${pad("run s", 6)} doing (s a bout)`);
+  for (const [key, g] of [...groups].sort()) {
+    const rs = g.rs, sum = (f) => rs.reduce((x, r) => x + (f(r) || 0), 0);
+    const lands = rs.map((r) => r.firstLandS).filter((x) => x !== null);
+    const doing = {};
+    for (const r of rs) for (const [k, v] of Object.entries(r.weather.doing)) doing[k] = (doing[k] || 0) + v;
+    out.push(`${pad(key, 11)} ${pad(g.runs, 5)} ${pad(g.times.join(","), 24)} ${pad(`${sum((r) => r.landed)}/${sum((r) => r.blows)}`, 13)} ${pad(lands.length ? `${(lands.reduce((a, b) => a + b, 0) / lands.length).toFixed(1)}s (${lands.length}/${rs.length})` : "never", 13)} ${pad(sum((r) => r.weather.dashes), 7)} ${pad(sum((r) => r.weather.runS).toFixed(1), 6)} ${Object.entries(doing).map(([k, v]) => `${k} ${(v / rs.length).toFixed(1)}`).join(", ") || "-"}`);
+  }
+  return out.join("\n");
+}
+
 export function table(seconds = 40, seeds = [1, 2, 3], scenarios = Object.keys(SCENARIOS), loadouts = Object.keys(LOADOUTS), knobs = {}, build = null, playerBuild = null) {
   const rows = [];
   for (const sc of scenarios) for (const lo of loadouts) {
@@ -2109,6 +2162,10 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
     console.log("-- led for the wind --");
   }
   console.log(bowTable(seconds, seeds, SIM_BOW, knobs, process.argv[5] ? BUILDS[process.argv[5]] : null));
+} else if (import.meta.url === `file://${process.argv[1]}` && SIM_DRAW) {
+  // (weather, slice 9: runs drawn as the server draws them, per weather)
+  const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);
+  console.log(drawTable(seconds, seeds));
 } else if (import.meta.url === `file://${process.argv[1]}` && SIM_WEATHER) {
   // (weather, slice 8: the weather's rows, before and after)
   const seconds = Number(process.argv[2]) || 40, seeds = Array.from({ length: Number(process.argv[3]) || 3 }, (_, i) => i + 1);

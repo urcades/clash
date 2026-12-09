@@ -1263,6 +1263,9 @@ pub enum ClientMsg {
     /// Weather, slice 1: the page's grid differs from the server's: send
     /// it the whole grid again.
     GridSync,
+    /// Weather, slice 9, the test aid (the ` menu): the run's weather drawn
+    /// again, set, its hour set, or let wander (`weather::aid`).
+    Weather(crate::weather::Aid),
     /// Hazards, slice 4: a body does what E does at the plan's `use` thing
     /// named by its number (`mech::use_thing`).
     Use(BodyId, u16),
@@ -2281,6 +2284,19 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?), kind))
         }
         ["grid-sync"] => Ok(ClientMsg::GridSync),
+        // (weather, slice 9) `weather draw | free | hour <cm> | set <kind>
+        // <pm> <wind pm>`
+        ["weather", "draw"] => Ok(ClientMsg::Weather(crate::weather::Aid::Draw)),
+        ["weather", "free"] => Ok(ClientMsg::Weather(crate::weather::Aid::Free)),
+        ["weather", "hour", cm] => Ok(ClientMsg::Weather(crate::weather::Aid::Hour(
+            cm.parse().ok().filter(|v| *v <= 2400).ok_or("a weather hour line is `weather hour <0..=2400>`")?,
+        ))),
+        ["weather", "set", kind, pm, wind] => {
+            let bad = "a weather set line is `weather set <0..=4> <0..=1000> <0..=1000>`";
+            let n = |w: &str| w.parse::<u16>().ok().filter(|v| *v <= 1000).ok_or(bad);
+            let kind = kind.parse::<u8>().ok().filter(|v| *v <= 4).ok_or(bad)?;
+            Ok(ClientMsg::Weather(crate::weather::Aid::Set(kind, n(pm)?, n(wind)?)))
+        }
         // (weather, slice 3) `snow <0..=1000>`, `snowfill <mm>`, `snowpress
         // <x> <y> <z> <dx> <dz> <hl> <hw>`, `snowdig <x> <y> <z> <r> <dx>
         // <dz> <pm>`
