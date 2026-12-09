@@ -217,6 +217,37 @@ plan lines; its header gives every number.
   70 `place::get()` callers, so a place per arena means passing the arena's
   plan through all of them (slice 3's shared store will need that anyway).
 
+### As built (slice 2)
+
+Many bodies in one browser; the duel is unchanged (checked: New Game, kit,
+ring, the clone fights and the ladder report shows).
+
+- **Server.** Bodies 1 to `MAX_FIGHTERS` (6) are accepted wherever 1 and 2
+  were; the extras (3 to 6) have their own rates. New lines: `fighter` (a
+  test aid: a slight body, a random kit held, at a free hall `spawn-N`
+  anchor or near the clone's; the reply is `fighter` then `<id> x y z yaw`),
+  `fighter-off <id>` (it goes whole, items too) and `corpse <id> <pose>`
+  (a dead extra is laid down as a corpse body, its rolls on the floor, its
+  id free again; it is not remade). Warm lines carry up to six bodies. R
+  takes the extras off. `game/src/fighters.rs` holds it; two tests.
+- **Page.** Each non-player fighter is an npc record (`makeNpc(id)`) in
+  `npcs`; `cb` is the one being driven, the clone by default, so every
+  clone rule reads as before. `drive(n, fn)` runs the per-frame think and
+  pose for each npc with the clone's full wiring. Extras target the player
+  only. `addNpc` / `dropNpc` keep the per-body maps; `npcLine` turns the
+  mind modules' body-2 lines to the npc's id; `bodyIds()` and `fighters()`
+  list everyone. Draw ids for an extra's items: `7000000 + 8 × id + 0..3`.
+- **Panel.** "add a fighter" and "remove extra fighters" in the test-aid
+  row. No new knobs.
+- **Cost.** Player plus five npcs: about 5.7 ms of script a frame (median,
+  8.8 ms at p90), measured with the pane hidden (frames driven by a timer).
+
+Left for later: the player is not blocked by extras' bodies; rain soak,
+Dress, the rack, Growth and the readout are the clone's only; paint does
+not move to an extra's corpse; extras' blows may hit each other (there is
+no rule against it); `duel-sim` keeps its own copy of the wiring (it loads
+the modules, not `main.js`), so it is not shared this slice.
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried
