@@ -85,6 +85,9 @@ window.Panel = (() => {
   }
   const rollsLine = (body, n) => `rolls ${body} ${Math.min(5, Math.max(0, n | 0))}`;
   const CLONE_WRAP = "clone-wrap";
+  // (deathmatch, slice 2) the test aid's extra fighters: one more (up to
+  // six bodies), or every extra one taken off; the page's own, never sent
+  const ADD_FIGHTER = "add-fighter", DROP_FIGHTERS = "drop-fighters";
   // Blood, slice 3: a body's pain now (0..100000), a surge, its grit
   // (500..3000 per mille).
   function painLine(body, text) {
@@ -99,7 +102,7 @@ window.Panel = (() => {
     return `grit ${body} ${Math.min(3000, Math.max(500, Number(t)))}`;
   }
 
-  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, kindLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP, painLine, surgeLine, gritLine };
+  const api = { parseField, formatValue, fieldTexts, FIGURES, RANGES, NAMED, figuresLine, namedLine, BLOOD_AIDS, undeadLine, kindLine, CLOTTING, clottingLine, rollsLine, CLONE_WRAP, ADD_FIGHTER, DROP_FIGHTERS, painLine, surgeLine, gritLine };
   if (typeof document === "undefined") return api;
 
   const STYLE = {
@@ -339,6 +342,13 @@ window.Panel = (() => {
     spare.type = "button";
     spare.addEventListener("click", () => panel.send("yield"));
     buttons.appendChild(spare);
+    // (deathmatch, slice 2) extra fighters, each against you
+    for (const [label, line] of [["add a fighter", ADD_FIGHTER], ["remove extra fighters", DROP_FIGHTERS]]) {
+      const b = make("button", "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", label);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(line));
+      buttons.appendChild(b);
+    }
     panel.bodies.appendChild(buttons);
   }
 

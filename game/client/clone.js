@@ -456,7 +456,7 @@ window.Clone = (() => {
   // drew once the posture's blend was done) and posture.
   function line(s) {
     const int = (v) => Math.round(v) || 0;
-    return ["stance", CLONE, int(s.pos[0] * 1000), int(s.pos[1] * 1000), int(s.pos[2] * 1000), int(wrap(s.yaw) * 1000),
+    return ["stance", s.body || CLONE, int(s.pos[0] * 1000), int(s.pos[1] * 1000), int(s.pos[2] * 1000), int(wrap(s.yaw) * 1000),
       int(wrap(s.pitch || 0) * 1000), int(wrap(s.roll || 0) * 1000), s.posture].join(" ");
   }
 

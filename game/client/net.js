@@ -420,6 +420,12 @@ window.Net = (() => {
       }
       return { type: "death", deaths };
     }
+    // (deathmatch, slice 2) an extra fighter come at this page's asking:
+    // `fighter\n<body> <x y z mm> <yaw mrad>`
+    if (kind === "fighter") {
+      const n = ints(rest);
+      return n && n.length === 5 ? { type: "fighter", body: n[0], pos: n.slice(1, 4), yaw: n[4] } : null;
+    }
     // (the ladder, slice 3) your banked points: `points\n<n>`
     if (kind === "points") {
       const n = Number(rest.trim());
