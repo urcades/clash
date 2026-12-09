@@ -41,6 +41,9 @@ window.FireLight = (() => {
   const MOST = 48; // the most lights gathered (the renderer takes the brightest)
   const LAMP_LIT = [0.14, 0.04]; // the sun's height (its direction's y) the lamps start to be lit at, and are fully lit
   const GROUP = 0.01; // m: a light's key is its place to this
+  // (fix 2, 2026-12-09) each kind's flame as a ball (radius, m): its
+  // shadows' penumbra (the renderer's soft flame shadows)
+  const SIZE = { torch: 0.08, lamp: 0.08, hot: 0.03, body: 0.25, block: 0.15, blockMost: 0.4 };
 
   const lampCache = new WeakMap();
   function lamps(b) {
@@ -73,9 +76,9 @@ window.FireLight = (() => {
   let gutterNow = 0;
   const keyOf = (tag, p) => `${tag}:${Math.round(p[0] / GROUP)},${Math.round(p[1] / GROUP)},${Math.round(p[2] / GROUP)}`;
   const seedOf = (p) => (p[0] * 12.9898 + p[2] * 78.233 + p[1] * 3.1) % 6.283;
-  function light(p, base, power, reach, t, tag, skip, kind) {
+  function light(p, base, power, reach, t, tag, skip, kind, size) {
     const f = power * flicker(t, seedOf(p), gutterNow);
-    return { p, color: [base[0] * f, base[1] * f, base[2] * f], power: power * (base[0] + base[1] + base[2]), reach, key: keyOf(tag, p), skip: skip === undefined ? null : skip, kind };
+    return { p, color: [base[0] * f, base[1] * f, base[2] * f], power: power * (base[0] + base[1] + base[2]), reach, key: keyOf(tag, p), skip: skip === undefined ? null : skip, kind, size: size || SIZE[kind] || SIZE.torch };
   }
 
   function gather(F, b, t, extra, lampList, share, gutter = 0) {
@@ -92,7 +95,7 @@ window.FireLight = (() => {
     }
     for (const g of groups) {
       const p = [g.p[0] / g.w, g.p[1] / g.w, g.p[2] / g.w];
-      out.push(light(p, FLAME, Math.min(2 * BLOCK.most, g.power), BLOCK.reach + Math.min(6, g.power), t, `b${g.id}`, null, "block"));
+      out.push(light(p, FLAME, Math.min(2 * BLOCK.most, g.power), BLOCK.reach + Math.min(6, g.power), t, `b${g.id}`, null, "block", Math.min(SIZE.blockMost, SIZE.block + 0.05 * g.power)));
     }
     // the page's own: lit things, hot metal, bodies aflame (one light a body)
     const bodies = new Map();
@@ -116,5 +119,5 @@ window.FireLight = (() => {
     return out.length > MOST ? out.slice(0, MOST) : out;
   }
 
-  return { lamps, lampShare, gather, flicker, FLAME, HOT, TORCH, LAMP, HOT_METAL, BODY, BLOCK, LAMP_LIT };
+  return { lamps, lampShare, gather, flicker, SIZE, FLAME, HOT, TORCH, LAMP, HOT_METAL, BODY, BLOCK, LAMP_LIT };
 })();

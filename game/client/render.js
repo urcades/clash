@@ -159,10 +159,20 @@ window.Render = (() => {
   const AIR_TAIL = 40; // m: (weather, slice 5) the air past the steps is taken as this far on, halfway (the fog lies low and in banks)
   const AIR_KEY_SEEN = 0.6; // the key light's share in the even air's colour on the see-through things
   // (weather and light, slice L2) the flames' light (FireLight's lights)
-  const FLAMES_MAX = 16; // the most flames lighting a frame: the brightest at the eye
+  // (fix 5, 2026-12-09: 32, so every lamp of the ring and the fires with
+  // them light wherever the eye is; 16 left the far walls unlit)
+  const FLAMES_MAX = 32; // the most flames lighting a frame: the brightest at the eye
   const FLAME_SHADOWS = 8; // of those, the most casting shadows (the brightest)
   const CUBE_SIZE = 256; // texels a side of each of a flame's six shadow faces
-  const CUBE_NEAR = 0.05; // m: a flame's shadow's near plane
+  // (fix 2) 0.5 m: what is nearer a flame than this (its own sconce, the
+  // torch's stick, the hand holding it) casts no shadow from it
+  const CUBE_NEAR = 0.5; // m: a flame's shadow's near plane
+  // (fix 2) soft flame shadows (PCSS): blockers searched over this angle
+  // (radians, seen from the flame), the penumbra's widest (radians), and a
+  // share of each flame's light that reaches every way (bounced off the
+  // floor, the walls and the snow round it: no normal and no shadow)
+  const FLAME_SEARCH = 0.12, FLAME_SOFTEST = 0.3, FLAME_FILL = 0.2;
+  const FLAME_SIZE = 0.1; // m: a flame's radius when its light gives none (FireLight's `size`)
   const FLAME_FALL = 0.25; // 1/m²: a flame's light falls off as 1 / (1 + d² × this), to nothing at its reach
   const FLAME_CAST = 1.5; // m: how far a body reaches round its origin (one further from a flame's face casts nothing in it)
   const FLAME_CAST_REACH = 6; // m: a body further than this from a flame casts no shadow from it (its light is faint there)
@@ -216,6 +226,7 @@ vec3 aired(vec3 c, highp vec3 p) {
   // (L4) darkness's figures, Sight's (the one sight measure), so the view
   // and the clone's senses hide by the same rule
   const DARK_SIGMA = window.Sight ? Sight.DARK_SIGMA : 0.086, DARK_LEAST = 0.005;
+  const FLAME_SEEN = window.Sight && Sight.FLAME_SEEN ? Sight.FLAME_SEEN : 2; // (fix 5) a flame's light counts this many times in the darkness's measure (Sight's)
   const LIT = `uniform highp vec3 uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uSkyAmb;
@@ -226,7 +237,8 @@ uniform highp vec4 uShadowInfo;
 uniform highp sampler2D uSkyMap;
 uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: none
 // (L2) the flames: where (xyz) and their reach (w, m); their light (rgb ×
-// strength) and shadow slot (w; −1 none); how many
+// strength) and shadow slot (w; −1 none; fix 2: its fraction the flame's
+// radius, m); how many
 uniform highp vec4 uFlame[${FLAMES_MAX}];
 uniform vec4 uFlameColor[${FLAMES_MAX}];
 uniform int uFlames;
@@ -269,7 +281,7 @@ float shadowAt(highp vec3 p, vec3 f) {
     highp vec3 c = s.xyz * 0.5 + 0.5;
     if (c.x > 0.01 && c.y > 0.01 && c.x < 0.99 && c.y < 0.99 && c.z < 1.0) {
       highp vec2 uv = vec2((c.x + float(i)) * 0.5, c.y);
-      highp vec2 t = vec2(0.25, 0.5) / uShadowInfo.w;
+      highp vec2 t = vec2(0.5, 1.0) / uShadowInfo.w; // (fix 2: four looks a texel out, each filtered: a softer edge)
       highp float z = c.z - 0.0002;
       return 0.25 * (texture(uShadow, vec3(uv + vec2(-t.x, -t.y), z)) + texture(uShadow, vec3(uv + vec2(t.x, -t.y), z))
         + texture(uShadow, vec3(uv + vec2(-t.x, t.y), z)) + texture(uShadow, vec3(uv + vec2(t.x, t.y), z)));
@@ -277,10 +289,10 @@ float shadowAt(highp vec3 p, vec3 f) {
   }
   return 1.0;
 }
-// (L2) how lit by flame slot "slot" (0 in its shadow .. 1), v the point less
-// the flame (m), far its reach: the cube face v points through (FireLight's
-// faces: +x −x +y −y +z −z, each CUBE_SIZE square, a slot's six in a row)
-float flameShadow(float slot, highp vec3 v, highp float far) {
+// (L2) a direction from a flame (v) into its slot's cube atlas: the atlas's
+// uv (xy) and the distance along the face's axis (z, m) (FireLight's faces:
+// +x −x +y −y +z −z, each CUBE_SIZE square, a slot's six in a row)
+highp vec3 cubeAt(float slot, highp vec3 v) {
   highp vec3 a = abs(v);
   highp float ma;
   highp vec2 st;
@@ -289,12 +301,78 @@ float flameShadow(float slot, highp vec3 v, highp float far) {
   else if (a.y >= a.z) { ma = a.y; face = v.y > 0.0 ? 2.0 : 3.0; st = vec2(v.y > 0.0 ? v.x : -v.x, v.z); }
   else { ma = a.z; face = v.z > 0.0 ? 4.0 : 5.0; st = vec2(v.z > 0.0 ? -v.x : v.x, v.y); }
   highp vec2 uv = clamp(st / ma * 0.5 + 0.5, vec2(${(1.5 / CUBE_SIZE).toFixed(5)}), vec2(${(1 - 1.5 / CUBE_SIZE).toFixed(5)}));
-  highp float n = ${CUBE_NEAR.toFixed(3)}, m = max(ma * 0.985 - 0.015, n);
-  highp float z = ((far + n) / (far - n) - 2.0 * far * n / ((far - n) * m)) * 0.5 + 0.5;
-  return texture(uCube, vec3((face + uv.x) / 6.0, (slot + uv.y) / ${FLAME_SHADOWS.toFixed(1)}, z));
+  return vec3((face + uv.x) / 6.0, (slot + uv.y) / ${FLAME_SHADOWS.toFixed(1)}, ma);
 }
-// (L2) the flames' light on a surface (as lightAt's, without the sky)
-vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
+// the depth stored for a distance ma along a face's axis, and back
+highp float cubeDepth(highp float ma, highp float far) {
+  highp float n = ${CUBE_NEAR.toFixed(3)}, m = max(ma, n);
+  return ((far + n) / (far - n) - 2.0 * far * n / ((far - n) * m)) * 0.5 + 0.5;
+}
+highp float cubeDist(highp float z, highp float far) {
+  highp float n = ${CUBE_NEAR.toFixed(3)};
+  return 2.0 * far * n / ((far + n) - (z * 2.0 - 1.0) * (far - n));
+}
+// (L2) how lit by flame slot "slot" (0 in its shadow .. 1), v the point less
+// the flame (m), far its reach: one look (the air's pass)
+float flameShadow(float slot, highp vec3 v, highp float far) {
+  highp vec3 c = cubeAt(slot, v);
+  return texture(uCube, vec3(c.xy, cubeDepth(c.z * 0.985 - 0.015, far)));
+}
+// (fix 2) the same, soft (a surface's): the flame is a ball of radius
+// \`size\` (m), so a shadow's edge blurs with the gap between what casts it
+// and where it falls (PCSS): the casters are searched round v (their
+// distances read raw, uCubeDepth), then the shadow is looked up over the
+// penumbra's angle. Each look is the ray from the flame toward the
+// surface's plane (f its face's normal, through the point), so a surface at
+// a slant does not shadow itself. A caster close to the flame blurs most.
+uniform highp sampler2D uCubeDepth;
+float flameShadowSoft(float slot, highp vec3 v, vec3 f, highp float far, float size) {
+  highp float d = length(v);
+  highp vec3 u0 = v / d;
+  highp vec3 t1 = normalize(cross(u0, abs(u0.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+  highp vec3 t2 = cross(u0, t1);
+  highp float fv = dot(f, v);
+  // (a surface at a slant to the flame: its depth changes fast across a
+  // texel, so it is given room by its slant, the texel's angle twice over)
+  highp float tol = min(0.3, ${(2 * 2 / CUBE_SIZE).toFixed(4)} / max(abs(dot(f, u0)), 0.05));
+  float rot = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  vec2 cs = vec2(cos(rot), sin(rot));
+  // the casters: their mean distance from the flame (m). A thing on a look
+  // \`a\` radians off v at distance b casts on the point only if it stands
+  // in the cone between the flame's ball and the point (a b ≤ size (1 − b /
+  // d)): what stands beside the cone (a wall the point lies along, a post
+  // further on) does not count
+  highp float sum = 0.0, cnt = 0.0, search = min(${FLAME_SEARCH.toFixed(3)}, size / ${CUBE_NEAR.toFixed(3)});
+  for (int k = 0; k < 6; k++) {
+    float a = float(k) * 2.3999632, rr = k == 0 ? 0.0 : sqrt((float(k) - 0.5) / 5.0);
+    vec2 o = rr * vec2(cos(a) * cs.x - sin(a) * cs.y, cos(a) * cs.y + sin(a) * cs.x);
+    highp vec3 w = u0 + (t1 * o.x + t2 * o.y) * search;
+    highp vec3 c = cubeAt(slot, w);
+    // (the depth is along the face's axis; as a distance along the look)
+    highp float lw = length(w), b = cubeDist(texture(uCubeDepth, c.xy).r, far) * lw / c.z;
+    if (b < d * (0.97 - tol) - 0.03 && rr * search * b <= size * (1.0 - b / d) + ${(2 / CUBE_SIZE).toFixed(4)} * b) { sum += b; cnt += 1.0; }
+  }
+  if (cnt < 0.5) return 1.0;
+  highp float db = max(sum / cnt, ${CUBE_NEAR.toFixed(3)});
+  // the penumbra's angle seen from the flame
+  float pen = clamp(size * (d - db) / (db * d), 0.004, ${FLAME_SOFTEST.toFixed(3)});
+  float lit = 0.0;
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 2.3999632, rr = sqrt((float(k) + 0.5) / 8.0);
+    vec2 o = rr * vec2(cos(a) * cs.x - sin(a) * cs.y, cos(a) * cs.y + sin(a) * cs.x);
+    highp vec3 w = u0 + (t1 * o.x + t2 * o.y) * pen;
+    // where this look meets the surface's plane
+    highp float fw = dot(f, w);
+    highp float lw = length(w), sw = fw * fv > 1e-6 ? min(fv / fw, d * 1.25 / lw) : d / lw;
+    highp vec3 c = cubeAt(slot, w * sw);
+    lit += texture(uCube, vec3(c.xy, cubeDepth(c.z * (0.985 - tol) - 0.015, far)));
+  }
+  return lit / 8.0;
+}
+// (L2) the flames' light on a surface (as lightAt's, without the sky);
+// (fix 5) \`seen\` adds each flame's light there as the eye judges darkness
+// by it (Sight.lightOn's: no shadow, no turn of the face)
+vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap, inout vec3 seen) {
   vec3 sum = vec3(0.0);
   for (int i = 0; i < ${FLAMES_MAX}; i++) {
     if (i >= uFlames) break;
@@ -302,22 +380,35 @@ vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
     highp float r = uFlame[i].w, d2 = dot(v, v);
     if (d2 >= r * r) continue;
     highp float d = sqrt(d2);
-    float lam = max((dot(n, -v / max(d, 1e-3)) + wrap) / (1.0 + wrap), 0.0);
-    if (!(lam > 0.0)) continue;
     float x = 1.0 - d2 / (r * r);
     float att = x * x / (1.0 + d2 * ${FLAME_FALL.toFixed(3)});
-    float sh = uFlameColor[i].w >= 0.0 ? flameShadow(uFlameColor[i].w, p + f * (0.02 + 0.01 * d) - uFlame[i].xyz, r) : 1.0;
-    sum += uFlameColor[i].rgb * (lam * att * sh);
+    seen += uFlameColor[i].rgb * att;
+    float lam = max((dot(n, -v / max(d, 1e-3)) + wrap) / (1.0 + wrap), 0.0);
+    // (fix 2) a little of it every way, the rest by the face's turn and the shadow
+    float sh = 1.0;
+    float w = uFlameColor[i].w;
+    if (lam > 0.0 && w >= 0.0) sh = flameShadowSoft(floor(w), v + f * (0.02 + 0.01 * d), f, r, max(fract(w), 0.02));
+    sum += uFlameColor[i].rgb * (att * (lam * sh * ${(1 - FLAME_FILL).toFixed(3)} + ${FLAME_FILL.toFixed(3)}));
   }
   return sum;
 }
+// (fix 2) the darkness's share of the last lightAt (for a sheen or a
+// reflection laid over the lit colour)
+float litSeen = 1.0;
 vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   float sees = skySeen(p, f);
   vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(${AMBIENT_FLOOR.toFixed(2)}, 1.0, sees);
   float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
   float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
-  vec3 light = amb + uKeyColor * d * sh + (uFlames > 0 ? flamesAt(n, f, p, wrap) : vec3(0.0));
-  return light * darkSeen(light, p); // (L4: what little light is on a thing hides it with distance)
+  vec3 light = amb + uKeyColor * d * sh;
+  vec3 seen = vec3(0.0);
+  vec3 fl = uFlames > 0 ? flamesAt(n, f, p, wrap, seen) : vec3(0.0);
+  // (L4: what little light is on a thing hides it with distance; fix 5:
+  // judged by the light round the point, as Sight.lightOn judges a body's:
+  // the flames' unshadowed and every way, counted FLAME_SEEN times, so a
+  // torch-lit wall, or a shadow beside a torch, is not lost in the dark)
+  litSeen = darkSeen(light + seen * ${FLAME_SEEN.toFixed(2)}, p);
+  return (light + fl) * litSeen;
 }
 `;
 
@@ -732,7 +823,7 @@ void main() {
       float x = 1.0 - d2 / (r * r);
       sheen += uFlameColor[i].rgb * pow(max(dot(rf, f * inversesqrt(max(d2, 1e-4))), 0.0), 24.0) * x * x * 1.4;
     }
-    sheen *= wet * gloss * darkSeen(shade, vPos);
+    sheen *= wet * gloss * litSeen;
   }
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
@@ -979,6 +1070,51 @@ void main() {
   vN = normalize(m * aNormal);
   vColor = c;
   gl_Position = uViewProj * vec4(vPos, 1.0);
+  if (kind == 3) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // (fix 6: breath and steam are drawn as mist, PUFF_*)
+}`;
+  // (fix 6, 2026-12-09) Breath and steam (Debris's kind 3) as mist: the same
+  // voxel-sized cubes, pale, lit as the place is, faint (the instance's
+  // pitch slot is its opacity: Cold's) and soft at their edges, drawn over
+  // what is solid writing no depth; the other kinds are not drawn here.
+  const PUFF_VS = `#version 300 es
+layout(location = 0) in vec3 aCorner;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in highp vec4 aAt; // x, y, z (m), yaw
+layout(location = 3) in vec4 aTurn; // opacity, roll, kind, size (× 20 mm)
+uniform mat4 uViewProj;
+out highp vec3 vPos;
+out vec3 vN;
+out vec3 vQ;
+out float vAlpha;
+void main() {
+  float s = 0.02 * clamp(aTurn.w, 0.0, 3.0);
+  float cy = cos(aAt.w), sy = sin(aAt.w);
+  mat3 m = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
+  vPos = aAt.xyz + m * (aCorner * s);
+  vN = m * aNormal;
+  vQ = aCorner;
+  vAlpha = clamp(aTurn.x, 0.0, 1.0);
+  gl_Position = int(aTurn.z + 0.5) == 3 && vAlpha > 0.0 ? uViewProj * vec4(vPos, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+  const PUFF_FS = `#version 300 es
+precision highp float;
+${MURK}${LIT}
+in highp vec3 vPos;
+in vec3 vN;
+in vec3 vQ;
+in float vAlpha;
+out vec4 outColor;
+void main() {
+  vec3 n = normalize(vN);
+  // soft at the edges: thinner toward each face's border and corners
+  vec3 a = abs(vQ) * 2.0;
+  float mx = max(a.x, max(a.y, a.z));
+  float edge = 1.0 - smoothstep(0.3, 1.2, sqrt(max(dot(a, a) - mx * mx, 0.0)));
+  // lit as mist is: most by what shines through it toward the eye (the
+  // light behind it), some by all round (the wrap)
+  highp vec3 away = normalize(vPos - uDark.xyz);
+  vec3 shade = lightAt(away, n, vPos, 1.0) * 1.3;
+  outColor = vec4(murked(min(vec3(0.86, 0.88, 0.9) * shade, vec3(1.0)), vPos), vAlpha * edge);
 }`;
   const DEBRIS_FS = `#version 300 es
 precision highp float;
@@ -1072,9 +1208,8 @@ void main() {
   vec3 rf = reflect(-v, n);
   vec3 sky = mix(uHorizon, uZenith, clamp(rf.y, 0.0, 1.0)) * skySeen(vWorld, flat_n);
   float glint = pow(max(dot(rf, uKey), 0.0), 120.0) * (dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(vWorld, flat_n) : 0.0);
-  c = mix(c, sky, fres * 0.85) + uKeyColor * glint * 1.5;
+  c = mix(c, sky * litSeen, fres * 0.85) + uKeyColor * glint * 1.5 * litSeen; // (the lit colour carries the darkness's share already: lightAt's)
   if (oil > 0.0) c += oil * (0.04 + 0.12 * fres) * (0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.33, 0.67) + 0.6 * r + 2.0 * fres))) * light;
-  c *= darkSeen(light, vWorld);
   float edge = abs(v.y);
   float a = (vFace == 0 ? mix(0.85, 0.55, edge) : 0.7) + 0.12 * dye + fres * 0.2;
   outColor = vec4(murked(aired(c, vWorld), vWorld), min(a, 0.95));
@@ -1120,6 +1255,43 @@ void main() {
     float a = (1.0 - r) * (0.25 + 0.45 * s);
     outColor = vec4(mix(aired(vec3(0.2, 0.19, 0.18) * uLit, vWorld), uMurk.rgb, 1.0 - seen), a);
   }
+}`;
+  // (fix 7, 2026-12-09) The flames as voxels: Fire.points' flames (kind 0)
+  // each a small cube (its size the point's, m) of its own light, its heat
+  // (the shade: 1 the white-yellow heart .. 0 a red tip) its colour, a top
+  // a little brighter and its sides a little darker so it reads as a cube;
+  // drawn solid (depth written), faded by the even air and the murk. The
+  // light they cast is FireLight's, as before.
+  const FLAMEBOX_VS = `#version 300 es
+layout(location = 0) in vec3 aCorner;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in highp vec4 aAt; // x, y, z, size (m)
+layout(location = 3) in vec2 aKind; // kind (0 a flame), heat
+uniform mat4 uViewProj;
+out highp vec3 vWorld;
+out float vHeat;
+out float vFace;
+void main() {
+  vWorld = aAt.xyz + aCorner * aAt.w;
+  vHeat = clamp(aKind.y, 0.0, 1.0);
+  vFace = aNormal.y > 0.5 ? 1.12 : aNormal.y < -0.5 ? 0.8 : abs(aNormal.x) > 0.5 ? 0.94 : 0.88;
+  gl_Position = aKind.x < 0.5 ? uViewProj * vec4(vWorld, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+  const FLAMEBOX_FS = `#version 300 es
+precision highp float;
+${MURK}
+in highp vec3 vWorld;
+in float vHeat;
+in float vFace;
+uniform vec3 uLit;
+${AIR_SEEN}
+out vec4 outColor;
+void main() {
+  float h = vHeat;
+  vec3 c = h > 0.66 ? mix(vec3(1.0, 0.78, 0.30), vec3(1.0, 0.96, 0.74), (h - 0.66) / 0.34)
+    : h > 0.33 ? mix(vec3(0.98, 0.45, 0.08), vec3(1.0, 0.78, 0.30), (h - 0.33) / 0.33)
+    : mix(vec3(0.62, 0.10, 0.03), vec3(0.98, 0.45, 0.08), h / 0.33);
+  outColor = vec4(murked(aired(c * vFace * (1.3 + 0.4 * h), vWorld), vWorld), 1.0);
 }`;
   // Under the water, the eye sees through it: the screen tinted.
   const TINT_FS = `#version 300 es
@@ -1292,7 +1464,8 @@ void main() {
       highp float u0 = max(-t0s[i], -ws[i]), u1 = min(dist - t0s[i], ws[i]);
       if (!(u1 > u0)) continue;
       highp float aa = sqrt(1.0 + K * h2s[i]), sk = sqrt(K);
-      float sh = uFlameColor[i].w >= 0.0 ? flameShadow(uFlameColor[i].w, o + d * tn - uFlame[i].xyz, uFlame[i].w) : 1.0;
+      // (fix 2: its shadow read a little before a surface the ray ends on, not on it: a wall the flame lights at a slant shadowed itself)
+      float sh = uFlameColor[i].w >= 0.0 ? flameShadow(floor(uFlameColor[i].w), o + d * min(tn, max(dist - 0.3, 0.0)) - uFlame[i].xyz, uFlame[i].w) : 1.0;
       // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
       highp float r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
       highp float lit = max((atan(sk * u1 / aa) - atan(sk * u0 / aa)) / (sk * aa) - (u1 - u0) / (1.0 + K * r * r), 0.0);
@@ -1458,6 +1631,8 @@ void main() {
     const waterProg = program(gl, WATER_VS, WATER_FS, "water", warnOptional);
     const tintProg = program(gl, SKY_VS, TINT_FS, "under water", warnOptional);
     const fireProg = program(gl, FIRE_VS, FIRE_FS, "fire", warnOptional);
+    const flameBoxProg = program(gl, FLAMEBOX_VS, FLAMEBOX_FS, "flames", warnOptional); // (fix 7)
+    const puffProg = program(gl, PUFF_VS, PUFF_FS, "breath", warnOptional); // (fix 6)
     const rainProg = program(gl, RAIN_VS, RAIN_FS, "rain", warnOptional); // (weather, slice 2)
     const snowProg = program(gl, SNOW_VS, SNOW_FS, "snow", warnOptional); // (weather, slice 3)
     const flakeProg = program(gl, FLAKE_VS, FLAKE_FS, "snowflakes", warnOptional);
@@ -1558,6 +1733,22 @@ void main() {
     gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 32, 16);
     gl.vertexAttribDivisor(3, 1);
     gl.bindVertexArray(null);
+    // (fix 7) the flames' voxels: the cube, and each flame point of the fire's buffer an instance
+    const flameBoxVao = gl.createVertexArray();
+    gl.bindVertexArray(flameBoxVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fireBuf);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 24, 16);
+    gl.vertexAttribDivisor(3, 1);
+    gl.bindVertexArray(null);
 
     // the arena's paint, cleared until told otherwise
     const paintTex = (w, h) => {
@@ -1616,6 +1807,10 @@ void main() {
     const cubeLive = shadowOk ? depthTex(true, 6 * CUBE_SIZE, FLAME_SHADOWS * CUBE_SIZE) : null;
     const cubeStill = shadowOk ? depthTex(false, 6 * CUBE_SIZE, FLAME_SHADOWS * CUBE_SIZE) : null;
     const cubeOk = !!(cubeLive && cubeStill && cubeLive.ok && cubeStill.ok);
+    // (fix 2) the live flames' atlas read raw (its depths, for the soft
+    // shadows' search): a sampler without the compare, nearest, on unit 8
+    const cubeRaw = gl.createSampler();
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.NONE]]) gl.samplerParameteri(cubeRaw, k, v);
     // (L1) the sky map (R32F, one texel per column, read nearest): 1 × 1 until set
     const skyMap = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, skyMap);
@@ -1652,7 +1847,7 @@ void main() {
       skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
-      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"),
+      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
       dark: gl.getUniformLocation(prog, "uDark"), darkFull: gl.getUniformLocation(prog, "uDarkFull"),
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
@@ -1670,6 +1865,7 @@ void main() {
       // (L2) the flames: this frame's (packed for the uniforms), and their
       // shadows' atlases and slots (what each was drawn for)
       flames: { pos: new Float32Array(4 * FLAMES_MAX), color: new Float32Array(4 * FLAMES_MAX), count: 0, cast: [] },
+      cubeRaw,
       cube: cubeOk ? { live: cubeLive, still: cubeStill, slots: Array.from({ length: FLAME_SHADOWS }, () => ({ key: null, at: 0 })), frame: 0 } : null,
       // (L3) light through the air: the programs, and the targets (made at the screen's size when first needed)
       air: airCopy ? {
@@ -1693,6 +1889,8 @@ void main() {
       snow: snowProg && { ...murk(snowProg), ...lit(snowProg), viewProj: gl.getUniformLocation(snowProg, "uViewProj"), origin: gl.getUniformLocation(snowProg, "uOrigin"), fallen: gl.getUniformLocation(snowProg, "uFallen"), drift: gl.getUniformLocation(snowProg, "uDrift"), regions: new Map(), waiting: new Map(), index: gl.createBuffer(), quads: 0 },
       flake: flakeProg && { ...murk(flakeProg), ...airSeen(flakeProg), viewProj: gl.getUniformLocation(flakeProg, "uViewProj"), eye: gl.getUniformLocation(flakeProg, "uEye"), snow: gl.getUniformLocation(flakeProg, "uSnow"), wind: gl.getUniformLocation(flakeProg, "uWind"), time: gl.getUniformLocation(flakeProg, "uTime"), flakeLit: gl.getUniformLocation(flakeProg, "uFlakeLit"), skyUnit: gl.getUniformLocation(flakeProg, "uSkyMap"), skyBox: gl.getUniformLocation(flakeProg, "uSkyBox"), vao: flakeVao },
       debris: debrisProg && { ...murk(debrisProg), ...lit(debrisProg), viewProj: gl.getUniformLocation(debrisProg, "uViewProj"), vao: debrisVao, buf: debrisBuf }, // (weather, slice 4)
+      flameBox: flameBoxProg && { ...murk(flameBoxProg), ...airSeen(flameBoxProg), viewProj: gl.getUniformLocation(flameBoxProg, "uViewProj"), vao: flameBoxVao }, // (fix 7)
+      puff: puffProg && { ...murk(puffProg), ...lit(puffProg), viewProj: gl.getUniformLocation(puffProg, "uViewProj") }, // (fix 6: drawn with the debris's vao)
       fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
@@ -2259,7 +2457,7 @@ void main() {
     }
     for (const w of want) {
       cube.slots[w.slot].at = cube.frame;
-      c.color[4 * w.i + 3] = w.slot;
+      c.color[4 * w.i + 3] = w.slot + Math.max(0.02, Math.min(0.95, w.l.size || FLAME_SIZE)); // (fix 2: and the flame's radius, m, in its fraction)
       c.cast.push({ light: w.l, slot: w.slot, redo: w.redo });
     }
     return c;
@@ -2612,6 +2810,9 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
     gl.activeTexture(gl.TEXTURE5); // (L2) the flames' shadows
     gl.bindTexture(gl.TEXTURE_2D, r.cube ? r.cube.live.tex : r.shadow ? r.shadow.live.tex : null);
+    gl.activeTexture(gl.TEXTURE8); // (fix 2) the same, read raw
+    gl.bindTexture(gl.TEXTURE_2D, r.cube ? r.cube.live.tex : null);
+    gl.bindSampler(8, r.cubeRaw);
     gl.activeTexture(gl.TEXTURE0);
     const setLight = (p) => {
       gl.uniform3fv(p.key, light.key);
@@ -2626,6 +2827,7 @@ void main() {
       const b = r.sky.box;
       gl.uniform4f(p.skyBox, b[0], b[1], b[2], b[3]);
       gl.uniform1i(p.cubeUnit, 5);
+      gl.uniform1i(p.cubeRawUnit, 8);
       gl.uniform4f(p.dark, eye[12], eye[13], eye[14], Math.max(0, Math.min(1, frame.dazzle || 0))); // (L4)
       gl.uniform1f(p.darkFull, window.Sight ? Sight.adapted(frame.light || null) : 0);
       gl.uniform1i(p.flames, flames.count);
@@ -2781,6 +2983,21 @@ void main() {
         drawWith(r.glow, b, lit, GROW);
         gl.disable(gl.BLEND);
       }
+    }
+    // (fix 6) breath and steam: faint mist over what is solid, lit as it is
+    if (r.puff && r.debris && db && db.puffs > 0) {
+      const p = r.puff;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind, noise);
+      setLight(p);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.bindVertexArray(r.debris.vao); // (its instances sent with the debris above)
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, db.count);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
     }
     const drops = frame.drops;
     if (r.drop && drops && drops.count > 0) {
@@ -2976,8 +3193,26 @@ void main() {
       gl.depthMask(false);
       if (fr.flames && fr.flames.count > 0) {
         gl.bufferData(gl.ARRAY_BUFFER, fr.flames.data.subarray(0, fr.flames.count * 6), gl.DYNAMIC_DRAW);
-        gl.blendFunc(gl.ONE, gl.ONE);
-        gl.drawArrays(gl.POINTS, 0, fr.flames.count);
+        if (r.flameBox) {
+          // (fix 7) as voxels: solid cubes of their own light
+          const q = r.flameBox;
+          gl.disable(gl.BLEND);
+          gl.depthMask(true);
+          gl.useProgram(q.prog);
+          setMurk(gl, q, blind);
+          setAirSeen(q);
+          gl.uniformMatrix4fv(q.viewProj, false, viewProj);
+          gl.bindVertexArray(q.vao);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, fr.flames.count);
+          gl.useProgram(p.prog);
+          gl.bindVertexArray(p.vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+          gl.enable(gl.BLEND);
+          gl.depthMask(false);
+        } else {
+          gl.blendFunc(gl.ONE, gl.ONE);
+          gl.drawArrays(gl.POINTS, 0, fr.flames.count);
+        }
       }
       if (fr.smoke && fr.smoke.count > 0) {
         gl.bufferData(gl.ARRAY_BUFFER, fr.smoke.data.subarray(0, fr.smoke.count * 6), gl.DYNAMIC_DRAW);
@@ -3030,7 +3265,7 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { DEBRIS_VS, DEBRIS_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
+  const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
   return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

@@ -49,7 +49,12 @@ test("a body by a burning block is near it; the smoke is its room's", () => {
   assert.equal(Fire.smokeAt(F, arena, [0, 1.6, -20]), 0, "in the open, none");
   assert.ok(Fire.tint(F, arena, mid)[3] > 0.5, "thick smoke hazes the screen");
   const pts = Fire.points(F, arena, 1.5, [{ p: [0, 1, 0], size: 0.3 }]);
-  assert.equal(pts.flames.count, 4, "three flames and a glow at the torch");
+  // (fix 7: a torch's flame is a few dozen small rising voxels, no glow)
+  assert.ok(pts.flames.count >= 20 && pts.flames.count <= 64, `${pts.flames.count} voxels at the torch`);
+  for (let i = 0; i < pts.flames.count; i++) {
+    assert.equal(pts.flames.data[6 * i + 4], 0, "each a flame");
+    assert.ok(pts.flames.data[6 * i + 3] >= 0.008 && pts.flames.data[6 * i + 3] <= 0.07, "voxel-sized");
+  }
   assert.ok(pts.smoke.count >= 2);
 });
 

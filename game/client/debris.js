@@ -124,7 +124,8 @@ window.Debris = (() => {
     return D;
   }
   // (weather, slice 6) `extra` (optional): more bits drawn with them, each
-  // { p, kind, shade } (Cold's breath and steam: kind 3, its shade its size)
+  // { p, kind, shade, yaw?, pitch?, roll? } (Cold's breath and steam: kind
+  // 3, its shade its size; fix 6: its pitch its opacity, drawn as mist)
   function instances(D, extra) {
     let n = 0;
     const want = (D.bits.length + (extra ? extra.length : 0)) * FLOATS;
@@ -139,12 +140,12 @@ window.Debris = (() => {
     }
     if (extra) for (const b of extra) {
       const o = n * FLOATS;
-      a[o] = b.p[0]; a[o + 1] = b.p[1]; a[o + 2] = b.p[2]; a[o + 3] = 0;
-      a[o + 4] = 0; a[o + 5] = 0; a[o + 6] = b.kind; a[o + 7] = b.shade;
+      a[o] = b.p[0]; a[o + 1] = b.p[1]; a[o + 2] = b.p[2]; a[o + 3] = b.yaw || 0;
+      a[o + 4] = b.pitch || 0; a[o + 5] = b.roll || 0; a[o + 6] = b.kind; a[o + 7] = b.shade;
       n++;
     }
     D.count = n;
-    return { data: a, count: n };
+    return { data: a, count: n, puffs: extra ? extra.length : 0 };
   }
 
   return { FLOATS, KINDS, BOX, make, frame, instances };

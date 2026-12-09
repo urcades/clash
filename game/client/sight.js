@@ -220,6 +220,10 @@ vec3 murked(vec3 c, highp vec3 p) {
   const KEY_SHARE = 0.5; // the sun's or the moon's share a body takes (half its faces turned to it)
   const ROOF_SHARE = 0.5; // the ambient left under a roof (light come in from round about)
   const FLAME_FALL = 0.25; // 1/m²: as the renderer's (Render's FLAME_FALL): 1 / (1 + d² × this), to nothing at the reach
+  // (fix 5, 2026-12-09) firelight stands out against the night: a flame's
+  // light counts this many times in the measure (the renderer's darkness
+  // reads the same), so a torch-lit wall is not lost from across the ring
+  const FLAME_SEEN = 2;
   const lum = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
 
   // The light on world point p (luminance): `light` Sky.at's (null: a plain
@@ -240,7 +244,7 @@ vec3 murked(vec3 c, highp vec3 p) {
       const d2 = (p[0] - f.p[0]) ** 2 + (p[1] - f.p[1]) ** 2 + (p[2] - f.p[2]) ** 2, r2 = f.reach * f.reach;
       if (!(d2 < r2)) continue;
       const x = 1 - d2 / r2;
-      L += lum(f.color) * x * x / (1 + d2 * FLAME_FALL);
+      L += FLAME_SEEN * lum(f.color) * x * x / (1 + d2 * FLAME_FALL);
     }
     return L;
   }
@@ -272,5 +276,5 @@ vec3 murked(vec3 c, highp vec3 p) {
   // the eye's part of the measure: the better eye's clarity (eyes { left, right }: Sight.blind's)
   const clearOf = (eyes) => (eyes ? 1 - Math.min(eyes.left, eyes.right) : 1);
 
-  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, release, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor, lightOn, adapted, darkSigma, seen, sees, clearOf, LIGHT_FULL, DARK_SIGMA, FLAME_FALL };
+  return { DEFAULTS, MURK, STEPS, GLSL, create, onEyes, release, clear, blind, status, plane, viewPlane, amount, frame, murkAt, murkColor, lightOn, adapted, darkSigma, seen, sees, clearOf, LIGHT_FULL, DARK_SIGMA, FLAME_FALL, FLAME_SEEN };
 })();

@@ -1110,3 +1110,88 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   shadows; low-resolution ray-marched light in the air; darkness and fog
   one sight rule; the time of day drawn per run and passing about an hour
   per bout; the ring lit by torches at night.
+
+## 15. Fix-ups after play (2026-12-09)
+
+### As built (fix 2: soft flame shadows)
+
+- **Cause.** The flames' cube shadows were one hard look each (no blur),
+  so every edge was a razor; a thing close to a flame (the bell beside
+  lamp s3, the gate's winch) threw a vast hard wedge; the torch's own
+  stick and iron sconce sat inside its near plane's reach and shadowed
+  the wall and floor below it; and a flame's shadow held only the sky's
+  ambient, which L4's darkness then faded to black (see fix 5).
+- **Built** (`render.js`, `LIT`): `flameShadowSoft`, a cheap PCSS. Each
+  flame is a ball (`FireLight`'s new `size`, m: torch and lamp 0.08, a
+  body 0.25, a burning block 0.15 to 0.4; packed in the fraction of
+  `uFlameColor.w` beside its slot). Six looks search for casters (read
+  raw through a second sampler on the same atlas, unit 8, `r.cubeRaw`),
+  counting only what stands in the cone between the flame's ball and the
+  point; the penumbra's angle is size × (d − caster) / (caster × d) (at
+  most `FLAME_SOFTEST`, 0.3 rad), then eight compare looks over it, each
+  taken where its ray meets the surface's plane, with room by the slant
+  (so a wall a lamp lights at a slant does not shadow itself). A caster
+  near the flame blurs most: the bell's wedge is now a broad soft dimming.
+  `CUBE_NEAR` 0.05 → 0.5 m: the sconce, the stick and a hand holding a
+  torch cast nothing from it. `FLAME_FILL` (0.2): a fifth of each flame's
+  light reaches every way, no shadow and no turn of the face (bounced off
+  the floor, the walls and the snow), so a flame's shadow is dim, not
+  black. The air's pass keeps one hard look, read 0.3 m before a surface
+  its ray ends on (it cut the halo round each lamp into a sharp disc).
+  The sun's and moon's cascades were filtered already (four bilinear
+  compare looks); they now sit a texel out, a little softer.
+- Constants (rendering, `render.js`): `CUBE_NEAR`, `FLAME_SEARCH`,
+  `FLAME_SOFTEST`, `FLAME_FILL`, `FLAME_SIZE`; `FireLight.SIZE`. No knobs.
+
+### As built (fix 5: the far torches stay lit)
+
+- **Cause**, two parts. (1) Only the 16 flames brightest at the eye lit
+  anything (`FLAMES_MAX`); the ring has 24 lamps and the rack's torches,
+  so from near one wall the far wall's lamps dropped out. (2) L4's
+  darkness was judged by the light the renderer put on each face: a lamp
+  0.3 m off its wall lights that wall at a slant (a few per cent of its
+  light), so between lamps a wall measured as dark and faded with its
+  distance from the eye; from the centre every wall is 12 m away and went
+  black, from an edge the near wall was close enough to keep.
+- **Built.** `FLAMES_MAX` 32 (every lamp and the fires with them light
+  wherever the eye is; the 8 that cast shadows are still the brightest at
+  the eye). The darkness's measure (`lightAt` → `litSeen`) now takes the
+  light round the point as `Sight.lightOn` takes a body's: the sky and
+  the key light as before, plus each flame's light there unshadowed and
+  regardless of the face's turn, counted `Sight.FLAME_SEEN` (2) times
+  (firelight stands out against the night). `Sight.lightOn` counts flames
+  the same (× FLAME_SEEN), so the clone's sight of you and what is drawn
+  agree. Water's reflection and the wet sheen take `litSeen` (one fade).
+  Exposure: there is none; `Sight.adapted` is by the sky, not the eye.
+- What stays dark: the stretch of the square's east and west walls
+  midway between their two lamps (12 m apart) is lit only at a slant; it
+  reads dim, no longer black.
+
+### As built (fix 6: breath as mist)
+
+- Breath and steam (Debris kind 3) are no longer drawn with the solid
+  debris: `PUFF_VS`/`PUFF_FS` draw them after the bodies, blended, writing
+  no depth: the same voxel-sized cubes (20 to 56 mm, turned at random),
+  pale, lit as mist (mostly by the light behind them, toward the eye),
+  their opacity soft toward each face's border and corners. `Cold.instances`
+  gives each its opacity (`PUFF_OPACITY` 0.75 at its heart, quickly in,
+  fading as it rises and spreads) in the instance's pitch slot
+  (`Debris.instances` passes `yaw`/`pitch`/`roll` from `extra` and
+  counts `puffs`).
+
+### As built (fix 7: flames as voxels)
+
+- `Fire.points` makes no soft points for flames now: each flame (a lamp,
+  a held or lying torch, a body aflame, a burning block's flames, the
+  grid's oil) is `tongue`: a heart of 4 white-hot voxels flickering in
+  size at its base, and 36 voxels a torch (24 each of a block's flames;
+  by the flame's size) born in the heart, rising through its height,
+  wandering, shrinking and going from white-yellow to orange to red,
+  then born again; each on a 20 mm grid, edge the flame's width × 0.13
+  (20 to 50 mm: a torch about 29 mm). No glow points. `render.js`
+  draws them as solid instanced cubes (`FLAMEBOX_VS`/`FS`: the fire's
+  buffer as instances, the top face a little brighter and the sides
+  darker), faded by the air and the murk. Smoke stays as it was. The
+  light is FireLight's, unchanged.
+- The fire test's count of a torch's points changed (now 20..64 voxels,
+  each a flame, 8..70 mm).

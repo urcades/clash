@@ -77,6 +77,7 @@ window.Cold = (() => {
   // the breath's puffs: how many voxels a breath out, how long one lives
   // (s), how fast it leaves the mouth (m/s), rises (m/s); the most at once
   const PUFF_N = 14, PUFF_GROW = 1.4, PUFF_LIFE = 2.0, PUFF_OUT = 0.45, PUFF_RISE = 0.12, PUFF_MOST = 400;
+  const PUFF_OPACITY = 0.75; // (fix 6) a puff's opacity at its thickest, at its heart (mist, not a solid voxel; its edges softer)
   // a fire's heat: a light's power (FireLight's: a torch 2.6, a lamp 3, a
   // block up to 5) over HEAT_POWER is a unit at the flame, falling to
   // nothing at HEAT_REACH + power × HEAT_PER metres
@@ -181,7 +182,7 @@ window.Cold = (() => {
   // ---- breath and steam: small voxel puffs (cosmetic, the page's own) ----
   function puff(C, p, v, life, size) {
     if (C.puffs.length >= PUFF_MOST) C.puffs.shift();
-    C.puffs.push({ p: p.slice(), v, life, age: 0, size });
+    C.puffs.push({ p: p.slice(), v, life, age: 0, size, turn: Math.random() * 1.57 });
   }
   function breathe(C, id, mouth, phase, air, facing, dt, k = DEFAULTS) {
     const was = C.breath.get(id);
@@ -220,8 +221,13 @@ window.Cold = (() => {
     }
   }
   function instances(C) {
-    // a puff spreads as it goes (up to PUFF_GROW its size) and thins away at its end
-    return C.puffs.map((q) => { const u = q.age / q.life; return { p: q.p, kind: 3, shade: q.size * (0.7 + PUFF_GROW * u) * (1 - u * u) * Math.min(1, q.age * 8 + 0.3) }; });
+    // a puff spreads as it goes (up to PUFF_GROW its size) and thins away
+    // (fix 6, 2026-12-09: mist: its size kept to the end, its opacity,
+    // carried in `pitch`, faint at first and fading as it rises and spreads)
+    return C.puffs.map((q) => {
+      const u = q.age / q.life;
+      return { p: q.p, kind: 3, shade: q.size * (0.7 + PUFF_GROW * u), yaw: q.turn || 0, pitch: PUFF_OPACITY * Math.min(1, q.age * 10 + 0.3) * (1 - u) };
+    });
   }
 
   return { DEFAULTS, knob, make, take, chill, airOf, stages, effort, heat, wet, line, windOf, shrink, pace, moveInput, shake, look, shiverDue, breathe, steam, puffsFrame, instances };

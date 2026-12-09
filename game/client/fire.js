@@ -22,7 +22,8 @@
 //   Fire.points(F, b, t, extra, out) → { flames, smoke }: the points to
 //     draw (Render's frame.fire), each 6 floats: x, y, z, size (m), kind
 //     (0 flame, 1 glow, 2 smoke), shade (0..1, its own flicker or
-//     thickness); `extra` the page's own flames ([{ p, size }]: lit things
+//     thickness; fix 7: a flame is a voxel, size its edge, shade its heat;
+//     no glows are made now); `extra` the page's own flames ([{ p, size }]: lit things
 //     in hands and on the floor, bodies aflame); `out` reused buffers
 //   Fire.tint(F, b, eye) → [r, g, b, a] for the screen in smoke, or null
 window.Fire = (() => {
@@ -99,6 +100,39 @@ window.Fire = (() => {
     if (buf && buf.length >= need) return buf;
     return new Float32Array(Math.max(need, buf ? buf.length * 2 : 256));
   }
+  // (fix 7, 2026-12-09) A flame as voxels: `count` small cubes rising from
+  // (x, y, z) through `tall` (m), each born in the flame's heart (white-
+  // yellow), drifting, shrinking and reddening as it rises, then born again
+  // elsewhere in the heart; their places on a VOXEL grid, their size by
+  // the flame's width `s` (m). Pushed as Fire.points' points: kind 0, the
+  // shade its heat (1 the heart .. 0 a tip).
+  const VOXEL = 0.02; // m: the grid the flames' voxels stand on
+  const TORCH_VOXELS = 36, BLOCK_VOXELS = 24, HEART_VOXELS = 4; // rising voxels a torch's flame, a burning block's each flame; and each one's heart
+  const snap = (v) => Math.round(v / VOXEL) * VOXEL;
+  function tongue(push, x, y, z, s, tall, lean, t, seed, count) {
+    const edge = Math.max(VOXEL, Math.min(0.05, s * 0.13));
+    const [lx, lz] = lean;
+    // the heart: a few voxels at the base, flickering in size, white-hot
+    for (let i = 0; i < HEART_VOXELS; i++) {
+      const a = (i / HEART_VOXELS) * 6.2832 + seed, f = 0.5 + 0.5 * Math.sin(t * (11 + 3 * i) + seed * 1.3 + i);
+      push(snap(x + Math.cos(a) * s * 0.1), snap(y + edge * (0.5 + 0.4 * i / HEART_VOXELS)), snap(z + Math.sin(a) * s * 0.1), edge * (0.85 + 0.3 * f), 0, 0.9 + 0.1 * f);
+    }
+    for (let i = 0; i < count; i++) {
+      const rate = 1.5 + 0.9 * rnd(seed, i + 101);
+      const age = t * rate + rnd(i + 57, seed);
+      const life = age - Math.floor(age), gen = Math.floor(age) & 1023;
+      // where in the heart this one was born, and how it wanders
+      const a = rnd(seed + gen * 7, i) * 6.2832, r0 = Math.sqrt(rnd(i * 3 + gen, seed + 5)) * s * 0.3;
+      const off = r0 * (1 - 0.7 * life);
+      const sway = Math.sin(t * 9 + i * 1.7 + seed) * s * 0.06 * life;
+      const lift = life * tall * (0.7 + 0.5 * rnd(seed + gen, i + 13));
+      const px = x + Math.cos(a) * off + sway + lx * lift, pz = z + Math.sin(a) * off + lz * lift;
+      const py = y + edge + lift * (1 - 0.3 * Math.min(1, Math.hypot(lx, lz)));
+      const heat = Math.min(1, (1 - life) * (1.1 - 0.5 * r0 / (s * 0.3 + 1e-6)));
+      const size = edge * (1 - 0.55 * life) * (0.8 + 0.4 * rnd(gen, i + seed));
+      push(snap(px), snap(py), snap(pz), size, 0, Math.max(0, heat));
+    }
+  }
   // (weather, slice 4) `lean` (optional, [x, z] m a metre up: Gale.flameLean,
   // or a function of the flame's place giving it): the flames bent
   // downwind, more the higher they rise
@@ -111,24 +145,16 @@ window.Fire = (() => {
       const w = box[3] - box[0], d = box[5] - box[2];
       const n = Math.max(1, Math.min(MOST_FLAMES, Math.round((w * d) / FLAME_M2)));
       const tall = oil > 0 ? 0.7 : 0.45;
-      const [lx, lz] = leanAt([(box[0] + box[3]) / 2, box[4], (box[2] + box[5]) / 2]);
+      const lean = leanAt([(box[0] + box[3]) / 2, box[4], (box[2] + box[5]) / 2]);
       for (let i = 0; i < n; i++) {
-        const u = rnd(id, i), v = rnd(i, id), ph = rnd(id + 7, i + 3) * 6.28;
-        const flick = 0.5 + 0.5 * Math.sin(t * (7 + 5 * u) + ph);
+        const u = rnd(id, i), v = rnd(i, id);
         const x = box[0] + w * (0.15 + 0.7 * u), z = box[2] + d * (0.15 + 0.7 * v);
-        const lift = ((t * (1.3 + u) + u) % 1);
-        push(x + lx * lift * tall, box[4] + 0.05 + lift * tall * (1 - 0.3 * Math.min(1, Math.hypot(lx, lz))), z + lz * lift * tall, (0.28 + 0.2 * flick) * (1 - 0.6 * lift), 0, flick);
+        tongue(push, x, box[4] + 0.01, z, 0.28 + 0.1 * u, tall, lean, t, id * 13 + i, BLOCK_VOXELS);
       }
-      push((box[0] + box[3]) / 2 + lx * 0.25, box[4] + 0.3, (box[2] + box[5]) / 2 + lz * 0.25, Math.min(2.5, 0.9 + Math.hypot(w, d)), 1, 0.5 + 0.5 * Math.sin(t * 9 + id));
     }
     for (let j = 0; extra && j < extra.length; j++) {
-      const e = extra[j], s = e.size || 0.25, [lx, lz] = leanAt(e.p);
-      for (let i = 0; i < 3; i++) {
-        const lift = ((t * (1.6 + 0.3 * i) + i / 3) % 1);
-        const flick = 0.5 + 0.5 * Math.sin(t * (8 + i) + j * 1.7);
-        push(e.p[0] + (rnd(j, i) - 0.5) * s * 0.6 + lx * lift * s * 1.6, e.p[1] + lift * s * 1.6, e.p[2] + (rnd(i, j) - 0.5) * s * 0.6 + lz * lift * s * 1.6, s * (1.1 - 0.7 * lift), 0, flick);
-      }
-      push(e.p[0], e.p[1] + s * 0.5, e.p[2], s * 3.5, 1, 0.5);
+      const e = extra[j], s = e.size || 0.25;
+      tongue(push, e.p[0], e.p[1], e.p[2], s, s * 1.6, leanAt(e.p), t, 7919 + j * 31, Math.max(6, Math.round(TORCH_VOXELS * Math.min(1.5, s / 0.22))));
     }
     o.flames.data = grow(o.flames.data, fl.length);
     o.flames.data.set(fl);
