@@ -1353,6 +1353,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut grow_rate = Rate::per_second(4);
     // (blood, slice 1: the browser pulses about four times a second)
     let mut pulse_rate = Rate::per_second(8);
+    // (weather, slice 6: the page warms both bodies about twice a second)
+    let mut warm_rate = Rate::per_second(6);
     // (the arena, slice 1) where this connection last put each body: the
     // places it reports are held to what the place allows
     let mut held = crate::place::Held::default();
@@ -1847,6 +1849,23 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                     Err("slow down".into())
                 }
             }
+            // (weather, slice 6) the bodies' warmth, answered to this page
+            Ok(ClientMsg::Warm(hour, facts)) => {
+                if warm_rate.allow(Instant::now()) {
+                    crate::cold::warm(&db, hour, &facts, now_ms()).map(|rows| {
+                        out.text(&wire::warmth(&rows));
+                    })
+                } else {
+                    Ok(())
+                }
+            }
+            Ok(ClientMsg::ColdAir(mc)) => {
+                crate::cold::set_override(mc);
+                Ok(())
+            }
+            Ok(ClientMsg::Chill(body, pm)) => crate::cold::set_chill(&db, body, i64::from(pm), now_ms()).map(|rows| {
+                out.text(&wire::warmth(&rows));
+            }),
             Ok(ClientMsg::Fog(pm)) => {
                 if pour_rate.allow(Instant::now()) {
                     crate::grid::set_fog(&db, pm)

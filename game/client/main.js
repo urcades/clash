@@ -1009,6 +1009,14 @@
   const paleShown = new Map([[PLAYER, 0], [CLONE, 0]]);
   let pulseAt = -Infinity;
   const PULSE_MS = 250;
+  // (weather, slice 6) The cold (Cold): each body's chill as the server's
+  // `warmth` frame says, its stages (shiver, tired, numb) and what they do
+  // to its pace (slower, stumbling); coldFrame sends the `warm` line
+  const coldState = Cold.make();
+  const coldKnobs = { ...Cold.DEFAULTS };
+  const coldShown = new Map([[PLAYER, 0], [CLONE, 0]]);
+  const coldOf = (id, now) => Cold.stages(Cold.chill(coldState, id, now), coldKnobs);
+  const coldPace = (id, now) => Cold.pace(coldState, id, coldOf(id, now), now, coldKnobs);
   // How deep into woozy body `id` is (0 fine or undead), and its pallor
   // in steps of PALE_STEP (a step reshades the body).
   const woozyOf = (id) => { const b = bloodOf.get(id); return b && !Pain.surging(painState, id, performance.now()) ? Stage.depth(b.pm, stageKnobs, b.undead) : 0; };
@@ -1019,7 +1027,8 @@
   const PALE_STEP = 0.04;
   const paleOf = (id) => { const b = bloodOf.get(id); return b ? Math.round(Stage.pallor(b.pm) / PALE_STEP) * PALE_STEP : 0; };
   // A body's wind store from its lungs, lowered while woozy (Stage.lungs).
-  const setLungsOf = (id) => { const w = windOf(id); if (w) Wind.setLungs(w, Stage.lungs(lungsOf.get(id) ?? 1000, woozyOf(id)), windKnobs); };
+  // (weather, slice 6: and smaller while chilled, Cold.shrink)
+  const setLungsOf = (id) => { const w = windOf(id); if (w) Cold.shrink(Wind.setLungs(w, Stage.lungs(lungsOf.get(id) ?? 1000, woozyOf(id)), windKnobs), coldOf(id, performance.now()), coldKnobs); };
   const windOf = (id) => (id === PLAYER ? playerWind : id === CLONE ? cloneWind : null);
   const windStrength = (id, now) => { const w = windOf(id); return w ? Wind.strength(w, now, windKnobs) : 1; };
   // (stats and builds, slice 1) each standing body's figures and weight as
@@ -1237,7 +1246,8 @@
     return k === 1 ? b : { ...b, step: b.step * k };
   };
   // (blood, slice 3) the clone's aim shaken by its wear: its blow's height, m
-  const cloneAimShake = (now) => { const w = Pain.wear(painState, CLONE, now, painKnobs()); return w > 0 ? (Math.random() - 0.5) * 0.3 * w : 0; };
+  // (weather, slice 6: and a shiver shakes it, by the same share as the player's view)
+  const cloneAimShake = (now) => { const w = Pain.wear(painState, CLONE, now, painKnobs()), c = coldOf(CLONE, now).shiver * coldKnobs.aimMrad / Pain.DEFAULTS.aimMrad; return w > 0 || c > 0 ? (Math.random() - 0.5) * 0.3 * Math.min(1, w + c) : 0; };
   // Whether body `id`'s swing (or press) of `hand` lowers its guard
   // (Guard.swingLowers: the server lowers it only for a guarding item's).
   const swingLowers = (id, hand) => Guard.swingLowers(arms, holds, id, hand, wears(id));
@@ -3284,6 +3294,83 @@
     if (!grid) return null;
     return { share: snow.share, time: now / 1000, fallen, most: gridKnobs.snow_most, x0: grid.fx0 / 1000, z0: grid.fz0 / 1000 };
   }
+  // (weather, slice 6) The cold. The server keeps each body's chill
+  // (cold.rs); about twice a second this page says what only it sees of
+  // both bodies, by one rule (coldFacts): the hour, how soaked each is
+  // (the rain's soak, snow falling on it, wading, loose snow at its legs),
+  // the wind at its head after its shelter, the fires' heat at its chest
+  // (FireLight's lights; aflame, too much), its effort, a roof over it.
+  // Each frame: a fire dries a soaked body (and its cloth steams), breath
+  // shows in cold air, a shivering body's breath is heard, its skin goes
+  // pale and blue. The test aids send `coldair <dc> | off` and `chill 1
+  // <pm>` (the ` menu).
+  const COLD_LINE_MS = 500;
+  let coldSentAt = -Infinity, coldAt = 0, coldAirShown = "";
+  const snowSoak = new Map([[PLAYER, 0], [CLONE, 0]]);
+  panel.onColdAir = (c) => { if (net) net.send(c === null ? "coldair off" : `coldair ${Math.max(-600, Math.min(600, Math.round(c * 10)))}`); };
+  panel.onChill = (pm) => { if (net) net.send(`chill ${PLAYER} ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
+  const coldPos = (id) => (id === PLAYER ? player.p : cloneState.pos);
+  const coldDown = (id) => { const pose = id === PLAYER ? playerPose : clonePose; return !!pose && !!(pose.down || pose.dead); };
+  function coldFacts(id, now) {
+    const p = coldPos(id);
+    if (!p || deaths.has(id) || !sets.has(id)) return null;
+    const down = coldDown(id), hd = headOf(p, down), chest = [p[0], p[1] + (down ? 0.25 : 1.2), p[2]];
+    const under = snowUnder(p);
+    const wading = wetAt(p, waterHow[id]).depth || (grid && Grid.waterAt(grid, p[0], p[1], p[2]) ? 0.02 : 0);
+    const wet = Cold.wet(Math.max(rain.bodies.get(id) || 0, snowSoak.get(id) || 0), wading, down && under ? Math.max(under.depth, 0.3) : under ? under.loose : 0, 0.4);
+    const v = windAt(hd);
+    return {
+      id, wet, roof: !Rain.open(skyMap, hd), effort: coldState.effort.get(id) || 0,
+      wind: v && galeKnobs.speed > 0 ? Math.hypot(v[0], v[2]) / galeKnobs.speed : 0,
+      fire: Cold.heat(flameLights, chest, Fire.aflame(fire, id) !== 0),
+    };
+  }
+  function coldFrame(now) {
+    const dt = coldAt ? Math.min(0.25, (now - coldAt) / 1000) : 0;
+    coldAt = now;
+    if (net && now - coldSentAt >= COLD_LINE_MS) {
+      const rows = [PLAYER, CLONE].map((id) => coldFacts(id, now)).filter(Boolean);
+      const line = Cold.line(lightState.hour, rows);
+      if (line && net.send(line)) coldSentAt = now;
+    }
+    const v = windAt(player.p) || [0, 0, 0];
+    for (const id of [PLAYER, CLONE]) {
+      const p = coldPos(id);
+      if (!p) continue;
+      const down = coldDown(id), hd = headOf(p, down), chest = [p[0], p[1] + (down ? 0.25 : 1.1), p[2]];
+      // snow falling on it soaks it slowly (under a roof it dries)
+      const open = Rain.open(skyMap, hd), ss = snowSoak.get(id) || 0;
+      snowSoak.set(id, open && snow.share > 0 ? Math.min(1, ss + (dt * snow.share) / 150) : Math.max(0, ss - dt / 600));
+      // a fire dries what is soaked, and wet cloth steams by it
+      const h = Cold.heat(flameLights, chest, false), soak = rain.bodies.get(id) || 0;
+      if (h > 0.1 && (soak > 0 || ss > 0)) {
+        rain.bodies.set(id, Math.max(0, soak - (dt * h) / 90));
+        snowSoak.set(id, Math.max(0, (snowSoak.get(id) || 0) - (dt * h) / 90));
+        if (!deaths.has(id)) Cold.steam(coldState, chest, Math.max(soak, ss), h, dt);
+      }
+      if (deaths.has(id) || !sets.has(id)) continue;
+      // breath in cold air, at the mouth, out the way it faces
+      const bones = id === PLAYER ? playerBones : cloneBones, pose = id === PLAYER ? playerPose : clonePose;
+      if (bones && head >= 0 && pose && pose.breath && !(id === PLAYER && !Input.over(input) && !input.third)) {
+        const yaw = id === PLAYER ? input.yaw : cloneState.yaw, f = [-Math.sin(yaw), 0, -Math.cos(yaw)];
+        const hb = [bones[16 * head + 12], bones[16 * head + 13], bones[16 * head + 14]];
+        Cold.breathe(coldState, id, [hb[0] + f[0] * 0.1, hb[1] + 0.07, hb[2] + f[2] * 0.1], pose.breath.phase, Cold.airOf(coldState, id), f, dt, coldKnobs);
+      } else if (bones && head >= 0 && pose && pose.breath) {
+        // (first person: the breath shows just ahead of the eye)
+        const f = [-Math.sin(input.yaw), 0, -Math.cos(input.yaw)];
+        const hb = [bones[16 * head + 12], bones[16 * head + 13], bones[16 * head + 14]];
+        Cold.breathe(coldState, id, [hb[0] + f[0] * 0.28, hb[1] + 0.02, hb[2] + f[2] * 0.28], pose.breath.phase, Cold.airOf(coldState, id), f, dt, coldKnobs);
+      }
+      const st = coldOf(id, now);
+      // a shivering breath now and then (the sound pass's shiver voice)
+      if (Cold.shiverDue(coldState, id, st, now)) speak(id, { gesture: "shiver", intensity: 0.4 + 0.6 * st.shiver }, now);
+      // the skin's cold, in steps: a step reshades the body
+      if (Cold.look(st.chill) !== coldShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; coldShown.set(id, Cold.look(st.chill)); }
+    }
+    Cold.puffsFrame(coldState, dt, v);
+    const air = Cold.airOf(coldState, PLAYER), shown = `${air === null ? "-" : air.toFixed(1)} ${Math.round(Cold.chill(coldState, PLAYER, now) * 1000)}`;
+    if (shown !== coldAirShown) { coldAirShown = shown; Panel.setCold(panel, air, Cold.chill(coldState, PLAYER, now)); }
+  }
   // A body lying in the snow prints it (and drags a furrow as it is
   // moved), from its feet to its head; both bodies, by the same rule.
   function snowBody(id, bones) {
@@ -3810,6 +3897,11 @@
       densityOf.clear();
       for (const [id, d] of msg.floats) densityOf.set(id, d);
     },
+    warmth(msg) {
+      // (weather, slice 6) each body's chill (Cold): its wind store follows
+      Cold.take(coldState, msg.warmth, performance.now());
+      for (const id of [PLAYER, CLONE]) setLungsOf(id);
+    },
     pain(msg) {
       // (blood, slice 3) each body's pain: a flinch breaks its windup and
       // pushes it back as a parry does (not opened); the ` menu's grit
@@ -4182,6 +4274,7 @@
         else if (key.startsWith("snow.")) { if (!Grid.knob(gridKnobs, key, value)) Snow.knob(snowKnobs, key, value); } // (weather, slice 3)
         else if (key.startsWith("gale.")) { if (!Grid.knob(gridKnobs, key, value)) Gale.knob(galeKnobs, key, value); } // (weather, slice 4)
         else if (key.startsWith("fog.")) Fog.knob(fogKnobs, key, value); // (weather, slice 5)
+        else if (key.startsWith("cold.")) Cold.knob(coldKnobs, key, value); // (weather, slice 6)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -9081,6 +9174,7 @@
       form: formOf(PLAYER), // (creatures 1a: "a woman, ..." on TAB)
       snap: readoutSnap(PLAYER, now),
       gasping: !!(playerWind && playerWind.capacity > 0 && playerWind.wind / playerWind.capacity < 0.25),
+      cold: coldOf(PLAYER, now), // (weather, slice 6: its words and chilled hands and feet)
       oiled: false,
       wounds: woundList().filter((w) => w.body === PLAYER),
       breaks: breaks.filter((b) => b.body === PLAYER),
@@ -9354,7 +9448,7 @@
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -9565,11 +9659,15 @@
     if (fp.locked) Wind.refill(playerWind, lungsOf.get(PLAYER), windKnobs); // (refilled to what its lungs hold)
     else {
       bowWind(frameMs, now); // (the bow, ranged slice 1: a held draw costs wind, and no wind comes back while it is held)
-      Wind.step(playerWind, frameMs, { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under, ...fireWind(PLAYER, player.p, playerPose.down) }, now, windKnobs);
+      const doing = { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under, ...fireWind(PLAYER, player.p, playerPose.down) };
+      Cold.effort(coldState, PLAYER, doing, Math.hypot(player.v[0], player.v[2]), frameMs / 1000); // (weather, slice 6: its effort warms it)
+      doing.chill = Cold.windOf(coldOf(PLAYER, now), coldKnobs); // (and a shiver drains it)
+      Wind.step(playerWind, frameMs, doing, now, windKnobs);
     }
     // and how it breathes, shown on the body (Motion.angles, the carried
     // weapon's sag, the first-person eye: Wind.breath); locked, not at all
     playerPose.breath = fp.locked ? null : Wind.breath(playerWind, frameMs, now, windKnobs);
+    playerPose.shiver = fp.locked ? 0 : coldOf(PLAYER, now).shiver; // (weather, slice 6: a cold body shivers)
     // P: the clone fights or is passive (today's clone), said a moment on the HUD
     if (Input.takeMode(input)) {
       fighting = !fighting;
@@ -9850,7 +9948,12 @@
     const cw = Wind.swung(cloneWind, fc.swing, fc.swing ? Attack.phase(fc.swing, now).stage : "done", cloneSwingPaid, now, windKnobs);
     cloneSwingPaid = cw.paid;
     if (fc.locked) Wind.refill(cloneWind, lungsOf.get(CLONE), windKnobs);
-    else Wind.step(cloneWind, frameMs, { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up, swimming: !!cloneFeet.swim, under: wetAt(cloneState.pos, waterHow[CLONE]).under, ...fireWind(CLONE, cloneState.pos, clonePose.down) }, now, windKnobs); // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
+    else {
+      const doing = { running: cloneRan, air: false, dashing: !!cloneState.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(CLONE), guarding: !!cloneGuard.up, swimming: !!cloneFeet.swim, under: wetAt(cloneState.pos, waterHow[CLONE]).under, ...fireWind(CLONE, cloneState.pos, clonePose.down) };
+      Cold.effort(coldState, CLONE, doing, Math.hypot(cloneVel[0], cloneVel[2]), frameMs / 1000); // (weather, slice 6: as the player's)
+      doing.chill = Cold.windOf(coldOf(CLONE, now), coldKnobs);
+      Wind.step(cloneWind, frameMs, doing, now, windKnobs);
+    } // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
@@ -9866,6 +9969,7 @@
       }
     }
     clonePose.breath = fc.locked ? null : Wind.breath(cloneWind, frameMs, now, windKnobs); // (as the player's)
+    clonePose.shiver = fc.locked ? 0 : coldOf(CLONE, now).shiver;
     // a swing of the clone's over (recovered, or dropped): its mind's pause
     // runs from then
     if (mindSwing && fc.swing !== mindSwing) { Gear.blow(kit, kitStopped ? "guarded" : "landed"); kitStopped = false; }
@@ -9938,7 +10042,10 @@
           // (items as matter, slice 3a-1: dressed in its armour first)
           const shell = dressSet(id, set);
           // (creatures 1b: and in its kind's colours)
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, pale > 0 || bands.length ? { ...(shade || {}), pale, bands } : shade));
+          // (weather, slice 6: and goes pale and blue with cold, Cold.look)
+          const cold = id === PLAYER || id === CLONE ? Cold.look(Cold.chill(coldState, id, performance.now())) : 0;
+          if (id === PLAYER || id === CLONE) coldShown.set(id, cold);
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, pale > 0 || bands.length || cold > 0 ? { ...(shade || {}), pale, bands, cold } : shade));
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -10230,7 +10337,7 @@
         // (blood, slice 1: woozy, no run and a slower walk, Stage.moveInput's)
         const cloneWoozy = paceOf(CLONE);
         const runs = fighting && !!decision.run && !Wind.gasping(cloneWind, now) && cloneRunK > cloneWalkK && !(cloneWoozy > 0) && !(cloneLegs > 0); // (slice 3: limping, no run)
-        const walk00 = runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK;
+        const walk00 = (runs ? cloneWalkK + (cloneRunK - cloneWalkK) * windStrength(CLONE, now) : Number.isFinite(decision.pace) ? Math.min(cloneWalkK, decision.pace) : cloneWalkK) * coldPace(CLONE, now); // (weather, slice 6: chilled, slower; numb, it stumbles)
         const walk0w = cloneWoozy > 0 ? Math.min(walk00, Stage.moveInput({}, cloneWoozy, cloneWalkK).cap) : walk00;
         const walk0 = cloneLegs > 0 ? Math.min(walk0w, Lodged.limpCap(cloneWalkK, cloneLegs, lodgedK.legPm)) : walk0w; // (slice 3: the limp)
         const walk1 = cloneCrouch.drop > 0 || Guard.opened(cloneGuard, now) ? Math.min(walk0, crouchKnobs.speed) : walk0;
@@ -10534,7 +10641,7 @@
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
     // (slice 3: and trembles with pain's wear, Pain.shake)
-    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs());
+    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs()) + Cold.shake(now / 1000, coldOf(PLAYER, now), coldKnobs); // (weather, slice 6: and shivers)
     if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
@@ -10592,6 +10699,7 @@
     fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
+    coldFrame(now); // (weather, slice 6: warmth, breath, shivers)
     const daylight = daylightFrame(now);
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
@@ -10604,7 +10712,7 @@
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
-      wind: windDrawn, debris: Debris.instances(blown), // (weather, slice 4: the wind, what it blows)
+      wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

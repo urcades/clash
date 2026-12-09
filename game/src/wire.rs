@@ -1245,6 +1245,15 @@ pub enum ClientMsg {
     /// Weather, slice 5, a test aid (the ` menu): the fog's density (per
     /// mille) (`grid::set_fog`).
     Fog(u16),
+    /// Weather, slice 6: what the page says of each body for its warmth:
+    /// the hour (hundredths) and per body its facts (`cold::warm`).
+    Warm(u16, Vec<(BodyId, crate::cold::Facts)>),
+    /// Weather, slice 6, a test aid (the ` menu): the air set (milli-°C)
+    /// or back to the weather's (`cold::set_override`).
+    ColdAir(Option<i32>),
+    /// Weather, slice 6, a test aid: a body's chill set (per mille,
+    /// `cold::set_chill`).
+    Chill(BodyId, u16),
     /// Weather, slice 3: a foot or a body pressing the snow (`grid::press`:
     /// x, y, z mm; a unit direction per mille; half its length and width, mm).
     SnowPress([i32; 3], [i32; 2], i32, i32),
@@ -1812,6 +1821,41 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
 }
 
 /// Body 1 or 2, by its word.
+/// (Weather, slice 6) A `warm` line: the hour (0..=2400 hundredths) and one
+/// or two bodies' facts, each `<body> <wet 0..=2000> <wind 0..=1500> <fire
+/// 0..=5000> <effort 0..=1000> <roof 0|1>`.
+fn parse_warm(line: &str) -> Result<ClientMsg, String> {
+    let bad = "a warm line is `warm <hour_cm> (<body> <wet> <wind> <fire> <effort> <roof>)+`";
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() < 8 || (words.len() - 2) % 6 != 0 || words.len() > 14 {
+        return Err(bad.into());
+    }
+    let hour: u16 = words[1].parse().ok().filter(|v| *v <= 2400).ok_or(bad)?;
+    let mut out = Vec::new();
+    for w in words[2..].chunks(6) {
+        let n = |word: &str, most: u16| word.parse::<u16>().ok().filter(|v| *v <= most).ok_or(bad);
+        out.push((
+            fighter(w[0])?,
+            crate::cold::Facts { wet: n(w[1], 2000)?, wind: n(w[2], 1500)?, fire: n(w[3], 5000)?, effort: n(w[4], 1000)?, roof: n(w[5], 1)? == 1 },
+        ));
+    }
+    Ok(ClientMsg::Warm(hour, out))
+}
+
+/// The `warmth` text frame (weather, slice 6): one `<body> <chill_pm>
+/// <rate_pm_min> <air_dc>` line per body with a chill: how chilled it is
+/// (per mille of a deadly chill), how fast that is changing (per mille a
+/// minute, signed; the browser counts on from receipt) and the air it is
+/// in (tenths of a °C). Never shown as a number. Sent to the page that
+/// sent a `warm` or `chill` line.
+pub fn warmth(rows: &[crate::cold::FrameRow]) -> String {
+    let mut out = String::from("warmth\n");
+    for (body, chill, rate, air) in rows {
+        out.push_str(&format!("{body} {chill} {rate} {air}\n"));
+    }
+    out
+}
+
 fn fighter(word: &str) -> Result<BodyId, String> {
     match word {
         "1" => Ok(PLAYER),
@@ -1833,6 +1877,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["fstrike" | "flive", ..] => parse_flail(line),
         // (the bow, ranged slice 1)
         ["shot", ..] => parse_shot(line),
+        // (weather, slice 6) `warm <hour_cm> (<body> <wet> <wind> <fire>
+        // <effort> <roof>)+`, `coldair <deci-°C> | off`, `chill <body> <pm>`
+        ["warm", ..] => parse_warm(line),
+        ["coldair", "off"] => Ok(ClientMsg::ColdAir(None)),
+        ["coldair", dc] => Ok(ClientMsg::ColdAir(Some(
+            dc.parse::<i32>().ok().filter(|v| (-600..=600).contains(v)).ok_or("a coldair line is `coldair <-600..=600 tenths of a degree> | off`")? * 100,
+        ))),
+        ["chill", body, pm] => Ok(ClientMsg::Chill(fighter(body)?, pm.parse().ok().filter(|v| *v <= 1000).ok_or("a chill line is `chill <body> <0..=1000>`")?)),
         ["loose", ..] => parse_loose(line),
         // (firearms, slice 1)
         ["fire", ..] => parse_fire(line),

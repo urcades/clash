@@ -780,6 +780,69 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   shake on the weapon (a small tremor), frost on hair and cloth; the TAB
   doll shows chilled hands and feet as a colour, as it shows wounds.
 
+### As built (slice 6: cold)
+
+- **The server keeps the chill** (`game/src/cold.rs`, table `warmth`:
+  `Warmth { chill, at_ms, rate, air_mc }`, millionths of a deadly chill;
+  no row is warm; removed with the body, so a spawn, a respawn and `R`
+  start warm; FORMAT_VERSION 94). Nothing ticks: the page sends a `warm`
+  line about twice a second, `warm <hour_cm> (<body> <wet> <wind> <fire>
+  <effort> <roof>)+` (what only the page sees: the hour, which the server
+  does not know; each body's soak, the wind at its head after shelter, the
+  fires' heat at its chest, its effort, a roof). One transaction settles
+  each chill at its old rate and sets the new one; the answer is a
+  `warmth` frame to that page (`<body> <chill_pm> <rate_pm_min> <air_dc>`).
+  Readers settle by the rate (`cold::chill_at`).
+- **The rule** (`cold::rate_of`): the air is `night_c`..`day_c` on a cosine
+  (coldest 4 h, warmest 16 h) less rain, snow and fog by strength (the
+  grid's), brought `roof_pm` toward comfort under a roof. Loss = degrees
+  under `comfort_c` × `loss_pm_min` × (1 + soak × `wet_pm` + wind ×
+  `wind_pm`) × (1 − what it wears keeps: cloth, mail, plate by the share of
+  the body each piece covers; soaked cloth keeps half, soaked plate is
+  colder than bare; fat) × the kind's feeling (undead, skeleton, automaton
+  none; orc `orc_pm`). Gain = the body's own heat + effort + fire + a surge.
+- **What it does, one rule for both bodies.** Server: past `shiver_pm`
+  the hands push and grip worse (`cold::hands_pm` inside `pain::fit_pm`,
+  up to `grip_pm` at a deadly chill: so strikes and parries read it);
+  past `numb_pm` pain is dulled (`cold::numb_pm` inside `pain::pain_of`).
+  Browser (`Cold`, cold.js): shivering drains wind and cuts its regain
+  (Wind.step's `doing.chill`), shakes the view and the clone's aim, shows
+  as a hunch and tremble (Motion's `s.shiver`) and a shivering breath now
+  and then (the sound pass's shiver voice); past `tired_pm` the wind store
+  shrinks (`Cold.shrink` after setLungsOf) and the stride slows (the player's
+  `Cold.moveInput` cap, the clone's walk × `Cold.pace`); past `numb_pm` it
+  stumbles (brief slow strides, `stumble_s` apart on average). The skin
+  goes pale blue-grey (Voxels' `look.cold`, hands, feet and face first);
+  the TAB doll tints chilled hands and feet and says "shivering",
+  "chilled through", "numb with cold". No bars, no numbers.
+- **Breath and steam**: under `breath_c` each breath out puts a little
+  cloud of 20..40 mm voxels at the mouth, carried by the wind (in first
+  person just ahead of the eye); a soaked body by a fire dries (the rain's
+  soak and the snow's) and its cloth steams. Drawn with Debris's instanced
+  bits (`Debris.instances(D, extra)`, kind 3).
+- **Not built**: frostbite, heat stroke (the design asks for neither);
+  the automaton stiffening; frost on hair and cloth; teeth chattering;
+  water freezing by the air; the clone seeking warmth (slice 8). The
+  clone feels the same rule.
+- **API for later slices**: `cold::air_mc` (the air for a weather and
+  hour: slice 9's draw and freezing water can use it), `cold::chill_of`,
+  `cold::hands_pm`, `cold::numb_pm`; browser `Cold.chill`, `Cold.stages`,
+  `Cold.airOf` (slice 8: chilled → go to a fire; `Cold.heat` says where
+  warmth is).
+- **Test aid** (the ` menu, "cold"): the place's air set outright (a
+  slider and −10 °C, `coldair <dc> | off`, held by the server process),
+  "chill me" / "shiver" / "warm me" (`chill 1 <pm>`); the label shows the
+  air at you and your chill.
+- **Knobs** (34, `cold.*`): comfort_c, day_c, night_c, rain_c, snow_c,
+  fog_c, roof_pm, loss_pm_min, wet_pm, wind_pm, rest_pm_min, effort_pm_min,
+  fire_pm_min, adren_pm_min, cloth/mail/plate_keep_pm, cloth/plate_wet_pm,
+  fat_pm, keep_most_pm, orc_pm, shiver/tired/numb_pm, grip_pm,
+  numb_pain_pm; browser: shiver_wind_per_s, regen_cut_pm, wind_cut_pm,
+  slow_pm, aim_mrad, stumble_s, breath_c.
+- **Duel simulator**: `DUEL_SIM_COLD=<chill pm>` holds the clone that cold.
+- **Costs**: one small transaction twice a second (it reads the items for
+  what is worn); the page a few microseconds a frame and up to 400 puffs.
+
 ## 10. Liquids join the water (slice 7)
 
 - **(owner)** Spilt blood, oil, the undead's ooze, the automaton's oil and

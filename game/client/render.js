@@ -939,6 +939,9 @@ void main() {
   // instance of the cube sized by its kind (a leaf a flat bit three voxels
   // across, a straw a thin stalk, grit a voxel), turned by its yaw, pitch
   // and roll, coloured by its kind and shade; lit as the place is.
+  // (Weather, slice 6) kind 3: a puff of breath or steam, a pale voxel
+  // its shade's share of 20 mm across (Cold's: up to twice it, spreading
+  // and thinning as it goes).
   const DEBRIS_VS = `#version 300 es
 layout(location = 0) in vec3 aCorner;
 layout(location = 1) in vec3 aNormal;
@@ -958,9 +961,9 @@ mat3 turn(float yaw, float pitch, float roll) {
 void main() {
   int kind = int(aTurn.z + 0.5);
   float sh = aTurn.w;
-  vec3 size = kind == 0 ? vec3(0.06, 0.008, 0.04) : kind == 1 ? vec3(0.08, 0.008, 0.016) : vec3(0.02);
+  vec3 size = kind == 0 ? vec3(0.06, 0.008, 0.04) : kind == 1 ? vec3(0.08, 0.008, 0.016) : kind == 3 ? vec3(0.02 * clamp(sh, 0.0, 2.0)) : vec3(0.02);
   vec3 c = kind == 0 ? (sh < 0.3 ? mix(vec3(0.40, 0.24, 0.09), vec3(0.55, 0.30, 0.08), sh / 0.3) : sh < 0.75 ? mix(vec3(0.62, 0.36, 0.09), vec3(0.66, 0.55, 0.18), (sh - 0.3) / 0.45) : mix(vec3(0.36, 0.38, 0.14), vec3(0.30, 0.22, 0.10), (sh - 0.75) / 0.25))
-    : kind == 1 ? mix(vec3(0.74, 0.64, 0.36), vec3(0.56, 0.46, 0.24), sh) : mix(vec3(0.34, 0.31, 0.27), vec3(0.52, 0.48, 0.41), sh);
+    : kind == 1 ? mix(vec3(0.74, 0.64, 0.36), vec3(0.56, 0.46, 0.24), sh) : kind == 3 ? vec3(0.86, 0.88, 0.9) : mix(vec3(0.34, 0.31, 0.27), vec3(0.52, 0.48, 0.41), sh);
   mat3 m = turn(aAt.w, aTurn.x, aTurn.y);
   vPos = aAt.xyz + m * (aCorner * size) + vec3(0.0, size.y * 0.5, 0.0);
   vN = normalize(m * aNormal);

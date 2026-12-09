@@ -14,8 +14,10 @@
 //     material pattern there ("grass", "earth", ...) or "", snow(x, y, z)
 //     → the snow lying there (m) }. D.flying: bits in the air now;
 //     D.moving: bits moving (in the air or skittering)
-//   Debris.instances(D) → { data (Float32Array, FLOATS each: x, y, z, yaw,
-//     pitch, roll, kind, shade), count }
+//   Debris.instances(D, extra) → { data (Float32Array, FLOATS each: x, y,
+//     z, yaw, pitch, roll, kind, shade), count }; `extra` (weather, slice
+//     6): more bits, { p, kind, shade } (kind 3: a puff of breath or steam,
+//     its shade its size)
 window.Debris = (() => {
   const FLOATS = 8;
   // the kinds (feel, not rules): the wind (m/s) that lifts a bit lying, the
@@ -121,14 +123,24 @@ window.Debris = (() => {
     D.moving = moving;
     return D;
   }
-  function instances(D) {
+  // (weather, slice 6) `extra` (optional): more bits drawn with them, each
+  // { p, kind, shade } (Cold's breath and steam: kind 3, its shade its size)
+  function instances(D, extra) {
     let n = 0;
+    const want = (D.bits.length + (extra ? extra.length : 0)) * FLOATS;
+    if (D.data.length < want) D.data = new Float32Array(want);
     const a = D.data;
     for (const b of D.bits) {
       if (b.off || b.hidden) continue;
       const o = n * FLOATS;
       a[o] = b.p[0]; a[o + 1] = b.p[1]; a[o + 2] = b.p[2]; a[o + 3] = b.yaw;
       a[o + 4] = b.pitch; a[o + 5] = b.roll; a[o + 6] = b.kind; a[o + 7] = b.shade;
+      n++;
+    }
+    if (extra) for (const b of extra) {
+      const o = n * FLOATS;
+      a[o] = b.p[0]; a[o + 1] = b.p[1]; a[o + 2] = b.p[2]; a[o + 3] = 0;
+      a[o + 4] = 0; a[o + 5] = 0; a[o + 6] = b.kind; a[o + 7] = b.shade;
       n++;
     }
     D.count = n;

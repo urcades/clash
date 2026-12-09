@@ -1153,6 +1153,10 @@ fn remove_body(
     if r.pains.get(&body)?.is_some() {
         tx.pains.remove(&body)?;
     }
+    // (weather, slice 6: and its chill)
+    if r.warmth.get(&body)?.is_some() {
+        tx.warmth.remove(&body)?;
+    }
     // (hazards, slice 3: its fire, and its choking)
     if r.burning.get(&body)?.is_some() {
         tx.burning.remove(&body)?;

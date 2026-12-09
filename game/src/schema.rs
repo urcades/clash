@@ -242,6 +242,19 @@ pub struct Pain {
     pub crash_until: u64,
 }
 
+/// Weather, slice 6 (a `warmth` row): how chilled a body is, `chill`
+/// (millionths of a deadly chill: 0 warm .. 1 000 000) as of `at_ms`, the
+/// `rate` it was changing at then (millionths a second, signed: worked out
+/// when read, `cold::chill_at`), and the air it was in (milli-°C). No row
+/// is a warm body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Warmth {
+    pub chill: i32,
+    pub at_ms: u64,
+    pub rate: i32,
+    pub air_mc: i32,
+}
+
 /// Where a body stands and how: its root position (mm), yaw, pitch and
 /// roll (mrad, wrapped into one turn about 0), and its posture
 /// (`bodies::STANDING` .. `bodies::CRUMPLED`).
@@ -1064,6 +1077,9 @@ pub struct Arena {
     /// Blood, slice 3: each body's pain and adrenaline ([`Pain`]); no row
     /// is none. Removed with the body.
     pub pains: Table<BodyId, Pain>,
+    /// Weather, slice 6: each body's chill ([`Warmth`]); no row is warm.
+    /// Removed with the body.
+    pub warmth: Table<BodyId, Warmth>,
     /// Blood, slice 4: a body retching from a stomach or intestine wound
     /// ([`Retch`]); a row whose wound is closed or gone is no retching.
     pub retches: Table<BodyId, Retch>,
@@ -1555,7 +1571,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 92: weather, slice 4 (wind): `GridClock::wind`, `wind_dir`, `gust`,
 /// `drifted`, `drift_rem`, `drift_oct`.
 /// 93: weather, slice 5 (fog): `GridClock::fog`.
-pub const FORMAT_VERSION: u64 = 93;
+/// 94: weather, slice 6 (cold): the `warmth` table.
+pub const FORMAT_VERSION: u64 = 94;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

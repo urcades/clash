@@ -154,6 +154,7 @@ window.Panel = (() => {
     addRain(panel);
     addSnow(panel);
     addGale(panel);
+    addCold(panel);
     updateBodies(panel, new Map());
     reset.addEventListener("click", () => send("reset-tuning"));
     return panel;
@@ -505,6 +506,34 @@ window.Panel = (() => {
     for (const el of [label, l1, strength, l2, dir, l3, gust, buttons]) panel.bodies.appendChild(el);
     panel.gale = { label, strength, dir, gust };
   }
+  // (weather, slice 6) the cold (test aid): the place's air set outright
+  // (°C, sent when let go: `panel.onColdAir(c)`, a `coldair <dc>` line;
+  // null back to the weather's) and your own chill set (`panel.onChill(pm)`:
+  // a `chill 1 <pm>` line: "chill me" to the numb line, "warm me" to none);
+  // `setCold` shows the air at you and your chill (a test aid: numbers)
+  function addCold(panel) {
+    const label = make("div", "margin:6px 0 2px;", "cold (test aid): the weather's air");
+    const slider = make("input", "width:100%;", "");
+    Object.assign(slider, { type: "range", min: "-20", max: "30", step: "1", value: "10" });
+    slider.addEventListener("change", () => { if (panel.onColdAir) panel.onColdAir(Number(slider.value)); });
+    const style = "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;";
+    const buttons = make("div", "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0;");
+    for (const [name, act] of [["the weather's air", () => panel.onColdAir && panel.onColdAir(null)], ["-10 °C", () => panel.onColdAir && panel.onColdAir(-10)],
+      ["chill me", () => panel.onChill && panel.onChill(800)], ["shiver", () => panel.onChill && panel.onChill(350)], ["warm me", () => panel.onChill && panel.onChill(0)]]) {
+      const b = make("button", style, name);
+      b.type = "button";
+      b.addEventListener("click", act);
+      buttons.appendChild(b);
+    }
+    panel.bodies.appendChild(label);
+    panel.bodies.appendChild(slider);
+    panel.bodies.appendChild(buttons);
+    panel.cold = { label, slider };
+  }
+  function setCold(panel, air, chill) {
+    if (!panel || !panel.cold) return;
+    panel.cold.label.textContent = air === null ? "cold (test aid): warm" : `cold (test aid): air ${air.toFixed(1)} °C here, chill ${Math.round(chill * 1000)} ‰`;
+  }
   function setGale(panel, pm, dir, gust, speedMs) {
     if (!panel || !panel.gale) return;
     const g = panel.gale;
@@ -602,5 +631,5 @@ window.Panel = (() => {
     if (!open && panel.root.contains(document.activeElement)) document.activeElement.blur();
   }
 
-  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, setSnow, setGale, error, setOpen, setLab };
+  return { ...api, create, update, updateBodies, updateBlood, updateKinds, updatePain, setSluice, setLight, setFog, setRain, setSnow, setGale, setCold, error, setOpen, setLab };
 })();

@@ -19,6 +19,9 @@
 //!   `adren.boost_pm`, and no faint from blood until it ends
 //!   (`blood::settle`); then the crash (`adren.crash_ms`, the browser's:
 //!   wind to nothing).
+//! - (Weather, slice 6) A cold body's hands push and grip worse
+//!   (`cold::hands_pm` in [`fit_pm`]) and a numb one feels less pain
+//!   (`cold::numb_pm` in [`pain_of`]).
 //! - Creature hook: an undead body feels no pain and gets no surge; a
 //!   creature's own pain values per tissue would replace [`Knobs::per`].
 
@@ -130,7 +133,9 @@ pub fn pain_of(r: &ArenaRead<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3
     let plugged = crate::lodged::plugged(r, body, &wounds)?;
     let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
     let ache = (open as i64).saturating_mul(k.ache) / 1_000_000 + ribs;
-    Ok(level.max(ache))
+    // (weather, slice 6: a numb body feels less of it)
+    let numb = crate::cold::numb_pm(r, body, now_ms)?;
+    Ok(if numb < 1000 { level.max(ache) * numb / 1000 } else { level.max(ache) })
 }
 
 /// How worn `pain` makes a body of `grit`, per mille (0 below the
@@ -153,6 +158,14 @@ pub fn surging(row: &Pain, now_ms: u64) -> bool {
 /// `push_pm`. Exactly 1000 for a body in no pain (and for the undead), so
 /// a strike by or on it is resolved as it always was.
 pub fn fit_pm(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
+    // (weather, slice 6: cold hands push and grip worse; exactly 1000 warm)
+    let hands = crate::cold::hands_pm(r, body, now_ms)?;
+    let fit = fit_pm_uncold(r, body, now_ms)?;
+    Ok(if hands < 1000 { fit * hands / 1000 } else { fit })
+}
+
+/// [`fit_pm`] but for the cold.
+fn fit_pm_uncold(r: &ArenaRead<'_>, body: BodyId, now_ms: u64) -> fold3::Result<i64> {
     // (creatures, slice 4: a kind that slows as its fluid runs low, the
     // automaton, pushes at its share of what is left below its line)
     let slow = crate::creature::slowed_pm(r, body)?;

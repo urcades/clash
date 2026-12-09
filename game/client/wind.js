@@ -28,7 +28,7 @@
 //     recovery, by what the body is doing ({ running, air, dashing,
 //     holding, swinging, guarding, swimming (afloat), under (its head
 //     under water), smoky (its head in thick smoke), aflame (hazards,
-//     slice 3) })
+//     slice 3), chill (weather, slice 6: Cold.windOf's { drain, regen }) })
 //   Wind.gasping(w, now) → boolean
 //   Wind.strength(w, now, knobs) → t (0..1): 1 at or above the fresh mark,
 //     falling to 0 at empty, 0 while gasping
@@ -236,6 +236,10 @@ window.Wind = (() => {
     const trickle0 = ((d.running && !d.air ? k(knobs, "run_per_s") : 0) + (d.holding ? k(knobs, "hold_per_s") : 0)
       + (d.swimming ? k(knobs, "swim_per_s") : 0) + (d.under ? k(knobs, "under_per_s") : 0)
       + (d.smoky ? k(knobs, "smoke_per_s") : 0) + (d.aflame ? k(knobs, "flame_per_s") : 0)) * dt;
+    // (weather, slice 6) a shivering body's drain (`d.chill`: Cold.windOf's
+    // { drain a second, regen × }), whatever else it does
+    const chill = d.chill && !w.tireless ? d.chill : null;
+    if (chill && chill.drain > 0) w.wind = Math.max(0, w.wind - chill.drain * dt);
     const trickle = w.tireless ? 0 : w.endurance === undefined ? trickle0 : trickle0 / endOf(w);
     if (trickle > 0) {
       w.wind = Math.max(0, w.wind - trickle);
@@ -245,7 +249,7 @@ window.Wind = (() => {
     }
     if (num(now) < w.restUntil || d.running || d.air || d.dashing || d.holding || d.swinging) return w;
     const rate0 = k(knobs, "regen_per_s") * w.capacity / WHOLE * (d.guarding ? k(knobs, "guard_regen") : 1) * ribsFactor(w, knobs);
-    const rate = w.endurance === undefined ? rate0 : rate0 * endOf(w);
+    const rate = (w.endurance === undefined ? rate0 : rate0 * endOf(w)) * (chill && chill.regen < 1 ? Math.max(0, chill.regen) : 1);
     w.wind = Math.min(w.capacity, w.wind + rate * dt);
     return w;
   }

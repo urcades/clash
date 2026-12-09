@@ -31,7 +31,8 @@
 // going down or in a posture it is ignored, and 0 or absent changes
 // nothing); and breath (optional: Wind.breath's { phase, depth, sag, gasp },
 // how the body breathes, see "the breath" below; absent or all 0 changes
-// nothing).
+// nothing); and shiver (optional, weather slice 6: 0..1, a cold body's
+// hunch and tremble, see "the shiver"; absent or 0 changes nothing).
 //
 // A limp part's own joint (the one to its parent) goes to its slack pose
 // over LIMP_S (eased by its `limpFor`) and then takes no gait, look or
@@ -168,6 +169,20 @@ window.Motion = (() => {
   // up to EYE_BREATH at full depth, beside the footfall bob (`eyeBob`).
   const EYE_BREATH = 0.015;
   const eyeBreath = (b) => (breathing(b) ? -EYE_BREATH * clamp01(b.depth) * (1 - inhaled(b)) : 0);
+
+  // ---- the shiver (weather, slice 6) ----
+  // A cold body hunches (the spine forward SHIVER_HUNCH, the arms drawn in
+  // SHIVER_HUG) and trembles: a quick shake (SHIVER_HZ, two beats) of the
+  // waist and the shoulders and the neck, SHIVER_DEG at a full shiver.
+  // Degrees.
+  const SHIVER_HUNCH = 5, SHIVER_HUG = 6, SHIVER_DEG = 1.6, SHIVER_HZ = 10.5;
+  function shiverIn(a, x, t) {
+    const q = (k) => Math.sin(TAU * SHIVER_HZ * k * t + k * 1.7) * 0.6 + Math.sin(TAU * SHIVER_HZ * 1.43 * k * t) * 0.4;
+    add(a, "torso", BEND, SHIVER_HUNCH * x + SHIVER_DEG * x * q(1));
+    add(a, "torso", SIDE, SHIVER_DEG * 0.6 * x * q(1.13));
+    add(a, "neck", PITCH, SHIVER_DEG * 0.8 * x * q(0.91));
+    for (const side of SIDES) add(a, N[side].arm, ABD, -SHIVER_HUG * x + SHIVER_DEG * x * q(side === SIDES[0] ? 1.07 : 0.97));
+  }
 
   // ---- the gait ----
   const TAU = 2 * Math.PI;
@@ -1429,6 +1444,8 @@ window.Motion = (() => {
     // before the crouch; a limp part keeps its slack (below)
     const breath = breathing(s.breath) ? s.breath : null;
     if (breath) breathe(a, breath, L.joint.torso ? L.joint.torso.dofs[BEND].hi : 0);
+    // (weather, slice 6) a cold body shivers (`s.shiver`, 0..1: Cold's)
+    if (s.shiver > 0 && !s.dead) shiverIn(a, clamp01(s.shiver), Number(s.t) || 0);
     const limp = s.limp | 0, dead = !!s.dead;
     const limpOf = (part) => ((limp >> part) & 1 ? (s.limpFor ? smoothstep(0, LIMP_S, Number(s.limpFor[part]) || 0) : 1) : 0);
     slacken(L, a, limp, dead, wDown, limpOf);

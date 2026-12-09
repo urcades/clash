@@ -114,7 +114,7 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js"]);
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js"]);
 const { Sky, Air, Sight } = globalThis;
 const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
@@ -302,6 +302,11 @@ export const LIGHTS = {
   fogbank: { hour: 12, fog: 0.8, banks: true },
 };
 const SIM_LIGHT = typeof process !== "undefined" && process.env && LIGHTS[process.env.DUEL_SIM_LIGHT] ? LIGHTS[process.env.DUEL_SIM_LIGHT] : null;
+// (weather, slice 6: DUEL_SIM_COLD=<chill per mille> runs every row with
+// the clone that cold, held (as main.js: Cold.stages; its wind store
+// Cold.shrink, a shiver's drain and lost regain Cold.windOf, its pace and
+// stumbles Cold.pace). Unset: warm, every row as before.)
+const SIM_COLD = typeof process !== "undefined" && process.env && Number(process.env.DUEL_SIM_COLD) > 0 ? Math.min(1000, Number(process.env.DUEL_SIM_COLD)) / 1000 : 0;
 const TORCH_LIGHT = [2.6, 2.6 * 0.56, 2.6 * 0.24], TORCH_REACH = 10; // (FireLight's TORCH: FLAME × its power)
 // (DUEL_SIM_NO_MEETINGS=1: as before slice 3, the weapons pass through each other)
 const SIM_UNBURDENED = typeof process !== "undefined" && process.env && process.env.DUEL_SIM_UNBURDENED === "1";
@@ -821,6 +826,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   P.yaw = yawFacing(P.pos, C.pos);
   const fc = Bout.fighter(CLONE, PLAYER);
   const wind = Wind.setEndurance(Wind.create(), build ? build.endurance : 1000);
+  const coldSt = Cold.stages(SIM_COLD), coldC = Cold.make();
+  if (SIM_COLD > 0) Cold.shrink(wind, coldSt);
   // (creatures 5: a kind that never tires, as main.js's Wind.setTireless)
   if (kind && Object.hasOwn(KIND_ID, kind) && Creature.row(KIND_ID[kind]).tires === false) Wind.setTireless(wind, true);
   let mind = Mind.rested(0, K, rng);
@@ -1375,7 +1382,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const walk1 = wary ? Math.min(walk0, Live.CREEP) : walk0;
     const walk2 = limpN ? Math.min(walk1, Lodged.limpCap(walkK, limpN, 600)) : walk1;
     // (creatures 5: an automaton's oil running out: its pace by Creature.slowOf (auto.slow_pm 500), stopped dry)
-    const walk = oilPm === null ? walk2 : walk2 * (1 - Creature.slowOf(Creature.AUTOMATON, { "auto.slow_pm": 500000 }, oilPm)) * (oilPm > 0 ? 1 : 0);
+    const walk3 = oilPm === null ? walk2 : walk2 * (1 - Creature.slowOf(Creature.AUTOMATON, { "auto.slow_pm": 500000 }, oilPm)) * (oilPm > 0 ? 1 : 0);
+    const walk = SIM_COLD > 0 ? walk3 * Cold.pace(coldC, CLONE, coldSt, now) : walk3; // (weather, slice 6)
     // (the arena, slice 3: its goal by its way over the place, as main.js's cloneGoal)
     const cFrom = C.pos.slice();
     let routed = null;
@@ -1568,7 +1576,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const cWet = AR ? Water.body(AR.water, C.pos, Place.groundAt(AR.b, C.pos[0], C.pos[2], C.pos[1] + 0.05), now, { floats: cFloats, head: 1.62 }) : null;
     const cSmoke = AR ? Fire.smokeAt(AR.fire, AR.b, [C.pos[0], C.pos[1] + 1.6, C.pos[2]]) : 0;
     const wet = AR ? { swimming: !!cFeet.swim, under: cWet.under, smoky: cSmoke >= HK.thick } : {};
-    if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing || !!cWind, guarding: guard.up, ...wet }, now, Wind.DEFAULTS);
+    if (!fc.swing || fc.swing.paid) Wind.step(wind, frameMs, { running: ran, air: false, dashing: !!C.dash, holding: !!fc.swing && !fc.swing.paid && fc.swing.holdMs > 0, swinging: !!fc.swing || !!cWind, guarding: guard.up, ...wet, chill: SIM_COLD > 0 ? Cold.windOf(coldSt) : null }, now, Wind.DEFAULTS);
     if (AR) {
       const here = Hazard.at(AR.hazard, C.pos);
       if (here) add(hz.time, here.kind, dt);

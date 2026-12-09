@@ -614,6 +614,16 @@ window.Net = (() => {
       }
       return { type: "float", floats };
     }
+    if (kind === "warmth") {
+      // (weather, slice 6) one `<body> <chill_pm> <rate_pm_min> <air_dc>`
+      // line per body with a chill
+      const warmth = new Map();
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 4 && n[1] >= 0) warmth.set(n[0], { chill: n[1], rate: n[2], air: n[3] });
+      }
+      return { type: "warmth", warmth };
+    }
     if (kind === "pain") {
       // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
       // <crash_ms> <grit>` line per body

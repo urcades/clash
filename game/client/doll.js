@@ -12,7 +12,8 @@
 //   Doll.build(figures) → words for your build ("lean, strong, ...")
 //   Doll.state(snap, o) → words for the state of the whole ("short of
 //     breath", "faint", "in a fury", "burning", ...), from Readout.snap's
-//     and { gasping, oiled }
+//     and { gasping, oiled, cold (weather, slice 6: Cold.stages) }; the
+//     view's `cold` also tints chilled hands and feet blue
 //   Doll.partWords(part, view) → the words on a part ("a deep cut, bleeding
 //     hard", "cracked", "won't close")
 //   Doll.hurt(view) → Map part → warmth 0..1 (drawn as a tint, never shown)
@@ -56,6 +57,8 @@ window.Doll = (() => {
   const pieceWord = (piece, suit) => `${SUIT_WORDS[suit] ? `${SUIT_WORDS[suit]} ` : ""}${PIECES[piece] || "piece"}`;
   // the arm a part is on (hand and fingers too): 0 left, 1 right, null
   const sideOf = (p) => (p >= 4 && p <= 7 ? 0 : p >= 8 && p <= 11 ? 1 : null);
+  // (weather, slice 6) the parts the cold shows on first: hands, fingers, feet
+  const COLD_PARTS = new Set([6, 7, 10, 11, 13, 15]);
 
   const create = () => ({ open: false, page: "body", yaw: 0, hold: null, drag: null, msg: null, dom: null, drawnKey: null, view: null });
 
@@ -92,6 +95,10 @@ window.Doll = (() => {
     else if (o.oiled) out.push("oiled");
     if (snap.under) out.push("under water");
     else if (o.wet) out.push("soaked");
+    // (weather, slice 6: the cold, by its stage: Cold.stages)
+    if (o.cold && o.cold.numb > 0) out.push("numb with cold");
+    else if (o.cold && o.cold.tired > 0) out.push("chilled through");
+    else if (o.cold && o.cold.shiver > 0) out.push("shivering");
     if (!out.length) out.push("steady");
     return out;
   }
@@ -668,6 +675,7 @@ window.Doll = (() => {
     const g = c.getContext("2d");
     g.clearRect(0, 0, W, H);
     const warm = hurt(view);
+    const chilled = view.cold ? Math.min(0.75, 0.3 * view.cold.shiver + 0.45 * view.cold.tired) + (view.cold.shiver > 0 ? 0.12 : 0) : 0;
     const grid = new Map();
     const sx = (x) => Math.round((x - p.lo[0] + 1) * px), sy = (y) => Math.round((p.hi[1] - y + 1) * px);
     for (const q of p.cells) {
@@ -680,6 +688,9 @@ window.Doll = (() => {
       } else if (w > 0) {
         const pulse = 0.85 + 0.15 * Math.sin(now / 300);
         rgb = [rgb[0] + (230 - rgb[0]) * w * 0.55 * pulse, rgb[1] + (90 - rgb[1]) * w * 0.45, rgb[2] + (40 - rgb[2]) * w * 0.45];
+      } else if (chilled > 0 && COLD_PARTS.has(q.part)) {
+        // (weather, slice 6) chilled hands and feet: a cold blue
+        rgb = [rgb[0] + (110 - rgb[0]) * chilled, rgb[1] + (150 - rgb[1]) * chilled, rgb[2] + (220 - rgb[2]) * chilled];
       }
       g.fillStyle = `rgb(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0})`;
       const X = sx(q.x) - (px >> 1), Y = sy(q.y);

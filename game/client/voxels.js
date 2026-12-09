@@ -41,6 +41,11 @@ window.Voxels = (() => {
   const FAT = 1;
   // Blood, slice 1: the ashen grey a bloodless skin goes toward.
   const PALE = [196, 190, 182];
+  // (weather, slice 6) the colour a cold body's skin goes toward (pale,
+  // blue-grey), and how much more of it each part takes: the hands,
+  // fingers, feet and face first (by Doll's part order)
+  const COLD_RGB = [168, 180, 204];
+  const COLD_PART = [0.9, 0.5, 0.35, 0.35, 0.4, 0.55, 1, 1, 0.4, 0.55, 1, 1, 0.4, 1, 0.4, 1];
   // Blood, slice 2: a band's cream, and stained while it bleeds through.
   const BAND = [236, 226, 200], BAND_STAINED = [176, 52, 48];
   // Dents, in sixteenths of a voxel along the instance's `pushes`: a crushed
@@ -206,6 +211,8 @@ window.Voxels = (() => {
   // light and the creases (its ao GLOW, below AO_FLOOR's least, so the
   // voxel shader draws it at its own colour): the skeleton's core and the
   // lights in its sockets. A crushed one is drawn as any crushed voxel.
+  // (weather, slice 6) `look.cold` (0..1): the skin toward a pale
+  // blue-grey, the hands, feet and face the most.
   // (creatures 6) `look.under` (a voxel set, posed by the same origins):
   // its voxels count as solid for the normals and the creases, never
   // drawn: an automaton's flush shell is shaded as the surface of the body
@@ -216,6 +223,7 @@ window.Voxels = (() => {
     const soreOff = !!look && look.sore === false;
     const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
+    const cold = look && look.cold > 0 ? Math.min(1, look.cold) : 0;
     const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
     const all = Array.from(set.voxels.values());
     let groups = [all];
@@ -250,6 +258,9 @@ window.Voxels = (() => {
       // (blood, slice 1) a body short of blood pales: its skin toward PALE
       // by `look.pale` (0..1, Stage.pallor), never a meter, only the skin
       if (pale > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) rgb = rgb.map((k, c) => k + (PALE[c] - k) * pale);
+      // (weather, slice 6) a cold body's skin toward a pale blue-grey by
+      // `look.cold` (0..1, Cold.look), its hands, feet and face the most
+      if (cold > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) { const m = 0.7 * cold * (COLD_PART[v.part] ?? 0.5); rgb = rgb.map((k, c) => k + (COLD_RGB[c] - k) * m); }
       // (blood, slice 2) a band: the skin of its part at its rows cream,
       // reddened while the wound under it still drains (`look.bands`)
       if (bands && !v.rgb && (s.cap || v.tissue === SKIN)) {

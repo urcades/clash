@@ -959,6 +959,61 @@ pub const KNOBS: &[Knob] = &[
     knob("fog.drift_pm", 350000, 0, 2000000),
     knob("fog.thin_pm", 700000, 0, 1000000),
     knob("fog.damp_pm", 400000, 0, 1000000),
+    // (weather, slice 6: cold, `cold.*`; cold.rs) The air: comfort (°C,
+    // under it a body loses warmth), a clear day's warmest (16 h) and
+    // night's coldest (4 h), and what full rain, snow and fog take from it
+    // (°C); a roof brings it this share of the way to comfort (per mille)
+    knob("cold.comfort_c", 18000, -20000, 40000),
+    knob("cold.day_c", 15000, -40000, 50000),
+    knob("cold.night_c", 5000, -40000, 50000),
+    knob("cold.rain_c", 5000, 0, 40000),
+    knob("cold.snow_c", 14000, 0, 40000),
+    knob("cold.fog_c", 3000, 0, 40000),
+    knob("cold.roof_pm", 400000, 0, 1000000),
+    // the chill a degree under comfort brings a minute (per mille of a
+    // deadly chill), more soaked and in a full wind by these shares; the
+    // body's own heat, its effort's at full, a fire's a unit and a surge's
+    // (per mille a minute)
+    knob("cold.loss_pm_min", 9000, 0, 1000000),
+    knob("cold.wet_pm", 1000000, 0, 5000000),
+    knob("cold.wind_pm", 1500000, 0, 5000000),
+    knob("cold.rest_pm_min", 20000, 0, 1000000),
+    knob("cold.effort_pm_min", 150000, 0, 2000000),
+    knob("cold.fire_pm_min", 500000, 0, 5000000),
+    knob("cold.adren_pm_min", 60000, 0, 1000000),
+    // what cover keeps in (per mille, worn all over): cloth, mail, plate;
+    // soaked cloth loses this share of it, soaked plate this share (over
+    // 1000: colder than bare); fat a 1000 over the default; the most kept;
+    // the orc's share of the cold felt
+    knob("cold.cloth_keep_pm", 450000, 0, 1000000),
+    knob("cold.mail_keep_pm", 150000, 0, 1000000),
+    knob("cold.plate_keep_pm", 250000, 0, 1000000),
+    knob("cold.cloth_wet_pm", 500000, 0, 1000000),
+    knob("cold.plate_wet_pm", 1500000, 0, 3000000),
+    knob("cold.fat_pm", 200000, 0, 1000000),
+    knob("cold.keep_most_pm", 850000, 0, 1000000),
+    knob("cold.orc_pm", 600000, 0, 2000000),
+    // the stages (per mille of a deadly chill): shivering (and stiff
+    // hands), tired and slow, numb and stumbling; the most grip and push
+    // lost and the most pain dulled at a deadly chill (per mille)
+    knob("cold.shiver_pm", 250000, 0, 999000),
+    knob("cold.tired_pm", 500000, 0, 999000),
+    knob("cold.numb_pm", 750000, 0, 999000),
+    knob("cold.grip_pm", 250000, 0, 1000000),
+    knob("cold.numb_pain_pm", 500000, 0, 1000000),
+    // Read by the browser only: the wind a full shiver spends a second
+    // (whole-body thousandths, as `wind.*_per_s`) and the share of its
+    // regain it takes; the wind store and the speed lost at a deadly chill
+    // (per mille, from the tired line); the aim's shake at a full shiver
+    // (mrad); how often a deadly-cold body stumbles (s, on average); the
+    // air under which breath shows (°C)
+    knob("cold.shiver_wind_per_s", 12000, 0, 1000000),
+    knob("cold.regen_cut_pm", 500000, 0, 1000000),
+    knob("cold.wind_cut_pm", 400000, 0, 1000000),
+    knob("cold.slow_pm", 250000, 0, 1000000),
+    knob("cold.aim_mrad", 40000, 0, 500000),
+    knob("cold.stumble_s", 8000, 1000, 600000),
+    knob("cold.breath_c", 8000, -20000, 40000),
     knob("water.clear_s", 180000, 1000, 3600000),
     knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
@@ -1199,7 +1254,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 518); // (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 552); // (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1488,7 +1543,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 518);
+        assert_eq!(effective(&db).unwrap().len(), 552);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1507,7 +1562,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 518);
+        assert_eq!(all.len(), 552);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1572,7 +1627,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 518);
+        assert_eq!(all.len(), 552);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);
