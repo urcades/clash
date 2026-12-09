@@ -85,6 +85,14 @@ window.Live = (() => {
     return !zones.some((z) => z && z.soft);
   }
 
+  // (fix 8, 2026-12-09) Whether a swing of `row` is stopped by the walls
+  // and the floor: a live weapon's (lives), and a fist's or a glove's (a
+  // soft zone: the hand itself meets the wall, and marks nothing).
+  function meetsWalls(row) {
+    if (lives(row)) return true;
+    return !!row && !row.plate && (Array.isArray(row.zones) ? row.zones : []).some((z) => z && z.soft);
+  }
+
   // The weapon's figures from its parts: { mass (kg), balance (m from the
   // hand, toward the tip +), turn (kg·m², about the hand), hand (mm from
   // the base), head (m from the hand), reach (m, the tip from the hand) },
@@ -534,6 +542,22 @@ window.Live = (() => {
     }
     return g === Infinity ? -1 : g;
   }
+  // (fix 8, 2026-12-09: a blow on a wall or the floor stops or glances,
+  // as a blow on armour does) The share of a blow's speed that must go
+  // into the surface for it to stop there: less, it grazes the surface and
+  // glances along it (the knob `wall.glance_pm`, set by the page:
+  // KNOBS.glance).
+  const KNOBS = { glance: 0.35 };
+  // How a swing's sweep from `b0` to `b1` meets the surface it crosses at
+  // `g` (crossing's): { end (the end that meets it), normal (into it),
+  // surface, block, v (that end's travel over the sweep, m), into (its
+  // share into the surface, 0..1), glance (into under KNOBS.glance) }.
+  function meeting(b0, b1, g) {
+    const deeper = outOf(blend(b0, b1, Math.min(1, g + 1e-3))), end = deeper.end, n = deeper.normal;
+    const v = [0, 1, 2].map((k) => b1[end][k] - b0[end][k]), sp = Math.hypot(v[0], v[1], v[2]);
+    const into = sp > 0 ? Math.max(0, v[0] * n[0] + v[1] * n[1] + v[2] * n[2]) / sp : 1;
+    return { end, normal: n, surface: deeper.surface, block: deeper.block, v, into, glance: into < KNOBS.glance };
+  }
   // The blade between `b0` and `b1`, `g` of the way.
   const blend = (b0, b1, g) => ({ base: [0, 1, 2].map((k) => b0.base[k] + (b1.base[k] - b0.base[k]) * g), tip: [0, 1, 2].map((k) => b0.tip[k] + (b1.tip[k] - b0.tip[k]) * g) });
   // A path's samples (a strike's, in order) cut short where the weapon
@@ -542,11 +566,13 @@ window.Live = (() => {
   // not sent (the server never judges a blow beyond a wall). Returns the
   // samples (the same array when nothing is cut) and `kept`, how many of
   // the path's intervals remain (a share of them: the last one partly).
+  // (fix 8, 2026-12-09) A crossing that only grazes the surface glances
+  // off it (`glances`) and does not cut the path.
   function cutAtWalls(samples) {
     if (!Array.isArray(samples) || samples.length < 2) return { samples, kept: samples ? samples.length - 1 : 0, cut: false };
     for (let i = 1; i < samples.length; i++) {
       const g = crossing(samples[i - 1], samples[i]);
-      if (g < 0) continue;
+      if (g < 0 || meeting(samples[i - 1], samples[i], g).glance) continue;
       const at = blend(samples[i - 1], samples[i], g);
       const out = samples.slice(0, i).concat([{ ...samples[i], base: at.base, tip: at.tip }]);
       return { samples: out, kept: i - 1 + g, cut: true, at: i };
@@ -713,11 +739,11 @@ window.Live = (() => {
   return {
     stoneLine, surfaceOf, bites,
     ARENA_HALF, WALL_TOP, SKIN, WALL_BOUNCE, STICK_SPEED, STICK_COS, EMBED, PULL_LEAST, PULL_PER, PULL_MOST, LOOK_PULL, REACH_PULL, NEAR_WALL, HOLD_MOST, SHY_MS, SHY_M,
-    outPoint, outOf, crossing, blend, cutAtWalls, sticks, pullMs, turnGrad, wallOf, against, holdAt, pulls, freed, embedAt, shyGoal,
+    outPoint, outOf, crossing, blend, cutAtWalls, meeting, KNOBS, sticks, pullMs, turnGrad, wallOf, against, holdAt, pulls, freed, embedAt, shyGoal,
     BOUNCE, presented, exchange, knock, comeBack, closest, tail,
     WARY_M, CREEP, BODY_REACH, wary,
     ARM_PUSH_NM, TWO_HANDS, UNITS_PER_NS, BODY_SHARE_KG, MIN_SPEED, REPEAT_MS, WHIRL, G, LIFT_MOST, DROP_MOST,
-    handMm, headMm, lives, inertia, push, whirl, create, step, lag, offset, aim, comeRound, momentum, headAt,
+    handMm, headMm, lives, meetsWalls, inertia, push, whirl, create, step, lag, offset, aim, comeRound, momentum, headAt,
     tracker, relative, may, sent, keep, line, contact, edgeTurn, rollMatrix, wrap,
   };
 })();

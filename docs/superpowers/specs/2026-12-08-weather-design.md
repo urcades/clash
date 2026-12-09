@@ -1260,3 +1260,69 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   stepped voxel: its edge toward a lower neighbour as a step's side,
   higher columns brighter. No geometry, so the silhouette stays smooth;
   mounds against things are the grid's drifts, as before.
+
+### As built (fix 8: melee blows on walls and floors)
+
+- **The cause.** The swing's wall rule (force model, slice 5:
+  `swingWall`, `Live.crossing`) was there and found the blow, but two
+  things hid it. (1) The carried weapon leaning on a wall (its tip in the
+  stone, as it is whenever you stand within a blade's length of a wall)
+  met the wall every frame and sent a `stone` line every frame; the server
+  takes 8 a second, so the swing's own line came back "slow down": the
+  weapon was not marked, the block not judged. (2) The swing's impact
+  sound shared its timer with the scrape of its own tip going into the
+  wall a frame before, so the blow was not heard. Its mark was one 20 mm
+  scuff: too small to see. The drag worked because it marks every frame.
+- **Built.** A swing's blow on the place is always heard (`more.blow`:
+  the impact recipe by the block's matter and the weapon's striking part,
+  edge or blunt, as before) and marked by `blowMarks` (main.js): an edge
+  or a point a scratch along the blade's line on the face, a blunt head a
+  round dent (deeper at its middle), a glance a scrape along its travel,
+  as long as it came in fast (`wall.mark_mm` a m/s, at most 0.4 m);
+  scuffs, drawn on this page as the drag's are. A blow with less than
+  `wall.glance_pm` of its speed into the surface glances (`Live.meeting`):
+  heard as a scrape after the knock, marked, and the swing goes on and
+  still strikes a body beyond (`Live.cutAtWalls` does not cut a glance);
+  one more square into it stops there as before (held to the end of its
+  active stage, then its recovery: the jar). A fist (a soft zone: bare or
+  gloved) is now stopped by walls too (`Live.meetsWalls`), heard, and
+  marks nothing. The leaning weapon's `stone` lines go at most every
+  `wall.live_ms`, and the server keeps a second limit for lines naming an
+  attack (a swing's blow), so a lean never uses them up. The weapon is
+  marked and dulled by the server's existing stone rule (`stone::meet`,
+  `wear.stone_pm`). The clone's swings go through the same code.
+- **Knobs**: `wall.glance_pm` (350), `wall.mark_mm` (25), `wall.live_ms`
+  (250).
+- **Not done**: the swing paths are pinned, and none of the broadsword's
+  reaches the floor, even crouched and looking down; a longer weapon's
+  that reaches it meets it by the same rule. Kicks are not stopped by
+  walls. A bare fist on stone does not hurt the hand. The ring's stone has
+  no `matter` row, so the server does not mark stone blocks (the marks are
+  the page's scuffs, as the drag's).
+
+### As built (fix 9: a stepped ring floor)
+
+- **The floor** (`ring.txt`, three `dip` lines with a 1 mm blend: sharp
+  steps): a band 2 m wide along the square's walls stays at the old floor
+  (the gates' sills, the bell, the inner grates and the sconces as they
+  were), then three steps of 50 mm down, each tread 2 m wide (−50 from
+  10 m out of the middle, −100 from 8 m), the middle a 12 m square at
+  −150. The corridor, racks, stand and terminal are outside the square and
+  do not move. The spawns land in the middle (y −0.15). A guess: the band
+  at the walls stays at the old floor, so nothing built against the walls
+  moves.
+- **Walking**: 50 mm is well under `move.STEP` (300 mm): walking up is
+  taken in stride, walking down is one frame off the ground, as on the
+  field's 25 mm ground. The clone's Nav steps 0.3 m.
+- **The rain**: a new plan line `catch <name> <x0> <z0> <x1> <z1> <x>
+  <z>` (not a block; the digest does not see it): a hollow (slice 2's) in
+  its footprint gives its rain at the catch's point, its lowest, as one
+  pool held to `rain.pool_l` (60 l at full rain) instead of a puddle's
+  `rain.puddle_l`. The ring's catch is the square, to (0, 0). The same
+  integers on both sides (`caught` in grid.rs and grid.js; the ring's
+  hashes match over 2400 steps of heavy rain). In heavy rain 8 hollows
+  feed the middle about 24 l a minute; the pool holds about 15 to 17 l
+  (its edges dry and soak into the earth floor as fast as it grows), about
+  2 m² and 8 to 15 mm deep; after the rain it is gone in about 3 minutes.
+  Other puddles are as before.
+- `FORMAT_VERSION` 97. Knob: `rain.pool_l` (60 000).

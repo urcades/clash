@@ -3746,6 +3746,47 @@
     const k = [0, 1, 2].reduce((a, i) => (Math.abs(n[i]) > Math.abs(n[a]) ? i : a), 0);
     Paint.scuff(paint, block, k * 2 + (n[k] < 0 ? 0 : 1), at);
   }
+  // (fix 8, 2026-12-09) A swing's blow on the place marked where it met
+  // (`at`, on the surface; `n` into it): an edge's scratch along the
+  // blade's line on the face (`axis`: from the end that met along the
+  // blade), a blunt head's dent (a round patch,
+  // deeper at its middle), a glance's scrape along its travel (`v`); as
+  // long (or as wide) as it came in fast (`speed`, m/s into the surface,
+  // × `wall.mark_mm` a m/s). Each mark is a scuff (scuffAt) on whatever
+  // block's face lies there: drawn on this page, as the drag's are.
+  function blowMarks(at, n, axis, v, speed, blunt, glance) {
+    if (!at || !n || !(speed > 0)) return;
+    const per = (Number.isFinite(tuningValues["wall.mark_mm"]) ? tuningValues["wall.mark_mm"] : 25) / 1000;
+    const flat = (d) => {
+      const k = d[0] * n[0] + d[1] * n[1] + d[2] * n[2], u = [0, 1, 2].map((i) => d[i] - n[i] * k), l = Math.hypot(u[0], u[1], u[2]);
+      return l > 1e-6 ? u.map((x) => x / l) : null;
+    };
+    const place = Place.current(), cell = 0.02;
+    const mark = (p, times) => {
+      const o = Place.outPoint(place, [p[0] + n[0] * 0.005, p[1] + n[1] * 0.005, p[2] + n[2] * 0.005]);
+      if (!(o.depth > 0) || !Number.isInteger(o.block) || o.block < 0 || o.normal[0] * n[0] + o.normal[1] * n[1] + o.normal[2] * n[2] < 0.9) return;
+      for (let i = 0; i < times; i++) scuffAt(o.block, p, n);
+    };
+    const len = Math.min(0.4, per * speed);
+    if (blunt && !glance) {
+      // a dent: a round patch `len` / 2 across, its middle struck hardest
+      const u = flat(Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0]), w = u && [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+      if (!u) return mark(at, 3);
+      const r = Math.max(cell, len / 4);
+      for (let a = -r; a <= r + 1e-9; a += cell) for (let b = -r; b <= r + 1e-9; b += cell) {
+        const d = Math.hypot(a, b);
+        if (d <= r) mark([0, 1, 2].map((k) => at[k] + u[k] * a + w[k] * b), d < r * 0.5 ? 3 : d < r * 0.8 ? 2 : 1);
+      }
+      return;
+    }
+    // a scratch (an edge or a point) or a scrape (a glance): a line from
+    // where it met, along the blade or its travel
+    const along = flat(glance ? v : axis) || flat(v);
+    if (!along) return mark(at, 2);
+    // (half a cell a step: a slanted line has no gaps)
+    const steps = Math.max(1, Math.round(Math.max(cell, len) / (cell / 2)));
+    for (let i = 0; i < steps; i++) mark([0, 1, 2].map((k) => at[k] + along[k] * (cell / 2) * i), i < steps / 3 ? 3 : 2);
+  }
   const blockNamed = (block) => (onServerPlace() && Number.isInteger(block) && block >= 0 ? block : null);
   // the met block's material's row (Place.matterOf; none in the old room)
   const matterAt = (block) => (Number.isInteger(block) && block >= 0 ? Place.matterOf(Place.current(), block) : null);
@@ -4413,6 +4454,7 @@
           sight[key.slice(6)] = value / 1000;
           if (key === "sight.seen_pm") mindKnobs.seenAt = sight.seen_pm; // (L4: the clone's Senses see by the same share)
         }
+        else if (key === "wall.glance_pm") Live.KNOBS.glance = Math.max(0, value / 1000); // (fix 8)
         else if (key === "strike.hit_pause_ms") hitPauseMs = Math.max(0, value / 1000);
         else if (key === "clash.give_ms") giveMs = Math.max(0, value / 1000);
         else if (key === "clash.give_mm") giveM = Math.max(0, value / 1000);
@@ -5223,7 +5265,12 @@
   // clone hears it); at most once per hand as often as a scrape.
   function wallHeard(id, hand, at, speed, surface, weapon, row, more = {}) {
     const now = performance.now();
-    if (!(speed > 0) || !SoundEvents.due(layers.last, `scrape:${id}:${hand}`, now, SCRAPE_GAP_MS)) return;
+    // (fix 8, 2026-12-09: a swing's blow, `more.blow`, is always heard: the
+    // scrape of its own tip going into the wall a frame before must not
+    // take its place; it still holds the next scrape off)
+    if (!(speed > 0)) return;
+    if (more.blow) layers.last.set(`scrape:${id}:${hand}`, now);
+    else if (!SoundEvents.due(layers.last, `scrape:${id}:${hand}`, now, SCRAPE_GAP_MS)) return;
     lastImpact.set(id, now); // (its marks are the stone's: weaponDamage)
     const part = SoundEvents.strikingPart(row, more.blunt ? "blunt" : null);
     // (weather, slice 3) a blow into the ground under snow knocks it out,
@@ -5348,6 +5395,7 @@
   // a meeting heard, and a point driven in along it fast enough stuck
   // (Live.sticks: from its tip's speed before it met the surface); stuck,
   // the turn that holds it where it stuck (Live.holdAt).
+  const liveStoneAt = new Map(); // (fix 8: by "fighter:hand", when its live weapon's last stone line went)
   function liveWalls(f, L, blade, axis, now, dt) {
     const sh = shoulderAt(f.bones, L.hand), tip = blade.tip;
     if (L.prevTip) snowSweep(f.id, tip, L.prevTip, dt, false); // (weather, slice 3)
@@ -5373,7 +5421,14 @@
     wallHeard(f.id, L.hand, o.at, speed, o.surface, L.weapon, L.row, { block: o.block, slide: !sticks && sideways > Math.abs(inward) * 1.2, stuck: sticks });
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
-    if (net) net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
+    // (fix 8, 2026-12-09: a weapon leaned on a wall meets it every frame;
+    // its lines go at most every `wall.live_ms`, so the server's limit on
+    // stone lines is left for the swings' blows)
+    const gap = Number.isFinite(tuningValues["wall.live_ms"]) ? tuningValues["wall.live_ms"] : 250, key = `${f.id}:${L.hand}`;
+    if (net && !(now - (liveStoneAt.get(key) ?? -Infinity) < gap)) {
+      liveStoneAt.set(key, now);
+      net.send(Live.stoneLine(f.id, L.hand, null, o.end, before, axis, o.surface, n, blockNamed(o.block)));
+    }
     scuffAt(o.block, o.at, n); // (weapon damage, slice 5)
     if (st || !Live.sticks(L.row, o.end, before, axis, n, matterAt(o.block))) return;
     const along = before[0] * axis[0] + before[1] * axis[1] + before[2] * axis[2];
@@ -5457,20 +5512,28 @@
   function swingWall(f, cut, swing, weapon, blade, ph, now) {
     // (weather, slice 3) its point or head through the snow
     if (cut.prevBlade && Number.isFinite(cut.prevAt) && now > cut.prevAt) snowSweep(f.id, blade.tip, cut.prevBlade.tip, (now - cut.prevAt) / 1000, !!weapon && Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed));
-    if (!cut.prevBlade || !Live.lives(weapon)) return -1;
+    if (!cut.prevBlade || !Live.meetsWalls(weapon)) return -1; // (fix 8: a fist's too)
     const g = Live.crossing(cut.prevBlade, blade);
     if (g < 0) return -1;
-    swing.stoppedAt = cut.prevU + (ph.u - cut.prevU) * g;
-    const met = Live.blend(cut.prevBlade, blade, g), deeper = Live.outOf(Live.blend(cut.prevBlade, blade, Math.min(1, g + 1e-3)));
+    // (fix 8, 2026-12-09: a blow mostly into the surface stops there; one
+    // that grazes it glances along it, Live.meeting, and the swing goes on)
+    const mt = Live.meeting(cut.prevBlade, blade, g), deeper = mt;
+    if (!mt.glance) swing.stoppedAt = cut.prevU + (ph.u - cut.prevU) * g;
+    const met = Live.blend(cut.prevBlade, blade, g);
     const dt = Number.isFinite(cut.prevAt) && now > cut.prevAt ? (now - cut.prevAt) / 1000 : 1 / 60;
-    const end = deeper.end, v = [0, 1, 2].map((k) => (blade[end][k] - cut.prevBlade[end][k]) / dt), n = deeper.normal;
+    const end = mt.end, v = mt.v.map((x) => x / dt), n = mt.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
-    const into = v[0] * n[0] + v[1] * n[1] + v[2] * n[2], sticksHere = Live.sticks(weapon, end, v, axis, n, matterAt(deeper.block)) || Live.bites(weapon, v, axis, n, matterAt(deeper.block)); // (the sound pass, slice 3: stuck, it quivers)
-    wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, into), deeper.surface, swing.weapon, weapon, { block: deeper.block, stuck: sticksHere && !stuckBy.has(f.id), blunt: Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed) });
+    const blunt = Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed);
+    const into = v[0] * n[0] + v[1] * n[1] + v[2] * n[2], sticksHere = !mt.glance && (Live.sticks(weapon, end, v, axis, n, matterAt(deeper.block)) || Live.bites(weapon, v, axis, n, matterAt(deeper.block))); // (the sound pass, slice 3: stuck, it quivers)
+    // (fix 8: a swing's blow is always heard, not lost to its own scrape)
+    wallHeard(f.id, swing.hand === "left" ? "left" : "right", at, Math.max(0, into), deeper.surface, swing.weapon, weapon, { block: deeper.block, stuck: sticksHere && !stuckBy.has(f.id), blunt, slide: mt.glance, blow: true });
     // (items as matter, slice 2b: the server marks the weapon where it met
     // stone; the arena, slice 4: and judges the block it met)
     if (net) net.send(Live.stoneLine(f.id, swing.hand === "left" ? "left" : "right", swing.attack || swing.kind, end, v, axis, deeper.surface, n, blockNamed(deeper.block)));
-    scuffAt(deeper.block, at, n); // (weapon damage, slice 5)
+    const soft = Weapons.zones(weapon).some((z) => z.soft); // (fix 8: a fist marks nothing of the place)
+    if (!soft) scuffAt(deeper.block, at, n); // (weapon damage, slice 5)
+    if (!soft) blowMarks(at, n, end === "tip" ? axis.map((x) => -x) : axis, v, mt.glance ? Math.hypot(v[0], v[1], v[2]) / 2 : Math.max(0, into), blunt, mt.glance); // (fix 8: as hard as it came in)
+    if (mt.glance) return -1;
     if (f.id === CLONE && cut.sentAt === null) cloneShy = { until: now + Live.SHY_MS, normal: n };
     // (a point driven in sticks; slice 4: an edge cutting into timber or
     // earth fast enough bites and lodges, held as a stuck point is)
@@ -5527,7 +5590,8 @@
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
         const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
         // (slice 5: not past a wall or the floor met on the way)
-        const gw = Live.lives(weapon) ? Live.crossing(cut.prevBlade, end) : -1;
+        let gw = Live.meetsWalls(weapon) ? Live.crossing(cut.prevBlade, end) : -1;
+        if (gw >= 0 && Live.meeting(cut.prevBlade, end, gw).glance) gw = -1; // (fix 8: a graze glances)
         if (u >= 0 && (gw < 0 || u < cut.prevU + (1 - cut.prevU) * gw)) {
           sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)

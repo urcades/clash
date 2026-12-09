@@ -160,6 +160,8 @@ pub struct Knobs {
     pub hollow_chunks: i32,
     /// (slice 2) the water a hollow's puddle holds at full strength (ml)
     pub puddle_ml: i64,
+    /// (fix 9) the water a catch's pool holds at full strength (ml)
+    pub pool_ml: i64,
     /// (slice 3) the snow fallen a minute on open ground at full strength
     /// (mm), and the most that lies (hundredths of a mm)
     pub snow_fall: i64,
@@ -199,6 +201,7 @@ impl Knobs {
             hollow_ml_min: tuning::value_in(r, "rain.hollow_l_min")?,
             hollow_chunks: i32::try_from((get("rain.hollow_m")? / 2).clamp(1, 64)).unwrap_or(6),
             puddle_ml: tuning::value_in(r, "rain.puddle_l")?,
+            pool_ml: tuning::value_in(r, "rain.pool_l")?,
             snow_fall: get("snow.fall_mm_min")?,
             snow_most: get("snow.most_mm")? * PER_MM,
             drift_fall: get("gale.drift_mm_min")?,
@@ -226,6 +229,7 @@ impl Knobs {
             hollow_ml_min: 3000,
             hollow_chunks: 6,
             puddle_ml: 1000,
+            pool_ml: 60000,
             snow_fall: 20,
             snow_most: 500 * PER_MM,
             drift_fall: 40,
@@ -389,6 +393,9 @@ pub struct Hollow {
     pub i: i32,
     pub k: i32,
     pub top: i32,
+    /// (fix 9) moved to a `catch`'s point: it fills one pool
+    /// (`rain.pool_l`), not a puddle
+    pub pool: bool,
 }
 
 /// (Slice 2) Candidate columns tried for each square's hollow.
@@ -1432,13 +1439,29 @@ impl Grid {
                         continue;
                     }
                     if best.is_none_or(|b| top < b.top) {
-                        best = Some(Hollow { i, k, top });
+                        best = Some(Hollow { i, k, top, pool: false });
                     }
                 }
-                out.extend(best);
+                out.extend(best.map(|h| self.caught(w, h)));
             }
         }
         out
+    }
+
+    /// (Fix 9, 2026-12-09) A hollow in a `catch`'s footprint (the plan's:
+    /// a stepped floor) gives its rain at the catch's point instead, its
+    /// lowest, as part of one pool (`rain.pool_l`, not a puddle's
+    /// `rain.puddle_l`).
+    fn caught(&self, w: &World<'_>, h: Hollow) -> Hollow {
+        let (x, z) = (self.fx0 + h.i * VOXEL_MM + VOXEL_MM / 2, self.fz0 + h.k * VOXEL_MM + VOXEL_MM / 2);
+        let Some(c) = w.b.plan.catches.iter().find(|c| x >= c.at[0] && x < c.at[2] && z >= c.at[1] && z < c.at[3]) else {
+            return h;
+        };
+        let (i, k) = ((c.to[0] - self.fx0).div_euclid(VOXEL_MM), (c.to[1] - self.fz0).div_euclid(VOXEL_MM));
+        match self.in_field(i, k).then(|| self.column_top(w, i, k)).flatten() {
+            Some((top, _)) => Hollow { i, k, top, pool: true },
+            None => h,
+        }
     }
 
     /// (Slice 2) The rain this step: each hollow, every [`FEED_S`] seconds
@@ -1458,7 +1481,8 @@ impl Grid {
         }
         // (a litre is 250 000 units; a second is a sixtieth of the minute)
         let units = i64::from(self.rain) * k.hollow_ml_min * 250 * FEED_S as i64 / 60_000;
-        let full = i64::from(self.rain) * k.puddle_ml * 250 / 1000;
+        let puddle = i64::from(self.rain) * k.puddle_ml * 250 / 1000;
+        let pool = i64::from(self.rain) * k.pool_ml * 250 / 1000;
         if units <= 0 {
             return;
         }
@@ -1479,6 +1503,7 @@ impl Grid {
                     }
                 }
             }
+            let full = if h.pool { pool } else { puddle }; // (fix 9: a catch's pool)
             if held >= full {
                 continue;
             }

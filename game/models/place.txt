@@ -62,6 +62,10 @@
 #       (weather, slice 1) a drainage grate in the floor: not a block (the
 #       digest does not see it); the grid's water that reaches it is gone
 #       (game/src/grid.rs); the page draws it as iron bars
+#   catch <name> <x0> <z0> <x1> <z1> <x> <z>
+#       (weather fix-ups, fix 9) where the rain falling in a footprint runs
+#       to (a stepped floor's lowest point): not a block; the grid's
+#       hollows in it give their rain at (x, z), as one pool (rain.pool_l)
 #   matter <material> <edge> <blow> <point> <wear_pm> <most> <bite_mm_s>
 #       (slices 4-5) how a material's blocks take what meets them: the
 #       force (whole units, as a clash's blow) that takes a block one level

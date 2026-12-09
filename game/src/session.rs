@@ -1354,6 +1354,10 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let mut tended: std::collections::HashMap<(BodyId, bool), u64> = std::collections::HashMap::new();
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
+    // (fix 8, 2026-12-09: a swing's blow on the place has its own limit, so
+    // a weapon leaned on a wall, which meets it every frame, never uses up
+    // the blows' lines)
+    let mut blow_rate = Rate::per_second(crate::stone::PER_SECOND);
     let mut eye_rate = Rate::per_second(bodies::EYES_PER_SECOND);
     let mut guard_rate = Rate::per_second(guard::PER_SECOND);
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
@@ -1425,7 +1429,8 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             // (the arena, slice 4: the block it met, held to where this
             // connection last held the body)
             Ok(ClientMsg::Stone(m)) => {
-                if stone_rate.allow(Instant::now()) {
+                let rate = if m.attack.is_some() { &mut blow_rate } else { &mut stone_rate };
+                if rate.allow(Instant::now()) {
                     let at = held.seen(m.body).map(|(p, _)| p);
                     crate::stone::meet(&db, &m, at, now_ms()).map(|_| ())
                 } else {
