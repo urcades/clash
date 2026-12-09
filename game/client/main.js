@@ -392,6 +392,11 @@
   const gale = Gale.make();
   const galeKnobs = { ...Gale.DEFAULTS };
   const blown = Debris.make(1400);
+  // (weather, slice 5) the fog (Fog: its density the grid's, how it lies
+  // worked out from the grid's clock and wind, the same on every page)
+  const fogState = Fog.make();
+  const fogKnobs = { ...Fog.DEFAULTS };
+  try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
   const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
@@ -3192,17 +3197,19 @@
     Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   };
   Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
-  // (weather and light, slice L3) The air (Air): the fog, from the test
-  // aid's slider until slice 5's fog drives it (kept in the browser), what
-  // falls (slices 2 and 3: Air.setFalling) and the fires' smoke, each frame.
+  // (weather and light, slice L3) The air (Air): the fog (weather, slice
+  // 5: the grid's, fogFrame), what falls (slices 2 and 3: Air.setFalling)
+  // and the fires' smoke, each frame.
   const air = Air.make();
-  try { const f = Number(localStorage.getItem("duel.fog")); if (Number.isFinite(f)) Air.setFog(air, f); } catch { /* (no storage: none) */ }
-  panel.onFog = (amount) => {
-    Air.setFog(air, amount);
-    try { localStorage.setItem("duel.fog", String(air.fogAmount)); } catch { /* (not kept) */ }
-    Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
+  // (weather, slice 5) the fog's test aid: its density for the grid (a
+  // `fog <pm>` line, until slice 9's draw), and whether its banks drift
+  // (this page's own)
+  panel.onFog = (amount) => { if (net) net.send(`fog ${Math.max(0, Math.min(1000, Math.round(Number(amount) * 1000) || 0))}`); };
+  panel.onFogDrift = (on) => {
+    Fog.setDrift(fogState, on);
+    try { localStorage.setItem("duel.fogDrift", on ? "1" : "0"); } catch { /* (not kept) */ }
   };
-  Panel.setFog(panel, air.fogAmount, 3 / Math.max(air.fog, 1e-9));
+  Panel.setFog(panel, 0, Infinity, fogState.drift);
   // (weather, slice 2) The rain (Rain): its strength is the grid's (the
   // server's `rain` changes: Grid.rainOf), the same on every page; here
   // what the page makes of it each frame: the drawn strength, the wet
@@ -3231,7 +3238,7 @@
   function rainFrame(now, eye) {
     const dt = rainAt ? (now - rainAt) / 1000 : 0;
     rainAt = now;
-    Rain.frame(rain, grid ? Grid.rainOf(grid) : 0, dt);
+    Rain.frame(rain, grid ? Grid.rainOf(grid) : 0, dt, Fog.damp(fogState, fogKnobs)); // (weather, slice 5: the fog dampens the open ground)
     Air.setFalling(air, "rain", Rain.sigma(rain, rainKnobs));
     if (rain.pm !== rainShown) { rainShown = rain.pm; Panel.setRain(panel, rain.pm); }
     // the bodies soak under the open rain and dry under a roof
@@ -3363,6 +3370,29 @@
     Sound.setGale((gale.speed * kept) / Math.max(1, galeKnobs.speed), gale.speed > 0 ? Math.min(1, 4 * kept * (1 - kept) + (kept < 0.97 ? 0.25 : 0)) : 0, open, Math.min(1, blown.moving / 40));
     const d = grid ? Grid.driftOf(grid) : { drifted: 0, oct: 0 };
     return { v: gale.v, carried: gale.carried, drift: d.drifted, oct: d.oct };
+  }
+  // (weather, slice 5) The fog: its density the grid's (Grid.fogOf: the
+  // server's `fog` changes), how it lies worked out from the grid's time
+  // and wind (Fog.frame: low over the place's low ground, banks drifting
+  // with the wind, thinned by a strong one), the same on every page; the
+  // air (Air.setFog, Air.setFogShape) is the one measure the view and both
+  // bodies' sight read. It dampens the open ground (rainFrame), and its own
+  // bed plays (a hush and drips; it masks nothing: the design's guess).
+  let fogAt = 0, fogPlace = null, fogShown = "", fogCost = 0;
+  window.duelFog = () => ({ fog: { ...fogState }, cost: fogCost, farSeen: Air.farSeen(air, player.p ? [player.p[0], player.p[1] + 1.6, player.p[2]] : [0, 1.6, 0]) }); // (for the console and the browser checks)
+  function fogFrame(now, eye) {
+    const t0 = performance.now();
+    const dt = fogAt ? (now - fogAt) / 1000 : 0;
+    fogAt = now;
+    if (fogPlace !== Place.current()) { fogPlace = Place.current(); Fog.place(fogState, fogPlace); }
+    Fog.frame(fogState, grid ? Grid.fogOf(grid) : 0, grid ? Grid.timeOf(grid, now) : null, grid ? Grid.windOf(grid) : null, dt, fogKnobs, galeKnobs.speed);
+    Air.setFog(air, Fog.amount(fogState));
+    Air.setFogShape(air, Fog.shape(fogState, fogKnobs), eye);
+    const far = fogState.share > 0 ? Air.farSeen(air, eye) : Infinity;
+    const shown = `${fogState.pm} ${Number.isFinite(far) ? Math.round(far) : -1} ${fogState.drift}`;
+    if (shown !== fogShown && Math.floor(now / 250) !== Math.floor((now - dt * 1000) / 250)) { fogShown = shown; Panel.setFog(panel, fogState.pm / 1000, far, fogState.drift); }
+    Sound.setFog(fogState.share * fogState.thin, Rain.open(skyMap, eye) ? 1 : 0.4);
+    fogCost = fogCost * 0.95 + (performance.now() - t0) * 0.05;
   }
   function airFrame(eye) {
     return Air.setSmoke(air, fire, Place.current(), flameLights, eye);
@@ -4151,6 +4181,7 @@
         else if (key.startsWith("rain.")) { if (!Grid.knob(gridKnobs, key, value)) Rain.knob(rainKnobs, key, value); } // (weather, slice 2)
         else if (key.startsWith("snow.")) { if (!Grid.knob(gridKnobs, key, value)) Snow.knob(snowKnobs, key, value); } // (weather, slice 3)
         else if (key.startsWith("gale.")) { if (!Grid.knob(gridKnobs, key, value)) Gale.knob(galeKnobs, key, value); } // (weather, slice 4)
+        else if (key.startsWith("fog.")) Fog.knob(fogKnobs, key, value); // (weather, slice 5)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -10558,6 +10589,7 @@
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(fc, now);
     const windDrawn = galeFrame(now, eye); // (weather, slice 4: before the fires, which lean and gutter in it)
+    fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
     const daylight = daylightFrame(now);

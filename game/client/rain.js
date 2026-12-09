@@ -9,8 +9,10 @@
 //   Rain.DEFAULTS, Rain.knob(k, key, value) → whether it was one (`rain.*`
 //     read by the browser: sight_m, mask_pm, cloth_wet_pm, wet_s, dry_s)
 //   Rain.make() → R
-//   Rain.frame(R, pm, dt) → R: the strength (per mille) now; `R.share`
-//     eases toward it (0..1), the ground wets and dries (`R.ground`)
+//   Rain.frame(R, pm, dt, damp) → R: the strength (per mille) now; `R.share`
+//     eases toward it (0..1), the ground wets and dries (`R.ground`);
+//     (weather, slice 5) `damp` (0..1, Fog.damp): without rain the ground
+//     dampens toward it (slowly) and dries no further
 //   Rain.sigma(R, k) → the falling rain's σ (1/m, Air.setFalling): at full
 //     strength the air is seen through to about `sight_m`
 //   Rain.overcast(R) → 0..1: the sky's cloud (Sky.at's weather.overcast)
@@ -44,6 +46,7 @@ window.Rain = (() => {
   // (rendering and feel, not rules: how fast the drawn strength follows the
   // grid's (s), how fast the open ground wets (s, at full strength))
   const EASE_S = 3, GROUND_WET_S = 25, GROUND_DRY_S = 240;
+  const DAMP_SLOW = 4; // (weather, slice 5) the fog dampens the ground this many times slower than rain wets it
   // the drops on the view: most at once, how many gather a second at full
   // strength looking straight up (and a share of that looking level), the
   // size a drop runs at (px at 1080 rows)
@@ -52,14 +55,15 @@ window.Rain = (() => {
   function make() {
     return { pm: 0, share: 0, ground: 0, bodies: new Map(), drops: [] };
   }
-  function frame(R, pm, dt) {
+  function frame(R, pm, dt, damp = 0) {
     const t = Math.max(0, Math.min(0.25, Number(dt) || 0));
     R.pm = Math.max(0, Math.min(1000, Number(pm) || 0));
     const want = R.pm / 1000;
     R.share += (want - R.share) * Math.min(1, t / EASE_S);
     if (Math.abs(want - R.share) < 1e-3) R.share = want;
     if (R.share > 0.01) R.ground = Math.min(1, R.ground + (t * (0.3 + R.share)) / GROUND_WET_S);
-    else R.ground = Math.max(0, R.ground - t / GROUND_DRY_S);
+    else if (R.ground < damp) R.ground = Math.min(damp, R.ground + t / (GROUND_WET_S * DAMP_SLOW));
+    else R.ground = Math.max(Math.max(0, damp || 0), R.ground - t / GROUND_DRY_S);
     return R;
   }
   const sigma = (R, k = DEFAULTS) => (R.share > 0 ? (R.share * 3) / k.sight_m : 0);

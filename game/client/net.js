@@ -518,12 +518,14 @@ window.Net = (() => {
       // <x> <y> <z> <dx> <dz> <hl> <hw> <keep>`, `dig <x> <y> <z> <r> <dx>
       // <dz> <bite>`, `melt <x> <y> <z> <r> <units> <water>`
       // (weather, slice 4) `gridc <step> wind <pm> <dir> <gust>`
-      const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6, wind: 3 };
+      // (weather, slice 5) `gridc <step> fog <pm>`
+      const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6, wind: 3, fog: 1 };
       if (w[0] === "gridc" && Object.hasOwn(SNOW, w[2]) && w.length === 3 + SNOW[w[2]]) {
         const st = Number(w[1]), n = w.slice(3).map(Number);
         if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
         if (w[2] === "snow") return { step: st, kind: "snow", pm: n[0] };
         if (w[2] === "fill") return { step: st, kind: "fill", units: n[0] };
+        if (w[2] === "fog") return { step: st, kind: "fog", pm: n[0] };
         if (w[2] === "wind") return { step: st, kind: "wind", pm: n[0], dir: n[1], gust: n[2] };
         if (w[2] === "press") return { step: st, kind: "press", at: n.slice(0, 3), dir: [n[3], n[4]], hl: n[5], hw: n[6], keep: n[7] };
         if (w[2] === "dig") return { step: st, kind: "dig", at: n.slice(0, 3), r: n[3], dir: [n[4], n[5]], bite: n[6] };
@@ -535,7 +537,7 @@ window.Net = (() => {
       return { step: st, kind: "pour", at: [n[0], n[1], n[2]], units: n[3] };
     };
     if (kind === "grid") {
-      const lines = rest.split("\n"), head = /^at (\d+) (\d+)(?: (\d+))?(?: (\d+) (\d+) (\d+))?(?: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+))?$/.exec((lines[0] || "").trim());
+      const lines = rest.split("\n"), head = /^at (\d+) (\d+)(?: (\d+))?(?: (\d+) (\d+) (\d+))?(?: (\d+) (\d+) (\d+) (\d+) (\d+) (\d+))?(?: (\d+))?$/.exec((lines[0] || "").trim());
       if (!head) return null;
       const cells = [], changes = [];
       for (const line of lines.slice(1)) {
@@ -548,7 +550,7 @@ window.Net = (() => {
       }
       return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]),
         snow: head[4] === undefined ? 0 : Number(head[4]), fallen: head[5] === undefined ? 0 : Number(head[5]), fallRem: head[6] === undefined ? 0 : Number(head[6]), cells, changes, // (weather, slice 3)
-        wind: Number(head[7] || 0), windDir: Number(head[8] || 0), gust: Number(head[9] || 0), drifted: Number(head[10] || 0), driftRem: Number(head[11] || 0), driftOct: Number(head[12] || 0) }; // (weather, slice 4)
+        wind: Number(head[7] || 0), windDir: Number(head[8] || 0), gust: Number(head[9] || 0), drifted: Number(head[10] || 0), driftRem: Number(head[11] || 0), driftOct: Number(head[12] || 0), fog: Number(head[13] || 0) }; // (weather, slice 4; slice 5: the fog)
     }
     if (kind.startsWith("gridc ")) { const c = gridChange(kind); return c ? { type: "gridChange", change: c } : null; }
     if (kind.startsWith("gridt ")) { const st = Number(kind.slice(6)); return Number.isInteger(st) ? { type: "gridClock", step: st } : null; }

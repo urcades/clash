@@ -156,6 +156,7 @@ window.Render = (() => {
   const AIR_BRIGHT = 0.6; // the sky's and the key light's light given back by the air, against a pale surface's
   const AIR_FLAME = 1.0; // the flames' light in the air, against on a surface
   const AIR_FLAME_REACH = 6; // m: the most a flame lights the air to (its light there a tenth of at its heart; it falls to nothing by it)
+  const AIR_TAIL = 40; // m: (weather, slice 5) the air past the steps is taken as this far on, halfway (the fog lies low and in banks)
   const AIR_KEY_SEEN = 0.6; // the key light's share in the even air's colour on the see-through things
   // (weather and light, slice L2) the flames' light (FireLight's lights)
   const FLAMES_MAX = 16; // the most flames lighting a frame: the brightest at the eye
@@ -1271,9 +1272,11 @@ void main() {
     T *= ext;
     if (T < 0.005) break;
   }
-  // past the steps, to what is solid (or the sky): the even air, lit unshadowed
-  if (dist > L && ev > 1e-5 && T >= 0.005) {
-    highp float ext = exp(-ev * (dist - L));
+  // past the steps, to what is solid (or the sky): the air as halfway
+  // along what is left (at most AIR_TAIL on: the fog lies low), lit unshadowed
+  highp float far = dist > L ? uAirFall + fogAt(o + d * (L + 0.5 * min(dist - L, ${AIR_TAIL.toFixed(1)}))) : 0.0;
+  if (dist > L && far > 1e-5 && T >= 0.005) {
+    highp float ext = exp(-far * (dist - L));
     S += T * (uAmbAir + (keyOn ? keyL : vec3(0.0))) * (1.0 - ext);
     T *= ext;
   }
@@ -1642,7 +1645,8 @@ void main() {
       // (L3) light through the air: the programs, and the targets (made at the screen's size when first needed)
       air: airCopy ? {
         pass: { prog: airProg, ...lit(airProg), depth: gl.getUniformLocation(airProg, "uDepth"), div: gl.getUniformLocation(airProg, "uDiv"), full: gl.getUniformLocation(airProg, "uFull"), invViewProj: gl.getUniformLocation(airProg, "uInvViewProj"), march: gl.getUniformLocation(airProg, "uMarch"), ambAir: gl.getUniformLocation(airProg, "uAmbAir"),
-          even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes"), lean: gl.getUniformLocation(airProg, "uAirLean") },
+          even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes"), lean: gl.getUniformLocation(airProg, "uAirLean"),
+          fall: gl.getUniformLocation(airProg, "uAirFall"), fog: gl.getUniformLocation(airProg, "uAirFog"), fogMix: gl.getUniformLocation(airProg, "uAirFogMix"), bank: gl.getUniformLocation(airProg, "uAirBank"), banks: gl.getUniformLocation(airProg, "uAirBanks") }, // (weather, slice 5: the fog's lie)
         join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
         copy: { prog: airCopy, color: gl.getUniformLocation(airCopy, "uColor") },
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
@@ -2496,6 +2500,11 @@ void main() {
     gl.uniform4fv(p.plume, u.plumes);
     gl.uniform1i(p.plumes, u.plumeCount);
     gl.uniform2f(p.lean, u.lean[0], u.lean[1]); // (weather, slice 4)
+    gl.uniform1f(p.fall, u.fall); // (weather, slice 5: what falls, and the fog's lie)
+    gl.uniform4f(p.fog, u.fog[0], u.fog[1], u.fog[2], u.fog[3]);
+    gl.uniform2f(p.fogMix, u.fogMix[0], u.fogMix[1]);
+    gl.uniform4fv(p.bank, u.banks);
+    gl.uniform1i(p.banks, u.bankCount);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // the join, over the scene
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.scene.fb);

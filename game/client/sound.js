@@ -63,7 +63,7 @@ window.Sound = (() => {
     // (slice 6, the ladder and handling: the bell above all but a blow)
     bell: 1, retch: 0.8, wrench: 0.7, terminal: 0.6, pry: 0.6, jump: 0.5, charge: 0.5, handle: 0.45, wheeze: 0.45, gear: 0.4, crouch: 0.3,
     // (weather, slice 2: the rain is a bed, kept: never counted or faded)
-    rain: 0.3, snow: 0.3, gale: 0.3 }; // (weather, slice 4: the wind, a bed too)
+    rain: 0.3, snow: 0.3, gale: 0.3, fog: 0.3 }; // (weather, slice 4: the wind, a bed too; slice 5: the fog's)
   const DEFAULT_IMPORTANCE = 0.5;
   // a new sound fades a playing one out only if it weighs this many times
   // more (near equals never trade places), and how fast that one goes (s)
@@ -2901,6 +2901,50 @@ window.Sound = (() => {
       },
     };
   }
+  // (weather, slice 5) The fog, a bed as the snow's: a still, close hush
+  // (very low, dull: the place gone quiet round the listener) and drips
+  // at no fixed time (the damp gathering on eaves, walls and racks:
+  // a soft tick and a deeper plop, nearer under a roof's edge), by the
+  // fog's strength (`d.strength`, 0..1) and the open sky (`d.open`: in
+  // the open fewer drips, out of the room's hearing). It hides, it does
+  // not deaden: what is heard carries as before (the design's guess).
+  // (FOG_LEVEL, to tune by ear.)
+  const FOG_LEVEL = { hush: 0.022, drip: 0.02 };
+  function fogBed(v, d) {
+    const a = loop(v, 7.9);
+    const hush = layer(v, a, { type: "lowpass", freq: 240, q: 0.4 });
+    let f = d, stopped = false, timer = null;
+    function apply(tc) {
+      const k = Math.max(0, Math.min(1, f.strength || 0));
+      glide(hush.g.gain, FOG_LEVEL.hush * Math.sqrt(k), tc);
+    }
+    function drips() {
+      if (stopped) return;
+      const k = Math.max(0, Math.min(1, f.strength || 0)), open = Math.max(0, Math.min(1, f.open ?? 1));
+      if (k > 0.1) {
+        const at = Math.max(0, st.ctx.currentTime - v.at + 0.005), g = FOG_LEVEL.drip * Math.sqrt(k) * (1.2 - 0.5 * open);
+        if (Math.random() < 0.7) clicks(v, { delay: at, n: 1, gap: 0.01, freq: 1700 + 1500 * Math.random(), gain: g, dur: 0.01 });
+        else clicks(v, { delay: at, n: 1, gap: 0.01, freq: 520 + 300 * Math.random(), gain: g * 1.3, dur: 0.03 });
+      }
+      timer = setTimeout(drips, (k > 0.1 ? 700 + 2600 * (1 - k) * (0.6 + 0.4 * open) : 1500) * (0.4 + 1.2 * Math.random()));
+    }
+    apply(4); // (it comes up slowly)
+    timer = setTimeout(drips, 1200);
+    return {
+      update(nd) {
+        if (!nd) return;
+        f = nd;
+        apply(1.5);
+      },
+      stop() {
+        stopped = true;
+        clearTimeout(timer);
+        glide(hush.g.gain, 0, 1);
+        a.stop(st.ctx.currentTime + 3);
+        return 3;
+      },
+    };
+  }
   // (weather, slice 4) The wind, a bed (never placed or echoed) that
   // follows the gusts as the play feels them (Gale's): `d.speed` (0..1: the
   // wind at the ear over a full one: its roar and the rumble under it rise
@@ -3554,7 +3598,7 @@ window.Sound = (() => {
       },
     };
   }
-  const HELD = { bed, rain: rainBed, snow: snowBed, gale: galeBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
+  const HELD = { bed, rain: rainBed, snow: snowBed, gale: galeBed, fog: fogBed, draw, windup, fly, loading, pulling, flail: flailHeld, hone: honeHeld, wrap: wrapHeld, frame: frameHeld,
     swim: swimHeld, skid: skidHeld, blaze: blazeHeld, flame: flameHeld, works: worksHeld, rush: rushHeld,
     charge: chargeHeld, handle: handleHeld, pry: pryHeld, wheeze: wheezeHeld };
 
@@ -3630,6 +3674,21 @@ window.Sound = (() => {
     const was = st.galeDesc;
     if (!st.gale || !st.gale.playing()) { st.gale = hold(d, null, true); st.galeDesc = d; return; }
     if (!was || Math.abs(was.speed - d.speed) > 0.02 || Math.abs(was.edge - d.edge) > 0.05 || Math.abs(was.open - d.open) > 0.05 || Math.abs(was.rustle - d.rustle) > 0.05) { st.gale.update(d); st.galeDesc = d; }
+  }
+
+  // (weather, slice 5) The fog over the listener (fogBed): its strength
+  // (0..1, thinned by the wind) and how open the sky is round it.
+  function setFog(strength, open) {
+    if (!st.ctx) return;
+    const k = Math.max(0, Math.min(1, Number(strength) || 0));
+    const d = { kind: "fog", pos: null, echo: false, strength: k, open: Math.max(0, Math.min(1, Number(open) || 0)) };
+    if (k <= 0.01) {
+      if (st.fog) { st.fog.stop(); st.fog = null; }
+      return;
+    }
+    const was = st.fogDesc;
+    if (!st.fog || !st.fog.playing()) { st.fog = hold(d, null, true); st.fogDesc = d; return; }
+    if (!was || Math.abs(was.strength - d.strength) > 0.03 || Math.abs(was.open - d.open) > 0.1) { st.fog.update(d); st.fogDesc = d; }
   }
 
   // The interface layer's sounds: soft and dry, never placed or echoed.
@@ -3897,5 +3956,5 @@ window.Sound = (() => {
   }
 
   return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
-    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale };
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale, setFog };
 })();

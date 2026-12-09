@@ -709,6 +709,52 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   when snow starts, 4 s, made longer by the lee shares). Page thread: the
   gale frame (gusts, 1400 bits, shelter) about 0.5..0.7 ms a frame.
 
+### As built (slice 5: fog)
+
+- **The server owns the density.** The grid holds `fog` (per mille);
+  change `gridc <step> fog <pm>`; the header's 13th number; saved in
+  `GridClock::fog` (FORMAT_VERSION 93); mixed into the grid's sum while
+  there is any. Test aid: `fog <pm>` (the backtick panel's old fog slider,
+  now sent when let go) and a "bank drift" box (the page's own). Slice 9
+  draws it per run.
+- **How it lies is the page's, from the grid's clock** (`Fog`, fog.js,
+  pure; `Grid.fogOf`, `Grid.timeOf`, `Grid.windOf`): thickest over the
+  place's low ground (`y0`: the lower third of its ground, sampled once a
+  place) and thinning upward (1/e each `fog.tall_mm`, to `fog.aloft_pm`
+  high up; up to 1.6× below `y0`, so hollows and the stream's bed fill);
+  outside the banks it is 0.8 of the density; five banks (5..12 m round,
+  1.4..3.6 m tall) each add up to `fog.bank_pm` × the density at their
+  heart, with a drifting grain. Banks live 60..240 s (fading in and out),
+  laid by a hash of (bank, its life's number) over the place, and drift
+  along the wind's bearing at 0.35 m/s + `fog.drift_pm` × the wind's
+  speed. A full wind thins it all by `fog.thin_pm`. Every page and both
+  bodies see the same banks at the same moment. Not built: burning off
+  toward midday (the design does not ask for it).
+- **One measure.** `Air.setFog(A, amount)` is the density, and
+  `Air.setFogShape(A, Fog.shape(F, k), eye)` the lie (null: even, as L3).
+  `Air.at`, `Air.through`, `Air.farSeen` and the shaders' `airAt` (its new
+  `fogAt`, uniforms `uAirFall`, `uAirFog`, `uAirFogMix`, `uAirBank[12]`,
+  `uAirBanks`) read the same field, so the view, the player's sight of the
+  clone and the clone's of the player (L4's `seenShare`) agree. `Air.even`
+  is now the fog as at the eye (the see-through things' fade, the march's
+  length); past the march the air is taken halfway along the rest (at most
+  40 m on), so the sky over low fog is not drowned.
+- **In play:** it hides by the one sight measure; it dampens open ground
+  toward `fog.damp_pm` × its strength (`Rain.frame`'s `damp`, slowly): the
+  wet sheen and the wet grip (`move.WET_GRIP`) for both bodies. It masks
+  nothing the clone hears and fires burn as before (the design's guess).
+- **Sound:** a fog bed (`Sound.setFog(strength, open)`): a low still hush
+  and drips at no fixed time (more under a roof).
+- **Duel simulator:** `DUEL_SIM_LIGHT=fogbank` (fog 0.8 laid as the
+  weather lays it, banks drifting in a calm over a 40 m square).
+- **Knobs** (browser-read): `fog.tall_mm`, `fog.aloft_pm`, `fog.bank_pm`,
+  `fog.drift_pm`, `fog.thin_pm`, `fog.damp_pm`.
+- **Costs:** server and worker: nothing (one number). Page thread: the fog
+  frame about 0.01..0.02 ms. GPU (hidden pane, 1024 × 768, a timer round
+  the frame): the air with banked fog adds about 1 ms over no air; banked
+  and even fog cost the same (about 10.7 ms whole frames both). `Air.through`
+  about 1 µs a call.
+
 ## 9. Cold (slice 6)
 
 - **(owner)** **A body's warmth**, a value per body: it falls by the

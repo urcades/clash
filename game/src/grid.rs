@@ -234,6 +234,9 @@ pub enum Change {
     /// bearing it blows toward (degrees, 0 toward +x, 90 toward +z) and its
     /// gustiness (per mille).
     Wind { pm: u16, dir: u16, gust: u16 },
+    /// (slice 5) the fog from this step on: its density (per mille; the
+    /// pages work out its banks and its lie from the grid's clock).
+    Fog { pm: u16 },
 }
 
 impl Change {
@@ -247,6 +250,7 @@ impl Change {
             Change::Dig { at, r, dir, bite } => format!("gridc {step} dig {} {} {} {r} {} {} {bite}", at[0], at[1], at[2], dir[0], dir[1]),
             Change::Melt { at, r, units, water_pm } => format!("gridc {step} melt {} {} {} {r} {units} {water_pm}", at[0], at[1], at[2]),
             Change::Wind { pm, dir, gust } => format!("gridc {step} wind {pm} {dir} {gust}"),
+            Change::Fog { pm } => format!("gridc {step} fog {pm}"),
         }
     }
 }
@@ -436,6 +440,9 @@ pub struct Grid {
     pub drift_rem: u32,
     pub drift_oct: u8,
     lees: FxMap<(i32, i32), Vec<i16>>,
+    /// (slice 5) the fog's density (per mille): its banks, its lie low and
+    /// its thinning in the wind are the pages' (fog.js), from the clock
+    pub fog: u16,
 }
 
 impl Grid {
@@ -478,6 +485,7 @@ impl Grid {
             drifted: 0,
             drift_rem: 0,
             drift_oct: 0,
+            fog: 0,
             lees: FxMap::default(),
         }
     }
@@ -679,6 +687,7 @@ impl Grid {
             Change::Rain { pm } => self.rain = pm.min(1000),
             Change::Snow { pm } => self.snow = pm.min(1000),
             Change::Wind { pm, dir, gust } => (self.wind, self.wind_dir, self.gust) = (pm.min(1000), dir % 360, gust.min(1000)),
+            Change::Fog { pm } => self.fog = pm.min(1000),
             Change::Fill { units } => {
                 self.fallen = units;
                 self.fall_rem = 0;
@@ -1440,7 +1449,13 @@ impl Grid {
         // (slice 3) and the snow fallen
         let sum = sum.wrapping_add(mix(mix(mix(0x5e0f, self.fallen), self.fall_rem), u32::from(self.snow)));
         // (slice 4) and the wind and the drift
-        sum.wrapping_add(mix(mix(mix(mix(mix(mix(0x3a1d, u32::from(self.wind)), u32::from(self.wind_dir)), u32::from(self.gust)), self.drifted), self.drift_rem), u32::from(self.drift_oct)))
+        let sum = sum.wrapping_add(mix(mix(mix(mix(mix(mix(0x3a1d, u32::from(self.wind)), u32::from(self.wind_dir)), u32::from(self.gust)), self.drifted), self.drift_rem), u32::from(self.drift_oct)));
+        // (slice 5) and the fog, while there is any
+        if self.fog > 0 {
+            sum.wrapping_add(mix(0xf06, u32::from(self.fog)))
+        } else {
+            sum
+        }
     }
 
     /// The `grid` frame: everything, for a page that has nothing (or
@@ -1449,8 +1464,8 @@ impl Grid {
     /// the four outflows), then the changes still to come (`gridc` lines).
     pub fn frame(&self) -> String {
         let mut out = format!(
-            "grid\nat {} {} {} {} {} {} {} {} {} {} {} {}\n",
-            self.epoch, self.step, self.rain, self.snow, self.fallen, self.fall_rem, self.wind, self.wind_dir, self.gust, self.drifted, self.drift_rem, self.drift_oct
+            "grid\nat {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            self.epoch, self.step, self.rain, self.snow, self.fallen, self.fall_rem, self.wind, self.wind_dir, self.gust, self.drifted, self.drift_rem, self.drift_oct, self.fog
         );
         let mut cks: Vec<&u32> = self.chunks.keys().collect();
         cks.sort_unstable();
@@ -1511,6 +1526,7 @@ impl Grid {
         (g.snow, g.fallen, g.fall_rem) = (clock.snow.min(1000), clock.fallen, clock.fall_rem);
         (g.wind, g.wind_dir, g.gust) = (clock.wind.min(1000), clock.wind_dir % 360, clock.gust.min(1000));
         (g.drifted, g.drift_rem, g.drift_oct) = (clock.drifted, clock.drift_rem, clock.drift_oct % 8);
+        g.fog = clock.fog.min(1000);
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
             let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
@@ -1731,6 +1747,7 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
         drifted: g.drifted,
         drift_rem: g.drift_rem,
         drift_oct: g.drift_oct,
+        fog: g.fog,
     };
     let epoch = g.epoch;
     db.write(|tx| {
@@ -1843,6 +1860,23 @@ pub fn set_wind(db: &Arc<Db<Arena>>, pm: u16, dir: u16, gust: u16) -> Result<(),
         tx.grid_clock.upsert(0, GridClock { wind: pm, wind_dir: dir, gust, ..clock })
     })
     .map_err(|e| format!("could not keep the wind: {e}"))
+}
+
+/// (Slice 5) A `fog <pm>` line (the test aid, until slice 9's draw): the
+/// fog's density from the grid's next step on (per mille), kept in the
+/// clock. How it lies (low, in banks drifting with the wind, thinned by a
+/// strong one) the pages work out from the grid's clock.
+pub fn set_fog(db: &Arc<Db<Arena>>, pm: u16) -> Result<(), String> {
+    if pm > 1000 {
+        return Err("the fog is 0 to 1000 per mille".into());
+    }
+    let h = host(db)?;
+    push(&mut h.lock().unwrap_or_else(|e| e.into_inner()), Change::Fog { pm });
+    db.write(|tx| {
+        let clock = tx.read().grid_clock.get(&0)?.unwrap_or_default();
+        tx.grid_clock.upsert(0, GridClock { fog: pm, ..clock })
+    })
+    .map_err(|e| format!("could not keep the fog: {e}"))
 }
 
 /// (Slice 3) Whether `dir` is a unit vector in per mille (give or take).

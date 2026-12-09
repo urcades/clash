@@ -655,6 +655,8 @@ pub struct GridClock {
     pub drifted: u32,
     pub drift_rem: u32,
     pub drift_oct: u8,
+    /// Weather, slice 5: the fog's density (per mille).
+    pub fog: u16,
 }
 
 /// Hazards, slice 4 (`mechs`): a mechanism's motion, from which its pose
@@ -1552,7 +1554,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// `fallen`, `fall_rem`.
 /// 92: weather, slice 4 (wind): `GridClock::wind`, `wind_dir`, `gust`,
 /// `drifted`, `drift_rem`, `drift_oct`.
-pub const FORMAT_VERSION: u64 = 92;
+/// 93: weather, slice 5 (fog): `GridClock::fog`.
+pub const FORMAT_VERSION: u64 = 93;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

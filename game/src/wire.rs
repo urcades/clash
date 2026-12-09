@@ -1242,6 +1242,9 @@ pub enum ClientMsg {
     /// mille), the bearing it blows toward (degrees) and its gustiness (per
     /// mille) (`grid::set_wind`).
     Gale(u16, u16, u16),
+    /// Weather, slice 5, a test aid (the ` menu): the fog's density (per
+    /// mille) (`grid::set_fog`).
+    Fog(u16),
     /// Weather, slice 3: a foot or a body pressing the snow (`grid::press`:
     /// x, y, z mm; a unit direction per mille; half its length and width, mm).
     SnowPress([i32; 3], [i32; 2], i32, i32),
@@ -2241,6 +2244,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 gust.parse().ok().filter(|v| *v <= 1000).ok_or(bad)?,
             ))
         }
+        // (weather, slice 5) `fog <0..=1000>`
+        ["fog", pm] => Ok(ClientMsg::Fog(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a fog line is `fog <0..=1000>`")?)),
         // (weather, slice 2) `rain <0..=1000>`
         ["rain", pm] => Ok(ClientMsg::Rain(pm.parse().ok().filter(|v| *v <= 1000).ok_or("a rain line is `rain <0..=1000>`")?)),
         ["sluice", "0"] => Ok(ClientMsg::Sluice(false)),

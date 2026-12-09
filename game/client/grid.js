@@ -45,6 +45,9 @@
 //     Grid.driftOf(G) → { drifted, oct }: the snow drifted (hundredths of a
 //     mm at a lee share of 1000) and the octant it drifts toward; the snow
 //     lying (snowAt, the mesh) takes each column's lee share of it
+//   (slice 5) Grid.fogOf(G) → the fog's density (per mille): how it lies
+//     (banks, low ground, the wind thinning it) is Fog's (fog.js), from
+//     Grid.timeOf
 window.Grid = (() => {
   const VOXEL_MM = 20, CHUNK = 100, CELLS = CHUNK * CHUNK, PER_MM = 100, STEP_MS = 50, HASH_EVERY = 40;
   const WATER = 0, FEET_MM = 100;
@@ -143,6 +146,7 @@ window.Grid = (() => {
       // lee shares (kept until the octant turns), and what the snow was
       // last drawn with (whether lee shares were drawn, and their octant)
       wind: 0, windDir: 0, gust: 0, drifted: 0, driftRem: 0, driftOct: 0, lees: new Map(), leeDrawn: "",
+      fog: 0, // (slice 5) the fog's density (per mille)
     };
   }
   const inField = (G, i, k) => i >= 0 && k >= 0 && i < G.w && k < G.d;
@@ -319,6 +323,7 @@ window.Grid = (() => {
     if (ch.kind === "melt") melt(G, ch.at, ch.r, ch.units, ch.water, k.snow_most);
     // (slice 4) the wind
     if (ch.kind === "wind") { G.wind = Math.max(0, Math.min(1000, ch.pm | 0)); G.windDir = (((ch.dir | 0) % 360) + 360) % 360; G.gust = Math.max(0, Math.min(1000, ch.gust | 0)); }
+    if (ch.kind === "fog") G.fog = Math.max(0, Math.min(1000, ch.pm | 0)); // (slice 5)
   }
 
   // ---- (slice 3) the snow (grid.rs's rules, line for line) ----
@@ -822,7 +827,9 @@ window.Grid = (() => {
     // (slice 3) and the snow fallen
     sum = (sum + mix(mix(mix(0x5e0f, G.fallen), G.fallRem), G.snow)) >>> 0;
     // (slice 4) and the wind and the drift
-    return (sum + mix(mix(mix(mix(mix(mix(0x3a1d, G.wind), G.windDir), G.gust), G.drifted), G.driftRem), G.driftOct)) >>> 0;
+    sum = (sum + mix(mix(mix(mix(mix(mix(0x3a1d, G.wind), G.windDir), G.gust), G.drifted), G.driftRem), G.driftOct)) >>> 0;
+    // (slice 5) and the fog, while there is any
+    return G.fog > 0 ? (sum + mix(0xf06, G.fog)) >>> 0 : sum;
   }
 
   // ---- the wire ----
@@ -841,6 +848,7 @@ window.Grid = (() => {
     // (slice 4)
     G.wind = Math.max(0, Math.min(1000, msg.wind | 0)); G.windDir = (msg.windDir | 0) % 360; G.gust = Math.max(0, Math.min(1000, msg.gust | 0));
     G.drifted = Math.max(0, msg.drifted || 0); G.driftRem = Math.max(0, msg.driftRem || 0);
+    G.fog = Math.max(0, Math.min(1000, msg.fog | 0)); // (slice 5)
     if ((msg.driftOct | 0) % 8 !== G.driftOct) { G.driftOct = (msg.driftOct | 0) % 8; G.lees.clear(); lastLeeG = null; }
     G.snowAll = true;
     for (const c of msg.cells) {
@@ -1272,11 +1280,13 @@ window.Grid = (() => {
     load(R, msg) { R.read.clear(); R.snowRead.clear(); R.loaded = true; R.want = false; R.step = msg.step; R.rain = Math.max(0, Math.min(1000, msg.rain | 0)); R.snow = Math.max(0, Math.min(1000, msg.snow | 0)); R.fallen = msg.fallen || 0;
       // (slice 4) the wind (the drift comes from the worker)
       R.wind = Math.max(0, Math.min(1000, msg.wind | 0)); R.windDir = (msg.windDir | 0) % 360; R.gust = Math.max(0, Math.min(1000, msg.gust | 0));
+      R.fog = Math.max(0, Math.min(1000, msg.fog | 0)); // (slice 5)
       post(R, { t: "load", msg }); return R; },
     change(R, ch) {
       if (ch && ch.kind === "rain") R.rain = Math.max(0, Math.min(1000, ch.pm | 0));
       if (ch && ch.kind === "snow") R.snow = Math.max(0, Math.min(1000, ch.pm | 0)); // (slice 3)
       if (ch && ch.kind === "wind") { R.wind = Math.max(0, Math.min(1000, ch.pm | 0)); R.windDir = (((ch.dir | 0) % 360) + 360) % 360; R.gust = Math.max(0, Math.min(1000, ch.gust | 0)); } // (slice 4: a few steps early)
+      if (ch && ch.kind === "fog") R.fog = Math.max(0, Math.min(1000, ch.pm | 0)); // (slice 5)
       if (R.loaded) post(R, { t: "change", ch });
       return true;
     },
@@ -1332,6 +1342,7 @@ window.Grid = (() => {
   // the server's clock comes)
   const windOf = (G) => (G ? { pm: G.wind || 0, dir: G.windDir || 0, gust: G.gust || 0 } : { pm: 0, dir: 0, gust: 0 });
   const driftOf = (G) => (G ? { drifted: G.drifted || 0, oct: G.driftOct || 0 } : { drifted: 0, oct: 0 });
+  const fogOf = (G) => (G ? G.fog || 0 : 0); // (slice 5)
   const timeOf = (G, now) => (G && G.server ? (G.server.step + (now - G.server.at) / STEP_MS) * (STEP_MS / 1000) : null);
   function snowParts(G, eye) {
     if (!G) return [];
@@ -1349,5 +1360,6 @@ window.Grid = (() => {
     remote, readOf, placeOf, rainOf,
     snowOf, fallenOf, snowAt, snowMesh, snowParts, SNOW_BYTES, SNOW_REGION, PRESS_MM, // (slice 3)
     windOf, driftOf, timeOf, octant, OCTANTS, // (slice 4)
+    fogOf, // (slice 5)
   };
 })();

@@ -13,15 +13,23 @@
 // nearly all, smoke little (it is dark).
 //
 //   Air.make() → A: clear air (σ 0 everywhere)
-//   Air.setFog(A, amount) → A: fog, 0 none .. 1 (a few metres); slice 5's
-//     fog drives it; until then the test aid's slider (the backtick panel)
+//   Air.setFog(A, amount) → A: fog, 0 none .. 1 (a few metres): its
+//     density (slice 5: the grid's fog, Fog.amount)
+//   Air.setFogShape(A, shape, eye) → A: (weather, slice 5) how the fog lies
+//     (Fog.shape: { y0, tall, aloft, base, bank, scale, banks, wisp }; null:
+//     even, as before): thickest over the low ground at y0, thinning
+//     upward (1/e each `tall` m) to `aloft` of it, `base` of it outside the
+//     banks; each bank ({ x, y, z, rx, ry, w }) adds `bank` × w at its heart,
+//     its grain drifting by `wisp`; all × `scale` (the wind's thinning). `eye`
+//     (m): where the even part (Air.even) is taken
 //   Air.setFalling(A, kind, sigma) → A: what falls ("rain", "snow"), its
 //     σ (1/m; 0 none): slices 2 and 3 add their density here
 //   Air.setSmoke(A, F, b, lights, eye) → A: the rooms' smoke (Fire's
 //     `smoke` frame, room → per mille, over the plan's room boxes) and a
 //     plume over each burning block (FireLight's lights of kind "block"),
 //     the nearest MOST_BOXES and MOST_PLUMES to `eye` within SEEN m
-//   Air.even(A) → the σ of the even part (fog and what falls; 1/m)
+//   Air.even(A) → the σ of the even part (fog and what falls; 1/m; slice
+//     5: the fog's as at the eye)
 //   Air.at(A, p) → { t, s }: σ at p (m), what it takes (t) and what it
 //     scatters (s), both 1/m: the shaders' `airAt`, the same steps
 //   Air.through(A, a, b, steps) → 0..1: how much of a thing at b an eye at
@@ -44,8 +52,12 @@ window.Air = (() => {
   const MOST_BOXES = 6, MOST_PLUMES = 8; // the most the shaders take
   const SEEN = 40; // m: smoke further from the eye than this is left out (so a far fire costs no pass)
   const LEAST = 1e-4; // 1/m: thinner than this is clear
+  // (weather, slice 5) the fog's lie: the most banks the shaders take; how
+  // much thicker it is under the low ground at the most (×); its grain (1/m
+  // along x and z, and its depth: 1 ± this)
+  const MOST_BANKS = 6, LOW_MOST = 1.6, WISP = [0.41, 0.33], WISP_DEPTH = 0.3;
 
-  const make = () => ({ fog: 0, fogAmount: 0, falling: { rain: 0, snow: 0 }, boxes: [], plumes: [], lean: [0, 0] });
+  const make = () => ({ fog: 0, fogAmount: 0, fogShape: null, fogEye: 0, falling: { rain: 0, snow: 0 }, boxes: [], plumes: [], lean: [0, 0] });
   // (weather, slice 4) how far the plumes lean downwind, a metre up (m: Gale.lean)
   function setLean(A, lean) { A.lean = lean && Number.isFinite(lean[0]) && Number.isFinite(lean[1]) ? [lean[0], lean[1]] : [0, 0]; return A; }
 
@@ -55,15 +67,37 @@ window.Air = (() => {
     A.fog = a > 0 ? 3 / (FOG_FAR * Math.pow(FOG_NEAR / FOG_FAR, a)) : 0;
     return A;
   }
+  // (slice 5) the fog's σ at p: its density × its lie there
+  function fogAt(A, p) {
+    if (!(A.fog > 0)) return 0;
+    const S = A.fogShape;
+    if (!S) return A.fog;
+    const low = Math.min(LOW_MOST, Math.exp(-(p[1] - S.y0) / S.tall));
+    let b = 0;
+    for (let i = 0; i < S.banks.length && i < MOST_BANKS; i++) {
+      const q = S.banks[i];
+      if (!(q.w > 0)) continue;
+      const dx = (p[0] - q.x) / q.rx, dz = (p[2] - q.z) / q.rx, dy = Math.max(0, p[1] - q.y) / q.ry;
+      b += q.w * Math.exp(-(dx * dx + dz * dz + dy * dy));
+    }
+    const wisp = 1 + WISP_DEPTH * Math.sin(WISP[0] * (p[0] - S.wisp[0])) * Math.sin(WISP[1] * (p[2] - S.wisp[1]));
+    return A.fog * S.scale * (S.base * (S.aloft + (1 - S.aloft) * low) + S.bank * b * wisp);
+  }
+  function setFogShape(A, shape, eye) {
+    A.fogShape = shape || null;
+    A.fogEye = A.fogShape ? fogAt(A, eye || [0, 0, 0]) : A.fog;
+    return A;
+  }
   function setFalling(A, kind, sigma) {
     A.falling[kind] = Math.max(0, Number(sigma) || 0);
     return A;
   }
-  function even(A) {
-    let s = A.fog;
+  function falling(A) {
+    let s = 0;
     for (const k in A.falling) s += A.falling[k];
     return s;
   }
+  const even = (A) => falling(A) + (A.fogShape ? A.fogEye : A.fog);
 
   function setSmoke(A, F, b, lights, eye) {
     const e = eye || [0, 0, 0];
@@ -99,7 +133,7 @@ window.Air = (() => {
     return q.sigma * Math.exp(-r2) * up * (PLUME_WIDE[0] / w);
   }
   function at(A, p) {
-    const ev = even(A);
+    const ev = falling(A) + fogAt(A, p);
     let smoke = 0;
     for (const { box, sigma } of A.boxes) if (p[0] >= box[0] && p[0] <= box[3] && p[1] >= box[1] && p[1] <= box[4] && p[2] >= box[2] && p[2] <= box[5]) smoke += sigma;
     for (const q of A.plumes) smoke += plumeAt(q, p, A.lean);
@@ -119,15 +153,33 @@ window.Air = (() => {
     const t = at(A, p).t;
     return t > LEAST ? 3 / t : Infinity;
   }
-  const active = (A) => !!A && (even(A) > LEAST || A.boxes.length > 0 || A.plumes.length > 0);
+  const active = (A) => !!A && (even(A) > LEAST || A.fog > LEAST || A.boxes.length > 0 || A.plumes.length > 0);
 
   // the shaders' part: the same steps as `at`
-  const GLSL = `uniform highp float uAirEvenS; // the even part's σ (1/m): fog and what falls
+  const GLSL = `uniform highp float uAirEvenS; // the even part's σ (1/m): fog and what falls, the fog's as at the eye
+uniform highp float uAirFall; // (weather, slice 5) what falls (σ, 1/m)
+uniform highp vec4 uAirFog; // (slice 5) the fog: its σ × scale (1/m), its low ground (m), 1 / tall (1/m), aloft
+uniform highp vec2 uAirFogMix; // (slice 5) base, bank
+uniform highp vec4 uAirBank[${2 * MOST_BANKS}]; // (slice 5) the banks: middle (xyz) and w, then 1/rx, 1/ry, the grain's drift (xz)
+uniform int uAirBanks;
 uniform highp vec4 uAirBox[${2 * MOST_BOXES}]; // the smoky rooms: lo (xyz) and σ (w), then hi (xyz)
 uniform int uAirBoxes;
 uniform highp vec4 uAirPlume[${MOST_PLUMES}]; // the plumes: the flame's light (xyz) and the heart's σ (w)
 uniform int uAirPlumes;
 uniform highp vec2 uAirLean; // (weather, slice 4) the plumes' lean downwind, a metre up (m)
+highp float fogAt(highp vec3 p) {
+  if (!(uAirFog.x > 0.0)) return 0.0;
+  highp float low = min(${LOW_MOST.toFixed(2)}, exp(-(p.y - uAirFog.y) * uAirFog.z));
+  highp float b = 0.0;
+  for (int i = 0; i < ${MOST_BANKS}; i++) {
+    if (i >= uAirBanks) break;
+    highp vec4 q = uAirBank[2 * i], r = uAirBank[2 * i + 1];
+    highp vec3 e = vec3((p.x - q.x) * r.x, max(0.0, p.y - q.y) * r.y, (p.z - q.z) * r.x);
+    b += q.w * exp(-dot(e, e));
+  }
+  highp float wisp = 1.0 + ${WISP_DEPTH.toFixed(2)} * sin(${WISP[0].toFixed(2)} * (p.x - uAirBank[1].z)) * sin(${WISP[1].toFixed(2)} * (p.z - uAirBank[1].w));
+  return uAirFog.x * (uAirFogMix.x * (uAirFog.w + (1.0 - uAirFog.w) * low) + uAirFogMix.y * b * wisp);
+}
 highp vec2 airAt(highp vec3 p) {
   highp float smoke = 0.0;
   for (int i = 0; i < ${MOST_BOXES}; i++) {
@@ -146,15 +198,26 @@ highp vec2 airAt(highp vec3 p) {
     highp float up = min(1.0, (h + 0.3) / 0.4) * (1.0 - h / ${PLUME_TALL.toFixed(2)});
     smoke += q.w * exp(-r2) * up * (${PLUME_WIDE[0].toFixed(2)} / w);
   }
-  return vec2(uAirEvenS + smoke, uAirEvenS + smoke * ${SMOKE_ALBEDO.toFixed(2)});
+  highp float ev = uAirFall + fogAt(p);
+  return vec2(ev + smoke, ev + smoke * ${SMOKE_ALBEDO.toFixed(2)});
 }
 `;
   function uniforms(A) {
     const boxes = new Float32Array(8 * MOST_BOXES), plumes = new Float32Array(4 * MOST_PLUMES);
     A.boxes.forEach(({ box, sigma }, i) => boxes.set([box[0], box[1], box[2], sigma, box[3], box[4], box[5], 0], 8 * i));
     A.plumes.forEach(({ p, sigma }, i) => plumes.set([p[0], p[1], p[2], sigma], 4 * i));
-    return { even: even(A), boxes, boxCount: A.boxes.length, plumes, plumeCount: A.plumes.length, lean: A.lean || [0, 0] };
+    // (slice 5) the fog: even (no shape) is a base of 1 everywhere
+    const S = A.fogShape, banks = new Float32Array(8 * MOST_BANKS);
+    const fog = S ? [A.fog * S.scale, S.y0, 1 / S.tall, S.aloft] : [A.fog, 0, 0, 1], fogMix = S ? [S.base, S.bank] : [1, 0];
+    let bankCount = 0;
+    if (S) for (const q of S.banks) {
+      if (bankCount >= MOST_BANKS) break;
+      banks.set([q.x, q.y, q.z, q.w, 1 / q.rx, 1 / q.ry, 0, 0], 8 * bankCount++);
+    }
+    // (the grain's drift rides in the first bank's spare pair)
+    if (S) { banks[6] = S.wisp[0]; banks[7] = S.wisp[1]; }
+    return { even: even(A), fall: falling(A), fog, fogMix, banks, bankCount, boxes, boxCount: A.boxes.length, plumes, plumeCount: A.plumes.length, lean: A.lean || [0, 0] };
   }
 
-  return { setLean, make, setFog, setFalling, setSmoke, even, at, through, farSeen, active, GLSL, uniforms, FOG_FAR, FOG_NEAR, SMOKE_SIGMA, SMOKE_ALBEDO, PLUME_SIGMA, PLUME_TALL, MOST_BOXES, MOST_PLUMES };
+  return { setLean, make, setFog, setFogShape, fogAt, setFalling, setSmoke, even, at, through, farSeen, active, GLSL, uniforms, FOG_FAR, FOG_NEAR, SMOKE_SIGMA, SMOKE_ALBEDO, PLUME_SIGMA, PLUME_TALL, MOST_BOXES, MOST_PLUMES, MOST_BANKS };
 })();

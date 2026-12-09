@@ -398,15 +398,24 @@ window.Panel = (() => {
     panel.bodies.appendChild(slider);
     panel.bodies.appendChild(buttons);
     panel.light = { label, slider, run };
-    // (slice L3) the fog (test aid, until slice 5's fog): 0 none .. 1 a few
-    // metres; `panel.onFog(amount)`, the page's; `setFog` shows it
+    // (slice L3) the fog (test aid; weather, slice 5: the weather's fog,
+    // until slice 9's draw): 0 none .. 1 a few metres, sent when let go
+    // (`panel.onFog(amount)`: a `fog <pm>` line); whether its banks drift
+    // (`panel.onFogDrift(on)`, the page's own); `setFog` shows the grid's
     const fogLabel = make("div", "margin:6px 0 2px;", "");
     const fog = make("input", "width:100%;", "");
     Object.assign(fog, { type: "range", min: "0", max: "1", step: "0.01" });
-    fog.addEventListener("input", () => { if (panel.onFog) panel.onFog(Number(fog.value)); });
+    fog.addEventListener("change", () => { if (panel.onFog) panel.onFog(Number(fog.value)); });
+    const driftRow = make("label", "display:flex;gap:6px;align-items:center;margin:2px 0 4px;", "");
+    const drift = make("input", "", "");
+    Object.assign(drift, { type: "checkbox", checked: true });
+    drift.addEventListener("change", () => { if (panel.onFogDrift) panel.onFogDrift(drift.checked); });
+    driftRow.appendChild(drift);
+    driftRow.appendChild(make("span", "", "bank drift"));
     panel.bodies.appendChild(fogLabel);
     panel.bodies.appendChild(fog);
-    panel.fog = { label: fogLabel, slider: fog };
+    panel.bodies.appendChild(driftRow);
+    panel.fog = { label: fogLabel, slider: fog, drift };
   }
   // (weather, slice 2) the rain (test aid, until slice 9's draw): its
   // strength, sent when let go (`panel.onRain(pm)`, the page's: a `rain
@@ -502,10 +511,11 @@ window.Panel = (() => {
     g.label.textContent = pm > 0 ? `wind (test aid): ${Math.round(pm / 10)} % toward ${dir}°, gusts ${Math.round(gust / 10)} %, ${speedMs.toFixed(1)} m/s now` : "wind (test aid): none";
     for (const [el, v] of [[g.strength, pm], [g.dir, dir], [g.gust, gust]]) if (document.activeElement !== el) el.value = String(v);
   }
-  function setFog(panel, amount, farSeen) {
+  function setFog(panel, amount, farSeen, drift) {
     if (!panel || !panel.fog) return;
-    panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Math.round(farSeen)} m` : "fog (test aid): none";
+    panel.fog.label.textContent = amount > 0 ? `fog (test aid): ${Math.round(amount * 100)} %, seen to about ${Number.isFinite(farSeen) ? Math.round(farSeen) : "∞"} m here` : "fog (test aid): none";
     if (document.activeElement !== panel.fog.slider) panel.fog.slider.value = String(amount);
+    if (drift !== undefined) panel.fog.drift.checked = !!drift;
   }
   function setLight(panel, hour, run, phase) {
     if (!panel || !panel.light) return;

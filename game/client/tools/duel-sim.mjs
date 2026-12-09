@@ -114,7 +114,7 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js"]);
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js"]);
 const { Sky, Air, Sight } = globalThis;
 const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
@@ -293,10 +293,13 @@ const TOUCH_M = 0.035;
 // moon is hidden; the player's torch in `torch`, a FireLight torch's light at
 // its hand), the air between (Air.through: fog 0.8 in `fog`, 0.5 in
 // `fognight`), at the default knobs. Unset: the light is a plain day and the
-// air clear, so every row is as before.)
+// air clear, so every row is as before. (Weather, slice 5: `fogbank` is fog
+// 0.8 as the weather lays it (Fog: low over the ground at y 0, banks
+// drifting through in a calm over a 40 m square, by the sim's clock).)
 export const LIGHTS = {
   day: { hour: 12 }, night: { hour: 0 }, dark: { hour: 0, shadow: true },
   torch: { hour: 0, shadow: true, torch: "player" }, fog: { hour: 12, fog: 0.8 }, fognight: { hour: 0, fog: 0.5 },
+  fogbank: { hour: 12, fog: 0.8, banks: true },
 };
 const SIM_LIGHT = typeof process !== "undefined" && process.env && LIGHTS[process.env.DUEL_SIM_LIGHT] ? LIGHTS[process.env.DUEL_SIM_LIGHT] : null;
 const TORCH_LIGHT = [2.6, 2.6 * 0.56, 2.6 * 0.24], TORCH_REACH = 10; // (FireLight's TORCH: FLAME × its power)
@@ -713,9 +716,17 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   const K = { ...KNOBS, ...knobs };
   // (L4: the light and the air the clone sees the player by; null: plain day)
   const sky = light ? Sky.at(light.hour) : null, simAir = Air.setFog(Air.make(), light && light.fog ? light.fog : 0);
-  const lookOf = () => {
+  const simFog = light && light.banks ? Object.assign(Fog.make(), { share: light.fog }) : null;
+  let fogNow = null;
+  const lookOf = (now) => {
     if (!light) return undefined;
     const eye = [C.pos[0], C.pos[1] + 1.6, C.pos[2]], chest = [P.pos[0], P.pos[1] + (P.down ? 0.3 : 1.2), P.pos[2]];
+    if (simFog) {
+      Fog.frame(simFog, light.fog * 1000, now / 1000, null, fogNow === null ? 0 : (now - fogNow) / 1000, Fog.DEFAULTS);
+      fogNow = now;
+      Air.setFog(simAir, Fog.amount(simFog));
+      Air.setFogShape(simAir, Fog.shape(simFog, Fog.DEFAULTS), eye);
+    }
     const flames = light.torch === "player" ? [{ p: [P.pos[0] + 0.3, P.pos[1] + 1.5, P.pos[2]], color: TORCH_LIGHT, reach: TORCH_REACH }] : light.torch === "clone" ? [{ p: [C.pos[0] + 0.3, C.pos[1] + 1.5, C.pos[2]], color: TORCH_LIGHT, reach: TORCH_REACH }] : [];
     const L = Sight.lightOn(sky, flames, chest, light.shadow ? 0 : 1, 0, Sight.DEFAULTS);
     return Sight.seen({ through: Air.through(simAir, eye, chest), light: L, d: Math.hypot(chest[0] - eye[0], chest[1] - eye[1], chest[2] - eye[2]), dazzled: light.torch === "clone", full: Sight.adapted(sky) }, Sight.DEFAULTS);
@@ -950,7 +961,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       if (Math.hypot(P.pos[0] - heardStepAt[0], P.pos[2] - heardStepAt[2]) >= 0.6) { heardStepAt = P.pos.slice(); if (Senses.hear(senses, { kind: "step", pos: P.pos.slice(), reach: 2, t: now, by: PLAYER }, { id: CLONE, pos: C.pos }, K, rng)) crx.blind.heard++; }
       if (P.swing && P.swing !== heardSwing) { heardSwing = P.swing; if (Senses.hear(senses, { kind: "swing", pos: P.pos.slice(), reach: 2.5, t: now, by: PLAYER }, { id: CLONE, pos: C.pos }, K, rng)) crx.blind.heard++; }
     }
-    const seen = Senses.perceive(senses, truth, cr.blind ? { left: 1, right: 1 } : { left: 0, right: 0 }, K, now, rng, lookOf());
+    const seen = Senses.perceive(senses, truth, cr.blind ? { left: 1, right: 1 } : { left: 0, right: 0 }, K, now, rng, lookOf(now));
     const fed = Feet.decide(feet, mind, seen, Pace.knobs(K), now, rng);
     const steered = Senses.steer(senses, fed, seen, mind, now);
     const hs = Guard.hands(ARMS, holds, CLONE), rows = Weapons.items(holds, CLONE, ARMS).filter((e) => hs.includes(e.hand)).map((e) => ARMS.weapons[e.weapon]);
