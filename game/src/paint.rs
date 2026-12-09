@@ -4,7 +4,8 @@
 //! the field's four walls (`paint_arena`). The browser decides where drops
 //! land and sends the spots in batches; the server checks them loosely,
 //! keeps the strongest strength sent for each spot, and sends everything
-//! on connect. (Slice 3) Water washes paint off: a lowering is taken only
+//! on connect. (Weather, slice 7: and in the rain, on a top open to the
+//! sky.) (Slice 3) Water washes paint off: a lowering is taken only
 //! where a basin's water is over the spot.
 
 use std::collections::{BTreeMap, HashMap};
@@ -143,6 +144,9 @@ pub fn apply(db: &Db<Arena>, entries: &[Entry], now_ms: u64) -> Result<u32, Stri
         // (slice 3) spot -> the strength washed down to (the least sent)
         let mut washed_body: BTreeMap<VoxelKey, u8> = BTreeMap::new();
         let mut washed_face: BTreeMap<FaceCell, u8> = BTreeMap::new();
+        // (weather, slice 7) in the rain a top open to the sky is washed too
+        let rain = crate::grid::rain_in(&r)? > 0;
+        let ch = if rain { Some(crate::matter::read(&r)?) } else { None };
         for entry in entries {
             match entry {
                 Entry::Body(key, s) => {
@@ -214,7 +218,8 @@ pub fn apply(db: &Db<Arena>, entries: &[Entry], now_ms: u64) -> Result<u32, Stri
                 }
                 Entry::WashFace(cell, s) => {
                     let Some(p) = face_now(&r, *cell)? else { continue };
-                    if !under_water(&r, p, now_ms)? {
+                    let rained = cell.1 == 2 && ch.as_ref().is_some_and(|ch| crate::fire::open_sky(crate::place::get(), ch, [p[0], p[1] + 5, p[2]]));
+                    if !rained && !under_water(&r, p, now_ms)? {
                         continue;
                     }
                     let w = washed_face.entry(*cell).or_insert(MAX_STRENGTH);

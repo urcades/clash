@@ -622,7 +622,9 @@ pub struct WaterRow {
 /// and the liquid's outflow toward +x, −x, +z, −z (hundredths of a mm a
 /// step). (Weather, slice 3) `fell`: a stack whose snow a body, a blow or
 /// a fire changed: the grid's `fallen` then, plus one (0: its snow is the
-/// fallen snow's, worked out, not kept).
+/// fallen snow's, worked out, not kept). (Weather, slice 7) `dye`: how
+/// much of `water` is the liquid of `kind` (blood, ooze, vomit, oil; the
+/// rest is water), and `tint`: oil aflame (0 not).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
 pub struct GridCell {
     pub col: u16,
@@ -636,6 +638,7 @@ pub struct GridCell {
     pub tint: u8,
     pub flow: [i32; 4],
     pub fell: u32,
+    pub dye: u32,
 }
 
 /// Weather, slice 1: a chunk's stacks (a `grid_cells` row).
@@ -1572,7 +1575,8 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// `drifted`, `drift_rem`, `drift_oct`.
 /// 93: weather, slice 5 (fog): `GridClock::fog`.
 /// 94: weather, slice 6 (cold): the `warmth` table.
-pub const FORMAT_VERSION: u64 = 94;
+/// 95: weather, slice 7 (liquids): `GridCell::dye`.
+pub const FORMAT_VERSION: u64 = 95;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

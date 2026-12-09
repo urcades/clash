@@ -70,8 +70,22 @@ pub const MOST_STEPS: u64 = 10;
 pub const HASH_EVERY: u64 = 40;
 /// Steps between saves.
 const SAVE_EVERY: u64 = 20;
-/// The liquids' kinds (slice 7 adds the rest).
+/// The liquids' kinds (slice 7 adds the rest). A stack's `kind` is the
+/// liquid its `dye` is (the rest of its `water` is water); where two meet,
+/// the higher number names the mix (oil over vomit over ooze over blood).
 pub const WATER: u8 = 0;
+pub const BLOOD: u8 = 1;
+pub const OOZE: u8 = 2;
+pub const VOMIT: u8 = 3;
+pub const OIL: u8 = 4;
+/// (Slice 7) Steps between the burning oil's turns (it burns and spreads
+/// a column a turn).
+pub const FIRE_EVERY: u64 = 2;
+/// (Slice 7) A stack's `tint` while its oil burns.
+pub const AFLAME: u8 = 255;
+/// (Slice 7) mm: the floors a burning stack spreads to beside it, over or
+/// under its own.
+pub const FIRE_STEP_MM: i32 = 100;
 /// mm: a body's feet stand on a floor up to this far over them.
 const FEET_MM: i32 = 100;
 /// The most pours one connection may make a second.
@@ -151,6 +165,20 @@ pub struct Knobs {
     /// and the wind's strength under which no snow drifts (per mille)
     pub drift_fall: i64,
     pub drift_least: i64,
+    /// (slice 7) the liquids by kind: the film under which blood (ooze and
+    /// vomit as blood) and oil do not run, and under which they dry, in
+    /// the stack's units (a mixed stack by its share); blood's flow a step
+    /// (per mille of water's: it is thicker); the rain on a stained stack
+    /// (a minute at full strength: it washes it on); the oil that burns a
+    /// minute while aflame and the least that keeps burning
+    pub blood_film: i64,
+    pub blood_dry: i64,
+    pub blood_flow_pm: i64,
+    pub oil_film: i64,
+    pub oil_dry: i64,
+    pub wash: i64,
+    pub oil_burn: i64,
+    pub oil_least: i64,
 }
 
 impl Knobs {
@@ -172,6 +200,14 @@ impl Knobs {
             snow_most: get("snow.most_mm")? * PER_MM,
             drift_fall: get("gale.drift_mm_min")?,
             drift_least: get("gale.drift_pm")?.clamp(0, 999),
+            blood_film: get("liquid.blood_film_um")? * PER_MM / 1000,
+            blood_dry: get("liquid.blood_dry_um")? * PER_MM / 1000,
+            blood_flow_pm: get("liquid.blood_flow_pm")?.clamp(0, 1000),
+            oil_film: get("liquid.oil_film_um")? * PER_MM / 1000,
+            oil_dry: get("liquid.oil_dry_um")? * PER_MM / 1000,
+            wash: tuning::value_in(r, "liquid.wash_mm_min")? * PER_MM / 1000,
+            oil_burn: tuning::value_in(r, "liquid.oil_burn_mm_min")? * PER_MM / 1000,
+            oil_least: get("liquid.oil_least_um")? * PER_MM / 1000,
         })
     }
     pub fn defaults() -> Knobs {
@@ -191,6 +227,14 @@ impl Knobs {
             snow_most: 500 * PER_MM,
             drift_fall: 40,
             drift_least: 300,
+            blood_film: 1000,
+            blood_dry: 200,
+            blood_flow_pm: 500,
+            oil_film: 300,
+            oil_dry: 100,
+            wash: 600,
+            oil_burn: 1200,
+            oil_least: 50,
         }
     }
 }
@@ -237,6 +281,13 @@ pub enum Change {
     /// (slice 5) the fog from this step on: its density (per mille; the
     /// pages work out its banks and its lie from the grid's clock).
     Fog { pm: u16 },
+    /// (slice 7) a liquid of `kind` spilt at (x, y, z) mm: `units` spread
+    /// over the 3 × 3 columns round it, each onto its highest floor under
+    /// y + 100 mm (blood bled, oil run off a top, vomit; the test aid).
+    Spill { at: [i32; 3], units: i64, kind: u8 },
+    /// (slice 7) a flame at (x, y, z) mm lights the oil within `r` mm whose
+    /// floor is within [`PRESS_MM`] of y.
+    Ignite { at: [i32; 3], r: i32 },
 }
 
 impl Change {
@@ -251,6 +302,8 @@ impl Change {
             Change::Melt { at, r, units, water_pm } => format!("gridc {step} melt {} {} {} {r} {units} {water_pm}", at[0], at[1], at[2]),
             Change::Wind { pm, dir, gust } => format!("gridc {step} wind {pm} {dir} {gust}"),
             Change::Fog { pm } => format!("gridc {step} fog {pm}"),
+            Change::Spill { at, units, kind } => format!("gridc {step} spill {} {} {} {units} {kind}", at[0], at[1], at[2]),
+            Change::Ignite { at, r } => format!("gridc {step} ignite {} {} {} {r}", at[0], at[1], at[2]),
         }
     }
 }
@@ -374,6 +427,36 @@ fn top_of(floor: i32, c: Option<&GridCell>) -> i64 {
     i64::from(floor) * PER_MM + c.map_or(0, |c| solid(c) + i64::from(c.water))
 }
 
+/// (Slice 7) `base` moved toward `of_kind` by stack `c`'s share of dye.
+fn by_share(base: i64, of_kind: i64, c: &GridCell) -> i64 {
+    if c.dye == 0 || c.water == 0 {
+        return base;
+    }
+    base + ((of_kind - base) * i64::from(c.dye)).div_euclid(i64::from(c.water))
+}
+
+/// (Slice 7) The film under which stack `c` does not run, by its kind
+/// and share: blood (and ooze and vomit) stands thicker, oil spreads
+/// thinner.
+fn film_of(c: &GridCell, k: &Knobs) -> i64 {
+    by_share(k.film, if c.kind == OIL { k.oil_film } else { k.blood_film }, c)
+}
+
+/// (Slice 7) The film under which stack `c` dries away at its settling.
+fn dry_of(c: &GridCell, k: &Knobs) -> i64 {
+    by_share(k.dry, if c.kind == OIL { k.oil_dry } else { k.blood_dry }, c)
+}
+
+/// (Slice 7) Stack `c`'s push a step (per mille of the difference of the
+/// tops): blood runs slower than water and oil.
+fn gain_of(c: &GridCell, k: &Knobs) -> i64 {
+    if c.kind == OIL {
+        k.flow_pm
+    } else {
+        by_share(k.flow_pm, k.flow_pm * k.blood_flow_pm / 1000, c)
+    }
+}
+
 /// Where a stack's outflow goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -443,6 +526,8 @@ pub struct Grid {
     /// (slice 5) the fog's density (per mille): its banks, its lie low and
     /// its thinning in the wind are the pages' (fog.js), from the clock
     pub fog: u16,
+    /// (slice 7) the chunks with oil aflame
+    pub burning: FxSet<u32>,
 }
 
 impl Grid {
@@ -487,6 +572,7 @@ impl Grid {
             drift_oct: 0,
             fog: 0,
             lees: FxMap::default(),
+            burning: FxSet::default(),
         }
     }
 
@@ -652,6 +738,11 @@ impl Grid {
     /// Add `units` of water to the stack on column (i, k)'s highest floor
     /// at or under `y`; none outside the field or over nothing.
     fn add(&mut self, w: &World<'_>, i: i32, k: i32, y: i32, units: i64) {
+        self.add_as(w, i, k, y, units, WATER);
+    }
+
+    /// (Slice 7) Add `units` of a liquid of `kind` (water: none of it dye).
+    fn add_as(&mut self, w: &World<'_>, i: i32, k: i32, y: i32, units: i64, kind: u8) {
         if units <= 0 || !self.in_field(i, k) {
             return;
         }
@@ -665,6 +756,10 @@ impl Grid {
             ..GridCell::default()
         });
         cell.water = u32::try_from(i64::from(cell.water) + units).unwrap_or(u32::MAX);
+        if kind != WATER {
+            cell.kind = if cell.dye == 0 { kind } else { cell.kind.max(kind) };
+            cell.dye = u32::try_from(i64::from(cell.dye) + units).unwrap_or(u32::MAX).min(cell.water);
+        }
         self.poured += units;
         self.active.insert(ck);
         self.dirty.insert(ck);
@@ -684,6 +779,17 @@ impl Grid {
                     }
                 }
             }
+            Change::Spill { at, units, kind } => {
+                let (ci, ck) = self.column(at[0], at[2]);
+                let each = units / 9;
+                for dk in -1..=1 {
+                    for di in -1..=1 {
+                        let extra = if di == 0 && dk == 0 { units - each * 9 } else { 0 };
+                        self.add_as(w, ci + di, ck + dk, at[1] + FEET_MM, each + extra, kind.min(OIL));
+                    }
+                }
+            }
+            Change::Ignite { at, r } => self.ignite(w, at, r, k),
             Change::Rain { pm } => self.rain = pm.min(1000),
             Change::Snow { pm } => self.snow = pm.min(1000),
             Change::Wind { pm, dir, gust } => (self.wind, self.wind_dir, self.gust) = (pm.min(1000), dir % 360, gust.min(1000)),
@@ -716,6 +822,164 @@ impl Grid {
             Change::Dig { at, r, dir, bite } => self.dig(w, at, r, dir, bite, k.snow_most),
             Change::Melt { at, r, units, water_pm } => self.melt(w, at, r, units, water_pm, k.snow_most),
         }
+    }
+
+    // ---- (slice 7) the liquids: oil aflame ----
+
+    /// A flame at `at` lights the oil within `r` mm (its stacks whose floor
+    /// is within [`PRESS_MM`] of its height and that hold at least
+    /// `liquid.oil_least_um` of oil).
+    fn ignite(&mut self, w: &World<'_>, at: [i32; 3], r: i32, k: &Knobs) {
+        let r2 = i64::from(r) * i64::from(r);
+        for (i, kz, rx, rz) in self.columns_round(at[0], at[2], r.max(0)) {
+            if i64::from(rx) * i64::from(rx) + i64::from(rz) * i64::from(rz) >= r2 {
+                continue;
+            }
+            let Some((f, _)) = floor_below(self.col_spans(w, i, kz), at[1] + PRESS_MM) else { continue };
+            if (f - at[1]).abs() > PRESS_MM {
+                continue;
+            }
+            self.light(self.chunk_of(i, kz), key(Self::col_of(i, kz), f), k);
+        }
+    }
+
+    /// Stack `kk` of chunk `ck` set aflame, if it holds oil enough and is
+    /// not already.
+    fn light(&mut self, ck: u32, kk: u32, k: &Knobs) {
+        let Some(c) = self.chunks.get_mut(&ck).and_then(|ch| ch.get_mut(&kk)) else { return };
+        if c.kind == OIL && i64::from(c.dye) >= k.oil_least && c.tint == 0 {
+            c.tint = AFLAME;
+            self.burning.insert(ck);
+            self.dirty.insert(ck);
+            self.active.insert(ck);
+        }
+    }
+
+    /// The oil aflame, every [`FIRE_EVERY`] steps: each burning stack burns
+    /// `liquid.oil_burn_mm_min` of its oil (counted as dried), goes out
+    /// under `liquid.oil_least_um` (or if it is no longer oil), and lights
+    /// the oil beside it (on a floor within [`FIRE_STEP_MM`] of its own).
+    /// Order-free: the stacks lit are lit after every stack has burnt.
+    fn burn(&mut self, w: &World<'_>, s: u64, k: &Knobs) {
+        if self.burning.is_empty() || !s.is_multiple_of(FIRE_EVERY) {
+            return;
+        }
+        let si = s as i64;
+        let per = (k.oil_burn * (FIRE_EVERY * STEP_MS) as i64 / 60_000).max(1);
+        let cw = self.cw;
+        let mut cks: Vec<u32> = self.burning.iter().copied().collect();
+        cks.sort_unstable();
+        let mut beside: Vec<(i32, i32, i32)> = Vec::new();
+        let mut woke: Vec<(i32, i32)> = Vec::new();
+        for ck in cks {
+            let Some(chunk) = self.chunks.get_mut(&ck) else {
+                self.burning.remove(&ck);
+                continue;
+            };
+            let (ci0, ck0) = ((ck as i32 % cw) * CHUNK, (ck as i32 / cw) * CHUNK);
+            let mut any = false;
+            for c in chunk.values_mut() {
+                if c.tint == 0 {
+                    continue;
+                }
+                if c.kind != OIL || i64::from(c.dye) < k.oil_least {
+                    c.tint = 0;
+                    continue;
+                }
+                let b = u32::try_from(per.min(i64::from(c.dye))).unwrap_or(0);
+                c.dye -= b;
+                c.water -= b;
+                self.dried += i64::from(b);
+                let (i, kz) = (ci0 + i32::from(c.col) % CHUNK, ck0 + i32::from(c.col) / CHUNK);
+                woke.push((i, kz));
+                if i64::from(c.dye) < k.oil_least {
+                    c.tint = 0;
+                    continue;
+                }
+                any = true;
+                beside.push((i, kz, c.floor));
+            }
+            self.dirty.insert(ck);
+            self.active.insert(ck);
+            if !any {
+                self.burning.remove(&ck);
+            }
+        }
+        for (i, kz) in woke {
+            self.wake(i, kz, si);
+        }
+        let mut lit: Vec<(u32, u32)> = Vec::new();
+        for (i, kz, f) in beside {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (ni, nk) = (i + dx, kz + dz);
+                if !self.in_field(ni, nk) {
+                    continue;
+                }
+                let Some((nf, _)) = floor_below(self.col_spans(w, ni, nk), f + FIRE_STEP_MM) else { continue };
+                if nf < f - FIRE_STEP_MM {
+                    continue;
+                }
+                lit.push((self.chunk_of(ni, nk), key(Self::col_of(ni, nk), nf)));
+            }
+        }
+        for (ck, kk) in lit {
+            self.light(ck, kk, k);
+        }
+    }
+
+    /// The oil aflame, as boxes (mm: x0 y0 z0 x1 y1 z1), one for each
+    /// 200 mm square holding burning stacks (its highest floor, 20 mm up),
+    /// at most 64, in order: the fire's sources (`fire.rs`) and the flames
+    /// drawn.
+    pub fn flames(&self) -> Vec<[i32; 6]> {
+        let mut cells: std::collections::BTreeMap<(i32, i32), i32> = std::collections::BTreeMap::new();
+        for &ck in &self.burning {
+            let Some(chunk) = self.chunks.get(&ck) else { continue };
+            for c in chunk.values() {
+                if c.tint == 0 {
+                    continue;
+                }
+                let (i, kz) = self.ik(ck, c.col);
+                let e = cells.entry((kz.div_euclid(10), i.div_euclid(10))).or_insert(i32::MIN);
+                *e = (*e).max(c.floor);
+            }
+        }
+        cells
+            .into_iter()
+            .take(64)
+            .map(|((gk, gi), f)| {
+                let (x0, z0) = (self.fx0 + gi * 10 * VOXEL_MM, self.fz0 + gk * 10 * VOXEL_MM);
+                [x0, f, z0, x0 + 10 * VOXEL_MM, f + VOXEL_MM, z0 + 10 * VOXEL_MM]
+            })
+            .collect()
+    }
+
+    /// Whether oil not aflame (at least `least`) lies within `r` mm of `p`
+    /// on a floor within [`PRESS_MM`] of its height.
+    pub fn unlit_oil_near(&self, p: [i32; 3], r: i32, least: i64) -> bool {
+        let (i0, k0) = self.column(p[0] - r, p[2] - r);
+        let (i1, k1) = self.column(p[0] + r, p[2] + r);
+        let (i0, k0, i1, k1) = (i0.max(0), k0.max(0), i1.min(self.w - 1), k1.min(self.d - 1));
+        if i0 > i1 || k0 > k1 {
+            return false;
+        }
+        let r2 = i64::from(r) * i64::from(r);
+        for cz in k0 / CHUNK..=k1 / CHUNK {
+            for cx in i0 / CHUNK..=i1 / CHUNK {
+                let Some(chunk) = self.chunks.get(&((cz * self.cw + cx) as u32)) else { continue };
+                for c in chunk.values() {
+                    if c.kind != OIL || c.tint != 0 || i64::from(c.dye) < least || (c.floor - p[1]).abs() > PRESS_MM {
+                        continue;
+                    }
+                    let (i, kz) = (cx * CHUNK + i32::from(c.col) % CHUNK, cz * CHUNK + i32::from(c.col) / CHUNK);
+                    let (dx, dz) = (i64::from(self.fx0 + i * VOXEL_MM + VOXEL_MM / 2 - p[0]), i64::from(self.fz0 + kz * VOXEL_MM + VOXEL_MM / 2 - p[2]));
+                    if dx * dx + dz * dz < r2 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     // ---- (slice 3) the snow ----
@@ -1140,21 +1404,43 @@ impl Grid {
     /// floors (a minute's rate spread over the seconds), then each film
     /// thinner than `water.dry_um` gone (dried). A chunk that changed is
     /// stepped again; one whose stacks no longer move sleeps between.
-    fn settle(&mut self, s: u64, k: &Knobs, soak_of: &[i64]) {
+    fn settle(&mut self, w: &World<'_>, s: u64, k: &Knobs, soak_of: &[i64]) {
         let mut due: Vec<u32> = self.chunks.keys().copied().filter(|ck| (s + u64::from(*ck)) % SETTLE == 0).collect();
         due.sort_unstable();
         let si = s as i64;
+        let wash = k.wash * i64::from(self.rain) / 1000;
         for ck in due {
             let n = ((s + u64::from(ck)) / SETTLE) as i64;
             let per = |rate: i64, n: i64| (rate * n * SETTLE as i64 * STEP_MS as i64).div_euclid(60_000);
             let mut changed = false;
             let mut woken: Vec<u16> = Vec::new();
+            // (slice 7) the rain on the stained stacks open to the sky (no
+            // block over their floor in their column): it thins them and
+            // washes them on toward the hollows and the grates
+            let mut open: FxSet<u32> = FxSet::default();
+            let washed = (per(wash, n) - per(wash, n - 1)).max(0);
+            if washed > 0 {
+                let stained: Vec<(u16, i32)> = self.chunks.get(&ck).map_or_else(Vec::new, |c| c.values().filter(|c| c.dye > 0).map(|c| (c.col, c.floor)).collect());
+                for (col, f) in stained {
+                    let (i, kz) = self.ik(ck, col);
+                    if self.col_spans(w, i, kz).iter().all(|sp| sp[1] <= f) {
+                        open.insert(key(col, f));
+                    }
+                }
+            }
             let Some(chunk) = self.chunks.get_mut(&ck) else { continue };
-            for c in chunk.values_mut() {
+            for (kk, c) in chunk.iter_mut() {
                 if c.water == 0 {
                     continue;
                 }
                 let was = c.water;
+                if open.contains(kk) {
+                    c.water = u32::try_from(i64::from(c.water) + washed).unwrap_or(u32::MAX);
+                    self.poured += washed;
+                    woken.push(c.col);
+                    changed = true;
+                }
+                let wet = c.water;
                 let rate = soak_of.get(usize::from(c.mat)).copied().unwrap_or(0);
                 if rate > 0 {
                     let a = (per(rate, n) - per(rate, n - 1)).min(i64::from(c.water));
@@ -1173,9 +1459,18 @@ impl Grid {
                         changed = true;
                     }
                 }
-                if c.water > 0 && i64::from(c.water) < k.dry {
+                // (slice 7) what soaked and seeped took its share of the dye
+                if c.dye > 0 && c.water < wet {
+                    c.dye = u32::try_from(u64::from(c.dye) * u64::from(c.water) / u64::from(wet)).unwrap_or(0);
+                }
+                if c.water > 0 && i64::from(c.water) < dry_of(c, k) {
                     self.dried += i64::from(c.water);
                     c.water = 0;
+                    c.dye = 0;
+                    changed = true;
+                }
+                if c.dye == 0 && c.kind != WATER {
+                    c.kind = WATER;
                     changed = true;
                 }
                 // (slice 2: a stack only thinned does not wake its
@@ -1242,7 +1537,7 @@ impl Grid {
                 _ => 0,
             })
             .collect();
-        self.settle(s, k, &soak_of);
+        self.settle(w, s, k, &soak_of);
         if self.knobs_at != Some(*k) {
             self.knobs_at = Some(*k);
             self.wake_all = true;
@@ -1280,6 +1575,9 @@ impl Grid {
             to: [Target; 4],
             /// (a grate: the water it had, gone)
             drain: Option<u32>,
+            /// (slice 7) the dye carried each way, and its kind
+            dye: [i32; 4],
+            kind: u8,
         }
         let mut outs: Vec<Out> = Vec::new();
         let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -1299,19 +1597,22 @@ impl Grid {
                     continue;
                 }
                 let (i, kz) = self.ik(ck, c.col);
-                let mut o = Out { ck, key: kk, flow: [0; 4], to: [Target::None; 4], drain: None };
+                let mut o = Out { ck, key: kk, flow: [0; 4], to: [Target::None; 4], drain: None, dye: [0; 4], kind: c.kind };
                 if near_grate && self.in_grate(i, kz) {
                     o.drain = Some(c.water);
+                    o.dye[0] = c.dye as i32;
                     outs.push(o);
                     continue;
                 }
                 let water = i64::from(c.water);
-                // (a film too thin to run, at rest: nothing to do)
-                if water < k.film && c.flow == [0; 4] {
+                // (a film too thin to run, at rest: nothing to do; slice 7:
+                // the film and the push by the liquid's kind and share)
+                let (film, gain) = (film_of(c, k), gain_of(c, k));
+                if water < film && c.flow == [0; 4] {
                     continue;
                 }
                 let top = top_of(c.floor, Some(c));
-                if water >= k.film {
+                if water >= film {
                     let top_mm = i32::try_from(ceil_div64(top, PER_MM)).unwrap_or(i32::MAX);
                     let rest = c.flow == [0; 4];
                     for (d, (dx, dz)) in dirs.iter().enumerate() {
@@ -1350,7 +1651,7 @@ impl Grid {
                         // (a stack at rest runs only to a top lower by
                         // more than `still`: a pool at rest sleeps)
                         let diff = (top - top_n - if rest { k.still } else { 0 }).min(i64::from(i32::MAX));
-                        let f = (i64::from(c.flow[d]) * k.keep_pm).div_euclid(1000) + (diff * k.flow_pm).div_euclid(1000);
+                        let f = (i64::from(c.flow[d]) * k.keep_pm).div_euclid(1000) + (diff * gain).div_euclid(1000);
                         o.flow[d] = f.clamp(0, i64::from(i32::MAX)) as i32;
                         o.to[d] = to;
                     }
@@ -1358,6 +1659,29 @@ impl Grid {
                     if sum > water {
                         for f in &mut o.flow {
                             *f = (i64::from(*f) * water / sum) as i32;
+                        }
+                    }
+                    // (slice 7) the dye goes with the water, by its share:
+                    // what stays is the share of what stays (so a stack
+                    // never holds more dye than water), the rest each way
+                    // by its flow
+                    let dye = i64::from(c.dye);
+                    if dye > 0 {
+                        let out: i64 = o.flow.iter().map(|&f| i64::from(f)).sum();
+                        let gone = dye - dye * (water - out) / water;
+                        let mut given = 0i64;
+                        for d in 0..4 {
+                            let x = i64::from(o.flow[d]) * dye / water;
+                            o.dye[d] = x as i32;
+                            given += x;
+                        }
+                        // (what is over, a unit or so, to the ways with room:
+                        // no way carries more dye than water)
+                        let mut over = gone - given;
+                        for d in 0..4 {
+                            let give = (i64::from(o.flow[d]) - i64::from(o.dye[d])).min(over).max(0);
+                            o.dye[d] += give as i32;
+                            over -= give;
                         }
                     }
                 }
@@ -1374,10 +1698,13 @@ impl Grid {
             if let Some(had) = o.drain {
                 self.drained += i64::from(had);
                 c.water -= had;
+                c.dye = c.dye.saturating_sub(o.dye[0] as u32);
                 c.flow = [0; 4];
             } else {
                 let out: i64 = o.flow.iter().map(|&f| i64::from(f)).sum();
                 c.water = (i64::from(c.water) - out) as u32;
+                let out_dye: i64 = o.dye.iter().map(|&f| i64::from(f)).sum();
+                c.dye = (i64::from(c.dye) - out_dye) as u32;
                 c.flow = o.flow;
             }
             let (col, wet) = (c.col, before.0 != c.water);
@@ -1411,10 +1738,24 @@ impl Grid {
                             ..GridCell::default()
                         });
                         n.water = u32::try_from(i64::from(n.water) + f).unwrap_or(u32::MAX);
+                        // (slice 7) the dye with it; the mix named by the higher kind
+                        if o.dye[d] > 0 {
+                            n.dye = n.dye.saturating_add(o.dye[d] as u32);
+                            n.kind = n.kind.max(o.kind);
+                        }
                         self.wake(ni, nk, si);
                         moved.insert(nck);
                     }
                 }
+            }
+        }
+        // (slice 7) a stack whose dye all ran off is water again
+        for o in &outs {
+            if o.kind != WATER
+                && let Some(c) = self.chunks.get_mut(&o.ck).and_then(|ch| ch.get_mut(&o.key))
+                && c.dye == 0
+            {
+                c.kind = WATER;
             }
         }
         // the empty stacks go (each was stepped, so its chunk moved)
@@ -1432,6 +1773,8 @@ impl Grid {
             self.dirty.insert(*ck);
         }
         self.active = moved;
+        // (slice 7) the oil aflame
+        self.burn(w, s, k);
     }
 
     /// The order-free sum of every stack (the pages' check).
@@ -1442,6 +1785,10 @@ impl Grid {
                 let mut h = 0x811c_9dc5u32;
                 for v in [ck, u32::from(c.col), c.floor as u32, u32::from(c.mat), u32::from(c.packed), c.loose, u32::from(c.ice), c.water, u32::from(c.kind), u32::from(c.tint), c.flow[0] as u32, c.flow[1] as u32, c.flow[2] as u32, c.flow[3] as u32, c.fell] {
                     h = mix(h, v);
+                }
+                // (slice 7) and the dye, where there is any
+                if c.dye > 0 {
+                    h = mix(h, c.dye);
                 }
                 sum = sum.wrapping_add(h);
             }
@@ -1461,7 +1808,8 @@ impl Grid {
     /// The `grid` frame: everything, for a page that has nothing (or
     /// asked again): `grid`, `at <epoch> <step>`, a `c` line a stack
     /// (chunk, column, floor, mat, packed, loose, ice, water, kind, tint,
-    /// the four outflows), then the changes still to come (`gridc` lines).
+    /// the four outflows, fell, slice 7: dye), then the changes still to
+    /// come (`gridc` lines).
     pub fn frame(&self) -> String {
         let mut out = format!(
             "grid\nat {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
@@ -1474,8 +1822,8 @@ impl Grid {
             cells.sort_unstable_by_key(|c| key(c.col, c.floor));
             for c in cells {
                 out.push_str(&format!(
-                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
-                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3], c.fell
+                    "c {ck} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                    c.col, c.floor, c.mat, c.packed, c.loose, c.ice, c.water, c.kind, c.tint, c.flow[0], c.flow[1], c.flow[2], c.flow[3], c.fell, c.dye
                 ));
             }
         }
@@ -1530,6 +1878,9 @@ impl Grid {
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
             let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
+            if cells.values().any(|c| c.tint > 0) {
+                g.burning.insert(ck);
+            }
             if !cells.is_empty() {
                 g.chunks.insert(ck, cells);
                 g.active.insert(ck);
@@ -1574,6 +1925,14 @@ pub struct Host {
     since_save: u64,
     /// (slice 3) the snow fallen when last saved (a fill is saved too)
     saved_fallen: u32,
+    /// (slice 7) each body's blood left when last looked at (µl) and what
+    /// was over of a unit; each block's oil when last looked at (ml; None:
+    /// not looked at yet); each retching body's last wave; whether flames
+    /// were last published
+    bled: HashMap<crate::schema::BodyId, (u64, u64)>,
+    oiled: Option<HashMap<u32, i32>>,
+    waves: HashMap<crate::schema::BodyId, u64>,
+    flaming: bool,
 }
 
 type Entry = (Weak<Db<Arena>>, Arc<Mutex<Host>>);
@@ -1608,6 +1967,10 @@ pub fn host(db: &Arc<Db<Arena>>) -> Result<Arc<Mutex<Host>>, String> {
         hashes: VecDeque::new(),
         since_save: 0,
         saved_fallen: u32::MAX,
+        bled: HashMap::new(),
+        oiled: None,
+        waves: HashMap::new(),
+        flaming: false,
     }));
     all.push((Arc::downgrade(db), h.clone()));
     Ok(h)
@@ -1634,6 +1997,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         h.generation += 1;
         h.changes.clear();
         h.hashes.clear();
+        h.oiled = None;
     }
     let last = *h.last_ms.get_or_insert(now_ms);
     let due = now_ms.saturating_sub(last) / STEP_MS;
@@ -1642,6 +2006,11 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     }
     let steps = due.min(MOST_STEPS);
     h.last_ms = Some(if due > MOST_STEPS { now_ms } else { last + steps * STEP_MS });
+    // (slice 7) what the bodies bled, retched and the tops' oil ran off,
+    // spilt on the grid every LOOK_EVERY steps; the flames that light oil
+    if (h.grid.step + steps) / LOOK_EVERY != h.grid.step / LOOK_EVERY {
+        liquids(db, &mut h, now_ms)?;
+    }
     if h.grid.is_empty() {
         h.grid.step += steps;
         return Ok(());
@@ -1674,6 +2043,12 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     if melts && h.grid.fallen > 0 {
         melt_round_fires(db, &mut h, &w, &k, now_ms)?;
     }
+    // (slice 7) the oil aflame, for the fire's rules (`fire::sources`)
+    if !h.grid.burning.is_empty() || h.flaming {
+        let f = h.grid.flames();
+        h.flaming = !f.is_empty();
+        publish_flames(db, f);
+    }
     h.since_save += steps;
     let drift_sum = h.grid.fallen.wrapping_add(h.grid.drifted.wrapping_mul(7));
     if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || drift_sum != h.saved_fallen) {
@@ -1682,6 +2057,155 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         save(db, &mut h.grid)?;
     }
     Ok(())
+}
+
+/// (Slice 7) Steps between the looks at what the bodies bled and the oil.
+pub const LOOK_EVERY: u64 = 4;
+/// (Slice 7) mm: how near a flame lights oil on the grid.
+pub const LIGHT_MM: i32 = 300;
+
+/// (Slice 7) What came to the grid since the last look: each body's blood
+/// lost (a man's blood, the undead's ooze; an oily kind's leak comes by
+/// the tops' oil) spilt where it stands; a retching body's new wave
+/// (`liquid.vomit_ml`) spilt before it; each top's oil that rose (a pot,
+/// a leak: `fire::spill`) run off as `liquid.oil_run_pm` of it; and each
+/// flame (a burning block, a lit thing lying, a body aflame) beside oil
+/// on the grid lights it. Changes, sent to the pages.
+fn liquids(db: &Arc<Db<Arena>>, h: &mut Host, now_ms: u64) -> Result<(), String> {
+    use crate::schema::BodyId;
+    type Body = (BodyId, u64, [i32; 3], i32, u8, Option<u64>);
+    let b = crate::place::get();
+    let first = h.oiled.is_none();
+    let (bodies, oil, flames, run_pm, vomit_ml, least) = db
+        .read(|r| -> fold3::Result<(Vec<Body>, Vec<(u32, i32, [i32; 3])>, Vec<[i32; 3]>, i64, i64, i64)> {
+            let mut bodies = Vec::new();
+            for row in r.blood.iter() {
+                let (body, blood) = row?;
+                let Some(at) = r.stance.get(&body)? else { continue };
+                let kind = crate::creature::row_of(r, body)?;
+                let liquid = if kind.oily {
+                    WATER
+                } else if kind.ooze.is_some() {
+                    OOZE
+                } else {
+                    BLOOD
+                };
+                let wave = r.retches.get(&body)?.filter(|w| now_ms >= w.since_ms).map(|w| (now_ms - w.since_ms) / w.every_ms.max(1));
+                bodies.push((body, blood.left_ul, at.pos_mm, at.yaw_mrad, liquid, wave));
+            }
+            let ch = crate::matter::read(r)?;
+            let mut oil = Vec::new();
+            for row in r.fires.iter() {
+                let (id, f) = row?;
+                if f.oil_ml <= 0 {
+                    continue;
+                }
+                let Some(bx) = crate::matter::box_of(b, &ch, id) else { continue };
+                oil.push((id, f.oil_ml, [(bx[0] + bx[3]) / 2, bx[4], (bx[2] + bx[5]) / 2]));
+            }
+            let mut flames = crate::fire::flame_points(r, now_ms)?;
+            for row in r.burning.iter() {
+                let (body, f) = row?;
+                if f.aflame != 0
+                    && let Some(at) = r.stance.get(&body)?
+                {
+                    flames.push(at.pos_mm);
+                }
+            }
+            let get = |key: &str| tuning::value_in(r, key).map(|v| v / 1000);
+            Ok((bodies, oil, flames, get("liquid.oil_run_pm")?.clamp(0, 1000), get("liquid.vomit_ml")?.max(0), get("liquid.oil_least_um")? * PER_MM / 1000))
+        })
+        .map_err(|e| format!("could not read what bled for the grid: {e}"))?;
+    for (body, left, at, yaw, liquid, wave) in bodies {
+        let (was, rem) = h.bled.get(&body).copied().unwrap_or((left, 0));
+        // (a litre is 250 000 units: a µl a quarter of one)
+        if left < was && liquid != WATER {
+            let lost = was - left + rem;
+            let units = i64::try_from(lost / 4).unwrap_or(0);
+            h.bled.insert(body, (left, lost % 4));
+            if units > 0 {
+                push(h, Change::Spill { at, units, kind: liquid });
+            }
+        } else {
+            h.bled.insert(body, (left, rem));
+        }
+        match wave {
+            Some(n) if h.waves.get(&body) != Some(&n) => {
+                h.waves.insert(body, n);
+                if vomit_ml > 0 {
+                    let a = f64::from(yaw) / 1000.0;
+                    let ahead = [at[0] - (a.sin() * 350.0) as i32, at[1], at[2] - (a.cos() * 350.0) as i32];
+                    push(h, Change::Spill { at: ahead, units: vomit_ml * 250, kind: VOMIT });
+                }
+            }
+            Some(_) => {}
+            None => {
+                h.waves.remove(&body);
+            }
+        }
+    }
+    let seen = h.oiled.get_or_insert_with(HashMap::new);
+    let mut runs = Vec::new();
+    let mut now: HashMap<u32, i32> = HashMap::new();
+    for (id, ml, top) in oil {
+        let was = seen.get(&id).copied().unwrap_or(0);
+        if !first && ml > was {
+            runs.push((top, i64::from(ml - was) * run_pm / 1000));
+        }
+        now.insert(id, ml);
+    }
+    *seen = now;
+    for (top, ml) in runs {
+        if ml > 0 {
+            push(h, Change::Spill { at: top, units: ml * 250, kind: OIL });
+        }
+    }
+    for p in flames {
+        if h.grid.unlit_oil_near(p, LIGHT_MM, least) {
+            push(h, Change::Ignite { at: p, r: LIGHT_MM });
+        }
+    }
+    Ok(())
+}
+
+type Flames = (Weak<Db<Arena>>, Vec<[i32; 6]>);
+static FLAMES: OnceLock<Mutex<Vec<Flames>>> = OnceLock::new();
+
+/// (Slice 7) The oil aflame on `db`'s grid published (the boxes of
+/// [`Grid::flames`]).
+fn publish_flames(db: &Arc<Db<Arena>>, f: Vec<[i32; 6]>) {
+    let mut all = FLAMES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(w, _)| w.strong_count() > 0);
+    match all.iter_mut().find(|(w, _)| same(w, db)) {
+        Some(e) => e.1 = f,
+        None => all.push((Arc::downgrade(db), f)),
+    }
+}
+
+/// (Slice 7) The oil aflame on `db`'s grid, as last published.
+pub fn flames_of(db: &Db<Arena>) -> Vec<[i32; 6]> {
+    let all = FLAMES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().find(|(w, _)| same(w, db)).map(|(_, f)| f.clone()).unwrap_or_default()
+}
+
+thread_local! {
+    static NOW_FLAMES: std::cell::RefCell<Vec<[i32; 6]>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// (Slice 7) `f` run with `db`'s burning oil as the fire's sources
+/// ([`flames_now`]): the fire's rules read it there, as they read the
+/// blocks burning.
+pub fn with_flames<R>(db: &Db<Arena>, f: impl FnOnce() -> R) -> R {
+    let fl = flames_of(db);
+    NOW_FLAMES.with(|n| *n.borrow_mut() = fl);
+    let out = f();
+    NOW_FLAMES.with(|n| n.borrow_mut().clear());
+    out
+}
+
+/// (Slice 7) The burning oil set by [`with_flames`] (none outside it).
+pub fn flames_now() -> Vec<[i32; 6]> {
+    NOW_FLAMES.with(|n| n.borrow().clone())
 }
 
 /// (Slice 3) The most fires that melt the snow at once.
@@ -1770,15 +2294,26 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
 /// A `pour <x> <y> <z> <litres>` line (the test aid): `litres` poured at
 /// (x, y, z) mm, made at the grid's next step.
 pub fn pour(db: &Arc<Db<Arena>>, at: [i32; 3], litres: i64) -> Result<(), String> {
-    if !(1..=2000).contains(&litres) {
+    pour_as(db, at, litres, WATER)
+}
+
+/// (Slice 7) A `pour <x> <y> <z> <litres> <kind>` line (the test aid): a
+/// liquid of `kind` poured (water as [`pour`]; the rest spilt on the 3 × 3
+/// columns there).
+pub fn pour_as(db: &Arc<Db<Arena>>, at: [i32; 3], litres: i64, kind: u8) -> Result<(), String> {
+    if kind != AFLAME && !(1..=2000).contains(&litres) {
         return Err("a pour is 1 to 2000 litres".into());
+    }
+    if kind > OIL && kind != AFLAME {
+        return Err("a liquid's kind is 0 (water) to 4 (oil), or 255 (light the oil there)".into());
     }
     let h = host(db)?;
     let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
     // a litre is 2500 mm over one 20 mm column
     let units = litres * 1_000_000 / i64::from(VOXEL_MM * VOXEL_MM) * PER_MM;
     let s = h.grid.step + 1;
-    let c = Change::Pour { at, units };
+    // (slice 7, a test aid: kind AFLAME lights the oil within LIGHT_MM)
+    let c = if kind == AFLAME { Change::Ignite { at, r: LIGHT_MM } } else if kind == WATER { Change::Pour { at, units } } else { Change::Spill { at, units, kind } };
     h.grid.pending.push((s, c));
     h.seq += 1;
     let seq = h.seq;
@@ -2026,6 +2561,43 @@ mod tests {
         assert!(hollows > 20, "the field has its hollows");
         assert!(g.stored() > 0, "puddles stand");
         assert_eq!(g.rain, 300);
+    }
+
+    /// (Slice 7) Blood and oil spilt run, mix with the rain and drain by
+    /// the same rule as water: what is spilt and rained is what is stored,
+    /// ran out, soaked, dried or burnt; a stack never holds more dye than
+    /// liquid; oil lit burns away. (The hashes printed are grid.js's.)
+    #[test]
+    fn liquids_run_mix_drain_and_burn_conserving_what_is_spilt() {
+        let (b, ch, levels) = world_parts();
+        let w = World { b, ch: &ch, levels: &levels };
+        let k = Knobs::defaults();
+        let mut g = Grid::new(b);
+        let keep = b.ground_at(0, 0, 3000).unwrap();
+        let grass = b.ground_at(-31_400, 0, 3000).unwrap();
+        g.pending.push((1, Change::Spill { at: [0, keep, 0], units: 3 * 250_000, kind: BLOOD }));
+        g.pending.push((1, Change::Spill { at: [-31_000, grass, 400], units: 2 * 250_000, kind: OIL }));
+        g.pending.push((5, Change::Spill { at: [-31_200, grass, -300], units: 2 * 250_000, kind: OOZE }));
+        g.pending.push((40, Change::Pour { at: [200, keep, 0], units: 5 * 250_000 }));
+        g.pending.push((200, Change::Rain { pm: 1000 }));
+        g.pending.push((300, Change::Ignite { at: [-31_000, grass, 400], r: 300 }));
+        let mut burnt = false;
+        for n in 0..2400 {
+            g.step(&w, &k);
+            assert_eq!(g.poured, g.stored() + g.drained + g.soaked + g.dried, "step {n}");
+            for c in g.chunks.values().flat_map(|c| c.values()) {
+                assert!(c.dye <= c.water, "step {n}: dye {} over water {}", c.dye, c.water);
+            }
+            burnt |= !g.burning.is_empty();
+            if (n + 1) % 200 == 0 {
+                let dye: u64 = g.chunks.values().flat_map(|c| c.values()).map(|c| u64::from(c.dye)).sum();
+                println!("hash at step {}: {} ({} stacks, dye {dye}, {} burning chunks)", g.step, g.hash(), g.chunks.values().map(|c| c.len()).sum::<usize>(), g.burning.len());
+            }
+        }
+        assert!(burnt, "the oil caught");
+        assert!(g.burning.is_empty(), "and burnt out");
+        let blood = g.chunks.values().flat_map(|c| c.values()).filter(|c| c.kind == BLOOD && c.dye > 0).count();
+        println!("blood stacks left {blood}; drained {} l, soaked {} l, dried {} l", g.drained / 250_000, g.soaked / 250_000, g.dried / 250_000);
     }
 
     /// The design's second: a body's depth read from the grid.

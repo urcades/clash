@@ -178,6 +178,10 @@ window.SoundEvents = (() => {
       snow: num(d.snow) ?? 0,
       packed: unit(d.packed) ?? 0,
     };
+    // (weather, slice 7) a pool of a liquid not water under the foot (the
+    // grid's: blood | ooze | vomit | oil; said only when there is one), and
+    // how deep it is (`poolDepth`, m)
+    if (POOLS.includes(d.pool)) { f.pool = d.pool; f.poolDepth = num(d.poolDepth) ?? 0; }
     f.weight = num(d.weight) ?? stepWeight(f);
     return f;
   }
@@ -402,9 +406,11 @@ window.SoundEvents = (() => {
   // (the sound pass, slice 4) and what drips: blood, an undead's `ooze`
   // (thick, slow), an automaton's `oil` (thick, dark)
   const FLUIDS = ["blood", "ooze", "oil"];
+  const POOLS = ["blood", "ooze", "vomit", "oil"]; // (weather, slice 7) the grid's liquids
   function drip(d) {
     const f = { size: unit(d.size) ?? 0.5, surface: SURFACES.includes(d.surface) ? d.surface : null };
     if (FLUIDS.includes(d.fluid) && d.fluid !== "blood") f.fluid = d.fluid; // (blood: as before, unsaid)
+    if (d.pool) f.pool = true; // (weather, slice 7) it fell into a pool on the floor (a plip, not a tick)
     return f;
   }
   // A lodged blade pulled from the body: how `depth` 0..1 it was in, the

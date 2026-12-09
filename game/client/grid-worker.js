@@ -23,7 +23,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     // (the worker keeps its own time: the page's clock is its own plus
     // `skew`, set by each `run`, whose levels and knobs it steps with until
     // the next)
-    let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity, sentDrift = 0;
+    let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity, sentDrift = 0, flaming = false;
     function take(m) {
       if (m.t === "make") { G = window.Grid.make(m.b); return; }
       if (!G) return;
@@ -46,13 +46,17 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       // (weather, slice 3) the snow's regions drawn again (a few chunks a run)
       const snowParts = window.Grid.snowMesh(G, args.eye);
       // (weather, slice 4: and when the snow drifted moved, for the page's footing)
-      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0 && G.drifted === sentDrift) return;
+      // (weather, slice 7) the oil aflame: its boxes while any burns, once
+      // more (none) when it is out
+      const burning = G.burning.size > 0, flames = burning || flaming ? window.Grid.flames(G) : null;
+      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0 && G.drifted === sentDrift && !flames) return;
+      flaming = burning;
       sentDrift = G.drifted;
       const read = [], hand = [];
       for (const ck of G.redraw) {
         const p = window.Grid.readOf(G, ck);
         read.push([ck, p]);
-        if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer, p.snow.buffer);
+        if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer, p.snow.buffer, p.kd.buffer);
       }
       for (const part of snowParts) if (part.data) hand.push(part.data.buffer);
       let drawn = null, count = 0;
@@ -66,7 +70,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       let stacks = 0;
       for (const c of G.chunks.values()) stacks += c.size;
       const stored = runs++ % STORED_EVERY === 0 ? window.Grid.stored(G) : -1;
-      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks, fallen: G.fallen, snow: G.snow, snowParts, drifted: G.drifted, driftOct: G.driftOct }, hand);
+      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks, fallen: G.fallen, snow: G.snow, snowParts, drifted: G.drifted, driftOct: G.driftOct, flames }, hand);
     }
     setInterval(() => { try { tick(); } catch (err) { self.postMessage({ t: "error", why: String(err && err.stack || err) }); } }, window.Grid.STEP_MS);
     self.onmessage = (e) => {

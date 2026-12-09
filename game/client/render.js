@@ -852,8 +852,10 @@ uniform highp vec4 uDark; // (LIT's: the eye, xyz)
 out highp vec3 vPos;
 out float vPacked;
 flat out uint vFace;
+flat out uint vStain; // (weather, slice 7) a liquid on the column: kind × 16 + how much (sixteenths)
 void main() {
-  vFace = aSnow.w;
+  vFace = aSnow.w & 3u;
+  vStain = aSnow.w >> 2u;
   highp float s = float(aSnow.x), L = float(aSnow.y), P = float(aSnow.z) * 2000.0, d;
   if (aFell < 0.0) d = clamp(floor(uFallen.x * s / 1000.0) + (s > 0.0 && aLee.y == int(uDrift.y) ? floor(uDrift.x * float(aLee.x) / 1000.0) : 0.0), 0.0, uFallen.y);
   else d = P + min(L + floor(max(0.0, uFallen.x - aFell) * s / 1000.0), max(0.0, uFallen.y - P));
@@ -861,8 +863,8 @@ void main() {
   highp float y = max(vox > 0.0 ? F + vox * 0.02 : F - 0.05, float(aFloor.y) / 1000.0);
   vPos = vec3(uOrigin.x + float(aCol.x) * 0.02, y, uOrigin.y + float(aCol.y) * 0.02);
   // (a side stands 2 mm out toward the eye, before the ground's own step face)
-  if (aSnow.w == 1u) vPos.x += uDark.x >= vPos.x ? 0.002 : -0.002;
-  if (aSnow.w == 2u) vPos.z += uDark.z >= vPos.z ? 0.002 : -0.002;
+  if (vFace == 1u) vPos.x += uDark.x >= vPos.x ? 0.002 : -0.002;
+  if (vFace == 2u) vPos.z += uDark.z >= vPos.z ? 0.002 : -0.002;
   vPacked = d > 0.0 ? min(1.0, P / d) : 0.0;
   gl_Position = uViewProj * vec4(vPos, 1.0);
 }`;
@@ -872,6 +874,7 @@ ${HEARD}${LIT}
 in highp vec3 vPos;
 in float vPacked;
 flat in uint vFace;
+flat in uint vStain;
 out vec4 outColor;
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void main() {
@@ -882,6 +885,13 @@ void main() {
   vec3 cell = floor(vPos * 50.0 - n * 0.5);
   float speck = h21(cell.xz + cell.y * 17.0);
   vec3 c = mix(vec3(0.86, 0.88, 0.92), vec3(0.70, 0.73, 0.78), vPacked) * (0.93 + 0.09 * speck);
+  // (weather, slice 7) blood soaked into the snow, red, patchy by the voxel
+  if (vStain > 0u) {
+    uint kind = vStain >> 4u;
+    float much = float(vStain & 15u) / 15.0 * (0.75 + 0.35 * speck);
+    vec3 tint = kind == 1u ? vec3(0.62, 0.05, 0.06) : kind == 2u ? vec3(0.25, 0.04, 0.035) : kind == 3u ? vec3(0.62, 0.55, 0.25) : vec3(0.10, 0.09, 0.08);
+    c = mix(c, tint, clamp(much, 0.0, 0.92));
+  }
   // (snow takes light in and gives it out round about: a side is lit
   // nearly as its top is, a little less)
   vec3 shade = lightAt(vFace == 0u ? n : normalize(n + vec3(0.0, 1.4, 0.0)), n, vPos, 0.5) * (vFace == 0u ? 1.0 : 0.88);
@@ -1003,10 +1013,15 @@ uniform mat4 uViewProj;
 out vec3 vWorld;
 out vec2 vFlow;
 flat out int vFace;
+flat out int vStain;
 void main() {
   vWorld = aPos;
   vFlow = aFlow;
-  vFace = int(aFace + 0.5);
+  // (weather, slice 7) the face's number carries the liquid: face + 8 ×
+  // (kind × 16 + the dye's share in fifteenths)
+  int raw = int(aFace + 0.5);
+  vFace = raw & 7;
+  vStain = raw >> 3;
   gl_Position = uViewProj * vec4(aPos, 1.0);
 }`;
   const WATER_FS = `#version 300 es
@@ -1016,6 +1031,7 @@ ${LIT}
 in vec3 vWorld;
 in vec2 vFlow;
 flat in int vFace;
+flat in int vStain;
 uniform float uTime;
 uniform vec3 uEye;
 uniform sampler2D uDye;
@@ -1038,6 +1054,15 @@ void main() {
   // (bodies, slice 3) blood in the water: toward a dark red, a little thicker
   float dye = texture(uDye, (vWorld.xz - uDyeBox.xy) * uDyeBox.zw).r;
   base = mix(base, vec3(0.30, 0.03, 0.035), dye);
+  // (weather, slice 7) the grid's liquids by kind: blood dark red, the
+  // undead's ooze near black red, vomit a sour yellow-brown, oil near black
+  // with a rainbow sheen (it floats: a little shows strongly)
+  int kind = vStain >> 4;
+  float share = float(vStain & 15) / 15.0, oil = 0.0;
+  if (kind == 1) { base = mix(base, vec3(0.26, 0.015, 0.02), sqrt(share)); dye = max(dye, share); }
+  else if (kind == 2) { base = mix(base, vec3(0.09, 0.02, 0.018), sqrt(share)); dye = max(dye, share); }
+  else if (kind == 3) { base = mix(base, vec3(0.36, 0.30, 0.12), sqrt(share)); dye = max(dye, share * 0.6); }
+  else if (kind == 4) { oil = min(1.0, share * 3.0); base = mix(base, vec3(0.035, 0.03, 0.025), oil); dye = max(dye, oil * 0.8); }
   vec3 light = lightAt(flat_n, flat_n, vWorld, 0.2);
   vec3 c = (base + vec3(0.05, 0.07, 0.07) * r * (1.0 - 0.6 * dye)) * light * 0.8;
   // what the surface catches: the sky by the angle, the key light's glint
@@ -1048,6 +1073,7 @@ void main() {
   vec3 sky = mix(uHorizon, uZenith, clamp(rf.y, 0.0, 1.0)) * skySeen(vWorld, flat_n);
   float glint = pow(max(dot(rf, uKey), 0.0), 120.0) * (dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(vWorld, flat_n) : 0.0);
   c = mix(c, sky, fres * 0.85) + uKeyColor * glint * 1.5;
+  if (oil > 0.0) c += oil * (0.04 + 0.12 * fres) * (0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.33, 0.67) + 0.6 * r + 2.0 * fres))) * light;
   c *= darkSeen(light, vWorld);
   float edge = abs(v.y);
   float a = (vFace == 0 ? mix(0.85, 0.55, edge) : 0.7) + 0.12 * dye + fres * 0.2;

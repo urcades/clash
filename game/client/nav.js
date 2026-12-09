@@ -455,7 +455,7 @@ window.Nav = (() => {
     // (weather, slice 3) in snow, as Move's: loose snow shortens the step, packed snow slips
     const sn = !s.air && o.snow ? o.snow(from) : null;
     if (sn && sn.drag < 1) { p[0] = from[0] + (p[0] - from[0]) * Math.max(0, sn.drag); p[2] = from[2] + (p[2] - from[2]) * Math.max(0, sn.drag); }
-    const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull), o.wet ? o.wet(from) : 0, sn ? sn.packed : 0) : 1; // (weather, slice 2: and wet ground)
+    const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull), o.wet ? o.wet(from) : 0, sn ? sn.packed : 0, o.slick ? o.slick(from) : 0) : 1; // (weather, slice 2: and wet ground; slice 7: and oil)
     if (hold < 1 && dt > 0) {
       const want = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt], v = s.slide || want;
       const most = M.C.sv_accelerate * M.C.sv_maxspeed * hold * dt;

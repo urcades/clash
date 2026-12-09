@@ -397,7 +397,7 @@
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
@@ -459,7 +459,7 @@
   const navOpts = () => ({ hull: HULL, height: Move.C.HEIGHT, step: Move.C.STEP, jump: Move.C.JUMP_HEIGHT - 0.1, gravity: Move.C.sv_gravity, jumpSpeed: Move.C.JUMP_SPEED });
   function placeClone(from, dt, jump) {
     cloneFeet.pos = cloneState.pos;
-    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(CLONE, p) }); // (weather, slice 2: one rule for both; slice 3: and the snow's; slice 4: and the gusts')
+    Nav.stepBody(cloneFeet, Place.current(), from, dt, !!jump, { ...navOpts(), water: (p) => wetAt(p, waterHow[CLONE]), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(CLONE, p) }); // (weather, slice 2: one rule for both; slice 3: and the snow's; slice 4: and the gusts')
   }
   // (the arena, slice 3) the clone's map of the place (Nav), grown a few ms
   // a frame once the place is known (navGrow), so no frame stalls; its way
@@ -755,6 +755,15 @@
       const tall = down ? 0.3 : 1.7, count = Math.min(6, 1 + (n >> 1));
       for (let i = 0; i < count; i++) fireExtra.push({ p: [pos[0] + 0.15 * Math.sin(i * 2.3), pos[1] + 0.1 + (tall * (i + 0.5)) / count, pos[2] + 0.15 * Math.cos(i * 2.3)], size: 0.3, light: "body", by: id, skip: [id, SHELL + id] });
     }
+    // (weather, slice 7) the oil aflame on the grid: a flame each 200 mm
+    // square, heard as a body's flames are, and lit as one body's (its
+    // first two flames: FireLight's one light a body)
+    const oilFlames = grid ? Grid.flamesOf(grid) : [];
+    for (let i = 0; i < oilFlames.length; i++) {
+      const f = oilFlames[i], p = [(f[0] + f[3]) / 2000, f[4] / 1000 + 0.08, (f[2] + f[5]) / 2000];
+      fireExtra.push({ p, size: 0.32, light: i < 2 ? "body" : undefined, by: "oil" });
+      if (i % 4 === 0 && litDrawn.length < 12) litDrawn.push({ id: `oil${i}`, p, lit: true });
+    }
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
@@ -805,7 +814,8 @@
   // (weather, slice 1) the grid's test aid: `water.pour_l` litres poured
   // where the player looks (within 8 m, a little back toward it off what it
   // meets), else 1.5 m ahead of its feet
-  function pourAid() {
+  // (weather, slice 7) `kind`: 1 blood, 4 oil (a tenth of the water's litres, at least 1)
+  function pourAid(kind = 0) {
     const b = Place.current();
     if (!b || !net) return;
     const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
@@ -813,8 +823,10 @@
     const hit = Place.segment(b, eye, [eye[0] + dir[0] * 8, eye[1] + dir[1] * 8, eye[2] + dir[2] * 8]);
     const flat = Math.hypot(dir[0], dir[2]) || 1;
     const at = hit ? hit.at.map((v, i) => v - dir[i] * 0.15) : [player.p[0] + (dir[0] / flat) * 1.5, player.p[1] + 0.3, player.p[2] + (dir[2] / flat) * 1.5];
-    net.send(`pour ${Math.round(at[0] * 1000)} ${Math.round(at[1] * 1000)} ${Math.round(at[2] * 1000)} ${Math.max(1, gridKnobs.pour)}`);
-    noiseAt("splash", at, undefined, 0, 1, { what: "item", mass: 40, speed: 3 });
+    if (kind === 255) { const g = Place.groundAt(b, at[0], at[2], at[1] + 0.3); if (g !== null && g !== undefined) at[1] = g; } // (lit on the floor there)
+    const litres = kind === 255 ? 0 : kind ? Math.max(1, Math.round(gridKnobs.pour / 10)) : Math.max(1, gridKnobs.pour); // (255: light the oil there)
+    net.send(`pour ${Math.round(at[0] * 1000)} ${Math.round(at[1] * 1000)} ${Math.round(at[2] * 1000)} ${litres}${kind ? ` ${kind}` : ""}`);
+    if (kind !== 255) noiseAt("splash", at, undefined, 0, 1, { what: "item", mass: 40, speed: 3 });
   }
   // (hazards, slice 4) the mechanisms (Mech): the server's `mech` frame
   // kept (`mechMsg` at `mechAt`, put on the place again whenever it
@@ -3193,7 +3205,7 @@
   const panel = Panel.create((text) => (text === Panel.CLONE_WRAP ? ((cloneWrapAsked = true), true) : net && net.send(text)));
   Panel.updateBodies(panel, new Map(), Move.DEFAULT_BODY_G);
   panel.onKindle = kindleAid; // (hazards, slice 3: the fire test aid)
-  panel.onPour = pourAid; // (weather, slice 1: the grid's test aid)
+  panel.onPour = (kind) => pourAid(kind || 0); // (weather, slice 1: the grid's test aid; slice 7: blood and oil)
   // (weather and light, slice L1) The time of day: the test aid's hour
   // (the run draws one in slice 9), kept in the browser; while `run` the
   // hour passes at LIGHT_RUN hours a second (to watch the sun go round).
@@ -3231,8 +3243,26 @@
   const materialPattern = new Map(); // a material's name → its pattern (the place's)
   panel.onRain = (pm) => { if (net) net.send(`rain ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
   let rainShown = -1, rainAt = 0;
+  // (weather, slice 7) the grid's liquid under feet at p, if it is not
+  // water: { kind, share } (Grid.waterAt's); how slick it makes the
+  // ground: blood (ooze, vomit) wets it, up to liquid.blood_slip_pm of
+  // the rain's wettest, by its share (wetFoot); oil holds the feet less
+  // still, toward move.OIL_GRIP (slickFoot)
+  let bloodSlip = 0.8;
+  function liquidFoot(p) {
+    const w = grid ? Grid.waterAt(grid, p[0], p[1], p[2]) : null;
+    return w && w.kind ? w : null;
+  }
+  function slickFoot(p) {
+    const l = liquidFoot(p);
+    return l && l.kind === Grid.OIL ? Math.min(1, l.share * 2) : 0;
+  }
   // how wet the ground under feet at p is for their hold (Move.grip's `wet`)
   function wetFoot(p) {
+    const l = liquidFoot(p), blood = l && l.kind !== Grid.OIL ? Math.min(1, l.share * 1.5) * bloodSlip : 0;
+    return Math.max(blood, rainFoot(p));
+  }
+  function rainFoot(p) {
     if (!(rain.ground > 0)) return 0;
     const b = Place.current();
     if (!b) return 0;
@@ -4275,6 +4305,7 @@
         else if (key.startsWith("gale.")) { if (!Grid.knob(gridKnobs, key, value)) Gale.knob(galeKnobs, key, value); } // (weather, slice 4)
         else if (key.startsWith("fog.")) Fog.knob(fogKnobs, key, value); // (weather, slice 5)
         else if (key.startsWith("cold.")) Cold.knob(coldKnobs, key, value); // (weather, slice 6)
+        else if (key.startsWith("liquid.")) { if (key === "liquid.blood_slip_pm") bloodSlip = Math.max(0, Math.min(1, value / 1e6)); else Grid.knob(gridKnobs, key, value); } // (weather, slice 7)
         else if (key.startsWith("rag.")) Ragdoll.knob(ragKnobs, key, value); // (bodies, slice 1)
         else if (Down.knob(downKnobs, key, value)) {} // (bodies, slice 2: down.*, rise.*, roll.*, crawl.*)
         else if (Readout.knob(readoutKnobs, key, value)) {} // (bodies, slice 4: log.*, report.*)
@@ -5479,6 +5510,7 @@
     return !a || !(y < a.level) ? 0 : a.flow[0] || a.flow[1] ? 2 : 1;
   };
   let paintBasins = null; // the water whose basins Paint washes in
+  const stainQueue = [], STAINS_A_FRAME = 48; // (weather, slice 7) the grid's stains waiting for the painter (flat: x y z level kind)
   const bloodCost = { ms: 0, frames: 0, upload: 0 }; // (slice 3) the measure: paint, dye and their uploads
   function bloodFrame(dt, now, posed) {
     const t0 = performance.now();
@@ -5507,6 +5539,20 @@
     const batch = Paint.step(paint, dt, running, !!net && net.connected(), bloodKnobs);
     // (slice 3) runs off edges, undersides and bodies' lowest wet voxels drip
     for (const p of Paint.takeDrips(paint)) Blood.drip(blood, p, bloodKnobs.max_drops);
+    // (weather, slice 7) where a liquid of the grid lay, the top keeps its
+    // stain (paint's: it dries, smears and loads soles as blood landed
+    // there would), a few a frame; and the rain washes the open tops
+    if (grid) {
+      for (const v of Grid.takeStains(grid)) stainQueue.push(v);
+      let n = 0;
+      while (stainQueue.length >= 5 && n++ < STAINS_A_FRAME) {
+        const [x, y, z, level, kind] = stainQueue.splice(0, 5);
+        if (kind === Grid.VOMIT) continue; // (vomit leaves no paint)
+        Paint.stain(paint, x / 1000, y / 1000, z / 1000, level, kind === Grid.OIL ? 3 : kind === Grid.OOZE ? 1 : 0);
+      }
+      if (stainQueue.length > 5 * 4000) stainQueue.splice(0, stainQueue.length - 5 * 4000);
+      Paint.rainWash(paint, dt, rain.pm / 1000, (p) => Rain.open(skyMap, p));
+    }
     // (slice 3) water washes blood off bodies and blocks into itself
     if (water) {
       if (paintBasins !== water) { paintBasins = water; Paint.setBasins(paint, water.basins.map((bs) => bs.at)); }
@@ -7514,7 +7560,7 @@
     // (the sound pass, slice 4) its armour, its load and its pack, the
     // water over the foot (wading), what walks
     const p = id === PLAYER ? player.p : cloneState.pos, level = p ? waterLevelAt(p[0], p[2]) : null;
-    const more = { ...bodyLoad(id), depth: level !== null && p ? Math.max(0, level - p[1]) : 0, creature: speakerOfBody(id).creature, ...Snow.facts(p ? snowUnder([p[0], p[1] + 0.3, p[2]]) : null) }; // (weather, slice 3: the snow under it)
+    const more = { ...bodyLoad(id), depth: level !== null && p ? Math.max(0, level - p[1]) : 0, creature: speakerOfBody(id).creature, ...Snow.facts(p ? snowUnder([p[0], p[1] + 0.3, p[2]]) : null), ...poolFacts(p) }; // (weather, slice 3: the snow under it; slice 7: a pool of blood or oil)
     if (id === PLAYER) return { running: playerRunning, speed: Math.hypot(player.v[0], player.v[2]), foot, limp, landing, dashing: !!player.boost, crouched: playerCrouch.drop > 0, ...more };
     return { running: cloneRan, speed: cloneState.speed, foot, limp, landing, dashing: !!cloneState.dash, crouched: cloneCrouch.drop > 0, ...more }; // (its own word: its walk, 2.8 m/s since fix-ups call 6, is over the voice's RUN_SPEED)
   }
@@ -8647,7 +8693,16 @@
   function dripLanded(l, now) {
     if (!l || !l.point || (l.kind !== "floor" && l.kind !== "wall") || !(layers.bleed.until > now)) return;
     const size = SoundEvents.bleedTick(layers.bleed, now);
-    if (size > 0) Sound.play(SoundEvents.describe("drip", l.point, 0, now, { size, surface: l.kind, fluid: layers.bleed.fluid }), listenerView);
+    // (weather, slice 7) a drop into a pool on the grid plips
+    const pool = l.kind === "floor" && grid && !!Grid.waterAt(grid, l.point[0], l.point[1], l.point[2]);
+    if (size > 0) Sound.play(SoundEvents.describe("drip", l.point, 0, now, { size, surface: l.kind, fluid: layers.bleed.fluid, pool }), listenerView);
+  }
+  // (weather, slice 7) a step's pool: the grid's liquid not water under
+  // the foot at p, and its depth (SoundEvents' step `pool`, `poolDepth`)
+  const POOL_NAMES = [null, "blood", "ooze", "vomit", "oil"];
+  function poolFacts(p) {
+    const w = p && grid ? Grid.waterAt(grid, p[0], p[1], p[2]) : null;
+    return w && w.kind && w.share >= 0.3 ? { pool: POOL_NAMES[w.kind], poolDepth: Math.max(0, w.top - w.floor) } : {};
   }
   // ---- (the sound pass, slice 6) the ladder, handling, the sweep ----
   // The ring's bell and the bouts, from its gates (the same rows ladderStep

@@ -1099,6 +1099,50 @@ window.Paint = (() => {
     return out;
   }
 
+  // (Weather, slice 7) A liquid on the grid lay on the top at world point
+  // (x, y, z) (m, y its floor): the top's cell there raised to `level`
+  // (1..3) in `look` (0 blood, wet; 1 the undead's dark; 3 oil), sent as
+  // any landing; a cell already as strong is left. So a pool and the run
+  // it made leave their stain (its drying, smears and prints are paint's).
+  // False when there was no top or nothing changed.
+  function stain(state, x, y, z, level, look = 0) {
+    const id = topCell(state, x, z, y + 0.03, 0.06, 0.03);
+    if (id < 0) return false;
+    const lv = levelAt(state, id);
+    if (lv >= level) return false;
+    return setCell(state, id, Math.min(3, level), true, look === 1 || look === OIL ? look : 0);
+  }
+
+  // (Weather, slice 7) The rain washes the tops open to the sky: every
+  // RAIN_WASH_S, each painted top cell of a tile whose middle `open(p)`
+  // says is open loses a level, one in `1 / share` of them (share: the
+  // rain's strength, 0..1, × `blood.wash_ms`'s pace); the server hears
+  // (`w` entries). Returns the cells washed.
+  const RAIN_WASH_S = 4;
+  function rainWash(state, dt, share, open) {
+    if (!(share > 0)) { state.rainAcc = 0; return 0; }
+    state.rainAcc = (state.rainAcc || 0) + Math.max(0, Math.min(1, dt));
+    if (state.rainAcc < RAIN_WASH_S) return 0;
+    state.rainAcc = 0;
+    const odds = Math.min(1, share * (RAIN_WASH_S * 1000) / Math.max(1000, knobsOf(state).wash_ms * 20));
+    let n = 0;
+    for (const t of state.tiles.values()) {
+      if (t.fi % 6 !== TOP) continue;
+      const mid = centreOf(state, cellId(t.fi, t.tu * TILE + 8, t.tv * TILE + 8), 0.01);
+      if (!open(mid)) continue;
+      for (let c = 0; c < TILE * TILE; c++) {
+        const byte = t.cells[c], lv = byte & 3;
+        if (!lv || byte >> 2 >= SCUFF || byte >> 2 === OIL || state.random() >= odds) continue;
+        const id = cellId(t.fi, t.tu * TILE + (c & 15), t.tv * TILE + (c >> 4));
+        setCell(state, id, lv - 1, false);
+        const { fi, u, v } = splitId(id), block = Math.floor(fi / 6);
+        enqueue(state, state.outWash, `f${id}`, { kind: "face", block, face: fi - 6 * block, u, v, s: lv - 1 });
+        n++;
+      }
+    }
+    return n;
+  }
+
   // (Slice 3) A body lying, crawling or dragged through wet or tacky paint
   // takes some up: its surface voxels within `r` m of `at` (world) placed
   // by `view` ({ world, shape }, as `step` takes them) rise a level, up to
@@ -1538,6 +1582,7 @@ window.Paint = (() => {
     takeTints, takeTexels, takeDrips, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
     // (slice 3) faces, drying and washing
     scuff, SCUFF, // (weapon damage, slice 5)
+    stain, rainWash, // (weather, slice 7)
     faceLevel, faceLook, wallLook, topLevel, topCell, faceCell, faceOf, centreOf, dropBlock, placeChanged, setBasins, wash, pickup, PICKUP_MAX, KNOBS, TILE, ATLAS, ATLAS_ROW, DIR_W, TILE_DIR,
   };
 })();

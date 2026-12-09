@@ -703,3 +703,20 @@ test("a_dark_landing_starts_tacky", () => {
   Paint.land(s, floor(3, -4), 1);
   assert.equal(Paint.arenaLevel(s, 0, 3, -4), 1);
 });
+
+// (weather, slice 7) a liquid of the grid leaves its stain on the top
+// there, and the rain washes an open top's paint down
+test("a_grid_stain_paints_the_top_and_the_open_rain_washes_it", () => {
+  const s = Paint.create({ seed: 7 });
+  const id = Paint.topCell(s, 0.11, 0.13), c = Paint.faceOf(id), level = () => Paint.faceLevel(s, c.block, c.face, c.u, c.v);
+  assert.ok(id >= 0);
+  assert.equal(Paint.stain(s, 0.11, 0, 0.13, 2, 0), true);
+  assert.equal(level(), 2);
+  assert.equal(Paint.stain(s, 0.11, 0, 0.13, 1, 0), false, "never lowered");
+  let n = 0;
+  for (let t = 0; t < 600 && level() > 0; t++) n += Paint.rainWash(s, 1, 1, () => true);
+  assert.ok(n > 0 && level() === 0, "washed away under the open rain");
+  Paint.stain(s, 0.11, 0, 0.13, 2, 0);
+  for (let t = 0; t < 600; t++) Paint.rainWash(s, 1, 1, () => false);
+  assert.equal(level(), 2, "a roofed top is kept");
+});

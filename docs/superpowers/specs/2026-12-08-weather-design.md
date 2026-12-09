@@ -853,6 +853,71 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
 - Today's blood in the world (running, drying, tracks, project 11) keeps
   its look where it soaks; the liquid part is what runs and pools.
 
+### As built (slice 7: liquids)
+
+- **One grid, a dye in the water** (`GridCell::dye`, FORMAT_VERSION 95):
+  a stack's `dye` is how much of its `water` is the liquid of its `kind`
+  (0 water, 1 blood, 2 ooze, 3 vomit, 4 oil; a mix takes the higher
+  kind); `tint` 255 marks oil aflame. The dye flows with the water in
+  the same pass, in proportion (order free: shares from old values, the
+  remainder a unit at a time where there is room), so a stack never holds
+  more dye than water. A stack's film, drying and flow are blended toward
+  its kind's by the dye's share (`liquid.blood_film_um`, `blood_dry_um`,
+  `blood_flow_pm`, `oil_film_um`, `oil_dry_um`): blood thicker and slower,
+  oil spreading thin. Soaking and seeping take dye in proportion; pure
+  water steps exactly as before (the water hashes did not move). Rust and
+  grid.js agree to the hash (the liquids test's hashes are the page's).
+- **The rain**: once a second a stained stack open to the sky takes
+  `wash_mm_min` × the rain's strength of water: blood thins and runs on
+  toward the hollows and the grates. Blood paint on tops open to the sky
+  washes down a level now and then (`Paint.rainWash`; the server takes a
+  top's wash in the rain when the top is open: `paint::apply`).
+- **Fire**: oil lit (`Change::Ignite`) burns `oil_burn_mm_min` and goes out
+  under `oil_least_um`; it spreads to the four neighbours on a floor
+  within 100 mm. Burning grid oil is a fire source at oil's heat for the
+  server's fire (bodies, blocks' heat, `fire_near`, light) through
+  `grid::with_flames`; flame points (burning blocks, torches, bodies
+  aflame) light oil within 300 mm. Oil on water floats as the mix's kind
+  and burns there.
+- **Where liquids come from** (server, `grid::liquids`, every 4th step,
+  one `Spill` per body per look): a body's blood lost becomes blood (an
+  undead's ooze) at its feet; a retch spills `vomit_ml` ahead of the face;
+  a block's oil (pots, the automaton's leak) gains spill `oil_run_pm` of
+  it as oil at its top. The server's in-memory host tracks what it last
+  saw; nothing new is stored but the grid.
+- **The page**: the water mesh carries the liquid in its face number
+  (blood dark red, ooze near black, vomit sour yellow, oil near black with
+  a sheen); snow over a liquid is stained by it (blood in snow red); where
+  a liquid lay the top keeps a paint stain (`Grid.takeStains` → `Paint.stain`,
+  48 a frame), so prints, smears and drying are paint's as before. Burning
+  oil is drawn and lit as flames (one light, as one body's fire).
+- **Footing** (one rule, both bodies): blood, ooze and vomit wet the ground
+  (`liquid.blood_slip_pm` of the rain's wettest, by share); oil holds the
+  feet toward `move.OIL_GRIP` (`Move.grip`'s fourth input, `env.slick`,
+  Nav's `slick`).
+- **Sound**: a step in a pool smacks and pulls off tacky (blood, ooze,
+  vomit) or smears slick (oil), by depth (step facts `pool`, `poolDepth`);
+  a bleed's drop into a pool plips (drip `pool`).
+- **Test aid** (` menu, by "pour water here"): "pour blood here", "pour oil
+  here" (a tenth of the water's litres), "light oil here" (`pour x y z
+  <litres> <kind>`, kind 255 lights).
+- **Not built**: freezing (the design does not ask); vomit leaves no paint;
+  oil spilt by a body (the automaton's wounds) still lands as paint only;
+  the clone does not avoid pools (slice 8).
+- **API for later slices**: `grid::pour_as`, `grid::flames_of`,
+  `Grid::unlit_oil_near`; browser `Grid.waterAt` (now `{ top, floor, kind,
+  share }`), `Grid.flamesOf`, `Grid.takeStains`, the kinds `Grid.BLOOD` ..
+  `Grid.OIL`.
+- **Knobs** (12): `move.OIL_GRIP`; `liquid.blood_film_um`, `blood_dry_um`,
+  `blood_flow_pm`, `oil_film_um`, `oil_dry_um`, `wash_mm_min`,
+  `oil_burn_mm_min`, `oil_least_um`, `oil_run_pm`, `vomit_ml`,
+  `blood_slip_pm` (browser).
+- **Costs** (grid.js in node, 3 min, two bodies bleeding 8 ml/s each):
+  dry 0.02 ms a step; in rain 0.42 ms (rain alone before: 0.39). A far
+  heavier bleed (90 ml/s) in rain reached 3 ms a step late on (21 000
+  stacks): the budget's edge. The server's grid in release: full-field
+  rain 0.13 ms a step.
+
 ## 11. The run's weather (slice 9) and the test aid
 
 - **(owner)** A run draws a weather and a starting strength when it starts

@@ -480,6 +480,20 @@ window.Sound = (() => {
       noise(v, { delay: 0.01, dur: dur * 0.8, type: "lowpass", freq: 380, q: 1, gain: 0.04 * k * vary(0.2), attack: 0.02 });
       clicks(v, { delay: dur * 0.3, n: 3 + Math.round(4 * k), gap: 0.025, spread: 0.8, freq: 2200, gain: 0.008 + 0.01 * k });
     }
+    if (d.pool) {
+      // (weather, slice 7) a pool of blood (ooze, vomit) underfoot: a wet
+      // smack and the sole pulling off it, tacky; oil: a slick smear, a
+      // hiss with no grip in it. Deeper, fuller and lower.
+      const k = Math.min(1, (d.poolDepth || 0) / 0.02), oil = d.pool === "oil", thick = d.pool === "ooze" ? 0.7 : 1;
+      if (oil) {
+        noise(v, { dur: 0.09 * vary(0.2), freq: [[0, 2600 * vary(0.15)], [0.09, 1400]], q: 1.2, gain: (0.02 + 0.02 * k) * r * vary(0.2), attack: 0.006 });
+        noise(v, { delay: 0.02, dur: 0.06, type: "lowpass", freq: 500, q: 1, gain: 0.015 * (0.5 + k) * vary(0.2), attack: 0.01 });
+      } else {
+        noise(v, { dur: 0.05 * vary(0.2), type: "lowpass", freq: (650 - 200 * k) * thick * vary(0.15), q: 2.5, gain: (0.04 + 0.04 * k) * r * vary(0.2), attack: 0.004 });
+        noise(v, { delay: 0.008, dur: 0.035 * vary(0.2), freq: 1700 * thick * vary(0.2), q: 2, gain: (0.015 + 0.015 * k) * r * vary(0.2), attack: 0.003 });
+        clicks(v, { delay: 0.07 + 0.03 * Math.random(), n: 2 + Math.round(2 * k), gap: 0.018, spread: 0.7, freq: 1200 * thick, gain: 0.008 + 0.008 * k, dur: 0.012 });
+      }
+    }
     if (d.snow > 0.01) {
       // (weather, slice 3) snow: loose, a soft crunch, longer and lower the
       // deeper the foot goes; packed, a dry squeak and a short creak
@@ -1324,6 +1338,12 @@ window.Sound = (() => {
   // drop; an automaton's oil a thick plop
   function drip(v, d) {
     const s = d.size, wall = d.surface === "wall";
+    if (d.pool) {
+      // (weather, slice 7) into a pool: a plip, its pitch rising
+      tone(v, { dur: 0.035 * vary(0.2), freq: (700 + 300 * Math.random()) * (d.fluid ? 0.6 : 1), to: (1300 + 400 * Math.random()) * (d.fluid ? 0.6 : 1), gain: DRIP_LEVEL * (0.4 + 0.5 * s) * vary(0.3), attack: 0.002 });
+      noise(v, { dur: 0.006, freq: 2600 * vary(0.2), q: 3, gain: DRIP_LEVEL * 0.3 * s, attack: 0.001 });
+      return;
+    }
     if (d.fluid === "ooze" || d.fluid === "oil") {
       const oil = d.fluid === "oil";
       noise(v, { dur: (0.012 + 0.01 * s) * vary(0.3), freq: (oil ? 1500 : 1100) * vary(0.25), q: oil ? 3 : 2, gain: DRIP_LEVEL * (0.4 + 0.6 * s) * vary(0.3), attack: 0.002 });

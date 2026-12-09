@@ -361,6 +361,13 @@ window.Panel = (() => {
     pour.type = "button";
     pour.addEventListener("click", () => { if (panel.onPour) panel.onPour(); });
     panel.bodies.appendChild(pour);
+    // (weather, slice 7) and blood or oil (`panel.onPour(kind)`: 1 blood, 4 oil)
+    for (const [label, kind] of [["pour blood here", 1], ["pour oil here", 4], ["light oil here", 255]]) {
+      const b = make("button", "padding:2px 6px;margin-left:6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", label);
+      b.type = "button";
+      b.addEventListener("click", () => { if (panel.onPour) panel.onPour(kind); });
+      panel.bodies.appendChild(b);
+    }
   }
   // Hazards, slice 3: fire (test aid): one button sets alight the block
   // the player faces or stands on (`panel.onKindle`, the page's: a

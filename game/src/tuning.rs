@@ -48,6 +48,9 @@ pub const KNOBS: &[Knob] = &[
     // (weather, slice 3) how well feet hold on packed snow (per mille, as
     // ICE_GRIP): a trodden path, a footprint
     knob("move.SNOW_GRIP", 400, 0, 1000),
+    // (weather, slice 7) how well feet hold in oil on the ground (per
+    // mille, as ICE_GRIP, by the oil's share of the liquid underfoot)
+    knob("move.OIL_GRIP", 300, 0, 1000),
     knob("cam.fov_deg", 90000, 40000, 130000),
     knob("cam.third_back", 3000, 500, 10000),
     knob("cam.third_up", 600, -1000, 5000),
@@ -1014,6 +1017,27 @@ pub const KNOBS: &[Knob] = &[
     knob("cold.aim_mrad", 40000, 0, 500000),
     knob("cold.stumble_s", 8000, 1000, 600000),
     knob("cold.breath_c", 8000, -20000, 40000),
+    // (weather, slice 7: liquids) the grid's liquids by kind: the film
+    // under which blood (and ooze and vomit) does not run and under which
+    // it dries away (µm), its push a step (per mille of water's: thicker,
+    // slower); oil's film and dry film (µm: it spreads thin); the rain on
+    // a stained stack open to the sky (mm a minute at full strength: it
+    // thins it and washes it on toward the hollows and grates); the oil a
+    // burning stack burns (mm a minute) and the least that burns (µm);
+    // the share of the oil a top gains that runs on the grid (per mille);
+    // a retch's vomit (ml); (the browser's) how wet blood underfoot makes
+    // the ground at its fullest (per mille, toward move.WET_GRIP)
+    knob("liquid.blood_film_um", 10000000, 0, 20000000),
+    knob("liquid.blood_dry_um", 2000000, 0, 20000000),
+    knob("liquid.blood_flow_pm", 500000, 0, 1000000),
+    knob("liquid.oil_film_um", 3000000, 0, 20000000),
+    knob("liquid.oil_dry_um", 1000000, 0, 20000000),
+    knob("liquid.wash_mm_min", 6000, 0, 100000),
+    knob("liquid.oil_burn_mm_min", 12000, 0, 600000),
+    knob("liquid.oil_least_um", 500000, 0, 20000000),
+    knob("liquid.oil_run_pm", 600000, 0, 1000000),
+    knob("liquid.vomit_ml", 150000, 0, 2000000),
+    knob("liquid.blood_slip_pm", 800000, 0, 1000000),
     knob("water.clear_s", 180000, 1000, 3600000),
     knob("water.dye_drops", 400000, 1000, 100000000),
     // the wind a body afloat spends a second, swimming or treading water,
@@ -1254,7 +1278,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 552); // (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 564); // (weather, slice 7: move.OIL_GRIP, liquid.*: 12) (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1543,7 +1567,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 552);
+        assert_eq!(effective(&db).unwrap().len(), 564);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1562,7 +1586,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 552);
+        assert_eq!(all.len(), 564);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1627,7 +1651,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 552);
+        assert_eq!(all.len(), 564);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

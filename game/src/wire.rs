@@ -1229,7 +1229,7 @@ pub enum ClientMsg {
     Kindle(u32),
     /// Weather, slice 1, a test aid (the ` menu): litres poured at (x, y,
     /// z) mm onto the grid (`grid::pour`).
-    Pour([i32; 3], i64),
+    Pour([i32; 3], i64, u8),
     /// Weather, slice 2, a test aid (the ` menu): the rain's strength, per
     /// mille (`grid::set_rain`).
     Rain(u16),
@@ -2271,7 +2271,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (weather, slice 1) `pour <x> <y> <z> <litres>`; `grid-sync`
         ["pour", x, y, z, l] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| "a pour line is `pour <x> <y> <z> <litres>` (mm)".to_string());
-            Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?)))
+            Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?), 0))
+        }
+        // (weather, slice 7) `pour <x> <y> <z> <litres> <kind>`: 0 water, 1
+        // blood, 2 ooze, 3 vomit, 4 oil; 255 lights the oil there
+        ["pour", x, y, z, l, kind] => {
+            let n = |w: &str| w.parse::<i32>().map_err(|_| "a pour line is `pour <x> <y> <z> <litres> <kind>` (mm)".to_string());
+            let kind = kind.parse::<u8>().ok().filter(|k| *k <= 4 || *k == 255).ok_or("a liquid's kind is 0 to 4, or 255")?;
+            Ok(ClientMsg::Pour([n(x)?, n(y)?, n(z)?], i64::from(n(l)?), kind))
         }
         ["grid-sync"] => Ok(ClientMsg::GridSync),
         // (weather, slice 3) `snow <0..=1000>`, `snowfill <mm>`, `snowpress

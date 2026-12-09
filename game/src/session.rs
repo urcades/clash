@@ -1821,9 +1821,9 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
                 }
             }
             // (weather, slice 1) the grid's test aid, and a page's ask for all of it
-            Ok(ClientMsg::Pour(at, litres)) => {
+            Ok(ClientMsg::Pour(at, litres, kind)) => {
                 if pour_rate.allow(Instant::now()) {
-                    crate::grid::pour(&db, at, litres)
+                    crate::grid::pour_as(&db, at, litres, kind)
                 } else {
                     Err("slow down".into())
                 }

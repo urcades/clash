@@ -519,13 +519,17 @@ window.Net = (() => {
       // <dz> <bite>`, `melt <x> <y> <z> <r> <units> <water>`
       // (weather, slice 4) `gridc <step> wind <pm> <dir> <gust>`
       // (weather, slice 5) `gridc <step> fog <pm>`
-      const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6, wind: 3, fog: 1 };
+      // (weather, slice 7) `gridc <step> spill <x> <y> <z> <units> <kind>`,
+      // `ignite <x> <y> <z> <r>`
+      const SNOW = { snow: 1, fill: 1, press: 8, dig: 7, melt: 6, wind: 3, fog: 1, spill: 5, ignite: 4 };
       if (w[0] === "gridc" && Object.hasOwn(SNOW, w[2]) && w.length === 3 + SNOW[w[2]]) {
         const st = Number(w[1]), n = w.slice(3).map(Number);
         if (!Number.isInteger(st) || !n.every(Number.isInteger)) return null;
         if (w[2] === "snow") return { step: st, kind: "snow", pm: n[0] };
         if (w[2] === "fill") return { step: st, kind: "fill", units: n[0] };
         if (w[2] === "fog") return { step: st, kind: "fog", pm: n[0] };
+        if (w[2] === "spill") return { step: st, kind: "spill", at: n.slice(0, 3), units: n[3], liquid: n[4] };
+        if (w[2] === "ignite") return { step: st, kind: "ignite", at: n.slice(0, 3), r: n[3] };
         if (w[2] === "wind") return { step: st, kind: "wind", pm: n[0], dir: n[1], gust: n[2] };
         if (w[2] === "press") return { step: st, kind: "press", at: n.slice(0, 3), dir: [n[3], n[4]], hl: n[5], hw: n[6], keep: n[7] };
         if (w[2] === "dig") return { step: st, kind: "dig", at: n.slice(0, 3), r: n[3], dir: [n[4], n[5]], bite: n[6] };
@@ -543,10 +547,10 @@ window.Net = (() => {
       for (const line of lines.slice(1)) {
         if (line.startsWith("gridc ")) { const c = gridChange(line); if (c) changes.push(c); continue; }
         const w = line.trim().split(/\s+/);
-        if (w[0] !== "c" || (w.length !== 15 && w.length !== 16)) continue; // (weather, slice 3: and `fell`)
+        if (w[0] !== "c" || w.length < 15 || w.length > 17) continue; // (weather, slice 3: and `fell`; slice 7: and `dye`)
         const n = w.slice(1).map(Number);
         if (!n.every(Number.isInteger)) continue;
-        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14), fell: n.length > 14 ? n[14] : 0 });
+        cells.push({ ck: n[0], col: n[1], floor: n[2], mat: n[3], packed: n[4], loose: n[5], ice: n[6], water: n[7], kind: n[8], tint: n[9], flow: n.slice(10, 14), fell: n.length > 14 ? n[14] : 0, dye: n.length > 15 ? n[15] : 0 });
       }
       return { type: "grid", epoch: Number(head[1]), step: Number(head[2]), rain: head[3] === undefined ? 0 : Number(head[3]),
         snow: head[4] === undefined ? 0 : Number(head[4]), fallen: head[5] === undefined ? 0 : Number(head[5]), fallRem: head[6] === undefined ? 0 : Number(head[6]), cells, changes, // (weather, slice 3)

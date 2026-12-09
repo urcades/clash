@@ -309,6 +309,13 @@ fn sources(r: &ArenaRead<'_>, b: &Built, ch: &Changes, fires: &HashMap<u32, Fire
             out.push((None, [p[0] - 100, p[1] - 100, p[2] - 100, p[0] + 100, p[1] + 100, p[2] + 100], k.item_heat));
         }
     }
+    // (weather, slice 7) the oil aflame on the grid, at oil's heat (set by
+    // `grid::with_flames` round the fire's step, a body's heat and a light)
+    let grid = crate::grid::flames_now();
+    if !grid.is_empty() {
+        let heat = oil.map_or(k.item_heat, |(_, o)| i64::from(o.heat));
+        out.extend(grid.into_iter().map(|bx| (None, bx, heat)));
+    }
     Ok(out)
 }
 
@@ -572,15 +579,17 @@ pub fn tick(db: &Db<Arena>, now_ms: u64) -> Result<u64, String> {
     }
     let steps = due.min(MOST_STEPS);
     let start = now_ms - steps * STEP_MS;
-    for i in 1..=steps {
-        let at = start + i * STEP_MS;
-        db.write(|tx| {
-            step(tx, at)?;
-            tx.fire_clock.upsert(0, at)
-        })
-        .map_err(|e| format!("could not tick the fire: {e}"))?;
-    }
-    Ok(steps)
+    crate::grid::with_flames(db, || {
+        for i in 1..=steps {
+            let at = start + i * STEP_MS;
+            db.write(|tx| {
+                step(tx, at)?;
+                tx.fire_clock.upsert(0, at)
+            })
+            .map_err(|e| format!("could not tick the fire: {e}"))?;
+        }
+        Ok(steps)
+    })
 }
 
 /// The heat a lit thing or a hot weapon gives a block it meets: past its
@@ -738,6 +747,10 @@ pub enum Lit {
 /// weapon made hot (`fire.hot`). One transaction; refused with no fire in
 /// reach, nothing in that hand, or the body unable.
 pub fn light(db: &Db<Arena>, body: BodyId, hand: u8, pos: Option<[i32; 3]>, now_ms: u64) -> Result<Lit, String> {
+    crate::grid::with_flames(db, || light_in(db, body, hand, pos, now_ms))
+}
+
+fn light_in(db: &Db<Arena>, body: BodyId, hand: u8, pos: Option<[i32; 3]>, now_ms: u64) -> Result<Lit, String> {
     db.write(|tx| {
         let r = tx.read();
         let k = Knobs::read(&r)?;
@@ -821,7 +834,9 @@ pub fn break_pot(db: &Db<Arena>, item: ItemId, at: [i32; 3], near: &[(BodyId, [i
 
 /// `ml` of oil spilt at `at` (mm) over the tops within `radius_mm` of it
 /// (each block topped within 400 mm under the point, by its nearness), in
-/// `tx`. Oil under water is lost (a seam: oil on water does not float).
+/// `tx`. Oil under a basin's water is lost (a seam). (Weather, slice 7:
+/// the grid takes `liquid.oil_run_pm` of what a top gains as oil that runs,
+/// floats on the grid's water and burns there: `grid::liquids`.)
 pub fn spill(tx: &mut ArenaWrite<'_>, at: [i32; 3], ml: i64, radius_mm: i64, now_ms: u64) -> fold3::Result<()> {
     let b = crate::place::get();
     let ch = matter::read(&tx.read())?;
@@ -1166,7 +1181,7 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
     let lying = flags & LYING != 0;
     // (the voxel counts this line, by part, worked out before the write so
     // the carried shares are this connection's)
-    let r0 = db.read(|r| -> fold3::Result<(u16, Knobs, Option<i32>, i64, i64)> {
+    let r0 = crate::grid::with_flames(db, || db.read(|r| -> fold3::Result<(u16, Knobs, Option<i32>, i64, i64)> {
         Ok((
             flames_on(r, pos, lying, now_ms)?,
             Knobs::read(r)?,
@@ -1174,7 +1189,7 @@ pub fn heat(db: &Db<Arena>, body: BodyId, pos: [i32; 3], flags: u8, now_ms: u64,
             smoke_at(r, [pos[0], pos[1] + 1600, pos[2]])?,
             crate::grid::rain_in(r)?,
         ))
-    });
+    }));
     let (touched, k, level, smoke, rain) = r0.map_err(|e| e.to_string())?;
     // (weather, slice 2) the rain on a body under the open sky: by its
     // strength it puts out the body's flames and what burns in its hands
