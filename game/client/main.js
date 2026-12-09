@@ -4036,6 +4036,10 @@
       if (origins) chooser.origins = origins;
       Chooser.draw(chooser);
     },
+    kits(msg) {
+      Chooser.kits(chooser, msg.kits);
+      Chooser.draw(chooser);
+    },
     lineupBody(msg) {
       Chooser.body(chooser, msg.index, msg.voxels);
       if (origins) chooser.origins = origins;

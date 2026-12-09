@@ -1161,6 +1161,9 @@ pub enum ClientMsg {
     /// Items as matter, slice 3a-1: body 1 or 2 given a whole suit
     /// (`armour::SUITS`, 0 none).
     Suit(BodyId, u8),
+    /// The new-game screens: the player given starting kit `n`
+    /// (`kits::KITS`), after `choose`.
+    Kit(u8),
     /// The armour stand (6d): body 1 or 2 takes the kind of piece
     /// `piece` (0..16, `armour::PIECE_NAMES`) of suit `suit` (1..4) from
     /// its own stand (`armour::don`).
@@ -2036,6 +2039,10 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["meets", ..] => Err("a meets line is `meets <item> <block> <surface> <edge|point|blunt>`".into()),
         // (the arena, slice 5) a falling piece landed on a body
         ["crush", ..] => parse_crush(line),
+        ["kit", n] => match n.parse::<u8>() {
+            Ok(n) if usize::from(n) < crate::kits::KITS.len() => Ok(ClientMsg::Kit(n)),
+            _ => Err(format!("a kit line is `kit <0..{}>`", crate::kits::KITS.len() - 1)),
+        },
         ["suit", body, suit] => {
             let body = match *body {
                 "1" => PLAYER,

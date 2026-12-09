@@ -53,7 +53,7 @@ test("the_screens_go_title_body_kit_start_and_back", () => {
   assert.equal(s.step, "kit");
   Chooser.key(s, "Enter");
   assert.deepEqual(Chooser.key(s, "Enter"), { start: true });
-  assert.equal(Chooser.startLines(s)[0], "choose slight female");
+  assert.deepEqual(Chooser.startLines(s), ["choose slight female", "kit 2"]);
   assert.equal(Chooser.chooseLine(Chooser.offered(s)[0]), "choose slight");
   Chooser.key(s, "Escape"); Chooser.key(s, "Escape"); Chooser.key(s, "Backspace");
   assert.equal(s.step, "title");
@@ -91,6 +91,13 @@ test("a_womans_lineup_line_ends_female", () => {
   assert.equal(m.bodies.length, 3);
   assert.equal(m.bodies[0].form, undefined);
   assert.equal(m.bodies[1].form, 1);
+});
+
+test("the_kits_frame_is_read", () => {
+  assert.deepEqual(Net.decode("kits\n0 naked\n1 page\nbad line here\n"), { type: "kits", kits: ["naked", "page"] });
+  const s = Chooser.create();
+  Chooser.kits(s, ["naked", "page"]);
+  assert.equal(Chooser.kitName(s, 1), "Page");
 });
 
 test("the_kind_frame_is_read", () => {

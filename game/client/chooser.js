@@ -23,6 +23,7 @@
 //     figures, voxels }], sel, kit, kits }
 //   Chooser.lineup(s, bodies): the `lineup` frame's names and figures
 //   Chooser.body(s, index, voxels): one named body's voxels (kind 4)
+//   Chooser.kits(s, names): the `kits` frame's names
 //   Chooser.offered(s) → the bodies offered: the slight man, the slight
 //     woman (the other bodies stay for the clone and the test aids)
 //   Chooser.ready(s) → whether the offered bodies have their voxels
@@ -35,8 +36,9 @@
 //   Chooser.mount(s, { onStart }) / Chooser.draw(s) / Chooser.setOpen(s,
 //     open): the DOM screens (browser only)
 window.Chooser = (() => {
-  // (slice 1: today's suits stand in for the kits)
-  const KITS = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
+  // (slice 2) the starting kits' names, until the server's `kits` frame
+  // tells them (its table, `kits::KITS`, is the one that counts)
+  const KITS = ["naked", "page", "ranger", "knight", "fighter"];
   const STEPS = ["title", "body", "kit", "start"];
   const FORMS = ["Man", "Woman"];
   const create = () => ({ open: false, step: "title", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), asked: false, dom: null, drawn: false, views: new Map() });
@@ -91,8 +93,15 @@ window.Chooser = (() => {
   }
   // The line that chooses body `b`: `choose <name>`, ` female` for a woman.
   const chooseLine = (b) => `choose ${b.name}${formOf(b) === 1 ? " female" : ""}`;
-  // What Start sends: the body, then its kit (slice 1: today's suit line).
-  const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `suit 1 ${s.kit}`] : []);
+  // What Start sends: the body, then its kit (`kit <n>`).
+  const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `kit ${s.kit}`] : []);
+  // The `kits` frame's names.
+  function kits(s, names) {
+    if (!names.length) return;
+    s.kits = names.slice();
+    if (s.kit >= s.kits.length) s.kit = 0;
+    s.drawn = false;
+  }
   // A kit's name as the screens show it.
   const kitName = (s, i) => { const n = s.kits[i] || `kit ${i + 1}`; return n[0].toUpperCase() + n.slice(1); };
 
@@ -121,7 +130,7 @@ window.Chooser = (() => {
     return { cells, lo, hi };
   }
 
-  const api = { create, lineup, body, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
+  const api = { create, lineup, body, kits, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),

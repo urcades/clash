@@ -1,0 +1,224 @@
+//! The new-game screens (`docs/superpowers/specs/2026-12-09-new-game-
+//! screens-design.md`): the five starting kits, one data row each
+//! ([`KITS`]), and the `kit <n>` line that gives one to the player after
+//! `choose`, in one transaction: its armour piece by piece (one piece, one
+//! material: [`crate::armour::set_suit`]), what it holds (whatever its
+//! hands held goes home to its rack place, or to its feet), and the pack
+//! and the quiver it carries.
+//!
+//! The weapons are fresh items, as the lab's "try it" and the clone's
+//! loadout give them; the bow is the player's own (it lives on its rack
+//! with its quiver of arrows, which comes onto the body with it); the pack
+//! is one of the two lying by the player's rack.
+
+use fold3::schema::Db;
+
+use crate::armour::{CLOTH as C, HEAVY_PLATE as H, LIGHT_PLATE as L, MAIL as M, NONE as N, PIECES};
+use crate::bodies::{LEFT, PLAYER, RIGHT};
+use crate::schema::{Arena, ArenaWrite, ItemId, ItemRow, Place};
+
+/// One starting kit.
+#[derive(Clone, Copy, Debug)]
+pub struct Kit {
+    /// Its name, as the screens show it.
+    pub name: &'static str,
+    /// Each armour piece's suit (`armour::PIECE_NAMES` order: helmet,
+    /// gorget, cuirass, fauld, upper arms, forearms, gauntlets, thighs,
+    /// shins, boots; left then right). A piece the suit does not make
+    /// (cloth or mail gauntlets and boots) is left bare.
+    pub armour: [u8; PIECES],
+    /// The right hand's weapon and its grip (1 or 2 hands).
+    pub right: Option<(&'static str, u8)>,
+    /// The left hand's (one-handed, beside the right's).
+    pub left: Option<&'static str>,
+    /// Whether it carries a pack.
+    pub pack: bool,
+}
+
+/// The kits, in the screens' order.
+pub const KITS: [Kit; 5] = [
+    // a cloth fauld only, and a mace
+    Kit { name: "naked", armour: [N, N, N, C, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("mace", 1)), left: None, pack: false },
+    // padded cloth, every piece it makes; a broadsword and a buckler; a pack
+    Kit { name: "page", armour: [C; PIECES], right: Some(("broadsword", 1)), left: Some("buckler"), pack: true },
+    // mail cuirass, gorget and fauld; cloth helmet, arms, thighs, shins and
+    // boots; bare hands for the bow; the short bow (its quiver of arrows
+    // comes with it) and a pack
+    Kit { name: "ranger", armour: [C, M, M, M, C, C, C, C, N, N, C, C, C, C, C, C], right: Some((crate::shot::BOW, 2)), left: None, pack: true },
+    // heavy plate, all sixteen; a spear (one-handed) and a kite shield
+    Kit { name: "knight", armour: [H; PIECES], right: Some(("spear", 1)), left: Some("kite-shield"), pack: false },
+    // mail helmet, gorget and cuirass; light plate fauld, arms, gauntlets,
+    // thighs, shins and boots; a katana
+    Kit { name: "fighter", armour: [M, M, M, L, L, L, L, L, L, L, L, L, L, L, L, L], right: Some(("katana", 1)), left: None, pack: false },
+];
+
+/// Kit `kit`'s armour as worn: each piece its suit, or none where the
+/// suit makes no such piece.
+pub fn pieces(kit: &Kit) -> [u8; PIECES] {
+    std::array::from_fn(|p| {
+        let s = kit.armour[p];
+        if crate::armour::spec(s, p as u8).is_some() { s } else { N }
+    })
+}
+
+/// The `kits` text frame: one `<index> <name>` line per kit.
+pub fn names() -> String {
+    let mut out = String::from("kits\n");
+    for (i, k) in KITS.iter().enumerate() {
+        out.push_str(&format!("{i} {}\n", k.name));
+    }
+    out
+}
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The player given kit `kit` (a `kit` line), in one transaction.
+pub fn choose(db: &Db<Arena>, kit: u8, now_ms: u64) -> Result<(), String> {
+    let Some(k) = KITS.get(usize::from(kit)).copied() else {
+        return Err(format!("there is no kit {kit}"));
+    };
+    db.write(|tx| give(tx, &k, now_ms)).map_err(|e| match e.rejected::<Refused>() {
+        Some(r) => r.0.clone(),
+        None => format!("could not give the kit: {e}"),
+    })
+}
+
+fn give(tx: &mut ArenaWrite<'_>, k: &Kit, now_ms: u64) -> fold3::Result<()> {
+    crate::armour::set_suit(tx, PLAYER, pieces(k))?;
+    // the hands emptied: home to the rack, or at the feet
+    for hand in [RIGHT, LEFT] {
+        let Some(item) = tx.holds.get(&(PLAYER, hand))? else { continue };
+        let Some(row) = tx.items.get(&item)? else { continue };
+        match u8::try_from(row.home) {
+            Ok(place) => crate::bodies::move_item(tx, item, Place::Rack(place))?,
+            Err(_) => {
+                crate::bodies::put_on_floor(tx, item, PLAYER, now_ms, [0; 6])?;
+            }
+        }
+    }
+    if let Some((weapon, grip)) = k.right {
+        if crate::shot::is_bow(&tx.read(), weapon)? {
+            // the player's own bow (the first of its row's), from wherever it lies
+            if let Some((bow, _)) = crate::shot::spawn_rows().into_iter().find(|(_, r)| r.weapon == weapon) {
+                if let Some(ItemRow { at: Place::Floor(loose), .. }) = tx.items.get(&bow)? {
+                    crate::bodies::remove_loose(tx, loose)?;
+                }
+                crate::bodies::set_grip(tx, PLAYER, bow, grip, RIGHT)?;
+            }
+        } else {
+            fresh(tx, weapon, grip, RIGHT)?;
+        }
+    }
+    if let Some(weapon) = k.left {
+        fresh(tx, weapon, 1, LEFT)?;
+    }
+    if k.pack && crate::gear::hung_at(tx, PLAYER, crate::gear::PACK)?.is_none() {
+        for id in crate::gear::PACK_FIRST..crate::gear::PACK_FIRST + ItemId::from(crate::gear::PACKS_EACH) {
+            if let Some(ItemRow { at: Place::Floor(loose), .. }) = tx.items.get(&id)? {
+                crate::bodies::remove_loose(tx, loose)?;
+                crate::bodies::move_item(tx, id, Place::Hung { body: PLAYER, spot: crate::gear::PACK })?;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A fresh, whole `weapon` in the player's `hand`, held in `grip` hands.
+fn fresh(tx: &mut ArenaWrite<'_>, weapon: &str, grip: u8, hand: u8) -> fold3::Result<()> {
+    if tx.weapons.get(&weapon.to_string())?.is_none() {
+        return Err(fold3::Error::reject(Refused(format!("there is no weapon {weapon:?}"))));
+    }
+    let mut id = crate::items::top_id(&tx.read())?.saturating_add(1);
+    while tx.items.get(&id)?.is_some() {
+        id = id.saturating_add(1);
+    }
+    tx.items.upsert(id, ItemRow { weapon: weapon.to_string(), home: -1, at: Place::Held { body: PLAYER, hand } })?;
+    crate::items::fresh(tx, id, weapon)?;
+    crate::bodies::set_grip(tx, PLAYER, id, grip, hand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{self, BodyId};
+
+    fn arena() -> Db<Arena> {
+        let db = schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        crate::gear::lay_packs(&db, false).unwrap();
+        db
+    }
+
+    fn held(db: &Db<Arena>, hand: u8) -> Option<String> {
+        db.read(|r| -> fold3::Result<_> {
+            Ok(match r.holds.get(&(PLAYER, hand))? {
+                Some(id) => r.items.get(&id)?.map(|i| i.weapon),
+                None => None,
+            })
+        })
+        .unwrap()
+    }
+
+    fn hung(db: &Db<Arena>, body: BodyId) -> Vec<(u8, String)> {
+        db.read(|r| crate::gear::hung_of(r, body)).unwrap().into_iter().map(|(s, _, w)| (s, w)).collect()
+    }
+
+    /// Each kit, after a chosen body: the armour its row names (bare where
+    /// the suit makes no such piece), its weapons in hand, its pack and
+    /// quiver on; the broadsword it held is home; every item in one place.
+    #[test]
+    fn each_kit_dresses_and_arms_the_player_as_its_row_says() {
+        for (n, k) in KITS.iter().enumerate() {
+            let db = arena();
+            crate::build::choose(&db, "slight", 0).unwrap();
+            choose(&db, n as u8, 1000).unwrap();
+            let worn: Vec<(u8, u8)> = db
+                .read(|r| -> fold3::Result<_> {
+                    let mut out = Vec::new();
+                    for row in r.items.iter() {
+                        let (_, i) = row?;
+                        if let Place::Armour { body: PLAYER, piece } = i.at {
+                            out.push((piece, crate::armour::SUITS.iter().position(|s| *s == i.weapon).unwrap() as u8));
+                        }
+                    }
+                    out.sort();
+                    Ok(out)
+                })
+                .unwrap();
+            let want: Vec<(u8, u8)> = pieces(k).iter().enumerate().filter(|(_, s)| **s != N).map(|(p, s)| (p as u8, *s)).collect();
+            assert_eq!(worn, want, "{}", k.name);
+            assert_eq!(held(&db, RIGHT).as_deref(), k.right.map(|r| r.0), "{}", k.name);
+            let left = match k.right {
+                Some((w, 2)) => Some(w),
+                _ => k.left,
+            };
+            assert_eq!(held(&db, LEFT).as_deref(), left, "{}", k.name);
+            let h = hung(&db, PLAYER);
+            assert_eq!(h.iter().any(|(s, _)| *s == crate::gear::PACK), k.pack, "{} {h:?}", k.name);
+            if k.right.is_some_and(|r| r.0 == crate::shot::BOW) {
+                assert!(h.iter().any(|(s, _)| *s == crate::gear::QUIVER), "{h:?}");
+                let q = db.read(|r| crate::gear::hung_of(r, PLAYER)).unwrap().into_iter().find(|(s, ..)| *s == crate::gear::QUIVER).unwrap().1;
+                assert_eq!(db.read(|r| crate::shot::quiver(r, q)).unwrap().len(), usize::from(crate::shot::START_ARROWS));
+            }
+            // the broadsword the player held is home on its rack place
+            assert_eq!(db.read(|r| r.items.get(&1)).unwrap().unwrap().at, Place::Rack(0), "{}", k.name);
+            crate::bodies::each_item_in_one_place(&db);
+            // R takes it all back (the session lays the packs anew after)
+            crate::bodies::reset(&db).unwrap();
+            crate::gear::lay_packs(&db, true).unwrap();
+            crate::bodies::each_item_in_one_place(&db);
+        }
+        assert!(choose(&arena(), KITS.len() as u8, 0).is_err());
+    }
+}

@@ -27,6 +27,7 @@ pub mod guard;
 pub mod harms;
 pub mod hone;
 pub mod items;
+pub mod kits;
 pub mod lab;
 pub mod live;
 pub mod matter;

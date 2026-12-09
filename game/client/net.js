@@ -473,6 +473,15 @@ window.Net = (() => {
       }
       return { type: "lineup", bodies };
     }
+    // (the new-game screens) the starting kits: one `<index> <name>` line each
+    if (kind === "kits") {
+      const kits = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w.length === 2 && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) kits[Number(w[0])] = w[1];
+      }
+      return { type: "kits", kits: kits.filter((k) => k !== undefined) };
+    }
     if (kind === "figures") {
       // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>
       // <speed> <weight_g>` line per standing body (figures per mille)

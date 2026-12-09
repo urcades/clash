@@ -1399,7 +1399,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             Some(
                 word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "choose" | "figures" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "don"
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
@@ -1523,12 +1523,16 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             }
             Ok(ClientMsg::Lineup) => {
                 out.text(&wire::lineup_names());
+                // (the new-game screens: and the starting kits' names)
+                out.text(&crate::kits::names());
                 for (i, (_, b)) in wire::lineup_builds().iter().enumerate() {
                     out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
                 }
                 Ok(())
             }
             Ok(ClientMsg::Choose(name, form)) => crate::build::choose(&db, &name, form),
+            // (the new-game screens: the kit chosen with the body, at Start)
+            Ok(ClientMsg::Kit(n)) => crate::kits::choose(&db, n, now_ms()),
             Ok(ClientMsg::Grow(body, report)) => {
                 if grow_rate.allow(Instant::now()) {
                     crate::growth::effort(&db, body, report)
