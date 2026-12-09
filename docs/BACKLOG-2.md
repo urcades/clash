@@ -34,6 +34,18 @@ Cross-checked against the weather project and its fix-ups (generations 37 and
 Built and deployed, not yet played, or flagged for the owner's eye. Play these
 before deciding anything below that touches them.
 
+**The new-game screens** (generation 39; `docs/superpowers/specs/2026-12-09-new-game-screens-design.md`,
+section 8)
+
+- Cloth and mail have no gloves or boots: the page wears 14 pieces, the ranger's
+  feet are bare. The knight holds the spear one-handed beside the kite shield.
+- On the class screen the weapons stand upright in front of the figure, not in
+  the grip; the pack and quiver are not drawn; the katana is hard to see on the
+  fighter's plate.
+- Not tried in the ring by a builder: the naked, page and fighter kits; a real
+  death then R. One console warning on Start ("the weapon cannot move that
+  fast"), likely the old weapon leaving the hand.
+
 **Weather fix-ups** (generation 38; weather design section 15)
 
 - The ring's pool is small: about 2 m², 8-15 mm deep, because the earth floor
