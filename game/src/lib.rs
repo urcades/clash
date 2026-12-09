@@ -86,6 +86,7 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
         match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
+        "/grid-worker.js" => page::grid_worker_js(),
         path => match body_id(path) {
             Some(id) => export(&export_db, id),
             None => Response::not_found(),
@@ -118,6 +119,7 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
         match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
+        "/grid-worker.js" => page::grid_worker_js(),
         path => match body_id(path) {
             Some(id) => match export_arenas.visit(req.param("arena").unwrap_or("")) {
                 Ok(lease) => export(lease.db(), id),

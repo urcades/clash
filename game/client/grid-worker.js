@@ -1,0 +1,71 @@
+// Weather, slice 1b: the page's grid stepped off the page's thread. The
+// server serves this as `/grid-worker.js`, after place.js and grid.js (and
+// `self.window = self`); the page makes it with Grid.remote (grid.js), and
+// it does what the page's frame did: steps the grid toward the server's
+// clock, checks the server's sums, and draws the chunks that changed. It
+// sends back, each time it is asked to run, the read copies of the chunks
+// that changed (Grid.readOf) and the water drawn (whole, a buffer handed
+// over, not copied).
+//
+// Messages in: `make` (the place: Grid.placeOf), `place` (blocks changed),
+// `load` (the `grid` frame), `change`, `clock`, `check`, `run` (the page's
+// now, the basins' levels, the knobs, the most steps: it runs then, and
+// every step's time after on its own clock, so a slow page frame does not
+// hold the grid back). Out: `ran` (step, want, read, drawn, count, stored,
+// cost, stacks) when something changed, `error`.
+//
+// In the page's own script (game.js) this file does nothing.
+if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
+  (() => {
+    const MESH_MOST = 24; // chunks drawn again a run, at most (the rest the next)
+    const MESH_MS = 100; // ms between the water drawn again (its buffer is sent whole)
+    const STORED_EVERY = 20; // runs between the stored sums sent (a sum goes over every stack)
+    // (the worker keeps its own time: the page's clock is its own plus
+    // `skew`, set by each `run`, whose levels and knobs it steps with until
+    // the next)
+    let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity;
+    function take(m) {
+      if (m.t === "make") { G = window.Grid.make(m.b); return; }
+      if (!G) return;
+      if (m.t === "place") { Object.assign(G.b, { blocks: m.blocks, level: m.level, off: m.off }); window.Grid.placeChanged(G); return; }
+      if (m.t === "load") { window.Grid.load(G, m.msg); return; }
+      if (m.t === "change") { window.Grid.change(G, m.ch); return; }
+      if (m.t === "clock") { window.Grid.clock(G, m.s, m.now); return; }
+      if (m.t === "check") { window.Grid.check(G, m.s, m.sum); return; }
+      if (m.t !== "run") return;
+      skew = m.now - performance.now();
+      args = m;
+      tick();
+    }
+    // a run: the grid on toward the server's step (by the page's clock
+    // now), and what changed sent
+    function tick() {
+      if (!G || !args || skew === null) return;
+      const t0 = performance.now();
+      const n = window.Grid.run(G, performance.now() + skew, args.levels, args.k, args.most);
+      if (n === 0 && G.redraw.size === 0 && !G.want) return;
+      const read = [], hand = [];
+      for (const ck of G.redraw) {
+        const p = window.Grid.readOf(G, ck);
+        read.push([ck, p]);
+        if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer);
+      }
+      let drawn = null, count = 0;
+      if (G.redraw.size && t0 - meshAt >= MESH_MS) {
+        meshAt = t0;
+        const d = window.Grid.mesh(G, MESH_MOST);
+        drawn = d.data;
+        count = d.count;
+        hand.push(drawn.buffer);
+      }
+      let stacks = 0;
+      for (const c of G.chunks.values()) stacks += c.size;
+      const stored = runs++ % STORED_EVERY === 0 ? window.Grid.stored(G) : -1;
+      self.postMessage({ t: "ran", step: G.step, want: window.Grid.wanted(G), read, drawn, count, stored, cost: performance.now() - t0, stacks }, hand);
+    }
+    setInterval(() => { try { tick(); } catch (err) { self.postMessage({ t: "error", why: String(err && err.stack || err) }); } }, window.Grid.STEP_MS);
+    self.onmessage = (e) => {
+      try { take(e.data); } catch (err) { self.postMessage({ t: "error", why: String(err && err.stack || err) }); }
+    };
+  })();
+}

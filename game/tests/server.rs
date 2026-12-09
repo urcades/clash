@@ -1195,7 +1195,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 481); // (weather, slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    assert_eq!(s.tuning.len() - 1, 483); // (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

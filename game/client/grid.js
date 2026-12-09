@@ -24,16 +24,24 @@
 //   Grid.mesh(G) → { data, count }: the water drawn (Render's frame.water
 //     layout: 6 floats a vertex), remade for the chunks that moved
 //   Grid.stored(G), Grid.hash(G): what it holds, its sum
+//   Grid.remote(b, url) → R (slice 1b): the same grid stepped and drawn in
+//     a worker (grid-worker.js); load, change, clock, check, wanted, run,
+//     placeChanged, waterAt, mesh and stored take it as they take G
+//   Grid.readOf(G, ck), Grid.placeOf(b): the worker's read copy of a
+//     chunk, and what it is sent of the place
 window.Grid = (() => {
   const VOXEL_MM = 20, CHUNK = 100, CELLS = CHUNK * CHUNK, PER_MM = 100, STEP_MS = 50, HASH_EVERY = 40;
   const WATER = 0, FEET_MM = 100;
   const LAG = 3; // steps the page keeps behind the server's clock (a change is made at the server's next step)
   const LEVEL = 250; // hundredths of a mm: a level within a voxel, as drawn (an eighth)
   const FILM_DRAWN = 0.8; // mm: the least water drawn over its floor
-  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 200, soak_grass: 200, soak_earth: 100, pour: 50 });
+  const SETTLE = 20; // steps between a chunk's soaking and drying (a second), staggered by its key
+  const DEFAULTS = Object.freeze({ flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100, pour: 50 });
   const KEYS = {
     "water.flow_pm": ["flow_pm", (v) => Math.floor(v / 1000)], "water.keep_pm": ["keep_pm", (v) => Math.floor(v / 1000)],
     "water.film_um": ["film", (v) => Math.floor(Math.floor(v / 1000) * PER_MM / 1000)],
+    "water.dry_um": ["dry", (v) => Math.floor(Math.floor(v / 1000) * PER_MM / 1000)],
+    "water.still_um": ["still", (v) => Math.floor(Math.floor(v / 1000) * PER_MM / 1000)],
     "water.soak_grass_mm_min": ["soak_grass", (v) => Math.floor(v / 1000) * PER_MM], "water.soak_earth_mm_min": ["soak_earth", (v) => Math.floor(v / 1000) * PER_MM],
     "water.pour_l": ["pour", (v) => Math.floor(v / 1000)],
   };
@@ -52,9 +60,11 @@ window.Grid = (() => {
     return q;
   }
   const ceilDiv = (a, b) => -idiv(-a, b);
-  const key = (col, floor) => col * 131072 + (Math.max(-65536, Math.min(65535, floor)) + 65536);
-  const keyCol = (k) => Math.floor(k / 131072);
-  const keyFloor = (k) => (k % 131072) - 65536;
+  // (a stack's key in the step's scratch: its floor and column in a small
+  // integer; floors from −32.768 m to +74 m)
+  const FLOOR_OFF = 32768, FLOOR_MAX = Math.floor(2 ** 30 / CELLS) - FLOOR_OFF - 1;
+  const keyCol = (k) => k % CELLS;
+  const keyFloor = (k) => Math.floor(k / CELLS) - FLOOR_OFF;
   function mix(h, v) {
     let x = (h ^ Math.imul(v >>> 0, 0x9e3779b1)) >>> 0;
     x = Math.imul(x ^ (x >>> 15), 0x85ebca6b) >>> 0;
@@ -62,16 +72,35 @@ window.Grid = (() => {
   }
   const solid = (c) => (c.packed + c.ice) * VOXEL_MM * PER_MM + c.loose;
   const topOf = (floor, c) => floor * PER_MM + (c ? solid(c) + c.water : 0);
+  // A chunk's stacks: a list (to go through) and each column's (to find,
+  // a column's stacks chained by `next`, one a floor).
+  class Chunk {
+    constructor() { this.byCol = new Array(CELLS).fill(null); this.list = []; }
+    get size() { return this.list.length; }
+    values() { return this.list; }
+    find(col, floor) { let c = this.byCol[col]; while (c !== null && c.floor !== floor) c = c.next; return c; }
+    add(c) { c.next = this.byCol[c.col]; this.byCol[c.col] = c; c.at = this.list.length; this.list.push(c); return c; }
+    remove(c) {
+      let p = this.byCol[c.col];
+      if (p === c) this.byCol[c.col] = c.next;
+      else { while (p.next !== c) p = p.next; p.next = c.next; }
+      const last = this.list.pop();
+      if (last !== c) { this.list[c.at] = last; last.at = c.at; }
+    }
+  }
   const cellOf = (col, floor, mat) => ({
     col, floor, mat, packed: 0, loose: 0, ice: 0, water: 0, kind: WATER, tint: 0, flow: [0, 0, 0, 0],
-    nf: [0, 0, 0, 0], nt: [0, 0, 0, 0], nck: [0, 0, 0, 0], ns: 0, nsk: false, nd: -1, ck: 0, // (the step's scratch)
+    nf: [0, 0, 0, 0], nt: [0, 0, 0, 0], nck: [0, 0, 0, 0], nd: -1, ck: 0, next: null, at: 0, // (the step's scratch)
   });
 
   function make(b) {
     const f = b.plan.field, fx0 = f[0], fz0 = f[2], w = ceilDiv(f[3] - f[0], VOXEL_MM), d = ceilDiv(f[5] - f[2], VOXEL_MM);
     return {
       b, fx0, fz0, w, d, cw: ceilDiv(w, CHUNK), chunks: new Map(), active: new Set(), step: 0, epoch: 0, pending: [], spans: new Map(),
-      grates: (b.plan.grates || []).map((g) => g.at), poured: 0, drained: 0, soaked: 0,
+      grates: (b.plan.grates || []).map((g) => g.at), poured: 0, drained: 0, soaked: 0, dried: 0,
+      // (the stacks asleep: each column's last step its water, or a
+      // neighbour's, changed, per chunk; everything woken once)
+      marks: new Map(), marksCk: -1, marksLast: null, wakeAll: true, knobsAt: "", basinOf: new Map(),
       // the page's: the server's clock, the sums to check, the chunks to draw again, their meshes
       grateChunks: new Map(), basinChunks: new Map(), server: null, sums: new Map(), want: false, loaded: false, redraw: new Set(), meshes: new Map(), drawn: null,
     };
@@ -112,11 +141,12 @@ window.Grid = (() => {
   }
   // (a column's spans are left in SP, SA, SE: the chunk's array and the
   // column's start and end in it, so the step makes no garbage)
-  let SP = null, SA = 0, SE = 0;
+  let SP = null, SA = 0, SE = 0, lastSpans = null, lastSpansCk = -1, lastSpansG = null;
   function colSpans(G, i, k) {
     const cx = Math.floor(i / CHUNK), cz = Math.floor(k / CHUNK), ck = (cz + 512) * 4096 + (cx + 512);
-    let sp = G.spans.get(ck);
+    let sp = lastSpansG === G && lastSpansCk === ck ? lastSpans : G.spans.get(ck);
     if (!sp) G.spans.set(ck, (sp = buildSpans(G, cx, cz)));
+    lastSpans = sp; lastSpansCk = ck; lastSpansG = G;
     const c = (k - cz * CHUNK) * CHUNK + (i - cx * CHUNK);
     SP = sp.s; SA = sp.start[c]; SE = sp.start[c + 1];
   }
@@ -154,9 +184,33 @@ window.Grid = (() => {
   }
   function placeChanged(G) {
     G.spans.clear();
+    lastSpansG = null;
     G.grateChunks.clear();
     G.basinChunks.clear();
     for (const ck of G.chunks.keys()) { G.active.add(ck); G.redraw.add(ck); }
+    G.wakeAll = true;
+  }
+  // column (i, k) and its four neighbours woken at step s (their water may
+  // move next step)
+  function marksOf(G, ck) {
+    if (G.marksCk === ck && G.marksLast) return G.marksLast;
+    let m = G.marks.get(ck);
+    if (!m) G.marks.set(ck, (m = new Float64Array(CELLS).fill(-1)));
+    G.marksCk = ck; G.marksLast = m;
+    return m;
+  }
+  function wake(G, i, k, s) {
+    const a = i % CHUNK, c = k % CHUNK;
+    if (a > 0 && c > 0 && a < CHUNK - 1 && c < CHUNK - 1 && i < G.w - 1 && k < G.d - 1) {
+      const m = marksOf(G, chunkOf(G, i, k)), q = c * CHUNK + a;
+      m[q] = m[q - 1] = m[q + 1] = m[q - CHUNK] = m[q + CHUNK] = s;
+      return;
+    }
+    for (let q = 0; q < 5; q++) {
+      const ni = i + (q === 1 ? 1 : q === 2 ? -1 : 0), nk = k + (q === 3 ? 1 : q === 4 ? -1 : 0);
+      if (!inField(G, ni, nk)) continue;
+      marksOf(G, chunkOf(G, ni, nk))[colOf(ni, nk)] = s;
+    }
   }
   function inGrate(G, i, k) {
     const x = G.fx0 + i * VOXEL_MM + VOXEL_MM / 2, z = G.fz0 + k * VOXEL_MM + VOXEL_MM / 2;
@@ -164,17 +218,27 @@ window.Grid = (() => {
     return false;
   }
   function held(G, levels, i, k) {
-    const x = G.fx0 + i * VOXEL_MM + VOXEL_MM / 2, z = G.fz0 + k * VOXEL_MM + VOXEL_MM / 2, bs = G.b.plan.basins || [];
-    for (let n = 0; n < bs.length; n++) {
-      const a = bs[n].at;
-      if (x >= a[0] && x < a[2] && z >= a[1] && z < a[3]) {
-        const l = levels && Number.isFinite(levels[n]) ? levels[n] : bs[n].level;
-        return l > bs[n].bottom ? l : null;
+    const bs = G.b.plan.basins || [], ck = chunkOf(G, i, k);
+    // (which basin each column of a chunk lies in, if any: kept)
+    let idx = G.basinOf.get(ck);
+    if (!idx) {
+      idx = new Int16Array(CELLS).fill(-1);
+      const i0 = (ck % G.cw) * CHUNK, k0 = Math.floor(ck / G.cw) * CHUNK;
+      for (let c = 0; c < CELLS; c++) {
+        const x = G.fx0 + (i0 + (c % CHUNK)) * VOXEL_MM + VOXEL_MM / 2, z = G.fz0 + (k0 + Math.floor(c / CHUNK)) * VOXEL_MM + VOXEL_MM / 2;
+        for (let n = 0; n < bs.length; n++) {
+          const a = bs[n].at;
+          if (x >= a[0] && x < a[2] && z >= a[1] && z < a[3]) { idx[c] = n; break; }
+        }
       }
+      G.basinOf.set(ck, idx);
     }
-    return null;
+    const n = idx[colOf(i, k)];
+    if (n < 0) return null;
+    const l = levels && Number.isFinite(levels[n]) ? levels[n] : bs[n].level;
+    return l > bs[n].bottom ? l : null;
   }
-  const cellAt = (G, ck, k) => { const c = G.chunks.get(ck); return c ? c.get(k) || null : null; };
+  const cellAt = (G, ck, col, floor) => { const c = G.chunks.get(ck); return c ? c.find(col, floor) : null; };
   const stored = (G) => { let n = 0; for (const c of G.chunks.values()) for (const x of c.values()) n += x.water; return n; };
 
   function add(G, i, k, y, units) {
@@ -182,13 +246,13 @@ window.Grid = (() => {
     colSpans(G, i, k);
     if (!floorBelow(y)) return;
     const f = [FT, FM];
-    const ck = chunkOf(G, i, k), col = colOf(i, k), kk = key(col, f[0]);
+    const ck = chunkOf(G, i, k), col = colOf(i, k);
     let chunk = G.chunks.get(ck);
-    if (!chunk) G.chunks.set(ck, (chunk = new Map()));
-    let c = chunk.get(kk);
-    if (!c) chunk.set(kk, (c = cellOf(col, f[0], f[1] & 255)));
+    if (!chunk) G.chunks.set(ck, (chunk = new Chunk()));
+    const c = chunk.find(col, f[0]) || chunk.add(cellOf(col, f[0], f[1] & 255));
     c.water = Math.min(4294967295, c.water + units);
     G.poured += units;
+    wake(G, i, k, G.step + 1);
     G.active.add(ck);
     G.redraw.add(ck);
   }
@@ -201,18 +265,44 @@ window.Grid = (() => {
       }
     }
   }
-  function soakAt(rate, s) {
-    if (rate <= 0) return 0;
-    const per = (n) => Math.floor((rate * n * STEP_MS) / 60000);
-    return per(s) - per(Math.max(0, s - 1));
+  // A chunk's settling, once a second (at the steps where its key and the
+  // step sum to a multiple of SETTLE): what soaks into its floors (a
+  // minute's `rate` spread over the seconds), then each film thinner than
+  // `dry` gone (dried). A chunk that changed is stepped again; one whose
+  // stacks no longer move sleeps between.
+  function settle(G, s, k, soakOf) {
+    for (const [ck, chunk] of G.chunks) {
+      if ((s + ck) % SETTLE !== 0) continue;
+      const n = (s + ck) / SETTLE;
+      let changed = false;
+      const ci0 = (ck % G.cw) * CHUNK, ck0 = Math.floor(ck / G.cw) * CHUNK;
+      for (let q = chunk.list.length - 1; q >= 0; q--) {
+        const c = chunk.list[q];
+        if (!(c.water > 0)) continue;
+        const was = c.water, rate = soakOf[c.mat] || 0;
+        if (rate > 0) {
+          const a = Math.min(c.water, idiv(rate * n * SETTLE * STEP_MS, 60000) - idiv(rate * (n - 1) * SETTLE * STEP_MS, 60000));
+          if (a > 0) { c.water -= a; G.soaked += a; changed = true; }
+        }
+        if (c.water > 0 && c.water < k.dry) { G.dried += c.water; c.water = 0; changed = true; }
+        if (c.water !== was) wake(G, ci0 + (c.col % CHUNK), ck0 + Math.floor(c.col / CHUNK), s);
+        if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.packed > 0 || c.loose > 0 || c.ice > 0)) chunk.remove(c);
+      }
+      if (changed) {
+        G.active.add(ck);
+        G.redraw.add(ck);
+        if (chunk.size === 0) G.chunks.delete(ck);
+      }
+    }
   }
 
   const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const GONE = -1, NONE = -2;
   // (the step's scratch on each stack: its new outflows nf, their targets
-  // nt (a stack's key, GONE or NONE) and chunks nck, its soak ns, what a
-  // grate takes nd (−1 none), whether it is still soaking nsk)
-  const OUTS = [];
+  // nt (a stack's key, GONE or NONE) and chunks nck, what a grate takes nd
+  // (−1 none))
+  const OUTS = [], EMPTIES = [];
+  const NO_MARKS = new Float64Array(CELLS).fill(-1);
   function step(G, levels, k = DEFAULTS) {
     const s = G.step + 1;
     if (G.pending.length) {
@@ -222,6 +312,12 @@ window.Grid = (() => {
     }
     G.step = s;
     if (G.chunks.size === 0) { G.active.clear(); return; }
+    const mats = G.b.plan.materials, soakOf = mats.map((m) => (m.pattern === "grass" ? k.soak_grass : m.pattern === "earth" ? k.soak_earth : 0));
+    settle(G, s, k, soakOf);
+    const kAt = `${k.flow_pm} ${k.keep_pm} ${k.film} ${k.still}`;
+    if (kAt !== G.knobsAt) { G.knobsAt = kAt; G.wakeAll = true; }
+    const all = G.wakeAll;
+    G.wakeAll = false;
     const todo = new Set();
     for (const ck of G.active) {
       const cx = ck % G.cw, cz = Math.floor(ck / G.cw);
@@ -232,8 +328,7 @@ window.Grid = (() => {
         if (G.chunks.has(n)) todo.add(n);
       }
     }
-    const mats = G.b.plan.materials, soakOf = mats.map((m) => (m.pattern === "grass" ? k.soak_grass : m.pattern === "earth" ? k.soak_earth : 0));
-    const keep = k.keep_pm, gain = k.flow_pm, film = k.film;
+    const keep = k.keep_pm, gain = k.flow_pm, film = k.film, still = k.still;
     // pass 1: each stack's outflows, from the tops as they were
     const outs = OUTS;
     outs.length = 0;
@@ -241,19 +336,25 @@ window.Grid = (() => {
     for (const ck of todo) {
       const nearGrate = chunkMeets(G, G.grateChunks, ck, G.grates), nearBasin = chunkMeets(G, G.basinChunks, ck, basinBoxes);
       const ci0 = (ck % G.cw) * CHUNK, ck0 = Math.floor(ck / G.cw) * CHUNK;
+      // (a stack at rest whose water and whose neighbours' did not change
+      // last step would find no outflow again: asleep, passed over)
+      const marks = all || nearBasin ? null : G.marks.get(ck) || NO_MARKS;
       for (const c of G.chunks.get(ck).values()) {
         const cf = c.flow;
-        if (c.water === 0 && cf[0] === 0 && cf[1] === 0 && cf[2] === 0 && cf[3] === 0) continue;
+        if (cf[0] === 0 && cf[1] === 0 && cf[2] === 0 && cf[3] === 0 && (c.water === 0 || (marks && marks[c.col] < s - 1))) continue;
         const i = ci0 + (c.col % CHUNK), kz = ck0 + Math.floor(c.col / CHUNK);
         const nf = c.nf, nt = c.nt, nck = c.nck;
         nf[0] = nf[1] = nf[2] = nf[3] = 0;
         nt[0] = nt[1] = nt[2] = nt[3] = NONE;
-        c.ns = 0; c.nsk = false; c.nd = -1; c.ck = ck;
+        c.nd = -1; c.ck = ck;
+        if (nearGrate && inGrate(G, i, kz)) { c.nd = c.water; outs.push(c); continue; }
+        const water = c.water;
+        // (a film too thin to run, at rest: nothing to do)
+        if (water < film && cf[0] === 0 && cf[1] === 0 && cf[2] === 0 && cf[3] === 0) continue;
         outs.push(c);
-        if (nearGrate && inGrate(G, i, kz)) { c.nd = c.water; continue; }
-        const water = c.water, top = topOf(c.floor, c);
+        const top = topOf(c.floor, c);
         if (water >= film) {
-          const topMm = ceilDiv(top, PER_MM);
+          const topMm = ceilDiv(top, PER_MM), rest = cf[0] === 0 && cf[1] === 0 && cf[2] === 0 && cf[3] === 0;
           for (let d = 0; d < 4; d++) {
             const ni = i + (d === 0 ? 1 : d === 1 ? -1 : 0), nk = kz + (d === 2 ? 1 : d === 3 ? -1 : 0);
             colSpans(G, ni, nk);
@@ -271,13 +372,14 @@ window.Grid = (() => {
                 if (l !== null && f0 < l) { to = GONE; topN = l * PER_MM; }
                 else {
                   toCk = Math.floor(nk / CHUNK) * G.cw + Math.floor(ni / CHUNK);
-                  to = ((nk % CHUNK) * CHUNK + (ni % CHUNK)) * 131072 + (Math.max(-65536, Math.min(65535, f0)) + 65536);
-                  const ch = G.chunks.get(toCk), n = ch ? ch.get(to) : undefined;
+                  to = (Math.max(-FLOOR_OFF, Math.min(FLOOR_MAX, f0)) + FLOOR_OFF) * CELLS + (nk % CHUNK) * CHUNK + (ni % CHUNK);
+                  const ch = G.chunks.get(toCk), n = ch ? ch.find((nk % CHUNK) * CHUNK + (ni % CHUNK), f0) : null;
                   topN = n ? f0 * PER_MM + (n.packed + n.ice) * VOXEL_MM * PER_MM + n.loose + n.water : f0 * PER_MM;
                 }
               }
             }
-            const diff = Math.min(top - topN, 2147483647);
+            // (tops within `still` of each other do not push: a pool at rest sleeps)
+            const diff = Math.min(top - topN - (rest ? still : 0), 2147483647);
             const f = Math.floor((cf[d] * keep) / 1000) + Math.floor((diff * gain) / 1000);
             nf[d] = f < 0 ? 0 : f > 2147483647 ? 2147483647 : f;
             nt[d] = to;
@@ -286,16 +388,11 @@ window.Grid = (() => {
           const sum = nf[0] + nf[1] + nf[2] + nf[3];
           if (sum > water) for (let d = 0; d < 4; d++) nf[d] = idiv(nf[d] * water, sum);
         }
-        const out = nf[0] + nf[1] + nf[2] + nf[3];
-        const rate = soakOf[c.mat] || 0;
-        if (rate > 0) {
-          c.ns = Math.max(0, Math.min(soakAt(rate, s), water - out));
-          c.nsk = water - out - c.ns > 0;
-        }
       }
     }
+    G.computed = outs.length;
     // pass 2: the water moves
-    const moved = new Set();
+    const moved = new Set(), empties = EMPTIES;
     for (let q = 0; q < outs.length; q++) {
       const c = outs[q], bw = c.water, bf = c.flow, nf = c.nf;
       const drain = c.nd >= 0;
@@ -304,12 +401,13 @@ window.Grid = (() => {
         c.water -= c.nd;
         nf[0] = nf[1] = nf[2] = nf[3] = 0;
       } else {
-        c.water = c.water - (nf[0] + nf[1] + nf[2] + nf[3]) - c.ns;
-        G.soaked += c.ns;
+        c.water = c.water - (nf[0] + nf[1] + nf[2] + nf[3]);
       }
-      if (bw !== c.water || bf[0] !== nf[0] || bf[1] !== nf[1] || bf[2] !== nf[2] || bf[3] !== nf[3] || c.ns > 0 || c.nsk || nf[0] || nf[1] || nf[2] || nf[3]) moved.add(c.ck);
+      if (bw !== c.water) wake(G, (c.ck % G.cw) * CHUNK + (c.col % CHUNK), Math.floor(c.ck / G.cw) * CHUNK + Math.floor(c.col / CHUNK), s);
+      if (bw !== c.water || bf[0] !== nf[0] || bf[1] !== nf[1] || bf[2] !== nf[2] || bf[3] !== nf[3] || nf[0] || nf[1] || nf[2] || nf[3]) moved.add(c.ck);
       c.flow = nf;
       c.nf = bf;
+      if (c.water === 0 && nf[0] === 0 && nf[1] === 0 && nf[2] === 0 && nf[3] === 0) empties.push(c);
       if (drain) continue;
       for (let d = 0; d < 4; d++) {
         const f = nf[d];
@@ -319,26 +417,29 @@ window.Grid = (() => {
         if (to === GONE) { G.drained += f; continue; }
         const nck = c.nck[d];
         let chunk = G.chunks.get(nck);
-        if (!chunk) G.chunks.set(nck, (chunk = new Map()));
-        let n = chunk.get(to);
+        if (!chunk) G.chunks.set(nck, (chunk = new Chunk()));
+        const col = keyCol(to), f0 = keyFloor(to);
+        let n = chunk.find(col, f0);
         if (!n) {
-          const col = keyCol(to), f0 = keyFloor(to);
           colSpans(G, (nck % G.cw) * CHUNK + (col % CHUNK), Math.floor(nck / G.cw) * CHUNK + Math.floor(col / CHUNK));
-          chunk.set(to, (n = cellOf(col, f0, floorBelow(f0) ? FM & 255 : 255)));
+          n = chunk.add(cellOf(col, f0, floorBelow(f0) ? FM & 255 : 255));
         }
         n.water = Math.min(4294967295, n.water + f);
+        wake(G, (nck % G.cw) * CHUNK + (n.col % CHUNK), Math.floor(nck / G.cw) * CHUNK + Math.floor(n.col / CHUNK), s);
         moved.add(nck);
       }
     }
     outs.length = 0;
-    for (const ck of moved) {
-      const chunk = G.chunks.get(ck);
-      if (chunk) {
-        for (const [kk, c] of chunk) if (!(c.water > 0 || c.flow[0] || c.flow[1] || c.flow[2] || c.flow[3] || c.packed > 0 || c.loose > 0 || c.ice > 0)) chunk.delete(kk);
-        if (chunk.size === 0) G.chunks.delete(ck);
-      }
-      G.redraw.add(ck);
+    // the empty stacks go (each was stepped, so its chunk moved)
+    for (let q = 0; q < empties.length; q++) {
+      const c = empties[q];
+      if (c.water > 0 || c.packed > 0 || c.loose > 0 || c.ice > 0) continue;
+      const chunk = G.chunks.get(c.ck);
+      chunk.remove(c);
+      if (chunk.size === 0) { G.chunks.delete(c.ck); G.marks.delete(c.ck); G.marksLast = null; }
     }
+    empties.length = 0;
+    for (const ck of moved) G.redraw.add(ck);
     G.active = moved;
   }
 
@@ -363,11 +464,14 @@ window.Grid = (() => {
     G.step = msg.step;
     for (const c of msg.cells) {
       let chunk = G.chunks.get(c.ck);
-      if (!chunk) G.chunks.set(c.ck, (chunk = new Map()));
-      chunk.set(key(c.col, c.floor), Object.assign(cellOf(c.col, c.floor, c.mat), { packed: c.packed, loose: c.loose, ice: c.ice, water: c.water, kind: c.kind, tint: c.tint, flow: c.flow.slice() }));
+      if (!chunk) G.chunks.set(c.ck, (chunk = new Chunk()));
+      chunk.add(Object.assign(cellOf(c.col, c.floor, c.mat), { packed: c.packed, loose: c.loose, ice: c.ice, water: c.water, kind: c.kind, tint: c.tint, flow: c.flow.slice() }));
       G.active.add(c.ck);
     }
     for (const ch of msg.changes) G.pending.push(ch);
+    G.marks.clear();
+    G.marksLast = null;
+    G.wakeAll = true;
     G.redraw = new Set(G.meshes.keys());
     for (const ck of G.chunks.keys()) G.redraw.add(ck);
     G.loaded = true;
@@ -415,7 +519,7 @@ window.Grid = (() => {
     if (!G.chunks.has(ck)) return null;
     colSpans(G, i, k);
     if (!floorBelow(Math.round(y * 1000) + FEET_MM)) return null;
-    const f0 = FT, c = cellAt(G, ck, key(colOf(i, k), f0));
+    const f0 = FT, c = cellAt(G, ck, colOf(i, k), f0);
     if (!c || !(c.water > 0)) return null;
     return { top: topOf(f0, c) / PER_MM / 1000, floor: f0 / 1000 };
   }
@@ -423,6 +527,8 @@ window.Grid = (() => {
   // ---- drawing: per chunk, the tops merged into runs and rows, a side
   // where the next column's water stands lower; 6 floats a vertex: x, y,
   // z, the flow's vx, vz, the face (0 up, 1 +x, 2 −x, 3 +z, 4 −z) ----
+  const FLOW_STEP = 0.25; // the flow's speed drawn, in steps of this
+  const flowDrawn = (v) => Math.round(Math.max(-1.5, Math.min(1.5, v)) / FLOW_STEP) * FLOW_STEP;
   function drawnTop(c) { return c.floor + Math.max(FILM_DRAWN, (solid(c) + Math.ceil(c.water / LEVEL) * LEVEL) / PER_MM); }
   function meshChunk(G, ck) {
     const chunk = G.chunks.get(ck);
@@ -434,7 +540,9 @@ window.Grid = (() => {
     const byTop = new Map();
     for (const c of chunk.values()) {
       if (!(c.water > 0)) continue;
-      const t = drawnTop(c), f = c.flow, vx = Math.max(-1.5, Math.min(1.5, (0.4 * (f[0] - f[1])) / Math.max(1, c.water))), vz = Math.max(-1.5, Math.min(1.5, (0.4 * (f[2] - f[3])) / Math.max(1, c.water)));
+      // (the flow's speed drawn in steps of FLOW_STEP, so neighbours' tops
+      // merge into runs)
+      const t = drawnTop(c), f = c.flow, vx = flowDrawn((0.4 * (f[0] - f[1])) / Math.max(1, c.water)), vz = flowDrawn((0.4 * (f[2] - f[3])) / Math.max(1, c.water));
       const kk = `${t}`;
       let list = byTop.get(kk);
       if (!list) byTop.set(kk, (list = { t, cells: [] }));
@@ -473,7 +581,7 @@ window.Grid = (() => {
         if (floorBelow(Math.ceil(t))) {
           const nf = FT;
           if (solidAt(Math.max(c.floor, nf) + 1)) continue;
-          const n = inField(G, ni, nk) ? cellAt(G, chunkOf(G, ni, nk), key(colOf(ni, nk), nf)) : null;
+          const n = inField(G, ni, nk) ? cellAt(G, chunkOf(G, ni, nk), colOf(ni, nk), nf) : null;
           const nt = n && n.water > 0 ? drawnTop(n) : nf;
           if (nt >= t) continue;
           low = Math.max(c.floor, nt);
@@ -487,14 +595,18 @@ window.Grid = (() => {
     }
     return Float32Array.from(v);
   }
-  function mesh(G) {
+  function mesh(G, most = Infinity) {
+    if (G.remote) return G.drawn || { data: new Float32Array(0), count: 0 };
     if (G.redraw.size) {
+      // (at most `most` chunks made again a call: the rest the next)
+      let n = 0;
       for (const ck of G.redraw) {
+        if (n++ >= most) break;
         const m = meshChunk(G, ck);
         if (m && m.length) G.meshes.set(ck, m); else G.meshes.delete(ck);
+        G.redraw.delete(ck);
       }
-      G.redraw.clear();
-      let n = 0;
+      n = 0;
       for (const m of G.meshes.values()) n += m.length;
       const data = new Float32Array(n);
       let at = 0;
@@ -504,12 +616,101 @@ window.Grid = (() => {
     return G.drawn || { data: new Float32Array(0), count: 0 };
   }
 
+  // ---- slice 1b: the page's grid stepped in a worker ----
+  // Grid.remote(b, url) → R (null where no worker can be made): a grid
+  // whose stepping, sums and drawing are done by a worker (grid-worker.js,
+  // served with place.js and this file as `/grid-worker.js`), so the
+  // page's frame pays nothing for them. The same calls take it (load,
+  // change, clock, check, wanted, run, placeChanged, waterAt, mesh,
+  // stored); the page keeps a read copy, sent by the worker for each chunk
+  // that changed: its wet stacks' heights (waterAt) and the water drawn.
+  // R.failed: the worker broke (the page makes a grid of its own again).
+  const NO_FLOOR = -2147483648;
+  // what the worker is sent of a built place (what the floors are made from)
+  const placeOf = (b) => ({ plan: b.plan, blocks: b.blocks, count: b.count, level: b.level, off: b.off, mechOf: b.mechOf, cols: b.cols, ground: b.ground, mark: new Int32Array(b.count), stamp: 0 });
+  function remote(b, url) {
+    if (typeof Worker !== "function" || !url) return null;
+    let worker;
+    try { worker = new Worker(url); } catch { return null; }
+    const R = Object.assign(make(b), { remote: true, worker, read: new Map(), sentAt: -Infinity, storedN: 0, cost: 0, stacks: 0, mainMs: 0, failed: false });
+    worker.onmessage = (e) => took(R, e.data);
+    worker.onerror = (e) => { R.failed = true; if (e && e.preventDefault) e.preventDefault(); };
+    try { worker.postMessage({ t: "make", b: placeOf(b) }); } catch { worker.terminate(); return null; }
+    return R;
+  }
+  function took(R, m) {
+    const t0 = performance.now();
+    if (m.t === "error") { R.failed = true; return; }
+    if (m.t !== "ran") return;
+    R.step = m.step;
+    if (m.want) R.want = true;
+    for (const [ck, pack] of m.read) { if (pack) R.read.set(ck, pack); else R.read.delete(ck); }
+    if (m.drawn) R.drawn = { data: m.drawn, count: m.count };
+    if (m.stored >= 0) R.storedN = m.stored;
+    R.cost = R.cost * 0.9 + m.cost * 0.1;
+    R.stacks = m.stacks;
+    R.mainMs = R.mainMs * 0.9 + (performance.now() - t0) * 0.1;
+  }
+  const post = (R, m) => { if (!R.failed) try { R.worker.postMessage(m); } catch { R.failed = true; } };
+  // (the worker's side) chunk ck's read copy: each column's wet stack's
+  // floor (mm, NO_FLOOR none) and height over it (snow, ice and water;
+  // hundredths of a mm); a column's other wet stacks in `extra` (col,
+  // floor, height); null: no chunk
+  function readOf(G, ck) {
+    const chunk = G.chunks.get(ck);
+    if (!chunk) return null;
+    const floor = new Int32Array(CELLS).fill(NO_FLOOR), h = new Float64Array(CELLS), extra = [];
+    for (const c of chunk.values()) {
+      if (!(c.water > 0)) continue;
+      if (floor[c.col] === NO_FLOOR) { floor[c.col] = c.floor; h[c.col] = solid(c) + c.water; } else extra.push(c.col, c.floor, solid(c) + c.water);
+    }
+    return { floor, h, extra: Float64Array.from(extra) };
+  }
+  const R_ = {
+    load(R, msg) { R.read.clear(); R.loaded = true; R.want = false; R.step = msg.step; post(R, { t: "load", msg }); return R; },
+    change(R, ch) { if (R.loaded) post(R, { t: "change", ch }); return true; },
+    clock(R, s, now) { post(R, { t: "clock", s, now }); },
+    check(R, s, sum) { if (R.loaded) post(R, { t: "check", s, sum }); },
+    run(R, now, levels, k = DEFAULTS, most = 8) {
+      // (the worker steps on its own clock; it is sent the page's now, the
+      // levels and the knobs a few times a second)
+      if (!R.loaded || now - R.sentAt < 100) return 0;
+      R.sentAt = now;
+      post(R, { t: "run", now, levels, k, most });
+      return 0;
+    },
+    placeChanged(R) {
+      R.spans.clear();
+      lastSpansG = null;
+      post(R, { t: "place", blocks: R.b.blocks, level: R.b.level, off: R.b.off });
+    },
+    waterAt(R, x, y, z) {
+      if (R.read.size === 0) return null;
+      const [i, k] = column(R, Math.round(x * 1000), Math.round(z * 1000));
+      if (!inField(R, i, k)) return null;
+      const pack = R.read.get(chunkOf(R, i, k));
+      if (!pack) return null;
+      colSpans(R, i, k);
+      if (!floorBelow(Math.round(y * 1000) + FEET_MM)) return null;
+      const f0 = FT, col = colOf(i, k);
+      let h = null;
+      if (pack.floor[col] === f0) h = pack.h[col];
+      else for (let q = 0; q < pack.extra.length; q += 3) if (pack.extra[q] === col && pack.extra[q + 1] === f0) { h = pack.extra[q + 2]; break; }
+      return h === null ? null : { top: (f0 * PER_MM + h) / PER_MM / 1000, floor: f0 / 1000 };
+    },
+    stored(R) { return R.storedN; },
+  };
+  // a call taken by a remote grid's own, where it has one
+  const either = (name, local) => (G, ...a) => (G && G.remote ? R_[name](G, ...a) : local(G, ...a));
+
   let now0 = null;
   const use = (G) => { now0 = G; };
   const current = () => now0;
 
   return {
-    VOXEL_MM, CHUNK, PER_MM, STEP_MS, HASH_EVERY, LAG, DEFAULTS, knob, make, load, change, clock, check, wanted, run, step, placeChanged,
-    waterAt, mesh, stored, hash, idiv, use, current,
+    VOXEL_MM, CHUNK, PER_MM, STEP_MS, HASH_EVERY, LAG, DEFAULTS, knob, make, step, wanted, mesh, hash, idiv, use, current,
+    load: either("load", load), change: either("change", change), clock: either("clock", clock), check: either("check", check),
+    run: either("run", run), placeChanged: either("placeChanged", placeChanged), waterAt: either("waterAt", waterAt), stored: either("stored", stored),
+    remote, readOf, placeOf,
   };
 })();

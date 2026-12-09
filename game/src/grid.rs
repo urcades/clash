@@ -27,6 +27,12 @@
 //!   `grate` lines) or leaves the field is gone; so is what runs into the
 //!   stream's water (a wet basin: its level is the stream's, held by
 //!   `water.rs`, and what runs in is carried away).
+//! - **Settling and sleep** (slice 1b): soaking, and drying (a film under
+//!   `water.dry_um` is gone), happen once a second per chunk ([`SETTLE`]);
+//!   a stack at rest runs again only toward a top lower than its own by
+//!   more than `water.still_um`, so a pool comes to rest; a stack at rest
+//!   whose water and whose neighbours' did not change last step is passed
+//!   over (it would find no outflow: an exact saving).
 //! - **Who keeps it**: the server, as it keeps the blocks: one [`Host`] per
 //!   arena in memory, stepped by each page's connection from its clock,
 //!   saved every second it changed (`grid_cells`, `grid_clock`), kept with
@@ -39,6 +45,7 @@
 //!   under its feet.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use fold3::schema::Db;
@@ -69,6 +76,45 @@ pub const WATER: u8 = 0;
 const FEET_MM: i32 = 100;
 /// The most pours one connection may make a second.
 pub const PER_SECOND: u32 = 4;
+/// Steps between a chunk's soaking and drying (a second): a chunk settles
+/// at the steps where its key and the step sum to a multiple of this.
+pub const SETTLE: u64 = 20;
+
+/// A fast hasher for the grid's small integer keys (the step looks stacks
+/// up by the hundred thousand).
+#[derive(Default, Clone, Copy)]
+pub struct Fx(u64);
+
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        // (the product's high bits folded down: a stack's key differs from
+        // its neighbours' mostly in its high bits)
+        self.0 ^ (self.0 >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.add(u64::from(n as u32));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+}
+
+impl Fx {
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
+pub type FxSet<K> = HashSet<K, BuildHasherDefault<Fx>>;
 
 /// The `water.*` knobs the grid reads, in its units (hundredths of a mm
 /// a step or a minute, per mille).
@@ -77,6 +123,10 @@ pub struct Knobs {
     pub flow_pm: i64,
     pub keep_pm: i64,
     pub film: i64,
+    /// a film thinner than this dries at its chunk's settling
+    pub dry: i64,
+    /// a stack at rest starts to run only toward a top lower by more
+    pub still: i64,
     /// a minute, by pattern: grass, earth
     pub soak_grass: i64,
     pub soak_earth: i64,
@@ -89,12 +139,14 @@ impl Knobs {
             flow_pm: get("water.flow_pm")?,
             keep_pm: get("water.keep_pm")?,
             film: get("water.film_um")? * PER_MM / 1000,
+            dry: get("water.dry_um")? * PER_MM / 1000,
+            still: get("water.still_um")? * PER_MM / 1000,
             soak_grass: get("water.soak_grass_mm_min")? * PER_MM,
             soak_earth: get("water.soak_earth_mm_min")? * PER_MM,
         })
     }
     pub fn defaults() -> Knobs {
-        Knobs { flow_pm: 250, keep_pm: 900, film: 200, soak_grass: 200, soak_earth: 100 }
+        Knobs { flow_pm: 250, keep_pm: 900, film: 800, dry: 600, still: 20, soak_grass: 200, soak_earth: 100 }
     }
 }
 
@@ -195,19 +247,28 @@ pub struct Grid {
     pub w: i32,
     pub d: i32,
     cw: i32,
-    pub chunks: HashMap<u32, HashMap<u32, GridCell>>,
-    active: HashSet<u32>,
+    pub chunks: FxMap<u32, FxMap<u32, GridCell>>,
+    active: FxSet<u32>,
     pub step: u64,
     pub epoch: u32,
     pub pending: Vec<(u64, Change)>,
-    spans: HashMap<(i32, i32), Spans>,
+    spans: FxMap<(i32, i32), Spans>,
     grates: Vec<[i32; 4]>,
-    /// (the counts: what was poured in, ran out or drained, soaked away)
+    /// (the counts: what was poured in, ran out or drained, soaked away,
+    /// dried)
     pub poured: i64,
     pub drained: i64,
     pub soaked: i64,
+    pub dried: i64,
     /// chunks changed since the last save
-    pub dirty: HashSet<u32>,
+    pub dirty: FxSet<u32>,
+    /// (the stacks asleep: each column's last step its water, or a
+    /// neighbour's, changed, per chunk; a stack at rest not woken since
+    /// would find no outflow again, so it is passed over. Everything is
+    /// woken once after a load, a block changed or a knob moved.)
+    marks: FxMap<u32, Vec<i64>>,
+    wake_all: bool,
+    knobs_at: Option<Knobs>,
 }
 
 impl Grid {
@@ -222,17 +283,21 @@ impl Grid {
             w,
             d,
             cw: ceil_div(w, CHUNK),
-            chunks: HashMap::new(),
-            active: HashSet::new(),
+            chunks: FxMap::default(),
+            active: FxSet::default(),
             step: 0,
             epoch: 0,
             pending: Vec::new(),
-            spans: HashMap::new(),
+            spans: FxMap::default(),
             grates: b.plan.grates.iter().map(|g| g.at).collect(),
             poured: 0,
             drained: 0,
             soaked: 0,
-            dirty: HashSet::new(),
+            dried: 0,
+            dirty: FxSet::default(),
+            marks: FxMap::default(),
+            wake_all: true,
+            knobs_at: None,
         }
     }
 
@@ -264,6 +329,48 @@ impl Grid {
     pub fn place_changed(&mut self) {
         self.spans.clear();
         self.active.extend(self.chunks.keys().copied());
+        self.wake_all = true;
+    }
+
+    /// Column (i, k) and its four neighbours woken at step `s` (their water
+    /// may move next step).
+    fn wake(&mut self, i: i32, k: i32, s: i64) {
+        let (a, c) = (i.rem_euclid(CHUNK), k.rem_euclid(CHUNK));
+        if a > 0 && c > 0 && a < CHUNK - 1 && c < CHUNK - 1 && self.in_field(i, k) && i < self.w - 1 && k < self.d - 1 {
+            let m = self.marks.entry(self.chunk_of(i, k)).or_insert_with(|| vec![-1; CELLS]);
+            let q = (c * CHUNK + a) as usize;
+            let w = CHUNK as usize;
+            m[q] = s;
+            m[q - 1] = s;
+            m[q + 1] = s;
+            m[q - w] = s;
+            m[q + w] = s;
+            return;
+        }
+        for (di, dk) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (ni, nk) = (i + di, k + dk);
+            if !self.in_field(ni, nk) {
+                continue;
+            }
+            let m = self.marks.entry(self.chunk_of(ni, nk)).or_insert_with(|| vec![-1; CELLS]);
+            m[usize::from(Self::col_of(ni, nk))] = s;
+        }
+    }
+
+    /// Whether chunk `ck`'s box (and a column round it) meets any of
+    /// `boxes` ([x0, z0, x1, z1] mm).
+    fn chunk_meets(&self, ck: u32, boxes: impl Iterator<Item = [i32; 4]>) -> bool {
+        let (cx, cz) = (ck as i32 % self.cw, ck as i32 / self.cw);
+        let (x0, z0) = (self.fx0 + cx * CHUNK * VOXEL_MM - VOXEL_MM, self.fz0 + cz * CHUNK * VOXEL_MM - VOXEL_MM);
+        let (x1, z1) = (x0 + (CHUNK + 2) * VOXEL_MM, z0 + (CHUNK + 2) * VOXEL_MM);
+        let mut boxes = boxes;
+        boxes.any(|a| a[0] < x1 && a[2] > x0 && a[1] < z1 && a[3] > z0)
+    }
+
+    /// The spans of column (i, k), worked out already (`ensure_spans`).
+    fn spans_ro(&self, i: i32, k: i32) -> &[[i32; 3]] {
+        let c = (k.rem_euclid(CHUNK) * CHUNK + i.rem_euclid(CHUNK)) as usize;
+        self.spans[&(i.div_euclid(CHUNK), k.div_euclid(CHUNK))].col(c)
     }
 
     fn spans_for(&mut self, w: &World<'_>, i: i32, k: i32) -> &Spans {
@@ -368,6 +475,8 @@ impl Grid {
         self.poured += units;
         self.active.insert(ck);
         self.dirty.insert(ck);
+        // (made at the coming step: woken for it)
+        self.wake(i, k, (self.step + 1) as i64);
     }
 
     fn apply(&mut self, w: &World<'_>, c: Change) {
@@ -385,13 +494,58 @@ impl Grid {
         }
     }
 
-    /// Soak (hundredths of a mm) at step `s` for a minute's `rate`.
-    fn soak_at(rate: i64, s: u64) -> i64 {
-        if rate <= 0 {
-            return 0;
+    /// A chunk's settling, once a second ([`SETTLE`]): what soaks into its
+    /// floors (a minute's rate spread over the seconds), then each film
+    /// thinner than `water.dry_um` gone (dried). A chunk that changed is
+    /// stepped again; one whose stacks no longer move sleeps between.
+    fn settle(&mut self, s: u64, k: &Knobs, soak_of: &[i64]) {
+        let mut due: Vec<u32> = self.chunks.keys().copied().filter(|ck| (s + u64::from(*ck)) % SETTLE == 0).collect();
+        due.sort_unstable();
+        let si = s as i64;
+        for ck in due {
+            let n = ((s + u64::from(ck)) / SETTLE) as i64;
+            let per = |rate: i64, n: i64| (rate * n * SETTLE as i64 * STEP_MS as i64).div_euclid(60_000);
+            let mut changed = false;
+            let mut woken: Vec<u16> = Vec::new();
+            let Some(chunk) = self.chunks.get_mut(&ck) else { continue };
+            for c in chunk.values_mut() {
+                if c.water == 0 {
+                    continue;
+                }
+                let was = c.water;
+                let rate = soak_of.get(usize::from(c.mat)).copied().unwrap_or(0);
+                if rate > 0 {
+                    let a = (per(rate, n) - per(rate, n - 1)).min(i64::from(c.water));
+                    if a > 0 {
+                        c.water -= a as u32;
+                        self.soaked += a;
+                        changed = true;
+                    }
+                }
+                if c.water > 0 && i64::from(c.water) < k.dry {
+                    self.dried += i64::from(c.water);
+                    c.water = 0;
+                    changed = true;
+                }
+                if c.water != was {
+                    woken.push(c.col);
+                }
+            }
+            chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0);
+            let empty = chunk.is_empty();
+            for col in woken {
+                let (i, kz) = self.ik(ck, col);
+                self.wake(i, kz, si);
+            }
+            if changed {
+                self.active.insert(ck);
+                self.dirty.insert(ck);
+                if empty {
+                    self.chunks.remove(&ck);
+                    self.marks.remove(&ck);
+                }
+            }
         }
-        let per = |n: u64| rate * i64::try_from(n).unwrap_or(0) * STEP_MS as i64 / 60_000;
-        per(s) - per(s.saturating_sub(1))
     }
 
     /// One step.
@@ -408,6 +562,25 @@ impl Grid {
             self.active.clear();
             return;
         }
+        let si = s as i64;
+        // the soak rates, by material
+        let soak_of: Vec<i64> = w
+            .b
+            .plan
+            .materials
+            .iter()
+            .map(|m| match m.pattern.as_str() {
+                "grass" => k.soak_grass,
+                "earth" => k.soak_earth,
+                _ => 0,
+            })
+            .collect();
+        self.settle(s, k, &soak_of);
+        if self.knobs_at != Some(*k) {
+            self.knobs_at = Some(*k);
+            self.wake_all = true;
+        }
+        let all = std::mem::replace(&mut self.wake_all, false);
         // the chunks stepped: those that moved, and those beside them
         let mut todo: Vec<u32> = Vec::new();
         for &ck in &self.active {
@@ -425,55 +598,60 @@ impl Grid {
         }
         todo.sort_unstable();
         todo.dedup();
-        // the soak rates, by material
-        let soak_of: Vec<i64> = w
-            .b
-            .plan
-            .materials
-            .iter()
-            .map(|m| match m.pattern.as_str() {
-                "grass" => k.soak_grass,
-                "earth" => k.soak_earth,
-                _ => 0,
-            })
-            .collect();
+        // the floors of those chunks and the ones beside them, worked out
+        for &ck in &todo {
+            let (cx, cz) = (ck as i32 % self.cw, ck as i32 / self.cw);
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                self.spans_for(w, (cx + dx) * CHUNK, (cz + dz) * CHUNK);
+            }
+        }
         // pass 1: each stack's outflows, from the tops as they were
         struct Out {
             ck: u32,
             key: u32,
             flow: [i32; 4],
             to: [Target; 4],
-            soak: i64,
-            /// (water left on a floor that soaks it: kept awake)
-            soaking: bool,
             /// (a grate: the water it had, gone)
             drain: Option<u32>,
         }
         let mut outs: Vec<Out> = Vec::new();
         let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         for &ck in &todo {
-            let mut keys: Vec<u32> = self.chunks[&ck].keys().copied().collect();
-            keys.sort_unstable();
-            for kk in keys {
-                let c = self.chunks[&ck][&kk];
-                if c.water == 0 && c.flow == [0; 4] {
+            let near_grate = self.chunk_meets(ck, self.grates.iter().copied());
+            let near_basin = self.chunk_meets(ck, w.b.plan.basins.iter().map(|b| b.at));
+            // (a stack at rest whose water and whose neighbours' did not
+            // change last step would find no outflow again: asleep; not
+            // by a basin, whose level moves)
+            let may_sleep = !all && !near_basin;
+            let marks = self.marks.get(&ck);
+            let own = &self.chunks[&ck];
+            let (cx, cz) = (ck as i32 % self.cw, ck as i32 / self.cw);
+            let own_spans = &self.spans[&(cx, cz)];
+            for (&kk, c) in own {
+                if c.flow == [0; 4] && (c.water == 0 || (may_sleep && marks.is_none_or(|m| m[usize::from(c.col)] < si - 1))) {
                     continue;
                 }
                 let (i, kz) = self.ik(ck, c.col);
-                let mut o = Out { ck, key: kk, flow: [0; 4], to: [Target::None; 4], soak: 0, soaking: false, drain: None };
-                if self.in_grate(i, kz) {
+                let mut o = Out { ck, key: kk, flow: [0; 4], to: [Target::None; 4], drain: None };
+                if near_grate && self.in_grate(i, kz) {
                     o.drain = Some(c.water);
                     outs.push(o);
                     continue;
                 }
                 let water = i64::from(c.water);
-                let top = top_of(c.floor, Some(&c));
+                // (a film too thin to run, at rest: nothing to do)
+                if water < k.film && c.flow == [0; 4] {
+                    continue;
+                }
+                let top = top_of(c.floor, Some(c));
                 if water >= k.film {
                     let top_mm = i32::try_from(ceil_div64(top, PER_MM)).unwrap_or(i32::MAX);
+                    let rest = c.flow == [0; 4];
                     for (d, (dx, dz)) in dirs.iter().enumerate() {
                         let (ni, nk) = (i + dx, kz + dz);
+                        let inside = ni.div_euclid(CHUNK) == cx && nk.div_euclid(CHUNK) == cz;
                         let found = {
-                            let spans = self.col_spans(w, ni, nk);
+                            let spans = if inside { own_spans.col((nk.rem_euclid(CHUNK) * CHUNK + ni.rem_euclid(CHUNK)) as usize) } else { self.spans_ro(ni, nk) };
                             match floor_below(spans, top_mm) {
                                 Some((nf, _)) => Some((nf, solid_at(spans, c.floor.max(nf) + 1))),
                                 // (a step up past its top: stopped; nothing
@@ -489,11 +667,12 @@ impl Grid {
                                 Some((nf, false)) => {
                                     if !self.in_field(ni, nk) {
                                         (Target::Gone, i64::from(nf) * PER_MM)
-                                    } else if let Some(l) = self.held(w, ni, nk).filter(|l| nf < *l) {
+                                    } else if let Some(l) = if near_basin { self.held(w, ni, nk) } else { None }.filter(|l| nf < *l) {
                                         (Target::Gone, i64::from(l) * PER_MM)
                                     } else {
                                         let (nck, nkey) = (self.chunk_of(ni, nk), key(Self::col_of(ni, nk), nf));
-                                        (Target::Cell(nck, nkey), top_of(nf, self.cell(nck, nkey)))
+                                        let n = if inside { own.get(&nkey) } else { self.cell(nck, nkey) };
+                                        (Target::Cell(nck, nkey), top_of(nf, n))
                                     }
                                 }
                             }
@@ -501,7 +680,9 @@ impl Grid {
                         if to == Target::None {
                             continue;
                         }
-                        let diff = (top - top_n).min(i64::from(i32::MAX));
+                        // (a stack at rest runs only to a top lower by
+                        // more than `still`: a pool at rest sleeps)
+                        let diff = (top - top_n - if rest { k.still } else { 0 }).min(i64::from(i32::MAX));
                         let f = (i64::from(c.flow[d]) * k.keep_pm).div_euclid(1000) + (diff * k.flow_pm).div_euclid(1000);
                         o.flow[d] = f.clamp(0, i64::from(i32::MAX)) as i32;
                         o.to[d] = to;
@@ -513,15 +694,12 @@ impl Grid {
                         }
                     }
                 }
-                let out: i64 = o.flow.iter().map(|&f| i64::from(f)).sum();
-                let rate = soak_of.get(usize::from(c.mat)).copied().unwrap_or(0);
-                o.soak = Self::soak_at(rate, s).min(water - out).max(0);
-                o.soaking = rate > 0 && water - out - o.soak > 0;
                 outs.push(o);
             }
         }
         // pass 2: the water moves
-        let mut moved: HashSet<u32> = HashSet::new();
+        let mut moved: FxSet<u32> = FxSet::default();
+        let mut empties: Vec<(u32, u32)> = Vec::new();
         for o in &outs {
             let chunk = self.chunks.get_mut(&o.ck).unwrap();
             let c = chunk.get_mut(&o.key).unwrap();
@@ -532,12 +710,19 @@ impl Grid {
                 c.flow = [0; 4];
             } else {
                 let out: i64 = o.flow.iter().map(|&f| i64::from(f)).sum();
-                c.water = (i64::from(c.water) - out - o.soak) as u32;
+                c.water = (i64::from(c.water) - out) as u32;
                 c.flow = o.flow;
-                self.soaked += o.soak;
             }
-            if before != (c.water, c.flow) || o.soak > 0 || o.soaking || c.flow != [0; 4] {
+            let (col, wet) = (c.col, before.0 != c.water);
+            if before != (c.water, c.flow) || c.flow != [0; 4] {
                 moved.insert(o.ck);
+            }
+            if c.water == 0 && c.flow == [0; 4] {
+                empties.push((o.ck, o.key));
+            }
+            if wet {
+                let (i, kz) = self.ik(o.ck, col);
+                self.wake(i, kz, si);
             }
             for d in 0..4 {
                 let f = i64::from(o.flow[d]);
@@ -550,7 +735,7 @@ impl Grid {
                     Target::Cell(nck, nkey) => {
                         let (ni, nk) = self.ik(nck, key_col(nkey));
                         let nf = key_floor(nkey);
-                        let m = floor_below(self.col_spans(w, ni, nk), nf).map_or(255, |(_, m)| u8::try_from(m).unwrap_or(255));
+                        let m = floor_below(self.spans_ro(ni, nk), nf).map_or(255, |(_, m)| u8::try_from(m).unwrap_or(255));
                         let n = self.chunks.entry(nck).or_default().entry(nkey).or_insert(GridCell {
                             col: key_col(nkey),
                             floor: nf,
@@ -559,19 +744,24 @@ impl Grid {
                             ..GridCell::default()
                         });
                         n.water = u32::try_from(i64::from(n.water) + f).unwrap_or(u32::MAX);
+                        self.wake(ni, nk, si);
                         moved.insert(nck);
                     }
                 }
             }
         }
-        // the empty stacks go; the chunks that moved stay awake
-        for ck in &moved {
-            if let Some(chunk) = self.chunks.get_mut(ck) {
-                chunk.retain(|_, c| c.water > 0 || c.flow != [0; 4] || c.packed > 0 || c.loose > 0 || c.ice > 0);
-                if chunk.is_empty() {
-                    self.chunks.remove(ck);
-                }
+        // the empty stacks go (each was stepped, so its chunk moved)
+        for (ck, kk) in empties {
+            let Some(chunk) = self.chunks.get_mut(&ck) else { continue };
+            if chunk.get(&kk).is_some_and(|c| c.water == 0 && c.flow == [0; 4] && c.packed == 0 && c.loose == 0 && c.ice == 0) {
+                chunk.remove(&kk);
             }
+            if chunk.is_empty() {
+                self.chunks.remove(&ck);
+                self.marks.remove(&ck);
+            }
+        }
+        for ck in &moved {
             self.dirty.insert(*ck);
         }
         self.active = moved;
@@ -631,7 +821,7 @@ impl Grid {
     }
 
     /// The stacks as rows (a chunk each), to save.
-    fn rows(&self, cks: &HashSet<u32>) -> Vec<(u32, Option<GridChunk>)> {
+    fn rows(&self, cks: &FxSet<u32>) -> Vec<(u32, Option<GridChunk>)> {
         let mut out: Vec<(u32, Option<GridChunk>)> = cks
             .iter()
             .map(|ck| {
@@ -655,7 +845,7 @@ impl Grid {
         g.epoch = clock.epoch;
         for row in r.grid_cells.iter() {
             let (ck, chunk) = row?;
-            let cells: HashMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
+            let cells: FxMap<u32, GridCell> = chunk.cells.into_iter().map(|c| (key(c.col, c.floor), c)).collect();
             if !cells.is_empty() {
                 g.chunks.insert(ck, cells);
                 g.active.insert(ck);
@@ -891,12 +1081,12 @@ mod tests {
                 println!("hash at step {}: {}", g.step, g.hash());
                 println!("step {n}: {} stacks, {} chunks awake, {:?}", g.chunks.values().map(|c| c.len()).sum::<usize>(), g.active.len(), t0.elapsed());
             }
-            assert_eq!(g.poured, g.stored() + g.drained + g.soaked, "step {n}");
+            assert_eq!(g.poured, g.stored() + g.drained + g.soaked + g.dried, "step {n}");
             if rest_at.is_none() && g.active.is_empty() {
                 rest_at = Some(n);
             }
         }
-        println!("soaked {} units", g.soaked);
+        println!("soaked {} units, dried {} units", g.soaked, g.dried);
         println!(
             "poured {} l: stored {} l, ran out {} l, soaked {} l; {} stacks; at rest from step {:?}",
             g.poured / 250_000,

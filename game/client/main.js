@@ -565,14 +565,25 @@
   // here by the same rules a few steps behind; Water reads it where no
   // basin is wet (water.grid), so wading, floating, sounds and missiles
   // follow it. Made anew with the place (the server sends it whole again).
+  // (slice 1b) Stepped and drawn in a worker (Grid.remote, /grid-worker.js,
+  // versioned as game.js is); where none can be made, or it breaks, here.
   let grid = null, gridAsked = -Infinity;
   const gridKnobs = { ...Grid.DEFAULTS };
+  const gridWorkerUrl = () => {
+    const s = typeof document !== "undefined" && document.querySelector('script[src*="/game.js"]');
+    return s ? s.src.replace("/game.js", "/grid-worker.js") : "/grid-worker.js";
+  };
+  function makeGrid(b, worker) {
+    const g = (worker && Grid.remote(b, gridWorkerUrl())) || Grid.make(b);
+    if (water) water.grid = g;
+    Grid.use(g);
+    return g;
+  }
   Place.listen((b) => {
     water = Water.make(b); if (waterMsg) Water.set(water, waterMsg, waterAt); Water.use(water); dye = Dye.make(b, water);
     const was = grid;
-    grid = Grid.make(b);
-    water.grid = grid;
-    Grid.use(grid);
+    if (was && was.remote) was.worker.terminate();
+    grid = makeGrid(b, true);
     if (was && was.loaded && net) askGrid(performance.now(), true);
   });
   function askGrid(now, force) {
@@ -585,13 +596,21 @@
   let gridCost = 0;
   function gridFrame(now) {
     if (!grid) return;
+    if (grid.remote && grid.failed) {
+      // (the worker broke: a grid of the page's own, the whole asked again)
+      grid.worker.terminate();
+      grid = makeGrid(grid.b, false);
+      askGrid(now, true);
+    }
     const t0 = performance.now();
     const levels = water ? water.basins.map((_, i) => Math.round(Water.level(water, i, now, waterKnobs) * 1000)) : null;
     Grid.run(grid, now, levels, gridKnobs, 6);
     gridCost = gridCost * 0.95 + (performance.now() - t0) * 0.05;
     if (Grid.wanted(grid)) askGrid(now, false);
   }
-  window.duelGrid = () => ({ grid, cost: gridCost, stored: grid ? Grid.stored(grid) : 0 });
+  // (the page's cost a frame, ms; a remote grid's: the worker's a run, and
+  // the page's taking what it sent)
+  window.duelGrid = () => ({ grid, cost: gridCost, stored: grid ? Grid.stored(grid) : 0, worker: grid && grid.remote ? { cost: grid.cost, took: grid.mainMs, stacks: grid.stacks } : null });
   function wetAt(p, how) {
     if (!water) return Water.DRY;
     const b = Place.current();

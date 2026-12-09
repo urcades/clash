@@ -3,10 +3,11 @@
 
 use kit::http::{Response, fnv};
 
-const FILES: [&str; 81] = [
+const FILES: [&str; 82] = [
     include_str!("../client/place.js"),
     include_str!("../client/water.js"),
     include_str!("../client/grid.js"),
+    include_str!("../client/grid-worker.js"),
     include_str!("../client/fire.js"),
     include_str!("../client/mech.js"),
     include_str!("../client/movement.js"),
@@ -107,6 +108,20 @@ pub fn page() -> Response {
 /// `GET /game.js`.
 pub fn game_js() -> Response {
     Response::file("text/javascript; charset=utf-8", script().into_bytes())
+}
+
+/// Weather, slice 1b: the grid's worker (`GET /grid-worker.js`): the
+/// place's and the grid's code, and the worker's own (`grid-worker.js`;
+/// the page's `Grid.remote` makes it).
+const WORKER_FILES: [&str; 3] = [
+    include_str!("../client/place.js"),
+    include_str!("../client/grid.js"),
+    include_str!("../client/grid-worker.js"),
+];
+
+/// `GET /grid-worker.js`.
+pub fn grid_worker_js() -> Response {
+    Response::file("text/javascript; charset=utf-8", format!("self.window = self;\n{}", WORKER_FILES.join("\n")).into_bytes())
 }
 
 /// The weapon lab, slice 2: `GET /lab`, its own page.

@@ -411,6 +411,61 @@ and no sky; "murk" (Sight) fades fragments by distance. Light comes first
   basins never flow out; the grid's water does not douse fires; snow and
   ice fields are unused.
 
+### As built (slice 1b: the water made fast)
+
+- **The page steps the grid in a worker.** `Grid.remote(b, url)` (grid.js)
+  makes it from `/grid-worker.js` (served by `page::grid_worker_js`:
+  place.js, grid.js and `grid-worker.js`); main.js uses it and falls back
+  to the old in-page grid if no worker can be made or it breaks. The worker
+  keeps its own clock (the page sends its time, the basins' levels and the
+  knobs a few times a second), steps, checks the server's sums, meshes the
+  changed chunks (at most 24 a run, the whole drawn water handed over at
+  most 10 times a second) and sends a read copy of each changed chunk's
+  wet stacks. `Grid.waterAt` reads that copy, so wading, sounds and
+  missiles work as before. The same calls (`load`, `change`, `clock`,
+  `check`, `wanted`, `run`, `placeChanged`, `waterAt`, `mesh`, `stored`)
+  take either kind of grid. The page's own cost is now about 0.01 to
+  0.03 ms a frame.
+- **New rules, the same on both sides** (hashes still match):
+  - *Settling*: once a second per chunk (at steps where step + chunk key
+    is a multiple of 20), water soaks into grass and earth (the soak
+    moved here from every step), then any stack thinner than
+    `water.dry_um` (6 mm) dries away. Dried water is counted in
+    `dried` (`Grid.dried`, `G.dried`), a sink in the conservation test.
+  - *Rest*: a stack with no outflow starts to run only toward a top
+    lower than its own by more than `water.still_um` (0.2 mm). A pool
+    stops moving and sleeps instead of creeping for minutes.
+  - `water.film_um` is now 8 mm (was 2). 50 l on the field's grass
+    makes a pool about 2.5 × 2.7 m (about 10 000 stacks, 8 to 12 mm
+    deep). It soaks and dries away in about two minutes. On stone it
+    stays, asleep, from about a minute on.
+- **Sleeping stacks are skipped exactly**: a stack at rest is not worked
+  out again unless its water or a neighbour's changed last step (marks
+  per column; everything is woken after a load, a block change or a knob
+  change). This is an optimisation only: results do not change.
+- **Faster bookkeeping**: the page keeps each chunk's stacks in a list
+  plus a per-column chain (no hash map). The server uses a fast hasher
+  and does not sort keys each step. Both remove only the stacks that
+  emptied.
+- **Drawing**: the flow's speed is drawn in steps of 0.25, so neighbouring
+  tops merge. A spreading pool now has about a third as many vertices.
+- **Knobs**: `water.dry_um`, `water.still_um` (new), `water.film_um`
+  (8 mm).
+- **Costs** (field, 50 l pours on grass, 90 s; before → after):
+  - Node (the step the worker runs), mean over the 90 s, worst 5 s
+    window in brackets:
+    - 1 pour: 5.9 (8.5) → 0.6 (2.0) ms
+    - 2 pours: 18 (23) → 1.9 (4.9) ms
+    - 4 pours: 36 (46) → 3.6 (9.2) ms
+  - Server (release), same format:
+    - 1 pour: 7.7 (11) → 0.28 (0.8) ms
+    - 2 pours: 17 (22) → 0.79 (2.1) ms
+    - 4 pours: 32 (42) → 1.5 (4.2) ms
+  - The page (browser, worker): 0.01 to 0.03 ms a frame on the main
+    thread, at 1 to 5 pours. The worker spends about 6 to 10 ms per run
+    while pools spread. Each new mesh upload costs about 0.2 to 0.5 ms,
+    at most 10 times a second.
+
 ## 6. Rain (slice 2)
 
 - Drops fall at a strength (drizzle to a downpour), drawn as streaks; each
