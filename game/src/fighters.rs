@@ -310,7 +310,8 @@ const STREW_BODY: BodyId = MAX_FIGHTERS + 3;
 /// lying bodies cost: `n` corpses (at most [`STREW_MAX`]) strewn over the
 /// place within 15 m of its middle, each a slight body in a kit drawn from
 /// `seed`, made on a spare id and laid down at once lying (it settles
-/// where it lies), as [`lay_in`] lays one. Two transactions per corpse.
+/// where it lies), as [`lay_in`] lays one. Two transactions per corpse,
+/// [`STREW_GAP`] after each.
 pub fn strew(db: &Db<Arena>, n: u32, seed: u64) -> Result<u32, String> {
     let b = crate::place::get();
     let list = kits();
@@ -329,10 +330,33 @@ pub fn strew(db: &Db<Arena>, n: u32, seed: u64) -> Result<u32, String> {
         // lying on its back or its front (turned about its feet, a little
         // over the floor), as a body falls dead, not standing
         let lying = Pose { lift_mm: 150, pitch_mrad: if s & 1 == 0 { 1571 } else { -1571 }, ..Pose::rest(stance.pos_mm, stance.yaw_mrad) };
+        std::thread::sleep(STREW_GAP);
         db.write(|tx| lay_in(tx, STREW_BODY, &lying, crate::dm::now_ms())).map_err(|e| said(e, "lay a corpse down"))?;
+        std::thread::sleep(STREW_GAP);
         made += 1;
     }
     Ok(made)
+}
+
+/// (Deathmatch fix-ups 2) How long [`strew`] lets the store go between
+/// its transactions. Each holds the store's one writer for most of a
+/// second; taken back at once, the next was had before any other
+/// connection's write, and the pages waited the whole strew (16 s for 25):
+/// the bots' lines then came in a heap and were told "slow down".
+const STREW_GAP: std::time::Duration = std::time::Duration::from_millis(15);
+
+/// (Deathmatch fix-ups 2) [`strew`] on a thread of its own, so the page
+/// that asked goes on being heard while the corpses are laid; one strew
+/// at a time (each makes its corpses on the one spare id). What failed
+/// is said in the server's log.
+pub fn strew_apart(db: std::sync::Arc<Db<Arena>>, n: u32, seed: u64) {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    crate::place::spawn(move || {
+        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = strew(&db, n, seed) {
+            eprintln!("corpses: {e}");
+        }
+    });
 }
 
 /// The `fighter` reply: `fighter <body> <x> <y> <z> <yaw>` (feet mm, yaw

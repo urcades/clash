@@ -708,8 +708,9 @@ impl Match {
     }
 
     /// A page's round trip measured (its `dm-pong`).
-    pub fn pong(&self, body: BodyId, sent_ms: u64) {
-        let rtt = now_ms().saturating_sub(sent_ms);
+    /// (Deathmatch fix-ups 2: `came_ms`, when the pong came in.)
+    pub fn pong(&self, body: BodyId, sent_ms: u64, came_ms: u64) {
+        let rtt = came_ms.saturating_sub(sent_ms);
         if rtt >= 10_000 {
             return;
         }

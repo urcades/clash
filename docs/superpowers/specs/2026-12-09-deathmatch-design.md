@@ -638,6 +638,63 @@ cheaper; nothing is meant to look different.
   bare); a retina or full-screen window (per-pixel costs grow with the
   pixels: a guess, over 16 ms at twice 1920x1080); another GPU.
 
+### As built (fix-ups 2: "slow down" after laying corpses)
+
+- **The cause**: the store has one writer at a time. Laying a corpse
+  (`fighters::lay_in`) holds it 0.6-1.5 s on this Mac: removing the dead
+  body's 6,700 voxels takes about 0.45 s, forgetting its 60 items' voxels
+  about 0.6 s. The `corpses` aid laid 25 back to back (two transactions
+  each) on the asking page's own thread and took the writer straight back
+  after each, before any waiting connection had it: the host's connection
+  waited 15 s and 14 s for one write, the page's own 24 s. Meanwhile the
+  bots' lines queued in the socket and were then read in a heap; the
+  limits (one-second windows) judged the heap as sent at once. The snow
+  fill was not the cause.
+- **The fix**, two parts:
+  - The aid's work: `fighters::strew_apart` lays the corpses on a thread of
+    its own (one strew at a time: they share the spare id), and `strew`
+    lets the writer go for `STREW_GAP` (15 ms) after each transaction, so
+    every waiting write gets in between. A page now waits at most one
+    corpse's transaction.
+  - Lines judged as they came: `session::read_apart` reads each socket on a
+    thread of its own and stamps each line when it comes in (up to
+    `LINES_WAITING`, 4096, waiting; past that the reader stops reading, as
+    before). Every rate limit (`Rate::allow`, `session::allow`) judges the
+    line at that stamp, and so do the match's checks (`dm-at`'s move check,
+    `dm-pong`'s round trip, a blow's `check_blow`) and the start and end of
+    a held wrap, pull or strap. The same for every page and the host.
+  - Why not a looser limit or a bigger burst: the limits are as strict as
+    before, by the server's own clock. A page cannot move the stamp; it
+    can only send, and lines that came in faster than allowed are refused
+    as before. What changed is only that a line is not blamed for the
+    time the server took to get to it. Lines that bunch on the way (the
+    network, or a page that stalls and sends a backlog) still count as
+    bunched; the page's own senders do not catch up after a stall (paint
+    goes once per 0.1 s, not owed), so this was left.
+- **Counts** (the reproduction: night, snow, heavy, fill 60 mm, 25 corpses,
+  4 s later 25 more; the bots' log over the next two minutes):
+
+  | line                                | before | after |
+  |-------------------------------------|--------|-------|
+  | `paint: slow down`                  | 238    | 0     |
+  | `stance: slow down`                 | 91     | 0     |
+  | `wrap`/`wrap-done`/`-stop` slow down| 1      | 0     |
+  | `wrap-done: the wrap takes N ms`    | 1      | 1     |
+
+  (Before: two runs, 129 and 238 paint lines; the owner saw 179 paint and
+  31 wrap lines. With the strew on its thread but lines judged when read,
+  the wrap-done "takes" refusal came 7 times.) The
+  `no roll on the belt` / `no wrap was started` lines left come from a bot
+  that has used its rolls and keeps trying (its mind, not this).
+- **Found, not fixed** (for the owner): `lay_in` reads the store as it
+  was when its transaction began, so `unmake` finds the dead body's items
+  still on it and removes them, after `to_corpse` and `drop_belongings`
+  have moved them to the corpse and the floor. A dead extra fighter's
+  corpse is laid bare and its weapon, armour and rolls are gone (a check:
+  60 items on the body before, none on or by the corpse after). This is
+  also about half a death's cost. Fixing it puts about 60 items in the place
+  per death, which is a design question.
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried
