@@ -183,6 +183,10 @@ struct Body {
     seen: bool,
     posture: u8,
     shoved_ms: Option<u64>,
+    /// Whether it was limp or rolling when its feet left the ground: a
+    /// body that left on its feet and went limp in the air (its page plays
+    /// the landing's blow at once) still lands here.
+    left_limp: bool,
 }
 
 /// One durable store's bodies' feet ([`of`]).
@@ -241,23 +245,28 @@ impl Falls {
         let y = pose.pos_mm[1];
         // (limp or rolling: its ragdoll lands for it, as on the page)
         let ragdoll = matches!(b.posture, crate::down::LIMP | crate::down::ROLLING);
-        let grounded = footing.is_some() || ragdoll;
+        let grounded = footing.is_some() || (ragdoll && (!b.air.air || b.left_limp));
         if !b.seen {
             b.seen = true;
             b.air = Air { air: !grounded, top: y, ground_y: y, ..Air::default() };
             return Seen { air: !grounded, top_mm: y, landing: None };
         }
         let pushing = b.shoved_ms.is_some_and(|s| t >= s && t - s <= k.push_ms);
+        let was_air = b.air.air;
         let landed = step(&mut b.air, y, grounded, pushing);
+        if b.air.air && !was_air {
+            b.left_limp = ragdoll;
+        }
+        let limp = b.left_limp;
         let top_mm = if b.air.air { b.air.top } else { y };
         // (its feet on what holds them, as the page's Move puts them: the
         // pose seen up to `fall.air_mm` over it)
         let on = footing.map_or(y, |g| g.min(y));
         let landing = landed.and_then(|(top, pushed)| {
-            (i64::from(top) - i64::from(on) > i64::from(k.step_mm) && !ragdoll).then(|| Landing {
+            (i64::from(top) - i64::from(on) > i64::from(k.step_mm) && !limp).then(|| Landing {
                 body,
                 top_mm: top,
-                feet: b.posture == crate::bodies::STANDING && !pushed,
+                feet: (b.posture == crate::bodies::STANDING || ragdoll) && !pushed,
                 pose: Pose { pos_mm: [pose.pos_mm[0], on, pose.pos_mm[2]], ..*pose },
                 at: None,
             })
@@ -332,7 +341,9 @@ fn pair_line(page: Option<(u64, &Landing, Option<Summary>)>, server: Option<(u64
     let body = page.or(server).map_or(0, |(_, l, _)| l.body);
     let same = match (page, server) {
         (Some((_, _, Some(a))), Some((_, _, Some(b)))) => {
-            if a == b {
+            // (the same blow: feet, spikes, momentum within 1 %, the drop
+            // within 25 mm, a frame's sampling)
+            if a.feet == b.feet && a.spikes == b.spikes && a.units.abs_diff(b.units) <= 1 + a.units.unsigned_abs() / 100 && a.drop_mm.abs_diff(b.drop_mm) <= 25 {
                 "same".to_string()
             } else {
                 "DIFFERENT".to_string()
@@ -360,13 +371,14 @@ pub fn moved(db: &Db<Arena>, motion: &crate::motion::Store, falls: &Falls, body:
     let k = falls.knobs(db);
     let b = crate::place::get();
     // the place's heights first; only off them is the store read
-    let foot = match footing(None, b, pose.pos_mm, t, k.air_mm) {
-        Ok(Some(g)) => Some(g),
-        _ => db.read(|r| footing(Some(r), b, pose.pos_mm, t, k.air_mm)).unwrap_or(None),
+    let start = Instant::now();
+    let (foot, read) = match footing(None, b, pose.pos_mm, t, k.air_mm) {
+        Ok(Some(g)) => (Some(g), false),
+        _ => (db.read(|r| footing(Some(r), b, pose.pos_mm, t, k.air_mm)).unwrap_or(None), true),
     };
+    tally(Count::Seen(read, start.elapsed()));
     let seen = falls.see(&k, body, t, pose, foot);
-    motion.air(body, seen.air, seen.top_mm);
-    motion.pose(body, t, pose);
+    motion.seen(body, t, pose, seen.air, seen.top_mm);
     let Some(l) = seen.landing else { return Ok(()) };
     if k.check {
         let sum = db.read(|r| crate::fall::judge_at(r, &l, t)).ok().and_then(Result::ok).map(|j| Summary::of(&j));
@@ -374,7 +386,54 @@ pub fn moved(db: &Db<Arena>, motion: &crate::motion::Store, falls: &Falls, body:
             println!("{line}");
         }
     }
-    crate::fall::land(db, &l, t).map(|_| ())
+    let start = Instant::now();
+    let r = crate::fall::land(db, &l, t).map(|_| ());
+    tally(Count::Landed(start.elapsed()));
+    r
+}
+
+enum Count {
+    /// A pose seen: whether the store was read for its footing, and the
+    /// time its footing took.
+    Seen(bool, Duration),
+    Landed(Duration),
+}
+
+#[derive(Default)]
+struct Tallied {
+    seen: u64,
+    read: u64,
+    seen_took: Duration,
+    landed: u64,
+    landed_took: Duration,
+}
+
+/// (`CLASH_STATS=1`) The poses seen (how many read the store for their
+/// footing, and the time their footing took) and the landings struck (and
+/// their time), one line every ten seconds: `stats: falls seen=… read=…
+/// footing=…µs landed=… took=…µs`.
+fn tally(c: Count) {
+    if !crate::benchstat::on() {
+        return;
+    }
+    static T: OnceLock<Mutex<(Tallied, Instant)>> = OnceLock::new();
+    let mut t = T.get_or_init(|| Mutex::new((Tallied::default(), Instant::now()))).lock().unwrap_or_else(|e| e.into_inner());
+    match c {
+        Count::Seen(read, took) => {
+            t.0.seen += 1;
+            t.0.read += u64::from(read);
+            t.0.seen_took += took;
+        }
+        Count::Landed(took) => {
+            t.0.landed += 1;
+            t.0.landed_took += took;
+        }
+    }
+    if t.1.elapsed() >= Duration::from_secs(10) {
+        let a = &t.0;
+        println!("stats: falls seen={} read={} footing={}µs landed={} took={}µs", a.seen, a.read, a.seen_took.as_micros(), a.landed, a.landed_took.as_micros());
+        *t = (Tallied::default(), Instant::now());
+    }
 }
 
 /// (`fall.check`) The page's own judgment of a fall (`fallcheck`, the old
@@ -463,6 +522,13 @@ mod tests {
         f.posture(CLONE, crate::down::LIMP);
         f.see(&K, CLONE, 2000, &p(2000), None);
         assert!(f.see(&K, CLONE, 2300, &p(-300), Some(-300)).landing.is_none());
+        // left on its feet, limp before the pose that lands it came (its
+        // page played the blow at once): still landed, on its feet
+        f.posture(CLONE, 0);
+        f.see(&K, CLONE, 2400, &p(2000), None);
+        f.posture(CLONE, crate::down::LIMP);
+        assert!(f.see(&K, CLONE, 2500, &p(1000), None).air);
+        assert!(f.see(&K, CLONE, 2700, &p(-300), Some(-300)).landing.unwrap().feet);
         // forgotten (put elsewhere): taken whole
         f.posture(CLONE, 0);
         f.see(&K, CLONE, 3000, &p(2000), None);

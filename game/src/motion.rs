@@ -114,6 +114,8 @@ enum Job {
     Poise(BodyId, crate::push::Poise),
     /// (Slice 2) its feet in the air or not, and the top of its fall.
     Air(BodyId, u8, i32),
+    /// (Slice 2) both in one: its air and then its pose.
+    Seen(BodyId, u64, Pose, u8, i32),
     /// (Slice 2) a place the server put it.
     Put(BodyId, u64, Pose),
     /// (Slice 2) a body laid down or made anew: its rows go.
@@ -164,6 +166,11 @@ impl Store {
     /// rows carry it (send it before the pose it was judged from).
     pub fn air(&self, body: BodyId, air: bool, top_mm: i32) {
         self.send(Job::Air(body, u8::from(air), top_mm));
+    }
+
+    /// (Slice 2) [`Store::air`] then [`Store::pose`], in one hand-over.
+    pub fn seen(&self, body: BodyId, t: u64, pose: &Pose, air: bool, top_mm: i32) {
+        self.send(Job::Seen(body, t, *pose, u8::from(air), top_mm));
     }
 
     /// (Slice 2) The server put body `body` at `pose` at server time `t`
@@ -279,6 +286,14 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
         // (slice 2) bodies forgotten in this batch: their stored rows go
         let mut forgot: BTreeSet<BodyId> = BTreeSet::new();
         for job in batch {
+            let job = match job {
+                Job::Seen(body, t, p, air, top) => {
+                    let f = flags.entry(body).or_default();
+                    (f.air, f.top_mm) = (air, top);
+                    Job::Pose(body, t, p)
+                }
+                other => other,
+            };
             let (body, t, mut m) = match job {
                 Job::Pose(body, t, p) => {
                     let m = Moved { pos_mm: p.pos_mm, yaw_mrad: p.yaw_mrad, pitch_mrad: p.pitch_mrad, roll_mrad: p.roll_mrad, lift_mm: p.lift_mm, from: FROM_MOVE, ..Moved::default() };
@@ -311,6 +326,8 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
                     (f.air, f.top_mm) = (air, top);
                     continue;
                 }
+                // (made a pose above)
+                Job::Seen(..) => continue,
                 Job::Put(body, t, p) => {
                     let m = Moved { pos_mm: p.pos_mm, yaw_mrad: p.yaw_mrad, pitch_mrad: p.pitch_mrad, roll_mrad: p.roll_mrad, lift_mm: p.lift_mm, from: FROM_SERVER, ..Moved::default() };
                     // (a place put, not moved to: no velocity from the last)

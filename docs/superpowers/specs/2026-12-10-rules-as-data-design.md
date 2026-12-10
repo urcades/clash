@@ -381,3 +381,77 @@ No knob, no format change.
   looks (breath, steam); the check's `doing` note is check-mode only; a respawned body keeps its soaks and effort (as its
   motion rows). What a body wears was already the server's (`cold::warm`'s
   keep: cloth, mail, plate), unchanged.
+
+### As built (slice 2)
+
+The server judges every fall from the poses it is sent and the place.
+
+- **The judge** (`game/src/falls.rs`). Each pose the server keeps (a match
+  page's and the bots' `dm-at`, the duel's new `at` line) goes through
+  `falls::moved` before the motion store. The body's footing comes first
+  (`falls::footing`). The place's highest top under its hull box counts
+  (`place::Built::ground_under`, new: the judge's 5-point `landing_y` missed
+  the moat's spikes), then the water's level (ice is the level), then a
+  mechanism's block posed now. Only off the place's heights is the store
+  read. Then the page's tracker rule runs (`falls::step`, `Fall.step`'s): take-off, the
+  top, and a landing more than `move.STEP` below the top. That landing is
+  struck by today's `fall::land` (the drop, legs, water, ice, spikes).
+  Feet first when the body left standing and no shove of the server's sent
+  it off. A body limp or rolling when it left the ground counts as on the
+  ground: its ragdoll lands it, and the page's own `fall` impact line for
+  ragdolls and pieces is kept and still trusted. A body that left on its
+  feet and went limp in the air is still landed here. Its page may play
+  the landing's blow, and send the limp stance, before the pose that
+  lands it.
+- **Slice 1's gaps closed** (`motion.rs`, additive). `Moved::air` and
+  `Moved::top_mm` record whether the feet are in the air and the top of the fall.
+  `Store::seen` (air and pose in one hand-over), `Store::air`. `Store::put`
+  writes a pose the server made (`FROM_SERVER`; velocity 0): `dm-back`,
+  respawns, a body made anew. `Store::forget` clears a body remade on the
+  same id. `dm.rs` `anew` and `session::placed_anew` forget and put
+  (join, sweep, respawn, bots added or dropped, Reset, Spawn, a fighter or
+  corpse). Velocity is still derived from the pose before.
+- **Lines.** New `at <body> <pose>` (the duel page: the player and each
+  clone it drives, every 33 ms; rate `AT_PER_SECOND` 45, the position held
+  like `stance`'s). The page no longer sends `fall` for a walking body.
+  New `fallcheck <the old fall words>`, sent only with `fall.check` on.
+  It is judged without a write, set beside the server's landing within
+  `PAIR_MS` (1.5 s), and printed: `fall check: body N same|DIFFERENT|page
+  only|server only …`. No frame or format change.
+- **Knobs** (636 → 639): `fall.air_mm` 60 (feet this close are on
+  something), `fall.push_ms` 400 (a shove this recent sent it off its
+  feet), `fall.check` 0 (the comparison). The check is kept, off, as an
+  owner's aid; it can be dropped with the `fallcheck` line.
+- **Proof.** Tests (`falls::tests`) walk a body the way Move walks it at 60 Hz
+  and sample it at 30 Hz for the server: the keep's wall, the bridge deck, the
+  ditch's spikes, the undercroft pit, a jump, a flooded ditch, the hall's
+  moat. The server sees the same falls. The ring's terraces are no fall.
+  The differences are explained. A landing is found a sample later or
+  earlier, up to 67 mm at a run. On spikes that changes which spikes lie
+  under the body. The judge's 5-point `landing_y` then finds a spike's top
+  or the floor: moat drop 6.2 vs 8.0 m, spikes 4 vs 6. `server.rs`
+  `the_server_judges_a_fall_from_the_at_lines` covers the socket path.
+- **In play** (`fall.check` on). Duel ring: no terrace counted; a 1.15 m
+  jump-down matched within 9 mm. Match (page and five bots): 13 of 18
+  landings the same. A bot's high fall was found 2 m lower on the server
+  (its `dm-at` came every ~200 ms from a starved helper). A spawn's drop
+  in from 4 m is a fall for the page (730-795 units) but not for the
+  server, which puts the body where it spawns. The moat with spikes:
+  drop 6.2 m both, spikes 9 vs 15, landing 243 mm apart (the page was
+  hidden at 2.5 frames a second, so a pose came every 600 ms).
+- **Measured** (the benchmark case, alternating before/after, heavy
+  machine load). Server CPU before 3.4, 4.1, 4.7 %; after 5.1, 4.6, 3.5 %.
+  Handle p50 19-31 µs before, 21-28 µs after; p95 41-59 µs before, 52-69 µs
+  after. Writer 13-16 ms per 10 s at 32-36 µs a commit, both. Relay p50
+  18-22 ms, both. A footing costs about 0.4 µs a pose. One early after run showed a
+  1.4 ms p95; it did not come back once the air and pose went to the writer
+  as one job.
+- **For later slices:** `falls::of(&db)` (`Falls::in_air`, `posture`,
+  `shoved`, `forget`), `falls::footing`, `falls::moved`, the motion rows'
+  `air`/`top_mm`, `Store::put`/`forget`/`seen`, `session::placed_anew`.
+- **Left.** The judge's 5-point `landing_y` and the flooded ditch's spikes
+  striking a body floating over them. A body sunk among the spikes (the
+  page stands it below their tops) reads as in the air until it climbs out.
+  Ragdolls and pieces still land by the page's line (their physics is the
+  page's). The spawn drop no longer hurts (**guess:** intended; the
+  owner's word wanted).
