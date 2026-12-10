@@ -96,3 +96,71 @@ generation. Focused tests per slice; the full suites before each merge.
 Changes to Fold3 itself (a range delete, a re-key of a row range, more than one
 writer): noted for the owner. Moving the deathmatch's match into the store and
 judging falls on the server: the next design, after this pass.
+
+## 8. As built
+
+### As built (slice 2)
+
+Colour on the graphics card. A body's pallor, cold and bands are no longer
+baked into its mesh: a change of look rebuilds and uploads nothing.
+
+- **What a skin instance carries** (`Voxels.exposed`, new outputs `pre` and
+  `codes`): for each voxel the look touches (skin or a cap, no model colour),
+  its colour just before the look (after tone, scar and gloves; float, exact)
+  and a code byte: 1 (skin) | bruise level << 1 | sore level << 3 | op << 5
+  (1 crushed, 2 charred, 3 over crushed tissue). `colors` is unchanged and is
+  the colour with no look, so a body with no look draws exactly as before.
+  `Voxels.SHADE` exports the tables the shader needs.
+- **The shader** (`render.js`, `SKIN_GLSL`, in `VOXEL_VS` and `BATCH_VS`):
+  for a skin instance of a body with a look, the colour is worked out again
+  as `exposed` and `Paint.tint` do it (pale, cold by `COLD_PART`, the first
+  band within a row, bruise, sore, rounding, crushed/charred/over, then the
+  paint), rounded where they round. Every other instance uses `aColor`.
+- **Instance layout**: a body's buffer is 32 bytes a voxel (was 18): code
+  and paint at 18n (2n), the pre-look colour as floats at 20n (12n); a batch's
+  34 (was 20): pre-look at 20n, code and paint at 32n. Attributes 12 (`aPre`)
+  and 13 (`aShade`). `Render.tintBody`'s changes may carry `paint` (level |
+  look << 2), written beside the code; main.js's `tintBody` sends it.
+- **API for later slices**: `Render.setLook(r, id, { pale, cold, bands })`
+  (null: none); `Render.MAX_BANDS` (15). Alone: uniforms `uLook` and
+  `uBands[15]`, set per body only when the look differs from the last body's.
+  Batched: the batch's look texture is now RGBA32F, `LOOK_TEXELS` (16) a
+  body: texel 0 (snow cap or apart, pale, cold, band count), then a texel a
+  band (part, row, stained); sent again only when a body's look changes.
+  `dropBody` forgets the look.
+- **main.js**: `lookNow(id)` gives a fighter's look and notes it as shown. A
+  body with only `set.look` gets `Render.setLook` that frame (no rebuild, no
+  one-a-frame throttle); a rebuilt body gets its look after `showBody`. A body
+  with more than 15 bands has its look baked, as before (`lookBaked`), and is
+  rebuilt for a look change as before. Test aid, not a knob: `duelLooks(bake)`
+  (true: every look baked and rebuilt the old way, for same-frame checks and
+  before/after counts) returning `{ builds, lookBuilds, looks, baked }`.
+- **Checked, same frame, old code against new**: a harness page loads the
+  parent commit's `voxels.js` and `render.js` beside the new ones, two
+  canvases, the clone fixture with cuts, crushed, charred, bruised, scarred
+  and over-crushed skin, painted on some bodies; pale, cold, banded and
+  combined bodies, alone and batched (`still`), shadowing each other; near,
+  far and from the shadow side; day, dusk and night. 12 cases: 0 pixels of
+  307,200 differ in 10, 1 pixel at 1/255 in 2. A look changed after the
+  batches were made (one alone, one batched): 0, 1, 0, 0 pixels. Control:
+  the new code with its looks dropped differs in 106,356 pixels. Shadow
+  passes: the vertex positions are untouched; checked by bodies shading
+  each other in every case. Screenshot `perf2-old-vs-new.jpg` (scratchpad).
+  Tests: `skin-look.test.mjs` (the shader's arithmetic in float32 against
+  `exposed` baking: 0 of 83,760 skin colours differ, with paint levels and
+  looks; the upload layout); `bruise.test.mjs`'s layout length updated.
+- **Measured** (deathmatch, DM_AIDS=1, six fighters, 25 laid corpses, night
+  snow, the Browser pane shown; 3 × 10 s windows each, alternating
+  `duelLooks(true)` and `false`): builds 9.8/s before, 9.4/s after; of
+  them for a look alone 0.10/s before, 0 after (0.23 looks/s sent as
+  uniforms instead); a build costs about 8 ms. Script time a frame: median
+  4.6 / 4.7 ms, mean 10.9 / 12.5, p95 41 / 47 (within the noise of where the
+  bots are; the pane's fps 30 / 28). So in this case the look was a small
+  share: most of the 10 builds a second are bodies whose voxels changed
+  (wounds, corpses, items), the target of slice 5. The look's rebuilds grow
+  as the fighters chill and bleed (a step of cold or pallor each): each now
+  costs a uniform instead of about 8 ms.
+- **Not checked**: the measurement over a long cold match (the page reloads
+  when the player is killed and respawned, so windows were short; the pane
+  closed twice during longer runs); another GPU; more than 15 bands in play
+  (the bake path is the old code).

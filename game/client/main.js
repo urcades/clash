@@ -1952,8 +1952,9 @@ const duelMain = (DM) => {
   const lookBaked = new Set(); // bodies whose look is baked into their mesh (more bands than Render.MAX_BANDS, or the aid's bake)
   // (test aid, for same-frame checks and counts) bake: every look baked into
   // the mesh, as before this slice (set, then mark the bodies dirty);
-  // builds: bodies built, looks: looks sent without a build
-  const lookAid = { bake: false, builds: 0, looks: 0 };
+  // builds: bodies built (lookBuilds: of them, for a look alone), looks:
+  // looks sent without a build
+  const lookAid = { bake: false, builds: 0, lookBuilds: 0, looks: 0 };
   window.duelLooks = (bake) => {
     if (bake !== undefined && !!bake !== lookAid.bake) { lookAid.bake = !!bake; for (const set of sets.values()) set.dirty = true; }
     return { ...lookAid, baked: [...lookBaked] };
@@ -11042,7 +11043,7 @@ const duelMain = (DM) => {
       for (const set of sets.values()) if (set.dirty) { looks = 0; break; }
       for (const [id, set] of sets) {
         if (!set.dirty && !(set.look && looks > 0)) continue;
-        if (!set.dirty) looks--;
+        if (!set.dirty) { looks--; lookAid.lookBuilds++; }
         set.look = false;
         try {
           // a body's skin carries its breaks (pieces have none)
