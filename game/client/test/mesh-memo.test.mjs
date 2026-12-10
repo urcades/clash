@@ -1,0 +1,175 @@
+// (performance pass, slice 5) A wound rebuilds only what it touches:
+// Voxels.exposed with a body's memo (Voxels.cache) gives the same arrays as
+// exposed worked out whole, for a body taking one wound after another
+// (cuts, a sever, crushes, burns, bruises, scars, armour on and off, a
+// break, a new tone, a body made anew), and reworks only the voxels near
+// each change.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { load } from "./load.mjs";
+
+load(["mat.js", "rig.js", "voxels.js", "net.js"]);
+const { Rig, Voxels, Net } = window;
+const SKIN = 0, FAT = 1, BONE = 3, CRUSHED = 1, CHARRED = 2;
+
+const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
+const MM = fixture.voxel_mm;
+const rig = Rig.build(fixture.anatomy, MM);
+const skin = Rig.skin(rig, MM);
+const origins = Voxels.origins(fixture.anatomy, MM);
+const ix = (id) => rig.parts.findIndex((p) => p.id === id);
+const bytes = fs.readFileSync(new URL("./fixtures/clone.bin", import.meta.url));
+const CLONE = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)).voxels;
+
+function fresh() {
+  const set = Voxels.create();
+  for (const v of CLONE) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+  return set;
+}
+const FIELDS = ["parts", "positions", "colors", "normals", "ao", "bones", "bones2", "weights", "pushes", "pre", "codes", "instance"];
+// main.js's instanceMap as it was: per voxel of the set, its instance.
+function instanceMap(set, exposed) {
+  const index = new Map();
+  let k = 0;
+  const key = (part, x, y, z) => ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
+  for (const v of set.voxels.values()) index.set(key(v.part, v.x, v.y, v.z), k++);
+  const out = new Int32Array(k).fill(-1), p = exposed.positions;
+  for (let i = 0; i < exposed.count - exposed.caps; i++) {
+    const at = index.get(key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]));
+    if (at !== undefined) out[at] = i;
+  }
+  return out;
+}
+function same(a, b, what) {
+  assert.equal(a.count, b.count, `${what}: count`);
+  assert.equal(a.caps, b.caps, `${what}: caps`);
+  for (const f of FIELDS) {
+    assert.equal(a[f].length, b[f].length, `${what}: ${f} length`);
+    for (let i = 0; i < a[f].length; i++) if (!Object.is(a[f][i], b[f][i])) assert.fail(`${what}: ${f}[${i}] ${a[f][i]} vs ${b[f][i]}`);
+  }
+}
+// A seeded random, so a failure repeats.
+function rand(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+const near = (set, part, cx, cy, cz, r) => Array.from(set.voxels.values()).filter((v) => v.part === part && Math.max(Math.abs(v.x - cx), Math.abs(v.y - cy), Math.abs(v.z - cz)) <= r);
+const surfaceOf = (set, part) => {
+  const ex = Voxels.exposed(set, origins, skin);
+  const out = [];
+  for (let i = 0; i < ex.count - ex.caps; i++) if (ex.parts[i] === part) out.push([ex.positions[3 * i], ex.positions[3 * i + 1], ex.positions[3 * i + 2]]);
+  set.dirty = true;
+  return out;
+};
+const put = (set, v, o) => Voxels.put(set, v.part, v.x, v.y, v.z, o.tissue ?? v.tissue, o.state ?? v.state, o.rgb === undefined ? v.rgb || null : o.rgb, o.mark ?? v.mark);
+
+// The wounds, each a change to the set (and maybe its skin or look).
+function wounds() {
+  const r = rand(7), list = [];
+  const at = (set, part) => { const s = surfaceOf(set, part); return s[Math.floor(r() * s.length)]; };
+  const parts = rig.parts.length;
+  // cuts: a few voxels gone around a surface point
+  for (let k = 0; k < 6; k++) list.push(["cut", (set) => { const p = Math.floor(r() * parts), c = at(set, p); if (c) for (const v of near(set, p, ...c, 1 + (k % 2))) Voxels.remove(set, v.part, v.x, v.y, v.z); }]);
+  // a deep cut through a forearm, into the bone
+  list.push(["deep cut", (set) => { const p = ix("lower-left-arm"); for (const v of Array.from(set.voxels.values())) if (v.part === p && v.y === -5 && v.z >= 0) Voxels.remove(set, v.part, v.x, v.y, v.z); }]);
+  // crushed with dents, skin over crushed tissue
+  for (let k = 0; k < 4; k++) list.push(["crush", (set) => { const p = Math.floor(r() * parts), c = at(set, p); if (c) for (const v of near(set, p, c[0], c[1], c[2], 2)) if (r() < 0.6) put(set, v, { state: CRUSHED, mark: 1 + Math.floor(r() * 26) }); }]);
+  // burnt skin, fat, muscle
+  for (let k = 0; k < 3; k++) list.push(["burn", (set) => { const p = Math.floor(r() * parts), c = at(set, p); if (c) for (const v of near(set, p, ...c, 2)) if (v.tissue <= 2 && v.state === 0) put(set, v, { state: CHARRED }); }]);
+  // bruises (1..3) and scars on intact skin and fat
+  for (let k = 0; k < 4; k++) list.push(["bruise", (set) => { const p = Math.floor(r() * parts), c = at(set, p); if (c) for (const v of near(set, p, ...c, 2)) if ((v.tissue === SKIN || v.tissue === FAT) && v.state === 0) put(set, v, { mark: (v.mark & Voxels.SCAR) | (1 + (k % 3)) }); }]);
+  for (let k = 0; k < 3; k++) list.push(["scar", (set) => { const p = Math.floor(r() * parts), c = at(set, p); if (c) for (const v of near(set, p, ...c, 2)) if ((v.tissue === SKIN || v.tissue === FAT) && v.state === 0) put(set, v, { mark: Voxels.SCAR }); }]);
+  // a wound healed: removed voxels back (at the end of the map's order)
+  list.push(["grown back", (set) => { const p = ix("lower-left-arm"); for (const v of CLONE) if (v.part === p && v.y === -5 && v.z >= 0 && v.z < 2) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark); }]);
+  // armour on (its cells colour the body's voxels in place, as dressSet), then off
+  const ARM = [178, 180, 186];
+  list.push(["armour on", (set) => { const p = ix("torso"); for (const v of set.voxels.values()) if (v.part === p && v.tissue === SKIN && v.y > 2) v.rgb = ARM; }]);
+  list.push(["armour off", (set) => { for (const v of set.voxels.values()) if (v.rgb === ARM && r() < 0.7) delete v.rgb; }]);
+  // a sever: a whole hand and fingers gone
+  list.push(["sever", (set) => { for (const id of ["right-hand", "right-fingers"]) { const p = ix(id); for (const v of Array.from(set.voxels.values())) if (v.part === p) Voxels.remove(set, v.part, v.x, v.y, v.z); } }]);
+  // a crush of many voxels (past the share that reworks the whole body)
+  list.push(["big crush", (set) => { let n = 0; for (const v of Array.from(set.voxels.values())) if (v.tissue === 2 && n++ % 2 === 0) put(set, v, { state: CRUSHED, mark: 5 }); }]);
+  list.push(["cut after", (set) => { const p = ix("head"), c = at(set, p); if (c) for (const v of near(set, p, ...c, 2)) Voxels.remove(set, v.part, v.x, v.y, v.z); }]);
+  return list;
+}
+
+test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
+  for (const look of [undefined, { define: 0.4, gaunt: 0.3 }]) {
+    const set = fresh(), memo = Voxels.cache();
+    let sk = skin, tone = look;
+    same(Voxels.exposed(set, origins, sk, undefined, tone, memo), Voxels.exposed(set, origins, sk, undefined, tone), "fresh");
+    const steps = wounds();
+    // a break (a new skin) and a new tone in the middle
+    steps.splice(8, 0, ["break", () => { sk = Rig.breakSkin(rig, skin, Rig.hinges(rig, [{ part: ix("lower-left-arm"), segment: 0, y: -6 }], set.voxels.values(), MM, null)); }]);
+    steps.splice(12, 0, ["break again", () => { sk = Rig.breakSkin(rig, skin, Rig.hinges(rig, [{ part: ix("lower-left-arm"), segment: 0, y: -6 }], set.voxels.values(), MM, null)); }]);
+    if (look) steps.splice(16, 0, ["tone", () => { tone = { define: 0.5, gaunt: 0.3 }; }]);
+    let redone = 0, all = 0;
+    for (const [what, wound] of steps) {
+      wound(set);
+      const before = memo.stats.redone;
+      const got = Voxels.exposed(set, origins, sk, undefined, tone, memo), want = Voxels.exposed(set, origins, sk, undefined, tone);
+      same(got, want, what);
+      assert.deepEqual(got.instance, instanceMap(set, want), `${what}: instance map`);
+      if (what === "cut" || what === "bruise") { redone += memo.stats.redone - before; all += want.count; }
+    }
+    // a small wound reworks a small share of the surface
+    assert.ok(redone < 0.25 * all, `${redone} of ${all} reworked`);
+    assert.ok(memo.stats.full <= 4 && memo.stats.builds > 20, JSON.stringify(memo.stats));
+    if (process.env.MEMO_SAY) console.log(redone, all, memo.stats);
+    // the body made anew (all its voxels new objects, the same values)
+    const anew = fresh();
+    same(Voxels.exposed(anew, origins, sk, undefined, tone, memo), Voxels.exposed(anew, origins, sk, undefined, tone), "made anew");
+  }
+});
+
+test("a_body_whose_voxels_did_not_change_reworks_nothing", () => {
+  const set = fresh(), memo = Voxels.cache();
+  Voxels.exposed(set, origins, skin, undefined, undefined, memo);
+  for (let k = 0; k < 2; k++) {
+    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), Voxels.exposed(set, origins, skin), "again");
+    assert.deepEqual(memo.stats, { builds: 2 + k, full: 1, changed: 0, redone: 0 });
+  }
+});
+
+// Many small random edits anywhere in the body (inside it too, by the
+// joints, under the skin): voxels gone, crushed, burnt, bruised, back.
+test("random_small_edits_drawn_from_the_memo_are_the_body_drawn_whole", () => {
+  const r = rand(11), set = fresh(), memo = Voxels.cache(), tone = { define: 0.3, gaunt: 0.6 };
+  Voxels.exposed(set, origins, skin, undefined, tone, memo);
+  for (let step = 0; step < 60; step++) {
+    const all = Array.from(set.voxels.values());
+    for (let k = 0; k < 1 + Math.floor(r() * 6); k++) {
+      const v = all[Math.floor(r() * all.length)], what = Math.floor(r() * 5);
+      if (what === 0) Voxels.remove(set, v.part, v.x, v.y, v.z);
+      else if (what === 1) put(set, v, { state: CRUSHED, mark: 1 + Math.floor(r() * 26) });
+      else if (what === 2) put(set, v, { state: CHARRED });
+      else if (what === 3) put(set, v, { mark: 1 + Math.floor(r() * 3) });
+      else { const c = CLONE[Math.floor(r() * CLONE.length)]; Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state, null, c.mark); }
+    }
+    same(Voxels.exposed(set, origins, skin, undefined, tone, memo), Voxels.exposed(set, origins, skin, undefined, tone), `step ${step}`);
+  }
+});
+
+// Edits just inside the reach of a joint's caps (3 to 4 cells from one),
+// where a cap is found by whether any cell near it is open.
+test("edits_by_the_joints_drawn_from_the_memo_are_the_body_drawn_whole", () => {
+  const r = rand(5), set = fresh(), memo = Voxels.cache();
+  for (let step = 0; step < 40; step++) {
+    const ex = Voxels.exposed(set, origins, skin, undefined, undefined, memo);
+    const capAt = ex.count - ex.caps + Math.floor(r() * ex.caps);
+    const p = ex.parts[capAt], o = origins[p];
+    const c = [0, 1, 2].map((k) => ex.positions[3 * capAt + k] + o[k]);
+    const d = 3 + Math.floor(r() * 2);
+    const around = Array.from(set.voxels.values()).filter((v) => {
+      const w = origins[v.part];
+      return Math.max(Math.abs(v.x + w[0] - c[0]), Math.abs(v.y + w[1] - c[1]), Math.abs(v.z + w[2] - c[2])) === d;
+    });
+    for (let k = 0; k < 3 && around.length; k++) {
+      const v = around[Math.floor(r() * around.length)];
+      if (r() < 0.7) Voxels.remove(set, v.part, v.x, v.y, v.z);
+      else put(set, v, { state: CRUSHED, mark: 1 + Math.floor(r() * 26) });
+    }
+    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), Voxels.exposed(set, origins, skin), `step ${step}`);
+  }
+});

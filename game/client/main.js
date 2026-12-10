@@ -1962,6 +1962,15 @@ const duelMain = (DM) => {
   // builds: bodies built (lookBuilds: of them, for a look alone), looks:
   // looks sent without a build
   const lookAid = { bake: false, builds: 0, lookBuilds: 0, looks: 0 };
+  // (performance pass, slice 5; test aid, for same-output checks and
+  // before/after times) whole: every body's surface worked out whole, as
+  // before the slice (no memo); builds: bodies built for their voxels or
+  // looks; ms: the time of those builds in all (and the longest)
+  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0 };
+  window.duelMesh = (whole) => {
+    if (whole !== undefined) meshAid.whole = !!whole;
+    return { ...meshAid };
+  };
   window.duelLooks = (bake) => {
     if (bake !== undefined && !!bake !== lookAid.bake) { lookAid.bake = !!bake; for (const set of sets.values()) set.dirty = true; }
     return { ...lookAid, baked: [...lookBaked] };
@@ -7346,6 +7355,8 @@ const duelMain = (DM) => {
   // in the order Cut.rigid takes it and its `exposed` instances; the caps
   // (hidden joint fillers) count as not drawn.
   function instanceMap(set, exposed) {
+    // (performance pass, slice 5: exposed gives it, the same, when made with origins)
+    if (exposed.instance && exposed.instance.length === set.voxels.size) return exposed.instance;
     const index = new Map();
     let k = 0;
     const key = (part, x, y, z) => ((part * 256 + x + 128) * 256 + y + 128) * 256 + z + 128;
@@ -11058,6 +11069,7 @@ const duelMain = (DM) => {
         if (!set.dirty && !(set.look && looks > 0)) continue;
         if (!set.dirty) { looks--; lookAid.lookBuilds++; }
         set.look = false;
+        const builtAt = performance.now();
         try {
           // a body's skin carries its breaks (pieces have none)
           const m = mortals.get(id);
@@ -11078,7 +11090,10 @@ const duelMain = (DM) => {
           // (creatures 1b: and in its kind's colours)
           // (perf 1: headless, only which voxels show, for paint: Voxels.shownIndex, exposed's own test)
           const shownAt = HEADLESS ? Voxels.shownIndex(set, origins) : null;
-          const exposed = HEADLESS ? null : Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
+          // (performance pass, slice 5: what was worked out last time kept
+          // with the set, and only the voxels near its changes done again)
+          const memo = HEADLESS || meshAid.whole ? undefined : set.memo || (set.memo = Voxels.cache());
+          const exposed = HEADLESS ? null : Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
           lookAid.builds++;
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
@@ -11118,6 +11133,8 @@ const duelMain = (DM) => {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
         }
+        const builtMs = performance.now() - builtAt;
+        meshAid.builds++; meshAid.ms += builtMs; meshAid.longest = Math.max(meshAid.longest, builtMs);
       }
     }
 
