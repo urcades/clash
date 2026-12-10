@@ -1,9 +1,19 @@
 //! (Performance pass, slice 4) Same input, old code against new: a
 //! scripted run of strikes, deaths, lays, restocks and pickups on a store
-//! with kitted corpses, the store's contents and the item frames digested
-//! after each step; and its timings.
+//! with kitted corpses.
 //!
-//! `SAMECHECK_OUT=<file> cargo test -p duel --release samecheck_digests -- --ignored --nocapture`
+//! - `samecheck_digests` (ignored): the store's rows, views and item frames
+//!   and what each lookup by holder says, digested after each step
+//!   (`SAMECHECK_OUT=<file>` writes them, `SAMECHECK_WANT=<file>` compares;
+//!   `SAMECHECK_CORPSES`, 3). Run on the old item scans and on the
+//!   `held_by` view: the same 33 lines.
+//! - `samecheck_times` (ignored): each step's time, best of three, with 50
+//!   corpses (`SAMECHECK_DISK=<dir>` for a store on disk, as the server's).
+//! - `held_by_is_every_item_by_its_holder` and
+//!   `held_now_is_the_committed_items_read_again` (kept): the view against
+//!   a full read of the items after each step, and in a transaction.
+//!
+//! `cargo test -p duel --release samecheck_ -- --ignored --nocapture`
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -205,7 +215,7 @@ fn kill_clone(db: &Db<Arena>, at_ms: u64) {
 
 /// The scripted run: each step's name, what it returned, its time, and
 /// the digests after it.
-fn run(corpses: u32, digests: bool) -> Vec<String> {
+fn run(corpses: u32, check: &dyn Fn(&Db<Arena>) -> String) -> Vec<String> {
     // (`SAMECHECK_DISK=<dir>`: a store on disk, as the server's)
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let db = match std::env::var("SAMECHECK_DISK") {
@@ -222,7 +232,7 @@ fn run(corpses: u32, digests: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut t = T0;
     let mut step = |name: &str, db: &Db<Arena>, said: String, took: std::time::Duration| {
-        let d = if digests { format!("{} tx:{}", digest(db), tx_digest(db)) } else { String::new() };
+        let d = check(db);
         let line = format!("{name}: {said} [{:.1} ms] {d}", took.as_secs_f64() * 1000.0);
         eprintln!("{}", &line[..line.len().min(400)]);
         out.push(format!("{name}: {said} {d}"));
@@ -307,7 +317,6 @@ fn run(corpses: u32, digests: bool) -> Vec<String> {
     })
     .unwrap();
     timed!("lay 4", crate::fighters::lay_down(&db, 4, &Pose::rest([-1500, 200, 2500], 300), t));
-    t += 10_000;
     timed!("remove 5", crate::fighters::remove(&db, 5));
     out
 }
@@ -318,7 +327,7 @@ fn run(corpses: u32, digests: bool) -> Vec<String> {
 #[ignore]
 fn samecheck_digests() {
     let corpses = std::env::var("SAMECHECK_CORPSES").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
-    let lines = run(corpses, true);
+    let lines = run(corpses, &|db| format!("{} tx:{}", digest(db), tx_digest(db)));
     let text: String = lines.iter().filter(|l| !l.starts_with("TIME")).map(|l| format!("{l}\n")).collect();
     if let Ok(path) = std::env::var("SAMECHECK_OUT") {
         std::fs::write(&path, &text).unwrap();
@@ -338,7 +347,7 @@ fn samecheck_digests() {
 #[ignore]
 fn samecheck_times() {
     let corpses = std::env::var("SAMECHECK_CORPSES").ok().and_then(|s| s.parse().ok()).unwrap_or(50);
-    let runs: Vec<Vec<String>> = (0..3).map(|_| run(corpses, false)).collect();
+    let runs: Vec<Vec<String>> = (0..3).map(|_| run(corpses, &|_| String::new())).collect();
     let mut best: Vec<(String, f64)> = Vec::new();
     for lines in &runs {
         for (i, l) in lines.iter().filter(|l| l.starts_with("TIME")).enumerate() {
@@ -354,4 +363,76 @@ fn samecheck_times() {
     for (name, ms) in best {
         println!("BEST {name}: {ms:.1} ms");
     }
+}
+
+
+/// The old way, a full read: every item, grouped by what holds it.
+fn by_scan(r: &crate::schema::ArenaRead<'_>) -> std::collections::BTreeMap<crate::schema::Holder, Vec<u32>> {
+    let mut out: std::collections::BTreeMap<crate::schema::Holder, Vec<u32>> = Default::default();
+    for row in r.items.iter() {
+        let (id, i) = row.unwrap();
+        out.entry(schema::holder_of(&i.at)).or_default().push(id);
+    }
+    out
+}
+
+/// The view, read whole and holder by holder, is the full read's grouping.
+fn view_is_scan(db: &Db<Arena>) -> String {
+    db.read(|r| {
+        let want = by_scan(r);
+        let mut got: std::collections::BTreeMap<crate::schema::Holder, Vec<u32>> = Default::default();
+        for row in r.held_by.iter() {
+            let (h, id, n) = row.unwrap();
+            assert_eq!(n, 1, "item {id} once under {h:?}");
+            got.entry(h).or_default().push(id);
+        }
+        assert_eq!(got, want);
+        for (h, ids) in &want {
+            let held: Vec<u32> = crate::items::held(r, *h).unwrap().into_iter().map(|(id, _)| id).collect();
+            assert_eq!(&held, ids, "{h:?}");
+        }
+        format!("{} holders", want.len())
+    })
+}
+
+#[test]
+fn held_by_is_every_item_by_its_holder() {
+    // (the scripted run with one corpse: each step's items against the view)
+    let lines = run(1, &view_is_scan);
+    assert!(lines.iter().any(|l| l.starts_with("lay 3: Ok")), "{lines:?}");
+}
+
+#[test]
+fn held_now_is_the_committed_items_read_again() {
+    // the old rule: every committed item, read again with this
+    // transaction's writes, kept when what holds it now is the one asked
+    let old = |tx: &crate::schema::ArenaWrite<'_>, h: crate::schema::Holder| -> Vec<(u32, crate::schema::ItemRow)> {
+        let ids: Vec<u32> = tx.read().items.iter().map(|row| row.unwrap().0).collect();
+        ids.into_iter().filter_map(|id| tx.items.get(&id).unwrap().map(|i| (id, i))).filter(|(_, i)| schema::holder_of(&i.at) == h).collect()
+    };
+    let db = schema::memory();
+    bodies::ensure_spawned(&db).unwrap();
+    crate::arms::seed(&db).unwrap();
+    crate::armour::choose(&db, CLONE, crate::armour::MAIL).unwrap();
+    let _ = db.write(|tx| {
+        let r = tx.read();
+        let rack: Vec<(u32, crate::schema::ItemRow)> = r.items.iter().map(|row| row.unwrap()).filter(|(_, i)| matches!(i.at, Place::Rack(_))).take(3).collect();
+        let worn = crate::armour::worn(tx, CLONE)?;
+        // an item moved onto the player, one moved off the clone, one made
+        // on the player, one gone
+        tx.items.upsert(rack[0].0, crate::schema::ItemRow { at: Place::Stowed { body: PLAYER }, ..rack[0].1.clone() })?;
+        tx.items.upsert(worn[0].0, crate::schema::ItemRow { at: Place::Rack(70), ..tx.items.get(&worn[0].0)?.unwrap() })?;
+        tx.items.upsert(999_999, crate::schema::ItemRow { weapon: "dagger".into(), home: -1, at: Place::Belt { body: PLAYER, slot: 9 } })?;
+        tx.items.remove(&rack[1].0)?;
+        let mut holders: Vec<crate::schema::Holder> = vec![crate::schema::Holder::Body(PLAYER), crate::schema::Holder::Body(CLONE), crate::schema::Holder::Air, crate::schema::Holder::Room];
+        holders.extend((0..schema::RACK_PLACES).map(crate::schema::Holder::Rack));
+        for h in holders {
+            assert_eq!(crate::items::held_now(tx, h)?, old(tx, h), "{h:?}");
+        }
+        assert_eq!(bodies::item_at(tx, &Place::Stowed { body: PLAYER })?.map(|(id, _)| id), Some(rack[0].0));
+        assert_eq!(bodies::item_at(tx, &Place::Rack(70))?.map(|(id, _)| id), Some(worn[0].0));
+        assert!(bodies::rack_taken(tx)?[70]);
+        assert!(crate::armour::worn(tx, CLONE)?.iter().all(|(id, _)| *id != worn[0].0));
+        Err::<(), _>(fold3::Error::reject(Stop))
+    });
 }

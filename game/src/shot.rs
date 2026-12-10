@@ -381,7 +381,8 @@ pub fn bow_worn(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<ItemI
             return Ok(Some(item));
         }
     }
-    let ids: Vec<(ItemId, ItemRow)> = tx.read().items.range(FIRST..).collect::<fold3::Result<_>>()?;
+    // (performance pass, slice 4: the committed items on it, not every item)
+    let ids: Vec<(ItemId, ItemRow)> = crate::items::held(&tx.read(), crate::schema::Holder::Body(body))?.into_iter().filter(|(id, _)| *id >= FIRST).collect();
     for (id, row) in ids {
         if (row.at == Place::Stowed { body } || row.at == Place::OnBack { body }) && tx.bows.get(&row.weapon)?.is_some() {
             return Ok(Some(id));
@@ -425,8 +426,11 @@ pub fn take_quiver(tx: &mut ArenaWrite<'_>, body: BodyId, bow: ItemId) -> fold3:
 /// `r`.
 pub fn quiver(r: &ArenaRead<'_>, bow: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
-        let (id, i) = row?;
+    // (performance pass, slice 4: the items with it, not every item)
+    for (id, i) in crate::items::held(r, crate::schema::Holder::Item(bow))? {
+        if id < FIRST {
+            continue;
+        }
         if let Place::Quiver { bow: b, slot } = i.at
             && b == bow
         {
@@ -441,8 +445,11 @@ pub fn quiver(r: &ArenaRead<'_>, bow: ItemId) -> fold3::Result<Vec<(u8, ItemId)>
 /// (`Place::Carried`), (slot, arrow), by slot, as `r` has them.
 pub fn carried(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..) {
-        let (id, i) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, i) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+        if id < FIRST {
+            continue;
+        }
         if let Place::Carried { body: b, slot } = i.at
             && b == body
         {
@@ -764,12 +771,11 @@ pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> 
 /// flight falls to the floor from there.
 pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
-        let flying: Vec<(ItemId, ItemRow)> = tx
-            .read()
-            .items
-            .iter()
-            .filter(|row| matches!(row, Ok((_, i)) if matches!(i.at, Place::Flying { .. })))
-            .collect::<fold3::Result<_>>()?;
+        // (performance pass, slice 4: the items in flight, not every item)
+        let flying: Vec<(ItemId, ItemRow)> = crate::items::held(&tx.read(), crate::schema::Holder::Air)?
+            .into_iter()
+            .filter(|(_, i)| matches!(i.at, Place::Flying { .. }))
+            .collect();
         for (id, row) in flying {
             let l = tx.read().loosed.get(&id)?;
             if row.weapon != ARROW {
@@ -804,8 +810,8 @@ pub fn to_corpse(tx: &mut ArenaWrite<'_>, from: BodyId, to: BodyId) -> fold3::Re
 /// and the thrown things).
 pub fn lodged_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
     let mut out = Vec::new();
-    for row in r.items.iter() {
-        let (id, i) = row?;
+    // (performance pass, slice 4: the items in it, not every item)
+    for (id, i) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         if matches!(i.at, Place::Lodged { body: b, .. } if b == body) {
             out.push((id, i));
         }

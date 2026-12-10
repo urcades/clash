@@ -186,8 +186,8 @@ const COVERS: [i64; crate::armour::PIECES] = [8, 3, 25, 10, 4, 4, 3, 3, 3, 3, 8,
 pub fn keep_pm(r: &ArenaRead<'_>, body: BodyId, wet: i64, fat: i64, k: &Knobs) -> fold3::Result<i64> {
     let wet = wet.clamp(0, 1000);
     let mut keep = 0i64;
-    for row in r.items.iter() {
-        let (_, item) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (_, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         let Place::Armour { body: b, piece } = item.at else { continue };
         if b != body || usize::from(piece) >= COVERS.len() {
             continue;

@@ -62,8 +62,8 @@ pub fn pouches_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, Ite
 
 fn belt_items(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
     let mut out = Vec::new();
-    for row in r.items.iter() {
-        let (id, item) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         if let Place::Belt { body: b, slot } = item.at
             && b == body
         {

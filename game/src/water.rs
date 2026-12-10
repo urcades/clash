@@ -199,8 +199,13 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
     let (steel, mail_d, cloth_d) = (density_of("steel")?, density_of("mail")?, density_of("cloth")?);
     // (inventory, slice 4: and what is in the pack it wears)
     let pack = crate::gear::worn_pack(r, body)?;
-    for row in r.items.iter() {
-        let (id, item) = row?;
+    // (performance pass, slice 4: the items on it and in its pack, not
+    // every item)
+    let mut mine = crate::items::held(r, crate::schema::Holder::Body(body))?;
+    if let Some(p) = pack {
+        mine.extend(crate::items::held(r, crate::schema::Holder::Item(p))?);
+    }
+    for (id, item) in mine {
         let in_pack = matches!(item.at, Place::InPack { pack: p, .. } if Some(p) == pack);
         match item.at {
             _ if in_pack => {

@@ -323,3 +323,79 @@ fire, grid, tuning and caps threads, the `Wake` trait).
   the clone's blows land; the match page loads in the hall.
 - **Left:** the connect snapshot (every body's voxels, each page's own) is
   still read per page; `dm.rs`'s poses frame was already built once.
+
+### As built (slice 4)
+
+Items found by holder. A store view of every item by what holds it
+replaces the reads of every item on the hot paths. Format bump 98 (and
+`SCHEMA_VERSION` 27): the stored arenas move aside.
+
+- **The view** (`schema.rs`): `held_by: GroupView<Holder, ItemId>`, defined
+  from `items` by `holder_of(&row.at)`. `Holder` is `Body(b)` (held, worn,
+  stowed, belt, back, hung, carried, armour, its own stand, lodged in it),
+  `Item(i)` (in its pack or quiver, with its bow, in its board), `Rack(p)`,
+  `Floor(piece)`, `Air` (flying), `Room` (stuck). Its keys sort as the
+  enum (fold3 encodes the variant tag first), so the rack places are one
+  range.
+- **APIs** (`items.rs`): `held(r, holder)`, the items a holder holds as `r`
+  has them, in id order; `held_now(tx, holder)`, the same with this
+  transaction's writes, of the items there were as it began: exactly the
+  old rule ("the committed ids, each read again with this transaction's
+  writes"), from the view as the transaction has it (fold3 runs the graph
+  over the writes so far). `top_id` reads the last id below the stand's
+  instead of all of them.
+- **Replaced** (each kept its filter, so the same items in the same order):
+  `armour::restock` (twice a run; now the player's and the clone's items),
+  `armour::worn`, `stand_of`; `fighters::unmake` (the body's items, then
+  what is inside them); `respawn::drop_belongings`; `strike::place_armour`
+  (each placed body's); `bodies::item_at` (every lying, hung, stowed, rack
+  and pack lookup), `rack_taken`; `gear::hung_of`, `packed`;
+  `bandage::belt_of`/`pouches_of`; `lodged::worn_on`; `stomp::foot_name`;
+  `cold::keep_pm`; `fall::mass_g`, `armour_g`; `water`'s density;
+  `shot::bow_worn`, `quiver`, `carried`, `lodged_in`, `land_flying`;
+  `gun::rounds`; `session::rack_frame`.
+- **Left as full reads**: the whole frames (`holds_frame`, `floor_frame`,
+  `stand_pieces`, `shot::arrows`), which list every body's items anyway and
+  are built once per store (slice 3); `R`'s reset; the lab's remake.
+  `armour::refill` and `restock` still find the next free stand id by
+  trying ids up from `STAND_FIRST` (past the corpses' stand-born armour).
+- **Same input, old against new** (`samecheck.rs`): a scripted run (suits,
+  three extra fighters, corpses by the `corpses` aid's own `strew`, a take
+  from the other's stand, restocks, four strikes on armoured bodies, a
+  deathmatch death, the duel's death and respawn, eight pickups of the
+  dropped gear, a pack worn, hang, stow, draw, unhang, a rack take, pack and
+  unpack, a second death, a removal). After each of its 33 steps a digest
+  of 31 tables and views (items, item voxels, holds, pieces, bodies, voxels,
+  wounds, caps, intact, ...), the item frames (holds, rack, floor, caps,
+  stand pieces, arrows, every `worn`), every body's lookups and every
+  transaction lookup (worn, hung, stowed, on the back, each loose item, each
+  rack place, each pack). Recorded on the old code, then run on the new:
+  the same 33 lines. Kept tests: `held_by_is_every_item_by_its_holder` (the
+  view against a full read after each step of the run) and
+  `held_now_is_the_committed_items_read_again` (items moved in, moved out,
+  made and removed in one transaction). The strike and clash fixtures pass
+  unchanged.
+- **Measured** (`samecheck_times`, release, store on disk, 50 kitted
+  corpses by `strew`, best of three; the writer's hold is the step's
+  transaction):
+
+  | | before | after |
+  |---|---|---|
+  | restock, nothing due (4 a second per store) | 0.105 ms | 0.013 ms |
+  | a strike (four, on armoured bodies) | 2.3-3.9 ms | 2.0-3.4 ms |
+  | a deathmatch death (`lay_in`) | 436-446 ms | 5.4 ms |
+  | the duel's death and respawn | 12.4 ms | 7.7 ms |
+  | 50 corpses laid by the aid | 26.7 s | 5.0 s |
+  | a pickup, hang, stow, rack take | 0.1-0.5 ms | 0.0-0.1 ms |
+  | an extra fighter added / removed | 4-11 / 91 ms | 4-11 / 112 ms |
+
+  The item reads themselves were small (about 0.05 ms each with 50
+  corpses, 1,600 items). The death's fall is fold3's, found here: the old
+  `lay_in` ran the graph once at commit over the corpse's 6,700 copied
+  voxels and the body's 6,700 removed ones together (about 430 ms); now
+  `armour::to_corpse`'s `held_now` runs it after the copy, and the commit
+  runs it over the removals: about 5 ms, the same rows and views (checked
+  above). A note for the owner and fold3, and for slice 7.
+- **Not checked**: the hold times on the running server with bots
+  fighting (measured in-process on the aid's function); restock's
+  write when it hangs a piece (rare).

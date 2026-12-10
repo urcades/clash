@@ -6041,12 +6041,20 @@ fn place_armour(
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
     let mut by_body: HashMap<BodyId, Vec<ItemId>> = HashMap::new();
     let mut heavy: HashSet<ItemId> = HashSet::new();
-    for row in r.items.iter() {
-        let (id, i) = row?;
-        if let Place::Armour { body, .. } = i.at {
-            by_body.entry(body).or_default().push(id);
-            if i.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
-                heavy.insert(id);
+    // (performance pass, slice 4: the placed bodies' items, not every item)
+    for (b, ..) in placed_bodies {
+        if by_body.contains_key(b) {
+            continue;
+        }
+        let mine = by_body.entry(*b).or_default();
+        for (id, i) in crate::items::held(r, crate::schema::Holder::Body(*b))? {
+            if let Place::Armour { body, .. } = i.at
+                && body == *b
+            {
+                mine.push(id);
+                if i.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
+                    heavy.insert(id);
+                }
             }
         }
     }

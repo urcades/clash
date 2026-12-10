@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::caps;
-use fold3::schema::{Cell, Codec, Db, Declare, Events, MapView, Retain, Schema, Table};
+use fold3::schema::{Cell, Codec, Db, Declare, Events, GroupView, MapView, Retain, Schema, Table};
 
 pub type BodyId = u32; // 1 = player, 2 = clone, 1000 and up made by the server
 pub type PartIx = u8; // index into anatomy::PARTS
@@ -572,6 +572,47 @@ pub enum Place {
     /// Inventory, slice 3: an item in pack item `pack`, at its `n`th room
     /// (wherever the pack is: worn, lying, held).
     InPack { pack: ItemId, n: u8 },
+}
+
+/// (Performance pass, slice 4) What holds an item, by its place: the key
+/// of the `held_by` view, so the items a body, an item, a rack place or a
+/// loose item body holds are found without reading every item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub enum Holder {
+    /// On a body: held, worn, stowed, on its belt or back, hung, carried,
+    /// its armour, on its own stand, lodged in it.
+    Body(BodyId),
+    /// With an item: in its pack or quiver, with its bow, in its board.
+    Item(ItemId),
+    /// On a rack place.
+    Rack(u8),
+    /// Lying as a loose item body.
+    Floor(BodyId),
+    /// In flight.
+    Air,
+    /// Stuck in the room.
+    Room,
+}
+
+/// What holds an item at `at`.
+pub fn holder_of(at: &Place) -> Holder {
+    match *at {
+        Place::Held { body, .. }
+        | Place::Worn { body }
+        | Place::Stowed { body }
+        | Place::Belt { body, .. }
+        | Place::Armour { body, .. }
+        | Place::Stand { body, .. }
+        | Place::Lodged { body, .. }
+        | Place::OnBack { body }
+        | Place::Carried { body, .. }
+        | Place::Hung { body, .. } => Holder::Body(body),
+        Place::Quiver { bow: item, .. } | Place::With { item } | Place::InShield { item, .. } | Place::InPack { pack: item, .. } => Holder::Item(item),
+        Place::Rack(p) => Holder::Rack(p),
+        Place::Floor(body) => Holder::Floor(body),
+        Place::Flying { .. } => Holder::Air,
+        Place::Stuck { .. } => Holder::Room,
+    }
 }
 
 /// The arena, slices 4-5 (`matter`): what a fight has done to one block of
@@ -1223,6 +1264,10 @@ pub struct Arena {
     /// capability of a spawned body has a row.
     #[view]
     pub caps: MapView<(BodyId, u8), bool>,
+    /// (Performance pass, slice 4) Every item by what holds it
+    /// ([`holder_of`] its place), in id order: `items::held` reads it.
+    #[view]
+    pub held_by: GroupView<Holder, ItemId>,
     /// How many `paint_arena` rows there are, under key 0 (absent when
     /// there are none), so the cell limit is checked without a scan.
     #[view]
@@ -1241,6 +1286,12 @@ impl Declare for Arena {
                 .filter(|_, v| v.state == VoxelState::Intact)
                 .key_by_with(|k, v| (k.body, k.part, v.tissue))
                 .count(),
+        );
+        b.held_by.define(
+            &b.items
+                .map_with(|id, row| (holder_of(&row.at), *id))
+                .key_by(|&(h, _)| h)
+                .map(|&(_, id)| id),
         );
         b.paint_cells
             .define(&b.paint_arena.key_by_with(|_, _| 0u8).count());
@@ -1513,8 +1564,8 @@ fn declare_caps(b: &mut ArenaBuilder) {
 
 /// Version of the derived views; fold3 rebuilds them when it changes.
 /// 26: fix-ups, call 5: a ribs' or skull's `breaks` row does not stop its
-/// part (`part_works`).
-pub const SCHEMA_VERSION: u64 = 26;
+/// part (`part_works`). 27: the performance pass, slice 4: `held_by`.
+pub const SCHEMA_VERSION: u64 = 27;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1610,7 +1661,10 @@ pub const SCHEMA_VERSION: u64 = 26;
 /// 94: weather, slice 6 (cold): the `warmth` table.
 /// 95: weather, slice 7 (liquids): `GridCell::dye`.
 /// 96: weather, slice 9 (the run's draw): the `run_weather` table.
-pub const FORMAT_VERSION: u64 = 97;
+/// 97: weather fix-ups.
+/// 98: the performance pass, slice 4: the `held_by` view (items by what
+/// holds them).
+pub const FORMAT_VERSION: u64 = 98;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

@@ -472,17 +472,13 @@ pub(crate) fn put_on_floor(
 /// Which rack places hold an item, read with this transaction's writes.
 pub(crate) fn rack_taken(tx: &ArenaWrite<'_>) -> fold3::Result<[bool; RACK_PLACES as usize]> {
     let mut taken = [false; RACK_PLACES as usize];
-    let ids: Vec<ItemId> = tx
-        .read()
-        .items
-        .iter()
-        .map(|row| row.map(|(k, _)| k))
-        .collect::<fold3::Result<_>>()?;
+    // (performance pass, slice 4: what the rack places hold, not every
+    // item: one read of the `held_by` view, its keys sorting as `Holder`)
+    use crate::schema::Holder;
+    let ids: Vec<ItemId> = tx.held_by.range(Holder::Rack(0)..=Holder::Rack(u8::MAX)).map(|row| row.map(|(_, id, _)| id)).collect::<fold3::Result<_>>()?;
     for item in ids {
-        if let Some(ItemRow {
-            at: Place::Rack(place),
-            ..
-        }) = tx.items.get(&item)?
+        if tx.read().items.contains(&item)?
+            && let Some(ItemRow { at: Place::Rack(place), .. }) = tx.items.get(&item)?
             && let Some(t) = taken.get_mut(place as usize)
         {
             *t = true;
@@ -545,20 +541,8 @@ pub(crate) fn item_at(
     place: &Place,
 ) -> fold3::Result<Option<(ItemId, ItemRow)>> {
     // the ids as committed, each read with this transaction's writes
-    let ids: Vec<ItemId> = tx
-        .read()
-        .items
-        .iter()
-        .map(|row| row.map(|(k, _)| k))
-        .collect::<fold3::Result<_>>()?;
-    for item in ids {
-        if let Some(row) = tx.items.get(&item)?
-            && row.at == *place
-        {
-            return Ok(Some((item, row)));
-        }
-    }
-    Ok(None)
+    // (performance pass, slice 4: those its holder holds now, not every item)
+    Ok(crate::items::held_now(tx, crate::schema::holder_of(place))?.into_iter().find(|(_, row)| row.at == *place))
 }
 
 /// [`remove_piece`] without touching `items`.

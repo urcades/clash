@@ -561,27 +561,14 @@ pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, froz
 /// on the floor above the corpse's root, side by side; (throwing, slice 3)
 /// the arrows it carried with no bow lying beside them.
 pub(crate) fn drop_belongings(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
-    let items: Vec<ItemId> = tx
-        .read()
-        .items
-        .iter()
-        .filter_map(|row| match row {
-            Ok((
-                id,
-                ItemRow {
-                    at:
-                        Place::Held { body: on, .. }
-                        | Place::Worn { body: on }
-                        | Place::Stowed { body: on }
-                        | Place::OnBack { body: on }
-                        | Place::Hung { body: on, .. },
-                    ..
-                },
-            )) if on == body => Some(Ok(id)),
-            Ok(_) => None,
-            Err(e) => Some(Err(e)),
+    // (performance pass, slice 4: the items on it, not every item)
+    let items: Vec<ItemId> = crate::items::held(&tx.read(), crate::schema::Holder::Body(body))?
+        .into_iter()
+        .filter_map(|(id, row)| match row.at {
+            Place::Held { body: on, .. } | Place::Worn { body: on } | Place::Stowed { body: on } | Place::OnBack { body: on } | Place::Hung { body: on, .. } if on == body => Some(id),
+            _ => None,
         })
-        .collect::<fold3::Result<_>>()?;
+        .collect();
     let [x, cy, z] = corpse.pos_mm;
     for (i, item) in items.into_iter().enumerate() {
         let id = bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;

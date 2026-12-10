@@ -2202,7 +2202,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 97); // (97: weather fix-ups, blood on snow and the ring's terraced floor; 96: weather, slice 9, the run's draw; 95: weather, slice 7, the liquids; 94: weather, slice 6, the cold; 93: weather, slice 5, the fog; 92: weather, slice 4, the wind; 91: weather, slice 3, the snow; 90: weather, slice 2, the rain; 89: weather, slice 1, the grid; 88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
+        assert_eq!(FORMAT_VERSION, 98); // (98: the performance pass, slice 4, items by holder; 97: weather fix-ups, blood on snow and the ring's terraced floor; 96: weather, slice 9, the run's draw; 95: weather, slice 7, the liquids; 94: weather, slice 6, the cold; 93: weather, slice 5, the fog; 92: weather, slice 4, the wind; 91: weather, slice 3, the snow; 90: weather, slice 2, the rain; 89: weather, slice 1, the grid; 88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
@@ -2220,7 +2220,7 @@ mod tests {
     /// call 5) with 26.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 26);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 27);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use fold3::schema::Db;
 
 use crate::bodies::{self, CLONE, MAX_FIGHTERS};
 use crate::pose::{self, Pose};
-use crate::schema::{Arena, ArenaWrite, BodyId, ItemId, Place, Stance};
+use crate::schema::{Arena, ArenaWrite, BodyId, Holder, ItemId, Place, Stance};
 
 /// The most `fighter`, `fighter-off` and `corpse` lines one connection may
 /// send in a second.
@@ -203,7 +203,19 @@ pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()>
     if !r.bodies.contains(&body)? {
         return Ok(());
     }
-    let items: Vec<(ItemId, Place)> = r.items.iter().map(|row| row.map(|(k, i)| (k, i.at))).collect::<fold3::Result<_>>()?;
+    // (performance pass, slice 4: the committed items on it and inside
+    // those, from the `held_by` view, not every item)
+    let mut items: Vec<(ItemId, Place)> = crate::items::held(&r, Holder::Body(body))?.into_iter().map(|(k, i)| (k, i.at)).filter(|(_, at)| on(at, body)).collect();
+    let mut next = 0;
+    while next < items.len() {
+        let of = items[next].0;
+        for (k, i) in crate::items::held(&r, Holder::Item(of))? {
+            if !items.iter().any(|(m, _)| *m == k) {
+                items.push((k, i.at));
+            }
+        }
+        next += 1;
+    }
     let mut now = Vec::new();
     for id in on_body(&items, body) {
         if let Some(row) = tx.items.get(&id)? {

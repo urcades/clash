@@ -152,9 +152,13 @@ pub(crate) fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 pub(crate) fn rack_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
         std::array::from_fn(|_| None);
-    for row in r.items.iter() {
-        let (item, row) = row?;
-        if let Place::Rack(place) = row.at
+    // (performance pass, slice 4: the rack places' items, by the `held_by`
+    // view, its keys sorting as `Holder`, each place's in id order)
+    use crate::schema::Holder;
+    for row in r.held_by.range(Holder::Rack(0)..=Holder::Rack(u8::MAX)) {
+        let (_, item, _) = row?;
+        if let Some(row) = r.items.get(&item)?
+            && let Place::Rack(place) = row.at
             && let Some(slot) = places.get_mut(place as usize)
         {
             *slot = Some((item, row.weapon));

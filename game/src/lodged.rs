@@ -395,13 +395,8 @@ fn body_of(at: &Place) -> Option<BodyId> {
 
 /// Does `body` wear the gloves (its hands are not free).
 fn worn_on(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
-    for row in r.items.iter() {
-        let (_, i) = row?;
-        if i.at == (Place::Worn { body }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    // (performance pass, slice 4: the items on it, not every item)
+    Ok(crate::items::held(r, crate::schema::Holder::Body(body))?.iter().any(|(_, i)| i.at == (Place::Worn { body })))
 }
 
 // ---- torn ----

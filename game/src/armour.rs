@@ -617,15 +617,15 @@ pub fn whole(suit: u8) -> [u8; PIECES] {
 
 // ---- worn on a body (the server's items) ----
 
-use crate::schema::{ArenaWrite, BodyId, ItemId, ItemRow, ItemVoxel, Place, Suit};
+use crate::schema::{ArenaWrite, BodyId, Holder, ItemId, ItemRow, ItemVoxel, Place, Suit};
 
 /// The armour items `body` wears, read with this transaction's writes:
 /// (item, piece).
 pub fn worn(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8)>> {
-    let ids: Vec<ItemId> = tx.read().items.iter().map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
     let mut out = Vec::new();
-    for id in ids {
-        if let Some(ItemRow { at: Place::Armour { body: b, piece }, .. }) = tx.items.get(&id)?
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, row) in crate::items::held_now(tx, Holder::Body(body))? {
+        if let Place::Armour { body: b, piece } = row.at
             && b == body
         {
             out.push((id, piece));
@@ -728,10 +728,11 @@ pub fn fresh_of(r: &crate::schema::ArenaRead<'_>, item: ItemId) -> fold3::Result
 /// Every piece on `body`'s stand, read with this transaction's writes
 /// (of the items there before it): (item, suit, piece).
 fn stand_of(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8, u8)>> {
-    let ids: Vec<ItemId> = tx.read().items.range(STAND_FIRST..).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
     let mut out = Vec::new();
-    for id in ids {
-        if let Some(ItemRow { at: Place::Stand { body: b, suit, piece }, .. }) = tx.items.get(&id)?
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, row) in crate::items::held_now(tx, Holder::Body(body))? {
+        if id >= STAND_FIRST
+            && let Place::Stand { body: b, suit, piece } = row.at
             && b == body
         {
             out.push((id, suit, piece));
@@ -1010,19 +1011,22 @@ pub fn restock(db: &fold3::schema::Db<crate::schema::Arena>, now_ms: u64) -> fol
     let due: Vec<(BodyId, u8, u8)> = db.read(|r| {
         let mut have: std::collections::HashSet<(BodyId, u8, u8)> = Default::default();
         let mut bodies_seen: std::collections::HashSet<BodyId> = Default::default();
-        for row in r.items.range(STAND_FIRST..) {
-            let (_, item) = row?;
-            if let Place::Stand { body, suit, piece } = item.at {
-                have.insert((body, suit, piece));
-                bodies_seen.insert(body);
-            }
-        }
-        for row in r.items.iter() {
-            let (_, item) = row?;
-            if let Place::Armour { body, piece } = item.at
-                && let Some(suit) = SUITS.iter().position(|s| *s == item.weapon)
-            {
-                have.insert((body, suit as u8, piece));
+        // (performance pass, slice 4: what is on the two bodies with
+        // stands to refill, not every item)
+        for body in [crate::bodies::PLAYER, crate::bodies::CLONE] {
+            for (id, item) in crate::items::held(r, Holder::Body(body))? {
+                match item.at {
+                    Place::Stand { body, suit, piece } if id >= STAND_FIRST => {
+                        have.insert((body, suit, piece));
+                        bodies_seen.insert(body);
+                    }
+                    Place::Armour { body, piece } => {
+                        if let Some(suit) = SUITS.iter().position(|s| *s == item.weapon) {
+                            have.insert((body, suit as u8, piece));
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         let mut gone = Vec::new();

@@ -231,8 +231,13 @@ pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     let mut g = crate::build::body_weight_g(r, body)?;
     // (inventory, slice 4: and what is in the pack it wears)
     let pack = crate::gear::worn_pack(r, body)?;
-    for row in r.items.iter() {
-        let (_, item) = row?;
+    // (performance pass, slice 4: the items on it and in its pack, not
+    // every item)
+    let mut held = crate::items::held(r, crate::schema::Holder::Body(body))?;
+    if let Some(p) = pack {
+        held.extend(crate::items::held(r, crate::schema::Holder::Item(p))?);
+    }
+    for (_, item) in held {
         let mine = match item.at {
             Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
             Place::InPack { pack: p, .. } => Some(p) == pack,
@@ -251,8 +256,8 @@ pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     let knob = |k: &str| tuning::value_in(r, k);
     let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
     let mut armour_mg = 0i64;
-    for row in r.items.iter() {
-        let (id, item) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         if let Place::Armour { body: b, .. } = item.at
             && b == body
         {

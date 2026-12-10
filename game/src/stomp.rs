@@ -101,8 +101,8 @@ pub fn weapon(foot: &Foot, length_mm: i32) -> Weapon {
 pub fn foot_name(r: &ArenaRead<'_>, body: BodyId, side: u8) -> fold3::Result<&'static str> {
     use crate::armour::{self, Stuff};
     let piece = if side == crate::bodies::LEFT { armour::BOOT_LEFT } else { armour::BOOT_RIGHT };
-    for row in r.items.iter() {
-        let (_, item) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (_, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         if item.at != (Place::Armour { body, piece }) {
             continue;
         }

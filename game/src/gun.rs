@@ -247,8 +247,11 @@ pub fn held(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, 
 /// loaded ones are those under its `mag`.
 pub fn rounds(r: &ArenaRead<'_>, gun: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
-    for row in r.items.range(FIRST..crate::hurl::FIRST) {
-        let (id, i) = row?;
+    // (performance pass, slice 4: the items in it, not every item)
+    for (id, i) in crate::items::held(r, crate::schema::Holder::Item(gun))? {
+        if !(FIRST..crate::hurl::FIRST).contains(&id) {
+            continue;
+        }
         if let Place::Quiver { bow, slot } = i.at
             && bow == gun
         {

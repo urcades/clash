@@ -111,8 +111,8 @@ pub fn hung_at(tx: &ArenaWrite<'_>, body: BodyId, spot: u8) -> fold3::Result<Opt
 /// Every item hung on `body`, by spot.
 pub fn hung_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
     let mut out = Vec::new();
-    for row in r.items.iter() {
-        let (id, item) = row?;
+    // (performance pass, slice 4: the items on it, not every item)
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
         if let Place::Hung { body: b, spot } = item.at
             && b == body
         {
@@ -268,11 +268,10 @@ pub fn worn_pack(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<ItemId
 
 /// What is in pack item `pack`, by room, with this transaction's writes.
 pub fn packed(tx: &ArenaWrite<'_>, pack: ItemId) -> fold3::Result<Vec<(u8, ItemId, ItemRow)>> {
-    let ids: Vec<ItemId> = tx.read().items.iter().map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<_>>()?;
     let mut out = Vec::new();
-    for id in ids {
-        if let Some(row) = tx.items.get(&id)?
-            && let Place::InPack { pack: p, n } = row.at
+    // (performance pass, slice 4: the items in it, not every item)
+    for (id, row) in crate::items::held_now(tx, crate::schema::Holder::Item(pack))? {
+        if let Place::InPack { pack: p, n } = row.at
             && p == pack
         {
             out.push((n, id, row));

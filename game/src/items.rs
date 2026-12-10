@@ -27,7 +27,7 @@
 
 use std::sync::OnceLock;
 
-use crate::schema::{ArenaRead, ArenaWrite, ItemId, ItemVoxel, Part, Share, Weapon};
+use crate::schema::{ArenaRead, ArenaWrite, Holder, ItemId, ItemRow, ItemVoxel, Part, Share, Weapon};
 
 /// Where the model file lives, for messages.
 pub const MODEL_FILE: &str = "game/models/items.txt";
@@ -342,11 +342,40 @@ pub fn voxels_of(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Vec<ItemVoxel
 /// there is none), as committed in `r`: a new item takes the next, so the
 /// stand's pieces (the armour stand, 6d) move no other item's id.
 pub fn top_id(r: &ArenaRead<'_>) -> fold3::Result<ItemId> {
-    let mut top: ItemId = 0;
-    for row in r.items.range(..crate::armour::STAND_FIRST) {
-        top = top.max(row?.0);
+    // (performance pass, slice 4: the last below it, not every one)
+    Ok(r.items.range_rev(..crate::armour::STAND_FIRST).next().transpose()?.map_or(0, |(id, _)| id))
+}
+
+/// (Performance pass, slice 4) The items `holder` holds, as `r` has them,
+/// in id order (the `held_by` view, not a read of every item).
+pub fn held(r: &ArenaRead<'_>, holder: Holder) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
+    let mut out = Vec::new();
+    for row in r.held_by.values(&holder) {
+        let (id, _) = row?;
+        if let Some(item) = r.items.get(&id)? {
+            out.push((id, item));
+        }
     }
-    Ok(top)
+    Ok(out)
+}
+
+/// (Performance pass, slice 4) The items `holder` holds with this
+/// transaction's writes, of the items there were as it began (one made in
+/// it is not found), in id order: what reading every committed item again
+/// with this transaction's writes found, from the `held_by` view as this
+/// transaction has it.
+pub fn held_now(tx: &ArenaWrite<'_>, holder: Holder) -> fold3::Result<Vec<(ItemId, ItemRow)>> {
+    let ids: Vec<ItemId> = tx.held_by.values(&holder).map(|row| row.map(|(id, _)| id)).collect::<fold3::Result<_>>()?;
+    let before = tx.read();
+    let mut out = Vec::new();
+    for id in ids {
+        if before.items.contains(&id)?
+            && let Some(item) = tx.items.get(&id)?
+        {
+            out.push((id, item));
+        }
+    }
+    Ok(out)
 }
 
 /// Every item that has voxels, with them (for a browser that asks).
