@@ -5,7 +5,7 @@
 use std::fmt;
 
 use crate::caps;
-use fold3::schema::{Cell, Codec, Db, Declare, Events, GroupView, MapView, Retain, Schema, Table};
+use fold3::schema::{Cell, Codec, Db, Declare, Events, GroupView, MapView, OrderedView, Retain, Schema, Table};
 
 pub type BodyId = u32; // 1 = player, 2 = clone, 1000 and up made by the server
 pub type PartIx = u8; // index into anatomy::PARTS
@@ -278,6 +278,61 @@ pub struct RunWeather {
     pub start_cm: u16,
     pub bouts: u32,
     pub forced: u8,
+}
+
+/// (Rules as data, slice 5) The deathmatch's match (`dm_match`, key 0):
+/// the clock the poses frame counts from (kept across restarts, so the
+/// pages' times only go forward), when the match began and when its end
+/// began (the scoreboard's last seconds), server `now_ms`. No row: no
+/// match yet (the store opens fresh).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct DmMatch {
+    pub clock_ms: u64,
+    pub began_ms: u64,
+    pub ending_ms: Option<u64>,
+}
+
+/// (Rules as data, slice 5) A seat of the match (`dm_seats`, by body):
+/// the browser (`who`) that plays the body, its name, what it chose at the
+/// join (the body's build and form, the kit; a respawn's), its bot number
+/// (0: a human's), when its body's life began, and once seen dead the
+/// death's time and when it is due back (server `now_ms`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct DmSeat {
+    pub who: String,
+    pub name: String,
+    pub build: String,
+    pub form: u8,
+    pub kit: u8,
+    pub bot: u8,
+    pub life_ms: u64,
+    pub dead_ms: Option<u64>,
+    pub back_ms: Option<u64>,
+}
+
+/// (Rules as data, slice 5) A death in the match (`dm_deaths`, by (when
+/// the referee saw it, body)): whose body (`who`, `name`), who gets the
+/// kill (`killer`'s browser, `by` its body; none: nobody), with what (the
+/// death's weapon), what was last done to it (`harms::*`, 255 none), when
+/// it died, where and how it lay (`pose`, `Pose::ints`; its corpse's,
+/// should the server restart before its respawn), how long its life lasted
+/// and the most it grew (millionths), whether it counts (not while the
+/// scoreboard shows the end), and its line in the kill feed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct DmDeath {
+    pub who: String,
+    pub name: String,
+    pub killer: Option<String>,
+    pub by: BodyId,
+    pub weapon: String,
+    pub cause: Cause,
+    pub last: u8,
+    pub at_ms: u64,
+    pub pose: Vec<i32>,
+    pub life_ms: u64,
+    pub grown_ppm: i64,
+    pub counts: bool,
+    pub line: String,
 }
 
 /// Where a body stands and how: its root position (mm), yaw, pitch and
@@ -1231,6 +1286,17 @@ pub struct Arena {
     pub grid_cells: Table<u32, GridChunk>,
     /// Weather, slice 1: the grid's clock under key 0 ([`GridClock`]).
     pub grid_clock: Table<u8, GridClock>,
+    /// (Rules as data, slice 5) The deathmatch's match, under key 0
+    /// ([`DmMatch`]); only the match's store has rows in the `dm_*` tables.
+    pub dm_match: Table<u8, DmMatch>,
+    /// (Rules as data, slice 5) Who plays which body ([`DmSeat`]).
+    pub dm_seats: Table<BodyId, DmSeat>,
+    /// (Rules as data, slice 5) Every browser in this match, seated or
+    /// gone, by its `who` -> its name (a scoreboard row each).
+    pub dm_players: Table<String, String>,
+    /// (Rules as data, slice 5) The match's deaths ([`DmDeath`]), oldest
+    /// first: the kill feed reads the newest.
+    pub dm_deaths: Table<(u64, BodyId), DmDeath>,
     /// Count of voxels with state `Intact`, by (body, part, tissue).
     #[view]
     pub intact: MapView<(BodyId, PartIx, Tissue), i64>,
@@ -1276,6 +1342,21 @@ pub struct Arena {
     /// 0 (absent when none): counted with `paint_cells` against the limit.
     #[view]
     pub paint_faces: MapView<u8, i64>,
+    /// (Rules as data, slice 5) Each browser's kills in the match (deaths
+    /// that count, credited to it); none: no row.
+    #[view]
+    pub dm_kills: MapView<String, i64>,
+    /// (Rules as data, slice 5) Each browser's deaths that count.
+    #[view]
+    pub dm_died: MapView<String, i64>,
+    /// (Rules as data, slice 5) Each browser's lives that ended and count:
+    /// the longest (ms) and the most grown in one (millionths).
+    #[view]
+    pub dm_lives: MapView<String, (u64, i64)>,
+    /// (Rules as data, slice 5) The scoreboard: every browser in the match
+    /// by its kills (0 for none), ordered.
+    #[view]
+    pub dm_board: OrderedView<String, i64>,
 }
 
 impl Declare for Arena {
@@ -1297,6 +1378,7 @@ impl Declare for Arena {
             .define(&b.paint_arena.key_by_with(|_, _| 0u8).count());
         b.paint_faces
             .define(&b.paint_place.key_by_with(|_, _| 0u8).count());
+        declare_match(b);
         declare_caps(b);
     }
 }
@@ -1378,6 +1460,33 @@ fn is_organ(t: Tissue) -> bool {
 /// Loose bodies ([`is_loose`]) have no capabilities: their
 /// intact counts are left out, so with no spawn counts and no signal they
 /// have no rows here at all.
+/// (Rules as data, slice 5) The match's scores as views over its deaths,
+/// as Blocks' frags are: kills by killer, deaths by the dead, the best
+/// life by the dead, and the board (every player, by kills).
+fn declare_match(b: &mut ArenaBuilder) {
+    let counted = b.dm_deaths.filter(|_, d| d.counts);
+    let credited = counted.filter(|_, d| d.killer.is_some());
+    b.dm_kills.define(&credited.key_by_with(|_, d| d.killer.clone().unwrap_or_default()).count());
+    b.dm_died.define(&counted.key_by_with(|_, d| d.who.clone()).count());
+    b.dm_lives.define(
+        &counted
+            .key_by_with(|_, d| d.who.clone())
+            .map(|d| (d.life_ms, d.grown_ppm))
+            .aggregate(|_, lives| {
+                let longest = lives.iter().map(|((l, _), _)| *l).max().unwrap_or(0);
+                let grown = lives.iter().map(|((_, g), _)| *g).max().unwrap_or(0);
+                (longest, grown)
+            }),
+    );
+    let seated = b.dm_players.key_by_with(|who, _| who.clone()).map(|_| 0i64);
+    let kills = credited.key_by_with(|_, d| d.killer.clone().unwrap_or_default()).map(|_| 1i64);
+    b.dm_board.define(
+        &seated
+            .concat(&kills)
+            .aggregate(|_, ns| ns.iter().map(|(n, times)| n * times).sum::<i64>()),
+    );
+}
+
 fn declare_caps(b: &mut ArenaBuilder) {
     // bone_ok: Σ(1000·intact − BONE_KEEP_PM·baseline) ≥ 0, per part
     // with bone at spawn.
@@ -1565,7 +1674,9 @@ fn declare_caps(b: &mut ArenaBuilder) {
 /// Version of the derived views; fold3 rebuilds them when it changes.
 /// 26: fix-ups, call 5: a ribs' or skull's `breaks` row does not stop its
 /// part (`part_works`). 27: the performance pass, slice 4: `held_by`.
-pub const SCHEMA_VERSION: u64 = 27;
+/// 28: rules as data, slice 5: the match's views (`dm_kills`, `dm_died`,
+/// `dm_lives`, `dm_board`).
+pub const SCHEMA_VERSION: u64 = 28;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -1664,7 +1775,9 @@ pub const SCHEMA_VERSION: u64 = 27;
 /// 97: weather fix-ups.
 /// 98: the performance pass, slice 4: the `held_by` view (items by what
 /// holds them).
-pub const FORMAT_VERSION: u64 = 98;
+/// 99: rules as data, slice 5: the match in the store (`dm_match`,
+/// `dm_seats`, `dm_players`, `dm_deaths` and their views).
+pub const FORMAT_VERSION: u64 = 99;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

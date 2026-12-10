@@ -323,7 +323,10 @@ pub(crate) fn lay_in(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_m
 /// (Deathmatch, slice 5) Body `body` laid down as a corpse in `corpse`
 /// (when it stands) and made anew as [`make_in`] makes it: two
 /// transactions, since in one the new body's views (its caps, its intact
-/// counts) kept what was done to the old one. Its stance.
+/// counts) kept what was done to the old one. Its stance. (Rules as data,
+/// slice 5: the match does this with its seat's rows,
+/// `dm::lay_and_seat`; this one is its tests'.)
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lay_and_make(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>) -> fold3::Result<Stance> {
     db.write(|tx| if tx.read().bodies.contains(&body)? { lay_in(tx, body, corpse, now_ms) } else { Ok(()) })?;
