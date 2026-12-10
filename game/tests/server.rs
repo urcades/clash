@@ -1199,12 +1199,17 @@ fn the_server_judges_warmth_from_where_a_body_is() {
     let addr = start(db.clone());
     let mut a = Client::connect(addr);
     initial(&mut a);
-    assert!(wire::parse("at 1 0 0").is_err() && wire::parse("at 9 0 0 0 0").is_err());
+    // (slice 2's line: `at <body> <pose>`, the one position line)
+    let at = {
+        let mut w = vec!["0".to_string(); duel::pose::POSE_INTS];
+        w[2] = "2500".into();
+        format!("at 1 {}", w.join(" "))
+    };
     let warmth = |a: &mut Client| {
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             assert!(std::time::Instant::now() < until, "no warmth frame");
-            a.send("at 1 0 0 2500 0");
+            a.send(&at);
             let t = a.text();
             if t.starts_with("warmth\n1 ") {
                 return t;

@@ -414,6 +414,9 @@ The server judges every fall from the poses it is sent and the place.
 - **Lines.** New `at <body> <pose>` (the duel page: the player and each
   clone it drives, every 33 ms; rate `AT_PER_SECOND` 45, the position held
   like `stance`'s). The page no longer sends `fall` for a walking body.
+  Rebased on slice 4: its own duel `at (<body> x y z yaw)+` line (12 a
+  second, `ClientMsg::At`) is gone; the duel page sends this one position
+  line, and warmth reads the same motion rows it writes.
   New `fallcheck <the old fall words>`, sent only with `fall.check` on.
   It is judged without a write, set beside the server's landing within
   `PAIR_MS` (1.5 s), and printed: `fall check: body N same|DIFFERENT|page

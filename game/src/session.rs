@@ -936,7 +936,6 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     let mut pulse_rate = Rate::per_second(8);
     // (weather, slice 6: the page warms both bodies about twice a second)
     let mut warm_rate = Rate::per_second(6);
-    let mut at_rate = Rate::per_second(12);
     // (the arena, slice 1) where this connection last put each body: the
     // places it reports are held to what the place allows
     let mut held = crate::place::Held::default();
@@ -1712,15 +1711,6 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Warm(_, facts)) => {
                 if warm_rate.allow(came) {
                     out.text(&crate::warmth::check(&db, &facts, now_ms()));
-                }
-                Ok(())
-            }
-            // (rules as data, slice 4) where the duel's bodies are
-            Ok(ClientMsg::At(rows)) => {
-                if at_rate.allow(came) {
-                    for (body, pos, yaw) in rows {
-                        motion.pose(body, at_ms, &crate::pose::Pose::rest(pos, yaw));
-                    }
                 }
                 Ok(())
             }

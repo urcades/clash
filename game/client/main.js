@@ -3569,8 +3569,8 @@ const duelMain = (DM) => {
   // shows in cold air, a shivering body's breath is heard, its skin goes
   // pale and blue. The test aids send `coldair <dc> | off` and `chill 1
   // <pm>` (the ` menu).
-  const COLD_LINE_MS = 500, AT_LINE_MS = 200;
-  let coldSentAt = -Infinity, coldAt = 0, coldAirShown = "", atSentAt = -Infinity;
+  const COLD_LINE_MS = 500;
+  let coldSentAt = -Infinity, coldAt = 0, coldAirShown = "";
   // (rules as data, slice 4) the check mode: `?warmcheck` (or
   // duelWarmCheck(true)) sends the old `warm` line; the server's answers
   // (`warmcheck`: the page's facts and its own) kept for reading, and the
@@ -3605,18 +3605,11 @@ const duelMain = (DM) => {
     const dt = coldAt ? Math.min(0.25, (now - coldAt) / 1000) : 0;
     coldAt = now;
     // (rules as data, slice 4) the server works out each body's facts
-    // itself (warmth.rs, by these rules) from where it is: in the duel the
-    // page says where its bodies are (`at`, the match's pages send `dm-at`);
-    // in check mode (`?warmcheck`) it still works out and sends its own
-    // facts, answered with the server's beside them (`warmcheck`), timed
-    if (net && !DM && now - atSentAt >= AT_LINE_MS) {
-      const int = (v) => Math.round(v) || 0;
-      const parts = bodyIds().filter((id) => coldPlays(id) && !deaths.has(id) && coldPos(id)).map((id) => {
-        const p = coldPos(id), yaw = id === PLAYER ? playerPose.yaw || 0 : npcs.get(id).state.yaw || 0;
-        return `${id} ${int(p[0] * 1000)} ${int(p[1] * 1000)} ${int(p[2] * 1000)} ${int(wrap(yaw) * 1000)}`;
-      });
-      if (parts.length && net.send(`at ${parts.join(" ")}`)) atSentAt = now;
-    }
+    // itself (warmth.rs, by these rules) from where it is: in the duel from
+    // the page's `at` lines (slice 2's, `atFrame`: one position line for
+    // falls and warmth), in the match from `dm-at`; in check mode
+    // (`?warmcheck`) the page still works out and sends its own facts,
+    // answered with the server's beside them (`warmcheck`), timed
     if (net && warmCheck.on && now - coldSentAt >= COLD_LINE_MS) {
       const t0 = performance.now();
       const rows = bodyIds().map((id) => coldFacts(id, now)).filter(Boolean);
@@ -4262,7 +4255,8 @@ const duelMain = (DM) => {
   // (rules as data, slice 2) In the duel, each body this page moves (the
   // player, the clone, the extras) reported about 30 times a second
   // (`at <body> <pose>`, the pose a strike would take it in), after this
-  // frame's moves and landings: the server sees its falls from them.
+  // frame's moves and landings: the server sees its falls from them, and
+  // (slice 4) works out its warmth from where it is.
   let atSentAt = -Infinity;
   function atFrame(now) {
     if (DM || !net || !rig || now - atSentAt < 33) return;
