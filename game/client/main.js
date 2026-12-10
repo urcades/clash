@@ -1939,6 +1939,25 @@ const duelMain = (DM) => {
   const bandsShown = new Map([[PLAYER, "[]"], [CLONE, "[]"]]);
   const beltBones = Array.from({ length: 10 }, () => new Float32Array(16));
   const woundList = () => Array.from(blood.wounds.values(), (rec) => rec.w);
+  // (performance pass, slice 2) body `id`'s look now: its pallor, bands and
+  // cold (a fighter's; none for anything else), noted as shown
+  function lookNow(id) {
+    if (id !== PLAYER && !npcs.has(id)) return { pale: 0, bands: [], cold: 0 };
+    const pale = paleOf(id), bands = Belt.bands(woundList(), id), cold = Cold.look(Cold.chill(coldState, id, performance.now()));
+    paleShown.set(id, pale);
+    bandsShown.set(id, JSON.stringify(bands));
+    coldShown.set(id, cold);
+    return { pale, bands, cold };
+  }
+  const lookBaked = new Set(); // bodies whose look is baked into their mesh (more bands than Render.MAX_BANDS, or the aid's bake)
+  // (test aid, for same-frame checks and counts) bake: every look baked into
+  // the mesh, as before this slice (set, then mark the bodies dirty);
+  // builds: bodies built, looks: looks sent without a build
+  const lookAid = { bake: false, builds: 0, looks: 0 };
+  window.duelLooks = (bake) => {
+    if (bake !== undefined && !!bake !== lookAid.bake) { lookAid.bake = !!bake; for (const set of sets.values()) set.dirty = true; }
+    return { ...lookAid, baked: [...lookBaked] };
+  };
   // Body `id`'s belt rolls, drawn on its body posed by `bones`; a slot
   // emptied frees its drawn body.
   // (blood, slice 4) the spilled intestines of the two bodies' wounds,
@@ -6697,7 +6716,9 @@ const duelMain = (DM) => {
     for (const k of keys) {
       const i = d.index.get(k);
       if (i === undefined) continue; // hidden: kept in the paint, shown if a cut opens it
-      changes.push({ i, rgb: Paint.tint([c[3 * i], c[3 * i + 1], c[3 * i + 2]], Paint.bodyLevel(paint, id, k), Paint.bodyLook(paint, id, k)) });
+      const level = Paint.bodyLevel(paint, id, k), look = Paint.bodyLook(paint, id, k);
+      // (performance pass, slice 2: and the level and look, for a skin the renderer shades: Render.setLook)
+      changes.push({ i, rgb: Paint.tint([c[3 * i], c[3 * i + 1], c[3 * i + 2]], level, look), paint: Math.max(0, Math.min(3, level | 0)) | (Math.max(0, Math.min(3, look | 0)) << 2) });
     }
     Render.tintBody(renderer, id, changes);
   }
@@ -10999,6 +11020,19 @@ const duelMain = (DM) => {
 
     sweepSets(now);
     if (origins !== undefined) {
+      // (performance pass, slice 2) a body only re-shaded (`set.look`: its
+      // pallor, its cold, its bands) is not rebuilt: its look goes to the
+      // renderer, which mixes it into the skin (Render.setLook). Only a body
+      // with more bands than the shader takes (or the aid's bake) has it
+      // baked into its mesh, and is rebuilt as before.
+      for (const [id, set] of sets) {
+        if (set.dirty || !set.look) continue;
+        const lk = lookNow(id);
+        if (lookAid.bake || lk.bands.length > Render.MAX_BANDS || lookBaked.has(id)) continue;
+        set.look = false;
+        Render.setLook(renderer, id, lk);
+        lookAid.looks++;
+      }
       // (deathmatch, slice 6b: a body only re-shaded (`set.look`: its pallor,
       // its cold, its bands, all in steps) is drawn anew one a frame, and
       // not in a frame that remakes a body for its voxels: a whole body's
@@ -11018,21 +11052,17 @@ const duelMain = (DM) => {
           const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           const rigid = (npcs.has(id) || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           // (stats and builds, 1b: a standing body's figures shade it)
-          // (blood, slice 1: and pales with blood lost, Stage.pallor)
-          const pale = id === PLAYER || npcs.has(id) ? paleOf(id) : 0;
-          if (id === PLAYER || npcs.has(id)) paleShown.set(id, pale);
+          // (blood, slice 1: and pales with blood lost, Stage.pallor; slice
+          // 2: and its bands; weather, slice 6: and goes pale and blue with
+          // cold, Cold.look: its look, lookNow, mixed in by the renderer)
+          const lk = lookNow(id), bake = lookAid.bake || lk.bands.length > Render.MAX_BANDS;
           if (id === PLAYER) dollSetVer++; // (slice 5: the doll drawn anew)
           const shade = Voxels.look(bodyFigures.get(id));
-          // (slice 2: and its bands)
-          const bands = id === PLAYER || npcs.has(id) ? Belt.bands(woundList(), id) : [];
-          if (id === PLAYER || npcs.has(id)) bandsShown.set(id, JSON.stringify(bands));
           // (items as matter, slice 3a-1: dressed in its armour first)
           const shell = dressSet(id, set);
           // (creatures 1b: and in its kind's colours)
-          // (weather, slice 6: and goes pale and blue with cold, Cold.look)
-          const cold = id === PLAYER || npcs.has(id) ? Cold.look(Cold.chill(coldState, id, performance.now())) : 0;
-          if (id === PLAYER || npcs.has(id)) coldShown.set(id, cold);
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, pale > 0 || bands.length || cold > 0 ? { ...(shade || {}), pale, bands, cold } : shade));
+          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
+          lookAid.builds++;
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
             for (let n = 0; n < 2; n++) handFull[n] = Math.max(handFull[n], c[n]);
@@ -11056,6 +11086,8 @@ const duelMain = (DM) => {
             else cuttable.set(id, entry);
           }
           showBody(id, set, exposed);
+          Render.setLook(renderer, id, bake ? null : lk);
+          if (bake) lookBaked.add(id); else lookBaked.delete(id);
           if (shell) {
             // (creatures 6: an automaton's shell is flush, shaded as the body's surface)
             showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin, undefined, Creature.row(kindOf(id)).flush ? { under: set } : undefined));

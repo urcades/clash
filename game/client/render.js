@@ -428,6 +428,48 @@ vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
 }
 `;
 
+  // (performance pass, slice 2) A body's look (its pallor, its cold, its
+  // bands: `setLook`) mixed into its skin here, as Voxels.exposed would bake
+  // it, so a change of look rebuilds and uploads nothing. Each skin instance
+  // carries its colour before the look (aPre, 0..255) and its code (aShade.x,
+  // Voxels.SHADE's: bruise, sore, crushed / charred / over), and its paint
+  // (aShade.y: level | look << 2, Render.tintBody); every other instance, and
+  // every instance of a body with no look, is drawn at aColor as before.
+  // Rounded where exposed and Paint.tint round. Without Voxels or Paint
+  // loaded (a test of other shaders) it is left out.
+  const MAX_BANDS = 15; // the most bands a body's look carries (more: main.js bakes them, as before)
+  const LOOK_TEXELS = 1 + MAX_BANDS; // (a batch's look per body: its snow cap, pallor, cold and band count, then its bands)
+  const SH = window.Voxels && window.Voxels.SHADE, PT = window.Paint && window.Paint.LEVELS && window.Paint.LOOKS ? window.Paint : null;
+  const f3 = (v) => `vec3(${v.map((x) => Number(x).toFixed(1)).join(", ")})`;
+  const fl = (x) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
+  const SKIN_GLSL = SH && PT ? `const vec3 SK_PALE = ${f3(SH.PALE)}, SK_COLD = ${f3(SH.COLD_RGB)}, SK_BAND = ${f3(SH.BAND)}, SK_STAINED = ${f3(SH.BAND_STAINED)};
+const vec3 SK_SORE = ${f3(SH.SORE)}, SK_CHAR = ${f3(SH.CHAR)};
+const vec3 SK_BRUISE[3] = vec3[3](${SH.BRUISE.map(f3).join(", ")});
+const float SK_BRUISE_MIX[3] = float[3](${SH.BRUISE_MIX.map(fl).join(", ")});
+const float SK_SORE_MIX[3] = float[3](${SH.SORE_MIX.map(fl).join(", ")});
+const float SK_COLD_PART[16] = float[16](${SH.COLD_PART.map(fl).join(", ")});
+const vec3 SK_LOOKS[4] = vec3[4](${PT.LOOKS.map(f3).join(", ")});
+const float SK_LEVELS[4] = float[4](${PT.LEVELS.map(fl).join(", ")});
+vec3 jsRound(vec3 x) { return floor(x + 0.5); }
+// the skin's colour (0..255) with the look: band 0 none, 1 cream, 2 stained
+vec3 skinShade(vec3 pre, uint code, uint paint, uint part, float pale, float cold, int band) {
+  vec3 x = pre;
+  if (pale > 0.0) x = x + (SK_PALE - x) * pale;
+  if (cold > 0.0) { float m = 0.7 * cold * (part < 16u ? SK_COLD_PART[part] : 0.5); x = x + (SK_COLD - x) * m; }
+  if (band == 1) x = SK_BAND;
+  else if (band == 2) x = SK_STAINED;
+  uint bruise = (code >> 1) & 3u, sore = (code >> 3) & 3u, op = (code >> 5) & 3u;
+  if (bruise > 0u) x = x + (SK_BRUISE[bruise - 1u] - x) * SK_BRUISE_MIX[bruise - 1u];
+  vec3 k = jsRound(x + (SK_SORE - x) * (sore > 0u ? SK_SORE_MIX[sore - 1u] : 0.0));
+  if (op == 1u) k = floor(k * 0.5);
+  else if (op == 2u) k = jsRound(k + (SK_CHAR - k) * ${fl(SH.CHAR_MIX)});
+  else if (op == 3u) k = jsRound(k * ${fl(SH.OVER_DARK)});
+  uint level = paint & 3u;
+  if (level > 0u) k = jsRound(k + (SK_LOOKS[(paint >> 2) & 3u] - k) * SK_LEVELS[level]);
+  return k;
+}
+` : "";
+
   // (deathmatch, slice 6b) `batch`: the still bodies' merged instances
   // (stillFrame): aBone and aBone2 index every bone of the batch, each bone
   // BONE_TEXELS texels of uBoneTex (its matrix's four columns, then its rest
@@ -446,6 +488,8 @@ layout(location = 8) in uint aBone2;
 layout(location = 9) in float aWeight;
 layout(location = 10) in vec3 aPush;
 layout(location = 11) in uint aFaces; // (deathmatch, slice 6b) its faces against a drawn neighbour that moves with it (faceMasks)
+layout(location = 12) in vec3 aPre; // (performance pass, slice 2) a skin instance's colour before the look (0..255)
+layout(location = 13) in uvec2 aShade; // its code and its paint (SKIN_GLSL)
 uniform bool uFaces; // whether those faces are left out
 uniform mat4 uViewProj;
 invariant gl_Position; // (slice 6b: the same depth in the depth pass, DEPTH_FIRST)
@@ -461,8 +505,19 @@ mat4 boneAt(uint i) {
 vec4 restAt(uint i) {
   int t = int(i) * ${BONE_TEXELS} + 4;
   return texelFetch(uBoneTex, ivec2(t % ${BONE_TEX_W}, t / ${BONE_TEX_W}), 0);
+}
+// (performance pass, slice 2) its body's look: texel 0 its snow cap, pallor,
+// cold and band count, then a texel a band (part, row, stained)
+int lookBody = 0;
+vec4 lookAt(int k) {
+  int t = lookBody * ${LOOK_TEXELS} + k;
+  return texelFetch(uLookTex, ivec2(t % ${BONE_TEX_W}, t / ${BONE_TEX_W}), 0);
 }` : `uniform mat4 uBones[${BONES}];
-uniform vec3 uRest[${BONES}];`}
+uniform vec3 uRest[${BONES}];
+uniform vec4 uLook; // (performance pass, slice 2) its pallor, cold and band count
+uniform vec4 uBands[${MAX_BANDS}]; // its bands: part, row, stained
+vec4 lookAt(int k) { return k == 0 ? uLook : uBands[k - 1]; }`}
+${SKIN_GLSL}
 uniform uint uHide;
 uniform float uVoxel;
 uniform float uGrow;
@@ -490,10 +545,20 @@ void main() {
   vAo = aAo;
   vTint = uTintPart == -1 || uTintPart == int(part) ? 1.0 : 0.0;
 ${batch ? `  vec4 rest1 = restAt(aBone);
-  int body = int(rest1.w);
-  float look = texelFetch(uLookTex, ivec2(body % ${BONE_TEX_W}, body / ${BONE_TEX_W}), 0).r;
-  vSnowCap = max(look, 0.0);
-  if (uApart && look < 0.0) {` : `  if (((uHide >> part) & 1u) != 0u) {`}
+  lookBody = int(rest1.w);
+  vec4 look0 = lookAt(0);
+  float look = look0.r;
+  vSnowCap = max(look, 0.0);` : `  vec4 look0 = vec4(0.0, uLook.xyz);`}
+${SKIN_GLSL ? `  if ((aShade.x & 1u) != 0u && (look0.y > 0.0 || look0.z > 0.0 || look0.w > 0.0)) {
+    int band = 0, bands = int(look0.w);
+    for (int k = 1; k <= ${MAX_BANDS}; k++) {
+      if (k > bands) break;
+      vec4 b = lookAt(k);
+      if (int(b.x) == int(aPart) && abs(b.y - aCell.y) <= 1.0) { band = b.z > 0.5 ? 2 : 1; break; }
+    }
+    vColor = skinShade(aPre, aShade.x, aShade.y, aPart, look0.y, look0.z, band) / 255.0;
+  }
+` : ""}${batch ? `  if (uApart && look < 0.0) {` : `  if (((uHide >> part) & 1u) != 0u) {`}
     vNormal = vec3(0.0, 1.0, 0.0);
     vSmooth = vec3(0.0);
     vWorld = vec3(0.0);
@@ -2042,7 +2107,7 @@ void main() {
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
       } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
-      voxel: { ...skinned(voxel), ...lit(voxel), snowCap: gl.getUniformLocation(voxel, "uSnowCap"), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
+      voxel: { ...skinned(voxel), ...lit(voxel), look: gl.getUniformLocation(voxel, "uLook"), bands: gl.getUniformLocation(voxel, "uBands"), snowCap: gl.getUniformLocation(voxel, "uSnowCap"), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
       drop: drop && { ...murk(drop), lit: plainLit(drop), viewProj: gl.getUniformLocation(drop, "uViewProj"), size: gl.getUniformLocation(drop, "uSize"), vao: dropVao, buf: dropBuf, bytes: new Uint8Array(0) }, // null: no drops
@@ -2075,12 +2140,15 @@ void main() {
         groups: new Map(), seen: new Map(), ids: new Set(), frame: 0, version: 0, off: false,
       } : null,
       highlights: new Map(), // body id → the highlight's instances, laid out as a body's
+      looks: new Map(), // (performance pass, slice 2) body id → its look (setLook)
     };
   }
 
   // Instance buffer layout for n voxels: parts (n bytes), positions (3n),
   // colours (3n), smooth normals (3n), ao (n), bones (n), bones2 (n),
-  // weights (n), pushes (3n; zero when the instances have none).
+  // weights (n), pushes (3n; zero when the instances have none), faces (n),
+  // (performance pass, slice 2) the skin's code and paint (2n, interleaved)
+  // and its colour before the look (float × 3n): 32 bytes a voxel.
   function instances(r) {
     const gl = r.gl, body = { vao: gl.createVertexArray(), buf: gl.createBuffer(), count: 0 };
     gl.bindVertexArray(body.vao);
@@ -2089,7 +2157,7 @@ void main() {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribDivisor(loc, 1);
     }
@@ -2103,8 +2171,26 @@ void main() {
     if (!body) r.bodies.set(id, (body = instances(r)));
     upload(r, body, exposed);
   }
+  // (performance pass, slice 2) Body `id`'s look: `{ pale, cold, bands }`
+  // (pale and cold 0..1, as Voxels.exposed's look; bands [{ part, y, red }],
+  // at most MAX_BANDS), or null for none: mixed into its skin in the voxel
+  // shader (SKIN_GLSL) from the next frame, for it drawn alone or batched;
+  // nothing is rebuilt or uploaded but a uniform or a texel. Its instances
+  // must not have it baked in (exposed given no pale, cold or bands).
+  const NO_LOOK = { data: new Float32Array(4 * LOOK_TEXELS), on: false };
+  function setLook(r, id, look) {
+    if (r.failed) return;
+    const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0, cold = look && look.cold > 0 ? Math.min(1, look.cold) : 0;
+    const bands = look && Array.isArray(look.bands) ? look.bands.slice(0, MAX_BANDS) : [];
+    if (!pale && !cold && !bands.length) { r.looks.delete(id); return; }
+    const data = new Float32Array(4 * LOOK_TEXELS);
+    data[1] = pale; data[2] = cold; data[3] = bands.length;
+    bands.forEach((b, k) => { data[4 + 4 * k] = b.part; data[5 + 4 * k] = b.y; data[6 + 4 * k] = b.red ? 1 : 0; });
+    r.looks.set(id, { data, on: true });
+  }
   // Frees the instances of a body that is gone.
   function dropBody(r, id) {
+    r.looks.delete(id);
     const body = r.bodies.get(id);
     if (body) {
       r.gl.deleteBuffer(body.buf);
@@ -2162,9 +2248,11 @@ void main() {
   }
   function upload(r, body, exposed, plain = false) {
     const gl = r.gl, n = exposed.count;
-    const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
-    const data = new Uint8Array(18 * n);
+    const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const data = new Uint8Array(32 * n);
     if (!plain) faceMasks(exposed, data.subarray(17 * n));
+    if (exposed.codes) for (let i = 0; i < n; i++) data[18 * n + 2 * i] = exposed.codes[i];
+    if (exposed.pre) data.set(bytes(exposed.pre), 20 * n);
     data.set(exposed.parts, 0);
     data.set(bytes(exposed.positions), n);
     data.set(exposed.colors, 4 * n);
@@ -2187,6 +2275,8 @@ void main() {
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
     gl.vertexAttribPointer(10, 3, gl.BYTE, false, 3, 14 * n);
     gl.vertexAttribIPointer(11, 1, gl.UNSIGNED_BYTE, 1, 17 * n);
+    gl.vertexAttribIPointer(13, 2, gl.UNSIGNED_BYTE, 2, 18 * n);
+    gl.vertexAttribPointer(12, 3, gl.FLOAT, false, 12, 20 * n);
     gl.bindVertexArray(null);
     body.count = n;
     body.data = data;
@@ -2356,9 +2446,11 @@ void main() {
     if (r.failed || !body || !body.data || !changes.length) return;
     const n = body.count, data = body.data;
     let lo = Infinity, hi = -1;
-    for (const { i, rgb } of changes) {
+    for (const { i, rgb, paint } of changes) {
       if (!(i >= 0 && i < n)) continue;
       data.set(rgb, 4 * n + 3 * i);
+      // (performance pass, slice 2) and its paint, for the skin's look (SKIN_GLSL)
+      if (paint !== undefined) data[18 * n + 2 * i + 1] = paint;
       if (i < lo) lo = i;
       if (i > hi) hi = i;
     }
@@ -2367,6 +2459,7 @@ void main() {
     const gl = r.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 4 * n + 3 * lo, data, 4 * n + 3 * lo, 3 * (hi - lo + 1));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 18 * n + 2 * lo, data, 18 * n + 2 * lo, 2 * (hi - lo + 1));
   }
 
   // The texel rows to upload for `cells` (indices into a `width`-wide
@@ -2447,7 +2540,7 @@ void main() {
   // The instances of `exposed` (body `id`'s, as given to setBody) at the
   // first `count` of `indices`, to be drawn as that body's highlight (count
   // 0 draws none). Only that small buffer is uploaded.
-  const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1], ["pushes", 3]];
+  const FIELDS = [["parts", 1], ["positions", 3], ["colors", 3], ["normals", 3], ["ao", 1], ["bones", 1], ["bones2", 1], ["weights", 1], ["pushes", 3], ["pre", 3], ["codes", 1]];
   function setHighlight(r, id, exposed, indices, count) {
     if (r.failed) return;
     if (!r.highlights.has(id)) r.highlights.set(id, instances(r));
@@ -2592,8 +2685,10 @@ void main() {
         m.tints = m.body.tints;
         const n = g.count, c = m.count;
         g.data.set(m.body.data.subarray(4 * c, 7 * c), 8 * n + 3 * m.at);
+        g.data.set(m.body.data.subarray(18 * c, 20 * c), 32 * n + 2 * m.at); // (performance pass, slice 2: and its paint)
         gl.bindBuffer(gl.ARRAY_BUFFER, g.buf);
         gl.bufferSubData(gl.ARRAY_BUFFER, 8 * n + 3 * m.at, g.data, 8 * n + 3 * m.at, 3 * c);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 32 * n + 2 * m.at, g.data, 32 * n + 2 * m.at, 2 * c);
       }
       // each body's snow cap, or drawn apart (a hover tint): its look texel
       let dirty = false;
@@ -2603,14 +2698,22 @@ void main() {
         const b = byId.get(m.id);
         if (!b) return;
         const w = b.tint && b.tint.amount > 0 ? -1 : b.snow > 0 ? Math.min(1, b.snow) : 0;
+        // (performance pass, slice 2) and its look (setLook), when it changed
+        const lk = r.looks.get(m.id) || NO_LOOK, t = 4 * LOOK_TEXELS * k;
+        if (lk !== m.look) {
+          m.look = lk;
+          g.looks.set(lk.data, t);
+          if (m.w !== null) g.looks[t] = m.w;
+          dirty = true;
+        }
         if (w === m.w) return;
         m.w = w;
-        g.looks[k] = w;
+        g.looks[t] = w;
         dirty = true;
       });
       if (dirty) {
         gl.bindTexture(gl.TEXTURE_2D, g.lookTex);
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONE_TEX_W, g.lookRows, gl.RED, gl.FLOAT, g.looks);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONE_TEX_W, g.lookRows, gl.RGBA, gl.FLOAT, g.looks);
         gl.bindTexture(gl.TEXTURE_2D, null);
       }
     }
@@ -2630,7 +2733,7 @@ void main() {
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+      for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribDivisor(loc, 1);
       }
@@ -2642,8 +2745,10 @@ void main() {
     let n = 0, bones = 0;
     for (const e of sorted) { n += e.body.count; bones += Math.min(BONES, Math.floor(e.b.bones.length / 16)); }
     // the layout: bone and bone2 (u16 each), then parts, cells (3), colours
-    // (3), smooth normals (3), ao, weights, pushes (3), faces: 20 bytes a voxel
-    const data = new Uint8Array(20 * n), ix = new Uint16Array(data.buffer, 0, 2 * n);
+    // (3), smooth normals (3), ao, weights, pushes (3), faces: 20 bytes a voxel;
+    // (performance pass, slice 2) then the skin's pre-look colours (float × 3)
+    // and codes and paint (2): 34
+    const data = new Uint8Array(34 * n), ix = new Uint16Array(data.buffer, 0, 2 * n);
     const rows = Math.max(1, Math.ceil((bones * BONE_TEXELS) / BONE_TEX_W));
     const texels = new Float32Array(4 * BONE_TEX_W * rows);
     const members = [];
@@ -2658,6 +2763,8 @@ void main() {
       data.set(src.subarray(13 * c, 14 * c), 15 * n + o);
       data.set(src.subarray(14 * c, 17 * c), 16 * n + 3 * o);
       data.set(src.subarray(17 * c, 18 * c), 19 * n + o);
+      data.set(src.subarray(20 * c, 32 * c), 20 * n + 12 * o);
+      data.set(src.subarray(18 * c, 20 * c), 32 * n + 2 * o);
       for (let i = 0; i < c; i++) {
         ix[o + i] = base + Math.min(src[11 * c + i], nb - 1);
         ix[n + o + i] = base + Math.min(src[12 * c + i], nb - 1);
@@ -2668,7 +2775,7 @@ void main() {
         for (let a = 0; a < 3; a++) texels[t + 16 + a] = b.rest && 3 * k + a < b.rest.length ? b.rest[3 * k + a] : 0;
         texels[t + 19] = members.length;
       }
-      members.push({ id: b.id, base, bones: nb, w: null, body, at: o, count: c, tints: body.tints });
+      members.push({ id: b.id, base, bones: nb, w: null, look: null, body, at: o, count: c, tints: body.tints });
       // (its bounds: its own, as placed, or round its origin)
       const bd = b.bound && b.bound.centre && Number.isFinite(b.bound.radius) ? b.bound : { centre: [b.bones[12], b.bones[13], b.bones[14]], radius: BATCH_REACH };
       for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], bd.centre[a] - bd.radius); hi[a] = Math.max(hi[a], bd.centre[a] + bd.radius); }
@@ -2689,12 +2796,14 @@ void main() {
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 15 * n);
     gl.vertexAttribPointer(10, 3, gl.BYTE, false, 3, 16 * n);
     gl.vertexAttribIPointer(11, 1, gl.UNSIGNED_BYTE, 1, 19 * n);
+    gl.vertexAttribPointer(12, 3, gl.FLOAT, false, 12, 20 * n);
+    gl.vertexAttribIPointer(13, 2, gl.UNSIGNED_BYTE, 2, 32 * n);
     gl.bindVertexArray(null);
     gl.bindTexture(gl.TEXTURE_2D, g.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_W, rows, 0, gl.RGBA, gl.FLOAT, texels);
-    const lookRows = Math.max(1, Math.ceil(members.length / BONE_TEX_W)), looks = new Float32Array(BONE_TEX_W * lookRows);
+    const lookRows = Math.max(1, Math.ceil((members.length * LOOK_TEXELS) / BONE_TEX_W)), looks = new Float32Array(4 * BONE_TEX_W * lookRows);
     gl.bindTexture(gl.TEXTURE_2D, g.lookTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, BONE_TEX_W, lookRows, 0, gl.RED, gl.FLOAT, looks);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_W, lookRows, 0, gl.RGBA, gl.FLOAT, looks);
     gl.bindTexture(gl.TEXTURE_2D, null);
     Object.assign(g, { count: n, far, rows, members, data, looks, lookRows, bound: { centre: lo.map((v, a) => (v + hi[a]) / 2), radius: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 } });
     return g;
@@ -3539,7 +3648,7 @@ void main() {
       gl.depthFunc(gl.LESS);
     }
     // (slice 6b: the voxels' program's light set once a frame, not a body)
-    let voxelSet = false;
+    let voxelSet = false, voxelLook = null;
     for (const { b, body, own, lit } of shown) {
       gl.useProgram(r.voxel.prog);
       if (!voxelSet) {
@@ -3557,6 +3666,13 @@ void main() {
       gl.uniform4f(r.voxel.clear, cl ? cl[0] : 0, cl ? cl[1] : 0, cl ? cl[2] : 0, cl ? cl[3] * Math.min(1, b.clear) : 0);
       gl.uniform2f(r.voxel.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.uniform1f(r.voxel.snowCap, b.snow > 0 ? Math.min(1, b.snow) : 0); // (fix-ups: snow on things)
+      // (performance pass, slice 2) its look (setLook)
+      const lk = r.looks.get(b.id) || NO_LOOK;
+      if (lk !== voxelLook) {
+        voxelLook = lk;
+        gl.uniform4f(r.voxel.look, lk.data[1], lk.data[2], lk.data[3], 0);
+        if (lk.data[3] > 0) gl.uniform4fv(r.voxel.bands, lk.data.subarray(4));
+      }
       if (own) {
         if (depthFirst && !cl) gl.depthFunc(gl.LEQUAL);
         drawWith(r.voxel, b, body, 1);
@@ -3857,5 +3973,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

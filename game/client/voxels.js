@@ -243,6 +243,10 @@ window.Voxels = (() => {
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
     const bones = new Uint8Array(n), bones2 = new Uint8Array(n), weights = new Uint8Array(n);
     const pushes = new Int8Array(3 * n);
+    // (performance pass, slice 2) the skin the look mixes on the graphics
+    // card (Render.setLook): its colour before the pallor, the cold and the
+    // bands, and what comes after them (its code: SHADE's, below)
+    const pre = new Float32Array(3 * n), codes = new Uint8Array(n);
     out.forEach((s, i) => {
       const v = s.voxel;
       parts[i] = v.part;
@@ -255,6 +259,13 @@ window.Voxels = (() => {
       if (!s.cap && isScar(v)) rgb = scarRgb;
       else if (s.tone) rgb = toned(rgb, s.tone);
       if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
+      const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
+      const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
+      if (!v.rgb && (s.cap || v.tissue === SKIN)) {
+        for (let c = 0; c < 3; c++) pre[3 * i + c] = rgb[c];
+        const op = v.state === CRUSHED ? 1 : v.state === CHARRED ? 2 : s.over ? 3 : 0;
+        codes[i] = 1 | (level << 1) | ((sore ? s.sore : 0) << 3) | (op << 5);
+      }
       // (blood, slice 1) a body short of blood pales: its skin toward PALE
       // by `look.pale` (0..1, Stage.pallor), never a meter, only the skin
       if (pale > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) rgb = rgb.map((k, c) => k + (PALE[c] - k) * pale);
@@ -267,8 +278,6 @@ window.Voxels = (() => {
         const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
         if (b) rgb = b.red ? BAND_STAINED : BAND;
       }
-      const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
-      const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
       for (let c = 0; c < 3; c++) {
         const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];
         let k = Math.round(base + (SORE[c] - base) * sore);
@@ -288,7 +297,7 @@ window.Voxels = (() => {
       }
     });
     set.dirty = false;
-    return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes };
+    return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes, pre, codes };
   }
 
   // A skin colour shaded by `t` ({ lit: −1..1 scaled, bone: 0..1 }).
@@ -535,5 +544,10 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
-  return { GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  // (performance pass, slice 2) what the voxel shader needs to mix a body's
+  // pallor, cold and bands into its skin as `exposed` would (render.js,
+  // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
+  // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
+  const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
+  return { SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

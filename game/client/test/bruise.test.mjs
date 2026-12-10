@@ -212,7 +212,7 @@ test("every_body_has_a_push_that_defaults_to_zero", () => {
   const exposed = Voxels.exposed(set);
   Render.setBody(r, 1, exposed);
   const n = exposed.count, data = uploads.at(-1);
-  assert.equal(data.length, 18 * n); // (deathmatch, slice 6b: and a byte of faces left out, last)
+  assert.equal(data.length, 32 * n); // (deathmatch, slice 6b: and a byte of faces left out; performance pass, slice 2: and the skin's pre-look colour, code and paint, last)
   assert.deepEqual(Array.from(new Int8Array(data.buffer, 14 * n, 3 * n)), Array.from(exposed.pushes));
   assert.ok(pointers.some((a) => a[0] === 10 && a[1] === 3 && a[2] === "BYTE" && a[3] === false && a[5] === 14 * n));
   // instances without pushes (a weapon model built elsewhere) are not dented
