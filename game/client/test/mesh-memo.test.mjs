@@ -188,3 +188,37 @@ test("edits_by_the_joints_drawn_from_the_memo_are_the_body_drawn_whole", () => {
     same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), `step ${step}`);
   }
 });
+
+// (after the performance pass) A memo let go (Voxels.forget: a body left
+// unbuilt a while) holds no record on the body's voxels; its next build is
+// worked out whole, the same arrays, and it is a memo again after.
+test("a_memo_let_go_holds_nothing_and_builds_the_body_whole", () => {
+  const set = fresh(), memo = Voxels.cache();
+  Voxels.exposed(set, origins, skin, undefined, undefined, memo);
+  const held = (s) => Array.from(s.voxels.values()).filter((v) => Object.getOwnPropertySymbols(v).some((k) => v[k] !== undefined)).length;
+  assert.ok(held(set) > 0, "records kept on the voxels");
+  Voxels.forget(memo);
+  assert.equal(held(set), 0, "none kept after");
+  const wounds = [];
+  for (const v of Array.from(set.voxels.values())) if (v.part === ix("chest") && wounds.length < 30) wounds.push(v);
+  for (const v of wounds) Voxels.remove(set, v.part, v.x, v.y, v.z);
+  const full = memo.stats.full;
+  same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "after forget");
+  assert.equal(memo.stats.full, full + 1, "worked out whole");
+  put(set, Array.from(set.voxels.values()).find((v) => v.part === ix("head") && v.tissue === SKIN), { state: CRUSHED, mark: 2 });
+  same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "a memo again");
+  assert.equal(memo.stats.full, full + 1, "and from the memo after");
+});
+
+// (after the performance pass) A body with no voxels left, built from its
+// memo, is drawn as with none (it threw: `memo.map`, which a memo has not
+// got, and the body kept its last mesh); and its memo serves it after.
+test("an_emptied_body_built_from_its_memo_is_drawn_as_without_one", () => {
+  const set = fresh(), memo = Voxels.cache();
+  Voxels.exposed(set, origins, skin, undefined, undefined, memo);
+  const all = Array.from(set.voxels.values());
+  for (const v of all) Voxels.remove(set, v.part, v.x, v.y, v.z);
+  same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "emptied");
+  for (const v of all.slice(0, 500)) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+  same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "filled again");
+});

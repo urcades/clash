@@ -1969,7 +1969,12 @@ const duelMain = (DM) => {
   // againMs: of them, the sets built before (not a body new or sent whole); check:
   // each build from the memo also worked out whole and compared, array for
   // array (checked: bodies compared, differ: those that were not the same)
-  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0, again: 0, againMs: 0, shellsKept: 0 };
+  // (after the performance pass) forgot: memos let go by bodies left
+  // unbuilt for MEMO_IDLE_MS (not a knob: what a body looks like does not
+  // depend on it)
+  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0, again: 0, againMs: 0, shellsKept: 0, forgot: 0 };
+  const MEMO_IDLE_MS = 10000;
+  let memoSweptAt = -Infinity;
   window.duelMesh = (whole, check) => {
     if (whole !== undefined) meshAid.whole = !!whole;
     if (check !== undefined) meshAid.check = !!check;
@@ -11100,6 +11105,7 @@ const duelMain = (DM) => {
         if (!set.dirty) { looks--; lookAid.lookBuilds++; }
         set.look = false;
         const builtAt = performance.now();
+        set.memoIdle = false;
         try {
           // a body's skin carries its breaks (pieces have none)
           const m = mortals.get(id);
@@ -11191,6 +11197,22 @@ const duelMain = (DM) => {
         meshAid.builds++; meshAid.ms += builtMs; meshAid.longest = Math.max(meshAid.longest, builtMs);
         if (set.builtOnce) { meshAid.again++; meshAid.againMs += builtMs; } // (a set built before: a wound, armour, a look; not a body made or sent anew)
         set.builtOnce = true;
+        set.builtAt = now;
+      }
+      // (after the performance pass) a body not rebuilt for MEMO_IDLE_MS
+      // (a corpse, as a rule) lets its memos go (Voxels.forget): fifty
+      // corpses' kept about 130 MB of small records, and every full
+      // collection of the heap went over them. Its next build, if any, is
+      // worked out whole, as it would be anyway; the same arrays.
+      if (now - memoSweptAt >= 1000) {
+        memoSweptAt = now;
+        for (const set of sets.values()) {
+          if (set.memoIdle || !(now - (set.builtAt || 0) >= MEMO_IDLE_MS)) continue;
+          Voxels.forget(set.memo);
+          Voxels.forget(set.shellMemo);
+          set.memoIdle = true;
+          meshAid.forgot++;
+        }
       }
     }
 

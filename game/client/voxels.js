@@ -391,7 +391,7 @@ window.Voxels = (() => {
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
   function surface(group, origins, skin, shown, caps, tone, under, memo) {
-    if (group.length === 0) { if (memo) memo.map.clear(); return; }
+    if (group.length === 0) { forget(memo); return; } // (after the performance pass: was `memo.map.clear()`, a memo with no map: an emptied body threw and kept its last mesh)
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
@@ -650,6 +650,18 @@ window.Voxels = (() => {
     }
     return { use, recs, stats: st };
   }
+  // (after the performance pass) A memo let go: its records taken off the
+  // voxels they are on (the last build's), so a body that has not changed
+  // for a while does not hold them (about 2.5 MB a body: fifty corpses'
+  // made each full collection of the page's heap several times longer).
+  // The memo is as new after: its next build works out the whole body,
+  // exactly as exposed without one.
+  function forget(memo) {
+    if (!memo) return;
+    for (const v of memo.prev) if (v[REC] && v[REC].memo === memo) v[REC] = undefined;
+    memo.prev = [];
+    memo.origins = null;
+  }
   // The memo now: this time's records, each on its voxel.
   function keep(memo, group, recs) {
     const stamp = memo.stamp;
@@ -757,5 +769,5 @@ window.Voxels = (() => {
   // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
   // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
   const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
-  return { cache, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();
