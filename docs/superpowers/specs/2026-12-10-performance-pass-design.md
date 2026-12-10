@@ -164,3 +164,82 @@ baked into its mesh: a change of look rebuilds and uploads nothing.
   when the player is killed and respawned, so windows were short; the pane
   closed twice during longer runs); another GPU; more than 15 bands in play
   (the bake path is the old code).
+
+### As built (slice 3)
+
+Each update built once. `game/src/feeds.rs` (new) holds one hub per store
+(a duel arena, or the match's store); `session.rs` lost its per-page
+forwarders (`forward_frame`, `forward_pieces`, `forward_items`, the voxel,
+fire, grid, tuning and caps threads, the `Wake` trait).
+
+- **What a hub runs.** One thread per frame kind and store: the voxel
+  changes (each commit, as before, encoded once), `pieces~` (the delta made
+  once for every page sent the same last set), the 18 whole text frames
+  (holds, rack, blocks, water, float, weather, mech, breaks, eyes, death,
+  figures, kind, blood, organs, pain, wounds, tuning, caps), the items
+  (each round's reads, `floor`, `worn` and the stand pieces made new, kept in
+  an `ItemsMemo` and shared), and two clock threads: the fire's step with the
+  stands' refill (`armour::restock`), and the grid's step. Each frame is
+  read and formatted once, encoded once (`kit::ws::Prepared`, compressed
+  once for the pages that agreed to it) and the same bytes queued on each
+  page's outbox.
+- **What stays per page.** Nothing a frame says depends on which body a
+  page plays; only what it was last sent does. So each listener keeps its
+  own last frame (text), last set (pieces), its `items`/`all` flags, its
+  stand pieces sent and last floor, its grid generation, seq, sums and
+  `gridt` count. A frame goes to a page only when it differs from that
+  page's last, as before.
+- **Joining.** `feeds::join` puts a page in every feed before its connect
+  snapshot is read (`db.snapshot()`, its epoch); the `Conn::start_*` calls,
+  where the old forwarders were spawned, start it from that epoch: a page is
+  sent what is built from a commit newer than its snapshot (whatever came
+  while it waited goes at its start), never an older one. A hub's threads
+  hold the store weakly (so an idle arena still closes) and stop when its
+  last page goes (`Conn` dropped); the next page makes a new one.
+- **Fire, grid, refill once per store** (were once per page; all three
+  were already timed by the clock, so a second page's call did nothing).
+  The fire and grid steps run only while a page is on the store, as before.
+  Restock is still a full item scan 4 times a second, now per store; slice
+  4 replaces the scan.
+- **Wire unchanged.** No knob, line, frame or format change.
+- **APIs for later slices.** `feeds::join(db, out, want, all) -> Conn`;
+  `Conn::start_voxels/start_pieces/start_text(Text::*)/start_items/
+  start_fire/start_grid`; a new forwarded frame is one `Feed::new(what,
+  read, whole)` line and one `.run(subscriptions)` line in `Hub::open`, plus
+  a `Text` variant.
+- **Same input, old against new.** A temporary build ran the old per-page
+  forwarders beside the feeds on every connection, into capture outboxes
+  (same commits, same connect snapshot), in the scripted match (port 8099,
+  `DM_AIDS=1`, standing scripted pages plus the bots to six fighters, 50
+  corpses, night snow). Run 1, 4 connections; run 2, 3 connections with a
+  death and a respawn. Byte-identical per connection: voxel changes, holds,
+  rack, blocks, float, weather, breaks, death, figures, kind, blood, caps,
+  wounds, tuning, gridc, gridh, the whole grid, and in run 2 the items
+  (2,799 `worn`, 11,577 item voxel frames, 226 `floor`). What differed was
+  only when commits were grouped: `pieces~` deltas (the old threads grouped
+  them differently on each of their own pages: 245 to 259 frames on four
+  pages of one match; the feeds 261 on each; the set the page ends holding
+  is the same on every page), in run 1 one items round that the old caught
+  between a bot leaving and its stand pieces being made again (16 empty
+  sends the new did not make; the end state the same), and the frames that
+  carry milliseconds from now (pain, organs, eyes, water, mech, fire,
+  `gridt`), equal with the numbers masked or by their last state.
+  The capture build and its comparer are not kept (a copy of the old
+  forwarders); `feeds::tests` keeps a test of the join and start rule
+  (each page the same bytes, only what is newer than its snapshot, the hub
+  gone with its last page).
+- **Measured** (the scripted match: 3 standing scripted pages and the
+  bots' host, six fighters, 50 corpses, night snow; release; server CPU by
+  `ps` over a 40 s window after the corpses were laid; two pairs, run
+  alternately): before 6.4 s and 4.0 s, after 1.9 s and 1.2 s (about 16 %
+  and 10 % of a core down to 5 % and 3 %). A `sample` profile of the before
+  runs put the per-page forwarders at about 85 % of the server's busy time
+  there (the float, holds and other whole frames, items with their stand
+  pieces, the fire step's restock, the grid step, each times four pages).
+  Over whole 150 s matches the CPU moved little and by chance (17-19 %
+  before, 19-24 % after): laying the 50 corpses and the fights themselves
+  (which differ run to run) are most of it there.
+- **Duel checked:** the ring without `DUEL_PLACE`, New Game, Man, Fighter,
+  the clone's blows land; the match page loads in the hall.
+- **Left:** the connect snapshot (every body's voxels, each page's own) is
+  still read per page; `dm.rs`'s poses frame was already built once.
