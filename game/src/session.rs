@@ -963,7 +963,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
                 match ints.map_err(|_| "a dm-at line is a pose's integers".to_string()).and_then(|v| crate::pose::parse_pose(&v)) {
                     Ok(pose) => {
-                        if let Err(back) = seat.m.report(body, pose, at_ms) {
+                        let kept = seat.m.report(body, pose, at_ms);
+                        if kept.is_ok() {
+                            crate::benchstat::moved(body, came);
+                        }
+                        if let Err(back) = kept {
                             if seat.host {
                                 out.text(&format!("dm-back\n{} {} {} {body}", back[0], back[1], back[2]));
                             } else {
@@ -973,6 +977,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     }
                     Err(e) => error(&out, &format!("dm-at: {e}")),
                 }
+                crate::benchstat::handled(came.elapsed());
                 continue;
             }
             if let Some(rest) = line.strip_prefix("dm-pong ") {

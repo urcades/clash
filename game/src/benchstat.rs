@@ -1,0 +1,84 @@
+//! (Rules as data, slice 1) A measuring aid, off unless the server runs
+//! with `CLASH_STATS=1`: how long a move takes from its line arriving to
+//! its relay going out, and how long its line takes to handle. Every ten
+//! seconds one line on the server's output:
+//! `stats: relay n=… p50=…µs p95=… max=… · handle n=… p50=… p95=… max=…`.
+//! Off, each call is one load of a flag. Not a game number: hosting.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::schema::BodyId;
+
+/// How often the line is printed.
+const EVERY: Duration = Duration::from_secs(10);
+
+/// Whether the server measures (`CLASH_STATS=1`).
+pub fn on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("CLASH_STATS").is_ok_and(|v| v == "1"))
+}
+
+struct Tally {
+    /// Each body's latest move not yet relayed: when its line arrived.
+    pending: HashMap<BodyId, Instant>,
+    relay_us: Vec<u64>,
+    handle_us: Vec<u64>,
+    since: Instant,
+}
+
+fn tally() -> std::sync::MutexGuard<'static, Tally> {
+    static T: OnceLock<Mutex<Tally>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(Tally { pending: HashMap::new(), relay_us: Vec::new(), handle_us: Vec::new(), since: Instant::now() }))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn us(d: Duration) -> u64 {
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Body `body`'s move, whose line arrived at `came`, was taken: the next
+/// relay that carries it ends its delay.
+pub fn moved(body: BodyId, came: Instant) {
+    if on() {
+        tally().pending.insert(body, came);
+    }
+}
+
+/// A move's line was handled, `took` after it arrived.
+pub fn handled(took: Duration) {
+    if on() {
+        tally().handle_us.push(us(took));
+    }
+}
+
+/// Every pending move went out (the poses frame was queued on every page).
+pub fn relayed() {
+    if !on() {
+        return;
+    }
+    let mut t = tally();
+    let now = Instant::now();
+    let done: Vec<u64> = t.pending.drain().map(|(_, came)| us(now.saturating_duration_since(came))).collect();
+    t.relay_us.extend(done);
+    if t.since.elapsed() >= EVERY {
+        let line = format!("stats: relay {} · handle {}", summary(&mut t.relay_us), summary(&mut t.handle_us));
+        t.relay_us.clear();
+        t.handle_us.clear();
+        t.since = now;
+        drop(t);
+        println!("{line}");
+    }
+}
+
+/// Count, median, 95th percentile and most of `v` (µs).
+fn summary(v: &mut [u64]) -> String {
+    if v.is_empty() {
+        return "n=0".into();
+    }
+    v.sort_unstable();
+    let q = |p: f64| v[((v.len() as f64 * p) as usize).min(v.len() - 1)];
+    format!("n={} p50={}µs p95={}µs max={}µs", v.len(), q(0.5), q(0.95), v[v.len() - 1])
+}

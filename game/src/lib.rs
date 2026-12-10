@@ -6,6 +6,7 @@ pub mod arenas;
 pub mod armour;
 pub mod arms;
 pub mod bandage;
+pub mod benchstat;
 pub mod blood;
 pub mod bodies;
 pub mod broken;

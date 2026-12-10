@@ -781,6 +781,7 @@ impl Match {
             .collect();
         let frame = Frame::Binary(poses_frame(&poses));
         inner.outs.retain(|(_, _, out)| out.send(&frame));
+        crate::benchstat::relayed();
         if ping {
             let line = format!("dm-ping\n{}", now_ms());
             inner.outs.retain(|(_, _, out)| out.text(&line));
