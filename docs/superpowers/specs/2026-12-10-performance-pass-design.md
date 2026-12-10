@@ -406,22 +406,23 @@ A wound works out again only the voxels near it. Finer than "the parts it
 touches": the memo is per voxel, the reach in cells.
 
 - **The memo** (`voxels.js`): `Voxels.exposed(set, origins, skin, wear,
-  look, cache)`, `cache` from `Voxels.cache()`. Per voxel key it keeps the
-  voxel as it was (tissue, state, mark, rgb) and what it was found to be:
-  hidden, shown or a cap; its normal and ao; for shown skin whether it is
-  over crushed tissue and what its tone reads of the grid (`geo`: cells
-  filled round it, the bone under it; the tone itself is made from the look
-  each time). On a build it compares the set with the memo by value (so a
-  set sent anew with the same voxels, or armour colouring voxels in place,
-  is seen right), marks every cell within `MEMO_REACH` (4: a cap looks 3
-  cells for an open one, open is 1 more) of a voxel added, removed or
-  changed, and works out only those voxels; the rest are taken from the
-  memo. Sore red, bones and blend weights, colours and codes are worked out
-  for every voxel each time (cheap), so a new look, a break's skin or a
-  joint's blend breadth never widens the reach. The whole body is worked out
-  when the memo is new, the origins change, or more than `MEMO_MOST` (a
-  quarter) of the voxels changed. Bodies only: no origins (models) or a
-  flush shell (`under`) ignore it.
+  look, cache)`, `cache` from `Voxels.cache()`. Each voxel object keeps its
+  record (under a Symbol, tied to the memo): the voxel as it was (place,
+  tissue, state, mark, rgb) and what it was found to be: hidden, shown or a
+  cap, and its shade (normal, ao, over crushed tissue, what its tone reads
+  of the grid: `geo`, cells filled round it, the bone under it). On a build
+  each voxel is compared with its record by value (a voxel replaced, or
+  armour colouring it in place, is a change; a set sent anew has no
+  records); the changes are gathered in boxes, and every voxel within
+  `MEMO_REACH` (4: a cap looks 3 cells for an open one, open is 1 more) of a
+  box is worked out again; the rest keep their shade object as it was. Sore
+  red, bones and blend weights, colours and codes are worked out for every
+  voxel each time (cheap), and the tone from the look (its `geo` read once,
+  kept), so a new look, a break's skin or a joint's blend breadth never
+  widens the reach. The whole body is worked out when the memo is new, the
+  origins change, or more than `MEMO_MOST` (a quarter) of the voxels
+  changed. Bodies only: no origins (models) or a flush shell (`under`)
+  ignore it.
 - **exposed's `instance`** (with origins): per voxel of the set, in its
   order, its instance (−1 not on the surface). main.js's `instanceMap`
   returns it (same array as before, tested).
@@ -429,7 +430,21 @@ touches": the memo is per voxel, the reach in cells.
   shell's (`set.shellMemo`); a set sent anew starts a new one. A `figures`
   frame marks a body dirty only when `Voxels.look` of its figures differs
   from its last build (`shadeBuilt`): before, every frame (about 1 a
-  second in the match) rebuilt all six fighters with nothing changed.
+  second in the match) rebuilt all six fighters with nothing changed. A
+  `breaks` frame marks dirty only a body whose fully broken segments
+  changed. A shell that is the same object, with the same skin, not flush
+  and drawn, is neither shaded nor uploaded again (`shellsKept`). A body's
+  `Paint.shape` is made when paint first reads it (a getter), not each build.
+- **Dressing** (`dressing.js`, new, in `FILES`): `Dressing.dress(memo, set,
+  items)` gives what `dressSet` gave (the body's voxels coloured, the shell
+  voxel for voxel and in order), kept with the set (`set.dressing`). The
+  set's change log (`set.log`, kept by `Voxels.put`/`remove` once Dressing
+  starts it) says which keys moved; only armour cells on them or one or two
+  cells off along an axis are looked at again. The shell is made again only
+  if a cell changed between on the body, beside it and hidden; a new shell
+  keeps the last one's voxel objects where nothing changed, so the shell's
+  memo reworks only what moved. Whole when what it wears changes or the set
+  is new. `Dressing.check` recomputes it plainly (the live check).
 - **Test aid** (not a knob): `duelMesh(whole, check)`. `whole`: no memo and
   every body rebuilt for each figures frame, as before. `check`: every memo
   build also worked out whole and compared array for array (`checked`,
@@ -442,24 +457,39 @@ touches": the memo is per voxel, the reach in cells.
   and a body made anew; 60 steps of random small edits anywhere; 40 steps
   of edits 3-4 cells from a joint's cap. Every field and the instance map
   equal, element for element. With `OLD_VOXELS=<origin/main's voxels.js>`
-  the same checks against the code before the slice: all equal. In the
-  match (`duelMesh(false, true)`): 214 builds (bodies and shells, real
-  wounds, armour, corpses) compared, 0 differ. Equal arrays upload equal
-  bytes, so equal pixels; no pixel compare was run.
+  the same checks against the code before the slice: all equal.
+  `dressing.test.mjs`: 40 wound steps under armour put on, changed and
+  taken off, and a body sent anew, against `dressSet` as it is: the same
+  colours and shell (a control with the 2-cell reach cut short fails). In
+  the match (`duelMesh(false, true)`, which also checks the dressing): 210
+  and 141 checks (bodies, shells, dressings; wounds, armour, corpses), 0
+  differ.
+- **Checked, same frame, old code against new**: a harness page (two
+  canvases, the same render.js) draws the clone in a chest plate, arm
+  guards and later a helm, after 30 wounds (cuts, crushes, char, bruises,
+  scars) with armour put on and off between them: on the left the code
+  before the slice (`exposed` whole, `dressSet`), on the right the memo and
+  Dressing built after every wound. Front, side, back and far, day and
+  dusk: 0 of 307,200 pixels differ in all 8. Control: 40 more chest voxels
+  cut on the right: 1,552 differ; put back: 0. Screenshot
+  `perf5-armoured-old-vs-new.jpg` (scratchpad).
+- **The ring**: rung 1, the clone armed. The test strike (H: the clone's
+  blade through the player's hand) landed with the check on: 24 voxels
+  changed, 80 worked out again, 0 differ. Screenshot `perf5-ring-blow.jpg`.
 - **Measured** (deathmatch, DM_AIDS=1, five bots and the player, 25 laid
-  corpses, night, snow 700, the pane hidden; 6 + 6 alternating 10 s
-  windows of `duelMesh(true)` / `duelMesh(false)`): builds 3.6/s before,
-  1.65/s after; a build 9.8 ms before, 5.9 after (its exposed 6.6 → 3.6,
-  its shell 1.3 → 0.5); builds' time 35 ms a second before, 9.7 after. One
-  wound, node, the clone: exposed 5.9 ms whole, 2.2 with the memo. Of a
-  build left (a breakdown in the page): exposed 2.4, dressing in armour
-  1.4, the shell 1.4-2, Paint.shape 0.5, showBody 0.5, Cut.rigid 0.2-0.3.
-- **Left**: the 1-2 ms target is not met. What is left is work over every
-  voxel each build: the grid, the blend weights' walk, the memo's lookups
-  and the colours (exposed), `dressSet`, `Paint.shape`, the upload's face
-  masks. A shell or paint shape kept the same way, or a worker, would be
-  next. Builds with no voxel change still come (a `breaks` frame marks
-  every body; armour frames): a fifth to a half of the memo builds.
-- **Not checked**: blows in the duel's ring (it was entered, rung 1, the
-  clone in armour drawn; no blow struck); another GPU; a flush shell (an
-  automaton) in play.
+  corpses, night, snow, the pane hidden; 6 + 6 alternating 10 s windows of
+  `duelMesh(true)` / `duelMesh(false)`): builds 2.1/s before, 0.95/s after;
+  a build 10.7 ms before, 4.3 after (its exposed 7.4 → 2.9, its shell 1.6 →
+  0.14); builds' time 22 ms a second before, 4.1 after. (The first pass of
+  the slice: 9.8 → 5.9 ms a build.) One wound, node, the clone: exposed
+  8-12 ms whole, 2.5-4 with the memo (the machine loaded).
+- **Left**: the 1-2 ms target is not met: about 4 ms a build. Most of what
+  is left is work over every voxel each build: the grid, the blend weights'
+  walk, the comparison with the records, the output arrays (exposed), and
+  the upload. A worker was not built: the hit map and the body's instances
+  are read the same frame (a frame's delay changes what a blow hits), and
+  4 ms at under 1 build a second is 0.4% of a second. Splitting the grid
+  per part, or keeping the weights, would be next.
+- **Not checked**: a blow struck by the player's own swing in the ring (the
+  clone backs off; the test strike was used); another GPU; a flush shell
+  (an automaton) in play.
