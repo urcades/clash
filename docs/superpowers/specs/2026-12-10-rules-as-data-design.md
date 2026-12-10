@@ -1,6 +1,6 @@
 # Rules as data: more of the game judged by Fold3
 
-Written 2026-12-10. Waiting for the owner's approval.
+Written 2026-12-10. Approved by the owner 2026-12-10 ("I approve").
 
 ## 1. What the owner asked for
 
