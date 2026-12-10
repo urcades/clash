@@ -5353,7 +5353,7 @@ const duelMain = (DM) => {
     if (itemShown.get(id) === weaponId) return true;
     try {
       if (wear) Paint.wearWeapon(paint, id, kept);
-      showBody(id, model.set, Voxels.exposed(model.set, null, null));
+      showModel(id, model.set);
       itemShown.set(id, weaponId);
       return true;
     } catch (e) {
@@ -5406,7 +5406,7 @@ const duelMain = (DM) => {
     if (itemShown.get(id) === key) return true;
     try {
       if (wear) Paint.wearWeapon(paint, id, item);
-      showBody(id, own.set, Voxels.exposed(own.set, null, null));
+      showModel(id, own.set);
       itemShown.set(id, key);
       return true;
     } catch (e) {
@@ -6705,6 +6705,11 @@ const duelMain = (DM) => {
     return { hand, ...Flail.ease(fs, turn, dt) };
   }
 
+  // A model (no origins: each part on its own) drawn as body `id`. (Perf 1:
+  // headless, nothing is made for it.)
+  function showModel(id, set) {
+    if (!HEADLESS) showBody(id, set, Voxels.exposed(set, null, null));
+  }
   // A body's drawn instances, uploaded, with its paint put back on them.
   function showBody(id, set, exposed) {
     if (HEADLESS) return; // (perf 1: nothing drawn)
@@ -7986,7 +7991,7 @@ const duelMain = (DM) => {
   function showRackModel(id, key, set) {
     if (itemShown.get(id) === key) return true;
     try {
-      showBody(id, set, Voxels.exposed(set, null, null));
+      showModel(id, set);
       itemShown.set(id, key);
       return true;
     } catch (e) {
@@ -8047,7 +8052,7 @@ const duelMain = (DM) => {
         try {
           const set = Voxels.create();
           for (const v of Stand.model(origins, parts, pieces, lit)) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
-          showBody(m.draw, set, Voxels.exposed(set, null, null));
+          showModel(m.draw, set);
           itemShown.set(m.draw, key);
         } catch (e) {
           logOnce("stand", e);
@@ -8195,7 +8200,7 @@ const duelMain = (DM) => {
       try {
         const set = Voxels.create();
         for (const v of anvilCells()) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
-        showBody(ANVIL_DRAW, set, Voxels.exposed(set, null, null));
+        showModel(ANVIL_DRAW, set);
         anvilShown = true;
       } catch (e) {
         logOnce("anvil", e);

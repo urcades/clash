@@ -91,7 +91,7 @@ const record = process.env.BOTS_RECORD ? (await import("node:fs")).createWriteSt
 const note = (e) => record && record.write(JSON.stringify({ t: performance.now(), ...e }) + "\n");
 const bytes = (d) => (typeof d === "string" ? { text: d } : { b64: Buffer.from(d).toString("base64") });
 
-let heard = Date.now();
+let heard = Date.now(), frames = 0;
 async function main() {
   const res = await fetch(`${base}/game.js`);
   if (!res.ok) throw new Error(`/game.js: ${res.status}`);
@@ -125,7 +125,7 @@ async function main() {
     document: thing({ getElementById: () => element(), createElement: () => element(), body: element(), querySelector: () => null, addEventListener() {}, exitPointerLock() {}, hidden: true }),
     navigator: thing({}), devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
     addEventListener() {}, removeEventListener() {},
-    requestAnimationFrame: (f) => setTimeout(() => { const t = performance.now(); note({ k: "frame" }); f(t); }, FRAME_MS),
+    requestAnimationFrame: (f) => setTimeout(() => { const t = performance.now(); note({ k: "frame" }); frames++; f(t); }, FRAME_MS),
     Worker: function () { return { postMessage() {}, terminate() {}, addEventListener() {}, onmessage: null }; },
     AudioContext: function () { return hole(); },
   };
@@ -138,8 +138,13 @@ async function main() {
   say(`playing the match's bots at ${base}`);
   // (SIGUSR2: each bot's body as driven, for a look inside)
   process.on("SIGUSR2", () => { for (const n of g.duelNpcs()) if (!n.puppet) say(JSON.stringify({ ...n, body: g.duelNpcBody(n.id) })); });
-  // (a line a minute: each bot, where it is, what it does, whom it fights)
+  // (a line a minute: each bot, where it is, what it does, whom it fights;
+  // performance pass, slice 1: and the helper's frames, CPU and memory)
+  let cpu = process.cpuUsage(), counted = 0;
   setInterval(() => {
+    const used = process.cpuUsage(cpu), n = frames - counted;
+    cpu = process.cpuUsage(); counted = frames;
+    say(`${n} frames in the minute, ${n ? ((used.user + used.system) / 1000 / n).toFixed(1) : "-"} ms of CPU a frame, ${Math.round(process.memoryUsage().rss / 1048576)} MB${g.duelHeadless ? "" : " (with a screen)"}`);
     if (typeof g.duelNpcs !== "function") return;
     const rows = g.duelNpcs().filter((n) => !n.puppet).map((n) => `${n.id}${n.dead ? " dead" : ""} ${n.mode || "-"} foe ${n.foe ?? "-"} at ${n.pos.map((v) => v.toFixed(1)).join(",")}`);
     if (rows.length) say(rows.join(" | "));

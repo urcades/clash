@@ -99,6 +99,77 @@ judging falls on the server: the next design, after this pass.
 
 ## 8. As built
 
+### As built (slice 1)
+
+Bots without a screen. No knob, no rule, no server change, no format change.
+
+- **The flag.** `bots.mjs` sets `window.duelHeadless` (unless
+  `BOTS_SCREEN=1`); `main.js` reads it only on the host:
+  `HEADLESS = HOST && !!window.duelHeadless`. A browser's page never has it.
+- **What the headless host skips:** the renderer (`{ failed: true }`, so
+  every `Render.*` returns at once; `Render.dropBody` now checks `failed`
+  too); `showBody` and `showModel` (the model uploads: weapons, items, rack,
+  stands, anvil); `Voxels.exposed` for bodies and the armour shell
+  (`dressSet`); the blown bits (`Debris.frame`); the flames' shapes and smoke
+  (`fireFrame` returns after `FireLight.gather`); the snow caps; the view,
+  `Render.draw`, the HUD and the drops and snow on the view. Of what the
+  draw call was given it still works out what more than the drawing reads:
+  `gridFrame` (waterFrame's), the flames' light (warmth and sight read it),
+  `airFrame` (sight reads it), then `readoutFrame`.
+- **Kept on purpose:** blood and paint. The host's drops land as `paint`
+  (stored, sent to a page when it loads, so after every respawn) and as
+  `snowblood` (adds to the shared snow). The players' pages paint the same
+  drops, so skipping the host's would leave about half the stains with one
+  player. Left for the owner. It is now the largest cosmetic cost left
+  (`bloodFrame` about 15 % of the helper's samples, mostly `Blood.hitter`'s
+  body grids). Sound was already silent on the host (`Sound.ready()` false).
+- **Which voxels show**, for paint (`Paint.shape` needs each voxel's
+  instance): `Voxels.shownIndex(set, origins)`, exposed's own groups, grid
+  and open-face test with no shading; clears `dirty` and throws where
+  exposed throws. Test: `game/client/test/headless.test.mjs` (the same as
+  `instanceMap(set, exposed)` on the clone, whole and wounded, with origins
+  and without).
+- **The stand-in** for WebGL, canvas and audio is one cached Proxy answering
+  with itself (`BOTS_HOLE=fresh`: the old one, a new pair at every touch).
+- **The helper's minute line** now also says its frames, CPU a frame and
+  memory: `bots: 981 frames in the minute, 30.1 ms of CPU a frame, 475 MB`.
+- **Recording and replay** (for this and later slices):
+  `BOTS_RECORD=<file>` in the server's environment makes the helper write
+  each frame's time, each message and each fetch answer. 
+  `node game/client/tools/bots-replay.mjs <file> [--headless 0|1] [--hole
+  fresh|cached] [--game <game.js>] [--frames N]` plays the page again on
+  the recorded clock (timers on it; each place drawing a random number, by
+  its callers' names, its own seeded stream) and prints every line sent.
+  Note: in a replay the clock does not move inside a frame, so the way map
+  (`Nav.grow`'s time budget) is built whole in the first frame.
+- **Checked: the same lines.** A recording of the match (night, steady
+  snow, 25 corpses laid, five bots, a stand-in human standing still; 3130
+  frames, two deaths and respawns, strikes, live contacts, throws, shots,
+  wraps, falls) played three ways: the old page (origin/main's game.js and
+  the old stand-in), the new page with the flag off, the new page headless.
+  All three sent the same 19,530 lines, byte for byte (dm-at, poise, paint,
+  warm, stance, rest, live, heat, strike, stone, fall, wrap, throw, shot,
+  ...). A shorter one (277 frames, 2,289 lines) the same. The headless page
+  drew from 47 random streams to the others' 50: the three it skips are
+  looks.
+- **Measured.** The replay (same input, CPU time): 151 s → 100 s (−34 %),
+  peak memory 1.10 GB → 0.70 GB (−36 %). Live, the match as above with 50
+  corpses, this Mac shared with other builders (load 5-16), two minutes
+  each: the old helper 74 % of a core and 872 MB (median); the new one with
+  the screen and old stand-in (`BOTS_SCREEN=1 BOTS_HOLE=fresh`) 54 %, 791 MB,
+  39.5 ms of CPU a frame at 850 frames a minute; headless 58 %, 564 MB, 34.4
+  ms a frame at 892 frames a minute (an earlier pair, 25 corpses: 43.4 → 30.1
+  ms). The live numbers move with the fight and the load; the replay is the
+  fair one. The helper is held to about 15 frames a second by its own work
+  (a frame's CPU plus the 33 ms wait), not 30.
+- **What is left** in the headless helper (its samples, busy time): the
+  bots' minds and poses, the place's ground queries, the way map while it
+  is built (the first half-minute), and blood (above).
+- **A player's page** never takes the path: checked in the match (draws,
+  no console errors, five others seen) and in the duel (New Game, Man,
+  Fighter, Start, the ring, rung 1, the clone's blow lands).
+  Screenshots `perf1-match-player-page.jpg`, `perf1-duel-ring.jpg`.
+
 ### As built (slice 2)
 
 Colour on the graphics card. A body's pallor, cold and bands are no longer
