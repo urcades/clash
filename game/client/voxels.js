@@ -454,7 +454,7 @@ window.Voxels = (() => {
     const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
     // (slice 5) what is kept of each voxel from last time (null: none,
     // work everything out), and the records made this time
-    const kept = memo ? recall(memo, origins, group, bx, by, bz, x0 - PAD, y0 - PAD, z0 - PAD, sx, sy, sz, skin, tone) : null;
+    const kept = memo ? recall(memo, origins, group, bx, by, bz, x0 - PAD, y0 - PAD, z0 - PAD, sx, sy, sz) : null;
     const recs = memo ? new Array(n) : null;
     const shade = (i, part, cap) => {
       const nrm = normal(cell[i], part);
@@ -478,19 +478,24 @@ window.Voxels = (() => {
     // (slice 1b) the shade of the skin at cell c, outward `nrm`: its fill
     // (any part's voxels counted, so a groove between parts reads too), and
     // the Bone one or two cells in, if any (see BONE)
-    const toneAt = (c, nrm, t) => {
-      let solidN = 0;
+    // (slice 5: in two halves, what the grid gives and what the look makes
+    // of it, so a new look needs no grid: the same arithmetic as one)
+    const toneGeo = (c, nrm) => {
+      let solidN = 0, boneK = 0;
       for (const [d] of cube) if (grid[c + d] !== 0) solidN++;
-      const fill = solidN / cube.length;
-      let lit = DEFINE_GAIN * (t.define + 0.5 * t.gaunt) * (0.5 - fill) * 2;
-      let bone = 0;
-      if (t.gaunt > 0 && (nrm[0] || nrm[1] || nrm[2])) {
-        for (let k = 1; k <= BONE_MIX.length && !bone; k++) {
+      if (nrm[0] || nrm[1] || nrm[2]) {
+        for (let k = 1; k <= BONE_MIX.length && !boneK; k++) {
           const at = delta(Math.round(-nrm[0] * k), Math.round(-nrm[1] * k), Math.round(-nrm[2] * k));
           const g = grid[c + at];
-          if (g !== 0 && group[g - 1].tissue === BONE) bone = t.gaunt * BONE_MIX[k - 1];
+          if (g !== 0 && group[g - 1].tissue === BONE) boneK = k;
         }
       }
+      return { solidN, boneK };
+    };
+    const toneOf = (geo, t) => {
+      const fill = geo.solidN / cube.length;
+      let lit = DEFINE_GAIN * (t.define + 0.5 * t.gaunt) * (0.5 - fill) * 2;
+      const bone = t.gaunt > 0 && geo.boneK ? t.gaunt * BONE_MIX[geo.boneK - 1] : 0;
       lit = Math.max(-0.5, Math.min(0.5, lit));
       return { lit, bone };
     };
@@ -517,7 +522,7 @@ window.Voxels = (() => {
           const s = again(i, false, r);
           if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
           if (r.over) s.over = true;
-          if (r.tone) s.tone = r.tone;
+          if (tone && r.geo) s.tone = toneOf(r.geo, tone);
           shown.push(s);
           recs[i] = r;
           continue;
@@ -526,9 +531,10 @@ window.Voxels = (() => {
         const s = shade(i, -1, false);
         if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
         if (group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb && overCrushed(c, s.normal)) s.over = true;
-        if (tone && group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb) s.tone = toneAt(c, s.normal, tone);
+        const geo = (tone || recs) && group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb ? toneGeo(c, s.normal) : null;
+        if (tone && geo) s.tone = toneOf(geo, tone);
         shown.push(s);
-        if (recs) recs[i] = remember(group[i], bx[i], by[i], bz[i], 1, s);
+        if (recs) { recs[i] = remember(group[i], bx[i], by[i], bz[i], 1, s); recs[i].geo = geo; }
       } else if (cut) boundary.push(i);
       else if (recs) recs[i] = kept && kept.use[i] && kept.recs[i].kind === 0 ? kept.recs[i] : remember(group[i], bx[i], by[i], bz[i], 0, null);
     }
@@ -556,45 +562,38 @@ window.Voxels = (() => {
   // `cache`): per voxel key, the voxel as it was (tissue, state, mark, rgb)
   // and what it was found to be: kind 0 hidden, 1 shown, 2 a cap; its
   // normal and ao, and for shown skin whether it is over crushed tissue and
-  // its tone. What a voxel is found to be depends on the voxels within
+  // what its tone reads of the grid (geo: the cells filled round it, the
+  // bone under it). What a voxel is found to be depends on the voxels within
   // MEMO_REACH of it (Chebyshev): its faces (open, cut: 1), the cube of its
-  // normal, ao and tone (REACH 2, and its tone's bone two in), the voxel
-  // under it (over: 1 past the normal's 2), and for a cap whether any cell
-  // within CAP_REACH is open (one more: 4). Its sore red, bones and blend
-  // weights are worked out afresh for every voxel each time (cheap), so the
-  // breadth of a joint's blend does not widen it. A new skin (a break), a
-  // new tone, new origins: everything is worked out again.
+  // normal, ao and tone (REACH 2, and the bone two in), the voxel under it
+  // (over: 1 past the normal's 2), and for a cap whether any cell within
+  // CAP_REACH is open (one more: 4). Its sore red, bones, blend weights,
+  // colours and its tone from the look now are worked out afresh for every
+  // voxel each time (cheap), so a new look, a new skin (a break) or the
+  // breadth of a joint's blend does not widen it. New origins: everything
+  // is worked out again.
   const MEMO_REACH = CAP_REACH + 1;
   // Beyond this share of the body's voxels changed, the whole body is
   // worked out again (as cheap, and no marking).
   const MEMO_MOST = 0.25;
-  const cache = () => ({ map: new Map(), origins: null, skin: null, skinSig: null, toneSig: null, stamp: 0, stats: { builds: 0, full: 0, changed: 0, redone: 0 } });
-  const skinSigs = new WeakMap();
-  function skinSig(skin) {
-    if (!skin) return "";
-    let s = skinSigs.get(skin);
-    if (s === undefined) {
-      s = Array.from(skin.parent).join(",") + "|" + Array.from(skin.radius).join(",") + "|" + skin.splits.map((sp) => `${sp.part}:${sp.bone}:${sp.below}:${sp.above}`).join(",");
-      skinSigs.set(skin, s);
-    }
-    return s;
-  }
+  const cache = () => ({ map: new Map(), origins: null, stamp: 0, stats: { builds: 0, full: 0, changed: 0, redone: 0, still: 0, why: {} } });
   const sameRgb = (a, b) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
   function remember(v, x, y, z, kind, s) {
-    const r = { tissue: v.tissue, state: v.state, mark: v.mark, rgb: v.rgb ? v.rgb.slice() : undefined, x, y, z, kind, normal: null, ao: 0, over: false, tone: null, seen: -1 };
-    if (s) { r.normal = s.normal; r.ao = s.ao; r.over = !!s.over; r.tone = s.tone || null; }
+    const r = { tissue: v.tissue, state: v.state, mark: v.mark, rgb: v.rgb ? v.rgb.slice() : undefined, x, y, z, kind, normal: null, ao: 0, over: false, geo: null, seen: -1 };
+    if (s) { r.normal = s.normal; r.ao = s.ao; r.over = !!s.over; }
     return r;
   }
   // Which voxels of `group` keep what the memo has (use[i]) and their
   // records; the grid spans cells (gx, gy, gz) + [0, sx) × [0, sy) × [0, sz)
   // in body space. Null: everything is worked out again.
-  function recall(memo, origins, group, bx, by, bz, gx, gy, gz, sx, sy, sz, skin, tone) {
+  function recall(memo, origins, group, bx, by, bz, gx, gy, gz, sx, sy, sz) {
     const n = group.length, st = memo.stats;
     st.builds++;
-    const sig = skinSig(skin), tsig = tone ? `${tone.define}/${tone.gaunt}` : "";
-    if (memo.origins !== origins || memo.skinSig !== sig || memo.toneSig !== tsig) {
+    if (memo.origins !== origins) {
+      const why = memo.origins === null ? "new" : "origins";
+      st.why[why] = (st.why[why] || 0) + 1;
       memo.map.clear();
-      memo.skinSig = sig; memo.toneSig = tsig; memo.origins = origins;
+      memo.origins = origins;
       st.full++;
       return null;
     }
@@ -607,7 +606,8 @@ window.Voxels = (() => {
     }
     for (const [k, r] of memo.map) if (r.seen !== stamp) { changed.push(r.x, r.y, r.z); memo.map.delete(k); }
     st.changed += changed.length / 3;
-    if (changed.length / 3 > MEMO_MOST * n) { st.full++; return null; }
+    if (!changed.length) st.still++;
+    if (changed.length / 3 > MEMO_MOST * n) { st.full++; st.why.most = (st.why.most || 0) + 1; return null; }
     const mask = new Uint8Array(sx * sy * sz), R = MEMO_REACH;
     for (let c = 0; c < changed.length; c += 3) {
       const ax = Math.max(0, changed[c] - R - gx), bxx = Math.min(sx - 1, changed[c] + R - gx);

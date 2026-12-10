@@ -1965,12 +1965,22 @@ const duelMain = (DM) => {
   // (performance pass, slice 5; test aid, for same-output checks and
   // before/after times) whole: every body's surface worked out whole, as
   // before the slice (no memo); builds: bodies built for their voxels or
-  // looks; ms: the time of those builds in all (and the longest)
-  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0 };
-  window.duelMesh = (whole) => {
+  // looks; ms: the time of those builds in all (and the longest); check:
+  // each build from the memo also worked out whole and compared, array for
+  // array (checked: bodies compared, differ: those that were not the same)
+  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0 };
+  window.duelMesh = (whole, check) => {
     if (whole !== undefined) meshAid.whole = !!whole;
-    return { ...meshAid };
+    if (check !== undefined) meshAid.check = !!check;
+    const memo = { builds: 0, full: 0, changed: 0, redone: 0, still: 0 };
+    const why = {};
+    for (const set of sets.values()) if (set.memo) { for (const k in memo) memo[k] += set.memo.stats[k]; for (const k in set.memo.stats.why) why[k] = (why[k] || 0) + set.memo.stats.why[k]; }
+    memo.why = why;
+    return { ...meshAid, memo };
   };
+  const shadeBuilt = new Map(); // (slice 5) each body's shading from its figures (Voxels.look, as JSON) when last built
+  const sameMesh = (a, b) => a.count === b.count && a.caps === b.caps &&
+    ["parts", "positions", "colors", "normals", "ao", "bones", "bones2", "weights", "pushes", "pre", "codes", "instance"].every((f) => a[f].length === b[f].length && a[f].every((x, i) => Object.is(x, b[f][i])));
   window.duelLooks = (bake) => {
     if (bake !== undefined && !!bake !== lookAid.bake) { lookAid.bake = !!bake; for (const set of sets.values()) set.dirty = true; }
     return { ...lookAid, baked: [...lookBaked] };
@@ -3355,6 +3365,7 @@ const duelMain = (DM) => {
   function dropSet(id) {
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     sets.delete(id);
+    shadeBuilt.delete(id);
     cuttable.delete(id);
     drawn.delete(id);
     if (id === PLAYER) playerBody = null;
@@ -4387,8 +4398,14 @@ const duelMain = (DM) => {
       bodyFigures = msg.figures;
       Panel.updateBodies(panel, bodyFigures, Move.DEFAULT_BODY_G); // (the ` menu's bodies: stats and builds 2)
       showStats();
-      // (1b: a body whose figures changed is shaded anew)
-      for (const id of bodyIds()) { const set = sets.get(id); if (set) set.dirty = true; }
+      // (1b: a body whose figures changed is shaded anew; performance pass,
+      // slice 5: only one whose shading from them, Voxels.look, changed:
+      // the build gives the same body for the same shading)
+      meshAid.figures++;
+      for (const id of bodyIds()) {
+        const set = sets.get(id);
+        if (set && (meshAid.whole || JSON.stringify(Voxels.look(bodyFigures.get(id))) !== shadeBuilt.get(id))) set.dirty = true;
+      }
       for (const id of bodyIds()) {
         const f = bodyFigures.get(id), muscle = f ? f.muscle : 1000;
         Wind.setEndurance(windOf(id), f ? f.endurance : 1000);
@@ -5135,6 +5152,7 @@ const duelMain = (DM) => {
     try { bonesHeard(breaks, list); } catch { /* (the sound pass, slice 4: ribs and skulls cracking; heard, never stops the game) */ }
     breaks = list;
     ribsShown();
+    meshAid.breaks++;
     for (const [id, m] of mortals) {
       Rig.setBreaks(m.brk, list, id);
       const set = sets.get(id);
@@ -11084,6 +11102,7 @@ const duelMain = (DM) => {
           const lk = lookNow(id), bake = lookAid.bake || lk.bands.length > Render.MAX_BANDS;
           if (id === PLAYER) dollSetVer++; // (slice 5: the doll drawn anew)
           const shade = Voxels.look(bodyFigures.get(id));
+          shadeBuilt.set(id, JSON.stringify(shade));
           // (items as matter, slice 3a-1: dressed in its armour first)
           // (perf 1: the armour's colours and shell are looks: none headless)
           const shell = HEADLESS ? null : dressSet(id, set);
@@ -11093,7 +11112,13 @@ const duelMain = (DM) => {
           // (performance pass, slice 5: what was worked out last time kept
           // with the set, and only the voxels near its changes done again)
           const memo = HEADLESS || meshAid.whole ? undefined : set.memo || (set.memo = Voxels.cache());
+          const exposedAt = performance.now();
           const exposed = HEADLESS ? null : Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
+          meshAid.exposedMs += performance.now() - exposedAt;
+          if (memo && meshAid.check) {
+            meshAid.checked++;
+            if (!sameMesh(exposed, Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade)))) meshAid.differ++;
+          }
           lookAid.builds++;
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
@@ -11120,15 +11145,24 @@ const duelMain = (DM) => {
           showBody(id, set, exposed);
           Render.setLook(renderer, id, bake ? null : lk);
           if (bake) lookBaked.add(id); else lookBaked.delete(id);
+          const shellAt = performance.now();
           if (shell) {
             // (creatures 6: an automaton's shell is flush, shaded as the body's surface)
-            showBody(SHELL + id, shell, Voxels.exposed(shell, origins, bodySkin, undefined, Creature.row(kindOf(id)).flush ? { under: set } : undefined));
+            // (slice 5: and its own memo, kept with the body's set; a flush shell has none)
+            const shellMemo = meshAid.whole ? undefined : set.shellMemo || (set.shellMemo = Voxels.cache());
+            const shellLook = Creature.row(kindOf(id)).flush ? { under: set } : undefined, shellShown = Voxels.exposed(shell, origins, bodySkin, undefined, shellLook, shellMemo);
+            if (shellMemo && meshAid.check) {
+              meshAid.checked++;
+              if (!sameMesh(shellShown, Voxels.exposed(shell, origins, bodySkin, undefined, shellLook))) meshAid.differ++;
+            }
+            showBody(SHELL + id, shell, shellShown);
             shells.set(id, shell);
           } else if (shells.has(id)) {
             shells.delete(id);
             drawn.delete(SHELL + id);
             Render.dropBody(renderer, SHELL + id);
           }
+          meshAid.shellMs += performance.now() - shellAt;
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change

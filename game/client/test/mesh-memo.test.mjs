@@ -103,7 +103,8 @@ test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
     // a break (a new skin) and a new tone in the middle
     steps.splice(8, 0, ["break", () => { sk = Rig.breakSkin(rig, skin, Rig.hinges(rig, [{ part: ix("lower-left-arm"), segment: 0, y: -6 }], set.voxels.values(), MM, null)); }]);
     steps.splice(12, 0, ["break again", () => { sk = Rig.breakSkin(rig, skin, Rig.hinges(rig, [{ part: ix("lower-left-arm"), segment: 0, y: -6 }], set.voxels.values(), MM, null)); }]);
-    if (look) steps.splice(16, 0, ["tone", () => { tone = { define: 0.5, gaunt: 0.3 }; }]);
+    steps.splice(16, 0, ["tone", () => { tone = look ? { define: 0.5, gaunt: 0.3 } : { define: 0.2, gaunt: 0.5 }; }]);
+    steps.splice(20, 0, ["tone gone", () => { tone = look ? { define: 0.5, gaunt: 0 } : undefined; }]);
     let redone = 0, all = 0;
     for (const [what, wound] of steps) {
       wound(set);
@@ -115,7 +116,7 @@ test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
     }
     // a small wound reworks a small share of the surface
     assert.ok(redone < 0.25 * all, `${redone} of ${all} reworked`);
-    assert.ok(memo.stats.full <= 4 && memo.stats.builds > 20, JSON.stringify(memo.stats));
+    assert.ok(memo.stats.full <= 2 && memo.stats.builds > 20, JSON.stringify(memo.stats));
     if (process.env.MEMO_SAY) console.log(redone, all, memo.stats);
     // the body made anew (all its voxels new objects, the same values)
     const anew = fresh();
@@ -128,7 +129,8 @@ test("a_body_whose_voxels_did_not_change_reworks_nothing", () => {
   Voxels.exposed(set, origins, skin, undefined, undefined, memo);
   for (let k = 0; k < 2; k++) {
     same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), Voxels.exposed(set, origins, skin), "again");
-    assert.deepEqual(memo.stats, { builds: 2 + k, full: 1, changed: 0, redone: 0 });
+    const { builds, full, changed, redone, still } = memo.stats;
+    assert.deepEqual({ builds, full, changed, redone, still }, { builds: 2 + k, full: 1, changed: 0, redone: 0, still: 1 + k });
   }
 });
 
