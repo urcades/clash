@@ -52,6 +52,7 @@ pub mod rig;
 pub mod schema;
 pub mod sculpt;
 pub mod session;
+pub(crate) mod feeds;
 pub mod stomp;
 pub mod stone;
 pub mod sever;

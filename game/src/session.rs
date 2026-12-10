@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use fold3::schema::{Change, Db, Subscription};
+use fold3::schema::Db;
 use kit::ws::{Frame, Message, Offer, Outbox, Socket};
 
 use crate::anatomy::TORSO;
@@ -17,10 +17,6 @@ use crate::schema::{
 };
 use crate::wire::{self, ClientMsg};
 use crate::{anatomy, arms, bodies, caps, guard, paint, rack, strike, tuning};
-
-/// How often a forwarding thread looks up from its subscription to see
-/// whether the socket has closed.
-const POLL: Duration = Duration::from_millis(200);
 
 fn error(out: &Outbox, message: &str) {
     out.text(&format!("error\n{message}"));
@@ -70,13 +66,13 @@ impl Rolls {
 }
 
 /// The `pieces` frame for every loose body, as committed in `r`.
-fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn pieces_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.pieces.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(wire::pieces(&rows))
 }
 
 /// The `wounds` frame for every wound, as committed in `r`.
-fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
     // (the bow, slice 3: the wounds an arrow is lodged in)
     let mut plugged = std::collections::BTreeSet::new();
@@ -92,7 +88,7 @@ fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 }
 
 /// The `breaks` frame for every broken limb segment, as committed in `r`.
-fn breaks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn breaks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.breaks.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(wire::breaks(&rows))
 }
@@ -100,7 +96,7 @@ fn breaks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// The `holds` frame for every held item, then every stowed one (stage
 /// 3D-4), as committed in `r`. A hold whose item has no row names the
 /// weapon `-`.
-fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut rows = Vec::new();
     for row in r.holds.iter() {
         let (key, item) = row?;
@@ -153,7 +149,7 @@ fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 }
 
 /// The `rack` frame: what lies on each rack place, as committed in `r`.
-fn rack_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn rack_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut places: [Option<(ItemId, String)>; RACK_PLACES as usize] =
         std::array::from_fn(|_| None);
     for row in r.items.iter() {
@@ -276,99 +272,9 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
     }
 }
 
-/// What a forwarding thread waits on: one subscription, or two.
-trait Wake: Send + 'static {
-    /// Wait up to `POLL` for a commit; `Ok(true)` if any came (and take
-    /// every one queued behind it), `Err` once the database is gone.
-    fn wait(&self) -> Result<bool, ()>;
-}
-
-impl<T: Send + 'static> Wake for Subscription<T> {
-    fn wait(&self) -> Result<bool, ()> {
-        match self.recv_timeout(POLL) {
-            Ok(Some(_)) => {
-                while let Ok(Some(_)) = self.try_recv() {}
-                Ok(true)
-            }
-            Ok(None) => Ok(false),
-            Err(_) => Err(()),
-        }
-    }
-}
-
-/// Wakes on either subscription: waits on the first, and at each wake-up
-/// also takes what the second has queued, so a commit to the second alone
-/// is seen within `POLL`.
-impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscription<B>) {
-    fn wait(&self) -> Result<bool, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match self.1.try_recv() {
-                Ok(Some(_)) => woke = true,
-                Ok(None) => break,
-                Err(_) => return Err(()),
-            }
-        }
-        Ok(woke)
-    }
-}
-
-/// Wakes on any of three subscriptions (blood, slice 4: the organs frame),
-/// as the pair does.
-impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscription<A>, Subscription<B>, Subscription<C>) {
-    fn wait(&self) -> Result<bool, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match (self.1.try_recv(), self.2.try_recv()) {
-                (Ok(None), Ok(None)) => break,
-                (Ok(_), Ok(_)) => woke = true,
-                _ => return Err(()),
-            }
-        }
-        Ok(woke)
-    }
-}
-
-/// Send a whole text frame again, re-read by `read`, each time `sub`
-/// commits, but only when it differs from the last one sent on this
-/// connection (`last`, at first the one sent on connect). Stops when
-/// `closed` is set, the outbox or the database is gone, or a read fails
-/// (after an error frame naming `what`).
-fn forward_frame(
-    sub: impl Wake,
-    db: Arc<Db<Arena>>,
-    out: Outbox,
-    closed: Arc<AtomicBool>,
-    mut last: String,
-    read: fn(&ArenaRead<'_>) -> fold3::Result<String>,
-    what: &'static str,
-) {
-    crate::place::spawn(move || {
-        while !closed.load(Ordering::Relaxed) {
-            match sub.wait() {
-                Ok(true) => match db.read(read) {
-                    Ok(frame) if frame == last => {}
-                    Ok(frame) => {
-                        if !out.text(&frame) {
-                            return;
-                        }
-                        last = frame;
-                    }
-                    Err(e) => {
-                        error(&out, &format!("could not read {what}: {e}"));
-                        return;
-                    }
-                },
-                Ok(false) => {}
-                Err(()) => break,
-            }
-        }
-    });
-}
-
 /// Persistence: the loose bodies after connecting, as changes. A `pieces`
 /// frame's lines keyed by their id (the first word).
-fn piece_lines(frame: &str) -> BTreeMap<String, String> {
+pub(crate) fn piece_lines(frame: &str) -> BTreeMap<String, String> {
     frame
         .lines()
         .skip(1)
@@ -400,53 +306,25 @@ pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<Strin
     any.then_some(out)
 }
 
-/// [`forward_frame`] for `pieces`, sending [`pieces_delta`]s.
-fn forward_pieces(sub: impl Wake, db: Arc<Db<Arena>>, out: Outbox, closed: Arc<AtomicBool>, first: String) {
-    crate::place::spawn(move || {
-        let mut last = piece_lines(&first);
-        while !closed.load(Ordering::Relaxed) {
-            match sub.wait() {
-                Ok(true) => match db.read(pieces_frame) {
-                    Ok(frame) => {
-                        let now = piece_lines(&frame);
-                        if let Some(delta) = pieces_delta(&last, &now) {
-                            if !out.text(&delta) {
-                                return;
-                            }
-                            last = now;
-                        }
-                    }
-                    Err(e) => {
-                        error(&out, &format!("could not read pieces: {e}"));
-                        return;
-                    }
-                },
-                Ok(false) => {}
-                Err(()) => break,
-            }
-        }
-    });
-}
-
 /// The arena, slices 4-5: the `blocks` frame, every changed block of the
 /// place (`<block> <level> <drop_mm>` lines; bare when none: `R`).
 /// (Hazards, slice 2) the `water` frame now (`water::frame`).
-fn water_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn water_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     crate::water::frame(r, now_ms())
 }
 
 /// (Hazards, slice 4) the `mech` frame now (`mech::frame`).
-fn mech_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn mech_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     crate::mech::frame(r, now_ms())
 }
 
-fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let changes = r.place_changes.iter().collect::<fold3::Result<Vec<_>>>()?;
     Ok(format!("blocks\n{}", crate::place::changes_lines(&changes)))
 }
 
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
-fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut rows = Vec::new();
     let mut worn = Vec::new();
     let mut hung = Vec::new();
@@ -477,7 +355,7 @@ fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
 /// what it was made as (its body, suit, piece and that body's shape).
-type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
+pub(crate) type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
 /// Weapon damage, slice 7: the whetstone (`at` none) or the anvil (`at`
 /// where the body was last held) on what `body` holds in `hand`, once in
@@ -509,7 +387,7 @@ fn tend(
 /// null while its tip is there>, "parts": [<its parts as heavy as what is
 /// left, in its own row>] or null while every part is whole}`; `-` for a
 /// whole item (or one gone).
-fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> {
+pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> {
     use paperdoll::Json;
     let Some(row) = r.items.get(&item)? else {
         return Ok(Some(format!("worn\n{item} -")));
@@ -546,17 +424,10 @@ fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> 
     Ok(Some(format!("worn\n{item} {}", json.to_string())))
 }
 
-/// The armour stand (6d): add to `sends` the voxels of every piece on a
-/// stand that has none stored, made new ([`crate::armour::fresh`]), where
-/// `sent` does not have it as it is now (or `touched` sent it empty); and
-/// an item `sent` had that is no longer such a piece, with the voxels it
-/// has now (none: gone), unless `sends` has it already.
-fn fresh_sends(
-    r: &ArenaRead<'_>,
-    sends: &mut Vec<(ItemId, Vec<crate::schema::ItemVoxel>)>,
-    sent: &mut FreshSent,
-    touched: &std::collections::BTreeSet<ItemId>,
-) -> fold3::Result<()> {
+/// The armour stand (6d): every piece on a stand that has no voxels
+/// stored, by item, with what it is made as (its body, suit, piece and
+/// that body's shape).
+pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
     let mut now: FreshSent = std::collections::HashMap::new();
     for row in r.items.range(crate::armour::STAND_FIRST..) {
         let (item, i) = row?;
@@ -567,8 +438,24 @@ fn fresh_sends(
             now.insert(item, (body, suit, piece, shape));
         }
     }
-    let mut shapes: std::collections::HashMap<BodyId, crate::build::Build> = std::collections::HashMap::new();
-    let mut fresh: Vec<(ItemId, Vec<crate::schema::ItemVoxel>)> = Vec::new();
+    Ok(now)
+}
+
+/// The armour stand (6d): add to `sends` the voxels of every piece on a
+/// stand that has none stored, made new ([`crate::armour::fresh`]), where
+/// `sent` does not have it as it is now (or `touched` sent it empty); and
+/// an item `sent` had that is no longer such a piece, with the voxels it
+/// has now (none: gone), unless `sends` has it already. (Performance pass,
+/// slice 3: what is read kept in `memo`, once for every page.)
+pub(crate) fn fresh_sends_in(
+    r: &ArenaRead<'_>,
+    sends: &mut Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)>,
+    sent: &mut FreshSent,
+    touched: &std::collections::BTreeSet<ItemId>,
+    memo: &mut crate::feeds::ItemsMemo,
+) -> fold3::Result<()> {
+    let now = memo.stands(r)?;
+    let mut fresh: Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)> = Vec::new();
     let mut ids: Vec<ItemId> = now.keys().copied().collect();
     ids.sort_unstable();
     for item in ids {
@@ -576,141 +463,40 @@ fn fresh_sends(
         if sent.get(&item) == Some(&what) && !touched.contains(&item) {
             continue;
         }
-        let (body, suit, piece, _) = what;
-        let build = match shapes.get(&body) {
-            Some(b) => *b,
-            None => {
-                let b = crate::growth::formed(r, body)?;
-                shapes.insert(body, b);
-                b
-            }
-        };
-        fresh.push((item, crate::armour::fresh(&build, suit, piece)));
+        fresh.push((item, memo.fresh(r, item, what)?));
     }
     let mut gone: Vec<ItemId> = sent.keys().filter(|k| !now.contains_key(k)).copied().collect();
     gone.sort_unstable();
     for item in gone {
         if !sends.iter().any(|(i, _)| *i == item) {
-            sends.push((item, crate::items::voxels_of(r, item)?));
+            sends.push((item, memo.stored_voxels(r, item)?));
         }
     }
     // (a fresh piece's voxels after any empty send of its id this round)
     sends.retain(|(i, _)| !now.contains_key(i));
-    sends.extend(fresh.into_iter());
+    sends.extend(fresh);
     *sent = now;
     Ok(())
 }
 
-/// Items as matter, slice 1: what a browser that has asked for items
-/// (`want`) gets: every item's voxels (frame 5) and the `floor` frame when
-/// it asks (`all`, set by its `items` line), then an item's again, whole,
-/// whenever any of its voxels changes, and `floor` whenever it differs from
-/// the last sent. One thread sends them all, each read when it is sent, so
-/// the last frame for an item is never older than the one before it.
-fn forward_items(
-    voxels_sub: Subscription<((ItemId, u16), Change<crate::schema::ItemVoxel>)>,
-    items_sub: Subscription<(ItemId, Change<crate::schema::ItemRow>)>,
-    db: Arc<Db<Arena>>,
-    out: Outbox,
-    closed: Arc<AtomicBool>,
-    want: Arc<AtomicBool>,
-    all: Arc<AtomicBool>,
-) {
-    crate::place::spawn(move || {
-        let mut last_floor: Option<String> = None;
-        let mut fresh_sent: FreshSent = std::collections::HashMap::new();
-        while !closed.load(Ordering::Relaxed) {
-            let mut touched = std::collections::BTreeSet::new();
-            let mut moved = false;
-            match voxels_sub.recv_timeout(POLL) {
-                Ok(Some(c)) => touched.extend(c.changes.into_iter().map(|(k, _)| k.0)),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-            loop {
-                match voxels_sub.try_recv() {
-                    Ok(Some(c)) => touched.extend(c.changes.into_iter().map(|(k, _)| k.0)),
-                    Ok(None) => break,
-                    Err(_) => return,
-                }
-            }
-            loop {
-                match items_sub.try_recv() {
-                    Ok(Some(_)) => moved = true,
-                    Ok(None) => break,
-                    Err(_) => return,
-                }
-            }
-            if !want.load(Ordering::Acquire) {
-                continue;
-            }
-            let everything = all.swap(false, Ordering::AcqRel);
-            let read = db.read(|r| -> fold3::Result<_> {
-                let mut sends = if everything {
-                    crate::items::all(r)?
-                } else {
-                    let mut v = Vec::new();
-                    for item in &touched {
-                        v.push((*item, crate::items::voxels_of(r, *item)?));
-                    }
-                    v
-                };
-                // (the armour stand, 6d: a piece on a stand never worn has
-                // no stored voxels; it is sent its voxels made new, once
-                // for each body, suit, piece and shape its id is)
-                if everything {
-                    fresh_sent.clear();
-                }
-                if everything || moved || !touched.is_empty() {
-                    fresh_sends(r, &mut sends, &mut fresh_sent, &touched)?;
-                }
-                let floor = if everything || moved || last_floor.is_none() {
-                    Some(floor_frame(r)?)
-                } else {
-                    None
-                };
-                // (weapon damage, slice 2: what is left of each weapon
-                // sent, for the browser to swing, reach and weigh)
-                let mut worn = Vec::new();
-                for (item, _) in &sends {
-                    if let Some(f) = worn_frame(r, *item)? {
-                        worn.push(f);
-                    }
-                }
-                Ok((sends, floor, worn))
-            });
-            let (sends, floor, worn) = match read {
-                Ok(x) => x,
-                Err(e) => {
-                    error(&out, &format!("could not read the items: {e}"));
-                    return;
-                }
-            };
-            for (item, voxels) in sends {
-                if !out.send(&Frame::Binary(wire::item_voxels(item, &voxels))) {
-                    return;
-                }
-            }
-            for f in worn {
-                if !out.text(&f) {
-                    return;
-                }
-            }
-            if let Some(f) = floor {
-                if everything || last_floor.as_ref() != Some(&f) {
-                    if !out.text(&f) {
-                        return;
-                    }
-                    last_floor = Some(f);
-                }
-            }
-        }
-    });
+/// [`fresh_sends_in`] with a memo of its own, voxels as they are.
+#[cfg(test)]
+fn fresh_sends(
+    r: &ArenaRead<'_>,
+    sends: &mut Vec<(ItemId, Vec<crate::schema::ItemVoxel>)>,
+    sent: &mut FreshSent,
+    touched: &std::collections::BTreeSet<ItemId>,
+) -> fold3::Result<()> {
+    let mut memo = crate::feeds::ItemsMemo::default();
+    let mut shared: Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)> = sends.drain(..).map(|(i, v)| (i, Arc::new(v))).collect();
+    fresh_sends_in(r, &mut shared, sent, touched, &mut memo)?;
+    sends.extend(shared.into_iter().map(|(i, v)| (i, v.to_vec())));
+    Ok(())
 }
 
 /// The `caps` frame for every body that is not a piece or item, as
 /// committed in `r`.
-fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut lines = Vec::new();
     for body in r.bodies.iter() {
         let (body, _) = body?;
@@ -758,32 +544,32 @@ pub(crate) fn eyes_frame_at(r: &ArenaRead<'_>, now_ms: u64) -> fold3::Result<Str
 }
 
 /// The `eyes` frame as committed in `r`, timed by the wall clock now.
-fn eyes_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn eyes_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     eyes_frame_at(r, now_ms())
 }
 
 /// The `figures` frame: the standing bodies' figures and weights.
-fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::figures(&crate::build::frame_rows(r)?))
 }
 
 /// The `kind` frame (creatures 1a): each body's kind and form.
-fn kind_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn kind_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::kinds(&crate::build::kind_rows(r)?))
 }
 
 /// The `blood` frame (blood, slice 1).
-fn blood_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn blood_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::blood(&crate::blood::frame_rows(r)?))
 }
 
 /// The `pain` frame (blood, slice 3), timed by the wall clock now.
-fn pain_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn pain_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::pain(&crate::pain::frame_rows(r, now_ms())?))
 }
 
 /// The `organs` frame (blood, slice 4), timed by the wall clock now.
-fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::organs(&crate::organs::frame_rows(r, now_ms())?))
 }
 
@@ -836,7 +622,7 @@ fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
     }
 }
 
-fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+pub(crate) fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows: Vec<(BodyId, Death)> = r.deaths.iter().collect::<fold3::Result<_>>()?;
     Ok(wire::death(&rows))
 }
@@ -893,109 +679,57 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         error(&out, &format!("could not land the arrows: {e}"));
     }
 
-    // Subscriptions and snapshot come from one read, so a commit lands in
-    // exactly one of them (a subscription starts after the snapshot's epoch).
-    let setup = db.read(|r| -> fold3::Result<_> {
-        let voxel_sub = r.voxels.subscribe();
-        let tuning_sub = r.tuning.subscribe();
-        let caps_sub = r.caps.subscribe();
-        let parts_sub = r.part_works.subscribe();
-        // the lung share in the caps frame moves with the intact counts
-        let intact_sub = r.intact.subscribe();
-        let pieces_sub = r.pieces.subscribe();
-        // (the bow, slice 3: and `items`: an arrow lodged in a wound, or
-        // pulled from it, changes its line)
-        let wounds_sub = (r.wounds.subscribe(), r.items.subscribe());
-        // `holds` names each item's weapon, so it follows `items` too
-        let holds_sub = (r.holds.subscribe(), r.items.subscribe());
-        let items_sub = r.items.subscribe();
-        let breaks_sub = r.breaks.subscribe();
-        let shut_sub = r.shut.subscribe();
-        let deaths_sub = r.deaths.subscribe();
-        // (blood, slice 1) the frame names who is undead, from `profiles`
-        let blood_sub = (r.blood.subscribe(), r.profiles.subscribe());
-        // (slice 3) pain follows its rows and the wounds (their ache)
-        let pain_sub = (r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe());
-        // (slice 4) retching and breath follow their rows and the wounds
-        let organs_sub = (r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe());
-        // a body's figures are kept in `tuning`, its weight in `baseline`
-        let figures_sub = (r.tuning.subscribe(), r.baseline.subscribe());
-        // (items as matter: an item's voxels, and where items lie, for a
-        // browser that asks)
-        let item_voxels_sub = (r.item_voxels.subscribe(), r.items.subscribe());
-        // (the arena, slices 4-5: what a fight has changed of the place)
-        let blocks_sub = r.place_changes.subscribe();
-        // (hazards, slice 2: the water's levels and the sluice; each body's
-        // density, by what it is made of, holds and wears)
-        let water_sub = (r.water.subscribe(), r.sluice.subscribe());
-        let float_sub = (r.items.subscribe(), r.intact.subscribe());
-        // (hazards, slice 4: the mechanisms' motions)
-        let mech_sub = r.mechs.subscribe();
-        // (creatures 1a: each body's make, from `profiles`; a corpse's
-        // comes and goes with its body row)
-        let kind_sub = (r.profiles.subscribe(), r.bodies.subscribe());
-        let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
-        for body in r.bodies.iter() {
-            by_body.insert(body?.0, Vec::new());
-        }
-        for voxel in r.voxels.iter() {
-            let (key, row) = voxel?;
-            by_body.entry(key.body).or_default().push((key, row));
-        }
-        Ok((
-            (
-                voxel_sub, tuning_sub, caps_sub, parts_sub, intact_sub, pieces_sub, wounds_sub,
-                holds_sub, items_sub, breaks_sub, shut_sub, deaths_sub, figures_sub, blood_sub,
-                pain_sub, organs_sub, item_voxels_sub, blocks_sub, water_sub, float_sub, mech_sub,
-                kind_sub,
-            ),
-            tuning::effective_in(r)?,
-            arms::arms_json(r)?.to_string(),
-            by_body,
-            pieces_frame(r)?,
-            wounds_frame(r)?,
-            breaks_frame(r)?,
-            paint_frame(r)?,
-            holds_frame(r)?,
-            rack_frame(r)?,
-            stance_frame(r)?,
-            caps_frame(r)?,
-            eyes_frame(r)?,
-            death_frame(r)?,
-            figures_frame(r)?,
-            blood_frame(r)?,
-            pain_frame(r)?,
-            organs_frame(r)?,
-            water_frame(r)?,
-            crate::water::float_frame(r)?,
-            kind_frame(r)?,
-        ))
-    });
+    // (performance pass, slice 3) the page joins its store's feeds before
+    // its snapshot is read: each sends it, once started below, what is
+    // built from a commit newer than the snapshot, as its own
+    // subscriptions did
+    let items_want = Arc::new(AtomicBool::new(false));
+    let items_all = Arc::new(AtomicBool::new(false));
+    let feeds = match crate::feeds::join(&db, &out, items_want.clone(), items_all.clone()) {
+        Ok(c) => c,
+        Err(e) => return error(&out, &format!("could not read the arena: {e}")),
+    };
+    let setup = {
+        let snap = db.snapshot();
+        let since = snap.epoch();
+        let r = db.at(&snap);
+        let r = &r;
+        (|| -> fold3::Result<_> {
+            let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, VoxelRow)>> = BTreeMap::new();
+            for body in r.bodies.iter() {
+                by_body.insert(body?.0, Vec::new());
+            }
+            for voxel in r.voxels.iter() {
+                let (key, row) = voxel?;
+                by_body.entry(key.body).or_default().push((key, row));
+            }
+            Ok((
+                since,
+                tuning::effective_in(r)?,
+                arms::arms_json(r)?.to_string(),
+                by_body,
+                pieces_frame(r)?,
+                wounds_frame(r)?,
+                breaks_frame(r)?,
+                paint_frame(r)?,
+                holds_frame(r)?,
+                rack_frame(r)?,
+                stance_frame(r)?,
+                caps_frame(r)?,
+                eyes_frame(r)?,
+                death_frame(r)?,
+                figures_frame(r)?,
+                blood_frame(r)?,
+                pain_frame(r)?,
+                organs_frame(r)?,
+                water_frame(r)?,
+                crate::water::float_frame(r)?,
+                kind_frame(r)?,
+            ))
+        })()
+    };
     let (
-        (
-            voxel_sub,
-            tuning_sub,
-            caps_sub,
-            parts_sub,
-            intact_sub,
-            pieces_sub,
-            wounds_sub,
-            holds_sub,
-            items_sub,
-            breaks_sub,
-            shut_sub,
-            deaths_sub,
-            figures_sub,
-            blood_sub,
-            pain_sub,
-            organs_sub,
-            item_voxels_sub,
-            blocks_sub,
-            water_sub,
-            float_sub,
-            mech_sub,
-            kind_sub,
-        ),
+        since,
         knobs,
         arms_json,
         by_body,
@@ -1080,338 +814,63 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         out.text(&figures_now);
     }
 
-    // Each forwarder polls with a timeout and stops when `closed` is set
-    // (the reading loop below ended), when its outbox is gone, or when the
-    // database is.
-    let closed = Arc::new(AtomicBool::new(false));
-    {
-        let (out, closed) = (out.clone(), closed.clone());
-        crate::place::spawn(move || {
-            while !closed.load(Ordering::Relaxed) {
-                let commit = match voxel_sub.recv_timeout(POLL) {
-                    Ok(Some(c)) => c,
-                    Ok(None) => continue,
-                    Err(_) => break,
-                };
-                let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, Option<VoxelRow>)>> =
-                    BTreeMap::new();
-                for (key, change) in commit.changes {
-                    let after = match change {
-                        Change::Insert(v) | Change::Replace(_, v) => Some(v),
-                        Change::Delete(_) => None,
-                    };
-                    by_body.entry(key.body).or_default().push((key, after));
-                }
-                for (body, changes) in by_body {
-                    if !out.send(&Frame::Binary(wire::changes(body, &changes))) {
-                        return;
-                    }
-                }
-            }
-        });
-    }
-    // The pieces, wounds, holds and rack frames are re-read whole when their
-    // table commits and sent only if they differ from the last one sent
-    // here (`holds` follows `holds` and `items`, `rack` follows `items`).
+    // (performance pass, slice 3) every change from here on comes from the
+    // store's feeds (`feeds`): each built once for every page on the
+    // store, and sent to this one where it differs from what this one was
+    // last sent (at first, what was sent above)
+    use crate::feeds::Text;
+    feeds.start_voxels(since);
     // (persistence: the pieces as changes only, so a floor kept full of
     // items and debris costs a commit only its own lines)
-    forward_pieces(pieces_sub, db.clone(), out.clone(), closed.clone(), pieces_now);
-    forward_frame(
-        holds_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        holds_now,
-        holds_frame,
-        "holds",
-    );
-    forward_frame(
-        items_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        rack_now,
-        rack_frame,
-        "the rack",
-    );
-    // (the arena, slices 4-5: every change to the place, whole, each time
-    // the table commits; both pages are sent it)
-    forward_frame(
-        blocks_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        blocks_now,
-        blocks_frame,
-        "the place",
-    );
+    feeds.start_pieces(since, &pieces_now);
+    feeds.start_text(Text::Holds, since, holds_now);
+    feeds.start_text(Text::Rack, since, rack_now);
+    // (the arena, slices 4-5: every change to the place, whole)
+    feeds.start_text(Text::Blocks, since, blocks_now);
     // (hazards, slice 2: the levels when the sluice moves; the densities
     // when what a body holds or is made of changes)
-    forward_frame(water_sub, db.clone(), out.clone(), closed.clone(), water_now, water_frame, "the water");
+    feeds.start_text(Text::Water, since, water_now);
     // (hazards, slice 3) the fire: ticked by the server a step at a time
-    // (`fire::tick`, from its clock, so two pages on one arena do not tick
-    // it twice), and its frame sent when it differs from the last sent
-    {
-        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        let mut last = fire_now;
-        crate::place::spawn(move || {
-            while !closed.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(crate::fire::STEP_MS));
-                if db.read(crate::fire::active).unwrap_or(false)
-                    && let Err(e) = crate::fire::tick(&db, now_ms())
-                {
-                    error(&out, &e);
-                }
-                // (armour, finished: the stands refill on their own)
-                if let Err(e) = crate::armour::restock(&db, now_ms()) {
-                    error(&out, &format!("could not refill the stands: {e}"));
-                }
-                match db.read(|r| crate::fire::frame(r, now_ms())) {
-                    Ok(frame) if frame == last => {}
-                    Ok(frame) => {
-                        if !out.text(&frame) {
-                            return;
-                        }
-                        last = frame;
-                    }
-                    Err(_) => return,
-                }
-            }
-        });
-    }
+    // (`fire::tick`, from its clock), its frame sent when it differs
+    feeds.start_fire(&out, fire_now);
     // (weather, slice 1) the grid: stepped by the server from its clock
-    // (`grid::tick`; two pages on one arena do not step it twice); this
-    // page is sent the whole grid first and again when it is loaded anew
-    // (`R`) or the page asks (`grid-sync`), then the changes made (`gridc`),
-    // the clock each second (`gridt`) and the sums (`gridh`)
+    // (`grid::tick`); this page is sent the whole grid first and again
+    // when it is loaded anew (`R`) or the page asks (`grid-sync`), then the
+    // changes made (`gridc`), the clock each second (`gridt`) and the sums
+    // (`gridh`)
     let grid_sync = Arc::new(AtomicBool::new(true));
-    {
-        let (out, closed, db, sync) = (out.clone(), closed.clone(), db.clone(), grid_sync.clone());
-        crate::place::spawn(move || {
-            let (mut generation, mut seq, mut summed, mut ticks) = (0u64, 0u64, 0u64, 0u64);
-            while !closed.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(crate::grid::STEP_MS));
-                if let Err(e) = crate::grid::tick(&db, now_ms()) {
-                    error(&out, &e);
-                    continue;
-                }
-                let Ok(h) = crate::grid::host(&db) else { continue };
-                let mut lines: Vec<String> = Vec::new();
-                {
-                    let h = h.lock().unwrap_or_else(|e| e.into_inner());
-                    if h.generation != generation || sync.swap(false, Ordering::Relaxed) {
-                        generation = h.generation;
-                        seq = h.seq;
-                        summed = h.grid.step;
-                        lines.push(h.grid.frame());
-                        lines.push(format!("gridt {}", h.grid.step));
-                    } else {
-                        for (n, line) in &h.changes {
-                            if *n > seq {
-                                lines.push(line.clone());
-                            }
-                        }
-                        seq = h.seq;
-                        for (st, sum) in &h.hashes {
-                            if *st > summed {
-                                lines.push(format!("gridh {st} {sum}"));
-                                summed = *st;
-                            }
-                        }
-                        if ticks.is_multiple_of(20) {
-                            lines.push(format!("gridt {}", h.grid.step));
-                        }
-                    }
-                }
-                ticks += 1;
-                for line in lines {
-                    if !out.text(&line) {
-                        return;
-                    }
-                }
-            }
-        });
-    }
-    forward_frame(float_sub, db.clone(), out.clone(), closed.clone(), float_now, crate::water::float_frame, "the floats");
+    feeds.start_grid(&out, grid_sync.clone());
+    feeds.start_text(Text::Float, since, float_now);
     // (weather, slice 9) the run's weather and hour; sent again whenever
     // the run's row changes (a draw, a bout, the test aid)
-    match db.read(|r| -> fold3::Result<_> { Ok((r.run_weather.subscribe(), crate::weather::frame(r)?)) }) {
-        Ok((sub, now)) => {
-            out.text(&now);
-            forward_frame(sub, db.clone(), out.clone(), closed.clone(), now, crate::weather::frame, "the run's weather");
+    {
+        let snap = db.snapshot();
+        match crate::weather::frame(&db.at(&snap)) {
+            Ok(now) => {
+                out.text(&now);
+                feeds.start_text(Text::Weather, snap.epoch(), now);
+            }
+            Err(e) => error(&out, &format!("could not read the run's weather: {e}")),
         }
-        Err(e) => error(&out, &format!("could not read the run's weather: {e}")),
     }
-    forward_frame(mech_sub, db.clone(), out.clone(), closed.clone(), mech_now, mech_frame, "the mechanisms");
-    forward_frame(
-        breaks_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        breaks_now,
-        breaks_frame,
-        "breaks",
-    );
-    forward_frame(
-        shut_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        eyes_now,
-        eyes_frame,
-        "eyes",
-    );
-    forward_frame(
-        deaths_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        death_now,
-        death_frame,
-        "deaths",
-    );
-    forward_frame(
-        figures_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        figures_now,
-        figures_frame,
-        "figures",
-    );
-    forward_frame(
-        kind_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        kind_now,
-        kind_frame,
-        "kind",
-    );
-    forward_frame(
-        blood_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        blood_now,
-        blood_frame,
-        "blood",
-    );
-    forward_frame(
-        organs_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        organs_now,
-        organs_frame,
-        "organs",
-    );
-    forward_frame(
-        pain_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        pain_now,
-        pain_frame,
-        "pain",
-    );
-    forward_frame(
-        wounds_sub,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        wounds_now,
-        wounds_frame,
-        "wounds",
-    );
-    {
-        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        crate::place::spawn(move || {
-            while !closed.load(Ordering::Relaxed) {
-                match tuning_sub.recv_timeout(POLL) {
-                    Ok(Some(_)) => {
-                        // one frame covers any commits queued behind this one
-                        while let Ok(Some(_)) = tuning_sub.try_recv() {}
-                        match tuning::effective(&db) {
-                            Ok(knobs) => {
-                                if !out.text(&wire::tuning(&knobs)) {
-                                    return;
-                                }
-                            }
-                            Err(e) => {
-                                error(&out, &format!("could not read tuning: {e}"));
-                                return;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        });
-    }
-    {
-        // The caps frame carries `part_works`, `caps` and the lung share
-        // (from `intact`) for every body that is not loose
-        // (`schema::is_loose`, by id, so a body never turns loose). It
-        // waits on `caps` and, at each wake-up, also takes what
-        // `part_works` and `intact` have queued, so a change to either
-        // alone goes out within POLL.
-        // A frame goes out only when it differs from the last one sent on
-        // this connection, so a commit seen on both subscriptions, or one
-        // that moves the views but not what the frame shows, sends nothing
-        // new.
-        let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        crate::place::spawn(move || {
-            let mut last = caps_now;
-            while !closed.load(Ordering::Relaxed) {
-                let mut woke = match caps_sub.recv_timeout(POLL) {
-                    Ok(c) => c.is_some(),
-                    Err(_) => break,
-                };
-                loop {
-                    match (
-                        caps_sub.try_recv(),
-                        parts_sub.try_recv(),
-                        intact_sub.try_recv(),
-                    ) {
-                        (Ok(None), Ok(None), Ok(None)) => break,
-                        (Ok(_), Ok(_), Ok(_)) => woke = true,
-                        _ => return,
-                    }
-                }
-                if !woke {
-                    continue;
-                }
-                match db.read(caps_frame) {
-                    Ok(frame) if frame == last => {}
-                    Ok(frame) => {
-                        if !out.text(&frame) {
-                            return;
-                        }
-                        last = frame;
-                    }
-                    Err(e) => {
-                        error(&out, &format!("could not read capabilities: {e}"));
-                        return;
-                    }
-                }
-            }
-        });
-    }
-
+    feeds.start_text(Text::Mech, since, mech_now);
+    feeds.start_text(Text::Breaks, since, breaks_now);
+    feeds.start_text(Text::Eyes, since, eyes_now);
+    feeds.start_text(Text::Deaths, since, death_now);
+    feeds.start_text(Text::Figures, since, figures_now);
+    feeds.start_text(Text::Kind, since, kind_now);
+    feeds.start_text(Text::Blood, since, blood_now);
+    feeds.start_text(Text::Organs, since, organs_now);
+    feeds.start_text(Text::Pain, since, pain_now);
+    feeds.start_text(Text::Wounds, since, wounds_now);
+    // the knobs, sent whole at every commit to `tuning`
+    feeds.start_text(Text::Tuning, since, wire::tuning(&knobs));
+    // The caps frame carries `part_works`, `caps` and the lung share (from
+    // `intact`) for every body that is not loose (`schema::is_loose`, by
+    // id, so a body never turns loose), sent when it differs.
+    feeds.start_text(Text::Caps, since, caps_now);
     // (items as matter: sent once this browser asks, `items`)
-    let items_want = Arc::new(AtomicBool::new(false));
-    let items_all = Arc::new(AtomicBool::new(false));
-    forward_items(
-        item_voxels_sub.0,
-        item_voxels_sub.1,
-        db.clone(),
-        out.clone(),
-        closed.clone(),
-        items_want.clone(),
-        items_all.clone(),
-    );
+    feeds.start_items(since);
 
     let mut rolls = Rolls::new();
     let mut paint_rate = Rate::per_second(paint::MAX_PER_SECOND);
@@ -2407,7 +1866,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             (Ok(()), _) => {}
         }
     }
-    closed.store(true, Ordering::Relaxed);
+    // (performance pass, slice 3) out of the store's feeds
+    drop(feeds);
 }
 
 #[cfg(test)]

@@ -1,0 +1,1048 @@
+//! (Performance pass, slice 3) Each update built once: one broadcaster per
+//! store. Every page on a store used to run its own forwarding threads, each
+//! re-reading and re-formatting the same frame on every commit; now one
+//! thread per frame kind per store builds it once and hands the same bytes
+//! to every page that needs them.
+//!
+//! What a page is sent is unchanged. Nothing sent depends on which body a
+//! page plays; what differs per page is only what it was last sent (its
+//! connect snapshot, then each frame), so each listener keeps its own `last`
+//! and a frame goes to a page only when it differs from that page's last,
+//! as before. A page is joined to every feed before its connect snapshot is
+//! read ([`join`]) and started from that snapshot's epoch once its first
+//! frames are out ([`Conn`]'s `start_*`): a commit is forwarded to it only
+//! if it is newer than the snapshot, as its own subscription did.
+//!
+//! The fire's and the grid's steps (and the armour stands' refill) are run
+//! once per store, not once per page, while any page is on it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::Duration;
+
+use fold3::schema::{Change, Db, Subscription};
+use kit::ws::{Frame, Outbox, Prepared, encode};
+
+use crate::schema::{Arena, ArenaRead, BodyId, ItemId, ItemVoxel, VoxelKey, VoxelRow};
+use crate::session::{self as s, FreshSent};
+use crate::wire;
+
+/// How often a feed's thread looks up from its subscription (to stop).
+const POLL: Duration = Duration::from_millis(200);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn error(out: &Outbox, message: &str) {
+    out.text(&format!("error\n{message}"));
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What a feed's thread waits on: one subscription, or two, or three.
+pub(crate) trait Wake: Send + 'static {
+    /// Wait up to `POLL` for a commit; `Ok(Some(epoch))` if any came (and
+    /// take every one queued behind it; the newest epoch taken), `Err`
+    /// once the database is gone.
+    fn wait(&self) -> Result<Option<u64>, ()>;
+}
+
+impl<T: Send + 'static> Wake for Subscription<T> {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        match self.recv_timeout(POLL) {
+            Ok(Some(c)) => {
+                let mut e = c.epoch;
+                while let Ok(Some(c)) = self.try_recv() {
+                    e = e.max(c.epoch);
+                }
+                Ok(Some(e))
+            }
+            Ok(None) => Ok(None),
+            Err(_) => Err(()),
+        }
+    }
+}
+
+/// Wakes on either: waits on the first, and at each wake-up also takes
+/// what the second has queued, so a commit to the second alone is seen
+/// within `POLL`.
+impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscription<B>) {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        let mut woke = self.0.wait()?;
+        loop {
+            match self.1.try_recv() {
+                Ok(Some(c)) => woke = Some(woke.unwrap_or(0).max(c.epoch)),
+                Ok(None) => break,
+                Err(_) => return Err(()),
+            }
+        }
+        Ok(woke)
+    }
+}
+
+impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscription<A>, Subscription<B>, Subscription<C>) {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        let mut woke = self.0.wait()?;
+        loop {
+            match (self.1.try_recv(), self.2.try_recv()) {
+                (Ok(None), Ok(None)) => break,
+                (Ok(a), Ok(b)) => {
+                    for c in [a.map(|c| c.epoch), b.map(|c| c.epoch)].into_iter().flatten() {
+                        woke = Some(woke.unwrap_or(0).max(c));
+                    }
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok(woke)
+    }
+}
+
+static IDS: AtomicU64 = AtomicU64::new(1);
+
+// ---------------------------------------------------------------------------
+// A whole frame read again on each commit, sent where it differs.
+
+/// Where a listener is: joined but not started (the newest build seen
+/// while it waited, with the newest commit's epoch it covered), or started
+/// from its snapshot's epoch with what it was last sent.
+enum Phase<S> {
+    Pending(Option<(u64, Arc<S>)>),
+    Live { since: u64, last: Arc<S> },
+}
+
+struct Listener<S> {
+    id: u64,
+    out: Outbox,
+    phase: Phase<S>,
+}
+
+/// One kind of frame on one store: read once per commit (`read`), and
+/// sent to each listener as `diff` from what it was last sent.
+pub(crate) struct Feed<S> {
+    what: &'static str,
+    read: fn(&ArenaRead<'_>) -> fold3::Result<S>,
+    diff: fn(&S, &S) -> Option<String>,
+    listeners: Mutex<Vec<Listener<S>>>,
+}
+
+/// A whole text frame: sent whole when it differs.
+#[allow(clippy::ptr_arg)]
+fn whole(last: &String, now: &String) -> Option<String> {
+    (last != now).then(|| now.clone())
+}
+
+/// The tuning frame: sent at every commit, as it always was.
+#[allow(clippy::ptr_arg)]
+fn every(_: &String, now: &String) -> Option<String> {
+    Some(now.clone())
+}
+
+impl<S: Send + Sync + 'static> Feed<S> {
+    fn new(what: &'static str, read: fn(&ArenaRead<'_>) -> fold3::Result<S>, diff: fn(&S, &S) -> Option<String>) -> Arc<Self> {
+        Arc::new(Feed { what, read, diff, listeners: Mutex::new(Vec::new()) })
+    }
+
+    fn pend(&self, id: u64, out: &Outbox) {
+        lock(&self.listeners).push(Listener { id, out: out.clone(), phase: Phase::Pending(None) });
+    }
+
+    /// Start listener `id`, whose page was sent `first` as of epoch
+    /// `since`: anything built since from a newer commit goes now.
+    fn start(&self, id: u64, since: u64, first: S) {
+        let mut g = lock(&self.listeners);
+        let Some(at) = g.iter().position(|l| l.id == id) else { return };
+        let l = &mut g[at];
+        let mut last = Arc::new(first);
+        if let Phase::Pending(Some((e, now))) = &l.phase
+            && *e > since
+        {
+            if let Some(t) = (self.diff)(&last, now)
+                && !l.out.text(&t)
+            {
+                g.remove(at);
+                return;
+            }
+            last = now.clone();
+        }
+        l.phase = Phase::Live { since, last };
+    }
+
+    fn leave(&self, id: u64) {
+        lock(&self.listeners).retain(|l| l.id != id);
+    }
+
+    /// The thread that reads this feed's frame once per wake-up of `sub`.
+    fn run(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let epoch = match sub.wait() {
+                    Ok(Some(e)) => e,
+                    Ok(None) => continue,
+                    Err(()) => break,
+                };
+                let Some(db) = db.upgrade() else { break };
+                let built = db.read(self.read);
+                drop(db);
+                self.publish(epoch, built);
+            }
+        });
+    }
+
+    /// Hand a frame built after commits up to `epoch` to every listener
+    /// whose snapshot is older, each as it differs from its last; each
+    /// difference made once for listeners that were sent the same last.
+    fn publish(&self, epoch: u64, built: fold3::Result<S>) {
+        let mut g = lock(&self.listeners);
+        let now = match built {
+            Ok(now) => Arc::new(now),
+            Err(e) => {
+                let what = self.what;
+                g.retain(|l| match l.phase {
+                    Phase::Live { since, .. } if since < epoch => {
+                        error(&l.out, &format!("could not read {what}: {e}"));
+                        false
+                    }
+                    _ => true,
+                });
+                return;
+            }
+        };
+        let mut made: Vec<(Arc<S>, Option<Arc<Prepared>>)> = Vec::new();
+        g.retain_mut(|l| match &mut l.phase {
+            Phase::Pending(p) => {
+                *p = Some((epoch, now.clone()));
+                true
+            }
+            Phase::Live { since, last } => {
+                if *since >= epoch {
+                    return true;
+                }
+                let msg = match made.iter().find(|(k, _)| Arc::ptr_eq(k, last)) {
+                    Some((_, m)) => m.clone(),
+                    None => {
+                        let m = (self.diff)(last, &now).map(|t| Arc::new(Prepared::text(&t)));
+                        made.push((last.clone(), m.clone()));
+                        m
+                    }
+                };
+                *last = now.clone();
+                msg.is_none_or(|p| l.out.prepared(&p))
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The voxels: each commit's changes, by body, as they come.
+
+enum CPhase {
+    Pending(Vec<(u64, Arc<Vec<Vec<u8>>>)>),
+    Live(u64),
+}
+
+struct CListener {
+    id: u64,
+    out: Outbox,
+    phase: CPhase,
+}
+
+pub(crate) struct Commits {
+    listeners: Mutex<Vec<CListener>>,
+}
+
+impl Commits {
+    fn pend(&self, id: u64, out: &Outbox) {
+        lock(&self.listeners).push(CListener { id, out: out.clone(), phase: CPhase::Pending(Vec::new()) });
+    }
+
+    fn start(&self, id: u64, since: u64) {
+        let mut g = lock(&self.listeners);
+        let Some(at) = g.iter().position(|l| l.id == id) else { return };
+        let l = &mut g[at];
+        if let CPhase::Pending(waiting) = std::mem::replace(&mut l.phase, CPhase::Live(since)) {
+            for (e, frames) in waiting {
+                if e > since {
+                    for f in frames.iter() {
+                        if !l.out.raw(f.clone()) {
+                            g.remove(at);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn leave(&self, id: u64) {
+        lock(&self.listeners).retain(|l| l.id != id);
+    }
+
+    fn run(self: Arc<Self>, sub: Subscription<(VoxelKey, Change<VoxelRow>)>, stop: Arc<AtomicBool>) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let commit = match sub.recv_timeout(POLL) {
+                    Ok(Some(c)) => c,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, Option<VoxelRow>)>> = BTreeMap::new();
+                for (key, change) in commit.changes {
+                    let after = match change {
+                        Change::Insert(v) | Change::Replace(_, v) => Some(v),
+                        Change::Delete(_) => None,
+                    };
+                    by_body.entry(key.body).or_default().push((key, after));
+                }
+                let frames: Arc<Vec<Vec<u8>>> = Arc::new(
+                    by_body.into_iter().map(|(body, changes)| encode(&Frame::Binary(wire::changes(body, &changes)))).collect(),
+                );
+                let mut g = lock(&self.listeners);
+                g.retain_mut(|l| match &mut l.phase {
+                    CPhase::Pending(w) => {
+                        w.push((commit.epoch, frames.clone()));
+                        true
+                    }
+                    CPhase::Live(since) if *since >= commit.epoch => true,
+                    CPhase::Live(_) => frames.iter().all(|f| l.out.raw(f.clone())),
+                });
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The items: each changed item's voxels, the floor, what is worn, for the
+// pages that asked (`items`).
+
+enum IPhase {
+    Pending(Vec<(u64, Vec<ItemId>, bool)>),
+    Live { since: u64, touched: BTreeSet<ItemId>, moved: bool, last_floor: Option<Arc<String>>, fresh_sent: FreshSent },
+}
+
+struct IListener {
+    id: u64,
+    out: Outbox,
+    want: Arc<AtomicBool>,
+    all: Arc<AtomicBool>,
+    phase: IPhase,
+}
+
+pub(crate) struct Items {
+    listeners: Mutex<Vec<IListener>>,
+}
+
+/// What one round of the items reads once for every page: each kept by
+/// what it is, so a page sent the same is sent the same bytes.
+#[derive(Default)]
+pub(crate) struct ItemsMemo {
+    all: Option<Vec<(ItemId, Arc<Vec<ItemVoxel>>)>>,
+    stored: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
+    stands: Option<FreshSent>,
+    fresh: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
+    builds: HashMap<BodyId, crate::build::Build>,
+    floor: Option<Arc<String>>,
+    worn: HashMap<ItemId, Option<Arc<Prepared>>>,
+    encoded: HashMap<(ItemId, usize), (Arc<Vec<ItemVoxel>>, Arc<Vec<u8>>)>,
+}
+
+impl ItemsMemo {
+    fn stored(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Arc<Vec<ItemVoxel>>> {
+        if let Some(v) = self.stored.get(&item) {
+            return Ok(v.clone());
+        }
+        let v = Arc::new(crate::items::voxels_of(r, item)?);
+        self.stored.insert(item, v.clone());
+        Ok(v)
+    }
+
+    fn all(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Arc<Vec<ItemVoxel>>)>> {
+        if self.all.is_none() {
+            self.all = Some(crate::items::all(r)?.into_iter().map(|(i, v)| (i, Arc::new(v))).collect());
+        }
+        Ok(self.all.clone().unwrap_or_default())
+    }
+
+    pub(crate) fn stands(&mut self, r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
+        if self.stands.is_none() {
+            self.stands = Some(s::stand_pieces(r)?);
+        }
+        Ok(self.stands.clone().unwrap_or_default())
+    }
+
+    /// Stand piece `item`'s voxels made new, as `what` (its body, suit,
+    /// piece and shape) in this round's snapshot.
+    pub(crate) fn fresh(&mut self, r: &ArenaRead<'_>, item: ItemId, what: (BodyId, u8, u8, [i32; 5])) -> fold3::Result<Arc<Vec<ItemVoxel>>> {
+        if let Some(v) = self.fresh.get(&item) {
+            return Ok(v.clone());
+        }
+        let (body, suit, piece, _) = what;
+        let build = match self.builds.get(&body) {
+            Some(b) => *b,
+            None => {
+                let b = crate::growth::formed(r, body)?;
+                self.builds.insert(body, b);
+                b
+            }
+        };
+        let v = Arc::new(crate::armour::fresh(&build, suit, piece));
+        self.fresh.insert(item, v.clone());
+        Ok(v)
+    }
+
+    pub(crate) fn stored_voxels(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Arc<Vec<ItemVoxel>>> {
+        self.stored(r, item)
+    }
+
+    fn floor(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Arc<String>> {
+        if self.floor.is_none() {
+            self.floor = Some(Arc::new(s::floor_frame(r)?));
+        }
+        Ok(self.floor.clone().unwrap_or_default())
+    }
+
+    fn worn(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<Arc<Prepared>>> {
+        if let Some(w) = self.worn.get(&item) {
+            return Ok(w.clone());
+        }
+        let w = s::worn_frame(r, item)?.map(|f| Arc::new(Prepared::text(&f)));
+        self.worn.insert(item, w.clone());
+        Ok(w)
+    }
+
+    fn encoded(&mut self, item: ItemId, voxels: &Arc<Vec<ItemVoxel>>) -> Arc<Vec<u8>> {
+        let key = (item, Arc::as_ptr(voxels) as usize);
+        if let Some((_, e)) = self.encoded.get(&key) {
+            return e.clone();
+        }
+        let e = Arc::new(encode(&Frame::Binary(wire::item_voxels(item, voxels))));
+        self.encoded.insert(key, (voxels.clone(), e.clone()));
+        e
+    }
+}
+
+/// What one round sends a page.
+enum ItemOut {
+    Bytes(Arc<Vec<u8>>),
+    Text(Arc<Prepared>),
+}
+
+impl Items {
+    fn pend(&self, id: u64, out: &Outbox, want: Arc<AtomicBool>, all: Arc<AtomicBool>) {
+        lock(&self.listeners).push(IListener { id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()) });
+    }
+
+    fn start(&self, id: u64, since: u64) {
+        let mut g = lock(&self.listeners);
+        let Some(l) = g.iter_mut().find(|l| l.id == id) else { return };
+        if let IPhase::Pending(waiting) = &l.phase {
+            let mut touched = BTreeSet::new();
+            let mut moved = false;
+            for (e, items, m) in waiting {
+                if *e > since {
+                    touched.extend(items.iter().copied());
+                    moved |= *m;
+                }
+            }
+            l.phase = IPhase::Live { since, touched, moved, last_floor: None, fresh_sent: HashMap::new() };
+        }
+    }
+
+    fn leave(&self, id: u64) {
+        lock(&self.listeners).retain(|l| l.id != id);
+    }
+
+    fn run(
+        self: Arc<Self>,
+        voxels_sub: Subscription<((ItemId, u16), Change<ItemVoxel>)>,
+        items_sub: Subscription<(ItemId, Change<crate::schema::ItemRow>)>,
+        db: Weak<Db<Arena>>,
+        stop: Arc<AtomicBool>,
+    ) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let mut seen: Vec<(u64, Vec<ItemId>, bool)> = Vec::new();
+                match voxels_sub.recv_timeout(POLL) {
+                    Ok(Some(c)) => seen.push((c.epoch, c.changes.into_iter().map(|(k, _)| k.0).collect(), false)),
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+                loop {
+                    match voxels_sub.try_recv() {
+                        Ok(Some(c)) => seen.push((c.epoch, c.changes.into_iter().map(|(k, _)| k.0).collect(), false)),
+                        Ok(None) => break,
+                        Err(_) => return,
+                    }
+                }
+                loop {
+                    match items_sub.try_recv() {
+                        Ok(Some(c)) => seen.push((c.epoch, Vec::new(), true)),
+                        Ok(None) => break,
+                        Err(_) => return,
+                    }
+                }
+                let Some(db) = db.upgrade() else { break };
+                self.round(&db, seen);
+            }
+        });
+    }
+
+    /// One round, as each page's own thread did it: what came in since
+    /// the last, then, for each page that wants items, what it is sent.
+    fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>) {
+        let mut g = lock(&self.listeners);
+        let mut any = false;
+        for l in g.iter_mut() {
+            match &mut l.phase {
+                IPhase::Pending(w) => w.extend(seen.iter().cloned()),
+                IPhase::Live { since, touched, moved, .. } => {
+                    for (e, items, m) in &seen {
+                        if *e > *since {
+                            touched.extend(items.iter().copied());
+                            *moved |= *m;
+                        }
+                    }
+                    any |= l.want.load(Ordering::Acquire);
+                }
+            }
+        }
+        if !any {
+            for l in g.iter_mut() {
+                if let IPhase::Live { touched, moved, .. } = &mut l.phase {
+                    touched.clear();
+                    *moved = false;
+                }
+            }
+            return;
+        }
+        let outs = db.read(|r| -> Vec<Result<Vec<ItemOut>, String>> {
+            let mut memo = ItemsMemo::default();
+            g.iter_mut().map(|l| Self::page(r, &mut memo, l)).collect()
+        });
+        let mut i = 0;
+        g.retain_mut(|l| {
+            let o = &outs[i];
+            i += 1;
+            match o {
+                Ok(list) => list.iter().all(|m| match m {
+                    ItemOut::Bytes(b) => l.out.raw(b.to_vec()),
+                    ItemOut::Text(p) => l.out.prepared(p),
+                }),
+                Err(e) => {
+                    error(&l.out, &format!("could not read the items: {e}"));
+                    false
+                }
+            }
+        });
+    }
+
+    /// One page's round (the old per-page thread's body, its reads kept
+    /// in `memo`).
+    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener) -> Result<Vec<ItemOut>, String> {
+        let IPhase::Live { touched, moved, last_floor, fresh_sent, .. } = &mut l.phase else {
+            return Ok(Vec::new());
+        };
+        let touched = std::mem::take(touched);
+        let moved = std::mem::replace(moved, false);
+        if !l.want.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        let everything = l.all.swap(false, Ordering::AcqRel);
+        let read = (|| -> fold3::Result<_> {
+            let mut sends = if everything {
+                memo.all(r)?
+            } else {
+                let mut v = Vec::new();
+                for item in &touched {
+                    v.push((*item, memo.stored(r, *item)?));
+                }
+                v
+            };
+            if everything {
+                fresh_sent.clear();
+            }
+            if everything || moved || !touched.is_empty() {
+                s::fresh_sends_in(r, &mut sends, fresh_sent, &touched, memo)?;
+            }
+            let floor = if everything || moved || last_floor.is_none() { Some(memo.floor(r)?) } else { None };
+            let mut worn = Vec::new();
+            for (item, _) in &sends {
+                if let Some(f) = memo.worn(r, *item)? {
+                    worn.push(f);
+                }
+            }
+            Ok((sends, floor, worn))
+        })();
+        let (sends, floor, worn) = read.map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for (item, voxels) in &sends {
+            out.push(ItemOut::Bytes(memo.encoded(*item, voxels)));
+        }
+        for w in worn {
+            out.push(ItemOut::Text(w));
+        }
+        if let Some(f) = floor
+            && (everything || last_floor.as_deref() != Some(&*f))
+        {
+            out.push(ItemOut::Text(Arc::new(Prepared::text(&f))));
+            *last_floor = Some(f);
+        }
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The fire and the grid: stepped from the clock, once per store.
+
+struct Lit {
+    id: u64,
+    out: Outbox,
+    last: Arc<String>,
+}
+
+pub(crate) struct Fire {
+    listeners: Mutex<Vec<Lit>>,
+}
+
+impl Fire {
+    fn run(self: Arc<Self>, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(crate::fire::STEP_MS));
+                if lock(&self.listeners).is_empty() {
+                    continue;
+                }
+                let Some(db) = db.upgrade() else { break };
+                if db.read(crate::fire::active).unwrap_or(false)
+                    && let Err(e) = crate::fire::tick(&db, now_ms())
+                {
+                    lock(&self.listeners).iter().for_each(|l| error(&l.out, &e));
+                }
+                // (armour, finished: the stands refill on their own)
+                if let Err(e) = crate::armour::restock(&db, now_ms()) {
+                    lock(&self.listeners).iter().for_each(|l| error(&l.out, &format!("could not refill the stands: {e}")));
+                }
+                let frame = db.read(|r| crate::fire::frame(r, now_ms()));
+                drop(db);
+                let mut g = lock(&self.listeners);
+                match frame {
+                    Ok(frame) => {
+                        let frame = Arc::new(frame);
+                        let mut made: Option<Arc<Prepared>> = None;
+                        g.retain_mut(|l| {
+                            if *l.last == *frame {
+                                return true;
+                            }
+                            let p = made.get_or_insert_with(|| Arc::new(Prepared::text(&frame))).clone();
+                            l.last = frame.clone();
+                            l.out.prepared(&p)
+                        });
+                    }
+                    Err(_) => g.clear(),
+                }
+            }
+        });
+    }
+}
+
+struct Gridded {
+    id: u64,
+    out: Outbox,
+    sync: Arc<AtomicBool>,
+    generation: u64,
+    seq: u64,
+    summed: u64,
+    ticks: u64,
+}
+
+pub(crate) struct Grid {
+    listeners: Mutex<Vec<Gridded>>,
+}
+
+impl Grid {
+    fn run(self: Arc<Self>, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(crate::grid::STEP_MS));
+                if lock(&self.listeners).is_empty() {
+                    continue;
+                }
+                let Some(db) = db.upgrade() else { break };
+                if let Err(e) = crate::grid::tick(&db, now_ms()) {
+                    lock(&self.listeners).iter().for_each(|l| error(&l.out, &e));
+                    continue;
+                }
+                let Ok(h) = crate::grid::host(&db) else { continue };
+                drop(db);
+                let mut sends: Vec<(usize, Vec<Arc<Prepared>>)> = Vec::new();
+                let mut g = lock(&self.listeners);
+                {
+                    let h = h.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut whole: Option<Arc<Prepared>> = None;
+                    // (the lines after a page's (seq, summed), made once
+                    // for every page at the same)
+                    let mut made: HashMap<(u64, u64), (Vec<Arc<Prepared>>, u64)> = HashMap::new();
+                    let mut clock: Option<Arc<Prepared>> = None;
+                    for (i, l) in g.iter_mut().enumerate() {
+                        let mut lines: Vec<Arc<Prepared>> = Vec::new();
+                        if h.generation != l.generation || l.sync.swap(false, Ordering::Relaxed) {
+                            l.generation = h.generation;
+                            l.seq = h.seq;
+                            l.summed = h.grid.step;
+                            lines.push(whole.get_or_insert_with(|| Arc::new(Prepared::text(&h.grid.frame()))).clone());
+                            lines.push(clock.get_or_insert_with(|| Arc::new(Prepared::text(&format!("gridt {}", h.grid.step)))).clone());
+                        } else {
+                            let (after, summed) = made
+                                .entry((l.seq, l.summed))
+                                .or_insert_with(|| {
+                                    let mut v = Vec::new();
+                                    for (n, line) in &h.changes {
+                                        if *n > l.seq {
+                                            v.push(Arc::new(Prepared::text(line)));
+                                        }
+                                    }
+                                    let mut summed = l.summed;
+                                    for (st, sum) in &h.hashes {
+                                        if *st > summed {
+                                            v.push(Arc::new(Prepared::text(&format!("gridh {st} {sum}"))));
+                                            summed = *st;
+                                        }
+                                    }
+                                    (v, summed)
+                                })
+                                .clone();
+                            lines.extend(after);
+                            l.seq = h.seq;
+                            l.summed = summed;
+                            if l.ticks.is_multiple_of(20) {
+                                lines.push(clock.get_or_insert_with(|| Arc::new(Prepared::text(&format!("gridt {}", h.grid.step)))).clone());
+                            }
+                        }
+                        l.ticks += 1;
+                        sends.push((i, lines));
+                    }
+                }
+                let mut gone = Vec::new();
+                for (i, lines) in sends {
+                    if !lines.iter().all(|p| g[i].out.prepared(p)) {
+                        gone.push(g[i].id);
+                    }
+                }
+                g.retain(|l| !gone.contains(&l.id));
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The store's hub, and a page's place in it.
+
+/// The text frames, each a [`Feed`] of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Text {
+    Holds,
+    Rack,
+    Blocks,
+    Water,
+    Float,
+    Weather,
+    Mech,
+    Breaks,
+    Eyes,
+    Deaths,
+    Figures,
+    Kind,
+    Blood,
+    Organs,
+    Pain,
+    Wounds,
+    Tuning,
+    Caps,
+}
+
+const TEXTS: usize = 18;
+
+type Lines = BTreeMap<String, String>;
+
+fn pieces_read(r: &ArenaRead<'_>) -> fold3::Result<Lines> {
+    Ok(s::piece_lines(&s::pieces_frame(r)?))
+}
+
+fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
+    s::pieces_delta(last, now)
+}
+
+fn tuning_read(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::tuning(&crate::tuning::effective_in(r)?))
+}
+
+pub(crate) struct Hub {
+    stop: Arc<AtomicBool>,
+    voxels: Arc<Commits>,
+    pieces: Arc<Feed<Lines>>,
+    texts: Vec<Arc<Feed<String>>>,
+    items: Arc<Items>,
+    fire: Arc<Fire>,
+    grid: Arc<Grid>,
+}
+
+impl Hub {
+    /// The hub of `db`: its subscriptions taken and its threads started.
+    fn open(db: &Arc<Db<Arena>>) -> fold3::Result<Arc<Hub>> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let texts: Vec<Arc<Feed<String>>> = vec![
+            Feed::new("holds", s::holds_frame, whole),
+            Feed::new("the rack", s::rack_frame, whole),
+            Feed::new("the place", s::blocks_frame, whole),
+            Feed::new("the water", s::water_frame, whole),
+            Feed::new("the floats", crate::water::float_frame, whole),
+            Feed::new("the run's weather", crate::weather::frame, whole),
+            Feed::new("the mechanisms", s::mech_frame, whole),
+            Feed::new("breaks", s::breaks_frame, whole),
+            Feed::new("eyes", s::eyes_frame, whole),
+            Feed::new("deaths", s::death_frame, whole),
+            Feed::new("figures", s::figures_frame, whole),
+            Feed::new("kind", s::kind_frame, whole),
+            Feed::new("blood", s::blood_frame, whole),
+            Feed::new("organs", s::organs_frame, whole),
+            Feed::new("pain", s::pain_frame, whole),
+            Feed::new("wounds", s::wounds_frame, whole),
+            Feed::new("tuning", tuning_read, every),
+            Feed::new("capabilities", s::caps_frame, whole),
+        ];
+        debug_assert_eq!(texts.len(), TEXTS);
+        let hub = Arc::new(Hub {
+            stop: stop.clone(),
+            voxels: Arc::new(Commits { listeners: Mutex::new(Vec::new()) }),
+            pieces: Feed::new("pieces", pieces_read, pieces_diff),
+            texts,
+            items: Arc::new(Items { listeners: Mutex::new(Vec::new()) }),
+            fire: Arc::new(Fire { listeners: Mutex::new(Vec::new()) }),
+            grid: Arc::new(Grid { listeners: Mutex::new(Vec::new()) }),
+        });
+        let weak = Arc::downgrade(db);
+        // (the subscriptions each page's forwarders took, once)
+        db.read(|r| -> fold3::Result<()> {
+            let t = |k: Text| hub.texts[k as usize].clone();
+            let (w, st) = (weak.clone(), stop.clone());
+            hub.voxels.clone().run(r.voxels.subscribe(), st.clone());
+            hub.pieces.clone().run(r.pieces.subscribe(), w.clone(), st.clone());
+            // `holds` names each item's weapon, so it follows `items` too
+            t(Text::Holds).run((r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Rack).run(r.items.subscribe(), w.clone(), st.clone());
+            t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
+            t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
+            t(Text::Float).run((r.items.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            t(Text::Weather).run(r.run_weather.subscribe(), w.clone(), st.clone());
+            t(Text::Mech).run(r.mechs.subscribe(), w.clone(), st.clone());
+            t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());
+            t(Text::Eyes).run(r.shut.subscribe(), w.clone(), st.clone());
+            t(Text::Deaths).run(r.deaths.subscribe(), w.clone(), st.clone());
+            // a body's figures are kept in `tuning`, its weight in `baseline`
+            t(Text::Figures).run((r.tuning.subscribe(), r.baseline.subscribe()), w.clone(), st.clone());
+            // (creatures 1a: each body's make, from `profiles`; a corpse's
+            // comes and goes with its body row)
+            t(Text::Kind).run((r.profiles.subscribe(), r.bodies.subscribe()), w.clone(), st.clone());
+            // (blood, slice 1) the frame names who is undead, from `profiles`
+            t(Text::Blood).run((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
+            // (slice 4) retching and breath follow their rows and the wounds
+            t(Text::Organs).run((r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe()), w.clone(), st.clone());
+            // (slice 3) pain follows its rows and the wounds (their ache)
+            t(Text::Pain).run((r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            // (the bow, slice 3: and `items`: an arrow lodged in a wound,
+            // or pulled from it, changes its line)
+            t(Text::Wounds).run((r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Tuning).run(r.tuning.subscribe(), w.clone(), st.clone());
+            // the caps frame carries `part_works`, `caps` and the lung
+            // share (from `intact`)
+            t(Text::Caps).run((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            hub.items.clone().run(r.item_voxels.subscribe(), r.items.subscribe(), w.clone(), st.clone());
+            Ok(())
+        })?;
+        hub.fire.clone().run(weak.clone(), stop.clone());
+        hub.grid.clone().run(weak, stop);
+        Ok(hub)
+    }
+}
+
+struct Entry {
+    db: Weak<Db<Arena>>,
+    hub: Arc<Hub>,
+    users: usize,
+}
+
+fn hubs() -> MutexGuard<'static, Vec<Entry>> {
+    static HUBS: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+    lock(HUBS.get_or_init(|| Mutex::new(Vec::new())))
+}
+
+/// A page's place in its store's hub: joined to every feed, started from
+/// its snapshot by the `start_*` calls, and out of all of them when
+/// dropped (the store's hub stops with its last page).
+pub(crate) struct Conn {
+    id: u64,
+    hub: Arc<Hub>,
+}
+
+/// Join a page (`out`) to `db`'s hub, made if it has none, before the
+/// page's snapshot is read: every commit from here on is kept for it until
+/// it starts. `want` and `all` are its `items` flags.
+pub(crate) fn join(db: &Arc<Db<Arena>>, out: &Outbox, want: Arc<AtomicBool>, all: Arc<AtomicBool>) -> fold3::Result<Conn> {
+    let mut hubs = hubs();
+    hubs.retain(|e| e.db.strong_count() > 0);
+    let hub = match hubs.iter_mut().find(|e| std::ptr::eq(e.db.as_ptr(), Arc::as_ptr(db))) {
+        Some(e) => {
+            e.users += 1;
+            e.hub.clone()
+        }
+        None => {
+            let hub = Hub::open(db)?;
+            hubs.push(Entry { db: Arc::downgrade(db), hub: hub.clone(), users: 1 });
+            hub
+        }
+    };
+    drop(hubs);
+    let id = IDS.fetch_add(1, Ordering::Relaxed);
+    hub.voxels.pend(id, out);
+    hub.pieces.pend(id, out);
+    for f in &hub.texts {
+        f.pend(id, out);
+    }
+    hub.items.pend(id, out, want, all);
+    Ok(Conn { id, hub })
+}
+
+impl Conn {
+    pub(crate) fn start_voxels(&self, since: u64) {
+        self.hub.voxels.start(self.id, since);
+    }
+
+    /// `first`: the `pieces` frame the page was sent.
+    pub(crate) fn start_pieces(&self, since: u64, first: &str) {
+        self.hub.pieces.start(self.id, since, s::piece_lines(first));
+    }
+
+    pub(crate) fn start_text(&self, kind: Text, since: u64, first: String) {
+        self.hub.texts[kind as usize].start(self.id, since, first);
+    }
+
+    pub(crate) fn start_items(&self, since: u64) {
+        self.hub.items.start(self.id, since);
+    }
+
+    /// `first`: the fire frame the page was sent.
+    pub(crate) fn start_fire(&self, out: &Outbox, first: String) {
+        lock(&self.hub.fire.listeners).push(Lit { id: self.id, out: out.clone(), last: Arc::new(first) });
+    }
+
+    /// `sync`: set when the page asks for the whole grid again.
+    pub(crate) fn start_grid(&self, out: &Outbox, sync: Arc<AtomicBool>) {
+        lock(&self.hub.grid.listeners).push(Gridded { id: self.id, out: out.clone(), sync, generation: 0, seq: 0, summed: 0, ticks: 0 });
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.hub.voxels.leave(id);
+        self.hub.pieces.leave(id);
+        for f in &self.hub.texts {
+            f.leave(id);
+        }
+        self.hub.items.leave(id);
+        lock(&self.hub.fire.listeners).retain(|l| l.id != id);
+        lock(&self.hub.grid.listeners).retain(|l| l.id != id);
+        let mut hubs = hubs();
+        if let Some(at) = hubs.iter().position(|e| Arc::ptr_eq(&e.hub, &self.hub)) {
+            hubs[at].users -= 1;
+            if hubs[at].users == 0 {
+                self.hub.stop.store(true, Ordering::Relaxed);
+                hubs.remove(at);
+            }
+        }
+    }
+}
+
+/// Whether `db` has a hub (for the tests).
+#[cfg(test)]
+fn has_hub(db: &Arc<Db<Arena>>) -> bool {
+    hubs().iter().any(|e| std::ptr::eq(e.db.as_ptr(), Arc::as_ptr(db)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, channel};
+
+    /// The frames `rx` is given within `ms`.
+    fn given(rx: &Receiver<Vec<u8>>, ms: u64) -> Vec<Vec<u8>> {
+        let mut v = Vec::new();
+        let until = std::time::Instant::now() + Duration::from_millis(ms);
+        while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(f) => v.push(f),
+                Err(_) => break,
+            }
+        }
+        v
+    }
+
+    fn page(db: &Arc<Db<Arena>>) -> (Conn, Outbox, Receiver<Vec<u8>>) {
+        let (tx, rx) = channel();
+        let out = Outbox::test(tx);
+        let flag = || Arc::new(AtomicBool::new(false));
+        (join(db, &out, flag(), flag()).unwrap(), out, rx)
+    }
+
+    /// The tuning frame (sent at every commit to `tuning`) through one
+    /// feed to three pages: each is sent what is built from a commit newer
+    /// than its own snapshot, at once if it came while it waited to start,
+    /// and the pages are sent the same bytes; the store's hub goes with its
+    /// last page.
+    #[test]
+    fn each_page_is_sent_the_same_bytes_and_only_what_is_newer_than_its_snapshot() {
+        let db = Arc::new(crate::schema::memory());
+        let frame = |db: &Db<Arena>| db.read(tuning_read).unwrap();
+        let epoch = |db: &Db<Arena>| db.snapshot().epoch();
+        let knob = "armour.refill_ms";
+        let set = |v: i64| crate::tuning::set(&db, knob, v).unwrap();
+        let (a, _ao, ra) = page(&db);
+        a.start_text(Text::Tuning, epoch(&db), frame(&db));
+        assert!(has_hub(&db));
+        set(1000);
+        let got = given(&ra, 1500);
+        assert_eq!(got, vec![encode(&Frame::Text(frame(&db)))]);
+        // (b: a commit before its snapshot is not sent it)
+        let (b, _bo, rb) = page(&db);
+        set(2000);
+        let since_b = epoch(&db);
+        std::thread::sleep(Duration::from_millis(500));
+        b.start_text(Text::Tuning, since_b, frame(&db));
+        assert!(given(&rb, 400).is_empty());
+        assert_eq!(given(&ra, 100).len(), 1);
+        // (c: a commit after its snapshot, before it starts, is sent at its start)
+        let (c, _co, rc) = page(&db);
+        let (since_c, first_c) = (epoch(&db), frame(&db));
+        set(3000);
+        std::thread::sleep(Duration::from_millis(500));
+        c.start_text(Text::Tuning, since_c, first_c);
+        assert_eq!(given(&rc, 100), vec![encode(&Frame::Text(frame(&db)))]);
+        given(&ra, 100);
+        given(&rb, 100);
+        // (then every page the same bytes)
+        set(4000);
+        let (fa, fb, fc) = (given(&ra, 1500), given(&rb, 300), given(&rc, 300));
+        assert_eq!(fa, vec![encode(&Frame::Text(frame(&db)))]);
+        assert_eq!((&fa, &fa), (&fb, &fc));
+        drop((a, b));
+        assert!(has_hub(&db));
+        drop(c);
+        assert!(!has_hub(&db));
+    }
+}
