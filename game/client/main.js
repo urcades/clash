@@ -1845,6 +1845,8 @@ const duelMain = (DM) => {
   const wornQuiver = (body) => { const h = (hung.get(body) || []).find((r) => r.spot === QUIVER_SPOT); return h ? h.item : null; };
   const quiverOf = (body, bow) => { const w = wornQuiver(body); return w !== null ? w : bow !== null && bow !== undefined ? (withs.has(bow) ? withs.get(bow) : null) : null; };
   const hungBones = Array.from({ length: 8 }, () => new Float32Array(16));
+  // (deathmatch, slice 6: an extra's index past the eight made when first wanted)
+  const hungAt = (i) => hungBones[i] || (hungBones[i] = new Float32Array(16));
   // (inventory, slice 3) a worn pack's matrix: the torso's turn, its model's
   // foot at the small of the back
   function packMatrix(bones, out) {
@@ -1942,16 +1944,21 @@ const duelMain = (DM) => {
   // (blood, slice 4) the spilled intestines of the two bodies' wounds,
   // drawn as 920 + 5 × (body − 1) + k (k < 5) hanging from each wound
   const SPILL = "spill";
-  const spillBones = Array.from({ length: 10 }, () => new Float32Array(16));
+  // (deathmatch, slice 6: the extras' spills, 3 to MAX_FIGHTERS, drawn as
+  // SPILL_EXTRA + 5 × body + k, clear of the belts' and the mark's ids; each
+  // matrix made when first wanted: a bot's spilled gut threw every frame)
+  const SPILL_EXTRA = 7500000, spillBones = new Map();
+  const spillId = (id, k) => (id <= 2 ? 920 + 5 * (id - 1) + k : SPILL_EXTRA + 5 * id + k);
   function drawSpills(bodies, posed) {
     const metres = (voxelMm || 25) / 1000;
     for (const id of bodyIds()) {
       const mine = Organs.spills(woundList(), id);
       for (let k = 0; k < 5; k++) {
-        const drawId = 920 + 5 * (id - 1) + k, w = mine[k];
+        const drawId = spillId(id, k), w = mine[k];
         const at = w ? placeWound(w, posed, metres) : null;
         if (!at) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
-        const m = spillBones[5 * (id - 1) + k];
+        if (!spillBones.has(drawId)) spillBones.set(drawId, new Float32Array(16));
+        const m = spillBones.get(drawId);
         m.fill(0); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
         for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.02;
         if (showWeapon(drawId, SPILL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
@@ -1979,14 +1986,14 @@ const duelMain = (DM) => {
     // where its arrows are drawn, Bow.quiverAt)
     {
       const drawId = HUNG_DRAW + 4 + (id - 1), h = mine.find((r) => r.spot === QUIVER_SPOT);
-      const m = h ? quiverMatrix(bones, hungBones[4 + (id - 1)]) : null;
+      const m = h ? quiverMatrix(bones, hungAt(4 + (id - 1))) : null;
       if (m && showItem(drawId, h.item, QUIVER_ITEM, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       else if (itemShown.has(drawId)) dropSet(drawId);
     }
     // (inventory, slice 3: the pack on the back, below the quiver)
     {
       const drawId = HUNG_DRAW + 6 + (id - 1), h = mine.find((r) => r.spot === PACK_SPOT);
-      const m = h ? packMatrix(bones, hungBones[6 + (id - 1)]) : null;
+      const m = h ? packMatrix(bones, hungAt(6 + (id - 1))) : null;
       if (m && showWeapon(drawId, PACK_ITEM, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       else if (itemShown.has(drawId)) dropSet(drawId);
     }
@@ -1994,7 +2001,7 @@ const duelMain = (DM) => {
       const drawId = HUNG_DRAW + 2 * (id - 1) + spot, h = mine.find((r) => r.spot === spot);
       const row = h && arms.weapons[h.weapon], model = row ? models.get(h.weapon) : null;
       if (!model || !model.cells.length) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
-      const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, hungBones[2 * (id - 1) + spot], spot);
+      const m = Attack.stowMatrix(rig, bones, row, (voxelMm || 25) / 1000, hungAt(2 * (id - 1) + spot), spot);
       if (m && showItem(drawId, h.item, h.weapon, 0, true)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
     }
   }
@@ -9281,6 +9288,7 @@ const duelMain = (DM) => {
       const c = pc.sim && pc.sim.c;
       if (!c) continue;
       seen.add(pid);
+      if (pc.still) continue; // (deathmatch, slice 6: a frozen corpse goes into no water)
       const h = placeHeard.pieces.get(pid), lv = waterLevelAt(c[0], c[2]);
       if (h && lv !== null && h.y >= lv && c[1] < lv) {
         const speed = (h.y - c[1]) / Math.max(0.001, (now - h.at) / 1000);
@@ -11490,6 +11498,7 @@ const duelMain = (DM) => {
       const dropClaims = new Map(bodyIds().map((id) => [id, new Set()]));
       Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece, dropClaims), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
+      const ITEM_REACH = 2.5; // m: (deathmatch, slice 6) how far a lying item reaches from its transform's origin, at most (its bounds when frozen)
       for (const piece of listed) {
         const model = piece.kind === Pieces.ITEM && !piece.shape && (itemModel(floorItem.get(piece.id)) || models.get(piece.item));
         if (model && model.points.length) Pieces.setShape(piece, model.points, metres / 2);
@@ -11504,7 +11513,12 @@ const duelMain = (DM) => {
           // drawn as its own weapon, by its own transform (no voxels of its
           // own; never cut, struck or landed on)
           if (piece.placed === false || !showItem(piece.id, floorItem.get(piece.id), piece.item, 0, true)) continue;
-          bodies.push({ id: piece.id, bones: Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16))), rest: swordRest, hide: NO_HIDE });
+          // (deathmatch, slice 6: frozen as a corpse is, Pieces.settled; a
+          // dead body's kit lies round it, so these are most of what lies)
+          const frozen = Pieces.settled(piece, now, ragKnobs.freezeMs);
+          const bones = frozen && piece.still && piece.out16 ? piece.out16 : Pieces.transform(piece, piece.out16 || (piece.out16 = new Float32Array(16)));
+          bodies.push({ id: piece.id, bones, rest: swordRest, hide: NO_HIDE, still: frozen, bound: frozen ? { centre: piece.at, radius: ITEM_REACH } : null });
+          piece.still = frozen;
           continue;
         }
         if (!sets.has(piece.id)) continue; // a piece waits for its own voxels
@@ -11536,7 +11550,13 @@ const duelMain = (DM) => {
             Pieces.setShape(piece, Cut.place(v.rigid, Pieces.frozenBones(rig, piece)).slice(), metres / 2);
           }
         }
-        const bones = Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length)));
+        // (deathmatch, slice 6: a corpse asleep `rag.freeze_ms` is frozen,
+        // Pieces.settled: drawn with the bones it froze in, its shadow kept
+        // with the place's (`still`), its snow print made once; thawed by
+        // whatever wakes it)
+        const frozen = Pieces.settled(piece, now, ragKnobs.freezeMs) && piece.shapeOf === (v && v.rigid);
+        const kept = frozen && piece.still && piece.out;
+        const bones = kept ? piece.out : Pieces.bones(rig, piece, piece.out || (piece.out = new Float32Array(16 * rig.bones.length)));
         // (a piece asleep lies where it was last placed: placed again only
         // once it moves or its voxels change, so a corpse, stage 3E, costs
         // no per-voxel work a frame)
@@ -11546,9 +11566,10 @@ const duelMain = (DM) => {
           v.placedFor = v.rigid;
           v.placedAt = piece.at;
         }
-        bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE });
+        bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE, still: frozen, bound: frozen ? v : null });
         // (fix-ups) a corpse lying in the snow prints its own shape, as a body down does
-        if (piece.kind === Pieces.BODY && bones.length >= 16 * rig.parts.length) snowBody(piece.id, bones, true);
+        if (!kept && piece.kind === Pieces.BODY && bones.length >= 16 * rig.parts.length) snowBody(piece.id, bones, true);
+        piece.still = frozen;
       }
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);
       if (posed) footfallNoise(PLAYER, playerPose.feet, posed.bones);

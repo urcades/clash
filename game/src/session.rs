@@ -1966,6 +1966,17 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     Err("slow down".into())
                 }
             }
+            // (deathmatch, slice 6) the ` menu's corpses, to measure them;
+            // in the match only when the server was started with DM_AIDS=1
+            Ok(ClientMsg::Corpses(n)) => {
+                if seat.is_some() && std::env::var("DM_AIDS").map_or(true, |v| v != "1") {
+                    Err("not in the deathmatch".into())
+                } else if fighter_rate.allow(Instant::now()) {
+                    crate::fighters::strew(&db, n, rolls.next_u64()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             // (the ladder, slice 2) the gates between bouts
             Ok(ClientMsg::Open) => crate::ladder::open(&db, now_ms()),
             // (the ladder, slice 3) the bank, and spending it at the terminal

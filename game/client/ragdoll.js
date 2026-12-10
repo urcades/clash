@@ -62,12 +62,13 @@ window.Ragdoll = (() => {
   const DEG = Math.PI / 180;
   // the `rag.*` knobs in the units used here (tuning.rs has their start values)
   const DEFAULTS = Object.freeze({
-    blowSpeed: 3, landMs: 300, pushShare: 0.5, blowShare: 1, awakeMax: 6, jointDamp: 6, iterations: 6, stepS: 1 / 120, waterDrag: 2,
+    blowSpeed: 3, landMs: 300, pushShare: 0.5, blowShare: 1, awakeMax: 6, jointDamp: 6, iterations: 6, stepS: 1 / 120, waterDrag: 2, freezeMs: 2000,
   });
   const KEYS = {
     "rag.blow_speed": ["blowSpeed", 1e6], "rag.land_ms": ["landMs", 1000], "rag.push_share": ["pushShare", 1e6],
     "rag.blow_share": ["blowShare", 1e6], "rag.awake_max": ["awakeMax", 1000], "rag.joint_damp": ["jointDamp", 1000],
     "rag.iterations": ["iterations", 1000], "rag.step_hz": ["stepS", -1000], "rag.water_drag": ["waterDrag", 1000],
+    "rag.freeze_ms": ["freezeMs", 1000], // (deathmatch, slice 6: read by main.js and Pieces.settled)
   };
   function knob(knobs, key, value) {
     if (!Object.hasOwn(KEYS, key)) return false;

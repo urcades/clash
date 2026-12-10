@@ -723,8 +723,22 @@ window.Pieces = (() => {
     return piece.bones;
   }
 
+  // (Deathmatch, slice 6: many corpses made cheap) Whether `piece` (a
+  // corpse, a part, an item lying) is frozen at `now` (ms): asleep `ms` or
+  // longer (0: never). Frozen, it is drawn as it lay when it froze (a
+  // corpse's bones kept), its shadow kept with the place's, not drawn out
+  // of the view, and nothing is worked out for it a frame; anything that
+  // wakes it (a blow, a walker's push, new voxels, a fall, a hand taking
+  // it) thaws it, and it freezes again once it has slept `ms` more.
+  function settled(piece, now, ms) {
+    const asleep = !!piece.sim && piece.sim.asleep && piece.placed !== false;
+    if (!asleep || !(ms > 0)) { piece.sleptAt = null; return false; }
+    if (piece.sleptAt === null || piece.sleptAt === undefined) piece.sleptAt = now;
+    return now - piece.sleptAt >= ms;
+  }
+
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY, setBody, blow, target,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY, setBody, blow, target, settled,
   };
 })();

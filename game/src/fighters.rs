@@ -299,6 +299,42 @@ pub(crate) fn lay_and_make(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: 
     db.write(|tx| make_in(tx, body, name, build, kit, seed, at))
 }
 
+/// The most corpses one `corpses` line lays down.
+pub const STREW_MAX: u32 = 60;
+
+/// The id a strewn corpse is made on before it is laid down: past every
+/// fighter's and the bots' host's own ghost (7), never a seat's.
+const STREW_BODY: BodyId = MAX_FIGHTERS + 3;
+
+/// (Deathmatch, slice 6) A `corpses <n>` line, a test aid to measure what
+/// lying bodies cost: `n` corpses (at most [`STREW_MAX`]) strewn over the
+/// place within 15 m of its middle, each a slight body in a kit drawn from
+/// `seed`, made on a spare id and laid down at once lying (it settles
+/// where it lies), as [`lay_in`] lays one. Two transactions per corpse.
+pub fn strew(db: &Db<Arena>, n: u32, seed: u64) -> Result<u32, String> {
+    let b = crate::place::get();
+    let list = kits();
+    let mut s = seed;
+    let mut made = 0;
+    for _ in 0..n.min(STREW_MAX) {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let x = ((s >> 33) % 30_000) as i32 - 15_000;
+        let z = ((s >> 13) % 30_000) as i32 - 15_000;
+        let yaw = ((s >> 45) % 6_283) as i32 - 3_141;
+        let kit = list[((s >> 7) % list.len() as u64) as usize];
+        let at = [x, b.standing_top(x, z, STAND_CLEAR_MM), z, yaw];
+        // made, then laid down, in two transactions: a transaction reads
+        // what was committed before it, so in one the corpse found no voxels
+        let stance = db.write(|tx| make_in(tx, STREW_BODY, "corpse", &crate::ladder::slight(), kit, s >> 8, Some(at))).map_err(|e| said(e, "make a corpse"))?;
+        // lying on its back or its front (turned about its feet, a little
+        // over the floor), as a body falls dead, not standing
+        let lying = Pose { lift_mm: 150, pitch_mrad: if s & 1 == 0 { 1571 } else { -1571 }, ..Pose::rest(stance.pos_mm, stance.yaw_mrad) };
+        db.write(|tx| lay_in(tx, STREW_BODY, &lying, crate::dm::now_ms())).map_err(|e| said(e, "lay a corpse down"))?;
+        made += 1;
+    }
+    Ok(made)
+}
+
 /// The `fighter` reply: `fighter <body> <x> <y> <z> <yaw>` (feet mm, yaw
 /// mrad), to the page that asked.
 pub fn line(body: BodyId, s: &Stance) -> String {

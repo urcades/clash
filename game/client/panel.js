@@ -349,6 +349,13 @@ window.Panel = (() => {
       b.addEventListener("click", () => panel.send(line));
       buttons.appendChild(b);
     }
+    // (deathmatch, slice 6) corpses strewn over the place, to measure them
+    for (const n of [10, 25]) {
+      const b = make("button", "padding:2px 6px;background:#22303a;color:#e8eaed;border:1px solid #4a5a6a;border-radius:3px;font:inherit;cursor:pointer;", `lay ${n} corpses`);
+      b.type = "button";
+      b.addEventListener("click", () => panel.send(`corpses ${n}`));
+      buttons.appendChild(b);
+    }
     panel.bodies.appendChild(buttons);
   }
 

@@ -1369,6 +1369,9 @@ pub enum ClientMsg {
     /// `corpse <body> <pose>`: dead extra fighter `body` laid down in the
     /// pose its page drew it in (`fighters::lay_down`).
     Corpse(BodyId, Box<crate::pose::Pose>),
+    /// (Deathmatch, slice 6) `corpses <n>`: a test aid, `n` corpses strewn
+    /// over the place (`fighters::strew`).
+    Corpses(u32),
     /// Blood, slice 1: settle both bodies' blood now (`blood::pulse`),
     /// sent by the browser while a body bleeds.
     Pulse,
@@ -2036,6 +2039,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["fighter"] => Ok(ClientMsg::Fighter),
         ["fighter-off", body] => Ok(ClientMsg::FighterOff(fighter(body)?)),
         ["corpse", ..] => parse_corpse(line),
+        ["corpses", n] => n.parse::<u32>().ok().filter(|n| *n >= 1 && *n <= crate::fighters::STREW_MAX).map(ClientMsg::Corpses).ok_or_else(|| format!("a corpses line is `corpses <1 to {}>`", crate::fighters::STREW_MAX)),
         ["grip", "1"] => Ok(ClientMsg::Grip(PLAYER, 1)),
         ["grip", "2"] => Ok(ClientMsg::Grip(PLAYER, 2)),
         // (deathmatch, slice 2: any fighter's grip, `grip <body> <1|2>`)

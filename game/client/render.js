@@ -116,6 +116,7 @@
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
+  const STILL_REACH = 0.1; // m: (deathmatch, slice 6) kept round a frozen corpse's bounds before it is out of the view
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
   const NO_TINT = -2; // uTintPart for a body drawn untinted
@@ -2392,6 +2393,18 @@ void main() {
       const key = `${a.version}|${s.dir.join(",")}|${x},${y},${z}`;
       if (s.keys[i] !== key) { s.keys[i] = key; redo.push(i); }
     });
+    // (deathmatch, slice 6) the frozen corpses (`still`) are kept with the
+    // place: every cascade drawn again when one freezes, thaws or goes
+    const stills = [];
+    for (const b of frame.bodies) {
+      const body = b.still ? r.bodies.get(b.id) : null;
+      if (body && body.count > 0 && !b.noShadow) stills.push({ b, body });
+    }
+    const stillKey = stills.map((e) => `${e.b.id}:${poseSig(e.b, e.body)}`).sort().join(",");
+    if (s.stillKey !== stillKey) {
+      s.stillKey = stillKey;
+      for (let i = 0; i < CASCADES.length; i++) if (!redo.includes(i)) redo.push(i);
+    }
     gl.disable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 3.0);
@@ -2411,6 +2424,25 @@ void main() {
       gl.viewport(i * SHADOW_SIZE, 0, SHADOW_SIZE, SHADOW_SIZE);
       gl.scissor(i * SHADOW_SIZE, 0, SHADOW_SIZE, SHADOW_SIZE);
     };
+    // body `b` (instances `body`) into cascade `i`, with the shadow's voxel
+    // program in use and that cascade's view set
+    const castBody = (b, body, i) => {
+      const v = s.voxel;
+      if (body.count === 0 || b.noShadow || (i > 0 && body.count < FAR_SHADOW_VOXELS)) return;
+      // (a body well outside this cascade's box casts nothing in it)
+      const half = CASCADES[i].half + 3;
+      const m = s.vp, o = 16 * i, bx = b.bones[12], by = b.bones[13], bz = b.bones[14];
+      const px = m[o] * bx + m[o + 4] * by + m[o + 8] * bz + m[o + 12], py = m[o + 1] * bx + m[o + 5] * by + m[o + 9] * bz + m[o + 13];
+      if (Math.abs(px) * CASCADES[i].half > half || Math.abs(py) * CASCADES[i].half > half) return;
+      let mask = 0;
+      const hide = b.shadowHide || b.hide;
+      if (hide) for (const part of hide) if (part >= 0 && part < 16) mask |= 1 << part;
+      gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+      gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
+      gl.uniform1ui(v.hide, mask >>> 0);
+      gl.bindVertexArray(body.vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+    };
     // the place alone, into the kept atlas, for the cascades that moved
     if (redo.length) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, s.still.fb);
@@ -2421,6 +2453,17 @@ void main() {
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
         drawChunks(a.chunks, false);
+      }
+      if (stills.length) {
+        const v = s.voxel;
+        gl.useProgram(v.prog);
+        gl.uniform1f(v.size, r.voxelSize);
+        gl.uniform1f(v.grow, 1);
+        for (const i of redo) {
+          view(i);
+          gl.uniformMatrix4fv(v.viewProj, false, s.vp, 16 * i, 16);
+          for (const { b, body } of stills) castBody(b, body, i);
+        }
       }
     }
     gl.disable(gl.SCISSOR_TEST);
@@ -2444,22 +2487,9 @@ void main() {
       gl.uniformMatrix4fv(v.viewProj, false, s.vp, 16 * i, 16);
       gl.uniform1f(v.size, r.voxelSize);
       gl.uniform1f(v.grow, 1);
-      const half = CASCADES[i].half + 3;
       for (const b of frame.bodies) {
-        const body = r.bodies.get(b.id);
-        if (!body || body.count === 0 || b.noShadow || (i > 0 && body.count < FAR_SHADOW_VOXELS)) continue;
-        // (a body well outside this cascade's box casts nothing in it)
-        const m = s.vp, o = 16 * i, bx = b.bones[12], by = b.bones[13], bz = b.bones[14];
-        const px = m[o] * bx + m[o + 4] * by + m[o + 8] * bz + m[o + 12], py = m[o + 1] * bx + m[o + 5] * by + m[o + 9] * bz + m[o + 13];
-        if (Math.abs(px) * CASCADES[i].half > half || Math.abs(py) * CASCADES[i].half > half) continue;
-        let mask = 0;
-        const hide = b.shadowHide || b.hide;
-        if (hide) for (const part of hide) if (part >= 0 && part < 16) mask |= 1 << part;
-        gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
-        gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
-        gl.uniform1ui(v.hide, mask >>> 0);
-        gl.bindVertexArray(body.vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+        const body = b.still ? null : r.bodies.get(b.id);
+        if (body) castBody(b, body, i);
       }
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3027,9 +3057,27 @@ void main() {
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, inst.count);
     };
     const hl = r.glow && frame.highlight ? frame.highlight : null;
+    // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
+    // drawn: its bounds (`b.bound`: { centre, radius } m, as placed) against
+    // the view's six planes
+    const planes = [];
+    for (let k = 0; k < 3; k++) for (const sg of [1, -1]) {
+      const pl = [0, 1, 2, 3].map((c) => viewProj[4 * c + 3] + sg * viewProj[4 * c + k]);
+      planes.push(pl, Math.hypot(pl[0], pl[1], pl[2]));
+    }
+    const outOfView = (bd) => {
+      if (!bd || !bd.centre || !Number.isFinite(bd.radius)) return false;
+      const c = bd.centre, reach = bd.radius + STILL_REACH;
+      for (let k = 0; k < planes.length; k += 2) {
+        const pl = planes[k];
+        if (pl[0] * c[0] + pl[1] * c[1] + pl[2] * c[2] + pl[3] < -reach * planes[k + 1]) return true;
+      }
+      return false;
+    };
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
+      if (b.still && outOfView(b.bound)) continue;
       gl.useProgram(r.voxel.prog);
       setMurk(gl, r.voxel, blind, noise);
       setLight(r.voxel);

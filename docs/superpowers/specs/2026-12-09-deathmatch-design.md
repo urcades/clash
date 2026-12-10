@@ -400,6 +400,63 @@ screen names no killer ("a mace"); scores are kept in memory, not stored
   a rare `dm-at` with a non-finite lift is dropped (a bot's pose blending as it
   dies); the brief window before `dm-bots` arrives logs "not yours".
 
+### As built (slice 6)
+
+Many corpses made cheap. Measured first, on the page (6 fighting, in the
+match, the pane hidden: real animation frames ran but at 10-60 fps, set by
+the pane and the GPU, not the page's script).
+
+- **What a corpse cost.** The server: nothing per beat (kind 7 carries the
+  seated bodies only; the referee reads only seats' deaths). The page: a
+  resting corpse already skipped the ragdoll's step and its voxels' placing;
+  what it still cost each frame was its bones worked out, its snow print
+  worked out, the sound pass's water test, and its draw: one call in the
+  view, one in each shadow cascade, every frame, off the screen too. The
+  bigger cost turned out to be **what lies round it**: each death drops its
+  kit (weapons, shield, rolls), about 4.5 items a corpse, each drawn and
+  shadowed every frame. 56 corpses and 252 items: about 960 draw calls, the
+  script's median 13-16 ms a frame, the GPU's 66-75 ms (timer query).
+- **Frozen** (`Pieces.settled`): a piece (a corpse, a part, a lying item)
+  asleep `rag.freeze_ms` (new knob, 2000; 0 never) is frozen: drawn with the
+  bones it froze in (none worked out again), `still` on its drawn record;
+  its snow print made once; skipped by the sound pass's water test. The
+  renderer draws the frozen into the kept shadow atlas with the place (all
+  cascades drawn again when one freezes, thaws or goes, and as before when
+  the light or the eye moves), not into the live one each frame, and does not
+  draw one outside the view (its placed bounds, `b.bound`). Anything that
+  wakes it thaws it: a blow (`Pieces.blow`), a walker's push (`nudge`: kept,
+  so walking into corpses is as before), new voxels (a cut, fire), a hand
+  taking an item; it freezes again `rag.freeze_ms` after it sleeps. A frozen
+  corpse is struck, cut and landed on as before (its placed voxels stay).
+  The end of the match clears them as before (checked: 0 pieces after).
+- **After** (same 56 corpses, `rag.freeze_ms` 0 against 2000 in turn): about
+  580 draw calls, the script's median 4.5-5.3 ms, the GPU's 29-48 ms. With
+  none lying: 3.5-4.5 ms, about 400 calls, GPU 12-20 ms. So 50 corpses now
+  cost about 1 ms of script; **60 fps is not met in the pane** with six
+  fighting in weather: the GPU (the voxel cubes of what is in view, the
+  flames' shadows at night, rain or snow) and the living bodies' mesh
+  rebuilds (about 10 ms each, 0.2-0.5 a frame while they fight: a wound,
+  pallor, cold or a band redraws a whole body) cost more than the dead.
+  Nothing was cut.
+- **Not done:** one merged mesh for all the frozen (the voxel program skins
+  by a 26-bone uniform, one body a call; a static batch needs its own
+  programs for the view and both shadow passes): each frozen corpse is still
+  one call when in view. Measured, the calls left are mostly items and the
+  racks, not corpses.
+- **The duel** runs the same code (its corpses freeze too); checked: New
+  Game, Fighter, the ring, rung 1 won.
+- **Test aid:** `corpses <n>` (1 to 60; the ` menu's "lay 10 corpses" /
+  "lay 25 corpses"): `fighters::strew` makes a slight body in a drawn kit on
+  body 9 and lays it down lying within 15 m of the middle, two transactions
+  each (a transaction reads what was committed before it: in one, every
+  other corpse had no voxels). In the match only when the server runs with
+  `DM_AIDS=1`.
+- **Fixed on the way:** an extra body's spilled gut threw in `drawSpills`
+  every frame (its matrix past the two bodies' ten), so nothing after it was
+  drawn; extras' spills now draw as 7500000 + 5 × body + k. The hung items'
+  matrices past the eight are made when wanted (their draw ids still overlap
+  the duel's for bodies 3 to 6: not changed).
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried
