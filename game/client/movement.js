@@ -544,5 +544,91 @@ window.Move = (() => {
     if (dx * dx + dz * dz >= r * r) return false;
     return p[1] < other.pos[1] + other.top && p[1] + height > other.pos[1];
   }
-  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS };
+
+  // (solid bodies, slice 1) Every body solid to every other, both ways, by
+  // one rule for all (the player, the clone, the extra fighters, the
+  // deathmatch's others). Each is an upright cylinder: feet `p` (moved in
+  // place), radius `r`, height `h` (m). Two that overlap are parted along
+  // the line between them, each giving by the other's heft over both
+  // (`heft`, below: a heavy, well-footed body barely gives, a slight one on
+  // ice gives nearly all; equals give alike, so two walking into each other
+  // stall). A body this page does not move (`moves` false: another page's)
+  // gives nothing; a body whose way back is blocked by the place (`fits(p)`
+  // false) gives nothing either, and the other takes it all. `was`: its
+  // feet when last parted (or null): a body that has passed the other's
+  // middle since is put back on the side it came from (a dash never goes
+  // through), and an overlap the bodies already had then (a spawn, a
+  // teleport: one moved more than `jump` m in a frame) is eased apart at `ease` m/s,
+  // not at once. `heft` may be a function (worked out only when needed).
+  const EASE = 1.5, PART_JUMP = 4; // (m: past a frame's longest dash, 250 ms at 12.5 m/s)
+  // the least distance from the origin of the segment (x0, z0)–(x1, z1)
+  const near = (x0, z0, x1, z1) => {
+    const ex = x1 - x0, ez = z1 - z0, l2 = ex * ex + ez * ez;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, -(x0 * ex + z0 * ez) / l2)) : 0;
+    return Math.hypot(x0 + ex * t, z0 + ez * t);
+  };
+  function part(list, dt, o = {}) {
+    const ease = Number.isFinite(o.ease) ? o.ease : EASE, jump = Number.isFinite(o.jump) ? o.jump : PART_JUMP;
+    const S = (b) => { if (typeof b.heft === "function") b.heft = b.heft(); return Math.max(1e-6, Number(b.heft) || 0); };
+    const steady = (b) => !!b.was && Math.hypot(b.p[0] - b.was[0], b.p[2] - b.was[2]) < jump;
+    let moved = false;
+    for (let pass = 0; pass < 4; pass++) {
+      let any = false;
+      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+        const a = list[i], b = list[j];
+        if (!(a.p[1] < b.p[1] + b.h && a.p[1] + a.h > b.p[1])) continue;
+        const R = a.r + b.r, dx = b.p[0] - a.p[0], dz = b.p[2] - a.p[2], d = Math.hypot(dx, dz);
+        const known = steady(a) && steady(b);
+        const wx = known ? b.was[0] - a.was[0] : 0, wz = known ? b.was[2] - a.was[2] : 0, w = Math.hypot(wx, wz);
+        // (crossed: one went through the other's middle since, even clean
+        // through in one long frame: back the way it came)
+        const crossed = w > 1e-6 && (d < 1e-6 || wx * dx + wz * dz < 0) && near(wx, wz, dx, dz) < R;
+        if (!crossed && d >= R - 1e-9) continue;
+        let ux, uz;
+        if (crossed) { ux = wx / w; uz = wz / w; }
+        else if (d > 1e-6) { ux = dx / d; uz = dz / d; }
+        else { ux = 1; uz = 0; }
+        const depth = R - (dx * ux + dz * uz);
+        const before = known ? Math.max(0, R - w) : depth;
+        const fix = depth - Math.max(0, before - ease * Math.max(0, dt));
+        if (!(fix > 1e-9)) continue;
+        const sa = S(a), sb = S(b);
+        let ka = a.moves === false ? 0 : sb, kb = b.moves === false ? 0 : sa;
+        for (let t = 0; t < 3; t++) {
+          const tot = ka + kb;
+          if (!(tot > 0)) break;
+          const ma = (fix * ka) / tot, mb = (fix * kb) / tot;
+          const pa = [a.p[0] - ux * ma, a.p[1], a.p[2] - uz * ma], pb = [b.p[0] + ux * mb, b.p[1], b.p[2] + uz * mb];
+          const okA = ka === 0 || !a.fits || a.fits(pa), okB = kb === 0 || !b.fits || b.fits(pb);
+          if (okA && okB) {
+            a.p[0] = pa[0]; a.p[2] = pa[2]; b.p[0] = pb[0]; b.p[2] = pb[2];
+            any = moved = true;
+            break;
+          }
+          if (!okA) ka = 0;
+          if (!okB) kb = 0;
+        }
+      }
+      if (!any) break;
+    }
+    return moved;
+  }
+  // A body's heft against another's (part's): its mass (kg, the body with
+  // all it wears and carries) × its legs' drive (both legs 1, one 0.5, none
+  // 0.2; × √(muscle ÷ 1000)) × its footing (Move.grip's hold, 0..1). Guesses.
+  function heft(o = {}) {
+    const kg = Number(o.kg) > 0 ? Number(o.kg) : DEFAULT_BODY_G / 1000;
+    const legs = Number.isFinite(o.legs) ? o.legs : 2, drive = legs >= 2 ? 1 : legs >= 1 ? 0.5 : 0.2;
+    const muscle = Number(o.muscle) > 0 ? Number(o.muscle) / 1000 : 1;
+    const hold = Number.isFinite(o.footing) ? Math.max(0.05, Math.min(1, o.footing)) : 1;
+    return kg * drive * Math.sqrt(muscle) * hold;
+  }
+  // A body's radius (m) from its build: `radius` (m, the default body's:
+  // `body.radius_mm`) × √(its weight ÷ the default body's), held to 0.85..1.2
+  // of it (a guess: wider as it is heavier).
+  function bodyRadius(weightG, radius = BODY_RADIUS) {
+    const k = Number(weightG) > 0 ? Math.sqrt(Number(weightG) / DEFAULT_BODY_G) : 1;
+    return radius * Math.max(0.85, Math.min(1.2, k));
+  }
+  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS, part, heft, bodyRadius };
 })();

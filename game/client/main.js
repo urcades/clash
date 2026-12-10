@@ -145,8 +145,8 @@
 // time (Hud.slot: the later of the two). R clears all of it here at once.
 //
 // Pieces (Pieces) fall, bounce and come to rest here; each rest is told to
-// the server (`rest`). Walking into a resting piece nudges it; the player
-// and the clone do not pass through each other (Move.blocks).
+// the server (`rest`). Walking into a resting piece nudges it; every body is
+// solid to every other (Move.part: solidBodies).
 //
 // The clone has a place (Clone): it turns to face the player and edges away
 // when they come close, its root feeding motion as the player's does; its
@@ -396,9 +396,6 @@ const duelMain = (DM) => {
   let listenerView = null;
   input.yaw = Math.PI; // at its start, facing the clone along +z
 
-  // the clone as the player's moves meet it ({ pos, top }, Move.blocks), or
-  // null: none yet, or the player already overlaps it (then it lets go)
-  let blocker = null;
   // (weather, slice 3) the snow (Snow): what the page makes of the grid's
   // snow (its strength drawn, the feet in it, the prints sent); made here,
   // before the feet that read it
@@ -415,7 +412,7 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
@@ -1311,7 +1308,6 @@ const duelMain = (DM) => {
   let reticleHand = "right";
   let stanceSeen = false;
   let reopened = false; // the socket closed since the clone's last snapshot
-  const BLOCK_MIN_TOP = 1.0; // metres: the clone blocks the player at least this high (a lying clone is not a step)
   // What a body's damage does to its pose, one record per body (the player
   // and the clone alike): { id, pose (its pose state), caps (its latest
   // `caps` line as shown, { parts, caps }, or null: whole), limpAt (when
@@ -7562,6 +7558,55 @@ const duelMain = (DM) => {
     }
   }
 
+  // (solid bodies, slice 1) Every standing body solid to every other
+  // (Move.part, one rule for all): the player, the clone, the extra
+  // fighters and, in the match, the others' puppets (which this page never
+  // moves: its own body gives way to them). Each body's heft is its mass
+  // (its build's weight, all it carries and wears at full weight: massKg)
+  // × its legs' drive (its caps' legs, its muscle) × its footing there
+  // (footingAt's grip); its radius from its build (body.radius_mm,
+  // Move.bodyRadius); its height its drawn top (the player's less its
+  // crouch). Dead, limp or lying bodies don't block (a guess). Run once a
+  // frame, after the player's move; the npcs' moves are parted on the next.
+  const partWas = new Map();
+  const massKg = (id) => {
+    const f = bodyFigures.get(id), body = f && Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G;
+    const held = arms ? Weapons.carried(arms, holds, id) || 0 : 0;
+    const worn = Weapons.armourBurden(armourOn(id), { ...tuningValues, "armour.burden_pm": 1000 }, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs));
+    const gpm = Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250;
+    return (body + held + worn + (gpm > 0 ? (gearBurden(id) * 1000) / gpm : 0)) / 1000;
+  };
+  function solidBodies(dt) {
+    const knob = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
+    const radius = knob("body.radius_mm", 250) / 1000, ease = knob("body.ease_mm_s", 1500) / 1000;
+    const place = Place.current(), lift = Move.C.STEP;
+    const lying = (id) => downs.has(id) && Down.lying(downs.get(id));
+    const legsOf = (rec) => { const c = rec && rec.caps ? rec.caps.caps : null; return c === null || c === undefined ? 2 : ((c >> 2) & 1) + ((c >> 3) & 1); };
+    const solid = (id, p, h, rec, moves) => ({
+      id, p, h, moves, was: partWas.get(id) || null,
+      r: Move.bodyRadius((bodyFigures.get(id) || {}).weight, radius),
+      heft: () => Move.heft({ kg: massKg(id), legs: legsOf(rec), muscle: muscleOf(id), footing: footingAt(p).grip }),
+      fits: (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], h - lift, HULL),
+    });
+    const list = [];
+    if (!Mortal.locks(Mortal.state(playerCaps)) && !lying(PLAYER)) list.push(solid(PLAYER, player.p, Move.C.HEIGHT - playerLow, playerRec, true));
+    for (const n of npcs.values()) {
+      if (!sets.has(n.id) || deaths.has(n.id) || n.f.locked || (n.puppet ? !n.state.known : n.top === null || lying(n.id))) continue;
+      list.push(solid(n.id, n.state.pos, n.puppet ? Move.C.HEIGHT : Math.max(0.5, n.top), n.rec, !n.puppet));
+    }
+    const was = player.p.slice();
+    if (list.length > 1) Move.part(list, dt, { ease });
+    // (the player drawn between ticks: its last tick's start moved with it)
+    if (player.prev) for (const k of [0, 2]) player.prev[k] += player.p[k] - was[k];
+    partWas.clear();
+    for (const b of list) partWas.set(b.id, b.p.slice());
+    partSeen = list;
+  }
+  // (solid bodies, slice 1: a testing aid, read only: the bodies last parted,
+  // their radius and heft, m and kg-ish)
+  let partSeen = [];
+  window.duelSolid = () => partSeen.map((b) => ({ id: b.id, r: b.r, h: b.h, heft: typeof b.heft === "number" ? b.heft : null, moves: b.moves, kg: massKg(b.id) }));
+
   // (The readout and bodies, slice 1) Both walkers push the ragdolls their
   // hulls meet (Pieces.nudge: out of the hull, `rag.push_share` of the
   // walker's speed) and are slowed by what they push: this frame's move
@@ -9993,9 +10038,6 @@ const duelMain = (DM) => {
     last = now;
     flailClock.now = now; flailClock.dt = Math.min(0.1, frameMs / 1000); // (the flail, slice 2: flailRoll's)
     blowsDue(performance.now()); // (blows heard once what they did has come)
-    // the clone stands in the player's way, unless they already overlap
-    const other = sets.has(CLONE) && cb.top !== null ? { pos: cb.state.pos, top: Math.max(BLOCK_MIN_TOP, cb.top) } : null;
-    blocker = other && !Move.blocks(player.p, Move.C.HEIGHT, other) ? other : null;
     if (input.view !== lastView) {
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
@@ -10082,6 +10124,7 @@ const duelMain = (DM) => {
     // the field, where its moves still go (placeShove; a place already past
     // it is brought back)
     placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
+    solidBodies(Math.min(0.1, frameMs / 1000)); // (solid bodies, slice 1: no body through another)
     // (the arena, slice 2: a landing is judged by the server: landed, Fall)
     // (hazards, slice 2: afloat, deep water caught it: a landing too)
     landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);

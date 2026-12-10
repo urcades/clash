@@ -489,3 +489,47 @@ test("on_ice_a_dash_slides_on_after_it", () => {
   };
   assert.ok(after(ice) > 2 * after(floor), `ice ${after(ice)} floor ${after(floor)}`);
 });
+
+// (solid bodies, slice 1) two bodies never end overlapped, and the one with
+// more heft (mass, legs, footing) walks the other back; equals stall
+test("two_bodies_never_end_overlapped_and_the_heavier_drive_wins", () => {
+  const R = Move.BODY_RADIUS, dt = 1 / 60;
+  const body = (x, kg) => ({ p: [x, 0, 0], was: null, r: R, h: 1.8, heft: Move.heft({ kg }) });
+  // walking into each other at `v` m/s for 3 s: where each ends
+  const meet = (kgA, kgB, v = 3, steps = 180) => {
+    const a = body(-1, kgA), b = body(1, kgB);
+    for (let n = 0; n < steps; n++) {
+      a.was = a.p.slice(); b.was = b.p.slice();
+      a.p[0] += v * dt; b.p[0] -= v * dt;
+      Move.part([a, b], dt);
+      assert.ok(b.p[0] - a.p[0] >= 2 * R - 1e-9, `overlapped at ${n}: ${a.p[0]} ${b.p[0]}`);
+    }
+    return [a.p[0], b.p[0]];
+  };
+  const [ea, eb] = meet(77, 77);
+  assert.ok(Math.abs(ea + eb) < 1e-9 && Math.abs(ea + R) < 1e-9, `equals stall chest to chest: ${ea} ${eb}`);
+  const [ha, hb] = meet(110, 65); // plate against a slight body
+  assert.ok(ha > -R + 0.5 && hb > R + 0.5, `the heavy walks the light back: ${ha} ${hb}`);
+  // a dash: 0.4 m a frame straight through never comes out the far side
+  const a = body(-0.6, 77), b = body(0, 77);
+  b.heft = 1e6; // (a wall of a body)
+  for (let n = 0; n < 10; n++) { a.was = a.p.slice(); b.was = b.p.slice(); a.p[0] += 0.4; Move.part([a, b], dt); }
+  assert.ok(b.p[0] - a.p[0] >= 2 * R - 1e-9, `dashed through: ${a.p[0]} ${b.p[0]}`);
+  // one long frame's dash clean through, out the far side: put back
+  const c = body(-0.6, 77), e = body(0, 77);
+  c.was = c.p.slice(); e.was = e.p.slice(); c.p[0] = 0.7;
+  Move.part([c, e], 0.25);
+  assert.ok(e.p[0] - c.p[0] >= 2 * R - 1e-9, `dashed clean through: ${c.p[0]} ${e.p[0]}`);
+  // a spawn on top: eased apart over a few frames, not at once
+  const s = body(0, 77), t = body(0.1, 77);
+  Move.part([s, t], dt);
+  const first = t.p[0] - s.p[0];
+  assert.ok(first < 2 * R - 1e-3, `at once: ${first}`);
+  for (let n = 0; n < 60; n++) { s.was = s.p.slice(); t.was = t.p.slice(); Move.part([s, t], dt); }
+  assert.ok(t.p[0] - s.p[0] >= 2 * R - 1e-9, `still overlapped: ${t.p[0] - s.p[0]}`);
+  // a body this page does not move gives nothing; one against a wall neither
+  const own = body(0, 77), other = { ...body(0.3, 77), moves: false };
+  own.was = [-0.3, 0, 0]; other.was = [0.3, 0, 0];
+  Move.part([own, other], dt);
+  assert.ok(other.p[0] === 0.3 && own.p[0] <= 0.3 - 2 * R + 1e-9, `${own.p[0]} ${other.p[0]}`);
+});

@@ -147,6 +147,56 @@ Tests stay minimal: the shove's size from a blow (mass and momentum), the
 balance rule, and that two bodies never end overlapped, since these are
 costly to get wrong. `duel-sim` must keep running.
 
+### As built (slice 1)
+
+Every standing body is solid to every other, both ways: the player, the
+clone, the extra fighters, and in the match the other players' puppets.
+
+- **One rule.** `Move.part(bodies, dt, { ease })` in movement.js. Each body
+  is an upright cylinder (feet, radius, height); two that overlap are
+  parted along the line between them, each giving by the other's heft over
+  both. A body whose way back is blocked by the place gives nothing and the
+  other takes it all (walking a body into a wall stops you). A body that
+  went through the other's middle since the last frame, even clean through
+  in one long frame, is put back on the side it came from. An overlap that
+  was already there (a spawn, a teleport: a body moved more than 4 m in a
+  frame) is eased apart at `body.ease_mm_s`.
+- **Heft** (`Move.heft`, guesses): mass in kg (the build's weight plus
+  everything held, worn and carried at full weight) × legs' drive (both
+  legs 1, one 0.5, none 0.2, from the caps; × √(muscle ÷ 1000)) × footing
+  (the grip under it: ice, snow, wet, oil). Equals stall chest to chest;
+  the heavier walks the lighter back.
+- **Radius** (`Move.bodyRadius`): `body.radius_mm` × √(weight ÷ the
+  default body's), held to 0.85..1.2 of it. Height: the player's less its
+  crouch, an npc's drawn top. Dead, limp and lying bodies don't block.
+- **Page.** `solidBodies(dt)` in main.js runs once a frame right after the
+  player's move (it replaces the old `blocker`, which only held the player
+  off the clone). The npcs' own steps are parted on the next frame, so one
+  may show up to a frame's step (about 3 cm) inside another for a frame.
+  `window.duelSolid()`: a read-only test aid (each body's radius, heft, kg).
+- **The match.** A page moves only its own body: it is blocked by the
+  puppets and never pushes them (they give nothing). Pushing other humans
+  waits for slice 2's server shoves. Between the player, the clone and the
+  extras (one browser drives them all) pushing works fully.
+- **duel-sim** parts its two bodies by `Move.part` too (default heft and
+  radius each; it used to hold the clone off a fixed player and end its
+  dash).
+- **Knobs** (2): `body.radius_mm` 250, `body.ease_mm_s` 1500.
+- **Test.** movement.test.mjs
+  `two_bodies_never_end_overlapped_and_the_heavier_drive_wins`.
+
+Seen on the page: the Knight-kit player (103 kg in all, but a slight body
+with muscle 600, heft about 80) against the naked rung-1 clone (79 kg,
+heft about 79) moves it at about half its walk: nearly equals. Walking
+the clone into the portcullis stops both. Dashes into the clone never came
+out the far side (ring and hall). Four fighters crowding the player stayed
+apart (worst 2.7 cm, a frame's step).
+
+Left for later: the clone's mind doesn't know it is being pushed (it just
+finds itself moved); a pushed body is not slowed beyond the share it
+gives; the parting runs on feet positions only (a body on a step above
+another is still parted if their heights overlap).
+
 ## 12. Not in this design
 
 - Grabbing, holding, throwing or tackling a body.

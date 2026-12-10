@@ -988,6 +988,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   if (cr.jam === "elbow") { const w = holds.get(`${CLONE}:1`); holds.delete(`${CLONE}:1`); fc.grasp.right = false; if (w) floor.set(800, { weapon: w.weapon, at: [C.pos[0] + 0.35, 0, C.pos[2] + 0.2] }); }
   let heardStepAt = P.pos.slice(), heardSwing = null;
   let cVel = [0, 0], cPrevPos = C.pos.slice();
+  const partWas = { C: null, P: null }; // (solid bodies, slice 1: where each was when last parted)
   const cVelSeen = [[0, 0]];
   for (let fr = 0; fr < seconds * 60; fr++) {
     const now = fr * frameMs;
@@ -1506,16 +1507,13 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       dashAsk ? { dash: true, boostScale: (Number.isFinite(d.dashScale) ? d.dashScale : 1) * bd.dash, down: false, toward: !!d.dashIn } : undefined);
     if (tenth >= 0) crx.oil.dist[tenth] += Math.hypot(C.pos[0] - cFrom[0], C.pos[2] - cFrom[2]);
     if (crx.firstNear === null && Math.hypot(C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]) <= 1.2) crx.firstNear = now / 1000;
-    // (the bodies do not pass through each other: the clone is held off the
-    // player's body, Move.BODY_RADIUS each, as the game's blockers hold it)
+    // (solid bodies, slice 1: the bodies parted by the game's one rule,
+    // Move.part, each of the default body's heft and radius here)
     {
-      const ox = C.pos[0] - P.pos[0], oz = C.pos[2] - P.pos[2], od = Math.hypot(ox, oz), least = 2 * Move.BODY_RADIUS;
-      if (od < least) {
-        const ux = od > 1e-6 ? ox / od : Math.sin(C.yaw), uz = od > 1e-6 ? oz / od : Math.cos(C.yaw);
-        C.pos[0] = P.pos[0] + ux * least;
-        C.pos[2] = P.pos[2] + uz * least;
-        if (C.dash) C.dash = null;
-      }
+      const R = Move.BODY_RADIUS, H = Move.C.HEIGHT;
+      const list = [{ p: C.pos, was: partWas.C, r: R, h: H, heft: Move.heft({}) }, { p: P.pos, was: partWas.P, r: R, h: H, heft: Move.heft({}) }];
+      Move.part(list, dt);
+      partWas.C = C.pos.slice(); partWas.P = P.pos.slice();
     }
     if (AR) {
       cFeet.pos = C.pos;
