@@ -436,10 +436,13 @@ window.Voxels = (() => {
       if (g === 0) return part < 0 && below !== null && below[c] === 1;
       return part < 0 || group[g - 1].part === part;
     };
+    // (slice 5: the cube as flat arrays, the same cells in the same order)
+    const CN = cube.length, cd = new Int32Array(CN), cx = new Int8Array(CN), cy = new Int8Array(CN), cz = new Int8Array(CN);
+    cube.forEach(([d, x, y, z], k) => { cd[k] = d; cx[k] = x; cy[k] = y; cz[k] = z; });
     // Direction toward empty space: minus the sum of offsets to solid cells.
     const normal = (c, part) => {
       let x = 0, y = 0, z = 0;
-      for (const [d, dx, dy, dz] of cube) if (solid(c + d, part)) { x -= dx; y -= dy; z -= dz; }
+      for (let k = 0; k < CN; k++) if (solid(c + cd[k], part)) { x -= cx[k]; y -= cy[k]; z -= cz[k]; }
       const len = Math.hypot(x, y, z);
       return len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
     };
@@ -447,10 +450,11 @@ window.Voxels = (() => {
     const openness = (c, nrm, part) => {
       let cells = 0, empty = 0;
       const flat = nrm[0] === 0 && nrm[1] === 0 && nrm[2] === 0;
-      for (const [d, dx, dy, dz] of cube) {
-        if (!flat && dx * nrm[0] + dy * nrm[1] + dz * nrm[2] <= 0) continue;
+      const n0 = nrm[0], n1 = nrm[1], n2 = nrm[2];
+      for (let k = 0; k < CN; k++) {
+        if (!flat && cx[k] * n0 + cy[k] * n1 + cz[k] * n2 <= 0) continue;
         cells++;
-        if (!solid(c + d, part)) empty++;
+        if (!solid(c + cd[k], part)) empty++;
       }
       const open = cells === 0 ? 1 : empty / cells;
       return Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
@@ -458,13 +462,18 @@ window.Voxels = (() => {
     const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
     // (slice 5) what is kept of each voxel from last time (null: none,
     // work everything out), and the records made this time
-    const kept = memo ? recall(memo, origins, group, bx, by, bz, x0 - PAD, y0 - PAD, z0 - PAD, sx, sy, sz) : null;
+    const kept = memo ? recall(memo, origins, group, bx, by, bz) : null;
     const recs = memo ? new Array(n) : null;
     const shade = (i, part, cap) => {
       const nrm = normal(cell[i], part);
-      return { voxel: group[i], i, cap, normal: nrm, ao: openness(cell[i], nrm, part), bone: bone[i], bone2: bone2[i], w: w[i] };
+      return { voxel: group[i], i, cap, normal: nrm, ao: openness(cell[i], nrm, part), bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
     };
-    const again = (i, cap, r) => ({ voxel: group[i], i, cap, normal: r.normal, ao: r.ao, bone: bone[i], bone2: bone2[i], w: w[i] });
+    // (slice 5) a kept shade, its bones and weight (made afresh) put in
+    const again = (i, r) => {
+      const s = r.s;
+      s.i = i; s.bone = bone[i]; s.bone2 = bone2[i]; s.w = w[i];
+      return s;
+    };
 
     // Whether the voxel one step inward along `nrm` (the 26-neighbour
     // nearest −nrm) from cell c is crushed.
@@ -514,6 +523,11 @@ window.Voxels = (() => {
     const sore = origins ? soreness(group, open, cell, grid.length, sx, sy) : null;
     for (let i = 0; i < n; i++) {
       const c = cell[i], part = group[i].part;
+      // (slice 5: a kept voxel's hidden or cap needs no cut test: as it was)
+      if (!open[i] && kept && kept.use[i] && kept.recs[i].kind !== 1) {
+        if (kept.recs[i].kind === 2) boundary.push(i); else recs[i] = kept.recs[i];
+        continue;
+      }
       let cut = false;
       if (!open[i]) for (let f = 0; f < 6; f++) {
         const g = grid[c + faces[f]];
@@ -522,11 +536,13 @@ window.Voxels = (() => {
       if (open[i]) {
         isExposed[c] = 1;
         const r = kept && kept.use[i] ? kept.recs[i] : null;
+        const toned = group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb;
         if (r && r.kind === 1) {
-          const s = again(i, false, r);
-          if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
-          if (r.over) s.over = true;
-          if (tone && r.geo) s.tone = toneOf(r.geo, tone);
+          const s = again(i, r);
+          s.sore = sore && group[i].tissue === SKIN && sore[c] > 0 ? sore[c] : 0;
+          // (what the tone reads of the grid: kept, or read now; the grid
+          // round a kept voxel is as it was)
+          s.tone = tone && toned ? toneOf(r.geo || (r.geo = toneGeo(c, s.normal)), tone) : undefined;
           shown.push(s);
           recs[i] = r;
           continue;
@@ -534,9 +550,9 @@ window.Voxels = (() => {
         if (kept) kept.stats.redone++;
         const s = shade(i, -1, false);
         if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
-        if (group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb && overCrushed(c, s.normal)) s.over = true;
-        const geo = (tone || recs) && group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb ? toneGeo(c, s.normal) : null;
-        if (tone && geo) s.tone = toneOf(geo, tone);
+        if (toned && overCrushed(c, s.normal)) s.over = true;
+        const geo = tone && toned ? toneGeo(c, s.normal) : null;
+        if (geo) s.tone = toneOf(geo, tone);
         shown.push(s);
         if (recs) { recs[i] = remember(group[i], bx[i], by[i], bz[i], 1, s); recs[i].geo = geo; }
       } else if (cut) boundary.push(i);
@@ -548,7 +564,7 @@ window.Voxels = (() => {
     for (const i of boundary) {
       const r = kept && kept.use[i] ? kept.recs[i] : null;
       if (r && r.kind !== 1) {
-        if (r.kind === 2) caps.push(again(i, true, r));
+        if (r.kind === 2) caps.push(again(i, r));
         recs[i] = r;
         continue;
       }
@@ -580,61 +596,68 @@ window.Voxels = (() => {
   // Beyond this share of the body's voxels changed, the whole body is
   // worked out again (as cheap, and no marking).
   const MEMO_MOST = 0.25;
-  const cache = () => ({ map: new Map(), origins: null, stamp: 0, stats: { builds: 0, full: 0, changed: 0, redone: 0, still: 0, why: {} } });
+  const REC = Symbol("surface"); // (a voxel's record in its body's memo)
+  const cache = () => ({ prev: [], origins: null, stamp: 0, stats: { builds: 0, full: 0, changed: 0, redone: 0, still: 0, why: {} } });
   const sameRgb = (a, b) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
   function remember(v, x, y, z, kind, s) {
-    const r = { tissue: v.tissue, state: v.state, mark: v.mark, rgb: v.rgb ? v.rgb.slice() : undefined, x, y, z, kind, normal: null, ao: 0, over: false, geo: null, seen: -1 };
-    if (s) { r.normal = s.normal; r.ao = s.ao; r.over = !!s.over; }
-    return r;
+    return { memo: null, part: v.part, vx: v.x, vy: v.y, vz: v.z, tissue: v.tissue, state: v.state, mark: v.mark, rgb: v.rgb ? v.rgb.slice() : undefined, x, y, z, kind, s, geo: null, seen: -1 };
   }
   // Which voxels of `group` keep what the memo has (use[i]) and their
-  // records; the grid spans cells (gx, gy, gz) + [0, sx) × [0, sy) × [0, sz)
-  // in body space. Null: everything is worked out again.
-  function recall(memo, origins, group, bx, by, bz, gx, gy, gz, sx, sy, sz) {
+  // records (bx, by, bz: each voxel's cell in body space). Null: everything
+  // is worked out again.
+  function recall(memo, origins, group, bx, by, bz) {
     const n = group.length, st = memo.stats;
     st.builds++;
+    const stamp = ++memo.stamp, prev = memo.prev;
+    memo.prev = group;
     if (memo.origins !== origins) {
       const why = memo.origins === null ? "new" : "origins";
       st.why[why] = (st.why[why] || 0) + 1;
-      memo.map.clear();
       memo.origins = origins;
       st.full++;
       return null;
     }
-    const stamp = ++memo.stamp, recs = new Array(n), changed = [], map = memo.map;
+    const recs = new Array(n), changed = [];
     for (let i = 0; i < n; i++) {
-      const v = group[i], r = map.get(((v.part * 256 + v.x + 128) * 256 + v.y + 128) * 256 + v.z + 128);
-      if (r) r.seen = stamp;
-      if (r && r.tissue === v.tissue && r.state === v.state && r.mark === v.mark && sameRgb(r.rgb, v.rgb)) recs[i] = r;
+      const v = group[i], r = v[REC];
+      if (r && r.memo === memo && r.part === v.part && r.vx === v.x && r.vy === v.y && r.vz === v.z && r.tissue === v.tissue && r.state === v.state && r.mark === v.mark && sameRgb(r.rgb, v.rgb)) { recs[i] = r; r.seen = stamp; }
       else changed.push(bx[i], by[i], bz[i]);
     }
-    for (const [k, r] of memo.map) if (r.seen !== stamp) { changed.push(r.x, r.y, r.z); memo.map.delete(k); }
+    // (gone, or replaced by another object: its place changed)
+    for (const v of prev) { const r = v[REC]; if (r && r.memo === memo && r.seen !== stamp) changed.push(r.x, r.y, r.z); }
     st.changed += changed.length / 3;
     if (!changed.length) st.still++;
     if (changed.length / 3 > MEMO_MOST * n) { st.full++; st.why.most = (st.why.most || 0) + 1; return null; }
-    const mask = new Uint8Array(sx * sy * sz), R = MEMO_REACH;
+    // the changes gathered in boxes (a wound, as a rule, is one): a change
+    // within MEMO_REACH of a box grows it, else starts one; a voxel within
+    // MEMO_REACH of a box is worked out again
+    const R = MEMO_REACH, boxes = [];
     for (let c = 0; c < changed.length; c += 3) {
-      const ax = Math.max(0, changed[c] - R - gx), bxx = Math.min(sx - 1, changed[c] + R - gx);
-      const ay = Math.max(0, changed[c + 1] - R - gy), byy = Math.min(sy - 1, changed[c + 1] + R - gy);
-      const az = Math.max(0, changed[c + 2] - R - gz), bzz = Math.min(sz - 1, changed[c + 2] + R - gz);
-      for (let z = az; z <= bzz; z++) for (let y = ay; y <= byy; y++) {
-        const row = sx * (y + sy * z);
-        for (let x = ax; x <= bxx; x++) mask[row + x] = 1;
-      }
+      const x = changed[c], y = changed[c + 1], z = changed[c + 2];
+      let b = null;
+      for (const e of boxes) if (Math.max(e[0] - x, x - e[3], e[1] - y, y - e[4], e[2] - z, z - e[5]) <= R) { b = e; break; }
+      if (!b) boxes.push((b = [x, y, z, x, y, z]));
+      if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (z < b[2]) b[2] = z;
+      if (x > b[3]) b[3] = x; if (y > b[4]) b[4] = y; if (z > b[5]) b[5] = z;
     }
     const use = new Uint8Array(n);
-    for (let i = 0; i < n; i++) if (recs[i] && !mask[bx[i] - gx + sx * (by[i] - gy + sy * (bz[i] - gz))]) use[i] = 1;
+    for (let i = 0; i < n; i++) {
+      if (!recs[i]) continue;
+      const x = bx[i], y = by[i], z = bz[i];
+      let near = false;
+      for (const b of boxes) if (x >= b[0] - R && x <= b[3] + R && y >= b[1] - R && y <= b[4] + R && z >= b[2] - R && z <= b[5] + R) { near = true; break; }
+      if (!near) use[i] = 1;
+    }
     return { use, recs, stats: st };
   }
-  // The memo now: this time's records, under their voxels' keys.
+  // The memo now: this time's records, each on its voxel.
   function keep(memo, group, recs) {
     const stamp = memo.stamp;
-    const map = memo.map;
     for (let i = 0; i < group.length; i++) {
-      const v = group[i], r = recs[i];
-      if (r.seen === stamp) continue; // (kept: already under its key)
-      r.seen = stamp;
-      map.set(((v.part * 256 + v.x + 128) * 256 + v.y + 128) * 256 + v.z + 128, r);
+      const r = recs[i];
+      if (r.seen === stamp && r.memo === memo) continue; // (kept: already on it)
+      r.memo = memo; r.seen = stamp;
+      group[i][REC] = r;
     }
   }
 
