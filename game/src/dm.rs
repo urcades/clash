@@ -1837,4 +1837,44 @@ mod tests {
         assert!(m.lock().slots[&b].dead.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// (Rules as data, slice 5) The referee's time with 50 corpses lying:
+    /// a quiet beat, a beat that sends the board, a beat that sees a death
+    /// (`cargo test --release -p duel dm::tests::referee_times -- --ignored
+    /// --nocapture`).
+    #[test]
+    #[ignore]
+    fn referee_times() {
+        let dir = std::env::temp_dir().join(format!("dm-times-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        crate::tuning::set(m.db(), "dm.respawn_s", 60_000).unwrap();
+        crate::fighters::strew(m.db(), 50, 7).unwrap();
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
+        let mut deaths = Vec::new();
+        let (mut quiet, mut board) = (Vec::new(), Vec::new());
+        for round in 0..5 {
+            let (b, _) = m.join(&format!("bb{round}"), "Bo", "slight", 1, 1).unwrap();
+            for _ in 0..200 {
+                let t = Instant::now();
+                m.referee(false);
+                quiet.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            for _ in 0..20 {
+                let t = Instant::now();
+                m.referee(true);
+                board.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+            kill(&m, b, a, Cause::Brain, 0, &[(300, a, crate::harms::BLOW)]);
+            let t = Instant::now();
+            m.referee(false);
+            deaths.push(t.elapsed().as_secs_f64() * 1e3);
+            m.lock().slots.remove(&b);
+        }
+        let med = |v: &mut Vec<f64>| {
+            v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            v[v.len() / 2]
+        };
+        println!("referee ms (median): quiet {:.4}, with the board {:.4}, a death {:.3} {:?}", med(&mut quiet), med(&mut board), med(&mut deaths.clone()), deaths);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
