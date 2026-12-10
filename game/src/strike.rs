@@ -1433,6 +1433,72 @@ fn rotate_into(m: &[f32; 16], d: V3) -> V3 {
     [0, 1, 2].map(|c| (0..3).map(|r| f64::from(m[4 * c + r]) * d[r]).sum())
 }
 
+/// The weapon's line as [`meetings_in`] takes it: the zone the forearm
+/// meets with (`arm`'s, if any) and how far zones behind the base (a
+/// grip's, [`whole`]'s) carry the line back past it, mm (solid bodies,
+/// slice 3: whatever meets first).
+fn blade_line(weapon: &Weapon, arm: Option<&Arm>) -> (Option<usize>, f64) {
+    let fore = arm.map(|a| a.zone);
+    let back = f64::from(
+        weapon
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != fore)
+            .map(|(_, z)| -z.from_mm)
+            .max()
+            .unwrap_or(0)
+            .max(0),
+    );
+    (fore, back)
+}
+
+/// The blade at sample `s`, carried back `back` mm past its base along a
+/// weapon `length` mm long ([`blade_line`]).
+fn blade_at(s: &Sample, length: f64, back: f64) -> (V3, V3) {
+    let (a, b) = (s.base.map(f64::from), s.tip.map(f64::from));
+    if back == 0.0 || length <= 0.0 {
+        return (a, b);
+    }
+    ([0, 1, 2].map(|i| a[i] + (a[i] - b[i]) * back / length), b)
+}
+
+/// How far from a voxel's centre the thickest of `weapon`'s zones meets
+/// it, mm: half a cell and its half thickness ([`meetings_in`]).
+fn thickest_grow(weapon: &Weapon) -> f64 {
+    let size = f64::from(VOXEL_MM);
+    weapon
+        .zones
+        .iter()
+        .map(|z| size / 2.0 + f64::from(z.half_thickness_mm.max(0)))
+        .fold(size / 2.0, f64::max)
+}
+
+/// (Performance pass, slice 6) What [`meetings_in`] sweeps along `path`
+/// with `weapon` (and `arm`'s forearm): for each pair of samples in a row,
+/// the blade's two ends (carried back as [`blade_line`] says) at both, and
+/// the forearm's the same; every instant it checks lies between them.
+fn swept_of(path: &[Sample], weapon: &Weapon, arm: Option<&Arm>) -> crate::reach::Swept {
+    let length = f64::from(weapon.length_mm);
+    let (_, back) = blade_line(weapon, arm);
+    let blades: Vec<(V3, V3)> = path.iter().map(|s| blade_at(s, length, back)).collect();
+    let arms: Vec<(V3, V3)> = match arm {
+        Some(a) => arm_segments(path, a),
+        None => Vec::new(),
+    };
+    let mut stretches = Vec::new();
+    for line in [&blades, &arms] {
+        if line.len() == 1 {
+            let (a, b) = line[0];
+            stretches.push([a, b, a, b]);
+        }
+        for w in line.windows(2) {
+            stretches.push([w[0].0, w[0].1, w[1].0, w[1].1]);
+        }
+    }
+    crate::reach::Swept { stretches, reach_mm: thickest_grow(weapon) }
+}
+
 /// [`meetings`] over several groups, each a body's voxels with its own
 /// bones, in the order the weapon meets them over all the groups
 /// (instant, distance, key), and every instant.
@@ -1459,28 +1525,8 @@ fn meetings_in(
     arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
-    // (solid bodies, slice 3: whatever meets first) zones behind the base,
-    // a grip's ([`whole`]), carry the segment back that far along the
-    // weapon's line; the forearm's zone is met by the arm's own segment
-    let fore = arm.map(|a| a.zone);
-    let back = f64::from(
-        weapon
-            .zones
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != fore)
-            .map(|(_, z)| -z.from_mm)
-            .max()
-            .unwrap_or(0)
-            .max(0),
-    );
-    let v = |s: &Sample| -> (V3, V3) {
-        let (a, b) = (s.base.map(f64::from), s.tip.map(f64::from));
-        if back == 0.0 || length <= 0.0 {
-            return (a, b);
-        }
-        ([0, 1, 2].map(|i| a[i] + (a[i] - b[i]) * back / length), b)
-    };
+    let (fore, back) = blade_line(weapon, arm);
+    let v = |s: &Sample| blade_at(s, length, back);
     // the forearm at each sample: from the palm to the elbow
     let arms: Vec<(V3, V3)> = match arm {
         Some(a) => arm_segments(path, a),
@@ -1524,11 +1570,7 @@ fn meetings_in(
     let size = f64::from(VOXEL_MM);
     let zone_grow = |z: &crate::schema::Zone| size / 2.0 + f64::from(z.half_thickness_mm.max(0));
     // candidates are searched with the thickest zone's growth
-    let grow = weapon
-        .zones
-        .iter()
-        .map(zone_grow)
-        .fold(size / 2.0, f64::max);
+    let grow = thickest_grow(weapon);
     let thrust = thrust_cos as f64 / 1000.0;
     // a point that travels less than a quarter voxel around an instant has
     // no direction worth trusting (near the pivot of a swing)
@@ -2715,7 +2757,14 @@ fn apply_as(
     let stomp = own && req.variant == crate::stomp::STOMP;
     let stomp_side = req.hand.unwrap_or(bodies::RIGHT);
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
-    db.write(|tx| {
+    // (performance pass, slice 6: `cull`, whether it reads only the parts
+    // it can reach; `probe`, a check aid's pass: what it left, read back,
+    // and nothing kept)
+    // (when the kept pass had the writer: its time is from there to its
+    // commit's end, not counting a wait for another write)
+    let held = std::cell::Cell::new(None::<std::time::Instant>);
+    let attempt = |cull: bool, probe: bool| db.write(|tx| {
+        held.set(Some(std::time::Instant::now()));
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
         let bleed = crate::blood::Knobs::read(&tx.read())?;
@@ -2787,7 +2836,9 @@ fn apply_as(
                     posed.push((t.body, pose));
                     placed_bodies.push((
                         t.body,
-                        pose::place(&r, t.body, &pose)?,
+                        // (performance pass, slice 6: placed once the
+                        // blade's swept path is known, below)
+                        Vec::new(),
                         rig::matrices(&pose),
                         Origin {
                             frozen: pose.ints(),
@@ -2822,7 +2873,7 @@ fn apply_as(
                     };
                     placed_bodies.push((
                         t.body,
-                        pose::place_with(&r, t.body, &bones)?,
+                        Vec::new(),
                         bones,
                         Origin {
                             frozen: if matches!(t.at, Placement::Folded(..)) { frozen.ints() } else { row.frozen.clone() },
@@ -3105,46 +3156,6 @@ fn apply_as(
             }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
-        if let Some(p) = placed_bodies
-            .iter()
-            .flat_map(|(_, placed, _, _)| placed)
-            .find(|p| !materials.contains_key(&p.row.tissue))
-        {
-            return refuse(format!("there is no material for {:?}", p.row.tissue));
-        }
-        // (items as matter, slice 3a-2: the armour each struck body wears,
-        // placed with its bones after its own voxels; none worn: the groups
-        // are its voxels alone, exactly as before)
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
-        // (the bow, slice 2: an arrow meets armour by the angle rule, and
-        // its point plate by `shot.plate_pm`)
-        if point_led
-            && let Some(w) = worn.as_mut()
-        {
-            let k = crate::shot::Knobs::read(&r)?;
-            // (firearms, slice 1: a round's nose needs `gun.plate_pm` of
-            // what any point needs against plate, not an arrow's share)
-            let plate_pm = if round_shot { crate::tuning::value_in(&r, "gun.plate_pm")? } else { k.plate_pm };
-            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm });
-        }
-        // (the owner's spear through plate: a piercing head, fully charged,
-        // in both hands, its point fresh)
-        if let Some(w) = worn.as_mut()
-            && charge_pm >= 1000
-            && striking.grip >= 2
-            && weapon.zones.iter().any(|z| z.contact == Contact::Piercing)
-            && let Some(item) = striking.item
-        {
-            w.lance = crate::damage::point_fresh(&r, item, &req.weapon)?;
-        }
-        let groups: Vec<Group<'_>> = placed_bodies
-            .iter()
-            .zip(&armoured)
-            .map(|((_, placed, bones, _), extra)| match extra {
-                Some(all) => (all.as_slice(), bones),
-                None => (placed.as_slice(), bones),
-            })
-            .collect();
         // (items as matter, slice 2a: a worn edge cuts less keenly; a
         // whole item exactly as before)
         let worn_edge = match striking.item {
@@ -3212,6 +3223,98 @@ fn apply_as(
             }
             _ => (weapon.clone(), None),
         };
+        // (performance pass, slice 6) each target's voxels: only the parts
+        // the blade's swept path can come near (`crate::reach`); every part
+        // of a body not read before (its boxes made from them), or when a
+        // tissue has no material row (so the refusal below reads them all)
+        let swept = swept_of(&req.path, &met_by, arm.as_ref());
+        let cull = cull && crate::voxels::TISSUES.iter().all(|t| materials.contains_key(t));
+        let extents = if cull { Some(crate::reach::extents(db)) } else { None };
+        let mut masks: Vec<u32> = Vec::with_capacity(placed_bodies.len());
+        for (body, placed, bones, _) in placed_bodies.iter_mut() {
+            let known = extents.as_ref().and_then(|e| e.lock().unwrap_or_else(std::sync::PoisonError::into_inner).of(*body));
+            let parts = match &known {
+                Some(boxes) => crate::reach::reachable(boxes, bones, &swept),
+                None => pose::ALL_PARTS,
+            };
+            *placed = pose::place_parts(&r, *body, bones, parts)?;
+            // (a body read whole for its boxes: what is out of reach is
+            // dropped all the same, so the carving works on as little)
+            let parts = match (&known, &extents) {
+                (None, Some(e)) => {
+                    let boxes = e.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep(*body, placed);
+                    let parts = crate::reach::reachable(&boxes, bones, &swept);
+                    placed.retain(|p| parts & (1 << p.key.part) != 0);
+                    parts
+                }
+                _ => parts,
+            };
+            masks.push(parts);
+        }
+        if let Some(p) = placed_bodies
+            .iter()
+            .flat_map(|(_, placed, _, _)| placed)
+            .find(|p| !materials.contains_key(&p.row.tissue))
+        {
+            return refuse(format!("there is no material for {:?}", p.row.tissue));
+        }
+        // (items as matter, slice 3a-2: the armour each struck body wears,
+        // placed with its bones after its own voxels; none worn: the groups
+        // are its voxels alone, exactly as before)
+        let (mut armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        // (performance pass, slice 6: worn armour within reach on a part
+        // left unread brings its part in: what armour meets is judged with
+        // its part's voxels)
+        if cull {
+            let mut more_read = false;
+            for (g, (body, placed, bones, _)) in placed_bodies.iter_mut().enumerate() {
+                let Some(Some(all)) = armoured.get(g) else { continue };
+                let mut more = 0u32;
+                for p in &all[placed.len()..] {
+                    let bit = 1u32.checked_shl(u32::from(p.key.part)).unwrap_or(0);
+                    if bit != 0 && (masks[g] | more) & bit == 0 && crate::reach::voxel_near(&p.key, bones, &swept) {
+                        more |= bit;
+                    }
+                }
+                if more != 0 {
+                    masks[g] |= more;
+                    *placed = pose::place_parts(&r, *body, bones, masks[g])?;
+                    more_read = true;
+                }
+            }
+            if more_read {
+                (armoured, worn) = place_armour(&r, &placed_bodies)?;
+            }
+        }
+        // (the bow, slice 2: an arrow meets armour by the angle rule, and
+        // its point plate by `shot.plate_pm`)
+        if point_led
+            && let Some(w) = worn.as_mut()
+        {
+            let k = crate::shot::Knobs::read(&r)?;
+            // (firearms, slice 1: a round's nose needs `gun.plate_pm` of
+            // what any point needs against plate, not an arrow's share)
+            let plate_pm = if round_shot { crate::tuning::value_in(&r, "gun.plate_pm")? } else { k.plate_pm };
+            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm });
+        }
+        // (the owner's spear through plate: a piercing head, fully charged,
+        // in both hands, its point fresh)
+        if let Some(w) = worn.as_mut()
+            && charge_pm >= 1000
+            && striking.grip >= 2
+            && weapon.zones.iter().any(|z| z.contact == Contact::Piercing)
+            && let Some(item) = striking.item
+        {
+            w.lance = crate::damage::point_fresh(&r, item, &req.weapon)?;
+        }
+        let groups: Vec<Group<'_>> = placed_bodies
+            .iter()
+            .zip(&armoured)
+            .map(|((_, placed, bones, _), extra)| match extra {
+                Some(all) => (all.as_slice(), bones),
+                None => (placed.as_slice(), bones),
+            })
+            .collect();
         let carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
@@ -3668,10 +3771,17 @@ fn apply_as(
         }
         let effects: HashMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
-        let rows: HashMap<&VoxelKey, &VoxelRow> = placed_bodies
+        // (each voxel the blow did something to, as it was: performance
+        // pass, slice 6, found in its body's placed voxels, which are in key
+        // order, not a map of them all)
+        let rows: HashMap<&VoxelKey, &VoxelRow> = outcome
+            .effects
             .iter()
-            .flat_map(|(_, placed, _, _)| placed)
-            .map(|p| (&p.key, &p.row))
+            .filter_map(|(k, _)| {
+                let (_, placed, ..) = placed_bodies.iter().find(|(b, ..)| *b == k.body)?;
+                let i = placed.binary_search_by(|p| p.key.cmp(k)).ok()?;
+                Some((&placed[i].key, &placed[i].row))
+            })
             .collect();
 
         let (mut removed, mut crushed) = (0u32, 0u32);
@@ -3762,7 +3872,7 @@ fn apply_as(
         let mut lungs_gone: HashSet<BodyId> = HashSet::new();
         let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
         let partly = breaks::partly_pm(&values);
-        for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
+        for (body, _, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             // its broken bones before this strike
             let broken = breaks::rows_of(&tx.read(), *body)?;
@@ -3770,7 +3880,7 @@ fn apply_as(
             let kept: Vec<usize> = if cut {
                 let freed = Freed {
                     body: *body,
-                    placed,
+                    bones,
                     origin,
                     cells,
                 };
@@ -3778,7 +3888,6 @@ fn apply_as(
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
-                    let world: HashMap<&VoxelKey, [f32; 3]> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
                     let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
                     for &i in &split.kept {
                         owner[i] = Some(*body);
@@ -3790,7 +3899,7 @@ fn apply_as(
                     }
                     let at: Vec<(VoxelKey, [f32; 3])> = cells
                         .iter()
-                        .map(|c| (c.key.clone(), world.get(&c.key).copied().unwrap_or([0.0; 3])))
+                        .map(|c| (c.key.clone(), pose::world_of(&c.key, bones).1))
                         .collect();
                     crate::shot::follow_cut(tx, *body, &at, &owner)?;
                 }
@@ -4465,7 +4574,7 @@ fn apply_as(
             }
             crate::push::shoves(&wants, |b| crate::fall::mass_g(&r, b), upk)?
         };
-        Ok(Struck {
+        let struck = Struck {
             id: id.raw(),
             removed,
             crushed,
@@ -4476,13 +4585,139 @@ fn apply_as(
             clash: clash.map(|(c, _, _, _, _)| c),
             reached: reached(&outcome.effects),
             shoves,
-        })
-    })
-    .map_err(|e| match e.rejected::<Refused>() {
+        };
+        let read: usize = placed_bodies.iter().map(|(_, p, ..)| p.len()).sum();
+        let left = if crate::reach::checking() > 0 {
+            Some((format!("{struck:?}"), crate::reach::check::digest(&tx.during())?))
+        } else {
+            None
+        };
+        if probe {
+            return Err(fold3::Error::reject(Probe(left, read)));
+        }
+        Ok((struck, left, read))
+    });
+    let start = std::time::Instant::now();
+    let checking = crate::reach::checking();
+    let mut fulls = Vec::new();
+    for _ in 0..checking.min(2) {
+        fulls.push(attempt(false, true));
+    }
+    let full_ms = start.elapsed();
+    let start = std::time::Instant::now();
+    let culled = crate::reach::culling();
+    let kept = attempt(culled, false);
+    let took = start.elapsed();
+    let took = held.get().map_or(took, |t| t.elapsed());
+    if crate::reach::timing() || checking > 0 {
+        report(req, &fulls, &kept, took, full_ms, culled);
+    }
+    kept.map(|(s, ..)| s).map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     })
 }
+
+/// What one pass of a strike left, for the check aid: its reply and
+/// tables, or its refusal, or its failure.
+#[derive(Debug, PartialEq)]
+enum Left {
+    Kept(String, crate::reach::Digest),
+    Refused(String),
+    Failed(String),
+}
+
+type Pass = fold3::Result<(Struck, Option<(String, crate::reach::Digest)>, usize)>;
+
+fn left_of(pass: &Pass) -> (Left, usize) {
+    match pass {
+        Ok((_, Some((reply, d)), read)) => (Left::Kept(reply.clone(), d.clone()), *read),
+        Ok((s, None, read)) => (Left::Kept(format!("{s:?}"), Vec::new()), *read),
+        Err(e) => match (e.rejected::<Probe>(), e.rejected::<Refused>()) {
+            (Some(Probe(Some((reply, d)), read)), _) => (Left::Kept(reply.clone(), d.clone()), *read),
+            (Some(Probe(None, read)), _) => (Left::Failed("no digest".into()), *read),
+            (_, Some(Refused(why))) => (Left::Refused(why.clone()), 0),
+            _ => (Left::Failed(e.to_string()), 0),
+        },
+    }
+}
+
+/// (Performance pass, slice 6) The check aid's and the timing aid's line
+/// for one strike: `strike-time` (the kept pass's writer time and the
+/// voxels it read), and with `STRIKE_CULL_CHECK` `strike-check` (whether
+/// it left exactly what reading every part left, and where not).
+fn report(req: &Request, fulls: &[Pass], kept: &Pass, took: std::time::Duration, full: std::time::Duration, culled: bool) {
+    let (k, read) = left_of(kept);
+    let what = format!(
+        "{} {} {} by {} on {}",
+        req.weapon,
+        req.attack,
+        req.variant,
+        req.attacker,
+        req.targets
+            .iter()
+            .map(|t| format!("{}{}", t.body, if matches!(t.at, Placement::Posed(_)) { "" } else { "p" }))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if crate::reach::timing() {
+        let drained = crate::reach::DRAINED_NS.load(std::sync::atomic::Ordering::Relaxed) / 1000;
+        crate::reach::log(&format!("strike-time {} us read {read} {} drained {drained} us ({what})", took.as_micros(), if culled { "reach" } else { "all" }));
+    }
+    if fulls.is_empty() {
+        return;
+    }
+    let lefts: Vec<(Left, usize)> = fulls.iter().map(left_of).collect();
+    let (f, full_read) = &lefts[0];
+    let same = *f == k;
+    let control = lefts.get(1).map(|(c, _)| c == f);
+    let kind = match &k {
+        Left::Kept(..) => "kept",
+        Left::Refused(_) => "refused",
+        Left::Failed(_) => "failed",
+    };
+    let mut diff = String::new();
+    if !same {
+        match (f, &k) {
+            (Left::Kept(fr, fd), Left::Kept(kr, kd)) => {
+                if fr != kr {
+                    diff.push_str(&format!(" reply: {fr} | {kr}"));
+                }
+                for (a, b) in fd.iter().zip(kd) {
+                    if a != b {
+                        diff.push_str(&format!(" {}: {} rows vs {}", a.0, a.1, b.1));
+                    }
+                }
+            }
+            (a, b) => diff.push_str(&format!(" {a:?} | {b:?}")),
+        }
+    }
+    crate::reach::log(&format!(
+        "strike-check {} {kind} read {full_read} -> {read} full {} us kept {} us{} ({what}){diff}",
+        if same { "same" } else { "DIFFERS" },
+        full.as_micros() / fulls.len() as u128,
+        took.as_micros(),
+        match control {
+            Some(true) => " control same",
+            Some(false) => " control DIFFERS",
+            None => "",
+        },
+    ));
+}
+
+/// (Performance pass, slice 6) A check aid's pass, dropped: what it left
+/// ([`crate::reach::check::digest`] and the reply), and how many voxels it
+/// read.
+#[derive(Debug)]
+pub(crate) struct Probe(pub Option<(String, crate::reach::Digest)>, pub usize);
+
+impl std::fmt::Display for Probe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a check pass")
+    }
+}
+
+impl std::error::Error for Probe {}
 
 /// (Bodies, slice 4) What one strike did, for the harms it writes: one
 /// [`crate::schema::Harm`] per part of a fighter it reached (as
@@ -6544,7 +6779,10 @@ const MIN_SPIN_RADIUS_MM: f64 = 100.0;
 /// the strike, how a piece cut from it starts, and what it still holds.
 struct Freed<'a> {
     body: BodyId,
-    placed: &'a [Placed],
+    /// Its bones, where its cells are placed (performance pass, slice 6:
+    /// a strike reads only the parts it can reach; the walk places every
+    /// cell, as reading them all placed them).
+    bones: &'a Bones,
     origin: &'a Origin,
     cells: &'a [sever::Cell],
 }
@@ -6589,12 +6827,9 @@ impl Freed<'_> {
             return Ok((split, gone, Vec::new()));
         }
 
-        let world: HashMap<&VoxelKey, [f32; 3]> =
-            self.placed.iter().map(|p| (&p.key, p.world_mm)).collect();
         let world_of = |ix: &[usize]| -> Vec<V3> {
             ix.iter()
-                .filter_map(|&i| world.get(&cells[i].key))
-                .map(|w| w.map(f64::from))
+                .map(|&i| pose::world_of(&cells[i].key, self.bones).1.map(f64::from))
                 .collect()
         };
         let rest = world_of(&split.kept);
@@ -36702,6 +36937,34 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                     );
                 }
             }
+        }
+    }
+
+    /// Performance pass, slice 6: the writer's time of a strike on a body
+    /// already struck (its boxes kept), by where it lands:
+    /// `cargo test --release -p duel strike_time_by_reach -- --ignored
+    /// --nocapture`, with `STRIKE_CULL=0` for every part read.
+    #[test]
+    #[ignore]
+    fn strike_time_by_reach() {
+        for (what, part, y_mm) in [
+            ("forearm", LOWER_LEFT_ARM, forearm_mid()),
+            ("thigh", LEFT_LEG, THIGH_MM),
+            ("neck", NECK, between(NECK, HEAD)),
+        ] {
+            let db = arena();
+            let (_, path) = row_sweep(&db, &clone_pose(), part, y_mm);
+            let req = light(path);
+            let mut times = Vec::new();
+            let n: u64 = std::env::var("PROBE_N").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            for i in 0..n {
+                bodies::reset(&db).unwrap();
+                let t = std::time::Instant::now();
+                apply(&db, &req, T0 + 5000 * i, 1000).unwrap();
+                times.push(t.elapsed());
+            }
+            times.sort();
+            println!("strike on the {what}: median {:?} (min {:?})", times[times.len() / 2], times[0]);
         }
     }
 }

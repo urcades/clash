@@ -514,6 +514,46 @@ function fixtureClone() {
   return set;
 }
 
+test("preview_by_bone_meets_what_the_whole_scan_meets", () => {
+  // performance pass, slice 6: the preview looks only at the bones whose
+  // box a stretch of the path comes near; the same hits, in the same
+  // order, the same first meeting, as scanning every voxel
+  const body = Cut.rigid(fixtureClone(), skin, VOXEL);
+  const weapons = [
+    { contact: "edged", grip_mm: 120, blade_mm: 900, half_thickness_mm: 2 },
+    { contact: "blunt", grip_mm: 300, blade_mm: 500, half_thickness_mm: 40 },
+  ];
+  let met = 0, tried = 0;
+  for (let trial = 0; trial < 240; trial++) {
+    const zero = Rig.zero(rig);
+    for (const k in rig.joints) zero[k] = zero[k].map(() => (random() - 0.5) * 1.2);
+    Cut.place(body, Rig.matrices(rig, { pos: [0, 0, 0], yaw: random() * 6.28 }, zero));
+    const at = () => [random() * 3 - 1.5, random() * 2.4 - 0.2, random() * 3 - 1.5];
+    const path = Array.from({ length: 2 + Math.floor(random() * 8) }, () => {
+      const base = at(), d = [random() - 0.5, random() - 0.5, random() - 0.5], l = Math.hypot(...d) || 1;
+      return { base, tip: base.map((v, k) => v + (0.9 * d[k]) / l) };
+    });
+    for (const reach of [Cut.reach(weapons[trial % 2], fixture.voxel_mm), 0.03]) {
+      for (const cap of [Cut.PREVIEW_CAP, 1, 5000]) {
+        Cut.previewWhole(true);
+        const whole = Cut.preview(path, body, reach, cap);
+        const wholeLand = Cut.landing(path, body, reach, cap);
+        Cut.previewWhole(false);
+        const byBone = Cut.preview(path, body, reach, cap);
+        const byBoneLand = Cut.landing(path, body, reach, cap);
+        assert.deepEqual(Array.from(byBone.hits), Array.from(whole.hits), `trial ${trial}`);
+        assert.equal(byBone.first, whole.first);
+        assert.equal(byBone.firstAt, whole.firstAt);
+        assert.deepEqual(Array.from(byBoneLand.hits), Array.from(wholeLand.hits), `landing, trial ${trial}`);
+        assert.equal(byBoneLand.firstAt, wholeLand.firstAt);
+        tried++;
+        if (whole.hits.length) met++;
+      }
+    }
+  }
+  assert.ok(met > tried / 10 && met < tried - tried / 10, `both cases tried (${met} of ${tried} met)`);
+});
+
 test("preview_benchmark", (t) => {
   const { Attack } = window;
   const body = Cut.rigid(fixtureClone(), skin, VOXEL);

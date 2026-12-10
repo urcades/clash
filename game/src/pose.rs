@@ -200,38 +200,65 @@ pub fn place_with(
     body: BodyId,
     bones: &[[f32; 16]; BONES],
 ) -> fold3::Result<Vec<Placed>> {
-    let lo = VoxelKey {
+    place_parts(r, body, bones, ALL_PARTS)
+}
+
+/// Every part in `PARTS`, as a mask for [`place_parts`].
+pub const ALL_PARTS: u32 = (1 << PARTS.len()) - 1;
+
+/// (Performance pass, slice 6) The voxels of `body`'s parts named by
+/// `parts` (bit `p` for part `p`), carried by `bones`, in `VoxelKey`
+/// order: one range read per part, each placed exactly as
+/// [`place_with`] places it (with [`ALL_PARTS`] it is `place_with`).
+pub fn place_parts(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    bones: &[[f32; 16]; BONES],
+    parts: u32,
+) -> fold3::Result<Vec<Placed>> {
+    let at = |part: usize, c: i16| VoxelKey {
         body,
-        part: 0,
-        x: i16::MIN,
-        y: i16::MIN,
-        z: i16::MIN,
+        part: part as PartIx,
+        x: c,
+        y: c,
+        z: c,
     };
-    let hi = VoxelKey {
-        body,
-        part: (PARTS.len() - 1) as PartIx,
-        x: i16::MAX,
-        y: i16::MAX,
-        z: i16::MAX,
-    };
-    r.voxels
-        .range(lo..=hi)
-        .map(|row| {
+    let mut out = Vec::new();
+    let mut part = 0;
+    while part < PARTS.len() {
+        if parts & (1 << part) == 0 {
+            part += 1;
+            continue;
+        }
+        // (a run of wanted parts is one range: the key is part-major)
+        let mut last = part;
+        while last + 1 < PARTS.len() && parts & (1 << (last + 1)) != 0 {
+            last += 1;
+        }
+        for row in r.voxels.range(at(part, i16::MIN)..=at(last, i16::MAX)) {
             let (key, row) = row?;
-            let bone = rig::bone_of(key.part, key.y);
-            let m = &bones[bone];
-            let v = VOXEL_MM as f32;
-            let l = [key.x as f32 * v, key.y as f32 * v, key.z as f32 * v];
-            let world_mm =
-                [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
-            Ok(Placed {
+            let (bone, world_mm) = world_of(&key, bones);
+            out.push(Placed {
                 key,
                 row,
                 bone: bone as u8,
                 world_mm,
-            })
-        })
-        .collect()
+            });
+        }
+        part = last + 1;
+    }
+    Ok(out)
+}
+
+/// The bone carrying the voxel `key` (a part in `PARTS`) and the world
+/// position of its centre under `bones`, in mm: as every placing does it.
+pub fn world_of(key: &VoxelKey, bones: &[[f32; 16]; BONES]) -> (usize, [f32; 3]) {
+    let bone = rig::bone_of(key.part, key.y);
+    let m = &bones[bone];
+    let v = VOXEL_MM as f32;
+    let l = [key.x as f32 * v, key.y as f32 * v, key.z as f32 * v];
+    let world_mm = [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+    (bone, world_mm)
 }
 
 #[cfg(test)]

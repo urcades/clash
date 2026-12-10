@@ -47,6 +47,7 @@ pub mod parry;
 pub mod pose;
 pub mod rack;
 pub mod rate;
+pub mod reach;
 pub mod respawn;
 #[cfg(test)]
 mod samecheck;

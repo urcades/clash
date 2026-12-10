@@ -328,6 +328,46 @@ window.Cut = (() => {
   // At most `cap` hits: the sweep stops once that many are met.
   // With a box profile, `zone` (an index into its zones) counts only the
   // voxels that zone meets: whether the head itself meets anything.
+  // (performance pass, slice 6) A placed body's voxels by bone (`start`,
+  // `index`: bone b's are index[start[b]..start[b + 1]]), made once per
+  // placed set and kept on it; and each bone's box of its voxels' world
+  // positions now (x0 y0 z0 x1 y1 z1; `odd` a bone with a coordinate that
+  // is not a number, always looked at).
+  const BONE_SCAN_LEAST = 64;
+  let wholeScan = false;
+  function boneBoxes(body) {
+    const n = body.count, bone = body.bone;
+    if (!bone || bone.length < n) return null;
+    let by = body.byBone;
+    if (!by || by.bone !== bone || by.n !== n) {
+      let nb = 0;
+      for (let i = 0; i < n; i++) if (bone[i] + 1 > nb) nb = bone[i] + 1;
+      const start = new Int32Array(nb + 1), index = new Int32Array(n);
+      for (let i = 0; i < n; i++) start[bone[i] + 1]++;
+      for (let b = 0; b < nb; b++) start[b + 1] += start[b];
+      const at = start.slice(0, nb);
+      for (let i = 0; i < n; i++) index[at[bone[i]]++] = i;
+      by = body.byBone = { bone, n, start, index, box: new Float64Array(6 * nb), odd: new Uint8Array(nb) };
+    }
+    const { start, index, box, odd } = by, world = body.world;
+    for (let b = 0; b + 1 < start.length; b++) {
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, nan = 0;
+      for (let j = start[b]; j < start[b + 1]; j++) {
+        const i = index[j], x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2];
+        if (x !== x || y !== y || z !== z) { nan = 1; continue; }
+        if (x < x0) x0 = x; if (x > x1) x1 = x;
+        if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (z < z0) z0 = z; if (z > z1) z1 = z;
+      }
+      const o = 6 * b;
+      box[o] = x0; box[o + 1] = y0; box[o + 2] = z0; box[o + 3] = x1; box[o + 4] = y1; box[o + 5] = z1;
+      odd[b] = nan;
+    }
+    return by;
+  }
+  // (a test aid) every preview scans every voxel, as before slice 6
+  const previewWhole = (on) => { wholeScan = !!on; };
+
   const PREVIEW_CAP = 300;
   function preview(samples, body, reach, cap = PREVIEW_CAP, zone = -1) {
     const n = body.count, world = body.world;
@@ -365,6 +405,11 @@ window.Cut = (() => {
       if (now.length > 1) now.sort((p, q) => near2[p] - near2[q] || p - q);
       for (const i of now) hits.push(i);
     };
+    // (performance pass, slice 6) each bone's box this call: a stretch of
+    // the path looks only at the voxels of the bones whose box its own box
+    // meets (the same voxels: the test is each voxel's, as before; only
+    // their order differs, and `test` orders what it meets itself)
+    const parts = !wholeScan && n >= BONE_SCAN_LEAST ? boneBoxes(body) : null;
     // the voxels inside the box of blades `from` and `to`, grown by reach
     const gather = (from, to) => {
       let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
@@ -375,6 +420,18 @@ window.Cut = (() => {
       }
       x0 -= grow; y0 -= grow; z0 -= grow; x1 += grow; y1 += grow; z1 += grow;
       let count = 0;
+      if (parts) {
+        const { start, index, box, odd } = parts;
+        for (let b = 0; b + 1 < start.length; b++) {
+          const o = 6 * b;
+          if (!odd[b] && (box[o + 3] < x0 || box[o] > x1 || box[o + 4] < y0 || box[o + 1] > y1 || box[o + 5] < z0 || box[o + 2] > z1)) continue;
+          for (let j = start[b]; j < start[b + 1]; j++) {
+            const i = index[j], x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2];
+            if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1 && met[i] !== round) cand[count++] = i;
+          }
+        }
+        return count;
+      }
       for (let i = 0; i < n; i++) {
         const x = world[3 * i], y = world[3 * i + 1], z = world[3 * i + 2];
         if (x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1 && met[i] !== round) cand[count++] = i;
@@ -976,7 +1033,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, previewWhole, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

@@ -1278,6 +1278,15 @@ pub struct Arena {
     pub paint_faces: MapView<u8, i64>,
 }
 
+impl ArenaWrite<'_> {
+    /// (Performance pass, slice 6: a check aid) Every source and view as
+    /// this transaction has written it so far (the graph run over its
+    /// writes first, as a view read in a transaction is).
+    pub fn during(&self) -> ArenaRead<'_> {
+        <Arena as Schema>::read(self.__handles, fold3::schema::At::During(self.__tx))
+    }
+}
+
 impl Declare for Arena {
     fn declare(b: &mut ArenaBuilder) {
         b.strikes.retain(Retain::Count(256));
