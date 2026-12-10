@@ -293,3 +293,30 @@ generation 38 (weather design, section 15):
   actually grasp weapons, or a coarser/cheaper hook/blade hand. Same
   principles should apply to arms and legs alike. this is a rough idea, it
   should be refined later"
+
+## 2026-12-09: spikes, after deathmatch slice 1
+
+- "I'd want spikes to be a lot more devastating, longer spikes the entire
+  length of the body that do guaranteed maximum penetration damage, like long
+  gunshot wounds. Landing on spikes should have a very real possibility of
+  bisecting a player or instantly destroying their brain/spine"
+- "Falls from 8m should also be pretty devastating, the bike inside the legs
+  should pierce through the skin from the inside - maybe we slot this in for
+  body physics refinements later"
+- Should plate stop a spike? "I'd say nothing should stop them, they're
+  intended to be a hard barrier around the level, and a definite death"
+  (built: spikes design, section 6).
+
+## 2026-12-09: solid bodies and pushes
+
+- "it's actually possible for me to run entirely through an opponent"; "one
+  of my hopes is that it's actually possible to forcibly push other players
+  off of surfaces, whether this is an extension of recoil or parrying or
+  shield pushes, like shield bashes"; "maybe the haft or the flat of the
+  blade or the sheer act of swinging forcibly pushes the opponent
+  backwards"; "we introduce true player-to-player collision and the pushback
+  mechanism that I've described."
+- Answers in the design talk: solid always and pushed by weight and strength
+  ("Yes to both"); "Every blow pushes"; "Whatever meets"; knockdowns "Yes, by
+  balance"; the minds push on purpose ("Yes"); build it before the bots ("I
+  approve"). Built: bodies-and-pushes design, section 11.

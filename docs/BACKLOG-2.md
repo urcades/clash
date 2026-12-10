@@ -46,6 +46,58 @@ section 8)
   death then R. One console warning on Start ("the weapon cannot move that
   fast"), likely the old weapon leaving the hand.
 
+**The deathmatch** (generations 40 to 54; `docs/superpowers/specs/2026-12-09-deathmatch-design.md`,
+section 9)
+
+- Not played by the owner. Measured at 60 fps with six fighting and 50 corpses
+  (day and night snow, 1024x768, one Mac); not checked full screen, on retina,
+  or on another graphics card (guess: over 16 ms at twice 1920x1080).
+- Not checked: a corpse in armour up close; the owner's own death and respawn
+  on the final code; the duel's E key and wound wrap after the bot fixes.
+- Falls and the moat are still judged by each page for its own body, not by
+  the server from positions.
+- No names drawn over bodies; the death screen names no killer.
+- A ranger in the match has no quiver.
+- A respawn reloads the page (a few seconds).
+- Scores are kept in memory: a server restart starts a new match.
+- The bots' helper costs about 40 % of a core and 500 MB; the image is 198 MB
+  of the 200 allowed.
+- Laying 50 corpses at once stalls the server and the bots' queued lines are
+  then refused as too fast (paint, wraps); a fix was being built 2026-12-10.
+- A bot once fell through the floor while limp; a bot swung a spear one-handed
+  and was refused (the duel's clone shows the same warning); a leftover bow
+  piece with no item lying as it (cause not found).
+- Fire beside a frozen corpse neither woke nor burned it in 20 s (corpses may
+  not burn at all; not checked).
+- Each frozen corpse's group is still one draw per patch; falling snow and the
+  ground are the largest costs left.
+- The east and west racks and the great-weapon rack; the moat filling until it
+  hides the spikes; wind strongest on the bridges; a place per page
+  (`?place=hall`).
+- Extras (bodies 3 to 6) don't get rain soak, dressing, the rack, growth or the
+  readout; paint does not move to an extra's corpse; bags and quivers of bodies
+  3 to 6 share drawing numbers with the duel's.
+
+**Spikes that kill** (generation 42; `docs/superpowers/specs/2026-12-09-spikes-design.md`,
+section 6)
+
+- A body's limp ragdoll drops between the spikes to the moat floor afterwards.
+- The death report's first line names the foot for a spike that went on through
+  the arm.
+- Not checked in the page: a landing on a field spike.
+
+**Solid bodies and pushes** (generations 45 to 49;
+`docs/superpowers/specs/2026-12-09-bodies-and-pushes-design.md`, section 11)
+
+- Not played by the owner.
+- The clone's mind doesn't know it is being pushed; a pushed body is not slowed
+  beyond the share it gives; bodies are parted on feet positions only.
+- The clone's shove follows the shield's swing, not the line between bodies.
+- A knocked-down body stops at the moat's lip: no shove into the moat was seen
+  in three page tries.
+- Not checked: the shield bash's look, the death report's words for flat and
+  haft blows, ice and wet footing live, the field's pit and ditch on the page.
+
 **Weather fix-ups** (generation 38; weather design section 15)
 
 - The ring's pool is small: about 2 m², 8-15 mm deep, because the earth floor

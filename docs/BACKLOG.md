@@ -88,7 +88,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project; generation 38 (2026-12-09, main at ecfcea8) added the nine weather fix-ups from the owner's first play; generation 39 (2026-12-09, main at c713b73) added the new-game screens. Generation 39 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project; generation 38 (2026-12-09, main at ecfcea8) added the nine weather fix-ups from the owner's first play; generation 39 (2026-12-09, main at c713b73) added the new-game screens; generation 40 (2026-12-09, main at 3759fad) added deathmatch slice 1 (the hall); generation 41 (main at 2513f67) slice 2 (many bodies on one page); generation 42 (main at 194cae8) spikes that kill; generation 43 (main at 47852ba) slice 3 (the shared match); generation 44 (main at e61cfad) slice 5 (the match: kills, respawns, the scoreboard); generations 45 to 49 (2026-12-10, main at b47ded5, a351b6e, 52af7a5, 7c14be0, 5213b65) solid bodies and pushes, slices 1 to 5; generation 50 (main at 6d1b272 and the Dockerfile trim) slice 4 (bots on the server, node in the image, 198 MB of 200); generations 51 to 53 (2026-12-10, main at cd62e25, 41108ee, 94a3cb7) slice 6 (many corpses made cheap); generation 54 (2026-12-10, main at 09425c8) the bots' rejected lines fixed. Generation 54 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -147,7 +147,27 @@ all round); breath as faint mist; voxel flames; melee blows on walls and
 floors heard and marked, grazing blows glance; the ring's floor steps down
 three 50 mm terraces to a middle where hard rain pools.
 
-Nothing is in progress. To judge in play first: weather and light
+**The deathmatch is built** (2026-12-09 to 12-10, generations 40 to 54):
+designed and approved (`docs/superpowers/specs/2026-12-09-deathmatch-design.md`),
+six slices: the hall (a new place with a spiked moat), many bodies on one
+page, the shared match on the server (`/?dm`, D on the title), bots that fill
+it to six and run in a node helper beside the server, the match itself
+(kills credited, respawns, the scoreboard on I), and many corpses made cheap
+(still pieces frozen and batched; 60 fps measured with six fighting and 50
+corpses, day and night snow, 1024x768, one Mac). Then the bots' rejected
+lines were fixed (generation 54). Not yet played by the owner.
+
+**Spikes that kill** (generation 42, `docs/superpowers/specs/2026-12-09-spikes-design.md`):
+1.8 m moat spikes that go through any armour; about 78 % of landings die at
+once.
+
+**Solid bodies and pushes** (generations 45 to 49,
+`docs/superpowers/specs/2026-12-09-bodies-and-pushes-design.md`): every body
+solid to every other and pushed by heft; every blow pushes; whatever meets
+first (haft, flat, forearm) lands; balance and knockdowns; the minds push
+toward edges on purpose. Not yet played by the owner.
+
+Nothing is in progress. To judge in play first: the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun
@@ -715,6 +735,13 @@ Add to it as work goes; nothing here is scheduled.
   2026-12-07; the arena, project 10, too, 2026-12-06.)
 
 **Come up since:**
+
+- Bones through the skin from hard falls (owner, 2026-12-09): "Falls from
+  8m should also be pretty devastating, the bike inside the legs should
+  pierce through the skin from the inside - maybe we slot this in for body
+  physics refinements later" (the owner wrote "bike"; "bone" is a guess at what was meant).
+- CLAUDE.md's free-keys list is out of date: I is now the deathmatch
+  scoreboard and O the wound wrap (CLAUDE.md is untracked; fix it locally).
 
 - A server-side check that a blow cannot pass through a wall (today only the
   browser cuts the swing short).
