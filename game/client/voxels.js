@@ -127,13 +127,17 @@ window.Voxels = (() => {
   function put(set, part, x, y, z, tissue, state, rgb, mark = 0) {
     const v = { part, x, y, z, tissue, state, mark };
     if (rgb) v.rgb = rgb;
-    set.voxels.set(key(part, x, y, z), v);
+    const k = key(part, x, y, z);
+    set.voxels.set(k, v);
     set.dirty = true;
+    if (set.log) set.log.push(k); // (performance pass, slice 5: the keys changed, for Dressing)
   }
 
   function remove(set, part, x, y, z) {
-    set.voxels.delete(key(part, x, y, z));
+    const k = key(part, x, y, z);
+    set.voxels.delete(k);
     set.dirty = true;
+    if (set.log) set.log.push(k);
   }
 
   // Rest-pose origin of each part in body space, in whole voxels: the sum of

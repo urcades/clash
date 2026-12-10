@@ -1969,7 +1969,7 @@ const duelMain = (DM) => {
   // againMs: of them, the sets built before (not a body new or sent whole); check:
   // each build from the memo also worked out whole and compared, array for
   // array (checked: bodies compared, differ: those that were not the same)
-  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0, again: 0, againMs: 0 };
+  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0, again: 0, againMs: 0, shellsKept: 0 };
   window.duelMesh = (whole, check) => {
     if (whole !== undefined) meshAid.whole = !!whole;
     if (check !== undefined) meshAid.check = !!check;
@@ -3250,6 +3250,14 @@ const duelMain = (DM) => {
   // set, only where the body still has a voxel of that part within two cells
   // along an axis (a shell never floats over a limb cut off). Returns the
   // shell set, or null when it has none.
+  // (performance pass, slice 5) dressSet kept with the set (Dressing)
+  function dressKept(id, set) {
+    const items = (armourBy.get(id) || []).map(({ item }) => itemCells.get(item)).filter((known) => known);
+    const kept = set.dressing || (set.dressing = Dressing.create());
+    const { shell } = Dressing.dress(kept, set, items);
+    if (meshAid.check) { meshAid.checked++; if (!Dressing.check(set, items, shell)) meshAid.differ++; }
+    return shell;
+  }
   function dressSet(id, set) {
     if (set.armourKeys) for (const k of set.armourKeys) { const v = set.voxels.get(k); if (v) delete v.rgb; }
     set.armourKeys = [];
@@ -5155,6 +5163,9 @@ const duelMain = (DM) => {
     ribsShown();
     meshAid.breaks++;
     for (const [id, m] of mortals) {
+      // (performance pass, slice 5: only a body whose fully broken
+      // segments changed is remade: its hinges come from them and its voxels)
+      if (!meshAid.whole && JSON.stringify(Rig.breaksOf(list, id)) === JSON.stringify(m.brk.list)) continue;
       Rig.setBreaks(m.brk, list, id);
       const set = sets.get(id);
       if (set) set.dirty = true;
@@ -6329,7 +6340,7 @@ const duelMain = (DM) => {
       if (l.from === PLAYER && l.point && l.kind === "floor") addSign(l.point, "blood"); // (weather, slice 8: a drop the clone may follow)
     }
     const running = new Map();
-    for (const v of placed) if (v.shape) running.set(v.id, { world: v.rigid.world, shape: v.shape, half: metres / 2 });
+    for (const v of placed) if (v.rigid) running.set(v.id, { world: v.rigid.world, get shape() { return v.shape; }, half: metres / 2 }); // (slice 5: the shape made only if paint runs on it)
     // nothing is taken from the queue while the socket is closed; a batch
     // that still fails to go waits again
     const batch = Paint.step(paint, dt, running, !!net && net.connected(), bloodKnobs);
@@ -6420,7 +6431,7 @@ const duelMain = (DM) => {
   // (slice 3) body or piece `id`'s voxels as placed this frame, for Paint.pickup
   function placedView(id) {
     const e = id === PLAYER ? playerBody : cuttable.get(id);
-    return e && e.placed && e.shape && e.rigid ? { world: e.rigid.world, shape: e.shape } : null;
+    return e && e.placed && e.rigid ? { world: e.rigid.world, get shape() { return e.shape; } } : null;
   }
   const PICKUP_REACH = 0.05; // m: how far past its patch a lying body's voxels take up what it lies in
   // (slice 3) Something of record `r` (body or piece `id`) lying on a top at
@@ -11106,7 +11117,9 @@ const duelMain = (DM) => {
           shadeBuilt.set(id, JSON.stringify(shade));
           // (items as matter, slice 3a-1: dressed in its armour first)
           // (perf 1: the armour's colours and shell are looks: none headless)
-          const shell = HEADLESS ? null : dressSet(id, set);
+          // (performance pass, slice 5: kept with the set, Dressing; the
+          // shell the same object while nothing by it changed)
+          const shell = HEADLESS ? null : meshAid.whole ? dressSet(id, set) : dressKept(id, set);
           // (creatures 1b: and in its kind's colours)
           // (perf 1: headless, only which voxels show, for paint: Voxels.shownIndex, exposed's own test)
           const shownAt = HEADLESS ? Voxels.shownIndex(set, origins) : null;
@@ -11135,10 +11148,12 @@ const duelMain = (DM) => {
             m.rest = Rig.breakRest(rig, rest, hs, m.rest || undefined);
           }
           if (rigid) {
-            const instance = HEADLESS ? shownAt : instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
+            const instance = HEADLESS ? shownAt : instanceMap(set, exposed), voxels = Array.from(set.voxels.values()), shapeOrigins = origins;
             const entry = {
               id, rigid, exposed, instance, voxels, shown: null, shownCount: 0, stale: true,
-              placed: false, centre: [0, 0, 0], radius: 0, top: 0, shape: Paint.shape(voxels, instance, origins),
+              placed: false, centre: [0, 0, 0], radius: 0, top: 0,
+              // (performance pass, slice 5: made when paint first runs on it, not with every build)
+              get shape() { return this.shaped || (this.shaped = Paint.shape(voxels, instance, shapeOrigins)); },
             };
             if (id === PLAYER) playerBody = entry;
             else cuttable.set(id, entry);
@@ -11147,7 +11162,11 @@ const duelMain = (DM) => {
           Render.setLook(renderer, id, bake ? null : lk);
           if (bake) lookBaked.add(id); else lookBaked.delete(id);
           const shellAt = performance.now();
-          if (shell) {
+          // (slice 5: a shell kept, the same skin, not flush, already drawn: drawn as it is)
+          const flush = !!shell && Creature.row(kindOf(id)).flush;
+          if (shell && shell === shells.get(id) && bodySkin === set.shellSkin && !flush && drawn.has(SHELL + id) && !meshAid.check) meshAid.shellsKept++;
+          else if (shell) {
+            set.shellSkin = bodySkin;
             // (creatures 6: an automaton's shell is flush, shaded as the body's surface)
             // (slice 5: and its own memo, kept with the body's set; a flush shell has none)
             const shellMemo = meshAid.whole ? undefined : set.shellMemo || (set.shellMemo = Voxels.cache());
