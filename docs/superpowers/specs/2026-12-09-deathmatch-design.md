@@ -355,6 +355,51 @@ in-page respawn would need a player-only reset in main.js); the death
 screen names no killer ("a mace"); scores are kept in memory, not stored
 (a server restart starts a new match).
 
+### As built (slice 4)
+
+- Bots are played by one node process beside the server (`game/src/bots.rs`,
+  `game/client/tools/bots.mjs`). It fetches `/game.js` and runs the page itself
+  (main.js and all) headless in a `vm` context with stub DOM, WebGL and audio,
+  at `/?dm&host=<key>`. The server starts it when a human is in, stops it when
+  none is, and starts it again (5 s apart at most) if it dies. Node comes from
+  `$CLASH_NODE` or `node`; below 22 it gets `--experimental-websocket`. If node
+  will not run, the log says "dm: NO BOTS" once and the match plays without
+  them. The Dockerfile's run stage now installs Debian 13's nodejs (20.x): the
+  live image had no node.
+- The host page is one seat, `/ws?dm=bots&key=<key>` (the key is random each
+  run), and plays every bot body. Its own player is a ghost (body 7) in a
+  field corner, not solid, never sent. Each bot is a slice-2 npc that is not a
+  puppet: driven by the clone's own mind, walk, swing and contact. While one
+  is driven, the player's bindings point at its foe, so the mind reads its foe
+  as "the player". Its lines are the page's, with the body first:
+  `dm-at <body> <pose>` each 33 ms; strikes and live lines name the bot as
+  attacker. The server checks each against `Seat::plays` (the host plays bots
+  only). New lines: `dm-bots <ids>` (which bodies the host plays),
+  `dm-back`/`dm-respawn` carry the body to the host.
+- Seats: `want = 6 − humans − humans waiting`, at most 5. A joining human with
+  no free body waits ("dm wait", the page retries) while a bot leaves: at once
+  if dead or out of the fight (no harm given or taken within `dm.credit_s`),
+  else at its next death. A bot takes the highest free body and the lowest
+  free name, "Bot 1" to "Bot 5", and draws the slight body (man or woman) and
+  one of the five kits each life. Bots score, die, are credited and respawn by
+  the humans' code.
+- The choice of foe is `game/client/target.js` (Target), called only on the
+  host, so the duel's clone is untouched: one that hurt it within
+  `clone.target_hurt_ms` (3 s), else the held one within
+  `clone.target_hold_ms` (4 s), else the nearest seen body that fewer than
+  `clone.target_crowd` (2) others are fighting, else the nearest seen, else
+  the nearest. Seen: a ray from eye to chest through the place. Bots and
+  humans are alike to it. 3 knobs (635).
+- duel-sim's last row: six modelled minds in the hall (Target for the foe,
+  Nav for the way, blows and wounds modelled). 40 s: about 8 kills from the
+  spawns, the first at about 8 s; a body fought by 2+ about 1-2% of the time,
+  barely changed by the crowd rule (the minds spread out on their own).
+- Cost: the helper with five bots uses about 40% of a core and 500 MB on this
+  Mac (more in its first half-minute, while it builds its way map).
+- Not done: the host still runs the page's cosmetic frames (blood, weather);
+  a rare `dm-at` with a non-finite lift is dropped (a bot's pose blending as it
+  dies); the brief window before `dm-bots` arrives logs "not yours".
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried

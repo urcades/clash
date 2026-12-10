@@ -16,6 +16,7 @@ pub mod clash;
 pub mod cold;
 pub mod creature;
 pub mod damage;
+pub mod bots;
 pub mod dm;
 pub mod down;
 pub mod fall;
@@ -170,7 +171,9 @@ pub fn arenas_app_with(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>) 
         };
         // (deathmatch, slice 3) a page of the match
         if let (Some(m), Some(who)) = (&dm, req.param("dm")) {
-            session::run_dm(m.clone(), who, stream, &offer);
+            // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
+            let key = if who == "bots" { Some(req.param("key").unwrap_or("")) } else { None };
+            session::run_dm(m.clone(), who, key, stream, &offer);
             return None;
         }
         match arenas.enter(req.param("arena").unwrap_or("")) {

@@ -71,7 +71,7 @@ window.Dm = (() => {
     if (n.length !== 5 || !n.every(Number.isFinite)) return null;
     return { id: n[0], pos: [n[1] / 1000, n[2] / 1000, n[3] / 1000], yaw: n[4] / 1000 };
   }
-  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}`;
+  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}${hostKey(loc) ? `&key=${hostKey(loc)}` : ""}`;
 
   // kind 7: count u8, then per body: body u8, t u32, x y z i32 (mm), yaw
   // lift pitch roll and DOFS angles i16 (mrad, mm, mrad, mrad, cdeg)
@@ -158,8 +158,34 @@ window.Dm = (() => {
     return w.join(" ");
   }
 
+  // (slice 4) The bots' host: the body line `line` names (its second word
+  // for the lines the modules word for a body, and a blow's, a pose's and
+  // the feet's), or null when it names none.
+  const BLOWS = new Set(["strike", "live", "fstrike", "flive", "poise", "dm-at"]);
+  function bodyOf(line) {
+    if (typeof line !== "string") return null;
+    const w = line.split(" ");
+    if (!BODY_FIRST.has(w[0]) && !BLOWS.has(w[0])) return null;
+    const b = Number(w[1]);
+    return Number.isInteger(b) ? b : null;
+  }
+  // Whether the host says `line`: one that names no body, or names a bot
+  // it plays (`bots`), the one driven now when one is (`driving`).
+  function hostLine(line, bots, driving) {
+    const b = bodyOf(line);
+    if (b === null) return true;
+    return bots.has(b) && (driving === null || driving === b);
+  }
+  // (slice 4) The bots' host's key (`/?dm&host=<key>`), or null: a page.
+  const hostKey = (loc) => { const k = new URLSearchParams(loc.search).get("host"); return k && /^[0-9a-f]{1,64}$/.test(k) ? k : null; };
+  // Where the host's ghost stands: a corner of the field, off the island.
+  const GHOST_AT = [30.5, 0, 30.5];
+
   // Joins (retrying while the match is full), then starts the game.
+  // (slice 4: the bots' host joins no seat: it starts at once)
   function boot(loc, start) {
+    const key = hostKey(loc);
+    if (key) { setTimeout(() => start({ id: 7, who: "bots", pos: GHOST_AT.slice(), yaw: 0, name: "bots", host: key }), 0); return; }
     const storage = window.localStorage;
     const w = who(storage, (n) => crypto.getRandomValues(new Uint8Array(n)));
     const c = load(storage) || { body: "slight", form: 0, kit: 4, name: "" };
@@ -204,5 +230,5 @@ window.Dm = (() => {
     return out;
   }
 
-  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, POSES, KEY };
+  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
 })();

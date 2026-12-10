@@ -484,6 +484,8 @@ window.Net = (() => {
     }
     if (kind === "dm-back") {
       const n = ints(rest);
+      // (slice 4: to the bots' host, the body it was: a fourth number)
+      if (n && n.length === 4) return { type: "dmBack", pos: n.slice(0, 3).map((v) => v / 1000), body: n[3] };
       return n && n.length === 3 ? { type: "dmBack", pos: n.map((v) => v / 1000) } : null;
     }
     if (kind === "dm-ping") return /^\d+$/.test(rest.trim()) ? { type: "dmPing", t: rest.trim() } : null;
@@ -502,7 +504,13 @@ window.Net = (() => {
       return { type: "dmBoard", over: head[0] === "end", leftMs: Number(head[1]), goal: Number(head[2]), rows };
     }
     if (kind === "dm-log") return rest.trim() ? { type: "dmLog", text: rest.trim() } : null;
-    if (kind === "dm-respawn") return { type: "dmRespawn" };
+    // (slice 4: to the bots' host, the bot made anew and where it stands,
+    // `<body> <x y z mm> <yaw mrad>`; and the bots it plays)
+    if (kind === "dm-respawn") {
+      const n = ints(rest);
+      return n && n.length === 5 ? { type: "dmRespawn", body: n[0], pos: n.slice(1, 4).map((v) => v / 1000), yaw: n[4] / 1000 } : { type: "dmRespawn" };
+    }
+    if (kind === "dm-bots") return { type: "dmBots", ids: rest.trim().split(/\s+/).filter((w) => /^\d+$/.test(w)).map(Number) };
     // stats and builds, slice 2: whether a life is in progress (`life 1`;
     // `life 0`: choose a body), and the six named bodies to choose from
     if (kind === "life 0" || kind === "life 1") return { type: "life", on: kind === "life 1" };

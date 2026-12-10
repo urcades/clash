@@ -825,12 +825,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 /// body only (`dm::acting`), the duel-only lines refused, its body's
 /// reports kept and checked, blows checked against where their targets
 /// were (`dm::Match::check_blow`).
-pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, stream: TcpStream, offer: &Offer) {
+/// (Slice 4) `key`: the bots' helper's socket, which plays every bot body.
+pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<&str>, stream: TcpStream, offer: &Offer) {
     let _here = m.here();
-    run_in(m.db().clone(), stream, offer, Some((m, who.to_string())));
+    run_in(m.db().clone(), stream, offer, Some((m, who.to_string(), key.map(str::to_string))));
 }
 
-fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String)>) {
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String, Option<String>)>) {
     let Ok(mut sock) = Socket::accept(stream, offer) else {
         return;
     };
@@ -838,7 +839,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (deathmatch, slice 3) the page's seat: its body, held until the
     // socket closes
     let seat = match dm {
-        Some((m, who)) => match m.attach(&who, out.clone()) {
+        Some((m, who, key)) => match key.map_or_else(|| m.attach(&who, out.clone()), |k| m.attach_host(&k, out.clone())) {
             Some(seat) => Some(seat),
             None => {
                 eprintln!("dm: a socket for {who} that has not joined");
@@ -853,6 +854,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // a browser that has just loaded holds no guard: every guard goes down
     // (deathmatch, slice 3: in the match, its own)
     let lowered = match &seat {
+        Some(seat) if seat.host => Ok(()),
         Some(seat) => guard::set(&db, seat.body, false, now_ms()).map_err(|e| e.to_string()),
         None => guard::lower_all(&db).map_err(|e| e.to_string()),
     };
@@ -1458,10 +1460,22 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             if let Some(rest) = line.strip_prefix("dm-at ") {
                 let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
+                // (slice 4: the bots' helper names the body first)
+                let (body, ints) = match ints {
+                    Ok(v) if seat.host && !v.is_empty() => (BodyId::try_from(v[0]).unwrap_or(0), Ok(v[1..].to_vec())),
+                    other => (seat.body, other),
+                };
+                if !seat.plays(body) {
+                    continue;
+                }
                 match ints.map_err(|_| "a dm-at line is a pose's integers".to_string()).and_then(|v| crate::pose::parse_pose(&v)) {
                     Ok(pose) => {
-                        if let Err(back) = seat.m.report(seat.body, pose, now_ms()) {
-                            out.text(&format!("dm-back\n{} {} {}", back[0], back[1], back[2]));
+                        if let Err(back) = seat.m.report(body, pose, now_ms()) {
+                            if seat.host {
+                                out.text(&format!("dm-back\n{} {} {} {body}", back[0], back[1], back[2]));
+                            } else {
+                                out.text(&format!("dm-back\n{} {} {}", back[0], back[1], back[2]));
+                            }
                         }
                     }
                     Err(e) => error(&out, &format!("dm-at: {e}")),
@@ -1498,12 +1512,12 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             (Some(seat), Ok(m)) => {
                 if crate::dm::duel_only(&m) {
                     Err("not in the deathmatch".to_string())
-                } else if let Some(b) = crate::dm::acting(&m).filter(|b| *b != seat.body) {
+                } else if let Some(b) = crate::dm::acting(&m).filter(|b| !seat.plays(*b)) {
                     Err(format!("body {b} is not yours"))
                 } else {
                     match &m {
-                        ClientMsg::Strike(req, _) | ClientMsg::Live(req, _) | ClientMsg::Flail(req, _, _) | ClientMsg::Shot(_, req, _) => seat.m.check_blow(seat.body, req, now_ms()).map(|()| m),
-                        ClientMsg::Warm(hour, facts) => Ok(ClientMsg::Warm(*hour, facts.iter().filter(|(b, _)| *b == seat.body).cloned().collect())),
+                        ClientMsg::Strike(req, _) | ClientMsg::Live(req, _) | ClientMsg::Flail(req, _, _) | ClientMsg::Shot(_, req, _) => seat.m.check_blow(req.attacker, req, now_ms()).map(|()| m),
+                        ClientMsg::Warm(hour, facts) => Ok(ClientMsg::Warm(*hour, facts.iter().filter(|(b, _)| seat.plays(*b)).cloned().collect())),
                         _ => Ok(m),
                     }
                 }

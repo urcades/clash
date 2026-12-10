@@ -1,0 +1,113 @@
+//! Deathmatch, slice 4: the bots' helper process
+//! (`docs/superpowers/specs/2026-12-09-deathmatch-design.md`, sections 6
+//! and 7).
+//!
+//! The bots live in no player's browser: a node process beside the server
+//! runs the page's own script (`/game.js`, fetched from this server) with
+//! no window, as the match's bots' host (`game/client/tools/bots.mjs`,
+//! embedded here and written out beside the match's store when it starts).
+//! It joins no seat of its own: its one socket (`/ws?dm=bots&key=<key>`)
+//! plays every bot body the match seats ([`crate::dm::Match`]), with the
+//! same lines a page speaks.
+//!
+//! The match starts it when a human is seated, restarts it when it dies
+//! (at most every [`RETRY`]), and stops it when the last human has gone.
+//! `CLASH_NODE` names the node binary (default `node`).
+
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The helper's script.
+pub const SCRIPT: &str = include_str!("../client/tools/bots.mjs");
+
+/// The least time between two starts of the helper.
+pub const RETRY: Duration = Duration::from_secs(5);
+
+/// The helper process, while it runs, and when it was last started.
+#[derive(Default)]
+pub struct Helper {
+    child: Option<Child>,
+    started: Option<Instant>,
+    /// Said once: node could not be started.
+    warned: bool,
+}
+
+impl Helper {
+    /// Whether the helper is running now (one that exited is reaped).
+    pub fn running(&mut self) -> bool {
+        match &mut self.child {
+            Some(c) => match c.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    eprintln!("dm: the bots' helper stopped ({status})");
+                    self.child = None;
+                    false
+                }
+                Err(_) => {
+                    self.child = None;
+                    false
+                }
+            },
+            None => false,
+        }
+    }
+
+    /// Started (when not running, and not started within [`RETRY`]): node
+    /// on the script written to `dir`, told the server's `port` and the
+    /// bots' `key`.
+    pub fn ensure(&mut self, dir: &std::path::Path, port: u16, key: &str) {
+        if self.running() || self.started.is_some_and(|t| t.elapsed() < RETRY) {
+            return;
+        }
+        self.started = Some(Instant::now());
+        let node = std::env::var("CLASH_NODE").unwrap_or_else(|_| "node".into());
+        let script = dir.join("bots.mjs");
+        if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&script, SCRIPT)) {
+            eprintln!("dm: could not write the bots' helper to {}: {e}", script.display());
+            return;
+        }
+        // (node before 22 has its WebSocket behind a flag)
+        let flag = match Command::new(&node).arg("--version").output() {
+            Ok(o) => {
+                let v = String::from_utf8_lossy(&o.stdout);
+                let major = v.trim().trim_start_matches('v').split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
+                major < 22
+            }
+            Err(e) => {
+                if !self.warned {
+                    eprintln!("dm: NO BOTS: node ({node}) could not be run: {e}");
+                    self.warned = true;
+                }
+                return;
+            }
+        };
+        let mut cmd = Command::new(&node);
+        if flag {
+            cmd.arg("--experimental-websocket");
+        }
+        cmd.arg(&script).env("DM_URL", format!("http://127.0.0.1:{port}")).env("DM_KEY", key).stdin(Stdio::null());
+        match cmd.spawn() {
+            Ok(c) => {
+                println!("dm: the bots' helper started (pid {})", c.id());
+                self.child = Some(c);
+            }
+            Err(e) => eprintln!("dm: NO BOTS: the bots' helper could not start: {e}"),
+        }
+    }
+
+    /// Stopped, if running.
+    pub fn stop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+            println!("dm: the bots' helper stopped (no one is in the match)");
+        }
+        self.started = None;
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

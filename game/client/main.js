@@ -326,7 +326,13 @@ const duelMain = (DM) => {
   // hand holds another (Weapons.pair); SWORD and CLONE_SWORD then the right's
   // (deathmatch, slice 3: in the match the player is the body it was
   // given, and there is no clone: CLONE names no body, its record idle)
-  const PLAYER = DM ? DM.id : 1, CLONE = DM ? 0 : 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
+  // (deathmatch, slice 4: the bots' host, `DM.host`, has no body of its
+  // own: its player is a ghost (GHOST, a body the server never has), and
+  // each bot it plays an npc; while a bot is driven, PLAYER and the
+  // player's records name its foe, asFoe)
+  const HOST = !!(DM && DM.host), GHOST = 7;
+  let PLAYER = HOST ? GHOST : DM ? DM.id : 1;
+  const CLONE = DM ? 0 : 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
   // hip or on its back (Attack.stowMatrix)
   const PLAYER_STOWED = 106, CLONE_STOWED = 107;
@@ -342,6 +348,9 @@ const duelMain = (DM) => {
   let cb = null;
   const npcs = new Map();
   let dmNames = new Map(); // (deathmatch, slice 3: the match's roster, body → name)
+  // (deathmatch, slice 4: on the bots' host, the bots it plays (`dm-bots`),
+  // and the one driven now, or null)
+  let dmBots = new Set(), driving = null;
   let dmBoard = null, dmBoardAt = 0, dmBoardEl = null; // (slice 5: the last scoreboard, when it came, and its overlay)
   // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
@@ -416,12 +425,12 @@ const duelMain = (DM) => {
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
-  const player = Move.make(startOf().pos);
+  let player = Move.make(startOf().pos);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
   // unhurt, the player's pose is exactly what it always was.
-  const playerPose = {
+  let playerPose = {
     pos: null, yaw: input.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0,
     look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet(),
     limp: 0, limpFor: new Float32Array(16), stand: [true, true], down: false, downFor: 0, dead: false,
@@ -430,7 +439,7 @@ const duelMain = (DM) => {
   Motion.settle(playerPose, 0);
   // where the player is drawn, struck and bled from (Motion.root): standing
   // unhurt, playerPose's own place and yaw, untilted
-  const playerRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+  let playerRoot = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
   // The overhead view (Overhead): the camera's eased look-at point (null:
   // taken at once), the inverse of last frame's view-projection there (null:
   // none yet), where the cursor points ({ ray, floor, yaw: the yaw it asks
@@ -445,7 +454,7 @@ const duelMain = (DM) => {
   // The yaw the rack's facing test and a dropped weapon's place go by: the
   // body's in overhead (the cursor plays no part), the camera's in first
   // and third person (as it always was there).
-  const bodyYaw = () => (Input.over(input) ? playerPose.yaw : input.yaw);
+  const bodyYaw = () => (driving !== null || Input.over(input) ? playerPose.yaw : input.yaw); // (deathmatch, slice 4: a bot's foe faces as it is posed)
   // The part under the cursor in overhead ({ body, part, centre }, or
   // null): picked at the end of each overhead frame from the bodies as they
   // were placed and drawn then (Overhead.parts, afresh: a part cut away is
@@ -1019,7 +1028,7 @@ const duelMain = (DM) => {
   // paid for (Wind.paid), the swing each fighter last paid for (Wind.swung)
   // and the player's last movement input (whether it runs)
   const windKnobs = { ...Wind.DEFAULTS };
-  const playerWind = Wind.create();
+  let playerWind = Wind.create();
   let playerPaid = { dashes: player.dashes, hops: player.hops }, playerSwingPaid = null, playerMoved = null;
   // (3C Task 7) each body's lung share as its caps last said (Wind.setLungs;
   // put back after a locked body's store is refilled), and body `id`'s
@@ -1314,7 +1323,8 @@ const duelMain = (DM) => {
   // Q with both hands full (3D-4): the item a Q stowed and the step still
   // to come (Sheathe); lost with the page, so after a reload Q only grips
   const playerQ = Sheathe.create();
-  const playerGuard = Guard.create(PLAYER), allGuards = () => [playerGuard, ...Array.from(npcs.values(), (n) => n.guard)];
+  let playerGuard = Guard.create(PLAYER);
+  const allGuards = () => [playerGuard, ...Array.from(npcs.values(), (n) => n.guard)];
   // the swaps this socket sent and not yet answered, the player's and the
   // clone's, oldest first (Rack.swaps: a `swap:` error is the oldest's, a
   // `holds` frame showing a swap's item held answers it)
@@ -1350,7 +1360,7 @@ const duelMain = (DM) => {
     id, pose, caps: null, limpAt: new Float64Array(16), downAt: 0, aware: true, legs: null, legsOf: null, legsWait: false,
     settle: false, brk: Rig.breakage(), skin: null, rest: null, hands: [true, true],
   });
-  const playerRec = mortal(PLAYER, playerPose);
+  let playerRec = mortal(PLAYER, playerPose);
   const mortals = new Map([[PLAYER, playerRec]]); // (and each npc's: makeNpc)
   const bodyIds = () => [PLAYER, ...npcs.keys()]; // (deathmatch, slice 2: every fighter's body)
   // the player's bone matrices, with room for its break bones (Rig.hinge)
@@ -1583,7 +1593,7 @@ const duelMain = (DM) => {
   // both true until the server's `caps` say otherwise; `locked` dead or
   // unconscious (Mortal.locks); `crumpled`, `angles`, `bones`, `position`
   // and `velocity` filled each frame. Its weapon takes blood stains.
-  const fp = Bout.fighter(PLAYER, CLONE);
+  let fp = Bout.fighter(PLAYER, CLONE);
   fp.paints = true;
   fp.rec = playerRec;
   fp.pose = playerPose;
@@ -1654,7 +1664,62 @@ const duelMain = (DM) => {
     mortals.set(CLONE, cb.rec);
   }
   // Runs `fn` with `cb` set to npc `n` (and back to what it was after).
-  const drive = (n, fn) => { const was = cb; cb = n; try { return fn(); } finally { cb = was; } };
+  // (deathmatch, slice 4: on the bots' host, a bot driven sees its foe as
+  // the clone sees the player: asFoe; `driving` the bot driven now)
+  const drive = (n, fn) => { const was = cb, wasD = driving; cb = n; driving = HOST && !n.puppet ? n.id : null; try { return driving !== null ? asFoe(n, fn) : fn(); } finally { cb = was; driving = wasD; } };
+  // (deathmatch, slice 4) On the bots' host, `fn` run for bot `n` with
+  // its foe (`n.foe`, Target's) as the player: PLAYER and the player's
+  // records (its place, pose, root, angles, bones, body, caps, damage,
+  // guard, wind and fighter) its foe's, so every rule written for the clone
+  // against the player reads its foe; then back. With no foe, as it is (the
+  // ghost, far off and unseen).
+  function asFoe(n, fn) {
+    const m = n.foe !== null && n.foe !== undefined ? npcs.get(n.foe) : null;
+    if (!m) return fn();
+    const was = { PLAYER, player, playerPose, playerRoot, playerAngles, playerBones, playerBody, playerCaps, playerRec, playerGuard, playerWind, fp };
+    PLAYER = m.id;
+    player = { p: m.state.pos, v: m.vel || [0, 0, 0], ground: !(m.walker && m.walker.air), boost: m.state.dash || null, swim: !!(m.walker && m.walker.swim), dashes: m.state.dashes || 0, hops: 0, prev: null };
+    playerPose = m.pose; playerRoot = m.root; playerAngles = m.angles; playerBones = m.bones; playerBody = cuttable.get(m.id) || null;
+    playerCaps = m.rec.caps ? m.rec.caps.caps : null; playerRec = m.rec; playerGuard = m.guard; playerWind = m.wind; fp = m.f;
+    try { return fn(); } finally { ({ PLAYER, player, playerPose, playerRoot, playerAngles, playerBones, playerBody, playerCaps, playerRec, playerGuard, playerWind, fp } = was); }
+  }
+  // (deathmatch, slice 4) On the bots' host, each bot's foe this frame
+  // (Target: the nearest it sees, held a while; one that just hurt it
+  // first; not one two others already fight), its fighter's other.
+  function chooseFoes(now) {
+    if (!HOST) return;
+    const tk = Target.knobs(tuningValues), b = Place.current();
+    const bodies = [];
+    for (const n of npcs.values()) {
+      if (!sets.has(n.id) || !n.state.known) continue;
+      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe });
+    }
+    for (const n of npcs.values()) {
+      if (n.puppet) continue;
+      if (!n.aim) n.aim = Target.create();
+      // (a blow on it: the body nearest it and facing it hurt it, as a player
+      // would judge it)
+      if (n.hitAt > (n.hitSeen ?? -Infinity)) {
+        n.hitSeen = n.hitAt;
+        let by = null, near = Target.FIGHT_M;
+        for (const o of bodies) {
+          if (o.id === n.id || !o.alive) continue;
+          const d = Math.hypot(o.pos[0] - n.state.pos[0], o.pos[2] - n.state.pos[2]);
+          if (d < near && Target.fighting({ id: n.id, pos: n.state.pos }, [{ ...o, target: o.target === undefined ? undefined : o.target }], -1) > 0) { near = d; by = o.id; }
+        }
+        if (by !== null) Target.hurt(n.aim, by, now);
+      }
+      const eye = [n.state.pos[0], n.state.pos[1] + 1.6, n.state.pos[2]];
+      const sees = (o) => {
+        const c = [o.pos[0], o.pos[1] + 1.2, o.pos[2]], d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]], len = Math.hypot(...d);
+        if (!b || len < 0.01) return true;
+        const hit = Place.ray(b, eye, d.map((v) => v / len), len);
+        return !hit || hit.t === undefined || hit.t >= len - 0.3;
+      };
+      n.foe = Target.choose(n.aim, { id: n.id, pos: n.state.pos }, bodies, now, tk, sees);
+      n.f.other = n.foe !== null ? n.foe : GHOST;
+    }
+  }
   // The npc with body `id`, or null.
   const npcOf = (id) => npcs.get(id) || null;
   // A line the minds' modules (Mend, Gear, Archer, Gunner, Thrower) word
@@ -1662,7 +1727,9 @@ const duelMain = (DM) => {
   const npcLine = (l) => (cb.id === CLONE || typeof l !== "string" ? l : l.replace(/^(\S+) 2(?= |$)/, `$1 ${cb.id}`));
   const npcSend = (l) => net.send(npcLine(l));
   // (for the console and the browser checks: each npc's place, mind's mode and state)
-  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null, edge: n.brink ? n.brink.kind : null, pushy: n.pushy || 0, edges: n.brink ? { ...n.brink.counts } : null, shoves: n.kit ? n.kit.shoves : 0, two: n.kit && n.kit.two ? n.kit.two.step : null }));
+  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null, edge: n.brink ? n.brink.kind : null, pushy: n.pushy || 0, edges: n.brink ? { ...n.brink.counts } : null, shoves: n.kit ? n.kit.shoves : 0, two: n.kit && n.kit.two ? n.kit.two.step : null, puppet: !!n.puppet, foe: n.foe ?? null, crowd: n.aim ? n.aim.crowd : null, switches: n.aim ? n.aim.switches : null })); // (deathmatch, slice 4: and on the bots' host, each bot's foe)
+  // (deathmatch, slice 4: a testing aid, read only: an npc's body as driven)
+  window.duelNpcBody = (id) => { const n = npcs.get(id); return n ? { lift: n.angles && n.angles.lift, root: n.root, posture: n.state.posture, pose: { posture: n.pose.posture, down: n.pose.down, dead: n.pose.dead }, walker: { pos: n.walker.pos, air: n.walker.air, swim: n.walker.swim, vy: n.walker.vy }, down: downOf(id).state, dead: deaths.has(id), known: n.state.known, top: n.top, set: sets.has(id), t: !!n.t, locked: n.f.locked } : null; };
   // Every fighter: the player's, then each npc's (Bout.fighter).
   const fighters = () => [fp, ...Array.from(npcs.values(), (n) => n.f)];
   const running = () => Bout.cuts(fighters()); // the cuts running now
@@ -3992,7 +4059,7 @@ const duelMain = (DM) => {
     const n = makeNpc(id);
     // (deathmatch, slice 3) another page's body: a puppet, drawn from the
     // poses the server sends (puppetSet), never thought for
-    if (DM) { n.puppet = true; n.track = Dm.track(); n.name = dmNames.get(id) || null; }
+    if (DM) { n.puppet = !(HOST && dmBots.has(id)); n.track = Dm.track(); n.name = dmNames.get(id) || null; } // (slice 4: the host's bots are driven)
     if (rig) n.angles = Rig.zero(rig);
     n.state.body = id; // (its `stance` lines name it: Clone.line)
     npcs.set(id, n);
@@ -4007,6 +4074,9 @@ const duelMain = (DM) => {
     gunShows.set(id, { w: 0, t: 0 });
     lastHeld.set(id, { left: null, right: null });
     snowSoak.set(id, 0);
+    // (slice 4: a bot of the host's, made before its body came here)
+    const due = botsDue.get(id);
+    if (due) { botsDue.delete(id); stance = { pos: due.pos.map((v) => v * 1000), yaw: due.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING }; }
     if (stance) {
       Clone.restore(n.state, stance);
       n.state.known = true;
@@ -4072,6 +4142,16 @@ const duelMain = (DM) => {
       if (d < near) { near = d; best = n.id; }
     }
     fp.other = best;
+    // (slice 4: the bots' host reports each bot's pose, `dm-at <body> <pose>`)
+    if (HOST) {
+      if (!net || !rig || now - dmSentAt < 33) return;
+      dmSentAt = now;
+      for (const n of npcs.values()) {
+        if (n.puppet || !n.angles || !sets.has(n.id) || !n.state.known) continue;
+        try { net.send(`dm-at ${n.id} ${Cut.poseWords(Clone.target(n.state, n.angles, n.root, n.id).pose).join(" ")}`); } catch (e) { logOnce("dm-at", e); }
+      }
+      return;
+    }
     if (!net || !rig || !playerAngles || !sets.has(PLAYER) || now - dmSentAt < 33) return;
     try {
       if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmSentAt = now;
@@ -4085,7 +4165,7 @@ const duelMain = (DM) => {
   function corpsesFrame(now) {
     if (!net || !rig) return;
     for (const n of npcs.values()) {
-      if (n.id === CLONE || n.puppet || !deaths.has(n.id) || !n.angles) continue;
+      if (n.id === CLONE || n.puppet || DM || !deaths.has(n.id) || !n.angles) continue; // (deathmatch, slice 4: in the match the referee lays them)
       if (n.deadAt === null) n.deadAt = now;
       if (now - n.deadAt < spawnDelayMs || (n.corpseAt !== undefined && now - n.corpseAt < 1000)) continue;
       try {
@@ -4464,11 +4544,13 @@ const duelMain = (DM) => {
     },
     dm(msg) {
       dmNames = msg.roster;
-      for (const n of [...npcs.values()]) if (n.puppet && !msg.roster.has(n.id)) dropNpc(n.id);
+      for (const n of [...npcs.values()]) if ((n.puppet || HOST) && !msg.roster.has(n.id)) dropNpc(n.id);
       for (const [id, name] of msg.roster) if (npcs.has(id)) npcs.get(id).name = name;
     },
     dmBack(msg) {
       if (!DM) return;
+      // (slice 4: the host's bot put back where the server says)
+      if (HOST) { const n = npcs.get(msg.body); if (n && !n.puppet) { for (let k = 0; k < 3; k++) n.state.pos[k] = msg.pos[k]; n.walker.vy = 0; } return; }
       const yaw = input.yaw;
       Object.assign(player, Move.make(msg.pos));
       input.yaw = yaw;
@@ -4515,8 +4597,21 @@ const duelMain = (DM) => {
     dmLog(msg) {
       Readout.push(seenLog, { key: `dm ${msg.text}`, one: msg.text }, performance.now(), readoutKnobs);
     },
-    dmRespawn() {
+    dmRespawn(msg) {
+      // (slice 4: the host's bot made anew: put where it stands, a fresh mind)
+      if (HOST) { if (msg.body !== undefined) botAnew(msg.body, msg.pos, msg.yaw); return; }
       if (DM) location.reload();
+    },
+    // (slice 4) the bots the host plays: each driven, the rest puppets
+    dmBots(msg) {
+      if (!HOST) return;
+      dmBots = new Set(msg.ids);
+      for (const n of npcs.values()) {
+        const bot = dmBots.has(n.id);
+        if (bot === !n.puppet) continue;
+        n.puppet = !bot;
+        if (bot) { n.track = Dm.track(); n.sensesPrime = true; n.aim = Target.create(); }
+      }
     },
     fighter(msg) {
       addNpc(msg.body, { pos: msg.pos, yaw: msg.yaw, pitch: 0, roll: 0, posture: Clone.STANDING });
@@ -4942,7 +5037,14 @@ const duelMain = (DM) => {
   }
   net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
-  if (DM) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
+  if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
+  // (slice 4: the bots' host says only its bots' lines: the ghost's
+  // (worded for body 1 by the modules, or for the ghost) go nowhere, and
+  // while a bot is driven only that bot's go)
+  if (HOST) {
+    const send = net.send;
+    net.send = (line) => { const l = driving === null ? Dm.mine(line, GHOST) : line; return Dm.hostLine(l, dmBots, driving) ? send(l) : false; };
+  }
 
   // A body's capabilities (record `rec`, its `caps` line `entry`), now: its
   // conditions and what its pose loses (Mortal.showCaps); going down is
@@ -5033,7 +5135,7 @@ const duelMain = (DM) => {
   }
   // Back to a whole clone (a reset): the server's caps confirm it.
   function clearCloneCaps() {
-    clearHeld(CLONE);
+    clearHeld(cb.id); // (deathmatch, slice 4: the npc driven now's, the clone's in the duel)
     clearCaps(cb.rec);
   }
   // A body's pose back to whole (record `rec`): its caps, limp parts,
@@ -5969,7 +6071,7 @@ const duelMain = (DM) => {
     return out;
   }
   // The fighter `f` fights (its record, null when neither fighter is it).
-  const foeOf = (f) => (f.other === fp.id ? fp : f.other === cb.f.id ? cb.f : null);
+  const foeOf = (f) => (f.other === fp.id ? fp : f.other === cb.f.id ? cb.f : npcs.has(f.other) ? npcs.get(f.other).f : null); // (deathmatch, slice 4: a bot's foe, any npc)
   // The held weapons of fighter `o` as solids posed this frame
   // (Bout.solids: none when it is not posed or holds nothing).
   const heldSolids = (o) => (o && o.bones && rig ? Bout.solids(o, rig, o.bones, Bout.wielded(arms, holds, o.id)) : []);
@@ -6688,7 +6790,7 @@ const duelMain = (DM) => {
     // (the server lowers a striking body's guard when the striking item is
     // a guarding one: told up again if held; a strike of the other hand
     // leaves it as it is, stage 3D-3)
-    if (cut.pending && swingLowers(f.id, cut.swing ? cut.swing.hand : undefined)) Guard.struck(f.id === PLAYER ? playerGuard : cb.guard);
+    if (cut.pending && swingLowers(f.id, cut.swing ? cut.swing.hand : undefined)) Guard.struck(f.id === PLAYER ? playerGuard : (npcs.get(f.id) || cb).guard); // (deathmatch, slice 4: an npc's own)
   }
   // A placed body `v` as a strike's target (Bout.strikeLine's `target`): the
   // clone or the player as it is drawn now, a piece (kind 1) or a corpse
@@ -7704,7 +7806,7 @@ const duelMain = (DM) => {
       fits: (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], h - lift, HULL),
     });
     const list = [];
-    if (!Mortal.locks(Mortal.state(playerCaps)) && !lying(PLAYER)) list.push(solid(PLAYER, player.p, Move.C.HEIGHT - playerLow, playerRec, true));
+    if (!HOST && !Mortal.locks(Mortal.state(playerCaps)) && !lying(PLAYER)) list.push(solid(PLAYER, player.p, Move.C.HEIGHT - playerLow, playerRec, true)); // (deathmatch, slice 4: the host's ghost is nowhere)
     for (const n of npcs.values()) {
       if (!sets.has(n.id) || deaths.has(n.id) || n.f.locked || (n.puppet ? !n.state.known : n.top === null || lying(n.id))) continue;
       list.push(solid(n.id, n.state.pos, n.puppet ? Move.C.HEIGHT : Math.max(0.5, n.top), n.rec, !n.puppet));
@@ -9737,16 +9839,32 @@ const duelMain = (DM) => {
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
   // Respawn.place's) in place of the dead one (now a corpse among the
   // pieces): the clone's half of resetHere. The player is not touched.
+  // (deathmatch, slice 4) On the bots' host, bot `id` made anew at `pos`
+  // facing `yaw` (its `dm-respawn`): its npc reborn as the clone is (a
+  // fresh mind, whole, standing there), its foe chosen again; not here yet,
+  // kept for when it comes (addNpc).
+  const botsDue = new Map();
+  function botAnew(id, pos, yaw) {
+    const n = npcs.get(id);
+    if (!n) { botsDue.set(id, { pos, yaw }); return; }
+    const was = cb;
+    cb = n;
+    try { cloneReborn({ pos, yaw }); } finally { cb = was; }
+    n.aim = Target.create();
+    n.foe = null;
+    n.hitSeen = n.hitAt;
+  }
+  // (deathmatch, slice 4: the npc driven now's, `cb`, the clone's in the duel)
   function cloneReborn(at) {
     if (cb.f.cut) finishCut(cb.f); // (what its last cut held is shown first)
     // (fix-ups 4.6: a cut begun before the spawn, a charge held over it,
     // holds nothing of the new clone: what it held is shown now, and the
     // new one's voxels, sent as changes, are not kept for its blade)
-    const remade = Bout.remade(running(), CLONE);
+    const remade = Bout.remade(running(), cb.id);
     applyHeld(remade.changes);
     for (const id of remade.freed) Pieces.release(pieces, id);
     cb.f.swing = cb.f.early = cb.f.order = null;
-    stuckBy.delete(CLONE); cb.shy = null; // (slice 5)
+    stuckBy.delete(cb.id); cb.shy = null; // (slice 5)
     cb.f.give = null;
     cb.f.lastSwing = null;
     cb.flinch = null;
@@ -9754,24 +9872,24 @@ const duelMain = (DM) => {
     // (the dead one's wounds bleed no more from the new one, and held
     // frames from before the remake bring none of its wounds or breaks
     // back; its stains go with its corpse: Paint.moveBody)
-    Blood.dropBody(blood, CLONE);
-    Respawn.forgetHeld(waiting, CLONE);
-    breaks = breaks.filter((b) => b.body !== CLONE);
+    Blood.dropBody(blood, cb.id);
+    Respawn.forgetHeld(waiting, cb.id);
+    breaks = breaks.filter((b) => b.body !== cb.id);
     ribsShown();
     Rig.clearBreaks(cb.rec.brk);
     cb.rec.limpAt.fill(0); // (no limp or fall of the dead one's left in its pose)
     cb.rec.downAt = 0;
-    limps.delete(CLONE); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
-    downs.set(CLONE, Down.create()); // (slice 2: the new one stands)
-    readSnaps.delete(CLONE); // (slice 4: the new one is told from now)
-    downFell.delete(CLONE); downHit.delete(CLONE); downThrow.delete(CLONE); downLay.delete(CLONE);
+    limps.delete(cb.id); // (bodies, slice 1: the dead one's ragdoll is its corpse's now)
+    downs.set(cb.id, Down.create()); // (slice 2: the new one stands)
+    readSnaps.delete(cb.id); // (slice 4: the new one is told from now)
+    downFell.delete(cb.id); downHit.delete(cb.id); downThrow.delete(cb.id); downLay.delete(cb.id);
     // (its feet and its fall tracker start afresh, as R's: else the dead
     // one's ground, a corpse on the tower or the gallery, is the top of a
     // first "fall" the new one is judged for where it stands)
     cb.fallState = Fall.create();
     cb.walker.vy = 0; cb.walker.air = false; cb.walker.swim = false; cb.walker.slide = null;
     cb.router = Nav.router(); cb.spot = { at: -Infinity, spot: null, kind: null, since: null };
-    const cs = sets.get(CLONE);
+    const cs = sets.get(cb.id);
     if (cs) cs.dirty = true;
     Clone.restore(cb.state, { pos: at.pos.map((v) => v * 1000), yaw: at.yaw * 1000, pitch: 0, roll: 0, posture: Clone.STANDING });
     cb.pose.yaw = cb.state.yaw;
@@ -9786,8 +9904,8 @@ const duelMain = (DM) => {
     cb.aimDrop = cb.pose.crouch = cb.dashDrop = 0;
     cb.dashOrder = undefined;
     Wind.reset(cb.wind);
-    lungsOf.set(CLONE, 1000);
-    layersForget(CLONE); // (the dead one's pleading, breath and lodged blade go with it)
+    lungsOf.set(cb.id, 1000);
+    layersForget(cb.id); // (the dead one's pleading, breath and lodged blade go with it)
     cb.paid = { dashes: cb.state.dashes, hops: 0 };
     cb.swingPaid = null;
     Guard.reset(cb.guard);
@@ -10787,6 +10905,7 @@ const duelMain = (DM) => {
       cb.mindSwing = cb.f.swing;
       cb.t = { decision, aid, cloneStands, cloneLegs, lodgedK };
     };
+    chooseFoes(now); // (deathmatch, slice 4: on the bots' host, each bot's foe)
     for (const n of npcs.values()) if (!n.puppet) drive(n, npcThink); // (deathmatch, slice 3: a puppet is thought for by its own page)
     corpsesFrame(now); // (deathmatch, slice 2: the dead extra fighters laid down)
     dmFrame(now); // (deathmatch, slice 3: its pose reported, its foe the nearest)

@@ -46,6 +46,10 @@ fn main() {
     let dm_dir = format!("{data}/deathmatch");
     let dm = match duel::dm::Match::open(std::path::Path::new(&dm_dir)) {
         Ok(m) => {
+            // (slice 4: the bots' helper reaches the server on its port)
+            if let Ok(addr) = listener.local_addr() {
+                m.set_port(addr.port());
+            }
             m.keep();
             Some(m)
         }

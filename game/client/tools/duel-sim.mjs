@@ -114,8 +114,9 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "brink.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js", "run-weather.js"]);
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "brink.js", "target.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js", "run-weather.js"]);
 const { Sky, Air, Sight, WeatherMind, RunWeather } = globalThis;
+const { Target } = globalThis;
 const { Creature, Down, Water, Fire, Mech, Hazard, Brink, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
@@ -2166,6 +2167,75 @@ export function edgeTable(seconds = 40, seeds = [1, 2, 3]) {
   return out.join("\n");
 }
 
+// (deathmatch, slice 4) A free-for-all in the hall: `count` minds, each
+// choosing its foe by Target (the nearest it sees, held; one that hurt it
+// first; not one `clone.target_crowd` others fight), walking to it by its
+// way (Nav.route, Nav.stepBody) at a walk, faced to it. What is modelled:
+// the blow (in reach, 1.4 m, a swing every FFA_SWING_MS; it lands one time
+// in two, else it is guarded), the wounds (FFA_BLOWS landed blows kill: a
+// kill credited to the last to land one) and the respawn (FFA_BACK_MS later
+// at the spawn farthest from the living). Not the mind's own layers. Its
+// counts: kills, the first kill's time, the share of time a living body is
+// fought by FFA_CROWD or more (crowded), how often each changed its foe.
+const FFA_SWING_MS = 900, FFA_BLOWS = 4, FFA_BACK_MS = 4000, FFA_CROWD = 2, FFA_REACH = 1.4;
+export function ffa(seconds = 40, seed = 1, count = 6, knobs = {}, middle = false) {
+  const AR = arenaPlace(false, "hall.txt"), o = NAV_OPTS(), rnd = lcg(seed * 7919);
+  const spawns = [];
+  for (let i = 1; i <= 99; i++) { const a = Place.anchor(AR.b, `spawn-${i}`); if (!a) break; spawns.push(a.pos.slice()); }
+  const tk = { ...Target.knobs({}), ...knobs };
+  const bodies = Array.from({ length: count }, (_, i) => ({ id: i + 1, feet: { pos: middle ? [3 * Math.cos(i + seed), -0.4, 3 * Math.sin(i + seed)] : spawns[(i * 5 + seed) % spawns.length].slice(), vy: 0, air: false }, yaw: 0, r: Nav.router(), aim: Target.create(), foe: null, hits: 0, lastBy: null, swingAt: -Infinity, deadAt: null }));
+  let kills = 0, first = null, crowded = 0, living = 0;
+  const dt = 1 / 30;
+  for (let fr = 0; fr < seconds * 30; fr++) {
+    const now = (fr * 1000) / 30;
+    const list = bodies.map((b) => ({ id: b.id, pos: b.feet.pos, yaw: b.yaw, alive: b.deadAt === null, target: b.foe }));
+    for (const b of bodies) {
+      if (b.deadAt !== null) {
+        if (now - b.deadAt >= FFA_BACK_MS) {
+          const far = spawns.map((p) => ({ p, d: Math.min(...bodies.filter((x) => x.deadAt === null).map((x) => Math.hypot(x.feet.pos[0] - p[0], x.feet.pos[2] - p[2])), 99) })).sort((a, c) => c.d - a.d)[0].p;
+          Object.assign(b, { feet: { pos: far.slice(), vy: 0, air: false }, r: Nav.router(), aim: Target.create(), foe: null, hits: 0, lastBy: null, deadAt: null });
+        }
+        continue;
+      }
+      const eye = [b.feet.pos[0], b.feet.pos[1] + 1.6, b.feet.pos[2]];
+      const sees = (x) => { const c = [x.pos[0], x.pos[1] + 1.2, x.pos[2]], d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]], len = Math.hypot(...d); const h = len > 0.01 ? Place.ray(AR.b, eye, d.map((v) => v / len), len) : null; return !h || h.t >= len - 0.3; };
+      b.foe = Target.choose(b.aim, { id: b.id, pos: b.feet.pos }, list, now, tk, sees);
+      const f = b.foe === null ? null : bodies[b.foe - 1];
+      if (!f) continue;
+      const dx = f.feet.pos[0] - b.feet.pos[0], dz = f.feet.pos[2] - b.feet.pos[2], d = Math.hypot(dx, dz);
+      b.yaw = Math.atan2(-dx, -dz);
+      const prev = b.feet.pos.slice();
+      if (d > FFA_REACH * 0.8) {
+        const g = Nav.route(b.r, AR.nav, b.feet.pos, f.feet.pos, { ...o, maxDrop: SAFE_DROP }, now);
+        if (g.goal) { const gx = g.goal[0] - b.feet.pos[0], gz = g.goal[1] - b.feet.pos[2], gd = Math.hypot(gx, gz), m = Math.min(gd, WALK_V() * dt); if (gd > 1e-6) { b.feet.pos[0] += (gx / gd) * m; b.feet.pos[2] += (gz / gd) * m; } }
+        Nav.stepBody(b.feet, AR.b, prev, dt, !!g.jump, o);
+      }
+      if (d <= FFA_REACH && Math.abs(f.feet.pos[1] - b.feet.pos[1]) < 1 && now - b.swingAt >= FFA_SWING_MS) {
+        b.swingAt = now;
+        if (rnd() < 0.5) {
+          f.hits++; f.lastBy = b.id;
+          Target.hurt(f.aim, b.id, now);
+          if (f.hits >= FFA_BLOWS) { f.deadAt = now; kills++; if (first === null) first = now / 1000; }
+        }
+      }
+    }
+    for (const b of bodies) {
+      if (b.deadAt !== null) continue;
+      living++;
+      if (Target.fighting({ id: b.id, pos: b.feet.pos }, list, -1) >= FFA_CROWD) crowded++;
+    }
+  }
+  return { kills, first, crowded: living ? crowded / living : 0, switches: bodies.reduce((a, b) => a + b.aim.switches, 0) / count / (seconds / 60) };
+}
+export function ffaTable(seconds = 40, seeds = [1, 2, 3]) {
+  const out = [`free-for-all (deathmatch, slice 4): six minds in the hall choosing foes by Target; blows and wounds modelled (a blow in reach every ${FFA_SWING_MS} ms lands one time in two, ${FFA_BLOWS} kill)`];
+  for (const [label, knobs, middle] of [["spawns, crowd on", {}, false], ["spawns, crowd off", { crowd: 99 }, false], ["middle, crowd on", {}, true], ["middle, crowd off", { crowd: 99 }, true]]) {
+    const rs = seeds.map((seed) => ffa(seconds, seed, 6, knobs, middle));
+    out.push(`  ${label.padEnd(18)} kills ${(rs.reduce((a, r) => a + r.kills, 0) / rs.length).toFixed(1)} a run, first kill ${sec(meanOf(rs, (r) => r.first ?? NaN))} (none in ${rs.filter((r) => r.first === null).length} of ${rs.length}), a body fought by ${FFA_CROWD}+ ${(100 * meanOf(rs, (r) => r.crowded)).toFixed(1)}% of the time, foes changed ${meanOf(rs, (r) => r.switches).toFixed(1)} a minute each`);
+  }
+  return out.join("\n");
+}
+
 // (the arena, slice 3) its choices of a place, by the rules main.js uses
 // (Nav.highGround with a bow, Nav.nextCover against yours), walked by its
 // way and its step (Nav.route, Nav.stepBody) at its run: no mind, no
@@ -2258,5 +2328,7 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
     console.log(hazardTable(seconds, seeds)); // (hazards, slice 5)
     console.log("");
     console.log(edgeTable(seconds, seeds)); // (solid bodies, slice 5)
+    console.log("");
+    console.log(ffaTable(seconds, seeds)); // (deathmatch, slice 4)
   }
 }

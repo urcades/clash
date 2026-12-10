@@ -71,6 +71,9 @@ pub const MAX_NAME: usize = 16;
 /// What a page is told when every body is taken.
 pub const FULL: &str = "dm full: six already fight in the match; try again later";
 
+/// (Slice 4) What a page is told while a bot makes room for it.
+pub const WAIT: &str = "dm wait: a bot is leaving its place for you";
+
 /// The binary frame kind of every body's pose.
 pub const POSES_KIND: u8 = 7;
 
@@ -300,6 +303,22 @@ fn splitmix(s: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// (Slice 4) The most bots in a match: "Bot 1" to "Bot 5".
+pub const BOTS: u8 = 5;
+
+/// (Slice 4) The host's body id in the outboxes: the bots' helper's socket,
+/// which plays every bot body.
+const HOST: BodyId = 0;
+
+/// (Slice 4) The `who` of bot `n` (1 to [`BOTS`]), kept for its tally.
+pub fn bot_who(n: u8) -> String {
+    format!("bot{n}")
+}
+/// (Slice 4) Whether `who` is a bot's (a page may not join as one).
+pub fn is_bot_who(who: &str) -> bool {
+    who.strip_prefix("bot").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// One body's page, and what the match keeps of it.
 struct Slot {
     who: String,
@@ -334,6 +353,11 @@ struct Slot {
     /// ([`crate::push::Poise`]): the blows of other pages judge its balance
     /// by it.
     poise: crate::push::Poise,
+    /// (Slice 4) Its bot's number (1 to [`BOTS`]) when it is a bot, played
+    /// by the helper's socket; and whether it leaves at its next death (a
+    /// human wants its seat).
+    bot: Option<u8>,
+    leaving: bool,
 }
 
 /// (Slice 5) A browser's tally in this match, kept by its `who` (one that
@@ -363,6 +387,12 @@ struct Inner {
     recent: VecDeque<(u64, [i32; 3])>,
     log: VecDeque<(u64, String)>,
     roll: u64,
+    /// (Slice 4) Humans who asked for a seat while bots held them all (their
+    /// `who`, when): a bot makes room for each.
+    waiting: BTreeMap<String, Instant>,
+    /// (Slice 4) The bots' helper process, and the bots last told to it.
+    helper: crate::bots::Helper,
+    told_bots: Vec<BodyId>,
 }
 
 /// The one deathmatch: its store and its pages.
@@ -371,6 +401,12 @@ pub struct Match {
     hall: usize,
     opened_ms: u64,
     inner: Mutex<Inner>,
+    /// (Slice 4) Where the match's store is (the helper's script goes
+    /// beside it), the server's port (0: bots off), and the key the
+    /// helper's socket shows.
+    dir: std::path::PathBuf,
+    port: std::sync::atomic::AtomicU16,
+    key: String,
 }
 
 /// A page's seat in the match: its body, and its socket's connection.
@@ -379,6 +415,15 @@ pub struct Seat {
     pub body: BodyId,
     pub who: String,
     pub conn: u64,
+    /// (Slice 4) The bots' helper: it plays every bot body, none of its own.
+    pub host: bool,
+}
+
+impl Seat {
+    /// (Slice 4) Whether this socket plays body `b`.
+    pub fn plays(&self, b: BodyId) -> bool {
+        if self.host { self.m.is_bot(b) } else { b == self.body }
+    }
 }
 
 impl Drop for Seat {
@@ -416,7 +461,21 @@ impl Match {
         db.write(fresh_in).map_err(|e| format!("making the match's arena fresh: {e}"))?;
         let now = now_ms();
         let inner = Inner { began_ms: now, roll: seed, ..Inner::default() };
-        Ok(Arc::new(Match { db, hall, opened_ms: now, inner: Mutex::new(inner) }))
+        let mut s = seed ^ 0x5eed;
+        let key = format!("{:016x}{:016x}", splitmix(&mut s), splitmix(&mut s));
+        let dir = path.parent().map_or_else(|| path.to_path_buf(), Path::to_path_buf);
+        Ok(Arc::new(Match { db, hall, opened_ms: now, inner: Mutex::new(inner), dir, port: std::sync::atomic::AtomicU16::new(0), key }))
+    }
+
+    /// (Slice 4) The server listens on `port`: the bots' helper may start
+    /// (it reaches the server there). Never told, there are no bots.
+    pub fn set_port(&self, port: u16) {
+        self.port.store(port, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// (Slice 4) Whether body `b` is a bot's.
+    pub fn is_bot(&self, b: BodyId) -> bool {
+        self.lock().slots.get(&b).is_some_and(|s| s.bot.is_some())
     }
 
     pub fn db(&self) -> &Arc<Db<Arena>> {
@@ -443,6 +502,9 @@ impl Match {
         if !valid_who(who) {
             return Err("a browser's id is 1 to 32 characters, a-z and 0-9".into());
         }
+        if is_bot_who(who) {
+            return Err("that id is a bot's".into());
+        }
         let name = clean_name(name).unwrap_or_else(|| "someone".into());
         let Some(b) = crate::build::named(build) else { return Err(format!("there is no body {build:?}")) };
         if form > crate::sculpt::FEMALE {
@@ -455,8 +517,19 @@ impl Match {
         let had = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id);
         let id = match had {
             Some(id) => id,
-            None => (1..=MAX_FIGHTERS).find(|id| !inner.slots.contains_key(id)).ok_or_else(|| FULL.to_string())?,
+            None => match (1..=MAX_FIGHTERS).find(|id| !inner.slots.contains_key(id)) {
+                Some(id) => id,
+                // (slice 4: a bot makes room: at once when it is out of
+                // the fight, else at its next death; the page asks again)
+                None if inner.slots.values().any(|s| s.bot.is_some()) => {
+                    inner.waiting.insert(who.to_string(), Instant::now());
+                    self.bots_in(&mut inner);
+                    return Err(WAIT.into());
+                }
+                None => return Err(FULL.to_string()),
+            },
         };
+        inner.waiting.remove(who);
         let last = had.and_then(|id| inner.slots.get(&id)).and_then(|s| s.seen.back().map(|(_, p)| *p));
         let now = now_ms();
         let seed = now ^ (u64::from(id) << 32);
@@ -494,6 +567,8 @@ impl Match {
             made_conn: 0,
             shoved: None,
             poise: crate::push::Poise::default(),
+            bot: None,
+            leaving: false,
         });
         slot.name = name.clone();
         (slot.build, slot.form, slot.kit) = (build.to_string(), form, kit);
@@ -513,8 +588,29 @@ impl Match {
         Ok((id, stance))
     }
 
+    /// (Slice 4) The bots' helper's socket, when it shows the match's key:
+    /// a seat that plays every bot body.
+    pub fn attach_host(self: &Arc<Self>, key: &str, out: Outbox) -> Option<Seat> {
+        if key != self.key {
+            return None;
+        }
+        let mut inner = self.lock();
+        inner.next_conn += 1;
+        let conn = inner.next_conn;
+        inner.outs.retain(|(_, b, _)| *b != HOST);
+        inner.outs.push((conn, HOST, out));
+        println!("dm: the bots' helper is connected");
+        inner.told_bots.clear();
+        let roster = roster_frame(&inner);
+        send_all(&mut inner, &roster);
+        Some(Seat { m: self.clone(), body: HOST, who: "bots".into(), conn, host: true })
+    }
+
     /// A page's socket for `who`, which joined: its seat, or `None`.
     pub fn attach(self: &Arc<Self>, who: &str, out: Outbox) -> Option<Seat> {
+        if is_bot_who(who) {
+            return None;
+        }
         let mut inner = self.lock();
         let id = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id)?;
         let slot = inner.slots.get_mut(&id)?;
@@ -527,12 +623,16 @@ impl Match {
         println!("dm: {who} plays body {id}");
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
-        Some(Seat { m: self.clone(), body: id, who: who.to_string(), conn })
+        Some(Seat { m: self.clone(), body: id, who: who.to_string(), conn, host: false })
     }
 
     fn detach(&self, who: &str, conn: u64) {
         let mut inner = self.lock();
         inner.outs.retain(|(c, _, _)| *c != conn);
+        if who == "bots" {
+            println!("dm: the bots' helper's socket closed");
+            return;
+        }
         println!("dm: a socket of {who} closed");
         if let Some(s) = inner.slots.values_mut().find(|s| s.who == who) {
             s.socks = s.socks.saturating_sub(1);
@@ -604,16 +704,21 @@ impl Match {
     /// loading again, and nothing it says is heard (a dead body's last
     /// pose would be taken as the new one's place).
     pub fn stale(&self, body: BodyId, conn: u64) -> bool {
-        self.lock().slots.get(&body).is_some_and(|s| conn <= s.made_conn)
+        self.lock().slots.get(&body).is_some_and(|s| s.bot.is_none() && conn <= s.made_conn)
     }
 
     /// A page's round trip measured (its `dm-pong`).
     pub fn pong(&self, body: BodyId, sent_ms: u64) {
         let rtt = now_ms().saturating_sub(sent_ms);
-        if rtt < 10_000
-            && let Some(s) = self.lock().slots.get_mut(&body)
-        {
-            s.rtt = Some(rtt);
+        if rtt >= 10_000 {
+            return;
+        }
+        let mut inner = self.lock();
+        // (slice 4: the helper's round trip is every bot's)
+        for (id, s) in &mut inner.slots {
+            if *id == body || (body == HOST && s.bot.is_some()) {
+                s.rtt = Some(rtt);
+            }
         }
     }
 
@@ -658,6 +763,7 @@ impl Match {
                 }
                 m.sweep();
                 m.referee(second);
+                m.bots();
             }
         });
     }
@@ -685,7 +791,7 @@ impl Match {
     fn sweep(&self) {
         let leave = Duration::from_millis(self.knob("dm.leave_ms", 5_000).max(0) as u64);
         let mut inner = self.lock();
-        let gone: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.socks == 0 && s.left.is_some_and(|l| l.elapsed() >= if s.came { leave } else { leave.max(FIRST_SOCKET) })).map(|(id, _)| *id).collect();
+        let gone: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_none() && s.socks == 0 && s.left.is_some_and(|l| l.elapsed() >= if s.came { leave } else { leave.max(FIRST_SOCKET) })).map(|(id, _)| *id).collect();
         if gone.is_empty() {
             return;
         }
@@ -826,6 +932,10 @@ impl Match {
         let line = death_line(&name, killer_slot.as_ref().map(|(_, n)| n.as_str()), death, last);
         println!("dm: {line}");
         self.say(inner, line, now);
+        // (slice 4: a bot a human wants the seat of leaves at its death)
+        if inner.slots.get(&id).is_some_and(|s| s.leaving) {
+            self.drop_bot(inner, id, now);
+        }
     }
 
     /// A line in every page's log, kept a while for pages that come.
@@ -850,22 +960,205 @@ impl Match {
         let seed = now ^ (u64::from(id) << 32);
         let stance = self.db.read(|r| r.stance.get(&id)).ok().flatten();
         let corpse = last.unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+        // (slice 4: a bot draws its form and kit again each life)
+        let (b, k) = match slot.bot {
+            Some(_) => {
+                let (form, kit) = draw_bot(&mut inner.roll);
+                let slot = inner.slots.get_mut(&id).expect("its slot");
+                (slot.form, slot.kit) = (form, kit);
+                (crate::build::named(BOT_BUILD).map_or(b, |x| x.in_form(form)), crate::kits::KITS[usize::from(kit)])
+            }
+            None => (b, k),
+        };
         let r = crate::fighters::lay_and_make(&self.db, id, &corpse, now, &name, &b, &k, seed, at);
         let conn = inner.next_conn;
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
-            Ok(_) => {
+            Ok(s) => {
                 (slot.dead, slot.back_ms, slot.life_ms) = (None, None, now);
                 slot.seen.clear();
                 slot.made_conn = conn;
                 println!("dm: body {id} ({name}) respawned");
-                send_to(inner, id, "dm-respawn");
+                if slot.bot.is_some() {
+                    // (its host is told where it stands; a report from the
+                    // body before is pulled back there)
+                    slot.seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
+                    send_to(inner, id, &respawn_line(id, &s));
+                } else {
+                    send_to(inner, id, "dm-respawn");
+                }
             }
             Err(e) => {
                 eprintln!("dm: could not respawn body {id}: {e}");
                 slot.back_ms = Some(now + 1_000);
             }
         }
+    }
+
+    /// (Slice 4) The bots, each beat: the helper running while a human is
+    /// seated (stopped, and every bot gone, when none is); the seats a
+    /// human does not hold filled with bots, and bots let go when humans
+    /// want their seats; the helper told which bodies it plays.
+    fn bots(&self) {
+        let mut inner = self.lock();
+        self.bots_in(&mut inner);
+    }
+
+    fn bots_in(&self, inner: &mut Inner) {
+        let now = now_ms();
+        inner.waiting.retain(|_, t| t.elapsed() < Duration::from_secs(15));
+        let humans = inner.slots.values().filter(|s| s.bot.is_none()).count();
+        let port = self.port.load(std::sync::atomic::Ordering::Relaxed);
+        if humans == 0 || port == 0 {
+            inner.helper.stop();
+            let ids: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
+            for id in ids {
+                self.drop_bot(inner, id, now);
+            }
+        } else {
+            inner.helper.ensure(&self.dir, port, &self.key);
+            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(usize::from(BOTS));
+            let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
+            if staying.len() > want {
+                self.let_go(inner, &staying, staying.len() - want, now);
+            } else if inner.ending.is_none() {
+                for _ in staying.len()..want {
+                    if !self.add_bot(inner, now) {
+                        break;
+                    }
+                }
+            }
+        }
+        let bots: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
+        if bots != inner.told_bots {
+            inner.told_bots = bots;
+            let frame = bots_frame(inner);
+            inner.outs.retain(|(_, b, out)| *b != HOST || out.text(&frame));
+        }
+    }
+
+    /// (Slice 4) `count` of the bots `staying` let go: the dead and those out
+    /// of the fight (none of their blows, nor any blow on them, within
+    /// `dm.credit_s`) at once, else the rest at their next death.
+    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], mut count: usize, now: u64) {
+        let credit_ms = u64::try_from(self.knob("dm.credit_s", 5).max(0)).unwrap_or(0) * 1000;
+        let fighting = |id: BodyId| -> bool {
+            self.db
+                .read(|r| -> fold3::Result<bool> {
+                    for row in r.harms.iter() {
+                        let ((body, _), h) = row?;
+                        if (body == id || h.by == id) && now.saturating_sub(h.at_ms) <= credit_ms {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .unwrap_or(true)
+        };
+        let mut order: Vec<(u8, BodyId)> = staying
+            .iter()
+            .map(|id| {
+                let dead = inner.slots.get(id).is_some_and(|s| s.dead.is_some());
+                (if dead { 0 } else if !fighting(*id) { 1 } else { 2 }, *id)
+            })
+            .collect();
+        order.sort();
+        for (rank, id) in order {
+            if count == 0 {
+                break;
+            }
+            count -= 1;
+            if rank < 2 {
+                self.drop_bot(inner, id, now);
+            } else if let Some(s) = inner.slots.get_mut(&id) {
+                println!("dm: {} leaves at its next death", s.name);
+                s.leaving = true;
+            }
+        }
+    }
+
+    /// (Slice 4) Bot body `id` gone and its seat free: a dead one laid
+    /// down where it lies, a living one taken away whole.
+    fn drop_bot(&self, inner: &mut Inner, id: BodyId, now: u64) {
+        let Some(slot) = inner.slots.remove(&id) else { return };
+        let last = slot.seen.back().map(|(_, p)| *p);
+        let r = self.db.write(|tx| {
+            let r = tx.read();
+            if !r.bodies.contains(&id)? {
+                return Ok(());
+            }
+            let dead = r.deaths.get(&id)?.is_some();
+            let stance = r.stance.get(&id)?;
+            drop(r);
+            if dead {
+                let at = last.unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+                crate::fighters::lay_in(tx, id, &at, now)
+            } else {
+                crate::fighters::unmake(tx, id)
+            }
+        });
+        if let Err(e) = r {
+            eprintln!("dm: could not take {} away: {e}", slot.name);
+        }
+        println!("dm: {} left the match", slot.name);
+        let roster = roster_frame(inner);
+        send_all(inner, &roster);
+    }
+
+    /// (Slice 4) A bot seated in a free seat (the lowest free number's
+    /// name, the slight body in a form and kit drawn, at the safest spawn);
+    /// false when no seat or number is free or its body could not be made.
+    fn add_bot(&self, inner: &mut Inner, now: u64) -> bool {
+        let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
+        let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n))) else { return false };
+        let (form, kit) = draw_bot(&mut inner.roll);
+        let Some(b) = crate::build::named(BOT_BUILD) else { return false };
+        let b = b.in_form(form);
+        let k = crate::kits::KITS[usize::from(kit)];
+        let name = format!("Bot {n}");
+        let at = self.safest(inner, id);
+        let seed = now ^ (u64::from(id) << 32);
+        let stance = self.db.read(|r| r.stance.get(&id)).ok().flatten();
+        let corpse = stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad));
+        let s = match crate::fighters::lay_and_make(&self.db, id, &corpse, now, &name, &b, &k, seed, at) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("dm: could not make {name}: {e}");
+                return false;
+            }
+        };
+        let who = bot_who(n);
+        let mut seen = VecDeque::new();
+        seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
+        inner.slots.insert(
+            id,
+            Slot {
+                who: who.clone(),
+                name: name.clone(),
+                socks: 0,
+                left: None,
+                seen,
+                rtt: None,
+                came: true,
+                build: BOT_BUILD.into(),
+                form,
+                kit,
+                life_ms: now,
+                dead: None,
+                back_ms: None,
+                made_conn: 0,
+                shoved: None,
+                poise: crate::push::Poise::default(),
+                bot: Some(n),
+                leaving: false,
+            },
+        );
+        inner.scores.entry(who).or_default().name = name.clone();
+        println!("dm: {name} plays body {id}");
+        let roster = roster_frame(inner);
+        send_all(inner, &roster);
+        send_to(inner, id, &respawn_line(id, &s));
+        true
     }
 
     /// (Slice 5) The match over: the arena made fresh (`R`'s reset: the
@@ -892,15 +1185,17 @@ impl Match {
         // body's views kept the old one's harm; see `fighters::lay_and_make`)
         let r = self.db.write(fresh_in).and_then(|()| {
             self.db.write(|tx| {
+                let mut out = Vec::new();
                 for (id, name, b, k, at) in &made {
-                    crate::fighters::make_in(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at))?;
+                    out.push((*id, crate::fighters::make_in(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at))?));
                 }
-                Ok(())
+                Ok(out)
             })
         });
-        if let Err(e) = r {
+        let stances = r.unwrap_or_else(|e| {
             eprintln!("dm: could not make the arena fresh: {e}");
-        }
+            Vec::new()
+        });
         let seated: Vec<(String, String)> = inner.slots.values().map(|s| (s.who.clone(), s.name.clone())).collect();
         inner.scores.clear();
         for (who, name) in seated {
@@ -916,7 +1211,14 @@ impl Match {
         inner.ending = None;
         inner.log.clear();
         println!("dm: a new match begins");
-        send_all(inner, "dm-respawn");
+        // (slice 4: the pages load again; the bots' host is told each bot's place)
+        inner.outs.retain(|(_, b, out)| *b == HOST || out.text("dm-respawn"));
+        for (id, s) in stances {
+            if let Some(slot) = inner.slots.get_mut(&id).filter(|s| s.bot.is_some()) {
+                slot.seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
+                send_to(inner, id, &respawn_line(id, &s));
+            }
+        }
     }
 
     /// (Slice 5) The scoreboard frame now (see [`board_frame`]).
@@ -1000,7 +1302,29 @@ pub fn board_frame(scores: &BTreeMap<String, Score>, seated: &[&str], over: bool
 }
 
 fn send_to(inner: &mut Inner, body: BodyId, text: &str) {
-    inner.outs.retain(|(_, b, out)| *b != body || out.text(text));
+    // (slice 4: a bot's lines to the helper's socket)
+    let to = if inner.slots.get(&body).is_some_and(|s| s.bot.is_some()) { HOST } else { body };
+    inner.outs.retain(|(_, b, out)| *b != to || out.text(text));
+}
+
+/// (Slice 4) The body a bot is made in, and its form and kit drawn: either
+/// form, any of the kits.
+const BOT_BUILD: &str = "slight";
+fn draw_bot(roll: &mut u64) -> (u8, u8) {
+    let r = splitmix(roll);
+    let kits = crate::kits::KITS.len() as u64;
+    ((r % u64::from(crate::sculpt::FEMALE + 1)) as u8, ((r >> 8) % kits) as u8)
+}
+
+/// (Slice 4) `dm-respawn` to the bots' host: `<body> <x y z mm> <yaw mrad>`.
+fn respawn_line(id: BodyId, s: &crate::schema::Stance) -> String {
+    format!("dm-respawn\n{id} {} {} {} {}", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad)
+}
+
+/// (Slice 4) `dm-bots`: the bot bodies the helper's socket plays.
+fn bots_frame(inner: &Inner) -> String {
+    let ids: Vec<String> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| id.to_string()).collect();
+    format!("dm-bots\n{}", ids.join(" "))
 }
 
 fn send_all(inner: &mut Inner, text: &str) {
