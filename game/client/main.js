@@ -584,6 +584,7 @@ const duelMain = (DM) => {
   const downOf = (id) => downs.get(id) || downs.get(PLAYER);
   const downFell = new Set(), downHit = new Map(), downThrow = new Map(), downLay = new Set();
   let playerStanceSent = { posture: -1, at: -Infinity };
+  window.duelDowns = () => Array.from(downs, ([id, d]) => [id, Down.NAMES[d.state]]); // (solid bodies, slice 4, browser checks: each body's state on the ground, read only)
   // the water a ragdoll's bone is in at (x, z): { level, flow } or null
   const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
@@ -729,6 +730,25 @@ const duelMain = (DM) => {
     if (was && now - was.at < HEAT_MS) return;
     heatSent.set(id, { at: now });
     line((down ? 1 : 0) | (w.wind <= 0 || locked ? 2 : 0) | rolls);
+  }
+  // (solid bodies, slice 4) A body's poise, for the server's balance
+  // (push::balance_mm_s): `poise <id> <grip> <flags>`, the grip under its
+  // feet (footingAt's, per mille in steps of 50) and what it is busy at (1
+  // mid-swing: its wind-up, hold or blow; 2 mid-step; 4 mid-dash; 8
+  // crouched), on each change, at most every POISE_MS. One rule for every
+  // body this page drives. o: { swing (its swing or null), dash, low }.
+  const poiseSent = new Map(), POISE_MS = 100, POISE_STEP = 0.5; // (m/s: moving faster is mid-step, a guess)
+  function tellPoise(id, p, o, now) {
+    if (!net || staleClone(id)) return;
+    const was = poiseSent.get(id);
+    const dt = was ? (now - was.t) / 1000 : 0, speed = was && dt > 0 ? Math.hypot(p[0] - was.p[0], p[2] - was.p[2]) / dt : 0;
+    const stage = o.swing ? Attack.phase(o.swing, now).stage : null;
+    const grip = Math.round(Math.max(0, Math.min(1, footingAt(p).grip)) * 20) * 50;
+    const flags = (stage === "windup" || stage === "hold" || stage === "active" ? 1 : 0) | (speed > POISE_STEP ? 2 : 0) | (o.dash ? 4 : 0) | (o.low ? 8 : 0);
+    const next = { ...(was || { grip: -1, flags: -1, at: -Infinity }), p: p.slice(), t: now };
+    poiseSent.set(id, next);
+    if ((next.grip === grip && next.flags === flags) || now - next.at < POISE_MS) return;
+    if (net.send(`poise ${id} ${grip} ${flags}`)) Object.assign(next, { grip, flags, at: now });
   }
   // The flames the page adds to the fire frame's (Fire.points' `extra`):
   // a lit thing at its tip wherever it is drawn (a hand, a sconce, the
@@ -4459,13 +4479,25 @@ const duelMain = (DM) => {
     // Move.step, the clone's and the extras' by Nav.stepBody), its feet
     // heard skidding; a puppet's is its own page's (the match sends it
     // there)
+    // (slice 4) a shove past the body's balance (the server's `down`)
+    // knocks it down: a bad fall's limp (Down), its ragdoll thrown on at
+    // the shove's speed, falling that way (so near an edge it may slide or
+    // roll on over it); the walker keeps none of it
     shove(msg) {
-      for (const { body, v } of msg.rows) {
-        shovesSeen.push({ body, v, at: Math.round(performance.now()) }); // (window.duelShoves)
+      for (const { body, v, down } of msg.rows) {
+        shovesSeen.push({ body, v, down: !!down, at: Math.round(performance.now()) }); // (window.duelShoves)
         if (shovesSeen.length > 20) shovesSeen.shift();
         const n = body === PLAYER ? null : npcs.get(body);
         const s = body === PLAYER ? player : n && !n.puppet ? n.walker : null;
         if (!s) continue;
+        if (down && !Down.lying(downOf(body))) {
+          const sp = Math.hypot(v[0], v[1]) || 1, dx = v[0] / sp, dz = v[1] / sp;
+          downFell.add(body);
+          downThrow.set(body, [v[0], 0, v[1], dz * LIE_TIP, 0, -dx * LIE_TIP]);
+          s.shove = null;
+          shoveHeard(body, (sp * sp) / (2 * Math.max(0.1, Move.C.PUSH_DRAG)), false);
+          continue;
+        }
         Move.shove(s, v);
         const far = (v[0] * v[0] + v[1] * v[1]) / (2 * Math.max(0.1, Move.C.PUSH_DRAG));
         if (far > 0.05) shoveHeard(body, far, false);
@@ -10209,6 +10241,7 @@ const duelMain = (DM) => {
     landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     sendWet(PLAYER, player.p, playerWind, fp.locked, now);
     sendHeat(PLAYER, player.p, playerWind, playerPose.down, fp.locked, now); // (hazards, slice 3)
+    tellPoise(PLAYER, player.p, { swing: fp.swing, dash: !!player.boost, low: playerCrouch.drop > 0 }, now); // (solid bodies, slice 4)
     const pos = lerp(player.prev || player.p, player.p, alpha);
     // overhead: the camera's look-at point follows
     if (Input.over(input)) {
@@ -11144,6 +11177,7 @@ const duelMain = (DM) => {
           landed(cb.id, cb.fallState, cb.state.pos, !cb.walker.air, !!cb.guard.push, cloneStands, () => Clone.target(cb.state, cb.angles, cb.root, cb.id).pose);
           sendWet(cb.id, cb.state.pos, cb.wind, cb.f.locked, now);
           sendHeat(cb.id, cb.state.pos, cb.wind, cb.pose.down, cb.f.locked, now); // (hazards, slice 3: one rule for both)
+          tellPoise(cb.id, cb.state.pos, { swing: cb.f.swing, dash: !!cb.state.dash, low: cb.crouch.drop > 0 }, now); // (solid bodies, slice 4)
           cb.dashOrder = undefined;
           cb.ran = runs && moved.speed > cloneWalkK + 0.05; // (faster than its walk: a run, paid next frame)
           // its test dashes paid for as the player's (at its burden's cost; a

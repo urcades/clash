@@ -1437,6 +1437,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (the readout and bodies, slice 2) each body's posture as this page
     // last said it: what it may do by it (`down::Postures::gate`)
     let mut postures = crate::down::Postures::default();
+    // (solid bodies, slice 4) each body's feet as this page last said them
+    // (`poise`), for its balance; in the match, the match keeps them
+    let mut poises: std::collections::HashMap<BodyId, crate::push::Poise> = std::collections::HashMap::new();
     // (deathmatch, slice 3) the roster, to this page as it opens
     // (slice 5: and the scoreboard, and the last deaths' lines)
     if let Some(seat) = &seat {
@@ -1515,18 +1518,37 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         // (solid bodies, slice 2) a blow's shoves: to this page in the
         // duel (it moves every body it drives), in the match to the page
         // that owns each body pushed (the match keeps it for the move check)
+        // (slice 4: each with whether it was past the body's balance, by
+        // its legs, mass and muscle and its page's poise: knocked down)
         let shove = |s: &strike::Struck| {
             if s.shoves.is_empty() {
                 return;
             }
+            let poise_of = |b: BodyId| match &seat {
+                Some(seat) => seat.m.poise(b),
+                None => poises.get(&b).copied().unwrap_or_default(),
+            };
+            let rows: Vec<(BodyId, [i32; 2], bool)> = db
+                .read(|r| {
+                    let k = crate::push::Balance::read(r)?;
+                    s.shoves
+                        .iter()
+                        .map(|(b, v)| {
+                            let up = seat.is_some() || postures.get(*b) < crate::down::LIMP;
+                            let bal = crate::push::balance_of(r, *b, poise_of(*b), &k)?;
+                            Ok((*b, *v, up && crate::push::knocks(*v, bal)))
+                        })
+                        .collect::<fold3::Result<Vec<_>>>()
+                })
+                .unwrap_or_else(|_| s.shoves.iter().map(|(b, v)| (*b, *v, false)).collect());
             match &seat {
                 Some(seat) => {
-                    for (body, v) in &s.shoves {
-                        seat.m.shove(*body, *v, now_ms());
+                    for (body, v, down) in &rows {
+                        seat.m.shove(*body, *v, *down, now_ms());
                     }
                 }
                 None => {
-                    out.text(&wire::shoves(&s.shoves));
+                    out.text(&wire::shoves(&rows));
                 }
             }
         };
@@ -1728,6 +1750,17 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 } else {
                     Err("slow down".into())
                 }
+            }
+            // (solid bodies, slice 4: a body's feet, kept for its balance;
+            // in the match, by the match, for others' blows)
+            Ok(ClientMsg::Poise(body, poise)) => {
+                match &seat {
+                    Some(seat) => seat.m.set_poise(body, poise),
+                    None => {
+                        poises.insert(body, poise);
+                    }
+                }
+                Ok(())
             }
             Ok(ClientMsg::Stance(body, stance)) => {
                 let rate = if body == bodies::PLAYER { &mut player_stance_rate } else { &mut stance_rate };

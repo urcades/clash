@@ -145,7 +145,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Strike(req, _) | M::Live(req, _) | M::Flail(req, _, _) | M::Shot(_, req, _) => req.attacker,
         M::Fall(l) if l.at.is_none() => l.body,
         M::Obsidian(b, _) | M::Lab(_, b, _) | M::Suit(b, _) | M::Don(b, _, _) | M::DonAt(b, _, _, _) | M::Figures(b, _) | M::Grow(b, _) => *b,
-        M::Stance(b, _) | M::Wet(b, _, _) | M::Heat(b, _, _) | M::Light(b, _) | M::Chill(b, _) | M::Use(b, _) | M::Plate(b, _) => *b,
+        M::Stance(b, _) | M::Poise(b, _) | M::Wet(b, _, _) | M::Heat(b, _, _) | M::Light(b, _) | M::Chill(b, _) | M::Use(b, _) | M::Plate(b, _) => *b,
         M::Swap(b, _, _) | M::Put(b, _, _) | M::Stow(b, _) | M::Draw(b, _) | M::Grip(b, _) | M::Guard(b, _) | M::GuardPress(b) => *b,
         M::Undead(b, _) | M::Kind(b, _) | M::Wrap(b, _) | M::Pick(b, _) | M::Rolls(b, _) | M::Clotting(b, _) | M::PainTo(b, _) => *b,
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
@@ -330,6 +330,10 @@ struct Slot {
     /// (mm/s) of the shoves since then summed, which the move check allows
     /// on top of a run for `SHOVE_MS`.
     shoved: Option<(u64, i64)>,
+    /// (Solid bodies, slice 4) Its feet as its page last said
+    /// ([`crate::push::Poise`]): the blows of other pages judge its balance
+    /// by it.
+    poise: crate::push::Poise,
 }
 
 /// (Slice 5) A browser's tally in this match, kept by its `who` (one that
@@ -489,6 +493,7 @@ impl Match {
             back_ms: None,
             made_conn: 0,
             shoved: None,
+            poise: crate::push::Poise::default(),
         });
         slot.name = name.clone();
         (slot.build, slot.form, slot.kit) = (build.to_string(), form, kit);
@@ -572,14 +577,26 @@ impl Match {
 
     /// (Solid bodies, slice 2) A blow pushed body `body` at `v` (level
     /// mm/s) at `t` (ms): its page is told (`shove`), and its moves are
-    /// allowed that much faster for a while.
-    pub fn shove(&self, body: BodyId, v: [i32; 2], t: u64) {
+    /// allowed that much faster for a while. (Slice 4) `down`: it was past
+    /// the body's balance, and its page drops it.
+    pub fn shove(&self, body: BodyId, v: [i32; 2], down: bool, t: u64) {
         let speed = (f64::from(v[0]).hypot(f64::from(v[1]))).round() as i64;
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return };
         let before = slot.shoved.filter(|(at, _)| t.saturating_sub(*at) <= SHOVE_MS).map_or(0, |(_, s)| s);
         slot.shoved = Some((t, before.saturating_add(speed)));
-        send_to(&mut inner, body, &crate::wire::shoves(&[(body, v)]));
+        send_to(&mut inner, body, &crate::wire::shoves(&[(body, v, down)]));
+    }
+
+    /// (Solid bodies, slice 4) Body `body`'s feet, as its page last said.
+    pub fn set_poise(&self, body: BodyId, poise: crate::push::Poise) {
+        if let Some(slot) = self.lock().slots.get_mut(&body) {
+            slot.poise = poise;
+        }
+    }
+    /// What body `body`'s page last said of its feet (sure, still, else).
+    pub fn poise(&self, body: BodyId) -> crate::push::Poise {
+        self.lock().slots.get(&body).map_or_else(crate::push::Poise::default, |s| s.poise)
     }
 
     /// (Slice 5) Whether socket `conn` of body `body`'s page played the

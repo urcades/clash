@@ -17,6 +17,18 @@
 //!   So has a clicked thrust in two hands (a spear's: the arms and body
 //!   keep driving it on); a one-handed stab has none.
 //! - Falls and spikes push nothing.
+//!
+//! (Slice 4) Balance: each body takes a shove up to its balance standing
+//! ([`balance_mm_s`]); a shove past it knocks the body down (the shove
+//! frame says so, and the page drops the body: limp, then down). The
+//! balance is `balance.base_mm_s` × (mass ÷ the default body's)^`mass_pm`
+//! × (muscle ÷ 1000)^`muscle_pm` × the legs (both 1, one `leg_pm`, none
+//! 0) × the footing's grip^`footing_pm` × `swing_pm` mid-swing ×
+//! `dash_pm` mid-dash (else `step_pm` mid-step) × `low_pm` crouched
+//! (exponents and factors per mille). The footing and the busy flags are
+//! the page's ([`Poise`], the `poise` line: the server keeps no footing of
+//! its own, nor a swing before its strike); the legs, mass and muscle are
+//! the server's.
 
 use crate::schema::{ArenaRead, BodyId};
 
@@ -33,6 +45,93 @@ impl Knobs {
         let k = |key: &str| crate::tuning::value_in(r, key);
         Ok(Knobs { blow_pm: k("push.blow_pm")?, parry_pm: k("push.parry_pm")?, behind_mm_s: k("push.behind_mm_s")? })
     }
+}
+
+/// (Slice 4) What the page says of a body's feet ([`balance_mm_s`]): the
+/// grip under them (per mille, the page's `Move.grip`), and what it is
+/// busy doing ([`SWING`], [`STEP`], [`DASH`], [`LOW`]). Sure footing and
+/// standing still until it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Poise {
+    pub grip_pm: i64,
+    pub flags: u8,
+}
+
+impl Default for Poise {
+    fn default() -> Self {
+        Poise { grip_pm: 1000, flags: 0 }
+    }
+}
+
+/// [`Poise::flags`]: mid-swing (wind-up, hold or the blow), mid-step,
+/// mid-dash, crouched.
+pub const SWING: u8 = 1;
+pub const STEP: u8 = 2;
+pub const DASH: u8 = 4;
+pub const LOW: u8 = 8;
+
+/// The `balance.*` knobs, as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Balance {
+    pub base_mm_s: i64,
+    pub mass_pm: i64,
+    pub muscle_pm: i64,
+    pub leg_pm: i64,
+    pub footing_pm: i64,
+    pub swing_pm: i64,
+    pub step_pm: i64,
+    pub dash_pm: i64,
+    pub low_pm: i64,
+}
+
+impl Balance {
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Balance> {
+        let k = |key: &str| crate::tuning::value_in(r, key);
+        Ok(Balance {
+            base_mm_s: k("balance.base_mm_s")?,
+            mass_pm: k("balance.mass_pm")?,
+            muscle_pm: k("balance.muscle_pm")?,
+            leg_pm: k("balance.leg_pm")?,
+            footing_pm: k("balance.footing_pm")?,
+            swing_pm: k("balance.swing_pm")?,
+            step_pm: k("balance.step_pm")?,
+            dash_pm: k("balance.dash_pm")?,
+            low_pm: k("balance.low_pm")?,
+        })
+    }
+}
+
+/// How big a shove (mm/s) a body of `mass_g` grams (all it carries and
+/// wears), `muscle` (per mille) and `legs` standing legs (0..=2) takes on
+/// its feet, `poise` as its page last said; `default_g` the default body's
+/// weight.
+pub fn balance_mm_s(mass_g: i64, default_g: i64, muscle: i64, legs: u8, poise: Poise, k: &Balance) -> i64 {
+    let pm = |v: i64| v.max(0) as f64 / 1000.0;
+    let mass = if mass_g > 0 && default_g > 0 { (mass_g as f64 / default_g as f64).powf(pm(k.mass_pm)) } else { 1.0 };
+    let muscle = (muscle.max(1) as f64 / 1000.0).powf(pm(k.muscle_pm));
+    let legs = match legs {
+        0 => 0.0,
+        1 => pm(k.leg_pm),
+        _ => 1.0,
+    };
+    let footing = (poise.grip_pm.clamp(1, 1000) as f64 / 1000.0).powf(pm(k.footing_pm));
+    let f = |flag: u8, by: i64| if poise.flags & flag != 0 { pm(by) } else { 1.0 };
+    let busy = f(SWING, k.swing_pm) * if poise.flags & DASH != 0 { pm(k.dash_pm) } else { f(STEP, k.step_pm) } * f(LOW, k.low_pm);
+    (k.base_mm_s.max(0) as f64 * mass * muscle * legs * footing * busy).round() as i64
+}
+
+/// Whether shove `v` (mm/s) knocks down a body whose balance is
+/// `balance_mm_s`: past it.
+pub fn knocks(v: [i32; 2], balance_mm_s: i64) -> bool {
+    f64::from(v[0]).hypot(f64::from(v[1])) > balance_mm_s as f64
+}
+
+/// Body `body`'s balance (mm/s) as committed in `r`, `poise` its page's.
+pub fn balance_of(r: &ArenaRead<'_>, body: BodyId, poise: Poise, k: &Balance) -> fold3::Result<i64> {
+    let (_, caps) = crate::caps::read(r, body)?;
+    let legs = u8::from(caps & (1 << crate::caps::STAND_LEFT) != 0) + u8::from(caps & (1 << crate::caps::STAND_RIGHT) != 0);
+    let muscle = crate::build::of(r, body)?.muscle;
+    Ok(balance_mm_s(crate::fall::mass_g(r, body)?, crate::build::default_weight_g(), i64::from(muscle), legs, poise, k))
 }
 
 /// The level speed (mm/s, [x, z]) `share_pm` thousandths of `units` whole
@@ -120,6 +219,36 @@ mod tests {
         assert_eq!(way([0.1, -1.0, 0.0], [0.0, 1.0]), [0.0, 1.0]);
         // a 75 kg body stepping in at 1 m/s: 75 kg·m/s, 2827 units
         assert_eq!(behind_units(75_000, 1000, UPK), 2827);
+    }
+
+    const K: Balance = Balance { base_mm_s: 4200, mass_pm: 500, muscle_pm: 250, leg_pm: 450, footing_pm: 600, swing_pm: 600, step_pm: 850, dash_pm: 400, low_pm: 1300 };
+
+    /// The balance rule: the same shove drops a body off balance (mid-swing,
+    /// on ice, on one leg, mid-dash) and not one standing firm; more mass,
+    /// muscle or a crouch take more.
+    #[test]
+    fn the_same_shove_drops_a_body_off_balance_and_not_one_standing_firm() {
+        let firm = Poise::default();
+        let b = |mass_g, muscle, legs, poise| balance_mm_s(mass_g, 76_705, muscle, legs, poise, &K);
+        assert_eq!(b(76_705, 1000, 2, firm), 4200);
+        let shove = [3000, -1500]; // 3.35 m/s
+        assert!(!knocks(shove, b(76_705, 1000, 2, firm)));
+        for (why, legs, poise) in [
+            ("mid-swing", 2, Poise { grip_pm: 1000, flags: SWING }),
+            ("on ice", 2, Poise { grip_pm: 150, flags: 0 }),
+            ("one leg", 1, firm),
+            ("mid-dash", 2, Poise { grip_pm: 1000, flags: DASH }),
+            ("no legs", 0, firm),
+        ] {
+            assert!(knocks(shove, b(76_705, 1000, legs, poise)), "{why}");
+        }
+        // a dash counts, not a step besides; a crouch takes more
+        assert_eq!(b(76_705, 1000, 2, Poise { grip_pm: 1000, flags: DASH | STEP }), 1680);
+        assert_eq!(b(76_705, 1000, 2, Poise { grip_pm: 1000, flags: LOW }), 5460);
+        // heavier and stronger, more; wet ground, less
+        assert!(b(103_000, 1000, 2, firm) > 4800);
+        assert!(b(76_705, 2000, 2, firm) > 4900);
+        assert!(b(76_705, 1000, 2, Poise { grip_pm: 600, flags: 0 }) < 3100);
     }
 
     #[test]

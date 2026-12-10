@@ -1196,7 +1196,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 616); // (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    assert_eq!(s.tuning.len() - 1, 625); // (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

@@ -267,10 +267,12 @@ pub fn struck(s: &Struck) -> String {
 /// at ([`crate::push`]). Sent after the blow's own reply (`struck`,
 /// `lived`, `flailed`, `shot`), and only when it pushed a body; in the
 /// deathmatch, to the page that owns the body.
-pub fn shoves(rows: &[(BodyId, [i32; 2])]) -> String {
+/// (Slice 4) Each line ends `1` when the shove was past the body's balance
+/// (it is knocked down: [`crate::push::knocks`]), else `0`.
+pub fn shoves(rows: &[(BodyId, [i32; 2], bool)]) -> String {
     let mut out = String::from("shove\n");
-    for (body, v) in rows {
-        out.push_str(&format!("{body} {} {}\n", v[0], v[1]));
+    for (body, v, down) in rows {
+        out.push_str(&format!("{body} {} {} {}\n", v[0], v[1], u8::from(*down)));
     }
     out
 }
@@ -1264,6 +1266,10 @@ pub enum ClientMsg {
     /// Hazards, slice 2: where a body in water or on ice stands (feet, mm),
     /// and whether its head is under with its wind gone (`water::wet`).
     Wet(BodyId, [i32; 3], bool),
+    /// (Solid bodies, slice 4) `poise <body> <grip_pm> <flags>`: the grip
+    /// under a body's feet and what it is busy doing, for its balance
+    /// ([`crate::push::Poise`]); kept, not stored.
+    Poise(BodyId, crate::push::Poise),
     /// Hazards, slice 2, a test aid (the ` menu; slice 4's lever): the
     /// mill's sluice shut (true) or open.
     Sluice(bool),
@@ -2302,6 +2308,13 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
         ["retch", body] => Ok(ClientMsg::Retch(fighter(body)?)),
         ["suffocate", body] => Ok(ClientMsg::Suffocate(fighter(body)?)),
+        // (solid bodies, slice 4) `poise <body> <0..=1000> <0..=15>`
+        ["poise", body, grip, flags] => {
+            const USAGE: &str = "a poise line is `poise <body> <0..=1000> <0..=15>`";
+            let grip_pm = grip.parse::<i64>().ok().filter(|g| (0..=1000).contains(g)).ok_or(USAGE)?;
+            let flags = flags.parse::<u8>().ok().filter(|f| *f <= 15).ok_or(USAGE)?;
+            Ok(ClientMsg::Poise(fighter(body)?, crate::push::Poise { grip_pm, flags }))
+        }
         // (hazards, slice 2) `wet <body> <x> <y> <z> <0|1>`; `sluice <0|1>`
         ["wet", body, x, y, z, under] => {
             let n = |w: &str| w.parse::<i32>().map_err(|_| "a wet line is `wet <body> <x> <y> <z> <0|1>` (mm)".to_string());
@@ -2565,7 +2578,7 @@ mod tests {
         let s = Struck { reached: vec![(2, 0), (1000, 7)], ..s };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7");
         // (solid bodies, slice 2) shoves go in a frame of their own
-        assert_eq!(shoves(&[(2, [700, -35]), (3, [0, 12])]), "shove\n2 700 -35\n3 0 12\n");
+        assert_eq!(shoves(&[(2, [700, -35], false), (3, [0, 12], true)]), "shove\n2 700 -35 0\n3 0 12 1\n");
         assert_eq!(
             caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
             "caps\n1 65535 255 1000\n2 65503 254 1000\n"

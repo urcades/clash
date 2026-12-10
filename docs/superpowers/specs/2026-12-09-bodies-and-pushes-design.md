@@ -320,6 +320,71 @@ one edge said at the start; the grip and forearm only for clicked swings.
 Not checked: the death report's words for these blows; the clone's own
 close blows (its mind backs off before striking); live contacts.
 
+### As built (slice 4)
+
+A shove past a body's balance knocks it down; the server decides, the page
+drops the body.
+
+- **The rule** (`push::balance_mm_s`): the shove (mm/s) a body takes on its
+  feet is `balance.base_mm_s` × (mass ÷ the default body's)^`mass_pm` ×
+  (muscle ÷ 1000)^`muscle_pm` × legs (both 1, one `leg_pm`, none 0) ×
+  grip^`footing_pm` × `swing_pm` mid-swing × `dash_pm` mid-dash (else
+  `step_pm` mid-step) × `low_pm` crouched. Past it (`push::knocks`): down.
+  Mass is `fall::mass_g` (all it carries and wears), legs the stand caps,
+  muscle the build's.
+- **What the page says** (`poise <body> <grip_pm> <flags>`, kept in memory,
+  not stored): the server knows no footing of its own (ice, snow, wet, oil
+  and blood are worked out on the page) and no swing before its strike
+  line, so the page tells it: the grip under the feet (`footingAt`'s, in
+  steps of 50) and flags 1 mid-swing (wind-up, hold, blow), 2 mid-step
+  (moving over 0.5 m/s), 4 mid-dash, 8 crouched. Sent for every body the
+  page drives (`tellPoise`, main.js, one rule) on a change, at most every
+  100 ms. In the match the match keeps each body's (`Match::set_poise`), so
+  another page's blow is judged by it.
+- **Frame**: each `shove` line ends ` 1` when knocked down, else ` 0`
+  (`wire::shoves`). The session judges after the blow; a body already limp
+  or down (its posture) is not knocked again.
+- **Page**: a knocked-down body (player, clone, extras; a puppet's own page)
+  is a bad fall (`downFell`: limp `down.fall_ms`, then down, up as today),
+  its ragdoll thrown on at the shove's speed with a tip that way
+  (`downThrow`), so it slides or rolls on over an edge; the walker keeps
+  none of the shove. `window.duelDowns()`: read-only aid, each body's state
+  on the ground; `duelShoves()` rows carry `down`.
+- **Knobs** (9): `balance.base_mm_s` 4200, `mass_pm` 500, `muscle_pm` 250,
+  `leg_pm` 450, `footing_pm` 600, `swing_pm` 600, `step_pm` 850,
+  `dash_pm` 400, `low_pm` 1300.
+- **Test**: push.rs
+  `the_same_shove_drops_a_body_off_balance_and_not_one_standing_firm`;
+  wire.rs's frame assert.
+
+Calibration (balances from the rule; shoves from slice 2's table, a 2h
+spear thrust being mostly the striker's weight behind it, about 1.8 ×
+the striker's kg ÷ the struck's):
+
+| Body | Firm | Mid-swing | Ice (0.15) | One leg | Wet (0.6) |
+|---|---|---|---|---|---|
+| slight, naked (59.8 kg, muscle 600) | 3.26 m/s | 1.96 | 1.04 | 1.47 | 2.40 |
+| default, naked (79 kg) | 4.26 | 2.56 | 1.37 | 1.92 | 3.14 |
+| slight in the Knight's kit (107 kg) | 4.4 | 2.6 | 1.4 | 2.0 | 3.2 |
+
+- 2h spear thrust from a 103 kg striker on the slight naked body: about
+  3.1 m/s: stands firm; drops mid-swing, on ice, on one leg, wet.
+- sledge heavy uncharged on the slight body: about 2.8 m/s (stands firm,
+  drops off balance); charged (× up to 2.5 by `strike.charge_gain`) it
+  drops it. A shield shove: the striker's weight (about 3.1 m/s) plus its
+  face's blow: near the line, a hard one drops it (guess, not measured).
+- On the Knight-kitted body the clone's blows came at 0.1 to 2.4 m/s
+  (seen): under 4.4, so it stays up unless mid-swing and stepping.
+
+Seen on the page (hall, Knight kit, the knob lowered to 40 and 150 to
+make the page's weak one-handed spear knock): the clone went limp, lay and
+rose; the clone knocked the player down ("A blow to your chest. You go
+down.") and the player rose with a move key; the poise lines carried the
+swing flag. Not checked live: ice and wet footing (the unit test covers
+the rule; a hand-sent `poise` never met a landed blow), the shove carrying
+a downed body over an edge, the match. duel-sim has no server blows, so no
+knockdowns there.
+
 ## 12. Not in this design
 
 - Grabbing, holding, throwing or tackling a body.

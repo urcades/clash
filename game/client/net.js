@@ -472,12 +472,13 @@ window.Net = (() => {
       return { type: "dm", roster };
     }
     // (solid bodies, slice 2) a blow's shoves: `<body> <vx> <vz>` (level
-    // mm/s) a line, decoded as m/s
+    // mm/s) a line, decoded as m/s; (slice 4) then `1` knocked down, `0` not
     if (kind === "shove") {
       const rows = [];
       for (const line of rest.split("\n")) {
         const n = ints(line);
-        if (n && n.length === 3) rows.push({ body: n[0], v: [n[1] / 1000, n[2] / 1000] });
+        // (slice 4: and 1 when it was past the body's balance: knocked down)
+        if (n && (n.length === 3 || n.length === 4)) rows.push({ body: n[0], v: [n[1] / 1000, n[2] / 1000], down: n[3] === 1 });
       }
       return rows.length ? { type: "shove", rows } : null;
     }
