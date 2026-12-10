@@ -19,8 +19,9 @@
 //! (`dm-back <x y z>`), keeps a short history of each body's place, and
 //! sends every page every body's latest pose about 30 times a second (the
 //! binary kind 7 frame, [`poses_frame`]). A blow's target is looked for
-//! where it was up to the attacker's lag ago ([`was_near`], capped by
-//! `dm.rewind_ms`); one nowhere near is refused.
+//! where it was when the attacker saw it (rules as data, slice 3: the
+//! motion store's poses from the attacker's lag ago until now,
+//! [`passed_near`], [`Match::check_blow`]); one nowhere near is refused.
 //!
 //! A page gone: its body stands `dm.leave_ms`, then falls as a corpse
 //! where it stands and its id is free. The roster (`dm` text frame, one
@@ -105,21 +106,32 @@ pub fn plausible(was: Option<(u64, [i32; 3])>, at: [i32; 3], t: u64, fastest_mm_
     dx * dx + dz * dz <= most.saturating_mul(most)
 }
 
-/// Whether a body whose places were `seen` (when ms, feet mm; oldest
-/// first) was within `slack_mm` of `claimed` at some time from `from` to
-/// `to` (ms): any place it was seen at then, or the last one before
-/// `from` (where it still was then). With none seen at all, it may have
-/// been anywhere.
-pub fn was_near(seen: &[(u64, [i32; 3])], claimed: [i32; 3], from: u64, to: u64, slack_mm: i64) -> bool {
-    if seen.is_empty() {
+/// (Rules as data, slice 3) Whether a body whose poses were `poses` (the
+/// motion store's: server ms, oldest first) passed within `slack_mm` of
+/// `claimed` (feet, mm) at some time from `from` to `to` (ms): its path
+/// then, straight between its poses as [`crate::motion::at_time`] draws it
+/// (held at its first and last), the nearest point of each stretch. With
+/// none at all, it may have been anywhere.
+pub fn passed_near(poses: &[(u64, crate::motion::Moved)], claimed: [i32; 3], from: u64, to: u64, slack_mm: i64) -> bool {
+    let (Some(first), Some(last)) = (crate::motion::at_time(poses, from), crate::motion::at_time(poses, to.max(from))) else {
         return true;
-    }
-    let before = seen.iter().rposition(|(t, _)| *t < from);
-    let start = before.unwrap_or(0);
-    seen[start..].iter().filter(|(t, _)| *t <= to).any(|(_, p)| {
-        let d = [0, 1, 2].map(|k| i64::from(claimed[k] - p[k]));
-        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= slack_mm * slack_mm
-    })
+    };
+    let mut path = Vec::with_capacity(poses.len() + 2);
+    path.push(first.pos_mm);
+    path.extend(poses.iter().filter(|(t, _)| *t > from && *t < to).map(|(_, p)| p.pos_mm));
+    path.push(last.pos_mm);
+    let c = claimed.map(f64::from);
+    let most = (slack_mm.max(0) as f64).powi(2);
+    let near = |a: [i32; 3], b: [i32; 3]| {
+        let (a, b) = (a.map(f64::from), b.map(f64::from));
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let len = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let u = if len > 0.0 { ((ac[0] * ab[0] + ac[1] * ab[1] + ac[2] * ab[2]) / len).clamp(0.0, 1.0) } else { 0.0 };
+        let d = [ac[0] - u * ab[0], ac[1] - u * ab[1], ac[2] - u * ab[2]];
+        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= most
+    };
+    path.windows(2).any(|w| near(w[0], w[1]))
 }
 
 /// The binary kind 7 frame: kind u8, count u8, then per body: body u8,
@@ -822,25 +834,50 @@ impl Match {
     }
 
     /// A blow from `attacker`'s page: refused when a fighter it names was
-    /// nowhere near where the page put it, at any time from the attacker's
-    /// lag ago (how far behind it draws, `dm.interp_ms`, plus its round
-    /// trip, at most `dm.rewind_ms`) until now.
+    /// nowhere near where the page put it.
+    ///
+    /// (Rules as data, slice 3) Checked against where the fighter was when
+    /// the attacker saw it, from the motion store's poses: the attacker's
+    /// page draws the others `dm.interp_ms` behind the newest it has, which
+    /// came a trip down, and its blow came a trip up; so it saw them about
+    /// `dm.interp_ms` plus its round trip (`dm-ping`, at most `dm.lag_ms`;
+    /// unmeasured, that most) before the line came. The fighter's path from
+    /// `dm.band_ms` before that view (never more than `dm.rewind_ms` back)
+    /// until now must pass within `dm.blow_slack_mm` of the place claimed:
+    /// until now, since a page sees the bodies it plays itself (the bots'
+    /// helper's) without delay. One rule for every page and every bot.
     pub fn check_blow(&self, attacker: BodyId, req: &Request, now: u64) -> Result<(), String> {
-        let cap = self.knob("dm.rewind_ms", 450).max(0) as u64;
-        let interp = self.knob("dm.interp_ms", 100).max(0) as u64;
-        let slack = self.knob("dm.slack_mm", 1_500);
-        let inner = self.lock();
-        let rtt = inner.slots.get(&attacker).and_then(|s| s.rtt);
-        let back = rtt.map_or(cap, |r| (interp + r).min(cap));
-        for t in &req.targets {
-            let Placement::Posed(p) = &t.at else { continue };
-            if t.body == attacker {
-                continue;
-            }
-            let Some(slot) = inner.slots.get(&t.body) else { continue };
-            let seen: Vec<(u64, [i32; 3])> = slot.seen.iter().map(|(t, p)| (*t, p.pos_mm)).collect();
-            if !was_near(&seen, p.pos_mm, now.saturating_sub(back), now, slack) {
-                return Err(format!("body {} was not there", t.body));
+        let [interp, lag, band, rewind, slack] = self
+            .db
+            .read(|r| -> fold3::Result<[i64; 5]> {
+                let v = |k: &str| crate::tuning::value_in(r, k).map(|v| v / 1000);
+                Ok([v("dm.interp_ms")?, v("dm.lag_ms")?, v("dm.band_ms")?, v("dm.rewind_ms")?, v("dm.blow_slack_mm")?])
+            })
+            .unwrap_or([100, 250, 100, 450, 500]);
+        let [interp, lag, band, rewind] = [interp, lag, band, rewind].map(|v| v.max(0) as u64);
+        let (rtt, named) = {
+            let inner = self.lock();
+            let rtt = inner.slots.get(&attacker).and_then(|s| s.rtt);
+            let named: Vec<(BodyId, [i32; 3])> = req
+                .targets
+                .iter()
+                .filter(|t| t.body != attacker && inner.slots.contains_key(&t.body))
+                .filter_map(|t| match &t.at {
+                    Placement::Posed(p) => Some((t.body, p.pos_mm)),
+                    _ => None,
+                })
+                .collect();
+            (rtt, named)
+        };
+        if named.is_empty() {
+            return Ok(());
+        }
+        let view = now.saturating_sub(interp + rtt.map_or(lag, |r| r.min(lag)));
+        let from = view.saturating_sub(band).max(now.saturating_sub(rewind));
+        let motion = crate::motion::of(&self.db);
+        for (body, claimed) in named {
+            if !passed_near(&motion.poses(body), claimed, from, now, slack) {
+                return Err(format!("body {body} was not there"));
             }
         }
         Ok(())
@@ -1621,19 +1658,133 @@ mod tests {
 
     #[test]
     fn a_blow_finds_its_target_only_where_it_was_within_the_lag() {
+        let row = |x: i32, z: i32| crate::motion::Moved { pos_mm: [x, 0, z], ..Default::default() };
         // it walked from x 0 to x 4 m over 400 ms
-        let seen: Vec<(u64, [i32; 3])> = (0..=4).map(|i| (1_000 + 100 * i, [1_000 * i as i32, 0, 0])).collect();
+        let seen: Vec<(u64, crate::motion::Moved)> = (0..=4).map(|i| (1_000 + 100 * i, row(1_000 * i as i32, 0))).collect();
         // seen where it is now, or 200 ms ago, by a page 300 ms behind
-        assert!(was_near(&seen, [4_000, 0, 0], 1_100, 1_400, 500));
-        assert!(was_near(&seen, [2_100, 0, 0], 1_100, 1_400, 500));
-        // where it stood before the window began, still standing there then
-        assert!(was_near(&seen, [1_000, 0, 0], 1_150, 1_400, 500));
+        assert!(passed_near(&seen, [4_000, 0, 0], 1_100, 1_400, 500));
+        assert!(passed_near(&seen, [2_100, 0, 0], 1_100, 1_400, 500));
+        // between two poses: on the way, not only at them
+        assert!(passed_near(&seen, [2_500, 0, 450], 1_100, 1_400, 500));
+        // where it was when the window began (between two poses)
+        assert!(passed_near(&seen, [1_500, 0, 0], 1_150, 1_400, 500));
         // where it was 400 ms ago, by a page whose lag is 100 ms: no
-        assert!(!was_near(&seen, [0, 0, 0], 1_300, 1_400, 500));
+        assert!(!passed_near(&seen, [0, 0, 0], 1_300, 1_400, 500));
         // nowhere it has been
-        assert!(!was_near(&seen, [2_000, 0, 3_000], 900, 1_400, 500));
+        assert!(!passed_near(&seen, [2_000, 0, 3_000], 900, 1_400, 500));
+        // standing still since long before: where it stands
+        assert!(passed_near(&seen, [4_200, 0, 0], 3_000, 3_300, 500));
+        assert!(!passed_near(&seen, [3_000, 0, 0], 3_000, 3_300, 500));
         // never seen: anywhere
-        assert!(was_near(&[], [9_000, 0, 0], 0, 10, 500));
+        assert!(passed_near(&[], [9_000, 0, 0], 0, 10, 500));
+    }
+
+    /// (Rules as data, slice 3) A blow is checked where its target was
+    /// when the attacker saw it, by the motion store's poses and the
+    /// attacker's round trip: a place fair at that view is taken, a place
+    /// the target had already left is refused, at 0, 80 and 200 ms; a page
+    /// slower than `dm.lag_ms` is not waited for.
+    #[test]
+    fn a_blow_is_checked_where_the_target_was_when_the_attacker_saw_it() {
+        let dir = std::env::temp_dir().join(format!("dm-lag-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
+        let (b, _) = m.join("bbb", "Bo", "slight", 1, 1).unwrap();
+        let (c, cy) = m.join("ccc", "Cy", "slight", 0, 0).unwrap();
+        let cy = cy.pos_mm;
+        let motion = crate::motion::of(m.db());
+        let now = now_ms();
+        // Bo stood at x 0 until 600 ms ago, then ran along x at 10 m/s,
+        // a pose every 33 ms (6 m by now); Cy has stood where it was made
+        let x = |t: u64| i32::try_from(10 * t.saturating_sub(now - 600)).unwrap();
+        let mut t = now - 1_500;
+        while t <= now {
+            motion.pose(b, t, &Pose::rest([x(t), 0, 0], 0));
+            t += 33;
+        }
+        motion.pose(b, now, &Pose::rest([x(now), 0, 0], 0));
+        motion.sync();
+        let blow = |targets: &[(BodyId, [i32; 3])]| Request {
+            attacker: a,
+            weapon: "broadsword".into(),
+            attack: "light".into(),
+            variant: "slash".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms: 200,
+            path: Vec::new(),
+            targets: targets.iter().map(|(body, at)| crate::strike::Target { body: *body, at: Placement::Posed(Pose::rest(*at, 0)) }).collect(),
+            weapons: Vec::new(),
+            hand: None,
+        };
+        for lag in [0u64, 80, 200] {
+            m.pong(a, 1_000, 1_000 + lag);
+            // it drew Bo `dm.interp_ms` (100) behind, a round trip ago
+            let view = now - 100 - lag;
+            assert_eq!(m.check_blow(a, &blow(&[(b, [x(view), 0, 0])]), now), Ok(()), "fair at {lag} ms");
+            // a little either side of that view (the jitter), or where Bo is now
+            assert_eq!(m.check_blow(a, &blow(&[(b, [x(view) - 900, 0, 0])]), now), Ok(()), "{lag} ms, 90 ms before its view");
+            assert_eq!(m.check_blow(a, &blow(&[(b, [x(now), 0, 0])]), now), Ok(()), "{lag} ms, where Bo is now");
+            // where Bo had left 250 ms before the view: gone
+            assert_eq!(m.check_blow(a, &blow(&[(b, [x(view - 250), 0, 0])]), now), Err(format!("body {b} was not there")), "gone at {lag} ms");
+            // beside its path, never on it
+            assert_eq!(m.check_blow(a, &blow(&[(b, [x(view), 0, 800])]), now), Err(format!("body {b} was not there")), "beside at {lag} ms");
+            // Cy, standing still: where it stands, and one target gone is the blow refused
+            assert_eq!(m.check_blow(a, &blow(&[(c, [cy[0] + 100, cy[1], cy[2]]), (b, [x(view), 0, 0])]), now), Ok(()));
+            assert!(m.check_blow(a, &blow(&[(c, [cy[0] + 100, cy[1], cy[2]]), (b, [x(view - 250), 0, 0])]), now).is_err());
+        }
+        // a page 600 ms behind is not waited for (`dm.lag_ms`, 250): where it
+        // saw Bo then is refused; where a page 250 ms behind saw it, taken
+        m.pong(a, 1_000, 1_600);
+        assert!(m.check_blow(a, &blow(&[(b, [x(now - 700), 0, 0])]), now).is_err());
+        assert_eq!(m.check_blow(a, &blow(&[(b, [x(now - 350), 0, 0])]), now), Ok(()));
+        // its own body, and a body with no seat, are not looked for
+        assert_eq!(m.check_blow(a, &blow(&[(a, [50_000, 0, 0]), (99, [50_000, 0, 0])]), now), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (Rules as data, slice 3) A blow's check, timed: six bodies' half
+    /// second of poses in the motion store, a blow naming two
+    /// (`cargo test --release -p duel dm::tests::blow_check_times --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn blow_check_times() {
+        let dir = std::env::temp_dir().join(format!("dm-blowt-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        let ids: Vec<BodyId> = (0..6).map(|k| m.join(&format!("t{k}"), "T", "slight", 0, 0).unwrap().0).collect();
+        let motion = crate::motion::of(m.db());
+        let now = now_ms();
+        for k in 0..16u64 {
+            for (j, b) in ids.iter().enumerate() {
+                let x = 1_000 * j as i32 + 100 * k as i32;
+                motion.pose(*b, now - 500 + 33 * k, &Pose::rest([x, 0, 0], 0));
+            }
+        }
+        motion.sync();
+        m.pong(ids[0], 1_000, 1_040);
+        let req = Request {
+            attacker: ids[0],
+            weapon: "mace".into(),
+            attack: "live".into(),
+            variant: "blunt".into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms: 100,
+            path: Vec::new(),
+            targets: [1, 2].iter().map(|j| crate::strike::Target { body: ids[*j], at: Placement::Posed(Pose::rest([1_000 * *j as i32 + 1_100, 0, 0], 0)) }).collect(),
+            weapons: Vec::new(),
+            hand: None,
+        };
+        let mut took = Vec::new();
+        for _ in 0..2_000 {
+            let t = Instant::now();
+            assert_eq!(m.check_blow(ids[0], &req, now), Ok(()));
+            took.push(t.elapsed().as_secs_f64() * 1e6);
+        }
+        took.sort_by(f64::total_cmp);
+        println!("blow check: p50 {:.1} µs, p95 {:.1} µs, max {:.1} µs", took[took.len() / 2], took[took.len() * 95 / 100], took[took.len() - 1]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn death(attacker: BodyId, cause: Cause, how: u8, at_ms: u64) -> Death {

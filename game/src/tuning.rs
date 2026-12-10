@@ -780,6 +780,14 @@ pub const KNOBS: &[Knob] = &[
     knob("dm.interp_ms", 100000, 0, 1000000),
     knob("dm.move_mm_s", 14000000, 0, 100000000),
     knob("dm.slack_mm", 1500000, 0, 20000000),
+    // (rules as data, slice 3: `dm::Match::check_blow`) a blow's target is
+    // looked for where it was when the attacker saw it: the most of the
+    // attacker's round trip counted (ms); how long before that view its
+    // path is looked along (ms, the round trip's and the relay's jitter);
+    // how near its path the place the blow names must be (mm)
+    knob("dm.lag_ms", 250000, 0, 2000000),
+    knob("dm.band_ms", 100000, 0, 1000000),
+    knob("dm.blow_slack_mm", 500000, 0, 20000000),
     // (solid bodies, slice 1: the page's Move.part) the default body's
     // radius (mm; a build's is this × the root of its weight over the
     // default's, held near it); how fast bodies already overlapped (a spawn,
@@ -1435,7 +1443,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{key}"));
             assert_eq!((k.default, k.min, k.max), (default, min, max), "{key}");
         }
-        assert_eq!(KNOBS.len(), 639); // (rules as data, slice 2: fall.air_mm, fall.push_ms, fall.check) (deathmatch, slice 6: rag.freeze_ms) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: balance.*: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: dm.*: 5) (deathmatch, slice 3: dm.*: 5) (spikes that kill: spikes.units) (fix 9: rain.pool_l) (fix 8: wall.*: 3) (weather, slice 9: weather.*: 13) (weather, slice 8: clone.weather, footing_pm, slip_cost, care_grip_pm, care_walk_mm_s, close_air_pm, sign_mm, sign_seen_pm, warm_mm, cold_bold_pm, fog_bold_pm, torch, torch_mm, wind_lead: 14) (weather, slice 7: move.OIL_GRIP, liquid.*: 12) (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
+        assert_eq!(KNOBS.len(), 642); // (rules as data, slice 3: dm.lag_ms, dm.band_ms, dm.blow_slack_mm) (rules as data, slice 2: fall.air_mm, fall.push_ms, fall.check) (deathmatch, slice 6: rag.freeze_ms) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: balance.*: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: dm.*: 5) (deathmatch, slice 3: dm.*: 5) (spikes that kill: spikes.units) (fix 9: rain.pool_l) (fix 8: wall.*: 3) (weather, slice 9: weather.*: 13) (weather, slice 8: clone.weather, footing_pm, slip_cost, care_grip_pm, care_walk_mm_s, close_air_pm, sign_mm, sign_seen_pm, warm_mm, cold_bold_pm, fog_bold_pm, torch, torch_mm, wind_lead: 14) (weather, slice 7: move.OIL_GRIP, liquid.*: 12) (weather, slice 6: cold.*: 34) (weather, slice 5: fog.*: 6) (weather, slice 4: gale.*: 6) (weather, slice 3: move.SNOW_GRIP, snow.*: 11) (weather, slice 2: move.WET_GRIP, water.seep_mm_min, rain.*: 9) (weather, slice 1b: water.dry_um, water.still_um) (weather, slice 1: water.flow_pm, water.keep_pm, water.film_um, water.soak_grass_mm_min, water.soak_earth_mm_min, water.pour_l) (weather and light, slice L4: sight.seen_pm, sight.dazzle_pm, sight.moon_pm) (the flail, slice 4: flail.link_mm, flail.wrap_cost_pm, flail.wrap_load_pm; slice 3: flail.slack_mm; slice 2: flail.spin_mm, flail.spin_push, flail.pull; inventory, slice 4: gear.burden_pm; armour finished: armour.refill_ms, armour.knock_pm, armour.knock_units; weapon damage: wear.snap, wear.snap_fill_mm, wear.bone_pm, wear.honed_pm, wear.hone_ms, wear.mend_ms, wear.anvil_reach_mm; firearms, slice 1: shot.tissue_drag_pm, shot.cavity_j, shot.neck_mm, gun.plate_pm, gun.reload_ms; realistic: 3; slice 2: 7)
     }
 
     #[test]
@@ -1724,7 +1732,7 @@ mod tests {
     #[test]
     fn effective_uses_defaults_when_empty() {
         let db = memory();
-        assert_eq!(effective(&db).unwrap().len(), 639);
+        assert_eq!(effective(&db).unwrap().len(), 642);
         assert_eq!(gravity(&db), 27500);
     }
 
@@ -1743,7 +1751,7 @@ mod tests {
     fn strike_knobs_have_defaults() {
         let db = memory();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 639);
+        assert_eq!(all.len(), 642);
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
@@ -1808,7 +1816,7 @@ mod tests {
         })
         .unwrap();
         let all = effective(&db).unwrap();
-        assert_eq!(all.len(), 639);
+        assert_eq!(all.len(), 642);
         assert!(all.iter().all(|(k, _)| !k.contains("thrust_pm")));
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("clash.even_pm"), 300);

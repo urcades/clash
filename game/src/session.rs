@@ -1105,7 +1105,12 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     Err(format!("body {b} is not yours"))
                 } else {
                     match &m {
-                        ClientMsg::Strike(req, _) | ClientMsg::Live(req, _) | ClientMsg::Flail(req, _, _) | ClientMsg::Shot(_, req, _) => seat.m.check_blow(req.attacker, req, at_ms).map(|()| m),
+                        ClientMsg::Strike(req, _) | ClientMsg::Live(req, _) | ClientMsg::Flail(req, _, _) | ClientMsg::Shot(_, req, _) => {
+                            let start = std::time::Instant::now();
+                            let checked = seat.m.check_blow(req.attacker, req, at_ms);
+                            crate::benchstat::blow(start.elapsed());
+                            checked.map(|()| m)
+                        }
                         ClientMsg::Warm(hour, facts) => Ok(ClientMsg::Warm(*hour, facts.iter().filter(|(b, _)| seat.plays(*b)).cloned().collect())),
                         _ => Ok(m),
                     }

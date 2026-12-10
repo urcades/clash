@@ -28,12 +28,14 @@ struct Tally {
     /// (slice 4) the warmth ticks: working out the facts, and their write
     work_us: Vec<u64>,
     write_us: Vec<u64>,
+    /// (slice 3) a blow's check where its targets were
+    blow_us: Vec<u64>,
     since: Instant,
 }
 
 fn tally() -> std::sync::MutexGuard<'static, Tally> {
     static T: OnceLock<Mutex<Tally>> = OnceLock::new();
-    T.get_or_init(|| Mutex::new(Tally { pending: HashMap::new(), relay_us: Vec::new(), handle_us: Vec::new(), work_us: Vec::new(), write_us: Vec::new(), since: Instant::now() }))
+    T.get_or_init(|| Mutex::new(Tally { pending: HashMap::new(), relay_us: Vec::new(), handle_us: Vec::new(), work_us: Vec::new(), write_us: Vec::new(), blow_us: Vec::new(), since: Instant::now() }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -67,6 +69,13 @@ pub fn warmed(work: Duration, write: Duration) {
     }
 }
 
+/// (Slice 3) A blow's targets were checked where they were, in `took`.
+pub fn blow(took: Duration) {
+    if on() {
+        tally().blow_us.push(us(took));
+    }
+}
+
 /// Every pending move went out (the poses frame was queued on every page).
 pub fn relayed() {
     if !on() {
@@ -82,7 +91,11 @@ pub fn relayed() {
             let (n, sum) = (t.work_us.len(), t.work_us.iter().sum::<u64>() + t.write_us.iter().sum::<u64>());
             line.push_str(&format!(" · warmth work {} write {} total={sum}µs over {n} ticks", summary(&mut t.work_us), summary(&mut t.write_us)));
         }
+        if !t.blow_us.is_empty() {
+            line.push_str(&format!(" · blow check {}", summary(&mut t.blow_us)));
+        }
         t.relay_us.clear();
+        t.blow_us.clear();
         t.handle_us.clear();
         t.work_us.clear();
         t.write_us.clear();

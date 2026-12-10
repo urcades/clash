@@ -458,3 +458,77 @@ The server judges every fall from the poses it is sent and the place.
   Ragdolls and pieces still land by the page's line (their physics is the
   page's). The spawn drop no longer hurts (**guess:** intended; the
   owner's word wanted).
+
+### As built (slice 3)
+
+Blows checked where the target was, from the motion store. Deathmatch
+only; the duel never calls the check. No line, frame or format change.
+
+- **Where.** The match's existing check (`dm::Match::check_blow`, run on
+  the socket's thread when a strike, live, flail or shot
+  line is parsed, before the place holds and before the strike's one
+  transaction). The transaction is untouched; the check only reads.
+- **The rule.** The attacker's page draws the others `dm.interp_ms` (100)
+  behind the newest it has (`Dm.at`, by report time), which came a trip
+  down, and its blow came a trip up: so its view is the line's arrival
+  less `dm.interp_ms` and its round trip (`dm-ping`/`dm-pong`), the round
+  trip counted up to `dm.lag_ms` (250; unmeasured, 250). Each posed target
+  with a seat (not the attacker itself) must have passed within
+  `dm.blow_slack_mm` (500) of the feet the line names, along its path in
+  the motion store (`Store::poses`, straight between poses as
+  `motion::at_time` draws them) from `dm.band_ms` (100) before that view,
+  never more than `dm.rewind_ms` (450) back, until now. **Until now**, not
+  until the view: the bots' helper sees the bots it plays itself without
+  delay, so one rule serves every page and every bot. A body with no rows
+  is not refused (as before). Refused: `body N was not there`, as before.
+- **What changed from before.** The old check looked through the match's
+  in-memory places (`Slot::seen`, sample points only) with 1.5 m slack
+  (`dm.slack_mm`, still the moves' slack) from interp + round trip (at most
+  450 ms) ago. Now: the motion store, the path between poses, 0.5 m, the
+  round trip capped at 250 ms. `dm::was_near` became `dm::passed_near`.
+- **Knobs** (639 → 642): `dm.lag_ms` 250, `dm.band_ms` 100,
+  `dm.blow_slack_mm` 500. **Guess:** feet only. The motion store keeps no
+  joint angles, and the check needs none: reach is where the feet were.
+  A line's claimed limbs and facing are still the page's (left).
+- **Measuring aid.** With `CLASH_STATS=1` the stats line adds
+  `blow check n= p50= p95= max=` (`benchstat::blow`).
+- **Proof.** `dm::tests::a_blow_is_checked_where_the_target_was_when_the_attacker_saw_it`
+  (a body running 10 m/s; at 0, 80 and 200 ms: where the attacker saw it,
+  90 ms either side, and where it is now are taken; where it had left
+  250 ms before the view, or 0.8 m beside its path, refused; one gone
+  target refuses the blow; a page 600 ms behind is not waited for).
+  Scripted match over the socket (`scratchpad/rad3/strikes.mjs`: six pages,
+  no bots; the striker's lines and frames each delayed half the added
+  latency; it draws the target as `Dm.at` does; the target stands, sways
+  ±1.5 m, dashes 4 m; `live` blows). Before and after, at 0, 80, 200 and
+  400 ms added: every blow where the striker saw the target taken (15 of
+  15 each); every blow naming where the target was 800 ms before and more
+  than 0.6 m from anywhere it has been since the view refused (6 of 6;
+  3 of 3 at 400 ms), the near ones taken (7 of 7). A blow 1 m beside where
+  the striker saw it: taken by main (14 of 14), refused now (14 of 14).
+  At 400 ms the after binary refused one more "near" blow (the cap).
+  **Same outcomes at 0 latency:** one store made by main, copied four
+  times; main and this branch each ran the same 29 fixed blows twice: all
+  four reply sequences the same byte for byte but the `lived` reply's
+  first number (the strike row's id, which differs main against main).
+  Spawns, weather and strike rolls are drawn from the clock, so separate
+  stores cannot be compared.
+- **Measured** (release, port 8097, load 5-8). Strike line to reply, at the
+  page (localhost, 552 blows a run, 442 taken, 110 refused by the line's
+  parse in both; three alternating pairs):
+  p50 before 4.39 / 5.45 / 4.13 ms, after 4.51 / 5.23 / 5.34 ms; p95 before
+  8.32 / 9.38 / 7.88, after 8.35 / 9.57 / 9.06 (the runs' own spread). The
+  check itself on the server: p50 11-12 µs, p95 15-56 µs (in process,
+  six bodies, two targets: p50 1.6 µs, `dm::tests::blow_check_times`,
+  ignored). Server CPU over the 43 s runs:
+  before 6.7, 4.4, 8.5 s; after 6.1, 4.7, 4.4 s. The store's writer 75-106
+  µs a commit both (two poses a commit). The benchmark (DM_AIDS=1, the page
+  and five bots, 50 corpses, night heavy snow, 90 s): server CPU 2.7 %
+  before, 2.6 % after; relay p50 19-22 ms both; a `dm-at`'s handling p50
+  18-26 µs both; writer 29-30 µs a commit both; the bots' blows refused
+  as "not there": 0 before, 0 after (about 130 checked). Moves are not
+  touched (the check is on blow lines only).
+- **Left:** joint angles and facing are not checked; a ragdoll piece
+  (`R`/folded targets) is not checked, as before; the window is the motion
+  store's 500 ms, so `dm.lag_ms` plus interp and band cannot usefully pass
+  about 400 ms.
