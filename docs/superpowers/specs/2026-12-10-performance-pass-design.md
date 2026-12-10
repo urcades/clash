@@ -493,3 +493,19 @@ touches": the memo is per voxel, the reach in cells.
 - **Not checked**: a blow struck by the player's own swing in the ring (the
   clone backs off; the test strike was used); another GPU; a flush shell
   (an automaton) in play.
+
+### The pass ends (2026-12-10)
+
+The owner stopped the pass after slice 5 ("Stop here"). Slices 1 to 5 are
+live (generations 57 to 61).
+
+- **Slice 6** (a strike reads only the parts it can reach) was built and
+  proven identical: 22,335 strikes in the suite and 591 in a live match gave
+  the same results, reading 43 % fewer voxels. But the writer's time per
+  strike did not change (about 3 ms either way; the commit and the wounds
+  are most of it), so it was not merged. It is kept on `claude/perf-6`
+  (501d63c, f34c2c5).
+- **Slice 7** (a body as a template plus its changes) was not built. Slice 4
+  already took a deathmatch death from about 440 ms to about 5 ms. What it
+  would still save, the store's size and the dead body's voxels resent to
+  every page (about 130 KB), goes to the Fold3 design that comes next.
