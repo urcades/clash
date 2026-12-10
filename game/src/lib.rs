@@ -21,6 +21,7 @@ pub mod bots;
 pub mod dm;
 pub mod down;
 pub mod fall;
+pub mod falls;
 pub mod fighters;
 pub mod flail;
 pub mod force;

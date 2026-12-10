@@ -596,6 +596,23 @@ fn allow(shared: &mut Rate, extra: &mut std::collections::HashMap<(&'static str,
     extra.entry((kind, body)).or_insert_with(|| Rate::per_second(per)).allow(at)
 }
 
+/// (Rules as data, slice 2) Body `body` was laid down or made anew at `t`
+/// (ms): its rows in the motion store and its feet forgotten, and its
+/// stance, where the server put it, written there.
+pub fn placed_anew(db: &Db<Arena>, motion: &crate::motion::Store, falls: &crate::falls::Falls, body: BodyId, t: u64) {
+    motion.forget(body);
+    falls.forget(body);
+    if let Ok(Some(s)) = db.read(|r| r.stance.get(&body)) {
+        let mut pose = crate::pose::Pose::rest(s.pos_mm, s.yaw_mrad);
+        (pose.pitch_mrad, pose.roll_mrad) = (s.pitch_mrad, s.roll_mrad);
+        motion.put(body, t, &pose);
+    }
+}
+
+/// (Rules as data, slice 2) The most `at` lines a body's page may send in
+/// a second (it sends about 30).
+pub const AT_PER_SECOND: u32 = 45;
+
 /// The most lines read from a page and not yet acted on; past it the
 /// reader waits, and the page's socket with it.
 const LINES_WAITING: usize = 4096;
@@ -692,6 +709,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (rules as data, slice 1) the store's motion store: every pose this
     // page's bodies are taken at, after it is taken (`motion`)
     let motion = crate::motion::of(&db);
+    // (rules as data, slice 2) the store's falls: each pose taken is seen
+    // for its feet, and a landing judged (`falls::moved`)
+    let falls = crate::falls::of(&db);
     let feeds = match crate::feeds::join(&db, &out, items_want.clone(), items_all.clone()) {
         Ok(c) => c,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -889,6 +909,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     let mut stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut player_stance_rate = Rate::per_second(bodies::STANCES_PER_SECOND);
     let mut fall_rate = Rate::per_second(crate::fall::PER_SECOND);
+    // (rules as data, slice 2) the duel page's `at` lines, the player's and
+    // the clone's each their own (extras' in `extra_rates`)
+    let mut player_at_rate = Rate::per_second(AT_PER_SECOND);
+    let mut at_rate = Rate::per_second(AT_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
     // (weapon damage, slice 7) when each body last honed or mended
     let mut tended: std::collections::HashMap<(BodyId, bool), u64> = std::collections::HashMap::new();
@@ -973,9 +997,15 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         let kept = seat.m.report(body, pose, at_ms);
                         if kept.is_ok() {
                             crate::benchstat::moved(body, came);
-                            motion.pose(body, at_ms, &pose);
+                            // (slice 2: its feet seen, a landing struck)
+                            if let Err(e) = crate::falls::moved(&db, &motion, &falls, body, at_ms, &pose) {
+                                eprintln!("dm: body {body}'s fall: {e}");
+                            }
                         }
                         if let Err(back) = kept {
+                            // (slice 2: where the server holds it, in the
+                            // motion store)
+                            motion.put(body, at_ms, &crate::pose::Pose { pos_mm: back, ..pose });
                             if seat.host {
                                 out.text(&format!("dm-back\n{} {} {} {body}", back[0], back[1], back[2]));
                             } else {
@@ -994,6 +1024,60 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
                 continue;
             }
+        }
+        // (rules as data, slice 2) the duel page's bodies' poses, `at <body>
+        // <pose>`, about 30 a second each: held as any report, seen for
+        // their feet, a landing struck (`falls::moved`)
+        if seat.is_none()
+            && let Some(rest) = line.strip_prefix("at ")
+        {
+            let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
+            let r = match ints {
+                Ok(v) if !v.is_empty() => {
+                    let body = BodyId::try_from(v[0]).unwrap_or(0);
+                    let rate = match body {
+                        bodies::PLAYER => &mut player_at_rate,
+                        bodies::CLONE => &mut at_rate,
+                        _ => extra_rates.entry(("at", body)).or_insert_with(|| Rate::per_second(AT_PER_SECOND)),
+                    };
+                    if !rate.allow(came) {
+                        Err("slow down".to_string())
+                    } else {
+                        crate::pose::parse_pose(&v[1..]).and_then(|mut pose| {
+                            let (rise, per_s) = db
+                                .read(|r| -> fold3::Result<(i64, i64)> { Ok((tuning::value_in(r, "place.rise_mm")? / 1000, tuning::value_in(r, "place.rise_mm_s")? / 1000)) })
+                                .unwrap_or((1300, 6000));
+                            pose.pos_mm = held.body(body, pose.pos_mm, at_ms, rise, per_s);
+                            crate::falls::moved(&db, &motion, &falls, body, at_ms, &pose)
+                        })
+                    }
+                }
+                _ => Err("an at line is `at <body> <pose>`".to_string()),
+            };
+            if let Err(e) = r {
+                error(&out, &format!("at: {e}"));
+            }
+            continue;
+        }
+        // (slice 2, `fall.check`) the page's own judgment of a fall, the old
+        // `fall` line's words: judged without a write, beside the server's
+        if let Some(rest) = line.strip_prefix("fallcheck ") {
+            if let Ok(ClientMsg::Fall(mut l)) = wire::parse(&format!("fall {rest}"))
+                && l.at.is_none()
+                && seat.as_ref().is_none_or(|s| s.plays(l.body))
+            {
+                let (rise, per_s) = db
+                    .read(|r| -> fold3::Result<(i64, i64)> { Ok((tuning::value_in(r, "place.rise_mm")? / 1000, tuning::value_in(r, "place.rise_mm_s")? / 1000)) })
+                    .unwrap_or((1300, 6000));
+                // (its place held as the line's was; not kept, the at lines keep it)
+                let mut h = crate::place::Held::default();
+                if let Some((p, t)) = held.seen(l.body) {
+                    h.body(l.body, p, t, rise, per_s);
+                }
+                l.pose.pos_mm = h.body(l.body, l.pose.pos_mm, at_ms, rise, per_s);
+                crate::falls::page_check(&db, &falls, *l, at_ms);
+            }
+            continue;
         }
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
         // grip's, an eye's or a guard's refusal is labelled, so the client
@@ -1044,6 +1128,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             if s.shoves.is_empty() {
                 return;
             }
+            // (rules as data, slice 2: a shove sends a body off its feet)
+            for (b, _) in &s.shoves {
+                falls.shoved(*b, now_ms());
+            }
             let poise_of = |b: BodyId| match &seat {
                 Some(seat) => seat.m.poise(b),
                 None => poises.get(&b).copied().unwrap_or_default(),
@@ -1071,6 +1159,15 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     out.text(&wire::shoves(&rows));
                 }
             }
+        };
+        // (rules as data, slice 2) the bodies this line lays down or makes
+        // anew: their poses and feet forgotten, and where the server put
+        // them written to the motion store
+        let anew: Vec<BodyId> = match &parsed {
+            Ok(ClientMsg::Reset) => vec![bodies::PLAYER, bodies::CLONE],
+            Ok(ClientMsg::Spawn(_)) => vec![bodies::CLONE],
+            Ok(ClientMsg::FighterOff(b) | ClientMsg::Corpse(b, _)) => vec![*b],
+            _ => Vec::new(),
         };
         let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
@@ -1291,6 +1388,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     bodies::set_stance(&db, body, stance).map(|()| {
                         postures.set(body, posture);
                         motion.stance(body, at_ms, &kept);
+                        falls.posture(body, posture);
                     })
                 } else {
                     Err("slow down".into())
@@ -1453,6 +1551,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     crate::fighters::add(&db, rolls.next_u64()).map(|(body, stance)| {
                         postures.forget(Some(body));
                         held.forget(Some(body));
+                        placed_anew(&db, &motion, &falls, body, at_ms);
                         out.text(&crate::fighters::line(body, &stance));
                     })
                 } else {
@@ -1891,6 +1990,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             Err(e) => Err(e),
         };
+        if result.is_ok() {
+            for b in anew {
+                placed_anew(&db, &motion, &falls, b, at_ms);
+            }
+        }
         match (result, label) {
             (Err(e), Some(label)) => error(&out, &format!("{label}: {e}")),
             (Err(e), None) => error(&out, &e),

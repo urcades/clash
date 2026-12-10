@@ -1231,6 +1231,64 @@ fn the_server_judges_warmth_from_where_a_body_is() {
     assert!(words[6..].iter().all(|w| w.parse::<u16>().is_ok()), "the server's own: {check}");
 }
 
+/// (Rules as data, slice 2) The duel page's `at` lines: the clone walked
+/// off the field's bridge deck (3 m) is seen in the air and landed by the
+/// server, which strikes the fall (no `fall` line); a jump on the floor is
+/// a landing the legs take; the rows carry the air flag.
+#[test]
+fn the_server_judges_a_fall_from_the_at_lines() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    let marks = |db: &Arc<Db<Arena>>| {
+        db.read(|r| r.voxels.iter().filter(|row| row.as_ref().is_ok_and(|(k, v)| k.body == bodies::CLONE && (v.mark != 0 || v.state != schema::VoxelState::Intact))).count())
+    };
+    let before = marks(&db);
+    let at = |x: i32, y: i32, z: i32| {
+        let mut w = vec!["0".to_string(); duel::pose::POSE_INTS];
+        (w[0], w[1], w[2]) = (x.to_string(), y.to_string(), z.to_string());
+        format!("at 2 {}", w.join(" "))
+    };
+    // on the deck, then off its side: down 3 m at Move's 27.5 m/s²
+    let (mut y, mut vy, mut z) = (3000.0f64, 0.0f64, 2200.0f64);
+    let mut lines = Vec::new();
+    for _ in 0..40 {
+        z -= 4000.0 * 0.033;
+        let g = if z < 1200.0 { 0.0 } else { 3000.0 };
+        if y > g || z < 1200.0 {
+            vy -= 27_500.0 * 0.033;
+            y = (y + vy * 0.033).max(g);
+        }
+        lines.push(at(-1000, y.round() as i32, z.round() as i32));
+    }
+    let motion = duel::motion::of(&db);
+    let mut was_air = false;
+    for l in &lines {
+        a.send(l);
+        std::thread::sleep(std::time::Duration::from_millis(33));
+        motion.sync();
+        was_air |= motion.latest(bodies::CLONE).is_some_and(|(_, m)| m.air == 1);
+    }
+    // (the fall's frames: no error among them)
+    let mut errors = Vec::new();
+    while !a.quiet() {
+        if let Frame::Text(t) = a.frame()
+            && t.starts_with("error")
+        {
+            errors.push(t);
+        }
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(was_air, "seen in the air");
+    let (_, m) = motion.latest(bodies::CLONE).unwrap();
+    assert_eq!((m.air, m.pos_mm[1]), (0, 0), "on the ground at the end");
+    assert!(marks(&db) > before, "the fall struck the clone's feet");
+    // a bad line
+    a.send("at 2 1 2 3");
+    assert!(a.text().starts_with("error\nat: "));
+}
+
 #[test]
 fn parse_client_messages() {
     assert!(matches!(
@@ -1266,7 +1324,7 @@ fn connect_gets_full_state() {
     assert!(s.place.ends_with("changes\n"));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 636); // (deathmatch, slice 6: 1) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    assert_eq!(s.tuning.len() - 1, 639); // (rules as data, slice 2: 3) (deathmatch, slice 6: 1) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",

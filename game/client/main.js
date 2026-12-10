@@ -542,10 +542,13 @@ const duelMain = (DM) => {
     return face === undefined ? r : { ...r, face };
   }
   // (the arena, slice 2) falls: one tracker for each body, by the same
-  // rule (Fall); a landing that came down more than a step goes to the
-  // server as a `fall` line with the body's pose there, on its feet when
-  // it stands and no push sent it off, and the server judges it as a blow
-  // (game/src/fall.rs). Nothing is shown: the body's state shows the hurt.
+  // rule (Fall); a landing that came down more than a step is played here
+  // at once (its sound, a bad fall's limp). (Rules as data, slice 2: the
+  // server sees every fall itself, from the poses it is sent, `at` and
+  // `dm-at`, and the place, and judges it as a blow (game/src/falls.rs);
+  // with `fall.check` on, the page's own judgment goes too, as
+  // `fallcheck`, set beside the server's.) Nothing is shown: the body's
+  // state shows the hurt.
   let playerFallState = Fall.create();
   // (a body line about the clone once this page has asked for a new one
   // is about the dead one, soon a corpse: the server would take it for the
@@ -559,10 +562,12 @@ const duelMain = (DM) => {
     const pose = poseOf();
     if (!pose) return;
     const feet = stands && !l.pushed;
-    try {
-      net.send(Fall.line(body, l, feet, { ...pose, pos: p.slice() }));
-    } catch (e) {
-      console.warn("fall:", e.message);
+    if (Number(tuningValues["fall.check"]) > 0) {
+      try {
+        net.send("fallcheck" + Fall.line(body, l, feet, { ...pose, pos: p.slice() }).slice(4));
+      } catch (e) {
+        console.warn("fall:", e.message);
+      }
     }
     // (the sound pass, slice 4) a fall from a height heard by its drop
     const spikes = !!Place.current() && Place.footing(Place.current(), p, HULL) === "spikes"; // (slice 6: come down on spikes)
@@ -4252,6 +4257,21 @@ const duelMain = (DM) => {
       if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmSentAt = now;
     } catch (e) {
       logOnce("dm-at", e);
+    }
+  }
+  // (rules as data, slice 2) In the duel, each body this page moves (the
+  // player, the clone, the extras) reported about 30 times a second
+  // (`at <body> <pose>`, the pose a strike would take it in), after this
+  // frame's moves and landings: the server sees its falls from them.
+  let atSentAt = -Infinity;
+  function atFrame(now) {
+    if (DM || !net || !rig || now - atSentAt < 33) return;
+    atSentAt = now;
+    const send = (id, pose) => { try { net.send(`at ${id} ${Cut.poseWords(pose).join(" ")}`); } catch (e) { logOnce("at", e); } };
+    if (playerAngles && sets.has(PLAYER)) send(PLAYER, Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
+    for (const n of npcs.values()) {
+      if (n.puppet || !n.angles || !sets.has(n.id) || !n.state.known || staleClone(n.id)) continue;
+      send(n.id, Clone.target(n.state, n.angles, n.root, n.id).pose);
     }
   }
   // The extra fighters dead for spawn.delay_ms: each laid down as a corpse
@@ -11689,6 +11709,7 @@ const duelMain = (DM) => {
       };
       for (const n of npcs.values()) drive(n, npcPose);
     }
+    atFrame(now); // (rules as data, slice 2: the duel's poses, for its falls)
     layersFrame(now, frameMs, playerState); // (the sound project, extra layers)
     holds = serverHolds;
     stowed = serverStowed;

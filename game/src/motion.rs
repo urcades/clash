@@ -27,8 +27,15 @@
 //! commits everything waiting in one transaction. So writing adds no
 //! delay to what any page sees.
 //!
-//! Nothing reads it yet but tests; later slices read [`Store::latest`] and
-//! [`Store::at`] (a body's pose at a past server time).
+//! Later slices read [`Store::latest`] and [`Store::at`] (a body's pose
+//! at a past server time).
+//!
+//! (Slice 2) Each pose is first seen for its feet (`falls::moved`): its
+//! rows carry whether it is in the air and the top of its fall
+//! ([`Store::air`]); the duel page's poses come too (`at`); a place the
+//! server puts a body (a spawn, a respawn, a pull back) is written
+//! ([`Store::put`], [`FROM_SERVER`]); a body laid down or made anew loses
+//! its rows ([`Store::forget`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -66,14 +73,24 @@ pub struct Moved {
     /// `LOW`) and grip (per mille).
     pub poise: u8,
     pub grip_pm: i32,
-    /// What it came from: [`FROM_MOVE`] or [`FROM_STANCE`].
+    /// What it came from: [`FROM_MOVE`], [`FROM_STANCE`] or
+    /// [`FROM_SERVER`].
     pub from: u8,
+    /// (Slice 2) 1 while the body is in the air (its feet over anything
+    /// that holds them, by the place's heights, the water and the
+    /// mechanisms: `falls::footing`), else 0; and the highest its feet
+    /// were since it left the ground (mm), its feet's height when on it.
+    pub air: u8,
+    pub top_mm: i32,
 }
 
 /// A match page's `dm-at` pose.
 pub const FROM_MOVE: u8 = 0;
 /// A `stance` line.
 pub const FROM_STANCE: u8 = 1;
+/// (Slice 2) A place the server put the body (a spawn, a respawn, a
+/// match's pull back, `dm-back`).
+pub const FROM_SERVER: u8 = 2;
 
 #[derive(Schema)]
 pub struct Motion {
@@ -95,6 +112,12 @@ enum Job {
     Pose(BodyId, u64, Pose),
     Stance(BodyId, u64, Stance),
     Poise(BodyId, crate::push::Poise),
+    /// (Slice 2) its feet in the air or not, and the top of its fall.
+    Air(BodyId, u8, i32),
+    /// (Slice 2) a place the server put it.
+    Put(BodyId, u64, Pose),
+    /// (Slice 2) a body laid down or made anew: its rows go.
+    Forget(BodyId),
     /// Answered once everything sent before it is committed.
     Sync(Sender<()>),
 }
@@ -134,6 +157,25 @@ impl Store {
     /// Body `body`'s `poise` line.
     pub fn poise(&self, body: BodyId, poise: crate::push::Poise) {
         self.send(Job::Poise(body, poise));
+    }
+
+    /// (Slice 2) Body `body`'s feet are in the air (`air`) or not, the
+    /// highest they were since it left the ground `top_mm`: its next
+    /// rows carry it (send it before the pose it was judged from).
+    pub fn air(&self, body: BodyId, air: bool, top_mm: i32) {
+        self.send(Job::Air(body, u8::from(air), top_mm));
+    }
+
+    /// (Slice 2) The server put body `body` at `pose` at server time `t`
+    /// (ms): a spawn, a respawn, a pull back. Its velocity is 0.
+    pub fn put(&self, body: BodyId, t: u64, pose: &Pose) {
+        self.send(Job::Put(body, t, *pose));
+    }
+
+    /// (Slice 2) Body `body` was laid down or made anew: its rows go (the
+    /// next is taken whole, its velocity 0).
+    pub fn forget(&self, body: BodyId) {
+        self.send(Job::Forget(body));
     }
 
     /// Wait until everything handed over before this call is committed.
@@ -211,12 +253,14 @@ struct Flags {
     posture: u8,
     poise: u8,
     grip_pm: i32,
+    air: u8,
+    top_mm: i32,
 }
 
 impl Default for Flags {
     fn default() -> Self {
         let p = crate::push::Poise::default();
-        Flags { posture: 0, poise: p.flags, grip_pm: i32::try_from(p.grip_pm).unwrap_or(1000) }
+        Flags { posture: 0, poise: p.flags, grip_pm: i32::try_from(p.grip_pm).unwrap_or(1000), air: 0, top_mm: 0 }
     }
 }
 
@@ -232,6 +276,8 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
         let mut rows: BTreeMap<(BodyId, u64), Moved> = BTreeMap::new();
         let mut reflagged: BTreeSet<BodyId> = BTreeSet::new();
         let mut syncs = Vec::new();
+        // (slice 2) bodies forgotten in this batch: their stored rows go
+        let mut forgot: BTreeSet<BodyId> = BTreeSet::new();
         for job in batch {
             let (body, t, mut m) = match job {
                 Job::Pose(body, t, p) => {
@@ -260,6 +306,25 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
                     syncs.push(tx);
                     continue;
                 }
+                Job::Air(body, air, top) => {
+                    let f = flags.entry(body).or_default();
+                    (f.air, f.top_mm) = (air, top);
+                    continue;
+                }
+                Job::Put(body, t, p) => {
+                    let m = Moved { pos_mm: p.pos_mm, yaw_mrad: p.yaw_mrad, pitch_mrad: p.pitch_mrad, roll_mrad: p.roll_mrad, lift_mm: p.lift_mm, from: FROM_SERVER, ..Moved::default() };
+                    // (a place put, not moved to: no velocity from the last)
+                    newest.remove(&body);
+                    (body, t, m)
+                }
+                Job::Forget(body) => {
+                    rows.retain(|k, _| k.0 != body);
+                    reflagged.remove(&body);
+                    newest.remove(&body);
+                    flags.remove(&body);
+                    forgot.insert(body);
+                    continue;
+                }
             };
             // a pose older than the body's newest came late: history already
             let was = newest.get(&body).copied();
@@ -275,7 +340,7 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
                 _ => [0; 3],
             };
             let f = flags.get(&body).copied().unwrap_or_default();
-            (m.posture, m.poise, m.grip_pm) = (f.posture, f.poise, f.grip_pm);
+            (m.posture, m.poise, m.grip_pm, m.air, m.top_mm) = (f.posture, f.poise, f.grip_pm, f.air, f.top_mm);
             rows.insert((body, t), m);
             newest.insert(body, (t, m));
         }
@@ -287,21 +352,28 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
             }
             if let Some((t, m)) = newest.get_mut(body) {
                 let f = flags[body];
-                (m.posture, m.poise, m.grip_pm) = (f.posture, f.poise, f.grip_pm);
+                (m.posture, m.poise, m.grip_pm, m.air, m.top_mm) = (f.posture, f.poise, f.grip_pm, f.air, f.top_mm);
                 rows.insert((*body, *t), *m);
             }
         }
-        if !rows.is_empty() {
+        if !rows.is_empty() || !forgot.is_empty() {
             let start = Instant::now();
             let moved: BTreeSet<BodyId> = rows.keys().map(|(b, _)| *b).collect();
             let r = db.write(|tx| {
                 let r = tx.read();
-                let mut stale: Vec<(BodyId, u64)> = Vec::new();
+                let mut stale: BTreeSet<(BodyId, u64)> = BTreeSet::new();
+                // (slice 2) a forgotten body's rows before its new ones
+                for body in &forgot {
+                    let first = rows.range((*body, 0)..=(*body, u64::MAX)).next().map_or(u64::MAX, |(k, _)| k.1);
+                    for row in r.poses.range((*body, 0)..(*body, first)) {
+                        stale.insert(row?.0);
+                    }
+                }
                 for body in &moved {
                     let Some((t, _)) = newest.get(body) else { continue };
                     let cut = t.saturating_sub(WINDOW_MS);
                     for row in r.poses.range((*body, 0)..(*body, cut)) {
-                        stale.push(row?.0);
+                        stale.insert(row?.0);
                     }
                 }
                 drop(r);
@@ -496,6 +568,37 @@ mod tests {
         let (first, last) = (mem[0], *mem.last().unwrap());
         eprintln!("motion memtable bytes every 10 s: {mem:?}");
         assert!(last <= first.max(1) * 3 && last < 4 << 20, "memory grows with time: {mem:?}");
+    }
+
+    /// (Slice 2) The air flag rides on the rows; a body forgotten loses
+    /// its rows and its velocity; a place the server put has none.
+    #[test]
+    fn air_forget_and_put() {
+        let s = Store::open();
+        s.pose(1, 1_000, &pose_at(0, 0, 0));
+        s.air(1, true, 3_000);
+        s.pose(1, 1_033, &pose_at(100, 0, 0));
+        s.sync();
+        let (_, m) = s.latest(1).unwrap();
+        assert_eq!((m.air, m.top_mm, m.vel_mm_s[0]), (1, 3_000, 3_030));
+        assert_eq!(s.poses(1)[0].1.air, 0, "the pose before was on the ground");
+        s.forget(1);
+        s.pose(1, 1_066, &pose_at(5_000, 0, 0));
+        s.sync();
+        let rows = s.poses(1);
+        assert_eq!(rows.len(), 1, "only the new: {rows:?}");
+        assert_eq!((rows[0].1.vel_mm_s, rows[0].1.air), ([0; 3], 0), "no jump from the old place; its flags afresh");
+        s.forget(1);
+        s.put(1, 2_000, &pose_at(-7_000, 0, 0));
+        s.pose(1, 2_033, &pose_at(-7_000, 33, 0));
+        s.sync();
+        let rows = s.poses(1);
+        assert_eq!(rows.iter().map(|(_, m)| m.from).collect::<Vec<_>>(), vec![FROM_SERVER, FROM_MOVE]);
+        assert_eq!((rows[0].1.vel_mm_s, rows[1].1.vel_mm_s), ([0; 3], [0, 0, 1_000]));
+        // a forget with nothing after it: none left
+        s.forget(1);
+        s.sync();
+        assert!(s.poses(1).is_empty() && s.latest(1).is_none());
     }
 
     impl Moved {

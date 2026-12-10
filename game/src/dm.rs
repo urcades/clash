@@ -556,6 +556,18 @@ impl Match {
         &self.db
     }
 
+    /// (Rules as data, slice 2) Body `id` laid down or made anew at `now`:
+    /// its rows in the motion store and its feet forgotten; made at `s`,
+    /// that place written there (the server put it).
+    fn anew(&self, id: BodyId, s: Option<&crate::schema::Stance>, now: u64) {
+        let motion = crate::motion::of(&self.db);
+        motion.forget(id);
+        crate::falls::of(&self.db).forget(id);
+        if let Some(s) = s {
+            motion.put(id, now, &Pose::rest(s.pos_mm, s.yaw_mrad));
+        }
+    }
+
     /// While held, this thread plays in the match's place.
     pub fn here(&self) -> crate::place::Here {
         crate::place::Here::set(self.hall)
@@ -633,6 +645,7 @@ impl Match {
                 let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
                 let seat = DmSeat { who: who.to_string(), name: name.clone(), build: build.to_string(), form, kit, bot: 0, life_ms: now, dead_ms: None, back_ms: None };
                 let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at).map_err(|e| format!("could not make your body: {e}"))?;
+                self.anew(id, Some(&s), now);
                 (s, true)
             }
         };
@@ -904,6 +917,7 @@ impl Match {
             if let Err(e) = r {
                 eprintln!("could not lay body {id} down: {e}");
             }
+            self.anew(id, None, now);
             inner.slots.remove(&id);
         }
         let roster = roster_frame(&inner);
@@ -1090,6 +1104,7 @@ impl Match {
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
             Ok(s) => {
+                self.anew(id, Some(&s), now);
                 (slot.dead, slot.back_ms, slot.life_ms) = (None, None, now);
                 slot.seen.clear();
                 slot.made_conn = conn;
@@ -1216,6 +1231,7 @@ impl Match {
         if let Err(e) = r {
             eprintln!("dm: could not take {} away: {e}", slot.name);
         }
+        self.anew(id, None, now);
         println!("dm: {} left the match", slot.name);
         let roster = roster_frame(inner);
         send_all(inner, &roster);
@@ -1245,6 +1261,7 @@ impl Match {
                 return false;
             }
         };
+        self.anew(id, Some(&s), now);
         let mut seen = VecDeque::new();
         seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
         inner.slots.insert(
@@ -1332,6 +1349,9 @@ impl Match {
             eprintln!("dm: could not make the arena fresh: {e}");
             Vec::new()
         });
+        for (id, s) in &stances {
+            self.anew(*id, Some(s), now);
+        }
         println!("dm: a new match begins");
         // (slice 4: the pages load again; the bots' host is told each bot's place)
         inner.outs.retain(|(_, b, out)| *b == HOST || out.text("dm-respawn"));

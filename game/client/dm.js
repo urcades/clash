@@ -142,7 +142,7 @@ window.Dm = (() => {
   // The lines whose second word is the body that acts (the modules word
   // them for body 1, the player's body in the duel).
   const BODY_FIRST = new Set([
-    "chill", "reload", "windup", "nock", "letdown", "fetch", "stance", "fall", "swap", "put", "stow", "draw", "guard", "grip", "stone",
+    "chill", "reload", "windup", "nock", "letdown", "fetch", "stance", "fall", "fallcheck", "swap", "put", "stow", "draw", "guard", "grip", "stone",
     "wrap", "wrap-done", "wrap-stop", "pull", "pull-done", "pull-stop", "pull-from", "strip", "strip-done", "strip-stop", "wear", "wear-done", "wear-stop",
     "belt", "unbelt", "hang", "unhang", "hone", "mend", "gear", "pack", "unpack", "wet", "heat", "light", "use", "plate", "pick", "rolls",
     "clotting", "pain", "surge", "grit", "retch", "suffocate", "undead", "kind", "figures", "grow", "obsidian", "suit", "don", "loose", "fire", "throw",

@@ -1173,6 +1173,19 @@ impl Built {
         best
     }
 
+    /// (Rules as data, slice 2) The highest top at or below `y` under the
+    /// level box (x0, z0)..(x1, z1) (mm), as a hull stands on it: any
+    /// block the box overlaps. None over nothing.
+    pub fn ground_under(&self, x0: i32, z0: i32, x1: i32, z1: i32, y: i32) -> Option<i32> {
+        let mut best = None;
+        self.near(x0, z0, x1, z1, |b| {
+            if b[0] < x1 && b[3] > x0 && b[2] < z1 && b[5] > z0 && b[4] <= y && best.is_none_or(|t| b[4] > t) {
+                best = Some(b[4]);
+            }
+        });
+        best
+    }
+
     /// The lowest top at (x, z), if any block is there.
     pub fn lowest_top(&self, x: i32, z: i32) -> Option<i32> {
         let mut best: Option<i32> = None;
