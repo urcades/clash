@@ -320,3 +320,33 @@ generation 38 (weather design, section 15):
   ("Yes to both"); "Every blow pushes"; "Whatever meets"; knockdowns "Yes, by
   balance"; the minds push on purpose ("Yes"); build it before the bots ("I
   approve"). Built: bodies-and-pushes design, section 11.
+
+## 2026-12-10: performance, and Fold3 at the core
+
+- "Are there any cross-cutting performance /optimization passes we can make to
+  this game? Anything that'd significantly cut down on computational overhead?
+  Any algorithmic improvements we could make?"
+- "One of the cornerstones, and you could say one of the primary purposes of
+  this project, is to demonstrate Bog, otherwise known as Fold 3, as a core bit
+  of infrastructure that facilitates a lot of the interaction and kind of
+  durability of play and of information and data within the game. To what
+  degree is Fold 3/Bog still a significant part of the infrastructure that
+  comprises this game?"
+- "I'd like you to basically, in one single pass, address every single one of
+  the major performance issues that you noted. Once we've gone ahead and fixed
+  these to the best of our ability, I'd then like to revisit how we could start
+  to bring more of the game into Fold 3/Bog to truly demonstrate it as a core
+  part of the data infrastructure that informs the design of this game."
+  Approved: "I approve , resets are fine." Then, after slice 5: "Stop here".
+- "I'd be curious about a before/after on performance. Like I want to
+  understand if meaningful performance gains have been had as a result of
+  these changes"
+- Rules as data: "rules as data seems to be an interesting way to proceed";
+  pointed to Blocks, Clash's predecessor, for how it handled these things
+  (flowerpanel-gallery). Answers in the design talk: "I think doing whatever
+  seems most performance-optimized is the ideal path here" (two stores); the
+  server judges falls ("yes"); the match in the durable store ("yes, let's do
+  this"); warmth by the server ("yes, if it results in better
+  performance/optimized gameplay"); blows rewound ("yes, if there's no
+  performance impact on the speed of gameplay + hit registering"). Approved:
+  "I approve". Built: rules-as-data design, section 13.

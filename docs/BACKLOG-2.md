@@ -54,14 +54,14 @@ section 9)
   or on another graphics card (guess: over 16 ms at twice 1920x1080).
 - Not checked: a corpse in armour up close; the owner's own death and respawn
   on the final code; the duel's E key and wound wrap after the bot fixes.
-- Falls and the moat are still judged by each page for its own body, not by
-  the server from positions.
+- Falls and the moat are now judged by the server (rules as data, slice 2).
 - No names drawn over bodies; the death screen names no killer.
 - A ranger in the match has no quiver.
 - A respawn reloads the page (a few seconds).
-- Scores are kept in memory: a server restart starts a new match.
-- The bots' helper costs about 40 % of a core and 500 MB; the image is 198 MB
-  of the 200 allowed.
+- Scores are in the durable store now (rules as data, slice 5): a restart
+  carries the match on.
+- The bots' helper costs about 40 % of a core and 500 MB; the image is 194 MB
+  of the 200 allowed (trimmed 2026-12-10).
 - Laying 50 corpses at once stalls the server and the bots' queued lines are
   then refused as too fast (paint, wraps); a fix was being built 2026-12-10.
 - A bot once fell through the floor while limp; a bot swung a spear one-handed
@@ -77,6 +77,49 @@ section 9)
 - Extras (bodies 3 to 6) don't get rain soak, dressing, the rack, growth or the
   readout; paint does not move to an extra's corpse; bags and quivers of bodies
   3 to 6 share drawing numbers with the duel's.
+
+**Rules as data** (generations 62 to 69; `docs/superpowers/specs/2026-12-10-rules-as-data-design.md`,
+section 13)
+
+- Not played by the owner. Changes to judge: rain now soaks the bots (the page
+  soaked only the player and the clone); a body dropped in from 4 m at spawn
+  takes no fall damage; a deathmatch blow 1 m beside its target is refused
+  (main took it); weather changes reach warmth at once, not eased over 3 s;
+  effort is read from how a body moves, not what the player meant.
+- On the moat's spikes, server and page can land a frame apart and so meet
+  different spikes (9 against 15 in one check). Ice is taken as the water's
+  level (a guess). A body sunk among spikes reads as in the air until it
+  climbs out.
+- Blows are checked by feet only (the motion store has no joint angles);
+  tested with simulated lag, not real jitter; ragdoll and piece targets not
+  checked. `dm.lag_ms` plus interp plus band past about 400 ms reads beyond
+  the store's 500 ms.
+- A restart drops the bots (new ones come in, tallies kept); a human page
+  that never comes back is laid at its spawn point; a bot's running life isn't
+  counted as its longest; not checked: a restart during the end-of-match
+  board, or on the live site.
+- The page's snow soak caps a frame at 0.25 s, so a slow or hidden page soaks
+  less than the server counts (only seen with the pane hidden).
+- Spawn heat: spawns sit a little closer to bodies walking between fights
+  (9.1 % to 11.7 % within 8 m); hits are not counted, only swings and deaths.
+- New knobs: `fall.air_mm`, `fall.push_ms`, `fall.check`, `dm.lag_ms`,
+  `dm.band_ms`, `dm.blow_slack_mm`, `dm.heat_half_s`, `dm.heat_death`,
+  `dm.heat_fight` (645 in all). Check modes: `?warmcheck` (`DM_WARMCHECK=1`
+  for the bots), `fall.check`.
+
+**The performance pass** (generations 57 to 61 and 63;
+`docs/superpowers/specs/2026-12-10-performance-pass-design.md`, section 8)
+
+- Stopped by the owner after slice 5. Slice 6 is kept on `claude/perf-6`
+  (identical results, 43 % fewer voxels read, no faster); slice 7 was not
+  built.
+- The benchmark showed more frames over 20 and 33 ms after the pass than
+  before. Slice 2's shader was ruled out (same pixels, same time); the memo's
+  memory (garbage-collection pauses) was fixed as the likely cause, but frame
+  times were not measured again with the pane shown.
+- The 13 KB tuning frame goes out about 85 times a minute, the same each time
+  (older than the pass); left because the page reapplies every value it
+  carries.
 
 **Spikes that kill** (generation 42; `docs/superpowers/specs/2026-12-09-spikes-design.md`,
 section 6)

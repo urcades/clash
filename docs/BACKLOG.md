@@ -30,7 +30,7 @@ see the status just below).
 
 ---
 
-## Status at a glance (checked 2026-12-08, 15:15 UTC)
+## Status at a glance (checked 2026-12-08, 15:15 UTC; deploys and the latest projects to 2026-12-10)
 
 Read this first. Checked against every merged pull request (#1 to #47) and
 every thread in the project, finished or not. "Live" means deployed to
@@ -88,7 +88,7 @@ Deploys: generation 30 was main at 5ddbb42 (adds PRs #16 to #23); generation 31
 was main as of PR #25 (adds #24 to #28); generation 32 (2026-12-08) added
 #29 to #39 (#29, #34, #37, #38 are the code; the rest are backlog only);
 generation 33 (2026-12-08, about 14:40 UTC, main at 8db1107) added #40 to
-#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project; generation 38 (2026-12-09, main at ecfcea8) added the nine weather fix-ups from the owner's first play; generation 39 (2026-12-09, main at c713b73) added the new-game screens; generation 40 (2026-12-09, main at 3759fad) added deathmatch slice 1 (the hall); generation 41 (main at 2513f67) slice 2 (many bodies on one page); generation 42 (main at 194cae8) spikes that kill; generation 43 (main at 47852ba) slice 3 (the shared match); generation 44 (main at e61cfad) slice 5 (the match: kills, respawns, the scoreboard); generations 45 to 49 (2026-12-10, main at b47ded5, a351b6e, 52af7a5, 7c14be0, 5213b65) solid bodies and pushes, slices 1 to 5; generation 50 (main at 6d1b272 and the Dockerfile trim) slice 4 (bots on the server, node in the image, 198 MB of 200); generations 51 to 53 (2026-12-10, main at cd62e25, 41108ee, 94a3cb7) slice 6 (many corpses made cheap); generation 54 (2026-12-10, main at 09425c8) the bots' rejected lines fixed. Generation 54 is live now.
+#46, the arena ladder; generation 34 (2026-12-08) added the flail, slices 2 to 5; generation 35 (2026-12-08, main at 0bcdb94) added the sound pass; generation 36 (2026-12-08, about 20:35 UTC, main at 0b95a2c) added #49, the freeze fix; generation 37 (2026-12-09, main at 1f1f437) added the weather-and-light project; generation 38 (2026-12-09, main at ecfcea8) added the nine weather fix-ups from the owner's first play; generation 39 (2026-12-09, main at c713b73) added the new-game screens; generation 40 (2026-12-09, main at 3759fad) added deathmatch slice 1 (the hall); generation 41 (main at 2513f67) slice 2 (many bodies on one page); generation 42 (main at 194cae8) spikes that kill; generation 43 (main at 47852ba) slice 3 (the shared match); generation 44 (main at e61cfad) slice 5 (the match: kills, respawns, the scoreboard); generations 45 to 49 (2026-12-10, main at b47ded5, a351b6e, 52af7a5, 7c14be0, 5213b65) solid bodies and pushes, slices 1 to 5; generation 50 (main at 6d1b272 and the Dockerfile trim) slice 4 (bots on the server, node in the image, 198 MB of 200); generations 51 to 53 (2026-12-10, main at cd62e25, 41108ee, 94a3cb7) slice 6 (many corpses made cheap); generation 54 (2026-12-10, main at 09425c8) the bots' rejected lines fixed; generation 55 (2026-12-10) the deathmatch fixes after it; generation 56 (main at 897f847) a dead fighter's gear stays on its corpse; generations 57 to 61 (2026-12-10, main at d9baebe, then slices 3, 1, 4 and b9bf8ce) the performance pass, slices 2, 3, 1, 4 and 5; generation 62 (main at 060de43) rules as data, slice 1 (the motion store); generation 63 (main at e1695d4) the fixes after the performance benchmark (one grid a connect, the memo let go); generations 64 and 65 (main at bf6ca5f, 206080a) rules as data, slice 5 (the match in the durable store), with the image trimmed back under 200 MB (194 MB: fat LTO, node's corepack, type files and charset modules dropped); generation 66 (main at 5cc8afe) slice 4 (warmth by the server); generation 67 (main at 5a67cd0) slice 2 (falls by the server, one duel position line); generation 68 (main at 2dcd4b3) slice 3 (blows checked where the target was); generation 69 (main at 069be4b) slice 6 (spawn heat). Generation 69 is live now.
 
 **Project 6, items as matter, is complete** (2026-12-08): persistence (#19),
 weapon damage (#23, #26), armour (#25), the clone's armour tactics (#21)
@@ -167,7 +167,40 @@ solid to every other and pushed by heft; every blow pushes; whatever meets
 first (haft, flat, forearm) lands; balance and knockdowns; the minds push
 toward edges on purpose. Not yet played by the owner.
 
-Nothing is in progress. To judge in play first: the deathmatch, spikes and pushes (generations 40 to 54); weather and light
+**The performance pass** (2026-12-10, generations 57 to 61 and 63,
+`docs/superpowers/specs/2026-12-10-performance-pass-design.md`): bots without
+a screen, colour on the graphics card, each update built once per store,
+items found by holder (a deathmatch death went from about 440 ms of server
+work to about 5 ms), and wounds that rebuild only what they touch. Measured
+before and after (hall, six fighters, 50 corpses, night snow): server CPU
+7.5 % to 4.8 %, laying 50 corpses 29 s to 5.2 s, the bots' helper 67 % to
+52 % CPU and about 800 to 490 MB. The owner stopped it after slice 5 ("Stop
+here"): slice 6 (a strike reads only the parts it can reach) is kept on
+`claude/perf-6`, identical but no faster; slice 7 (a body as a template plus
+its changes) was not built. After the benchmark (generation 63): the whole
+grid was sent twice on every connect and could feed on itself; now once. The
+mesh memo held 216 MB for 56 bodies; a body unbuilt for 10 s now lets it go
+(92 MB). The extra dropped frames the benchmark showed are not proven fixed.
+
+**Rules as data** (2026-12-10, generations 62 to 69,
+`docs/superpowers/specs/2026-12-10-rules-as-data-design.md`): more of the game
+held and judged by Fold3, so it is the game's data infrastructure, not only
+its save file. Two stores per place: the durable store, and an in-memory
+Fold3 database (the motion store) with every body's last 500 ms of poses,
+`latest`, and spawn `heat`. Six slices: (1) the motion store; (5) the match
+in the durable store (deaths, seats, players, the match clock; kills,
+deaths, lives and the scoreboard as views; a server restart carries the
+match on; format 99); (4) the server judges warmth (pages stop sending
+`warm`); (2) the server judges falls and the moat (pages stop sending `fall`
+for a walking body); (3) a deathmatch blow is checked where the target was
+when the striker saw it (rewound by the striker's ping, at most 250 ms; the
+duel unchanged); (6) spawn heat. Every slice held the design's speed gates
+(no added move delay, strike to reply unchanged, server CPU not worse beyond
+noise). Changes the owner should judge: rain now soaks the bots too; a body
+dropped in from 4 m at spawn no longer takes fall damage; a blow 1 m beside
+the target, once taken, is now refused. Not played by the owner.
+
+Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun
@@ -722,6 +755,19 @@ about gameplay, which is what I'm focused on honing at the moment."
 Started 2026-11-19 at the owner's request: alternatives set aside while the
 projects above are built in order, and new things that come up along the way.
 Add to it as work goes; nothing here is scheduled.
+
+**From rules as data (2026-12-10):**
+
+- Fold3 findings for the owner (the design's section 11): one writer at a
+  time, so a slow write holds up every page; no range delete (a death once
+  deleted about 6,700 voxel rows one by one); reading a view in the middle of
+  a transaction split a death's graph work from about 440 ms to 5 ms (worth
+  documenting in Fold3); no range re-key, so a dead body's voxels are copied
+  to its corpse and resent (about 130 KB).
+- Interest management (send each page only what is near it) and a kill-cam
+  from the poses were left out of the design; body parting stays on the page.
+- Joint angles in the motion store would let blows be checked by limb, not
+  only by feet.
 
 **Set aside when stats was chosen (2026-11-19):**
 
