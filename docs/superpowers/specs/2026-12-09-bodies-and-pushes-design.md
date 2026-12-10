@@ -1,6 +1,6 @@
 # Solid bodies and pushes
 
-2026-12-09. For the duel (the ladder arena) and the deathmatch alike.
+2026-12-09. For the duel (the ladder arena) and the deathmatch alike. Approved by the owner 2026-12-09, to be built before deathmatch slice 4 (the bots).
 
 ## 1. What the owner asked for
 
