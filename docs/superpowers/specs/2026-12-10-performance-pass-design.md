@@ -509,3 +509,114 @@ live (generations 57 to 61).
   already took a deathmatch death from about 440 ms to about 5 ms. What it
   would still save, the store's size and the dead body's voxels resent to
   every page (about 130 KB), goes to the Fold3 design that comes next.
+
+### After the benchmark
+
+A before/after benchmark of the pass (897f847 against main, the hall
+deathmatch, six fighters, 50 corpses, night heavy snow) found three things.
+Looked into on `claude/perf-fixes`, port 8097, the same scripted setup
+(`DM_AIDS=1`, the panel's night, heavy snow, 2 × "lay 25 corpses").
+
+- **The whole grid sent again and again (before and after the pass).**
+  Two causes, both older than the pass.
+  - *Twice on every connect.* The grid feed (`feeds.rs`, before it the
+    per-page forwarder) read `generation != last || sync.swap(false)`: a
+    new page's first tick took the generation and left its connect's ask
+    standing, so the next tick sent the whole grid again (2-10 MB a page,
+    every connect, every death's reload). Now both are read: one grid a
+    connect.
+  - *A storm after a stall.* The page's grid worker steps on its own clock,
+    `LAG` (3) steps behind the server's. A change that comes for a step it
+    already passed makes it ask for the whole grid. It passed them when the
+    page's thread stalled (a reload's bodies, reading a whole grid: the
+    changes the socket brought waited on the stalled thread while the
+    worker stepped on) and when the server fell behind its own clock (a
+    loaded machine: changes made at the server's next step, which the page
+    had already reached). Each whole grid read stalled the page again: a
+    grid every second or two. Checked: a page stalled 400 ms every 3 s
+    asked 8 times in 20 s (late changes seen in the worker's messages).
+    Two fixes in the page, nothing on the wire:
+    `grid-worker.js` steps no further than `HEARD_MS` (`LAG` steps) past
+    the page's last message (each message carries the page's time, `at`):
+    a page heard from every frame steps exactly as before; a stalled one
+    holds its grid until it has passed on what came. And `Grid.change`: a
+    late change still asks for the whole grid, and the page keeps that many
+    steps further behind (`behind`, at most 60), easing back a step each 20
+    steps with none late; a page whose changes all come in time keeps `LAG`.
+    What a player can see of it: after a late change (where the whole grid
+    was loaded again anyway) the water and snow run a few steps (50 ms
+    each) later than before, for a few seconds.
+    Tests: `grid-worker.test.mjs` (the worker's own code with a test clock:
+    heard from, the same steps as before; stalled 400 ms, a change from
+    the stall in time, where the old worker stepped to 125 past it at 123;
+    a late change and the page held back, then eased).
+  - *Measured, same page, same stall* (400 ms every 3 s for 24 s, the hall
+    at night in heavy snow with the 50 corpses, grid about 2 MB; the
+    machine loaded, so the numbers are rough): main 5 whole grids asked, 6
+    changes seen late; the worker fix alone 0 and 0 (87 changes passed on);
+    both fixes 2 and 0 (asked on a sum, a guess: a change late by the
+    worker's clock that the page's count, by its last report, missed).
+    Laying the 50 corpses (the server and page both busy): with the worker
+    fix alone 14 whole grids in 45 s (254 late changes); with both 1. A
+    reload: main 2 grids at connect (and 2 more on a reconnect 38 s later);
+    the fix 1, then only changes (40 s and 18 s watched).
+- **Bytes per minute (not reproduced).** One pair on this machine, the
+    same setup, 90 s each, after the corpses settled: before 2.79 MB/min to
+    the page and 2.61 to the bots' host on the wire; main 2.51 and 2.52. By
+    kind (the page's frames, uncompressed, per minute): the same mix both
+    times (tuning about 1.1 MB, poses 0.85 MB, voxel changes 0.45-0.55 MB,
+    the grid's changes 0.08-0.26 MB, wounds, floor); what differs is the
+    fighting (wounds, voxel changes) and the snow (grid changes). The feeds
+    send nothing twice: the same frames, each once per change. A guess for
+    the benchmark's 25 %: the runs' fights, and the whole grid sent twice
+    on each death's reload (above). The tuning frame (13 KB) goes on every
+    commit to `tuning`, about 85 a minute, because each body's figures are
+    kept there; it was so before the pass ("as it always was") and the page
+    applies every value it carries, so it was left (a side note: sending it
+    only when it differs would save most of it, but a value the page changed
+    on its own would then stand until the next change).
+- **Slower frames (cause not found; one guess fixed).** The frame A/B
+  could not be done: the Browser pane was hidden, closed or the window
+  behind others for most of this work, its frames throttled to 0.4-2 a
+  second; the one run of toggled windows (base, looks baked, whole
+  meshes, no batches; 8 s each) swung from 13 to 38 frames a second within
+  one mode and was thrown away. What was measured:
+  - *The GPU, same frame, old and new renderer:* a page running main's
+    client with the pass's parent render.js loaded beside it (its own
+    canvas, every Render call made to both, looks baked): 0 of 3,431,232
+    pixels differ; the draw with a `readPixels` wait, 12-15 alternating
+    times each, at four headings in the hall with the corpses: 10.4-21.4 ms
+    new, 9.7-23.4 old, the same within the noise. So slice 2's shader is
+    not it.
+  - *The page's own work a frame* (requestAnimationFrame callbacks, main):
+    median 5 ms, p95 10, p99 21: most 33 ms frames were not script.
+  - *The heap (a guess, fixed):* slice 5's memo keeps a record per voxel
+    on every body, corpses too. In node, 56 clone bodies built with their
+    memos hold 216 MB against 73 without, and a full collection takes 17-28
+    ms against 4-5 (`--expose-gc`, five each). A full collection on a frame
+    is a missed refresh. So a body not rebuilt for `MEMO_IDLE_MS` (10 s, a
+    constant, not a knob: what a body looks like does not depend on it)
+    lets its memos go (`Voxels.forget`: the records taken off its voxels);
+    its next build, if any, is worked out whole (the same arrays, as
+    `exposed` without a memo). The same 56: 92 MB, 7.6-10.6 ms. In the
+    match, 39 memos let go within 40 s of laying the corpses. Test:
+    `mesh-memo.test.mjs` `a_memo_let_go_holds_nothing_and_builds_the_body_whole`.
+    `duelMesh()` counts `forgot`. Whether this is what made the 33 ms
+    frames is not shown.
+- **An emptied body threw (slice 5, found here).** `surface` cleared
+  `memo.map`, which a memo has not got: a body built from its memo with no
+  voxels left (a fighter's body as its voxels go to its corpse) threw
+  ("body N: Cannot read properties of undefined (reading 'clear')" in the
+  console) and kept its last mesh until it was dropped. Now it lets the
+  memo go (`Voxels.forget`) and is drawn as without one. Test:
+  `an_emptied_body_built_from_its_memo_is_drawn_as_without_one` (fails on
+  main's voxels.js).
+- **Checked:** the client suite (the seven failures known before, and the
+  blood timing test once under load, alone it passes); `cargo test -p
+  duel` (the arms frame known before; `a_stopped_blow_reports_what_the_
+  guard_took` failed once under load, alone it passes); the duel (New
+  Game, Naked, the ring, the clone fighting); the deathmatch with the
+  corpses laid, a reload and a stall, by the page's own frames counted
+  above.
+- **Not checked:** frame times with the pane shown (see above); bytes
+  again after the fixes; another machine; the live site.
