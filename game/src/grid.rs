@@ -1962,6 +1962,33 @@ impl Grid {
         (c.water > 0).then(|| (i32::try_from(ceil_div64(top_of(f, Some(c)), PER_MM)).unwrap_or(i32::MAX), f))
     }
 
+    /// (Rules as data, slice 4) The snow at a body's feet at (x, y, z) mm,
+    /// as grid.js's `snowAt`: its depth and its packed part (hundredths of
+    /// a mm) on its column's top, if that top is under its feet (within
+    /// [`FEET_MM`] over them); None where none lies.
+    pub fn snow_at(&mut self, w: &World<'_>, x: i32, y: i32, z: i32, most: i64) -> Option<(i64, i64)> {
+        if self.fallen == 0 && self.chunks.is_empty() {
+            return None;
+        }
+        let (i, k) = self.column(x, z);
+        let (t, _) = self.top_at(w, i, k)?;
+        if t > y + FEET_MM {
+            return None;
+        }
+        let s = self.share_at(w, i, k);
+        let c = self.cell(self.chunk_of(i, k), key(Self::col_of(i, k), t)).copied();
+        let lee = self.lee_at(w, i, k);
+        let d = self.snow_of(c.as_ref(), s, lee, most);
+        if d <= 0 {
+            return None;
+        }
+        let packed = match c {
+            Some(c) if c.fell > 0 => d.min(i64::from(c.packed) * VOX),
+            _ => 0,
+        };
+        Some((d, packed))
+    }
+
     /// The stacks as rows (a chunk each), to save.
     fn rows(&self, cks: &FxSet<u32>) -> Vec<(u32, Option<GridChunk>)> {
         let mut out: Vec<(u32, Option<GridChunk>)> = cks

@@ -1186,6 +1186,51 @@ fn the_motion_store_mirrors_kept_stances() {
     assert_eq!(motion.everyone().len(), 2);
 }
 
+/// (Rules as data, slice 4) The server judges warmth: the duel's page says
+/// only where its bodies are (`at`); in a night blizzard the server's own
+/// tick gives the player a row and sends the `warmth` frame unasked; a page in
+/// check mode sends its old `warm` line and is answered with the server's
+/// facts beside its own, nothing applied.
+#[test]
+fn the_server_judges_warmth_from_where_a_body_is() {
+    let db = spawned();
+    duel::weather::aid(&db, duel::weather::Aid::Set(2, 1000, 1000), 1).unwrap();
+    duel::weather::aid(&db, duel::weather::Aid::Hour(400), 1).unwrap();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    assert!(wire::parse("at 1 0 0").is_err() && wire::parse("at 9 0 0 0 0").is_err());
+    let warmth = |a: &mut Client| {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(std::time::Instant::now() < until, "no warmth frame");
+            a.send("at 1 0 0 2500 0");
+            let t = a.text();
+            if t.starts_with("warmth\n1 ") {
+                return t;
+            }
+        }
+    };
+    // (the row made by the server's tick, unasked: its air a cold night's)
+    let t = warmth(&mut a);
+    let air: i64 = t.lines().nth(1).unwrap().split(' ').nth(3).unwrap().parse().unwrap();
+    assert!(air < 100, "a cold night: {t}");
+    // the check: the page's facts and the server's, nothing applied
+    a.send("warm 400 1 7 7 7 7 1");
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    let check = loop {
+        assert!(std::time::Instant::now() < until, "no warmcheck frame");
+        let t = a.text();
+        if t.starts_with("warmcheck\n") {
+            break t;
+        }
+    };
+    let words: Vec<&str> = check.lines().nth(1).unwrap().split(' ').collect();
+    assert_eq!(&words[..6], ["1", "7", "7", "7", "7", "1"]);
+    assert_eq!(words.len(), 11, "{check}");
+    assert!(words[6..].iter().all(|w| w.parse::<u16>().is_ok()), "the server's own: {check}");
+}
+
 #[test]
 fn parse_client_messages() {
     assert!(matches!(

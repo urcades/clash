@@ -840,6 +840,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (hazards, slice 3) the fire: ticked by the server a step at a time
     // (`fire::tick`, from its clock), its frame sent when it differs
     feeds.start_fire(&out, fire_now);
+    // (rules as data, slice 4) the warmth: judged by the server, the
+    // `warmth` frame sent as it changes
+    feeds.start_warmth(&out);
     // (weather, slice 1) the grid: stepped by the server from its clock
     // (`grid::tick`); this page is sent the whole grid first and again
     // when it is loaded anew (`R`) or the page asks (`grid-sync`), then the
@@ -909,6 +912,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     let mut pulse_rate = Rate::per_second(8);
     // (weather, slice 6: the page warms both bodies about twice a second)
     let mut warm_rate = Rate::per_second(6);
+    let mut at_rate = Rate::per_second(12);
     // (the arena, slice 1) where this connection last put each body: the
     // places it reports are held to what the place allows
     let mut held = crate::place::Held::default();
@@ -1602,15 +1606,24 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     Err("slow down".into())
                 }
             }
-            // (weather, slice 6) the bodies' warmth, answered to this page
-            Ok(ClientMsg::Warm(hour, facts)) => {
+            // (weather, slice 6) the bodies' warmth (rules as data, slice
+            // 4: judged by the server, `warmth`; a page in check mode still
+            // sends its own facts, answered with the server's beside them,
+            // and nothing applied)
+            Ok(ClientMsg::Warm(_, facts)) => {
                 if warm_rate.allow(came) {
-                    crate::cold::warm(&db, hour, &facts, now_ms()).map(|rows| {
-                        out.text(&wire::warmth(&rows));
-                    })
-                } else {
-                    Ok(())
+                    out.text(&crate::warmth::check(&db, &facts, now_ms()));
                 }
+                Ok(())
+            }
+            // (rules as data, slice 4) where the duel's bodies are
+            Ok(ClientMsg::At(rows)) => {
+                if at_rate.allow(came) {
+                    for (body, pos, yaw) in rows {
+                        motion.pose(body, at_ms, &crate::pose::Pose::rest(pos, yaw));
+                    }
+                }
+                Ok(())
             }
             Ok(ClientMsg::ColdAir(mc)) => {
                 crate::cold::set_override(mc);

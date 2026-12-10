@@ -3564,8 +3564,14 @@ const duelMain = (DM) => {
   // shows in cold air, a shivering body's breath is heard, its skin goes
   // pale and blue. The test aids send `coldair <dc> | off` and `chill 1
   // <pm>` (the ` menu).
-  const COLD_LINE_MS = 500;
-  let coldSentAt = -Infinity, coldAt = 0, coldAirShown = "";
+  const COLD_LINE_MS = 500, AT_LINE_MS = 200;
+  let coldSentAt = -Infinity, coldAt = 0, coldAirShown = "", atSentAt = -Infinity;
+  // (rules as data, slice 4) the check mode: `?warmcheck` (or
+  // duelWarmCheck(true)) sends the old `warm` line; the server's answers
+  // (`warmcheck`: the page's facts and its own) kept for reading, and the
+  // page's time spent working out its facts
+  const warmCheck = { on: typeof location !== "undefined" && new URLSearchParams(location.search).has("warmcheck"), ms: 0, lines: 0, rows: [], doing: new Map() };
+  window.duelWarmCheck = (on) => { if (on !== undefined) warmCheck.on = !!on; return warmCheck; };
   const snowSoak = new Map([[PLAYER, 0], [CLONE, 0]]);
   panel.onColdAir = (c) => { if (net) net.send(c === null ? "coldair off" : `coldair ${Math.max(-600, Math.min(600, Math.round(c * 10)))}`); };
   panel.onChill = (pm) => { if (net) net.send(`chill ${PLAYER} ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
@@ -3593,9 +3599,25 @@ const duelMain = (DM) => {
   function coldFrame(now) {
     const dt = coldAt ? Math.min(0.25, (now - coldAt) / 1000) : 0;
     coldAt = now;
-    if (net && now - coldSentAt >= COLD_LINE_MS) {
+    // (rules as data, slice 4) the server works out each body's facts
+    // itself (warmth.rs, by these rules) from where it is: in the duel the
+    // page says where its bodies are (`at`, the match's pages send `dm-at`);
+    // in check mode (`?warmcheck`) it still works out and sends its own
+    // facts, answered with the server's beside them (`warmcheck`), timed
+    if (net && !DM && now - atSentAt >= AT_LINE_MS) {
+      const int = (v) => Math.round(v) || 0;
+      const parts = bodyIds().filter((id) => coldPlays(id) && !deaths.has(id) && coldPos(id)).map((id) => {
+        const p = coldPos(id), yaw = id === PLAYER ? playerPose.yaw || 0 : npcs.get(id).state.yaw || 0;
+        return `${id} ${int(p[0] * 1000)} ${int(p[1] * 1000)} ${int(p[2] * 1000)} ${int(wrap(yaw) * 1000)}`;
+      });
+      if (parts.length && net.send(`at ${parts.join(" ")}`)) atSentAt = now;
+    }
+    if (net && warmCheck.on && now - coldSentAt >= COLD_LINE_MS) {
+      const t0 = performance.now();
       const rows = bodyIds().map((id) => coldFacts(id, now)).filter(Boolean);
       const line = Cold.line(lightState.hour, rows);
+      warmCheck.ms += performance.now() - t0; warmCheck.lines++;
+      if (HOST && warmCheck.lines % 100 === 0) console.log(`warmcheck-cost ${warmCheck.lines} ${warmCheck.ms.toFixed(2)}`);
       if (line && net.send(line)) coldSentAt = now;
     }
     const v = windAt(player.p) || [0, 0, 0];
@@ -4491,6 +4513,13 @@ const duelMain = (DM) => {
       // (weather, slice 6) each body's chill (Cold): its wind store follows
       Cold.take(coldState, msg.warmth, performance.now());
       for (const id of bodyIds()) setLungsOf(id);
+    },
+    warmcheck(msg) {
+      // (rules as data, slice 4) the check mode's answers, kept (the last 4000)
+      const t = Math.round(performance.now());
+      for (const r of msg.rows) warmCheck.rows.push({ t, ...r, doing: warmCheck.doing.get(r.body) || null });
+      if (HOST) for (const r of msg.rows) console.log(`warmcheck ${t} ${JSON.stringify({ ...r, doing: warmCheck.doing.get(r.body) || null })}`); // (the bots' host: into the server's log)
+      if (warmCheck.rows.length > 4000) warmCheck.rows.splice(0, warmCheck.rows.length - 4000);
     },
     pain(msg) {
       // (blood, slice 3) each body's pain: a flinch breaks its windup and
@@ -10671,6 +10700,7 @@ const duelMain = (DM) => {
       bowWind(frameMs, now); // (the bow, ranged slice 1: a held draw costs wind, and no wind comes back while it is held)
       const doing = { running: playerRuns, air: !player.ground, dashing: !!player.boost, holding: pw.holding, swinging: pw.swinging || !!bowDraw || throwWinds.has(PLAYER), guarding: !!playerGuard.up, swimming: player.swim, under: wetAt(player.p, waterHow[PLAYER]).under, ...fireWind(PLAYER, player.p, playerPose.down) };
       Cold.effort(coldState, PLAYER, doing, Math.hypot(player.v[0], player.v[2]), frameMs / 1000); // (weather, slice 6: its effort warms it)
+      if (warmCheck.on) warmCheck.doing.set(PLAYER, { run: !!doing.running, hard: !!(doing.dashing || doing.swinging || doing.holding), swim: !!doing.swimming, guard: !!doing.guarding, speed: +Math.hypot(player.v[0], player.v[2]).toFixed(2) }); // (rules as data, slice 4: the check's note)
       doing.chill = Cold.windOf(coldOf(PLAYER, now), coldKnobs); // (and a shiver drains it)
       Wind.step(playerWind, frameMs, doing, now, windKnobs);
     }
@@ -11004,6 +11034,7 @@ const duelMain = (DM) => {
       else {
         const doing = { running: cb.ran, air: false, dashing: !!cb.state.dash, holding: cw.holding, swinging: cw.swinging || throwWinds.has(cb.id), guarding: !!cb.guard.up, swimming: !!cb.walker.swim, under: wetAt(cb.state.pos, waterHow[cb.id]).under, ...fireWind(cb.id, cb.state.pos, cb.pose.down) };
         Cold.effort(coldState, cb.id, doing, Math.hypot(cb.vel[0], cb.vel[2]), frameMs / 1000); // (weather, slice 6: as the player's)
+        if (warmCheck.on) warmCheck.doing.set(cb.id, { run: !!doing.running, hard: !!(doing.dashing || doing.swinging || doing.holding), swim: !!doing.swimming, guard: !!doing.guarding, speed: +Math.hypot(cb.vel[0], cb.vel[2]).toFixed(2) }); // (rules as data, slice 4: the check's note)
         doing.chill = Cold.windOf(coldOf(cb.id, now), coldKnobs);
         Wind.step(cb.wind, frameMs, doing, now, windKnobs);
       } // (its run, 3E-4: paid as the player's) (throwing, slice 2: no wind back while it winds up, as the player)

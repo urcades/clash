@@ -181,6 +181,7 @@ pub fn duel_only(msg: &ClientMsg) -> bool {
         msg,
         M::Reset | M::Choose(..) | M::Kit(_) | M::Spawn(_) | M::Fighter | M::FighterOff(_) | M::Corpse(..)
             | M::Open | M::Points | M::Yield | M::Spared | M::Spend(_) | M::Shut | M::CloneBloodTo(_) | M::BloodTo(_)
+            | M::At(_)
     )
 }
 

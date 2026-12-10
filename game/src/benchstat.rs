@@ -25,12 +25,15 @@ struct Tally {
     pending: HashMap<BodyId, Instant>,
     relay_us: Vec<u64>,
     handle_us: Vec<u64>,
+    /// (slice 4) the warmth ticks: working out the facts, and their write
+    work_us: Vec<u64>,
+    write_us: Vec<u64>,
     since: Instant,
 }
 
 fn tally() -> std::sync::MutexGuard<'static, Tally> {
     static T: OnceLock<Mutex<Tally>> = OnceLock::new();
-    T.get_or_init(|| Mutex::new(Tally { pending: HashMap::new(), relay_us: Vec::new(), handle_us: Vec::new(), since: Instant::now() }))
+    T.get_or_init(|| Mutex::new(Tally { pending: HashMap::new(), relay_us: Vec::new(), handle_us: Vec::new(), work_us: Vec::new(), write_us: Vec::new(), since: Instant::now() }))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -54,6 +57,16 @@ pub fn handled(took: Duration) {
     }
 }
 
+/// (Slice 4) A warmth tick worked its facts out in `work` and wrote them
+/// in `write`.
+pub fn warmed(work: Duration, write: Duration) {
+    if on() {
+        let mut t = tally();
+        t.work_us.push(us(work));
+        t.write_us.push(us(write));
+    }
+}
+
 /// Every pending move went out (the poses frame was queued on every page).
 pub fn relayed() {
     if !on() {
@@ -64,9 +77,15 @@ pub fn relayed() {
     let done: Vec<u64> = t.pending.drain().map(|(_, came)| us(now.saturating_duration_since(came))).collect();
     t.relay_us.extend(done);
     if t.since.elapsed() >= EVERY {
-        let line = format!("stats: relay {} · handle {}", summary(&mut t.relay_us), summary(&mut t.handle_us));
+        let mut line = format!("stats: relay {} · handle {}", summary(&mut t.relay_us), summary(&mut t.handle_us));
+        if !t.work_us.is_empty() {
+            let (n, sum) = (t.work_us.len(), t.work_us.iter().sum::<u64>() + t.write_us.iter().sum::<u64>());
+            line.push_str(&format!(" · warmth work {} write {} total={sum}µs over {n} ticks", summary(&mut t.work_us), summary(&mut t.write_us)));
+        }
         t.relay_us.clear();
         t.handle_us.clear();
+        t.work_us.clear();
+        t.write_us.clear();
         t.since = now;
         drop(t);
         println!("{line}");

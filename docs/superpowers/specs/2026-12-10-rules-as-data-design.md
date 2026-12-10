@@ -293,3 +293,91 @@ client change.
   load 150-180): server CPU 3.3 % before, 3.0 % after; no deaths fell in
   either window.
 - **For slice 6:** `recent` (spawn danger) is untouched in memory.
+
+### As built (slice 4)
+
+The server judges warmth. Pages no longer send `warm` lines in play; the
+page's old rules are ported to `game/src/warmth.rs` and serve every body.
+No knob, no format change.
+
+- **The tick** (`warmth::tick`, run by a `Warm` feed in `feeds.rs`, one
+  thread a store, every 500 ms while a page is on it): for each body with a
+  pose in the motion store (`everyone`, `poses`), its wet, wind, fire,
+  effort and roof are worked out, then `cold::warm` moves its chill on in
+  one transaction, as a page's line did; the `warmth` frame goes to each
+  page whose last one differs. A store with no run's weather drawn judges
+  nothing.
+- **The rules, from where they live on the server:** the weather
+  (`RunWeather`: rain, snow, wind, gust, hour) and the grid (water,
+  `Grid::snow_at`, new, mirroring grid.js `snowAt`; basins by
+  `water::level_at`); the sky map at 0.25 m from the place's blocks
+  (sky.js, roof = covered above the chest); rain and snow soaks (rain.js,
+  coldFrame's snow soak at the head, a fire's drying); the wind (gale.js:
+  gusts, bearing, the lee, kept by the roof); the lights (firelight.js:
+  burning blocks joined within 1.2 m, lit and hot items held, racked,
+  dropped or stuck, bodies aflame, oil flames, the lamps by the sun's
+  height); effort (cold.js `effort`, eased over 6 s) from the body's poses
+  since the last tick: a swing or dash (the poise flags), swimming, running
+  (faster than a walk over 300 ms), guarding, else its speed. Down (caps:
+  not conscious or not standing) lowers the head and chest as the page did.
+  Unit tests pin each against the JS's own numbers (`warmth::tests`).
+- **Lines:** `at (<body> <x> <y> <z> <yaw>)+` (mm, mrad; the duel's page, 5
+  a second, the bodies it plays, into the motion store; refused in the
+  match, whose pages already send `dm-at`). **Frames:** `warmcheck` (one
+  line a body: the page's five facts, then the server's five).
+- **Check mode:** `?warmcheck` (or `duelWarmCheck(true)`) makes the page
+  send its old `warm` line; the server answers `warmcheck` and applies
+  nothing (`warmth::check` works the facts out now and keeps nothing).
+  `DM_WARMCHECK=1` does the same for the bots' host, whose rows go to the
+  server's log (`bots: warmcheck <t> {json}`, with the page's own read of
+  what the body did).
+- **For later slices:** `warmth::tick(db, now)`, `warmth::check`,
+  `warmth::last(db, body)` (a body's last facts), the pure rules
+  (`sky_top`, `wind_now`, `wind_keep`, `heat`, `wet`, `effort_want`,
+  `lamp_share`), `benchstat::warmed` (with `CLASH_STATS=1`, the stats line
+  adds the ticks' work and write times).
+- **Compared** (deathmatch, the page and five bots, check mode, all
+  rows; tolerances wet 50, wind 100, fire 100, effort 100 per mille, roof
+  exact). A night blizzard, 1,000 rows: wet 93 %, wind 98 %, fire 99 %,
+  roof 98 % within; chill over 1.8 min at 0 °C by the page's facts against
+  the server's, per bot: 17.2/17.9, 0/0, 150.5/149.6, 150.6/158.6,
+  8.9/13.7 pm. A run through clear day, clear night (lamps), rain,
+  blizzard and wind, 2,700 rows, the 8 s after each change and bodies the
+  page had stopped updating left out: wind 95 %, fire 99 %, roof 99.6 %,
+  effort 88 %. The player (in a roofed spawn room, 170 rows): equal but for
+  the wind's easing after a change. In the duel's ring (`?warmcheck`, a
+  blizzard): the clone's effort and wind within 5.
+- **The differences, each explained:**
+  - **Rain wets the bots now.** The page soaked only the player and the
+    clone in rain; the server soaks every body by the same rule (the 1:1
+    rule). In the run above this is nearly all the wet difference and most
+    of the chill difference (with the page's wet put back, chill agrees
+    within 2-20 pm for four of five bots).
+  - **No easing of the weather.** The page eased the rain, snow and wind
+    shares over about 3 s; the server takes the run's weather at once, so
+    for a few seconds after a change the two differ.
+  - **Effort is read from movement.** The page knew intent (the run key,
+    the swing's stage); the server sees poses: a swing counts until 400 ms
+    after its flag (**guess**, for the recovery the page counted), running
+    is faster than 0.35 of 8 m/s (the page used each bot's burdened walk).
+    Running rows differ most (mean -105, p95 560); over a run effort
+    moves chill by under 10 pm.
+  - **A held light's tip** is a guess (hand 0.3 m out, 1.05 m up; the tip
+    0.6 m out, 0.75 m up): the server draws no hand. Fire within 100 for
+    96 % of the rows near one.
+  - Open mechanism doors are not in the server's sky map; the moments the
+    two read differ by up to 500 ms and gusts change fast.
+- **Measured** (the benchmark: DM_AIDS=1, the page and five bots, 50
+  corpses, night heavy snow; release, port 8100, the same machine one after
+  the other, load average 10-40): server CPU 5.1 % before, 3.0 % after
+  (noise at this load); the store's writer 31-34 µs a commit after (47-59
+  before, noise); relay p50 19-20 ms both; a `dm-at`'s handling p50 25-27
+  µs after (60 µs before). The warmth tick: work p50 360 µs, write p50
+  520 µs, about 1.9 ms a second (0.2 % of a core) for six bodies. The
+  page's script time saved: the facts' working out cost the bots' host
+  about 74 µs a line (400 lines, 29.6 ms; five bots), the player's page
+  about 27 µs, two lines a second each.
+- **Left:** the page still works out its soaks every frame for its own
+  looks (breath, steam); the check's `doing` note is check-mode only; a respawned body keeps its soaks and effort (as its
+  motion rows). What a body wears was already the server's (`cold::warm`'s
+  keep: cloth, mail, plate), unchanged.

@@ -651,6 +651,47 @@ impl Fire {
     }
 }
 
+/// (Rules as data, slice 4) The warmth, judged by the server: every
+/// `warmth::TICK_MS` while a page is on the store, each body's facts worked
+/// out and its chill moved on (`warmth::tick`), the `warmth` frame sent to
+/// each page where it differs from its last.
+pub(crate) struct Warm {
+    listeners: Mutex<Vec<Lit>>,
+}
+
+impl Warm {
+    fn run(self: Arc<Self>, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(crate::warmth::TICK_MS));
+                if lock(&self.listeners).is_empty() {
+                    continue;
+                }
+                let Some(db) = db.upgrade() else { break };
+                let frame = crate::warmth::tick(&db, now_ms());
+                drop(db);
+                let mut g = lock(&self.listeners);
+                match frame {
+                    Ok(Some(frame)) => {
+                        let frame = Arc::new(frame);
+                        let mut made: Option<Arc<Prepared>> = None;
+                        g.retain_mut(|l| {
+                            if *l.last == *frame {
+                                return true;
+                            }
+                            let p = made.get_or_insert_with(|| Arc::new(Prepared::text(&frame))).clone();
+                            l.last = frame.clone();
+                            l.out.prepared(&p)
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(e) => g.iter().for_each(|l| error(&l.out, &e)),
+                }
+            }
+        });
+    }
+}
+
 struct Gridded {
     id: u64,
     out: Outbox,
@@ -793,6 +834,7 @@ pub(crate) struct Hub {
     items: Arc<Items>,
     fire: Arc<Fire>,
     grid: Arc<Grid>,
+    warm: Arc<Warm>,
 }
 
 impl Hub {
@@ -828,6 +870,7 @@ impl Hub {
             items: Arc::new(Items { listeners: Mutex::new(Vec::new()) }),
             fire: Arc::new(Fire { listeners: Mutex::new(Vec::new()) }),
             grid: Arc::new(Grid { listeners: Mutex::new(Vec::new()) }),
+            warm: Arc::new(Warm { listeners: Mutex::new(Vec::new()) }),
         });
         let weak = Arc::downgrade(db);
         // (the subscriptions each page's forwarders took, once)
@@ -869,6 +912,7 @@ impl Hub {
             Ok(())
         })?;
         hub.fire.clone().run(weak.clone(), stop.clone());
+        hub.warm.clone().run(weak.clone(), stop.clone());
         hub.grid.clone().run(weak, stop);
         Ok(hub)
     }
@@ -944,6 +988,11 @@ impl Conn {
         lock(&self.hub.fire.listeners).push(Lit { id: self.id, out: out.clone(), last: Arc::new(first) });
     }
 
+    /// (Rules as data, slice 4) the server's `warmth` frames.
+    pub(crate) fn start_warmth(&self, out: &Outbox) {
+        lock(&self.hub.warm.listeners).push(Lit { id: self.id, out: out.clone(), last: Arc::new(crate::wire::warmth(&[])) });
+    }
+
     /// `sync`: set when the page asks for the whole grid again.
     pub(crate) fn start_grid(&self, out: &Outbox, sync: Arc<AtomicBool>) {
         lock(&self.hub.grid.listeners).push(Gridded { id: self.id, out: out.clone(), sync, generation: 0, seq: 0, summed: 0, ticks: 0 });
@@ -961,6 +1010,7 @@ impl Drop for Conn {
         self.hub.items.leave(id);
         lock(&self.hub.fire.listeners).retain(|l| l.id != id);
         lock(&self.hub.grid.listeners).retain(|l| l.id != id);
+        lock(&self.hub.warm.listeners).retain(|l| l.id != id);
         let mut hubs = hubs();
         if let Some(at) = hubs.iter().position(|e| Arc::ptr_eq(&e.hub, &self.hub)) {
             hubs[at].users -= 1;

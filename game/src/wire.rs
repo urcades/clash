@@ -1304,6 +1304,10 @@ pub enum ClientMsg {
     /// Weather, slice 6: what the page says of each body for its warmth:
     /// the hour (hundredths) and per body its facts (`cold::warm`).
     Warm(u16, Vec<(BodyId, crate::cold::Facts)>),
+    /// Rules as data, slice 4: where the duel's bodies are (`at (<body>
+    /// <x> <y> <z> <yaw>)+`, feet mm and facing mrad), a few a second, for
+    /// the motion store (the match's pages send `dm-at`).
+    At(Vec<(BodyId, [i32; 3], i32)>),
     /// Weather, slice 6, a test aid (the ` menu): the air set (milli-°C)
     /// or back to the weather's (`cold::set_override`).
     ColdAir(Option<i32>),
@@ -1930,6 +1934,21 @@ fn parse_warm(line: &str) -> Result<ClientMsg, String> {
     Ok(ClientMsg::Warm(hour, out))
 }
 
+/// (Rules as data, slice 4) `at (<body> <x> <y> <z> <yaw>)+`.
+fn parse_at(line: &str) -> Result<ClientMsg, String> {
+    let bad = "an at line is `at (<body> <x mm> <y mm> <z mm> <yaw mrad>)+`";
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() < 6 || (words.len() - 1) % 5 != 0 || words.len() > 1 + 5 * crate::bodies::MAX_FIGHTERS as usize {
+        return Err(bad.into());
+    }
+    let mut out = Vec::new();
+    for w in words[1..].chunks(5) {
+        let n = |word: &str| word.parse::<i32>().ok().filter(|v| v.abs() <= 1_000_000).ok_or(bad);
+        out.push((fighter(w[0])?, [n(w[1])?, n(w[2])?, n(w[3])?], n(w[4])?));
+    }
+    Ok(ClientMsg::At(out))
+}
+
 /// The `warmth` text frame (weather, slice 6): one `<body> <chill_pm>
 /// <rate_pm_min> <air_dc>` line per body with a chill: how chilled it is
 /// (per mille of a deadly chill), how fast that is changing (per mille a
@@ -1991,6 +2010,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         // (weather, slice 6) `warm <hour_cm> (<body> <wet> <wind> <fire>
         // <effort> <roof>)+`, `coldair <deci-°C> | off`, `chill <body> <pm>`
         ["warm", ..] => parse_warm(line),
+        // (rules as data, slice 4) where the duel's bodies are
+        ["at", ..] => parse_at(line),
         // (weather fix-ups) `snowblood <kind> (<x> <y> <z> <n>)…`
         ["snowblood", ..] => parse_snowblood(line),
         ["coldair", "off"] => Ok(ClientMsg::ColdAir(None)),

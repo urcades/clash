@@ -710,6 +710,19 @@ window.Net = (() => {
       }
       return { type: "warmth", warmth };
     }
+    if (kind === "warmcheck") {
+      // (rules as data, slice 4) per body the page's facts and the
+      // server's: `<body> <wet> <wind> <fire> <effort> <roof>` twice (the
+      // server's `-` while it has none)
+      const rows = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w.length !== 11) continue;
+        const num = (x) => (x === "-" ? null : Number(x));
+        rows.push({ body: Number(w[0]), page: w.slice(1, 6).map(num), server: w.slice(6, 11).map(num) });
+      }
+      return { type: "warmcheck", rows };
+    }
     if (kind === "pain") {
       // (blood, slice 3) one `<body> <pain> <wear_pm> <flinch_ms> <surge_ms>
       // <crash_ms> <grit>` line per body

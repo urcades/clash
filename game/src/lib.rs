@@ -71,6 +71,7 @@ pub mod weather;
 pub mod fire;
 pub mod gun;
 pub mod hurl;
+pub mod warmth;
 pub mod wear;
 pub mod wield;
 pub mod wire;
