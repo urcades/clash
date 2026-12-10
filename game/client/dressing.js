@@ -29,6 +29,15 @@ window.Dressing = (() => {
       const c = memo.cells[j];
       Voxels.put(shell, c.part, c.x, c.y, c.z, 0, 0, c.rgb);
     }
+    // the last shell's voxel objects kept where a voxel is as it was (the
+    // same key, colour and all), in place: the shell's own surface memo
+    // (Voxels.cache) knows a voxel by its object, so only the voxels that
+    // changed are new to it
+    const last = memo.shell;
+    if (last) for (const [k, v] of shell.voxels) {
+      const o = last.voxels.get(k);
+      if (o && o.tissue === v.tissue && o.state === v.state && o.mark === v.mark && (o.rgb === v.rgb || (o.rgb && v.rgb && o.rgb[0] === v.rgb[0] && o.rgb[1] === v.rgb[1] && o.rgb[2] === v.rgb[2]))) shell.voxels.set(k, o);
+    }
     return shell.voxels.size ? shell : null;
   }
 
