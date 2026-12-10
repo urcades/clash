@@ -169,6 +169,15 @@ Bots without a screen. No knob, no rule, no server change, no format change.
   no console errors, five others seen) and in the duel (New Game, Man,
   Fighter, Start, the ring, rung 1, the clone's blow lands).
   Screenshots `perf1-match-player-page.jpg`, `perf1-duel-ring.jpg`.
+- **After rebasing on slices 2 and 3:** `Render.dropBody` returns on a
+  failed renderer before it drops the body's look; slice 2's
+  `Render.setLook` already did. The headless build passes exposed nothing
+  (shownIndex as before), so slice 2's look code changes nothing there.
+  The same recording replayed again: main's page (slices 2 and 3, old
+  stand-in), the rebased page with the flag off, and headless all sent the
+  same 19,530 lines, and the same lines as before the rebase. CPU 132 s →
+  85 s (−36 %), peak memory 0.97 GB → 0.72 GB (−25 %). Checked again: the
+  match page and the duel (screenshots `perf1-rebased-*.jpg`).
 
 ### As built (slice 2)
 
