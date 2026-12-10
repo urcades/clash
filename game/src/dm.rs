@@ -56,6 +56,10 @@ const PING_EVERY: Duration = Duration::from_secs(1);
 /// reach back.
 const KEEP_MS: u64 = 2_000;
 
+/// How long a body just joined for waits for its page's first socket (a
+/// page takes a few seconds to start), before `dm.leave_ms` counts.
+pub const FIRST_SOCKET: Duration = Duration::from_secs(30);
+
 /// The longest name kept.
 pub const MAX_NAME: usize = 16;
 
@@ -174,6 +178,8 @@ struct Slot {
     seen: VecDeque<(u64, Pose)>,
     /// Its last measured round trip (ms).
     rtt: Option<u64>,
+    /// Whether a socket has come since it joined.
+    came: bool,
 }
 
 #[derive(Default)]
@@ -300,11 +306,12 @@ impl Match {
                 crate::fighters::make_in(tx, id, &name, &b, &k, seed)
             })
             .map_err(|e| format!("could not make your body: {e}"))?;
-        let slot = inner.slots.entry(id).or_insert_with(|| Slot { who: who.to_string(), name: name.clone(), socks: 0, left: None, seen: VecDeque::new(), rtt: None });
+        let slot = inner.slots.entry(id).or_insert_with(|| Slot { who: who.to_string(), name: name.clone(), socks: 0, left: None, seen: VecDeque::new(), rtt: None, came: false });
         slot.name = name;
         // (a fresh body, or one come back to: its next report taken whole)
         slot.seen.clear();
         if slot.socks == 0 {
+            slot.came = false;
             slot.left = Some(Instant::now());
         }
         Ok((id, stance))
@@ -317,9 +324,11 @@ impl Match {
         let slot = inner.slots.get_mut(&id)?;
         slot.socks += 1;
         slot.left = None;
+        slot.came = true;
         inner.next_conn += 1;
         let conn = inner.next_conn;
         inner.outs.push((conn, id, out));
+        println!("dm: {who} plays body {id}");
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
         Some(Seat { m: self.clone(), body: id, who: who.to_string(), conn })
@@ -328,6 +337,7 @@ impl Match {
     fn detach(&self, who: &str, conn: u64) {
         let mut inner = self.lock();
         inner.outs.retain(|(c, _, _)| *c != conn);
+        println!("dm: a socket of {who} closed");
         if let Some(s) = inner.slots.values_mut().find(|s| s.who == who) {
             s.socks = s.socks.saturating_sub(1);
             if s.socks == 0 {
@@ -443,12 +453,13 @@ impl Match {
     fn sweep(&self) {
         let leave = Duration::from_millis(self.knob("dm.leave_ms", 5_000).max(0) as u64);
         let mut inner = self.lock();
-        let gone: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.socks == 0 && s.left.is_some_and(|l| l.elapsed() >= leave)).map(|(id, _)| *id).collect();
+        let gone: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.socks == 0 && s.left.is_some_and(|l| l.elapsed() >= if s.came { leave } else { leave.max(FIRST_SOCKET) })).map(|(id, _)| *id).collect();
         if gone.is_empty() {
             return;
         }
         let now = now_ms();
         for id in gone {
+            println!("dm: body {id}'s page left; laid down");
             let last = inner.slots.get(&id).and_then(|s| s.seen.back().map(|(_, p)| *p));
             let r = self.db.write(|tx| {
                 let r = tx.read();

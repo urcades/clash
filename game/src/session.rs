@@ -841,6 +841,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         Some((m, who)) => match m.attach(&who, out.clone()) {
             Some(seat) => Some(seat),
             None => {
+                eprintln!("dm: a socket for {who} that has not joined");
                 error(&out, "dm: join the match first (/dm/join)");
                 out.send(&Frame::Close(Some(1008)));
                 return;

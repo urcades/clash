@@ -1,0 +1,187 @@
+// Deathmatch, slice 3: a page of the one shared match (`/?dm`;
+// docs/superpowers/specs/2026-12-09-deathmatch-design.md, sections 3 and 7;
+// the server's `game/src/dm.rs`).
+//
+// The title's Deathmatch button goes through the body and kit screens and a
+// name line, keeps the choice in localStorage (`duel.dm`) and opens `/?dm`.
+// That page joins before the game starts (`/dm/join`: its browser's id,
+// kept in localStorage as `duel.dm.who`, so a page that comes back gets its
+// body and name back), is given its body id, and starts the game with that
+// id as the player's (main.js's `duelMain`), its socket `/ws?dm=<who>`.
+//
+// Every other body is a puppet, drawn from the poses the server sends about
+// 30 times a second (binary kind 7: Dm.decode), a little behind real time
+// (`dm.interp_ms`), between the two poses either side (Dm.track, Dm.push,
+// Dm.at). The page reports its own body's pose as often (`dm-at <pose>`,
+// Dm.atLine); a move the server finds impossible comes back as `dm-back`.
+//
+//   Dm.wanted(location) → whether this page plays the match
+//   Dm.who(storage, random) → this browser's id (made once, kept)
+//   Dm.load(storage) / Dm.save(storage, choice): { body, form, kit, name }
+//   Dm.randomName(random) → a short name for one left empty
+//   Dm.joinUrl(choice, who), Dm.joined(text) → { id, pos (m), yaw } or null
+//   Dm.wsUrl(location, who)
+//   Dm.decode(view) → { type: "poses", bodies: [{ body, t, pose }] }
+//   Dm.track() / Dm.push(track, t, pose, arrived) / Dm.at(track, now, interpMs)
+//   Dm.angles(pose, order, out): a pose's joint angles into a Rig angle set
+//   Dm.atLine(words) → the `dm-at` line for Cut.poseWords' words
+//   Dm.mine(line, id) → a line worded for body 1 (the modules' way) said
+//     for body `id`
+//   Dm.boot(location, start): joins, then start({ id, who, pos, yaw, name })
+window.Dm = (() => {
+  const KEY = "duel.dm", WHO = "duel.dm.who";
+  const VALID = /^[a-z0-9]{1,32}$/;
+  const POSES = 7, DOFS = 35;
+  const WORDS = ["Ash", "Bram", "Cole", "Dace", "Edda", "Fenn", "Gale", "Hask", "Ivo", "Jory", "Kell", "Lark", "Mott", "Nell", "Orr", "Pike", "Quill", "Rook", "Sable", "Tarn", "Ulf", "Vale", "Wren", "Yarr"];
+  const KEEP = 20; // poses kept a body
+
+  const wanted = (loc) => new URLSearchParams(loc.search).has("dm");
+
+  function who(storage, random) {
+    const fresh = () => Array.from(random(8), (b) => b.toString(16).padStart(2, "0")).join("");
+    try {
+      const kept = storage.getItem(WHO);
+      if (typeof kept === "string" && VALID.test(kept)) return kept;
+      const made = fresh();
+      storage.setItem(WHO, made);
+      return made;
+    } catch {
+      return fresh();
+    }
+  }
+  function load(storage) {
+    try {
+      const c = JSON.parse(storage.getItem(KEY) || "null");
+      return c && typeof c === "object" ? c : null;
+    } catch {
+      return null;
+    }
+  }
+  function save(storage, c) {
+    try { storage.setItem(KEY, JSON.stringify(c)); } catch { /* (no storage: this load only) */ }
+  }
+  const randomName = (random = Math.random) => `${WORDS[Math.floor(random() * WORDS.length) % WORDS.length]} ${10 + Math.floor(random() * 90)}`;
+  const joinUrl = (c, w) => `/dm/join?who=${w}&name=${encodeURIComponent(c.name || "")}&body=${encodeURIComponent(c.body || "slight")}&form=${c.form | 0}&kit=${c.kit | 0}`;
+  function joined(text) {
+    const lines = String(text).split("\n");
+    if (lines[0] !== "joined") return null;
+    const n = (lines[1] || "").trim().split(/\s+/).map(Number);
+    if (n.length !== 5 || !n.every(Number.isFinite)) return null;
+    return { id: n[0], pos: [n[1] / 1000, n[2] / 1000, n[3] / 1000], yaw: n[4] / 1000 };
+  }
+  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}`;
+
+  // kind 7: count u8, then per body: body u8, t u32, x y z i32 (mm), yaw
+  // lift pitch roll and DOFS angles i16 (mrad, mm, mrad, mrad, cdeg)
+  function decode(view) {
+    if (view.byteLength < 2 || view.getUint8(0) !== POSES) return null;
+    const count = view.getUint8(1), each = 1 + 4 + 12 + 2 * (4 + DOFS);
+    if (view.byteLength < 2 + count * each) return null;
+    const bodies = [];
+    for (let i = 0; i < count; i++) {
+      let o = 2 + i * each;
+      const body = view.getUint8(o), t = view.getUint32(o + 1, true);
+      o += 5;
+      const pos = [0, 1, 2].map((k) => view.getInt32(o + 4 * k, true) / 1000);
+      o += 12;
+      const s = (k) => view.getInt16(o + 2 * k, true);
+      const cdeg = new Int16Array(DOFS);
+      for (let k = 0; k < DOFS; k++) cdeg[k] = s(4 + k);
+      bodies.push({ body, t, pose: { pos, yaw: s(0) / 1000, lift: s(1) / 1000, pitch: s(2) / 1000, roll: s(3) / 1000, cdeg } });
+    }
+    return { type: "poses", bodies };
+  }
+
+  const track = () => ({ samples: [], offset: null });
+  // A pose reported at server time `t` (ms) come at local time `arrived`:
+  // kept once, in order; the clock's offset is the earliest any came.
+  function push(tr, t, pose, arrived) {
+    const last = tr.samples[tr.samples.length - 1];
+    if (last && t <= last.t) return;
+    tr.samples.push({ t, pose });
+    if (tr.samples.length > KEEP) tr.samples.shift();
+    const off = arrived - t;
+    tr.offset = tr.offset === null ? off : Math.min(tr.offset, off);
+  }
+  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+  const mix = (a, b, u) => a + (b - a) * u;
+  // The pose to draw at local time `now`: `interpMs` behind the latest
+  // the server can have sent, between the two either side (the newest when
+  // none is newer), or null before any.
+  function at(tr, now, interpMs) {
+    const s = tr.samples;
+    if (!s.length) return null;
+    const want = now - tr.offset - interpMs;
+    if (want <= s[0].t) return s[0].pose;
+    if (want >= s[s.length - 1].t) return s[s.length - 1].pose;
+    let i = s.length - 1;
+    while (s[i - 1].t > want) i--;
+    const a = s[i - 1], b = s[i], u = Math.max(0, Math.min(1, (want - a.t) / (b.t - a.t)));
+    const cdeg = new Int16Array(DOFS);
+    for (let k = 0; k < DOFS; k++) cdeg[k] = Math.round(mix(a.pose.cdeg[k], b.pose.cdeg[k], u));
+    return {
+      pos: [0, 1, 2].map((k) => mix(a.pose.pos[k], b.pose.pos[k], u)),
+      yaw: a.pose.yaw + wrap(b.pose.yaw - a.pose.yaw) * u, lift: mix(a.pose.lift, b.pose.lift, u),
+      pitch: a.pose.pitch + wrap(b.pose.pitch - a.pose.pitch) * u, roll: a.pose.roll + wrap(b.pose.roll - a.pose.roll) * u, cdeg,
+    };
+  }
+  // A pose's angles into Rig angle set `out` (degrees), in `order`
+  // (Cut.JOINT_ORDER: [key, count]).
+  function angles(pose, order, out) {
+    let k = 0;
+    for (const [key, count] of order) {
+      const v = out[key];
+      for (let d = 0; d < count; d++, k++) if (v && d < v.length) v[d] = pose.cdeg[k] / 100;
+    }
+    out.lift = pose.lift;
+    return out;
+  }
+  const atLine = (words) => `dm-at ${words.join(" ")}`;
+  // The lines whose second word is the body that acts (the modules word
+  // them for body 1, the player's body in the duel).
+  const BODY_FIRST = new Set([
+    "chill", "reload", "windup", "nock", "letdown", "fetch", "stance", "fall", "swap", "put", "stow", "draw", "guard", "grip", "stone",
+    "wrap", "wrap-done", "wrap-stop", "pull", "pull-done", "pull-stop", "pull-from", "strip", "strip-done", "strip-stop", "wear", "wear-done", "wear-stop",
+    "belt", "unbelt", "hang", "unhang", "hone", "mend", "gear", "pack", "unpack", "wet", "heat", "light", "use", "plate", "pick", "rolls",
+    "clotting", "pain", "surge", "grit", "retch", "suffocate", "undead", "kind", "figures", "grow", "obsidian", "suit", "don", "loose", "fire", "throw",
+  ]);
+  function mine(line, id) {
+    if (typeof line !== "string" || id === 1) return line;
+    const w = line.split(" ");
+    if (!BODY_FIRST.has(w[0])) return line;
+    // (`grip <n>`: the player's grip, in the duel's old words)
+    if (w[0] === "grip" && w.length === 2) return `grip ${id} ${w[1]}`;
+    if (w[1] !== "1") return line;
+    w[1] = String(id);
+    return w.join(" ");
+  }
+
+  // Joins (retrying while the match is full), then starts the game.
+  function boot(loc, start) {
+    const storage = window.localStorage;
+    const w = who(storage, (n) => crypto.getRandomValues(new Uint8Array(n)));
+    const c = load(storage) || { body: "slight", form: 0, kit: 4, name: "" };
+    if (!c.name) { c.name = randomName(); save(storage, c); }
+    let note = null;
+    const say = (text) => {
+      if (!note) {
+        note = document.createElement("div");
+        note.style.cssText = "position:fixed;left:0;right:0;top:40%;text-align:center;color:#eee;font:16px Georgia,serif;";
+        document.body.appendChild(note);
+      }
+      note.textContent = text;
+    };
+    const tryJoin = () => {
+      fetch(joinUrl(c, w)).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
+        const j = ok ? joined(text) : null;
+        if (!j) { say(`${text.trim() || "the match did not answer"} (trying again)`); setTimeout(tryJoin, 3000); return; }
+        if (note) note.remove();
+        // (once: a game that fails to start is not started again)
+        setTimeout(() => start({ ...j, who: w, name: c.name }), 0);
+      }).catch(() => { say("the match did not answer (trying again)"); setTimeout(tryJoin, 3000); });
+    };
+    tryJoin();
+  }
+
+  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, POSES, KEY };
+})();

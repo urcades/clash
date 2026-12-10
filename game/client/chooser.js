@@ -10,6 +10,11 @@
 //            1–5 or Enter, or click one);
 //   "start": the chosen body in its kit, and a Start button (Enter).
 //
+// (deathmatch, slice 3) the title's second button, Deathmatch (D), goes
+// through the same body and kit screens (`s.dm` set); its Start step has a
+// name line (typed once, kept by main.js; a short random name if left
+// empty) and its Start opens the match's page (main.js) instead.
+//
 // Back (top left) or Esc goes to the step before; the small Title link to
 // the first. Nothing is sent to the server until Start: main.js then sends
 // the body (`choose`) and the kit, and closes the screens. Meanwhile the
@@ -44,7 +49,7 @@ window.Chooser = (() => {
   const KITS = ["naked", "page", "ranger", "knight", "fighter"];
   const STEPS = ["title", "body", "kit", "start"];
   const FORMS = ["Man", "Woman"];
-  const create = () => ({ open: false, step: "title", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), asked: false, dom: null, drawn: false, views: new Map() });
+  const create = () => ({ open: false, step: "title", dm: false, name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -83,7 +88,11 @@ window.Chooser = (() => {
   function key(s, code) {
     if (code === "Escape" || code === "Backspace") { back(s); return null; }
     const enter = code === "Enter" || code === "Space" || code === "NumpadEnter";
-    if (s.step === "title") { if (enter) next(s); return null; }
+    if (s.step === "title") {
+      if (enter) { s.dm = false; next(s); }
+      if (code === "KeyD") { s.dm = true; next(s); } // (deathmatch, slice 3)
+      return null;
+    }
     if (s.step === "start") return enter ? { start: true } : null;
     const n = count(s), field = s.step === "body" ? "sel" : "kit";
     if (s[field] >= n) s[field] = n - 1;
@@ -198,11 +207,21 @@ window.Chooser = (() => {
     label.style.cssText = "margin-top:10px;font-size:16px;min-height:22px;";
     const action = document.createElement("button");
     action.style.cssText = BUTTON + "margin-top:18px;";
+    // (deathmatch, slice 3) the title's second button, and the match's
+    // name line on its Start step
+    const dmButton = document.createElement("button");
+    dmButton.textContent = "Deathmatch";
+    dmButton.style.cssText = BUTTON + "margin-top:10px;";
+    const nameLine = document.createElement("input");
+    nameLine.type = "text";
+    nameLine.maxLength = 16;
+    nameLine.placeholder = "your name (or one is drawn)";
+    nameLine.style.cssText = `margin-top:14px;padding:6px 10px;border:none;border-radius:3px;font:15px ${SERIF};width:220px;text-align:center;color:${BLUE};`;
     const hint = document.createElement("div");
     hint.style.cssText = "position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:12px;opacity:0.6;";
-    root.append(backButton, titleLink, heading, row, label, action, hint);
+    root.append(backButton, titleLink, heading, row, label, nameLine, action, dmButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, hint, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, nameLine, hint, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -215,9 +234,13 @@ window.Chooser = (() => {
     backButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); back(s); go(null, was); });
     titleLink.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const was = state(); s.step = "title"; s.drawn = false; go(null, was); });
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
+    dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
+    nameLine.addEventListener("input", () => { s.name = nameLine.value; });
     // keys while open are the screens' alone
     const keys = (e) => {
       if (!s.open) return;
+      // (deathmatch, slice 3: typing a name: the line's own keys, but Enter starts and Esc goes back)
+      if (e.target === nameLine && e.code !== "Enter" && e.code !== "NumpadEnter" && e.code !== "Escape") { e.stopImmediatePropagation(); return; }
       e.stopImmediatePropagation();
       e.preventDefault();
       if (e.type !== "keydown" || e.repeat) return;
@@ -291,7 +314,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game",
+    title: "Enter: new game · D: deathmatch",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     kit: "← → to look · 1–5 or Enter to choose · or click one · Esc: back",
     start: "Enter: start · Esc: back",
@@ -302,7 +325,7 @@ window.Chooser = (() => {
     const figs = figures(s);
     if (d.step !== s.step || d.cols.length !== figs.length) { columns(s, figs); d.step = s.step; s.drawn = false; }
     const title = s.step === "title";
-    d.heading.textContent = HEADINGS[s.step];
+    d.heading.textContent = s.dm && s.step === "start" ? "Deathmatch" : HEADINGS[s.step];
     d.heading.style.cssText = title
       ? "font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
       : "font-size:34px;font-weight:600;margin-bottom:26px;";
@@ -321,7 +344,10 @@ window.Chooser = (() => {
     });
     d.label.style.display = s.step === "start" ? "" : "none";
     d.label.textContent = s.step === "start" && chosen(s) ? `${FORMS[formOf(chosen(s))]} · ${kitName(s, s.kit)}` : "";
-    d.action.textContent = title ? "New Game" : s.step === "start" ? "Start" : "Choose";
+    d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? "Join the Deathmatch" : "Start") : "Choose";
+    d.dmButton.style.display = title ? "" : "none";
+    d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
+    if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
     d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : HINTS[s.step];
   }

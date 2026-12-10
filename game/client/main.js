@@ -313,7 +313,10 @@
 // Yaw is Move's throughout (forward is [−sin yaw, 0, −cos yaw]); Input's yaw
 // goes unchanged to Move and the camera. The player's body follows it: at
 // once in first person, with a lag in third (the head and torso lead).
-(() => {
+// (deathmatch, slice 3) the game, started at once for the duel (`DM`
+// null), or once a page of the match (`/?dm`, Dm.boot) has joined: `DM` its
+// seat ({ id, who, pos, yaw, name }), its body the player's.
+const duelMain = (DM) => {
   const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch, Guard } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
@@ -321,7 +324,9 @@
   // hands (Weapons.gloves), client-made voxel bodies too
   // PLAYER_OFF and CLONE_OFF (3D-1): the left hand's item while the other
   // hand holds another (Weapons.pair); SWORD and CLONE_SWORD then the right's
-  const PLAYER = 1, CLONE = 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
+  // (deathmatch, slice 3: in the match the player is the body it was
+  // given, and there is no clone: CLONE names no body, its record idle)
+  const PLAYER = DM ? DM.id : 1, CLONE = DM ? 0 : 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
   // hip or on its back (Attack.stowMatrix)
   const PLAYER_STOWED = 106, CLONE_STOWED = 107;
@@ -336,6 +341,7 @@
   const MAX_FIGHTERS = 6, NPC_DRAW = 7000000;
   let cb = null;
   const npcs = new Map();
+  let dmNames = new Map(); // (deathmatch, slice 3: the match's roster, body → name)
   // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
@@ -411,7 +417,7 @@
   const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL) || Move.blocks(p, h, blocker), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
-  const startOf = () => Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI };
+  const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
   const player = Move.make(startOf().pos);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
@@ -1107,6 +1113,7 @@
   const efforts = new Map([[PLAYER, Growth.create()], [CLONE, Growth.create()]]);
   let growSentAt = 0;
   const chooser = Chooser.create();
+  try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
     if (chooser.open) return;
@@ -1131,6 +1138,17 @@
   // (the new-game screens) Start: the body chosen (`choose <name>
   // [female]`), then its kit; nothing was sent before
   function startChosen() {
+    // (deathmatch, slice 3: the match's page, with the choice kept for it)
+    if (chooser.dm) {
+      const b = Chooser.chosen(chooser);
+      if (!b) return;
+      let kept = null;
+      try { kept = Dm.load(window.localStorage); } catch { /* (no storage) */ }
+      const name = chooser.name.trim() || (kept && kept.name) || Dm.randomName();
+      try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, kit: chooser.kit, name }); } catch { /* (no storage: the defaults) */ }
+      location.href = "/?dm=1";
+      return;
+    }
     const lines = Chooser.startLines(chooser);
     if (!lines.length) return;
     if (!(net && net.connected && net.connected())) { Panel.error(panel, "not connected: nothing was started"); return; }
@@ -1607,8 +1625,12 @@
     };
   }
   cb = makeNpc(CLONE);
-  npcs.set(CLONE, cb);
-  mortals.set(CLONE, cb.rec);
+  // (deathmatch, slice 3: in the match the clone's record stays idle, in
+  // no list: every other body is a puppet, addNpc)
+  if (!DM) {
+    npcs.set(CLONE, cb);
+    mortals.set(CLONE, cb.rec);
+  }
   // Runs `fn` with `cb` set to npc `n` (and back to what it was after).
   const drive = (n, fn) => { const was = cb; cb = n; try { return fn(); } finally { cb = was; } };
   // The npc with body `id`, or null.
@@ -3929,7 +3951,7 @@
   }
   // (a testing aid, read only: where the two bodies are, for a browser
   // driven by a script)
-  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, pitch: input.pitch, aim: rangedAim, aimUp, hitAt: hitTickAt, clone: cb.state.pos.slice(), place: Place.current().plan.version });
+  window.duelProbe = () => ({ player: player.p.slice(), ground: player.ground, yaw: input.yaw, pitch: input.pitch, aim: rangedAim, aimUp, hitAt: hitTickAt, clone: cb.state.pos.slice(), place: Place.current().plan.version, locked: fp.locked, swing: !!fp.swing, body: PLAYER, other: fp.other });
   function toStart() {
     const s = startOf();
     Object.assign(player, Move.make(s.pos));
@@ -3944,8 +3966,11 @@
   // rows every fighter has here; or the clone's, which is always there.
   function addNpc(id, stance) {
     if (npcs.has(id)) return npcs.get(id);
-    if (!(id > CLONE && id <= MAX_FIGHTERS)) return null;
+    if (!(id > CLONE && id <= MAX_FIGHTERS) || id === PLAYER) return null;
     const n = makeNpc(id);
+    // (deathmatch, slice 3) another page's body: a puppet, drawn from the
+    // poses the server sends (puppetSet), never thought for
+    if (DM) { n.puppet = true; n.track = Dm.track(); n.name = dmNames.get(id) || null; }
     if (rig) n.angles = Rig.zero(rig);
     n.state.body = id; // (its `stance` lines name it: Clone.line)
     npcs.set(id, n);
@@ -3981,13 +4006,50 @@
     if (sets.has(id)) dropSet(id);
     throwWinds.delete(id);
   }
+  // (deathmatch, slice 3) Puppet `n` as its page posed it `dm.interp_ms`
+  // ago (Dm.at): its angles, root and place; false before any pose came.
+  function puppetSet(n, now) {
+    const p = Dm.at(n.track, now, Number(tuningValues["dm.interp_ms"] ?? 100000) / 1000);
+    if (!p || !rig) return false;
+    if (!n.angles) n.angles = Rig.zero(rig);
+    Dm.angles(p, Cut.JOINT_ORDER, n.angles);
+    for (let k = 0; k < 3; k++) n.root.pos[k] = n.state.pos[k] = p.pos[k];
+    n.root.yaw = n.state.yaw = n.pose.yaw = p.yaw;
+    n.root.pitch = p.pitch;
+    n.root.roll = p.roll;
+    n.state.known = true;
+    const caps = n.rec.caps ? n.rec.caps.caps : null;
+    n.f.locked = Mortal.locks(Mortal.state(caps));
+    n.f.crumpled = n.f.locked;
+    return true;
+  }
+  // (deathmatch, slice 3) Each frame in the match: the player's pose
+  // reported about 30 times a second (`dm-at`), and its fighter's other
+  // (its live weapon's foe) the nearest living puppet.
+  let dmSentAt = -Infinity;
+  function dmFrame(now) {
+    if (!DM) return;
+    let best = CLONE, near = Infinity;
+    for (const n of npcs.values()) {
+      if (!n.puppet || !sets.has(n.id) || deaths.has(n.id)) continue;
+      const d = Math.hypot(n.state.pos[0] - player.p[0], n.state.pos[2] - player.p[2]);
+      if (d < near) { near = d; best = n.id; }
+    }
+    fp.other = best;
+    if (!net || !rig || !playerAngles || !sets.has(PLAYER) || now - dmSentAt < 33) return;
+    try {
+      if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmSentAt = now;
+    } catch (e) {
+      logOnce("dm-at", e);
+    }
+  }
   // The extra fighters dead for spawn.delay_ms: each laid down as a corpse
   // in the pose it is drawn in (`corpse <body>` and its pose, as a spawn's
   // corpse is), asked once a second until the server answers.
   function corpsesFrame(now) {
     if (!net || !rig) return;
     for (const n of npcs.values()) {
-      if (n.id === CLONE || !deaths.has(n.id) || !n.angles) continue;
+      if (n.id === CLONE || n.puppet || !deaths.has(n.id) || !n.angles) continue;
       if (n.deadAt === null) n.deadAt = now;
       if (now - n.deadAt < spawnDelayMs || (n.corpseAt !== undefined && now - n.corpseAt < 1000)) continue;
       try {
@@ -4116,7 +4178,7 @@
       sweepSets(now);
     },
     life(msg) {
-      if (!msg.on) openChooser();
+      if (!msg.on && !DM) openChooser(); // (deathmatch, slice 3: the match's body was chosen before it joined)
     },
     // (the ladder, slice 3) your banked points
     points(msg) {
@@ -4351,6 +4413,33 @@
       else showBreaks(msg.breaks);
     },
     // (deathmatch, slice 2) an extra fighter come at this page's asking
+    // (deathmatch, slice 3) every body's pose: each other's puppet given its
+    // own (made when its body has come); the roster: a puppet whose page has
+    // left goes; a move of ours the server would not take: back where it says;
+    // its ping answered
+    poses(msg) {
+      if (!DM) return;
+      const at = performance.now();
+      for (const b of msg.bodies) {
+        if (b.body === PLAYER) continue;
+        const n = npcs.get(b.body) || (sets.has(b.body) ? addNpc(b.body, null) : null);
+        if (n && n.puppet) Dm.push(n.track, b.t, b.pose, at);
+      }
+    },
+    dm(msg) {
+      dmNames = msg.roster;
+      for (const n of [...npcs.values()]) if (n.puppet && !msg.roster.has(n.id)) dropNpc(n.id);
+      for (const [id, name] of msg.roster) if (npcs.has(id)) npcs.get(id).name = name;
+    },
+    dmBack(msg) {
+      if (!DM) return;
+      const yaw = input.yaw;
+      Object.assign(player, Move.make(msg.pos));
+      input.yaw = yaw;
+    },
+    dmPing(msg) {
+      if (net) net.send(`dm-pong ${msg.t}`);
+    },
     fighter(msg) {
       addNpc(msg.body, { pos: msg.pos, yaw: msg.yaw, pitch: 0, roll: 0, posture: Clone.STANDING });
     },
@@ -4358,6 +4447,7 @@
       for (const [id, st] of msg.stances) {
         if (!(id > CLONE && id <= MAX_FIGHTERS)) continue;
         const n = addNpc(id, null);
+        if (!n) continue; // (deathmatch, slice 3: its own body)
         Clone.restore(n.state, st);
         n.state.known = true;
         n.pose.yaw = n.state.yaw;
@@ -4399,7 +4489,8 @@
       deathsLive = true;
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
       // (deathmatch, slice 2: an extra fighter's death row gone: laid down as a corpse)
-      for (const id of before.keys()) if (id > CLONE && id <= MAX_FIGHTERS && !deaths.has(id)) dropNpc(id);
+      // (deathmatch, slice 3: a puppet stays while its page is in the match: the roster says)
+      if (!DM) for (const id of before.keys()) if (id > CLONE && id <= MAX_FIGHTERS && !deaths.has(id)) dropNpc(id);
     },
     // (bodies, slice 4) the after-fight report: shown now, and kept as the
     // last fight's
@@ -4663,6 +4754,8 @@
       if (net) net.send("items");
     },
     error(msg) {
+      // (deathmatch, slice 3: its seat gone, its page too long away: join again)
+      if (DM && msg.message.startsWith("dm: join the match first")) { location.reload(); return; }
       if (msg.message.startsWith(Room.FULL)) return showFull(msg.message.slice(Room.FULL.length).trim());
       if (dollRefused(msg.message)) return; // (bodies, slice 5)
       if (bowRefused(msg.message)) return; // (the bow, ranged slice 1)
@@ -4768,7 +4861,9 @@
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(Room.wsUrl(location, arenaId), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId), handlers);
+  // (deathmatch, slice 3: the modules word the player's lines for body 1)
+  if (DM) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
 
   // A body's capabilities (record `rec`, its `caps` line `entry`), now: its
   // conditions and what its pose loses (Mortal.showCaps); going down is
@@ -7941,7 +8036,7 @@
     const t = performance.now();
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     // (deathmatch, slice 2: each npc hears it, from where it stands)
-    if (pos) for (const n of npcs.values()) drive(n, () => {
+    if (pos) for (const n of npcs.values()) if (!n.puppet) drive(n, () => {
       // (weather, slice 2: the rain's own noise masks a share of what the
       // clone would hear, all of it out in the rain, half under a roof)
       let masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cb.state.pos[0], cb.state.pos[1] + 1.7, cb.state.pos[2]]) ? 1 : 0.5) : 1;
@@ -9996,7 +10091,11 @@
       Sound.ui(panelOpen ? "open" : "close"); // (the sound pass, slice 6)
     }
 
-    if (Input.takeReset(input)) {
+    // (deathmatch, slice 3: in the match R is a fresh body once dead: the
+    // page joins again, its dead body laid down; nothing else resets)
+    if (DM && Input.takeReset(input)) {
+      if (deaths.has(PLAYER)) location.reload();
+    } else if (!DM && Input.takeReset(input)) {
       // not sent (the socket is closed): nothing is reset, here or there
       if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
       else {
@@ -10480,8 +10579,9 @@
       cb.mindSwing = cb.f.swing;
       cb.t = { decision, aid, cloneStands, cloneLegs, lodgedK };
     };
-    for (const n of npcs.values()) drive(n, npcThink);
+    for (const n of npcs.values()) if (!n.puppet) drive(n, npcThink); // (deathmatch, slice 3: a puppet is thought for by its own page)
     corpsesFrame(now); // (deathmatch, slice 2: the dead extra fighters laid down)
+    dmFrame(now); // (deathmatch, slice 3: its pose reported, its foe the nearest)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
@@ -10491,6 +10591,7 @@
       if (now - growSentAt >= GROW_EVERY_MS && net) {
         growSentAt = now;
         for (const [id, e] of efforts) {
+          if (DM && id !== PLAYER) continue; // (deathmatch, slice 3: its own body's only)
           const line = Growth.line(id, e);
           if (line) net.send(line);
         }
@@ -10824,9 +10925,12 @@
       }
       // (deathmatch, slice 2) each npc posed and drawn, by the one wiring
       const npcPose = () => {
-        if (!cb.t) return;
-        const { decision, aid, cloneStands, cloneLegs, lodgedK } = cb.t;
+        if (!cb.t && !cb.puppet) return;
+        const { decision, aid, cloneStands, cloneLegs, lodgedK } = cb.t || {};
         if (sets.has(cb.id)) {
+          const clonePair = Weapons.pair(holds, cb.id) && !wears(cb.id); // (two items, 3D-1)
+          // (deathmatch, slice 3: a puppet as its page posed it, a moment ago)
+          if (cb.puppet) { if (!puppetSet(cb, now)) return; } else {
           // its place: facing the player, edging away when they come close, at
           // its posture's pace; its root then feeds motion as the player's does
           // (the last blow fells it its way)
@@ -10849,7 +10953,6 @@
           }
           const posture = cb.f.locked ? Clone.CRUMPLED : cloneDown.state; // (its pace's: Clone.SPEEDS's, the crawl's)
           const cloneDrawn = Down.motion(cloneDown); // (what it is drawn in)
-          const clonePair = Weapons.pair(holds, cb.id) && !wears(cb.id); // (two items, 3D-1)
           // (fighting: walking to its mind's goal, facing where it says, at
           // clone.walk_mm_s standing; passive: today's knobs, evading)
           // (crouched, at most the crouch's pace)
@@ -10996,6 +11099,7 @@
           cb.state.roll = cp.to === 0 ? 0 : cp.roll || 0;
           const told = Clone.report(cb.state, now);
           if (told && net && net.send(told)) Clone.sent(cb.state, told, now);
+          }
           cb.bones = Rig.matrices(rig, cb.root, Rig.clamp(rig, cb.angles), cb.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
           // a fully broken limb hangs from its break (drawn, struck at, bled
           // from and painted so; the pose sent is the one unbroken)
@@ -11132,7 +11236,7 @@
       swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
       wrapFrame(now);
       strapFrame(now); // (bodies, slice 5)
-      for (const n of npcs.values()) drive(n, () => cloneStrapFrame(now));
+      for (const n of npcs.values()) if (!n.puppet) drive(n, () => cloneStrapFrame(now));
       // (blood, slice 3) a surge's crash: its wind to nothing
       for (const id of Pain.crashes(painState, now)) { const w = windOf(id); if (w) w.wind = 0; }
     }
@@ -11249,4 +11353,6 @@
     snowOnView(now, size, eye); // (fix-ups: snow settled on the view)
   }
   requestAnimationFrame(frame);
-})();
+};
+if (window.Dm && window.Dm.wanted(location)) window.Dm.boot(location, duelMain);
+else duelMain(null);

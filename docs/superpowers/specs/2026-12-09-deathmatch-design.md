@@ -248,6 +248,56 @@ not move to an extra's corpse; extras' blows may hit each other (there is
 no rule against it); `duel-sim` keeps its own copy of the wiring (it loads
 the modules, not `main.js`), so it is not shared this slice.
 
+### As built (slice 3)
+
+A shared world: one match in the hall, up to six pages. The duel is
+unchanged (checked: New Game, Fighter, the ring, rung 1, the clone fights).
+
+- **One store.** `place.rs` keeps the place per thread: `place::Here::set(i)`
+  sets it until dropped, `place::spawn` starts a thread in the caller's
+  place, and `place::get()` builds one plan per place. The duel's threads
+  keep the chosen place (`DUEL_PLACE`); the match's threads run in the hall.
+  The match is its own store at `{data}/deathmatch` (`dm::Match::open`),
+  beside the per-browser arenas.
+- **Joining.** `GET /dm/join?who&name&body&form&kit` gives `joined` then
+  `<id> x y z yaw` (mm, mrad), or 503 with `dm full: ...` or a reason. Ids 1 to 6; a returning `who` gets its living body back. The
+  socket is `/ws?dm=<who>`; a socket with no seat is told `dm: join the
+  match first` and the page reloads (so joins again). Every page is told
+  `dm` then `<id> <name>` lines. A body whose page has gone for
+  `dm.leave_ms` (30 s before its first socket) is laid down as a corpse and
+  its id freed (`fighters::lay_in` / `fighters::make_in`).
+- **Moves.** Each page sends `dm-at <42 ints>` (the pose wire) about 30
+  times a second for its own body only. `dm::plausible` checks speed
+  (`dm.move_mm_s` x dt + `dm.slack_mm`); refused, the page is told
+  `dm-back` then `x y z` and put there. Lines acting for another body are
+  refused; duel-only lines (reset, choose, kit, spawn, the fighter aids,
+  the ladder's lines, blood moves) are refused.
+- **Poses out.** Binary frame kind 7 (`dm::poses_frame`): every 33 ms,
+  each body's id, server time and pose. Pages draw the others as puppets
+  `dm.interp_ms` behind, interpolated (`Dm.at`), in slice 2's `npcs`.
+- **Lag.** `dm-ping` / `dm-pong` measure each page's round trip. A strike
+  is checked with `dm::was_near` against the target's recent positions
+  rewound by interp + rtt, capped at `dm.rewind_ms`; far off, it is refused.
+  Damage is judged as in the duel.
+- **Death.** A corpse as in the duel; the page shows its report; R reloads,
+  and the join remakes the body in the same kit at a free spawn.
+- **Knobs** (5, after `place.rise_mm_s`): `dm.leave_ms` 5000,
+  `dm.rewind_ms` 450, `dm.interp_ms` 100, `dm.move_mm_s` 14000,
+  `dm.slack_mm` 1500.
+- **Page.** `game/client/dm.js` (`window.Dm`: `wanted`, `boot`, `joinUrl`,
+  `wsUrl`, `decode`, `at`, `mine`, `load`/`save`, `randomName`). `main.js`
+  is now `duelMain(DM)`; `PLAYER` is the seat's id, the clone is off,
+  `net.send` rewrites the modules' body-1 lines to the seat's id
+  (`Dm.mine`). The chooser has a Deathmatch button (or D) and a name line.
+- **Tests.** `dm.rs`: a move too fast is refused; a blow finds its target
+  only where it was within the lag; the poses frame carries each body.
+
+Left for later: falls and the moat are still the page's report (own body
+only, since other bodies' lines are refused), not judged from positions;
+names are not drawn over bodies; a ranger has no quiver; weapon meeting
+weapon against a puppet is not found; the clone record stays idle in the
+page; Bo's armour did not show on his corpse in one check (not looked into).
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried

@@ -461,6 +461,21 @@ window.Net = (() => {
       }
       return { type: "report", deaths, harms };
     }
+    // (deathmatch, slice 3) the match's roster (`<id> <name>` lines), a
+    // move pulled back (`<x y z mm>`), and the ping for the round trip
+    if (kind === "dm") {
+      const roster = new Map();
+      for (const line of rest.split("\n")) {
+        const m = /^(\d+) (.+)$/.exec(line.trim());
+        if (m) roster.set(Number(m[1]), m[2]);
+      }
+      return { type: "dm", roster };
+    }
+    if (kind === "dm-back") {
+      const n = ints(rest);
+      return n && n.length === 3 ? { type: "dmBack", pos: n.map((v) => v / 1000) } : null;
+    }
+    if (kind === "dm-ping") return /^\d+$/.test(rest.trim()) ? { type: "dmPing", t: rest.trim() } : null;
     // stats and builds, slice 2: whether a life is in progress (`life 1`;
     // `life 0`: choose a body), and the six named bodies to choose from
     if (kind === "life 0" || kind === "life 1") return { type: "life", on: kind === "life 1" };
@@ -763,6 +778,8 @@ window.Net = (() => {
     const view = new DataView(data);
     const kind = view.getUint8(0);
     if (kind === 3) return decodePaint(view);
+    // (deathmatch, slice 3) kind 7: every body's pose (Dm.decode)
+    if (kind === 7) return window.Dm ? window.Dm.decode(view) : null;
     if (data.byteLength < HEADER) return null;
     if (kind === 5) return decodeItem(view);
     // (the new-game screens, slice 3) kind 6: a starting kit's look on a
