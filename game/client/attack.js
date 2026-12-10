@@ -2954,6 +2954,21 @@ window.Attack = (() => {
     return { base: at(from), tip: at(from + (weapon.length_mm ?? weapon.blade_mm)) };
   }
 
+  // (Solid bodies, slice 3: whatever meets first) Which way weapon row
+  // `weapon`'s edge faces in the world for bone matrices `bones`, held in
+  // `hand` as `blade` holds it: EDGE in the hand's frame (EDGE_L in the
+  // left), a unit vector, across the blade; null for a shield or the fists
+  // (nothing to turn flat). A strike line's ` x` tail (the server's
+  // strike::flat_on).
+  function edge(rig, bones, weapon, hand) {
+    if (!weapon || plateOf(weapon) || style(weapon) === "fists") return null;
+    const left = hand === "left" && style(weapon) !== "spear", c = cache(rig), o = 16 * (left ? c.leftHand : c.hand);
+    const e = left ? EDGE_L : EDGE;
+    const v = [0, 1, 2].map((r) => bones[o + r] * e[0] + bones[o + 4 + r] * e[1] + bones[o + 8 + r] * e[2]);
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 0 ? v.map((x) => x / l) : null;
+  }
+
   // The weapon arm's give after a clash (3B-1): angle set `a` (posed:
   // the carried pose or the swing's, before a second hand follows it)
   // changed in place so that weapon row `weapon`'s tip, held by `hand`
@@ -3939,5 +3954,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

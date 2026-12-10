@@ -838,7 +838,10 @@ const MAX_STRIKE_BYTES: usize =
 /// ([`Winds::full`]). Then, optionally (stage 3D-1), the hand tail, the
 /// line's last two words: `h <0|1>`, the hand that strikes (0 left, 1
 /// right); without it the striking item is found by the weapon's name
-/// ([`crate::strike::striking`]). Then, optionally (stage 3E), the enemy
+/// ([`crate::strike::striking`]). Then, optionally (solid bodies, slice
+/// 3), the edge tail: `x <ex> <ey> <ez>`, which way the blade's edge faced
+/// at the first sample (world, per mille; [`crate::strike::flat_on`]).
+/// Then, optionally (stage 3E), the enemy
 /// tail, last of all: `e <n>`, the enemy the page aimed at (how many
 /// corpses the clone had left when it last saw it made anew,
 /// [`crate::respawn::enemy_count`]); a line that names an older enemy
@@ -1127,6 +1130,13 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
             "1" => crate::bodies::RIGHT,
             _ => return Err("a strike's hand is 0 or 1".into()),
         });
+        rest = tail;
+    }
+    // (solid bodies, slice 3) which way the blade's edge faced at the first
+    // sample: `strike::Winds::edge`
+    if let ["x", x, y, z, tail @ ..] = rest {
+        let c = |w: &str| num::<i32>(w, "edge");
+        winds.edge = Some([c(x)?, c(y)?, c(z)?]);
         rest = tail;
     }
     // (stage 3E) which enemy it was aimed at: `strike::Winds::enemy`
@@ -3203,6 +3213,7 @@ mod tests {
                 attacker_pm: 250,
                 bodies: vec![(3, 0), (2, 1000)],
                 enemy: None,
+                edge: None,
             }
         );
         // the request is the line's without the tail
@@ -3220,6 +3231,7 @@ mod tests {
                 attacker_pm: 0,
                 bodies: vec![],
                 enemy: None,
+                edge: None,
             }
         );
     }
@@ -3242,6 +3254,7 @@ mod tests {
                     attacker_pm: 1000,
                     bodies: vec![],
                     enemy: None,
+                    edge: None,
                 }
             );
         }
@@ -3303,6 +3316,7 @@ mod tests {
                 attacker_pm: 120,
                 bodies: vec![(3, 480)],
                 enemy: None,
+                edge: None,
             }
         );
         // the most: eight posed bodies, the most samples, eight swinging
@@ -3388,6 +3402,7 @@ mod tests {
                 attacker_pm: 400,
                 bodies: vec![(2, 300)],
                 enemy: None,
+                edge: None,
             }
         );
         for (name, tail) in [

@@ -47,7 +47,9 @@ window.Bout = (() => {
   // (Cut.fromSkin). Either adds samples, each the same share of time.
   // `env` = { rig, bodies (the placed bodies `f` may hit: `placed`),
   // target(body) (its strike target entry, or null: not struck), voxelMm,
-  // thrustCos, pathSamples, foe? }; `foe` (optional) = { body (the other
+  // thrustCos, pathSamples, foe?, meet? (solid bodies, slice 3: the meet.*
+  // knobs; given, the weapon's grip finds bodies too), arm? ({ blade, reach
+  // }: the forearm as it is now, main.js's armNear; the bodies near it too) }; `foe` (optional) = { body (the other
   // fighter's placed body), solids (its held weapons, Bout.solids), state
   // (weaponState's) }: a path meeting its solids names it even out of
   // reach, and its state is the line's weapons tail (Cut.request: none
@@ -72,17 +74,29 @@ window.Bout = (() => {
     let samples = Attack.carryThrough(stroke, weapon, Weapons.style(weapon) === "fists" ? Attack.endTravel(rig, f.root, f.angles, weapon, swing) : null);
     Cut.markThrust(samples, reach, env.thrustCos, voxelMm); // (a point thrusts only where it travels along its axis)
     const after = samples.length - stroke.length;
-    let near = Cut.nearby(samples, env.bodies, reach);
+    // (solid bodies, slice 3: whatever meets first) with `env.meet` (the
+    // meet.* knobs, Cut.whole's), its grip and the forearm behind it name
+    // the bodies they come near too
+    const wh = env.meet ? Cut.whole(weapon, env.meet) : null;
+    const whReach = wh ? Cut.reach(wh.row, voxelMm, Attack.drivesIn(swing, weapon)) : null;
+    const whLen = Number(weapon.length_mm ?? weapon.blade_mm) || 0;
+    const nearOf = (ss) => {
+      const out = wh ? Cut.nearby(ss.map((s) => Cut.wholeBlade(s, whLen, wh.backMm)), env.bodies, whReach) : Cut.nearby(ss, env.bodies, reach);
+      // (and the bodies near the forearm as it is now, `env.arm`)
+      if (env.arm) for (const v of Cut.nearby([env.arm.blade], env.bodies, env.arm.reach)) if (!out.includes(v) && out.length < Cut.MAX_TARGETS) out.push(v);
+      return out;
+    };
+    let near = nearOf(samples);
     if (first && Attack.drivesIn(swing, weapon)) samples = Cut.fromSkin(samples, near.map((v) => v.rigid), reach);
     const before = samples.length - stroke.length - after;
-    if (before) near = Cut.nearby(samples, env.bodies, reach);
+    if (before) near = nearOf(samples);
     // (the force model, slice 5: a live weapon's path is cut where it
     // meets a wall or the floor, Live.cutAtWalls: the swing stops there,
     // and nothing past the stop is sent to be judged)
     const walls = window.Live && window.Live.meetsWalls(weapon) ? window.Live.cutAtWalls(samples) : null; // (fix 8: a fist's too)
     if (walls && walls.cut) {
       samples = walls.samples;
-      near = Cut.nearby(samples, env.bodies, reach);
+      near = nearOf(samples);
     }
     // the other fighter is struck whenever its weapon is met on the path,
     // its body in reach or not: the server places its weapon from its pose

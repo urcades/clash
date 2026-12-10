@@ -115,6 +115,55 @@ window.Cut = (() => {
     out.step = Math.min(voxelMm / 2000, ...out.zones.map((z) => z.g));
     return out;
   }
+  // (Solid bodies, slice 3: whatever meets first) Weapon row `weapon` as a
+  // swing meets with all of it, the server's strike::whole: behind its base
+  // its grip (`grip_mm`, a blunt zone of `gripHalfMm`), and the forearm
+  // behind the hand that holds it (`forearmMm` long, a soft blunt zone of
+  // `forearmHalfMm`), met along its own segment (armBlade). The hand is at
+  // the grip's end; a spear's at its base, its butt behind. `meet` = {
+  // forearmMm, forearmHalfMm, gripHalfMm } (the meet.* knobs). Returns {
+  // row (a copy whose zones and length count from the grip's end: every one
+  // moved on by backMm, the grip's length; the row itself without a grip),
+  // backMm, handMm (the palm, mm behind the base), arm (the forearm as a
+  // row of its one zone, base the elbow and tip the palm; null with no
+  // forearm) }, or null when nothing lies behind (a shield, no zones).
+  function whole(weapon, meet) {
+    const zones = zonesOf(weapon), len = weapon ? Number(weapon.length_mm ?? weapon.blade_mm) || 0 : 0;
+    if (!zones || !(len > 0) || weapon.plate || !meet) return null;
+    const last = zones[zones.length - 1];
+    const short = zones.length === 1 && !!last.pointed && (last.contact === "edged" || last.contact === "piercing") && len < 400;
+    const spear = !!last.pointed && last.contact === "piercing" && !(Number(last.spikes) > 0) && !short;
+    const grip = Math.max(0, Number(weapon.grip_mm) || 0), fore = Math.max(0, Number(meet.forearmMm) || 0);
+    if (!(grip > 0) && !(fore > 0)) return null;
+    const blunt = (from, to, half, soft) => ({ from_mm: from, to_mm: to, contact: "blunt", half_thickness_mm: Math.max(0, Number(half) || 0), contact_area: 1900, pointed: false, soft, spikes: 0 });
+    const row = grip > 0 ? { ...weapon, zones: [blunt(0, grip, meet.gripHalfMm, false), ...zones.map((z) => ({ ...z, from_mm: z.from_mm + grip, to_mm: z.to_mm + grip }))], length_mm: len + grip, blade_mm: undefined } : weapon;
+    const arm = fore > 0 ? { zones: [blunt(0, fore, meet.forearmHalfMm, true)], length_mm: fore, grip_mm: 0 } : null;
+    return { row, backMm: grip, handMm: spear ? 0 : grip, arm };
+  }
+  // Blade `b` ({ base, tip } in metres, and whatever else it carries)
+  // carried back `backMm` along its line behind its base, for a weapon
+  // `lengthMm` long (whole's).
+  function wholeBlade(b, lengthMm, backMm) {
+    if (!b || !(backMm > 0) || !(lengthMm > 0)) return b;
+    const k = backMm / lengthMm;
+    return { ...b, base: [0, 1, 2].map((i) => b.base[i] + (b.base[i] - b.tip[i]) * k) };
+  }
+  // The forearm of blade `b` (a weapon `lengthMm` long) as a blade of
+  // whole's `arm` row: { base (the elbow), tip (the palm, `handMm` behind
+  // the base) }, metres. The forearm runs from the palm along cos 15° ×
+  // `edge` (Attack.edge, unit; the hand's EDGE) + sin 15° × the weapon's
+  // axis, `foreMm` long (the server's strike::arm_segments); with no edge,
+  // straight back along the weapon's line.
+  const C15 = Math.cos((15 * Math.PI) / 180), S15 = Math.sin((15 * Math.PI) / 180);
+  function armBlade(b, lengthMm, handMm, foreMm, edge) {
+    if (!b || !(lengthMm > 0) || !(foreMm > 0)) return null;
+    const d = [0, 1, 2].map((i) => b.tip[i] - b.base[i]), l = Math.hypot(d[0], d[1], d[2]);
+    if (!(l > 0)) return null;
+    const a = d.map((x) => x / l), m = 1 / 1000;
+    const palm = [0, 1, 2].map((i) => b.base[i] - a[i] * handMm * m);
+    const way = edge ? [0, 1, 2].map((i) => edge[i] * C15 + a[i] * S15) : a.map((x) => -x);
+    return { base: [0, 1, 2].map((i) => palm[i] + way[i] * foreMm * m), tip: palm };
+  }
   // The bounding contact distance (metres) at `alongMm` from the weapon's
   // base: its zone's (the one starting there at a boundary, the last at the
   // tip) grown cube's corner. (The sword's is its whole reach.)
@@ -927,7 +976,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

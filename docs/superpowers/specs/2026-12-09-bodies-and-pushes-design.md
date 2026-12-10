@@ -253,6 +253,73 @@ a hit (its flinch), so its shove shows late. Not checked: the shield
 shove landing (my tries never reached the clone), the two-page match.
 duel-sim has no server blows, so nothing is shoved there.
 
+### As built (slice 3)
+
+Whatever part of a swung weapon, or the arm behind it, meets a body
+first is what lands.
+
+- **What was there.** Every row already had zones over its whole length
+  ahead of its base (the hand, or a sword's guard), hafts blunt (spear,
+  glaive, mace, axe, sledge, pickaxe, morning star, torch). Nothing behind
+  the base met anything (the grip, a spear's butt, the arm): the server
+  swept base→tip only, and a voxel where no zone is is not met. The page
+  found the contact the same way.
+- **The whole weapon** (`strike::whole`, the page's `Cut.whole`). A
+  clicked swing (not a live contact, a flail, a stomp, a shot, a throw, a
+  fall; not a shield) meets with two zones more, put before the row's
+  own: the grip (`-grip_mm..0`, blunt, `meet.grip_half_mm`), met on the
+  weapon's line carried back; and the forearm (`meet.forearm_mm`, soft
+  blunt, `meet.forearm_half_mm`), met on a segment of its own from the
+  palm toward the elbow (`strike::arm_segments`, the page's
+  `Cut.armBlade`): out of the hand's frame as the page holds the weapon
+  (the forearm is 15° off the edge's way, toward the axis; GRIP and EDGE
+  in attack.js). The edge is said at the first sample; at later ones it
+  is turned as the axis turned. With no edge (the fists) the forearm runs
+  straight back. Both meet with the thrown flat's area (1900). The stored
+  rows are unchanged (no weight, frame or fixture moved).
+- **First wins** (`meetings_in`). Per body, whichever meets it first, the
+  weapon ahead of the base or the grip and forearm behind, is what lands:
+  the other meets that body no more after that instant (both, at the
+  same instant). The page tests the grip and the forearm too (`wholeOf`,
+  `armNear` in main.js; `Bout.strikeLine`'s `env.meet`, `env.arm`), so a
+  strike is sent when they touch first.
+- **The flat** (`strike::flat_on`, `strike::flat`). The page adds a tail
+  ` x ex ey ez` (`Attack.edge`: the hand's EDGE in the world, per mille;
+  `0 0 0` for none) before ` e`. The server follows the first edged
+  zone's middle from the first sample until it has moved 10 mm; that way,
+  across the blade, turned more than `meet.flat_deg` from the edge: every
+  edged zone lands blunt with its flat (as wide as its widest part, area
+  1900, the thrown flat's rule). A thrust is never flat; an edge not
+  across the blade within 15° is not believed (the edge leads).
+- **Only lines with the tail.** A strike line without ` x` is judged as
+  before (no grip, no forearm, no flat), so every recorded line and pin
+  holds; the page always sends it now. Kept in `Winds::edge` (its Debug
+  leaves it out when absent: the recorded digests hold).
+- **Knobs** (4): `meet.forearm_mm` 260, `meet.forearm_half_mm` 40,
+  `meet.grip_half_mm` 15, `meet.flat_deg` 45.
+- **Tests.** strike.rs
+  `a_blow_that_lands_with_the_grip_is_blunt_and_less_than_the_blade`,
+  `a_blade_turned_flat_lands_blunt`.
+
+Seen on the page (Page kit's broadsword, Knight's spear in one hand,
+against the clone; what met first, from a server print since removed):
+
+| Swing | Apart | Met first | Then |
+|---|---|---|---|
+| spear light thrust | 0.55 m | haft, blunt | haft only (75 voxels) |
+| spear light thrust | 1.1 m | head, pierced | |
+| sword light | 0.52 m | forearm | grip; no blade |
+| sword light | 0.8 m, aimed high | blade, edge | |
+| sword light | 1.0 m | blade, edge | |
+| sword chop, edge turned 90° (line re-sent) | 1.0 m | flat, blunt | 998 voxels, none cut |
+
+The keyed swings always lead with the edge, so a flat never came from the
+keys alone; it was checked by re-sending a real chop's line with its edge
+turned. Guesses: the forearm's length and thickness; the forearm met from
+one edge said at the start; the grip and forearm only for clicked swings.
+Not checked: the death report's words for these blows; the clone's own
+close blows (its mind backs off before striking); live contacts.
+
 ## 12. Not in this design
 
 - Grabbing, holding, throwing or tackling a body.

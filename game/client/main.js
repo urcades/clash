@@ -5803,6 +5803,36 @@ const duelMain = (DM) => {
     return g;
   }
 
+  // (Solid bodies, slice 3) Fighter `f`'s forearm behind `weapon` as it is
+  // drawn now, for Bout.strikeLine's `env.arm`: { blade (wholeOf's arm),
+  // reach }, or null.
+  function armNear(f, weapon) {
+    const wh = f.bones ? wholeOf(weapon, f.swing) : null;
+    const b = wh && wh.armReach ? wh.arm(Attack.blade(rig, f.bones, weapon, f.swing ? f.swing.hand : undefined), Attack.edge(rig, f.bones, weapon, f.swing ? f.swing.hand : undefined)) : null;
+    return b ? { blade: b, reach: wh.armReach } : null;
+  }
+  // (Solid bodies, slice 3: whatever meets first) The meet.* knobs as
+  // Cut.whole takes them.
+  function meetKnobs() {
+    const knob = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
+    return { forearmMm: knob("meet.forearm_mm", 260), forearmHalfMm: knob("meet.forearm_half_mm", 40), gripHalfMm: knob("meet.grip_half_mm", 15) };
+  }
+  // Weapon row `weapon` swung in `swing` as all of it meets (Cut.whole):
+  // { reach (its row with the grip's), blade(b) (a blade of it carried back
+  // over its grip), armReach (the forearm's; null with none), arm(b, edge)
+  // (the forearm of blade `b` whose edge faces `edge`, Attack.edge: as a
+  // blade, elbow to palm, or null) }, or null when nothing lies behind its
+  // base.
+  function wholeOf(weapon, swing) {
+    const meet = meetKnobs(), wh = Cut.whole(weapon, meet);
+    if (!wh) return null;
+    const len = Number(weapon.length_mm ?? weapon.blade_mm) || 0, v = voxelMm || 25;
+    return {
+      reach: Cut.reach(wh.row, v, Attack.drivesIn(swing, weapon)), blade: (b) => Cut.wholeBlade(b, len, wh.backMm),
+      armReach: wh.arm ? Cut.reach(wh.arm, v) : null, arm: (b, edge) => (wh.arm ? Cut.armBlade(b, len, wh.handMm, meet.forearmMm, edge) : null),
+    };
+  }
+
   function cutFrame(f, now) {
     const cut = f.cut, swing = f.swing, posed = !!f.bones;
     const weapon = cut.swing.row;
@@ -5827,7 +5857,21 @@ const duelMain = (DM) => {
       if (cut.sentAt === null && (swing.stoppedAt === null || gw >= 0)) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         // (and the other fighter's held weapons: a blade meeting only one still strikes)
-        const g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
+        let g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
+        // (solid bodies, slice 3: whatever meets first) its grip and the
+        // forearm behind it meet bodies too (Cut.whole, the server's
+        // strike::whole), and may meet one first
+        const wh = wholeOf(weapon, cut.swing);
+        const armNow = wh ? wh.arm(blade, Attack.edge(rig, f.bones, weapon, cut.swing.hand)) : null;
+        if (wh) {
+          const g1 = Bout.firstTouch(cut.prevBlade && wh.blade(cut.prevBlade), wh.blade(blade), placedBodies(f), wh.reach, null, weapon);
+          if (g1 >= 0 && (g0 < 0 || g1 < g0)) g0 = g1;
+          if (armNow) {
+            const g2 = Bout.firstTouch(cut.prevArm || null, armNow, placedBodies(f), wh.armReach, null, weapon);
+            if (g2 >= 0 && (g0 < 0 || g2 < g0)) g0 = g2;
+          }
+        }
+        cut.prevArm = armNow; // (the forearm's sweep from this frame's)
         if (g0 >= 0 && (gw < 0 || g0 < gw)) sendStrike(f, now, weapon, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * g0 : ph.u, !cut.prevBlade);
       }
       if (cut.sentAt !== null) paintBlade(f, cut, blade, cut.swing.model || cut.swing.weapon, weapon, reach);
@@ -5843,7 +5887,12 @@ const duelMain = (DM) => {
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && swing.stoppedAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        const u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
+        let u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
+        const wh = wholeOf(weapon, cut.swing); // (solid bodies, slice 3: its grip and forearm too)
+        if (wh) {
+          const u1 = Bout.lastTouch(wh.blade(cut.prevBlade), cut.prevU, wh.blade(end), placedBodies(f), wh.reach, null, weapon);
+          if (u1 >= 0 && (u < 0 || u1 < u)) u = u1;
+        }
         // (slice 5: not past a wall or the floor met on the way)
         let gw = Live.meetsWalls(weapon) ? Live.crossing(cut.prevBlade, end) : -1;
         if (gw >= 0 && Live.meeting(cut.prevBlade, end, gw).glance) gw = -1; // (fix 8: a graze glances)
@@ -5853,6 +5902,7 @@ const duelMain = (DM) => {
         }
       }
       cut.prevBlade = null;
+      cut.prevArm = null;
     }
     if (skin && cut.q.held.length) {
       const released = Cut.release(cut.q, blade, (c) => heldPoint(c, metres), reach);
@@ -6559,6 +6609,8 @@ const duelMain = (DM) => {
       foe = foeOfStrike(f, now);
       out = Bout.strikeLine(f, {
         rig, bodies: placedBodies(f), target: strikeTarget, voxelMm: voxelMm || 25, thrustCos, pathSamples: PATH_SAMPLES, foe,
+        meet: meetKnobs(), // (solid bodies, slice 3: its grip and forearm name bodies too)
+        arm: armNear(f, weapon),
         winds: (id) => windClaim(id, now), // (none written while both are fresh)
         holds,
       }, now, weapon, u, first);
@@ -6587,7 +6639,13 @@ const duelMain = (DM) => {
     cut.contact = out.blunt ? "blunt" : out.samples[0] && out.samples[0].thrust ? "point" : "edge";
     const t = Bout.tag(f), struck = mortals.get(f.other);
     if (struck.brk.hinges.length) keepLast(hingeSnaps, Bout.key(t), Rig.snapshot(struck.brk.hinges)); // (where its pieces leave from)
-    cut.pending = !!net && net.send(Respawn.tail(out.line, enemy));
+    // (solid bodies, slice 3: which way its edge faces, for the server to
+    // judge a blade landing flat, 0 0 0 with no edge: the line's ` x` tail,
+    // before ` e`; with it the server meets with all of the weapon, its
+    // grip and forearm too, as wholeOf has found the bodies)
+    const ed = (f.bones && Attack.edge(rig, f.bones, weapon, swing.hand)) || [0, 0, 0];
+    const line = `${out.line} x ${ed.map((x) => Math.round(x * 1000)).join(" ")}`;
+    cut.pending = !!net && net.send(Respawn.tail(line, enemy));
     if (cut.pending) {
       Cut.sent(replies, t);
       awaitBlow(cut, now);

@@ -12,7 +12,7 @@ use crate::pose::{self, Placed, Pose};
 use crate::schema::{
     Arena, ArenaRead, ArenaWrite, Attack, BodyId, BodyRow, Cause, Contact, Death, Guard, ItemId,
     ItemMaterial, Kind, Material, PartIx, PieceRow, Place, Stopped, Strike, Tissue, VoxelKey, VoxelRow,
-    VoxelState, Weapon, Wound, eye_of,
+    VoxelState, Weapon, Wound, Zone, eye_of,
 };
 use crate::sever::{self, Anchor};
 use crate::voxels::{VOXEL_MM, cell_of};
@@ -557,7 +557,7 @@ pub fn resolve_bodies(
 ) -> Outcome {
     resolve_halted(
         groups, path, weapon, attack, &|_, t| materials(t), speed_mm_s, roll_pm, charge_pm, knobs,
-        None, None, None,
+        None, None, None, None,
     )
     .0
 }
@@ -645,6 +645,7 @@ pub(crate) fn resolve_halted(
     halt: Option<Halt>,
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
+    arm: Option<&Arm>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -674,7 +675,7 @@ pub(crate) fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos);
+    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos, arm);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1340,7 +1341,7 @@ fn meetings(
     path: &[Sample],
     weapon: &Weapon,
 ) -> (Vec<(usize, usize)>, Vec<i32>, Vec<usize>) {
-    let (met, instants) = meetings_in(&[(placed, bones)], path, weapon, THRUST_COS_DEFAULT);
+    let (met, instants) = meetings_in(&[(placed, bones)], path, weapon, THRUST_COS_DEFAULT, None);
     let met = met.into_iter().map(|m| (m.instant, m.index)).collect();
     let times_pm = instants.iter().map(|i| i.time_pm).collect();
     let steps = instants.iter().map(|i| i.step).collect();
@@ -1438,7 +1439,10 @@ fn rotate_into(m: &[f32; 16], d: V3) -> V3 {
 ///
 /// The segment base→tip is the weapon from the end of its grip to its
 /// tip. A voxel's position along it is `along_mm = t × length_mm`, `t` the
-/// middle of where the segment crosses the voxel's grown cube; the zone
+/// middle of where the segment crosses the voxel's grown cube (solid
+/// bodies, slice 3: a weapon with zones behind its base, [`whole`]'s, has
+/// the segment carried back along its line to the first zone's `from_mm`,
+/// and `along_mm` counts from there, negative behind the base); the zone
 /// holding `along_mm` meets it, with that zone's half thickness (a voxel
 /// where no zone is, is not met then). A `pointed` zone meets with
 /// `Piercing` when the weapon thrusts there: `|cos| ≥ thrust_cos / 1000`,
@@ -1452,11 +1456,40 @@ fn meetings_in(
     path: &[Sample],
     weapon: &Weapon,
     thrust_cos: i64,
+    arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
-    let v = |a: [f32; 3]| a.map(f64::from);
+    let length = f64::from(weapon.length_mm);
+    // (solid bodies, slice 3: whatever meets first) zones behind the base,
+    // a grip's ([`whole`]), carry the segment back that far along the
+    // weapon's line; the forearm's zone is met by the arm's own segment
+    let fore = arm.map(|a| a.zone);
+    let back = f64::from(
+        weapon
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != fore)
+            .map(|(_, z)| -z.from_mm)
+            .max()
+            .unwrap_or(0)
+            .max(0),
+    );
+    let v = |s: &Sample| -> (V3, V3) {
+        let (a, b) = (s.base.map(f64::from), s.tip.map(f64::from));
+        if back == 0.0 || length <= 0.0 {
+            return (a, b);
+        }
+        ([0, 1, 2].map(|i| a[i] + (a[i] - b[i]) * back / length), b)
+    };
+    // the forearm at each sample: from the palm to the elbow
+    let arms: Vec<(V3, V3)> = match arm {
+        Some(a) => arm_segments(path, a),
+        None => Vec::new(),
+    };
     let intervals = (path.len() - 1) as i64;
     // the blade at every instant, and when that instant is
-    let mut blades: Vec<(V3, V3)> = vec![(v(path[0].base), v(path[0].tip))];
+    let mut blades: Vec<(V3, V3)> = vec![v(&path[0])];
+    let mut forearms: Vec<(V3, V3)> = arms.first().copied().into_iter().collect();
     let mut instants = vec![Instant {
         time_pm: 0,
         step: 0,
@@ -1464,13 +1497,19 @@ fn meetings_in(
     }];
     let mut travelled = 0.0;
     for (k, w) in path.windows(2).enumerate() {
-        let (a0, a1, b0, b1) = (v(w[0].base), v(w[1].base), v(w[0].tip), v(w[1].tip));
-        let travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
+        let ((a0, b0), (a1, b1)) = (v(&w[0]), v(&w[1]));
+        let mut travel = distance2(a0, a1, a1).max(distance2(b0, b1, b1)).sqrt();
+        if let (Some(&(p0, e0)), Some(&(p1, e1))) = (arms.get(k), arms.get(k + 1)) {
+            travel = travel.max(distance2(p0, p1, p1).sqrt()).max(distance2(e0, e1, e1).sqrt());
+        }
         let n = substeps(travel);
         for j in 1..=n {
             let t = j as f64 / n as f64;
             let lerp = |p: V3, q: V3| [0, 1, 2].map(|k| p[k] + (q[k] - p[k]) * t);
             blades.push((lerp(a0, a1), lerp(b0, b1)));
+            if let (Some(&(p0, e0)), Some(&(p1, e1))) = (arms.get(k), arms.get(k + 1)) {
+                forearms.push((lerp(p0, p1), lerp(e0, e1)));
+            }
             let step = ((travelled + travel * t) / f64::from(VOXEL_MM)).floor() as usize;
             let (k, j, n) = (k as i64, j as i64, n as i64);
             instants.push(Instant {
@@ -1490,7 +1529,6 @@ fn meetings_in(
         .iter()
         .map(zone_grow)
         .fold(size / 2.0, f64::max);
-    let length = f64::from(weapon.length_mm);
     let thrust = thrust_cos as f64 / 1000.0;
     // a point that travels less than a quarter voxel around an instant has
     // no direction worth trusting (near the pivot of a swing)
@@ -1500,7 +1538,7 @@ fn meetings_in(
     // `instant`: from the latest instant before it at least `still` away,
     // else (at the start) to the earliest after it that is; shorter than
     // `still` only when the point never got that far
-    let travel = |instant: usize, t: f64| -> V3 {
+    let travel = |blades: &[(V3, V3)], instant: usize, t: f64| -> V3 {
         let point = |k: usize| {
             let (a, b) = blades[k];
             [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
@@ -1524,7 +1562,7 @@ fn meetings_in(
         d
     };
     // |cos| between the weapon's axis at `instant` and the travel `d`
-    let travel_cos = |instant: usize, d: V3| -> f64 {
+    let travel_cos = |blades: &[(V3, V3)], instant: usize, d: V3| -> f64 {
         let (a, b) = blades[instant];
         let axis = [0, 1, 2].map(|i| b[i] - a[i]);
         let (dd, aa) = (norm(d), norm(axis));
@@ -1536,16 +1574,33 @@ fn meetings_in(
     // which zone meets the cube centred at `c` (bone frame `m`), if any,
     // with what, and for a blunt contact the dent direction: (zone,
     // contact, dent)
-    let meet =
-        |instant: usize, m: &[f32; 16], la: V3, lb: V3, c: V3| -> Option<(usize, Contact, u8, i32, bool)> {
+    // (the forearm's pass, `on_arm`: its one zone, `along_mm` from the
+    // grip's end back toward the elbow)
+    let meet = |blades: &[(V3, V3)],
+                on_arm: bool,
+                instant: usize,
+                m: &[f32; 16],
+                la: V3,
+                lb: V3,
+                c: V3|
+     -> Option<(usize, Contact, u8, i32, bool)> {
             let lo = c.map(|c| c - grow);
             let hi = c.map(|c| c + grow);
             let (t0, t1) = clip_segment(la, lb, lo, hi)?;
             let mut t = (t0 + t1) / 2.0;
-            let along = |t: f64| (t * length).round() as i32;
-            let mut zi = weapon.zone_index_at(along(t))?;
+            let along = |t: f64| match (on_arm, arm) {
+                (true, Some(a)) => -a.hand_mm - (t * f64::from(a.length_mm)).round().max(1.0) as i32,
+                _ => (t * (length + back) - back).round() as i32,
+            };
+            let mut zi = match (on_arm, fore) {
+                (true, Some(f)) => f,
+                _ => weapon.zone_index_at(along(t)).filter(|z| Some(*z) != fore)?,
+            };
             let mut g = zone_grow(&weapon.zones[zi]);
-            if g < grow {
+            if on_arm {
+                let (t0, t1) = clip_segment(la, lb, c.map(|c| c - g), c.map(|c| c + g))?;
+                t = (t0 + t1) / 2.0;
+            } else if g < grow {
                 // a thinner zone: its own cube, and where along it that is
                 let clip = |g: f64| clip_segment(la, lb, c.map(|c| c - g), c.map(|c| c + g));
                 let (t0, t1) = clip(g)?;
@@ -1554,6 +1609,7 @@ fn meetings_in(
                 // own cube is met too
                 if let Some(other) = weapon.zone_index_at(along(t))
                     && other != zi
+                    && Some(other) != fore
                 {
                     zi = other;
                     g = zone_grow(&weapon.zones[zi]);
@@ -1562,8 +1618,8 @@ fn meetings_in(
                 }
             }
             let zone = &weapon.zones[zi];
-            let d = travel(instant, t);
-            let thrusting = travel_cos(instant, d) >= thrust;
+            let d = travel(blades, instant, t);
+            let thrusting = !on_arm && travel_cos(blades, instant, d) >= thrust;
             // a point pierces on a thrust; a piercing zone that is not
             // thrusting strikes blunt; anything else meets as it is. A pick
             // head (weapons, batch 2) the other way round: its point
@@ -1603,7 +1659,10 @@ fn meetings_in(
             continue;
         }
         let grids = BoneGrid::all(placed);
-        for (instant, &(a, b)) in blades.iter().enumerate() {
+        // the weapon, then (slice 3) the forearm: a voxel it meets sooner
+        // is the forearm's
+        for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
+        for (instant, &(a, b)) in segments.iter().enumerate() {
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
                 let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
@@ -1633,12 +1692,12 @@ fn meetings_in(
                                     continue;
                                 };
                                 let i = i + offset;
-                                if first[i].is_some() {
+                                if first[i].is_some_and(|f| f.0 <= instant) {
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
                                 if let Some((zone, contact, dent, along, thrusting)) =
-                                    meet(instant, &bones[bone], la, lb, c)
+                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)
                                 {
                                     first[i] = Some((
                                         instant,
@@ -1657,11 +1716,29 @@ fn meetings_in(
             }
         }
         }
+        }
         met.extend(first.iter().enumerate().filter_map(|(i, f)| {
             f.map(|(instant, d2, zone, contact, dent, along, thrusting)| {
                 (instant, d2, g, i, zone, contact, dent, along, thrusting)
             })
         }));
+    }
+    // (solid bodies, slice 3: whatever meets first) what lies behind the
+    // base (a grip, a forearm) and the weapon ahead of it: whichever meets
+    // a body first is what lands there, and the other meets that body no
+    // more after that instant (met at the same instant, both do)
+    if back > 0.0 || fore.is_some() {
+        let behind = |z: usize| weapon.zones[z].to_mm <= 0;
+        // per group, the first instant behind and ahead
+        let mut first = vec![[usize::MAX; 2]; groups.len()];
+        for m in &met {
+            let side = usize::from(behind(m.4));
+            first[m.2][side] = first[m.2][side].min(m.0);
+        }
+        met.retain(|m| {
+            let [ahead, back] = first[m.2];
+            if behind(m.4) { m.0 <= ahead } else { m.0 <= back }
+        });
     }
     let key = |g: usize, i: usize| &groups[g].0[i].key;
     // (items as matter, slice 3a-2: armour in place of the skin, on the
@@ -1687,6 +1764,221 @@ fn meetings_in(
         })
         .collect();
     (met, instants)
+}
+
+/// Solid bodies, slice 3 (whatever meets first): the `meet.*` knobs. The
+/// forearm behind a grip (its length, 0 for none, and its half thickness),
+/// a grip's half thickness, mm; and how far a blade's edge may be turned
+/// from its way before it lands with its flat, degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MeetKnobs {
+    pub forearm_mm: i32,
+    pub forearm_half_mm: i32,
+    pub grip_half_mm: i32,
+    pub flat_deg: i32,
+}
+
+impl MeetKnobs {
+    pub fn read(r: &ArenaRead<'_>) -> fold3::Result<MeetKnobs> {
+        let get = |key: &str| -> fold3::Result<i32> {
+            Ok(i32::try_from(tuning::value_in(r, key)?).unwrap_or(i32::MAX))
+        };
+        Ok(MeetKnobs {
+            forearm_mm: get("meet.forearm_mm")?,
+            forearm_half_mm: get("meet.forearm_half_mm")?,
+            grip_half_mm: get("meet.grip_half_mm")?,
+            flat_deg: get("meet.flat_deg")?,
+        })
+    }
+}
+
+/// Solid bodies, slice 3: the forearm behind a swung weapon's hand, as
+/// [`whole`] gives it: its zone (an index into the whole weapon's zones),
+/// where the hand is (mm behind the base: the palm), its length (mm), and
+/// which way the edge faced at the first sample (world, any length; 0 for
+/// none), from which the hand's frame, and so the forearm's way, is found
+/// ([`arm_segments`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arm {
+    pub zone: usize,
+    pub hand_mm: i32,
+    pub length_mm: i32,
+    pub edge: [i32; 3],
+}
+
+/// Solid bodies, slice 3: `weapon` as a swing meets with all of it, not
+/// only what lies ahead of its base: its grip (`grip_mm` behind the base:
+/// a sword's hilt and pommel, a spear's butt) a blunt zone of
+/// `grip_half_mm`, and the forearm behind the hand that holds it, a soft
+/// blunt zone `forearm_mm` long of `forearm_half_mm`, met along its own
+/// segment ([`Arm`], [`arm_segments`]), its `along_mm` from below the
+/// grip's end on. The hand is at the grip's end (a spear's at its base,
+/// its butt behind it). Both meet with [`crate::throw::FLAT_AREA`]. The
+/// forearm's zone comes first, then the grip's, then the weapon's own. A
+/// shield, a row with no zones or one that already reaches behind its base
+/// is as it is, with no arm.
+pub fn whole(weapon: &Weapon, k: &MeetKnobs, edge: [i32; 3]) -> (Weapon, Option<Arm>) {
+    if weapon.plate.is_some() || weapon.zones.first().is_none_or(|z| z.from_mm < 0) {
+        return (weapon.clone(), None);
+    }
+    let blunt = |from_mm: i32, to_mm: i32, half: i32, soft: bool| Zone {
+        from_mm,
+        to_mm,
+        contact: Contact::Blunt,
+        half_thickness_mm: half.max(0),
+        contact_area: crate::throw::FLAT_AREA,
+        pointed: false,
+        soft,
+        spikes: 0,
+        pierce_pm: 1000,
+    };
+    let grip = weapon.grip_mm.max(0);
+    let hand = if weapon.is_spear_point() { 0 } else { grip };
+    let mut zones = Vec::with_capacity(weapon.zones.len() + 2);
+    let mut arm = None;
+    if k.forearm_mm > 0 {
+        // (below the grip's end, so no place along the weapon is its)
+        zones.push(blunt(-grip - k.forearm_mm, -grip, k.forearm_half_mm, true));
+        arm = Some(Arm { zone: 0, hand_mm: hand, length_mm: k.forearm_mm, edge });
+    }
+    if grip > 0 {
+        zones.push(blunt(-grip, 0, k.grip_half_mm, false));
+    }
+    zones.extend(weapon.zones.iter().cloned());
+    (Weapon { zones, ..weapon.clone() }, arm)
+}
+
+/// Solid bodies, slice 3: the forearm at each sample of `path`, (palm,
+/// elbow), world mm. The palm is `arm.hand_mm` behind the base along the
+/// weapon. The hand holds the weapon at a right angle out of the fist, 15°
+/// up the forearm (the page's GRIP, `attack.js`), its edge across the
+/// grip in the plane the wrist flexes in (EDGE): so the forearm runs from
+/// the palm along cos 15° × the edge + sin 15° × the weapon's axis, its
+/// length on. The edge is said at the first sample only; at each later one
+/// it is turned as the weapon's axis turned (the least turn). With no edge
+/// said, or one not across the blade within 15°, the forearm runs straight
+/// back along the weapon's line (a fist's, a punch's).
+pub fn arm_segments(path: &[Sample], arm: &Arm) -> Vec<(V3, V3)> {
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let unit = |a: V3| {
+        let l = norm(a);
+        if l < 1e-9 { None } else { Some(a.map(|x| x / l)) }
+    };
+    let axis_of = |s: &Sample| unit([0, 1, 2].map(|i| f64::from(s.tip[i]) - f64::from(s.base[i])));
+    let Some(a0) = path.first().and_then(axis_of) else {
+        return Vec::new();
+    };
+    let e = arm.edge.map(f64::from);
+    let edge0 = unit(e).filter(|u| dot(*u, a0).abs() <= (15f64).to_radians().sin());
+    let (c15, s15) = ((15f64).to_radians().cos(), (15f64).to_radians().sin());
+    path.iter()
+        .map(|s| {
+            let base = s.base.map(f64::from);
+            let a = axis_of(s).unwrap_or(a0);
+            let palm = [0, 1, 2].map(|i| base[i] - a[i] * f64::from(arm.hand_mm));
+            let way = edge0
+                .and_then(|e0| {
+                    // e0 turned by the least turn taking a0 to a
+                    let v = cross(a0, a);
+                    let c = dot(a0, a);
+                    if c <= -0.999 {
+                        return None;
+                    }
+                    let vxe = cross(v, e0);
+                    let ve = dot(v, e0);
+                    let ek = [0, 1, 2].map(|i| e0[i] * c + vxe[i] + v[i] * ve / (1.0 + c));
+                    let ek = [0, 1, 2].map(|i| ek[i] - a[i] * dot(ek, a));
+                    unit(ek).map(|ek| [0, 1, 2].map(|i| ek[i] * c15 + a[i] * s15))
+                })
+                .unwrap_or(a.map(|x| -x));
+            let elbow = [0, 1, 2].map(|i| palm[i] + way[i] * f64::from(arm.length_mm));
+            (palm, elbow)
+        })
+        .collect()
+}
+
+/// Solid bodies, slice 3: `weapon` landing with its flat: each edged zone
+/// blunt, as wide as the widest part over it (half of it either side of
+/// its line), with a contact area of [`crate::throw::FLAT_AREA`] at least
+/// (a thrown blade's flat, [`crate::throw::blunted`]); its points and
+/// blunt zones as they are.
+pub fn flat(weapon: &Weapon) -> Weapon {
+    let mut w = weapon.clone();
+    for z in &mut w.zones {
+        if z.contact == Contact::Edged {
+            let wide = weapon
+                .parts
+                .iter()
+                .filter(|p| p.from_mm < z.to_mm && p.to_mm > z.from_mm)
+                .map(|p| p.width_mm)
+                .max()
+                .unwrap_or(0);
+            z.contact = Contact::Blunt;
+            z.contact_area = z.contact_area.max(crate::throw::FLAT_AREA);
+            z.half_thickness_mm = z.half_thickness_mm.max(wide / 2);
+        }
+    }
+    w
+}
+
+/// Solid bodies, slice 3: whether a swing of `weapon` along `path` lands
+/// with its blade's flat, the page saying its edge's direction (`edge`,
+/// world, any length) at the first sample. The middle of its first edged
+/// zone is followed from the first sample to the first that has carried
+/// it half a voxel; its way there, across the blade, against the edge
+/// across the blade: turned more than `flat_deg` from it, the flat leads.
+/// Not flat: a weapon with no edged zone, a way along the blade (a
+/// thrust: `|cos| ≥ thrust_cos / 1000`, the point leads), no way, or an
+/// edge the server does not believe (not across the blade within 15°: the
+/// edge then leads, as it did before the page said).
+pub fn flat_on(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, thrust_cos: i64) -> bool {
+    let Some(z) = weapon.zones.iter().find(|z| z.contact == Contact::Edged) else {
+        return false;
+    };
+    let (Some(first), true) = (path.first(), weapon.length_mm > 0) else {
+        return false;
+    };
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (b0, t0) = (first.base.map(f64::from), first.tip.map(f64::from));
+    let axis = [0, 1, 2].map(|i| t0[i] - b0[i]);
+    let al = norm(axis);
+    if al < 1e-6 {
+        return false;
+    }
+    let axis = axis.map(|x| x / al);
+    let across = |d: V3| {
+        let a = dot(d, axis);
+        [0, 1, 2].map(|i| d[i] - axis[i] * a)
+    };
+    let e = edge.map(f64::from);
+    let el = norm(e);
+    if el < 1e-6 || dot(e, axis).abs() > el * (15f64).to_radians().sin() {
+        return false;
+    }
+    let e = across(e);
+    let t = f64::from(z.from_mm + z.to_mm) / 2.0 / f64::from(weapon.length_mm);
+    let at = |s: &Sample| [0, 1, 2].map(|i| f64::from(s.base[i]) + f64::from(s.tip[i] - s.base[i]) * t);
+    let p0 = at(first);
+    let Some(d) = path[1..]
+        .iter()
+        .map(|s| {
+            let p = at(s);
+            [0, 1, 2].map(|i| p[i] - p0[i])
+        })
+        .find(|d| norm(*d) >= f64::from(VOXEL_MM) / 2.0)
+    else {
+        return false;
+    };
+    if dot(d, axis).abs() >= norm(d) * thrust_cos as f64 / 1000.0 {
+        return false;
+    }
+    let d = across(d);
+    let (dl, el) = (norm(d), norm(e));
+    if dl < 1e-6 || el < 1e-6 {
+        return false;
+    }
+    dot(d, e).abs() / (dl * el) < f64::from(flat_deg).to_radians().cos()
 }
 
 type V3 = [f64; 3];
@@ -1823,16 +2115,26 @@ pub struct Winds {
     /// number of corpses the clone had left when the page last saw it made
     /// anew, `enemy_count`); None: not stated, as every line before.
     pub enemy: Option<u32>,
+    /// (Solid bodies, slice 3) Which way the striking blade's edge faced
+    /// at the path's first sample (its ` x` tail: world, per mille; 0 0 0
+    /// for no edge), which says whether it lands with its flat
+    /// ([`flat_on`]); stated, a clicked swing meets with all of its weapon
+    /// ([`whole`]). None: not stated, judged as every line before.
+    pub edge: Option<[i32; 3]>,
 }
 
-/// As derived, but `enemy` shown only when stated: a line without the
-/// ` e` tail prints as it did before (recorded digests hash this).
+/// As derived, but `enemy` and `edge` shown only when stated: a line
+/// without the ` e` or ` x` tail prints as it did before (recorded digests
+/// hash this).
 impl std::fmt::Debug for Winds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Winds");
         d.field("attacker_pm", &self.attacker_pm).field("bodies", &self.bodies);
         if let Some(n) = &self.enemy {
             d.field("enemy", n);
+        }
+        if let Some(e) = &self.edge {
+            d.field("edge", e);
         }
         d.finish()
     }
@@ -1845,6 +2147,7 @@ impl Winds {
             attacker_pm: 1000,
             bodies: Vec::new(),
             enemy: None,
+            edge: None,
         }
     }
 
@@ -2896,11 +3199,24 @@ fn apply_as(
                 .unwrap_or(&materials[&t])
                 .clone()
         };
+        // (solid bodies, slice 3: whatever meets first) a clicked swing
+        // whose line says which way its edge faced (the ` x` tail; a line
+        // without it is judged as before) meets with all of its weapon, its
+        // grip and the forearm behind it too, and a blade whose edge is
+        // turned from its way lands flat
+        let (met_by, arm) = match winds.edge {
+            Some(e) if own && !live && flail.is_none() && !stomp => {
+                let mk = MeetKnobs::read(&r)?;
+                let flat_led = flat_on(&req.path, &weapon, e, mk.flat_deg, knobs.thrust_cos);
+                whole(&if flat_led { flat(&weapon) } else { weapon.clone() }, &mk, e)
+            }
+            _ => (weapon.clone(), None),
+        };
         let carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
                 &req.path,
-                &weapon,
+                &met_by,
                 &attack,
                 &material_of,
                 req.speed_mm_s,
@@ -2910,6 +3226,7 @@ fn apply_as(
                 halt,
                 keen,
                 worn.as_ref(),
+                arm.as_ref(),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -7839,7 +8156,7 @@ mod carve_tests {
     /// What `weapon` meets of `placed` (flat bones) along `path`, at the
     /// default `strike.thrust_cos`.
     fn met_with(placed: &[Placed], path: &[Sample], weapon: &Weapon) -> Vec<Met> {
-        meetings_in(&[(placed, &flat())], path, weapon, THRUST_COS_DEFAULT).0
+        meetings_in(&[(placed, &flat())], path, weapon, THRUST_COS_DEFAULT, None).0
     }
 
     /// A weapon of `length` mm driven straight down (−y) along the line
@@ -9321,6 +9638,7 @@ mod carve_tests {
                 &swing.path,
                 &arms.sword,
                 THRUST_COS_DEFAULT,
+                None,
             );
             assert!(!met.is_empty());
             assert!(
@@ -10180,6 +10498,7 @@ mod carve_tests {
                 None,
                 None,
                 None,
+                None,
             )
             .0;
             let gone = removed(&o);
@@ -10224,6 +10543,7 @@ mod carve_tests {
                 &arms.knobs,
                 None,
                 keen,
+                None,
                 None,
             )
             .0
@@ -14425,6 +14745,61 @@ mod apply_tests {
         }
     }
 
+    // ---- solid bodies, slice 3: whatever meets first ----
+
+    /// The broadsword swept down across the clone's raised left arm (the
+    /// blade lying front to back across it), the point `along` mm from its
+    /// base passing through the arm's middle, the edge said to face
+    /// `edge` (none: not said, and then only what lies ahead of the base
+    /// meets, as before slice 3), on a fresh arena: what it did, and the
+    /// clone's voxels that changed.
+    fn sword_across_the_arm(along: f64, edge: Option<[i32; 3]>) -> (Struck, usize) {
+        let db = arena();
+        holding(&db, "broadsword");
+        let placed = db.read(|r| pose::place(r, CLONE, &spread_pose())).unwrap();
+        let site = row_centre(&placed, UPPER_LEFT_ARM, None).1;
+        let req = swing_at(&db, &spread_pose(), UPPER_LEFT_ARM, site, "broadsword", along, [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], "heavy", 0);
+        let before = voxels_of(&db, CLONE);
+        let s = apply_winded(&db, &req, &Winds { edge, ..Winds::full() }, T0, 1000).unwrap();
+        let after = voxels_of(&db, CLONE);
+        let changed = before.iter().filter(|(k, v)| after.get(k) != Some(v)).count();
+        (s, changed)
+    }
+
+    /// Too close for the blade: a sword whose grip, not its blade, comes
+    /// down on the arm lands blunt (nothing cut away), does less than its
+    /// blade does there, and still lands (the arm is bruised and shoved).
+    #[test]
+    fn a_blow_that_lands_with_the_grip_is_blunt_and_less_than_the_blade() {
+        let (grip, grip_changed) = sword_across_the_arm(-100.0, Some([0, 1000, 0]));
+        let (blade, _) = sword_across_the_arm(600.0, Some([0, 1000, 0]));
+        assert!(blade.removed > 0, "{blade:?}");
+        assert_eq!(grip.removed, 0, "{grip:?}");
+        assert!(grip_changed > 0, "the grip met nothing");
+        let shove = |s: &Struck| s.shoves.iter().find(|(b, _)| *b == CLONE).map_or(0, |(_, v)| v[0].abs().max(v[1].abs()));
+        assert!(shove(&grip) > 0, "{:?}", grip.shoves);
+    }
+
+    /// A blade whose edge is turned across its way lands with its flat:
+    /// blunt, nothing cut away; the same swing edge first cuts. An edge the
+    /// server does not believe (along the blade) is the edge leading.
+    #[test]
+    fn a_blade_turned_flat_lands_blunt() {
+        // the swing goes down (−y), the blade lies along z
+        let (edge_on, _) = sword_across_the_arm(600.0, Some([0, 1000, 0]));
+        let (flat_on, flat_changed) = sword_across_the_arm(600.0, Some([1000, 0, 0]));
+        let (along, _) = sword_across_the_arm(600.0, Some([0, 0, 1000]));
+        let (unsaid, _) = sword_across_the_arm(600.0, None);
+        assert!(edge_on.removed > 0, "{edge_on:?}");
+        assert_eq!(unsaid.removed, edge_on.removed);
+        assert_eq!(flat_on.removed, 0, "{flat_on:?}");
+        assert!(flat_changed > 0, "the flat met nothing");
+        assert_eq!(along.removed, edge_on.removed);
+        // turned 30° (within the knob's 45°): still the edge
+        let (turned, _) = sword_across_the_arm(600.0, Some([500, 866, 0]));
+        assert!(turned.removed > 0, "{turned:?}");
+    }
+
     /// The player in `suit` from head to foot.
     fn dressed(db: &Db<Arena>, suit: u8) {
         db.write(|tx| crate::armour::set_suit(tx, PLAYER, crate::armour::whole(suit))).unwrap();
@@ -15768,7 +16143,10 @@ mod apply_tests {
     ) -> Request {
         let placed = db.read(|r| pose::place(r, CLONE, pose)).unwrap();
         let w = weapon_row(db, weapon);
-        let zone = w.zone_at(along_mm as i32).expect("a zone there");
+        // (solid bodies, slice 3: behind the base, the grip or the forearm
+        // of `whole`)
+        let all = whole(&w, &MeetKnobs { forearm_mm: 260, forearm_half_mm: 40, grip_half_mm: 15, flat_deg: 45 }, [0, 0, 0]).0;
+        let zone = all.zone_at(along_mm as i32).expect("a zone there");
         let grow = 10.0 + f64::from(zone.half_thickness_mm);
         let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let near: Vec<f64> = placed
@@ -29074,6 +29452,7 @@ mod apply_tests {
             attacker_pm: wind,
             bodies: vec![],
             enemy: None,
+            edge: None,
         }
     }
 
@@ -29083,6 +29462,7 @@ mod apply_tests {
             attacker_pm: 1000,
             bodies: vec![(CLONE, wind)],
             enemy: None,
+            edge: None,
         }
     }
 
@@ -29361,6 +29741,7 @@ mod apply_tests {
                 attacker_pm: 0,
                 bodies: vec![(CLONE, 0)],
                 enemy: None,
+                edge: None,
             },
         ] {
             for roll in ROLLS {
@@ -29385,6 +29766,7 @@ mod apply_tests {
             attacker_pm: 1000,
             bodies: req.targets.iter().map(|t| (t.body, 1000)).collect(),
             enemy: None,
+            edge: None,
         };
         let plain = make();
         let a = apply(&plain, req, T0, roll).map(|s| Struck { id: 0, shoves: Vec::new(), ..s });
@@ -29501,6 +29883,7 @@ mod apply_tests {
                 attacker_pm: 300,
                 bodies: vec![(target, 300)],
                 enemy: None,
+                edge: None,
             };
             let a = arena();
             let req_a = blow(&a, PLAYER, CLONE);
