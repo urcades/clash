@@ -1646,7 +1646,7 @@ const duelMain = (DM) => {
       dress: Dress.create(), dressWounds: 0, donAt: -Infinity, donRefused: false,
       arch: Archer.create(), archerSeenAt: -Infinity, vel: [0, 0, 0], prevAt: null, drawing: null,
       thr: Thrower.create(), throwerSeenAt: -Infinity, gnr: Gunner.create(), recoil: Gun.recoilNew(), gunnerLast: null,
-      mend: Mend.create(), wrapping: false, hitAt: -Infinity, mendSeenAt: -Infinity, wrapAsked: false,
+      mend: Mend.create(), wrapping: false, hitAt: -Infinity, struckAt: -Infinity, mendSeenAt: -Infinity, wrapAsked: false,
       crouch: Crouch.create(), aimDrop: 0, dashDrop: 0, dashOrder: undefined,
       wind: Wind.create(), swingPaid: null, paid: { dashes: state.dashes, hops: 0 },
       strap: Doll.strapCreate(), shedDone: new Set(), strapAt: -Infinity, shedWant: null,
@@ -3343,7 +3343,7 @@ const duelMain = (DM) => {
   };
   function mendCtx(now, caps) {
     const hands = caps !== null && caps !== undefined ? ((caps & 1) ? 1 : 0) + ((caps & 2) ? 1 : 0) : 2;
-    const struck = cb.hitAt > cb.mendSeenAt;
+    const struck = cb.hitAt > cb.mendSeenAt || cb.struckAt > cb.mendSeenAt; // (fix-ups: or its own live blow, which ends a wrap on the server too)
     cb.mendSeenAt = now;
     return {
       wounds: woundList().filter((w) => w.body === cb.id), rolls: (belts.get(cb.id) || []).length, hands,
@@ -3508,11 +3508,16 @@ const duelMain = (DM) => {
   const snowSoak = new Map([[PLAYER, 0], [CLONE, 0]]);
   panel.onColdAir = (c) => { if (net) net.send(c === null ? "coldair off" : `coldair ${Math.max(-600, Math.min(600, Math.round(c * 10)))}`); };
   panel.onChill = (pm) => { if (net) net.send(`chill ${PLAYER} ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
-  const coldPos = (id) => (id === PLAYER ? player.p : cb.state.pos);
-  const coldDown = (id) => { const pose = id === PLAYER ? playerPose : cb.pose; return !!pose && !!(pose.down || pose.dead); };
+  // (deathmatch fix-ups: each npc's own place and pose, not the one driven
+  // last; and facts only for the bodies this page plays: in the duel every
+  // one, in the match its player's, on the bots' host its bots', never the
+  // host's ghost)
+  const coldPos = (id) => (id === PLAYER ? player.p : npcs.has(id) ? npcs.get(id).state.pos : null);
+  const coldDown = (id) => { const pose = id === PLAYER ? playerPose : npcs.has(id) ? npcs.get(id).pose : null; return !!pose && !!(pose.down || pose.dead); };
+  const coldPlays = (id) => !DM || (HOST ? npcs.has(id) && !npcs.get(id).puppet : id === PLAYER);
   function coldFacts(id, now) {
     const p = coldPos(id);
-    if (!p || deaths.has(id) || !sets.has(id)) return null;
+    if (!p || !coldPlays(id) || deaths.has(id) || !sets.has(id)) return null;
     const down = coldDown(id), hd = headOf(p, down), chest = [p[0], p[1] + (down ? 0.25 : 1.2), p[2]];
     const under = snowUnder(p);
     const wading = wetAt(p, waterHow[id]).depth || (grid && Grid.waterAt(grid, p[0], p[1], p[2]) ? 0.02 : 0);
@@ -4557,7 +4562,10 @@ const duelMain = (DM) => {
     dmBack(msg) {
       if (!DM) return;
       // (slice 4: the host's bot put back where the server says)
-      if (HOST) { const n = npcs.get(msg.body); if (n && !n.puppet) { for (let k = 0; k < 3; k++) n.state.pos[k] = msg.pos[k]; n.walker.vy = 0; } return; }
+      // (fix-ups: put there, not moved there: its weapon's last place is no
+      // path for a live contact)
+      if (HOST) { const n = npcs.get(msg.body); if (n && !n.puppet) { for (let k = 0; k < 3; k++) n.state.pos[k] = msg.pos[k]; n.walker.vy = 0; liveTrackers.delete(n.id); } return; }
+      liveTrackers.delete(PLAYER);
       const yaw = input.yaw;
       Object.assign(player, Move.make(msg.pos));
       input.yaw = yaw;
@@ -4629,6 +4637,7 @@ const duelMain = (DM) => {
         const n = addNpc(id, null);
         if (!n) continue; // (deathmatch, slice 3: its own body)
         Clone.restore(n.state, st);
+        liveTrackers.delete(id); // (deathmatch fix-ups: put there, not moved there: its weapon's last place is no path)
         n.state.known = true;
         n.pose.yaw = n.state.yaw;
         Motion.settle(n.pose, 0);
@@ -5847,8 +5856,8 @@ const duelMain = (DM) => {
     L.elev = Math.asin(Math.max(-1, Math.min(1, axis[1]))); // (gravity's pull on it, next frame)
     liveWalls(f, L, blade, axis, now, dt);
     const otherAt = (npcs.has(f.other) ? npcs.get(f.other).root : playerRoot).pos;
-    const rel = otherAt ? Live.relative(tr, L.row, blade, otherAt, dt) : null;
-    Live.keep(tr, blade, otherAt);
+    const rel = otherAt ? Live.relative(tr, L.row, blade, otherAt, dt, f.other) : null;
+    Live.keep(tr, blade, otherAt, f.other);
     // (the wrist turns the edge into the head's travel: drawn next frame, liveRoll)
     const im = Attack.itemMatrix(rig, f.bones, L.row, (voxelMm || 25) / 1000, liveEdgeM, L.hand);
     Live.edgeTurn(L.s, [im[0], im[1], im[2]], axis, rel ? rel.v : [0, 0, 0], dt);
@@ -5892,6 +5901,10 @@ const duelMain = (DM) => {
       logOnce("live", e);
     }
     if (!line || !net.send(Respawn.tail(line, enemy))) return;
+    // (deathmatch fix-ups: a blow it strikes ends its wrap on the server,
+    // bandage::interrupt; so here, else its `wrap-done` is refused)
+    if (f.id === PLAYER && driving === null) wrapState.since = null;
+    else if (npcs.has(f.id)) npcs.get(f.id).struckAt = performance.now(); // (after this frame's mendSeenAt, which is `now`)
     Live.sent(tr, met ? `w${v.id}` : v.id, now);
     if (met) Live.sent(tr, v.id, now); // (the body behind it is passed too, this approach)
     const c = { targets: new Set([v.id]), at: Live.headAt(L.row, blade.base, blade.tip), charge: 0, blunt: kind === "blunt", contact: kind, travel: rel.v, by: f.id, weapon: L.weapon, met: !!met };
@@ -8109,10 +8122,14 @@ const duelMain = (DM) => {
   // moving (still falling or sliding: its Pieces sim not yet asleep) }.
   // (weapon damage, slice 6: with `debris`, what broke off a weapon too:
   // the player may take it up, and the server makes it a weapon)
+  // (deathmatch fix-ups: only a piece an item lies as, by the `floor`
+  // frame, as the doll's: an item piece with none the server refuses to
+  // give, and a bot went back to it again and again)
   function floorItems(debris = false) {
     const out = [];
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
+      if (!floorItem || !floorItem.has(piece.id)) continue;
       if (!arms.weapons[piece.item] && !(debris && piece.item === "debris")) continue; // (items as matter, 2a: debris is no weapon to take)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
@@ -9858,6 +9875,10 @@ const duelMain = (DM) => {
     const was = cb;
     cb = n;
     try { cloneReborn({ pos, yaw }); } finally { cb = was; }
+    // (deathmatch fix-ups: its stance said at once, as a page joining says
+    // its own: the host's connection still holds the dead one's posture,
+    // lying, and refuses what a standing body does until it hears another)
+    n.state.sent = null; n.state.sentPosture = null;
     n.aim = Target.create();
     n.foe = null;
     n.hitSeen = n.hitAt;
@@ -9895,6 +9916,7 @@ const duelMain = (DM) => {
     // one's ground, a corpse on the tower or the gallery, is the top of a
     // first "fall" the new one is judged for where it stands)
     cb.fallState = Fall.create();
+    liveTrackers.delete(cb.id); // (deathmatch fix-ups: its weapon's last place was the dead one's)
     cb.walker.vy = 0; cb.walker.air = false; cb.walker.swim = false; cb.walker.slide = null;
     cb.router = Nav.router(); cb.spot = { at: -Infinity, spot: null, kind: null, since: null };
     const cs = sets.get(cb.id);

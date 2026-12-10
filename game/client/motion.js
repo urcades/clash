@@ -906,6 +906,10 @@ window.Motion = (() => {
   // voxel along each of 98 directions, by its lower corner), from a body
   // as Cut.rigid gives it ({ count, bone, local }); `half` is half a voxel
   // (metres). { bone: Uint16Array, local: Float32Array (3 per point) }.
+  // (Deathmatch fix-ups: a body with no voxels left, a fighter's own body
+  // once its corpse has taken them, has no hull: null, and what rests on it
+  // is the joints', as before any voxels came; an empty hull's lowest point
+  // was at infinity, and its lift and every pose sent with it not a number.)
   function hull(rig, body, half) {
     const nb = rig.bones.length, best = [];
     for (let b = 0; b < nb; b++) best.push(HULL_DIRS.map(() => ({ d: -Infinity, i: -1 })));
@@ -930,6 +934,7 @@ window.Motion = (() => {
         for (let c = 0; c < 3; c++) local.push(body.local[3 * r.i + c] + Math.sign(u[c]) * (half || 0));
       });
     });
+    if (!bone.length) return null;
     return { bone: Uint16Array.from(bone), local: Float32Array.from(local) };
   }
   // Without the body's voxels: the joints' places, a crude stand-in.

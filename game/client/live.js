@@ -240,9 +240,12 @@ window.Live = (() => {
   // one's, the earlier moved by how far the other body moved since, so the
   // path is the weapon's travel relative to it) and the relative speed of
   // its head (m/s), or null without a last frame.
-  function relative(tr, row, blade, otherAt, dt) {
+  // (Deathmatch fix-ups: `other`, the other body's id, and null too when
+  // last frame's was another body's: a weapon judged against one body and
+  // then the next is not a weapon that moved by the distance between them.)
+  function relative(tr, row, blade, otherAt, dt, other) {
     const prev = tr.prev;
-    if (!prev || !(dt > 0)) return null;
+    if (!prev || !(dt > 0) || prev.other !== other) return null;
     const moved = otherAt && prev.otherAt ? [0, 1, 2].map((k) => otherAt[k] - prev.otherAt[k]) : [0, 0, 0];
     const back = (p) => [0, 1, 2].map((k) => p[k] + moved[k]);
     const s0 = { base: back(prev.base), tip: back(prev.tip) }, s1 = { base: blade.base.slice(), tip: blade.tip.slice() };
@@ -271,7 +274,7 @@ window.Live = (() => {
   // leaves it.
   function sent(tr, id, now) { tr.armed.set(id, false); tr.last.set(id, now); }
   // Keep this frame's blade and the other body's place for the next.
-  function keep(tr, blade, otherAt) { tr.prev = blade ? { base: blade.base.slice(), tip: blade.tip.slice(), otherAt: otherAt ? otherAt.slice() : null } : null; }
+  function keep(tr, blade, otherAt, other) { tr.prev = blade ? { base: blade.base.slice(), tip: blade.tip.slice(), otherAt: otherAt ? otherAt.slice() : null, other } : null; }
   // The live line: the strike line `line` (Cut.request's, attack `live`)
   // sent as `live`.
   const line = (strikeLine) => (typeof strikeLine === "string" && strikeLine.startsWith("strike ") ? `live ${strikeLine.slice(7)}` : null);

@@ -795,6 +795,9 @@ fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// (Deathmatch, slice 2) Whether a line about `body` may go now: the
 /// duel's two count against `shared`, as they always have; each extra
 /// fighter has a `per`-a-second limit of its own for each kind of line.
+/// (Deathmatch fix-ups: every line that names its body and counted against
+/// the swaps' rate, the wraps, pulls, belts, packs and the rest, too; the
+/// bots' host, five bodies on one connection, was told "slow down".)
 fn allow(shared: &mut Rate, extra: &mut std::collections::HashMap<(&'static str, BodyId), Rate>, kind: &'static str, per: u32, body: BodyId) -> bool {
     if body <= bodies::CLONE {
         return shared.allow(Instant::now());
@@ -1622,7 +1625,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // (items as matter, slice 3a-1: a suit for either body, from the
             // chooser or the ` menu)
             Ok(ClientMsg::Suit(body, suit)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::armour::choose(&db, body, suit)
                 } else {
                     Err("slow down".into())
@@ -1631,14 +1634,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // (the armour stand, 6d: a take at a body's own stand; counted
             // with the swaps)
             Ok(ClientMsg::Don(body, suit, piece)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::armour::don(&db, body, suit, piece)
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::DonAt(body, suit, piece, from)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::armour::don_from(&db, body, from, suit, piece, now_ms())
                 } else {
                     Err("slow down".into())
@@ -1646,7 +1649,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             // (items as matter, slice 2b: the ` menu's obsidian blade)
             Ok(ClientMsg::Obsidian(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::items::give(&db, body, hand, "obsidian", now_ms())
                 } else {
                     Err("slow down".into())
@@ -2050,7 +2053,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
             }
             Ok(ClientMsg::Light(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     let at = held.seen(body).map(|(p, _)| p);
                     crate::fire::light(&db, body, hand, at, now_ms()).map(|lit| {
                         let what = match lit {
@@ -2175,7 +2178,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Kind(body, kind)) => crate::creature::set_kind(&db, body, kind),
             // (blood, slice 2) wrapping, picking up a roll, and the test aids
             Ok(ClientMsg::Wrap(body, step)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     match step {
                         wire::WRAP_START => crate::bandage::start(&db, body, now_ms()),
                         wire::WRAP_DONE => crate::bandage::finish(&db, body, now_ms()),
@@ -2186,7 +2189,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
             }
             Ok(ClientMsg::Pick(body, id)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::bandage::pick(&db, body, id)
                 } else {
                     Err("slow down".into())
@@ -2255,7 +2258,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     .map_err(|why| format!("body {body}: {why}"))
             }
             Ok(ClientMsg::Fetch(body, arrow)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::shot::fetch(&db, body, arrow)
                 } else {
                     Err("slow down".into())
@@ -2264,7 +2267,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // (the bow, slice 3: an arrow pulled out of one's own body, or
             // from a fallen one)
             Ok(ClientMsg::Pull(body, step, drop)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     match step {
                         wire::WRAP_START => crate::lodged::start(&db, body, now_ms()),
                         wire::WRAP_DONE => crate::lodged::finish(&db, body, now_ms(), drop),
@@ -2277,7 +2280,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // (bodies, slice 5: the TAB screen's choices, and armour and
             // rolls moved by hand; counted with the swaps)
             Ok(ClientMsg::WrapAt(body, step, seq)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     match step {
                         wire::WRAP_START => crate::bandage::start_at(&db, body, Some(seq), now_ms()),
                         _ => crate::bandage::finish_at(&db, body, Some(seq), now_ms()),
@@ -2287,7 +2290,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
             }
             Ok(ClientMsg::PullAt(body, step, drop, arrow)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     match step {
                         wire::WRAP_START => crate::lodged::start_at(&db, body, Some(arrow), now_ms()),
                         _ => crate::lodged::finish_at(&db, body, Some(arrow), now_ms(), drop),
@@ -2297,7 +2300,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 }
             }
             Ok(ClientMsg::Strap(body, step, what, target)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     match step {
                         wire::WRAP_START => crate::strap::start(&db, body, what, target, now_ms()),
                         wire::WRAP_DONE => crate::strap::finish(&db, body, what, target, now_ms()),
@@ -2312,56 +2315,56 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Hone(body, hand)) => tend(&db, &mut tended, body, hand, None),
             Ok(ClientMsg::Mend(body, hand)) => tend(&db, &mut tended, body, hand, Some(held.seen(body).map(|(p, _)| p))),
             Ok(ClientMsg::Belt(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::strap::belt(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Unbelt(body, slot, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::strap::unbelt(&db, body, slot, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Hang(body, hand, spot)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::gear::hang(&db, body, hand, spot, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Unhang(body, spot, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::gear::unhang(&db, body, spot, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Pack(body, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::gear::pack(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Unpack(body, n, hand)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::gear::unpack(&db, body, n, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::Gear(body, loose)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::gear::put_on(&db, body, loose, now_ms())
                 } else {
                     Err("slow down".into())
                 }
             }
             Ok(ClientMsg::PullFrom(body, arrow, drop)) => {
-                if swap_rate.allow(Instant::now()) {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body) {
                     crate::lodged::pull_from(&db, body, arrow, drop)
                 } else {
                     Err("slow down".into())

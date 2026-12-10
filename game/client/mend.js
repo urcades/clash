@@ -23,6 +23,7 @@ window.Mend = (() => {
   // place's field: the old room's 10.5)
   const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5;
   const STEP = 2; // m: each goal it backs off toward
+  const AGAIN_MS = 400; // ms: after a wrap, before the next (the player's, Belt's AGAIN_MS)
 
   const create = () => ({ state: "idle", since: 0, retryAt: -Infinity, wraps: 0, interrupted: 0 });
   const reset = (m) => Object.assign(m, create(), { wraps: m.wraps, interrupted: m.interrupted });
@@ -59,6 +60,10 @@ window.Mend = (() => {
       if (now - m.since >= ctx.wrapMs) {
         m.state = "idle";
         m.wraps++;
+        // (deathmatch fix-ups: and not again for AGAIN_MS, as the player's
+        // wrap, Belt.frame: its belt and wounds as the server leaves them
+        // are not here yet, and a wrap started on the old ones is refused)
+        m.retryAt = Math.max(m.retryAt, now + AGAIN_MS);
         return { decision: still, line: "wrap-done 2", say: "wrapped a wound", wrapping: false };
       }
       return { decision: still, line: null, say: "wrapping", wrapping: true };

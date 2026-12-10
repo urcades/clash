@@ -399,6 +399,54 @@ screen names no killer ("a mace"); scores are kept in memory, not stored
 - Not done: the host still runs the page's cosmetic frames (blood, weather);
   a rare `dm-at` with a non-finite lift is dropped (a bot's pose blending as it
   dies); the brief window before `dm-bots` arrives logs "not yours".
+- Fix-ups (2026-12-10), the lines the server refused from the host:
+  - `warm`: the page sent a row for every body it knew, each with the facts
+    of the npc driven last (`cb`). On the host that included the ghost
+    (body 7: "7 is not a fighter", or seven rows: "a warm line is ...").
+    Now each npc's own place and pose, and rows only for the bodies the
+    page plays (`coldPlays`: all in the duel; the player's in the match;
+    the host's bots). A player's page also sent its puppets' rows (the
+    server dropped them); now only its own.
+  - The non-finite lift: a body with no voxels left (its corpse has them)
+    had an empty hull, whose lowest point is at infinity. `Motion.hull`
+    is now null for it, so the joints stand in, as before voxels come.
+  - Live speeds of 250+ m/s: the tracker kept last frame's blade against
+    the last foe; when the foe changed, the gap between the two foes was
+    read as the weapon's travel. `Live.relative`/`keep` now take the other
+    body's id and give nothing across a change; a tracker is dropped when
+    its body is put somewhere (reborn, a `stance` frame, `dm-back`).
+  - Posture refusals after a respawn ("limp reaches nothing", "limp swings
+    only the ground blow", "limp wraps nothing"): the host's connection
+    kept the dead body's lying posture until the new one's stance changed.
+    `botAnew` now says the stance at once, as a loading page does.
+  - `wrap` right after `wrap-done` ("no roll on the belt", "no wound it can
+    wrap"): Mend now waits 400 ms after a wrap, as the player's `Belt.frame`.
+  - A bow piece with no item lying as it (an orphan in the server's store;
+    where it comes from is not found) drew a bot back every second.
+    `floorItems()` now lists only pieces the `floor` frame has an item for,
+    as the doll already did; the player's E no longer offers it either.
+  - Seen, not fixed: a bot's spear swung one-handed refused ("the spear is
+    held in one hand", with the page's "Attack.wield ... two-handed row"
+    warning); a limp bot's ragdoll once fell through the floor (its stance
+    then refused as beyond 100 m).
+  - `wrap-done` refused ("or a blow ended it"): the server ends a wrap when
+    the wrapper strikes (`bandage::interrupt`), and a bot's held weapon
+    still made live contacts while it wrapped. A live blow sent now ends
+    the wrap on the page too: the npc's Mend sees it as a blow (`struckAt`),
+    the player's wrap is started again.
+  - "slow down" on `wrap-stop` and the like: wraps, picks, pulls, fetches,
+    straps, belts, hangs, packs, gear, suits, dons, obsidian and light all
+    counted against the connection's one swap rate (4 a second), shared by
+    the host's five bots. They now go through `session::allow`, as swaps,
+    falls, stances and grips already did: bodies 1 and 2 share the old
+    limit, each extra fighter has its own.
+  - Left as they are: a paint "slow down" burst (seen once, 35 at once as
+    a new match began: the host sent 7 a second, the server, held up,
+    read a backlog together; a player's page gets the same after a stall);
+    a crawl or limp refused
+    in the 250 ms before a posture change is said (the player has the same
+    210 ms window); "flinched", "again too soon", "retching", "clashed"
+    (the server judging).
 
 ### As built (slice 6)
 
