@@ -38,6 +38,8 @@
 //   Air.active(A) → whether there is anything in the air (no: drawn as
 //     before, the renderer's pass skipped)
 //   Air.GLSL: the shaders' `airAt(p)` (vec2: t, s) and its uniforms;
+//     (deathmatch, slice 6c) `airAtSome(p, plumes)`: the same with only
+//     the plumes whose bits are set (the rest left out);
 //   Air.uniforms(A) → what they are set to ({ even, boxes, boxCount,
 //     plumes, plumeCount })
 window.Air = (() => {
@@ -180,7 +182,10 @@ highp float fogAt(highp vec3 p) {
   highp float wisp = 1.0 + ${WISP_DEPTH.toFixed(2)} * sin(${WISP[0].toFixed(2)} * (p.x - uAirBank[1].z)) * sin(${WISP[1].toFixed(2)} * (p.z - uAirBank[1].w));
   return uAirFog.x * (uAirFogMix.x * (uAirFog.w + (1.0 - uAirFog.w) * low) + uAirFogMix.y * b * wisp);
 }
-highp vec2 airAt(highp vec3 p) {
+// the air at p (what it takes, what it scatters); (deathmatch, slice 6c)
+// only the plumes whose bits are set in \`plumes\` are summed (those a ray
+// passes near: the air's pass); airAt sums them all
+highp vec2 airAtSome(highp vec3 p, int plumes) {
   highp float smoke = 0.0;
   for (int i = 0; i < ${MOST_BOXES}; i++) {
     if (i >= uAirBoxes) break;
@@ -189,6 +194,7 @@ highp vec2 airAt(highp vec3 p) {
   }
   for (int i = 0; i < ${MOST_PLUMES}; i++) {
     if (i >= uAirPlumes) break;
+    if ((plumes & (1 << i)) == 0) continue;
     highp vec4 q = uAirPlume[i];
     highp float h = p.y - q.y;
     if (h < -0.3 || h > ${PLUME_TALL.toFixed(2)}) continue;
@@ -201,6 +207,7 @@ highp vec2 airAt(highp vec3 p) {
   highp float ev = uAirFall + fogAt(p);
   return vec2(ev + smoke, ev + smoke * ${SMOKE_ALBEDO.toFixed(2)});
 }
+highp vec2 airAt(highp vec3 p) { return airAtSome(p, -1); }
 `;
   function uniforms(A) {
     const boxes = new Float32Array(8 * MOST_BOXES), plumes = new Float32Array(4 * MOST_PLUMES);

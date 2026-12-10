@@ -163,6 +163,7 @@ window.Render = (() => {
   const AIR_FLAME = 1.0; // the flames' light in the air, against on a surface
   const AIR_FLAME_REACH = 6; // m: the most a flame lights the air to (its light there a tenth of at its heart; it falls to nothing by it)
   const AIR_TAIL = 40; // m: (weather, slice 5) the air past the steps is taken as this far on, halfway (the fog lies low and in banks)
+  const AIR_PLUME_NEAR = 4; // m: (deathmatch, slice 6c) a ray passing further than this from a plume's column leaves it out of its steps (its σ there under e^-10 of its heart's)
   const AIR_KEY_SEEN = 0.6; // the key light's share in the even air's colour on the see-through things
   // (weather and light, slice L2) the flames' light (FireLight's lights)
   // (fix 5, 2026-12-09: 32, so every lamp of the ring and the fires with
@@ -178,6 +179,11 @@ window.Render = (() => {
   // share of each flame's light that reaches every way (bounced off the
   // floor, the walls and the snow round it: no normal and no shadow)
   const FLAME_SEARCH = 0.12, FLAME_SOFTEST = 0.3, FLAME_FILL = 0.2;
+  // (deathmatch, slice 6c) a surface's soft shadow from a flame is not
+  // looked up where all the light the shadow could take is under this (of
+  // white, before the surface's own colour): leaving it out there changes
+  // the colour by at most about a third of one of the screen's 255 steps
+  const FLAME_SHADOW_LEAST = 0.0015;
   const FLAME_SIZE = 0.1; // m: a flame's radius when its light gives none (FireLight's `size`)
   const FLAME_FALL = 0.25; // 1/m²: a flame's light falls off as 1 / (1 + d² × this), to nothing at its reach
   const FLAME_CAST = 1.5; // m: how far a body reaches round its origin (one further from a flame's face casts nothing in it)
@@ -248,6 +254,7 @@ uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: n
 uniform highp vec4 uFlame[${FLAMES_MAX}];
 uniform vec4 uFlameColor[${FLAMES_MAX}];
 uniform int uFlames;
+uniform float uShadowLeast; // (deathmatch, slice 6c) FLAME_SHADOW_LEAST (below 0 with r.leastOff: every one looked up)
 uniform highp sampler2DShadow uCube;
 // (L4) darkness hides as fog does (Sight's one measure: Sight.darkSigma):
 // the eye (xyz) and the share of the light its own light dims (w: a lit
@@ -393,7 +400,10 @@ vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap, inout vec3 seen) {
     // (fix 2) a little of it every way, the rest by the face's turn and the shadow
     float sh = 1.0;
     float w = uFlameColor[i].w;
-    if (lam > 0.0 && w >= 0.0) sh = flameShadowSoft(floor(w), v + f * (0.02 + 0.01 * d), f, r, max(fract(w), 0.02));
+    // (deathmatch, slice 6c) not far out in its reach, where its shadow
+    // would take less than FLAME_SHADOW_LEAST
+    vec3 fc = uFlameColor[i].rgb;
+    if (lam > 0.0 && w >= 0.0 && max(fc.r, max(fc.g, fc.b)) * att * lam * ${(1 - FLAME_FILL).toFixed(3)} >= uShadowLeast) sh = flameShadowSoft(floor(w), v + f * (0.02 + 0.01 * d), f, r, max(fract(w), 0.02));
     sum += uFlameColor[i].rgb * (att * (lam * sh * ${(1 - FLAME_FILL).toFixed(3)} + ${FLAME_FILL.toFixed(3)}));
   }
   return sum;
@@ -1479,6 +1489,7 @@ void main() {}`;
   // its shadow (if it casts one) read where the ray passes nearest) and how much of what is behind it lets through. Out: the light
   // added (rgb) and what is let through (a). The steps are spread by a
   // fixed noise per pixel, the steps closer near the eye.
+  const PLUMES_MOST = window.Air ? window.Air.MOST_PLUMES : 8, PLUME_TALL = window.Air ? window.Air.PLUME_TALL : 3.2; // (6c: Air's)
   const airFs = (air) => `#version 300 es
 precision highp float;
 ${LIT}
@@ -1489,13 +1500,15 @@ uniform ivec2 uFull; // the screen's size
 uniform highp mat4 uInvViewProj;
 uniform highp vec4 uMarch; // steps, the most stepped (m), the sky's distance (m), g
 uniform vec3 uAmbAir; // the ambient a bit of air takes in (rgb)
+uniform bool uPlumesAll; // (deathmatch, slice 6c: r.leastOff) every plume summed on every ray
 out vec4 outColor;
 float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
-float keySeen(highp vec3 p) {
+// (deathmatch, slice 6c: given the point in each cascade's light space, s0
+// and s1, worked out along the ray, not by a matrix each step)
+float keySeen(highp vec3 s0, highp vec3 s1) {
   if (uShadowInfo.x < 0.5) return 1.0;
   for (int i = 0; i < 2; i++) {
-    highp vec4 s = uShadowVP[i] * vec4(p, 1.0);
-    highp vec3 c = s.xyz * 0.5 + 0.5;
+    highp vec3 c = (i == 0 ? s0 : s1) * 0.5 + 0.5;
     if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {
       float seen = texture(uShadow, vec3((c.x + float(i)) * 0.5, c.y, c.z - 0.0004));
       // (the far cascade's rim: toward lit, so its edge draws no line in the air)
@@ -1522,6 +1535,34 @@ void main() {
   float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * ck, 1e-4), 1.5);
   bool keyOn = dot(uKeyColor, vec3(1.0)) > 0.0;
   vec3 keyL = uKeyColor * mix(1.0, hg, ${AIR_FORWARD.toFixed(2)}) * ${AIR_BRIGHT.toFixed(2)};
+  // (deathmatch, slice 6c) the ray in each cascade's light space: the
+  // shadows' projections are orthographic, so a point t along it is o's
+  // place there plus t times d's
+  highp vec3 ko0 = (uShadowVP[0] * vec4(o, 1.0)).xyz, kd0 = (uShadowVP[0] * vec4(d, 0.0)).xyz;
+  highp vec3 ko1 = (uShadowVP[1] * vec4(o, 1.0)).xyz, kd1 = (uShadowVP[1] * vec4(d, 0.0)).xyz;
+  // (6c) the plumes this ray passes within AIR_PLUME_NEAR of: the rest
+  // are left out of its steps (a plume's σ there is under e^-10 of its heart's)
+  int near = 0;
+  for (int i = 0; i < ${PLUMES_MOST}; i++) {
+    if (i >= uAirPlumes) break;
+    highp vec4 q = uAirPlume[i];
+    // its column: 0.3 m under its flame's light to PLUME_TALL over, leaning downwind
+    highp float y0 = q.y - 0.3, y1 = q.y + ${PLUME_TALL.toFixed(2)};
+    highp vec2 c = q.xz + uAirLean * ${(PLUME_TALL / 2).toFixed(2)};
+    highp float rad = ${AIR_PLUME_NEAR.toFixed(2)} + length(uAirLean) * ${(PLUME_TALL / 2).toFixed(2)};
+    // the part of the ray (t ≥ 0) among the column's heights, and its nearest to the column's axis there
+    highp float ta = 0.0, tb = 1e9;
+    if (abs(d.y) > 1e-6) {
+      highp float a = (y0 - o.y) / d.y, b = (y1 - o.y) / d.y;
+      ta = max(ta, min(a, b));
+      tb = min(tb, max(a, b));
+    } else if (o.y < y0 || o.y > y1) tb = -1.0;
+    if (tb < ta) continue;
+    highp vec2 e = o.xz - c, dxz = d.xz;
+    highp float dd = dot(dxz, dxz), tn = dd > 1e-12 ? clamp(-dot(e, dxz) / dd, ta, tb) : ta;
+    highp vec2 m = e + dxz * tn;
+    if (dot(m, m) <= rad * rad || uPlumesAll) near |= 1 << i;
+  }
   // the flames this ray passes within reach of: where it passes nearest (t0), how near (h²)
   highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}], shs[${FLAMES_MAX}];
   int mask = 0;
@@ -1547,8 +1588,9 @@ void main() {
   for (int k = 0; k < 64; k++) {
     if (k >= n) break;
     highp float ta = L * pow(float(k) / float(n), 1.5), tb = L * pow(float(k + 1) / float(n), 1.5);
-    highp vec3 p = o + d * (L * pow((float(k) + j) / float(n), 1.5));
-    highp vec2 sg = airAt(p);
+    highp float tp = L * pow((float(k) + j) / float(n), 1.5);
+    highp vec3 p = o + d * tp;
+    highp vec2 sg = airAtSome(p, near);
     highp float dt = tb - ta;
     // (fix-ups: the glow) each flame's light in this step: summed over the part of the
     // step within its reach, taken by the air where the step passes
@@ -1560,7 +1602,7 @@ void main() {
       if ((mask & (1 << i)) == 0) continue;
       highp float u0 = max(ta - t0s[i], -ws[i]), u1 = min(min(tb, dist) - t0s[i], ws[i]);
       if (!(u1 > u0)) continue;
-      highp vec2 sf = airAt(o + d * (t0s[i] + clamp(0.0, u0, u1)));
+      highp vec2 sf = airAtSome(o + d * (t0s[i] + clamp(0.0, u0, u1)), near);
       if (!(sf.y > 1e-5)) continue;
       highp float aa = sqrt(1.0 + K * h2s[i]), sk = sqrt(K);
       // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
@@ -1572,7 +1614,7 @@ void main() {
     highp float ext = exp(-sg.x * dt), took = (1.0 - ext) / sg.x; // ∫ T over the step, per T at its start
     float roof = uSkyBox.z > 0.0 && skyTop(p.xz) > p.y + 0.1 ? ${AIR_ROOFED.toFixed(2)} : 1.0;
     vec3 li = uAmbAir * roof;
-    if (keyOn) li += keyL * keySeen(p);
+    if (keyOn) li += keyL * keySeen(ko0 + kd0 * tp, ko1 + kd1 * tp);
     S += T * sg.y * li * took;
     T *= ext;
     if (T < 0.005) break;
@@ -1970,7 +2012,7 @@ void main() {
       skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
-      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
+      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), shadowLeast: gl.getUniformLocation(prog, "uShadowLeast"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
       dark: gl.getUniformLocation(prog, "uDark"), darkFull: gl.getUniformLocation(prog, "uDarkFull"),
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
@@ -1992,7 +2034,7 @@ void main() {
       cube: cubeOk ? { live: cubeLive, still: cubeStill, slots: Array.from({ length: FLAME_SHADOWS }, () => ({ key: null, at: 0 })), frame: 0 } : null,
       // (L3) light through the air: the programs, and the targets (made at the screen's size when first needed)
       air: airCopy ? {
-        pass: { prog: airProg, ...lit(airProg), depth: gl.getUniformLocation(airProg, "uDepth"), div: gl.getUniformLocation(airProg, "uDiv"), full: gl.getUniformLocation(airProg, "uFull"), invViewProj: gl.getUniformLocation(airProg, "uInvViewProj"), march: gl.getUniformLocation(airProg, "uMarch"), ambAir: gl.getUniformLocation(airProg, "uAmbAir"),
+        pass: { prog: airProg, ...lit(airProg), depth: gl.getUniformLocation(airProg, "uDepth"), div: gl.getUniformLocation(airProg, "uDiv"), full: gl.getUniformLocation(airProg, "uFull"), invViewProj: gl.getUniformLocation(airProg, "uInvViewProj"), march: gl.getUniformLocation(airProg, "uMarch"), ambAir: gl.getUniformLocation(airProg, "uAmbAir"), plumesAll: gl.getUniformLocation(airProg, "uPlumesAll"),
           even: gl.getUniformLocation(airProg, "uAirEvenS"), box: gl.getUniformLocation(airProg, "uAirBox"), boxes: gl.getUniformLocation(airProg, "uAirBoxes"), plume: gl.getUniformLocation(airProg, "uAirPlume"), plumes: gl.getUniformLocation(airProg, "uAirPlumes"), lean: gl.getUniformLocation(airProg, "uAirLean"),
           fall: gl.getUniformLocation(airProg, "uAirFall"), fog: gl.getUniformLocation(airProg, "uAirFog"), fogMix: gl.getUniformLocation(airProg, "uAirFogMix"), bank: gl.getUniformLocation(airProg, "uAirBank"), banks: gl.getUniformLocation(airProg, "uAirBanks") }, // (weather, slice 5: the fog's lie)
         join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
@@ -3147,6 +3189,7 @@ void main() {
     gl.uniformMatrix4fv(p.invViewProj, false, invViewProj);
     gl.uniform4f(p.march, AIR_STEPS, AIR_MARCH, AIR_SKY, AIR_G);
     gl.uniform3f(p.ambAir, ambAir[0], ambAir[1], ambAir[2]);
+    gl.uniform1i(p.plumesAll, r.leastOff ? 1 : 0); // (deathmatch, slice 6c)
     gl.uniform1f(p.even, u.even);
     gl.uniform4fv(p.box, u.boxes);
     gl.uniform1i(p.boxes, u.boxCount);
@@ -3276,6 +3319,7 @@ void main() {
       gl.uniform4f(p.dark, eye[12], eye[13], eye[14], Math.max(0, Math.min(1, frame.dazzle || 0))); // (L4)
       gl.uniform1f(p.darkFull, window.Sight ? Sight.adapted(frame.light || null) : 0);
       gl.uniform1i(p.flames, flames.count);
+      gl.uniform1f(p.shadowLeast, r.leastOff ? -1 : FLAME_SHADOW_LEAST); // (deathmatch, slice 6c)
       if (flames.count) {
         gl.uniform4fv(p.flame, flames.pos, 0, 4 * flames.count);
         gl.uniform4fv(p.flameColor, flames.color, 0, 4 * flames.count);

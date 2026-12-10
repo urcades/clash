@@ -534,6 +534,62 @@ hold 60 on this Mac (a guess from the 11 ms without the air).
   corpse in armour (the bots' corpses in this run lay without their shells);
   the GPU on another machine or a full-screen window.
 
+### As built (slice 6, third part)
+
+The air (the snow's fog, the fires' plumes) and the flames' light made
+cheaper; nothing is meant to look different.
+
+- **The flames' soft shadows** (`render.js`, the lit programs): a flame's
+  shadow is looked up only where its light could change the pixel by at
+  least `FLAME_SHADOW_LEAST` (0.0015 of full, below 1/255): its colour times
+  its fall-off times the angle times the part a shadow can take away. Far
+  or faint flames are added unshadowed. Same frame, before and after: at
+  most 1/255, on 0.4-1.5% of the pixels.
+- **The air's march** (`render.js` air pass, `air.js`): each ray first finds
+  which plumes it passes within `AIR_PLUME_NEAR` (4 m, plus the wind's
+  lean) of, as a column from the fire up `Air.PLUME_TALL`; each step sums
+  only those (`Air.airAtSome(p, plumes)`; `airAt` is all of them). The key
+  light's shadow along the ray is stepped in light space (two points, not a
+  matrix a step). Same frame: 0 pixels differ.
+- Tried and dropped: the lying snow in the depth-first pass (no gain: the
+  GPU already hides what is drawn over); stopping the march early where
+  only sky is seen (exact, no gain measured).
+- Test aid, not a knob: `r.leastOff` (true: every flame shadow looked up,
+  every plume summed), for same-frame checks like these.
+- **Measuring**: WebKit's GPU timer counts idle time too (it read 17-25 ms
+  for frames the GPU finished in 6-10). The numbers below are throughput:
+  the same frame drawn 6-8 times back to back and waited for; the best of
+  three. The Browser pane was a hidden, background page; 1024x768 unless
+  said; one Apple GPU.
+
+| case (view)                        | before: script / draws / GPU | after |
+|------------------------------------|------------------------------|-------|
+| night snow, 1-4 corpses (pinned)   | 3.8 / 329 / 6.4 ms           | 3.7 / 385 / 6.3 |
+| night snow, 1-4 corpses (own)      | 3.6 / 356 / 6.6              | 3.4 / 298 / 5.8 |
+| night snow, ~63 corpses (pinned)   | 5.2 / 353 / 11.1             | 4.4 / 355 / 9.7 |
+| night snow, ~63 corpses (own)      | 4.8 / 390 / 11.7             | 4.3 / 301 / 10.1 |
+| night snow, ~63, 1920x1080 (pinned)| 14.0 (GPU)                   | 13.0 |
+| night snow, ~63, 1920x1080 (own)   | 13.6                         | 11.2 |
+| day clear, 0-8 corpses (pinned)    | 2.7 / 316 / 5.6              | 2.7 / 325 / 5.1 |
+| day clear, ~65 corpses (pinned)    | 5.9 / 380 / 8.1              | 4.2 / 232 / 7.2 |
+| day clear, ~65 corpses (own)       | 5.2 / 323 / 7.3              | 3.6 / 252 / 6.7 |
+
+  Under 16 ms in every case here. The "before" and "after" are separate
+  runs (different corpses, the bots elsewhere); within one run, flipping
+  `r.leastOff` gave 6.9 to 6.5 ms (few corpses, own view) and no clear
+  difference at 1920x1080 with 63 corpses (10.8 / 10.9). Draw calls and
+  script times move with where the bots and corpses are, not with this
+  change. The fires' plumes keep the air pass on in clear weather too.
+- **Checked in play** (night snow, 63 corpses, about 4 minutes, bots
+  fighting): corpses woken by walkers 49 times, frozen again 46 times, each
+  about 16-19 s after; no page errors; the bots' log has many `paint: slow
+  down` lines (their paint rate, not the renderer). Oil lit beside a frozen
+  corpse: it stayed frozen and batched, and lost no voxels in 20 s, so fire
+  thawing a corpse was not seen. The duel page loads and runs.
+- **Not checked**: a corpse in armour (the laid and the bots' corpses were
+  bare); a retina or full-screen window (per-pixel costs grow with the
+  pixels: a guess, over 16 ms at twice 1920x1080); another GPU.
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried
