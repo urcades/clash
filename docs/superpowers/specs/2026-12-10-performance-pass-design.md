@@ -1,6 +1,6 @@
 # The performance pass
 
-Written 2026-12-10. Waiting for the owner's approval.
+Written 2026-12-10. Approved by the owner 2026-12-10: "I approve, resets are fine."
 
 ## 1. What the owner asked for
 
@@ -81,8 +81,7 @@ goes to the owner as a note.
 
 - **Format bumps** (slices 4 and 7): a bump moves the stored arenas aside, so
   runs in progress, corpses and floors on 8095 and the live site start fresh.
-  The two are made one bump if slice 4 is held until slice 7. **(guess: two
-  bumps are fine, each slice is deployed when built.)**
+  The two are made one bump if slice 4 is held until slice 7. The owner: resets are fine, so each slice is deployed when built.
 - The CLAUDE.md rule that one transaction is one strike holds.
 
 ## 6. How it is built and judged
