@@ -7,6 +7,9 @@
 FROM public.ecr.aws/flowercomputer/bog-build:1 AS build
 WORKDIR /src
 COPY . .
+# The image's server is built whole-program (fat LTO, one codegen unit), a few
+# MB smaller and no slower; local release builds stay quick.
+ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 RUN cargo build --release && strip target/release/duel
 
 FROM public.ecr.aws/flowercomputer/bog-run:1
