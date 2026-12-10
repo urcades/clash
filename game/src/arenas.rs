@@ -347,7 +347,7 @@ fn close(o: Option<Open>) {
 }
 
 /// Open the store at `path` and set it up as the server's arena.
-fn open_arena(path: &Path) -> Result<Db<Arena>, String> {
+pub(crate) fn open_arena(path: &Path) -> Result<Db<Arena>, String> {
     let shown = path.display().to_string();
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)

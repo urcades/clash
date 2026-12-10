@@ -16,6 +16,7 @@ pub mod clash;
 pub mod cold;
 pub mod creature;
 pub mod damage;
+pub mod dm;
 pub mod down;
 pub mod fall;
 pub mod fighters;
@@ -114,11 +115,29 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
 /// server's): `/ws?arena=<id>` plays in arena `id`, made the first time,
 /// and `/body/<n>.json?arena=<id>` exports a body from it.
 pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
+    arenas_app_with(arenas, None)
+}
+
+/// As `arenas_app`, and (deathmatch, slice 3) the one shared match, when
+/// given: `/dm/join?who=&name=&body=&form=&kit=` seats a browser
+/// (`joined\n<body> <x y z mm> <yaw mrad>`, or 503 and why), and
+/// `/ws?dm=<who>` plays its body.
+pub fn arenas_app_with(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
+    let join_dm = dm.clone();
     let route: Route = Box::new(move |req, _| {
         // (the weapon lab, slice 2: its page and what it asks of the server)
         if let Some(r) = lab_route(req) {
             return r;
+        }
+        if req.path == "/dm/join" {
+            let Some(m) = &join_dm else { return Response::not_found() };
+            let p = |k: &str| req.param(k).unwrap_or("");
+            let num = |k: &str| p(k).parse::<u8>().unwrap_or(u8::MAX);
+            return match m.join(p("who"), p("name"), p("body"), num("form"), num("kit")) {
+                Ok((body, s)) => Response::text(format!("joined\n{body} {} {} {} {}\n", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad)),
+                Err(why) => Response { status: "503 Service Unavailable", ..Response::text(format!("{why}\n")) },
+            };
         }
         match req.path.as_str() {
         "/" => page::page(),
@@ -148,6 +167,11 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
         let Some(offer) = kit::ws::wants(headers) else {
             return Some(stream);
         };
+        // (deathmatch, slice 3) a page of the match
+        if let (Some(m), Some(who)) = (&dm, req.param("dm")) {
+            session::run_dm(m.clone(), who, stream, &offer);
+            return None;
+        }
         match arenas.enter(req.param("arena").unwrap_or("")) {
             // the lease is held until the socket closes; (weather, slice 9)
             // a run with no weather yet draws one as a page enters

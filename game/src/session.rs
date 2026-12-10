@@ -343,7 +343,7 @@ fn forward_frame(
     read: fn(&ArenaRead<'_>) -> fold3::Result<String>,
     what: &'static str,
 ) {
-    std::thread::spawn(move || {
+    crate::place::spawn(move || {
         while !closed.load(Ordering::Relaxed) {
             match sub.wait() {
                 Ok(true) => match db.read(read) {
@@ -402,7 +402,7 @@ pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<Strin
 
 /// [`forward_frame`] for `pieces`, sending [`pieces_delta`]s.
 fn forward_pieces(sub: impl Wake, db: Arc<Db<Arena>>, out: Outbox, closed: Arc<AtomicBool>, first: String) {
-    std::thread::spawn(move || {
+    crate::place::spawn(move || {
         let mut last = piece_lines(&first);
         while !closed.load(Ordering::Relaxed) {
             match sub.wait() {
@@ -616,7 +616,7 @@ fn forward_items(
     want: Arc<AtomicBool>,
     all: Arc<AtomicBool>,
 ) {
-    std::thread::spawn(move || {
+    crate::place::spawn(move || {
         let mut last_floor: Option<String> = None;
         let mut fresh_sent: FreshSent = std::collections::HashMap::new();
         while !closed.load(Ordering::Relaxed) {
@@ -817,13 +817,45 @@ fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
+    run_in(db, stream, offer, None);
+}
+
+/// (Deathmatch, slice 3) A page of the match, `who` (which joined): the
+/// duel's session on the match's store, in its place, playing its own
+/// body only (`dm::acting`), the duel-only lines refused, its body's
+/// reports kept and checked, blows checked against where their targets
+/// were (`dm::Match::check_blow`).
+pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, stream: TcpStream, offer: &Offer) {
+    let _here = m.here();
+    run_in(m.db().clone(), stream, offer, Some((m, who.to_string())));
+}
+
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String)>) {
     let Ok(mut sock) = Socket::accept(stream, offer) else {
         return;
     };
     let out = sock.outbox();
+    // (deathmatch, slice 3) the page's seat: its body, held until the
+    // socket closes
+    let seat = match dm {
+        Some((m, who)) => match m.attach(&who, out.clone()) {
+            Some(seat) => Some(seat),
+            None => {
+                error(&out, "dm: join the match first (/dm/join)");
+                out.send(&Frame::Close(Some(1008)));
+                return;
+            }
+        },
+        None => None,
+    };
 
     // a browser that has just loaded holds no guard: every guard goes down
-    if let Err(e) = guard::lower_all(&db) {
+    // (deathmatch, slice 3: in the match, its own)
+    let lowered = match &seat {
+        Some(seat) => guard::set(&db, seat.body, false, now_ms()).map_err(|e| e.to_string()),
+        None => guard::lower_all(&db).map_err(|e| e.to_string()),
+    };
+    if let Err(e) = lowered {
         error(&out, &format!("could not lower the guards: {e}"));
     }
     // (the bow, ranged slice 1: nor flies any arrow: each lies where it was
@@ -1025,7 +1057,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let closed = Arc::new(AtomicBool::new(false));
     {
         let (out, closed) = (out.clone(), closed.clone());
-        std::thread::spawn(move || {
+        crate::place::spawn(move || {
             while !closed.load(Ordering::Relaxed) {
                 let commit = match voxel_sub.recv_timeout(POLL) {
                     Ok(Some(c)) => c,
@@ -1093,7 +1125,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     {
         let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
         let mut last = fire_now;
-        std::thread::spawn(move || {
+        crate::place::spawn(move || {
             while !closed.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(crate::fire::STEP_MS));
                 if db.read(crate::fire::active).unwrap_or(false)
@@ -1126,7 +1158,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     let grid_sync = Arc::new(AtomicBool::new(true));
     {
         let (out, closed, db, sync) = (out.clone(), closed.clone(), db.clone(), grid_sync.clone());
-        std::thread::spawn(move || {
+        crate::place::spawn(move || {
             let (mut generation, mut seq, mut summed, mut ticks) = (0u64, 0u64, 0u64, 0u64);
             while !closed.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(crate::grid::STEP_MS));
@@ -1265,7 +1297,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     );
     {
         let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        std::thread::spawn(move || {
+        crate::place::spawn(move || {
             while !closed.load(Ordering::Relaxed) {
                 match tuning_sub.recv_timeout(POLL) {
                     Ok(Some(_)) => {
@@ -1301,7 +1333,7 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
         // that moves the views but not what the frame shows, sends nothing
         // new.
         let (out, closed, db) = (out.clone(), closed.clone(), db.clone());
-        std::thread::spawn(move || {
+        crate::place::spawn(move || {
             let mut last = caps_now;
             while !closed.load(Ordering::Relaxed) {
                 let mut woke = match caps_sub.recv_timeout(POLL) {
@@ -1404,8 +1436,33 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
     // (the readout and bodies, slice 2) each body's posture as this page
     // last said it: what it may do by it (`down::Postures::gate`)
     let mut postures = crate::down::Postures::default();
+    // (deathmatch, slice 3) the roster, to this page as it opens
+    if let Some(seat) = &seat {
+        out.text(&seat.m.roster());
+    }
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
+        // (deathmatch, slice 3) its body's pose, and its round trip
+        if let Some(seat) = &seat {
+            if let Some(rest) = line.strip_prefix("dm-at ") {
+                let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
+                match ints.map_err(|_| "a dm-at line is a pose's integers".to_string()).and_then(|v| crate::pose::parse_pose(&v)) {
+                    Ok(pose) => {
+                        if let Err(back) = seat.m.report(seat.body, pose, now_ms()) {
+                            out.text(&format!("dm-back\n{} {} {}", back[0], back[1], back[2]));
+                        }
+                    }
+                    Err(e) => error(&out, &format!("dm-at: {e}")),
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("dm-pong ") {
+                if let Ok(t) = rest.trim().parse::<u64>() {
+                    seat.m.pong(seat.body, t);
+                }
+                continue;
+            }
+        }
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
         // grip's, an eye's or a guard's refusal is labelled, so the client
         // can tell it apart as the answer to what it sent
@@ -1421,7 +1478,27 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
             ) => Some(word),
             _ => None,
         };
-        let parsed = wire::parse(&line).map(|m| hold_places(m, &mut held, &db));
+        // (deathmatch, slice 3) in the match: the duel's own lines refused,
+        // a line for any body but its own refused, a blow whose target was
+        // nowhere near refused (before the place holds what it names), the
+        // warmth told for its own body only
+        let parsed = match (&seat, wire::parse(&line)) {
+            (Some(seat), Ok(m)) => {
+                if crate::dm::duel_only(&m) {
+                    Err("not in the deathmatch".to_string())
+                } else if let Some(b) = crate::dm::acting(&m).filter(|b| *b != seat.body) {
+                    Err(format!("body {b} is not yours"))
+                } else {
+                    match &m {
+                        ClientMsg::Strike(req, _) | ClientMsg::Live(req, _) | ClientMsg::Flail(req, _, _) | ClientMsg::Shot(_, req, _) => seat.m.check_blow(seat.body, req, now_ms()).map(|()| m),
+                        ClientMsg::Warm(hour, facts) => Ok(ClientMsg::Warm(*hour, facts.iter().filter(|(b, _)| *b == seat.body).cloned().collect())),
+                        _ => Ok(m),
+                    }
+                }
+            }
+            (_, parsed) => parsed,
+        };
+        let parsed = parsed.map(|m| hold_places(m, &mut held, &db));
         let parsed = parsed.and_then(|m| match postures.gate(&m) {
             Some(why) => Err(why),
             None => Ok(m),

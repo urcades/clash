@@ -1,4 +1,4 @@
-use duel::{arenas, arenas_app};
+use duel::arenas;
 
 fn main() {
     // the port first: a clash (another server already running) stops here,
@@ -41,6 +41,19 @@ fn main() {
             eprintln!("broken end skipped: {why}");
         }
     }
-    let (route, sockets) = arenas_app(arenas);
+    // (deathmatch, slice 3) the one shared match, in the hall whatever the
+    // place above: its own store
+    let dm_dir = format!("{data}/deathmatch");
+    let dm = match duel::dm::Match::open(std::path::Path::new(&dm_dir)) {
+        Ok(m) => {
+            m.keep();
+            Some(m)
+        }
+        Err(e) => {
+            eprintln!("the deathmatch is off: {e}");
+            None
+        }
+    };
+    let (route, sockets) = duel::arenas_app_with(arenas, dm);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

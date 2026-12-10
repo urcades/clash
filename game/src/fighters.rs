@@ -65,7 +65,7 @@ fn kits() -> Vec<&'static crate::kits::Kit> {
 /// `spawn-1`.. anchors (the hall's twelve), drawn from `seed` among those
 /// no fighter stands within 2 m of, or the first; with none, round the
 /// clone's mark. Feet mm and yaw mrad.
-fn spot(tx: &ArenaWrite<'_>, body: BodyId, seed: u64) -> fold3::Result<([i32; 3], i32)> {
+pub(crate) fn spot(tx: &ArenaWrite<'_>, body: BodyId, seed: u64) -> fold3::Result<([i32; 3], i32)> {
     let b = crate::place::get();
     let spawns: Vec<[i32; 4]> = (1..=99).map_while(|n| b.anchor(&format!("spawn-{n}"))).collect();
     let mut taken: Vec<[i32; 3]> = Vec::new();
@@ -114,18 +114,26 @@ pub fn add(db: &Db<Arena>, seed: u64) -> Result<(BodyId, Stance), String> {
         let Some(body) = free else {
             return refuse(format!("{MAX_FIGHTERS} bodies already fight"));
         };
-        let build = crate::ladder::slight();
-        bodies::remake(tx, body, "fighter", &build)?;
         let list = kits();
         let kit = list[(seed % list.len() as u64) as usize];
-        crate::kits::arm(tx, body, kit, &build)?;
-        crate::bandage::stock(tx, body, crate::bandage::START)?;
-        let (pos_mm, yaw_mrad) = spot(tx, body, seed >> 8)?;
-        let stance = Stance { pos_mm, yaw_mrad: Pose::rest(pos_mm, yaw_mrad).clamped().yaw_mrad, pitch_mrad: 0, roll_mrad: 0, posture: bodies::STANDING };
-        tx.stance.upsert(body, stance.clone())?;
+        let stance = make_in(tx, body, "fighter", &crate::ladder::slight(), kit, seed >> 8)?;
         Ok((body, stance))
     })
     .map_err(|e| said(e, "make a fighter"))
+}
+
+/// (Deathmatch, slice 3) Body `body` made in this transaction as `build`
+/// named `name`, in kit `kit`, with a full belt, standing at [`spot`]
+/// (drawn from `seed`): its stance. A human's body in the deathmatch, or an
+/// extra fighter.
+pub(crate) fn make_in(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64) -> fold3::Result<Stance> {
+    bodies::remake(tx, body, name, build)?;
+    crate::kits::arm(tx, body, kit, build)?;
+    crate::bandage::stock(tx, body, crate::bandage::START)?;
+    let (pos_mm, yaw_mrad) = spot(tx, body, seed)?;
+    let stance = Stance { pos_mm, yaw_mrad: Pose::rest(pos_mm, yaw_mrad).clamped().yaw_mrad, pitch_mrad: 0, roll_mrad: 0, posture: bodies::STANDING };
+    tx.stance.upsert(body, stance.clone())?;
+    Ok(stance)
 }
 
 /// Whether item place `at` is on `body` (held, worn, stowed, hung, on its
@@ -245,8 +253,20 @@ pub fn lay_down(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64) -> Res
             return refuse(format!("body {body} is alive"));
         }
         drop(r);
+        lay_in(tx, body, &corpse, now_ms)
+    })
+    .map_err(|e| said(e, "lay the fighter down"))
+}
+
+/// (Deathmatch, slice 3) Body `body` laid down in this transaction as a
+/// corpse in `corpse` (dead or not: a deathmatch body whose page left
+/// falls where it stands), as [`lay_down`] lays one, then [`unmake`].
+pub(crate) fn lay_in(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
+    {
+        let corpse = corpse.clone().clamped();
+        let corpse = &corpse;
         let id = bodies::new_body(tx)?;
-        crate::respawn::lay_corpse(tx, body, id, &corpse, now_ms)?;
+        crate::respawn::lay_corpse(tx, body, id, corpse, now_ms)?;
         crate::harms::move_to(tx, body, id)?;
         crate::armour::to_corpse(tx, body, id)?;
         crate::shot::to_corpse(tx, body, id)?;
@@ -255,8 +275,7 @@ pub fn lay_down(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64) -> Res
             bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
         }
         unmake(tx, body)
-    })
-    .map_err(|e| said(e, "lay the fighter down"))
+    }
 }
 
 /// The `fighter` reply: `fighter <body> <x> <y> <z> <yaw>` (feet mm, yaw

@@ -49,20 +49,68 @@ pub fn choose(name: &str) -> bool {
     CHOSEN.set(i).is_ok()
 }
 
+// (Deathmatch, slice 3) A place per thread: the deathmatch's store plays in
+// the hall whatever `DUEL_PLACE` chose, in the same process as the duel's
+// arenas. Every thread that works on the deathmatch's store runs with the
+// hall set here ([`Here`], [`spawn`]); every other thread reads the
+// process's choice. So the plan's ~70 readers ([`get`], [`is_ring`],
+// [`is_hall`]) stay as they were and each store meets only its own plan.
+thread_local! {
+    static HERE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The place this thread plays in: its own ([`Here`]), else the process's.
+fn current() -> usize {
+    HERE.with(|h| h.get()).unwrap_or_else(|| CHOSEN.get().copied().unwrap_or(0))
+}
+
+/// The index in [`PLACES`] of place `name`.
+pub fn index_of(name: &str) -> Option<usize> {
+    PLACES.iter().position(|p| *p == name)
+}
+
+/// While held, this thread plays in place `PLACES[i]`; let go, as before.
+pub struct Here(Option<usize>);
+
+impl Here {
+    pub fn set(i: usize) -> Here {
+        Here(HERE.with(|h| h.replace(Some(i))))
+    }
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        HERE.with(|h| h.set(self.0));
+    }
+}
+
+/// `std::thread::spawn`, the new thread playing in this thread's place.
+pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> std::thread::JoinHandle<()> {
+    let here = HERE.with(|h| h.get());
+    std::thread::spawn(move || {
+        HERE.with(|h| h.set(here));
+        f()
+    })
+}
+
 /// Whether the server plays in the ring (the ladder, slice 1).
 pub fn is_ring() -> bool {
-    CHOSEN.get() == Some(&1)
+    current() == 1
 }
 
 /// (Deathmatch, slice 1) Whether the server plays in the hall. Elsewhere
 /// it plays as the field does (no ladder); its racks hang no firearms.
 pub fn is_hall() -> bool {
-    CHOSEN.get() == Some(&2)
+    current() == 2
 }
 
 /// The chosen plan's text and file, for messages.
 fn plan() -> (&'static str, &'static str) {
-    match CHOSEN.get().copied().unwrap_or(0) {
+    plan_of(current())
+}
+
+fn plan_of(i: usize) -> (&'static str, &'static str) {
+    match i {
         1 => (RING, RING_FILE),
         2 => (HALL, HALL_FILE),
         _ => (PLAN, PLAN_FILE),
@@ -978,10 +1026,12 @@ pub fn build(plan: Plan) -> Result<Built, String> {
 }
 
 /// The arena's plan, built once.
+/// (Deathmatch, slice 3: each place's own, for the thread's place.)
 pub fn get() -> &'static Built {
-    static BUILT: OnceLock<Built> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let (text, file) = plan();
+    static BUILT: [OnceLock<Built>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let i = current();
+    BUILT[i].get_or_init(|| {
+        let (text, file) = plan_of(i);
         parse(text).and_then(build).unwrap_or_else(|e| panic!("{file}: {e}"))
     })
 }
