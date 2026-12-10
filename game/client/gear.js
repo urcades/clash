@@ -114,6 +114,7 @@ window.Gear = (() => {
   const OUTREACH = 0.2; // m: out-reached by this, it comes in behind its shield
   const UP_MS = 700; // ms the player is up and closed before it draws its shield again
   const STEP_MS = 1500; // ms a stow, draw or grip asked is waited for
+  const PUSH_SHOVE_MS = 2500; // (solid bodies, slice 5) ms between its shoves at a player near a drop
     const HEIGHTS = [0.92, 0.72, 0.55, 0.3]; // the head, chest, belly and thigh, of the height
   // (slice 3b: the part each height is, for the armour over it; and the
   // neck's height, tried too against plate)
@@ -137,7 +138,7 @@ window.Gear = (() => {
   const FOLLOW_MS = 400;
   const followMs = (k) => (k && Number.isFinite(k.followMs) ? Math.max(0, k.followMs) : FOLLOW_MS);
   const pickMargin = (k) => (k && Number.isFinite(k.pickMargin) ? Math.max(0, k.pickMargin) : PICK_MARGIN);
-  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null, picks: [], follow: null, follows: 0 });
+  const create = () => ({ first: true, shove: null, lastChange: -Infinity, you: undefined, youChangedAt: -Infinity, suit: undefined, stopped: 0, guardStops: 0, trip: null, two: null, upSince: null, turn: 0, blowAt: -Infinity, trips: 0, shoves: 0, stows: 0, farSince: null, picks: [], follow: null, follows: 0, pushShoveAt: -Infinity });
   const reset = (g) => Object.assign(g, create(), { trips: g.trips, shoves: g.shoves, stows: g.stows, picks: g.picks, follows: g.follows });
 
   const isShield = (e) => !!e && !!e.row && window.Weapons.style(e.row) === "shield";
@@ -350,7 +351,11 @@ window.Gear = (() => {
     if (ctx.bowHeld) return { decision: out, guard, line: null, say };
 
     // ---- the shield on its back for two hands, and back again ----
-    const openNow = !!you.down || !!(you.look && you.look.opened);
+    // (solid bodies, slice 5: you near a drop behind you, ctx.pushy (Brink):
+    // two hands on a spear held in one with the other hand free, kept while
+    // it lasts)
+    const pushy = Number(ctx.pushy) > 0;
+    const openNow = !!you.down || !!(you.look && you.look.opened) || (pushy && !h.shieldHand && !!g.two && !g.two.shieldHand);
     if (openNow) g.upSince = null; else if (g.upSince === null) g.upSince = now;
     const wh = h.weaponHand || (g.two && g.two.hand);
     // (fix-ups, 4.3: not while its shove's quick blow is to come)
@@ -359,7 +364,7 @@ window.Gear = (() => {
       g.stows++;
       line = `stow 2 ${HAND_N[h.shieldHand]}`;
       say = "shield on its back: two hands";
-    } else if (!g.two && you.down && fight && !h.shieldHand && h.weaponHand && !ctx.mine[h.weaponHand === "right" ? "left" : "right"] && (ctx.grip || 1) !== 2 && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2) && spearInOne(ctx, h.weaponHand)) {
+    } else if (!g.two && (you.down || pushy) && fight && !h.shieldHand && h.weaponHand && !ctx.mine[h.weaponHand === "right" ? "left" : "right"] && (ctx.grip || 1) !== 2 && !ctx.swinging && !ctx.pending && ctx.grips(ctx.mine[h.weaponHand].weapon).includes(2) && spearInOne(ctx, h.weaponHand)) {
       // (fix-ups, 4.4: the spear in one hand, the other free, over a lying
       // player: two hands on it, and one again once it is up)
       g.two = { step: "grip2", at: now, hand: h.weaponHand, shieldHand: null };
@@ -434,9 +439,12 @@ window.Gear = (() => {
     }
 
     // ---- the blow: which hand, the shove ----
-    if ((out.attack || (h.shieldHand && g.guardStops >= SHOVE_AFTER && fight && !you.down)) && !ctx.swinging) {
+    // (solid bodies, slice 5: you near a drop behind you, ctx.pushy: the
+    // shove, its strongest push, every PUSH_SHOVE_MS, guard or none)
+    const pushShove = pushy && now - g.pushShoveAt >= PUSH_SHOVE_MS;
+    if ((out.attack || (h.shieldHand && (g.guardStops >= SHOVE_AFTER || pushShove) && fight && !you.down)) && !ctx.swinging) {
       const a = out.attack || { kind: "light", height: 1.3 };
-      if (h.shieldHand && h.weaponHand && g.guardStops >= SHOVE_AFTER && !g.two) {
+      if (h.shieldHand && h.weaponHand && (g.guardStops >= SHOVE_AFTER || pushShove) && !g.two) {
         // (the shove reaches less than its weapon: in to its own distance
         // first, the farthest the plate's own path (Bout.trial) still meets
         // the guard there, less SHOVE_SLACK; never nearer than the bodies allow)
@@ -459,6 +467,7 @@ window.Gear = (() => {
           out.attack = { ...a, hand: h.shieldHand, kind: "light", holdMs: 0, move: { fwd: 0, side: 0 }, height: SHOVE_AIM };
           g.guardStops = 0;
           g.shoves++;
+          if (pushShove) g.pushShoveAt = now;
           g.shove = { at: now, stand: at };
           guard = false; // (the shove is the shield's own blow: its guard comes down for it, never gating it)
           say = "the shove: to load your guard";

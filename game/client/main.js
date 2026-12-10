@@ -1497,6 +1497,7 @@ const duelMain = (DM) => {
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
   // (solid bodies, slice 2: a testing aid, read only: the last shoves told, m/s)
   const shovesSeen = [];
+  const shovedAt = new Map(); // (solid bodies, slice 5) body → when it last took a shove (ms)
   window.duelShoves = () => shovesSeen.slice();
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
   window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
@@ -1631,6 +1632,7 @@ const duelMain = (DM) => {
       mind: Mind.rested(performance.now(), mindKnobs, Math.random), mindSwing: null, feet: Feet.create(), mode: null, cower: Cower.create(Math.random() * 1000),
       senses: Senses.create(), sensesPrime: true, sensed: null, ward: Ward.create(), wardAim: null, wits: WeatherMind.create(),
       pace: Pace.create(), ran: false, kit: Gear.create(), kitStopped: false, kitLineAt: -Infinity,
+      brink: Brink.create(), pushy: 0, press: false, // (solid bodies, slice 5: its sense of edges, Brink; how much its next blow should push)
       dress: Dress.create(), dressWounds: 0, donAt: -Infinity, donRefused: false,
       arch: Archer.create(), archerSeenAt: -Infinity, vel: [0, 0, 0], prevAt: null, drawing: null,
       thr: Thrower.create(), throwerSeenAt: -Infinity, gnr: Gunner.create(), recoil: Gun.recoilNew(), gunnerLast: null,
@@ -1660,7 +1662,7 @@ const duelMain = (DM) => {
   const npcLine = (l) => (cb.id === CLONE || typeof l !== "string" ? l : l.replace(/^(\S+) 2(?= |$)/, `$1 ${cb.id}`));
   const npcSend = (l) => net.send(npcLine(l));
   // (for the console and the browser checks: each npc's place, mind's mode and state)
-  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null }));
+  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null, edge: n.brink ? n.brink.kind : null, pushy: n.pushy || 0, edges: n.brink ? { ...n.brink.counts } : null, shoves: n.kit ? n.kit.shoves : 0, two: n.kit && n.kit.two ? n.kit.two.step : null }));
   // Every fighter: the player's, then each npc's (Bout.fighter).
   const fighters = () => [fp, ...Array.from(npcs.values(), (n) => n.f)];
   const running = () => Bout.cuts(fighters()); // the cuts running now
@@ -4486,6 +4488,7 @@ const duelMain = (DM) => {
     shove(msg) {
       for (const { body, v, down } of msg.rows) {
         shovesSeen.push({ body, v, down: !!down, at: Math.round(performance.now()) }); // (window.duelShoves)
+        shovedAt.set(body, performance.now()); // (slice 5: the minds press after a shove, and step away after one: Brink)
         if (shovesSeen.length > 20) shovesSeen.shift();
         const n = body === PLAYER ? null : npcs.get(body);
         const s = body === PLAYER ? player : n && !n.puppet ? n.walker : null;
@@ -6802,6 +6805,7 @@ const duelMain = (DM) => {
       grips: (w) => (arms ? Weapons.grips(arms, w, cb.id) : [1]),
       speed: cloneTripSpeed(now), youSpeed: youSeenSpeed(), you: yours ? yours.weapon : null,
       swinging: !!cb.f.swing, pending: !!cb.take || now - cb.kitLineAt < KIT_LINE_MS, regearMs,
+      pushy: cb.pushy || 0, // (solid bodies, slice 5: you near a drop behind you, Brink)
       // (the arena, slice 3: in the arena a new clone walks in to its rack first)
       walkIn: Place.current() !== Place.flat() && !inRing(),
       // (the bow, slice 4)
@@ -10479,6 +10483,7 @@ const duelMain = (DM) => {
         WeatherMind.reset(cb.wits); // (weather, slice 8)
         Pace.reset(cb.pace);
         Gear.reset(cb.kit);
+        Brink.reset(cb.brink); cb.pushy = 0; cb.press = false; // (solid bodies, slice 5)
         Dress.reset(cb.dress);
         Archer.reset(cb.arch); // (the bow, slice 4)
         Thrower.reset(cb.thr); // (throwing, slice 2: a new clone winds nothing up)
@@ -10496,7 +10501,9 @@ const duelMain = (DM) => {
       const isClone = cb.id === CLONE, dashAsked = isClone && cloneDashAsked; // (deathmatch, slice 2: the test keys, the ladder and the HUD's notes are the clone's)
       if (isClone) lastSeen = seen; // (the ladder, slice 4: its temper reads it)
       // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)
-      const steered = Senses.steer(cb.senses, Feet.decide(cb.feet, cb.mind, seen, Pace.knobs(mindKnobs), now, Math.random), seen, cb.mind, now);
+      // (solid bodies, slice 5: you near a drop behind you, its blows the ones that push, Brink's `pushy`)
+      const feetKnobs = cb.pushy > 0 || cb.press ? { ...Pace.knobs(mindKnobs), pushy: cb.pushy, press: cb.press } : Pace.knobs(mindKnobs);
+      const steered = Senses.steer(cb.senses, Feet.decide(cb.feet, cb.mind, seen, feetKnobs, now, Math.random), seen, cb.mind, now);
       // (stage 3E-3: its guard, Ward, on what it perceives: it may step out,
       // raise its guard, time a parry or strike first; off, `steered` as it is)
       const warded = Ward.decide(cb.ward, seen, steered, cb.senses.belief, cloneGear(seen, now), mindKnobs, now, Math.random);
@@ -10594,6 +10601,25 @@ const duelMain = (DM) => {
           geared.decision = wm.decision;
           if (wm.say) geared.say = geared.say ? `${geared.say} · ${wm.say}` : wm.say;
           if (wm.light !== null && net && !cb.f.swing && cloneOnFeet) net.send(`light ${cb.id} ${wm.light}`);
+        }
+      }
+      // (solid bodies, slice 5: Brink, over the weather and under Hazard: it
+      // drives you toward a drop behind you (round to put it there, in
+      // close, its blows the ones that push, pressing after a shove) and
+      // keeps its own back from one; Hazard, after, still saves it)
+      {
+        const bk = Brink.knobs(tuningValues), aidB = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0;
+        const youP = seen && seen.other && seen.other.pos ? seen.other.pos : player.p, sr = (seen && seen.self && seen.self.radius) || HULL, yr = (seen && seen.other && seen.other.radius) || HULL;
+        const br = fighting && !retches && !chooser.open && !aidB && cb.state.pos && cloneOnFeet ? Brink.decide(cb.brink, geared.decision, {
+          b: Place.current(), hazard, me: cb.state.pos, you: youP, youDown: !!(seen && seen.other && seen.other.down), youAlive: !(seen && seen.other && seen.other.alive === false),
+          radii: sr + yr, stand: Feet.strike(Number(seen && seen.self && seen.self.reach) || 1, sr + yr),
+          shovedMe: now - (shovedAt.get(cb.id) ?? -Infinity), shovedYou: now - (shovedAt.get(PLAYER) ?? -Infinity), take: !!cb.take,
+        }, bk, now) : null;
+        cb.pushy = br ? br.pushy : 0;
+        cb.press = !!(br && br.press);
+        if (br && br.kind) {
+          geared.decision = br.decision;
+          if (br.say) geared.say = geared.say ? `${geared.say} · ${br.say}` : br.say;
         }
       }
       // (hazards, slice 5: Hazard, over the Thrower: it saves itself (out of

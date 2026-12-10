@@ -114,9 +114,9 @@ import { ALL_ARMS } from "./swing-physics.mjs";
 import { load } from "../test/load.mjs";
 import { lying, place as placeLying, bladeToLying, FALLS } from "./lying-body.mjs";
 
-load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js", "run-weather.js"]);
+load(["creature.js", "nav.js", "overhead.js", "rack.js", "wind.js", "mind.js", "crouch.js", "mortal.js", "bout.js", "feet.js", "blade.js", "senses.js", "guard.js", "ward.js", "pace.js", "gear.js", "live.js", "stand.js", "dress.js", "bow.js", "lodged.js", "archer.js", "throw.js", "thrower.js", "water.js", "fire.js", "mech.js", "hazard.js", "brink.js", "down.js", "sky.js", "air.js", "sight.js", "fog.js", "cold.js", "weather-mind.js", "run-weather.js"]);
 const { Sky, Air, Sight, WeatherMind, RunWeather } = globalThis;
-const { Creature, Down, Water, Fire, Mech, Hazard, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
+const { Creature, Down, Water, Fire, Mech, Hazard, Brink, Bout, Feet, Mind, Move, Wind, Pace, Senses, Ward, Guard, Clone, Attack, Weapons, Blade, Crouch, Overhead, Gear, Rack, Live, Motion, Rig, Dress, Bow, Lodged, Archer, Throw, Thrower, Place, Nav } = globalThis;
 
 // ---- (the arena, slice 3) the place: the arena's plan built once, and the
 // clone's map of it (Nav), for the arena scenarios (ARENA_SCENARIOS); every
@@ -127,12 +127,15 @@ let ARENA = null;
 // the mechanisms (Mech, stepped each frame as the page does) and the
 // hazards the clone reads (Hazard); `fresh`: a place of its own, for a
 // scenario that changes it (a rope cut, a portcullis dropped))
-function buildArena() {
-  const text = fs.readFileSync(new URL("../../models/place.txt", import.meta.url), "utf8");
+function buildArena(file = "place.txt") {
+  const text = fs.readFileSync(new URL(`../../models/${file}`, import.meta.url), "utf8");
   const b = Place.build(Place.parse(text));
   return { b, nav: Nav.build(b, NAV_OPTS()), water: Water.make(b), fire: Fire.make(), mech: Mech.make(b), hazard: Hazard.make(b), changes: [] };
 }
-export function arenaPlace(fresh = false) {
+// (solid bodies, slice 5: `file` another place's plan, the hall's: kept apart)
+const PLACES_BUILT = new Map();
+export function arenaPlace(fresh = false, file = null) {
+  if (file) { if (fresh || !PLACES_BUILT.has(file)) PLACES_BUILT.set(file, buildArena(file)); return PLACES_BUILT.get(file); }
   if (fresh) return buildArena();
   if (!ARENA) ARENA = buildArena();
   return ARENA;
@@ -822,12 +825,21 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   // (the arena, slice 3: an ARENA_SCENARIOS entry plays in the arena: its
   // racks by the plan's anchors, both bodies on its heights, the clone's
   // goals by its way, Nav, as main.js; put back to the old room after)
-  const AR = arena ? arenaPlace(!!arena.fresh) : null;
+  const AR = arena ? arenaPlace(!!arena.fresh, arena.place || null) : null;
   if (AR) Place.use(AR.b);
   // (hazards, slice 5: the scenario's fire, the mechanisms afresh, the
   // clone's hazard knobs (arena.knobs: clone.hazards 0 for a before), its
   // memory, whether its kit floats; `hz` the tally)
   const HK = Hazard.knobs(arena && arena.knobs ? arena.knobs : {}), hst = Hazard.create();
+  // (solid bodies, slice 5: the minds push, Brink, as main.js: its knobs
+  // (arena.knobs: clone.edge_pm 0 for a before), its memory, its `pushy`
+  // for the next frame's feet and gear; `eg` the tally: a blow landed with
+  // a drop behind you within clone.edge_drive_mm, your falls past one, its
+  // own time with its back near one; arena.shove (m/s): a landed blow's
+  // shove on you, modelled (no server here), more for a thrust or a heavy)
+  const BKN = Brink.knobs(arena && arena.knobs ? arena.knobs : {}), bst5 = Brink.create();
+  let cPushy = 0, cPress = false;
+  const eg = { landed: 0, toEdge: 0, youFell: 0, fellAt: null, backS: 0, kinds: {}, lowY: Infinity };
   let cFloats = !(arena && arena.floats === false), cAflame = !!(arena && arena.aflame);
   // (the readout and bodies, slice 5: the armour kinds it wears that sink
   // it (arena.plate: how many kinds it takes off before it floats, the
@@ -1007,6 +1019,8 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       });
       Nav.stepBody(pFeet, AR.b, pFrom, dt, !!P.jump, WET_OPTS(AR));
       P.jump = false;
+      // (solid bodies, slice 5: you fell off an edge, Brink's drop)
+      if (eg.fellAt === null && P.pos[1] < arena.P[1] - Brink.DEFAULTS.dropM) { eg.fellAt = now / 1000; eg.youFell = 1; }
       // (hazards, slice 5: the mechanisms where they are this frame, for
       // both bodies, as main.js's mechFrame: the map told where a part
       // started or stopped; a body caught counted)
@@ -1041,7 +1055,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
       if (P.swing && P.swing !== heardSwing) { heardSwing = P.swing; if (Senses.hear(senses, { kind: "swing", pos: P.pos.slice(), reach: 2.5, t: now, by: PLAYER }, { id: CLONE, pos: C.pos }, K, rng)) crx.blind.heard++; }
     }
     const seen = Senses.perceive(senses, truth, cr.blind ? { left: 1, right: 1 } : { left: 0, right: 0 }, K, now, rng, lookOf(now));
-    const fed = Feet.decide(feet, mind, seen, Pace.knobs(K), now, rng);
+    const fed = Feet.decide(feet, mind, seen, cPushy > 0 || cPress ? { ...Pace.knobs(K), pushy: cPushy, press: cPress } : Pace.knobs(K), now, rng);
     const steered = Senses.steer(senses, fed, seen, mind, now);
     const hs = Guard.hands(ARMS, holds, CLONE), rows = Weapons.items(holds, CLONE, ARMS).filter((e) => hs.includes(e.hand)).map((e) => ARMS.weapons[e.weapon]);
     const hand = seen.self.hand, light = Weapons.swingFor(ARMS, holds, CLONE, "light", hand) || Weapons.swingFor(ARMS, holds, CLONE, "light");
@@ -1068,6 +1082,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     const R = hd(1), L = hd(0), wHand = R && R.row && !["shield", "fists"].includes(Weapons.style(R.row)) ? R : L;
     const youSeen = Math.hypot(senses.vel[0], senses.vel[1]);
     const gctx = {
+      pushy: cPushy, // (solid bodies, slice 5)
       guard: paced.guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed,
       rack: (rackside || AR ? rackList() : []).concat(BS ? floorBows() : []),
       blade: (w, h, g) => { const row = ARMS.weapons[w]; return row ? { row, style: Attack.style(row, g), grip: g, hand: h, rig } : null; },
@@ -1230,6 +1245,15 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
     // danger; its E at a lever and what it puts down modelled as the
     // server has them)
     if (AR) {
+      // (solid bodies, slice 5: Brink, under Hazard, as main.js)
+      const R2 = Move.BODY_RADIUS * 2;
+      const br = Brink.decide(bst5, d, { b: AR.b, hazard: AR.hazard, me: C.pos, you: senses.belief ? seen.other.pos : P.pos, youDown: P.down, youAlive: true, radii: R2, stand: Feet.strike(truth.self.reach || 1, R2),
+        shovedMe: Infinity, shovedYou: eg.fellAt === null && eg.shovedAt !== undefined ? now - eg.shovedAt : Infinity, take: false }, BKN, now);
+      cPushy = br.pushy;
+      cPress = br.press;
+      if (br.kind) { d = br.decision; eg.kinds[br.kind] = (eg.kinds[br.kind] || 0) + dt; }
+      if (br.say) add(hz.says, br.say, frameMs);
+      { const bu = [C.pos[0] - P.pos[0], C.pos[2] - P.pos[2]], n = Math.hypot(bu[0], bu[1]) || 1, e = Brink.sense(AR.b, AR.hazard, C.pos, [bu[0] / n, bu[1] / n], BKN.on ? BKN : Brink.DEFAULTS); if (e && e.dist <= Brink.DEFAULTS.backM && e.deadly >= Brink.MIN_DEADLY) eg.backS += dt; }
       Hazard.view(AR.hazard, { water: AR.water, fire: AR.fire, mech: AR.mech, now, floats: cFloats, wind: wind.wind / Math.max(1, wind.capacity), k: HK });
       const edgeHand = [1, 0].find((n) => { const h = holds.get(`${CLONE}:${n}`), row = h && ARMS.weapons[h.weapon]; return row && (row.zones || []).some((z) => z.contact === "edged"); });
       const heavyHand = cFloats ? undefined : [1, 0].find((n) => holds.get(`${CLONE}:${n}`));
@@ -1459,7 +1483,22 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
           // (slice 3b: on a piece the blow does not get through: turned)
           const turned = !g && !!suits && !s.down && !Blade.through(s.blade.row, s.variant, suits, partMet(b.part, b.y));
           if (turned) st.turned++;
-          else if (g) st.guarded++; else { st.landed++; if (!s.down) { const z = whereOn(b.y); st.where[z] = (st.where[z] || 0) + 1; } if (s.open) gst.openLanded++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
+          else if (g) st.guarded++; else {
+            // (solid bodies, slice 5: with a drop behind you within
+            // clone.edge_drive_mm; arena.shove: you carried back, modelled)
+            if (AR && !s.down) {
+              const ux = P.pos[0] - C.pos[0], uz = P.pos[2] - C.pos[2], un = Math.hypot(ux, uz) || 1;
+              const e = Brink.sense(AR.b, AR.hazard, P.pos, [ux / un, uz / un], Brink.DEFAULTS);
+              eg.landed++;
+              if (e && e.dist <= Brink.DEFAULTS.driveM && e.deadly >= Brink.MIN_DEADLY) eg.toEdge++;
+              if (arena.shove) {
+                const pushes = s.kind === "heavy" || ((s.blade.grip || 1) === 2 && /stab|thrust|lunge|plunge|jab-/.test(s.variant || "")) || s.style === "shield";
+                const v = arena.shove * (pushes ? 1 : 0.35);
+                Move.shove(pFeet, [(ux / un) * v, (uz / un) * v]);
+                eg.shovedAt = now;
+              }
+            }
+            st.landed++; if (!s.down) { const z = whereOn(b.y); st.where[z] = (st.where[z] || 0) + 1; } if (s.open) gst.openLanded++; if (s.down) { gst.landedDown++; gst.partsDown[b.part] = (gst.partsDown[b.part] || 0) + 1; } if (st.firstLandAt === null) st.firstLandAt = now; }
         } else { st.missed++; st.misses.push(b.d); Gear.blow(kit, "missed"); if (s.blade.style === "shield") gst.shoveMissed++; }
         if (trace) st.log.push(`${(now / 1000).toFixed(2)}   [bearErr ${wrap(yawFacing(C.pos, P.pos) - C.yaw).toFixed(2)} d ${trueDist.toFixed(2)}] -> ${b.d <= 0 ? `on the ${b.part}` : `miss by ${b.d.toFixed(2)}, nearest the ${b.part}`} at y ${Number.isFinite(b.y) ? b.y.toFixed(2) : "-"}`);
         if (s.wall && !(b.d <= 0)) { shy = { until: now + Live.SHY_MS, normal: s.wall.normal }; walls.shy++; }
@@ -1706,6 +1745,7 @@ export function simulate({ loadout = "sword", scenario = "still", seed = 1, seco
   return {
     weather: weather ? { ...wtally, dashes: C.dashes || 0, says: st.says } : null, // (weather, slice 8)
     hazards: AR ? hz : null,
+    edge: AR ? { ...eg } : null, // (solid bodies, slice 5)
     creature: crx, // (creatures 5)
     arena: AR ? { ...ast, end: C.pos.slice(), you: P.pos.slice(), holding: [...holds].filter(([k]) => k.startsWith(`${CLONE}:`)).map(([k, v]) => `${k}=${v.weapon}`).join(" ") } : null,
     loadout, scenario, seed, seconds,
@@ -2093,6 +2133,39 @@ export function hazardTable(seconds = 40, seeds = [1, 2, 3]) {
   return out.join("\n");
 }
 
+// ---- (solid bodies, slice 5) the minds push: the clone and the hall's
+// edges (hall.txt: the south walkway, its top 4 m up; its moat opening x
+// -18..-14 at z -24, 6.2 m down onto the spikes; its court-side gap x
+// -12..-9 at z -20.5, 4 m down to the terrace). Each run with its edge
+// play on and off (clone.edge_pm 0), a landed blow shoving you back at
+// `shove` m/s for a two-handed thrust, a heavy or the shield's shove, a third of it
+// for the rest (modelled: no server here). Its line: your falls, the
+// blows landed with a drop behind you (within clone.edge_drive_mm), its
+// own time with its back near a drop, what it did for the edge ----
+export const EDGE_SCENARIOS = {
+  // you a metre from the moat opening, the clone on the walkway's inner side: the drop behind you
+  moat: { place: "hall.txt", P: [-16, 4, -23], C: [-16, 4, -20.9], move: standAt, shove: 2 },
+  // the same opening, the clone coming along the walkway from the west: round to put it behind you
+  round: { place: "hall.txt", P: [-16, 4, -22.8], C: [-19.8, 4, -22.2], move: standAt, shove: 2 },
+  // the court-side gap behind you (4 m down to the terrace)
+  court: { place: "hall.txt", P: [-10.5, 4, -21.2], C: [-10.5, 4, -23.2], move: standAt, shove: 2 },
+  // the clone with its back to the moat opening, you on the inner side
+  back: { place: "hall.txt", P: [-16, 4, -21.2], C: [-16, 4, -23.3], move: standAt, shove: 2 },
+};
+export function edgeTable(seconds = 40, seeds = [1, 2, 3]) {
+  const out = ["edges (solid bodies, slice 5): the clone's edge play on (and off: clone.edge_pm 0); a landed blow shoves you (modelled)"];
+  for (const [name, A] of Object.entries(EDGE_SCENARIOS)) {
+    for (const on of [true, false]) {
+      const rs = seeds.map((seed) => simulate({ scenario: "still", seed, seconds, arena: { ...A, knobs: on ? {} : { "clone.edge_pm": 0 } }, loadout: A.loadout || "sword" }));
+      const landed = rs.reduce((a, r) => a + r.edge.landed, 0), toEdge = rs.reduce((a, r) => a + r.edge.toEdge, 0);
+      const kinds = {};
+      for (const r of rs) for (const [k, v] of Object.entries(r.edge.kinds)) kinds[k] = (kinds[k] || 0) + v / rs.length;
+      out.push(`${name.padEnd(7)} ${on ? "on " : "off"}  you fell ${countOf(rs, (r) => r.edge.youFell > 0)} (mean at ${sec(meanOf(rs, (r) => r.edge.fellAt ?? NaN))}), blows landed toward a drop ${toEdge} of ${landed}, its back near a drop ${sec(meanOf(rs, (r) => r.edge.backS))}${Object.keys(kinds).length ? `; ${Object.entries(kinds).map(([k, v]) => `${k} ${v.toFixed(1)} s`).join(", ")}` : ""}`);
+    }
+  }
+  return out.join("\n");
+}
+
 // (the arena, slice 3) its choices of a place, by the rules main.js uses
 // (Nav.highGround with a bow, Nav.nextCover against yours), walked by its
 // way and its step (Nav.route, Nav.stepBody) at its run: no mind, no
@@ -2183,5 +2256,7 @@ if (import.meta.url === `file://${process.argv[1]}` && SIM_THROW) {
     console.log(arenaSpots());
     console.log("");
     console.log(hazardTable(seconds, seeds)); // (hazards, slice 5)
+    console.log("");
+    console.log(edgeTable(seconds, seeds)); // (solid bodies, slice 5)
   }
 }

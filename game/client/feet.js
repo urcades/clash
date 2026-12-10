@@ -603,7 +603,9 @@ window.Feet = (() => {
     const weak = blade ? window.Blade.weakness(window.Blade.seen(view)) : 0;
     const boldNow = blade ? Math.min(1, dials(knobs).bold + WEAK_BOLD * weak) : 0;
     const d = blade ? dials({ ...knobs, bold: boldNow }) : dials(knobs), at = you.pos, k = figures(c);
-    const presses = blade && weak > 0 && boldNow >= PRESS_BOLD;
+    // (solid bodies, slice 5: and you near a drop behind it, knobs.press
+    // (Brink's): it stays in for the next blow, as at a weakened player)
+    const presses = blade && ((weak > 0 && boldNow >= PRESS_BOLD) || !!knobs.press);
     const dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dist = Math.hypot(dx, dz);
     const u = dist > 1e-9 ? [dx / dist, dz / dist] : [Math.sin(me.yaw), Math.cos(me.yaw)];
     // (waiting on a weapon the player stands over: outside their danger distance)

@@ -600,6 +600,29 @@ window.Blade = (() => {
         if (r) found.push(r);
       }
     }
+    // (solid bodies, slice 5: you near a drop behind you, Brink's
+    // knobs.pushy: first the blows that push hard, its two-handed thrusts
+    // and its heavies (a heavy even with no opening, while its wind allows), at
+    // the targets in order, one the guard does not turn first)
+    if (!found.length && Number(knobs.pushy) > 0) {
+      const W = window.Wind ? window.Wind.DEFAULTS : { heavy: 140 }, wind = Number.isFinite(me.wind) ? me.wind : 1000;
+      const rest = Number.isFinite(Number(knobs.cloneRest)) ? Number(knobs.cloneRest) : 250;
+      const pk = wind - W.heavy >= rest + WIND_SPARE ? ["heavy", "light"] : ["light"];
+      // (a thrust pushes hard only in two hands, the body's weight behind it: push.behind_mm_s)
+      const two = (me.blade.grip || 1) === 2;
+      const pushers = blows(me, pk).filter((b) => b.kind === "heavy" || (two && THRUSTS.test(b.variant)));
+      // (at the body, not its hand: the chest first, the disarm last)
+      const order = [...all.filter((t) => t.id === "chest"), ...all.filter((t) => t.id !== "chest" && t.id !== "disarm"), ...all.filter((t) => t.id === "disarm")];
+      for (const pass of [false, true]) {
+        if (found.length || !pushers.length) break;
+        for (const t of order) {
+          if (!pass && t.guarded) continue;
+          const from = pass ? pushers : openTo(t, pushers);
+          const r = from.length ? pick(t, from) : null;
+          if (r) { found.push(r); break; }
+        }
+      }
+    }
     // targets in order with a blow the guard does not turn there, then the
     // rest with any blow (a lower open one first)
     const tried = new Set();

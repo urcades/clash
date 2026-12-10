@@ -385,6 +385,79 @@ the rule; a hand-sent `poise` never met a landed blow), the shove carrying
 a downed body over an edge, the match. duel-sim has no server blows, so no
 knockdowns there.
 
+### As built (slice 5)
+
+The clone's mind (and the deathmatch bots', the same modules) knows the
+edges and fights with them. Choices only: where it walks and which of its
+own blows it prefers.
+
+- **What it knew before.** Nav's map (walks, jumps, drops; the drop it
+  lets itself take, `Nav.maxDrop`), Hazard's zones (spikes, ice, water,
+  fire: what its way weighs, never a wall). Nothing about the target
+  standing near a drop, nor its own back.
+- **Edge sense** (`brink.js`, `Brink.sense`): from a body's feet along a
+  way, a look every 0.25 m out to `clone.edge_look_mm` (4 m): the place's
+  ground no more than a step up; a wall or parapet on the way ends it (no
+  drop that way); a fall of `clone.edge_drop_mm` (1.5 m) or more, or spikes
+  under it at any depth (Hazard's spikes zones), is a drop. Deadly: spikes
+  1, else fall ÷ `clone.edge_dead_mm` (6 m), at most 1. About 16 ground
+  looks; `Brink.around` tries 12 ways; looked again every 200 ms. It reads
+  the place (Place.groundAt, Place.hits) rather than Nav's 0.5 m cells.
+- **The mind** (`Brink.decide`, between WeatherMind and Hazard in main.js
+  and duel-sim; Hazard still saves it after). Only with you within 6 m and
+  on its level (1 m); not while fleeing, re-arming, taking, yielding or cowering:
+  - **back**: its own back (away from you) within `clone.edge_back_mm`
+    (1.5 m; twice that just after it was shoved) of a deadly drop: it steps
+    1.2 m to a side or forward-side whose back is farthest from one, for
+    0.7 s at least.
+  - **round**: a drop within `clone.edge_drive_mm` (3 m) of you, not behind
+    you: it walks to where the drop is behind you (by your side first when
+    that is round you), only where a body stands on your level.
+  - **drive**: the drop behind you (along its push, or within 40°): kept on
+    that line at the feet's own distance (no circling off it), and stays
+    in for the next blow (Feet's `knobs.press`, as at a weakened player).
+  - **press**: you shoved within `clone.edge_press_ms` (1.5 s): in to its
+    striking distance.
+  - **Blows that push** (`pushy`, you within 1.5 m of the drop): Blade.plan
+    tries the heavies and two-handed thrusts first, at the chest first and
+    the disarm last (a heavy even with no opening, while its wind allows);
+    Gear shoves with its shield every 2.5 s, guard or none, and takes two
+    hands on a spear held in one with the other hand free.
+- **Knobs** (7): `clone.edge_pm` 1000 (0 off), `clone.edge_drop_mm` 1500,
+  `clone.edge_dead_mm` 6000, `clone.edge_look_mm` 4000,
+  `clone.edge_drive_mm` 3000, `clone.edge_back_mm` 1500,
+  `clone.edge_press_ms` 1500. The page keeps when each body last took a
+  shove (`shovedAt`). `duelNpcs()` rows carry `edge`, `pushy`, `edges` (how
+  often each kind began), `shoves`, `two`.
+- **duel-sim**: `edgeTable` (printed after the hazards) in the hall
+  (`arenaPlace(fresh, "hall.txt")`): four scenarios on the south walkway, on
+  and off, a landed blow shoving the still player back at 2 m/s for a
+  heavy, two-handed thrust or shield shove and 0.7 m/s for the rest
+  (modelled: no server there). `duel-sim 40 8`, sword: you fell 4 / 8 / 8
+  / 0 of 8 on (moat, round, court, back) against 0 of 8 off everywhere;
+  blows landed toward a drop 61/61, 41/41, 24/24 on against 32/55, 37/92,
+  58/89 off; its back near a drop 0 s on against 4.1 and 7.5 s off (moat,
+  round); in `back` 1.1 s against 2.8 s. The hazard rows hold (the gate's
+  lever 8 of 8; on the spikes 0 s); its back is watched only with you near
+  and on its level (on the gatehouse roof it stepped about 37 s before).
+
+Seen on the page (hall, naked player, a kitted clone with sword and round
+shield; three tries at moat openings): it went round, then drive and press
+each time; its shield shoves came at 2.4 to 3.3 m/s and knocked me down
+twice (try 1 carried me 1.6 m to the opening's corner, try 3 east to the
+edge at x 23.5); never over into the moat: the lying body stopped at the
+edge. Try 2 shoved me along the edge, not over it (its shove's way is the
+shield's travel, not the line between us). It stepped off the line when
+its own back was to the edge (`back` began 13 times in try 3). The ring
+(no DUEL_PLACE, Knight, rung 1) fought as before; no edges there.
+
+Found: its pushing heavies cost wind and miss more close in (sim `moat`:
+fewer blows than off over 20 s, more over 40 s). Not checked: the field's pit and ditch on the
+page (the sense finds them: the ditch is 1.9 m, past the 1.5 m knob), the
+court-side gaps on the page, the deathmatch (no bots yet), a fall into
+the moat from a shove (the slice 4 ragdoll stops at the edge).
+Guesses: every number above.
+
 ## 12. Not in this design
 
 - Grabbing, holding, throwing or tackling a body.
