@@ -300,6 +300,60 @@ window.Voxels = (() => {
     return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes, pre, codes };
   }
 
+  // (performance pass, slice 1) For the bots' host, which draws nothing:
+  // each voxel of `set`, in the set's order, → its index among the shown
+  // (not cap) voxels `exposed(set, origins, ...)` gives, or −1 where it is
+  // not shown: the same groups, grid and open faces as `surface`, with no
+  // shading. Throws where exposed throws (a part with no origin); clears
+  // `dirty`, as exposed does.
+  function shownIndex(set, origins) {
+    const all = Array.from(set.voxels.values());
+    let groups = [all];
+    if (!origins) {
+      const byPart = new Map();
+      for (const v of all) {
+        if (!byPart.has(v.part)) byPart.set(v.part, []);
+        byPart.get(v.part).push(v);
+      }
+      groups = Array.from(byPart.values());
+    }
+    const order = new Map();
+    all.forEach((v, i) => order.set(v, i));
+    const out = new Int32Array(all.length).fill(-1);
+    let k = 0;
+    for (const group of groups) {
+      const open = openFaces(group, origins);
+      for (let i = 0; i < group.length; i++) if (open[i]) out[order.get(group[i])] = k++;
+    }
+    set.dirty = false;
+    return out;
+  }
+  // `surface`'s grid and its open test alone: per voxel of `group`, 1 if
+  // a face of it is open.
+  function openFaces(group, origins) {
+    const n = group.length, open = new Uint8Array(n);
+    if (n === 0) return open;
+    const PAD = CAP_REACH;
+    const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    group.forEach((v, i) => {
+      const o = origins ? origins[v.part] : [0, 0, 0];
+      if (!o) throw new Error(`voxel part ${v.part} has no rest-pose origin (${origins.length} parts)`);
+      bx[i] = v.x + o[0]; by[i] = v.y + o[1]; bz[i] = v.z + o[2];
+      x0 = Math.min(x0, bx[i]); y0 = Math.min(y0, by[i]); z0 = Math.min(z0, bz[i]);
+      x1 = Math.max(x1, bx[i]); y1 = Math.max(y1, by[i]); z1 = Math.max(z1, bz[i]);
+    });
+    const sx = x1 - x0 + 1 + 2 * PAD, sy = y1 - y0 + 1 + 2 * PAD, sz = z1 - z0 + 1 + 2 * PAD;
+    const grid = new Int32Array(sx * sy * sz), cell = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      cell[i] = bx[i] - x0 + PAD + sx * (by[i] - y0 + PAD + sy * (bz[i] - z0 + PAD));
+      grid[cell[i]] = i + 1;
+    }
+    const faces = NEIGHBOURS.map(([x, y, z]) => x + sx * (y + sy * z));
+    for (let i = 0; i < n; i++) for (const d of faces) if (grid[cell[i] + d] === 0) open[i] = 1;
+    return open;
+  }
+
   // A skin colour shaded by `t` ({ lit: −1..1 scaled, bone: 0..1 }).
   function toned(rgb, t) {
     const k = 1 + t.lit;
@@ -549,5 +603,5 @@ window.Voxels = (() => {
   // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
   // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
   const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
-  return { SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

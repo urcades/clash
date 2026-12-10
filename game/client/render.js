@@ -2190,6 +2190,7 @@ void main() {
   }
   // Frees the instances of a body that is gone.
   function dropBody(r, id) {
+    if (r.failed) return; // (performance pass, slice 1: the bots' host makes no renderer)
     r.looks.delete(id);
     const body = r.bodies.get(id);
     if (body) {

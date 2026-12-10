@@ -1,0 +1,188 @@
+// Performance pass, slice 1: the bots' host played again from a recording,
+// exactly, to show that the host with no screen sends what it sent with one
+// (docs/superpowers/specs/2026-12-10-performance-pass-design.md, section 8).
+//
+// Record a stretch of a real match (the server passes its environment to
+// the helper, so start it with):
+//
+//   BOTS_RECORD=/tmp/rec.jsonl PORT=8097 DM_AIDS=1 cargo run -p duel
+//
+// then play it again, once each way, and compare what the page sent:
+//
+//   node game/client/tools/bots-replay.mjs /tmp/rec.jsonl --headless 1 > a.txt
+//   node game/client/tools/bots-replay.mjs /tmp/rec.jsonl --headless 0 > b.txt
+//   cmp a.txt b.txt
+//
+// The page runs as bots.mjs runs it (the same stand-ins), but on a clock that
+// moves only as the recording says: each frame at its recorded time, each
+// message and each fetch's answer where it came, timers on that clock. Each
+// place that draws a random number (by the names of the functions calling
+// it) draws from its own seeded stream, so a part the headless page skips
+// (the blown leaves) takes no numbers from the minds. Out: each line sent,
+// one a line, after the number of the frame it was sent in.
+//
+// Options: --game <file> (default: the page's files as game/src/page.rs
+// lists them, from this checkout); --headless 0|1 (default 1); --hole
+// fresh|cached (default cached: bots.mjs's); --frames N (stop after N).
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2);
+const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
+const recFile = args[0];
+if (!recFile || recFile.startsWith("--")) { console.error("usage: bots-replay.mjs <recording> [--headless 0|1] [--hole fresh|cached] [--game file] [--frames N]"); process.exit(2); }
+const headless = opt("headless", "1") === "1", freshHoles = opt("hole", "cached") === "fresh", maxFrames = Number(opt("frames", "Infinity"));
+const here = path.dirname(fileURLToPath(import.meta.url)), gameDir = path.resolve(here, "../..");
+
+// The page's script: as the server joins it (page.rs's FILES, "\n" between).
+function gameScript() {
+  const g = opt("game", null);
+  if (g) return fs.readFileSync(g, "utf8");
+  const rs = fs.readFileSync(path.join(gameDir, "src/page.rs"), "utf8");
+  const files = rs.slice(rs.indexOf("const FILES"), rs.indexOf("];", rs.indexOf("const FILES"))).match(/include_str!\("[^"]+"\)/g).map((m) => /"([^"]+)"/.exec(m)[1]);
+  return files.map((f) => fs.readFileSync(path.join(gameDir, "src", f), "utf8")).join("\n");
+}
+
+const events = fs.readFileSync(recFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const start = events.find((e) => e.k === "start");
+if (!start) throw new Error("the recording has no start");
+
+// ---- the clock, and timers on it ----
+let clock = start.t;
+const timers = new Map();
+let timerSeq = 1;
+const addTimer = (fn, ms, args, every) => { const id = timerSeq++; timers.set(id, { fn, due: clock + Math.max(0, Number(ms) || 0), args, every: every ? Math.max(1, Number(ms) || 0) : 0, seq: id }); return id; };
+const clearTimer = (id) => timers.delete(id);
+function runTimers() {
+  for (;;) {
+    let next = null;
+    for (const [id, t] of timers) if (t.due <= clock && (!next || t.due < next[1].due || (t.due === next[1].due && t.seq < next[1].seq))) next = [id, t];
+    if (!next) return;
+    const [id, t] = next;
+    if (t.every) { t.due += t.every; t.seq = timerSeq++; } else timers.delete(id);
+    try { t.fn(...(t.args || [])); } catch (e) { console.error("timer:", e); }
+  }
+}
+const perf = { now: () => clock, timeOrigin: 0, mark() {}, measure() {} };
+class FakeDate extends Date {
+  constructor(...a) { if (a.length) super(...a); else super(start.date + (clock - start.t)); }
+  static now() { return start.date + (clock - start.t); }
+}
+
+// ---- the stand-ins (bots.mjs's) ----
+const HOLE = (() => {
+  const toZero = () => 0, none = function* () {};
+  const h = new Proxy(function () {}, { get(t, k) { if (k === Symbol.toPrimitive) return toZero; if (k === "then") return undefined; if (k === "length") return 0; if (k === Symbol.iterator) return none; return h; }, apply: () => h, construct: () => h, set: () => true });
+  return h;
+})();
+function freshHole() {
+  return new Proxy(function () {}, { get(t, k) { if (k === Symbol.toPrimitive) return () => 0; if (k === "then") return undefined; if (k === "length") return 0; if (k === Symbol.iterator) return function* () {}; return freshHole(); }, apply: () => freshHole(), construct: () => freshHole(), set: () => true });
+}
+const hole = freshHoles ? freshHole : () => HOLE;
+function thing(init = {}) {
+  return new Proxy({ ...init }, { get(t, k) { if (k in t) return t[k]; if (k === Symbol.toPrimitive) return () => 0; if (k === "then") return undefined; return hole(); }, set(t, k, v) { t[k] = v; return true; } });
+}
+const element = () => thing({
+  style: thing(), width: 800, height: 600, clientWidth: 800, clientHeight: 600, textContent: "",
+  addEventListener() {}, removeEventListener() {}, appendChild() {}, remove() {}, after() {}, focus() {}, setAttribute() {},
+  getContext: () => hole(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+});
+
+// ---- the socket and fetch, fed from the recording ----
+const sockets = [];
+let frameNo = 0;
+const out = [];
+class Socket {
+  constructor(url) { this.url = String(url); this.readyState = 0; this.binaryType = "blob"; this.listeners = new Map(); sockets.push(this); }
+  addEventListener(k, f) { if (!this.listeners.has(k)) this.listeners.set(k, []); this.listeners.get(k).push(f); }
+  removeEventListener(k, f) { const l = this.listeners.get(k); if (l) this.listeners.set(k, l.filter((x) => x !== f)); }
+  fire(k, e) { if (k === "open") this.readyState = 1; if (k === "close") this.readyState = 3; const on = this[`on${k}`]; if (on) on.call(this, e); for (const f of this.listeners.get(k) || []) f.call(this, e); }
+  send(line) { if (this.readyState !== 1) throw new Error("not open"); out.push(`${frameNo} ${line}`); }
+  close() { this.readyState = 3; }
+}
+Socket.CONNECTING = 0; Socket.OPEN = 1; Socket.CLOSING = 2; Socket.CLOSED = 3;
+const fetchWaiting = new Map(); // url → [resolve]
+const fetchReady = new Map(); // url → [response] (answered before asked: the page asked earlier than recorded)
+function pageFetch(p) {
+  const url = String(p);
+  const ready = fetchReady.get(url);
+  if (ready && ready.length) return Promise.resolve(ready.shift());
+  return new Promise((resolve) => { if (!fetchWaiting.has(url)) fetchWaiting.set(url, []); fetchWaiting.get(url).push(resolve); });
+}
+function answer(e) {
+  const r = new Response(Buffer.from(e.b64, "base64"), { status: e.status, headers: e.type ? { "content-type": e.type } : {} });
+  const w = fetchWaiting.get(e.url);
+  if (w && w.length) w.shift()(r);
+  else { if (!fetchReady.has(e.url)) fetchReady.set(e.url, []); fetchReady.get(e.url).push(r); }
+}
+
+// ---- the page ----
+const url = new URL(start.url);
+const store = new Map();
+const raf = [];
+const g = {
+  console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+  setTimeout: (f, ms, ...a) => addTimer(f, ms, a, false), clearTimeout: clearTimer, setInterval: (f, ms, ...a) => addTimer(f, ms, a, true), clearInterval: clearTimer,
+  performance: perf, URL, URLSearchParams, TextDecoder, TextEncoder, crypto, queueMicrotask,
+  WebSocket: Socket, fetch: pageFetch,
+  location: { href: url.href, search: url.search, protocol: url.protocol, host: url.host, hostname: url.hostname, reload() { stopped = "asked to load again"; } },
+  localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+  document: thing({ getElementById: () => element(), createElement: () => element(), body: element(), querySelector: () => null, addEventListener() {}, exitPointerLock() {}, hidden: true }),
+  navigator: thing({}), devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
+  addEventListener() {}, removeEventListener() {},
+  requestAnimationFrame: (f) => { raf.push(f); return raf.length; },
+  Worker: function () { return { postMessage() {}, terminate() {}, addEventListener() {}, onmessage: null }; },
+  AudioContext: function () { return hole(); },
+  Date: FakeDate,
+};
+g.window = g; g.globalThis = g; g.self = g;
+g.duelHeadless = headless;
+let stopped = null;
+const ctx = vm.createContext(g);
+// each place that draws a random number its own stream, by the names of the
+// functions on the stack (positions left out: the same place in two
+// versions of a file)
+Error.stackTraceLimit = 64;
+const streams = new Map();
+function seeded(key) {
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  let s = h >>> 0 || 1;
+  return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+}
+vm.runInContext("Math", ctx).random = function random() {
+  const lines = new Error().stack.split("\n").slice(2);
+  const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
+  let f = streams.get(key);
+  if (!f) streams.set(key, (f = seeded(key)));
+  return f();
+};
+vm.runInContext(gameScript(), ctx, { filename: "game.js" });
+
+const flush = () => new Promise((r) => setImmediate(r));
+let frames = 0;
+for (const e of events) {
+  if (stopped || frames >= maxFrames) break;
+  if (e.t !== undefined && e.t > clock) clock = e.t;
+  runTimers();
+  if (e.k === "frame") {
+    const due = raf.splice(0);
+    frameNo = ++frames;
+    for (const f of due) { try { f(clock); } catch (err) { console.error("frame:", err); } }
+  } else if (e.k === "socket") {
+    // (the recording's socket n is the page's n-th: opened by then, as it was)
+  } else if (e.k === "open" || e.k === "close" || e.k === "error") {
+    const s = sockets[e.n];
+    if (s) s.fire(e.k, {});
+  } else if (e.k === "msg") {
+    const s = sockets[e.n];
+    if (!s) continue;
+    const data = e.text !== undefined ? e.text : (() => { const b = Buffer.from(e.b64, "base64"); return b.buffer.slice(b.byteOffset, b.byteOffset + b.length); })();
+    s.fire("message", { data });
+  } else if (e.k === "fetch") answer(e);
+  await flush();
+}
+process.stdout.write(out.join("\n") + "\n");
+console.error(`replayed ${frames} frames, ${out.length} lines sent, ${streams.size} random streams${stopped ? `; stopped: ${stopped}` : ""}`);

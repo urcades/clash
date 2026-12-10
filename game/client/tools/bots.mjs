@@ -31,8 +31,26 @@ if (typeof WebSocket === "undefined") {
 }
 
 // Anything asked of it is nothing: a call, a property, a number (0), a list
-// (empty). Stands in for WebGL, the 2D canvas and audio.
-function hole() {
+// (empty). Stands in for WebGL, the 2D canvas and audio. (Performance pass,
+// slice 1: one, made once, answering with itself; it was two new Proxies
+// at every touch. `BOTS_HOLE=fresh`: the old way, for comparisons.)
+const HOLE = (() => {
+  const toZero = () => 0, none = function* () {};
+  const h = new Proxy(function () {}, {
+    get(t, k) {
+      if (k === Symbol.toPrimitive) return toZero;
+      if (k === "then") return undefined;
+      if (k === "length") return 0;
+      if (k === Symbol.iterator) return none;
+      return h;
+    },
+    apply: () => h,
+    construct: () => h,
+    set: () => true,
+  });
+  return h;
+})();
+function freshHole() {
   const f = function () {};
   return new Proxy(f, {
     get(t, k) {
@@ -40,13 +58,14 @@ function hole() {
       if (k === "then") return undefined;
       if (k === "length") return 0;
       if (k === Symbol.iterator) return function* () {};
-      return hole();
+      return freshHole();
     },
-    apply: () => hole(),
-    construct: () => hole(),
+    apply: () => freshHole(),
+    construct: () => freshHole(),
     set: () => true,
   });
 }
+const hole = process.env.BOTS_HOLE === "fresh" ? freshHole : () => HOLE;
 // An object that keeps what is set on it and is a hole for the rest.
 function thing(init = {}) {
   return new Proxy({ ...init }, {
@@ -65,6 +84,13 @@ const element = () => thing({
   getContext: () => hole(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
 });
 
+// (performance pass, slice 1) `BOTS_RECORD=<file>`: everything the page is
+// given (each frame's time, each message, each fetch's answer) written
+// there a line each, for tools/bots-replay.mjs to play again exactly.
+const record = process.env.BOTS_RECORD ? (await import("node:fs")).createWriteStream(process.env.BOTS_RECORD) : null;
+const note = (e) => record && record.write(JSON.stringify({ t: performance.now(), ...e }) + "\n");
+const bytes = (d) => (typeof d === "string" ? { text: d } : { b64: Buffer.from(d).toString("base64") });
+
 let heard = Date.now();
 async function main() {
   const res = await fetch(`${base}/game.js`);
@@ -73,26 +99,41 @@ async function main() {
   const url = new URL(`${base}/?dm&host=${key}`);
   const store = new Map();
   // (each socket it opens is watched: a message is the server alive)
+  let sockets = 0;
   class Socket extends WebSocket {
     constructor(u) {
       super(u);
-      this.addEventListener("message", () => { heard = Date.now(); });
+      const n = sockets++;
+      note({ k: "socket", n, url: String(u) });
+      this.addEventListener("message", (e) => { heard = Date.now(); note({ k: "msg", n, ...bytes(e.data) }); });
+      if (record) for (const k of ["open", "close", "error"]) this.addEventListener(k, () => note({ k, n }));
     }
+    send(line) { note({ k: "sent", line }); return super.send(line); }
   }
+  const pageFetch = (p, o) => fetch(new URL(p, base), o).then(async (r) => {
+    if (!record) return r;
+    const body = Buffer.from(await r.arrayBuffer());
+    note({ k: "fetch", url: String(p), status: r.status, type: r.headers.get("content-type"), b64: body.toString("base64") });
+    return new Response(body, { status: r.status, headers: r.headers });
+  });
   const g = {
     console: { log: (...a) => say(...a), info: () => {}, debug: () => {}, warn: (...a) => say("warn:", ...a), error: (...a) => say("error:", ...a) },
     setTimeout, clearTimeout, setInterval, clearInterval, performance, URL, URLSearchParams, TextDecoder, TextEncoder, crypto, queueMicrotask,
-    WebSocket: Socket, fetch: (p, o) => fetch(new URL(p, base), o),
+    WebSocket: Socket, fetch: pageFetch,
     location: { href: url.href, search: url.search, protocol: url.protocol, host: url.host, hostname: url.hostname, reload() { say("asked to load again: starting anew"); process.exit(3); } },
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
     document: thing({ getElementById: () => element(), createElement: () => element(), body: element(), querySelector: () => null, addEventListener() {}, exitPointerLock() {}, hidden: true }),
     navigator: thing({}), devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
     addEventListener() {}, removeEventListener() {},
-    requestAnimationFrame: (f) => setTimeout(() => f(performance.now()), FRAME_MS),
+    requestAnimationFrame: (f) => setTimeout(() => { const t = performance.now(); note({ k: "frame" }); f(t); }, FRAME_MS),
     Worker: function () { return { postMessage() {}, terminate() {}, addEventListener() {}, onmessage: null }; },
     AudioContext: function () { return hole(); },
   };
   g.window = g; g.globalThis = g; g.self = g;
+  // (performance pass, slice 1) no screen: the page draws nothing and makes
+  // nothing for looks (main.js's HEADLESS). `BOTS_SCREEN=1`: as before.
+  g.duelHeadless = process.env.BOTS_SCREEN !== "1";
+  note({ k: "start", url: url.href, headless: g.duelHeadless, date: Date.now() });
   vm.runInContext(script, vm.createContext(g), { filename: "game.js" });
   say(`playing the match's bots at ${base}`);
   // (SIGUSR2: each bot's body as driven, for a look inside)

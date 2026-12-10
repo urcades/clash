@@ -331,6 +331,12 @@ const duelMain = (DM) => {
   // each bot it plays an npc; while a bot is driven, PLAYER and the
   // player's records name its foe, asFoe)
   const HOST = !!(DM && DM.host), GHOST = 7;
+  // (performance pass, slice 1) The bots' host with no screen (bots.mjs
+  // sets `window.duelHeadless`; a browser's page never has it, and it is
+  // read only on the host): nothing drawn, no mesh built for looks, no
+  // shell, no blown bits, no flames' shapes, no view or HUD. Everything a
+  // blow is found by and every line the host sends is worked out as before.
+  const HEADLESS = HOST && !!window.duelHeadless;
   let PLAYER = HOST ? GHOST : DM ? DM.id : 1;
   const CLONE = DM ? 0 : 2, SWORD = 100, CLONE_SWORD = 101, PLAYER_GLOVES = 102, CLONE_GLOVES = 103, PLAYER_OFF = 104, CLONE_OFF = 105;
   // PLAYER_STOWED and CLONE_STOWED (3D-4): each body's stowed item, at its
@@ -382,7 +388,7 @@ const duelMain = (DM) => {
   const WHOLE_CAPS = 255; // every caps bit: a body with none shown (whole)
 
   const canvas = document.getElementById("world");
-  const renderer = Render.create(canvas);
+  const renderer = HEADLESS ? { failed: true } : Render.create(canvas); // (perf 1: no screen, nothing made for one)
   // the HUD's 2D canvas over the world's (the panel, made later, stays on top)
   const overlay = document.createElement("canvas");
   overlay.style.cssText = "position:fixed;left:0;top:0;pointer-events:none"; // sized as the world canvas (drawHud)
@@ -816,6 +822,7 @@ const duelMain = (DM) => {
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
     flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share, Math.min(1, gale.speed / 16)); // (weather, slice 4: guttering in the wind)
+    if (HEADLESS) return null; // (perf 1: the flames' light only; their shapes and smoke are seen)
     firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints, gale.speed > 0.3 ? (p) => Gale.flameLean(gale, Gale.keep(gale, skyMap, p)) : null); // (slice 4: leaning downwind, less in shelter)
     return { flames: firePoints.flames, smoke: firePoints.smoke, tint: eye ? Fire.tint(fire, b, eye) : null };
   }
@@ -3690,7 +3697,7 @@ const duelMain = (DM) => {
     if (shown !== galeShown) { galeShown = shown; Panel.setGale(panel, gale.pm, grid ? Grid.windOf(grid).dir : 0, gale.gustPm, gale.speed); }
     // the blown bits round the eye (laid again for a new place)
     if (blownPlace !== Place.current()) { blownPlace = Place.current(); blown.placed = false; }
-    if (blownPlace) Debris.frame(blown, gale, skyMap, eye, dt, now, blownWays);
+    if (blownPlace && !HEADLESS) Debris.frame(blown, gale, skyMap, eye, dt, now, blownWays); // (perf 1: the page's alone, seen only)
     // the bed: the wind at the ear, walls near upwind (a whistle), a roof
     const kept = Gale.keep(gale, skyMap, eye), open = Rain.open(skyMap, eye) ? 1 : 0.35;
     Sound.setGale((gale.speed * kept) / Math.max(1, galeKnobs.speed), gale.speed > 0 ? Math.min(1, 4 * kept * (1 - kept) + (kept < 0.97 ? 0.25 : 0)) : 0, open, Math.min(1, blown.moving / 40));
@@ -6700,6 +6707,7 @@ const duelMain = (DM) => {
 
   // A body's drawn instances, uploaded, with its paint put back on them.
   function showBody(id, set, exposed) {
+    if (HEADLESS) return; // (perf 1: nothing drawn)
     const index = new Map();
     const p = exposed.positions;
     for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
@@ -11060,9 +11068,12 @@ const duelMain = (DM) => {
           if (id === PLAYER) dollSetVer++; // (slice 5: the doll drawn anew)
           const shade = Voxels.look(bodyFigures.get(id));
           // (items as matter, slice 3a-1: dressed in its armour first)
-          const shell = dressSet(id, set);
+          // (perf 1: the armour's colours and shell are looks: none headless)
+          const shell = HEADLESS ? null : dressSet(id, set);
           // (creatures 1b: and in its kind's colours)
-          const exposed = Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
+          // (perf 1: headless, only which voxels show, for paint: Voxels.shownIndex, exposed's own test)
+          const shownAt = HEADLESS ? Voxels.shownIndex(set, origins) : null;
+          const exposed = HEADLESS ? null : Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
           lookAid.builds++;
           if (m) {
             const c = Hands.counts(set.voxels.values(), handParts[0], handParts[1]);
@@ -11078,7 +11089,7 @@ const duelMain = (DM) => {
             m.rest = Rig.breakRest(rig, rest, hs, m.rest || undefined);
           }
           if (rigid) {
-            const instance = instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
+            const instance = HEADLESS ? shownAt : instanceMap(set, exposed), voxels = Array.from(set.voxels.values());
             const entry = {
               id, rigid, exposed, instance, voxels, shown: null, shownCount: 0, stale: true,
               placed: false, centre: [0, 0, 0], radius: 0, top: 0, shape: Paint.shape(voxels, instance, origins),
@@ -11742,13 +11753,24 @@ const duelMain = (DM) => {
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);
-    snowCapFrame(bodies, now); // (fix-ups: snow settles on what keeps still)
+    if (!HEADLESS) snowCapFrame(bodies, now); // (fix-ups: snow settles on what keeps still) (perf 1: seen only)
     const windDrawn = galeFrame(now, eye); // (weather, slice 4: before the fires, which lean and gutter in it)
     fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
     coldFrame(now); // (weather, slice 6: warmth, breath, shivers)
     const daylight = daylightFrame(now);
+    // (perf 1) headless, of what the drawing asks for only what more than
+    // the drawing reads: the grid's frame (waterFrame's), the flames' light
+    // (fireFrame's: warmth and sight read it), the air (sight reads it)
+    if (HEADLESS) {
+      if (water) gridFrame(now, eye);
+      fireFrame(bodies, eye, now, daylight);
+      airFrame(eye);
+      ribbons.count = 0;
+      readoutFrame(now);
+      return;
+    }
     Render.draw(renderer, {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
