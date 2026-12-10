@@ -1340,7 +1340,8 @@ mod tests {
         assert_eq!(b.top(0, -23850), 5000, "its parapet on the moat side");
         assert_eq!(b.standing_top(-22000, -9000, 2000), 4000, "the west walkway");
         assert_eq!(b.top(-5000, 0), 8000, "the bridge");
-        assert_eq!(b.standing_top(0, -27000, 2000), -4000, "the moat's floor, between its spikes");
+        assert_eq!(b.standing_top(150, -26850, 2000), -4000, "the moat's floor, between its spikes");
+        assert_eq!(b.standing_top(0, -27000, 2000), -2200, "a moat spike's top (spikes that kill: 1.8 m)");
     }
 
     #[test]

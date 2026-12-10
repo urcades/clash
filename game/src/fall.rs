@@ -33,15 +33,17 @@
 //!   contact area `fall.area`, rising from under the lowest voxels
 //!   (across both feet on the feet) through the body: the strike carving
 //!   every blow takes ([`crate::strike::apply_landing`]), one transaction.
-//! - **Onto spikes** (hazards, slice 1): where blocks of the material named
-//!   [`SPIKES`] stand under the body's lowest voxels, the place's face is
-//!   their points. The legs give only `spikes.give_pm` of their give (a
-//!   foot cannot spread onto points); the blow is divided evenly over the
-//!   points it meets, at most `spikes.most` of them (nearest the middle of
-//!   the lowest voxels first), and each is a thrust: a pointed piercing
-//!   zone of contact area `spikes.area` rising through the body at that
-//!   point ([`spikes_under`], [`spike`]), each its own transaction. The
-//!   same for both bodies.
+//! - **Onto spikes** (hazards, slice 1; spikes that kill, 2026-12-09):
+//!   where blocks of the material named [`SPIKES`] stand under the body
+//!   (under any of its voxels a spike's height can reach), the place's
+//!   face is their points. Each spike, at most `spikes.most` of them
+//!   (nearest the middle of the lowest voxels first), is a thrust: a
+//!   pointed piercing zone of contact area `spikes.area`, as long as the
+//!   spike is tall, rising its whole height up through the body at that
+//!   point ([`spikes_under`], [`spike_path`], [`spike`]), each its own
+//!   transaction. However far the body fell, each starts with
+//!   `spikes.units` (the body's weight carries it down the spike): nothing
+//!   stops it, plate and bone included. The same for both bodies.
 //! - **Into water** (hazards, slice 2): each metre of water over the
 //!   landing's top (the server's level there, `water.rs`) takes
 //!   `water.catch_pm` per mille of a metre off the drop; and ice over water
@@ -64,6 +66,9 @@ pub const SLAB_HALF_MM: i32 = 100;
 pub const DEPTH_MM: i32 = 400;
 /// The samples of the slab's rise.
 const SAMPLES: usize = 9;
+/// (Spikes that kill) the samples of a spike's rise: a 1.8 m rise in
+/// steps the carving's substeps keep within half a voxel.
+const SPIKE_SAMPLES: usize = 17;
 /// mm: the grid the highest top within reach is looked for on.
 const REACH_STEP_MM: i32 = 500;
 /// Real gravity, mm/s².
@@ -73,8 +78,9 @@ pub const PER_SECOND: u32 = 4;
 
 /// (Hazards, slice 1) The material whose blocks are points, known by name.
 pub const SPIKES: &str = "spikes";
-/// mm: the most of a spike's height that is its point, as a weapon.
-const POINT_MM: i32 = 300;
+/// mm: the most of a spike's height that is its point, as a weapon (a
+/// sanity cap: the hall's moat spikes are 1.8 m).
+const POINT_MM: i32 = 4000;
 
 /// The `spikes.*` knobs, natural units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,12 +88,14 @@ pub struct SpikeKnobs {
     pub give_pm: i64,
     pub area: i64,
     pub most: i64,
+    /// (Spikes that kill) whole units each spike's strike starts with.
+    pub units: i64,
 }
 
 impl SpikeKnobs {
     pub fn read(r: &ArenaRead<'_>) -> fold3::Result<SpikeKnobs> {
         let get = |k: &str| tuning::value_in(r, k).map(|v| v / 1000);
-        Ok(SpikeKnobs { give_pm: get("spikes.give_pm")?, area: get("spikes.area")?, most: get("spikes.most")? })
+        Ok(SpikeKnobs { give_pm: get("spikes.give_pm")?, area: get("spikes.area")?, most: get("spikes.most")?, units: get("spikes.units")? })
     }
 }
 
@@ -300,9 +308,10 @@ pub fn spike(length_mm: i32, half_thickness_mm: i32, area: i64) -> Weapon {
 
 /// The spikes a body posed as `placed`, landing on `land` (mm) with its
 /// feet at `feet_y`, comes down on: the blocks of [`SPIKES`] under one of
-/// its lowest voxels (those within a voxel of the lowest), their tops no
-/// higher than its feet and no deeper than [`DEPTH_MM`] under the landing,
-/// nearest the middle of those voxels first.
+/// its voxels that the spike's height reaches (no higher over its lowest
+/// voxel than the spike is tall), their tops no higher than its feet and
+/// no deeper than [`DEPTH_MM`] under the landing, nearest the middle of
+/// its lowest voxels (those within a voxel of the lowest) first.
 pub fn spikes_under(b: &crate::place::Built, placed: &[Placed], land: i32, feet_y: i32) -> Vec<[i32; 6]> {
     let Some(m) = b.plan.materials.iter().position(|m| m.name == SPIKES) else {
         return Vec::new();
@@ -322,6 +331,14 @@ pub fn spikes_under(b: &crate::place::Built, placed: &[Placed], land: i32, feet_
         z0 = z0.min(p[2] - v / 2.0);
         z1 = z1.max(p[2] + v / 2.0);
     }
+    // (spikes that kill: the whole body's footprint, not only its lowest
+    // voxels)
+    for p in placed {
+        x0 = x0.min(p.world_mm[0] - v / 2.0);
+        x1 = x1.max(p.world_mm[0] + v / 2.0);
+        z0 = z0.min(p.world_mm[2] - v / 2.0);
+        z1 = z1.max(p.world_mm[2] + v / 2.0);
+    }
     let mut found: Vec<[i32; 6]> = Vec::new();
     b.near_ids(x0.floor() as i32, z0.floor() as i32, x1.ceil() as i32, z1.ceil() as i32, |id| {
         let Some(k) = b.block(id) else { return };
@@ -329,8 +346,13 @@ pub fn spikes_under(b: &crate::place::Built, placed: &[Placed], land: i32, feet_
             return;
         }
         let bx = [k[0], k[1], k[2], k[3], k[4], k[5]];
-        let under = patch.iter().any(|p| {
-            (p[0] + v / 2.0) > k[0] as f32 && (p[0] - v / 2.0) < k[3] as f32 && (p[2] + v / 2.0) > k[2] as f32 && (p[2] - v / 2.0) < k[5] as f32
+        let reach = low + v + (k[4] - k[1]).clamp(1, POINT_MM) as f32;
+        let under = placed.iter().map(|p| p.world_mm).any(|p| {
+            p[1] <= reach
+                && (p[0] + v / 2.0) > k[0] as f32
+                && (p[0] - v / 2.0) < k[3] as f32
+                && (p[2] + v / 2.0) > k[2] as f32
+                && (p[2] - v / 2.0) < k[5] as f32
         });
         if under && !found.contains(&bx) {
             found.push(bx);
@@ -345,8 +367,10 @@ pub fn spikes_under(b: &crate::place::Built, placed: &[Placed], land: i32, feet_
 }
 
 /// A spike's rise into a body: its point, under the lowest voxels at the
-/// spike's middle, rising [`DEPTH_MM`] in [`SAMPLES`] samples, its base
-/// the point's length under it. With that length.
+/// spike's middle, rising the spike's whole height (spikes that kill: not
+/// [`DEPTH_MM`]) in [`SPIKE_SAMPLES`] samples, its base that length under
+/// it: at the end the spike stands through the body from under its lowest
+/// voxel to its height over it. With that length.
 pub fn spike_path(placed: &[Placed], k: &[i32; 6]) -> Option<(Vec<Sample>, i32)> {
     let low = placed.iter().map(|p| p.world_mm[1]).fold(f32::INFINITY, f32::min);
     if !low.is_finite() {
@@ -356,9 +380,9 @@ pub fn spike_path(placed: &[Placed], k: &[i32; 6]) -> Option<(Vec<Sample>, i32)>
     let length = (k[4] - k[1]).clamp(1, POINT_MM);
     let (x, z) = ((k[0] + k[3]) as f32 / 2.0, (k[2] + k[5]) as f32 / 2.0);
     let y0 = low - v / 2.0 - 5.0;
-    let path = (0..SAMPLES)
+    let path = (0..SPIKE_SAMPLES)
         .map(|i| {
-            let y = y0 + DEPTH_MM as f32 * i as f32 / (SAMPLES - 1) as f32;
+            let y = y0 + length as f32 * i as f32 / (SPIKE_SAMPLES - 1) as f32;
             Sample { base: [x, y - length as f32, z], tip: [x, y, z] }
         })
         .collect();
@@ -421,8 +445,9 @@ pub struct Judged {
     pub path: Vec<Sample>,
     pub span_ms: i32,
     pub ground: Weapon,
-    /// (Hazards, slice 1) onto spikes: each point's rise and weapon, the
-    /// blow's units each (`units` is then the whole, divided over them).
+    /// (Hazards, slice 1) onto spikes: each point's rise and weapon, and
+    /// (spikes that kill) the units each starts with, `spikes.units`
+    /// whatever the fall (`units` is the fall's blow, unused on spikes).
     pub points: Vec<(Vec<Sample>, Weapon)>,
     pub units_each: i32,
     /// (Bodies, slice 1) a piece's transform, as it landed; and where it
@@ -451,12 +476,17 @@ pub fn caught(r: &ArenaRead<'_>, x: i32, z: i32, land: i32, drop: i64, now_ms: u
 
 /// [`judge`] at `now_ms` (the water's levels then).
 pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Result<Judged, String>> {
+    judge_in(r, l, now_ms, crate::place::get())
+}
+
+/// [`judge_at`] in the place `b` (spikes that kill: a test lands in the
+/// hall).
+pub fn judge_in(r: &ArenaRead<'_>, l: &Landing, now_ms: u64, b: &crate::place::Built) -> fold3::Result<Result<Judged, String>> {
     let row = r.pieces.get(&l.body)?;
     if !r.bodies.contains(&l.body)? || row.is_some() != l.at.is_some() || row.as_ref().is_some_and(|p| p.kind == crate::schema::Kind::Item) {
         return Ok(Err(format!("body {} cannot land", l.body)));
     }
     let k = Knobs::read(r)?;
-    let b = crate::place::get();
     let pose = l.pose.clamped();
     // (bodies, slice 1) a piece lands where its voxels are: placed by its
     // transform and folded pose, as a strike places it, its spot their
@@ -500,8 +530,8 @@ pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Re
     let Some((path, length)) = slab_path(&placed, pose.yaw_mrad) else {
         return Ok(Err(format!("body {} has nothing to land on", l.body)));
     };
-    // (hazards, slice 1) onto spikes: the legs give less, and the points
-    // take the blow between them
+    // (hazards, slice 1) onto spikes: the legs give less; (spikes that
+    // kill) each point's strike is `spikes.units`, whatever the fall
     let sk = SpikeKnobs::read(r)?;
     let mut under = spikes_under(b, &placed, land, foot[1]);
     under.truncate(usize::try_from(sk.most.max(1)).unwrap_or(1));
@@ -513,7 +543,7 @@ pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Re
         .iter()
         .filter_map(|bx| spike_path(&placed, bx).map(|(p, len)| (p, spike(len, (bx[3] - bx[0]).min(bx[5] - bx[2]) / 2, sk.area))))
         .collect();
-    let units_each = if points.is_empty() { 0 } else { (units + points.len() as i32 / 2) / points.len() as i32 };
+    let units_each = if points.is_empty() { 0 } else { i32::try_from(sk.units.max(0)).unwrap_or(i32::MAX) };
     let speed = speed_mm_s(drop, give).max(1);
     let span_ms = i32::try_from(i64::from(DEPTH_MM) * 1000 / speed).unwrap_or(1).clamp(1, crate::strike::MAX_SPAN_MS);
     let spot = [foot[0], land, foot[2]];
@@ -523,10 +553,16 @@ pub fn judge_at(r: &ArenaRead<'_>, l: &Landing, now_ms: u64) -> fold3::Result<Re
 /// `l` lands: judged ([`judge`]) and, when anything lands, struck
 /// ([`crate::strike::apply_landing`]) in one transaction. `None` when the
 /// legs (or a short drop) took it all. Onto spikes, each point is struck
-/// in turn, each its own transaction; the last point's strike is returned.
+/// in turn, each its own transaction, however short the drop; the last
+/// point's strike is returned.
 pub fn land(db: &Db<Arena>, l: &Landing, now_ms: u64) -> Result<Option<Struck>, String> {
-    let j = db.read(|r| judge_at(r, l, now_ms)).map_err(|e| format!("could not judge the landing: {e}"))??;
-    if j.units <= 0 {
+    land_in(db, l, now_ms, crate::place::get())
+}
+
+/// [`land`] in the place `b`.
+pub fn land_in(db: &Db<Arena>, l: &Landing, now_ms: u64, b: &crate::place::Built) -> Result<Option<Struck>, String> {
+    let j = db.read(|r| judge_in(r, l, now_ms, b)).map_err(|e| format!("could not judge the landing: {e}"))??;
+    if j.units <= 0 && (j.points.is_empty() || j.units_each <= 0) {
         return Ok(None);
     }
     // (hazards, slice 2: ice over water under it takes the blow too)
@@ -718,10 +754,15 @@ mod tests {
         // cannot spread, and it lands
         assert_eq!(db.read(|r| judge(r, &landing(2400, true))).unwrap().unwrap().units, 0);
         assert!(j.units > 0 && j.units_each > 0, "{j:?}");
-        assert_eq!(j.units_each, (j.units + j.points.len() as i32 / 2) / j.points.len() as i32);
+        // (spikes that kill: each point starts with `spikes.units`, not a
+        // share of the fall's blow, and goes its whole 300 mm in: through
+        // the foot into the shin, no further)
+        let sk = db.read(|r| SpikeKnobs::read(r)).unwrap();
+        assert_eq!(i64::from(j.units_each), sk.units);
         let o = outcome(&db, &on_spikes(2400, true));
         assert!(o.1 > 0, "the points go into the feet: {o:?}");
-        assert!(o.5.iter().all(|&p| p == LEFT_FOOT || p == RIGHT_FOOT), "{o:?}");
+        assert!(o.5.iter().any(|&p| p == LEFT_FOOT || p == RIGHT_FOOT), "{o:?}");
+        assert!(o.5.iter().all(|&p| [LEFT_FOOT, RIGHT_FOOT, LEFT_LEG, RIGHT_LEG].contains(&p)), "{o:?}");
         let rows: Vec<crate::schema::Strike> = db.read(|r| r.strikes.iter().map(|row| row.map(|(_, s)| s)).collect::<fold3::Result<_>>()).unwrap();
         assert_eq!(rows.len(), j.points.len(), "a strike a point");
     }
@@ -731,6 +772,83 @@ mod tests {
         let floor = outcome(&unbounded(), &landing(3000, false));
         let spikes = outcome(&unbounded(), &on_spikes(3400, false));
         assert!(spikes.1 > floor.1, "spikes {spikes:?} floor {floor:?}");
+    }
+
+    /// (Spikes that kill) The hall, built here (the tests' place is the
+    /// field), and the clone over its south moat, on the spikes' tops
+    /// (-2.2 m), landing from `drop` mm above them.
+    fn hall() -> crate::place::Built {
+        crate::place::parse(include_str!("../models/hall.txt")).and_then(crate::place::build).unwrap()
+    }
+
+    fn in_the_moat(drop: i32, feet: bool) -> Landing {
+        Landing { body: CLONE, top_mm: -2200 + drop, feet, pose: Pose::rest([0, -2200, -27000], 0), at: None }
+    }
+
+    /// Whether the clone is dead, and how much of its brain and its
+    /// neck's bone are left (intact voxels, before and after).
+    fn killed(db: &Db<Arena>, b: &crate::place::Built, l: &Landing) -> (bool, (usize, usize), (usize, usize), usize) {
+        let count = |db: &Db<Arena>, f: &dyn Fn(&VoxelKey, &crate::schema::VoxelRow) -> bool| {
+            db.read(|r| r.voxels.iter().map(|row| row.map(|(k, v)| usize::from(k.body == CLONE && v.state == VoxelState::Intact && f(&k, &v)))).sum::<fold3::Result<usize>>())
+                .unwrap()
+        };
+        let brain = |_: &VoxelKey, v: &crate::schema::VoxelRow| v.tissue == Tissue::Brain;
+        let spine = |k: &VoxelKey, v: &crate::schema::VoxelRow| k.part == crate::anatomy::NECK && v.tissue == Tissue::Bone;
+        let before = (count(db, &brain), count(db, &spine));
+        let j = db.read(|r| judge_in(r, l, 1_000_000, b)).unwrap().unwrap();
+        land_in(db, l, 1_000_000, b).unwrap();
+        let after = (count(db, &brain), count(db, &spine));
+        let alive = db.read(|r| caps::read(r, CLONE)).unwrap().1 & (1 << caps::ALIVE) != 0;
+        (!alive, (before.0, after.0), (before.1, after.1), j.points.len())
+    }
+
+    #[test]
+    fn a_body_landing_in_the_halls_moat_in_heavy_plate_dies_from_a_short_drop() {
+        let b = hall();
+        for feet in [true, false] {
+            let db = arena();
+            crate::armour::choose(&db, CLONE, crate::armour::HEAVY_PLATE).unwrap();
+            let o = killed(&db, &b, &in_the_moat(1000, feet));
+            assert!(o.3 > 1, "several spikes under it: {o:?}");
+            assert!(o.0, "feet {feet}: dead {o:?}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn calibrate_the_moat() {
+        let b = hall();
+        for plate in [false, true] {
+            for feet in [true, false] {
+                for (dx, dz) in (0..6).flat_map(|i| (0..6).map(move |j| (i * 50, j * 50))) {
+                    let db = arena();
+                    if plate {
+                        crate::armour::choose(&db, CLONE, crate::armour::HEAVY_PLATE).unwrap();
+                    }
+                    let mut l = in_the_moat(1000, feet);
+                    l.pose.pos_mm[0] += dx;
+                    l.pose.pos_mm[2] += dz;
+                    let t = std::time::Instant::now();
+                    let o = killed(&db, &b, &l);
+                    let ms = t.elapsed().as_millis();
+                    let bled = |at: u64| {
+                        db.write(|tx| {
+                            let k = crate::blood::Knobs::read(&tx.read())?;
+                            let mut now = 1_000_000;
+                            while now < 1_000_000 + at {
+                                now += 1000;
+                                crate::blood::settle(tx, CLONE, now, &k)?;
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                        db.read(|r| caps::read(r, CLONE)).unwrap().1 & (1 << caps::ALIVE) == 0
+                    };
+                    let (d10, d60) = (bled(10_000), bled(60_000));
+                    println!("plate {plate} feet {feet} at +{dx},+{dz}: dead {} brain {:?} neck bone {:?} spikes {} in {ms} ms; dead by 10 s {d10}, by 70 s {d60}", o.0, o.1, o.2, o.3);
+                }
+            }
+        }
     }
 
     #[test]

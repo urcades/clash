@@ -8,8 +8,9 @@
 # island's deck (the terrace and the galleries) is at 0.
 #   the island: 48 m square (±24 m), its edge a sheer 4 m face
 #   the moat: 6 m wide (24 to 30 m out), its floor at -4 m, iron spikes
-#   on it every 300 mm (100 mm square points, 300 tall); beyond it a
-#   low concrete rim to the field's edge (31 m): no way out
+#   on it every 300 mm (100 mm square, 1.8 m tall: a body's length; spikes
+#   that kill, 2026-12-09), their tops at -2.2 m; beyond it a low
+#   concrete rim to the field's edge (31 m): no way out
 #   the court: 36 m square (±18 m), sunk 250 mm under the deck (a body
 #   steps 300), then three steps of 50 mm down toward the middle (the
 #   ring's terraces, 4 m treads): -250 to 14 m out, -300 to 10 m, -350 to
@@ -20,7 +21,7 @@
 #   round the island on piers; parapets 1 m high, 300 thick on both edges,
 #   with 3 m gaps on the court side (three a side; on the east the broad
 #   stair's) and 4 m openings on the moat side (two a side): from there
-#   it is 8 m down onto the spikes
+#   it is 6.2 m down onto the spikes' tops
 #   the galleries under it: 3 m deep, 3.7 m high, a wall along the island's
 #   edge; four alcoves between cross walls: south and north (x ±15 m) hold
 #   the duel's two racks on that wall, west and east (z ±7 m) its armour
@@ -86,10 +87,10 @@ box rim-s concrete -31000 -4000 -31000 31000 1000 -30000 1500 1000 1000 0 0
 box rim-n concrete -31000 -4000 30000 31000 1000 31000 1500 1000 1000 0 0
 box rim-w concrete -31000 -4000 -30000 -30000 1000 30000 1000 1000 1500 0 0
 box rim-e concrete 30000 -4000 -30000 31000 1000 30000 1000 1000 1500 0 0
-grid moat-spikes-s spikes -29800 -4000 -29800 29800 -3700 -24200 300 300 100 300 100
-grid moat-spikes-n spikes -29800 -4000 24200 29800 -3700 29800 300 300 100 300 100
-grid moat-spikes-w spikes -29800 -4000 -23800 -24200 -3700 23800 300 300 100 300 100
-grid moat-spikes-e spikes 24200 -4000 -23800 29800 -3700 23800 300 300 100 300 100
+grid moat-spikes-s spikes -29800 -4000 -29800 29800 -2200 -24200 250 250 150 1800 150
+grid moat-spikes-n spikes -29800 -4000 24200 29800 -2200 29800 250 250 150 1800 150
+grid moat-spikes-w spikes -29800 -4000 -23800 -24200 -2200 23800 250 250 150 1800 150
+grid moat-spikes-e spikes 24200 -4000 -23800 29800 -2200 23800 250 250 150 1800 150
 
 # ---- the galleries under the walkway: the wall along the island's edge,
 # the alcoves' cross walls, the piers along the walkway's inner edge ----
