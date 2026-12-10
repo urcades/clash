@@ -471,6 +471,16 @@ window.Net = (() => {
       }
       return { type: "dm", roster };
     }
+    // (solid bodies, slice 2) a blow's shoves: `<body> <vx> <vz>` (level
+    // mm/s) a line, decoded as m/s
+    if (kind === "shove") {
+      const rows = [];
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 3) rows.push({ body: n[0], v: [n[1] / 1000, n[2] / 1000] });
+      }
+      return rows.length ? { type: "shove", rows } : null;
+    }
     if (kind === "dm-back") {
       const n = ints(rest);
       return n && n.length === 3 ? { type: "dmBack", pos: n.map((v) => v / 1000) } : null;

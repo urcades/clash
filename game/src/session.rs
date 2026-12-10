@@ -1512,6 +1512,24 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Some(why) => Err(why),
             None => Ok(m),
         });
+        // (solid bodies, slice 2) a blow's shoves: to this page in the
+        // duel (it moves every body it drives), in the match to the page
+        // that owns each body pushed (the match keeps it for the move check)
+        let shove = |s: &strike::Struck| {
+            if s.shoves.is_empty() {
+                return;
+            }
+            match &seat {
+                Some(seat) => {
+                    for (body, v) in &s.shoves {
+                        seat.m.shove(*body, *v, now_ms());
+                    }
+                }
+                None => {
+                    out.text(&wire::shoves(&s.shoves));
+                }
+            }
+        };
         let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
@@ -1663,6 +1681,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::clash(c));
                     }
                     out.text(&wire::struck(&s));
+                    shove(&s);
                 })
             }
             // (the force model, slice 1: a live contact; its own reply)
@@ -1673,6 +1692,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::lived(&s));
+                    shove(&s);
                 })
             }
             // (the flail, slice 3: a head's blow; its own reply)
@@ -1682,6 +1702,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::flailed(&s));
+                    shove(&s);
                 })
             }
             Ok(ClientMsg::Reset) => {
@@ -2147,6 +2168,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
                     out.text(&wire::shot(arrow, &s));
+                    shove(&s);
                 })
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),

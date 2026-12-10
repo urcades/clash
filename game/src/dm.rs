@@ -56,6 +56,11 @@ const PING_EVERY: Duration = Duration::from_secs(1);
 /// reach back.
 const KEEP_MS: u64 = 2_000;
 
+/// (Solid bodies, slice 2) How long after a shove its body's moves may be
+/// faster by its speed (ms): longer than a shove takes to stop on sure
+/// footing (a few m/s lost at `push.drag_mm_s2`), with the round trip.
+const SHOVE_MS: u64 = 3_000;
+
 /// How long a body just joined for waits for its page's first socket (a
 /// page takes a few seconds to start), before `dm.leave_ms` counts.
 pub const FIRST_SOCKET: Duration = Duration::from_secs(30);
@@ -321,6 +326,10 @@ struct Slot {
     /// socket up to it played the body before (it is loading again), and
     /// what it says is not heard ([`Match::stale`]).
     made_conn: u64,
+    /// (Solid bodies, slice 2) Its last shove: when (ms), and the speed
+    /// (mm/s) of the shoves since then summed, which the move check allows
+    /// on top of a run for `SHOVE_MS`.
+    shoved: Option<(u64, i64)>,
 }
 
 /// (Slice 5) A browser's tally in this match, kept by its `who` (one that
@@ -479,6 +488,7 @@ impl Match {
             dead: None,
             back_ms: None,
             made_conn: 0,
+            shoved: None,
         });
         slot.name = name.clone();
         (slot.build, slot.form, slot.kit) = (build.to_string(), form, kit);
@@ -537,7 +547,9 @@ impl Match {
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return Ok(()) };
         let was = slot.seen.back().map(|(t0, p)| (*t0, p.pos_mm));
-        if !plausible(was, pose.pos_mm, t, fastest, slack) {
+        // (solid bodies, slice 2: a body shoved lately may go faster)
+        let shoved = slot.shoved.filter(|(at, _)| t.saturating_sub(*at) <= SHOVE_MS).map_or(0, |(_, v)| v);
+        if !plausible(was, pose.pos_mm, t, fastest.saturating_add(shoved), slack) {
             return Err(was.map_or(pose.pos_mm, |w| w.1));
         }
         // walls and rise: where the place holds it (a step up within
@@ -556,6 +568,18 @@ impl Match {
             slot.seen.pop_front();
         }
         Ok(())
+    }
+
+    /// (Solid bodies, slice 2) A blow pushed body `body` at `v` (level
+    /// mm/s) at `t` (ms): its page is told (`shove`), and its moves are
+    /// allowed that much faster for a while.
+    pub fn shove(&self, body: BodyId, v: [i32; 2], t: u64) {
+        let speed = (f64::from(v[0]).hypot(f64::from(v[1]))).round() as i64;
+        let mut inner = self.lock();
+        let Some(slot) = inner.slots.get_mut(&body) else { return };
+        let before = slot.shoved.filter(|(at, _)| t.saturating_sub(*at) <= SHOVE_MS).map_or(0, |(_, s)| s);
+        slot.shoved = Some((t, before.saturating_add(speed)));
+        send_to(&mut inner, body, &crate::wire::shoves(&[(body, v)]));
     }
 
     /// (Slice 5) Whether socket `conn` of body `body`'s page played the

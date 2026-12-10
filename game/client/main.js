@@ -1475,6 +1475,9 @@ const duelMain = (DM) => {
   };
   window.duelLadder = () => ({ ...ladder, ring: inRing(), rung: rungNow(), dead: deaths.has(CLONE), s: gateRow("gate-s"), n: gateRow("gate-n"), offer: mechOffer(), skill: mindKnobs.skill, bold: mindKnobs.bold }); // (for the console and the browser checks)
   window.duelFace = (yaw) => { input.yaw = yaw; }; // (browser checks: turn the player)
+  // (solid bodies, slice 2: a testing aid, read only: the last shoves told, m/s)
+  const shovesSeen = [];
+  window.duelShoves = () => shovesSeen.slice();
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
   window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
   window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
@@ -1637,7 +1640,7 @@ const duelMain = (DM) => {
   const npcLine = (l) => (cb.id === CLONE || typeof l !== "string" ? l : l.replace(/^(\S+) 2(?= |$)/, `$1 ${cb.id}`));
   const npcSend = (l) => net.send(npcLine(l));
   // (for the console and the browser checks: each npc's place, mind's mode and state)
-  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other) }));
+  window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null }));
   // Every fighter: the player's, then each npc's (Bout.fighter).
   const fighters = () => [fp, ...Array.from(npcs.values(), (n) => n.f)];
   const running = () => Bout.cuts(fighters()); // the cuts running now
@@ -4451,6 +4454,23 @@ const duelMain = (DM) => {
     dmPing(msg) {
       if (net) net.send(`dm-pong ${msg.t}`);
     },
+    // (solid bodies, slice 2) a blow's shoves (the server's speeds): each
+    // body this page drives carried back (Move.shove: the player's by
+    // Move.step, the clone's and the extras' by Nav.stepBody), its feet
+    // heard skidding; a puppet's is its own page's (the match sends it
+    // there)
+    shove(msg) {
+      for (const { body, v } of msg.rows) {
+        shovesSeen.push({ body, v, at: Math.round(performance.now()) }); // (window.duelShoves)
+        if (shovesSeen.length > 20) shovesSeen.shift();
+        const n = body === PLAYER ? null : npcs.get(body);
+        const s = body === PLAYER ? player : n && !n.puppet ? n.walker : null;
+        if (!s) continue;
+        Move.shove(s, v);
+        const far = (v[0] * v[0] + v[1] * v[1]) / (2 * Math.max(0.1, Move.C.PUSH_DRAG));
+        if (far > 0.05) shoveHeard(body, far, false);
+      }
+    },
     // (deathmatch, slice 5) the scoreboard (held I, or the match's end), a
     // death's line in the log, and this page's body made anew (a respawn,
     // or the fresh arena after a match): the page loads again and finds it
@@ -4731,6 +4751,7 @@ const duelMain = (DM) => {
         else if (key === "clone.stand") mindKnobs.stand = value > 0 ? 1 : 0; // (the armour stand, slice 2: it dresses at its stand)
         else if (key.startsWith("crouch.")) Crouch.knob(crouchKnobs, key, value);
         else if (key === "dash.drop_mm") dashDropM = Math.max(0, value / 1000);
+        else if (key === "push.drag_mm_s2") Move.applyTuning("PUSH_DRAG", Math.max(0.1, value / 1000)); // (solid bodies, slice 2)
         else if (key.startsWith("water.")) { if (!Grid.knob(gridKnobs, key, value) && !Dye.knob(dyeKnobs, key, value)) Water.knob(waterKnobs, key, value); } // (hazards, slice 2; bodies, slice 3: the dye's)
         else if (key.startsWith("rain.")) { if (!Grid.knob(gridKnobs, key, value)) Rain.knob(rainKnobs, key, value); } // (weather, slice 2)
         else if (key.startsWith("snow.")) { if (!Grid.knob(gridKnobs, key, value)) Snow.knob(snowKnobs, key, value); } // (weather, slice 3)

@@ -197,6 +197,62 @@ finds itself moved); a pushed body is not slowed beyond the share it
 gives; the parting runs on feet positions only (a body on a step above
 another is still parted if their heights overlap).
 
+### As built (slice 2)
+
+Every landed blow shoves the body it lands on; the server judges it, the
+page moves it.
+
+- **Server** (`push.rs`, called at the end of `strike::apply_as`). For each
+  body the blow went into: the momentum entering it (the start for the
+  first, what the one before left for the next) × `push.blow_pm` ÷ 1000,
+  ÷ the body's whole mass (`fall::mass_g`: build, held, worn, carried), along
+  the level part of the blade's travel at the contact. When the travel is
+  nearly straight down (an overhead cleave) the way is the striker's hands
+  to the struck body's feet instead. A body named twice keeps the bigger
+  shove; under 1 mm/s is dropped. A blow met at a weapon or shield pushes
+  the body behind it: all of the blow when it stopped there, else what the
+  guard took (unguarded: what the meeting took off it); a parry uses
+  `push.parry_pm`. Two-handed thrusts and the shield shove add the
+  striker's weight behind (`push.behind_mm_s` × its mass). Falls, spikes
+  and landings push nothing (no shove when the strike was a fall).
+- **Frame** `shove\n<body> <vx> <vz>` (mm/s), sent after the struck, lived,
+  flailed and shot replies. In the match it goes only to the page that owns
+  the struck body (`Match::shove`), and the move check adds a shove of the
+  last 3 s to the fastest move it allows.
+- **Page.** `Move.shove(s, v)` adds to `s.shove`; `Move.shoveStep` slows it
+  at `push.drag_mm_s2` on the ground (not in the air, gone in water). The
+  player's `Move.step` and the npcs' `Nav.stepBody` sweep it like any move:
+  walls stop it (that axis ends), parting applies, a body shoved past an
+  edge falls. `window.duelShoves()` (read-only aid: the last 20 seen).
+- **Knobs** (4): `push.blow_pm` 6000, `push.parry_pm` 1500,
+  `push.drag_mm_s2` 3000, `push.behind_mm_s` 300.
+- **Tests.** push.rs `a_blows_shove_is_its_momentum_over_the_bodys_mass`,
+  `a_body_named_twice_keeps_the_bigger_shove`; wire.rs's frame assert.
+
+Measured on the page (distance ≈ v² ÷ 6):
+
+| Blow | Struck | Shove | Distance |
+|---|---|---|---|
+| spear light thrust, two hands | naked clone, 79 kg | 2.36 m/s | 1.0 m (seen) |
+| spear light thrust, two hands | kitted clone, 99 kg | 1.69 m/s | about 0.5 m |
+| sledge heavy cleave | naked clone | 2.1 m/s | felled in place |
+| sledge light slash | naked clone | 0.35 m/s | 1.5 cm |
+| dagger light / heavy stab | naked clone | 0.09 / 0.26 m/s | 1 mm / 1 cm |
+| gloves light cross | naked clone | 0.13 m/s | 3 mm |
+| clone's sword, on my round shield | Knight, 103 kg | 0.36 m/s | 3 cm |
+
+With `push.blow_pm` raised to 15000, a spear thrust (6.5 m/s) put the
+clone over the walkway's moat opening: it fell onto the spikes and died
+there. At 6000 the same thrust moves a kitted body about half a metre.
+
+Guesses: the share (6× the momentum, so a thrust reads as a shove; real
+momentum alone barely moves a body); the weight behind only for two-handed
+thrusts and the shield shove; the guard's own `push_mm` still applies on
+top of a guarded shove. Found: an npc doesn't step for about a second after
+a hit (its flinch), so its shove shows late. Not checked: the shield
+shove landing (my tries never reached the clone), the two-page match.
+duel-sim has no server blows, so nothing is shoved there.
+
 ## 12. Not in this design
 
 - Grabbing, holding, throwing or tackling a body.

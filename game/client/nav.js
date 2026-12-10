@@ -461,7 +461,7 @@ window.Nav = (() => {
     const o = opt(opts), Pl = P(), p = s.pos, H = o.height;
     // (hazards, slice 2) in water: Water.body's rule, as Move's
     const wet = o.water ? o.water(from) : null;
-    if (wet && wet.depth > 0) return wade(s, b, from, dt, jump, o, wet);
+    if (wet && wet.depth > 0) { s.shove = null; return wade(s, b, from, dt, jump, o, wet); } // (solid bodies, slice 2: water takes a shove)
     s.swim = false;
     const up = s.air ? 0 : o.step;
     // (hazards) on ice the step is held to what the feet's hold can change
@@ -481,6 +481,10 @@ window.Nav = (() => {
     // (weather, slice 4) a strong gust's nudge (Gale.nudge, o.nudge(from)), as Move's
     const nd = o.nudge ? o.nudge(from) : null;
     if (nd && dt > 0) { p[0] += nd[0] * dt; p[2] += nd[1] * dt; }
+    // (solid bodies, slice 2) a blow's shove (Move.shoveStep, as Move's):
+    // carried with the step, held by the place as the step is
+    const sh = M && dt > 0 ? M.shoveStep(s, dt, hold, !!s.air) : null;
+    if (sh) { p[0] += sh[0]; p[2] += sh[1]; }
     const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
     if (!fitsAt(from[0], from[2], from[1])) {
       // (already in something, a stance kept from before: it walks out as it likes)
@@ -498,7 +502,10 @@ window.Nav = (() => {
       }
       return g;
     };
-    if (dt > 0) s.slide = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt];
+    // (a wall that stopped the step stops the shove that way)
+    if (sh && s.shove) { if (p[0] === from[0]) s.shove[0] = 0; if (p[2] === from[2]) s.shove[1] = 0; }
+    // (its slide is its own step's: the shove is not carried twice)
+    if (dt > 0) s.slide = [(p[0] - from[0] - (sh ? sh[0] : 0)) / dt, (p[2] - from[2] - (sh ? sh[1] : 0)) / dt];
     if (jump && !s.air) { s.air = true; s.vy = o.jumpSpeed; }
     if (!s.air) {
       let ground = groundUnder(from[1], o.step);

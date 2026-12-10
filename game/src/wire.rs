@@ -262,6 +262,19 @@ pub fn struck(s: &Struck) -> String {
     out
 }
 
+/// (Solid bodies, slice 2) The `shove` text frame: one `<body> <vx> <vz>`
+/// line per body a blow pushed, the level speed (mm/s) it is carried back
+/// at ([`crate::push`]). Sent after the blow's own reply (`struck`,
+/// `lived`, `flailed`, `shot`), and only when it pushed a body; in the
+/// deathmatch, to the page that owns the body.
+pub fn shoves(rows: &[(BodyId, [i32; 2])]) -> String {
+    let mut out = String::from("shove\n");
+    for (body, v) in rows {
+        out.push_str(&format!("{body} {} {}\n", v[0], v[1]));
+    }
+    out
+}
+
 /// The `lived` text frame, the reply to a live contact (the force model,
 /// slice 1): [`struck`]'s figures under its own word, so a live reply is
 /// never taken for a strike's.
@@ -2530,6 +2543,7 @@ mod tests {
             pieces: vec![],
             clash: None,
             reached: vec![],
+            shoves: vec![],
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
         let s = Struck {
@@ -2540,6 +2554,8 @@ mod tests {
         // (bodies, slice 1) the parts reached, as body and part pairs
         let s = Struck { reached: vec![(2, 0), (1000, 7)], ..s };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7");
+        // (solid bodies, slice 2) shoves go in a frame of their own
+        assert_eq!(shoves(&[(2, [700, -35]), (3, [0, 12])]), "shove\n2 700 -35\n3 0 12\n");
         assert_eq!(
             caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
             "caps\n1 65535 255 1000\n2 65503 254 1000\n"
@@ -2634,6 +2650,7 @@ mod tests {
             pieces: vec![40],
             clash: None,
             reached: vec![],
+            shoves: vec![],
         };
         assert_eq!(flailed(&s), "flailed\n7 3 1 -1 207000 20000 1 40");
     }
@@ -2659,6 +2676,7 @@ mod tests {
             pieces: vec![40],
             clash: None,
             reached: vec![],
+            shoves: vec![],
         };
         assert_eq!(lived(&s), "lived\n7 3 1 -1 207000 20000 1 40");
         assert_eq!(struck(&s), "struck\n7 3 1 -1 207000 20000 1 40");

@@ -109,11 +109,15 @@ window.Move = (() => {
     // (weather, slice 3) how well feet hold on packed snow (a trodden
     // path), at its most packed (env.snow's `packed` share)
     SNOW_GRIP: 0.4,
+    // (solid bodies, slice 2) how fast a shove (a blow's push, Move.shove)
+    // is lost on sure footing, m/s² (× the feet's grip; none in the air):
+    // the `push.drag_mm_s2` knob
+    PUSH_DRAG: 3,
   };
   C.JUMP_SPEED = Math.sqrt(2 * C.sv_gravity * C.JUMP_HEIGHT);
 
   // the `C` fields the tuning panel may set
-  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS", "ICE_GRIP", "WET_GRIP", "SNOW_GRIP", "OIL_GRIP"];
+  const TUNABLE = ["sv_gravity", "sv_maxspeed", "sv_accelerate", "sv_airaccelerate", "sv_friction", "sv_stopspeed", "JUMP_HEIGHT", "STEP", "BOOST_SPEED", "BOOST_MS", "BOOST_EXIT", "BOOST_COOLDOWN", "TAP_MS", "ICE_GRIP", "WET_GRIP", "SNOW_GRIP", "OIL_GRIP", "PUSH_DRAG"];
   // Set one of them (any other key is ignored), and the jump's speed with it.
   function applyTuning(key, value) {
     if (!TUNABLE.includes(key)) return;
@@ -317,6 +321,34 @@ window.Move = (() => {
     return k > 0 ? hold * (1 - k * (1 - Math.max(0, Math.min(1, C.SNOW_GRIP)))) : hold;
   }
 
+  // ---- (solid bodies, slice 2) a shove ----
+  // A blow pushes a body (the server's speed, `shove` frames): `s.shove`
+  // ([vx, vz] m/s) carries it on top of its own move, swept against the
+  // place as a gust's nudge is (a wall stops that way; an edge does not:
+  // it is carried over and falls), lost at PUSH_DRAG × `hold` (its feet's
+  // grip) while its feet are down, kept in the air. One rule for every
+  // body: Move.step (the player) and Nav.stepBody (the clone, the extras).
+  // shove(s, v): `v` added to what carries `s` now.
+  function shove(s, v) {
+    if (!v || !Number.isFinite(v[0]) || !Number.isFinite(v[1])) return;
+    const had = s.shove || [0, 0];
+    s.shove = [had[0] + v[0], had[1] + v[1]];
+  }
+  // shoveStep(s, dt, hold, air) → [dx, dz] (m): how far the shove carries
+  // `s` over `dt` (its speed over the tick, slowing evenly), the shove
+  // slowed for it; null when none is left.
+  function shoveStep(s, dt, hold = 1, air = false) {
+    const v = s.shove;
+    if (!v) return null;
+    const n = Math.hypot(v[0], v[1]);
+    if (!(n >= 1e-3)) { s.shove = null; return null; }
+    const a = air ? 0 : Math.max(0, C.PUSH_DRAG) * Math.max(0, Math.min(1, hold)), drop = a * dt;
+    // (stopping within the tick: the distance to the stop, not the tick's)
+    const left = Math.max(0, n - drop), travel = left > 0 ? ((n + left) / 2) * dt : (n * n) / (2 * a);
+    s.shove = left > 0 ? [(v[0] / n) * left, (v[1] / n) * left] : null;
+    return [(v[0] / n) * travel, (v[1] / n) * travel];
+  }
+
   // ---- one tick ----
   // input: { yaw, fwd, side (−1 to 1), jump, boost ("KeyW", "KeyA", "KeyS"
   // or "KeyD" on the tick a double tap fires, else null), cap (optional, m/s:
@@ -339,7 +371,7 @@ window.Move = (() => {
     // (hazards, slice 2) in water: its own tick (water); dry, nothing here
     // is touched
     const wet = env.water ? env.water(s.p) : null;
-    if (wet && wet.depth > 0) return water(s, input, env, wet, dt);
+    if (wet && wet.depth > 0) { s.shove = null; return water(s, input, env, wet, dt); } // (solid bodies, slice 2: water takes a shove)
     s.swim = false;
     // a boost dash asked for (a double tap), on the ground, off its
     // cooldown (a tap in the air is dropped); while one runs, it takes the
@@ -390,6 +422,12 @@ window.Move = (() => {
     // (weather, slice 4) a strong gust's nudge
     const nd = env.nudge ? env.nudge(s.p) : null;
     if (nd && (nd[0] || nd[1])) { sweep(s, 0, nd[0] * dt, env); sweep(s, 2, nd[1] * dt, env); }
+    // (solid bodies, slice 2) a blow's shove, as the nudge: a wall stops it that way
+    const sh = shoveStep(s, dt, hold, !s.ground);
+    if (sh) {
+      if (sweep(s, 0, sh[0], env) && s.shove) s.shove[0] = 0;
+      if (sweep(s, 2, sh[1], env) && s.shove) s.shove[1] = 0;
+    }
     categorize(s, env);
     // FinishGravity
     if (!s.ground) s.v[1] -= g * 0.5 * dt;
@@ -630,5 +668,5 @@ window.Move = (() => {
     const k = Number(weightG) > 0 ? Math.sqrt(Number(weightG) / DEFAULT_BODY_G) : 1;
     return radius * Math.max(0.85, Math.min(1.2, k));
   }
-  return { BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS, part, heft, bodyRadius };
+  return { shove, shoveStep, BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS, part, heft, bodyRadius };
 })();

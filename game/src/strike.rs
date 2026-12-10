@@ -1963,6 +1963,9 @@ pub struct Struck {
     pub pieces: Vec<BodyId>,
     pub clash: Option<Clash>,
     pub reached: Vec<(BodyId, PartIx)>,
+    /// (Solid bodies, slice 2) The level speed each body it pushed is
+    /// carried back at: (body, [vx, vz] mm/s) ([`crate::push`]).
+    pub shoves: Vec<(BodyId, [i32; 2])>,
 }
 
 impl std::fmt::Debug for Struck {
@@ -4089,6 +4092,62 @@ fn apply_as(
         {
             tx.guards.upsert(req.attacker, g)?;
         }
+        // (solid bodies, slice 2) every blow pushes the bodies it landed
+        // on, and the body behind a guard it met ([`crate::push`]); a fall
+        // or a spike pushes nothing
+        let shoves = if fall.is_some() {
+            Vec::new()
+        } else {
+            let r = tx.read();
+            let k = crate::push::Knobs::read(&r)?;
+            let upk = crate::force::units_per_kns();
+            // (the striker's weight behind a shield's shove, and behind a
+            // clicked thrust in two hands: a one-handed stab has none)
+            let hands = if req.attack.ends_with("-1h") { 1 } else if req.attack.ends_with("-2h") { 2 } else { weapon.hands };
+            let leans = req.variant == "shove" || (!quiet && flail.is_none() && hands >= 2 && crate::force::is_thrust(&weapon, &req.variant));
+            let behind = if leans { crate::push::behind_units(crate::fall::mass_g(&r, req.attacker)?, k.behind_mm_s, upk) } else { 0 };
+            let whole = |b: BodyId| req.targets.iter().any(|t| t.body == b && matches!(t.at, Placement::Posed(_))) && (b != req.attacker || flail.is_some());
+            // (its way: the tip's travel at the contact, level; come nearly
+            // straight down, from the hands then to the body's feet)
+            let travel = |i: usize, body: BodyId| -> [f64; 2] {
+                let p = &req.path;
+                let (a, b) = if i + 1 < p.len() { (&p[i], &p[i + 1]) } else if p.len() > 1 { (&p[0], &p[p.len() - 1]) } else { return [0.0; 2] };
+                let d = |x: [f32; 3], y: [f32; 3]| [f64::from(y[0] - x[0]), f64::from(y[1] - x[1]), f64::from(y[2] - x[2])];
+                let t = d(a.tip, b.tip);
+                let t = if t.iter().any(|v| v.abs() > 1e-6) { t } else { d(a.base, b.base) };
+                let feet = req.targets.iter().find_map(|t| match &t.at {
+                    Placement::Posed(pose) if t.body == body => Some(pose.pos_mm),
+                    _ => None,
+                });
+                let fallback = feet.map_or([0.0; 2], |f| [f64::from(f[0]) - f64::from(a.base[0]), f64::from(f[2]) - f64::from(a.base[2])]);
+                crate::push::way(t, fallback)
+            };
+            let mut wants: Vec<(BodyId, i64, [f64; 2], i64)> = Vec::new();
+            for (i, (body, _, _)) in outcome.per_body.iter().enumerate() {
+                if !whole(*body) {
+                    continue;
+                }
+                let entering = if i == 0 { outcome.start_pm } else { outcome.per_body[i - 1].1 };
+                wants.push((*body, entering / 1000 + behind, travel(outcome.met_in.get(i).copied().unwrap_or(0), *body), k.blow_pm));
+            }
+            // (a blow met at a weapon pushes the body behind it: all of it
+            // when it was stopped there; going on, what the guard took, or
+            // with no guard what the meeting took off the blow)
+            if let Some((c, ..)) = &clash
+                && whole(c.defender)
+            {
+                let taken = match (&c.outcome, &c.guard) {
+                    (crate::clash::Outcome::Through { .. }, Some(g)) => g.taken,
+                    (crate::clash::Outcome::Through { left_pm }, None) => outcome.start_pm / 1000 * (1000 - left_pm.clamp(&0, &1000)) / 1000,
+                    _ => outcome.start_pm / 1000,
+                };
+                let share = if c.parry.is_some() { k.parry_pm } else { k.blow_pm };
+                let dir = c.dir.map(f64::from);
+                let fallback = travel(0, c.defender);
+                wants.push((c.defender, taken + behind, crate::push::way(dir, fallback), share));
+            }
+            crate::push::shoves(&wants, |b| crate::fall::mass_g(&r, b), upk)?
+        };
         Ok(Struck {
             id: id.raw(),
             removed,
@@ -4099,6 +4158,7 @@ fn apply_as(
             pieces: pieces.into_iter().map(|(id, _)| id).chain(items).collect(),
             clash: clash.map(|(c, _, _, _, _)| c),
             reached: reached(&outcome.effects),
+            shoves,
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -12624,7 +12684,7 @@ mod apply_tests {
         let sa = apply(&a, &req(wild), T0, 1000).unwrap();
         let sb = apply(&b, &req(limit), T0, 1000).unwrap();
         assert!(sa.removed + sa.crushed > 0, "{sa:?}");
-        assert_eq!(Struck { id: 0, ..sa }, Struck { id: 0, ..sb });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..sa }, Struck { id: 0, shoves: Vec::new(), ..sb });
         assert_eq!(state(&a).voxels, state(&b).voxels);
     }
 
@@ -21552,7 +21612,7 @@ mod apply_tests {
             assert_eq!(a.clash, None);
             assert!(a.removed > 0, "{a:?}");
             // the row ids are each arena's own
-            let same = |s: &Struck| Struck { id: 0, ..s.clone() };
+            let same = |s: &Struck| Struck { id: 0, shoves: Vec::new(), ..s.clone() };
             assert_eq!(same(&a), same(&b), "{attack}");
             assert_eq!(same(&a), same(&c), "{attack}");
             assert_eq!(voxels_of(&plain, CLONE), voxels_of(&tailed, CLONE));
@@ -22260,7 +22320,7 @@ mod apply_tests {
         let bare = spawned_arena();
         bodies::put_back_clone_shield(&bare).unwrap();
         let u = apply(&bare, &short, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..s.clone() }, Struck { id: 0, ..u });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s.clone() }, Struck { id: 0, shoves: Vec::new(), ..u });
         let cut = voxels_of(&shielded, CLONE);
         assert_eq!(cut, voxels_of(&bare, CLONE));
         // the whole path: the plate is met after that flesh
@@ -22320,7 +22380,7 @@ mod apply_tests {
         let bare = spawned_arena();
         bodies::put_back_clone_shield(&bare).unwrap();
         let u = apply(&bare, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..s.clone() }, Struck { id: 0, ..u });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s.clone() }, Struck { id: 0, shoves: Vec::new(), ..u });
         assert_eq!(voxels_of(&db, CLONE), voxels_of(&bare, CLONE));
         let after = voxels_of(&db, CLONE);
         assert!(
@@ -22395,7 +22455,7 @@ mod apply_tests {
         let a = apply(&plain, &req, T0, 1000).unwrap();
         let db = shield_up();
         let b = apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b.clone() });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b.clone() });
         assert_eq!(b.clash.expect("met the sword").guard, None);
         assert_eq!(
             guard_row(&db, CLONE),
@@ -22916,7 +22976,7 @@ mod apply_tests {
         let b = apply(&db, &on_sword, T0, 1000).unwrap();
         let met = b.clash.clone().expect("met the sword");
         assert_eq!(met.guard, None, "{met:?}");
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert_eq!(
             guard_row(&db, CLONE),
             Some(raised(&spawned_arena(), CLONE, UP))
@@ -23162,7 +23222,7 @@ mod apply_tests {
         let (plain, shield) = plain_scene(9, "broadsword");
         let (p, t) = met_shield(&plain, &sword_cut(&shield));
         assert_eq!(c, p);
-        assert_eq!(Struck { id: 0, ..s }, Struck { id: 0, ..t });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s }, Struck { id: 0, shoves: Vec::new(), ..t });
         assert_eq!(clash_row(&db, PLAYER), clash_row(&plain, PLAYER));
     }
 
@@ -23241,8 +23301,8 @@ mod apply_tests {
                 assert_eq!(c.bite_ms, 0, "{item} {what}");
                 assert_eq!(c, p, "{item} {what}");
                 assert_eq!(
-                    Struck { id: 0, ..s },
-                    Struck { id: 0, ..t },
+                    Struck { id: 0, shoves: Vec::new(), ..s },
+                    Struck { id: 0, shoves: Vec::new(), ..t },
                     "{item} {what}"
                 );
                 assert_eq!(clash_row(&db, PLAYER), clash_row(&plain, PLAYER));
@@ -23333,7 +23393,7 @@ mod apply_tests {
         let (c, s) = met_shield(&db, &sword_cut(&shield));
         assert_eq!(c.bite_ms, 0, "{c:?}");
         assert_eq!(c, p);
-        assert_eq!(Struck { id: 0, ..s }, Struck { id: 0, ..t });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s }, Struck { id: 0, shoves: Vec::new(), ..t });
         // and with the rows there, it bites
         let (db, shield) = shield_scene(8, "broadsword");
         assert_eq!(
@@ -23398,7 +23458,7 @@ mod apply_tests {
             let shielded = spawned_arena();
             arm_for_player_line(&shielded, &c.key);
             let reply = apply(&shielded, &c.req, T0, c.roll)
-                .map(|s| Struck { id: 0, ..s })
+                .map(|s| Struck { id: 0, shoves: Vec::new(), ..s })
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(reply.clash, None, "{name}: met a weapon");
             if !c.key.starts_with("sword-heavy|") {
@@ -23410,7 +23470,7 @@ mod apply_tests {
             // the recorded reply: the arena without the shield
             let recorded_db = (c.make)();
             let recorded = apply(&recorded_db, &c.req, T0, c.roll)
-                .map(|s| Struck { id: 0, ..s })
+                .map(|s| Struck { id: 0, shoves: Vec::new(), ..s })
                 .unwrap();
             assert_eq!(
                 format!("{:016x}", fnv(&format!("{:?}", Ok::<_, String>(&recorded)))),
@@ -23726,8 +23786,8 @@ mod apply_tests {
         raised(&guarded, CLONE, UP);
         let b = apply(&guarded, req, T0, 1000).unwrap();
         (
-            (Struck { id: 0, ..a }, plain),
-            (Struck { id: 0, ..b }, guarded),
+            (Struck { id: 0, shoves: Vec::new(), ..a }, plain),
+            (Struck { id: 0, shoves: Vec::new(), ..b }, guarded),
         )
     }
 
@@ -23960,7 +24020,7 @@ mod apply_tests {
         let a = apply(&plain, &req, T0, 1000).unwrap();
         let db = opened(UP);
         let b = apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert!(matches!(
             b.clash.unwrap().outcome,
             clash::Outcome::Through { .. }
@@ -24070,7 +24130,7 @@ mod apply_tests {
             crush_clone_brain(&db, pm);
             raised(&db, CLONE, UP);
             let b = apply(&db, &req, T0, 1000).unwrap();
-            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{pm}");
+            assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b }, "{pm}");
             assert_eq!(b.clash.unwrap().guard, None);
             assert_eq!(guard_row(&db, CLONE), Some(raised(&arena(), CLONE, UP)));
         }
@@ -24090,7 +24150,7 @@ mod apply_tests {
         let b = apply(&db, &req, T0, 1000).unwrap();
         assert_eq!(b.clash, None);
         assert!(b.removed > 0, "{b:?}");
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert_eq!(voxels_of(&plain, CLONE), voxels_of(&db, CLONE));
         assert_eq!(guard_row(&db, CLONE), Some(raised(&arena(), CLONE, UP)));
     }
@@ -24147,7 +24207,7 @@ mod apply_tests {
             let b = apply(&rows, req, T0, 1000).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(a.clash.is_some(), "{name}: {a:?}");
             assert_eq!(a.clash.unwrap().guard, None, "{name}");
-            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{name}");
+            assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b }, "{name}");
             for body in [PLAYER, CLONE] {
                 assert_eq!(voxels_of(&plain, body), voxels_of(&rows, body), "{name}");
                 assert_eq!(clash_row(&plain, body), clash_row(&rows, body), "{name}");
@@ -24497,7 +24557,7 @@ mod apply_tests {
             .unwrap();
         let blocked = apply(&block, &req, T0 - 1, 1000).unwrap();
         assert_eq!(second.clash.unwrap().parry, None);
-        assert_eq!(Struck { id: 0, ..second }, Struck { id: 0, ..blocked });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..second }, Struck { id: 0, shoves: Vec::new(), ..blocked });
         assert_eq!(guard_row(&db, CLONE), guard_row(&block, CLONE));
         assert_eq!(guard_row(&db, PLAYER), guard_row(&block, PLAYER));
     }
@@ -24515,7 +24575,7 @@ mod apply_tests {
         raised(&plain, CLONE, met - 241);
         let b = apply(&plain, &req, T0, 1000).unwrap();
         assert_eq!(a.clash.unwrap().parry, None);
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert_eq!(
             guard_row(&fresh, CLONE).map(|g| Guard { fresh: false, ..g }),
             guard_row(&plain, CLONE)
@@ -24569,7 +24629,7 @@ mod apply_tests {
             .unwrap();
         let a = apply(&plain, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
         let b = apply(&fresh, &req, T0, 1000).unwrap_or_else(|e| panic!("{key}: {e}"));
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{key}");
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b }, "{key}");
         assert_eq!(b.clash.and_then(|c| c.parry), None, "{key}");
         for body in [PLAYER, CLONE] {
             assert_eq!(
@@ -24610,7 +24670,7 @@ mod apply_tests {
             let b = apply(&db, &req, T0, 1000).unwrap();
             assert_eq!(b.clash, None, "{name}");
             assert!(b.removed + b.crushed > 0, "{name}: {b:?}");
-            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{name}");
+            assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b }, "{name}");
             assert_eq!(voxels_of(&plain, CLONE), voxels_of(&db, CLONE), "{name}");
             assert_eq!(guard_row(&db, CLONE), Some(g), "{name}");
             assert_eq!(guard_row(&db, PLAYER), None, "{name}");
@@ -24690,7 +24750,7 @@ mod apply_tests {
         let b = apply(&written, &line, T0 + 10, 1000).unwrap();
         let c = a.clash.expect("met the player's sword");
         assert_eq!(c.guard, None);
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         let guarding = guard_arena("sword", &line, true);
         let g = apply(&guarding, &line, T0 + 10, 1000).unwrap();
         assert!(g.clash.unwrap().guard.is_some());
@@ -24711,7 +24771,7 @@ mod apply_tests {
         let b = apply(&plain, &req, T0, 1000).unwrap();
         let c = a.clash.unwrap();
         assert_eq!((c.guard, c.parry), (None, None));
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert_eq!(guard_row(&db, CLONE), Some(g));
         assert!(
             guard_row(&db, PLAYER).is_none_or(|p| p.open_until_ms == 0),
@@ -24734,7 +24794,7 @@ mod apply_tests {
             crush_clone_brain(&db, pm);
             let g = pressed(&db, CLONE, met - 100);
             let b = apply(&db, &req, T0, 1000).unwrap();
-            assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..b }, "{pm}");
+            assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..b }, "{pm}");
             let c = b.clash.unwrap();
             assert_eq!((c.guard, c.parry), (None, None), "{pm}");
             assert_eq!(guard_row(&db, CLONE), Some(g), "{pm}");
@@ -24839,7 +24899,7 @@ mod apply_tests {
         let ran_out = arena();
         open_clone(&ran_out, T0 - 1000);
         let b = apply(&ran_out, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..a.clone() }, Struck { id: 0, ..b });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a.clone() }, Struck { id: 0, shoves: Vec::new(), ..b });
         assert_eq!(voxels_of(&plain, CLONE), voxels_of(&ran_out, CLONE));
         let elsewhere = arena();
         elsewhere
@@ -24858,7 +24918,7 @@ mod apply_tests {
             })
             .unwrap();
         let c = apply(&elsewhere, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..a }, Struck { id: 0, ..c });
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..a }, Struck { id: 0, shoves: Vec::new(), ..c });
         assert_eq!(voxels_of(&plain, CLONE), voxels_of(&elsewhere, CLONE));
     }
 
@@ -28131,8 +28191,8 @@ mod apply_tests {
             assert!(s.removed + s.crushed > 0, "{key} {roll}: {s:?}");
             let alone = against_the_sword_alone(key, roll);
             assert_eq!(
-                Struck { id: 0, ..s },
-                Struck { id: 0, ..alone },
+                Struck { id: 0, shoves: Vec::new(), ..s },
+                Struck { id: 0, shoves: Vec::new(), ..alone },
                 "{key} {roll}"
             );
         }
@@ -28778,9 +28838,9 @@ mod apply_tests {
                 let (b, _) = parry_blow(key, since, false, 1, roll);
                 let (c, _) = parry_blow(key, UP, false, 1, roll);
                 assert_eq!(a.clash.and_then(|c| c.parry), None, "{key}");
-                let a = Struck { id: 0, ..a };
-                assert_eq!(a, Struck { id: 0, ..b }, "{key} roll {roll}");
-                assert_eq!(a, Struck { id: 0, ..c }, "{key} roll {roll}");
+                let a = Struck { id: 0, shoves: Vec::new(), ..a };
+                assert_eq!(a, Struck { id: 0, shoves: Vec::new(), ..b }, "{key} roll {roll}");
+                assert_eq!(a, Struck { id: 0, shoves: Vec::new(), ..c }, "{key} roll {roll}");
             }
             Some(())
         });
@@ -28809,8 +28869,8 @@ mod apply_tests {
                 let plain = guard_arena(guard, &req, false);
                 let d = apply(&plain, &req, T0, roll).unwrap();
                 assert_eq!(
-                    Struck { id: 0, ..s },
-                    Struck { id: 0, ..d },
+                    Struck { id: 0, shoves: Vec::new(), ..s },
+                    Struck { id: 0, shoves: Vec::new(), ..d },
                     "{key} roll {roll}"
                 );
                 assert_eq!(voxels_of(&plain, PLAYER), voxels_of(&db, PLAYER), "{key}");
@@ -29327,10 +29387,10 @@ mod apply_tests {
             enemy: None,
         };
         let plain = make();
-        let a = apply(&plain, req, T0, roll).map(|s| Struck { id: 0, ..s });
+        let a = apply(&plain, req, T0, roll).map(|s| Struck { id: 0, shoves: Vec::new(), ..s });
         for winds in [named, Winds::full()] {
             let db = make();
-            let b = apply_winded(&db, req, &winds, T0, roll).map(|s| Struck { id: 0, ..s });
+            let b = apply_winded(&db, req, &winds, T0, roll).map(|s| Struck { id: 0, shoves: Vec::new(), ..s });
             assert_eq!(a, b, "{name} {roll} {winds:?}");
             for body in [PLAYER, CLONE] {
                 assert_eq!(voxels_of(&plain, body), voxels_of(&db, body), "{name}");
@@ -29874,7 +29934,7 @@ mod apply_tests {
         let mut out = Vec::new();
         for (name, req, make) in &cases {
             for roll in [850, 1000, 1150] {
-                let s = apply(&make(), req, T0, roll).map(|s| Struck { id: 0, ..s });
+                let s = apply(&make(), req, T0, roll).map(|s| Struck { id: 0, shoves: Vec::new(), ..s });
                 out.push((format!("{name} {roll}"), fnv(&format!("{s:?}"))));
             }
         }
@@ -30023,13 +30083,13 @@ mod apply_tests {
             let db = arena();
             holding(&db, "mace");
             let s = apply(&db, &mace_from(&db, None), T0, 1000).unwrap();
-            Struck { id: 0, ..s }
+            Struck { id: 0, shoves: Vec::new(), ..s }
         };
         for (first, second) in [(bodies::LEFT, bodies::RIGHT), (bodies::RIGHT, bodies::LEFT)] {
             let db = arena();
             two_maces(&db);
             let s = apply(&db, &mace_from(&db, Some(first)), T0, 1000).unwrap();
-            assert_eq!(Struck { id: 0, ..s }, lone, "hand {first}");
+            assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s }, lone, "hand {first}");
             let req = mace_from(&db, Some(second));
             let err = apply(&db, &req, T0 + 1, 1000).unwrap_err();
             assert!(err.contains("cannot strike again"), "{err}");
@@ -30135,7 +30195,7 @@ mod apply_tests {
             let db = arena();
             unarmed(&db);
             let s = apply(&db, &bare_jab(&db), T0, 1000).unwrap();
-            Struck { id: 0, ..s }
+            Struck { id: 0, shoves: Vec::new(), ..s }
         };
         let db = arena();
         assert!(holds_rows(&db).contains(&((PLAYER, bodies::RIGHT), 1)));
@@ -30144,7 +30204,7 @@ mod apply_tests {
             ..bare_jab(&db)
         };
         let s = apply(&db, &req, T0, 1000).unwrap();
-        assert_eq!(Struck { id: 0, ..s }, unarmed_jab);
+        assert_eq!(Struck { id: 0, shoves: Vec::new(), ..s }, unarmed_jab);
         let rows = strikes(&db);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].weapon, "fist");
@@ -30260,7 +30320,7 @@ mod apply_tests {
     /// and clash rows after it, in order.
     fn one_item_digests() -> Vec<(&'static str, usize, u64)> {
         let after = |s: Result<Struck, String>, db: &Db<Arena>| {
-            let s = s.map(|s| Struck { id: 0, ..s });
+            let s = s.map(|s| Struck { id: 0, shoves: Vec::new(), ..s });
             let rows = db
                 .read(|r| -> fold3::Result<_> {
                     Ok((
@@ -30438,7 +30498,7 @@ mod apply_tests {
             ..req.clone()
         };
         let s = apply(db, &req, T0, 1000).unwrap();
-        (Struck { id: 0, ..s }, clash_row(db, CLONE))
+        (Struck { id: 0, shoves: Vec::new(), ..s }, clash_row(db, CLONE))
     }
 
     /// The clone holds the dagger (left) and its sword (right) and swings
@@ -30875,7 +30935,7 @@ mod apply_tests {
     }
 
     fn reply(s: Struck) -> Struck {
-        Struck { id: 0, ..s }
+        Struck { id: 0, shoves: Vec::new(), ..s }
     }
 
     /// The player's recorded dagger blows from its left hand, beside its
@@ -31197,7 +31257,7 @@ mod apply_tests {
                 None => apply(&db, &self.req, T0, self.roll),
                 Some(w) => apply_winded(&db, &self.req, w, T0, self.roll),
             }
-            .map(|s| Struck { id: 0, ..s })
+            .map(|s| Struck { id: 0, shoves: Vec::new(), ..s })
         }
     }
 
