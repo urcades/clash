@@ -39,7 +39,7 @@ use kit::ws::{Frame, Outbox};
 
 use crate::bodies::MAX_FIGHTERS;
 use crate::pose::{Pose, POSE_INTS};
-use crate::schema::{Arena, BodyId};
+use crate::schema::{Arena, BodyId, Cause, Death, Harm};
 use crate::strike::{Placement, Request};
 use crate::wire::ClientMsg;
 
@@ -167,6 +167,134 @@ pub fn duel_only(msg: &ClientMsg) -> bool {
     )
 }
 
+/// (Slice 5) Who gets the kill of `dead`, which died `death` with `harms`
+/// done to it in its life: the last other fighter to hurt it within
+/// `credit_ms` of its death (a shove into the moat, a fall, spikes or a
+/// blow after theirs); else, for a death its wounds ran to (bled out, its
+/// lungs or the cord in its neck gone), the maker of its worst wound, or
+/// the last other fighter to hurt it at all. Nobody for the rest: a fall,
+/// the moat, drowning with no one's blow in the time.
+pub fn credit(dead: BodyId, death: &Death, harms: &[Harm], credit_ms: u64) -> Option<BodyId> {
+    let other = |b: BodyId| b != dead && crate::bodies::is_fighter(b);
+    let last = |within: bool| {
+        harms
+            .iter()
+            .filter(|h| other(h.by) && (!within || h.at_ms.saturating_add(credit_ms) >= death.at_ms))
+            .max_by_key(|h| h.at_ms)
+            .map(|h| h.by)
+    };
+    // (the killing blow itself, should the life's harms be full)
+    if matches!(death.cause, Cause::Head | Cause::Brain | Cause::Heart | Cause::Halved) && other(death.attacker) {
+        return Some(death.attacker);
+    }
+    if let Some(by) = last(true) {
+        return Some(by);
+    }
+    match death.cause {
+        Cause::Bled if other(death.attacker) => Some(death.attacker),
+        Cause::Bled => last(false),
+        Cause::Suffocated if matches!(death.how, crate::harms::HOW_LUNGS | crate::harms::HOW_CORD) => last(false),
+        _ => None,
+    }
+}
+
+/// (Slice 5) The log's line for a death: `dead`'s name, the killer's
+/// name when one is credited, and what was last done to it (the cause of
+/// its last harm, `harms::*`).
+pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<u8>) -> String {
+    use crate::harms as h;
+    if let Some(k) = killer {
+        return if last == Some(h::SPIKES) { format!("{dead} was sent into the moat by {k}") } else { format!("{dead} was killed by {k}") };
+    }
+    let how = match (death.cause, last) {
+        (_, Some(h::SPIKES)) => "fell into the moat",
+        (Cause::Suffocated, _) if death.how == h::HOW_DROWNED => "drowned",
+        (Cause::Suffocated, _) if death.how == h::HOW_SMOKE => "choked on smoke",
+        (Cause::Bled, _) => "bled out",
+        (_, Some(h::FALL)) => "fell to their death",
+        (_, Some(h::FIRE)) => "burned to death",
+        _ => "died",
+    };
+    format!("{dead} {how}")
+}
+
+/// (Slice 5) How near a body counts toward a spawn's danger (mm), and the
+/// rest of the spawn choice's scale (after Blocks' `spawns::pick`).
+const NEAR_MM: i64 = 20_000;
+const DEATH_NEAR_MM: i64 = 12_000;
+const SEEN: i64 = 400;
+const SLACK: i64 = 60;
+const FEW: usize = 3;
+/// How long a death makes its place dangerous (ms).
+const DEATH_KEEP_MS: u64 = 20_000;
+
+fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
+    let d = [0, 1, 2].map(|k| i64::from(a[k] - b[k]));
+    ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) as f64).sqrt() as i64
+}
+
+/// (Slice 5) Each spawn's danger (lower is safer) and whether it may be
+/// chosen: the living near it (more when they see it), the places bodies
+/// died lately near it; none chosen within 2 m of one standing.
+pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], deaths: &[[i32; 3]], sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
+    spawns
+        .iter()
+        .map(|s| {
+            let at = [s[0], s[1], s[2]];
+            let mut score = 0;
+            let mut ok = true;
+            for p in living {
+                let d = dist(at, *p);
+                ok &= (i64::from(p[0] - at[0])).pow(2) + (i64::from(p[2] - at[2])).pow(2) > 2_000 * 2_000;
+                score += (NEAR_MM - d).max(0) / 100;
+                if sees(at, *p) {
+                    score += SEEN;
+                }
+            }
+            for p in deaths {
+                score += (DEATH_NEAR_MM - dist(at, *p)).max(0) / 100;
+            }
+            (score, ok)
+        })
+        .collect()
+}
+
+/// (Slice 5) One of `scored` to spawn at (its index): never one that may
+/// not be, never the most dangerous while a safer one exists; of the rest
+/// the safest within `SLACK` of the best (at least `FEW`), drawn by `roll`.
+pub fn pick_spawn(scored: &[(i64, bool)], roll: u64) -> Option<usize> {
+    let ok: Vec<usize> = (0..scored.len()).filter(|i| scored[*i].1).collect();
+    let pool0 = if ok.is_empty() { (0..scored.len()).collect() } else { ok };
+    let max = pool0.iter().map(|i| scored[*i].0).max()?;
+    let safer: Vec<usize> = pool0.iter().copied().filter(|i| scored[*i].0 < max).collect();
+    let mut pool = if safer.is_empty() { pool0 } else { safer };
+    pool.sort_by_key(|i| (scored[*i].0, *i));
+    let best = scored[pool[0]].0;
+    let within = pool.iter().filter(|i| scored[**i].0 <= best + SLACK).count();
+    pool.truncate(within.max(FEW.min(pool.len())));
+    Some(pool[(roll % pool.len() as u64) as usize])
+}
+
+/// (Slice 5) Whether an eye at `a` sees a head at `b` (feet mm, eyes 1.6 m
+/// up) across the place: no solid block on the line between.
+fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
+    let plan = crate::place::get();
+    let (a, b) = ([a[0], a[1] + 1_600, a[2]], [b[0], b[1] + 1_600, b[2]]);
+    let n = (dist(a, b) / 300).max(1);
+    (1..n).all(|i| {
+        let p = [0, 1, 2].map(|k| a[k] + ((i64::from(b[k] - a[k]) * i) / n) as i32);
+        !plan.solid(p)
+    })
+}
+
+fn splitmix(s: &mut u64) -> u64 {
+    *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *s;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// One body's page, and what the match keeps of it.
 struct Slot {
     who: String,
@@ -180,6 +308,31 @@ struct Slot {
     rtt: Option<u64>,
     /// Whether a socket has come since it joined.
     came: bool,
+    /// (Slice 5) What it chose at the join (a respawn's body and kit).
+    build: String,
+    form: u8,
+    kit: u8,
+    /// When its body's life began (ms), and when it died (the death row's
+    /// time, once seen) and is due back (ms).
+    life_ms: u64,
+    dead: Option<u64>,
+    back_ms: Option<u64>,
+    /// The last connection made before its body was made anew: a page's
+    /// socket up to it played the body before (it is loading again), and
+    /// what it says is not heard ([`Match::stale`]).
+    made_conn: u64,
+}
+
+/// (Slice 5) A browser's tally in this match, kept by its `who` (one that
+/// leaves and comes back keeps it): its name, kills, deaths, longest life
+/// (ms) and most grown in a life (the tallies' sum, millionths).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Score {
+    pub name: String,
+    pub kills: u32,
+    pub deaths: u32,
+    pub longest_ms: u64,
+    pub grown_ppm: i64,
 }
 
 #[derive(Default)]
@@ -188,6 +341,15 @@ struct Inner {
     /// Every page's socket: (its connection, its body, its outbox).
     outs: Vec<(u64, BodyId, Outbox)>,
     next_conn: u64,
+    /// (Slice 5) The match: each browser's tally, when it began (ms), when
+    /// its end began (the scoreboard's 20 s), where and when bodies died
+    /// lately (the spawns' danger), the last death lines, a draw's state.
+    scores: BTreeMap<String, Score>,
+    began_ms: u64,
+    ending: Option<u64>,
+    recent: VecDeque<(u64, [i32; 3])>,
+    log: VecDeque<(u64, String)>,
+    roll: u64,
 }
 
 /// The one deathmatch: its store and its pages.
@@ -232,19 +394,16 @@ impl Match {
         let hall = crate::place::index_of(PLACE).ok_or("no hall")?;
         let _here = crate::place::Here::set(hall);
         let db = crate::arenas::open_arena(path)?;
-        db.write(|tx| {
-            for body in crate::bodies::FIGHTERS {
-                crate::fighters::unmake(tx, body)?;
-            }
-            Ok(())
-        })
-        .map_err(|e| format!("clearing the match's bodies: {e}"))?;
         let db = Arc::new(db);
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         if let Err(e) = crate::weather::ensure(&db, seed) {
             eprintln!("could not draw the match's weather: {e}");
         }
-        Ok(Arc::new(Match { db, hall, opened_ms: now_ms(), inner: Mutex::new(Inner::default()) }))
+        // (slice 5: a match begins on a fresh arena, as one after the last)
+        db.write(fresh_in).map_err(|e| format!("making the match's arena fresh: {e}"))?;
+        let now = now_ms();
+        let inner = Inner { began_ms: now, roll: seed, ..Inner::default() };
+        Ok(Arc::new(Match { db, hall, opened_ms: now, inner: Mutex::new(inner) }))
     }
 
     pub fn db(&self) -> &Arc<Db<Arena>> {
@@ -288,26 +447,48 @@ impl Match {
         let last = had.and_then(|id| inner.slots.get(&id)).and_then(|s| s.seen.back().map(|(_, p)| *p));
         let now = now_ms();
         let seed = now ^ (u64::from(id) << 32);
-        let stance = self
+        let at = self.safest(&mut inner, id);
+        let found = self
             .db
-            .write(|tx| {
-                let r = tx.read();
-                let alive = r.bodies.contains(&id)? && r.deaths.get(&id)?.is_none();
-                let stance = r.stance.get(&id)?;
-                drop(r);
-                if had.is_some() && alive && let Some(s) = stance.clone() {
-                    return Ok(s);
-                }
-                // (dead, or never made: the dead one falls where it lay)
-                if tx.read().bodies.contains(&id)? {
-                    let at = last.unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                    crate::fighters::lay_in(tx, id, &at, now)?;
-                }
-                crate::fighters::make_in(tx, id, &name, &b, &k, seed)
-            })
-            .map_err(|e| format!("could not make your body: {e}"))?;
-        let slot = inner.slots.entry(id).or_insert_with(|| Slot { who: who.to_string(), name: name.clone(), socks: 0, left: None, seen: VecDeque::new(), rtt: None, came: false });
-        slot.name = name;
+            .read(|r| -> fold3::Result<_> { Ok((r.bodies.contains(&id)?, r.stance.get(&id)?)) })
+            .map_err(|e| format!("could not read your body: {e}"))?;
+        let (stance, made) = match found {
+            // (slice 5: alive, or dead and waiting for its respawn, the page
+            // with it)
+            (true, Some(s)) if had.is_some() => (s, false),
+            // (dead, or never made: the dead one falls where it lay)
+            (_, stance) => {
+                let corpse = last.unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+                let s = crate::fighters::lay_and_make(&self.db, id, &corpse, now, &name, &b, &k, seed, at).map_err(|e| format!("could not make your body: {e}"))?;
+                (s, true)
+            }
+        };
+        let made_conn = inner.next_conn;
+        let slot = inner.slots.entry(id).or_insert_with(|| Slot {
+            who: who.to_string(),
+            name: name.clone(),
+            socks: 0,
+            left: None,
+            seen: VecDeque::new(),
+            rtt: None,
+            came: false,
+            build: build.to_string(),
+            form,
+            kit,
+            life_ms: now,
+            dead: None,
+            back_ms: None,
+            made_conn: 0,
+        });
+        slot.name = name.clone();
+        (slot.build, slot.form, slot.kit) = (build.to_string(), form, kit);
+        if made {
+            // (a socket open before is the page that played the one before)
+            (slot.life_ms, slot.dead, slot.back_ms) = (now, None, None);
+            slot.made_conn = made_conn;
+        }
+        inner.scores.entry(who.to_string()).or_default().name = name;
+        let slot = inner.slots.get_mut(&id).ok_or("the seat went")?;
         // (a fresh body, or one come back to: its next report taken whole)
         slot.seen.clear();
         if slot.socks == 0 {
@@ -377,6 +558,14 @@ impl Match {
         Ok(())
     }
 
+    /// (Slice 5) Whether socket `conn` of body `body`'s page played the
+    /// body before it was made anew (a respawn, a fresh arena): its page is
+    /// loading again, and nothing it says is heard (a dead body's last
+    /// pose would be taken as the new one's place).
+    pub fn stale(&self, body: BodyId, conn: u64) -> bool {
+        self.lock().slots.get(&body).is_some_and(|s| conn <= s.made_conn)
+    }
+
     /// A page's round trip measured (its `dm-pong`).
     pub fn pong(&self, body: BodyId, sent_ms: u64) {
         let rtt = now_ms().saturating_sub(sent_ms);
@@ -421,11 +610,13 @@ impl Match {
             let mut pinged = Instant::now();
             loop {
                 std::thread::sleep(BEAT);
-                m.beat(pinged.elapsed() >= PING_EVERY);
-                if pinged.elapsed() >= PING_EVERY {
+                let second = pinged.elapsed() >= PING_EVERY;
+                m.beat(second);
+                if second {
                     pinged = Instant::now();
                 }
                 m.sweep();
+                m.referee(second);
             }
         });
     }
@@ -480,6 +671,249 @@ impl Match {
         send_all(&mut inner, &roster);
     }
 
+    /// (Slice 5) The spawn anchor safest for `body` now (see
+    /// [`spawn_scores`]): away from the living and in none's sight, away
+    /// from where bodies died lately. `None` in a place with no spawns.
+    fn safest(&self, inner: &mut Inner, body: BodyId) -> Option<[i32; 4]> {
+        self.safest_among(inner, body, &[])
+    }
+
+    fn safest_among(&self, inner: &mut Inner, body: BodyId, also: &[[i32; 3]]) -> Option<[i32; 4]> {
+        let plan = crate::place::get();
+        let spawns: Vec<[i32; 4]> = (1..=99).map_while(|n| plan.anchor(&format!("spawn-{n}"))).collect();
+        if spawns.is_empty() {
+            return None;
+        }
+        let now = now_ms();
+        while inner.recent.front().is_some_and(|(t, _)| now.saturating_sub(*t) > DEATH_KEEP_MS) {
+            inner.recent.pop_front();
+        }
+        let mut living: Vec<[i32; 3]> = inner.slots.iter().filter(|(id, s)| **id != body && s.dead.is_none()).filter_map(|(_, s)| s.seen.back().map(|(_, p)| p.pos_mm)).collect();
+        living.extend_from_slice(also);
+        let deaths: Vec<[i32; 3]> = inner.recent.iter().map(|(_, p)| *p).collect();
+        let scored = spawn_scores(&spawns, &living, &deaths, sees);
+        let roll = splitmix(&mut inner.roll);
+        pick_spawn(&scored, roll).map(|i| spawns[i])
+    }
+
+    /// (Slice 5) The match's referee, each beat: each death seen (its
+    /// credit, its line, its respawn due), each respawn due made, the end
+    /// begun at the clock or the kills, the fresh arena after it; the
+    /// scoreboard to every page once a second (`second`) and at each change.
+    fn referee(&self, second: bool) {
+        let now = now_ms();
+        let k = |key: &str, d: i64| u64::try_from(self.knob(key, d).max(0)).unwrap_or(0);
+        let (credit_ms, back_ms, match_ms, goal, end_ms) = (k("dm.credit_s", 5) * 1000, k("dm.respawn_s", 4) * 1000, k("dm.match_s", 600) * 1000, k("dm.kills", 15), k("dm.end_s", 20) * 1000);
+        let mut inner = self.lock();
+        let mut changed = false;
+        // deaths
+        let watch: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.dead.is_none()).map(|(id, _)| *id).collect();
+        if !watch.is_empty() {
+            let seen = self.db.read(|r| -> fold3::Result<Vec<(BodyId, Death, Vec<Harm>, i64)>> {
+                let mut out = Vec::new();
+                for id in &watch {
+                    let Some(d) = r.deaths.get(id)? else { continue };
+                    let harms: Vec<Harm> = r.harms.range((*id, 0)..=(*id, u32::MAX)).map(|row| row.map(|(_, h)| h)).collect::<fold3::Result<_>>()?;
+                    let grown: i64 = crate::growth::tally(r, *id)?.iter().map(|t| (*t).max(0)).sum();
+                    out.push((*id, d, harms, grown));
+                }
+                Ok(out)
+            });
+            match seen {
+                Ok(seen) => {
+                    for (id, death, harms, grown) in seen {
+                        self.died(&mut inner, id, &death, &harms, grown, credit_ms, back_ms, now);
+                        changed = true;
+                    }
+                }
+                Err(e) => eprintln!("dm: could not read the deaths: {e}"),
+            }
+        }
+        match inner.ending {
+            None => {
+                let top = inner.scores.values().map(|s| u64::from(s.kills)).max().unwrap_or(0);
+                if now.saturating_sub(inner.began_ms) >= match_ms || (goal > 0 && top >= goal) {
+                    inner.ending = Some(now);
+                    let winner = best(&inner.scores).map(|(_, s)| s.name.clone());
+                    let line = winner.map_or_else(|| "The match is over".to_string(), |w| format!("The match is over: {w} wins"));
+                    self.say(&mut inner, line, now);
+                    changed = true;
+                } else {
+                    let due: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.back_ms.is_some_and(|t| t <= now)).map(|(id, _)| *id).collect();
+                    for id in due {
+                        self.respawn(&mut inner, id, now);
+                    }
+                }
+            }
+            Some(at) if now.saturating_sub(at) >= end_ms => {
+                self.fresh(&mut inner, now);
+                changed = true;
+            }
+            Some(_) => {}
+        }
+        if changed || second {
+            let board = self.board_in(&inner, now, match_ms, goal);
+            send_all(&mut inner, &board);
+        }
+    }
+
+    /// (Slice 5) Body `id` seen dead: its credit (a kill for its killer, a
+    /// death for it, its life's length and growth kept; none while the
+    /// scoreboard shows), its line to every page, its respawn due.
+    #[allow(clippy::too_many_arguments)]
+    fn died(&self, inner: &mut Inner, id: BodyId, death: &Death, harms: &[Harm], grown: i64, credit_ms: u64, back_ms: u64, now: u64) {
+        let killer = credit(id, death, harms, credit_ms);
+        let killer_slot = killer.and_then(|k| inner.slots.get(&k)).map(|s| (s.who.clone(), s.name.clone()));
+        let Some(slot) = inner.slots.get_mut(&id) else { return };
+        slot.dead = Some(death.at_ms);
+        slot.back_ms = Some(now + back_ms);
+        let life = death.at_ms.saturating_sub(slot.life_ms);
+        let (who, name) = (slot.who.clone(), slot.name.clone());
+        if let Some(p) = slot.seen.back().map(|(_, p)| p.pos_mm) {
+            inner.recent.push_back((now, p));
+        }
+        if inner.ending.is_none() {
+            let sc = inner.scores.entry(who).or_default();
+            sc.deaths += 1;
+            sc.longest_ms = sc.longest_ms.max(life);
+            sc.grown_ppm = sc.grown_ppm.max(grown);
+            if let Some((kw, _)) = &killer_slot {
+                inner.scores.entry(kw.clone()).or_default().kills += 1;
+            }
+        }
+        let last = harms.iter().max_by_key(|h| h.at_ms).map(|h| h.cause);
+        let line = death_line(&name, killer_slot.as_ref().map(|(_, n)| n.as_str()), death, last);
+        println!("dm: {line}");
+        self.say(inner, line, now);
+    }
+
+    /// A line in every page's log, kept a while for pages that come.
+    fn say(&self, inner: &mut Inner, line: String, now: u64) {
+        send_all(inner, &format!("dm-log\n{line}"));
+        inner.log.push_back((now, line));
+        while inner.log.len() > 8 {
+            inner.log.pop_front();
+        }
+    }
+
+    /// (Slice 5) Body `id` back: its corpse laid where it lies, a fresh body
+    /// in the body and kit it chose, under its name, at the safest spawn;
+    /// its page told (`dm-respawn`: it loads again, and finds it).
+    fn respawn(&self, inner: &mut Inner, id: BodyId, now: u64) {
+        let at = self.safest(inner, id);
+        let Some(slot) = inner.slots.get(&id) else { return };
+        let (Some(b), Some(k)) = (crate::build::named(&slot.build), crate::kits::KITS.get(usize::from(slot.kit)).copied()) else { return };
+        let b = b.in_form(slot.form);
+        let name = slot.name.clone();
+        let last = slot.seen.back().map(|(_, p)| *p);
+        let seed = now ^ (u64::from(id) << 32);
+        let stance = self.db.read(|r| r.stance.get(&id)).ok().flatten();
+        let corpse = last.unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+        let r = crate::fighters::lay_and_make(&self.db, id, &corpse, now, &name, &b, &k, seed, at);
+        let conn = inner.next_conn;
+        let Some(slot) = inner.slots.get_mut(&id) else { return };
+        match r {
+            Ok(_) => {
+                (slot.dead, slot.back_ms, slot.life_ms) = (None, None, now);
+                slot.seen.clear();
+                slot.made_conn = conn;
+                println!("dm: body {id} ({name}) respawned");
+                send_to(inner, id, "dm-respawn");
+            }
+            Err(e) => {
+                eprintln!("dm: could not respawn body {id}: {e}");
+                slot.back_ms = Some(now + 1_000);
+            }
+        }
+    }
+
+    /// (Slice 5) The match over: the arena made fresh (`R`'s reset: the
+    /// corpses, pieces, blood, marks and lying items gone, the racks
+    /// refilled, the weather and hour drawn again), every seat's body made
+    /// anew at a safe spawn, every tally at zero; every page told.
+    fn fresh(&self, inner: &mut Inner, now: u64) {
+        let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4])> = Vec::new();
+        let mut placed: Vec<[i32; 3]> = Vec::new();
+        inner.recent.clear();
+        let ids: Vec<BodyId> = inner.slots.keys().copied().collect();
+        for id in ids {
+            for s in inner.slots.values_mut() {
+                s.dead = Some(now); // (none counts as living while placed)
+            }
+            let at = self.safest_among(inner, id, &placed);
+            let Some(slot) = inner.slots.get(&id) else { continue };
+            let (Some(b), Some(k)) = (crate::build::named(&slot.build), crate::kits::KITS.get(usize::from(slot.kit)).copied()) else { continue };
+            let at = at.unwrap_or([0, 0, 0, 0]);
+            placed.push([at[0], at[1], at[2]]);
+            made.push((id, slot.name.clone(), b.in_form(slot.form), k, at));
+        }
+        // (the bodies made in a transaction after the reset's: in one, a new
+        // body's views kept the old one's harm; see `fighters::lay_and_make`)
+        let r = self.db.write(fresh_in).and_then(|()| {
+            self.db.write(|tx| {
+                for (id, name, b, k, at) in &made {
+                    crate::fighters::make_in(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at))?;
+                }
+                Ok(())
+            })
+        });
+        if let Err(e) = r {
+            eprintln!("dm: could not make the arena fresh: {e}");
+        }
+        let seated: Vec<(String, String)> = inner.slots.values().map(|s| (s.who.clone(), s.name.clone())).collect();
+        inner.scores.clear();
+        for (who, name) in seated {
+            inner.scores.insert(who, Score { name, ..Score::default() });
+        }
+        let conn = inner.next_conn;
+        for s in inner.slots.values_mut() {
+            (s.dead, s.back_ms, s.life_ms) = (None, None, now);
+            s.seen.clear();
+            s.made_conn = conn;
+        }
+        inner.began_ms = now;
+        inner.ending = None;
+        inner.log.clear();
+        println!("dm: a new match begins");
+        send_all(inner, "dm-respawn");
+    }
+
+    /// (Slice 5) The scoreboard frame now (see [`board_frame`]).
+    fn board_in(&self, inner: &Inner, now: u64, match_ms: u64, goal: u64) -> String {
+        let upto = inner.ending.unwrap_or(now);
+        let mut scores = inner.scores.clone();
+        // (a life still going counts as long as it has lasted; its growth
+        // is not read until it ends)
+        for s in inner.slots.values() {
+            if s.dead.is_none()
+                && let Some(sc) = scores.get_mut(&s.who)
+            {
+                sc.longest_ms = sc.longest_ms.max(upto.saturating_sub(s.life_ms));
+            }
+        }
+        let seated: Vec<&str> = inner.slots.values().map(|s| s.who.as_str()).collect();
+        let left_ms = match inner.ending {
+            None => (inner.began_ms + match_ms).saturating_sub(now),
+            Some(at) => (at + self.knob("dm.end_s", 20).max(0) as u64 * 1000).saturating_sub(now),
+        };
+        board_frame(&scores, &seated, inner.ending.is_some(), left_ms, goal)
+    }
+
+    /// (Slice 5) What a page is told as it comes: the scoreboard and the
+    /// death lines of the last few seconds.
+    pub fn greet(&self) -> Vec<String> {
+        let now = now_ms();
+        let (match_ms, goal) = (self.knob("dm.match_s", 600).max(0) as u64 * 1000, self.knob("dm.kills", 15).max(0) as u64);
+        let inner = self.lock();
+        let mut out = vec![self.board_in(&inner, now, match_ms, goal)];
+        for (t, line) in &inner.log {
+            if now.saturating_sub(*t) < 8_000 {
+                out.push(format!("dm-log\n{line}"));
+            }
+        }
+        out
+    }
+
     /// The roster frame now.
     pub fn roster(&self) -> String {
         roster_frame(&self.lock())
@@ -493,6 +927,39 @@ fn roster_frame(inner: &Inner) -> String {
         out.push_str(&format!("{id} {}\n", s.name));
     }
     out
+}
+
+/// (Slice 5) The arena made fresh in `tx`, for a match: `R`'s reset, then
+/// every body of the duel's two it makes taken away (the seats' bodies are
+/// made by the caller), and a life marked in progress (growth counts).
+fn fresh_in(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
+    crate::bodies::reset_in(tx)?;
+    for body in crate::bodies::FIGHTERS {
+        crate::fighters::unmake(tx, body)?;
+    }
+    tx.tuning.upsert(crate::build::CHOSEN_KEY.to_string(), 1)
+}
+
+/// The best of `scores`: the most kills, then the fewest deaths.
+fn best(scores: &BTreeMap<String, Score>) -> Option<(&String, &Score)> {
+    scores.iter().filter(|(_, s)| s.kills > 0).max_by_key(|(_, s)| (s.kills, std::cmp::Reverse(s.deaths)))
+}
+
+/// (Slice 5) `dm-board`: `<play|end> <left_ms> <goal kills>`, then a line
+/// per browser, the most kills first: `<kills> <deaths> <longest life ms>
+/// <grown ppm> <seated 0|1> <name>`.
+pub fn board_frame(scores: &BTreeMap<String, Score>, seated: &[&str], over: bool, left_ms: u64, goal: u64) -> String {
+    let mut rows: Vec<(&String, &Score)> = scores.iter().collect();
+    rows.sort_by_key(|(_, s)| (std::cmp::Reverse(s.kills), s.deaths));
+    let mut out = format!("dm-board\n{} {left_ms} {goal}\n", if over { "end" } else { "play" });
+    for (who, s) in rows {
+        out.push_str(&format!("{} {} {} {} {} {}\n", s.kills, s.deaths, s.longest_ms, s.grown_ppm, u8::from(seated.contains(&who.as_str())), s.name));
+    }
+    out
+}
+
+fn send_to(inner: &mut Inner, body: BodyId, text: &str) {
+    inner.outs.retain(|(_, b, out)| *b != body || out.text(text));
 }
 
 fn send_all(inner: &mut Inner, text: &str) {
@@ -536,6 +1003,48 @@ mod tests {
         assert!(!was_near(&seen, [2_000, 0, 3_000], 900, 1_400, 500));
         // never seen: anywhere
         assert!(was_near(&[], [9_000, 0, 0], 0, 10, 500));
+    }
+
+    fn death(attacker: BodyId, cause: Cause, how: u8, at_ms: u64) -> Death {
+        let c = crate::schema::Contact::Edged;
+        Death { attacker, weapon: "-".into(), attack: "-".into(), variant: "-".into(), cause, contact: c, eye: false, at_ms, part: crate::schema::NO_PART, inner: false, how }
+    }
+
+    fn harm(at_ms: u64, by: BodyId, cause: u8) -> Harm {
+        crate::harms::new(at_ms, by, if by == 0 { "-" } else { "sword" }, cause)
+    }
+
+    #[test]
+    fn the_last_to_hurt_the_dead_within_the_time_gets_the_kill() {
+        use crate::harms::{BLOOD, BLOW, FALL, SPIKES};
+        let five = 5_000;
+        // a blow that kills: its striker
+        assert_eq!(credit(3, &death(1, Cause::Brain, 0, 10_000), &[harm(10_000, 1, BLOW)], five), Some(1));
+        // a shove into the moat: the spikes (its own fall) 2 s after 4's blow
+        let moat = [harm(1_000, 2, BLOW), harm(8_000, 4, BLOW), harm(10_000, 0, SPIKES)];
+        assert_eq!(credit(3, &death(3, Cause::Heart, 0, 10_000), &moat, five), Some(4));
+        // the last to hurt it, not the first
+        let two = [harm(7_000, 2, BLOW), harm(8_000, 4, BLOW), harm(9_000, 2, BLOW), harm(10_000, 0, FALL)];
+        assert_eq!(credit(3, &death(3, Cause::Brain, 0, 10_000), &two, five), Some(2));
+        // a fall long after anyone's blow: nobody
+        let old = [harm(1_000, 2, BLOW), harm(10_000, 0, FALL)];
+        assert_eq!(credit(3, &death(3, Cause::Brain, 0, 10_000), &old, five), None);
+        assert_eq!(credit(3, &death(3, Cause::Brain, 0, 10_000), &[harm(10_000, 0, SPIKES)], five), None);
+        // its own blow is no one's kill
+        assert_eq!(credit(3, &death(3, Cause::Brain, 0, 10_000), &[harm(9_000, 3, BLOW)], five), None);
+        // a cut artery a minute before: bled out, the wound's maker
+        let cut = [harm(1_000, 5, BLOW), harm(30_000, 2, BLOW), harm(61_000, 0, BLOOD)];
+        assert_eq!(credit(3, &death(5, Cause::Bled, 0, 61_000), &cut, five), Some(5));
+        // bled from a fall's wound: the last who hurt it in its life
+        assert_eq!(credit(3, &death(0, Cause::Bled, 0, 61_000), &cut, five), Some(2));
+        // the cord cut long ago: the last who hurt it
+        assert_eq!(credit(3, &death(0, Cause::Suffocated, crate::harms::HOW_CORD, 61_000), &cut, five), Some(2));
+        // drowned long after a blow: nobody
+        assert_eq!(credit(3, &death(0, Cause::Suffocated, crate::harms::HOW_DROWNED, 61_000), &old, five), None);
+        // and its line
+        let d = death(3, Cause::Heart, 0, 10_000);
+        assert_eq!(death_line("Ana", Some("Bo"), &d, Some(BLOW)), "Ana was killed by Bo");
+        assert_eq!(death_line("Ana", None, &d, Some(SPIKES)), "Ana fell into the moat");
     }
 
     #[test]

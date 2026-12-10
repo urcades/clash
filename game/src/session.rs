@@ -1438,13 +1438,21 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // last said it: what it may do by it (`down::Postures::gate`)
     let mut postures = crate::down::Postures::default();
     // (deathmatch, slice 3) the roster, to this page as it opens
+    // (slice 5: and the scoreboard, and the last deaths' lines)
     if let Some(seat) = &seat {
         out.text(&seat.m.roster());
+        for text in seat.m.greet() {
+            out.text(&text);
+        }
     }
     while let Some(msg) = sock.recv() {
         let Message::Text(line) = msg else { continue };
         // (deathmatch, slice 3) its body's pose, and its round trip
         if let Some(seat) = &seat {
+            // (slice 5: a page whose body was made anew is loading again)
+            if seat.m.stale(seat.body, seat.conn) {
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("dm-at ") {
                 let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
                 match ints.map_err(|_| "a dm-at line is a pose's integers".to_string()).and_then(|v| crate::pose::parse_pose(&v)) {

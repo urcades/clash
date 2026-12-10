@@ -476,6 +476,22 @@ window.Net = (() => {
       return n && n.length === 3 ? { type: "dmBack", pos: n.map((v) => v / 1000) } : null;
     }
     if (kind === "dm-ping") return /^\d+$/.test(rest.trim()) ? { type: "dmPing", t: rest.trim() } : null;
+    // (deathmatch, slice 5) the scoreboard (`<play|end> <left_ms> <goal>`,
+    // then `<kills> <deaths> <longest_ms> <grown_ppm> <seated> <name>` a
+    // browser), a death's line for the log, and this page's body made anew
+    if (kind === "dm-board") {
+      const lines = rest.split("\n");
+      const head = (lines[0] || "").trim().split(/\s+/);
+      if (head.length !== 3 || !["play", "end"].includes(head[0])) return null;
+      const rows = [];
+      for (const line of lines.slice(1)) {
+        const m = /^(\d+) (\d+) (\d+) (-?\d+) ([01]) (.+)$/.exec(line.trim());
+        if (m) rows.push({ kills: Number(m[1]), deaths: Number(m[2]), longestMs: Number(m[3]), grownPpm: Number(m[4]), seated: m[5] === "1", name: m[6] });
+      }
+      return { type: "dmBoard", over: head[0] === "end", leftMs: Number(head[1]), goal: Number(head[2]), rows };
+    }
+    if (kind === "dm-log") return rest.trim() ? { type: "dmLog", text: rest.trim() } : null;
+    if (kind === "dm-respawn") return { type: "dmRespawn" };
     // stats and builds, slice 2: whether a life is in progress (`life 1`;
     // `life 0`: choose a body), and the six named bodies to choose from
     if (kind === "life 0" || kind === "life 1") return { type: "life", on: kind === "life 1" };

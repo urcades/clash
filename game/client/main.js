@@ -342,6 +342,7 @@ const duelMain = (DM) => {
   let cb = null;
   const npcs = new Map();
   let dmNames = new Map(); // (deathmatch, slice 3: the match's roster, body → name)
+  let dmBoard = null, dmBoardAt = 0, dmBoardEl = null; // (slice 5: the last scoreboard, when it came, and its overlay)
   // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
   const NO_HIDE = new Set();
@@ -4029,6 +4030,20 @@ const duelMain = (DM) => {
   let dmSentAt = -Infinity;
   function dmFrame(now) {
     if (!DM) return;
+    // (slice 5) the scoreboard while I is held, and all through the match's end
+    const showBoard = !!dmBoard && (input.held.has("KeyI") || dmBoard.over);
+    if (showBoard && !dmBoardEl) {
+      dmBoardEl = document.createElement("pre");
+      dmBoardEl.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);margin:0;padding:16px 22px;background:rgba(10,10,12,0.78);color:#eee;font:15px/1.5 ui-monospace,Menlo,monospace;pointer-events:none;z-index:5;white-space:pre;";
+      document.body.appendChild(dmBoardEl);
+    }
+    if (dmBoardEl) {
+      dmBoardEl.style.display = showBoard ? "block" : "none";
+      if (showBoard) {
+        const text = Dm.boardLines(dmBoard, now - dmBoardAt).join("\n");
+        if (dmBoardEl.textContent !== text) dmBoardEl.textContent = text;
+      }
+    }
     let best = CLONE, near = Infinity;
     for (const n of npcs.values()) {
       if (!n.puppet || !sets.has(n.id) || deaths.has(n.id)) continue;
@@ -4439,6 +4454,18 @@ const duelMain = (DM) => {
     },
     dmPing(msg) {
       if (net) net.send(`dm-pong ${msg.t}`);
+    },
+    // (deathmatch, slice 5) the scoreboard (held I, or the match's end), a
+    // death's line in the log, and this page's body made anew (a respawn,
+    // or the fresh arena after a match): the page loads again and finds it
+    dmBoard(msg) {
+      dmBoard = msg; dmBoardAt = performance.now();
+    },
+    dmLog(msg) {
+      Readout.push(seenLog, { key: `dm ${msg.text}`, one: msg.text }, performance.now(), readoutKnobs);
+    },
+    dmRespawn() {
+      if (DM) location.reload();
     },
     fighter(msg) {
       addNpc(msg.body, { pos: msg.pos, yaw: msg.yaw, pitch: 0, roll: 0, posture: Clone.STANDING });
@@ -10091,10 +10118,10 @@ const duelMain = (DM) => {
       Sound.ui(panelOpen ? "open" : "close"); // (the sound pass, slice 6)
     }
 
-    // (deathmatch, slice 3: in the match R is a fresh body once dead: the
-    // page joins again, its dead body laid down; nothing else resets)
+    // (deathmatch, slice 5: in the match R does nothing: the dead come
+    // back by themselves, dm.respawn_s after)
     if (DM && Input.takeReset(input)) {
-      if (deaths.has(PLAYER)) location.reload();
+      // (nothing)
     } else if (!DM && Input.takeReset(input)) {
       // not sent (the socket is closed): nothing is reset, here or there
       if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
@@ -11289,7 +11316,9 @@ const duelMain = (DM) => {
     const myDeath = deaths.get(PLAYER) || null;
     const screen0 = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
     // (the ladder, slice 6: dead in the ring, the run's words under it)
-    const screen = screen0 && myDeath && inRing() ? { ...screen0, run: runLines() } : screen0;
+    // (deathmatch, slice 5: no R in the match; the dead come back by themselves)
+    const screen1 = screen0 && DM ? { ...screen0, title: screen0.title.replace(" — press R", ""), hint: screen0.hint ? "back in a moment" : "" } : screen0;
+    const screen = screen1 && myDeath && inRing() ? { ...screen1, run: runLines() } : screen1;
     const blind = screen && !screen.murk
       ? null
       : headBone >= 0

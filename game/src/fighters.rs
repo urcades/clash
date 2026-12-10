@@ -92,8 +92,15 @@ pub(crate) fn spot(tx: &ArenaWrite<'_>, body: BodyId, seed: u64) -> fold3::Resul
         let from = if free.is_empty() { &spawns } else { &free };
         from[(seed % from.len() as u64) as usize]
     };
+    Ok(stand_at(at))
+}
+
+/// (Deathmatch, slice 5) Where a body made at anchor `at` (x, y, z, yaw)
+/// stands: on the top there, held to the place. Feet mm and yaw mrad.
+pub(crate) fn stand_at(at: [i32; 4]) -> ([i32; 3], i32) {
+    let b = crate::place::get();
     let [x, _, z, yaw] = at;
-    Ok((crate::place::hold(b, [x, b.standing_top(x, z, STAND_CLEAR_MM), z], None, 0), yaw))
+    (crate::place::hold(b, [x, b.standing_top(x, z, STAND_CLEAR_MM), z], None, 0), yaw)
 }
 
 /// A `fighter` line: a new extra fighter on the first free id (3 up to
@@ -116,7 +123,7 @@ pub fn add(db: &Db<Arena>, seed: u64) -> Result<(BodyId, Stance), String> {
         };
         let list = kits();
         let kit = list[(seed % list.len() as u64) as usize];
-        let stance = make_in(tx, body, "fighter", &crate::ladder::slight(), kit, seed >> 8)?;
+        let stance = make_in(tx, body, "fighter", &crate::ladder::slight(), kit, seed >> 8, None)?;
         Ok((body, stance))
     })
     .map_err(|e| said(e, "make a fighter"))
@@ -124,13 +131,17 @@ pub fn add(db: &Db<Arena>, seed: u64) -> Result<(BodyId, Stance), String> {
 
 /// (Deathmatch, slice 3) Body `body` made in this transaction as `build`
 /// named `name`, in kit `kit`, with a full belt, standing at [`spot`]
-/// (drawn from `seed`): its stance. A human's body in the deathmatch, or an
-/// extra fighter.
-pub(crate) fn make_in(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64) -> fold3::Result<Stance> {
+/// (drawn from `seed`), or at anchor `at` when given (deathmatch, slice 5:
+/// the match's safest spawn): its stance. A human's body in the
+/// deathmatch, or an extra fighter.
+pub(crate) fn make_in(tx: &mut ArenaWrite<'_>, body: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>) -> fold3::Result<Stance> {
     bodies::remake(tx, body, name, build)?;
     crate::kits::arm(tx, body, kit, build)?;
     crate::bandage::stock(tx, body, crate::bandage::START)?;
-    let (pos_mm, yaw_mrad) = spot(tx, body, seed)?;
+    let (pos_mm, yaw_mrad) = match at {
+        Some(a) => stand_at(a),
+        None => spot(tx, body, seed)?,
+    };
     let stance = Stance { pos_mm, yaw_mrad: Pose::rest(pos_mm, yaw_mrad).clamped().yaw_mrad, pitch_mrad: 0, roll_mrad: 0, posture: bodies::STANDING };
     tx.stance.upsert(body, stance.clone())?;
     Ok(stance)
@@ -278,6 +289,16 @@ pub(crate) fn lay_in(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_m
     }
 }
 
+/// (Deathmatch, slice 5) Body `body` laid down as a corpse in `corpse`
+/// (when it stands) and made anew as [`make_in`] makes it: two
+/// transactions, since in one the new body's views (its caps, its intact
+/// counts) kept what was done to the old one. Its stance.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lay_and_make(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>) -> fold3::Result<Stance> {
+    db.write(|tx| if tx.read().bodies.contains(&body)? { lay_in(tx, body, corpse, now_ms) } else { Ok(()) })?;
+    db.write(|tx| make_in(tx, body, name, build, kit, seed, at))
+}
+
 /// The `fighter` reply: `fighter <body> <x> <y> <z> <yaw>` (feet mm, yaw
 /// mrad), to the page that asked.
 pub fn line(body: BodyId, s: &Stance) -> String {
@@ -321,6 +342,31 @@ mod tests {
         .unwrap();
         assert_eq!(add(&db, 2).unwrap().0, 3, "its id is free again");
         assert!(remove(&db, CLONE).is_err(), "the clone is the duel's");
+    }
+
+    #[test]
+    fn a_body_laid_down_and_made_anew_is_whole() {
+        // (deathmatch, slice 5: a respawn. In one transaction the new body's
+        // views kept the old one's harm: fold3 reported to the owner)
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let (a, _) = add(&db, 7).unwrap();
+        let whole = db.read(|r| crate::caps::read(r, a)).unwrap();
+        db.write(|tx| {
+            let keys: Vec<_> = tx.read().voxels.iter().filter_map(|r| r.ok()).filter(|(k, _)| k.body == a).collect();
+            for (k, mut v) in keys.into_iter().step_by(2) {
+                v.state = crate::schema::VoxelState::Crushed;
+                tx.voxels.upsert(k, v)?;
+            }
+            tx.down.upsert(a, crate::blood::DEAD)
+        })
+        .unwrap();
+        let kit = crate::kits::KITS[0];
+        lay_and_make(&db, a, &Pose::rest([0, 0, 0], 0), 5, "again", &crate::ladder::slight(), &kit, 3, None).unwrap();
+        let after = db.read(|r| crate::caps::read(r, a)).unwrap();
+        let lungs = db.read(|r| crate::session::lungs_pm(r, a)).unwrap();
+        assert_eq!((after, lungs), (whole, 1000));
     }
 
     #[test]

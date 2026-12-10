@@ -820,7 +820,13 @@ impl std::error::Error for NotLoose {}
 /// bodies and on the arena, and every stance (the clone goes back to its
 /// spawn place), clash record and guard. Strikes are kept.
 pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
-    db.write(|tx| {
+    db.write(reset_in)
+}
+
+/// [`reset`] inside a caller's transaction (deathmatch, slice 5: the
+/// match's fresh arena, its bodies made after it).
+pub(crate) fn reset_in(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    {
         let r = tx.read();
         let mut loose: BTreeSet<BodyId> = BTreeSet::new();
         for row in r.pieces.iter() {
@@ -919,7 +925,7 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
         tx.suits.remove(&CLONE)?;
         crate::creature::dress(tx, PLAYER, &dp)?;
         crate::creature::dress(tx, CLONE, &dc)
-    })
+    }
 }
 
 /// [`write_body`] inside a caller's transaction (stage 3E: the clone made

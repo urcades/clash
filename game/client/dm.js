@@ -28,6 +28,8 @@
 //   Dm.mine(line, id) → a line worded for body 1 (the modules' way) said
 //     for body `id`
 //   Dm.boot(location, start): joins, then start({ id, who, pos, yaw, name })
+//   Dm.boardLines(board, sinceMs) → the scoreboard's lines (slice 5: held
+//     I, or the match's end): its title and clock, then a row a browser
 window.Dm = (() => {
   const KEY = "duel.dm", WHO = "duel.dm.who";
   const VALID = /^[a-z0-9]{1,32}$/;
@@ -183,5 +185,24 @@ window.Dm = (() => {
     tryJoin();
   }
 
-  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, POSES, KEY };
+  // (slice 5) The scoreboard as lines of text: `board` the last `dm-board`
+  // (Net's dmBoard), `sinceMs` how long ago it came (the clock runs on):
+  // names, kills, deaths, and at the end the longest life and the most
+  // grown. Nothing about wounds.
+  const clock = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  function boardLines(board, sinceMs = 0) {
+    if (!board) return [];
+    const left = board.leftMs - sinceMs;
+    const out = [board.over ? `THE MATCH IS OVER — a new one in ${clock(left)}` : `DEATHMATCH — ${clock(left)} left${board.goal > 0 ? `, first to ${board.goal} kills` : ""}`, ""];
+    const pad = (t, n) => (t.length >= n ? t.slice(0, n) : t + " ".repeat(n - t.length));
+    out.push(`${pad("", 18)}${pad("kills", 7)}${pad("deaths", 8)}${board.over ? `${pad("longest life", 14)}grew` : ""}`);
+    for (const r of board.rows) {
+      const name = r.seated ? r.name : `${r.name} (left)`;
+      const extra = board.over ? `${pad(clock(r.longestMs), 14)}${(r.grownPpm / 10000).toFixed(1)}%` : "";
+      out.push(`${pad(name, 18)}${pad(String(r.kills), 7)}${pad(String(r.deaths), 8)}${extra}`);
+    }
+    return out;
+  }
+
+  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, POSES, KEY };
 })();

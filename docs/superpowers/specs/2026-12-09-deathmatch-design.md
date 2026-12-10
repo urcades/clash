@@ -298,6 +298,63 @@ names are not drawn over bodies; a ranger has no quiver; weapon meeting
 weapon against a puppet is not found; the clone record stays idle in the
 page; Bo's armour did not show on his corpse in one check (not looked into).
 
+### As built (slice 5)
+
+The match, for humans (bots, slice 4, come as more seats on the same
+lines). The duel is unchanged (checked: New Game, Fighter, the ring, rung 1,
+the clone's test blow lands).
+
+- **Kill credit** (`dm::credit`, tested): the last other fighter to hurt
+  the dead (its `harms` rows) within `dm.credit_s` of the death; a
+  killing blow's striker always; for a death its wounds ran to (bled out,
+  lungs, the cord) with no one in the time, the worst wound's maker or the
+  last to hurt it in its life. A fall, the moat or drowning with no one's
+  blow in the time counts for nobody and costs only the death.
+- **The referee** (`Match::referee`, each 33 ms beat on the match's thread)
+  reads each seated body's death row, credits it, sends the line, and
+  respawns it `dm.respawn_s` later. Scores are kept by `who` (a browser
+  that leaves and comes back keeps them for the match): kills, deaths,
+  longest life, most grown (the sum of the life's growth tallies at death,
+  ppm). Growth now counts in the match (`body.1.chosen` is set in its store).
+- **Respawn**: the corpse laid where its page last put it, a fresh body in
+  the chosen build and kit, at the safest `spawn-N` (`spawn_scores`,
+  `pick_spawn`, after Blocks' `spawns::pick`: the living near it and in
+  sight of it, a voxel walk, deaths of the last 20 s near it; never within
+  2 m of a body; drawn among the safest few). The page is told
+  `dm-respawn` and loads again (the join finds its body). R does nothing in
+  the match; the death screen says "back in a moment". A page whose body was
+  made anew is not heard until it loads (`Match::stale`).
+- **The end**: `dm.match_s` or `dm.kills`; then `dm.end_s` of the final
+  board; then `fresh_in`: `bodies::reset_in` (R's reset, now callable inside
+  a transaction: corpses, pieces, paint, the grid, fire, water, racks
+  seeded, the weather and hour drawn again by `weather::new_run`), every
+  seat's body made anew at a safe spawn, scores at zero, every page
+  `dm-respawn`. The match also begins fresh when the server starts.
+- **Lines out**: `dm-board` (`<play|end> <left_ms> <goal>` then `<kills>
+  <deaths> <longest_ms> <grown_ppm> <seated> <name>` per browser, once a
+  second and at each change), `dm-log` (a line: "Ana was killed by Bo",
+  "Ana was sent into the moat by Bo", "Ana fell into the moat", "Ana bled
+  out", "The match is over: Bo wins"), `dm-respawn`. A page that comes is
+  sent the board and the last 8 s of lines.
+- **Page**: the board while **I** is held (O is taken: hold to wrap a
+  wound), and all through the end; names, kills, deaths, the clock; at the
+  end also the longest life and how much each grew. Death lines go in the
+  seen log. `Dm.boardLines` formats it.
+- **Knobs** (5): `dm.match_s` 600, `dm.kills` 15, `dm.credit_s` 5,
+  `dm.respawn_s` 4, `dm.end_s` 20.
+- **A database finding** (fold3, not changed): a body laid down and made
+  anew on the same id in ONE transaction kept the old body's harm in its
+  views (caps and intact counts: a new body that could not stand, lungs at
+  half). In two transactions it is whole. `fighters::lay_and_make` does it
+  in two (test `a_body_laid_down_and_made_anew_is_whole`); slice 3's join
+  had it in one. The fresh arena makes its bodies after the reset's
+  transaction for the same reason.
+
+Left: a page loads again on each respawn (a few seconds of loading; an
+in-page respawn would need a player-only reset in main.js); the death
+screen names no killer ("a mace"); scores are kept in memory, not stored
+(a server restart starts a new match).
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried
