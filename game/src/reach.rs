@@ -262,7 +262,7 @@ pub mod check {
             wakes, harms, profiles, vitals, wraps, pains, warmth, run_weather, retches, breaths, draws,
             loosed, bows, pulls, straps, shed, throws, place_changes, water, sluice, drowning, fires,
             smoke, item_fire, burning, choking, fire_clock, mechs, grid_cells, grid_clock, intact,
-            bone_ok, part_works, organs, organ_ok, brain_sound, brain_half, caps, paint_cells, paint_faces,
+            bone_ok, part_works, organs, organ_ok, brain_sound, brain_half, caps, paint_cells, paint_faces, held_by,
         );
         cells!(format, next_body);
         Ok(out)

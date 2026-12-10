@@ -493,3 +493,71 @@ touches": the memo is per voxel, the reach in cells.
 - **Not checked**: a blow struck by the player's own swing in the ring (the
   clone backs off; the test strike was used); another GPU; a flush shell
   (an automaton) in play.
+
+### As built (slice 6)
+
+A strike reads and places only the parts the blow can reach. No knob,
+wire or format change.
+
+- **Bounds** (`reach.rs`): per store, a box in each bone's own cells for
+  every body a strike has read (`reach::extents(db)`). Set from the first
+  full read of a body; grown, never shrunk, by a subscription on `voxels`
+  drained in an `on_commit` hook (so before the next write), for any row
+  written there. A box only grows, so it always holds every voxel.
+- **The swept path** (`strike.rs`, `swept_of`): the blade's samples and
+  the forearm's, each pair a stretch. A bone is near when its box, grown
+  by the weapon's thickest part plus a margin of 5 cells, meets a
+  stretch's box in that bone's frame (`reach::reachable`). Shin bones
+  count for their leg. NaN anywhere: near. Every effect a strike makes
+  lands on a met voxel, on the met voxel's own part (spikes, eyes, armour
+  share, channels, tears, ribs to lung, skull to brain), or near the met
+  cell (behind plate, within 2 cells): all inside the kept parts. Worn
+  armour on a culled part that is itself near brings its part back
+  (`reach::voxel_near`), and `place_armour` runs again; `place_armour` is
+  not changed. A body first met is read whole.
+- **Placement** (`pose.rs`): `place_parts(r, body, bones, mask)`, one
+  range per run of wanted parts; `place_with` is it with `ALL_PARTS`.
+  `world_of(key, bones)` gives a cell's world place by the same sum, for
+  pieces' start speeds and lodged arrows following a cut, which read the
+  whole body before. The `rows` map of the struck voxels is built from
+  the effects (a binary search in the placed list), not from every voxel.
+- **The page** (`cut.js`): the preview keeps each body's voxels by bone
+  and a world box per bone each call; it scans only the bones whose box
+  meets the stretch's grown box (bones with NaN are scanned). Results
+  are the same; `Cut.previewWhole(true)` scans everything (test aid).
+  Test: `preview_by_bone_meets_what_the_whole_scan_meets` (random poses
+  and paths, two reaches). Preview benchmark: 0.36 to 0.30 ms in reach,
+  0.14 to 0.02 ms out of reach.
+- **Proof aids** (environment): `STRIKE_CULL_CHECK=1` runs each strike
+  first reading every part (then aborts it), then culled, and compares
+  the result and a digest of every table and view as the transaction
+  left them (`ArenaWrite::during()`, the transaction's own writes);
+  `=2` adds a second whole pass as a control. `STRIKE_CULL=0` reads
+  every part; `STRIKE_CULL=alt` every other strike. `STRIKE_TIMES=1`
+  prints each strike's writer time; `STRIKE_CULL_LOG=<file>` keeps the
+  lines.
+- **Proved**: the whole Rust suite with `STRIKE_CULL_CHECK=2` (after
+  rebasing on slice 4): 22,335 strikes, 22,237 culled, 0 differ, every
+  control the same; voxels read 8,572 to 7,168 on average (the tests
+  strike mostly whole fresh bodies, read whole the first time). The
+  deathmatch (6 bots, `DM_AIDS=1`, 25 corpses, night snow) with
+  `STRIKE_CULL_CHECK=1`: 585 strikes (mace, broadsword, spear, katana,
+  falls; 24 on pieces), 488 culled, 0 differ; voxels read 5,998 to 2,904
+  on average.
+- **Writer time per strike**: in process (`strike_time_by_reach`, ignored
+  test, a body already struck): forearm 3.2 to 3.0 ms, thigh 3.0 to 2.6,
+  neck 3.0 to 2.7 (reads 3,265 to 5,017 of about 8,600). On the
+  deathmatch, alternate strikes (`STRIKE_CULL=alt`, from the writer
+  taken to commit): whole 2.76 ms median (7,295 read), culled 2.97 ms
+  (4,191 read), n=166 each: no gain seen; placement is a small share of
+  a strike (commit and wound records lead), and bots' bodies are
+  already carved. Draining the boxes cost 14 ms over the whole match.
+- **Fold3, placement on a snapshot**: possible but not built. Reads
+  outside a write see the last commit; there is no conflict check, so a
+  placement done before `begin` must be checked inside: a per-body
+  change stamp (the boxes' subscription could keep one), re-placed if
+  it moved. With the small share placement has, not worth it yet.
+- **Not checked**: thrown weapons and shot rounds on the live server (the
+  Rust suite has them: 47 shot, 32 arrow, 34 fall, 7 flail, all the
+  same); the snow aid line was refused in the deathmatch run (the hour
+  was set); a few ring blows in check mode were the same, not many.
