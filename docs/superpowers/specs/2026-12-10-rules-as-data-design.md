@@ -227,3 +227,69 @@ change.
 - **Left:** a body laid down or made anew keeps its rows (at most six ids
   a store; the next pose's velocity is a jump); server-made places
   (respawn, `dm-back`) are not written; nothing reads the store yet.
+
+### As built (slice 5)
+
+The match in the durable store. Format 99, schema 28. No knob, no line, no
+client change.
+
+- **Tables** (in every arena's schema; only the match's store has rows):
+  `dm_match` (key 0: `clock_ms`, the poses frame's clock origin, kept across
+  restarts so the pages' times only go forward; `began_ms`; `ending_ms`),
+  `dm_seats` (body -> who, name, build, form, kit, bot number, life began,
+  dead at, due back), `dm_players` (who -> name: a scoreboard row each, seated
+  or gone), `dm_deaths` ((when the referee saw it, body) -> who, name,
+  killer's who and body, weapon, cause, last harm, death time, the pose it
+  lay in, life length, growth, whether it counts, its kill-feed line).
+  Named `dm_*` because `deaths` is already the body's killing blow.
+- **Views** (as Blocks' `kills`/`died`/`frags`): `dm_kills` and `dm_died`
+  (counts by who), `dm_lives` (best life and growth by who), `dm_board`
+  (an `OrderedView`: every player by kills, 0 for none). The kill log is
+  the `dm_deaths` table read newest first (its key is time), not a view.
+- **dm.rs.** `Inner` lost `scores`, `began_ms`, `ending`, `log`. The slots
+  stay as the in-memory side of `dm_seats` (sockets, poses, round trip,
+  shoves); every change of a seat writes its row in the transaction that
+  makes the body (`lay_and_seat`), lays it down or takes it away. The
+  referee reads `dm_match` and the scores each beat (about 3 µs) and writes
+  a death's row and its seat's row in one transaction the beat after the
+  death. **Not in the death's own transaction**: deaths are written in four
+  places (strike, blood, organs, respawn), and the last harm can be pushed
+  after the death row in the same transaction; the referee's read sees
+  both. A restart between the two is caught on the next beat (the seat
+  still says alive, the body has a death row). The scoreboard (`I`, the
+  match's end) and `dm-board`/`dm-log` read the views; `greet` sends the
+  last 8 deaths and the end line from the store. At a match's end the
+  `dm_deaths` and `dm_players` rows are cleared in the reset's transaction
+  (`fresh_in`), with the corpses.
+- **A restart** (`Match::open` finds a `dm_match` row): the arena is not
+  reset; clock, scores and kill feed carry on; each human seat waits
+  `FIRST_SOCKET` (30 s) for its page, whose socket reconnects by itself
+  (every second) and plays its body again; a dead one respawns when due,
+  its corpse laid in the pose stored with its death. Checked live: a page
+  and five bots, two deaths, the server killed and started: the same board
+  (kills, deaths, lives, names), the clock 6:02 left (not 10:00), the page
+  back on body 1, the poses frame's time going on (170 s, not 0).
+- **What breaks at a restart:** the bots are taken away (a living one whole,
+  a dead one laid down) and new ones come, because the helper process is new
+  and their places were only in memory; their tallies carry on by name
+  (`bot1`..), but a bot's life still running at the restart is not counted
+  as its longest. A human page that never reconnects is laid down where its
+  stance row says (its spawn), not where it stood, since poses are not
+  stored (slice 1's motion store is in memory). A death line older than
+  8 s is not resent, as before.
+- **Same input, old against new:** `dm::tests::scripted_match` (ignored;
+  two pages, a blow kill, a shove-to-fall credit, a drowning, the kill goal
+  ending the match, the fresh arena, every frame both pages were sent and
+  what a page coming is told) printed the same text on origin/main and on
+  this branch (clock values masked). Kept tests:
+  `a_restart_carries_the_match_on` (reopen the store: same row, board, kill
+  feed, roster; each page's socket finds its body; the dead one is not
+  counted again and is laid where it died), and `referee_times` (ignored).
+- **Measured.** In-process, release, 50 corpses (`referee_times`, median):
+  a quiet beat 0.002 ms before, 0.003 after; a beat sending the board
+  0.003 / 0.005; a beat that sees a death 0.014 / 0.11 ms (the new
+  transaction: writer time about 0.1 ms per death). Live (DM_AIDS=1, a page
+  and five bots, 50 corpses, night heavy snow, 90 s, the machine shared,
+  load 150-180): server CPU 3.3 % before, 3.0 % after; no deaths fell in
+  either window.
+- **For slice 6:** `recent` (spawn danger) is untouched in memory.
