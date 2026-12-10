@@ -249,13 +249,13 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 
 /// (Slice 5) How near a body counts toward a spawn's danger (mm), and the
 /// rest of the spawn choice's scale (after Blocks' `spawns::pick`).
+/// (Rules as data, slice 6: a death's reach, `DEATH_NEAR_MM`, is its
+/// heat's; the 20 s a death counted fully became the heat's cooling.)
 const NEAR_MM: i64 = 20_000;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
 const FEW: usize = 3;
-/// How long a death makes its place dangerous (ms).
-const DEATH_KEEP_MS: u64 = 20_000;
 
 fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
     let d = [0, 1, 2].map(|k| i64::from(a[k] - b[k]));
@@ -263,14 +263,17 @@ fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
 }
 
 /// (Slice 5) Each spawn's danger (lower is safer) and whether it may be
-/// chosen: the living near it (more when they see it), the places bodies
-/// died lately near it; none chosen within 2 m of one standing.
-pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], deaths: &[[i32; 3]], sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
+/// chosen: the living near it (more when they see it), and its `heat`
+/// (rules as data, slice 6: the fighting and dying near it lately, in
+/// the motion store; it was the places bodies died in the last 20 s);
+/// none chosen within 2 m of one standing.
+pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
     spawns
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
             let at = [s[0], s[1], s[2]];
-            let mut score = 0;
+            let mut score = heat.get(i).copied().unwrap_or(0);
             let mut ok = true;
             for p in living {
                 let d = dist(at, *p);
@@ -279,9 +282,6 @@ pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], deaths: &[[i32; 3]
                 if sees(at, *p) {
                     score += SEEN;
                 }
-            }
-            for p in deaths {
-                score += (DEATH_NEAR_MM - dist(at, *p)).max(0) / 100;
             }
             (score, ok)
         })
@@ -314,6 +314,13 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
         let p = [0, 1, 2].map(|k| a[k] + ((i64::from(b[k] - a[k]) * i) / n) as i32);
         !plan.solid(p)
     })
+}
+
+/// (Rules as data, slice 6) The place's spawn points: each one's number
+/// (`spawn-<n>`) and feet.
+fn spawn_points() -> Vec<(u16, [i32; 3])> {
+    let plan = crate::place::get();
+    (1..=99u16).map_while(|n| plan.anchor(&format!("spawn-{n}")).map(|a| (n, [a[0], a[1], a[2]]))).collect()
 }
 
 fn splitmix(s: &mut u64) -> u64 {
@@ -440,11 +447,15 @@ struct Inner {
     /// Every page's socket: (its connection, its body, its outbox).
     outs: Vec<(u64, BodyId, Outbox)>,
     next_conn: u64,
-    /// (Slice 5) Where and when bodies died lately (the spawns' danger),
-    /// a draw's state. (Rules as data, slice 5: the tallies, the clock and
-    /// the death lines are in the store.)
-    recent: VecDeque<(u64, [i32; 3])>,
+    /// A draw's state. (Rules as data, slice 5: the tallies, the clock and
+    /// the death lines are in the store; slice 6: where bodies died lately
+    /// is the spawn points' heat, in the motion store.)
     roll: u64,
+    /// (Rules as data, slice 6) The newest `dm_deaths` row the heat has
+    /// counted (none since the server began: it reads back a few
+    /// half-lives), and when the heat was last worked out.
+    heat_after: Option<(u64, BodyId)>,
+    heat_ms: u64,
     /// (Slice 4) Humans who asked for a seat while bots held them all (their
     /// `who`, when): a bot makes room for each.
     waiting: BTreeMap<String, Instant>,
@@ -973,14 +984,14 @@ impl Match {
         if spawns.is_empty() {
             return None;
         }
-        let now = now_ms();
-        while inner.recent.front().is_some_and(|(t, _)| now.saturating_sub(*t) > DEATH_KEEP_MS) {
-            inner.recent.pop_front();
-        }
-        let mut living: Vec<[i32; 3]> = inner.slots.iter().filter(|(id, s)| **id != body && s.dead.is_none()).filter_map(|(_, s)| s.seen.back().map(|(_, p)| p.pos_mm)).collect();
+        // (rules as data, slice 6: the living from the motion store's
+        // `latest`, each point's heat from its `heat`)
+        let motion = crate::motion::of(&self.db);
+        let mut living: Vec<[i32; 3]> = motion.everyone().into_iter().filter(|(id, _)| *id != body && inner.slots.get(id).is_some_and(|s| s.dead.is_none())).map(|(_, (_, m))| m.pos_mm).collect();
         living.extend_from_slice(also);
-        let deaths: Vec<[i32; 3]> = inner.recent.iter().map(|(_, p)| *p).collect();
-        let scored = spawn_scores(&spawns, &living, &deaths, sees);
+        let rows = motion.heat();
+        let heat: Vec<i64> = (1..=spawns.len()).map(|n| u16::try_from(n).ok().and_then(|n| rows.get(&n)).map_or(0, crate::heat::Heat::points)).collect();
+        let scored = spawn_scores(&spawns, &living, &heat, sees);
         let roll = splitmix(&mut inner.roll);
         pick_spawn(&scored, roll).map(|i| spawns[i])
     }
@@ -1046,9 +1057,69 @@ impl Match {
             }
             Some(_) => {}
         }
+        // (rules as data, slice 6) the spawn points' heat
+        if now.saturating_sub(inner.heat_ms) >= crate::heat::EVERY_MS {
+            self.warm(&mut inner, now);
+        }
         if changed || second {
             let board = self.board_in(&inner, now, &row, match_ms, goal);
             send_all(&mut inner, &board);
+        }
+    }
+
+    /// (Rules as data, slice 6) The spawn points' heat worked out at `now`
+    /// (`heat.rs`): cooled, eased toward the living bodies near each point
+    /// now (their newest poses in the motion store's `latest`, a swinging
+    /// one more), and the deaths the durable store's `dm_deaths` has had
+    /// since the last time added; written to the motion store's `heat`.
+    fn warm(&self, inner: &mut Inner, now: u64) {
+        let start = Instant::now();
+        inner.heat_ms = now;
+        let spawns = spawn_points();
+        if spawns.is_empty() {
+            return;
+        }
+        let rules = self.heat_rules();
+        let motion = crate::motion::of(&self.db);
+        let living: Vec<([i32; 3], bool)> = motion
+            .everyone()
+            .into_iter()
+            .filter(|(id, _)| inner.slots.get(id).is_some_and(|s| s.dead.is_none()))
+            .map(|(_, (_, m))| (m.pos_mm, m.poise & crate::push::SWING != 0))
+            .collect();
+        let from = match inner.heat_after {
+            Some((t, b)) if b == BodyId::MAX => (t.saturating_add(1), 0),
+            Some((t, b)) => (t, b + 1),
+            None => (now.saturating_sub(4 * rules.half_ms), 0),
+        };
+        let deaths: Vec<((u64, BodyId), [i32; 3])> = self
+            .db
+            .read(|r| r.dm_deaths.range(from..).filter_map(Result::ok).map(|(k, d)| (k, Pose::from_ints(&d.pose).map(|p| p.pos_mm))).collect::<Vec<_>>())
+            .into_iter()
+            .filter_map(|(k, p)| p.map(|p| (k, p)))
+            .collect();
+        if let Some((k, _)) = deaths.last() {
+            inner.heat_after = Some(*k);
+        } else if inner.heat_after.is_none() {
+            inner.heat_after = Some((from.0, 0));
+        }
+        let deaths: Vec<(u64, [i32; 3])> = deaths.into_iter().map(|((t, _), p)| (t, p)).collect();
+        let was = motion.heat();
+        let rows = crate::heat::warm(&rules, &spawns, &was, &living, &deaths, now);
+        let work = start.elapsed();
+        motion.set_heat(&rows, false);
+        crate::benchstat::heated(work, start.elapsed().saturating_sub(work));
+    }
+
+    /// (Rules as data, slice 6) The heat's numbers, from the knobs.
+    fn heat_rules(&self) -> crate::heat::Rules {
+        let raw = |key: &str, d: i64| self.db.read(|r| crate::tuning::value_in(r, key)).unwrap_or(d).max(0);
+        crate::heat::Rules {
+            near_mm: NEAR_MM,
+            death_near_mm: DEATH_NEAR_MM,
+            half_ms: u64::try_from(raw("dm.heat_half_s", 10_000)).unwrap_or(0),
+            death: raw("dm.heat_death", 3_000) as f64 / 1000.0,
+            fight: raw("dm.heat_fight", 2_000) as f64 / 1000.0,
         }
     }
 
@@ -1074,9 +1145,6 @@ impl Match {
         let (who, name) = (slot.who.clone(), slot.name.clone());
         let seat = slot.seat();
         let pose = slot.seen.back().map(|(_, p)| *p);
-        if let Some(p) = pose {
-            inner.recent.push_back((now, p.pos_mm));
-        }
         let last = harms.iter().max_by_key(|h| h.at_ms).map(|h| h.cause);
         let line = death_line(&name, killer_slot.as_ref().map(|(_, n)| n.as_str()), death, last);
         let row = DmDeath {
@@ -1337,7 +1405,9 @@ impl Match {
     fn fresh(&self, inner: &mut Inner, now: u64) {
         let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4])> = Vec::new();
         let mut placed: Vec<[i32; 3]> = Vec::new();
-        inner.recent.clear();
+        // (rules as data, slice 6: the old match's heat goes with its deaths)
+        crate::motion::of(&self.db).set_heat(&BTreeMap::new(), true);
+        (inner.heat_after, inner.heat_ms) = (Some((now, BodyId::MAX)), now);
         let ids: Vec<BodyId> = inner.slots.keys().copied().collect();
         for id in ids {
             for s in inner.slots.values_mut() {
@@ -2006,6 +2076,196 @@ mod tests {
         let laid: Vec<Vec<i32>> = m.db().read(|r| r.pieces.iter().filter_map(|row| row.ok()).filter(|(_, p)| p.origin == b && !p.frozen.is_empty()).map(|(_, p)| p.frozen).collect::<Vec<_>>());
         assert_eq!(laid.iter().map(|f| f[..4].to_vec()).collect::<Vec<_>>(), vec![vec![stood.pos_mm[0], stood.pos_mm[1], stood.pos_mm[2], 300]], "the corpse where it died");
         assert!(m.lock().slots[&b].dead.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (Rules as data, slice 6) A death heats the spawn points near it in
+    /// the motion store, a living body near warms them, and a restart (a
+    /// new, empty motion store) reads the durable store's deaths again.
+    #[test]
+    fn spawn_heat_follows_the_deaths_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("dm-heat-{}-{}", std::process::id(), now_ms()));
+        let path = dir.join("deathmatch");
+        let m = Match::open(&path).unwrap();
+        let _here = m.here();
+        crate::tuning::set(m.db(), "dm.respawn_s", 60_000).unwrap();
+        let spawns = spawn_points();
+        let (n, s3) = spawns[2];
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
+        let (b, _) = m.join("bbb", "Bo", "slight", 1, 1).unwrap();
+        let now = now_ms();
+        let died_at = [s3[0] + 1_000, s3[1], s3[2]];
+        m.lock().slots.get_mut(&b).unwrap().seen.push_back((now, Pose::rest(died_at, 0)));
+        // (Ana stands 5 m from that point for a while)
+        let stood = [s3[0] + 5_000, s3[1], s3[2]];
+        let motion = crate::motion::of(m.db());
+        motion.pose(a, now, &Pose::rest(stood, 0));
+        motion.sync();
+        kill(&m, b, a, Cause::Brain, 0, &[(300, a, crate::harms::BLOW)]);
+        m.referee(false);
+        let rules = m.heat_rules();
+        let heat = motion.heat();
+        assert_eq!(heat.len(), spawns.len(), "a row a spawn point");
+        // (12 m less 1 m, by 100, three times; cooled a moment at most)
+        let want = crate::heat::death_points(&rules, s3, died_at) as i64;
+        assert_eq!(want, 330);
+        assert!((heat[&n].died / 1000 - want).abs() <= 2, "{:?}", heat[&n]);
+        assert_eq!(heat[&n].near, 0, "a body near eases in");
+        let far = spawns.iter().max_by_key(|(_, p)| dist(*p, s3)).unwrap().0;
+        assert_eq!(heat[&far].died, 0, "far from the death");
+        // half a second on, Ana has warmed it a little
+        m.lock().heat_ms = 0;
+        std::thread::sleep(Duration::from_millis(50));
+        m.referee(false);
+        let later = motion.heat();
+        assert!(later[&n].near > 0 && later[&n].near < 150_000, "{:?}", later[&n]);
+        drop(motion);
+        drop(m);
+        // (the server again: the motion store starts empty)
+        let m = Match::open(&path).unwrap();
+        let _here = m.here();
+        assert!(crate::motion::of(m.db()).heat().is_empty());
+        m.referee(false);
+        let again = crate::motion::of(m.db()).heat();
+        assert!((again[&n].died / 1000 - want).abs() <= 10, "{:?}", again[&n]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (Rules as data, slice 6) A scripted match to set the spawn choice
+    /// beside main's: six bodies fight in two places that move every
+    /// `DM_SPAWNS_MOVE_S` (15) s, one near a fight dies every 600 ms, each
+    /// comes back a second later; at every respawn, how far its spawn is
+    /// from the nearest living body, from the last five deaths, from the
+    /// deaths of the last 10 s, and from the fights now and just before.
+    /// The same text runs on main. `DM_SPAWNS_S` (150) s of real time:
+    /// `cargo test --release -p duel dm::tests::spawns_scripted -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn spawns_scripted() {
+        let secs: u64 = std::env::var("DM_SPAWNS_S").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+        let move_ms: u64 = std::env::var("DM_SPAWNS_MOVE_S").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(15) * 1000;
+        let mut seed: u64 = std::env::var("DM_SPAWNS_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+        let dir = std::env::temp_dir().join(format!("dm-spawns-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        let _here = m.here();
+        for (k, v) in [("dm.respawn_s", 1_000), ("dm.kills", 0), ("dm.match_s", 7_200_000)] {
+            crate::tuning::set(m.db(), k, v).unwrap();
+        }
+        // (`DM_SPAWNS_KNOBS=key=value,..`: knobs main may not have)
+        for kv in std::env::var("DM_SPAWNS_KNOBS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+            let (k, v) = kv.split_once('=').unwrap();
+            let _ = crate::tuning::set(m.db(), k, v.parse().unwrap());
+        }
+        let plan = crate::place::get();
+        let spawns: Vec<[i32; 3]> = (1..=99).map_while(|n| plan.anchor(&format!("spawn-{n}"))).map(|a| [a[0], a[1], a[2]]).collect();
+        assert!(spawns.len() >= 4, "the hall's spawns");
+        let motion = crate::motion::of(m.db());
+        let mut ids = Vec::new();
+        for k in 0..6 {
+            let (id, s) = m.join(&format!("p{k}"), &format!("P{k}"), "slight", 0, 0).unwrap();
+            ids.push((id, s.pos_mm));
+        }
+        let fd = |a: [i32; 3], b: [i32; 3]| {
+            let d = [0, 1, 2].map(|k| f64::from(a[k] - b[k]));
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / 1000.0
+        };
+        let zone_at = |seed: &mut u64| {
+            let s = spawns[(splitmix(seed) % spawns.len() as u64) as usize];
+            [s[0] + 2_500, s[1], s[2]]
+        };
+        let mut zones = [zone_at(&mut seed), zone_at(&mut seed)];
+        let mut was_zone: Vec<(u64, [i32; 3])> = Vec::new();
+        let mut aim: BTreeMap<BodyId, usize> = ids.iter().enumerate().map(|(i, (id, _))| (*id, i % 2)).collect();
+        let mut at: BTreeMap<BodyId, [i32; 3]> = ids.iter().copied().collect();
+        let mut dead: BTreeMap<BodyId, bool> = ids.iter().map(|(id, _)| (*id, false)).collect();
+        let mut deaths: Vec<(u64, [i32; 3])> = Vec::new();
+        let (start, mut last_kill, mut last_move) = (now_ms(), now_ms(), now_ms());
+        let mut rows: Vec<[f64; 6]> = Vec::new();
+        let mut moved_k = 0;
+        while now_ms() - start < secs * 1000 {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = now_ms();
+            if now - last_move >= move_ms {
+                was_zone.push((now, zones[moved_k]));
+                zones[moved_k] = zone_at(&mut seed);
+                moved_k = 1 - moved_k;
+                last_move = now;
+            }
+            // each living body walks to its fight (6 m/s) and mills about it
+            for (id, _) in &ids {
+                if dead[id] {
+                    continue;
+                }
+                let z = zones[aim[id]];
+                let p = at[id];
+                let d = fd(p, z);
+                let jit = |s: &mut u64| i32::try_from(splitmix(s) % 2_000).unwrap() - 1_000;
+                let next = if d > 3.0 {
+                    let f = (0.6 / d).min(1.0);
+                    [0, 1, 2].map(|k| p[k] + (f64::from(z[k] - p[k]) * f) as i32)
+                } else {
+                    [z[0] + jit(&mut seed), z[1], z[2] + jit(&mut seed)]
+                };
+                at.insert(*id, next);
+                let pose = Pose::rest(next, 0);
+                {
+                    let mut inner = m.lock();
+                    let slot = inner.slots.get_mut(id).unwrap();
+                    slot.seen.push_back((now, pose));
+                    while slot.seen.len() > 30 {
+                        slot.seen.pop_front();
+                    }
+                }
+                motion.pose(*id, now, &pose);
+                motion.poise(*id, crate::push::Poise { grip_pm: 1000, flags: if d <= 4.0 { crate::push::SWING } else { 0 } });
+            }
+            // one near a fight dies
+            if now - last_kill >= 600 {
+                let near: Vec<BodyId> = ids.iter().map(|(id, _)| *id).filter(|id| !dead[id] && fd(at[id], zones[aim[id]]) <= 4.0).collect();
+                if !near.is_empty() {
+                    let v = near[(splitmix(&mut seed) % near.len() as u64) as usize];
+                    let by = near.iter().copied().find(|b| *b != v).unwrap_or(0);
+                    kill(&m, v, by, Cause::Brain, 0, &[(300, by, crate::harms::BLOW)]);
+                    dead.insert(v, true);
+                    deaths.push((now, at[&v]));
+                    last_kill = now;
+                }
+            }
+            m.referee(false);
+            // the respawned: where they came back, against what was there
+            for (id, _) in &ids {
+                let back = m.lock().slots.get(id).is_some_and(|s| s.dead.is_none());
+                if !(dead[id] && back) {
+                    continue;
+                }
+                let s = m.db().read(|r| r.stance.get(id)).unwrap().unwrap();
+                let p = s.pos_mm;
+                dead.insert(*id, false);
+                at.insert(*id, p);
+                aim.insert(*id, (splitmix(&mut seed) % 2) as usize);
+                let enemy = ids.iter().filter(|(o, _)| o != id && !dead[o]).map(|(o, _)| fd(p, at[o])).fold(f64::MAX, f64::min);
+                let last5: Vec<f64> = deaths.iter().rev().take(5).map(|(_, q)| fd(p, *q)).collect();
+                let last5 = last5.iter().sum::<f64>() / last5.len().max(1) as f64;
+                let lately = deaths.iter().filter(|(t, _)| now - t <= 10_000).map(|(_, q)| fd(p, *q)).fold(f64::MAX, f64::min);
+                let fight = zones.iter().map(|z| fd(p, *z)).fold(f64::MAX, f64::min);
+                let left = was_zone.iter().filter(|(t, _)| now - t <= 10_000).map(|(_, z)| fd(p, *z)).fold(f64::MAX, f64::min);
+                rows.push([enemy, last5, lately, fight, left, 0.0]);
+            }
+        }
+        let n = rows.len();
+        let col = |k: usize| {
+            let mut v: Vec<f64> = rows.iter().map(|r| r[k]).filter(|x| *x < 1e9).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+            let near = |m: f64| v.iter().filter(|x| **x < m).count();
+            format!("n={} mean={:.1} p10={:.1} p50={:.1} under8m={} under15m={}", v.len(), mean, v.get(v.len() / 10).copied().unwrap_or(0.0), v.get(v.len() / 2).copied().unwrap_or(0.0), near(8.0), near(15.0))
+        };
+        println!("spawns: {n} respawns, {} deaths, {secs} s, fights move every {} s", deaths.len(), move_ms / 1000);
+        println!("  nearest living body (m):        {}", col(0));
+        println!("  the last five deaths, mean (m): {}", col(1));
+        println!("  nearest death of the last 10 s: {}", col(2));
+        println!("  nearest fight now (m):          {}", col(3));
+        println!("  nearest fight left < 10 s ago:  {}", col(4));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

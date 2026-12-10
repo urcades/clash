@@ -99,6 +99,9 @@ pub struct Motion {
     /// Body -> (server ms, pose) of its newest.
     #[view]
     pub latest: MapView<BodyId, (u64, Moved)>,
+    /// (Slice 6) Spawn point (`spawn-<n>`'s n) -> its heat: the fighting
+    /// and dying near it lately, cooling (`heat.rs`).
+    pub heat: Table<u16, crate::heat::Heat>,
 }
 
 impl Declare for Motion {
@@ -212,6 +215,32 @@ impl Store {
     /// outside them. `None` for a body never seen.
     pub fn at(&self, body: BodyId, t: u64) -> Option<Moved> {
         at_time(&self.poses(body), t)
+    }
+
+    /// (Slice 6) Every spawn point's heat, by its number.
+    pub fn heat(&self) -> BTreeMap<u16, crate::heat::Heat> {
+        self.db.read(|r| r.heat.iter().filter_map(Result::ok).collect())
+    }
+
+    /// (Slice 6) The spawn points' heat is now `rows` (each upserted; with
+    /// `clear`, every other row removed first). Written here, on the
+    /// caller's thread, in one transaction (a dozen rows, twice a second).
+    pub fn set_heat(&self, rows: &BTreeMap<u16, crate::heat::Heat>, clear: bool) {
+        let r = self.db.write(|tx| {
+            if clear {
+                let old: Vec<u16> = tx.read().heat.iter().filter_map(Result::ok).map(|(n, _)| n).filter(|n| !rows.contains_key(n)).collect();
+                for n in old {
+                    tx.heat.remove(&n)?;
+                }
+            }
+            for (n, h) in rows {
+                tx.heat.upsert(*n, *h)?;
+            }
+            Ok(())
+        });
+        if let Err(e) = r {
+            eprintln!("motion store: the heat: {e}");
+        }
     }
 
     /// The database, for tests and later slices' views.

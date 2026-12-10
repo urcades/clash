@@ -28,6 +28,7 @@ pub mod force;
 pub mod gear;
 pub mod grid;
 pub mod growth;
+pub mod heat;
 pub mod guard;
 pub mod harms;
 pub mod hone;

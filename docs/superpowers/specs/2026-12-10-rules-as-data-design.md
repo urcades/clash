@@ -532,3 +532,108 @@ only; the duel never calls the check. No line, frame or format change.
   (`R`/folded targets) is not checked, as before; the window is the motion
   store's 500 ms, so `dm.lag_ms` plus interp and band cannot usefully pass
   about 400 ms.
+
+### As built (slice 6)
+
+Spawn heat in the motion store, read by spawning. No line, frame or
+format change (the motion store is in memory).
+
+- **The table** (`motion.rs`): `heat: Table<u16, heat::Heat>`, a row per
+  spawn point (`spawn-<n>`'s n, the hall's twelve): `near` and `died`
+  (thousandths of the spawn choice's points) and `at_ms`, when it was
+  worked out. `Store::heat()`, `Store::set_heat(rows, clear)` (written
+  on the referee's thread, one transaction of twelve rows).
+- **The rule** (`game/src/heat.rs`, `heat::warm`, pure). Every
+  `heat::EVERY_MS` (500) the referee (`dm::Match::warm`) cools each row by
+  its half-life and adds: the living bodies near it (their newest pose in
+  `latest`, seated and alive; 20 m reach, as the spawn choice's own body
+  term; a body whose poise flags say it is swinging counts
+  `dm.heat_fight` times), eased in over the half-life, so a point where
+  bodies have fought for a while stays warm after they leave; and each
+  `dm_deaths` row (the durable store's) not yet counted, within 12 m,
+  `dm.heat_death` times what the old rule gave a death there, cooled by
+  its age. The newest death counted is kept in memory; after a restart
+  (an empty motion store) the first warming reads the deaths of the last
+  four half-lives again, cooled by their age.
+- **The choice** (`dm::Match::safest_among`, `spawn_scores`): each
+  point's score is its heat's points plus what the living do there now
+  (near, in sight, none within 2 m), the living read from `latest` (was:
+  the match's in-memory places); the draw among the coolest is as
+  before (`pick_spawn`: never the hottest while a cooler exists; the
+  coolest within 60 points, at least three, drawn at random). `Inner`'s
+  `recent` (deaths of the last 20 s, counted fully) is gone. One rule
+  for every body: players' and bots' poses and deaths are the same rows.
+  At a match's end the heat rows are cleared with the deaths.
+- **Knobs** (642 → 645): `dm.heat_half_s` 10, `dm.heat_death` 3,
+  `dm.heat_fight` 2. **Guess:** these values, chosen by the scripted
+  match below (half-life 8 s and death 2 gave a smaller gain).
+- **Measuring aid.** With `CLASH_STATS=1` the stats line adds
+  `heat work … write …`.
+- **Proof.** `heat::tests` (a body standing 5 m off brings a point to
+  the spawn choice's 150 points and half of it a half-life after it
+  leaves; a swinging one twice; a death heats at once and cools by its
+  age, a late-counted one too); `dm::tests::spawn_heat_follows_the_deaths_and_survives_a_restart`
+  (a kill heats the point by it, 330 points, not the far one; a body near
+  warms it; the store reopened, the death read again). The comparison:
+  `dm::tests::spawns_scripted` (ignored; the same text run on main and
+  this branch): six bodies fight in two places by spawn points that move
+  every 15 s; one near a fight dies every 600 ms and comes back a second
+  later; at each respawn, distances from the spawn. Six seeds, 120 s each,
+  about 670 respawns a side:
+
+  | at the respawn | main | heat |
+  |---|---|---|
+  | nearest death of the last 10 s under 8 m | 6.2 % | 3.5 % |
+  | ... under 15 m | 20.5 % | 16.1 % |
+  | nearest fight that moved away < 10 s ago, under 15 m | 7.4 % | 2.5 % |
+  | ... mean | 28.5 m | 30.7 m |
+  | nearest fight now, under 15 m | 8.7 % | 5.7 % |
+  | the last five deaths, mean | 29.4 m | 30.2 m |
+  | nearest living body, mean | 16.1 m | 15.8 m |
+  | ... under 8 m | 9.1 % | 11.7 % |
+
+  Spawns keep further from where bodies just died and fought; the cost is
+  a little nearness to the living, who walk between fights through the
+  cool places.
+- **Not as section 4 drew it.** Section 4 had `heat` as rows of deaths
+  and hits, each with an until, retracted as they expire (Blocks' way).
+  As built it is a row per spawn point that cools (the brief for this
+  slice): twelve rows, written in place, never growing; the deaths come
+  from the durable store's `dm_deaths`, so a restart can heat it again.
+  Hits are not counted; a body swinging near stands in for the fighting.
+- **Measured** (the benchmark: DM_AIDS=1, the page and five bots, 50
+  corpses, night heavy snow; release, port 8097, alternating
+  before/after, 90 s each, load 5-65 falling): server CPU 3.7 / 4.4 %
+  before, 4.0 / 3.0 % after; relay p50 17-22 ms both; a `dm-at`'s
+  handling p50 23-29 µs before, 25-30 µs after; the motion store's
+  writer 28-32 µs a commit and 10-14 ms each 10 s, both. The heat
+  itself: work p50 20 µs (p95 25-114), write p50 20 µs, twice a second:
+  about 80 µs a second. The respawn's choice reads twelve heat rows and
+  the `latest` view; not timed alone (the body's making dominates).
+- **Checked in the page** (port 8097): New Game, Man, Page, Start: the
+  ring and the clone at rung 1, as before. The deathmatch with the five
+  bots: a death by a bot and a respawn; no console errors.
+- **Left:** hits (a blow landing) are not counted, only swings and
+  deaths; the heat is not drawn anywhere (Blocks' heatmap was not asked
+  for); the spawn choice's own constants (`NEAR_MM`, `DEATH_NEAR_MM`,
+  `SEEN`, `SLACK`, `FEW`) are still constants, as the deathmatch made
+  them; nearness to the living got slightly worse in the scripted match
+  (above), which a heavier weight on the living now could trade back.
+
+### The design, closing
+
+Fold3 now holds more of the game's rules as well as its bodies, in two
+stores a match. **The durable store** (on disk, as before) gained the
+match: `dm_match` (the clock), `dm_seats`, `dm_players`, `dm_deaths`, and
+the views `dm_kills`, `dm_died`, `dm_lives` and the ordered `dm_board`
+that the scoreboard and kill feed read, so a restart carries a match on.
+**The motion store** (in memory, `Db::memory()`, one per durable store,
+fed on its own thread so moves are relayed first) holds `poses` (each
+body's last half second) and the `latest` view, which the server's rules
+now read: falls and the moat are judged from them (`falls.rs`), warmth is
+worked out from them with the weather, grid, fires and roofs
+(`warmth.rs`), a blow is checked where its target was when the attacker
+saw it (`check_blow`), and the spawn points' `heat`, from `latest` and
+the durable `dm_deaths`, chooses where the dead come back. Pages no
+longer send `fall` or `warm` lines in play; one rule serves players and
+bots alike. Each slice held the section 9 gates on the benchmark.
