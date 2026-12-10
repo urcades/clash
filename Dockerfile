@@ -15,7 +15,8 @@ RUN cargo build --release && strip target/release/duel
 FROM public.ecr.aws/flowercomputer/bog-run:1
 # (deathmatch, slice 4) node runs the match's bots beside the server: Debian
 # 13's, 20.x (the server adds --experimental-websocket below 22). The
-# image may be 200 MB: the server is stripped and node's docs dropped.
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale
+# image may be 200 MB: the server is stripped, and node's docs, corepack, its
+# type files and glibc's charset modules (node uses ICU) are dropped.
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale /usr/share/nodejs/corepack /usr/share/nodejs/@types /usr/share/nodejs/undici-types /usr/lib/x86_64-linux-gnu/gconv
 COPY --from=build /src/target/release/duel /app/server
 CMD ["/app/server"]
