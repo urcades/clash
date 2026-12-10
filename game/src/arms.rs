@@ -2220,7 +2220,7 @@ mod tests {
     /// call 5) with 26.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 27);
+        assert_eq!(crate::schema::SCHEMA_VERSION, 28); // (28: rules as data, slice 5, the match's views)
     }
 
     #[test]
