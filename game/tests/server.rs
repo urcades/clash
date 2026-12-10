@@ -1161,6 +1161,31 @@ fn stance_is_stored_checked_and_reset() {
     assert_eq!(initial(&mut Client::connect(addr)).stance, "stance\n");
 }
 
+/// (Rules as data, slice 1) The arena's motion store mirrors the stance
+/// lines kept, the player's and the clone's (one rule for every body),
+/// with the last poise's flags; a refused line puts nothing there. No
+/// reply changes.
+#[test]
+fn the_motion_store_mirrors_kept_stances() {
+    let db = spawned();
+    let addr = start(db.clone());
+    let mut a = Client::connect(addr);
+    initial(&mut a);
+    a.send("poise 2 150 8");
+    a.send("stance 2 300 0 -2500 1500 0 -10 1");
+    a.send("stance 1 -300 0 2500 0 0 0 0");
+    a.send("stance 2 300 0 100001 1500 0 -10 1");
+    assert!(a.text().starts_with("error\nstance: "));
+    assert!(a.quiet());
+    let motion = duel::motion::of(&db);
+    motion.sync();
+    let (_, clone) = motion.latest(bodies::CLONE).expect("the clone's stance");
+    assert_eq!((clone.pos_mm, clone.yaw_mrad, clone.posture, clone.poise, clone.grip_pm), ([300, 0, -2500], 1500, 1, 8, 150));
+    let (_, player) = motion.latest(bodies::PLAYER).expect("the player's stance");
+    assert_eq!(player.pos_mm, [-300, 0, 2500]);
+    assert_eq!(motion.everyone().len(), 2);
+}
+
 #[test]
 fn parse_client_messages() {
     assert!(matches!(

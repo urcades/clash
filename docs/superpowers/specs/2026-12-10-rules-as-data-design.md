@@ -152,3 +152,78 @@ The bodies' parting (solid bodies) stays on the page for its feel, with the
 server's shoves as now. Interest management (sending moves only to players
 nearby) is not needed for six players. A kill-cam replay from a longer pose
 history (Blocks had one) is a possible later addition, not built here.
+
+## 13. As built
+
+### As built (slice 1)
+
+The motion store. No rule reads it yet; no line, frame, knob or format
+change.
+
+- **The store** (`game/src/motion.rs`): a Fold3 `Motion` schema opened with
+  `Motion::memory()`, one per durable store (`motion::of(&db)`, kept while
+  the durable store is open, as `feeds` keeps its hubs). Tables: `poses`
+  `(body, server ms) -> Moved` and the view `latest` (body -> its newest
+  `(ms, Moved)`, a `max` over each body's rows). `Moved` is feet (mm),
+  yaw, pitch, roll (mrad), lift (mm), velocity (mm/s), posture, poise
+  flags and grip, and `from` (a move or a stance line).
+- **What goes in** is only what the server already takes: a match page's
+  `dm-at` once `Match::report` kept it (the bots' helper's too), a `stance`
+  line once `bodies::set_stance` kept it (the duel's player, clone and
+  extras, and the match's pages), a `poise` line (its flags ride on the
+  body's next rows; with no new pose, the newest row is rewritten). The
+  velocity is worked out from the body's pose before (within 500 ms;
+  else 0): the server is told none. **Guess:** no airborne flag, since no
+  line says one; the full joint angles are not kept (slice 3 can add them;
+  the store is in memory, so that is no format bump).
+- **The thread.** The socket's thread hands each over with a channel send
+  after the move is already what the next poses frame relays; the store's
+  thread (`motion`) takes everything waiting into one transaction (up to
+  4096): each new row upserted and that body's rows older than its newest
+  minus 500 ms (`WINDOW_MS`) removed in the same commit (Blocks' window).
+  A pose older than the body's newest is left out. A still body keeps its
+  last pose.
+- **For later slices:** `Store::latest(body)`, `Store::at(body, t)` (the
+  pose at a past server time: straight between the two either side, yaw
+  the short way round, flags the nearer one's; held at the ends), also
+  `poses(body)`, `everyone()`, `sync()` (wait for the commit, for tests),
+  `db()`; `motion::at_time(&poses, t)` for a list in hand.
+- **A measuring aid** (`game/src/benchstat.rs`, off unless
+  `CLASH_STATS=1`): every 10 s the relay delay (a move line's arrival to
+  the poses frame that carries it going out) and the time a `dm-at` line
+  takes to handle; with the store, its commits, poses, writer time, rows
+  and memory. Off it costs a flag load.
+- **Tests:** `motion::tests` (the window slides and `latest` follows, with
+  velocity; a still body keeps its pose and a late one is left out; a past
+  pose between two; stance and poise flags; one store per durable store; a
+  minute of six bodies at 30 a second stays 96 rows and 18.8 KB of
+  memtable throughout); `server.rs`'s
+  `the_motion_store_mirrors_kept_stances` (the duel's clone and player
+  through the socket; a refused stance puts nothing there).
+- **Wire unchanged.** Same script, before and after builds (six scripted
+  match pages, `scratchpad/rad1/pages.mjs`: each joins, sends a `dm-at`
+  every 100 ms for 12 s, a `stance` and `poise` every 2 s, one jump that is
+  pulled back; bots off): per page, its replies (`dm-back`, errors), the
+  roster lines, and every body's poses in the kind 7 frames (report time
+  masked, a pose repeated beat after beat counted once) are byte-identical:
+  48 of 48 sequences, about 120 poses each, in two before/after pairs (and
+  before against before). The rest of what a page is sent differs between
+  any two runs, before against before too (the weather and spawns are
+  drawn, the frames carry times), and is not built from anything this
+  slice touches.
+- **Measured.** The machine was shared and heavily loaded (load average
+  66 to 170), so CPU is mostly noise. Scripted match, six pages at 30
+  moves a second (about 150 taken a second), release, server CPU by `ps`
+  over 40 s: before 1.38, 2.05, 0.74 s; after 2.35, 0.89, 0.80 s.
+  Relay delay p50/p95 per 10 s: before 15.8-17.5 / 31.6-33.6 ms, after
+  15.9-18.4 / 31.9-33.5 ms (the 33 ms beat). A `dm-at` line's handling
+  p50: before 22-32 µs, after 28-44 µs (the channel send; under 0.1 % of
+  the beat). The store's writer: about 35 µs a commit, two poses a
+  commit, 21-29 ms of writer time each 10 s (0.2-0.3 % of a core); 75
+  rows, 14.7-15 KB of memtable, steady. The benchmark case (DM_AIDS=1,
+  the page and five bots, 50 corpses, night snow; one pair, the pane
+  hidden): server CPU 4.0 % before, 2.5 % after; relay p50 13-25 ms both;
+  the bots, starved by the load, sent about 10 moves a second.
+- **Left:** a body laid down or made anew keeps its rows (at most six ids
+  a store; the next pose's velocity is a jump); server-made places
+  (respawn, `dm-back`) are not written; nothing reads the store yet.

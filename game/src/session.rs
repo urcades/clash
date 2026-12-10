@@ -689,6 +689,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // subscriptions did
     let items_want = Arc::new(AtomicBool::new(false));
     let items_all = Arc::new(AtomicBool::new(false));
+    // (rules as data, slice 1) the store's motion store: every pose this
+    // page's bodies are taken at, after it is taken (`motion`)
+    let motion = crate::motion::of(&db);
     let feeds = match crate::feeds::join(&db, &out, items_want.clone(), items_all.clone()) {
         Ok(c) => c,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
@@ -966,6 +969,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         let kept = seat.m.report(body, pose, at_ms);
                         if kept.is_ok() {
                             crate::benchstat::moved(body, came);
+                            motion.pose(body, at_ms, &pose);
                         }
                         if let Err(back) = kept {
                             if seat.host {
@@ -1272,13 +1276,18 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         poises.insert(body, poise);
                     }
                 }
+                motion.poise(body, poise);
                 Ok(())
             }
             Ok(ClientMsg::Stance(body, stance)) => {
                 let rate = if body == bodies::PLAYER { &mut player_stance_rate } else { &mut stance_rate };
                 if allow(rate, &mut extra_rates, "stance", bodies::STANCES_PER_SECOND, body, came) {
                     let posture = stance.posture;
-                    bodies::set_stance(&db, body, stance).map(|()| postures.set(body, posture))
+                    let kept = stance.clone();
+                    bodies::set_stance(&db, body, stance).map(|()| {
+                        postures.set(body, posture);
+                        motion.stance(body, at_ms, &kept);
+                    })
                 } else {
                     Err("slow down".into())
                 }

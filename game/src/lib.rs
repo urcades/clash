@@ -36,6 +36,7 @@ pub mod lab;
 pub mod live;
 pub mod matter;
 pub mod mech;
+pub mod motion;
 pub mod lodged;
 pub mod page;
 pub mod organs;
