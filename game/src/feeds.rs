@@ -691,7 +691,10 @@ impl Grid {
                     let mut clock: Option<Arc<Prepared>> = None;
                     for (i, l) in g.iter_mut().enumerate() {
                         let mut lines: Vec<Arc<Prepared>> = Vec::new();
-                        if h.generation != l.generation || l.sync.swap(false, Ordering::Relaxed) {
+                        // (both read: a page's first grid answers its
+                        // connect's ask too, not sent twice running)
+                        let asked = l.sync.swap(false, Ordering::Relaxed);
+                        if h.generation != l.generation || asked {
                             l.generation = h.generation;
                             l.seq = h.seq;
                             l.summed = h.grid.step;

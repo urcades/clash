@@ -24,7 +24,23 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     // `skew`, set by each `run`, whose levels and knobs it steps with until
     // the next)
     let G = null, runs = 0, skew = null, args = null, meshAt = -Infinity, sentDrift = 0, flaming = false;
+    // (after the performance pass) the worker steps on its own clock only
+    // while the page is heard from: no further than HEARD_MS past the last
+    // message it posted (a run comes every 100 ms of the page's frames; a
+    // change, a sum, the clock as the socket brings them). A page stalled
+    // longer (a reload's bodies, a whole grid read) has not passed on the
+    // changes the socket brought meanwhile; a worker stepping on past them
+    // took each as too late and asked for the whole grid again, whose
+    // reading stalled the page again: a whole grid every second or two.
+    // HEARD_MS is LAG's steps: a change comes for a step past the server's
+    // when it was sent, which the page is LAG behind, so one held back no
+    // longer than this is never too late. A page that is heard from at
+    // least every HEARD_MS steps exactly as before.
+    // (`heard`: the page's time it posted its last message, `at`)
+    const HEARD_MS = window.Grid.LAG * window.Grid.STEP_MS;
+    let heard = null;
     function take(m) {
+      if (Number.isFinite(m.at)) heard = m.at;
       if (m.t === "make") { G = window.Grid.make(m.b); return; }
       if (!G) return;
       if (m.t === "place") { Object.assign(G.b, { blocks: m.blocks, level: m.level, off: m.off }); window.Grid.placeChanged(G); return; }
@@ -42,7 +58,8 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     function tick() {
       if (!G || !args || skew === null) return;
       const t0 = performance.now();
-      const n = window.Grid.run(G, performance.now() + skew, args.levels, args.k, args.most);
+      const now = performance.now() + skew;
+      const n = window.Grid.run(G, heard === null ? now : Math.min(now, heard + HEARD_MS), args.levels, args.k, args.most);
       // (weather, slice 3) the snow's regions drawn again (a few chunks a run)
       const snowParts = window.Grid.snowMesh(G, args.eye);
       // (weather, slice 4: and when the snow drifted moved, for the page's footing)

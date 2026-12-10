@@ -55,6 +55,7 @@ window.Grid = (() => {
   // its water is its kind's liquid; where two meet the higher names the mix
   const BLOOD = 1, OOZE = 2, VOMIT = 3, OIL = 4, FIRE_EVERY = 2, AFLAME = 255, FIRE_STEP_MM = 100;
   const LAG = 3; // steps the page keeps behind the server's clock (a change is made at the server's next step)
+  const BEHIND_MOST = 60, BEHIND_EASE = 20; // (after the performance pass) the most steps kept further behind after a late change; steps between each one eased (`change`)
   const LEVEL = 250; // hundredths of a mm: a level within a voxel, as drawn (an eighth)
   const FILM_DRAWN = 0.8; // mm: the least water drawn over its floor
   const SETTLE = 20; // steps between a chunk's soaking and drying (a second), staggered by its key
@@ -1073,9 +1074,17 @@ window.Grid = (() => {
     G.want = false;
     return G;
   }
+  // (after the performance pass) a change that comes too late (the server
+  // fell behind its clock, or the page did not pass the change on in
+  // time) still asks for the whole grid; and the page keeps that many more
+  // steps behind from then (`behind`, at most BEHIND_MOST), one step less
+  // each BEHIND_EASE steps with none late. Before, a server or page that
+  // stayed slow had every next change late too: the whole grid (megabytes)
+  // asked for every second or two, for minutes. A page whose changes all
+  // come in time keeps LAG behind, as before.
   function change(G, ch) {
     if (!G.loaded) return true;
-    if (ch.step <= G.step) { G.want = true; return false; }
+    if (ch.step <= G.step) { G.want = true; G.behind = Math.min(BEHIND_MOST, Math.max(G.behind || 0, G.step - ch.step + 1)); G.eased = G.step; return false; }
     G.pending.push(ch);
     return true;
   }
@@ -1090,7 +1099,8 @@ window.Grid = (() => {
 
   function run(G, now, levels, k = DEFAULTS, most = 8) {
     if (!G.loaded || !G.server) return 0;
-    const target = G.server.step + Math.floor((now - G.server.at) / STEP_MS) - LAG;
+    if (G.behind > 0 && G.step - G.eased >= BEHIND_EASE) { G.behind--; G.eased = G.step; }
+    const target = G.server.step + Math.floor((now - G.server.at) / STEP_MS) - LAG - (G.behind || 0);
     // (far behind, or ahead: start again from the server's)
     if (target - G.step > 200 || G.step - target > 200) { G.want = true; return 0; }
     let n = 0;
@@ -1485,7 +1495,9 @@ window.Grid = (() => {
     R.stacks = m.stacks;
     R.mainMs = R.mainMs * 0.9 + (performance.now() - t0) * 0.1;
   }
-  const post = (R, m) => { if (!R.failed) try { R.worker.postMessage(m); } catch { R.failed = true; } };
+  // (each message carries the page's time it was posted, `at`: the worker
+  // steps no further than a little past it, grid-worker.js's HEARD_MS)
+  const post = (R, m) => { if (!R.failed) try { m.at = performance.now(); R.worker.postMessage(m); } catch { R.failed = true; } };
   // (the worker's side) chunk ck's read copy: each column's wet stack's
   // floor (mm, NO_FLOOR none) and height over it (snow, ice and water;
   // hundredths of a mm); a column's other wet stacks in `extra` (col,
