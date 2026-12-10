@@ -1965,10 +1965,11 @@ const duelMain = (DM) => {
   // (performance pass, slice 5; test aid, for same-output checks and
   // before/after times) whole: every body's surface worked out whole, as
   // before the slice (no memo); builds: bodies built for their voxels or
-  // looks; ms: the time of those builds in all (and the longest); check:
+  // looks; ms: the time of those builds in all (and the longest); again,
+  // againMs: of them, the sets built before (not a body new or sent whole); check:
   // each build from the memo also worked out whole and compared, array for
   // array (checked: bodies compared, differ: those that were not the same)
-  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0 };
+  const meshAid = { whole: false, builds: 0, ms: 0, longest: 0, check: false, checked: 0, differ: 0, exposedMs: 0, shellMs: 0, figures: 0, breaks: 0, again: 0, againMs: 0 };
   window.duelMesh = (whole, check) => {
     if (whole !== undefined) meshAid.whole = !!whole;
     if (check !== undefined) meshAid.check = !!check;
@@ -11169,6 +11170,8 @@ const duelMain = (DM) => {
         }
         const builtMs = performance.now() - builtAt;
         meshAid.builds++; meshAid.ms += builtMs; meshAid.longest = Math.max(meshAid.longest, builtMs);
+        if (set.builtOnce) { meshAid.again++; meshAid.againMs += builtMs; } // (a set built before: a wound, armour, a look; not a body made or sent anew)
+        set.builtOnce = true;
       }
     }
 

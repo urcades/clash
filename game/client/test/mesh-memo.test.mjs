@@ -7,10 +7,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
 import { load } from "./load.mjs";
 
 load(["mat.js", "rig.js", "voxels.js", "net.js"]);
 const { Rig, Voxels, Net } = window;
+// The whole build to compare with: this voxels.js without a memo, or with
+// OLD_VOXELS=<path> an older voxels.js (as before the slice) in a context
+// of its own.
+const Whole = (() => {
+  if (!process.env.OLD_VOXELS) return Voxels;
+  const ctx = vm.createContext({});
+  ctx.window = ctx;
+  vm.runInContext(fs.readFileSync(process.env.OLD_VOXELS, "utf8"), ctx);
+  return ctx.Voxels;
+})();
+const whole = (set, o, sk, wear, look) => Whole.exposed(set, o, sk, wear, look);
 const SKIN = 0, FAT = 1, BONE = 3, CRUSHED = 1, CHARRED = 2;
 
 const fixture = JSON.parse(fs.readFileSync(new URL("../../tests/fixtures/poses.json", import.meta.url), "utf8"));
@@ -45,6 +57,7 @@ function same(a, b, what) {
   assert.equal(a.count, b.count, `${what}: count`);
   assert.equal(a.caps, b.caps, `${what}: caps`);
   for (const f of FIELDS) {
+    if (f === "instance" && !b.instance) continue; // (an older voxels.js: none; checked against instanceMap)
     assert.equal(a[f].length, b[f].length, `${what}: ${f} length`);
     for (let i = 0; i < a[f].length; i++) if (!Object.is(a[f][i], b[f][i])) assert.fail(`${what}: ${f}[${i}] ${a[f][i]} vs ${b[f][i]}`);
   }
@@ -98,7 +111,7 @@ test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
   for (const look of [undefined, { define: 0.4, gaunt: 0.3 }]) {
     const set = fresh(), memo = Voxels.cache();
     let sk = skin, tone = look;
-    same(Voxels.exposed(set, origins, sk, undefined, tone, memo), Voxels.exposed(set, origins, sk, undefined, tone), "fresh");
+    same(Voxels.exposed(set, origins, sk, undefined, tone, memo), whole(set, origins, sk, undefined, tone), "fresh");
     const steps = wounds();
     // a break (a new skin) and a new tone in the middle
     steps.splice(8, 0, ["break", () => { sk = Rig.breakSkin(rig, skin, Rig.hinges(rig, [{ part: ix("lower-left-arm"), segment: 0, y: -6 }], set.voxels.values(), MM, null)); }]);
@@ -109,7 +122,7 @@ test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
     for (const [what, wound] of steps) {
       wound(set);
       const before = memo.stats.redone;
-      const got = Voxels.exposed(set, origins, sk, undefined, tone, memo), want = Voxels.exposed(set, origins, sk, undefined, tone);
+      const got = Voxels.exposed(set, origins, sk, undefined, tone, memo), want = whole(set, origins, sk, undefined, tone);
       same(got, want, what);
       assert.deepEqual(got.instance, instanceMap(set, want), `${what}: instance map`);
       if (what === "cut" || what === "bruise") { redone += memo.stats.redone - before; all += want.count; }
@@ -120,7 +133,7 @@ test("a_wounded_body_drawn_from_its_memo_is_the_body_drawn_whole", () => {
     if (process.env.MEMO_SAY) console.log(redone, all, memo.stats);
     // the body made anew (all its voxels new objects, the same values)
     const anew = fresh();
-    same(Voxels.exposed(anew, origins, sk, undefined, tone, memo), Voxels.exposed(anew, origins, sk, undefined, tone), "made anew");
+    same(Voxels.exposed(anew, origins, sk, undefined, tone, memo), whole(anew, origins, sk, undefined, tone), "made anew");
   }
 });
 
@@ -128,7 +141,7 @@ test("a_body_whose_voxels_did_not_change_reworks_nothing", () => {
   const set = fresh(), memo = Voxels.cache();
   Voxels.exposed(set, origins, skin, undefined, undefined, memo);
   for (let k = 0; k < 2; k++) {
-    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), Voxels.exposed(set, origins, skin), "again");
+    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "again");
     const { builds, full, changed, redone, still } = memo.stats;
     assert.deepEqual({ builds, full, changed, redone, still }, { builds: 2 + k, full: 1, changed: 0, redone: 0, still: 1 + k });
   }
@@ -149,7 +162,7 @@ test("random_small_edits_drawn_from_the_memo_are_the_body_drawn_whole", () => {
       else if (what === 3) put(set, v, { mark: 1 + Math.floor(r() * 3) });
       else { const c = CLONE[Math.floor(r() * CLONE.length)]; Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state, null, c.mark); }
     }
-    same(Voxels.exposed(set, origins, skin, undefined, tone, memo), Voxels.exposed(set, origins, skin, undefined, tone), `step ${step}`);
+    same(Voxels.exposed(set, origins, skin, undefined, tone, memo), whole(set, origins, skin, undefined, tone), `step ${step}`);
   }
 });
 
@@ -172,6 +185,6 @@ test("edits_by_the_joints_drawn_from_the_memo_are_the_body_drawn_whole", () => {
       if (r() < 0.7) Voxels.remove(set, v.part, v.x, v.y, v.z);
       else put(set, v, { state: CRUSHED, mark: 1 + Math.floor(r() * 26) });
     }
-    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), Voxels.exposed(set, origins, skin), `step ${step}`);
+    same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), `step ${step}`);
   }
 });
