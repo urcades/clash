@@ -695,6 +695,82 @@ cheaper; nothing is meant to look different.
   also about half a death's cost. Fixing it puts about 60 items in the place
   per death, which is a design question.
 
+### As built (corpse gear: a dead fighter's kit stays with its corpse)
+
+- **The cause** (above): `fighters::unmake` found the items on the dead
+  body in `tx.read()`, the store as the transaction began, so it removed
+  the armour `armour::to_corpse` had just put on the corpse and the
+  weapons and rolls `respawn::drop_belongings` had just put on the floor.
+- **The fix** (`fighters::unmake`, `on_body`): the items are still found
+  from the committed rows, then each is looked at again with this
+  transaction's writes (`tx.items.get`), and only what is still on the
+  body (or inside what is) goes. Now a dead extra fighter's corpse keeps
+  its armour and its other gear lies beside it, as the duel's clone's
+  does (the same calls in the same order). What still goes with the body:
+  the 40 pieces on its own armour stand (`Place::Stand`: the stand's, not
+  its gear; the next body on that id is given its own). The match's end
+  (`R`'s reset) takes the corpses' armour and the lying gear away, as
+  before. No knob, no format change.
+- **Test**: `a_laid_fighters_items_survive` (a fighter's 20 items: none
+  gone, none left on the gone body, its 16 worn pieces on its corpse,
+  their voxels kept); it fails with the old `unmake`.
+- **The shell** (`main.js`): a plate wearer's shell (body `SHELL + id`) now
+  carries its wearer's `still` and `bound`, so a frozen corpse's plate is
+  frozen with it (kept shadow, drawn only in view, batched at once). Before,
+  the shell joined the batch only after `BATCH_SETTLE` frames, and with
+  `r.batch.off` it was drawn and shadowed every frame.
+- **Measured** (this Mac, release build, fresh match store, 25 corpses by
+  the `corpses` aid, no bots):
+
+  | per corpse laid (`lay_in`'s transaction) | old `unmake` | fixed |
+  |---|---|---|
+  | range, ms | 502-1271 | 481-544 |
+  | median, ms | 566 | 499-509 |
+
+  So about 60 ms less a death, not half: most of the item cost was the
+  stand's 40 pieces, which still go, and the body's voxels. Bots' real
+  deaths in play: 393-641 ms; one 2.9 s while `cargo test` ran beside it.
+  Old: 25 corpses, none in armour, 4 items lying; fixed: 25 of 25 in
+  armour (1, 12 or 16 pieces by kit), 119 items lying.
+- **Frame cost**, 52 corpses (21 in plate, the rest cloth or mail, which
+  only recolour the body) and about 120 dropped items, night, snow 700,
+  1024x768, the pinned view over the hall from (14, 14); throughput as in
+  slice 6, third part (7 draws back to back, waited for, best of three);
+  the bots' seats empty (`CLASH_NODE` unset to a missing node: a bot
+  killed the player mid-measure, which reloads the page). "No shells" and
+  "no corpses" are the same frame drawn without them:
+
+  | | GPU+draw ms | draw calls | script ms |
+  |---|---|---|---|
+  | batched, kitted (fixed shell) | 7.9-8.1 | 247 | 3.5 |
+  | batched, kitted (old shell) | 8.3-8.6 | 247 | 3.3-3.4 |
+  | batched, no shells | 7.1-7.3 | 247 | |
+  | batched, no corpses | 6.1-6.3 | 247 | |
+  | `r.batch.off`, kitted (fixed shell) | 7.3-7.6 | 611 | 2.9-3.4 |
+  | `r.batch.off`, kitted (old shell) | 9.1 | 676 | 3.2 |
+  | `r.batch.off`, no shells | 7.0-7.3 | 601 | |
+
+  So the plate costs under 1 ms of GPU over bare corpses, no draw calls
+  while batched; nothing else was needed. All 52 corpses, their shells and
+  all 115 dropped items drawn were frozen and batched. With bots fighting
+  (an earlier run, 50 corpses): 10.5 ms with shells, 9.0 without, 6.5
+  without corpses (a different view).
+- **Checked**: the same frame batched and one by one: 0 pixels differ
+  (the shell itself covers 263 000 pixels close up). Screenshots
+  `dmgear-frozen-batched.jpg`, `dmgear-one-by-one.jpg` (scratchpad): a
+  fighter-kit corpse (mail and light plate). The katana by it taken with
+  E (TAB: left hand, katana). In play, a bot killed by a bot lay in its 10
+  remaining pieces, frozen and batched with its shell; a naked-kit bot's
+  corpse kept its fauld. The match's end (10 minutes) made the arena
+  fresh. The duel: New Game, Man, Fighter, Start, the ring, rung 1, the
+  clone fighting.
+- **Not checked**: taking armour off a corpse in the match; a full match
+  with many deaths (in 10 minutes the bots killed twice); the end-of-match
+  reset's time with many kitted corpses lying (it now removes their
+  items: a guess, a second or so for 50); the bots' helper restarted once
+  at the match's end ("the server is silent") while `cargo test` loaded
+  the machine (a guess: the load, not this).
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried

@@ -11704,7 +11704,8 @@ const duelMain = (DM) => {
         else if (!aimed && (b.id === SWORD || b.id === PLAYER_OFF)) b.clear = Camera.CLEAR_ITEM;
       }
     }
-    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear });
+    // (corpse gear: a frozen wearer's shell is frozen with it, its shadow kept and drawn only in view, as its own)
+    for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);

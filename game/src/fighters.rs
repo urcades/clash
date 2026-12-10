@@ -175,15 +175,8 @@ fn within(at: &Place, of: &HashSet<ItemId>) -> bool {
     }
 }
 
-/// Every row extra fighter `body` has, gone, with every item on it (and
-/// what is inside those): its id free for the next. Nothing for a body
-/// with no row.
-pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
-    let r = tx.read();
-    if !r.bodies.contains(&body)? {
-        return Ok(());
-    }
-    let items: Vec<(ItemId, Place)> = r.items.iter().map(|row| row.map(|(k, i)| (k, i.at))).collect::<fold3::Result<_>>()?;
+/// The items on `body` (and what is inside those), of `items`.
+fn on_body(items: &[(ItemId, Place)], body: BodyId) -> HashSet<ItemId> {
     let mut gone: HashSet<ItemId> = items.iter().filter(|(_, at)| on(at, body)).map(|(k, _)| *k).collect();
     loop {
         let more: Vec<ItemId> = items.iter().filter(|(k, at)| !gone.contains(k) && within(at, &gone)).map(|(k, _)| *k).collect();
@@ -192,6 +185,32 @@ pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()>
         }
         gone.extend(more);
     }
+    gone
+}
+
+/// Every row extra fighter `body` has, gone, with every item on it (and
+/// what is inside those): its id free for the next. Nothing for a body
+/// with no row.
+///
+/// (Deathmatch, corpse gear) The items are the ones on it with this
+/// transaction's writes: `tx.read()` is the store as the transaction
+/// began, so after [`lay_in`] moved the dead body's armour to its corpse
+/// and its belongings to the floor, it still saw them on the body and
+/// took them away. Found from the committed rows (nothing is put on a
+/// body by a laying), then each looked at again as written now.
+pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    let r = tx.read();
+    if !r.bodies.contains(&body)? {
+        return Ok(());
+    }
+    let items: Vec<(ItemId, Place)> = r.items.iter().map(|row| row.map(|(k, i)| (k, i.at))).collect::<fold3::Result<_>>()?;
+    let mut now = Vec::new();
+    for id in on_body(&items, body) {
+        if let Some(row) = tx.items.get(&id)? {
+            now.push((id, row.at));
+        }
+    }
+    let gone = on_body(&now, body);
     for hand in [bodies::LEFT, bodies::RIGHT] {
         if r.holds.get(&(body, hand))?.is_some() {
             tx.holds.remove(&(body, hand))?;
@@ -427,6 +446,46 @@ mod tests {
         let after = db.read(|r| crate::caps::read(r, a)).unwrap();
         let lungs = db.read(|r| crate::session::lungs_pm(r, a)).unwrap();
         assert_eq!((after, lungs), (whole, 1000));
+    }
+
+    #[test]
+    fn a_laid_fighters_items_survive() {
+        // (corpse gear: as the duel's corpse, its armour stays on it and
+        // its other gear lies by it; none of it is taken away)
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let (a, _) = add(&db, 7).unwrap();
+        // (the pieces on its armour stand are the stand's, not its gear:
+        // they go with the body, as before)
+        let (count, mine, stand, worn, shaped) = db
+            .read(|r| -> fold3::Result<_> {
+                let all: Vec<(ItemId, Place)> = r.items.iter().map(|row| row.map(|(k, i)| (k, i.at))).collect::<fold3::Result<_>>()?;
+                let worn = all.iter().filter(|(_, at)| matches!(at, Place::Armour { body, .. } if *body == a)).count();
+                let stand: HashSet<ItemId> = all.iter().filter(|(_, at)| matches!(at, Place::Stand { body, .. } if *body == a)).map(|(k, _)| *k).collect();
+                let mine: Vec<ItemId> = on_body(&all, a).into_iter().filter(|k| !stand.contains(k)).collect();
+                let shaped: HashSet<ItemId> = mine.iter().copied().filter(|id| r.item_voxels.range((*id, 0)..=(*id, u16::MAX)).next().is_some()).collect();
+                Ok((all.len(), mine, stand, worn, shaped))
+            })
+            .unwrap();
+        assert!(worn > 0 && mine.len() > worn, "a kit with armour and gear: {worn} of {}", mine.len());
+        db.write(|tx| lay_in(tx, a, &Pose::rest([1500, 200, 2500], 700), 5)).unwrap();
+        db.read(|r| -> fold3::Result<()> {
+            assert_eq!(r.items.iter().count(), count - stand.len(), "no item went but its stand's");
+            let corpse = r.pieces.iter().filter_map(|row| row.ok()).find(|(_, p)| p.origin == a && p.kind == crate::schema::Kind::Body).unwrap().0;
+            let mut on_corpse = 0;
+            for id in &mine {
+                let at = r.items.get(id)?.unwrap().at;
+                assert!(!on(&at, a), "item {id} left on the gone body: {at:?}");
+                if matches!(at, Place::Armour { body, .. } if body == corpse) {
+                    on_corpse += 1;
+                }
+                assert_eq!(r.item_voxels.range((*id, 0)..=(*id, u16::MAX)).next().is_some(), shaped.contains(id), "item {id} keeps its voxels");
+            }
+            assert_eq!(on_corpse, worn, "its armour is on its corpse");
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
