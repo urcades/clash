@@ -457,6 +457,83 @@ the pane and the GPU, not the page's script).
   matrices past the eight are made when wanted (their draw ids still overlap
   the duel's for bodies 3 to 6: not changed).
 
+### As built (slice 6, second half)
+
+All in `render.js` (and one throttle in `main.js`); no knob, no rule, no
+server change. Measured the same way (a temporary harness in the page: the
+script's time and the GPU's by a timer query each frame, draw calls
+counted), 6 fighting, night, steady snow, the pane hidden (a background
+page: its fps follows the pane, not the page, so it is shown but not
+trusted). "Pinned": the view held at eye height looking over the middle,
+where the corpses lie, so the two builds see the same; "own": the
+player's view as it came. Before: cd62e25's page, same server.
+
+| case | build | script median ms | draw calls | GPU median ms | fps (pane) |
+|---|---|---|---|---|---|
+| 0-5 corpses, pinned | before | 3.2 | 400 | 30-37 | 10-30 |
+| 0-5 corpses, pinned | after | 2.9-3.1 | 350-385 | 17-19 | 24-36 |
+| 0-5 corpses, own | before / after | 3.3 / 2.7 | 400 / 390 | 20 / 16 | 7 / 15 |
+| 60 corpses (+ ~250 items), pinned | before | 18-25 | 640 | 42-73 | 4-11 |
+| 60-67 corpses, pinned | after | 3.8-4.4 | 320-450 | 23-24 | 28-60 |
+| 60 corpses, own | before / after | 22-23 / 4.1-4.2 | 710-790 / 340-390 | 52-53 / 22-23 | 9-12 / 22-48 |
+
+So 50-70 corpses now cost about 1 ms of script and 5 ms of GPU over none.
+**60 fps is not met in the pane in snow at night**: the GPU's 17-24 ms is
+now mostly the light in the air (the snowfall's air pass: about 12 ms of
+the 23; with no air about 11 ms in all) and the place itself (about 10 ms).
+Neither was cut (each would change what is seen). Clear weather should
+hold 60 on this Mac (a guess from the 11 ms without the air).
+
+- **The still batched** (`stillFrame`, `buildBatch`, `drawBatches`): a body
+  frozen (`b.still`), or with the same pose and instances BATCH_SETTLE (60)
+  frames (the racks' weapons, an item lying, a body lying still), drawn
+  plainly (no hidden part, no clear centre), joins the batch of the
+  BATCH_CELL (8 m) square it lies in: one instance buffer (20 bytes a voxel)
+  and one texture of bones (BONE_TEXELS: four columns and its rest; RGBA32F
+  BONE_TEX_W wide), drawn by BATCH_VS (VOXEL_VS reading its bones from the
+  texture) in one call a square in the view (culled by the square's bounds)
+  and in each sun cascade (into the kept atlas, redrawn when a batch is
+  made again). Made again only when one joins, leaves, moves or is
+  re-shaped; a re-colour (paint: `tintBody`) is copied into it in place; its
+  snow cap and a hover tint (drawn apart, one by one) are a texel a body
+  (`uLookTex`), sent when they change: the snow on a batched corpse is the
+  same as one drawn alone, voxel for voxel. With the batches, the flames'
+  shadows count only the batched as standing still (a fighter pausing 20
+  frames near a torch used to redraw that flame's six faces of the place,
+  twice); the redraws went from about 4 a second to none while nothing
+  moves.
+- **Hidden faces** (`faceMasks`): each voxel's faces against another drawn
+  voxel of the same part, bones and weight, neither dented, are left out in
+  the vertex shader (`aFaces`, `uFaces`): most of a body's cube faces are
+  between two of its voxels. Not for the highlight (its grown cubes overlap)
+  or a body in the clear centre (its pixels are thrown away, so what is
+  behind them shows). The cube is drawn by indices (24 corners, not 36).
+- **Depth first** (`depthFirst`): the place's and the bodies' depth is drawn
+  alone first (the shadows' programs; `invariant gl_Position` so the depths
+  match), then each is lit only where it is nearest (LEQUAL): the flames'
+  soft shadows and the sky's look worked out once a pixel. This, with the
+  hidden faces, took the flames' cost from about 30 ms to under 1.
+- The voxels' program's light is set once a frame, not once a body (its 32
+  flames' uniforms were sent for each body).
+- **Mesh rebuilds** (`main.js`): a body re-shaded only (`set.look`: its
+  pallor, its cold, its bands, all in steps) is rebuilt one a frame, and
+  not in a frame that rebuilds a body for its voxels; a cut or a wound
+  still shows at once. The rebuild itself (about 10 ms) was not made
+  cheaper.
+- **Checked**: the same frame drawn with all of this off and on: 0 pixels
+  differ for the batches; 4-8 pixels (at most 4/255) for depth first; the
+  hidden faces a few hundred to a few thousand of 786 000 pixels at most
+  3-7/255 (the sun's shadow at voxel edges, a guess: the polygon offset met
+  a face no longer drawn); close to a wounded corpse, 213 pixels, 4 over
+  8/255. Screenshots `dm6b-corpse-*.jpg` (scratchpad): the player's own
+  wounded corpse frozen and batched, and drawn one by one. Test aids, not
+  knobs: `r.batch.off`, `r.facesOff`, `r.depthOff` on the renderer object
+  (each true: that part drawn the old way), for checks like these.
+- **Not checked**: fire thawing a batched corpse in play (by the code: new
+  voxels change its instances, so it leaves its batch that frame); a
+  corpse in armour (the bots' corpses in this run lay without their shells);
+  the GPU on another machine or a full-screen window.
+
 ## 10. Not in this design
 
 Teams; several maps or a vote; private matches by link; growth carried

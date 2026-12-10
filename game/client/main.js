@@ -3564,7 +3564,7 @@ const duelMain = (DM) => {
       // a shivering breath now and then (the sound pass's shiver voice)
       if (Cold.shiverDue(coldState, id, st, now)) speak(id, { gesture: "shiver", intensity: 0.4 + 0.6 * st.shiver }, now);
       // the skin's cold, in steps: a step reshades the body
-      if (Cold.look(st.chill) !== coldShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; coldShown.set(id, Cold.look(st.chill)); }
+      if (Cold.look(st.chill) !== coldShown.get(id)) { const set = sets.get(id); if (set) set.look = true; coldShown.set(id, Cold.look(st.chill)); }
     }
     Cold.puffsFrame(coldState, dt, v);
     const air = Cold.airOf(coldState, PLAYER), shown = `${air === null ? "-" : air.toFixed(1)} ${Math.round(Cold.chill(coldState, PLAYER, now) * 1000)}`;
@@ -4451,7 +4451,7 @@ const duelMain = (DM) => {
       bloodOf = msg.blood;
       Panel.updateBlood(panel, bloodOf);
       for (const id of bodyIds()) {
-        if (paleOf(id) !== paleShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
+        if (paleOf(id) !== paleShown.get(id)) { const set = sets.get(id); if (set) set.look = true; }
         setLungsOf(id);
       }
     },
@@ -4460,7 +4460,7 @@ const duelMain = (DM) => {
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
       else Blood.wounds(blood, msg.wounds, performance.now());
       // (blood, slice 2: a body whose bands changed is shaded anew)
-      for (const id of bodyIds()) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.dirty = true; }
+      for (const id of bodyIds()) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.look = true; }
     },
     paint(msg) {
       Paint.load(paint, msg.entries);
@@ -10977,8 +10977,17 @@ const duelMain = (DM) => {
 
     sweepSets(now);
     if (origins !== undefined) {
+      // (deathmatch, slice 6b: a body only re-shaded (`set.look`: its pallor,
+      // its cold, its bands, all in steps) is drawn anew one a frame, and
+      // not in a frame that remakes a body for its voxels: a whole body's
+      // rebuild costs milliseconds, and six fighting in the cold could
+      // step together)
+      let looks = 1;
+      for (const set of sets.values()) if (set.dirty) { looks = 0; break; }
       for (const [id, set] of sets) {
-        if (!set.dirty) continue;
+        if (!set.dirty && !(set.look && looks > 0)) continue;
+        if (!set.dirty) looks--;
+        set.look = false;
         try {
           // a body's skin carries its breaks (pieces have none)
           const m = mortals.get(id);

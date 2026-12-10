@@ -116,6 +116,7 @@
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
   const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
+  const BONE_TEXELS = 5, BONE_TEX_W = 2000; // (deathmatch, slice 6b) a batched bone's texels (its matrix, its rest), and the bones' texture's width (a bone never across a row)
   const STILL_REACH = 0.1; // m: (deathmatch, slice 6) kept round a frozen corpse's bounds before it is out of the view
   const GROW = 1.06; // a highlight cube's size, in voxels
   const DROP = 0.5; // a blood drop's size, in voxels
@@ -417,7 +418,12 @@ vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
 }
 `;
 
-  const VOXEL_VS = `#version 300 es
+  // (deathmatch, slice 6b) `batch`: the still bodies' merged instances
+  // (stillFrame): aBone and aBone2 index every bone of the batch, each bone
+  // BONE_TEXELS texels of uBoneTex (its matrix's four columns, then its rest
+  // origin, w: its body's place in the batch); uLookTex, a texel a body:
+  // its snow cap, or below 0 drawn apart this frame
+  const voxelVs = (batch) => `#version 300 es
 layout(location = 0) in vec3 aCorner;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in uint aPart;
@@ -429,9 +435,24 @@ layout(location = 7) in uint aBone;
 layout(location = 8) in uint aBone2;
 layout(location = 9) in float aWeight;
 layout(location = 10) in vec3 aPush;
+layout(location = 11) in uint aFaces; // (deathmatch, slice 6b) its faces against a drawn neighbour that moves with it (faceMasks)
+uniform bool uFaces; // whether those faces are left out
 uniform mat4 uViewProj;
-uniform mat4 uBones[${BONES}];
-uniform vec3 uRest[${BONES}];
+invariant gl_Position; // (slice 6b: the same depth in the depth pass, DEPTH_FIRST)
+${batch ? `uniform highp sampler2D uBoneTex;
+uniform highp sampler2D uLookTex; // each body's snow cap, or below 0 drawn apart
+uniform bool uApart; // a body drawn apart is left out
+flat out float vSnowCap;
+mat4 boneAt(uint i) {
+  int t = int(i) * ${BONE_TEXELS};
+  ivec2 c = ivec2(t % ${BONE_TEX_W}, t / ${BONE_TEX_W});
+  return mat4(texelFetch(uBoneTex, c, 0), texelFetch(uBoneTex, c + ivec2(1, 0), 0), texelFetch(uBoneTex, c + ivec2(2, 0), 0), texelFetch(uBoneTex, c + ivec2(3, 0), 0));
+}
+vec4 restAt(uint i) {
+  int t = int(i) * ${BONE_TEXELS} + 4;
+  return texelFetch(uBoneTex, ivec2(t % ${BONE_TEX_W}, t / ${BONE_TEX_W}), 0);
+}` : `uniform mat4 uBones[${BONES}];
+uniform vec3 uRest[${BONES}];`}
 uniform uint uHide;
 uniform float uVoxel;
 uniform float uGrow;
@@ -446,6 +467,11 @@ flat out float vTint;
 out float vDepth;
 flat out vec3 vCell; // (fix-ups: snow on things) the voxel, for its own share of a cap
 void main() {
+  if (uFaces && ((aFaces >> uint(gl_VertexID / 6)) & 1u) != 0u) {
+    // (a face no one can see: its triangles drawn as nothing)
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
   uint part = min(aPart, 15u);
   vCell = aCell + vec3(float(part) * 37.0, 0.0, 0.0);
   vDepth = 0.0;
@@ -453,7 +479,11 @@ void main() {
   vCorner = aCorner;
   vAo = aAo;
   vTint = uTintPart == -1 || uTintPart == int(part) ? 1.0 : 0.0;
-  if (((uHide >> part) & 1u) != 0u) {
+${batch ? `  vec4 rest1 = restAt(aBone);
+  int body = int(rest1.w);
+  float look = texelFetch(uLookTex, ivec2(body % ${BONE_TEX_W}, body / ${BONE_TEX_W}), 0).r;
+  vSnowCap = max(look, 0.0);
+  if (uApart && look < 0.0) {` : `  if (((uHide >> part) & 1u) != 0u) {`}
     vNormal = vec3(0.0, 1.0, 0.0);
     vSmooth = vec3(0.0);
     vWorld = vec3(0.0);
@@ -466,17 +496,22 @@ void main() {
   // bone transforms it; at rest both give the same point. Normals turn by
   // the blend of the two rotations (not quite a rotation near a joint;
   // the fragment shader normalises).
-  uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
+${batch ? `  mat4 b1 = boneAt(aBone), b2 = boneAt(aBone2);
+  vec3 r12 = rest1.xyz - restAt(aBone2).xyz;` : `  uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
+  mat4 b1 = uBones[i1], b2 = uBones[i2];
+  vec3 r12 = uRest[i1] - uRest[i2];`}
   float w = aWeight;
   vec3 local = (aCell + aPush * 0.0625 + aCorner * uGrow) * uVoxel;
-  vec4 p = uBones[i1] * vec4(local, 1.0) * (1.0 - w) + uBones[i2] * vec4(local + uRest[i1] - uRest[i2], 1.0) * w;
-  mat3 turn = mat3(uBones[i1]) * (1.0 - w) + mat3(uBones[i2]) * w;
+  vec4 p = b1 * vec4(local, 1.0) * (1.0 - w) + b2 * vec4(local + r12, 1.0) * w;
+  mat3 turn = mat3(b1) * (1.0 - w) + mat3(b2) * w;
   vNormal = turn * aNormal;
   vSmooth = turn * aSmooth;
   vWorld = p.xyz;
   gl_Position = uViewProj * p;
   vDepth = gl_Position.w;
 }`;
+  const VOXEL_VS = voxelVs(false);
+  const BATCH_VS = voxelVs(true);
 
   // Light follows the sculpted surface: the smooth normal (from occupancy)
   // carries three quarters of the weight, the cube face one quarter so the
@@ -535,6 +570,8 @@ ${CUBE_EDGE}void main() {
   if (vTint > 0.5) c = mix(c, uTint.rgb, uTint.a);
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
 }`;
+  // (deathmatch, slice 6b) the batch's: each body's snow cap from its bones
+  const BATCH_FS = VOXEL_FS.replace("uniform float uSnowCap;", "flat in float vSnowCap;\n#define uSnowCap vSnowCap\n");
 
   // A highlight: the cube's faces lit a little, in a pale warm light, to be
   // added to what is drawn (none of it where the eyes do not see).
@@ -664,6 +701,7 @@ layout(location = 2) in uvec4 aInfo;
 layout(location = 3) in uint aBlock;
 uniform mat4 uViewProj;
 uniform mat4 uModel;
+invariant gl_Position; // (deathmatch, slice 6b: the same depth in the depth pass, DEPTH_FIRST)
 flat out uint vFace;
 out vec3 vPos;
 out vec3 vLocal;
@@ -1678,6 +1716,16 @@ void main() {
     return new Float32Array(out);
   }
 
+  // (deathmatch, slice 6b) cube()'s 36 vertices as indices of its own:
+  // each face's two triangles share their corners (quad's order: the 1st
+  // and 4th, the 3rd and 5th are the same)
+  const CUBE_INDICES = 36;
+  function cubeIndices() {
+    const out = new Uint16Array(CUBE_INDICES);
+    for (let f = 0; f < 6; f++) [0, 1, 2, 0, 2, 5].forEach((k, j) => { out[6 * f + j] = 6 * f + k; });
+    return out;
+  }
+
   function create(canvas) {
     const gl = canvas.getContext("webgl2", { antialias: true });
     if (!gl) {
@@ -1705,6 +1753,9 @@ void main() {
     // (weather and light, slice L1) the sky, and the shadow maps' programs
     const heaven = program(gl, SKY_VS, HEAVEN_FS, "sky", warnOptional);
     const shadowVoxel = program(gl, VOXEL_VS, SHADOW_FS, "voxel shadow", warnOptional);
+    // (deathmatch, slice 6b) the still bodies batched: drawn and shadowed (none: each its own call, as before)
+    const batchProg = program(gl, BATCH_VS, BATCH_FS, "still voxels", warnOptional);
+    const batchShadow = batchProg && shadowVoxel ? program(gl, BATCH_VS, SHADOW_FS, "still voxels' shadow", warnOptional) : null;
     const shadowPlace = program(gl, PLACE_VS, SHADOW_FS, "place shadow", warnOptional);
     // (L3) light through the air: its pass, the join, the copy to the screen (none without Air)
     const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
@@ -1742,6 +1793,12 @@ void main() {
     const cubeBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, cubeBuf);
     gl.bufferData(gl.ARRAY_BUFFER, cubeData, gl.STATIC_DRAW);
+    // (deathmatch, slice 6b) the voxel bodies' cube by indices: each face's
+    // four corners worked out once, not six
+    const cubeIdx = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cubeIdx);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, cubeIndices(), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
 
     const lineVao = gl.createVertexArray(), lineBuf = gl.createBuffer();
     gl.bindVertexArray(lineVao);
@@ -1905,6 +1962,7 @@ void main() {
       hide: gl.getUniformLocation(prog, "uHide"),
       size: gl.getUniformLocation(prog, "uVoxel"),
       grow: gl.getUniformLocation(prog, "uGrow"),
+      faces: gl.getUniformLocation(prog, "uFaces"),
     });
     // (L1) the uniforms of a program lit by the sun, the sky and the shadows (LIT)
     const lit = (prog) => ({
@@ -1966,8 +2024,14 @@ void main() {
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
-      cubeBuf, cubeCount: cubeData.length / 6,
+      cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
       bodies: new Map(),
+      // (deathmatch, slice 6b) the still bodies' batches (stillFrame)
+      batch: batchProg && (batchShadow || !shadowVoxel) ? {
+        view: { ...skinned(batchProg), ...lit(batchProg), boneTex: gl.getUniformLocation(batchProg, "uBoneTex"), lookTex: gl.getUniformLocation(batchProg, "uLookTex"), apart: gl.getUniformLocation(batchProg, "uApart"), tintPart: gl.getUniformLocation(batchProg, "uTintPart"), tint: gl.getUniformLocation(batchProg, "uTint"), clear: gl.getUniformLocation(batchProg, "uClear"), viewport: gl.getUniformLocation(batchProg, "uViewport") },
+        shadow: batchShadow && { ...skinned(batchShadow), boneTex: gl.getUniformLocation(batchShadow, "uBoneTex"), lookTex: gl.getUniformLocation(batchShadow, "uLookTex"), apart: gl.getUniformLocation(batchShadow, "uApart") },
+        groups: new Map(), seen: new Map(), ids: new Set(), frame: 0, version: 0, off: false,
+      } : null,
       highlights: new Map(), // body id → the highlight's instances, laid out as a body's
     };
   }
@@ -1983,10 +2047,12 @@ void main() {
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribDivisor(loc, 1);
     }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, r.cubeIdx);
+    gl.bindVertexArray(null);
     return body;
   }
   function setBody(r, id, exposed) {
@@ -2010,10 +2076,53 @@ void main() {
       r.highlights.delete(id);
     }
   }
-  function upload(r, body, exposed) {
+  // (Deathmatch, slice 6b) Each instance's faces that cannot be seen, into
+  // `out` (bit f: cube()'s face f, +x −x +y −y +z −z): those against another
+  // drawn voxel of the same part, the same bones and weight, neither dented
+  // (so the two always move as one and touch face to face). Its key packs
+  // part, bones, weight and cell; an open-addressed table finds neighbours.
+  const FACE_STEPS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  function faceMasks(e, out) {
+    const n = e.count;
+    out.fill(0);
+    if (n < 2) return out;
+    const p = e.positions, pu = e.pushes;
+    const plain = (i) => e.parts[i] < 64 && e.bones[i] < 32 && e.bones2[i] < 32 && !(pu && (pu[3 * i] || pu[3 * i + 1] || pu[3 * i + 2]));
+    // (the key: part 6 bits, bone 5, bone2 5, weight 8 — 24 bits, hi — and the cell, 24 bits, lo)
+    const hiOf = (i) => (((e.parts[i] * 32 + e.bones[i]) * 32 + e.bones2[i]) * 256 + e.weights[i]) | 0;
+    const loOf = (x, y, z) => ((x & 255) << 16) | ((y & 255) << 8) | (z & 255);
+    let size = 1;
+    while (size < 2 * n) size <<= 1;
+    const mask = size - 1, his = new Int32Array(size), los = new Int32Array(size), used = new Uint8Array(size);
+    const slot = (hi, lo) => {
+      let h = (Math.imul(hi, 0x9e3779b1) ^ Math.imul(lo, 0x85ebca6b)) >>> 0;
+      h = (h ^ (h >>> 15)) & mask;
+      while (used[h] && (his[h] !== hi || los[h] !== lo)) h = (h + 1) & mask;
+      return h;
+    };
+    for (let i = 0; i < n; i++) {
+      if (!plain(i)) continue;
+      const hi = hiOf(i), lo = loOf(p[3 * i], p[3 * i + 1], p[3 * i + 2]), h = slot(hi, lo);
+      used[h] = 1; his[h] = hi; los[h] = lo;
+    }
+    for (let i = 0; i < n; i++) {
+      if (!plain(i)) continue;
+      const hi = hiOf(i), x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2];
+      let m = 0;
+      for (let f = 0; f < 6; f++) {
+        const d = FACE_STEPS[f], nx = x + d[0], ny = y + d[1], nz = z + d[2];
+        if (nx < -128 || nx > 127 || ny < -128 || ny > 127 || nz < -128 || nz > 127) continue;
+        if (used[slot(hi, loOf(nx, ny, nz))]) m |= 1 << f;
+      }
+      out[i] = m;
+    }
+    return out;
+  }
+  function upload(r, body, exposed, plain = false) {
     const gl = r.gl, n = exposed.count;
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.length);
-    const data = new Uint8Array(17 * n);
+    const data = new Uint8Array(18 * n);
+    if (!plain) faceMasks(exposed, data.subarray(17 * n));
     data.set(exposed.parts, 0);
     data.set(bytes(exposed.positions), n);
     data.set(exposed.colors, 4 * n);
@@ -2035,9 +2144,11 @@ void main() {
     gl.vertexAttribIPointer(8, 1, gl.UNSIGNED_BYTE, 1, 12 * n);
     gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 13 * n);
     gl.vertexAttribPointer(10, 3, gl.BYTE, false, 3, 14 * n);
+    gl.vertexAttribIPointer(11, 1, gl.UNSIGNED_BYTE, 1, 17 * n);
     gl.bindVertexArray(null);
     body.count = n;
     body.data = data;
+    body.version = (body.version || 0) + 1; // (deathmatch, slice 6b: a batch holding it is made again)
   }
 
   // The place (see the header): each chunk its own buffers, uploaded once.
@@ -2210,6 +2321,7 @@ void main() {
       if (i > hi) hi = i;
     }
     if (hi < 0) return;
+    body.tints = (body.tints || 0) + 1; // (deathmatch, slice 6b: a batch holding it takes the colours again)
     const gl = r.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, body.buf);
     gl.bufferSubData(gl.ARRAY_BUFFER, 4 * n + 3 * lo, data, 4 * n + 3 * lo, 3 * (hi - lo + 1));
@@ -2305,7 +2417,7 @@ void main() {
       for (let k = 0; k < n; k++) for (let c = 0; c < width; c++) to[width * k + c] = from[width * indices[k] + c];
       pick[key] = to;
     }
-    upload(r, r.highlights.get(id), pick);
+    upload(r, r.highlights.get(id), pick, true); // (no faces left out: the glow's grown cubes overlap)
   }
 
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
@@ -2375,6 +2487,204 @@ void main() {
   // the bodies (their weapons and items), the falling pieces and the
   // mechanisms' parts drawn into it. Whether there are shadows this frame
   // (none with no key light, or no shadow maps).
+  // (Deathmatch, slice 6b) The still bodies batched. A body kept still
+  // (frozen, `b.still`: a corpse, a part, an item lying; or the same pose
+  // and instances BATCH_SETTLE frames: a rack's weapons) and drawn plainly
+  // (nothing hidden, no clear centre) joins the batch of the BATCH_CELL
+  // square it lies in: one buffer of all their instances and one texture of
+  // their bones, made again only when one joins, leaves, moves or is
+  // re-coloured. Each batch is one call in the view and one in each shadow
+  // cascade (into the kept atlas, as a frozen body was). Its snow cap and
+  // whether it is drawn apart this frame (a hover tint) are its texel in the
+  // batch's looks, sent again when they change; a re-coloured body's
+  // colours are copied in place. r.batch.ids: this frame's batched ids
+  // (drawn by their batch, their glow still their own).
+  const BATCH_CELL = 8; // m: a batch's square
+  const BATCH_SETTLE = 60; // frames a body keeps its pose and instances before it is batched (frozen ones at once)
+  const BATCH_REACH = 2.5; // m: round a batched body's origin when it gives no bounds
+  const mix32 = (a, b) => Math.imul((a ^ Math.imul(b, 0x9e3779b1)) >>> 0, 0x85ebca6b) ^ (b >>> 13);
+  function stillFrame(r, frame) {
+    const B = r.batch;
+    if (!B) return;
+    B.frame++;
+    B.ids.clear();
+    const want = new Map(); // key → [{ b, body, sig }]
+    if (!B.off) {
+      for (const b of frame.bodies) {
+        const body = r.bodies.get(b.id);
+        if (!body || !body.count || !body.data || !b.bones || b.bones.length < 16) continue;
+        if (b.clear > 0 || (b.hide && b.hide.size) || (b.shadowHide && b.shadowHide.size)) { B.seen.delete(b.id); continue; }
+        const sig = mix32(poseSig(b, body) | 0, body.version | 0);
+        let e = B.seen.get(b.id);
+        if (!e || e.sig !== sig || e.body !== body) B.seen.set(b.id, (e = { sig, body, since: B.frame }));
+        e.at = B.frame;
+        if (!b.still && B.frame - e.since < BATCH_SETTLE) continue;
+        const key = `${Math.floor(b.bones[12] / BATCH_CELL)},${Math.floor(b.bones[14] / BATCH_CELL)}`;
+        let list = want.get(key);
+        if (!list) want.set(key, (list = []));
+        list.push({ b, body, sig });
+        B.ids.add(b.id);
+      }
+      if (B.seen.size > 2 * frame.bodies.length + 64) for (const [id, e] of B.seen) if (e.at !== B.frame) B.seen.delete(id);
+    }
+    const gl = r.gl;
+    for (const [key, g] of B.groups) {
+      if (want.has(key)) continue;
+      gl.deleteBuffer(g.buf); gl.deleteVertexArray(g.vao); gl.deleteTexture(g.tex); gl.deleteTexture(g.lookTex);
+      B.groups.delete(key);
+      B.version++;
+    }
+    for (const [key, list] of want) {
+      let sig = list.length;
+      for (const m of list) sig = (sig + mix32(m.b.id | 0, m.sig)) | 0;
+      let g = B.groups.get(key);
+      if (!g || g.sig !== sig) {
+        g = buildBatch(r, g, list);
+        g.sig = sig;
+        B.groups.set(key, g);
+        B.version++;
+      }
+      // a body re-coloured (its paint: Render.tintBody) takes its colours again, in place
+      for (const m of g.members) {
+        if (m.body.tints === m.tints || m.body.count !== m.count) continue;
+        m.tints = m.body.tints;
+        const n = g.count, c = m.count;
+        g.data.set(m.body.data.subarray(4 * c, 7 * c), 8 * n + 3 * m.at);
+        gl.bindBuffer(gl.ARRAY_BUFFER, g.buf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 8 * n + 3 * m.at, g.data, 8 * n + 3 * m.at, 3 * c);
+      }
+      // each body's snow cap, or drawn apart (a hover tint): its look texel
+      let dirty = false;
+      const byId = new Map();
+      for (const e of list) byId.set(e.b.id, e.b);
+      g.members.forEach((m, k) => {
+        const b = byId.get(m.id);
+        if (!b) return;
+        const w = b.tint && b.tint.amount > 0 ? -1 : b.snow > 0 ? Math.min(1, b.snow) : 0;
+        if (w === m.w) return;
+        m.w = w;
+        g.looks[k] = w;
+        dirty = true;
+      });
+      if (dirty) {
+        gl.bindTexture(gl.TEXTURE_2D, g.lookTex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, BONE_TEX_W, g.lookRows, gl.RED, gl.FLOAT, g.looks);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+      }
+    }
+  }
+  // A batch's buffer and bones made (again) from `list` (stillFrame's)
+  function buildBatch(r, g, list) {
+    const gl = r.gl;
+    if (!g) {
+      g = { vao: gl.createVertexArray(), buf: gl.createBuffer(), tex: gl.createTexture(), lookTex: gl.createTexture() };
+      for (const t of [g.tex, g.lookTex]) {
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      }
+      gl.bindVertexArray(g.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, r.cubeBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      for (const loc of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, r.cubeIdx);
+      gl.bindVertexArray(null);
+    }
+    // the bodies with a far shadow first (the far cascade draws only them)
+    const sorted = list.slice().sort((a, b) => (b.body.count >= FAR_SHADOW_VOXELS) - (a.body.count >= FAR_SHADOW_VOXELS));
+    let n = 0, bones = 0;
+    for (const e of sorted) { n += e.body.count; bones += Math.min(BONES, Math.floor(e.b.bones.length / 16)); }
+    // the layout: bone and bone2 (u16 each), then parts, cells (3), colours
+    // (3), smooth normals (3), ao, weights, pushes (3), faces: 20 bytes a voxel
+    const data = new Uint8Array(20 * n), ix = new Uint16Array(data.buffer, 0, 2 * n);
+    const rows = Math.max(1, Math.ceil((bones * BONE_TEXELS) / BONE_TEX_W));
+    const texels = new Float32Array(4 * BONE_TEX_W * rows);
+    const members = [];
+    let o = 0, base = 0, far = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const { b, body } of sorted) {
+      const c = body.count, src = body.data, nb = Math.min(BONES, Math.floor(b.bones.length / 16));
+      data.set(src.subarray(0, c), 4 * n + o);
+      data.set(src.subarray(c, 4 * c), 5 * n + 3 * o);
+      data.set(src.subarray(4 * c, 7 * c), 8 * n + 3 * o);
+      data.set(src.subarray(7 * c, 10 * c), 11 * n + 3 * o);
+      data.set(src.subarray(10 * c, 11 * c), 14 * n + o);
+      data.set(src.subarray(13 * c, 14 * c), 15 * n + o);
+      data.set(src.subarray(14 * c, 17 * c), 16 * n + 3 * o);
+      data.set(src.subarray(17 * c, 18 * c), 19 * n + o);
+      for (let i = 0; i < c; i++) {
+        ix[o + i] = base + Math.min(src[11 * c + i], nb - 1);
+        ix[n + o + i] = base + Math.min(src[12 * c + i], nb - 1);
+      }
+      for (let k = 0; k < nb; k++) {
+        const t = 4 * (base + k) * BONE_TEXELS;
+        for (let a = 0; a < 16; a++) texels[t + a] = b.bones[16 * k + a];
+        for (let a = 0; a < 3; a++) texels[t + 16 + a] = b.rest && 3 * k + a < b.rest.length ? b.rest[3 * k + a] : 0;
+        texels[t + 19] = members.length;
+      }
+      members.push({ id: b.id, base, bones: nb, w: null, body, at: o, count: c, tints: body.tints });
+      // (its bounds: its own, as placed, or round its origin)
+      const bd = b.bound && b.bound.centre && Number.isFinite(b.bound.radius) ? b.bound : { centre: [b.bones[12], b.bones[13], b.bones[14]], radius: BATCH_REACH };
+      for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], bd.centre[a] - bd.radius); hi[a] = Math.max(hi[a], bd.centre[a] + bd.radius); }
+      o += c;
+      base += nb;
+      if (c >= FAR_SHADOW_VOXELS) far = o;
+    }
+    gl.bindVertexArray(g.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, g.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.vertexAttribIPointer(7, 1, gl.UNSIGNED_SHORT, 2, 0);
+    gl.vertexAttribIPointer(8, 1, gl.UNSIGNED_SHORT, 2, 2 * n);
+    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_BYTE, 1, 4 * n);
+    gl.vertexAttribPointer(3, 3, gl.BYTE, false, 3, 5 * n);
+    gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, true, 3, 8 * n);
+    gl.vertexAttribPointer(5, 3, gl.BYTE, true, 3, 11 * n);
+    gl.vertexAttribPointer(6, 1, gl.UNSIGNED_BYTE, true, 1, 14 * n);
+    gl.vertexAttribPointer(9, 1, gl.UNSIGNED_BYTE, true, 1, 15 * n);
+    gl.vertexAttribPointer(10, 3, gl.BYTE, false, 3, 16 * n);
+    gl.vertexAttribIPointer(11, 1, gl.UNSIGNED_BYTE, 1, 19 * n);
+    gl.bindVertexArray(null);
+    gl.bindTexture(gl.TEXTURE_2D, g.tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, BONE_TEX_W, rows, 0, gl.RGBA, gl.FLOAT, texels);
+    const lookRows = Math.max(1, Math.ceil(members.length / BONE_TEX_W)), looks = new Float32Array(BONE_TEX_W * lookRows);
+    gl.bindTexture(gl.TEXTURE_2D, g.lookTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, BONE_TEX_W, lookRows, 0, gl.RED, gl.FLOAT, looks);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    Object.assign(g, { count: n, far, rows, members, data, looks, lookRows, bound: { centre: lo.map((v, a) => (v + hi[a]) / 2), radius: Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 } });
+    return g;
+  }
+  // the batches drawn with program `p` (BATCH_VS's; its view and other
+  // uniforms set), all instances or the far casters only, those `out` says
+  // are not out of sight
+  const BATCH_UNIT = 9;
+  function drawBatches(r, p, far, out) {
+    const gl = r.gl;
+    gl.uniform1i(p.boneTex, BATCH_UNIT);
+    gl.uniform1i(p.lookTex, BATCH_UNIT + 1);
+    gl.uniform1f(p.size, r.voxelSize);
+    gl.uniform1f(p.grow, 1);
+    gl.uniform1ui(p.hide, 0);
+    gl.uniform1i(p.faces, r.facesOff ? 0 : 1);
+    gl.activeTexture(gl.TEXTURE0 + BATCH_UNIT);
+    for (const g of r.batch.groups.values()) {
+      const count = far ? g.far : g.count;
+      if (!count || (out && out(g.bound))) continue;
+      gl.activeTexture(gl.TEXTURE0 + BATCH_UNIT + 1);
+      gl.bindTexture(gl.TEXTURE_2D, g.lookTex);
+      gl.activeTexture(gl.TEXTURE0 + BATCH_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, g.tex);
+      gl.bindVertexArray(g.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, count);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0 + BATCH_UNIT + 1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE0);
+  }
   function shadowPass(r, frame, light, eye, fwd) {
     const s = r.shadow;
     if (!s || !(light.key[1] > 0.02) || !(light.color[0] + light.color[1] + light.color[2] > 0.003)) return false;
@@ -2395,12 +2705,16 @@ void main() {
     });
     // (deathmatch, slice 6) the frozen corpses (`still`) are kept with the
     // place: every cascade drawn again when one freezes, thaws or goes
+    // (slice 6b: and the batches, B.version, the batched not one by one)
+    const B = r.batch, batched = B ? B.ids : null;
     const stills = [];
     for (const b of frame.bodies) {
-      const body = b.still ? r.bodies.get(b.id) : null;
+      const body = b.still && !(batched && batched.has(b.id)) ? r.bodies.get(b.id) : null;
       if (body && body.count > 0 && !b.noShadow) stills.push({ b, body });
     }
-    const stillKey = stills.map((e) => `${e.b.id}:${poseSig(e.b, e.body)}`).sort().join(",");
+    let stillKey = B ? B.version * 7 + 1 : 0;
+    for (const e of stills) stillKey = (stillKey + mix32(e.b.id | 0, poseSig(e.b, e.body) | 0)) | 0;
+    stillKey = `${stills.length}:${stillKey}`;
     if (s.stillKey !== stillKey) {
       s.stillKey = stillKey;
       for (let i = 0; i < CASCADES.length; i++) if (!redo.includes(i)) redo.push(i);
@@ -2440,8 +2754,9 @@ void main() {
       gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
       gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
       gl.uniform1ui(v.hide, mask >>> 0);
+      gl.uniform1i(v.faces, r.facesOff ? 0 : 1);
       gl.bindVertexArray(body.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+      gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
     };
     // the place alone, into the kept atlas, for the cascades that moved
     if (redo.length) {
@@ -2463,6 +2778,16 @@ void main() {
           view(i);
           gl.uniformMatrix4fv(v.viewProj, false, s.vp, 16 * i, 16);
           for (const { b, body } of stills) castBody(b, body, i);
+        }
+      }
+      const bs = B && B.shadow;
+      if (bs && B.groups.size) {
+        gl.useProgram(bs.prog);
+        gl.uniform1i(bs.apart, 0);
+        for (const i of redo) {
+          view(i);
+          gl.uniformMatrix4fv(bs.viewProj, false, s.vp, 16 * i, 16);
+          drawBatches(r, bs, i > 0, null);
         }
       }
     }
@@ -2488,7 +2813,7 @@ void main() {
       gl.uniform1f(v.size, r.voxelSize);
       gl.uniform1f(v.grow, 1);
       for (const b of frame.bodies) {
-        const body = b.still ? null : r.bodies.get(b.id);
+        const body = b.still || (batched && batched.has(b.id)) ? null : r.bodies.get(b.id);
         if (body) castBody(b, body, i);
       }
     }
@@ -2608,7 +2933,11 @@ void main() {
       const sig = poseSig(b, body), was = poses.get(b.id);
       const since = was && was.sig === sig ? was.since : frameNo;
       poses.set(b.id, { sig, since, at: frameNo });
-      seen.set(b.id, { b, body, sig, settled: frameNo - since >= FLAME_SETTLE });
+      // (deathmatch, slice 6b: with the batches, the batched alone are
+      // settled: a fighter pausing a moment no longer has every face of the
+      // place drawn again for each flame near it, twice)
+      const settled = r.batch && !r.batch.off ? r.batch.ids.has(b.id) : frameNo - since >= FLAME_SETTLE;
+      seen.set(b.id, { b, body, sig, settled });
     }
     if (poses.size > 2 * seen.size + 64) for (const [id, p] of poses) if (p.at !== frameNo) poses.delete(id);
     gl.disable(gl.CULL_FACE);
@@ -2636,6 +2965,7 @@ void main() {
       gl.uniformMatrix4fv(v.viewProj, false, CUBE_VP);
       gl.uniform1f(v.size, r.voxelSize);
       gl.uniform1f(v.grow, 1);
+      gl.uniform1i(v.faces, r.facesOff ? 0 : 1);
       for (const { b, body } of list) {
         let mask = 0;
         const hide = b.shadowHide || b.hide;
@@ -2644,7 +2974,7 @@ void main() {
         gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
         gl.uniform1ui(v.hide, mask >>> 0);
         gl.bindVertexArray(body.vao);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, body.count);
+        gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
       }
     };
     // per flame: the bodies near it, those standing still and those moving
@@ -2862,8 +3192,27 @@ void main() {
     const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
     const eye = window.Mat.invert(frame.view) || IDENTITY;
+    // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
+    // drawn: its bounds (`b.bound`: { centre, radius } m, as placed) against
+    // the view's six planes
+    const planes = [];
+    for (let k = 0; k < 3; k++) for (const sg of [1, -1]) {
+      const pl = [0, 1, 2, 3].map((c) => viewProj[4 * c + 3] + sg * viewProj[4 * c + k]);
+      planes.push(pl, Math.hypot(pl[0], pl[1], pl[2]));
+    }
+    const outOfView = (bd) => {
+      if (!bd || !bd.centre || !Number.isFinite(bd.radius)) return false;
+      const c = bd.centre, reach = bd.radius + STILL_REACH;
+      for (let k = 0; k < planes.length; k += 2) {
+        const pl = planes[k];
+        if (pl[0] * c[0] + pl[1] * c[1] + pl[2] * c[2] + pl[3] < -reach * planes[k + 1]) return true;
+      }
+      return false;
+    };
+
     // (weather and light, slice L1) the shadow maps first, round the eye
     // and ahead of it
+    stillFrame(r, frame); // (deathmatch, slice 6b: the still bodies batched)
     const shadowed = shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
     // (L2) the flames lighting this frame, and their shadows
     const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]]);
@@ -2951,6 +3300,75 @@ void main() {
       gl.enable(gl.DEPTH_TEST);
     }
 
+    // (deathmatch, slice 6b) DEPTH_FIRST: the place's and the bodies' depth
+    // drawn first, alone (the shadows' programs: the same vertices,
+    // invariant), then each lit where it is the nearest (LEQUAL): every
+    // pixel's light (the sun's shadow, the flames' soft shadows, the sky
+    // seen) worked out once, not once for each face drawn over it. A body
+    // in the clear centre (its pixels thrown away) is drawn as before.
+    const hl = r.glow && frame.highlight ? frame.highlight : null;
+    const B = r.batch;
+    const shown = []; // the bodies drawn one by one: { b, body, own (its voxels; not batched), lit (its highlight) }
+    for (const b of frame.bodies) {
+      const body = r.bodies.get(b.id);
+      if (!body || body.count === 0) continue;
+      if (b.still && outOfView(b.bound)) continue;
+      const inBatch = !!B && B.ids.has(b.id) && !(b.tint && b.tint.amount > 0);
+      const lit = hl && r.highlights.get(b.id);
+      if (inBatch && !(lit && lit.count > 0)) continue;
+      shown.push({ b, body, own: !inBatch, lit: lit && lit.count > 0 ? lit : null });
+    }
+    const S = r.shadow, depthFirst = !!(S && S.place.prog && S.voxel.prog) && !r.depthOff;
+    if (depthFirst) {
+      gl.colorMask(false, false, false, false);
+      const pl = S.place;
+      gl.useProgram(pl.prog);
+      gl.uniformMatrix4fv(pl.viewProj, false, viewProj);
+      if (r.arena.materials) {
+        gl.uniformMatrix4fv(pl.model, false, IDENTITY);
+        for (const c of r.arena.chunks) {
+          if (!c.count) continue;
+          gl.bindVertexArray(c.vao);
+          gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+        }
+        for (const c of r.arena.falling) {
+          if (!c.count) continue;
+          LIFTED[13] = c.lift;
+          gl.uniformMatrix4fv(pl.model, false, LIFTED);
+          gl.bindVertexArray(c.vao);
+          gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+        }
+        for (const c of r.arena.moving) {
+          if (!c.count || !c.model) continue;
+          gl.uniformMatrix4fv(pl.model, false, c.model);
+          gl.bindVertexArray(c.vao);
+          gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+        }
+      }
+      if (B && B.groups.size && B.shadow) {
+        gl.useProgram(B.shadow.prog);
+        gl.uniformMatrix4fv(B.shadow.viewProj, false, viewProj);
+        gl.uniform1i(B.shadow.apart, 1);
+        drawBatches(r, B.shadow, false, outOfView);
+      }
+      const v = S.voxel;
+      gl.useProgram(v.prog);
+      gl.uniformMatrix4fv(v.viewProj, false, viewProj);
+      gl.uniform1f(v.size, r.voxelSize);
+      gl.uniform1f(v.grow, 1);
+      gl.uniform1i(v.faces, r.facesOff ? 0 : 1);
+      for (const { b, body, own } of shown) {
+        if (!own || (frame.clear && b.clear > 0)) continue;
+        let mask = 0;
+        if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
+        gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
+        gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
+        gl.uniform1ui(v.hide, mask >>> 0);
+        gl.bindVertexArray(body.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
+      }
+      gl.colorMask(true, true, true, true);
+    }
     gl.useProgram(r.arena.prog);
     setMurk(gl, r.arena, blind, noise);
     setLight(r.arena);
@@ -2975,6 +3393,7 @@ void main() {
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
       gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
       gl.uniform1f(r.arena.snowCap, 0);
+      if (depthFirst) gl.depthFunc(gl.LEQUAL);
       for (const c of r.arena.chunks) {
         if (!c.count) continue;
         gl.bindVertexArray(c.vao);
@@ -3000,6 +3419,7 @@ void main() {
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
       gl.uniform1f(r.arena.snowCap, 0);
+      gl.depthFunc(gl.LESS);
     }
     // (weather, slice 3) the lying snow, solid, lit as the place is
     const sf = frame.snow;
@@ -3045,6 +3465,8 @@ void main() {
     // instances (a body's, or the highlight's) with the program `p` (the
     // voxel's or the glow's) and body `b`'s bones, cubes `grow` voxels wide
     const drawWith = (p, b, inst, grow) => {
+      // (slice 6b: the hidden faces left out but where the clear centre may show what is behind a face)
+      gl.uniform1i(p.faces, grow === 1 && !(frame.clear && b.clear > 0) && !r.facesOff ? 1 : 0);
       let mask = 0;
       if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
@@ -3054,33 +3476,33 @@ void main() {
       gl.uniform3fv(p.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
       gl.uniform1ui(p.hide, mask >>> 0);
       gl.bindVertexArray(inst.vao);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, inst.count);
+      gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, inst.count);
     };
-    const hl = r.glow && frame.highlight ? frame.highlight : null;
-    // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
-    // drawn: its bounds (`b.bound`: { centre, radius } m, as placed) against
-    // the view's six planes
-    const planes = [];
-    for (let k = 0; k < 3; k++) for (const sg of [1, -1]) {
-      const pl = [0, 1, 2, 3].map((c) => viewProj[4 * c + 3] + sg * viewProj[4 * c + k]);
-      planes.push(pl, Math.hypot(pl[0], pl[1], pl[2]));
+    // (deathmatch, slice 6b) the still bodies' batches, one call each in
+    // the view (a body drawn apart, tinted, below as before)
+    if (B && B.groups.size) {
+      const p = B.view;
+      gl.useProgram(p.prog);
+      setMurk(gl, p, blind, noise);
+      setLight(p);
+      gl.uniformMatrix4fv(p.viewProj, false, viewProj);
+      gl.uniform1i(p.apart, 1);
+      gl.uniform1i(p.tintPart, NO_TINT);
+      gl.uniform4f(p.clear, 0, 0, 0, 0);
+      gl.uniform2f(p.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      if (depthFirst) gl.depthFunc(gl.LEQUAL);
+      drawBatches(r, p, false, outOfView);
+      gl.depthFunc(gl.LESS);
     }
-    const outOfView = (bd) => {
-      if (!bd || !bd.centre || !Number.isFinite(bd.radius)) return false;
-      const c = bd.centre, reach = bd.radius + STILL_REACH;
-      for (let k = 0; k < planes.length; k += 2) {
-        const pl = planes[k];
-        if (pl[0] * c[0] + pl[1] * c[1] + pl[2] * c[2] + pl[3] < -reach * planes[k + 1]) return true;
-      }
-      return false;
-    };
-    for (const b of frame.bodies) {
-      const body = r.bodies.get(b.id);
-      if (!body || body.count === 0) continue;
-      if (b.still && outOfView(b.bound)) continue;
+    // (slice 6b: the voxels' program's light set once a frame, not a body)
+    let voxelSet = false;
+    for (const { b, body, own, lit } of shown) {
       gl.useProgram(r.voxel.prog);
-      setMurk(gl, r.voxel, blind, noise);
-      setLight(r.voxel);
+      if (!voxelSet) {
+        setMurk(gl, r.voxel, blind, noise);
+        setLight(r.voxel);
+        voxelSet = true;
+      }
       const t = b.tint;
       if (t && t.amount > 0) {
         gl.uniform1i(r.voxel.tintPart, t.part >= 0 && t.part < 16 ? t.part : -1);
@@ -3091,9 +3513,12 @@ void main() {
       gl.uniform4f(r.voxel.clear, cl ? cl[0] : 0, cl ? cl[1] : 0, cl ? cl[2] : 0, cl ? cl[3] * Math.min(1, b.clear) : 0);
       gl.uniform2f(r.voxel.viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.uniform1f(r.voxel.snowCap, b.snow > 0 ? Math.min(1, b.snow) : 0); // (fix-ups: snow on things)
-      drawWith(r.voxel, b, body, 1);
-      const lit = hl && r.highlights.get(b.id);
-      if (lit && lit.count > 0) {
+      if (own) {
+        if (depthFirst && !cl) gl.depthFunc(gl.LEQUAL);
+        drawWith(r.voxel, b, body, 1);
+        gl.depthFunc(gl.LESS);
+      }
+      if (lit) {
         // light added over the body, one layer deep: each pixel takes only
         // the nearest highlight face (depth is written, the test strict)
         gl.useProgram(r.glow.prog);
