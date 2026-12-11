@@ -1,6 +1,6 @@
 # Instant hits and a bigger box
 
-Written 2026-12-11. Waiting for the owner's approval.
+Written 2026-12-11. Approved by the owner 2026-12-11 ("i approve").
 
 ## 1. What was asked
 
