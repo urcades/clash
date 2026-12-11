@@ -324,12 +324,12 @@ test("gloveHides_names_the_missing_hands_parts", () => {
 // part's grams, in the order of its parts. The same table as the server's
 // `the_seeded_weights` (game/src/arms.rs).
 const SEEDED_WEIGHTS = {
-  broadsword: [1169, [184, 55, 125, 805]],
-  dagger: [307, [68, 33, 35, 171]],
-  spear: [1528, [1152, 376]],
-  "spear-1h": [1528, [1152, 376]],
-  mace: [1486, [321, 1165]],
-  "morning-star": [1618, [388, 1230]],
+  broadsword: [1169, [87, 6, 6, 6, 6, 6, 6, 6, 6, 37, 37, 9, 94, 9, 75, 9, 94, 9, 75, 9, 94, 9, 75, 9, 75, 28, 12, 37, 28, 157, 10, 10, 11, 11, 11]],
+  dagger: [307, [6, 12, 6, 12, 6, 25, 6, 25, 6, 25, 12, 28, 9, 9, 9, 12, 69, 3, 3, 8, 4, 8, 4]],
+  spear: [1528, [12, 25, 6, 37, 18, 9, 169, 9, 18, 9, 18, 9, 50, 12, 5, 10, 26, 21, 26, 21, 26, 21, 21, 15, 26, 26, 21, 26, 21, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 15, 10, 11, 11, 28, 11, 22, 11, 28, 11, 22, 11, 28, 11, 22, 11, 22, 22, 22, 11, 28, 11, 28, 11, 22, 11, 28, 11, 22, 11, 5, 11, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 16, 11, 11]],
+  "spear-1h": [1528, [12, 25, 6, 37, 18, 9, 169, 9, 18, 9, 18, 9, 50, 12, 5, 10, 26, 21, 26, 21, 26, 21, 21, 15, 26, 26, 21, 26, 21, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 15, 10, 11, 11, 28, 11, 22, 11, 28, 11, 22, 11, 28, 11, 22, 11, 22, 22, 22, 11, 28, 11, 28, 11, 22, 11, 28, 11, 22, 11, 5, 11, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 5, 22, 5, 11, 16, 11, 11]],
+  mace: [1486, [18, 36, 665, 92, 36, 129, 21, 86, 64, 24, 4, 4, 4, 4, 4, 20, 5, 50, 5, 30, 10, 40, 10, 40, 5, 70, 5, 5]],
+  "morning-star": [1618, [18, 61, 110, 160, 221, 61, 24, 15, 46, 107, 92, 107, 92, 46, 30, 18, 18, 18, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 10, 5, 10, 5, 10, 5, 10, 5, 10, 5, 10, 5, 10, 5, 20, 5, 10, 5, 10, 5, 30, 5, 20, 5, 10, 5, 30, 5, 10, 5, 10, 5, 10]],
   gloves: [284, [136, 148]],
   // the shields (stage 3D-3): the server's `the_shields_weigh_what_their_parts_weigh`
   "round-shield": [2891, [2891]],
@@ -403,10 +403,29 @@ test("the_tools_rows_carry_parts_and_no_weight", () => {
     padding: { density: 250, shear_y: 12, shear_f: 28, impact_y: 30, impact_f: 95, absorb_pm: 700 },
   });
   assert.deepEqual(TOOL_ARMS.weapons.dagger.parts, [
-    { name: "pommel", from_mm: -118, to_mm: -100, width_mm: 22, thickness_mm: 22, material: "steel" },
-    { name: "grip", from_mm: -100, to_mm: -8, width_mm: 26, thickness_mm: 20, material: "wood" },
-    { name: "guard", from_mm: -8, to_mm: 0, width_mm: 70, thickness_mm: 8, material: "steel" },
-    { name: "blade", from_mm: 0, to_mm: 280, width_mm: 26, thickness_mm: 3, material: "steel" },
+    { name: "steel-2mm--1", from_mm: -20, to_mm: 0, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-0", from_mm: 0, to_mm: 20, width_mm: 40, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-1", from_mm: 20, to_mm: 40, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-2", from_mm: 40, to_mm: 60, width_mm: 40, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-3", from_mm: 60, to_mm: 80, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-4", from_mm: 80, to_mm: 120, width_mm: 40, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-6", from_mm: 120, to_mm: 140, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-7", from_mm: 140, to_mm: 180, width_mm: 40, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-9", from_mm: 180, to_mm: 200, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-10", from_mm: 200, to_mm: 240, width_mm: 40, thickness_mm: 2, material: "steel" },
+    { name: "steel-2mm-12", from_mm: 240, to_mm: 280, width_mm: 20, thickness_mm: 2, material: "steel" },
+    { name: "steel-3mm--1", from_mm: -20, to_mm: 0, width_mm: 60, thickness_mm: 3, material: "steel" },
+    { name: "steel-3mm-1", from_mm: 20, to_mm: 40, width_mm: 20, thickness_mm: 3, material: "steel" },
+    { name: "steel-3mm-3", from_mm: 60, to_mm: 80, width_mm: 20, thickness_mm: 3, material: "steel" },
+    { name: "steel-3mm-6", from_mm: 120, to_mm: 140, width_mm: 20, thickness_mm: 3, material: "steel" },
+    { name: "steel-4mm-9", from_mm: 180, to_mm: 200, width_mm: 20, thickness_mm: 4, material: "steel" },
+    { name: "steel-11mm--6", from_mm: -120, to_mm: -100, width_mm: 40, thickness_mm: 11, material: "steel" },
+    { name: "wood-14mm--4", from_mm: -80, to_mm: -60, width_mm: 20, thickness_mm: 14, material: "wood" },
+    { name: "wood-14mm--2", from_mm: -40, to_mm: -20, width_mm: 20, thickness_mm: 14, material: "wood" },
+    { name: "wood-15mm--5", from_mm: -100, to_mm: -80, width_mm: 40, thickness_mm: 15, material: "wood" },
+    { name: "wood-15mm--4", from_mm: -80, to_mm: -60, width_mm: 20, thickness_mm: 15, material: "wood" },
+    { name: "wood-15mm--3", from_mm: -60, to_mm: -40, width_mm: 40, thickness_mm: 15, material: "wood" },
+    { name: "wood-15mm--2", from_mm: -40, to_mm: -20, width_mm: 20, thickness_mm: 15, material: "wood" },
   ]);
   assert.deepEqual(TOOL_ARMS.weapons.fist.parts, []);
   // no weight typed anywhere: not on a row, not on a part, not on a material

@@ -1467,7 +1467,7 @@ fn the_arms_frame_names_each_weapons_weight() {
         assert_eq!(weight(id), grams, "{id}");
     }
     assert!(json.contains(
-        "\"weight_g\":307,\"parts\":[{\"name\":\"pommel\",\"from_mm\":-118,\"to_mm\":-100,\"width_mm\":22,\"thickness_mm\":22,\"material\":\"steel\",\"weight_g\":68},"
+        "\"weight_g\":307,\"parts\":[{\"name\":\"steel-2mm--1\",\"from_mm\":-20,\"to_mm\":0,\"width_mm\":20,\"thickness_mm\":2,\"material\":\"steel\",\"weight_g\":6},"
     ));
     assert!(json.contains("\"fist\":{"));
     // (items as matter, slice 3a-1: armour's cloth now sorts first)

@@ -38,9 +38,9 @@ test("the_speed_is_the_servers", () => {
   // (game/src/throw/tests.rs the_speeds_by_weapon_and_body, the default
   // body: whole mm/s as the server's integer rule gives them)
   const mm = (name, hands) => Math.round(Throw.fullSpeed(K, ROWS[name], hands) * 1000);
-  assert.equal(mm("dagger", 1), 18589);
-  assert.equal(mm("spear", 2), 13784);
-  assert.equal(mm("broadsword", 1), 10988);
+  assert.equal(mm("dagger", 1), 18793);
+  assert.equal(mm("spear", 2), 13826);
+  assert.equal(mm("broadsword", 1), 11030);
   assert.ok(Math.abs(mm("mace", 1) - 9900) < 100);
   // two hands push as two; a stronger arm, √ as fast; an arrow in the arm
   assert.ok(Throw.fullSpeed(K, ROWS.spear, 2) > Throw.fullSpeed(K, ROWS.spear, 1) * 1.4);
@@ -140,12 +140,12 @@ test("a_drag_by_size_and_mass", () => {
 });
 
 // (throwing, slice 3) The bow: end over end, both hands (the server's
-// 20601 mm/s, game/src/throw/tests.rs), and whatever leads it is a blow:
+// 20739 mm/s, game/src/throw/tests.rs), and whatever leads it is a blow:
 // no point, no edged head.
 test("the_bow_tumbles_from_both_hands_and_lands_a_blow", () => {
   const bow = row(750, 60, 2, [z(0, 750, "blunt")], [["lower limb", -810, -60, 30, 18, "wood"], ["handle", -60, 0, 32, 24, "wood"], ["upper limb", 0, 750, 30, 18, "wood"]]);
   assert.equal(Throw.shapeOf({ throws: { ...ARMS.throws, bow: "tumble" } }, "bow"), "tumble");
-  assert.equal(Math.round(Throw.fullSpeed(K, bow, 2) * 1000), 20601);
+  assert.equal(Math.round(Throw.fullSpeed(K, bow, 2) * 1000), 20739);
   const f = Throw.start(bow, "tumble", [0, 1.5, 0], [0, 0, -20.6]);
   for (let t = 0; t < 0.6; t += 0.01) {
     const v = [0, -9.81 * t, -20.6], at = Throw.attitude(f, t, v);

@@ -75,9 +75,9 @@ test("a_strong_enough_body_unlocks_a_great_weapons_one_hand", async () => {
   const every = { ...ARMS, weapons: { ...ALL_ARMS.weapons, ...ARMS.weapons }, attacks: { ...ALL_ARMS.attacks, ...ARMS.attacks } };
   // the tools' copy agrees with the server's (build.rs, arms.rs tests)
   const zw = oneHand(every, "zweihander");
-  assert.equal(zw.push_pm, 5780);
-  assert.equal(zw["heavy-1h"].windup_ms, 1010);
-  assert.equal(oneHand(every, "executioners-sword").push_pm, 2291);
+  assert.equal(zw.push_pm, 5223);
+  assert.equal(zw["heavy-1h"].windup_ms, 960);
+  assert.equal(oneHand(every, "executioners-sword").push_pm, 2370);
   assert.equal(oneHand(every, "broadsword"), null);
   assert.equal(oneHand(every, "spear"), null);
   const arms = { weapons: { ...every.weapons, zweihander: { ...every.weapons.zweihander, one_hand: zw } }, attacks: every.attacks };

@@ -95,7 +95,7 @@ test("the_strike_segment_is_inside_the_glove", () => {
 test("a_wearers_hands_are_hidden_under_the_gloves", () => {
   const names = (set) => [...set].map((i) => ids[i]).sort();
   assert.deepEqual(names(Camera.hidden(ids, { gloves: true })), ["left-fingers", "left-hand", "right-fingers", "right-hand"]);
-  assert.deepEqual(names(Camera.hidden(ids, { firstPerson: true, gloves: true })), ["head", "hips", "left-fingers", "left-hand", "neck", "right-fingers", "right-hand", "torso"]);
+  assert.deepEqual(names(Camera.hidden(ids, { firstPerson: true, gloves: true })), ["head", "hips", "left-fingers", "left-hand", "neck", "right-fingers", "right-hand", "torso", "upper-left-arm", "upper-right-arm"]); // (the first person hides the upper arms too: a clear centre)
   assert.equal(Camera.hidden(ids, { gloves: false }).size, 0, "without gloves nothing is hidden");
 });
 
