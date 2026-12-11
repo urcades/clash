@@ -6320,16 +6320,23 @@ const duelMain = (DM) => {
     for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
     return false;
   }
-  // Body `body`'s worn armour cells ({ keys: Voxels.key's }, kept while its
+  // Body `body`'s worn armour cells ({ keys: Voxels.key's, hard: those of
+  // metal or hard material, Hits.HARD }, kept while its
   // items stay as they are), or null when it wears none.
   function coverOf(body) {
     const worn = armourBy.get(body);
     if (!worn || !worn.length) return null;
     let c = coverCache.get(body);
     if (!c || c.ver !== itemVer || c.worn !== worn) {
-      const keys = new Set();
-      for (const { item } of worn) for (const v of (itemCells.get(item) || { cells: [] }).cells) keys.add(Voxels.key(v.part, v.x, v.y, v.z));
-      c = { ver: itemVer, worn, keys };
+      const keys = new Set(), hard = new Set();
+      for (const { item } of worn) {
+        for (const v of (itemCells.get(item) || { cells: [] }).cells) {
+          const key = Voxels.key(v.part, v.x, v.y, v.z);
+          keys.add(key);
+          if (Hits.HARD.has(v.material)) hard.add(key); // (instant hits, slice 3: what keeps a prediction off)
+        }
+      }
+      c = { ver: itemVer, worn, keys, hard };
       coverCache.set(body, c);
     }
     return c;
@@ -8747,14 +8754,16 @@ const duelMain = (DM) => {
   // after the strike, it shows again (and goes with the frame if taken).
   function predictCut(c, h, met, layer, k, now) {
     if (!k.predict) return;
-    if (met.kind !== "flesh") return Hits.skipped(predictBook, met.kind);
+    if (!Hits.fleshFirst(met)) return Hits.skipped(predictBook, met.kind);
+    if (met.kind !== "flesh") layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels); // (a worn piece near it: only a hard one right over it keeps the cut off)
+    const cover = coverOf(met.body);
     let g;
     try {
       const v = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
       g = {
-        blunt: !!c.blunt, flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
+        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(rowOf(h.weapon) || h.row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
         solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
-        covered: (voxel) => armourOver(met.body, voxel), momentum: predictMomentum(h), min: k.predictMin, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
+        covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel), momentum: predictMomentum(h), min: k.predictMin, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
       };
     } catch (e) {
       logOnce("hits predict", e);

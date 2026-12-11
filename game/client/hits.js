@@ -192,8 +192,8 @@ window.Hits = (() => {
   // none or not all are taken) }. `g`: { blunt (a blunt contact: crushes,
   // not cuts), flat (lands with its flat), solidNear (a held weapon or a
   // shield of the target's within reach of the path), guarded (the target's
-  // guard up or freshly pressed: a parry may come), covered(voxel) (a worn
-  // piece over or near it), momentum (guessed, units), min (`hits.predict_min`
+  // guard up or freshly pressed: a parry may come), covered(voxel) (a hard
+  // worn piece right over it: hardOver), momentum (guessed, units), min (`hits.predict_min`
   // as a factor), cutCost, floor }. Each voxel taken is one the guessed
   // momentum takes `min` times over (needs).
   function predictable(layer, g) {
@@ -212,6 +212,32 @@ window.Hits = (() => {
     }
     return { take: layer.slice(0, n), why: n === 0 ? why || "no flesh" : null };
   }
+
+  // Whether a blow whose weapon's head (Cut.head's) meets with `contact`
+  // (the page's "edge" | "point" | "blunt") strikes blunt on the server: a
+  // blunt head, or a piercing one that is not thrusting (the server's
+  // ruling: a piercing zone not thrusting strikes blunt, as a spear swung).
+  const strikesBlunt = (head, contact) => contact === "blunt" || (!!head && (head.contact === "blunt" || (head.contact === "piercing" && contact !== "point")));
+
+  // The worn materials that keep a prediction off (items.rs MATERIALS, by
+  // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail).
+  // Leather, padding and cloth do not (the owner: cloth and padding no
+  // longer block; leather, as soft, is a guess).
+  const HARD = new Set([0, 1, 2, 5, 6, 7]);
+  // Whether one of `keys` (Voxels.key's of a body's hard worn cells) lies
+  // right over voxel `v`: on its own cell or on one of its six faces (a
+  // piece merely near, two cells off, does not count).
+  function hardOver(keys, v) {
+    if (!keys || !keys.size || !v) return false;
+    const key = window.Voxels.key;
+    if (keys.has(key(v.part, v.x, v.y, v.z))) return true;
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (keys.has(key(v.part, v.x + dx, v.y + dy, v.z + dz))) return true;
+    return false;
+  }
+  // Whether a blow that met `met` (first's) met flesh first as far as a
+  // prediction goes: flesh, or flesh that only a worn piece near it made
+  // "armour" (hardOver decides those).
+  const fleshFirst = (met) => !!met && (met.kind === "flesh" || (met.kind === "armour" && !!met.voxel && kindOf(met.voxel.tissue) === "flesh"));
 
   // The predictions of a page (one book): `list` the open ones, `hidden`
   // body → Map(voxel key → prediction) of the voxels its mesh leaves out,
@@ -374,6 +400,6 @@ window.Hits = (() => {
 
   return {
     first, surface, swingMomentum, splash, kindOf, aid, summary, BONE, ARMOR,
-    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey,
+    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt,
   };
 })();

@@ -233,7 +233,8 @@ spectator pages are unchanged.
   by `Bout.weaponTouch`), or the target's guard is up or was pressed within
   `parry.window_ms` (`guardedNow`; a puppet's guard is not known: its posed
   weapon is, by solidNear). Then the longest run of the layer, in the
-  meeting order, with no worn piece within two cells (`armourOver`) and
+  meeting order, with no hard worn piece right over it (see "The armour
+  rule, revised" below; first built as any piece within two cells) and
   each voxel's need × `hits.predict_min` within the momentum. Need
   (`Hits.needs`): the server's edged walk with no bind, each voxel's
   max(shear_y, `strike.floor`) over what the voxels before it cost
@@ -309,3 +310,49 @@ spectator pages are unchanged.
   meets at once), a thrust's legs and pain; a target whose guard this page
   does not know (a puppet) is judged by its posed weapon only; the cut's
   blood stays slice 2's splash.
+
+#### The armour rule, revised (slice 3, the owner's "yes to both")
+
+- Only a worn voxel of metal or hard material (`Hits.HARD`: steel, iron,
+  wood, obsidian, stone, mail, by items.rs MATERIALS index) keeps a
+  prediction off, and only right over the voxel: on its own cell or one of
+  its six faces (`Hits.hardOver`, on `coverOf(body).hard`, built with the
+  cover's keys). Cloth, padding and leather do not; a piece two cells off
+  does not. Leather counted as soft is a guess (its shear_y, 30, is
+  cloth's kind, 25; padding 12).
+- Slice 2's feel and sound are unchanged: a flesh voxel with any piece
+  within two cells is still felt as "armour". A prediction treats it as
+  flesh first (`Hits.fleshFirst`) and takes slice 2's surface of it.
+- **A spear swung is blunt** (found by the measure): the page called a
+  swung spear's contact "edge", so the rule took its swings for cuts (10 of
+  17 put back in the first run: the server strikes a piercing zone that is
+  not thrusting blunt, removing nothing). Now `Hits.strikesBlunt(Cut.head(row),
+  contact)` counts a blunt head, or a piercing one not thrusting, as blunt.
+- Tests: two more in `hits-predict.test.mjs` (the hard set against
+  items.rs, over versus near, flesh first; a spear swung and thrust).
+- **Measured** (as before: release, 8097, me naked plus five bots, 25
+  corpses, midnight, snow 700, 30 windows of 10 s; the bots' blows):
+  - First run, the new armour rule only: 157 clicked, 23 predicted, 17 put
+    back (74 %): 10 spear swings (above), 6 through soft armour (the server
+    says cloth or padding absorbed 51-89 % of the momentum: a katana's
+    edge and five spear points), 1 refused.
+  - Second run, with the spear fix: 82 clicked, **24 predicted (120
+    voxels), 10 put back (42 %; 57 of 120 voxels)**: 5 nothing removed
+    (spear points through soft armour, 34-61 of ~100-130 absorbed), 5
+    partly (4 spear points taking 1-13 of a guessed 7-14 skin voxels, a
+    broadsword 1 of 2). Not predicted: 24 hard armour, 19 momentum, 9 a
+    weapon near, 6 blunt. Every first voxel hidden in the frame of the
+    contact. Far from the 5 % target.
+  - Same input: the second run's recording (8139 frames) played again
+    with prediction on and with `hits.predict 0`: the 47390 lines sent
+    are the same, byte for byte (headless; 279.5 s and 281.1 s of CPU).
+  - Why, as far as I can tell: soft armour over the entry does not block,
+    as asked, but the server's walk spends most of the blow in it; and a
+    point's run of skin (a graze along the surface) is guessed with the
+    edge's cost, while the server's point pays `strike.pierce_cost` × the
+    zone's `pierce_pm` and stops sooner. Two choices for the owner (not
+    built): a soft piece right over the entry cuts the guessed momentum by
+    its material's absorb share instead of blocking; and a point's need
+    uses the point's cost (or a point predicts only its first voxel or
+    two).
+

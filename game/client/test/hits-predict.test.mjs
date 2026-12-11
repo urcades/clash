@@ -65,6 +65,42 @@ test("the cautious rule: what may be taken, and why not", () => {
   assert.equal(Hits.predictable(layer, g({ covered: () => true })).why, "armour");
 });
 
+test("only a hard piece right over the entry keeps a prediction off; cloth, padding, leather and near pieces do not", () => {
+  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
+  const rs = fs.readFileSync(path.join(here, "../../src/items.rs"), "utf8");
+  assert.ok(rs.includes(`MATERIALS: [&str; 9] = [${MAT.map((m) => `"${m}"`).join(", ")}]`), "items.rs MATERIALS order");
+  assert.deepEqual([...Hits.HARD].map((i) => MAT[i]).sort(), ["iron", "mail", "obsidian", "steel", "stone", "wood"]);
+  const v = vox(0, SKIN), at = (dx, dy, dz) => Voxels.key(3, 1 + dx, 2 + dy, dz);
+  assert.equal(Hits.hardOver(new Set([at(0, 0, 0)]), v), true); // on its cell
+  assert.equal(Hits.hardOver(new Set([at(0, 0, -1)]), v), true); // on a face
+  assert.equal(Hits.hardOver(new Set([at(0, -1, 0)]), v), true);
+  assert.equal(Hits.hardOver(new Set([at(0, 0, -2)]), v), false); // two cells off: near, not over
+  assert.equal(Hits.hardOver(new Set([at(1, 1, 0)]), v), false); // an edge's neighbour, not a face's
+  assert.equal(Hits.hardOver(new Set(), v), false);
+  assert.equal(Hits.hardOver(null, v), false);
+  // flesh a near piece made "armour" (slice 2's feel) still counts as flesh first
+  assert.equal(Hits.fleshFirst({ kind: "flesh", voxel: v }), true);
+  assert.equal(Hits.fleshFirst({ kind: "armour", voxel: v }), true);
+  assert.equal(Hits.fleshFirst({ kind: "armour", voxel: vox(0, Hits.ARMOR) }), false);
+  assert.equal(Hits.fleshFirst({ kind: "bone", voxel: vox(0, BONE) }), false);
+  // the rule with a hard piece over the first voxel: none; over the third: two
+  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), g = { momentum: 1000, min: 2, ...K };
+  assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, -1)]), x) }).why, "armour");
+  assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, 3)]), x) }).take.length, 2);
+  assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, -2)]), x) }).take.length, 4); // a cell between: near only
+});
+
+test("a spear's head swung strikes blunt; thrust, it pierces", () => {
+  const head = (contact) => ({ contact });
+  assert.equal(Hits.strikesBlunt(head("piercing"), "edge"), true);
+  assert.equal(Hits.strikesBlunt(head("piercing"), "point"), false);
+  assert.equal(Hits.strikesBlunt(head("edged"), "edge"), false);
+  assert.equal(Hits.strikesBlunt(head("edged"), "point"), false);
+  assert.equal(Hits.strikesBlunt(head("blunt"), "edge"), true);
+  assert.equal(Hits.strikesBlunt(null, "edge"), false);
+  assert.equal(Hits.strikesBlunt(null, "blunt"), true);
+});
+
 test("a weapon or shield within reach of the path, and a blade landing flat", () => {
   const row = { length_mm: 800, zones: [{ from_mm: 0, to_mm: 800, contact: "edged", half_thickness_mm: 2 }] };
   // the blade vertical, swept along +x at z = 0
@@ -151,7 +187,7 @@ test("put back at once: a refused blow, a parried blow, a blow armour stopped", 
     settle(s2.B);
     assert.equal(s2.q.held.length, 0, `${what}: none left to reveal`);
   }
-  // the gate never predicts where armour is near (covered) or a guard is up
+  // the gate never predicts where a hard piece is over it (covered) or a guard is up
   const s = scene();
   assert.equal(Hits.predictable(s.layer, { momentum: 1000, min: 2, ...K, covered: () => true }).take.length, 0);
 });
