@@ -620,3 +620,34 @@ Looked into on `claude/perf-fixes`, port 8097, the same scripted setup
   above.
 - **Not checked:** frame times with the pane shown (see above); bytes
   again after the fixes; another machine; the live site.
+
+### As built (the bots' cost)
+
+The helper ran the page in a `vm` context of its own. There every read of a
+global name (`Math`, `Nav`, `Place`, `Voxels`, every `window.X` module) goes
+through the context's C++ interceptor: 50 to 200 times slower than in
+node's own context (a loop of `Math.floor` and a module call: node 26 6 ms
+against 1412 ms; node 20 12 against 354). The page's modules are
+`window.X = (() => ...)()` and call each other by name, so this was most of
+the helper's cost. No knob, no rule, no server change.
+
+- **The change** (`bots.mjs`): the stand-ins (document, canvas, socket,
+  fetch, storage, the frame shim, ...) are put on node's own global and the
+  same script runs there (`vm.runInThisContext`). `BOTS_VM=1`: its own
+  context, as before. `bots-replay.mjs --context this|own` plays either way.
+- **Same lines.** The 1,104-frame recording (five bots and a standing
+  human, two minutes) replayed both ways sent the same 7,343 lines (node 26)
+  and the same 7,177 (node 20; another V8 rounds differently).
+- **Measured.** Replay CPU, own → this: node 26 42.4 → 12.8 s, node 22
+  43.5 → 14.1 s, node 20 (Debian 13's, in the image) 65.6 → 27.7 s.
+  Live on this Mac (match, five bots, a standing human; frames a minute,
+  CPU a frame): node 26 922-938 at 34 ms → 1491-1552 at 5-8 ms; node 26 on
+  the efficiency cores (`taskpolicy -b`) 234-266 at 180-188 ms → 737-807 at
+  37-51 ms; node 20 in Linux held to half a CPU 597 at 49 ms → 776-795 at
+  34-35 ms (bound by the half CPU); node 20 unheld (new) 1110 at 26 ms.
+  The way map (`Nav.grow`) took 40-70 s, 2.5 min slowed, about 100 s at
+  half a CPU; now under 20 s, 40 s and 30 s.
+- **Not changed, found on the way:** `Nav.grow` reads the clock every 32
+  columns; in phase 2 (links) 32 columns were 25 ms (old context, fast
+  machine) to 250 ms (slowed) against its 3 ms budget, for every frame
+  until the map is done, and the helper builds it anew at every start.

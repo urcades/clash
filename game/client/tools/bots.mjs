@@ -23,7 +23,8 @@ const base = process.env.DM_URL || "http://127.0.0.1:8090";
 const key = process.env.DM_KEY || "";
 const SILENT_MS = 20000; // nothing from the server this long: it is gone
 const FRAME_MS = 33; // a frame every this many ms (the page's ~30 a second)
-const say = (...a) => console.log("bots:", ...a);
+const out = console.log.bind(console); // (the page's console is put in its place below)
+const say = (...a) => out("bots:", ...a);
 
 if (typeof WebSocket === "undefined") {
   say("this node has no WebSocket (node 22, or 20 with --experimental-websocket)");
@@ -110,7 +111,8 @@ async function main() {
     }
     send(line) { note({ k: "sent", line }); return super.send(line); }
   }
-  const pageFetch = (p, o) => fetch(new URL(p, base), o).then(async (r) => {
+  const nodeFetch = fetch;
+  const pageFetch = (p, o) => nodeFetch(new URL(p, base), o).then(async (r) => {
     if (!record) return r;
     const body = Buffer.from(await r.arrayBuffer());
     note({ k: "fetch", url: String(p), status: r.status, type: r.headers.get("content-type"), b64: body.toString("base64") });
@@ -129,24 +131,38 @@ async function main() {
     Worker: function () { return { postMessage() {}, terminate() {}, addEventListener() {}, onmessage: null }; },
     AudioContext: function () { return hole(); },
   };
-  g.window = g; g.globalThis = g; g.self = g;
   // (performance pass, slice 1) no screen: the page draws nothing and makes
   // nothing for looks (main.js's HEADLESS). `BOTS_SCREEN=1`: as before.
   g.duelHeadless = process.env.BOTS_SCREEN !== "1";
   note({ k: "start", url: url.href, headless: g.duelHeadless, date: Date.now() });
-  vm.runInContext(script, vm.createContext(g), { filename: "game.js" });
+  // (bots' cost) The page runs in node's own context, its stand-ins put on
+  // node's global: the page's every global name (Math, Nav, Grid, Voxels,
+  // ...) is then an ordinary global's read. In a context of its own
+  // (vm.createContext) each such read went through the context's C++
+  // interceptor, 50 to 200 times slower (tools: the helper's CPU a frame).
+  // The same script, the same stand-ins. `BOTS_VM=1`: its own context, as
+  // before, for comparisons.
+  if (process.env.BOTS_VM === "1") {
+    g.window = g; g.globalThis = g; g.self = g;
+    vm.runInContext(script, vm.createContext(g), { filename: "game.js" });
+  } else {
+    for (const [k, v] of Object.entries(g)) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true, enumerable: true });
+    globalThis.window = globalThis; globalThis.self = globalThis;
+    vm.runInThisContext(script, { filename: "game.js" });
+  }
+  const page = process.env.BOTS_VM === "1" ? g : globalThis; // (where the page's window is)
   say(`playing the match's bots at ${base}`);
   // (SIGUSR2: each bot's body as driven, for a look inside)
-  process.on("SIGUSR2", () => { for (const n of g.duelNpcs()) if (!n.puppet) say(JSON.stringify({ ...n, body: g.duelNpcBody(n.id) })); });
+  process.on("SIGUSR2", () => { for (const n of page.duelNpcs()) if (!n.puppet) say(JSON.stringify({ ...n, body: page.duelNpcBody(n.id) })); });
   // (a line a minute: each bot, where it is, what it does, whom it fights;
   // performance pass, slice 1: and the helper's frames, CPU and memory)
   let cpu = process.cpuUsage(), counted = 0;
   setInterval(() => {
     const used = process.cpuUsage(cpu), n = frames - counted;
     cpu = process.cpuUsage(); counted = frames;
-    say(`${n} frames in the minute, ${n ? ((used.user + used.system) / 1000 / n).toFixed(1) : "-"} ms of CPU a frame, ${Math.round(process.memoryUsage().rss / 1048576)} MB${g.duelHeadless ? "" : " (with a screen)"}`);
-    if (typeof g.duelNpcs !== "function") return;
-    const rows = g.duelNpcs().filter((n) => !n.puppet).map((n) => `${n.id}${n.dead ? " dead" : ""} ${n.mode || "-"} foe ${n.foe ?? "-"} at ${n.pos.map((v) => v.toFixed(1)).join(",")}`);
+    say(`${n} frames in the minute, ${n ? ((used.user + used.system) / 1000 / n).toFixed(1) : "-"} ms of CPU a frame, ${Math.round(process.memoryUsage().rss / 1048576)} MB${page.duelHeadless ? "" : " (with a screen)"}`);
+    if (typeof page.duelNpcs !== "function") return;
+    const rows = page.duelNpcs().filter((n) => !n.puppet).map((n) => `${n.id}${n.dead ? " dead" : ""} ${n.mode || "-"} foe ${n.foe ?? "-"} at ${n.pos.map((v) => v.toFixed(1)).join(",")}`);
     if (rows.length) say(rows.join(" | "));
   }, 60000);
 }

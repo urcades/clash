@@ -24,15 +24,18 @@
 // Options: --game <file> (default: the page's files as game/src/page.rs
 // lists them, from this checkout); --headless 0|1 (default 1); --hole
 // fresh|cached (default cached: bots.mjs's); --frames N (stop after N).
+// --context own|this (default own: a vm context of its own; this: node's
+// own, as bots.mjs now runs it).
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
+const warn = console.error.bind(console); // (the page's console may take node's place: --context this)
 const opt = (name, dflt) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : dflt; };
 const recFile = args[0];
-if (!recFile || recFile.startsWith("--")) { console.error("usage: bots-replay.mjs <recording> [--headless 0|1] [--hole fresh|cached] [--game file] [--frames N]"); process.exit(2); }
+if (!recFile || recFile.startsWith("--")) { console.error("usage: bots-replay.mjs <recording> [--headless 0|1] [--hole fresh|cached] [--game file] [--frames N] [--context own|this]"); process.exit(2); }
 const headless = opt("headless", "1") === "1", freshHoles = opt("hole", "cached") === "fresh", maxFrames = Number(opt("frames", "Infinity"));
 const here = path.dirname(fileURLToPath(import.meta.url)), gameDir = path.resolve(here, "../..");
 
@@ -62,7 +65,7 @@ function runTimers() {
     if (!next) return;
     const [id, t] = next;
     if (t.every) { t.due += t.every; t.seq = timerSeq++; } else timers.delete(id);
-    try { t.fn(...(t.args || [])); } catch (e) { console.error("timer:", e); }
+    try { t.fn(...(t.args || [])); } catch (e) { warn("timer:", e); }
   }
 }
 const perf = { now: () => clock, timeOrigin: 0, mark() {}, measure() {} };
@@ -137,10 +140,17 @@ const g = {
   AudioContext: function () { return hole(); },
   Date: FakeDate,
 };
-g.window = g; g.globalThis = g; g.self = g;
 g.duelHeadless = headless;
 let stopped = null;
-const ctx = vm.createContext(g);
+// (bots' cost) --context this (bots.mjs's way now: the page in node's own
+// context, the stand-ins on node's global) or own (default; bots.mjs's
+// BOTS_VM=1: a context of its own, every global read through its
+// interceptor). The lines sent are the same; the CPU is not.
+const own = opt("context", "own") !== "this";
+if (own) { g.window = g; g.globalThis = g; g.self = g; }
+else { for (const [k, v] of Object.entries(g)) Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true, enumerable: true }); globalThis.window = globalThis; globalThis.self = globalThis; }
+const ctx = own ? vm.createContext(g) : null;
+const inPage = (code, o) => (own ? vm.runInContext(code, ctx, o) : vm.runInThisContext(code, o));
 // each place that draws a random number its own stream, by the names of the
 // functions on the stack (positions left out: the same place in two
 // versions of a file)
@@ -152,14 +162,16 @@ function seeded(key) {
   let s = h >>> 0 || 1;
   return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
 }
-vm.runInContext("Math", ctx).random = function random() {
+inPage("Math").random = function random() {
   const lines = new Error().stack.split("\n").slice(2);
   const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));
   return f();
 };
-vm.runInContext(gameScript(), ctx, { filename: "game.js" });
+const script = gameScript();
+const cpu0 = process.cpuUsage();
+inPage(script, { filename: "game.js" });
 
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;
@@ -170,7 +182,7 @@ for (const e of events) {
   if (e.k === "frame") {
     const due = raf.splice(0);
     frameNo = ++frames;
-    for (const f of due) { try { f(clock); } catch (err) { console.error("frame:", err); } }
+    for (const f of due) { try { f(clock); } catch (err) { warn("frame:", err); } }
   } else if (e.k === "socket") {
     // (the recording's socket n is the page's n-th: opened by then, as it was)
   } else if (e.k === "open" || e.k === "close" || e.k === "error") {
@@ -185,4 +197,5 @@ for (const e of events) {
   await flush();
 }
 process.stdout.write(out.join("\n") + "\n");
-console.error(`replayed ${frames} frames, ${out.length} lines sent, ${streams.size} random streams${stopped ? `; stopped: ${stopped}` : ""}`);
+const used = process.cpuUsage(cpu0);
+warn(`replayed ${frames} frames, ${out.length} lines sent, ${streams.size} random streams${stopped ? `; stopped: ${stopped}` : ""}; ${((used.user + used.system) / 1e6).toFixed(1)} s of CPU (${own ? "own context" : "node's context"})`);
