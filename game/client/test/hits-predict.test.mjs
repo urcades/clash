@@ -45,24 +45,76 @@ test("what flesh needs: each voxel's threshold over what the ones before cost", 
   assert.equal(Hits.needs(layerOf([SKIN]), { cutCost: 60, floor: 30 })[0], 30);
 });
 
-test("the cautious rule: what may be taken, and why not", () => {
+test("the cautious rule: a share of the depth the guess cuts, at least one, none under one", () => {
   const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE, MUSCLE, MUSCLE]);
-  const g = (o) => ({ momentum: 1000, min: 2, ...K, ...o });
-  assert.equal(Hits.predictable(layer, g()).take.length, 6, "a strong blow: the whole layer");
-  // light sword (88 units) at twice: 44 >= 2 × need[n] while n <= ...
-  const light = Hits.predictable(layer, g({ momentum: 88 }));
-  const need = Hits.needs(layer, K);
-  assert.equal(light.take.length, need.filter((n) => 88 >= 2 * n).length);
-  assert.ok(light.take.length < 6 && light.take.length > 0);
-  assert.equal(Hits.predictable(layer, g({ momentum: 30 })).why, "momentum");
+  const g = (o) => ({ momentum: 1000, depthPm: 500, ...K, ...o });
+  // needs: 20, 27.4, 40.1, 43.7, 47.3, 50.9
+  const strong = Hits.predictable(layer, g());
+  assert.equal(strong.depth, 6);
+  assert.equal(strong.take.length, 3, "half the depth");
+  assert.equal(Hits.predictable(layer, g({ depthPm: 1000 })).take.length, 6);
+  assert.equal(Hits.predictable(layer, g({ momentum: 42 })).depth, 3);
+  assert.equal(Hits.predictable(layer, g({ momentum: 42 })).take.length, 1, "half of three, rounded down");
+  assert.equal(Hits.predictable(layer, g({ momentum: 21 })).take.length, 1, "at least one");
+  assert.equal(Hits.predictable(layer, g({ momentum: 42, depthPm: 0 })).take.length, 1);
+  assert.equal(Hits.predictable(layer, g({ momentum: 19 })).why, "momentum", "none under one voxel");
   assert.equal(Hits.predictable(layer, g({ blunt: true })).why, "blunt");
   assert.equal(Hits.predictable(layer, g({ flat: true })).why, "flat");
   assert.equal(Hits.predictable(layer, g({ solidNear: true })).why, "weapon near");
   assert.equal(Hits.predictable(layer, g({ guarded: true })).why, "guard");
   assert.equal(Hits.predictable([], g()).why, "no flesh");
-  // armour near the third voxel: the two before it only; near the first: none
-  assert.equal(Hits.predictable(layer, g({ covered: (v) => v.z >= 2 })).take.length, 2);
+  // a hard piece over the third voxel: the depth ends before it
+  assert.equal(Hits.predictable(layer, g({ covered: (v) => v.z >= 2 })).depth, 2);
+  assert.equal(Hits.predictable(layer, g({ covered: (v) => v.z >= 2, depthPm: 1000 })).take.length, 2);
   assert.equal(Hits.predictable(layer, g({ covered: () => true })).why, "armour");
+});
+
+test("a point's need: the yield at the zone's pierce_pm, the cost at strike.pierce_cost", () => {
+  const P = { ...K, point: true, pierce: 590, pierceCost: 500 };
+  const need = Hits.needs(layerOf([SKIN, FAT]), P);
+  assert.ok(Math.abs(need[0] - 20 * 0.59) < 1e-9);
+  assert.ok(Math.abs(need[1] - ((40 * 60 * 500 / 1000 * 590 / 1000) / 1000 + 25 * 0.59)) < 1e-9);
+  // the floor still counts
+  assert.equal(Hits.needs(layerOf([SKIN]), { ...P, floor: 30 })[0], 30);
+  // a point goes deeper than an edge on the same momentum
+  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE, MUSCLE, MUSCLE]);
+  assert.ok(Hits.predictable(layer, { momentum: 30, depthPm: 1000, ...P }).depth > Hits.predictable(layer, { momentum: 30, depthPm: 1000, ...K }).depth);
+});
+
+test("the item materials are the server's (game/src/arms.rs ITEM_MATERIALS)", () => {
+  const rs = fs.readFileSync(path.join(here, "../../src/arms.rs"), "utf8");
+  const block = rs.slice(rs.indexOf("const ITEM_MATERIALS"), rs.indexOf("];", rs.indexOf("const ITEM_MATERIALS")));
+  const rows = [...block.matchAll(/\("(\w+)", item_material\(([-\d, ]+)\)\)/g)].map((m) => [m[1], m[2].split(",").map((x) => Number(x.trim()))]);
+  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
+  assert.deepEqual(rows.map((r) => r[0]), MAT);
+  // item_material(density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm, shatter_pm, point_pm, spread_pm)
+  for (const [i, [, a]] of rows.entries()) assert.deepEqual(Hits.ITEM[i], [a[1], a[2], a[5], a[8]], MAT[i]);
+});
+
+test("through soft armour over the entry: passed at its yield and paid for, or the blade turned", () => {
+  const CLOTH = 8, PADDING = 4, k = { cutCost: 60, edgePm: 5500, pierce: 1000, pierceCost: 500 };
+  // an edge: cloth yields at 25 × 5.5 = 137.5 units, costs 45 × 60 × 5500 / 10^6
+  assert.deepEqual(Hits.throughSoft([CLOTH], 100, k), { m: 0, turned: true });
+  const e = Hits.throughSoft([CLOTH], 200, k);
+  assert.equal(e.turned, false);
+  assert.ok(Math.abs(e.m - (200 - 14.85)) < 1e-9);
+  // a point: cloth yields at 25 × 600 / 1000 = 15, costs 45 × 60 × 500 / 1000 / 1000
+  const p = Hits.throughSoft([CLOTH], 100, { ...k, armourPoint: true });
+  assert.ok(Math.abs(p.m - (100 - 1.35)) < 1e-9);
+  assert.equal(Hits.throughSoft([CLOTH], 14, { ...k, armourPoint: true }).turned, true);
+  // the layer pays its voxels' mean cost
+  const two = Hits.throughSoft([CLOTH, PADDING], 100, { ...k, armourPoint: true });
+  assert.ok(Math.abs(two.m - (100 - (1.35 + 0.84) / 2)) < 1e-9);
+  assert.deepEqual(Hits.throughSoft([], 50, k), { m: 50, turned: false });
+  // in the rule: turned, none; passed, the depth on what is left
+  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), soft = () => [CLOTH];
+  assert.equal(Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  assert.equal(Hits.predictable(layer, { momentum: 160, depthPm: 1000, ...K, ...k, soft }).depth, 4);
+  assert.equal(Hits.predictable(layer, { momentum: 160 + 14.85 - 147, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  // softOver: the soft cells on the voxel or a face of it
+  const v = vox(0, SKIN), cells = new Map([[Voxels.key(3, 1, 2, -1), CLOTH], [Voxels.key(3, 1, 2, -3), PADDING]]);
+  assert.deepEqual(Hits.softOver(cells, v), [CLOTH]);
+  assert.deepEqual(Hits.softOver(new Map(), v), []);
 });
 
 test("only a hard piece right over the entry keeps a prediction off; cloth, padding, leather and near pieces do not", () => {
@@ -78,13 +130,22 @@ test("only a hard piece right over the entry keeps a prediction off; cloth, padd
   assert.equal(Hits.hardOver(new Set([at(1, 1, 0)]), v), false); // an edge's neighbour, not a face's
   assert.equal(Hits.hardOver(new Set(), v), false);
   assert.equal(Hits.hardOver(null, v), false);
+  // with its body known: out from its open faces, up to three cells (over
+  // a wound's floor), never through its body to the side
+  const floor = vox(2, MUSCLE), body = new Set();
+  for (let x = -3; x <= 5; x++) for (let y = -2; y <= 6; y++) for (let z = 0; z <= 6; z++) if (!(x === 1 && y === 2 && z < 2)) body.add(Voxels.key(3, x, y, z));
+  const occupied = (k) => body.has(k);
+  assert.equal(Hits.hardOver(new Set([at(0, 0, -1)]), floor, occupied), true, "two cells out over the wound");
+  assert.equal(Hits.hardOver(new Set([at(0, 0, -2)]), floor, occupied), false, "four cells out");
+  assert.equal(Hits.hardOver(new Set([at(3, 0, 2)]), floor, occupied), false, "to the side, through flesh");
+  assert.deepEqual(Hits.softOver(new Map([[at(0, 0, 0), 8]]), floor, occupied), [8]);
   // flesh a near piece made "armour" (slice 2's feel) still counts as flesh first
   assert.equal(Hits.fleshFirst({ kind: "flesh", voxel: v }), true);
   assert.equal(Hits.fleshFirst({ kind: "armour", voxel: v }), true);
   assert.equal(Hits.fleshFirst({ kind: "armour", voxel: vox(0, Hits.ARMOR) }), false);
   assert.equal(Hits.fleshFirst({ kind: "bone", voxel: vox(0, BONE) }), false);
   // the rule with a hard piece over the first voxel: none; over the third: two
-  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), g = { momentum: 1000, min: 2, ...K };
+  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), g = { momentum: 1000, depthPm: 1000, ...K };
   assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, -1)]), x) }).why, "armour");
   assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, 3)]), x) }).take.length, 2);
   assert.equal(Hits.predictable(layer, { ...g, covered: (x) => Hits.hardOver(new Set([at(0, 0, -2)]), x) }).take.length, 4); // a cell between: near only
@@ -99,6 +160,17 @@ test("a spear's head swung strikes blunt; thrust, it pierces", () => {
   assert.equal(Hits.strikesBlunt(head("blunt"), "edge"), true);
   assert.equal(Hits.strikesBlunt(null, "edge"), false);
   assert.equal(Hits.strikesBlunt(null, "blunt"), true);
+});
+
+test("only what the cutting zones meet: a voxel the haft meets first ends the run", () => {
+  const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]).map((e, i) => ({ ...e, index: 10 + i }));
+  const spear = [{ contact: "blunt" }, { contact: "piercing" }];
+  assert.deepEqual(Hits.bladeOnly(layer, spear, (i) => (i === 1 ? [10, 11, 13] : [12])).map((e) => e.index), [10, 11]);
+  assert.equal(Hits.bladeOnly(layer, spear, (i) => (i === 1 ? [] : [10, 11, 12, 13])).length, 0);
+  // one zone, or no blunt one: the layer as it is
+  assert.equal(Hits.bladeOnly(layer, [{ contact: "edged" }], () => []).length, 4);
+  assert.equal(Hits.bladeOnly(layer, [{ contact: "edged" }, { contact: "piercing" }], () => []).length, 4);
+  assert.equal(Hits.bladeOnly(layer, undefined, () => []).length, 4);
 });
 
 test("a weapon or shield within reach of the path, and a blade landing flat", () => {
@@ -189,7 +261,7 @@ test("put back at once: a refused blow, a parried blow, a blow armour stopped", 
   }
   // the gate never predicts where a hard piece is over it (covered) or a guard is up
   const s = scene();
-  assert.equal(Hits.predictable(s.layer, { momentum: 1000, min: 2, ...K, covered: () => true }).take.length, 0);
+  assert.equal(Hits.predictable(s.layer, { momentum: 1000, depthPm: 500, ...K, covered: () => true }).take.length, 0);
 });
 
 test("no reply in time: put back; the server's frame after takes what it took", () => {

@@ -356,3 +356,61 @@ spectator pages are unchanged.
     uses the point's cost (or a point predicts only its first voxel or
     two).
 
+#### The guess follows the server's rules (slice 3, the coordinator's "do both")
+
+- **Soft armour paid for, as strike.rs's armour layer.** The item rows
+  `Hits.ITEM` ([shear_y, shear_f, absorb_pm, point_pm] by items.rs
+  MATERIALS index; a test reads them from arms.rs ITEM_MATERIALS). The
+  first soft worn voxel(s) over a voxel of the walk is the blow's armour
+  layer (the server charges only the first armour step): each passed when
+  the momentum ≥ its yield (an edge: shear_y × `armour.edge_pm` / 1000,
+  5.5 × shear_y: cloth 137.5 units, padding 66, leather 165; a thrust:
+  shear_y × point_pm / 1000 × the head's pierce_pm / 1000: cloth 15),
+  costing (edge) shear_f × cut_cost × edge_pm / 10^6 or (point) shear_f ×
+  cut_cost × `strike.pierce_cost` / 1000 × pierce_pm / 10^6, the layer
+  paying its mean (`Hits.throughSoft`). Not passed, the server turns the
+  blade and meets the rest blunt: nothing cut, none predicted ("soft
+  armour"). Its absorb_pm only counts for a blow turned, so it is not used
+  for a cut. In effect an edge rarely gets through cloth; a point does.
+- **A point's cost** (`Hits.cutOf`): a piercing head thrusting yields at
+  shear_y × pierce_pm / 1000 and costs shear_f × cut_cost × pierce_cost /
+  1000 × pierce_pm / 10^6 (strike.rs); an edged zone thrusting cuts flesh
+  as an edge (as the server does).
+- **The margin** (`hits.predict_depth_pm` 500, replacing `hits.predict_min`;
+  the knob count stays 652): the depth is the voxels the guessed momentum
+  cuts in the server's walk (hard piece, soft layer, yield and cost voxel
+  by voxel, `Hits.predictable`); taken: depth × 500 / 1000 rounded down, at
+  least one; none under one voxel.
+- **"Over" made to see a wound's floor**: the cells over a voxel are its
+  own and, out from each open face (no voxel of its body there), up to
+  three cells to the first of its body (`Hits.overKeys`; with no body, its
+  six faces). The measure showed blows into a wound's floor met the piece
+  over the old skin two cells out. A piece to the side, through flesh, does
+  not count.
+- **Only the cutting zones** (`Hits.bladeOnly`): for a weapon with a blunt
+  zone (a spear's haft), only the run of the layer its non-blunt zones meet
+  (Cut.preview per zone); a voxel the haft reaches first is met blunt by the
+  server. Skipped as "haft" when none is left. The measure found spear
+  thrusts whose point never reached the voxels the page took.
+- Tests (14 in `hits-predict.test.mjs` now): the item rows against arms.rs,
+  throughSoft (edge turned and passed, point, the mean), the point's need,
+  the depth margin, over a wound's floor, bladeOnly.
+- **Measured** (same setup, each run 30 windows; the bots' blows):
+
+  | run | clicked | predicted | put back | causes |
+  |---|---|---|---|---|
+  | soft paid, point cost, margin | 96 | 10 | 6 (60 %) | 5 spear thrusts nothing removed, no soft piece seen over the entry |
+  | + over a wound's floor | 119 | 39 | 15 (38 %) | 12 nothing removed (spear and katana points, broadsword edges), 3 partly |
+  | + the server's walk for a later soft layer | 54 | 14 | 5 (36 %) | 5 spear points, nothing removed, no armour near 3 of them |
+  | + only the cutting zones | 42 | **14 (25 voxels)** | **2 (14 %)** | 2 spear points into cloth, stopped early (stopped at 32 and 613 ‰) |
+
+  Same input: the last run's recording (10508 frames) played again with
+  prediction on and with `hits.predict 0`: the 61626 lines sent are the
+  same, byte for byte (330.0 s and 334.7 s of CPU).
+  Not predicted in the last run: 9 haft, 7 hard armour, 4 soft armour
+  turned, 5 a weapon near, 1 flat, 1 bone, 1 momentum. Every first voxel
+  hidden in the frame of the contact. 2 of 14 is above the 5 % target and
+  too few blows to call it; the two left are a spear point stopped in cloth
+  the page passed (a guess: a padding layer under the cloth counted in
+  another step, or a mail cell met by the point beside the entry).
+

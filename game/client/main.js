@@ -6321,22 +6321,24 @@ const duelMain = (DM) => {
     return false;
   }
   // Body `body`'s worn armour cells ({ keys: Voxels.key's, hard: those of
-  // metal or hard material, Hits.HARD }, kept while its
+  // metal or hard material, Hits.HARD, soft: the rest, key → material },
+  // kept while its
   // items stay as they are), or null when it wears none.
   function coverOf(body) {
     const worn = armourBy.get(body);
     if (!worn || !worn.length) return null;
     let c = coverCache.get(body);
     if (!c || c.ver !== itemVer || c.worn !== worn) {
-      const keys = new Set(), hard = new Set();
+      const keys = new Set(), hard = new Set(), soft = new Map();
       for (const { item } of worn) {
         for (const v of (itemCells.get(item) || { cells: [] }).cells) {
           const key = Voxels.key(v.part, v.x, v.y, v.z);
           keys.add(key);
           if (Hits.HARD.has(v.material)) hard.add(key); // (instant hits, slice 3: what keeps a prediction off)
+          else if (Number.isInteger(v.material)) soft.set(key, v.material); // (and what a predicted cut goes through: Hits.throughSoft)
         }
       }
-      c = { ver: itemVer, worn, keys, hard };
+      c = { ver: itemVer, worn, keys, hard, soft };
       coverCache.set(body, c);
     }
     return c;
@@ -8654,7 +8656,7 @@ const duelMain = (DM) => {
     const v = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
     return {
       on: v("hits.at_contact", 1000) > 0, splash: v("hits.splash_pm", 333) / 1000, flinch: v("hits.flinch_pm", 750) / 1000, voxels: Math.max(0, Math.round(v("hits.predict_voxels", 24000) / 1000)),
-      predict: v("hits.predict", 1000) > 0, predictMin: v("hits.predict_min", 2000) / 1000, nearM: v("hits.predict_near_mm", 100) / 1000,
+      predict: v("hits.predict", 1000) > 0, depthPm: v("hits.predict_depth_pm", 500), nearM: v("hits.predict_near_mm", 100) / 1000,
     };
   }
   // Whether body `id` is one this page fights with (its strikes are its own).
@@ -8745,8 +8747,9 @@ const duelMain = (DM) => {
   // `edge`) that met flesh first (`met`) takes out at once the voxels of
   // `layer` (Hits.surface) the cautious rule allows (Hits.predictable:
   // edged, not flat, no weapon or shield of the target's near the path,
-  // its guard not up nor just pressed, no worn piece near, the guessed
-  // momentum `hits.predict_min` times what flesh needs), revealed with the
+  // its guard not up nor just pressed, no hard piece right over it, soft
+  // ones paid for as the server does; `hits.predict_depth_pm` of the depth
+  // the guessed momentum cuts), revealed with the
   // blade through the reveal queue and only HIDDEN from the body's mesh
   // (Hits.view): the page's voxels, and all it sends, stay the server's.
   // The reply corrects it: refused, nothing removed or a voxel the server
@@ -8756,14 +8759,30 @@ const duelMain = (DM) => {
     if (!k.predict) return;
     if (!Hits.fleshFirst(met)) return Hits.skipped(predictBook, met.kind);
     if (met.kind !== "flesh") layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels); // (a worn piece near it: only a hard one right over it keeps the cut off)
-    const cover = coverOf(met.body);
+    // (only what the weapon's cutting zones meet: the server meets a voxel
+    // the haft reaches with the haft, blunt, and cuts nothing there)
+    try {
+      const wr = rowOf(h.weapon) || h.row;
+      layer = Hits.bladeOnly(layer, wr && wr.zones, (zone) => Cut.preview(h.samples, met.rigid, h.reach, Math.max(1, 4 * k.voxels), zone).hits);
+    } catch (e) {
+      logOnce("hits blade", e);
+      return;
+    }
+    if (!layer.length) return Hits.skipped(predictBook, "haft");
+    const cover = coverOf(met.body), bodySet = sets.get(met.body), occupied = bodySet ? (key) => bodySet.voxels.has(key) : null;
     let g;
     try {
       const v = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
+      const row = rowOf(h.weapon) || h.row, zs = row && Array.isArray(row.zones) ? row.zones : [], head = zs.length ? zs[zs.length - 1] : null;
       g = {
-        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(rowOf(h.weapon) || h.row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
+        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
         solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
-        covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel), momentum: predictMomentum(h), min: k.predictMin, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
+        covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel, occupied), soft: (voxel) => Hits.softOver(cover && cover.soft, voxel, occupied),
+        momentum: predictMomentum(h), depthPm: k.depthPm, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
+        // (a point: a piercing head thrusting, in flesh; any thrust against
+        // armour, as the server's plate point flag near the tip)
+        point: !!head && head.contact === "piercing" && c.contact === "point", armourPoint: c.contact === "point",
+        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500),
       };
     } catch (e) {
       logOnce("hits predict", e);
@@ -8773,7 +8792,7 @@ const duelMain = (DM) => {
     if (!p.take.length) return Hits.skipped(predictBook, p.why);
     const pr = Hits.predict(predictBook, h.key, met.body, p.take, c.q, now);
     if (pr) Cut.hold(c.q, pr.changes);
-    if (pr && hitsAid.log) pr.guess = { weapon: h.weapon, contact: c.contact, guess: Math.round(g.momentum), need: Math.round(Hits.needs(p.take, g).pop()), n: p.take.length, tissues: p.take.map((e) => e.voxel.tissue).join("") }; // (the check's log)
+    if (pr && hitsAid.log) pr.guess = { weapon: h.weapon, contact: c.contact, guess: Math.round(g.momentum), need: Math.round(Hits.needs(p.take, g).pop()), n: p.take.length, depth: p.depth, soft: g.soft(layer[0].voxel).length, near: p.take.filter((e) => armourOver(met.body, e.voxel)).length, tissues: p.take.map((e) => e.voxel.tissue).join("") }; // (the check's log)
   }
   // The momentum a prediction counts on (units): the swing's guess
   // (h.momentum) as the server starts it for the striker at its lowest

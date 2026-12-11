@@ -131,23 +131,37 @@ window.Hits = (() => {
   // server's tissue index; null for bone and a shell (never predicted).
   const FLESH = [[20, 40], [25, 45], [35, 60], null, [30, 30], [15, 30], [15, 30], [15, 30], [15, 30], null, [25, 45], [25, 45], [35, 60], [15, 30], [15, 30], [15, 30], [15, 30]];
 
-  // The momentum (whole units) an edge needs to take out the first 1, 2, ...
-  // voxels of `layer` (surface's), by the server's edged rule (strike.rs:
-  // each voxel while momentum ≥ max(its shear_y, the floor), costing
-  // shear_f × cut_cost / 1000; no bind, no roll): [need of 1, need of 2, ...],
-  // up to the first voxel that is not flesh. `k`: { cutCost
-  // (strike.cut_cost as stored: 60), floor (strike.floor / 1000: units) }.
+  // The momentum (whole units) a blade needs to take out the first 1, 2,
+  // ... voxels of `layer` (surface's), by the server's rules (strike.rs):
+  // each voxel while momentum ≥ max(its shear yield, the floor), costing
+  // its cut. An edge: yield shear_y, cost shear_f × cut_cost / 1000 (no
+  // bind, no roll). A point (`k.point`: a piercing zone thrusting): yield
+  // shear_y × pierce_pm / 1000, cost shear_f × cut_cost × pierce_cost /
+  // 1000 × pierce_pm / 1000 (/ 1000 for units). [need of 1, need of 2,
+  // ...], up to the first voxel that is not flesh. `k`: { cutCost
+  // (strike.cut_cost as stored: 60), floor (strike.floor / 1000: units),
+  // point, pierce (the zone's pierce_pm), pierceCost (strike.pierce_cost) }.
   function needs(layer, k) {
-    const out = [], cut = Number.isFinite(k && k.cutCost) ? k.cutCost : 60, floor = Number.isFinite(k && k.floor) ? k.floor : 8;
+    const out = [];
     let spent = 0, most = 0;
     for (const e of layer || []) {
-      const row = e && e.voxel ? FLESH[e.voxel.tissue] : null;
-      if (!row) break;
-      most = Math.max(most, spent + Math.max(row[0], floor));
+      const c = cutOf(e, k);
+      if (!c) break;
+      most = Math.max(most, spent + c.at);
       out.push(most);
-      spent += (row[1] * cut) / 1000;
+      spent += c.cost;
     }
     return out;
+  }
+  // One flesh voxel `e` (a layer's entry) to a blade (needs' `k`): { at (the
+  // momentum it needs: its yield or the floor), cost }, or null if not flesh.
+  function cutOf(e, k) {
+    const row = e && e.voxel ? FLESH[e.voxel.tissue] : null;
+    if (!row) return null;
+    const cut = Number.isFinite(k && k.cutCost) ? k.cutCost : 60, floor = Number.isFinite(k && k.floor) ? k.floor : 8;
+    const point = !!(k && k.point), pierce = point && Number.isFinite(k.pierce) ? k.pierce : 1000, pc = point && Number.isFinite(k.pierceCost) ? k.pierceCost : 500;
+    const yieldAt = point ? (row[0] * pierce) / 1000 : row[0];
+    return { at: Math.max(yieldAt, floor), cost: point ? (row[1] * cut * pc / 1000 * pierce / 1000) / 1000 : (row[1] * cut) / 1000 };
   }
 
   // Whether weapon row `row` moving along `samples` comes within `margin`
@@ -187,30 +201,100 @@ window.Hits = (() => {
     return Math.abs(dot(dd, e)) / (dl * el) < Math.cos((flatDeg * Math.PI) / 180);
   }
 
+  // Of `layer` (surface's), the run its weapon's cutting zones meet: for a
+  // weapon (`zones`, its row's) with a blunt zone (a haft, a grip), the
+  // voxels `metBy(i)` (Cut.preview's hits for zone i, with a box reach)
+  // has for a zone that is not blunt, up to the first that none of them
+  // meets (the server meets that one with the haft: blunt, nothing cut).
+  function bladeOnly(layer, zones, metBy) {
+    if (!layer || !layer.length || !Array.isArray(zones) || zones.length < 2) return layer;
+    const cutting = zones.map((z, i) => (z && z.contact !== "blunt" ? i : -1)).filter((i) => i >= 0);
+    if (cutting.length === zones.length) return layer;
+    const met = new Set();
+    for (const i of cutting) for (const v of metBy(i)) met.add(v);
+    let n = 0;
+    while (n < layer.length && met.has(layer[n].index)) n++;
+    return layer.slice(0, n);
+  }
+
+  // The server's item materials (game/src/arms.rs ITEM_MATERIALS, in
+  // items.rs MATERIALS order; a test reads them from there): [shear_y,
+  // shear_f, absorb_pm, point_pm].
+  const ITEM = [[400, 600, 50, 4000], [320, 480, 60, 4000], [60, 95, 300, 1000], [30, 55, 400, 1000], [12, 28, 700, 1000], [120, 60, 30, 1000], [900, 1200, 20, 4000], [360, 520, 40, 200], [25, 45, 250, 600]];
+
+  // A blow through the soft worn voxels `mats` (material indices) over its
+  // entry, with momentum `m` (units), as strike.rs's armour layer (the
+  // first step's armour, unheavy): each voxel passed when m ≥ its yield
+  // (an edge: shear_y × armour.edge_pm / 1000; a point, `k.armourPoint`:
+  // shear_y × point_pm / 1000 × pierce_pm / 1000), costing (an edge)
+  // shear_f × cut_cost × edge_pm / 10^6, (a point) shear_f × cut_cost ×
+  // pierce_cost / 1000 × pierce_pm / 1000 / 1000, all kept; the layer pays
+  // its voxels' mean cost. One not passed turns the blade: the rest of the
+  // body is met blunt, nothing is cut (its material's absorb_pm is what
+  // is kept of a blow turned). { m (what is left, units), turned }.
+  function throughSoft(mats, m, k) {
+    if (!mats || !mats.length) return { m, turned: false };
+    const cut = Number.isFinite(k.cutCost) ? k.cutCost : 60, edge = Number.isFinite(k.edgePm) ? k.edgePm : 5500;
+    const pierce = Number.isFinite(k.pierce) ? k.pierce : 1000, pc = Number.isFinite(k.pierceCost) ? k.pierceCost : 500;
+    let cost = 0;
+    for (const i of mats) {
+      const row = ITEM[i];
+      if (!row) return { m: 0, turned: true };
+      const at = k.armourPoint ? (row[0] * row[3] / 1000 * pierce) / 1000 : (row[0] * edge) / 1000;
+      if (!(m >= at)) return { m: 0, turned: true };
+      cost += k.armourPoint ? (row[1] * cut * pc / 1000 * pierce / 1000) / 1000 : (row[1] * cut * edge) / 1e6;
+    }
+    return { m: m - cost / mats.length, turned: false };
+  }
+
   // The cautious rule: of `layer` (surface's), the voxels a blow may take
-  // out at once: { take (a prefix of layer), why (null, or the first reason
-  // none or not all are taken) }. `g`: { blunt (a blunt contact: crushes,
-  // not cuts), flat (lands with its flat), solidNear (a held weapon or a
-  // shield of the target's within reach of the path), guarded (the target's
-  // guard up or freshly pressed: a parry may come), covered(voxel) (a hard
-  // worn piece right over it: hardOver), momentum (guessed, units), min (`hits.predict_min`
-  // as a factor), cutCost, floor }. Each voxel taken is one the guessed
-  // momentum takes `min` times over (needs).
+  // out at once: { take (a prefix of layer), why (null, or the reason none
+  // is taken), depth (the voxels the guess takes) }. `g`: { blunt (a blunt
+  // contact: crushes, not cuts), flat (lands with its flat), solidNear (a
+  // held weapon or a shield of the target's within reach of the path),
+  // guarded (the target's guard up or freshly pressed: a parry may come),
+  // covered(voxel) (a hard worn piece right over it: hardOver), soft(voxel)
+  // (the soft worn voxels' materials right over it: softOver), momentum
+  // (guessed, units), depthPm (`hits.predict_depth_pm`: the share of the
+  // depth taken), and needs' and throughSoft's knobs }. The depth: the
+  // voxels the momentum left after the soft armour takes (needs), up to a
+  // hard piece; taken: that × depthPm, at least one; none under one.
   function predictable(layer, g) {
-    const none = (why) => ({ take: [], why });
+    const none = (why) => ({ take: [], why, depth: 0 });
     if (!layer || !layer.length) return none("no flesh");
     if (g.blunt) return none("blunt");
     if (g.flat) return none("flat");
     if (g.solidNear) return none("weapon near");
     if (g.guarded) return none("guard");
     if (!(g.momentum > 0)) return none("momentum");
-    const need = needs(layer, g);
-    let n = 0, why = null;
-    for (; n < need.length; n++) {
-      if (g.covered && g.covered(layer[n].voxel)) { why = "armour"; break; }
-      if (!(g.momentum >= g.min * need[n])) { why = "momentum"; break; }
+    if (g.covered && g.covered(layer[0].voxel)) return none("armour");
+    // the server's walk, voxel by voxel: a hard piece over one ends it; the
+    // first soft one over one is the blow's armour layer (strike.rs: only
+    // the first armour step is charged), passed and paid for or the blade
+    // turned (the rest blunt: nothing more cut); then the voxel's yield
+    // (or the floor) and its cost (cutOf)
+    let m = g.momentum, d = 0, softMet = false, turned = false;
+    for (; d < layer.length; d++) {
+      const voxel = layer[d].voxel, c = cutOf(layer[d], g);
+      if (!c) break;
+      if (d > 0 && g.covered && g.covered(voxel)) break;
+      if (!softMet && g.soft) {
+        const mats = g.soft(voxel);
+        if (mats && mats.length) {
+          softMet = true;
+          const t = throughSoft(mats, m, g);
+          if (t.turned) { turned = true; break; }
+          m = t.m;
+        }
+      }
+      if (!(m >= c.at)) break;
+      m -= c.cost;
     }
-    return { take: layer.slice(0, n), why: n === 0 ? why || "no flesh" : null };
+    if (turned && d === 0) return none("soft armour");
+    if (d < 1) return none(cutOf(layer[0], g) ? "momentum" : "no flesh");
+    const share = Number.isFinite(g.depthPm) ? g.depthPm : 500;
+    const n = Math.max(1, Math.floor((d * share) / 1000));
+    return { take: layer.slice(0, n), why: null, depth: d };
   }
 
   // Whether a blow whose weapon's head (Cut.head's) meets with `contact`
@@ -222,17 +306,41 @@ window.Hits = (() => {
   // The worn materials that keep a prediction off (items.rs MATERIALS, by
   // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail).
   // Leather, padding and cloth do not (the owner: cloth and padding no
-  // longer block; leather, as soft, is a guess).
+  // longer block; leather, as soft, is a guess): throughSoft prices them.
   const HARD = new Set([0, 1, 2, 5, 6, 7]);
-  // Whether one of `keys` (Voxels.key's of a body's hard worn cells) lies
-  // right over voxel `v`: on its own cell or on one of its six faces (a
-  // piece merely near, two cells off, does not count).
-  function hardOver(keys, v) {
+  // The cells right over voxel `v` (Voxels.key's): its own, and out from
+  // each of its open faces (the neighbour not in its body: `occupied(key)`)
+  // up to `reach` cells, to the first one of its body: what lies over a
+  // wound's floor as well as over whole skin. A piece to the side does not
+  // count. With no `occupied`, its own cell and its six faces.
+  const FACES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  function overKeys(v, occupied, reach = 3) {
+    const key = window.Voxels.key, out = [key(v.part, v.x, v.y, v.z)];
+    for (const [dx, dy, dz] of FACES) {
+      for (let n = 1; n <= (occupied ? reach : 1); n++) {
+        const k = key(v.part, v.x + dx * n, v.y + dy * n, v.z + dz * n);
+        if (occupied && occupied(k)) break;
+        out.push(k);
+      }
+    }
+    return out;
+  }
+  // Whether one of `keys` (a Set of a body's hard worn cells' Voxels.key's)
+  // lies right over voxel `v` (overKeys; a piece merely near does not count).
+  function hardOver(keys, v, occupied) {
     if (!keys || !keys.size || !v) return false;
-    const key = window.Voxels.key;
-    if (keys.has(key(v.part, v.x, v.y, v.z))) return true;
-    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) if (keys.has(key(v.part, v.x + dx, v.y + dy, v.z + dz))) return true;
-    return false;
+    return overKeys(v, occupied).some((k) => keys.has(k));
+  }
+  // The materials of `cells` (Map of Voxels.key → material index: a body's
+  // soft worn cells) right over voxel `v` (overKeys).
+  function softOver(cells, v, occupied) {
+    const out = [];
+    if (!cells || !cells.size || !v) return out;
+    for (const k of overKeys(v, occupied)) {
+      const m = cells.get(k);
+      if (m !== undefined) out.push(m);
+    }
+    return out;
   }
   // Whether a blow that met `met` (first's) met flesh first as far as a
   // prediction goes: flesh, or flesh that only a worn piece near it made
@@ -400,6 +508,6 @@ window.Hits = (() => {
 
   return {
     first, surface, swingMomentum, splash, kindOf, aid, summary, BONE, ARMOR,
-    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt,
+    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt, ITEM, throughSoft, softOver, overKeys, bladeOnly,
   };
 })();
