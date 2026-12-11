@@ -596,6 +596,7 @@ window.Sound = (() => {
   // no tally (not known), the plain fleshy impact of slice 1.
   function blow(v, d) {
     const t = d.tissue;
+    if (d.after) return t ? blowAfter(v, d, t) : undefined; // (instant hits, slice 2)
     if (!t) return MATTER.has(family(d.material)) ? strike(v, d, family(d.material)) : plainBlow(v, d);
     // (the sound pass, slice 2) a missile: its meeting with the armour the
     // body wears first; one that met a held thing (heard as it met) or
@@ -681,6 +682,29 @@ window.Sound = (() => {
     }
     // 6. a piece came off
     if (severed) sever(v, d, { after: 0.01 + tearDur, soft, bone: bonesHit, blunt });
+  }
+  // (instant hits, slice 2) A blow already heard at contact (its weapon's
+  // contact, the tear through the flesh it met first, the armour it met),
+  // its reply's part: only what the server's tally adds, layers 3 to 6 of
+  // `blow` (bone, crushed flesh, lodged or on through, a piece off), at
+  // once; nothing when it adds none of them.
+  function blowAfter(v, d, t) {
+    const contact = d.contact || (d.blunt ? "blunt" : "edge"), blunt = contact === "blunt";
+    const m = Number.isFinite(d.momentum) && d.momentum > 0 ? d.momentum / (d.momentum + 300) : 0.25 + 0.35 * (d.charge || 0);
+    const soft = (t.skin || 0) + (t.fat || 0) + (t.muscle || 0) + (t.nerve || 0) + (t.organ || 0) * 1.5;
+    const bone = t.bone || 0, crushed = t.crushed || 0, crushedBone = t.crushedBone || 0, bonesHit = bone + crushedBone;
+    const severed = !!d.severed || d.pieceVoxels > 0;
+    if (bonesHit > 0) bones(v, { delay: 0, edge: !blunt && bone >= crushedBone, many: bonesHit, m });
+    if (bonesHit > 0 && d.missile === "round") clicks(v, { delay: 0.008, n: Math.min(10, 3 + bonesHit), gap: 0.008, spread: 0.9, freq: 3400, gain: 0.02 + 0.02 * m });
+    if (crushed - crushedBone > 0) noise(v, { dur: (0.08 + 0.06 * Math.min(1, crushed / 40)) * vary(0.15), type: "lowpass", freq: 380 * vary(0.15), q: 1.2, gain: (0.05 + 0.08 * Math.min(1, crushed / 40)) * vary(0.15), attack: 0.006 });
+    if (d.stopped && !blunt && soft + bonesHit > 0) {
+      tone(v, { dur: 0.07 * vary(0.15), freq: 75 * vary(0.1), to: 38, gain: (0.09 + 0.1 * m) * vary(0.15) });
+      noise(v, { dur: 0.03 * vary(0.2), type: "lowpass", freq: 500 * vary(0.15), q: 0.9, gain: 0.05 * vary(0.2) });
+    } else if (Number.isFinite(d.left) && d.left > 0 && soft + bonesHit > 0) {
+      const l = d.left / (d.left + 300), dur = (0.08 + 0.1 * l) * vary(0.15), f = 900 * vary(0.15);
+      noise(v, { dur, freq: [[0, f * 1.3], [dur, f * 0.7]], q: 1.2, gain: 0.04 * l * vary(0.2), attack: dur * 0.2 });
+    }
+    if (severed) sever(v, d, { after: 0, soft, bone: bonesHit, blunt });
   }
   // (the sound pass, slice 1) A blow on matter, not a body (a round
   // meeting the place; later an arrow or a thrown thing): stone a hard

@@ -283,6 +283,10 @@ window.SoundEvents = (() => {
       heavy: !!d.heavy,
       down: !!d.down,
       stomp: !!d.stomp,
+      // (instant hits, slice 2) the blow was heard at contact, from what the
+      // page saw: this, its reply's part, is only what the server's tally
+      // adds (bone, crushing, lodged or through, a piece off)
+      after: !!d.after,
     };
   }
   // (the sound pass, slice 1) A body's speaker facts from its Creature row

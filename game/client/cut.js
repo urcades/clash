@@ -817,6 +817,8 @@ window.Cut = (() => {
   // What placing a voxel set needs, made once per change of the set: per
   // voxel its bone and its centre in that bone's frame (metres), in the
   // set's order. `skin` is Rig.skin's; `voxelMetres` the voxel size.
+  // (instant hits, slice 2: `voxels`, the set's voxels in that order, so
+  // an index `preview` meets names its voxel: Hits)
   function rigid(set, skin, voxelMetres) {
     const voxels = Array.from(set.voxels.values()), n = voxels.length;
     const bone = new Uint16Array(n), local = new Float32Array(3 * n);
@@ -824,7 +826,7 @@ window.Cut = (() => {
       bone[i] = boneOf(v.part, v.y, skin);
       local[3 * i] = v.x * voxelMetres; local[3 * i + 1] = v.y * voxelMetres; local[3 * i + 2] = v.z * voxelMetres;
     });
-    return { count: n, bone, local, world: new Float32Array(3 * n) };
+    return { count: n, bone, local, world: new Float32Array(3 * n), voxels };
   }
 
   // The world positions of `body`'s voxels (from `rigid`) for bone matrices

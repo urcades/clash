@@ -2455,7 +2455,7 @@ const duelMain = (DM) => {
     }
     if (!line) return;
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
-    if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now);
+    if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow });
   }
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
@@ -3062,7 +3062,7 @@ const duelMain = (DM) => {
     } catch (e) {
       logOnce("throw", e);
     }
-    if (line && net.send(Respawn.tail(`shot ${item}${line.slice("strike".length)}`, enemy))) missileAwait(item, h.by, hit.v.id, p0, "thrown", h.weapon, variant, heldMet, now);
+    if (line && net.send(Respawn.tail(`shot ${item}${line.slice("strike".length)}`, enemy))) missileAwait(item, h.by, hit.v.id, p0, "thrown", h.weapon, variant, heldMet, now, { samples, v: hit.v, row: h.row, reach: Cut.reach(h.row, voxelMm || 25, h.f.shape === "point") });
   }
   // The floor frame's places: a thing the server has put down (on the
   // floor, in a body, in a shield) is no longer flown or drawn here.
@@ -4878,17 +4878,24 @@ const duelMain = (DM) => {
       if (!c) return;
       if (c.met) clashHeard(c.by, msg, performance.now()); // (its meeting's sound, with the momentum: slice 3)
       const now = performance.now(), part = SoundEvents.strikingPart(rowOf(c.weapon), c.contact);
+      hitReplied(c, now);
       const facts = { by: c.by, weapon: c.weapon, charge: 0, blunt: c.blunt, own: c.targets.has(PLAYER), material: part && part.material, weight: gramsOf(c.weapon) };
       const waits = blowStruck(c, msg, facts, now);
-      noiseAt("blow", c.at, Noise.blowReach(0, c.blunt), 0, 1, facts, !waits);
+      noiseAt("blow", c.at, Noise.blowReach(0, c.blunt), 0, 1, facts, !waits && !c.felt); // (instant hits, slice 2: felt, heard at contact)
+      if (!waits) hitFed(c, now);
       ragBlow(c, msg); // (bodies, slice 1)
       readoutBlows(msg, c.by, c.weapon, c.contact || (c.blunt ? "blunt" : "edged"), now); // (bodies, slice 4)
       for (const n of npcs.values()) if (c.targets.has(n.id)) {
-        const felt = Cut.flinch(msg.absorbed, c.travel, n.pose.yaw, now);
-        n.flinch = felt || n.flinch;
-        if (felt && c.by !== n.id) Senses.struck(n.senses, c.at, n.state, now);
+        const leans = Cut.flinch(msg.absorbed, c.travel, n.pose.yaw, now);
+        if (!c.felt) n.flinch = leans || n.flinch; // (felt at contact: it leans already)
+        if (leans && c.by !== n.id) Senses.struck(n.senses, c.at, n.state, now);
+        if (leans) hitFed(c, now);
       }
-      if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
+      if (c.targets.has(PLAYER) && !c.felt) {
+        const leans = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now);
+        playerFlinch = leans || playerFlinch;
+        if (leans) hitFed(c, now);
+      }
     },
     // (the bow, ranged slice 1) a shot's reply: the pieces it freed; and
     // a loose's, the speed it left at
@@ -4927,7 +4934,12 @@ const duelMain = (DM) => {
       // its owner's cut answered (its freed pieces leave with the reveal,
       // its swing stopped where the server says and paused); none else touched
       const now = performance.now();
-      const c = Bout.answer(fighters(), sid, msg, now, hitPauseMs);
+      // (instant hits, slice 2: a blow felt at contact paused there; the
+      // reply stops it where the server says, and pauses no more)
+      const felt = owner && owner.cut && Bout.cutFor(owner, sid) && owner.cut.felt;
+      const c = Bout.answer(fighters(), sid, msg, now, felt ? 0 : hitPauseMs);
+      if (c) hitReplied(c, now);
+      if (c && !c.felt && msg.stoppedPm >= 0 && hitPauseMs > 0) hitFed(c, now); // (as before: the pause is its first feedback)
       if (!c) {
         // its cut is over: what it freed goes now
         for (const id of msg.pieces) Pieces.release(pieces, id);
@@ -4939,18 +4951,25 @@ const duelMain = (DM) => {
         // (its sound waits for what it did, the voxel changes around this
         // reply: blowStruck; heard at once when nothing waits for them)
         const waits = blowStruck(c, msg, facts, now);
-        noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, facts, !waits);
+        noiseAt("blow", c.at, Noise.blowReach(c.charge, c.blunt), 0, 1, facts, !waits && !c.felt); // (felt: heard at contact)
+        if (!waits) hitFed(c, now);
         ragBlow(c, msg); // (bodies, slice 1)
         readoutBlows(msg, owner ? owner.id : 0, weapon, c.contact || (c.blunt ? "blunt" : "edged"), now); // (bodies, slice 4)
       }
       // the clone leans from the blow; the player only learns which way it
-      // would fall (no hit indicator)
+      // would fall (no hit indicator) (felt at contact: it leans already;
+      // the mind still feels the blow now)
       for (const n of npcs.values()) if (c.targets.has(n.id)) {
-        const felt = Cut.flinch(msg.absorbed, c.travel, n.pose.yaw, now);
-        n.flinch = felt || n.flinch;
-        if (felt && owner && owner.id !== n.id) Senses.struck(n.senses, c.at, n.state, now); // (it feels the blow, on that side: 3E)
+        const leans = Cut.flinch(msg.absorbed, c.travel, n.pose.yaw, now);
+        if (!c.felt) n.flinch = leans || n.flinch;
+        if (leans && owner && owner.id !== n.id) Senses.struck(n.senses, c.at, n.state, now); // (it feels the blow, on that side: 3E)
+        if (leans) hitFed(c, now);
       }
-      if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now) || playerFlinch;
+      if (c.targets.has(PLAYER) && !c.felt) {
+        const leans = Cut.flinch(msg.absorbed, c.travel, playerPose.yaw, now);
+        playerFlinch = leans || playerFlinch;
+        if (leans) hitFed(c, now);
+      }
     },
     tuning(msg) {
       for (const [key, value] of msg.values) tuningValues[key] = value; // (blood, slice 2: Belt.wrapMs reads them)
@@ -6024,6 +6043,8 @@ const duelMain = (DM) => {
     const c = { targets: new Set([v.id]), at: Live.headAt(L.row, blade.base, blade.tip), charge: 0, blunt: kind === "blunt", contact: kind, travel: rel.v, by: f.id, weapon: L.weapon, met: !!met };
     liveSent.push(c);
     awaitBlow(c, now); // (heard when its reply and what it did are in: hearBlow)
+    // (instant hits, slice 2: felt now, unless it met the other's weapon)
+    if (!met) contactFelt(c, { by: f.id, samples: rel.samples, bodies: [v], reach, solids: [], row: L.row, weapon: L.weapon, travel: rel.v, charge: 0, momentum: liveGuess(L.weapon, rel.v, axis), flinch: true }, now);
   }
 
   // Fighter `f`'s clicked swing meeting a wall or the floor on this
@@ -6281,17 +6302,33 @@ const duelMain = (DM) => {
   // along `out`.
   const coverCache = new Map();
   function underArmour(w) {
-    const worn = armourBy.get(w.body);
-    if (!worn || !worn.length || !w.cell) return false;
-    let c = coverCache.get(w.body);
+    const c = w.cell ? coverOf(w.body) : null;
+    if (!c) return false;
+    const o = (w.out || [0, 0, 0]).map((k) => Math.round(k / 1000));
+    for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
+    return false;
+  }
+  // Body `body`'s worn armour cells ({ keys: Voxels.key's }, kept while its
+  // items stay as they are), or null when it wears none.
+  function coverOf(body) {
+    const worn = armourBy.get(body);
+    if (!worn || !worn.length) return null;
+    let c = coverCache.get(body);
     if (!c || c.ver !== itemVer || c.worn !== worn) {
       const keys = new Set();
       for (const { item } of worn) for (const v of (itemCells.get(item) || { cells: [] }).cells) keys.add(Voxels.key(v.part, v.x, v.y, v.z));
       c = { ver: itemVer, worn, keys };
-      coverCache.set(w.body, c);
+      coverCache.set(body, c);
     }
-    const o = (w.out || [0, 0, 0]).map((k) => Math.round(k / 1000));
-    for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
+    return c;
+  }
+  // (instant hits, slice 2) Whether a worn piece lies over body `body`'s
+  // voxel `v`: an armour cell of its part on it or within two cells of it
+  // (underArmour's reach, every way: the way out is not known here).
+  function armourOver(body, v) {
+    const c = coverOf(body);
+    if (!c || !v) return false;
+    for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++) if (c.keys.has(Voxels.key(v.part, v.x + dx, v.y + dy, v.z + dz))) return true;
     return false;
   }
 
@@ -6736,6 +6773,7 @@ const duelMain = (DM) => {
       const sent = { targets: new Set([id]), at: s1.head, charge: 0, blunt: true, contact: "blunt", travel: vel, by: f.id, weapon: c.weapon, met: false };
       flailSent.push(sent);
       awaitBlow(sent, now);
+      contactFelt(sent, { by: f.id, samples: [h0, h1], bodies: [v], reach, solids: [], row, weapon: c.weapon, travel: vel, charge: 0, momentum: liveGuess(c.weapon, vel), flinch: true }, now); // (instant hits, slice 2)
     }
   }
   // (the sound pass, slice 3) The chain of drawn body `id` (state `s`,
@@ -6928,6 +6966,14 @@ const duelMain = (DM) => {
     if (cut.pending) {
       Cut.sent(replies, t);
       awaitBlow(cut, now);
+      // (instant hits, slice 2: felt now, from what this page draws; the
+      // hit-pause only while the swing runs, as the reply's was)
+      const st = Attack.phase(swing, now).stage;
+      contactFelt(cut, {
+        by: f.id, samples: out.samples, bodies: placedBodies(f).filter((v) => cut.targets.has(v.id)), reach: Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon)),
+        solids: foe ? foe.solids : [], row: weapon, weapon: swing.weapon, travel: out.travel, charge: out.charge, momentum: swingGuess(swing, out.charge),
+        swing: st === "windup" || st === "active" ? swing : null, stomp: Attack.isStomp(swing), flinch: true,
+      }, now);
     }
     // (the server lowers a striking body's guard when the striking item is
     // a guarding one: told up again if held; a strike of the other hand
@@ -8566,6 +8612,117 @@ const duelMain = (DM) => {
     if (w && SoundEvents.voiceDue(voiceLast, by, "effort", now)) speak(by, SoundEvents.effortOf(facts, w.wind, w.capacity, windStrength(by, now)), now);
   }
 
+  // ---- instant hits, slice 2: a page's own blow felt at contact ----
+  // (docs/superpowers/specs/2026-12-11-instant-hits-design.md) When one of
+  // this page's own fighters (the player, the clone, a bot this page plays;
+  // never a puppet) sends a blow, what its path meets first as this page
+  // draws it (Hits.first) is felt at once: the blow's sound (the weapon's
+  // contact and the tear through the first layer of flesh, or the armour
+  // or bone it met), a small splash of blood where it met flesh, a clicked
+  // swing's hit-pause, and the struck body's flinch from a guessed
+  // momentum. Its record is marked `felt`: the reply then starts none of
+  // them again (the reply's sound is only what its tally adds:
+  // SoundEvents' `after`), but still stops the swing where the server says.
+  // A held weapon met first is left to the server's `clash`, as before. A
+  // refused blow's sound and splash stand. `hits.at_contact` 0: as before.
+  const hitsAid = Hits.aid();
+  hitsAid.log = typeof location !== "undefined" && new URLSearchParams(location.search).has("hitscheck"); // (a test aid: the bots' host's DM_HITSCHECK=1)
+  window.duelHits = (reset = true) => { const out = Hits.summary(hitsAid); if (reset) Object.assign(hitsAid, Hits.aid(), { log: hitsAid.log }); return out; };
+  function hitsKnobs() {
+    const v = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
+    return { on: v("hits.at_contact", 1000) > 0, splash: v("hits.splash_pm", 333) / 1000, flinch: v("hits.flinch_pm", 750) / 1000, voxels: Math.max(0, Math.round(v("hits.predict_voxels", 24000) / 1000)) };
+  }
+  // Whether body `id` is one this page fights with (its strikes are its own).
+  const ownFighter = (id) => id === PLAYER || (npcs.has(id) && !npcs.get(id).puppet);
+  // Blow record `c` (a cut, a live or flail contact, a missile's) gave its
+  // first feedback at `now` (the measure: contact to feedback).
+  function hitFed(c, now) {
+    if (!c || c.fedAt !== undefined || !Number.isFinite(c.contactAt)) return;
+    c.fedAt = now;
+    hitsAid.toFeel.push(now - c.contactAt);
+    hitsLog(now);
+  }
+  // Its reply came at `now`.
+  function hitReplied(c, now) {
+    if (!c || c.repliedAt !== undefined || !Number.isFinite(c.contactAt)) return;
+    c.repliedAt = now;
+    hitsAid.toReply.push(now - c.contactAt);
+  }
+  function hitsLog(now) {
+    if (!hitsAid.log || now - hitsAid.since < 10000) return;
+    if (hitsAid.since) console.log(`hits: ${JSON.stringify(window.duelHits())}`);
+    hitsAid.since = now;
+  }
+  // Blow record `c` sent at `now` by body `h.by`: felt now if it may be.
+  // `h`: { by, samples (its path from contact on), bodies (the placed
+  // records it may meet), reach, solids (the foe's held weapons, or none),
+  // row (the striking row), weapon (its name), travel (world), charge,
+  // momentum (guessed, units), swing (a clicked swing: it pauses), flinch
+  // (whether the struck body flinches from it), missile (arrow | bolt |
+  // round | thrown, or none) }.
+  function contactFelt(c, h, now) {
+    c.contactAt = now;
+    hitsAid.sent++;
+    const k = hitsKnobs();
+    if (!k.on || !ownFighter(h.by) || !rig) return;
+    let met = null;
+    try {
+      met = Hits.first(h.samples, h.bodies, h.reach, h.solids, h.row, armourOver, Math.max(1, 4 * k.voxels));
+    } catch (e) {
+      logOnce("hits", e);
+      return;
+    }
+    if (!met || met.kind === "weapon") return;
+    c.felt = true;
+    hitsAid.felt++;
+    hitFed(c, now);
+    const layer = Hits.surface(met, k.voxels);
+    // the sound: the weapon's contact and what it met first
+    try {
+      const contact = c.contact || (c.blunt ? "blunt" : null), part = SoundEvents.strikingPart(rowOf(h.weapon) || h.row, contact);
+      const t = SoundEvents.tally();
+      for (const e of layer) SoundEvents.noteChange(t, e.voxel, { ...e.voxel, removed: true });
+      const { tissue } = SoundEvents.tissueOf(t), p = met.voxel.part;
+      if (met.kind === "armour" && !armourOver(met.body, met.voxel)) tissue.armor = 1; // (a body's own shell)
+      const name = Number.isInteger(p) && rig.parts[p] ? rig.parts[p].id : null;
+      const set = sets.get(met.body);
+      let before = null;
+      if (set && Number.isInteger(p)) for (const [q, cen] of SoundEvents.census(set.voxels, [p])) if (q === p) before = SoundEvents.partState(cen, SoundEvents.peakOf(partPeaks.get(`${met.body}:${p}`) || null, cen)).state;
+      const worn = met.kind === "armour" ? blowArmour({ body: met.body, at: met.at }, p, now, true) : {};
+      Sound.play(SoundEvents.describe("blow", c.at || met.at, 0, now, {
+        by: h.by, weapon: h.weapon, charge: h.charge || 0, blunt: !!c.blunt, own: met.body === PLAYER || (c.targets instanceof Set && c.targets.has(PLAYER)), material: part && part.material, weight: gramsOf(h.weapon),
+        stomp: !!h.stomp, missile: h.missile, contact,
+        momentum: h.momentum > 0 ? h.momentum : undefined, tissue, part: name, partBefore: before,
+        ...worn, ...(met.kind === "armour" ? { dent: 1 } : {}),
+        creature: met.body === PLAYER || npcs.has(met.body) ? speakerOfBody(met.body).creature : undefined,
+      }), listenerView);
+    } catch (e) {
+      logOnce("hits sound", e);
+    }
+    // a splash where it met flesh (blood only: not an undead's ooze, an automaton's oil)
+    if (met.kind === "flesh" && k.splash > 0 && (!(met.body === PLAYER || npcs.has(met.body)) || fluidOf(met.body) === "blood")) {
+      const sp = Hits.splash(layer.length, h.travel, k.splash, bloodKnobs);
+      if (sp) Blood.spray(blood, met.at, sp.dir, sp.n, sp.speed, sp.spread, bloodKnobs.max_drops);
+    }
+    // a clicked swing's hit-pause
+    if (h.swing && hitPauseMs > 0) Bout.pause(h.swing, now, hitPauseMs);
+    // the struck bodies flinch (as the reply's absorbed would have them)
+    if (h.flinch && h.momentum > 0 && h.travel && c.targets instanceof Set) {
+      const absorbed = h.momentum * k.flinch;
+      for (const n of npcs.values()) if (c.targets.has(n.id)) n.flinch = Cut.flinch(absorbed, h.travel, n.pose.yaw, now) || n.flinch;
+      if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(absorbed, h.travel, playerPose.yaw, now) || playerFlinch;
+    }
+  }
+  // A swing's momentum as guessed at contact (Hits.swingMomentum): its
+  // attack row (the grip's) and charge, `strike.charge_gain`.
+  function swingGuess(swing, charge) {
+    const def = swing && arms && arms.attacks ? arms.attacks[`${swing.weapon}/${swing.attack || swing.kind}`] : null;
+    return Hits.swingMomentum(def, charge, Number.isFinite(tuningValues["strike.charge_gain"]) ? tuningValues["strike.charge_gain"] : 1500);
+  }
+  // A live weapon's or a flail head's momentum as guessed at contact: its
+  // weight moving at `v` (m/s) along `axis` (none: across), Live.momentum's.
+  const liveGuess = (weapon, v, axis) => Live.momentum({ mass: (gramsOf(weapon) || 0) / 1000, turn: Infinity }, 1, v, axis || [0, 0, 0]);
+
   // ---- the sound project, slice 2: a blow heard as what it did ----
   // A strike's blow is heard once its reply (`struck`) and the voxel
   // changes it made have come: the server sends the reply at once and the
@@ -8668,12 +8825,14 @@ const duelMain = (DM) => {
     const was = part !== null && b.body !== null ? b.before.get(`${b.body}:${part}`) : null;
     const total = b.body !== null ? b.total.get(b.body) || 0 : 0;
     const desc = SoundEvents.describe("blow", b.at, 0, now, {
+      after: !!(b.cut && b.cut.felt), // (instant hits, slice 2: heard at contact; this is what its tally adds)
       ...b.facts, ...(b.facts && b.facts.missile ? {} : blowArmour(b, part, now)), contact: b.contact, momentum: mo.momentum, left: mo.left, stopped: mo.stopped,
       tissue, part: name(part), partBefore: was ? was.state : null,
       severed: m.pieces.length ? name(piecePart) || "piece" : null, pieceVoxels: b.tally.pieceVoxels, pieceShare: total ? b.tally.pieceVoxels / total : 0,
       creature: b.body === PLAYER || npcs.has(b.body) ? speakerOfBody(b.body).creature : undefined, // (the sound pass, slice 4: oil, ooze, dry bone)
     });
     Sound.play(desc, listenerView);
+    hitFed(b.cut, now);
     // (no voice after death, slice 4: a body dead, its death voiced, or its
     // caps waiting for the cut's reveal saying it is dead: the blow killed it)
     const body = b.body, rec = mortals.get(body), kept = waiting.caps.get(body);
@@ -8694,9 +8853,11 @@ const duelMain = (DM) => {
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick
   // plate, and what its voxels did with the blow (armourMet, within
-  // ARMOUR_MET_MS); `down` the body lay on the floor.
+  // ARMOUR_MET_MS); `down` the body lay on the floor. (Instant hits, slice
+  // 2: `peek`, at contact: what it wears only; what its voxels did is left
+  // for the reply.)
   const ARMOUR_MET_MS = 400;
-  function blowArmour(b, part, now) {
+  function blowArmour(b, part, now, peek = false) {
     const body = b.body;
     if (body === null || body === undefined) return {};
     const rec = mortals.get(body), out = { down: !!(rec && rec.pose.down && !rec.pose.dead) };
@@ -8724,7 +8885,7 @@ const duelMain = (DM) => {
       out.armour = Object.keys(n).reduce((x, y) => (n[y] > n[x] ? y : x));
       out.heavy = heavy * 2 > n.plate;
     }
-    const met = armourMet.get(body);
+    const met = peek ? null : armourMet.get(body);
     if (met && Math.abs(now - met.t) < ARMOUR_MET_MS + BLOW_WAIT_MS) {
       armourMet.delete(body);
       Object.assign(out, { armourCut: met.cut, dent: met.dent });
@@ -9111,9 +9272,12 @@ const duelMain = (DM) => {
   // by `contact`): its blow waits for the reply as a strike's does
   // (awaitBlow), so it is heard by what it did and the struck body cries.
   const missilesSent = new Map();
-  function missileAwait(item, by, body, at, what, weapon, contact, heldMet, now) {
+  // (instant hits, slice 2: `hit`, { samples, v (the body met), row }: felt
+  // now, a held thing met first excepted; no pause, no flinch, as before)
+  function missileAwait(item, by, body, at, what, weapon, contact, heldMet, now, hit) {
     const c = { targets: [body], at: at.slice(), contact, missile: what };
     awaitBlow(c, now);
+    if (hit && !heldMet) contactFelt(c, { by, samples: hit.samples, bodies: [hit.v], reach: hit.reach || Cut.reach(hit.row, voxelMm || 25, true), solids: [], row: hit.row, weapon, missile: what, charge: 0, flinch: false }, now);
     missilesSent.set(item, { c, by, body, what, weapon, heldMet });
     while (missilesSent.size > 16) missilesSent.delete(missilesSent.keys().next().value);
   }
@@ -9125,8 +9289,10 @@ const duelMain = (DM) => {
     missilesSent.delete(msg.arrow);
     const now = performance.now(), part = SoundEvents.strikingPart(rowOf(ms.weapon), ms.c.contact);
     const facts = { by: ms.by, weapon: ms.weapon, charge: 0, blunt: ms.c.contact === "blunt", own: ms.body === PLAYER, material: part && part.material, weight: gramsOf(ms.weapon), missile: ms.what, armour: armourKind(ms.body), heldMet: ms.heldMet };
+    hitReplied(ms.c, now);
     const waits = blowStruck(ms.c, msg, facts, now);
-    noiseAt("blow", ms.c.at, Noise.blowReach(0, facts.blunt), 0, 1, facts, !waits);
+    noiseAt("blow", ms.c.at, Noise.blowReach(0, facts.blunt), 0, 1, facts, !waits && !ms.c.felt); // (instant hits, slice 2: felt, heard at contact)
+    if (!waits) hitFed(ms.c, now);
   }
 
   // ---- the sound project, slice 3: what met what ----

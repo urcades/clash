@@ -110,3 +110,100 @@ New knobs: `hits.predict` (on/off), `hits.predict_voxels`, `hits.predict_min`.
 - Smoother puppets in the deathmatch (a longer `dm.interp_ms`, or prediction
   of where a body is going): the bigger box is expected to fix most of the
   lag in other bodies; looked at again after slice 1 is measured.
+
+## 8. As built
+
+### As built (slice 2)
+
+Feedback at contact, for every page's own fighter (the player, the duel's
+clone, the bots the bots' host plays; never a puppet): `ownFighter` in
+main.js. Victim and spectator pages are unchanged.
+
+- **What is met first** (`game/client/hits.js`, `window.Hits`, new, in
+  `page.rs` FILES): `Hits.first(samples, bodies, reach, solids, row,
+  covered, cap)` runs `Cut.preview` on each body the strike names and
+  `Bout.weaponTouch` along the path; the earliest wins. A held weapon met
+  first returns `{ kind: "weapon" }` and nothing is felt at contact (the
+  server's `clash` frame is heard and pauses as before). Else `{ kind
+  ("flesh" | "bone" | "armour"), body, voxel, at, firstAt, hits, rigid }`:
+  armour when a worn piece lies within two cells of the voxel
+  (`armourOver`, main.js, on the cover cache `underArmour` used, now
+  `coverOf`) or the voxel is a body's shell. `Hits.surface(met, cap)`: the
+  flesh voxels met in order before the first bone or shell, at most `cap`
+  (`hits.predict_voxels`): **slice 3's hook**, the voxels it may predict.
+  `Cut.rigid` now keeps `voxels` (the set's voxels in its order), so a
+  preview index names its voxel.
+- **At contact** (`contactFelt(c, h, now)`, main.js, called from
+  `sendStrike` once the line is sent, `liveFrame`, the flail's contact,
+  `missileAwait` for arrows, bolts, rounds and throws), the record is
+  marked `felt` and:
+  - the blow's sound: `SoundEvents.describe("blow")` with the tally of
+    the surface voxels (skin, fat, muscle... as if cut), the part's state
+    before, the worn armour (`blowArmour(..., peek)`, with `dent: 1`), the
+    guessed momentum;
+  - a splash where it met flesh (blood only, not ooze or oil):
+    `Blood.spray` of `hits.splash_pm` of a fresh spurt's first burst of
+    the surface's size (`Blood.freshDrops`, new; `Hits.splash`): about 7
+    drops for a full layer, thrown along the blade's travel;
+  - a clicked swing's hit-pause (`Bout.pause`, now exported), while its
+    swing runs;
+  - the struck bodies' flinch (`Cut.flinch`), from a guessed momentum ×
+    `hits.flinch_pm`: a swing's `base_momentum` raised by its charge at
+    `strike.charge_gain` (`Hits.swingMomentum`), a live weapon's or flail
+    head's weight at its speed (`Live.momentum`). Missiles: no pause and
+    no flinch, as before.
+- **The reply** of a felt blow: `Bout.answer` is given pause 0 and now
+  merges with a running pause (`pause`, the same as before when none
+  runs), so it still stops the swing where the server says and pauses no
+  more; no flinch is set again (the mind's `Senses.struck` still comes
+  with the reply, so minds are unchanged); `noiseAt` makes the noise for
+  ears and outlines but plays no sound; `hearBlow` plays the blow with
+  `after: true` (`SoundEvents` blow facts, `sound.js` `blowAfter`): only
+  what the server's tally adds (bone, crushing, lodged or through, a
+  piece off). The cry still comes with the reply. A refused blow's sound
+  and splash stand; the splash's paint lands as any drop's.
+- **Knobs** (4, after `clone.target_crowd`): `hits.at_contact` 1 (0: as
+  before), `hits.splash_pm` 333, `hits.flinch_pm` 750,
+  `hits.predict_voxels` 24.
+- **Test aid**: `window.duelHits()` (strikes sent, felt, contact to first
+  feedback and to the reply, median/p90/max, reset each call);
+  `?hitscheck` logs it every 10 s, and the bots' host gets it with
+  `DM_HITSCHECK=1`.
+- **Tests**: `hits.test.mjs` (first met in Cut.preview's order, two
+  bodies, armour and bone, a held weapon first on the recorded sword
+  scene, the surface, the momentum and the splash, the reply keeping a
+  contact pause and, with none, the pause as before); `sound-voice`: every
+  blow's after part builds.
+- **Measured** (this Mac, release build, port 8097, `DM_AIDS=1`
+  `DM_HITSCHECK=1`; contact = the frame the line is sent):
+  - *Deathmatch, busy* (me plus five bots, 25 laid corpses, midnight,
+    snow 700; the bots' own blows on the bots' host, 10 s windows):
+    `hits.at_contact` 1, 13 windows, 49 blows sent: 45 felt at contact
+    (0 ms); the 4 that met a held weapon first waited for the reply as
+    before. Reply 14-38 ms after contact (window medians 14-35). Knob at
+    0, 8 windows, 32 blows: first feedback = the reply in every window
+    (medians 15-23 ms, p90 up to 48 ms): the pause and flinch came with
+    the reply, the sound up to `BLOW_WAIT_MS` (120 ms) later.
+  - *The ring with 100 ms of round trip* (a delaying proxy, 50 ms each
+    way, in front of 8097; the player's sword on the clone, rung 1): felt
+    at 0 ms, reply at 111 ms. Knob at 0 not measured here (the clone bled
+    out first); by the deathmatch's numbers it is the reply, 111 ms, and
+    the sound later still.
+  - `duel-sim 40 8` runs (14 min; it loads bout.js, not main.js: the
+    `answer` change only).
+- **Checked on the page**: New Game, Fighter, the ring, rung 1: the
+  player's blows heard and felt at once, the clone cried out, bled out,
+  the report and "rung 1 won" (`hits2-ring-blow-lag100.jpg`,
+  `hits2-ring-rung1-won.jpg`); the deathmatch at night in snow with five
+  bots (`hits2-deathmatch-night-snow.jpg`); no console errors from this.
+- **Not checked**: the owner's ears (whether the contact sound plus the
+  reply's after part sounds right); the splash seen up close (too quick
+  to screenshot); a flail, live, arrow or thrown contact on the page
+  (wired the same way, not exercised by hand); a clone blow on the player
+  in the ring (the clone struck rarely in the time).
+- **Left / guesses**: the flinch from a guessed momentum (`hits.flinch_pm`
+  750 of the attack row's momentum, the roll and speed left out); a
+  through-cut that the server lets pass now pauses too (before, only a
+  stopped blade paused); the splash's speed and spread are constants in
+  hits.js; the grip and forearm (`Cut.whole`) are not previewed, only the
+  blade; the cry stays with the reply.

@@ -104,6 +104,16 @@ test("every blow's layers and every voice build their sounds", () => {
   // (no node left connected: the last test checks)
 });
 
+// (instant hits, slice 2) a blow heard at contact: its reply's part, what
+// the tally adds, builds for every blow (and with no tally, nothing)
+test("every blow's after part builds", () => {
+  for (const f of blows) {
+    assert.equal(Sound.play(SoundEvents.describe("blow", [0, 1, -1], 0, 0, { by: 1, ...f, after: true }), view), true, JSON.stringify(f));
+    assert.equal(Sound.play(SoundEvents.describe("blow", [0, 1, -1], 0, 0, { by: 1, ...f, after: true, missile: "round" }), view), true, JSON.stringify(f));
+    tick();
+  }
+});
+
 // (slices 3 and 4) every material, outcome, weight and cause branch
 const ITEM = {
   sword: { weapon: "broadsword", material: "steel", part: "blade", length: 900, weight: 1170 },

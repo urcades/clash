@@ -455,6 +455,15 @@ window.Blood = (() => {
     }
   }
 
+  // (instant hits, slice 2) How many drops a fresh wound of `size` voxels
+  // and class `cls` throws in its first burst (BURST_MS, its rate × the
+  // burst falling from BURST to 1: on average (1 + BURST) / 2), with knobs
+  // `k` (`rate`): what a blow's splash at contact is a share of.
+  function freshDrops(size, cls, k) {
+    const c = Math.max(0, Math.min(2, cls | 0));
+    return PEAK[c] * Math.min(1, Math.max(0, size) / FULL_SIZE) * (k && Number.isFinite(k.rate) ? k.rate : 1) * (BURST_MS / 1000) * ((1 + BURST) / 2);
+  }
+
   // Bodies as drops meet them, for one frame: `bodies` are { id, centre,
   // radius (their bounding sphere), world (voxel centres placed this
   // frame, flat), count, voxels (the voxel { part, x, y, z } at each
@@ -598,6 +607,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip, spray,
+    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip, spray, freshDrops,
   };
 })();

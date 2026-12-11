@@ -878,7 +878,9 @@ window.Bout = (() => {
   // (its freed pieces leave with its reveal; it can finish soon after) and
   // that owner's swing, if it is the cut's, is stopped where the server
   // says and paused `pauseMs`. Returns the cut, or null (none of these: its
-  // pieces should go now). Only the owner's records change.
+  // pieces should go now). Only the owner's records change. (Instant hits,
+  // slice 2: a pause already running, one started at contact, is kept and
+  // only lengthened to `pauseMs` from now: `pause`; 0 starts none.)
   function answer(fighters, t, reply, now, pauseMs) {
     const f = ownerOf(fighters, t), c = cutFor(f, t);
     if (!c) return null;
@@ -893,7 +895,7 @@ window.Bout = (() => {
       const ph = window.Attack.phase(f.swing, now);
       if (ph.stage === "windup" || ph.stage === "active") {
         f.swing.stoppedAt = window.Cut.stopAt(c.uAt, reply.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
-        f.swing.pause = { from: now, until: now + pauseMs };
+        pause(f.swing, now, pauseMs);
       }
     }
     return c;
@@ -1218,7 +1220,7 @@ window.Bout = (() => {
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
-    clashed, halt, showClash, giving, GIVE_SHARE,
+    clashed, halt, pause, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody, remade,
   };
