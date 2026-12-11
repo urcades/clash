@@ -207,3 +207,105 @@ main.js. Victim and spectator pages are unchanged.
   stopped blade paused); the splash's speed and spread are constants in
   hits.js; the grip and forearm (`Cut.whole`) are not previewed, only the
   blade; the cry stays with the reply.
+
+### As built (slice 3)
+
+The predicted surface cut, on the attacker's page only (the player, the
+duel's clone, the bots the bots' host plays), for clicked swings and
+thrusts (`sendStrike`); never live, flail or missile contacts. Victim and
+spectator pages are unchanged.
+
+- **Hidden, never removed.** A predicted voxel is left out of its body's
+  MESH only (`Hits.view(book, id, set)`, used where the body's mesh is
+  built: `Voxels.exposed` gets the set less the hidden voxels; the memo
+  diffs by content, so it is reused). The page's voxel set, its rigid
+  record, the paint's surface (`paintInstance`: `Voxels.shownIndex` of the
+  whole set while anything is hidden), the sound tally, the hands, the
+  hinges and every strike line stay the server's. So nothing the page sends
+  changes, and putting a voxel back shows it and its paint exactly as they
+  were (they never left). On the bots' host (headless) nothing is drawn:
+  the book is kept (for the measure) and no mesh is rebuilt.
+- **The rule** (`Hits.predictable(layer, g)`, layer = slice 2's
+  `Hits.surface`): none when the contact is blunt, lands with the flat
+  (`Hits.flat`, a port of `strike::flat_on` with `meet.flat_deg`), a held
+  weapon or shield of the target's comes within `hits.predict_near_mm` of
+  the path (`Hits.solidNear`: the foe's solids made that much thicker, met
+  by `Bout.weaponTouch`), or the target's guard is up or was pressed within
+  `parry.window_ms` (`guardedNow`; a puppet's guard is not known: its posed
+  weapon is, by solidNear). Then the longest run of the layer, in the
+  meeting order, with no worn piece within two cells (`armourOver`) and
+  each voxel's need × `hits.predict_min` within the momentum. Need
+  (`Hits.needs`): the server's edged walk with no bind, each voxel's
+  max(shear_y, `strike.floor`) over what the voxels before it cost
+  (shear_f × `strike.cut_cost`), from the flesh rows `Hits.FLESH` (a test
+  reads them from arms.rs). Momentum (`predictMomentum`): slice 2's swing
+  guess × 0.85 (the lowest roll) × the striker's muscle ‰ (the server's
+  drive_blow_pm) × its wind strength.
+- **The book** (`Hits.book`; main.js `predictBook`): `Hits.predict` makes
+  the removals, held in the cut's reveal queue (`Cut.hold`) and hidden as
+  the blade reaches them (`applyHeld` → `Hits.show`; the same frame as the
+  contact when the blade is already past them). Settled by: `error strike:`
+  (`Hits.refused`), a reply that removed nothing (`Hits.answered`: a
+  parry, a clash, armour or too little momentum), the first `changes`
+  frame of the body after the reply or with a removal in it
+  (`Hits.arrived`: what it removed stays hidden until the server's change
+  is applied, `Hits.applied`; the rest shows again at once and leaves the
+  queue), or `Cut.REVEAL_AFTER_MS` (400 ms) after the strike
+  (`Hits.due`: put back; the frame, if it comes later, removes as any).
+  A snapshot or a dropped set forgets the body's predictions.
+- **Knobs** (3, after `hits.predict_voxels`): `hits.predict` 1000 (0: off),
+  `hits.predict_min` 2000 (twice), `hits.predict_near_mm` 100 (a guess).
+- **Test aid**: `window.duelHits()` has `predict` (clicked blows felt,
+  predicted, voxels, kept, put back by cause, `backPct`, contact to the
+  first voxel hidden in ms and frames, and the reasons none was taken);
+  with `?hitscheck` (the host's `DM_HITSCHECK=1`) each put-back is logged
+  (`hits back: {...}`).
+- **Tests**: `hits-predict.test.mjs` (the flesh rows are arms.rs's, the
+  need, the rule and its reasons, solidNear and the flat, a prediction that
+  never touches the set, partly kept, put back when refused, parried or
+  stopped by armour, on the timeout, a frame before the reply, a body made
+  anew).
+- **Measured** (this Mac, release build, port 8097, `DM_AIDS=1`
+  `DM_HITSCHECK=1`, me naked plus five bots, 25 corpses, midnight, snow
+  700; the bots' blows, on the bots' host, 30 windows of 10 s):
+  - 325 blows sent, 136 of them clicked swings or thrusts felt at contact;
+    **2 predicted** (2 voxels), both kept by the server, none put back.
+    Not predicted: 131 for a worn piece within two cells of the surface (every
+    kit wears something; the naked kit a cloth fauld), 3 for momentum. Both
+    first voxels hidden the frame of the contact (0 frames).
+  - An earlier run (35 windows) on a store whose fresh arena kept failing
+    (see below): 134 clicked, 26 predicted, 26 put back: 25 "no reply" (the
+    400 ms timeout: that match's replies came seconds late or never), 1
+    "not removed" (a dagger thrust: 3 of 4 voxels kept). It shows the
+    timeout and the partial correction working, not the rate.
+  - The target (under 5 % put back) cannot be judged from 2 blows. Under
+    the owner's rule ("only where the page sees nothing that could stop the
+    blade") almost every deathmatch blow meets armour near the cut, so
+    almost none is predicted. **Question for the owner**: whether cloth or
+    padding counts as "a worn piece that could stop the blade", or "near"
+    should be "over" (two cells now).
+  - duel-sim: it models the server and has no voxels, so it predicts
+    nothing; it still runs (`duel-sim 40 8`, the free-for-all row as
+    before: 7.6 kills a run from the spawns).
+- **Same input, nothing sent changes**: the bots' host's recording
+  (`BOTS_RECORD`, 5754 frames, the clean run's first minutes, which held
+  its 2 predictions) played again with `bots-replay.mjs`, once as recorded
+  and once with `hits.predict 0` in its tuning frames: the 36461 lines sent
+  are the same, byte for byte, drawn (`--headless 0`, where the mesh view is
+  used) and headless. The host's cost (that replay, headless, CPU time):
+  172.6 s with prediction, 170.0 s without (+1.5 %, one run each).
+- **A database finding** (not changed): after the corpses aid was sent three
+  times into one store (75 corpses), the match's fresh arena failed each
+  time with "write transaction killed: its writes reached 67108894 bytes,
+  over its 67108864 byte limit", and a new match began on the old arena,
+  over and over; strikes then went unanswered for seconds.
+- **Not checked**: a prediction seen on screen (the browser pane's player
+  did not swing for me: no pointer lock there, and G or K sent no clicked
+  strike in the ring; the duel's clone fought but struck no clicked blow in
+  the minute watched); the ring with 100 ms of lag; the owner's eye on
+  whether a hidden surface and a put-back look right.
+- **Left / guesses**: `hits.predict_min` twice and `hits.predict_near_mm`
+  100 are guesses; the need ignores the edge's bind (how many voxels it
+  meets at once), a thrust's legs and pain; a target whose guard this page
+  does not know (a puppet) is judged by its posed weapon only; the cut's
+  blood stays slice 2's splash.

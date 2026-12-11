@@ -3382,6 +3382,7 @@ const duelMain = (DM) => {
   }
 
   function dropSet(id) {
+    Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     sets.delete(id);
     shadeBuilt.delete(id);
@@ -4314,6 +4315,7 @@ const duelMain = (DM) => {
       placeParts();
     },
     snapshot(msg) {
+      Hits.forgetBody(predictBook, msg.body); // (instant hits, slice 3: its set replaced, nothing of it hidden)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels";
       else if (msg.body === PLAYER) playerRec.settle = true; // (a connect: put in its posture once known)
       if (msg.body === PLAYER || npcs.has(msg.body)) {
@@ -4344,6 +4346,7 @@ const duelMain = (DM) => {
     },
     changes(msg) {
       blowChanges(msg.body, msg.changes); // (a strike's: tallied for its sound, before they are applied)
+      { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.arrived(predictBook, msg.body, msg.changes, performance.now())); if (open) predictLog(open); } // (instant hits, slice 3: what the server did not take shows again)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
         if (msg.body < Pieces.FIRST_LOOSE && !(msg.body > CLONE && msg.body <= MAX_FIGHTERS)) return; // its snapshot will carry these
@@ -4937,6 +4940,11 @@ const duelMain = (DM) => {
       // (instant hits, slice 2: a blow felt at contact paused there; the
       // reply stops it where the server says, and pauses no more)
       const felt = owner && owner.cut && Bout.cutFor(owner, sid) && owner.cut.felt;
+      if (key) {
+        const pr = hitsAid.log ? predictBook.list.find((p) => p.key === key) : null;
+        meshAgain(Hits.answered(predictBook, key, msg.removed, now)); // (instant hits, slice 3: nothing removed: shown again)
+        if (pr && pr.done) console.log(`hits back: ${JSON.stringify({ ...pr.guess, removed: msg.removed, crushed: msg.crushed, stoppedPm: msg.stoppedPm, server: msg.momentum, absorbed: msg.absorbed })}`); // (the check's log: why)
+      }
       const c = Bout.answer(fighters(), sid, msg, now, felt ? 0 : hitPauseMs);
       if (c) hitReplied(c, now);
       if (c && !c.felt && msg.stoppedPm >= 0 && hitPauseMs > 0) hitFed(c, now); // (as before: the pause is its first feedback)
@@ -5136,6 +5144,7 @@ const duelMain = (DM) => {
       // the player's swing)
       if (owner && owner.paints) Paint.stainRefused(stains, Bout.key(rid));
       if (rid !== null) hingeSnaps.delete(Bout.key(rid));
+      if (rid !== null) meshAgain(Hits.refused(predictBook, Bout.key(rid))); // (instant hits, slice 3)
       Bout.refuse(fighters(), rid); // (its cut finishes as usual)
       if (how === "hidden") return;
       const told = Bout.refusal(rid, msg.message, PLAYER);
@@ -5304,6 +5313,8 @@ const duelMain = (DM) => {
   function applyHeld(changes) {
     const by = new Map();
     for (const c of changes) {
+      // (instant hits, slice 3: a predicted removal is hidden from the mesh only)
+      if (c.predicted) { if (Hits.show(predictBook, c, performance.now())) meshAgain([c.body]); continue; }
       const id = c.body === undefined ? CLONE : c.body;
       if (!by.has(id)) by.set(id, []);
       by.get(id).push(c);
@@ -5326,6 +5337,7 @@ const duelMain = (DM) => {
         Paint.added(paint, body, c.part, c.x, c.y, c.z, Pieces.FIRST_LOOSE);
       }
     }
+    if (predictBook.hidden.has(body)) Hits.applied(predictBook, body, changes); // (slice 3: a hidden voxel now as the server has it)
   }
 
   const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -6973,6 +6985,7 @@ const duelMain = (DM) => {
         by: f.id, samples: out.samples, bodies: placedBodies(f).filter((v) => cut.targets.has(v.id)), reach: Cut.reach(weapon, voxelMm || 25, Attack.drivesIn(swing, weapon)),
         solids: foe ? foe.solids : [], row: weapon, weapon: swing.weapon, travel: out.travel, charge: out.charge, momentum: swingGuess(swing, out.charge),
         swing: st === "windup" || st === "active" ? swing : null, stomp: Attack.isStomp(swing), flinch: true,
+        predict: true, key: Bout.key(t), edge: ed, // (slice 3: a clicked swing's or thrust's surface cut)
       }, now);
     }
     // (the server lowers a striking body's guard when the striking item is
@@ -8627,10 +8640,15 @@ const duelMain = (DM) => {
   // refused blow's sound and splash stand. `hits.at_contact` 0: as before.
   const hitsAid = Hits.aid();
   hitsAid.log = typeof location !== "undefined" && new URLSearchParams(location.search).has("hitscheck"); // (a test aid: the bots' host's DM_HITSCHECK=1)
-  window.duelHits = (reset = true) => { const out = Hits.summary(hitsAid); if (reset) Object.assign(hitsAid, Hits.aid(), { log: hitsAid.log }); return out; };
+  // (slice 3: the predicted surface cut, Hits.book: what is hidden)
+  const predictBook = Hits.book();
+  window.duelHits = (reset = true) => { const out = { ...Hits.summary(hitsAid), predict: Hits.predictSummary(predictBook, reset) }; if (reset) Object.assign(hitsAid, Hits.aid(), { log: hitsAid.log }); return out; };
   function hitsKnobs() {
     const v = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
-    return { on: v("hits.at_contact", 1000) > 0, splash: v("hits.splash_pm", 333) / 1000, flinch: v("hits.flinch_pm", 750) / 1000, voxels: Math.max(0, Math.round(v("hits.predict_voxels", 24000) / 1000)) };
+    return {
+      on: v("hits.at_contact", 1000) > 0, splash: v("hits.splash_pm", 333) / 1000, flinch: v("hits.flinch_pm", 750) / 1000, voxels: Math.max(0, Math.round(v("hits.predict_voxels", 24000) / 1000)),
+      predict: v("hits.predict", 1000) > 0, predictMin: v("hits.predict_min", 2000) / 1000, nearM: v("hits.predict_near_mm", 100) / 1000,
+    };
   }
   // Whether body `id` is one this page fights with (its strikes are its own).
   const ownFighter = (id) => id === PLAYER || (npcs.has(id) && !npcs.get(id).puppet);
@@ -8677,6 +8695,8 @@ const duelMain = (DM) => {
     hitsAid.felt++;
     hitFed(c, now);
     const layer = Hits.surface(met, k.voxels);
+    if (h.predict) predictBook.stats.clicked = (predictBook.stats.clicked || 0) + 1; // (the measure: clicked swings and thrusts felt)
+    if (h.predict) predictCut(c, h, met, layer, k, now); // (slice 3: the surface taken out at once, if surely cut)
     // the sound: the weapon's contact and what it met first
     try {
       const contact = c.contact || (c.blunt ? "blunt" : null), part = SoundEvents.strikingPart(rowOf(h.weapon) || h.row, contact);
@@ -8712,6 +8732,66 @@ const duelMain = (DM) => {
       for (const n of npcs.values()) if (c.targets.has(n.id)) n.flinch = Cut.flinch(absorbed, h.travel, n.pose.yaw, now) || n.flinch;
       if (c.targets.has(PLAYER)) playerFlinch = Cut.flinch(absorbed, h.travel, playerPose.yaw, now) || playerFlinch;
     }
+  }
+  // (instant hits, slice 3) The predicted surface cut: a clicked swing's or
+  // thrust's blow `c` (h: contactFelt's, with `key`, its strike's tag, and
+  // `edge`) that met flesh first (`met`) takes out at once the voxels of
+  // `layer` (Hits.surface) the cautious rule allows (Hits.predictable:
+  // edged, not flat, no weapon or shield of the target's near the path,
+  // its guard not up nor just pressed, no worn piece near, the guessed
+  // momentum `hits.predict_min` times what flesh needs), revealed with the
+  // blade through the reveal queue and only HIDDEN from the body's mesh
+  // (Hits.view): the page's voxels, and all it sends, stay the server's.
+  // The reply corrects it: refused, nothing removed or a voxel the server
+  // did not take shows again at once; none of it settled REVEAL_AFTER_MS
+  // after the strike, it shows again (and goes with the frame if taken).
+  function predictCut(c, h, met, layer, k, now) {
+    if (!k.predict) return;
+    if (met.kind !== "flesh") return Hits.skipped(predictBook, met.kind);
+    let g;
+    try {
+      const v = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
+      g = {
+        blunt: !!c.blunt, flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
+        solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
+        covered: (voxel) => armourOver(met.body, voxel), momentum: predictMomentum(h), min: k.predictMin, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
+      };
+    } catch (e) {
+      logOnce("hits predict", e);
+      return;
+    }
+    const p = Hits.predictable(layer, g);
+    if (!p.take.length) return Hits.skipped(predictBook, p.why);
+    const pr = Hits.predict(predictBook, h.key, met.body, p.take, c.q, now);
+    if (pr) Cut.hold(c.q, pr.changes);
+    if (pr && hitsAid.log) pr.guess = { weapon: h.weapon, contact: c.contact, guess: Math.round(g.momentum), need: Math.round(Hits.needs(p.take, g).pop()), n: p.take.length, tissues: p.take.map((e) => e.voxel.tissue).join("") }; // (the check's log)
+  }
+  // The momentum a prediction counts on (units): the swing's guess
+  // (h.momentum) as the server starts it for the striker at its lowest
+  // roll (850), its push (its figures' muscle, ‰: the server's
+  // drive_blow_pm) and its wind (Wind.strength); a thrust's legs and pain
+  // are left out.
+  function predictMomentum(h) {
+    const f = bodyFigures.get(h.by), muscle = f && Number.isFinite(f.muscle) ? f.muscle : 1000;
+    return ((h.momentum || 0) * 850 * muscle) / 1e6 * Math.min(1, windStrength(h.by, performance.now()));
+  }
+  // Whether body `id`'s guard, as this page knows it, is up or was just
+  // pressed (a parry may come): a puppet's is not known here (its posed
+  // weapon is: Hits.solidNear).
+  function guardedNow(id, now) {
+    const g = id === PLAYER ? playerGuard : npcs.has(id) ? npcs.get(id).guard : null;
+    if (!g) return false;
+    return !!g.up || !!g.told || Guard.weight(g, now, g.raiseMs) > 0 || now - g.keyAt <= parryWindowMs;
+  }
+  // (the check's log, `?hitscheck`) Of predictions `open`, those just ended
+  // with a voxel put back, and why.
+  function predictLog(open) {
+    for (const pr of open) if (pr.done && pr.back) console.log(`hits back: ${JSON.stringify({ ...pr.guess, cause: pr.cause, back: pr.back, of: pr.keys.size })}`);
+  }
+  // Bodies `ids` show again what a prediction hid (or no longer hide it).
+  function meshAgain(ids) {
+    if (HEADLESS) return; // (nothing drawn: nothing to build again)
+    for (const id of ids) { const set = sets.get(id); if (set) set.dirty = true; }
   }
   // A swing's momentum as guessed at contact (Hits.swingMomentum): its
   // attack row (the grip's) and charge, `strike.charge_gain`.
@@ -10591,6 +10671,7 @@ const duelMain = (DM) => {
     last = now;
     flailClock.now = now; flailClock.dt = Math.min(0.1, frameMs / 1000); // (the flail, slice 2: flailRoll's)
     blowsDue(performance.now()); // (blows heard once what they did has come)
+    { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.due(predictBook, performance.now(), Cut.REVEAL_AFTER_MS)); if (open) predictLog(open); } // (instant hits, slice 3: a prediction nothing settled shows again)
     if (input.view !== lastView) {
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
@@ -11344,11 +11425,14 @@ const duelMain = (DM) => {
           // with the set, and only the voxels near its changes done again)
           const memo = HEADLESS || meshAid.whole ? undefined : set.memo || (set.memo = Voxels.cache());
           const exposedAt = performance.now();
-          const exposed = HEADLESS ? null : Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
+          // (instant hits, slice 3: less the voxels a prediction hides, Hits.view)
+          const meshSet = HEADLESS ? set : Hits.view(predictBook, id, set);
+          const exposed = HEADLESS ? null : Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
+          set.dirty = false;
           meshAid.exposedMs += performance.now() - exposedAt;
           if (memo && meshAid.check) {
             meshAid.checked++;
-            if (!sameMesh(exposed, Voxels.exposed(set, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade)))) meshAid.differ++;
+            if (!sameMesh(exposed, Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade)))) meshAid.differ++;
           }
           lookAid.builds++;
           if (m) {
@@ -11366,11 +11450,14 @@ const duelMain = (DM) => {
           }
           if (rigid) {
             const instance = HEADLESS ? shownAt : instanceMap(set, exposed), voxels = Array.from(set.voxels.values()), shapeOrigins = origins;
+            // (instant hits, slice 3: paint runs over the surface as the
+            // server has it, not less what a prediction hides)
+            const paintInstance = meshSet === set ? instance : Voxels.shownIndex(set, origins);
             const entry = {
               id, rigid, exposed, instance, voxels, shown: null, shownCount: 0, stale: true,
               placed: false, centre: [0, 0, 0], radius: 0, top: 0,
               // (performance pass, slice 5: made when paint first runs on it, not with every build)
-              get shape() { return this.shaped || (this.shaped = Paint.shape(voxels, instance, shapeOrigins)); },
+              get shape() { return this.shaped || (this.shaped = Paint.shape(voxels, paintInstance, shapeOrigins)); },
             };
             if (id === PLAYER) playerBody = entry;
             else cuttable.set(id, entry);
