@@ -12,11 +12,17 @@ COPY . .
 ENV CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 RUN cargo build --release && strip target/release/duel
 
+# (deathmatch, slice 4) node runs the match's bots beside the server. Node 24
+# runs them about twice as fast as Debian 13's node 20 (a recorded match
+# replayed: 13.9 s of CPU against 29.0 s). Its official binary is 109 MB even
+# stripped, and the image may be 200 MB, so the image carries it gzipped
+# (40 MB) and the bog unpacks it to /tmp when it starts.
+FROM node:24.24.0-trixie-slim AS node
+RUN apt-get update && apt-get install -y --no-install-recommends binutils && strip -o /node /usr/local/bin/node && gzip -9 /node
+
 FROM public.ecr.aws/flowercomputer/bog-run:1
-# (deathmatch, slice 4) node runs the match's bots beside the server: Debian
-# 13's, 20.x (the server adds --experimental-websocket below 22). The
-# image may be 200 MB: the server is stripped, and node's docs, corepack, its
-# type files and glibc's charset modules (node uses ICU) are dropped.
-RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale /usr/share/nodejs/corepack /usr/share/nodejs/@types /usr/share/nodejs/undici-types /usr/lib/x86_64-linux-gnu/gconv
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
+COPY --from=node /node.gz /app/node.gz
 COPY --from=build /src/target/release/duel /app/server
-CMD ["/app/server"]
+ENV CLASH_NODE=/tmp/node
+CMD ["sh", "-c", "gunzip -c /app/node.gz > /tmp/node && chmod +x /tmp/node; exec /app/server"]
