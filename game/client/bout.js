@@ -689,6 +689,74 @@ window.Bout = (() => {
     }
     return best;
   }
+  // --- A swing fits its range (deeper cuts, slice 6) ---
+  // How far (m) fighter `f`'s swing `swing`, just let go, is moved along
+  // its body's front so that the blade's outer part passes through its foe
+  // `foe` (a fighter, with `position` and `velocity`) where the foe will be
+  // when it meets (Attack.fit takes it): 0 with no foe, a foe not within
+  // `k.coneDeg` of the body's front, a swing that does not fit (Attack.fits),
+  // or a foe out of reach (more than `k.aheadM` past the swing's own). The
+  // swing's own range is where its fit point (`k.atPm` of the weapon out
+  // from its base) comes furthest forward over its active stage, standing
+  // (`fitReach`); the foe's distance is now's, less the two bodies' closing
+  // speed over the time until then, never nearer than the two bodies'
+  // radii (`k.nearM`). Too near, the arc comes back as far as `k.backM`
+  // (and the waist allows: Attack.fit). The player's, the clone's and the
+  // bots' swings alike (main.js's stepSwing).
+  const FIT_SAMPLES = 24, FIT_PITCH = 0.05, fitReaches = new WeakMap();
+  function fitKnobs(values = {}) {
+    const v = (key, d) => (Number.isFinite(Number(values[key])) ? Number(values[key]) / 1000 : d);
+    return { on: v("swing.fit", 1) > 0, atPm: v("swing.fit_at_pm", 500), aheadM: v("swing.fit_ahead_mm", 300) / 1000, backM: v("swing.fit_back_mm", 300) / 1000, coneDeg: v("swing.fit_cone_deg", 45), nearM: v("swing.fit_near_mm", 500) / 1000 };
+  }
+  // The swing's own range: { reach (m, forward of the root, standing), u
+  // (0..1 of the active stage, where) } for the point `atPm` out along its
+  // weapon; cached per rig, row and swing (style, grip, hand, kind, variant,
+  // aim in FIT_PITCH steps).
+  function fitReach(rig, swing, atPm) {
+    const { Attack, Motion, Rig } = window, row = swing && swing.row;
+    if (!rig || !row) return null;
+    let byRow = fitReaches.get(rig);
+    if (!byRow) fitReaches.set(rig, (byRow = new WeakMap()));
+    let byKey = byRow.get(row);
+    if (!byKey) byRow.set(row, (byKey = new Map()));
+    const pitch = Math.round(((swing.aim && swing.aim.pitch) || 0) / FIT_PITCH) * FIT_PITCH;
+    const key = `${swing.style}|${swing.grip || 1}|${swing.hand || "right"}|${swing.kind}|${swing.variant}|${pitch.toFixed(2)}|${atPm}`;
+    if (byKey.has(key)) return byKey.get(key);
+    const copy = { ...swing, aim: { ...swing.aim, pitch }, fit: undefined, fitEase: undefined, stoppedAt: null, pause: undefined };
+    const root = { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0, lift: 0 };
+    const pose = { ...root, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] };
+    let out = null;
+    try {
+      const angles = Motion.angles(rig, pose, Rig.zero(rig)), at = atPm / 1000;
+      const path = Attack.path(rig, root, angles, row, copy, 0, FIT_SAMPLES);
+      path.forEach((p, i) => {
+        // (a body at yaw 0 faces −z)
+        const fwd = -(p.base[2] + (p.tip[2] - p.base[2]) * at);
+        if (!out || fwd > out.reach) out = { reach: fwd, u: i / (FIT_SAMPLES - 1) };
+      });
+    } catch (e) {
+      out = null;
+    }
+    byKey.set(key, out);
+    return out;
+  }
+  function fit(rig, f, foe, swing, now, k) {
+    const { Attack } = window;
+    if (!k || !k.on || !swing || swing.held || !Attack.fits(swing) || !foe || !foe.position || !f || !f.position || !f.root) return 0;
+    const p = f.position, q = foe.position, dx = q[0] - p[0], dz = q[2] - p[2], d = Math.hypot(dx, dz);
+    if (!(d > 0)) return 0;
+    const yaw = f.root.yaw || 0, front = [-Math.sin(yaw), -Math.cos(yaw)];
+    if ((front[0] * dx + front[1] * dz) / d < Math.cos((k.coneDeg * Math.PI) / 180)) return 0;
+    const own = fitReach(rig, swing, k.atPm);
+    if (!own) return 0;
+    const v = f.velocity || [0, 0, 0], w = foe.velocity || [0, 0, 0];
+    const closing = ((v[0] - w[0]) * dx + (v[2] - w[2]) * dz) / d;
+    const when = Math.max(0, swing.t0 + swing.windup + (swing.holdMs || 0) + own.u * swing.active - now) / 1000;
+    const at = Math.max(k.nearM, d - closing * when);
+    const shift = at - own.reach;
+    if (shift > k.aheadM) return 0;
+    return Math.max(-k.backM, shift);
+  }
   // What a body `id` shows of its hands (Net's `holds`, the arms' rows):
   // { armed (a weapon, not a plate nor the gloves, in a hand), hand (that
   // hand, the right first; null), gloves, shield (the hand holding a plate;
@@ -1216,7 +1284,7 @@ window.Bout = (() => {
     return window.Clone.holdsReveal(g);
   }
 
-  return {
+  return { fit, fitKnobs, fitReach,
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,

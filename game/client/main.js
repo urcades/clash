@@ -5707,6 +5707,8 @@ const duelMain = (DM) => {
     const out = Attack.step({ swing: f.swing, early: f.early }, inp, now, begin);
     f.swing = out.swing;
     f.early = out.early;
+    // (deeper cuts, slice 6: let go, a swing fits its foe's range, Bout.fit)
+    if (f.swing && !f.swing.held && f.swing.fit === undefined) Attack.fit(f.swing, Bout.fit(rig, f, foeOf(f), f.swing, now, Bout.fitKnobs(tuningValues)));
     if (out.dropped && f.cut && f.cut.swing === out.dropped) finishCut(f);
     if (out.begun) {
       beginCut(f, out.begun);

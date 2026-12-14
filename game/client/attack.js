@@ -1460,7 +1460,7 @@ window.Attack = (() => {
   // angle set `a`, the torso's rotation, and the waist's twist and lean.
   function shoulderOf(c, a) {
     const Rw = Ik.rotation(c.joint.torso, a.torso), s = Ik.apply(Rw, c.shoulderAt);
-    return { Rw, at: [c.base[0] + s[0], c.base[1] + (a.lift || 0) + s[1], c.base[2] + s[2]], waist: [a.torso[0], a.torso[1]] };
+    return { Rw, at: [c.base[0] + s[0], c.base[1] + (a.lift || 0) + s[1], c.base[2] + s[2]], waist: [a.torso[0], a.torso[1]], side: a.torso[2] || 0 };
   }
 
   // The swing's own waist [twist, lean] at σ along its path (into out): its
@@ -1903,7 +1903,8 @@ window.Attack = (() => {
     const held = () => { const k = carryFor(c, kind), o = carryPose({}, kind); o.normal = UP; o.phi = k.phi; o.ref = k.ref; return place(o, sh); };
     if (!span || stage === "done") return held();
     const a0 = span.a[0], a1 = span.a[1];
-    const on = keysOf(swing) ? (sig) => keyedAt(c, swing, span, sig, sh) : planned(c, swing, span, sh);
+    const lean = fitLean(c, swing, span, stage, u);
+    const on = keysOf(swing) ? (sig) => keyedAt(c, swing, span, sig, sh, lean) : planned(c, swing, span, sh);
     if (stage === "active") return on(lerp(a0, a1, u));
     if (stage === "windup") {
       if (span.via === undefined) return between(held(), on(a0), smoothstep(u));
@@ -1923,12 +1924,100 @@ window.Attack = (() => {
   // A keyed swing's sword (body frame) at σ, where its arm (`arm`) puts it
   // on shoulder `sh` (its `Rw` the chest's turn); `normal` is the plane of
   // the blade and its edge.
-  function keyedAt(c, swing, span, sig, sh) {
-    const q = keyedArm(c, swing, span, sig, new Array(6)), o = armSword(c, q, {});
+  function keyedAt(c, swing, span, sig, sh, lean = 0) {
+    const q = keyedArm(c, swing, span, sig, new Array(6));
+    if (lean) unlean(c, q, sh, lean);
+    const o = armSword(c, q, {});
     o.p = Ik.apply(sh.Rw, o.p); o.y = Ik.apply(sh.Rw, o.y); o.z = Ik.apply(sh.Rw, o.z);
     o.normal = Ik.cross(o.y, o.z); o.arm = q;
     return place(o, sh);
   }
+  // ---- a swing fits its range (deeper cuts, slice 6) ----
+  // A swing let go with a foe in front (`fit`; Bout.fit says how far) has
+  // its whole arc moved `swing.fit` m along the body's front (+ out, − in),
+  // so that the blade's outer part, not the forearm or the hilt, passes
+  // through the foe where it will be. The arc moves with the shoulder: the
+  // waist leans in or back (`fitLean`, within its limits) and the arm is
+  // turned back by as much (`unlean`; the chop's sword is posed level at
+  // the shoulder anyway), so the arc is the same arc, moved, its edge and
+  // its timing unchanged. The waist goes only so far (its bend's limits,
+  // from the swing's own lean): past that the arc moves as far as it can.
+  // With no fit nothing moves: every pinned swing is as it was.
+  const FIT_STEP = 0.01; // m: fits are kept in these steps
+  const FIT_EASE = 0.3; // of the active stage: a fit set after a hold eases in over this much
+  // The fit (m) a swing is posed with at `stage`, `u`: a fit set once it
+  // had held (`swing.fitEase`) eases in over the first FIT_EASE of the
+  // active stage, so the drawn-back pose does not jump when it is let go.
+  function fitAt(swing, stage, u) {
+    const m = swing && Number.isFinite(swing.fit) ? swing.fit : 0;
+    if (!m || !fits(swing)) return 0;
+    if (!swing.fitEase) return m;
+    if (stage === "windup" || stage === "hold") return 0;
+    if (stage === "active") return m * smoothstep(clamp01(u / FIT_EASE));
+    return m;
+  }
+  // The waist's extra lean (degrees, + in) that carries the right shoulder
+  // `shift` m forward from where the waist (`twist`, `lean`, `side`) has
+  // it, within the bend's limits.
+  // (`room`: [most back, most in] the extra lean may be, degrees)
+  function leanFor(c, twist, lean, side, shift, room) {
+    const z = (b) => shoulderOf(c, { torso: [twist, b, side], lift: 0 }).at[2];
+    const z0 = z(lean), lo = lean + Math.min(0, room[0]), hi = lean + Math.max(0, room[1]);
+    let a = lo, b = hi;
+    const za = z(a) - z0, zb = z(b) - z0;
+    // (the shoulder's forward place rises with the bend: the far end when
+    // the shift is out of the waist's reach)
+    if (shift >= zb) return hi - lean;
+    if (shift <= za) return lo - lean;
+    for (let i = 0; i < 24; i++) {
+      const m = (a + b) / 2;
+      if (z(m) - z0 < shift) a = m; else b = m;
+    }
+    return (a + b) / 2 - lean;
+  }
+  // The extra lean (degrees) a swing's waist takes at `stage`, `u` for its
+  // fit (`fitAt`): one lean for the whole swing, found where its waist is
+  // at mid-strike (σ 0), so the arc moves as one and gains no motion of its
+  // own; weighted as its waist is (`waistOf`). What the waist's own lean
+  // then is in the posed angles, less this, is its lean unfitted.
+  const FIT_WAIST = [0, 0, 0], FIT_MID = [0, 0];
+  function fitLean(c, swing, span, stage, u) {
+    if (!span) return 0;
+    const st = stage === "hold" ? "windup" : stage, uu = stage === "hold" ? 1 : u;
+    const shift = fitAt(swing, st, uu);
+    if (!shift) return 0;
+    const w = waistOf(span, st, uu, swing, FIT_WAIST);
+    if (!(w[2] > 0)) return 0;
+    const mid = keysAt(span, 0, FIT_MID), d = c.joint.torso.dofs[1], leans = span.waist.map((k) => k[1]);
+    // (within the bend's limits wherever the swing's own lean is through
+    // its active stage; a heavy windup drawn back further is held to them
+    // as the pose is)
+    return leanFor(c, mid[0], mid[1], 0, shift, [d.lo - Math.min(...leans), d.hi - Math.max(...leans)]) * w[2];
+  }
+  // The keyed arm `q` (in place) turned back by the waist's extra lean
+  // `lean` (degrees) on shoulder `sh`, so that it points in the body's
+  // frame as it would without it: the shoulder's rotation found again.
+  const UNLEAN_Q = [0, 0, 0];
+  function unlean(c, q, sh, lean) {
+    const J = c.joint.shoulder, T = c.joint.torso;
+    const R0 = Ik.rotation(T, [sh.waist[0], sh.waist[1] - lean, sh.side]);
+    const R = Ik.mul(Ik.tmul(sh.Rw, R0), Ik.rotation(J, [q[0], q[1], q[2]]));
+    Ik.dofs(J, R, UNLEAN_Q);
+    for (let k = 0; k < 3; k++) q[k] = clamp(UNLEAN_Q[k], J.dofs[k].lo, J.dofs[k].hi);
+    return q;
+  }
+  // Sets swing `swing`'s fit to `m` metres (0: none) once, when it is let
+  // go (`held` false); eased in when it had held (`fitAt`). Returns it.
+  function fit(swing, m) {
+    if (!swing || swing.held || swing.fit !== undefined) return swing;
+    swing.fit = Math.round((Number.isFinite(m) ? m : 0) / FIT_STEP) * FIT_STEP;
+    if (swing.fit && swing.holdMs > 0) swing.fitEase = true;
+    return swing;
+  }
+  // Whether a swing can be fitted: a blade's cuts (keyed, and the chop), in
+  // one hand or two; not its thrusts (the point meets first anyway).
+  const fits = (swing) => !!swing && (swing.style === "blade" || swing.style === "blade2") && known(swing) && !isStab(swing) && !isGround(swing) && !isStomp(swing);
+
   // The chop's sword (body frame) at σ, on shoulder `sh`, with its swivel
   // plan's swivel and arm there: a function of σ.
   function planned(c, swing, span, sh) {
@@ -2083,6 +2172,8 @@ window.Attack = (() => {
       const w = waistOf(span, st.stage, st.u, swing, WAIST);
       tw[0] = tw[0] * (1 - w[2]) + w[0] * w[2];
       tw[1] = tw[1] * (1 - w[2]) + w[1] * w[2];
+      // (slice 6: the waist leans in or back for the swing's fit)
+      tw[1] += fitLean(c, swing, span, st.stage, st.u);
       const life = holdLife(swing, span, ph, t, LIFE);
       if (life[0] || life[1]) {
         const d = c.joint.torso.dofs;
@@ -3954,5 +4045,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { fit, fits, fitAt, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

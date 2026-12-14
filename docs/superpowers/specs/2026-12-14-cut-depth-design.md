@@ -300,3 +300,74 @@ Left: the clicked katana heavies and lights against the clone in the ring
 were not all played here (the browser pane was hidden, the page's clock
 stops then); the owner's play is the test. The deathmatch writes the lines
 (bots and players alike).
+
+### As built (slice 6)
+
+A swing fits its range. When a swing is let go (a click at once, a held
+swing when its button comes up), the page works out where its foe will be
+when the blade meets and moves the whole arc along the body's front to
+put the blade there. The player's, the clone's and the bots' swings alike:
+`stepSwing` in main.js, the one place every fighter's swing is stepped.
+
+- `Bout.fit` (bout.js) says how far: the foe (the fighter's `other`) must
+  be within `swing.fit_cone_deg` of the body's front; the swing's own range
+  is where a point `swing.fit_at_pm` out along the weapon comes furthest
+  forward over its active stage, standing (`Bout.fitReach`, cached); the
+  foe's distance is now's less the two bodies' closing speed until then,
+  never under `swing.fit_near_mm`. More than `swing.fit_ahead_mm` past the
+  swing's reach: no fit (as today). Too near: in by at most
+  `swing.fit_back_mm`. Only a blade's cuts (one hand or two, keyed or the
+  chop); thrusts are not fitted (a first try fitted them and the lunges
+  lost their bite).
+- `Attack.fit` keeps it on the swing (`swing.fit`, metres; set once). The
+  arc moves with the shoulder: the waist leans in or back (`fitLean`, one
+  lean for the whole swing, found at mid-strike, within the waist bend's
+  limits wherever the swing's own lean is) and the keyed arm is turned
+  back by as much (`unlean`), so the arc is the same arc, moved, its edge
+  and timing unchanged (the 1h chop is posed level at the shoulder and
+  moves with it anyway). A fit set after a hold eases in over the first
+  30% of the active stage. `Attack.path` (what the server is sent) poses
+  the same, so the page judges contact as before. No fit: every pose is
+  as it was (the pinned fixtures and swing-key pins did not move).
+- Tried first and dropped: moving the hand by the arm's own IK. Pulling
+  the hand in 0.1 m turned the blade by up to 75° (the wrist runs out of
+  range): the edge would have landed flat.
+- Knobs (6; count 653 → 659): `swing.fit` 1000 (on), `swing.fit_at_pm`
+  500, `swing.fit_ahead_mm` 300, `swing.fit_back_mm` 300,
+  `swing.fit_cone_deg` 45, `swing.fit_near_mm` 500. `fit_at_pm` 500 beat
+  700 on the study (129,144 voxels against 128,300).
+- Test: `game/client/test/fit.test.mjs`.
+
+What it gives (the swing study re-run with the game's own `Bout.fit` at
+release, through the server's `apply_winded`, middle height, uncharged;
+all 3,500 runs):
+
+- Every run's voxels removed, summed: 114,330 before, 129,144 after (+13%).
+- The two-handed heavy cleave: the forearm or hilt meets first in 37% of
+  hits before, 16% after; median removed 38 → 62. The 1h heavy chop
+  16 → 41; the 2h heavy chop 62 → 69; the 1h heavy sweep 30 → 43.
+- But the cases named in section 8a are not fixed. The waist carries the
+  shoulder at most about 0.12 m back and 0.16 m in; walking or running
+  into the foe ends with the bodies touching (0.55 m apart), and the
+  cleave there needs about 0.3 m. Walking in, the cleave now meets with
+  the inner blade instead of the forearm but has no path left in the body
+  (katana mean 8 → 9, zweihander 0 → 0; running in 0 → 0). The jumping
+  chop forward is unchanged (katana 2h 62 → 58, 1h heavy 9 → 9). The sweep
+  at reach: strafing a little better (broadsword 18 → 20, run-strafing
+  20 → 26), on the diagonal much better (18 → 43). Standing, the fit moves
+  where the best distance is; the best single standing hit went down for
+  the 1h slash (katana 66 → 53, guess: the server's cut is very sensitive
+  to the exact path, the study's numbers move ±30 between neighbouring
+  distances).
+- What would fix the walking cleave (a question for the owner, not built):
+  a step back with the swing (the feet move), or a close-range cleave
+  re-keyed (the hands stop high, the blade drops from the wrist).
+
+Checked: the client suite, `cargo test` (tuning, server), the page on
+8098 (a duel in the ring, the clone's blows logged, no console errors),
+`duel-sim` (it models the server with `Bout.trialPath`, which never fits:
+its numbers do not see this slice). The clone's ranges in mind.js are
+unchanged (it stands off at 0.85 of its tip's reach, within the fit's
+reach, so its swings fit by little). Not checked: the owner's own play
+with the real keys; the bots' host (it runs main.js, so the same code).
+Scratchpad: `s6/` (before, after, at500: the study's tables).
