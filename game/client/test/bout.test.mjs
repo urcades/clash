@@ -2615,3 +2615,26 @@ test("a_blade_past_the_bucklers_rim_misses_it", () => {
   const at = (k) => ({ base: off(off(PO, PE, -0.1), PN, k), tip: off(off(PO, PE, 0.1), PN, k) });
   assert.ok(Bout.weaponTouch(at(0.3), at(-0.3), [s], T_SWORD), "through the face");
 });
+
+// (deeper cuts, slice 7b) A weapon the straight sweep between two frames
+// crosses, but the path the strike sends passes by, is not met: the server
+// judges the sent path (the page and the server agree). With no `arc`, as
+// before.
+test("a_weapon_met_only_on_the_chord_is_not_met", () => {
+  const sword = REAL.weapons.broadsword;
+  // a dagger standing at x 0, z 0.5, from y 0.8 to 1.1
+  const dagger = { base: [0, 0.8, 0.5], tip: [0, 1.1, 0.5], zones: [{ from: 0, to: 1, half: 0.002 }], hands: 1 };
+  const at = (x) => ({ base: [x, 0.95, 0], tip: [x, 0.95, 1] });
+  const prev = at(-0.3), blade = at(0.3);
+  assert.ok(Bout.weaponTouch(prev, blade, [dagger], sword), "the chord crosses it");
+  // the sent path, curving round it (the blade lifted over the dagger)
+  const over = (x) => [0, 1, 2, 3].map((i) => ({ base: [x + i * 0.1, 1.3, 0], tip: [x + i * 0.1, 1.3, 1] }));
+  assert.equal(Bout.weaponOn(prev, blade, [dagger], sword, over), null);
+  assert.equal(Bout.firstTouch(prev, blade, [], 0.05, [dagger], sword, over), -1);
+  // a sent path that meets it: met, where the chord says
+  const through = (x) => [at(-0.05), at(0.05), at(0.15)];
+  const w = Bout.weaponOn(prev, blade, [dagger], sword, through);
+  assert.ok(w && Math.abs(w.u - Bout.weaponTouch(prev, blade, [dagger], sword).u) < 1e-12);
+  // no arc: as weaponTouch
+  assert.deepEqual(Bout.weaponOn(prev, blade, [dagger], sword), Bout.weaponTouch(prev, blade, [dagger], sword));
+});

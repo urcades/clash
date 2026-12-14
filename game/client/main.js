@@ -6211,7 +6211,9 @@ const duelMain = (DM) => {
       if (cut.sentAt === null && (swing.stoppedAt === null || gw >= 0)) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         // (and the other fighter's held weapons: a blade meeting only one still strikes)
-        let g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
+        // (slice 7b: a weapon met only if the path the strike sends meets it too)
+        const arc = (x) => Attack.path(rig, f.root, f.angles, weapon, swing, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * x : ph.u, PATH_SAMPLES);
+        let g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon, arc);
         // (solid bodies, slice 3: whatever meets first) its grip and the
         // forearm behind it meet bodies too (Cut.whole, the server's
         // strike::whole), and may meet one first
@@ -6241,7 +6243,8 @@ const duelMain = (DM) => {
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && swing.stoppedAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        let u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
+        const arc = (x) => Attack.path(rig, f.root, f.angles, weapon, swing, cut.prevU + (1 - cut.prevU) * x, PATH_SAMPLES); // (slice 7b)
+        let u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon, arc);
         const wh = wholeOf(weapon, cut.swing); // (solid bodies, slice 3: its grip and forearm too)
         if (wh) {
           const u1 = Bout.lastTouch(wh.blade(cut.prevBlade), cut.prevU, wh.blade(end), placedBodies(f), wh.reach, null, weapon);

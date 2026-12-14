@@ -422,14 +422,20 @@ window.Bout = (() => {
   // With `solids` (the other fighter's held weapons, Bout.solids) and
   // `weapon` (the attacking row), the earlier of that and the first meeting
   // with one of them (weaponTouch).
-  function firstTouch(prev, blade, bodies, reach, solidList, weapon) {
+  // (deeper cuts, slice 7b) With `arc` (x → the strike's samples sent from
+  // that fraction of the way, Attack.path's: the line strikeLine would
+  // send), a weapon met only on the straight sweep between the frames is
+  // met only if the sent path meets it too (weaponOn): the server judges
+  // the sent path, and a fast curved swing's chord can cross a weapon its
+  // arc passes by.
+  function firstTouch(prev, blade, bodies, reach, solidList, weapon, arc) {
     const { Cut } = window;
     let g0 = -1;
     for (const v of Cut.nearby(prev ? [prev, blade] : [blade], bodies, reach, Infinity)) {
       const g = Cut.firstTouch(prev, blade, v.rigid, reach);
       if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
     }
-    const w = weaponTouch(prev, blade, solidList, weapon);
+    const w = weaponOn(prev, blade, solidList, weapon, arc);
     if (w && (g0 < 0 || w.u < g0)) g0 = w.u;
     return g0;
   }
@@ -438,15 +444,22 @@ window.Bout = (() => {
   // touches any of `bodies` (Cut.lastStretch); −1 when none. With `solids`
   // and `weapon`, the earlier of that and its first meeting with a held
   // weapon (for every reach, the sword's too).
-  function lastTouch(prev, prevU, end, bodies, reach, solidList, weapon) {
+  // (`arc` as firstTouch's, x a fraction of the last stretch)
+  function lastTouch(prev, prevU, end, bodies, reach, solidList, weapon, arc) {
     const { Cut } = window;
     let u = Cut.lastStretch(prev, prevU, end, Cut.nearby([prev, end], bodies, reach, Infinity).map((v) => v.rigid), reach);
-    const w = prev && end && prevU < 1 ? weaponTouch(prev, end, solidList, weapon) : null;
+    const w = prev && end && prevU < 1 ? weaponOn(prev, end, solidList, weapon, arc) : null;
     if (w) {
       const uw = prevU + (1 - prevU) * w.u;
       if (u < 0 || uw < u) u = uw;
     }
     return u;
+  }
+  // (slice 7b) weaponTouch's meeting, kept only when the path sent from it
+  // (`arc(u)`; no `arc`: kept) meets a weapon too (pathMeets).
+  function weaponOn(prev, blade, solidList, weapon, arc) {
+    const w = weaponTouch(prev, blade, solidList, weapon);
+    return w && arc && !pathMeets(arc(w.u), solidList, weapon) ? null : w;
   }
   // Which of `solids` the blade moving along `samples` (a strike's sent
   // path) meets first (its index, weaponTouch's `solid`), or null: the
@@ -1310,7 +1323,7 @@ window.Bout = (() => {
 
   return { fit, fitPlan, fitKnobs, fitReach,
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
-    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
+    firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponOn, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
     clashed, halt, pause, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,

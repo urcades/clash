@@ -488,3 +488,43 @@ player's blow landed and cut; no console errors from that load). The
 clone's ranges: its mind stands off at 0.85 of its reach, so it rarely
 plants; duel-sim does not see fits or steps. Not checked: the step with
 the real keys and a wall at the back; bots in a deathmatch.
+
+### As built (slice 7b)
+
+The one-handed backhand re-keyed (approved by the owner): six new arm rows
+and waist twists [32, 1.3, -19.7] in `attack.js`, from a key search with a
+pace term (the light swing's fastest tip step between samples held near
+0.037 m; `SWING_PACE` in `swing-keys.mjs`). Continuity: worst tip step
+0.0272 m per ms (the old keys 0.0268), under the 0.03 limit; meets 13-26°.
+The backhand is out of `MEET_KNOWN` (the sweep stays).
+
+Re-recorded pins, each for the new backhand only:
+
+- `game/client/test/fixtures/sword-paths.json`: light|backhand|0,
+  light|backhand|0.4, heavy|backhand|0, heavy|backhand|0.4 (the others
+  differ by under 5e-11).
+- `game/client/test/fixtures/one-handed-poses.json`: the eight backhand
+  entries (mace and morning-star, light and heavy, pitch 0 and 0.4).
+- `Blade.COVER` in `blade.js`: the backhand rows of every family
+  (`guard-cover.mjs`).
+- `pair-lines.json`: unchanged, after the fix below.
+
+The page and the server disagreed (a fix, not a pin). The pair recorder,
+like `main.js`'s `cutFrame`, tested a held weapon on the straight sweep
+between two frames; the server tests the path the strike sends (the arc
+from the contact on). The new backhand is fast and curved: between two
+frames its chord crossed the left dagger at turn -0.8 while its arc passed
+21 mm wide of it, so the page said "met the dagger" and the server met
+nothing. Now a weapon met on the chord counts only if the path that would
+be sent from that point meets a weapon too (`Bout.weaponOn`, an `arc`
+argument to `Bout.firstTouch` and `Bout.lastTouch`, used by `cutFrame`
+and `record-pair-lines.mjs`). The other recorders (clash, guard, parry
+lines) still test the chord alone; their fixtures did not move. Not
+checked: the arc is `Attack.path`'s stroke, without `carryThrough` or the
+thrust's `fromSkin` start that `strikeLine` adds.
+
+The heavy backhand stays poor (35% flat, 36% forearm or hilt first,
+contact a fifth of the way up the blade). The key tool rates its meets as
+the light's (14-26°), so the trouble is in the swing in motion, not the
+keys' shape; guess: its longer sweep (a ±1.1 past the keys) and windup
+bring the hand in first. Not fixed here.

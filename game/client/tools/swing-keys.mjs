@@ -193,6 +193,11 @@ function stage(d, lo, hi, n) {
 }
 const STAGES = [["light", -1, 1], ["heavy", -1.1, 1.1]];
 
+// (slice 7b) The light swing's fastest tip step between the search's
+// samples (m) a variant is held under: the backhand's re-key once moved
+// the tip 0.031 m in 1 ms (the limit 0.03); 0.037 here keeps it at 0.027
+// (SWING_PACE overrides).
+const PACE = { backhand: Number(process.env.SWING_PACE) || 0.037 };
 // The score (0 is as good as it gets) and, with `report`, the figures.
 function score(v, x, report) {
   const d = decode(v, x), stab = v === "stab" || v === "lunge", figures = {};
@@ -204,6 +209,14 @@ function score(v, x, report) {
     // or along its point: swing-metrics MEET)
     const mf = (figures[`${kind} meet`] = meetFigures(st, d.weapon.grip, stab));
     cost += meetCost(mf);
+    // (slice 7b: the tip's fastest step between samples, the light's alone:
+    // the arm moves continuously, attack.test's 0.03 m in 1 ms; PACE)
+    if (kind === "light" && PACE[v]) {
+      let peak = 0;
+      for (let i = 1; i < st.length; i++) peak = Math.max(peak, dist(st[i].tip, st[i - 1].tip));
+      figures.pace = peak;
+      cost += 20000 * hinge(peak - PACE[v]);
+    }
     if (stab) {
       const f = (figures[kind] = stabFigures(st));
       cost += 60 * hinge(f.off - (LIMITS.off - 0.015)) + 80 * hinge(LIMITS.share + 0.02 - f.share) + 10 * hinge(f.side - (LIMITS.side - 0.05));
@@ -283,11 +296,12 @@ const missesOf = (v, f) => (v === "stab" || v === "lunge" ? stabMisses(f) : slas
 const textOf = (v, f) => (v === "stab" || v === "lunge" ? stabText(f) : slashText(v, f));
 const show = (v, figures) => {
   for (const kind in figures) {
+    if (kind === "pace") { console.log(`  light pace ${v}: the tip's fastest step ${(figures.pace * 1000).toFixed(1)} mm a sample`); continue; }
     if (kind.endsWith(" meet")) { const f = figures[kind], m = meetMisses(f); console.log(`  ${kind} ${v}: ${meetText(f)}${m.length ? `  MISSES: ${m.join("; ")}` : ""}`); continue; }
     const f = figures[kind], misses = missesOf(v, f);
     console.log(`  ${kind} ${v}: ${textOf(v, f)}${misses.length ? `  MISSES: ${misses.join("; ")}` : ""}`);
   }
-  return Object.entries(figures).every(([k, f]) => (k.endsWith(" meet") ? true : missesOf(v, f).length === 0));
+  return Object.entries(figures).every(([k, f]) => (k.endsWith(" meet") || k === "pace" ? true : missesOf(v, f).length === 0));
 };
 
 const [cmd, variant, itersArg, seedFile] = process.argv.slice(2);
@@ -1058,10 +1072,8 @@ function checkTwo() {
 // Attack.apply. `meetRun` gives its figures.
 const MEET_ONE = ["slash", "sweep", "backhand", "stab", "lunge", "chop"];
 // Misses known and left for the owner (slice 7): the one-handed sweep's edge
-// meets 32° off square (not one to re-key); the one-handed backhand's new
-// keys move a pinned fixture (pair-lines.json), so they wait for the owner's
-// word. Shown, not failed.
-const MEET_KNOWN = new Set(["1 sweep", "1 backhand"]);
+// meets 32° off square (not one to re-key). Shown, not failed.
+const MEET_KNOWN = new Set(["1 sweep"]);
 function meetRun(kind, v, grip) {
   const s = twoSwing(ENV2, "broadsword", kind, v, 0, grip), st = twoStage(ENV2, "broadsword", s, 60);
   return meetFigures(st, TWO_ROWS.broadsword.grip_mm / 1000, TWO_THRUSTS.has(v));

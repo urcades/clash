@@ -193,11 +193,13 @@ function contact(holds, a, d) {
     let u, w, gb;
     if (ph.stage === "active") {
       const blade = Attack.blade(rig, abones, row, hand);
-      const g0 = Bout.firstTouch(prev, blade, [body], reach, solids, row);
-      if (g0 < 0) { prev = blade; prevU = ph.u; continue; }
+      // (slice 7b: a weapon met only if the sent path meets it too, as main.js's cutFrame)
       const at = (x) => (prev ? prevU + (ph.u - prevU) * x : ph.u);
+      const arc = (x) => Attack.path(rig, a.root, aa, row, swing, at(x), PATH_SAMPLES);
+      const g0 = Bout.firstTouch(prev, blade, [body], reach, solids, row, arc);
+      if (g0 < 0) { prev = blade; prevU = ph.u; continue; }
       u = at(g0);
-      const wt = Bout.weaponTouch(prev, blade, solids, row);
+      const wt = Bout.weaponOn(prev, blade, solids, row, arc);
       w = wt && { u: at(wt.u), solid: wt.solid };
       const g = Bout.firstTouch(prev, blade, [body], reach);
       gb = g >= 0 ? at(g) : -1;
@@ -206,7 +208,7 @@ function contact(holds, a, d) {
       if (!prev) return null;
       const end = Attack.path(rig, a.root, aa, row, swing, 1, 1)[0];
       gb = Bout.lastTouch(prev, prevU, end, [body], reach);
-      const wt = Bout.weaponTouch(prev, end, solids, row);
+      const wt = Bout.weaponOn(prev, end, solids, row, (x) => Attack.path(rig, a.root, aa, row, swing, prevU + (1 - prevU) * x, PATH_SAMPLES));
       w = wt && { u: prevU + (1 - prevU) * wt.u, solid: wt.solid };
       if (gb < 0 && !w) return null;
       u = w && (gb < 0 || w.u <= gb) ? w.u : gb;
