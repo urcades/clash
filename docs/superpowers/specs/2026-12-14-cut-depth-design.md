@@ -129,3 +129,62 @@ site.
 - Mail and plate.
 - The angled edge's extra cost (`strike.bind`): left as it is, since the
   edge going around bone takes most of its sting (guess).
+
+## 9. As built
+
+### As built (slice 1)
+
+The blow log. Every committed blow writes one line to the server's
+stdout, beside the `dm:` and `bots:` lines: clicked swings, live contacts,
+throws, arrows, rounds, flail heads, stomps and landings, by the player,
+the clone and the bots, in the arena, the ring and the deathmatch. A
+refused blow writes nothing; the line is printed only after the strike's
+transaction commits.
+
+- Code: `game/src/blowlog.rs` (new) makes the line; `strike::apply_as`
+  gathers what it already worked out (the force's parts, the weapon met,
+  the flat landing, the armour by material) and prints it after the commit.
+  `strike::Outcome` gained `trace` (`strike::Trace`): where an edge or
+  point stopped (tissue, momentum, what it needed, the edge's keenness),
+  the floor reached, the momentum in and out of each body's armour, the
+  armour voxel that turned the weapon, and the first and last travel step
+  in which a body voxel was cut. Nothing reads `trace` to decide anything.
+- Knob: `log.blows`, 1000 (on); 0 turns the lines off. Knob count 652 to
+  653 (`tuning.rs`, `game/tests/server.rs`).
+- Test: `strike::apply_tests::a_blow_writes_its_line` (one line, its
+  words; none with the knob at 0; the same blow either way).
+- No game result changed: `cargo test --workspace` all green, the pinned
+  fixtures untouched.
+
+The line, its parts split by ` | `:
+
+    blow: <attacker> -> <struck> | <weapon> <attack> <variant> [(kind)] [thrust] [charge N%]
+        | momentum M (base B, roll xR, speed +S, charge xC, force xF: wind .. pain .. opened .. build .. arrow in arm .. from the ground ..)
+        | met <whose> <weapon> (a parry|a guard|a swing|a carried weapon|in its line|wrapped by the chain): blow X vs Y, through with N%|stopped|both stopped
+        | landed flat
+        | armour: <material> cut/dented/marked N, <body>'s armour took T of M, <material> turned the edge (mm along it) with M in hand
+        | cut skin 6, fat 8, ...; crushed ...; bruised N; blade D mm into it
+        | stopped: bone gate (had H, needed N[, the edge worn to K keen]) | <tissue> would not cut | armour turned it | armour (skidded) | by the weapon it met | momentum spent | not stopped, left L
+        | hit <parts> | CUT OFF <parts> (N voxels)
+
+Names: the deathmatch's seat names (bots marked `(bot)`), else `player`,
+`clone`, `piece N`, `body N`. Momenta are whole units. "blade D mm into
+it" is the blade's travel while it cut body voxels (whole voxels of
+travel), a stand-in for depth. Tissues are listed in the order met. The
+force's parts are shown when not 1000; they are the figures that were
+multiplied, so their product is near, not exactly, the force (a thrust
+takes a share of the wind).
+
+What the first lines showed (guesses, for slice 4): every body chosen on
+the new-game screens as "Man" swings with `build x0.60` (frame 850,
+muscle 600): its clicked blows start at 0.6 of the weapon's force; a
+katana heavy came in at 236 where the design's still arm measured 459. A
+clone's broadsword worn on plate showed `the edge worn to ...` (a worn
+edge needing far more). Many hits are live contacts (a held blade brushing
+past) at 30 to 230, which stop at bone (`had 78, needed 115`). Carried
+weapons and shields stop live contacts.
+
+Left: the clicked katana heavies and lights against the clone in the ring
+were not all played here (the browser pane was hidden, the page's clock
+stops then); the owner's play is the test. The deathmatch writes the lines
+(bots and players alike).

@@ -299,6 +299,29 @@ pub struct Outcome {
     /// group: (group, armour voxel index in [`Worn::cells`], the momentum
     /// then, thousandths). A heavy one knocks that piece loose.
     pub blunt_in: Vec<(usize, usize, i64)>,
+    /// Deeper cuts, slice 1 (the blow log): why the blade stopped and what
+    /// it went through, for [`crate::blowlog`] only; nothing reads it to
+    /// decide anything.
+    pub trace: Trace,
+}
+
+/// Deeper cuts, slice 1: what the blow log tells of a carve. `stop`: the
+/// voxel an edge or point could not cut (its tissue, the momentum then and
+/// what it needed, thousandths, and how keen the edge was there, per
+/// mille); `floored`: the momentum fell under the
+/// floor before the next voxel; `armour`: per group whose armour was
+/// charged, the momentum entering it and leaving it, thousandths;
+/// `cut_steps`: the first and last travel step (one voxel of the blade's
+/// travel) in which an edge or point removed a body voxel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    pub stop: Option<(Tissue, i64, i64, i64)>,
+    pub floored: bool,
+    pub armour: Vec<(usize, i64, i64)>,
+    pub cut_steps: Option<(usize, usize)>,
+    /// The armour voxel (group, index in [`Worn::cells`]) that turned the
+    /// weapon, alongside `Outcome::turned`.
+    pub turned_by: Vec<(usize, usize)>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
@@ -669,6 +692,7 @@ pub(crate) fn resolve_halted(
         bone: None,
         angles: Vec::new(),
         blunt_in: Vec::new(),
+        trace: Trace::default(),
     };
     let path = &path[..path.len().min(MAX_SAMPLES)];
     if path.len() < 2 {
@@ -802,9 +826,10 @@ pub(crate) fn resolve_halted(
             && instant >= h.instant
         {
             halted = true;
-            for open in alayers.iter_mut() {
+            for (ag, open) in alayers.iter_mut().enumerate() {
                 if let Some(l) = open.take() {
                     asettle(&mut m, l);
+                    outcome.trace.armour.push((ag, l.1, m));
                 }
             }
             for open in layers.iter_mut() {
@@ -837,6 +862,7 @@ pub(crate) fn resolve_halted(
             && let Some(l) = alayers[g].take()
         {
             asettle(&mut m, l);
+            outcome.trace.armour.push((g, l.1, m));
             asettled[g] = true;
         }
         // a non-blunt voxel closes every layer; a blunt one, its body's
@@ -854,6 +880,7 @@ pub(crate) fn resolve_halted(
         // layer is decided by what entered it)
         if layers[g].is_none() && alayers[g].is_none() && m < knobs.floor {
             floored = true;
+            outcome.trace.floored = true;
             break;
         }
         // a voxel a spike already took is not met again (it was counted
@@ -919,6 +946,7 @@ pub(crate) fn resolve_halted(
                 if !turned[g] {
                     turned[g] = true;
                     outcome.turned.push((g, zone, along_mm, lead, m_in));
+                    outcome.trace.turned_by.push((g, j));
                 }
             };
             // (what this voxel charges the layer: a cost and a share kept)
@@ -1261,8 +1289,10 @@ pub(crate) fn resolve_halted(
                     m -= cost;
                     outcome.effects.push((p.key.clone(), Effect::Removed));
                     outcome.contacts.push(contact);
+                    outcome.trace.cut_steps = Some(outcome.trace.cut_steps.map_or((step, step), |(a, b)| (a.min(step), b.max(step))));
                     break 'voxel true;
                 }
+                outcome.trace.stop = Some((p.row.tissue, m, shear_at, keen_pm));
                 stopped = true;
                 outcome.stopped_pm = instants[instant].time_pm;
                 outcome.per_body[at].2 = true;
@@ -1288,8 +1318,11 @@ pub(crate) fn resolve_halted(
         }
         outcome.per_body[at].1 = m.max(0);
     }
-    for l in alayers.into_iter().flatten() {
-        asettle(&mut m, l);
+    for (ag, l) in alayers.into_iter().enumerate() {
+        if let Some(l) = l {
+            asettle(&mut m, l);
+            outcome.trace.armour.push((ag, l.1, m));
+        }
     }
     for l in layers.into_iter().flatten() {
         settle(&mut m, &l);
@@ -2715,7 +2748,9 @@ fn apply_as(
     let stomp = own && req.variant == crate::stomp::STOMP;
     let stomp_side = req.hand.unwrap_or(bodies::RIGHT);
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
-    db.write(|tx| {
+    // (deeper cuts, slice 1: the blow log's line, printed once committed)
+    let mut line: Option<String> = None;
+    let done = db.write(|tx| {
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
         let bleed = crate::blood::Knobs::read(&tx.read())?;
@@ -3046,21 +3081,27 @@ fn apply_as(
         let pk = parry::Knobs::read(&r)?;
         let wk = WindKnobs::read(&r)?;
         let mut knobs = knobs_in(&r)?;
+        // (deeper cuts, slice 1: what set the force, for the blow log)
+        let mut why = crate::blowlog::Force::default();
         // and a tired attacker's with less (stage 3C)
         knobs.force_pm = if fall.is_some() {
             // (a landing is as hard on an opened body as on any)
             1000
         } else if quiet {
-            opened_force(&r, &posed, now_ms, &pk)?
+            why.opened = opened_force(&r, &posed, now_ms, &pk)?;
+            why.opened
         } else {
             // (slice 4: a thrust, driven by the legs, keeps most of its
             // force tired: `force::thrust_strength_pm`)
             let strength = strength_pm(winds.attacker_pm, wk.fresh_pm, wk.force_floor_pm);
+            why.wind = strength;
             // (blood, slice 3: pain's wear lowers its push, a surge raises
             // it; exactly 1000 for a body in no pain)
-            let strength = scaled(strength, crate::pain::fit_pm(&r, req.attacker, now_ms)?);
+            why.pain = crate::pain::fit_pm(&r, req.attacker, now_ms)?;
+            let strength = scaled(strength, why.pain);
+            why.opened = opened_force(&r, &posed, now_ms, &pk)?;
             let force = scaled(
-                opened_force(&r, &posed, now_ms, &pk)?,
+                why.opened,
                 if crate::force::is_thrust(&weapon, &req.variant) {
                     crate::force::thrust_strength_pm(strength)
                 } else {
@@ -3074,6 +3115,7 @@ fn apply_as(
             // before for the default body)
             let build = crate::build::of(&r, req.attacker)?;
             let drive = build.drive_blow_pm();
+            why.build = drive;
             if drive == 1000 {
                 force
             } else if crate::force::is_thrust(&weapon, &req.variant) {
@@ -3097,11 +3139,13 @@ fn apply_as(
             } else {
                 req.hand.map_or_else(|| vec![bodies::LEFT, bodies::RIGHT], |h| vec![h])
             };
-            knobs.force_pm = scaled(knobs.force_pm, crate::lodged::arm_pm(&r, req.attacker, &hands)?);
+            why.lodged = crate::lodged::arm_pm(&r, req.attacker, &hands)?;
+            knobs.force_pm = scaled(knobs.force_pm, why.lodged);
             // (the readout and bodies, slice 2: a blow swung from the
             // ground has no legs or waist behind it)
             if req.variant == crate::down::GROUND {
-                knobs.force_pm = scaled(knobs.force_pm, crate::tuning::value_in(&r, "ground.blow_pm")? / 1000);
+                why.ground = crate::tuning::value_in(&r, "ground.blow_pm")? / 1000;
+                knobs.force_pm = scaled(knobs.force_pm, why.ground);
             }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
@@ -3204,10 +3248,12 @@ fn apply_as(
         // without it is judged as before) meets with all of its weapon, its
         // grip and the forearm behind it too, and a blade whose edge is
         // turned from its way lands flat
+        let mut landed_flat = false;
         let (met_by, arm) = match winds.edge {
             Some(e) if own && !live && flail.is_none() && !stomp => {
                 let mk = MeetKnobs::read(&r)?;
                 let flat_led = flat_on(&req.path, &weapon, e, mk.flat_deg, knobs.thrust_cos);
+                landed_flat = flat_led;
                 whole(&if flat_led { flat(&weapon) } else { weapon.clone() }, &mk, e)
             }
             _ => (weapon.clone(), None),
@@ -3245,6 +3291,8 @@ fn apply_as(
         let mut wear_sides: Vec<crate::damage::Side> = Vec::new();
         // (the bow, slice 2: where an arrow that met a shield stays)
         let mut in_shield: Option<crate::shot::Fate> = None;
+        // (deeper cuts, slice 1: the weapon the blow met, for the blow log)
+        let mut met_note: Option<crate::blowlog::Met> = None;
         let (outcome, clash) = match met {
             // (the flail, slice 4: the chain wrapped a weapon or a shield:
             // the head goes on round and lands (its blow already held to
@@ -3283,6 +3331,14 @@ fn apply_as(
                 };
                 let cost = crate::tuning::value_in(&r, crate::flail::WRAP_COST_KNOB)?;
                 let left_pm = (1000 - cost).clamp(0, 1000);
+                met_note = Some(crate::blowlog::Met {
+                    defender,
+                    weapon: holding.name.clone(),
+                    how: "wrapped by the chain",
+                    blow: pull,
+                    brought: d.brought,
+                    result: format!("goes on with {}", crate::blowlog::share(left_pm)),
+                });
                 let clash = Clash {
                     attacker: req.attacker,
                     defender,
@@ -3331,6 +3387,18 @@ fn apply_as(
                 }));
                 if !reached {
                     in_shield = None;
+                } else {
+                    met_note = Some(crate::blowlog::Met {
+                        defender,
+                        weapon: holding.name.clone(),
+                        how: "in its line",
+                        blow: start,
+                        brought: 0,
+                        result: match left_pm {
+                            Some(l) => format!("through with {}", crate::blowlog::share(l)),
+                            None => "stopped".into(),
+                        },
+                    });
                 }
                 (if reached { o } else { carve(None).0 }, None)
             }
@@ -3516,6 +3584,26 @@ fn apply_as(
                         }),
                         bite_ms: i32::try_from(bite_ms).unwrap_or(i32::MAX),
                     };
+                    met_note = Some(crate::blowlog::Met {
+                        defender,
+                        weapon: holding.name.clone(),
+                        how: if parried {
+                            "a parry"
+                        } else if clash.guard.is_some() {
+                            "a guard"
+                        } else if swing.is_some() {
+                            "a swing"
+                        } else {
+                            "a carried weapon"
+                        },
+                        blow,
+                        brought,
+                        result: match result {
+                            clash::Outcome::Through { left_pm } => format!("through with {}", crate::blowlog::share(left_pm)),
+                            clash::Outcome::Stopped => "stopped".into(),
+                            clash::Outcome::Both => "both stopped".into(),
+                        },
+                    });
                     let guard_row = guarded.map(|(row, _)| row);
                     let opened_until = opening
                         .map(|ms| met_at.saturating_add(u64::try_from(ms.max(0)).unwrap_or(0)));
@@ -3570,6 +3658,13 @@ fn apply_as(
         let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
+        // (deeper cuts, slice 1: the armour it met by material, for the
+        // blow log, read before the blow's marks are written)
+        let logging = crate::blowlog::on(&r)?;
+        let armour_note = match &worn {
+            Some(w) if logging => crate::blowlog::armour(&r, w, &outcome, &placed_bodies)?,
+            _ => String::new(),
+        };
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
         let mut torn: HashMap<ItemId, usize> = HashMap::new();
         if let Some(w) = &worn {
@@ -4465,6 +4560,45 @@ fn apply_as(
             }
             crate::push::shoves(&wants, |b| crate::fall::mass_g(&r, b), upk)?
         };
+        // (deeper cuts, slice 1: the blow log's line, written once the
+        // strike is committed)
+        if logging {
+            let kind = if fall.is_some() {
+                "landing"
+            } else if flail.is_some() {
+                "flail"
+            } else if live {
+                "live"
+            } else if round_shot {
+                "round"
+            } else if thrown {
+                "throw"
+            } else if shot.is_some() {
+                "arrow"
+            } else if stomp {
+                "stomp"
+            } else {
+                ""
+            };
+            line = Some(crate::blowlog::Blow {
+                req,
+                kind,
+                attack: &attack,
+                weapon: &met_by,
+                roll_pm,
+                charge_pm,
+                knobs: &knobs,
+                why,
+                met: met_note.as_ref(),
+                flat: landed_flat,
+                armour: &armour_note,
+                outcome: &outcome,
+                blade_did,
+                rows: &rows,
+                pieces: &pieces,
+            }
+            .line(&tx.read())?);
+        }
         Ok(Struck {
             id: id.raw(),
             removed,
@@ -4481,7 +4615,13 @@ fn apply_as(
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
-    })
+    });
+    if done.is_ok()
+        && let Some(line) = line
+    {
+        crate::blowlog::write(&line);
+    }
+    done
 }
 
 /// (Bodies, slice 4) What one strike did, for the harms it writes: one
@@ -12280,6 +12420,34 @@ mod apply_tests {
         assert!(through(4000, heavy, 1000, false));
         assert!(!through(11000, light, 0, false));
         assert!(!through(4000, light, 1000, true));
+    }
+
+    /// Deeper cuts, slice 1: a blow writes one `blow:` line, which says who
+    /// struck whom with what and what it took; with `log.blows` at 0 it
+    /// writes none, and the blow is the same either way.
+    #[test]
+    fn a_blow_writes_its_line() {
+        let blow = |logged: bool| {
+            let db = arena();
+            if !logged {
+                tuning::set(&db, "log.blows", 0).unwrap();
+            }
+            let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+            crate::blowlog::WRITTEN.with(|w| w.borrow_mut().clear());
+            let s = apply(&db, &heavy(path), T0, 1000).unwrap();
+            (s, crate::blowlog::WRITTEN.with(|w| w.borrow_mut().split_off(0)))
+        };
+        let (on, lines) = blow(true);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line.starts_with("player -> clone | broadsword heavy sweep"), "{line}");
+        assert!(line.contains("momentum "), "{line}");
+        assert!(line.contains("cut skin"), "{line}");
+        assert!(line.contains("hit lower-left-arm"), "{line}");
+        let (off, none) = blow(false);
+        assert!(none.is_empty(), "{none:?}");
+        // (the knob's own row takes an id)
+        assert_eq!(Struck { id: 0, ..on }, Struck { id: 0, ..off });
     }
 
     fn heavy(path: Vec<Sample>) -> Request {
@@ -21670,6 +21838,7 @@ mod apply_tests {
             bone: None,
             angles: vec![],
             blunt_in: vec![],
+            trace: Trace::default(),
         };
         let req = Request {
             weapon: weapon.into(),
