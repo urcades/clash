@@ -81,6 +81,7 @@
     trim: "weld",
     device: "plain",
     hood: false,
+    fringe: "none", // none (the style's own) | blunt | wispy | curtain | side-swept | tendrils
   };
 
   // ---------------------------------------------------------------------
@@ -415,6 +416,59 @@
     }
     return out;
   }
+  // (round 4) The fringe: what hangs over the forehead, chosen apart from
+  // the style. Laid one cell in front of whatever is already there (skin,
+  // painted or grown hair) in each column, from the top of the forehead
+  // down to the row `bottom(x)` gives (null: nothing in that column).
+  function fringe(kind, occ) {
+    const out = new Map();
+    if (kind === "none") return out;
+    const front = new Map();
+    for (const k of occ) {
+      const [x, y, z] = unkey(k);
+      if (y < 30 || y > 44 || Math.abs(x) > 6 || z < -1) continue;
+      const c = x + "," + y;
+      front.set(c, Math.max(front.has(c) ? front.get(c) : -99, z));
+    }
+    const lay = (x, y, t) => {
+      if (!front.has(x + "," + y)) return;
+      const k = key(x, y, front.get(x + "," + y) + 1);
+      if (!occ.has(k)) out.set(k, t);
+    };
+    const column = (x, bottom, top = 41) => { for (let y = top; y >= bottom; y--) lay(x, y, (top - y) / 6); };
+    switch (kind) {
+      case "blunt": // straight across, just above the eyes
+        for (let x = -3; x <= 3; x++) column(x, 38);
+        for (const x of [-4, 4]) column(x, 37, 39);
+        break;
+      case "heavy": { // blunt and two cells deep: a thick, full fringe
+        for (let x = -3; x <= 3; x++) column(x, 38);
+        for (const x of [-4, 4]) column(x, 36, 40);
+        const first = [...out.keys()];
+        for (const k of first) { const [x, y, z] = unkey(k); if (y >= 39 && !occ.has(key(x, y, z + 1))) out.set(key(x, y, z + 1), 0.3); }
+        break;
+      }
+      case "wispy": // thinned and ragged: long strands between short ones
+        for (let x = -3; x <= 3; x++) column(x, x === 0 ? 39 : Math.abs(x) % 2 ? 40 : 38);
+        for (const x of [-4, 4]) column(x, 35, 38);
+        break;
+      case "curtain": // parted in the middle, swept out to the temples and down beside the face
+        for (const x of [-3, -2, -1, 1, 2, 3]) column(x, 41 - Math.abs(x));
+        for (const x of [-4, 4]) column(x, 31, 39);
+        for (const x of [-3, 3]) column(x, 33, 36); // falling past the cheekbones
+        break;
+      case "side-swept": // swept across from a side parting, low over one eye's corner
+        for (let x = -4; x <= 3; x++) column(x, [34, 36, 37, 38, 39, 40, 40, 41][x + 4]);
+        column(4, 33, 38); // and a lock falling at the other temple
+        break;
+      case "tendrils": // the forehead clear, a loose strand at each temple, down past the jaw
+        for (const x of [-4, 4]) column(x, 29, 39);
+        for (const x of [-3, 3]) column(x, 33, 36);
+        for (const x of [-2, 2]) column(x, 39, 40);
+        break;
+    }
+    return out;
+  }
   function beard(style, occ, body) {
     const out = new Map();
     const skin = [];
@@ -651,6 +705,12 @@
         // the shaved sides: a shadow of stubble on the scalp
         for (const v of body.values()) if (v.part === 0 && v.tissue === 0 && v.y >= hairline(v.x, v.z, false) && Math.abs(v.x) > 1) cells.set(key(v.x, v.y, v.z), mix(skin, hairRgb, 0.35));
       }
+      // the fringe over all of it (in place of a style's own fringe)
+      if (look.fringe !== "none") for (const k of [...cells.keys()]) {
+        const [x, y, z] = unkey(k);
+        if (!body.has(k) && z >= 4 && y <= 40 && y >= 36 && Math.abs(x) <= 3) cells.delete(k);
+      }
+      for (const [k, t] of fringe(look.fringe, new Set(cells.keys()))) { const [x, y, z] = unkey(k); cells.set(k, vary(mix(hairRgb, mix(hairRgb, [255, 255, 255], 0.2), t * 0.5), x, y, z, 0.09, 8)); }
     } else if (look.beard !== "none" && !(look.helmet && look.armour !== "none" && look.armour.includes("plate"))) {
       const bd = beard(look.beard, occ, body);
       for (const [k] of bd.grow) { const [x, y, z] = unkey(k); cells.set(k, vary(hairRgb, x, y, z, 0.09, 2)); }
@@ -817,6 +877,7 @@ void main() {
     eyes: Object.keys(EYES),
     eyeStyle: ["plain", "small", "iris", "pupil"],
     hair: ["none", "crop", "shaggy", "long", "ponytail", "topknot", "braids", "mohawk", "sleek-pony", "high-pony", "bun", "bob", "loose", "waves", "half-up", "crown-braid", "side-braid", "twin-tails"],
+    fringe: ["none", "blunt", "heavy", "wispy", "curtain", "side-swept", "tendrils"],
     hairColour: Object.keys(HAIRS),
     beard: ["none", "stubble", "moustache", "full", "forked"],
     armour: ["none", "cloth", "mail", "light-plate", "heavy-plate"],
@@ -826,7 +887,7 @@ void main() {
     device: ["plain", "cross", "halved", "chevron"],
   };
   const SWATCH = { skin: SKINS, eyes: EYES, hairColour: HAIRS, dye: DYES, trim: DYES };
-  const LABEL = { form: "Body", skin: "Skin", eyes: "Eyes", eyeStyle: "Eye style", hair: "Hair", hairColour: "Hair colour", beard: "Beard", armour: "Armour", garment: "Over armour", dye: "Cloth dye", trim: "Trim", device: "Device" };
+  const LABEL = { form: "Body", skin: "Skin", eyes: "Eyes", eyeStyle: "Eye style", hair: "Hair", hairColour: "Hair colour", fringe: "Fringe", beard: "Beard", armour: "Armour", garment: "Over armour", dye: "Cloth dye", trim: "Trim", device: "Device" };
   const buttons = {};
   for (const [k, opts] of Object.entries(CHOICES)) {
     const row = document.createElement("div");
