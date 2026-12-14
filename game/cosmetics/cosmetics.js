@@ -169,37 +169,40 @@
     }
     const frontOf = (x, y, z) => { const e = ext.get(x + "," + y); return e ? Math.max(z, e[1] + 1) : z; };
     const parting = (x, y, z) => !(x === 0 && y >= 40 && z >= -1); // a centre parting stays skin
-    // a tail: one cell per step along `path` ([x, y, z] points, joined in
-    // straight runs), `width` (by its fraction 0..1 along) cells across x
-    const along = (path, width) => {
+    // (round 3) a tail or a plait: a rounded cross-section swept along
+    // `path` ([x, y, z] points, joined in straight runs). `shape(f, i)`
+    // gives each row's section by its fraction 0..1 along and its index:
+    // 1 one cell, 2 two by two, 3 a plus three across, 4 a full three by
+    // three. A section wider than one is pushed `lift` (a unit step, away
+    // from the body) until it clears the body, so a thick tail never sinks
+    // into the back or the chest.
+    const SECTIONS = {
+      1: [[0, 0]],
+      2: [[0, 0], [-1, 0], [0, -1], [-1, -1]],
+      3: [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]],
+      4: [[-1, -1], [0, -1], [1, -1], [-1, 0], [0, 0], [1, 0], [-1, 1], [0, 1], [1, 1]],
+    };
+    const along = (path, shape, lift = [0, 0, -1]) => {
       const pts = [];
       for (let i = 0; i + 1 < path.length; i++) {
         const [a, b] = [path[i], path[i + 1]], n = Math.max(...[0, 1, 2].map((c) => Math.abs(b[c] - a[c]))) || 1;
         for (let j = 0; j < n; j++) pts.push([0, 1, 2].map((c) => Math.round(a[c] + ((b[c] - a[c]) * j) / n)));
       }
       pts.push(path[path.length - 1]);
+      let push = 0;
       pts.forEach(([x, y, z], i) => {
-        const f = i / Math.max(1, pts.length - 1), w = width(f);
-        for (let dx = -Math.floor(w / 2); dx <= Math.floor((w - 1) / 2); dx++) put(x + dx, y, z, 0.15 + f * 0.85);
-        if (w >= 3) put(x, y, z - 1, 0.2 + f * 0.8); // a round tail, not a ribbon
+        const f = i / Math.max(1, pts.length - 1), sec = SECTIONS[shape(f, i)] || SECTIONS[1];
+        // never lift less than the row above did: the tail stays smooth
+        const clear = (k) => sec.every(([u, w]) => !occ.has(key(x + lift[0] * k + u, y, z + lift[2] * k + w)));
+        while (push < 4 && !clear(push)) push++;
+        const cx = x + lift[0] * push, cz = z + lift[2] * push;
+        for (const [u, w] of sec) put(cx + u, y, cz + w, 0.15 + f * 0.8 + (((u + w + i) & 1) ? 0.08 : 0));
       });
       return pts;
     };
-    // a plait: two strands twisting down `path`, each row offset the other way
-    const plait = (path, side = 0) => {
-      const pts = [];
-      for (let i = 0; i + 1 < path.length; i++) {
-        const [a, b] = [path[i], path[i + 1]], n = Math.max(...[0, 1, 2].map((c) => Math.abs(b[c] - a[c]))) || 1;
-        for (let j = 0; j < n; j++) pts.push([0, 1, 2].map((c) => Math.round(a[c] + ((b[c] - a[c]) * j) / n)));
-      }
-      pts.forEach(([x, y, z], i) => {
-        const f = i / Math.max(1, pts.length - 1);
-        put(x, y, z, 0.1 + f * 0.6);
-        const o = i % 2 ? 1 : -1;
-        if (side) put(x, y, z + o, 0.35 + f * 0.6); else put(x + o, y, z, 0.35 + f * 0.6);
-      });
-      return pts;
-    };
+    // the plait's section: a fat bump every other row, a waist between,
+    // thinning toward the tie
+    const plaitShape = (fat, thin) => (f, i) => (f > 0.9 ? 2 : i % 2 ? thin : fat);
     // loose hair: grown one cell on the sides and back (the crown painted
     // flat with a centre parting), falling to `hem` at the back and
     // `sideHem` in front of the shoulders; `wave` kinks every column
@@ -294,14 +297,7 @@
         // the tie at the back of the crown, then a tail curving down
         const tie = [0, 37, -6];
         for (let dx = -1; dx <= 1; dx++) for (let dy = 0; dy <= 1; dy++) put(tie[0] + dx, tie[1] + dy, tie[2], 0.2);
-        let z = -7;
-        for (let y = 38, i = 0; y >= 22; y--, i++) {
-          if (i === 3 || i === 7) z--; // out, then down along the back
-          while (occ.has(key(0, y, z + 1)) && y < 30) z--;
-          const w = y >= 33 ? 1 : 0; // thick at the tie, then a tail one cell wide
-          for (let dx = -w; dx <= w; dx++) put(dx, y, z, (38 - y) / 16);
-          if (y >= 28) put(0, y, z - 1, (38 - y) / 16);
-        }
+        along([[0, 38, -7], [0, 36, -8], [0, 30, -8], [0, 22, -8]], (f) => (f < 0.1 ? 3 : f < 0.55 ? 4 : f < 0.8 ? 3 : 2));
         for (let dx = -1; dx <= 1; dx++) out.set(key(dx, 37, -6), -1); // the tie itself (a band)
         break;
       }
@@ -316,13 +312,13 @@
         cap(1, true, (x, y, z) => !(z <= -3 && y < 35));
         // two braids from behind the ears, over the shoulders to the chest
         for (const s of [-1, 1]) {
-          let x = 5 * s, z = 1;
-          for (let y = 34, i = 0; y >= 14; y--, i++) {
-            while (occ.has(key(x, y, z)) || occ.has(key(x, y, z - 1))) z++;
-            put(x, y, z, (34 - y) / 20);
-            put(x - s * (i % 2), y, z - 1, (34 - y) / 20); // the plait's twist
-          }
-          put(x, 13, z, -1); // a tie
+          const path = [];
+          let z = 1;
+          for (let y = 34; y >= 14; y--) { z = frontOf(6 * s, y, z); path.push([6 * s, y, z]); }
+          const pts = along(path, plaitShape(3, 2), [0, 0, 1]);
+          const [lx, ly, lz] = pts[pts.length - 1];
+          put(lx, ly - 1, lz + 1, -1); // a tie
+          for (const [u, w] of SECTIONS[3]) put(lx + u, ly - 2, lz + 1 + w, 0.9); // the tuft below it
         }
         break;
       }
@@ -330,13 +326,13 @@
         // painted flat to the crown, tied at the back, the tail to the shoulder blades
         paint(true);
         for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 0; dy++) put(dx, 38 + dy, -5, -1); // the tie
-        along([[0, 38, -6], [0, 36, -7], [0, 30, -8], [0, 22, -8], [0, 14, -7]], (f) => (f < 0.15 ? 3 : f < 0.7 ? 2 : 1));
+        along([[0, 38, -7], [0, 36, -8], [0, 30, -9], [0, 22, -9], [0, 14, -8]], (f) => (f < 0.06 ? 3 : f < 0.45 ? 4 : f < 0.75 ? 3 : f < 0.92 ? 2 : 1));
         break;
       }
       case "high-pony": {
         paint(true);
         for (let dx = -1; dx <= 1; dx++) for (let dz = -3; dz <= -2; dz++) put(dx, 42, dz, -1); // the tie on the crown
-        along([[0, 43, -3], [0, 43, -5], [0, 41, -7], [0, 37, -8], [0, 30, -8], [0, 20, -7]], (f) => (f < 0.25 ? 3 : f < 0.75 ? 2 : 1));
+        along([[0, 44, -3], [0, 44, -5], [0, 42, -7], [0, 37, -8], [0, 30, -9], [0, 20, -8]], (f) => (f < 0.08 ? 3 : f < 0.5 ? 4 : f < 0.8 ? 3 : f < 0.93 ? 2 : 1));
         break;
       }
       case "bun": {
@@ -365,7 +361,7 @@
         // the top drawn back and tied, the rest left long
         loose(12, 20, true);
         for (let dx = -1; dx <= 1; dx++) put(dx, 38, -6, -1);
-        along([[0, 38, -7], [0, 34, -7], [0, 30, -7]], (f) => (f < 0.3 ? 2 : 1));
+        along([[0, 38, -7], [0, 34, -8], [0, 28, -8]], (f) => (f < 0.5 ? 3 : 2));
         break;
       case "crown-braid": {
         // painted, a single plait wound round the head over the hairline
@@ -394,20 +390,18 @@
           if (y <= 26) z = Math.max(z, frontOf(x, y + 2, z)); // over the shoulder, then straight down
           path.push([x, y, z]);
         }
-        path.forEach(([x, y, z], i) => {
-          const f = i / (path.length - 1);
-          put(x, y, z, 0.1 + f * 0.6);
-          put(x + (i % 2 ? 1 : 0), y, z + (i % 2 ? 0 : 1), 0.35 + f * 0.6);
-        });
-        const [lx, ly, lz] = path[path.length - 1];
-        put(lx, ly - 1, lz, -1); put(lx, ly - 2, lz, 0.9); put(lx + 1, ly - 2, lz, 0.9);
+        const pts = along(path, plaitShape(4, 3), [0, 0, 1]);
+        const [lx, ly, lz] = pts[pts.length - 1];
+        put(lx, ly - 1, lz + 1, -1);
+        for (const [u, w] of SECTIONS[4]) put(lx + u, ly - 2, lz + 1 + w, 0.9);
+        for (const [u, w] of SECTIONS[3]) put(lx + u, ly - 3, lz + 1 + w, 0.95);
         break;
       }
       case "twin-tails":
         paint(true);
         for (const sx of [-1, 1]) {
           for (let dy = 0; dy <= 1; dy++) put(5 * sx, 37 + dy, -3, -1);
-          along([[6 * sx, 37, -4], [7 * sx, 34, -5], [8 * sx, 28, -5], [8 * sx, 20, -4]], (f) => (f < 0.3 ? 2 : 1));
+          along([[6 * sx, 37, -4], [8 * sx, 35, -5], [8 * sx, 28, -6], [8 * sx, 18, -6]], (f) => (f < 0.1 ? 3 : f < 0.55 ? 4 : f < 0.85 ? 3 : 2), [sx, 0, 0]);
         }
         break;
       case "mohawk":
