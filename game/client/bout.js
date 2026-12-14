@@ -706,7 +706,9 @@ window.Bout = (() => {
   const FIT_SAMPLES = 24, FIT_PITCH = 0.05, fitReaches = new WeakMap();
   function fitKnobs(values = {}) {
     const v = (key, d) => (Number.isFinite(Number(values[key])) ? Number(values[key]) / 1000 : d);
-    return { on: v("swing.fit", 1) > 0, atPm: v("swing.fit_at_pm", 500), aheadM: v("swing.fit_ahead_mm", 300) / 1000, backM: v("swing.fit_back_mm", 300) / 1000, coneDeg: v("swing.fit_cone_deg", 45), nearM: v("swing.fit_near_mm", 500) / 1000 };
+    return { on: v("swing.fit", 1) > 0, atPm: v("swing.fit_at_pm", 500), aheadM: v("swing.fit_ahead_mm", 300) / 1000, backM: v("swing.fit_back_mm", 300) / 1000, coneDeg: v("swing.fit_cone_deg", 45), nearM: v("swing.fit_near_mm", 500) / 1000,
+      // (slice 6b: the step back, Bout.fitPlan)
+      stepM: v("swing.step_mm", 250) / 1000, stepMinM: v("swing.step_min_mm", 30) / 1000, stepDelayMs: v("swing.step_delay_ms", 0) };
   }
   // The swing's own range: { reach (m, forward of the root, standing), u
   // (0..1 of the active stage, where) } for the point `atPm` out along its
@@ -740,22 +742,42 @@ window.Bout = (() => {
     byKey.set(key, out);
     return out;
   }
+  // How far the swing's arc moves along the body's front (metres; Attack.fit).
   function fit(rig, f, foe, swing, now, k) {
+    return fitPlan(rig, f, foe, swing, now, k).shift;
+  }
+  // (slice 6b) The whole plan: { shift (the arc's move, metres, as `fit`),
+  // step (metres the body steps back from its foe, 0 for none), plant (its
+  // feet stop carrying it toward the foe while the swing runs), away ([x, z]
+  // unit, from the foe) }. Too near for the waist alone (`backM`), the body
+  // plants (its own approach stops: the foe's alone closes) and, still too
+  // near by more than `stepMinM`, steps back the rest, at most `stepM`.
+  // (Not when, stopped, the foe would be out of its reach: then it comes on.)
+  // `grounded` false (in the air): neither.
+  const NO_PLAN = { shift: 0, step: 0, plant: false, away: null };
+  function fitPlan(rig, f, foe, swing, now, k, grounded = true) {
     const { Attack } = window;
-    if (!k || !k.on || !swing || swing.held || !Attack.fits(swing) || !foe || !foe.position || !f || !f.position || !f.root) return 0;
+    if (!k || !k.on || !swing || swing.held || !Attack.fits(swing) || !foe || !foe.position || !f || !f.position || !f.root) return NO_PLAN;
     const p = f.position, q = foe.position, dx = q[0] - p[0], dz = q[2] - p[2], d = Math.hypot(dx, dz);
-    if (!(d > 0)) return 0;
+    if (!(d > 0)) return NO_PLAN;
     const yaw = f.root.yaw || 0, front = [-Math.sin(yaw), -Math.cos(yaw)];
-    if ((front[0] * dx + front[1] * dz) / d < Math.cos((k.coneDeg * Math.PI) / 180)) return 0;
+    if ((front[0] * dx + front[1] * dz) / d < Math.cos((k.coneDeg * Math.PI) / 180)) return NO_PLAN;
     const own = fitReach(rig, swing, k.atPm);
-    if (!own) return 0;
+    if (!own) return NO_PLAN;
     const v = f.velocity || [0, 0, 0], w = foe.velocity || [0, 0, 0];
-    const closing = ((v[0] - w[0]) * dx + (v[2] - w[2]) * dz) / d;
+    const mine = (v[0] * dx + v[2] * dz) / d, theirs = -(w[0] * dx + w[2] * dz) / d;
     const when = Math.max(0, swing.t0 + swing.windup + (swing.holdMs || 0) + own.u * swing.active - now) / 1000;
-    const at = Math.max(k.nearM, d - closing * when);
-    const shift = at - own.reach;
-    if (shift > k.aheadM) return 0;
-    return Math.max(-k.backM, shift);
+    const shift = Math.max(k.nearM, d - (mine + theirs) * when) - own.reach;
+    if (shift > k.aheadM) return NO_PLAN;
+    // (what the waist can really carry it back: its bend's limits, Attack.fitRange)
+    const range = Attack.fitRange(rig, swing), back = Math.max(-k.backM, range ? range[0] : -k.backM);
+    if (shift >= back || !grounded || !(k.stepM > 0)) return { ...NO_PLAN, shift: Math.max(-k.backM, shift) };
+    // planted: its own approach stops at once
+    const planted = Math.max(k.nearM, d - theirs * when) - own.reach, away = [-dx / d, -dz / d];
+    // (stopped, it would fall short: it keeps coming, the waist does what it can)
+    if (planted > k.aheadM) return { ...NO_PLAN, shift: Math.max(-k.backM, shift) };
+    const need = back - planted, step = need > k.stepMinM ? Math.min(k.stepM, need) : 0;
+    return { shift: Math.max(-k.backM, Math.min(k.aheadM, planted + step)), step, plant: true, away };
   }
   // What a body `id` shows of its hands (Net's `holds`, the arms' rows):
   // { armed (a weapon, not a plate nor the gloves, in a hand), hand (that
@@ -1284,7 +1306,7 @@ window.Bout = (() => {
     return window.Clone.holdsReveal(g);
   }
 
-  return { fit, fitKnobs, fitReach,
+  return { fit, fitPlan, fitKnobs, fitReach,
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
     tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,

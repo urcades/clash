@@ -2006,6 +2006,16 @@ window.Attack = (() => {
     for (let k = 0; k < 3; k++) q[k] = clamp(UNLEAN_Q[k], J.dofs[k].lo, J.dofs[k].hi);
     return q;
   }
+  // (slice 6b) How far the waist alone can carry swing `swing`'s arc on
+  // `rig`: [most back (≤ 0), most in (≥ 0)] metres, as fitLean leans it
+  // (at mid-strike, within the bend's limits); null for a swing not fitted.
+  function fitRange(rig, swing) {
+    const span = fits(swing) ? spanOf(swing) : null, c = rig ? cache(rig) : null;
+    if (!span || !c || !c.joint) return null;
+    const mid = keysAt(span, 0, [0, 0]), d = c.joint.torso.dofs[1], leans = span.waist.map((k) => k[1]);
+    const z = (b) => shoulderOf(c, { torso: [mid[0], b, 0], lift: 0 }).at[2], z0 = z(mid[1]);
+    return [Math.min(0, z(mid[1] + Math.min(0, d.lo - Math.min(...leans))) - z0), Math.max(0, z(mid[1] + Math.max(0, d.hi - Math.max(...leans))) - z0)];
+  }
   // Sets swing `swing`'s fit to `m` metres (0: none) once, when it is let
   // go (`held` false); eased in when it had held (`fitAt`). Returns it.
   function fit(swing, m) {
@@ -4045,5 +4055,5 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { fit, fits, fitAt, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { fit, fits, fitAt, fitRange, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

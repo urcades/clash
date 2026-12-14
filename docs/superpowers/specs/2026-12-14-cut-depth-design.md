@@ -416,3 +416,66 @@ check`, the guard and parry tests, duel-sim, the page on 8098 (a knight
 in the ring; the page ran, no console errors from that load; no blows
 were struck in the short look). Not checked: a two-handed stab or lunge
 thrown on the page by hand.
+
+### As built (slice 6b)
+
+The owner's answer to the walking cleave: step back. When a fitted blade
+cut is let go too near for the waist alone, the body plants and takes a
+short step back during the swing.
+
+- `Bout.fitPlan` (bout.js; `Bout.fit` is now its `shift`) gives { shift,
+  step, plant, away }. The waist's real reach back is `Attack.fitRange`
+  (attack.js: how far the bend's limits carry the shoulder for this swing,
+  about 0.04-0.11 m; the `swing.fit_back_mm` knob is only a cap). If the
+  foe will be nearer than that, the body plants: its own approach stops,
+  so only the foe's closing counts. Still too near by more than
+  `swing.step_min_mm`, it steps back the rest, at most `swing.step_mm`.
+  Not in the air. Not when a planted body would fall short of its foe (a
+  run-in from afar comes on, as before).
+- main.js `stepSwing` → `stepBackFrame`, for the player, the clone and
+  the bots (`stepBodyOf`): the plant drops the walker's speed toward the
+  foe (the player's `v`, the clone's or bot's Clone `v`) and holds the
+  player's forward key (`planting`) and the mind's goal (Clone.step) until
+  the blow ends. From `swing.step_delay_ms` after release the step is a
+  push on the walker (`Move.shove`, speed √(2 · push.drag · step)), so it
+  goes through the normal movement: Move.step for the player,
+  Nav.stepBody for the clone and bots, walls and edges and the solid
+  bodies all apply. It slows on the feet's grip (on ice it goes further).
+- Knobs (3; 659 → 662): `swing.step_mm` 250, `swing.step_min_mm` 30,
+  `swing.step_delay_ms` 0.
+- Test: `fit.test.mjs` (`bout_fit_plan_steps_back_when_the_waist_is_not_enough`).
+
+Study (the same runs; plant and step modelled as the game does them;
+middle height, uncharged; mean/best voxels removed per distance):
+
+| | before 6 | after 6, 7 | after 6b |
+|---|---|---|---|
+| katana 2h heavy cleave, walking in | 8/66 | 9/66 | 46/78 |
+| katana 2h heavy cleave, running in | 0/0 | 0/0 | 24/68 |
+| katana 2h heavy cleave, standing | 63/77 | 62/83 | 62/83 |
+| broadsword 2h heavy cleave, walking in | 13/102 | 7/59 | 47/85 |
+| broadsword 2h heavy cleave, running in | 0/0 | 1/1 | 37/80 |
+| zweihander heavy cleave, walking in | 0/0 | 0/0 | 46/75 |
+| zweihander heavy cleave, running in | 0/0 | 0/0 | 42/122 |
+| zweihander heavy cleave, standing | 68/133 | 73/136 | 61/72 |
+| jumping chop forward (katana 2h / zweihander) | 62 / 71 | 58 / 69 | 58 / 69 |
+| 1h heavy standing (katana / broadsword / falchion) | 49 / 47 / 50 | 43 / 41 / 44 | 43 / 34 / 36 |
+
+All runs summed: 114,330 → 129,362 → 138,527. The 2h heavy cleave's
+median 62 → 72, forearm or hilt first 16% → 5%. The 1h heavies walking
+and running in are unchanged (they meet the foe in reach already).
+
+What it costs: standing close (0.7-0.8 m), the step lowers some
+single hits: zweihander 136 → 59 at 0.8 m, falchion 69 → 30 at 0.7 m,
+broadsword 54 → 24 at 0.8 m (still a mid-blade hit; guess: the server's
+cut is sensitive to the exact path, these runs move ±30 between
+neighbouring distances). `swing.step_min_mm` higher would keep the
+standing ones and step only for the badly pressed.
+
+Checked: the client suite (the timing tests failed under a machine load
+of 145 and are not this slice's code), `cargo test` (tuning, server),
+the page on 8098 (fighter in the ring, the clone came in close, the
+player's blow landed and cut; no console errors from that load). The
+clone's ranges: its mind stands off at 0.85 of its reach, so it rarely
+plants; duel-sim does not see fits or steps. Not checked: the step with
+the real keys and a wall at the back; bots in a deathmatch.

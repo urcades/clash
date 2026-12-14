@@ -1897,6 +1897,8 @@ const duelMain = (DM) => {
   // with an arrow in a thigh or shin (Lodged.moveInput, the clone's too)
   const pullState = Lodged.create();
   const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
+  // (slice 6b) planted for a step back, the forward key gives nothing
+  const planting = (sample) => (stepPlanted(fp) && sample.fwd > 0 ? { ...sample, fwd: 0 } : sample);
   const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
@@ -5707,14 +5709,60 @@ const duelMain = (DM) => {
     const out = Attack.step({ swing: f.swing, early: f.early }, inp, now, begin);
     f.swing = out.swing;
     f.early = out.early;
-    // (deeper cuts, slice 6: let go, a swing fits its foe's range, Bout.fit)
-    if (f.swing && !f.swing.held && f.swing.fit === undefined) Attack.fit(f.swing, Bout.fit(rig, f, foeOf(f), f.swing, now, Bout.fitKnobs(tuningValues)));
+    // (deeper cuts, slice 6: let go, a swing fits its foe's range, Bout.fit;
+    // slice 6b: too near for the waist alone, the body plants and steps
+    // back, Bout.fitPlan, stepBackFrame)
+    if (f.swing && !f.swing.held && f.swing.fit === undefined) {
+      const k = Bout.fitKnobs(tuningValues), b = stepBodyOf(f);
+      const plan = Bout.fitPlan(rig, f, foeOf(f), f.swing, now, k, !!b && b.ground);
+      Attack.fit(f.swing, plan.shift);
+      f.stepBack = plan.plant && b ? { swing: f.swing, m: plan.step, away: plan.away, at: now + k.stepDelayMs, planted: false, given: false } : null;
+    }
+    stepBackFrame(f, now);
     if (out.dropped && f.cut && f.cut.swing === out.dropped) finishCut(f);
     if (out.begun) {
       beginCut(f, out.begun);
       f.heard = true;
     }
   }
+  // (slice 6b) The walker fighter `f`'s body moves by: { walker (Move's
+  // state for the player, Nav's for the clone and the bots), state (the
+  // clone's or a bot's Clone state), ground }; null for none.
+  function stepBodyOf(f) {
+    if (f === fp) return { walker: player, state: null, ground: !!player.ground };
+    const n = npcs.get(f.id);
+    return n && !n.puppet && n.walker ? { walker: n.walker, state: n.state, ground: !n.walker.air } : null;
+  }
+  // (slice 6b) This frame of fighter `f`'s step back (f.stepBack, set when
+  // its swing is let go): at once its feet plant (its own speed toward the
+  // foe is dropped; the player's forward key and the mind's goal are held
+  // while it lasts: stepPlanted); from `at` (swing.step_delay_ms on) a
+  // push back of `m` metres given to the walker (Move.shove: carried by the
+  // normal movement, Move.step's or Nav.stepBody's, walls and edges and
+  // all; it slows at push.drag on the feet's grip). It ends with the
+  // swing's blow.
+  function stepBackFrame(f, now) {
+    const sb = f.stepBack;
+    if (!sb) return;
+    const stage = f.swing === sb.swing ? Attack.phase(f.swing, now).stage : "done";
+    if (stage !== "windup" && stage !== "hold" && stage !== "active") { f.stepBack = null; return; }
+    const b = stepBodyOf(f);
+    if (!b) { f.stepBack = null; return; }
+    if (!sb.planted) {
+      sb.planted = true;
+      if (b.state) b.state.v = 0;
+      else { const v = b.walker.v, c = -(v[0] * sb.away[0] + v[2] * sb.away[1]); if (c > 0) { v[0] += c * sb.away[0]; v[2] += c * sb.away[1]; } }
+    }
+    if (!sb.given && now >= sb.at) {
+      sb.given = true;
+      if (sb.m > 0 && b.ground) {
+        const sp = Math.sqrt(2 * Math.max(0.1, Move.C.PUSH_DRAG) * sb.m);
+        Move.shove(b.walker, [sb.away[0] * sp, sb.away[1] * sp]);
+      }
+    }
+  }
+  // (slice 6b) Whether fighter `f` stands planted for its step back.
+  const stepPlanted = (f) => !!(f && f.stepBack);
   // Whether the button of press `p` ({ hand, kind }: Input.takeAttack's) is
   // still down: each hand's swing follows its own button (3D-1).
   const pressHeld = (p) => !!p && Input.attackHeld(input, p.hand);
@@ -10772,7 +10820,7 @@ const duelMain = (DM) => {
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -11826,7 +11874,7 @@ const duelMain = (DM) => {
           // unless it flees or you are below and it is losing; with a bow the
           // high ground, against yours from cover to cover: cloneGoal)
           const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
