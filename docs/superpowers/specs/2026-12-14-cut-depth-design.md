@@ -1,6 +1,8 @@
 # Deeper cuts
 
 Written 2026-12-14. Approved by the owner 2026-12-14 ("I approve").
+Extended the same day with strength (section 7) and the swings (section 8),
+after the blow log and a swing study; approved by the owner the same day ("I approve").
 
 ## 1. What was asked
 
@@ -51,6 +53,46 @@ roll 1000:
   (live contacts), not a clicked heavy; mail on a spawn suit; wind (up to
   −40 %); the edge landing flat.
 
+Found later (the blow log, slice 1, and a swing study):
+
+- **A slight body swings at 60 %.** The ladder starts every run, and every
+  opponent and bot, with the slight build: muscle 600. A clicked blow's force
+  is × muscle ÷ 1000 (`Build::drive_blow_pm`, stats slice 1d, "a strong arm
+  keeps driving the weapon through the cut"). A katana heavy starts near 275,
+  not the 459 the still-arm test used.
+- **The owner's concern, in their words:** "whether the actual attacks
+  themselves are optimized for the most destructive parts of the weapon — we
+  designed the attack animations long before we retooled the design of
+  weapons ... I have a feeling that sometimes when I swing a sword, it's not
+  optimized for the blade to cut through the target depending on when i'm
+  performing a slash + directional movement input. Only 'heavy overhead
+  swing'-style attacks seem to give me stable damage output."
+- **The swing study** (every swing posed with the game's own code against the
+  clone's real voxels, the rest through the server's `apply_winded()`: 6
+  weapon and grip pairs, light and heavy, 15 movement states, 3 heights, 8
+  distances; 3,490 runs):
+  - Movement barely moves the arms (at most 5 cm; crouching 30 cm). What it
+    changes is the variant (one hand: none or S slash, W thrust, D sweep, A
+    backhand, dash lunge, air chop; a two-handed heavy is the cleave on any
+    grounded key) and the distance at contact: walking in during a wind-up
+    closes about 1 m, so the target is inside the arc.
+  - The server gives no credit for where on the blade it meets: the edged
+    zone runs the whole blade. Cut is lost only to the forearm or hilt
+    meeting first, a flat landing (`flat_on`, over 45°, judged once at the
+    blade's middle at the first sample), or little path left in the body.
+  - The overhead is steady because it is one swing whatever the keys, its
+    edge moves in its own plane (flat angle 14–21°, against 29° for slashes,
+    34° sweeps, 39–50° backhands), and a vertical arc passes the body from
+    0.7 to 1.1 m.
+  - Worst: the two-handed cleave walking or running in (nothing cut, 39–59
+    standing: the forearm meets first); the one-handed heavy backhand (1–2,
+    30–35 for a slash: the forearm or hilt leads, the edge near flat); the
+    two-handed thrusts and lunges (often nothing: they land flat, 81–90°);
+    the broadsword's thrust (no point); jumping chops forward (the inner
+    blade).
+  - Scratchpad: `swingstudy/` (the harness `study.mjs`, `by-variant.md`, the
+    matrices).
+
 ## 3. The owner's answers
 
 - A fully charged light cut that meets bone: "Flesh cut, bone holds". The
@@ -59,6 +101,13 @@ roll 1000:
 - Heavies: "Log first". Each blow is logged, the owner plays heavies, and
   heavies change only once the log shows what stops them.
 - An uncharged light cut against cloth: "Yes, through cloth".
+- A swing fitting the target's range at release: "Yes, fit to range".
+- Re-keying the backhands and the two-handed thrusts (their pinned swing
+  keys move): "Yes, re-key them".
+- A slight body's blows losing less force than its muscle figure: "Yes,
+  soften it".
+- Flat judged where the blade meets the body: "Yes, at contact".
+- Movement keys choosing the swing: "Keep as today".
 
 ## 4. The edge goes around bone
 
@@ -114,23 +163,86 @@ site.
   cause is reported. What changes for heavies is then a new question to the
   owner.
 
-## 7. Slices
+## 7. Strength: a slight arm loses less
 
-1. The blow log (section 6). Deployed; the owner plays heavies; the lines
-   are read.
+A clicked blow's force follows the square root of muscle, not muscle itself:
+× √(muscle ÷ 1000). A slight body (600) swings at about 77 % instead of 60 %;
+a strong one (2000) at about 141 % instead of 200 %; the default (1000) is
+unchanged.
+
+- Guess: the square root, as the swing's timing already takes
+  (`Build::swing_pm`); a knob `build.blow_exp_pm` (500 = √, 1000 = today's)
+  lets it be tuned.
+- Thrusts' body share (× √ of the thrust mass) is unchanged.
+- One rule for every body. The clone's judgement of its own reach and
+  advantage, and the ladder's point values, read the same figure; the
+  builder checks they still make sense and says so.
+
+## 8. Swings meet with the edge
+
+### 8a. A swing fits its range
+
+At release, the swing's arc is moved along the aim line (or scaled) so the
+blade's outer part, not the forearm or the hilt, passes through the target
+at the distance it will really be at contact, given how the body is moving.
+With no target, or one out of reach, the swing is as today.
+
+- Fixes the cleave walking or running in, the jumping chop forward, the
+  sweep meeting with its point at the end of its reach.
+- The page judges contact as now (the same code for the player, the clone
+  and the bots); the server is unchanged by this part.
+- The clone's ranges (`mind.js`), guards and parries are checked again.
+
+### 8b. Backhands and two-handed thrusts re-keyed
+
+The one-handed heavy and light backhands and the two-handed stabs and
+lunges are re-keyed so that, from 0.7 to 1.1 m (not only 1.0 m):
+
+- the blade meets before the forearm or hilt;
+- the edge is within 30° of square (the server's flat angle);
+- a thrust's blade moves mostly along its length (its middle at least 0.82
+  along the axis).
+
+These limits join `swing-metrics.mjs` for every swing. The swing-key pins
+move for the re-keyed swings only (approved by the owner); parries and
+guards that read those swings are checked again.
+
+### 8c. Flat judged at contact
+
+The server judges an edge flat where and when the blade really meets the
+body (the contact's zone and sample), not at the blade's middle at the first
+sample. The page's prediction (`Hits`) follows. Fewer good cuts turn blunt;
+a truly flat blade is still blunt.
+
+### 8d. What stays
+
+Movement keys choose the swing as today (one hand: slash, thrust, sweep,
+backhand, lunge, chop; two hands: the cleave). The broadsword's thrust
+stays as it is (it has no point).
+
+## 9. Slices
+
+1. The blow log (section 6). Built and deployed (generation 6).
 2. The edge goes around bone (section 4), with `Hits`.
 3. Light cuts through cloth (section 5), with `Hits`.
-4. Heavies: decided from what slice 1 shows.
+4. Strength: a slight arm loses less (section 7).
+5. Flat judged at contact (section 8c), with `Hits`.
+6. A swing fits its range (section 8a).
+7. Backhands and two-handed thrusts re-keyed (section 8b).
+8. Heavies: whatever the log still shows once the slices above are in.
 
-## 8. Not in this design
+## 10. Not in this design
 
 - A katana cutting better than a dagger (a keener edge, a longer draw): the
   owner's earlier call was that weapons of one material are equally keen.
 - Mail and plate.
 - The angled edge's extra cost (`strike.bind`): left as it is, since the
   edge going around bone takes most of its sting (guess).
+- One heavy per weapon whatever the keys (the owner kept the keys choosing).
+- Credit for where on the blade it meets (a sweet spot): the range fitting
+  makes the outer blade meet anyway.
 
-## 9. As built
+## 11. As built
 
 ### As built (slice 1)
 
