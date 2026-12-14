@@ -371,3 +371,48 @@ unchanged (it stands off at 0.85 of its tip's reach, within the fit's
 reach, so its swings fit by little). Not checked: the owner's own play
 with the real keys; the bots' host (it runs main.js, so the same code).
 Scratchpad: `s6/` (before, after, at500: the study's tables).
+
+### As built (slice 7)
+
+New limits for every blade's swing (`MEET` in tools/swing-metrics.mjs;
+`meetFigures`, `meetMisses`, `meetText`): standing, aimed level, the sword
+in one hand and in two, light and heavy, against a body 0.7, 0.8, ... 1.1 m
+ahead (a column 0.15 m round, 0.85-1.6 m up), the swing's first touch must
+be the blade (at least 0.03 m out from the guard; not the forearm or the
+hilt), a cut's edge must travel within 30° of square there, and a thrust's
+blade middle must move at least 0.82 along its axis. `swing-keys.mjs meet`
+prints them; `check` runs them; both searches (one hand and two) now pay
+for missing them.
+
+Before the re-key, these missed: the one-handed backhand, light and heavy
+(edge 34-48° off square); the two-handed stab (along 0.75 light, 0.23
+heavy) and lunge (0.79 light, 0.57 heavy); the one-handed sweep, light and
+heavy (edge 32° off square at every distance). Everything else passes.
+
+- Re-keyed: the two-handed stab and lunge (`ARM_KEYS_2H.stab`, `.lunge`,
+  `WAIST_KEYS_2H.stab`, `.lunge`; `search stab --two`, `search lunge --two`,
+  20,000 steps each). Both now pass, light and heavy. No pinned fixture or
+  swing-key pin moved (the client suite's pins hold every one-handed pose
+  and the broadsword's paths; none pins these two).
+- Not re-keyed: the one-handed backhand. A search found keys that pass
+  (edge 22-26° off square, blade first at every distance), but they move a
+  pinned fixture the approval did not cover: `pair-lines.json` (the
+  off-hand scene picks the first configuration whose blow meets the
+  dagger; with the new backhand that is a different scene, and the
+  server's pair tests replay it). They also move the guard-cover table
+  (`Blade.COVER`, blade backhand at -0.5) and one 1 ms step of the light
+  backhand (0.031 m, the limit is 0.03). Waiting for the owner's word; the
+  keys are in the scratchpad (`s7/backhand-rekey.patch`).
+- Not re-keyed (as the brief said): the one-handed sweep. Reported.
+- `check` lists both as `MISSES (known)` and passes (`MEET_KNOWN`).
+
+What it gives (the swing study again, fit on): the 2h light stab meets
+flat in 0% of hits (32% before), median removed 18 → 20; the 2h light
+lunge flat 67% → 33%, median 0 → 8; the 2h heavy lunge 104 → 105. All
+runs, summed: 129,144 → 129,362.
+
+Checked: the client suite (the timing test reruns alone), `swing-keys.mjs
+check`, the guard and parry tests, duel-sim, the page on 8098 (a knight
+in the ring; the page ran, no console errors from that load; no blows
+were struck in the short look). Not checked: a two-handed stab or lunge
+thrown on the page by hand.

@@ -129,6 +129,7 @@ import {
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
   DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf, BLOW_DROP,
   fistRun, fistFigures, fistMisses, fistText,
+  MEET, meetFigures, meetMisses, meetText,
   TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, edgeFigures, edgeMisses, centreFigure, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
 } from "./swing-metrics.mjs";
 
@@ -199,6 +200,10 @@ function score(v, x, report) {
   const parts = {}, mark = (name) => { parts[name] = cost - Object.values(parts).reduce((a, b) => a + b, 0); };
   for (const [kind, lo, hi] of STAGES) {
     const st = stage(d, lo, hi, stab ? 80 : 120);
+    // (slice 7: meeting a body 0.7..1.1 m ahead with the blade, edge first
+    // or along its point: swing-metrics MEET)
+    const mf = (figures[`${kind} meet`] = meetFigures(st, d.weapon.grip, stab));
+    cost += meetCost(mf);
     if (stab) {
       const f = (figures[kind] = stabFigures(st));
       cost += 60 * hinge(f.off - (LIMITS.off - 0.015)) + 80 * hinge(LIMITS.share + 0.02 - f.share) + 10 * hinge(f.side - (LIMITS.side - 0.05));
@@ -278,10 +283,11 @@ const missesOf = (v, f) => (v === "stab" || v === "lunge" ? stabMisses(f) : slas
 const textOf = (v, f) => (v === "stab" || v === "lunge" ? stabText(f) : slashText(v, f));
 const show = (v, figures) => {
   for (const kind in figures) {
+    if (kind.endsWith(" meet")) { const f = figures[kind], m = meetMisses(f); console.log(`  ${kind} ${v}: ${meetText(f)}${m.length ? `  MISSES: ${m.join("; ")}` : ""}`); continue; }
     const f = figures[kind], misses = missesOf(v, f);
     console.log(`  ${kind} ${v}: ${textOf(v, f)}${misses.length ? `  MISSES: ${misses.join("; ")}` : ""}`);
   }
-  return Object.values(figures).every((f) => missesOf(v, f).length === 0);
+  return Object.entries(figures).every(([k, f]) => (k.endsWith(" meet") ? true : missesOf(v, f).length === 0));
 };
 
 const [cmd, variant, itersArg, seedFile] = process.argv.slice(2);
@@ -738,6 +744,17 @@ function inside2(st) {
   }
   return inside;
 }
+// What a search pays for missing the MEET limits (with a margin).
+function meetCost(f) {
+  let c = 0;
+  for (const r of f.rows) {
+    if (!r.meets) continue;
+    c += 100 * hinge(0.03 - r.at);
+    if (f.thrust) c += 300 * hinge(MEET.thrust + 0.03 - r.along);
+    else c += 3 * hinge(r.flat - (MEET.flat - 4));
+  }
+  return c;
+}
 function score2(v, x, report) {
   install2(v, x);
   let cost = 0;
@@ -775,6 +792,10 @@ function score2(v, x, report) {
       if (id === "broadsword") for (const pitch of [-0.35, 0.35]) cost += 300 * hinge(Math.min(1, centreFigure(twoStage(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 30))) - (TWO_LIMITS.centre - 0.02));
     }
     if (id !== "broadsword") continue;
+    {
+      const mf = (f.meet = meetFigures(twoStage(ENV2, id, s, 40), TWO_ROWS.broadsword.grip_mm / 1000, TWO_THRUSTS.has(v)));
+      cost += meetCost(mf);
+    }
     if (TWO_CUTS.has(v)) {
       const e = (f.edge = edgeFigures(v, twoStage(ENV2, id, s, 40)));
       cost += (played(kind, v) || v === "cleave" ? 1 : 0.3) * (200 * hinge(TWO_LIMITS.edgeShare + 0.03 - e.within) + 2 * hinge(e.worst - (TWO_LIMITS.edgeMost - 5)));
@@ -1031,6 +1052,31 @@ function checkTwo() {
   return ok;
 }
 
+// Meeting a body with the blade (deeper cuts, slice 7; swing-metrics
+// MEET): every blade's swing, in one hand and two, light and heavy, with
+// the sword (the broadsword row), standing and aimed level, through
+// Attack.apply. `meetRun` gives its figures.
+const MEET_ONE = ["slash", "sweep", "backhand", "stab", "lunge", "chop"];
+// Misses known and left for the owner (slice 7): the one-handed sweep's edge
+// meets 32° off square (not one to re-key); the one-handed backhand's new
+// keys move a pinned fixture (pair-lines.json), so they wait for the owner's
+// word. Shown, not failed.
+const MEET_KNOWN = new Set(["1 sweep", "1 backhand"]);
+function meetRun(kind, v, grip) {
+  const s = twoSwing(ENV2, "broadsword", kind, v, 0, grip), st = twoStage(ENV2, "broadsword", s, 60);
+  return meetFigures(st, TWO_ROWS.broadsword.grip_mm / 1000, TWO_THRUSTS.has(v));
+}
+function checkMeet() {
+  let ok = true;
+  for (const [grip, list] of [[1, MEET_ONE], [2, TWO_VARIANTS]]) for (const v of list) for (const kind of ["light", "heavy"]) {
+    const f = meetRun(kind, v, grip), m = meetMisses(f);
+    const known = MEET_KNOWN.has(`${grip} ${v}`);
+    console.log(`  meet ${grip === 2 ? "two-handed" : "one-handed"} ${kind} ${v}: ${meetText(f)}${m.length ? `  ${known ? "MISSES (known)" : "MISSES"}: ${m.join("; ")}` : ""}`);
+    ok = ok && (known || !m.length);
+  }
+  return ok;
+}
+
 if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   strokeRefs(cmd.slice(0, -5));
 } else if (cmd === "spear1-path" && I.SPEAR1_PATHS[variant]) {
@@ -1070,8 +1116,11 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   ok = checkTwo() && ok;
   ok = checkShields() && ok;
   ok = checkStomp() && ok;
+  ok = checkMeet() && ok;
   console.log(ok ? "all keyed swings pass" : "some keyed swings miss");
   process.exit(ok ? 0 : 1);
+} else if (cmd === "meet") {
+  process.exit(checkMeet() ? 0 : 1);
 } else if (cmd === "search" && VARIANTS.includes(variant)) {
   const x0 = seedFile ? JSON.parse(fs.readFileSync(seedFile, "utf8")) : flatOf(variant);
   console.log(`${variant}: score ${score(variant, x0).toFixed(3)} before`);

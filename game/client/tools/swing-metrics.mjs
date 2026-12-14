@@ -541,3 +541,69 @@ export function cleaveMisses(f, L = TWO_LIMITS) {
   return out;
 }
 export const cleaveText = (f) => `tip ${f.from[1].toFixed(2)} m up, ${f.behind.toFixed(2)} m behind the shoulders → ${f.to[1].toFixed(2)} m up, ${f.ahead.toFixed(2)} m ahead of them, at most ${f.side.toFixed(1)}° aside`;
+
+// ---- meeting a body with the blade (deeper cuts, slice 7) ----
+// Every blade's swing, measured standing and aimed level (its active
+// stage's samples: { grip, base, tip, y, edge }, body frame), against a
+// body standing `MEET.from`..`MEET.to` m ahead on the centre line (its
+// trunk a column MEET.radius m round, MEET.low..MEET.high m up). Where the
+// swing first comes within the column, what meets it is the weapon with
+// the hand and forearm behind it (the grip and MEET.forearm m more, as the
+// page's meeting judges it, meet.forearm_mm): `meetFigures` gives, for
+// each distance, where along the weapon it meets (m from its base; −
+// behind it: the hilt or the forearm), and the blade's middle's travel
+// there (to the next sample): for a cut the angle (°) between the edge
+// and that travel across the blade (the server's flat test; a cut 45° off
+// lands flat), for a thrust the share of it along the blade (the server's
+// THRUST_COS, 0.82: less, and the point does not pierce). The limits
+// (`meetMisses`): from 0.7 to 1.1 m the blade meets before the forearm or
+// the hilt; a cut's edge is within MEET.flat (30°) of square; a thrust's
+// middle moves at least MEET.thrust along its axis.
+export const MEET = { from: 0.7, to: 1.1, step: 0.1, radius: 0.15, low: 0.85, high: 1.6, forearm: 0.26, flat: 30, thrust: 0.82 };
+const closest = (p, a, b) => { const ab = sub(b, a), l2 = dot(ab, ab), s = l2 > 0 ? Math.max(0, Math.min(1, dot(sub(p, a), ab) / l2)) : 0; return s; };
+// Where segment a..b comes nearest the vertical line x = 0, z = d, in the
+// band y low..high: { gap (m), s (0..1 along) }, by sampling.
+function columnGap(a, b, d) {
+  let best = { gap: Infinity, s: 0 };
+  for (let i = 0; i <= 40; i++) {
+    const s = i / 40, p = a.map((v, k) => v + (b[k] - v) * s);
+    if (p[1] < MEET.low || p[1] > MEET.high) continue;
+    const g = Math.hypot(p[0], p[2] - d);
+    if (g < best.gap) best = { gap: g, s };
+  }
+  return best;
+}
+export function meetFigures(st, gripM, thrust) {
+  const out = [];
+  for (let d = MEET.from; d <= MEET.to + 1e-9; d += MEET.step) {
+    const r = { d: Math.round(d * 100) / 100, meets: false };
+    for (let i = 0; i < st.length; i++) {
+      const o = st[i], back = o.base.map((v, k) => v - o.y[k] * (gripM + MEET.forearm));
+      const g = columnGap(back, o.tip, d);
+      if (g.gap > MEET.radius) continue;
+      const L = Math.hypot(...sub(o.tip, o.base));
+      r.meets = true; r.at = -(gripM + MEET.forearm) + g.s * (gripM + MEET.forearm + L); r.u = i / (st.length - 1);
+      const nx = st[Math.min(st.length - 1, i + 1)], pv = st[Math.max(0, i - (i + 1 < st.length ? 0 : 1))];
+      const mid = (q) => q.base.map((v, k) => v + (q.tip[k] - v) / 2);
+      const dd = i + 1 < st.length ? sub(mid(nx), mid(o)) : sub(mid(o), mid(st[i - 1]));
+      const l = Math.hypot(...dd), along = Math.abs(dot(dd, o.y)) / (l || 1);
+      r.along = along;
+      const w = dd.map((v, k) => v - o.y[k] * dot(dd, o.y)), wl = Math.hypot(...w);
+      r.flat = wl > 1e-9 ? (Math.acos(Math.min(1, Math.abs(dot(w, o.edge)) / wl)) * 180) / Math.PI : 90;
+      break;
+    }
+    out.push(r);
+  }
+  return { thrust, rows: out };
+}
+export function meetMisses(f) {
+  const out = [];
+  for (const r of f.rows) {
+    if (!r.meets) continue;
+    if (r.at < 0) out.push(`at ${r.d} m the ${r.at < -MEET.forearm / 2 ? "forearm" : "hilt"} meets first (${r.at.toFixed(2)} m)`);
+    else if (f.thrust && r.along < MEET.thrust) out.push(`at ${r.d} m the middle moves ${r.along.toFixed(2)} along the blade`);
+    else if (!f.thrust && r.flat > MEET.flat) out.push(`at ${r.d} m the edge is ${r.flat.toFixed(0)}° off square`);
+  }
+  return out;
+}
+export const meetText = (f) => f.rows.map((r) => (r.meets ? `${r.d}: ${r.at.toFixed(2)} m ${f.thrust ? `along ${r.along.toFixed(2)}` : `${r.flat.toFixed(0)}°`}` : `${r.d}: —`)).join(", ");
