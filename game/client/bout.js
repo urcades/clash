@@ -708,7 +708,7 @@ window.Bout = (() => {
     const v = (key, d) => (Number.isFinite(Number(values[key])) ? Number(values[key]) / 1000 : d);
     return { on: v("swing.fit", 1) > 0, atPm: v("swing.fit_at_pm", 500), aheadM: v("swing.fit_ahead_mm", 300) / 1000, backM: v("swing.fit_back_mm", 300) / 1000, coneDeg: v("swing.fit_cone_deg", 45), nearM: v("swing.fit_near_mm", 500) / 1000,
       // (slice 6b: the step back, Bout.fitPlan)
-      stepM: v("swing.step_mm", 250) / 1000, stepMinM: v("swing.step_min_mm", 30) / 1000, stepDelayMs: v("swing.step_delay_ms", 0) };
+      stepM: v("swing.step_mm", 250) / 1000, stepMinM: v("swing.step_min_mm", 30) / 1000, stepDelayMs: v("swing.step_delay_ms", 0), stepClosingM: v("swing.step_closing_mm_s", 500) / 1000 };
   }
   // The swing's own range: { reach (m, forward of the root, standing), u
   // (0..1 of the active stage, where) } for the point `atPm` out along its
@@ -776,7 +776,9 @@ window.Bout = (() => {
     const planted = Math.max(k.nearM, d - theirs * when) - own.reach, away = [-dx / d, -dz / d];
     // (stopped, it would fall short: it keeps coming, the waist does what it can)
     if (planted > k.aheadM) return { ...NO_PLAN, shift: Math.max(-k.backM, shift) };
-    const need = back - planted, step = need > k.stepMinM ? Math.min(k.stepM, need) : 0;
+    // (a step only for a body coming in faster than `stepClosingM`: standing
+    // close, the waist alone; the step lost more than it gained there)
+    const need = back - planted, step = need > k.stepMinM && mine >= k.stepClosingM ? Math.min(k.stepM, need) : 0;
     return { shift: Math.max(-k.backM, Math.min(k.aheadM, planted + step)), step, plant: true, away };
   }
   // What a body `id` shows of its hands (Net's `holds`, the arms' rows):

@@ -441,8 +441,8 @@ short step back during the swing.
   goes through the normal movement: Move.step for the player,
   Nav.stepBody for the clone and bots, walls and edges and the solid
   bodies all apply. It slows on the feet's grip (on ice it goes further).
-- Knobs (3; 659 → 662): `swing.step_mm` 250, `swing.step_min_mm` 30,
-  `swing.step_delay_ms` 0.
+- Knobs (4; 659 → 663): `swing.step_mm` 250, `swing.step_min_mm` 30,
+  `swing.step_delay_ms` 0, `swing.step_closing_mm_s` 500 (below).
 - Test: `fit.test.mjs` (`bout_fit_plan_steps_back_when_the_waist_is_not_enough`).
 
 Study (the same runs; plant and step modelled as the game does them;
@@ -465,12 +465,21 @@ All runs summed: 114,330 → 129,362 → 138,527. The 2h heavy cleave's
 median 62 → 72, forearm or hilt first 16% → 5%. The 1h heavies walking
 and running in are unchanged (they meet the foe in reach already).
 
-What it costs: standing close (0.7-0.8 m), the step lowers some
-single hits: zweihander 136 → 59 at 0.8 m, falchion 69 → 30 at 0.7 m,
-broadsword 54 → 24 at 0.8 m (still a mid-blade hit; guess: the server's
-cut is sensitive to the exact path, these runs move ±30 between
-neighbouring distances). `swing.step_min_mm` higher would keep the
-standing ones and step only for the badly pressed.
+Tuned before the merge: the first version also stepped a body standing
+close, and lost there (zweihander 136 → 59 at 0.8 m, falchion 69 → 30 at
+0.7 m, broadsword 54 → 24 at 0.8 m). Now a body steps only while it comes
+in at least `swing.step_closing_mm_s` (500, a fourth knob: 662 → 663);
+standing, the waist alone, as slice 6. The study again:
+
+| | after 6, 7 | 6b first | 6b tuned |
+|---|---|---|---|
+| zweihander cleave standing at 0.8 m | 136 | 59 | 136 |
+| falchion heavy slash standing at 0.7 m | 69 | 30 | 69 |
+| broadsword heavy slash standing at 0.8 m | 54 | 24 | 54 |
+| katana 2h cleave walking / running in | 9 / 0 | 46 / 24 | 46 / 24 |
+| broadsword 2h cleave walking / running in | 7 / 1 | 47 / 37 | 47 / 37 |
+| zweihander cleave walking / running in | 0 / 0 | 46 / 42 | 46 / 42 |
+| all runs summed | 129,362 | 138,527 | 139,457 |
 
 Checked: the client suite (the timing tests failed under a machine load
 of 145 and are not this slice's code), `cargo test` (tuning, server),

@@ -94,8 +94,11 @@ test("bout_fit_plan_steps_back_when_the_waist_is_not_enough", () => {
     const p = Bout.fitPlan(rig, me(), foeAt(d), s, 0, K);
     assert.equal(p.plant, false); assert.equal(p.step, 0);
   }
-  // pressed close (0.55 m) standing: planted, the waist at its most, the rest a step
-  const near = Bout.fitPlan(rig, me(), foeAt(0.55), s, 0, K), want = Math.min(K.stepM, back + own.reach - 0.55);
+  // standing pressed close (0.55 m): no step (the waist alone)
+  assert.equal(Bout.fitPlan(rig, me(), foeAt(0.55), s, 0, K).step, 0);
+  // walking in pressed close: planted, the waist at its most, the rest a step
+  const W = [0, 0, -2.8];
+  const near = Bout.fitPlan(rig, me(W), foeAt(0.55), s, 0, K), want = Math.min(K.stepM, back + own.reach - 0.55);
   assert.equal(near.plant, true);
   assert.ok(near.step > 0.05 && Math.abs(near.step - want) < 1e-9, `${near.step} ${want}`);
   assert.ok(Math.abs(near.shift - (0.55 - own.reach + near.step)) < 1e-9, `${near.shift}`);
@@ -103,10 +106,10 @@ test("bout_fit_plan_steps_back_when_the_waist_is_not_enough", () => {
   // walking in from near: planted (its own approach stops)
   assert.equal(Bout.fitPlan(rig, me([0, 0, -2.8]), foeAt(own.reach), s, 0, K).plant, true);
   // in the air, or with no step: none
-  assert.equal(Bout.fitPlan(rig, me(), foeAt(0.55), s, 0, K, false).plant, false);
-  assert.equal(Bout.fitPlan(rig, me(), foeAt(0.55), s, 0, Bout.fitKnobs({ "swing.step_mm": 0 })).step, 0);
+  assert.equal(Bout.fitPlan(rig, me(W), foeAt(0.55), s, 0, K, false).plant, false);
+  assert.equal(Bout.fitPlan(rig, me(W), foeAt(0.55), s, 0, Bout.fitKnobs({ "swing.step_mm": 0 })).step, 0);
   // running in from far: stopped it would fall short, so it comes on (no plant)
   assert.equal(Bout.fitPlan(rig, me([0, 0, -8]), foeAt(1.6), s, 0, K).plant, false);
   // fit is the plan's shift
-  assert.equal(Bout.fit(rig, me(), foeAt(0.55), s, 0, K), near.shift);
+  assert.equal(Bout.fit(rig, me(W), foeAt(0.55), s, 0, K), near.shift);
 });
