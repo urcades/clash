@@ -325,15 +325,30 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn text(s: &str) -> Prepared {
-        let squeezed = (s.len() >= SQUEEZE).then(|| squeeze(s.as_bytes())).filter(|z| z.len() < s.len()).map(|z| raw_with(1, &z, None, true, true));
-        Prepared { plain: encode(&Frame::Text(s.to_string())), squeezed }
+        Prepared::of(1, s.as_bytes())
+    }
+
+    /// A binary message made ready once (a pose frame, a body's voxels):
+    /// they shrink as well as text does (a pose frame about five times).
+    pub fn binary(b: &[u8]) -> Prepared {
+        Prepared::of(2, b)
+    }
+
+    fn of(opcode: u8, payload: &[u8]) -> Prepared {
+        let squeezed = (payload.len() >= SQUEEZE).then(|| squeeze(payload)).filter(|z| z.len() < payload.len()).map(|z| raw_with(opcode, &z, None, true, true));
+        Prepared { plain: raw(opcode, payload, None, true), squeezed }
     }
 }
 
 impl Outbox {
-    /// Queue a frame; `false` once the socket has closed.
+    /// Queue a frame (a long text or binary one compressed if this socket
+    /// agreed to it); `false` once the socket has closed.
     pub fn send(&self, frame: &Frame) -> bool {
-        self.0.send(encode(frame)).is_ok()
+        match frame {
+            Frame::Text(s) if self.1 && s.len() >= SQUEEZE => self.prepared(&Prepared::text(s)),
+            Frame::Binary(b) if self.1 && b.len() >= SQUEEZE => self.prepared(&Prepared::binary(b)),
+            _ => self.0.send(encode(frame)).is_ok(),
+        }
     }
 
     /// Queue a prepared message, compressed if this socket agreed to it.
@@ -358,7 +373,7 @@ impl Outbox {
         if self.1 && s.len() >= SQUEEZE {
             return self.prepared(&Prepared::text(s));
         }
-        self.send(&Frame::Text(s.to_string()))
+        self.0.send(encode(&Frame::Text(s.to_string()))).is_ok()
     }
 
     /// An outbox whose frames go to `tx`, encoded: for apps' tests.
@@ -543,6 +558,19 @@ mod tests {
         assert_eq!(frames[1], encode(&Frame::Text(long.clone())));
         assert_eq!(frames[2], encode(&Frame::Text("toast\nhi".into())));
         assert_eq!((&frames[3], &frames[4]), (&frames[0], &frames[1]));
+
+        // binary the same: a long one compressed, opcode 2, a short one not
+        let (tx, rx) = channel();
+        let yes = Outbox::test_deflating(tx);
+        let bin: Vec<u8> = (0..600u32).map(|i| (i % 7) as u8).collect();
+        yes.send(&Frame::Binary(bin.clone()));
+        yes.send(&Frame::Binary(vec![7; 20]));
+        let frames: Vec<Vec<u8>> = rx.try_iter().collect();
+        assert_eq!(frames[0][0], 0x80 | 0x40 | 2, "final, compressed, binary");
+        let mut back = payload(&frames[0]);
+        back.extend_from_slice(&[0, 0, 0xff, 0xff]);
+        assert_eq!(crate::deflate::inflate_flushed(&back, 1 << 20).unwrap(), bin);
+        assert_eq!(frames[1], encode(&Frame::Binary(vec![7; 20])));
 
         // a browser's compressed frame (masked, RSV1) reads as its text;
         // RSV1 without the extension is refused

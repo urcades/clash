@@ -105,9 +105,161 @@ fn script() -> String {
     FILES.join("\n")
 }
 
+/// (Faster networking) The script as it is sent: made once, without the
+/// lines that are only a comment (about 40 % of what a page downloads,
+/// gzipped, the first time).
+fn served() -> &'static str {
+    static SERVED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SERVED.get_or_init(|| without_comment_lines(&script()))
+}
+
+/// `js` without its lines that hold only a `//` comment: those that start
+/// in code, so a template literal's own lines (a shader's comments) stay.
+/// Strings, template literals (and the code in their `${}`), block
+/// comments and regular expressions are followed to know where code is;
+/// nothing else changes, not a line's own trailing comment.
+pub fn without_comment_lines(js: &str) -> String {
+    #[derive(Clone, Copy, PartialEq)]
+    enum S {
+        Code,
+        Quote(u8),
+        Template,
+        Block,
+        Regex { class: bool },
+    }
+    let b = js.as_bytes();
+    let mut out = String::with_capacity(js.len());
+    // per open `${`: the braces opened in its code since
+    let mut holes: Vec<u32> = Vec::new();
+    let mut state = S::Code;
+    // the last character of code that isn't space, and the word it ends
+    let mut prev: u8 = b'\n';
+    let mut word = String::new();
+    let mut line_start = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if i >= line_start {
+            // (past it only when an escape ran over the line's end: no code)
+            let rest = &js[line_start..];
+            let end = rest.find('\n').map_or(b.len(), |n| line_start + n + 1);
+            let comment = i == line_start && state == S::Code && rest.trim_start_matches([' ', '\t']).starts_with("//");
+            if !comment {
+                out.push_str(&js[line_start..end]);
+            }
+            line_start = end;
+            if comment {
+                i = end;
+                continue;
+            }
+        }
+        let c = b[i];
+        let next = b.get(i + 1).copied().unwrap_or(0);
+        match state {
+            S::Code => {
+                match c {
+                    b'/' if next == b'/' => {
+                        // a comment to the end of the line
+                        while i + 1 < b.len() && b[i + 1] != b'\n' {
+                            i += 1;
+                        }
+                    }
+                    b'/' if next == b'*' => {
+                        state = S::Block;
+                        i += 1;
+                    }
+                    b'/' => {
+                        const KEYWORDS: [&str; 11] = ["return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "else", "do"];
+                        let regex = b"(,=:[!&|?{};+-*%<>~^\n".contains(&prev) || KEYWORDS.contains(&word.as_str());
+                        if regex {
+                            state = S::Regex { class: false };
+                        }
+                        prev = c;
+                    }
+                    b'\'' | b'"' => state = S::Quote(c),
+                    b'`' => state = S::Template,
+                    b'{' => {
+                        if let Some(n) = holes.last_mut() {
+                            *n += 1;
+                        }
+                        prev = c;
+                    }
+                    b'}' => {
+                        match holes.last_mut() {
+                            Some(0) => {
+                                holes.pop();
+                                state = S::Template;
+                            }
+                            Some(n) => *n -= 1,
+                            None => {}
+                        }
+                        prev = c;
+                    }
+                    b' ' | b'\t' | b'\r' | b'\n' => {}
+                    _ => prev = c,
+                }
+                let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+                if ident(c) {
+                    if i == 0 || !ident(b[i - 1]) {
+                        word.clear();
+                    }
+                    word.push(c as char);
+                } else if !matches!(c, b' ' | b'\t' | b'\r' | b'\n') {
+                    word.clear();
+                }
+            }
+            S::Quote(q) => match c {
+                b'\\' => i += 1,
+                b'\n' => state = S::Code,
+                _ if c == q => {
+                    state = S::Code;
+                    prev = c;
+                    word.clear();
+                }
+                _ => {}
+            },
+            S::Template => match c {
+                b'\\' => i += 1,
+                b'`' => {
+                    state = S::Code;
+                    prev = c;
+                    word.clear();
+                }
+                b'$' if next == b'{' => {
+                    holes.push(0);
+                    state = S::Code;
+                    prev = b'{';
+                    word.clear();
+                    i += 1;
+                }
+                _ => {}
+            },
+            S::Block => {
+                if c == b'*' && next == b'/' {
+                    state = S::Code;
+                    i += 1;
+                }
+            }
+            S::Regex { class } => match c {
+                b'\\' => i += 1,
+                b'[' => state = S::Regex { class: true },
+                b']' if class => state = S::Regex { class: false },
+                b'/' if !class => {
+                    state = S::Code;
+                    prev = b'a';
+                    word.clear();
+                }
+                b'\n' => state = S::Code,
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    out
+}
+
 /// `GET /`: a full-window canvas and the script, versioned by its hash.
 pub fn page() -> Response {
-    let v = fnv(script().as_bytes());
+    let v = fnv(served().as_bytes());
     Response::html(format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Duel</title>\n\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
@@ -120,7 +272,7 @@ pub fn page() -> Response {
 
 /// `GET /game.js`.
 pub fn game_js() -> Response {
-    Response::file("text/javascript; charset=utf-8", script().into_bytes())
+    Response::file("text/javascript; charset=utf-8", served().as_bytes().to_vec())
 }
 
 /// Weather, slice 1b: the grid's worker (`GET /grid-worker.js`): the
@@ -163,4 +315,16 @@ fn lab_script() -> String {
 /// `GET /lab.js`.
 pub fn lab_js() -> Response {
     Response::file("text/javascript; charset=utf-8", lab_script().into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_comment_lines as strip;
+
+    #[test]
+    fn only_lines_that_are_a_comment_in_code_go() {
+        let js = "// a\nconst a = 1; // kept\n  // b\nconst s = `x\n// in a template\n${f({ k: `\n// nested\n` })}\n// still in it\n`;\n// c\nconst r = /[`'\"]/; const d = a / 2 / 1;\n/* x\n// in a block\n*/\nconst q = 'it\\'s'; // ok\n// e\nx();\n";
+        let want = "const a = 1; // kept\nconst s = `x\n// in a template\n${f({ k: `\n// nested\n` })}\n// still in it\n`;\nconst r = /[`'\"]/; const d = a / 2 / 1;\n/* x\n// in a block\n*/\nconst q = 'it\\'s'; // ok\nx();\n";
+        assert_eq!(strip(js), want);
+    }
 }
