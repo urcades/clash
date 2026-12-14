@@ -69,7 +69,7 @@
     form: "male",
     skin: "game",
     eyes: "game",
-    eyeStyle: "small", // iris (both cells) | pupil (inner cell dark) | small (inner cell the iris, outer in shadow)
+    eyeStyle: "plain", // iris (both cells) | pupil (inner cell dark) | small (inner cell the iris, outer in shadow)
     brows: false,
     hair: "none",
     hairColour: "brown",
@@ -148,6 +148,95 @@
     const out = new Map(); // key → shade 0..1 (0 root .. 1 tip), for colour
     const put = (x, y, z, t = 0) => { const k = key(x, y, z); if (!occ.has(k)) out.set(k, t); };
     const cap = (layers, low, pred) => { for (const k of outside(occ, scalp(low), layers, pred)) out.set(k, 0); };
+    // (round 2) painted hair: the scalp's own skin cells in the hair's
+    // colour, no voxel added, for hair pulled flat and tight to the head.
+    // Each cell's value is its strand shade (1 lit, < 1 the comb's furrows):
+    // furrows run from the brow back to wherever the hair is gathered.
+    out.paint = new Map();
+    const paint = (low, keep) => {
+      for (const v of head) {
+        if (v.y < hairline(v.x, v.z, low) || (keep && !keep(v.x, v.y, v.z))) continue;
+        const top = v.y >= 40 && Math.abs(v.x) <= 3;
+        const furrow = top ? Math.abs(v.x) % 2 === 1 : (v.y + (v.z > 0 ? 0 : 1)) % 2 === 0;
+        out.paint.set(key(v.x, v.y, v.z), furrow ? 0.84 : 1);
+      }
+    };
+    // the body's extent along z in each (x, y) column: [front-most back, front]
+    const ext = new Map();
+    for (const k of occ) {
+      const [x, y, z] = unkey(k), c = x + "," + y, e = ext.get(c);
+      if (!e) ext.set(c, [z, z]); else { e[0] = Math.min(e[0], z); e[1] = Math.max(e[1], z); }
+    }
+    const frontOf = (x, y, z) => { const e = ext.get(x + "," + y); return e ? Math.max(z, e[1] + 1) : z; };
+    const parting = (x, y, z) => !(x === 0 && y >= 40 && z >= -1); // a centre parting stays skin
+    // a tail: one cell per step along `path` ([x, y, z] points, joined in
+    // straight runs), `width` (by its fraction 0..1 along) cells across x
+    const along = (path, width) => {
+      const pts = [];
+      for (let i = 0; i + 1 < path.length; i++) {
+        const [a, b] = [path[i], path[i + 1]], n = Math.max(...[0, 1, 2].map((c) => Math.abs(b[c] - a[c]))) || 1;
+        for (let j = 0; j < n; j++) pts.push([0, 1, 2].map((c) => Math.round(a[c] + ((b[c] - a[c]) * j) / n)));
+      }
+      pts.push(path[path.length - 1]);
+      pts.forEach(([x, y, z], i) => {
+        const f = i / Math.max(1, pts.length - 1), w = width(f);
+        for (let dx = -Math.floor(w / 2); dx <= Math.floor((w - 1) / 2); dx++) put(x + dx, y, z, 0.15 + f * 0.85);
+        if (w >= 3) put(x, y, z - 1, 0.2 + f * 0.8); // a round tail, not a ribbon
+      });
+      return pts;
+    };
+    // a plait: two strands twisting down `path`, each row offset the other way
+    const plait = (path, side = 0) => {
+      const pts = [];
+      for (let i = 0; i + 1 < path.length; i++) {
+        const [a, b] = [path[i], path[i + 1]], n = Math.max(...[0, 1, 2].map((c) => Math.abs(b[c] - a[c]))) || 1;
+        for (let j = 0; j < n; j++) pts.push([0, 1, 2].map((c) => Math.round(a[c] + ((b[c] - a[c]) * j) / n)));
+      }
+      pts.forEach(([x, y, z], i) => {
+        const f = i / Math.max(1, pts.length - 1);
+        put(x, y, z, 0.1 + f * 0.6);
+        const o = i % 2 ? 1 : -1;
+        if (side) put(x, y, z + o, 0.35 + f * 0.6); else put(x + o, y, z, 0.35 + f * 0.6);
+      });
+      return pts;
+    };
+    // loose hair: grown one cell on the sides and back (the crown painted
+    // flat with a centre parting), falling to `hem` at the back and
+    // `sideHem` in front of the shoulders; `wave` kinks every column
+    const loose = (hem, sideHem, wave, crown = true) => {
+      if (crown) paint(true, parting);
+      cap(1, true, (x, y, z) => (crown ? y < 40 || Math.abs(x) >= 3 : parting(x, y, z)) && !(z >= 3 && y >= 38 && Math.abs(x) <= 3));
+      const lowest = new Map();
+      for (const k of out.keys()) {
+        const [x, y, z] = unkey(k);
+        if (y > 35) continue;
+        const c = x + "," + z;
+        if (!lowest.has(c) || unkey(lowest.get(c))[1] > y) lowest.set(c, k);
+      }
+      for (const k of lowest.values()) {
+        const [x0, y0, z0] = unkey(k);
+        const front = z0 > -1 && Math.abs(x0) >= 4;
+        const s = Math.sign(x0) || 1;
+        const dir = front ? 1 : -1; // front locks lie down the chest, the rest down the back
+        const end = front ? sideHem : hem;
+        let z = z0;
+        for (let y = y0 - 1; y >= end; y--) {
+          // lie on whatever is under it: the cell just past the body's
+          // surface along z, filling the step when the body pushes it out
+          const e = ext.get(x0 + "," + y);
+          const want = e ? (dir > 0 ? Math.max(z, e[1] + 1) : Math.min(z, e[0] - 1)) : z;
+          for (let zz = z; zz !== want; zz += dir) put(x0, y + 1, zz + dir, (y0 - y) / Math.max(1, y0 - end));
+          z = want;
+          const t = (y0 - y) / Math.max(1, y0 - end);
+          let wz = z;
+          if (wave && Math.sin((y + x0 * 0.7) * 0.7) > 0.35) { wz += dir; put(x0, y, z, t); }
+          if (!front && y - end < 2 && Math.abs(x0) >= 3) put(x0 + s, y, wz, t); // the hem flares
+          if (front && y < y0 - 2) put(x0 - s, y, wz, t); // a lock two cells wide
+          if (!front && hash(x0, 0, z0, 11) < 0.35 && y === end) continue; // a ragged hem
+          put(x0, y, wz, t);
+        }
+      }
+    };
     // a column of hair falling straight down from each cell of `from` to
     // `hem`, kept off the body (moved out along z or x while it would
     // be inside)
@@ -237,6 +326,90 @@
         }
         break;
       }
+      case "sleek-pony": {
+        // painted flat to the crown, tied at the back, the tail to the shoulder blades
+        paint(true);
+        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 0; dy++) put(dx, 38 + dy, -5, -1); // the tie
+        along([[0, 38, -6], [0, 36, -7], [0, 30, -8], [0, 22, -8], [0, 14, -7]], (f) => (f < 0.15 ? 3 : f < 0.7 ? 2 : 1));
+        break;
+      }
+      case "high-pony": {
+        paint(true);
+        for (let dx = -1; dx <= 1; dx++) for (let dz = -3; dz <= -2; dz++) put(dx, 42, dz, -1); // the tie on the crown
+        along([[0, 43, -3], [0, 43, -5], [0, 41, -7], [0, 37, -8], [0, 30, -8], [0, 20, -7]], (f) => (f < 0.25 ? 3 : f < 0.75 ? 2 : 1));
+        break;
+      }
+      case "bun": {
+        // painted, gathered into a low bun at the nape
+        paint(true);
+        for (let x = -2; x <= 2; x++) for (let y = 33; y <= 36; y++) for (let z = -7; z <= -5; z++) {
+          if ((Math.abs(x) === 2 && (y === 33 || y === 36)) || (z === -7 && (Math.abs(x) === 2 || y === 33 || y === 36))) continue;
+          put(x, y, z, 0.3 + 0.2 * hash(x, y, z, 4));
+        }
+        for (let x = -1; x <= 1; x++) put(x, 37, -5, -1); // a ribbon over it
+        break;
+      }
+      case "bob":
+        // chin length, a straight fringe, the crown painted
+        loose(31, 31, false);
+        for (let x = -3; x <= 3; x++) put(x, 39, 5, 0.1); // the fringe
+        for (let x = -3; x <= 3; x++) if (Math.abs(x) >= 2) put(x, 38, 5, 0.2);
+        break;
+      case "loose":
+        loose(12, 18, false);
+        break;
+      case "waves":
+        loose(10, 16, true);
+        break;
+      case "half-up":
+        // the top drawn back and tied, the rest left long
+        loose(12, 20, true);
+        for (let dx = -1; dx <= 1; dx++) put(dx, 38, -6, -1);
+        along([[0, 38, -7], [0, 34, -7], [0, 30, -7]], (f) => (f < 0.3 ? 2 : 1));
+        break;
+      case "crown-braid": {
+        // painted, a single plait wound round the head over the hairline
+        paint(true);
+        // march out from the head's middle at each angle to the first empty cell
+        const ring = [];
+        for (let a = 0; a < 48; a++) {
+          const t = (a / 48) * Math.PI * 2, dx = Math.sin(t), dz = Math.cos(t);
+          const y = dz > 0.3 ? 41 : dz > -0.3 ? 40 : 39;
+          let r = 0, x = 0, z = 0;
+          while (r < 12) { x = Math.round(dx * r); z = Math.round(dz * r) - 0; if (!occ.has(key(x, y, z)) && !occ.has(key(x, y + 1, z))) break; r += 0.5; }
+          if (!ring.length || ring[ring.length - 1].join() !== [x, y, z].join()) ring.push([x, y, z]);
+        }
+        ring.forEach(([x, y, z], i) => { put(x, y, z, 0.2 + (i % 2) * 0.3); put(x, y + 1, z, 0.1 + ((i + 1) % 2) * 0.3); });
+        break;
+      }
+      case "side-braid": {
+        // painted, swept to the left and plaited down over the shoulder
+        paint(true);
+        // from behind the left ear, down the neck, over the collarbone and down the chest
+        const path = [];
+        let z = 0;
+        for (let y = 36; y >= 11; y--) {
+          const x = y > 30 ? 5 : y > 25 ? 6 : 6;
+          z = frontOf(x, y, z);
+          if (y <= 26) z = Math.max(z, frontOf(x, y + 2, z)); // over the shoulder, then straight down
+          path.push([x, y, z]);
+        }
+        path.forEach(([x, y, z], i) => {
+          const f = i / (path.length - 1);
+          put(x, y, z, 0.1 + f * 0.6);
+          put(x + (i % 2 ? 1 : 0), y, z + (i % 2 ? 0 : 1), 0.35 + f * 0.6);
+        });
+        const [lx, ly, lz] = path[path.length - 1];
+        put(lx, ly - 1, lz, -1); put(lx, ly - 2, lz, 0.9); put(lx + 1, ly - 2, lz, 0.9);
+        break;
+      }
+      case "twin-tails":
+        paint(true);
+        for (const sx of [-1, 1]) {
+          for (let dy = 0; dy <= 1; dy++) put(5 * sx, 37 + dy, -3, -1);
+          along([[6 * sx, 37, -4], [7 * sx, 34, -5], [8 * sx, 28, -5], [8 * sx, 20, -4]], (f) => (f < 0.3 ? 2 : 1));
+        }
+        break;
       case "mohawk":
         cap(1, false, (x) => Math.abs(x) <= 1);
         for (const k of [...out.keys()]) {
@@ -444,6 +617,7 @@
           const inner = Math.abs(v.x) === 1;
           if (look.eyeStyle === "pupil") rgb = inner ? [20, 16, 16] : iris;
           else if (look.eyeStyle === "small") rgb = inner ? iris : mix(skin, [0, 0, 0], 0.3);
+          else if (look.eyeStyle === "plain") rgb = mix(iris, [0, 0, 0], 0.3); // the game's two voxels, only tinted
           else rgb = iris;
         }
       }
@@ -467,9 +641,13 @@
     const covered = (look.helmet && look.armour !== "none") || look.hood;
     if (!covered) {
       const h = hair(look.hair, occ, body);
+      for (const [k, f] of h.paint) {
+        const [x, y, z] = unkey(k);
+        if (body.get(k) && body.get(k).tissue === 0) cells.set(k, vary(mix(hairRgb, [0, 0, 0], (1 - f) * 0.9), x, y, z, 0.05, 6));
+      }
       for (const [k, t] of h) {
         const [x, y, z] = unkey(k);
-        let rgb = t < 0 ? LEATHER : vary(mix(hairRgb, mix(hairRgb, [255, 255, 255], 0.25), Math.max(0, t) * 0.5), x, y, z, 0.09, 1);
+        let rgb = t < 0 ? DYES[look.dye] : vary(mix(hairRgb, mix(hairRgb, [255, 255, 255], 0.25), Math.max(0, t) * 0.5), x, y, z, 0.09, 1);
         cells.set(k, rgb);
       }
       const bd = beard(look.beard, occ, body);
@@ -643,8 +821,8 @@ void main() {
     form: ["male", "female"],
     skin: Object.keys(SKINS),
     eyes: Object.keys(EYES),
-    eyeStyle: ["small", "iris", "pupil"],
-    hair: ["none", "crop", "shaggy", "long", "ponytail", "topknot", "braids", "mohawk"],
+    eyeStyle: ["plain", "small", "iris", "pupil"],
+    hair: ["none", "crop", "shaggy", "long", "ponytail", "topknot", "braids", "mohawk", "sleek-pony", "high-pony", "bun", "bob", "loose", "waves", "half-up", "crown-braid", "side-braid", "twin-tails"],
     hairColour: Object.keys(HAIRS),
     beard: ["none", "stubble", "moustache", "full", "forked"],
     armour: ["none", "cloth", "mail", "light-plate", "heavy-plate"],
