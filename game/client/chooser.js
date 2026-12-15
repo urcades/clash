@@ -258,7 +258,7 @@ window.Chooser = (() => {
     // from behind: the body turned half round (x and z negated), drawn the same way
     const turn = (c) => ({ ...c, x: -c.x, z: -c.z });
     const o2 = origins.map((o) => (o ? [-o[0], o[1], -o[2]] : o));
-    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(fit.paint) }, hair.concat(over || []).map(turn));
+    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(shade.paint) }, hair.concat(over || []).map(turn));
   }
   // (outfits) an outfit's template, the last few kept (the front and back
   // views, and each kit's figure, are the same body in the same outfit)

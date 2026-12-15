@@ -3368,6 +3368,8 @@ const duelMain = (DM) => {
     groomed.set(id, out);
     return out;
   }
+  // (outfits, browser checks) each body's look as last fitted
+  window.duelDress = () => Array.from(groomed, ([id, g]) => ({ id, code: lookCodeOf(id), look: grooms.get(id) && grooms.get(id).look, paint: g.paint ? g.paint.size : 0, hair: g.hair ? g.hair.voxels.size : 0, outfit: g.outfit ? g.outfit.voxels.size : 0 }));
   // a body's look (Voxels.exposed's) with its groom's palette and paint
   const groomLook = (g, look) => (g ? { ...(look || {}), palette: g.palette || (look && look.palette) || undefined, paint: g.paint } : look);
   // The wearer of armour item `item`, or null.
