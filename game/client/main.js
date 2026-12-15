@@ -3346,7 +3346,9 @@ const duelMain = (DM) => {
   const grooms = new Map(), groomed = new Map(), hairs = new Map(), HAIR = 6000000;
   function lookCodeOf(id) {
     if (bodyLooks.has(id)) return bodyLooks.get(id);
-    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), bodyFigures.get(id)), formOf(id)));
+    // (drawn from its id and form only: its figures change as it grows
+    // and come after its kind, so a look drawn from them changed in play)
+    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), null), formOf(id)));
   }
   const worldCells = (cells) => cells.map((c) => { const o = Groom.rebase(origins)[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; });
   function groomOf(id, set) {
