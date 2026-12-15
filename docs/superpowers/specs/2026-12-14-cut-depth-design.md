@@ -528,3 +528,65 @@ contact a fifth of the way up the blade). The key tool rates its meets as
 the light's (14-26°), so the trouble is in the swing in motion, not the
 keys' shape; guess: its longer sweep (a ±1.1 past the keys) and windup
 bring the hand in first. Not fixed here.
+
+### As built (slice 2)
+
+The edge goes around bone (section 4), in `resolve_halted` (`strike.rs`):
+
+- An edged blow (keen) that cannot shear a bone voxel leaves it and goes on,
+  paying that voxel's cut cost as drag (`strike.bone_drag_pm`, 1000 = the
+  full cost, bound by the blade's width as a cut is). The blow log says
+  "went around bone N".
+- It goes around only while flesh of that body is still ahead on its path;
+  with nothing left but bone (a skeleton) it stops on the bone as before.
+- The owner's "the bone should hold": an edge stopped on bone it cannot
+  shear leaves that bone whole. It no longer crushes it. A point, a blunt
+  blow, or an edge stopped on other tissue crushes as before. Before this,
+  two uncharged dagger slashes on one place freed the forearm by crushing
+  its bone (Q34); now they do not.
+- `Hits` (`hits.js`) follows: an edge's predicted layer runs on past bone
+  (only flesh counts toward its size), and pays `boneCost` for bone it
+  cannot shear; it never stops on bone it reached first.
+
+Measured with the server's `apply()` (roll 1000, default body, the
+weapon's own path across the part, "removed" = voxels taken):
+
+| Blow | Target | Before | After |
+|---|---|---|---|
+| katana light, uncharged | bare forearm, square | 7, stopped at bone | 11, around 1 bone, not stopped |
+| katana light, uncharged | bare forearm, 45° | 6, stopped at bone | 8, around 2 |
+| katana light, charged | bare upper arm, 45° | 17, crushed 1 bone | 20, around 4, momentum spent |
+| katana light, charged | bare forearm, 45° | 16, cut off | 25, cut off |
+| katana light, charged | cloth upper arm, 45° | 17 | 19 |
+| katana heavy | bare torso, square | 35, crushed 1 bone | 37, around 2 |
+| dagger light, uncharged | bare forearm, square | 7, cut off (crushed bone) | 11, not cut off |
+| broadsword light, uncharged | bare forearm, square | 7, cut off (crushed bone) | 11, not cut off |
+| heavies on the arms | all | unchanged | unchanged |
+| uncharged lights on cloth | all | turned | unchanged (slice 3) |
+
+The charged light katana at 45° into a bare upper arm does not yet leave
+it hanging: its momentum is spent beside the bone (even with drag 0 it
+takes 26). The width bind (`strike.bind`) is the limit; see the bind
+change below.
+
+Re-recorded pins (owner's word, 2026-12-14), each checked by switching the
+rule off (and, for the second pass, the old crush back on), which gave
+every result as recorded before:
+
+- `replies-before-3d3.json`: 941 entries (edges around bone), then 70 of
+  them again (bone holds).
+- `NO_WEAPON_DIGESTS`: 798 fingerprints changed and 51 sword-light head
+  lines left the list (the edge goes around the skull and on to the guard,
+  so they now meet a weapon: guard-lines 338/958 → 349/947, also /down;
+  parry-lines 464/1264 → 493/1235); then 70 fingerprints again (bone
+  holds).
+- The no-hand digests: 6 sword-heavy entries.
+- The one-item digests: guard, parry and wind (guard and parry again for
+  bone holds).
+- `SWORD_SCENES`: 80 of 200. `SWORD_STRIKES` did not move.
+- Calibration: "stopped at bone" now reads "bone holds" (the bone is not
+  cut). The skeleton's light sword cut now takes nothing and frees
+  nothing (it stopped on bone and left it whole); it used to crush it.
+  Other examples that moved: a charged light forearm stump; a slanted cut
+  on the hand frees one piece; a well-timed block's 850 roll at the head;
+  the glove guards at the head (the edge now reaches the guard).

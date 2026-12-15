@@ -209,6 +209,10 @@ pub struct Knobs {
     /// (ruling Q43) except for an arrow's (`shot.skull_pm`, the bow's
     /// slice 2).
     pub skull_pm: i64,
+    /// Deeper cuts, slice 2: what an edge pays to go around a bone voxel it
+    /// cannot shear, per mille of that voxel's cut cost
+    /// (`strike.bone_drag_pm`).
+    pub bone_drag_pm: i64,
 }
 
 /// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
@@ -312,10 +316,12 @@ pub struct Outcome {
 /// floor before the next voxel; `armour`: per group whose armour was
 /// charged, the momentum entering it and leaving it, thousandths;
 /// `cut_steps`: the first and last travel step (one voxel of the blade's
-/// travel) in which an edge or point removed a body voxel.
+/// travel) in which an edge or point removed a body voxel; `around`: the
+/// bone voxels an edge could not shear and went around (slice 2).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
     pub stop: Option<(Tissue, i64, i64, i64)>,
+    pub around: u32,
     pub floored: bool,
     pub armour: Vec<(usize, i64, i64)>,
     pub cut_steps: Option<(usize, usize)>,
@@ -807,16 +813,33 @@ pub(crate) fn resolve_halted(
                 .collect()
         })
         .collect();
-    for Met {
-        instant,
-        group: g,
-        index: i,
-        zone,
-        contact,
-        dent,
-        along_mm,
-        thrusting,
-    } in met
+    // (deeper cuts, slice 2) per met voxel, whether a voxel of its body's
+    // flesh (not bone, not worn armour) is met after it: an edge goes
+    // around a bone it cannot shear only while there is flesh left to cut
+    let flesh_after: Vec<bool> = {
+        let mut seen = vec![false; groups.len()];
+        let mut out = vec![false; met.len()];
+        for (n, v) in met.iter().enumerate().rev() {
+            out[n] = seen[v.group];
+            if !matches!(groups[v.group].0[v.index].row.tissue, Tissue::Bone | Tissue::Armor) {
+                seen[v.group] = true;
+            }
+        }
+        out
+    };
+    for (
+        n,
+        Met {
+            instant,
+            group: g,
+            index: i,
+            zone,
+            contact,
+            dent,
+            along_mm,
+            thrusting,
+        },
+    ) in met.into_iter().enumerate()
     {
         // (slice 3a-2: an edge or point armour turned meets the rest of
         // that body blunt)
@@ -1248,6 +1271,8 @@ pub(crate) fn resolve_halted(
         if !stopped && p.row.tissue == Tissue::Bone && contact != Contact::Blunt && outcome.bone.is_none_or(|b| m > b.2) {
             outcome.bone = Some((along_mm, contact, m));
         }
+        // (whether the edge or point dealt with the voxel: cut it, or, an
+        // edge, went around a bone it could not cut)
         let cut = 'voxel: {
             if !stopped {
                 // a keen point (a zone's pierce_pm under 1000) shears soft
@@ -1292,6 +1317,27 @@ pub(crate) fn resolve_halted(
                     outcome.trace.cut_steps = Some(outcome.trace.cut_steps.map_or((step, step), |(a, b)| (a.min(step), b.max(step))));
                     break 'voxel true;
                 }
+                // (deeper cuts, slice 2) an edge that cannot shear a bone
+                // voxel goes around it: the voxel stays (not cut, not
+                // crushed) and the blade goes on through the rest of its
+                // path, paying the voxel's cut cost as drag
+                // (`strike.bone_drag_pm` of it); a point, a blunt blow
+                // and a gone edge still stop, and so does an edge with no
+                // flesh of this body left on its way (nothing more it
+                // could cut: it stops on this bone as before)
+                if contact == Contact::Edged && keen_pm > 0 && p.row.tissue == Tissue::Bone && flesh_after[n] {
+                    let engaged = width[g][instants[instant].step] - 1;
+                    let mut cost = blunted(
+                        i64::from(mat.shear_f) * knobs.cut_cost * (1000 + knobs.bind * engaged) / 1000,
+                    ) * knobs.bone_drag_pm
+                        / 1000;
+                    if crushed {
+                        cost /= 2;
+                    }
+                    m -= cost;
+                    outcome.trace.around += 1;
+                    break 'voxel true;
+                }
                 outcome.trace.stop = Some((p.row.tissue, m, shear_at, keen_pm));
                 stopped = true;
                 outcome.stopped_pm = instants[instant].time_pm;
@@ -1301,7 +1347,12 @@ pub(crate) fn resolve_halted(
         };
         if !cut {
             let keep = i64::from(1000 - mat.absorb_pm);
-            if m >= i64::from(mat.impact_y) * spread_pm {
+            // (deeper cuts, slice 2, the owner: "the bone should hold") an
+            // edge stopped on bone it cannot shear leaves it whole: it
+            // takes the blow as uncrushed tissue does, and nothing is
+            // crushed; a point, or an edge on other tissue, crushes as ever
+            let holds = contact == Contact::Edged && p.row.tissue == Tissue::Bone;
+            if !holds && m >= i64::from(mat.impact_y) * spread_pm {
                 if !crushed {
                     outcome.effects.push((p.key.clone(), Effect::Crushed));
                     outcome.contacts.push(contact);
@@ -7815,6 +7866,7 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         force_pm: 1000,
         // `apply_shot` lowers it for an arrow's point
         skull_pm: 1000,
+        bone_drag_pm: get("strike.bone_drag_pm"),
     })
 }
 
@@ -8195,6 +8247,7 @@ mod carve_tests {
             ],
             force_pm: 1000,
             skull_pm: 1000,
+            bone_drag_pm: get("strike.bone_drag_pm"),
         }
     }
 
@@ -9004,6 +9057,7 @@ mod carve_tests {
                 ],
                 force_pm: 1000,
                 skull_pm: 1000,
+                bone_drag_pm: bound("strike.bone_drag_pm", max),
             };
             let a = Attack {
                 base_momentum: i32::MAX,
@@ -9143,9 +9197,13 @@ mod carve_tests {
 
     /// Rule: an edge that stops still crushes what it rests on exactly as
     /// before: plain `Crushed` (mark 0), no bruise, no dent, no burst.
+    /// (Deeper cuts, slice 2: an edge no longer stops at bone, it goes
+    /// around it; so here the muscle is made too tough for the light cut,
+    /// which stops on it with its momentum in hand.)
     #[test]
     fn a_stopped_blade_crushes_exactly_as_before() {
-        let arms = Arms::new();
+        let mut arms = Arms::new();
+        arms.materials.get_mut(&Tissue::Muscle).unwrap().shear_y = 400;
         let mut placed = limb(false);
         // bruise the skin first: a stopped blade's crush clears the mark
         for p in &mut placed {
@@ -10544,8 +10602,11 @@ mod carve_tests {
         assert_eq!(o.stopped_pm, -1);
     }
 
+    /// (Deeper cuts, slice 2: was `a_light_cut_stops_at_bone`.) A light
+    /// cut cannot shear the bone: the bone stays whole (not cut, not
+    /// crushed) and the edge goes around it, cutting flesh past it.
     #[test]
-    fn a_light_cut_stops_at_bone() {
+    fn a_light_cut_goes_around_bone() {
         let arms = Arms::new();
         let placed = limb(false);
         let o = arms.cut(&placed, &through_the_middle(), &arms.light, 0);
@@ -10557,12 +10618,14 @@ mod carve_tests {
                 assert!(gone.contains(&p.key), "{:?} {:?}", p.key, p.row.tissue);
             }
         }
-        let bone_left = placed
-            .iter()
-            .any(|p| p.key.y == MID && p.row.tissue == Tissue::Bone && !gone.contains(&p.key));
-        assert!(bone_left);
-        assert_ne!(o.stopped_pm, -1);
-        assert!(o.effects.iter().any(|(_, e)| *e == Effect::Crushed));
+        // every bone voxel stays as it was
+        let bones: Vec<&Placed> = placed.iter().filter(|p| p.row.tissue == Tissue::Bone).collect();
+        assert!(bones.iter().all(|p| !o.effects.iter().any(|(k, _)| *k == p.key)), "{:?}", o.effects);
+        assert!(o.trace.around > 0);
+        // flesh beside the bone, past its leading face (along +x, the
+        // blow's way), is cut
+        let bone_x = bones.iter().filter(|p| p.key.y == MID).map(|p| p.key.x).min().unwrap();
+        assert!(gone.iter().any(|k| k.y == MID && k.x > bone_x), "{gone:?}");
     }
 
     #[test]
@@ -11267,7 +11330,10 @@ mod carve_tests {
         Through,
         /// The edge removes the part's skin (and whatever else of the part
         /// lies before its bone) and is stopped by the part's bone; bone of
-        /// the part is left in the slab.
+        /// the part is left in the slab. Deeper cuts, slice 2 ("flesh cut,
+        /// bone holds"): the edge no longer stops at the bone, it goes
+        /// around it; what is asked now is that the part's skin is cut, none
+        /// of its bone is, and bone of the part is left in the slab.
         StoppedAtBone,
         /// Stopped in the torso: the edge is stopped or runs out, removes
         /// fewer than half the torso voxels it meets, does not come out
@@ -11282,7 +11348,7 @@ mod carve_tests {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str(match self {
                 Want::Through => "through",
-                Want::StoppedAtBone => "stopped at bone",
+                Want::StoppedAtBone => "bone holds",
                 Want::ChestStopped => "stopped in chest",
                 Want::ChestShallow => "shallow",
             })
@@ -11400,7 +11466,8 @@ mod carve_tests {
                 });
             }
         }
-        // 5. light through an arm part: stopped at bone standing, through
+        // 5. light through an arm part: bone holds standing (deeper cuts,
+        // slice 2: it was stopped at bone), through
         // the forearm and hand at full speed
         for (label, part) in arms {
             out.push(Case {
@@ -11641,13 +11708,6 @@ mod carve_tests {
                 .iter()
                 .any(|p| p.key.part == part && p.row.tissue == tissue && gone.contains(&p.key))
         };
-        let stopped_by = |part: PartIx| match stop_voxel(scene, o) {
-            Some(p) if p.key.part == part && p.row.tissue == Tissue::Bone => Ok(()),
-            other => Err(format!(
-                "stopped at {:?}",
-                other.map(|p| (p.key.part, p.row.tissue))
-            )),
-        };
         match case.want {
             Want::Through => {
                 if bridged(scene, &gone) {
@@ -11655,7 +11715,9 @@ mod carve_tests {
                 }
             }
             Want::StoppedAtBone => {
-                stopped_by(case.part)?;
+                if removed_of(case.part, Tissue::Bone) {
+                    return Err("bone cut".into());
+                }
                 if !left(case.part).iter().any(|p| p.row.tissue == Tissue::Bone) {
                     return Err("no bone left".into());
                 }
@@ -12448,6 +12510,50 @@ mod apply_tests {
         assert!(none.is_empty(), "{none:?}");
         // (the knob's own row takes an id)
         assert_eq!(Struck { id: 0, ..on }, Struck { id: 0, ..off });
+    }
+
+    /// Deeper cuts, slice 2: an edge that cannot shear bone goes around it.
+    /// An uncharged light katana across the bare forearm (81 in hand, bone
+    /// needs 115) leaves every bone voxel of the limb as it was, and cuts
+    /// the flesh beside and past the bone (rows on both sides of it along
+    /// the travel); a point is unchanged. With no drag it goes no less far;
+    /// with a heavy drag no farther.
+    #[test]
+    fn an_edge_goes_around_bone() {
+        let blow = |drag: Option<i64>| {
+            let db = arena();
+            if let Some(d) = drag {
+                tuning::set(&db, "strike.bone_drag_pm", d).unwrap();
+            }
+            db.write(|tx| bodies::put_on_floor(tx, 2, CLONE, 0, [0; 6]).map(|_| ())).unwrap();
+            holding(&db, "katana");
+            let (row_y, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, forearm_mid());
+            let before: BTreeMap<VoxelKey, VoxelRow> =
+                state(&db).voxels.into_iter().filter(|(k, _)| k.body == CLONE && k.part == LOWER_LEFT_ARM).collect();
+            let req = Request { weapon: "katana".into(), attack: "light".into(), ..heavy(path) };
+            let s = apply(&db, &req, T0, 1000).unwrap();
+            let after: BTreeMap<VoxelKey, VoxelRow> =
+                state(&db).voxels.into_iter().filter(|(k, _)| k.body == CLONE && k.part == LOWER_LEFT_ARM).collect();
+            (before, after, s, row_y)
+        };
+        let (before, after, s, row_y) = blow(None);
+        assert!(s.momentum < 115, "{s:?}");
+        assert!(s.pieces.is_empty(), "{s:?}");
+        // every bone voxel stays, uncut and uncrushed
+        for (k, v) in before.iter().filter(|(_, v)| v.tissue == Tissue::Bone) {
+            assert_eq!(after.get(k), Some(v), "bone {k:?}");
+        }
+        // flesh in the row cut on both sides of its bone, along the travel (z)
+        let bone_z: Vec<i16> = before.iter().filter(|(k, v)| k.y == row_y && v.tissue == Tissue::Bone).map(|(k, _)| k.z).collect();
+        assert!(!bone_z.is_empty());
+        let (lo, hi) = (*bone_z.iter().min().unwrap(), *bone_z.iter().max().unwrap());
+        let gone: Vec<&VoxelKey> = before.keys().filter(|k| !after.contains_key(*k)).collect();
+        assert!(gone.iter().any(|k| k.z > hi), "{gone:?}");
+        assert!(gone.iter().any(|k| k.z < lo), "past the bone: {gone:?}");
+        // the drag: none goes no less far, a heavy one no farther
+        let (_, _, free, _) = blow(Some(0));
+        let (_, _, dear, _) = blow(Some(5000));
+        assert!(free.removed >= s.removed && s.removed >= dear.removed, "{} {} {}", free.removed, s.removed, dear.removed);
     }
 
     fn heavy(path: Vec<Sample>) -> Request {
@@ -13587,7 +13693,7 @@ mod apply_tests {
     /// Creatures, slice 3 (design 7.3). On a skeleton clone: it has no
     /// blood row, no belt and no suit, and owes nothing for a heart. At
     /// its elbow (the row just under the joint, where the bone is
-    /// thickest) a light sword cut marks the bone and frees nothing; a
+    /// thickest) a light sword cut stops on the bone, leaves it whole and frees nothing; a
     /// charged mace crushes the bone through and the forearm falls away
     /// as a piece of a skeleton, the arm below without signal, its wounds
     /// draining nothing, the skeleton alive. (Code's reality, reported:
@@ -13617,7 +13723,11 @@ mod apply_tests {
         .unwrap();
         let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
         let sword = apply(&db, &light(path), T0, 1000).unwrap();
-        assert!(sword.pieces.is_empty() && sword.crushed + sword.removed > 0, "{sword:?}");
+        // (deeper cuts, slice 2, the owner: "the bone should hold": a light
+        // edge stopped on bone it cannot shear leaves it whole; it used to
+        // crush the bone it rested on) it stops on the bone and takes
+        // nothing
+        assert!(sword.pieces.is_empty() && sword.crushed + sword.removed == 0 && sword.stopped_pm >= 0, "{sword:?}");
         let db = skeleton("mace");
         let (_, path) = row_sweep(&db, &clone_pose(), LOWER_LEFT_ARM, elbow);
         let mace = apply(&db, &charged(Request { weapon: "mace".into(), ..heavy(path) }, 1000), T0, 1000).unwrap();
@@ -15478,7 +15588,10 @@ mod apply_tests {
     #[test]
     fn a_stump_left_by_a_cut_is_not_broken() {
         let cases: Vec<(&str, PartIx, i32, f32, &str)> = vec![
-            ("forearm light", LOWER_LEFT_ARM, forearm_mid(), 0.0, "light"),
+            // (deeper cuts, slice 2: an uncharged light no longer takes
+            // the forearm, it goes around the bone and the arm hangs on it;
+            // a fully charged light cuts the bone and leaves the stump)
+            ("forearm light, charged", LOWER_LEFT_ARM, forearm_mid(), 0.0, "light"),
             (
                 "wrist heavy",
                 LOWER_LEFT_ARM,
@@ -15504,6 +15617,7 @@ mod apply_tests {
                 attack: attack.into(),
                 ..heavy(path)
             };
+            let req = if label.ends_with("charged") { charged(req, 1000) } else { req };
             let s = apply(&db, &req, T0, 1000).unwrap();
             assert!(!s.pieces.is_empty(), "{label}: {s:?}");
             let got: Vec<_> = breaks_rows(&db)
@@ -16071,15 +16185,22 @@ mod apply_tests {
     }
 
     /// Ruling Q24 (review C1): a fully charged light slash across the hand,
-    /// slanted 60 mm, at roll 1150, stops in it and frees nothing (Q15a
-    /// alone freed 29 voxels of hand and fingers).
+    /// slanted 60 mm, at roll 1150, frees no loose flap (Q15a alone freed
+    /// 29 voxels of hand and fingers). Deeper cuts, slice 2: it used to
+    /// stop on the hand's bone; now it goes around the bone it cannot
+    /// shear and through the rest, and takes off the hand and fingers whole,
+    /// as one piece, the arm's own cut off (`pieces`): nothing else is freed.
     #[test]
     fn a_slanted_cut_on_the_hand_frees_nothing() {
         let db = arena();
         let path = depth_sweep(&db, LEFT_HAND, None, 60.0, 1.0);
         let s = apply(&db, &charged(light(path), 1000), T0, 1150).unwrap();
         assert!(s.removed > 0 && s.stopped_pm >= 0, "{s:?}");
-        assert_eq!(loose_pieces(&db), vec![], "{s:?}");
+        assert_eq!(s.pieces.len(), 1, "{s:?}");
+        let freed = loose_pieces(&db);
+        assert_eq!(freed.len(), 1, "{s:?}");
+        let parts: BTreeSet<PartIx> = freed[0].1.keys().map(|k| k.part).collect();
+        assert_eq!(parts, BTreeSet::from([LEFT_HAND, LEFT_FINGERS]), "{s:?}");
     }
 
     /// Ruling Q24 (review C1): a heavy slanted 60 mm across the neck at roll
@@ -19180,13 +19301,17 @@ mod apply_tests {
         2187017340214475541,
     ];
 
+    /// Deeper cuts, slice 2 (owner's word, 2026-12-14, "Yes, re-record"):
+    /// 80 of the 200 scenes re-recorded, every one an edge that no longer
+    /// stops on bone it cannot shear but goes around it (checked: with
+    /// the rule switched off every scene is as recorded before).
     const SWORD_SCENES: &[(u64, usize, i32, i64, i32)] = &[
-        (2031060105105419978, 51, 425, 6374, 262),
-        (7385006594927816822, 61, 500, 3674, 300),
-        (17116101515420308306, 68, 575, 2343, 300),
-        (6174764140225893818, 52, 425, 3523, 287),
-        (15637999611148989110, 61, 500, 3674, 312),
-        (11983130807771079570, 68, 575, 2343, 312),
+        (2031060105105419978, 51, 425, 3519, 262),
+        (4532397283467849280, 62, 500, 0, -1),
+        (15905134145572127118, 69, 575, 1524, 325),
+        (8155798227726776577, 52, 425, 2067, 287),
+        (17046999977824390272, 62, 500, 0, -1),
+        (10402057079647940046, 69, 575, 1524, 337),
         (11435951029307658929, 40, 425, 2277, 225),
         (6443411820266394932, 47, 500, 3897, 237),
         (6208515963133850812, 56, 575, 3492, 250),
@@ -19196,7 +19321,7 @@ mod apply_tests {
         (6708640134897422087, 51, 425, 3748, 250),
         (8622171515548738911, 61, 500, 2060, 275),
         (10462316251938475087, 66, 575, 3539, 287),
-        (14956607682637620553, 47, 425, 3330, 175),
+        (8417755944477317272, 47, 425, 3735, 212),
         (255447472723116748, 61, 500, 3890, 262),
         (1645832950849472371, 69, 575, 3492, 287),
         (5161510339319721099, 52, 425, 3667, 237),
@@ -19205,90 +19330,90 @@ mod apply_tests {
         (2343029139973853345, 50, 425, 3768, 212),
         (7185981245155465721, 59, 500, 1271, 237),
         (12933725493072618779, 66, 575, 1203, 237),
-        (9241335175660944228, 32, 425, 990, 125),
-        (10372529502475554722, 42, 500, 5424, 125),
-        (15961682209856072998, 50, 575, 2522, 125),
-        (18283512566358727958, 36, 425, 1154, 125),
-        (9711536870698578137, 46, 500, 3213, 125),
+        (10365607255864805543, 36, 425, 2100, 125),
+        (10372529502475554722, 42, 500, 0, -1),
+        (14155010794007418317, 49, 575, 1912, 150),
+        (5782753720739776892, 37, 425, 3613, 125),
+        (5944169722731290481, 44, 500, 2505, 150),
         (12678483596968469153, 52, 575, 3721, 150),
         (571088071754029822, 55, 425, 3451, 325),
-        (16517515182573794923, 62, 500, 2378, 337),
-        (6403517171154487998, 65, 575, 4807, 337),
+        (16517515182573794923, 62, 500, 0, -1),
+        (16517515182573794923, 62, 575, 1892, 337),
         (17471742550996151171, 49, 425, 2423, 312),
         (5851810879719183694, 57, 500, 3586, 337),
         (12896794299407405250, 64, 575, 1102, 362),
-        (2286402923598921092, 68, 425, 2973, 450),
-        (14672416676875821980, 75, 500, 2816, 475),
+        (11649859853571601985, 65, 425, 2125, 475),
+        (13612306815999669193, 78, 500, 1899, 500),
         (18193004772350027096, 90, 575, 3444, 537),
-        (12359297969853278597, 65, 425, 2575, 437),
-        (3126806630415620124, 75, 500, 2816, 462),
+        (6738626791994959809, 65, 425, 2125, 462),
+        (13945017640355923309, 78, 500, 1899, 487),
         (16250624959550981592, 90, 575, 3444, 512),
         (14097996318529513004, 49, 425, 2043, 350),
         (9025361844113847912, 57, 500, 3802, 350),
         (6691695581931367666, 61, 575, 2358, 375),
         (7037565874860160683, 40, 425, 2137, 312),
-        (737892164729399734, 43, 500, 5150, 312),
-        (13149590716777285527, 48, 575, 3030, 312),
-        (4025275519616533299, 42, 425, 6388, 350),
+        (737892164729399734, 43, 500, 0, -1),
+        (3030851648874989904, 44, 575, 2371, 312),
+        (4025275519616533299, 42, 425, 1602, 350),
         (44067919392445834, 48, 500, 1264, 350),
-        (14639277126060426428, 51, 575, 3868, 350),
+        (14639277126060426428, 51, 575, 0, -1),
         (8809879508317434008, 45, 425, 3640, 337),
-        (14501270013241469997, 50, 500, 4396, 337),
+        (15755620856390132564, 48, 500, 3762, 337),
         (6697941308502362791, 57, 575, 2155, 362),
-        (14391756672825442683, 54, 425, 3087, 325),
-        (16908646374328569939, 64, 500, 2453, 350),
+        (8159568821721224231, 55, 425, 1938, 350),
+        (9783460916881728865, 62, 500, 1630, 350),
         (11009016620129036732, 71, 575, 1318, 375),
         (7577359043718773978, 57, 425, 1610, 350),
         (11285657566590694340, 64, 500, 3006, 350),
-        (1592791428198275473, 70, 575, 2544, 350),
+        (10515658512825618104, 69, 575, 2078, 350),
         (11922905684904927134, 49, 425, 1558, 300),
         (155680657317506793, 54, 500, 2979, 300),
         (9614533011876513733, 59, 575, 3147, 300),
         (5018957275478543504, 50, 425, 1452, 300),
         (11580340276850672311, 55, 500, 2520, 300),
         (12067986789162088372, 60, 575, 2330, 300),
-        (4934635937071446982, 40, 425, 4765, 587),
-        (1121818650667409039, 46, 500, 4617, 625),
-        (11213337439018727535, 50, 575, 4520, 625),
-        (3298685878355116565, 37, 425, 4113, 562),
-        (13738867932186245013, 41, 500, 3815, 562),
+        (17708492069966487851, 39, 425, 3397, 587),
+        (1121818650667409039, 46, 500, 0, -1),
+        (1121818650667409039, 46, 575, 0, -1),
+        (3298685878355116565, 37, 425, 0, -1),
+        (6536342084104353997, 39, 500, 1831, 562),
         (1021531009991374101, 44, 575, 2278, 562),
-        (8256857387478759245, 49, 425, 3868, 412),
-        (4387616087300679781, 55, 500, 2835, 412),
+        (8256857387478759245, 49, 425, 994, 412),
+        (10267516063914990728, 55, 500, 2952, 437),
         (5399770929207314474, 63, 575, 2884, 437),
-        (8256857387478759245, 49, 425, 3868, 412),
-        (4387616087300679781, 55, 500, 2835, 412),
+        (8256857387478759245, 49, 425, 994, 412),
+        (10267516063914990728, 55, 500, 2952, 437),
         (5399770929207314474, 63, 575, 2884, 437),
         (17937253416615322469, 40, 425, 1507, 387),
-        (1515857725228139295, 43, 500, 3942, 387),
+        (13978929728849322558, 41, 500, 4040, -1),
         (17293370581959779822, 44, 575, 2898, 387),
         (16007696231646899368, 43, 425, 2116, 387),
-        (405031565862817388, 47, 500, 4228, 387),
-        (17005391360151090347, 53, 575, 2927, 387),
+        (405031565862817388, 47, 500, 2480, -1),
+        (11056337963688102488, 52, 575, 913, 412),
         (17804426211509210938, 48, 425, 2506, 412),
-        (18334191687041567060, 53, 500, 6316, 437),
-        (6910690482638423050, 59, 575, 4040, 437),
-        (16454716771137531069, 49, 425, 4401, 437),
-        (12832646712638318906, 55, 500, 3185, 437),
-        (17998670469077670775, 60, 575, 4778, 475),
+        (18334191687041567060, 53, 500, 1710, 437),
+        (13158851274043525158, 60, 575, 1318, 462),
+        (16454716771137531069, 49, 425, 7040, -1),
+        (10047729364866866186, 52, 500, 2149, 475),
+        (10928961719225102630, 62, 575, 1588, 500),
         (9794910821463459035, 48, 425, 3222, 350),
-        (9208659808582131673, 52, 500, 4266, 375),
+        (18008224776538621116, 51, 500, 3708, 375),
         (17019535089064253790, 60, 575, 1372, 375),
         (18364847557831002580, 49, 425, 1318, 350),
         (7152441747378444771, 53, 500, 3816, 375),
-        (16313240832077187201, 58, 575, 4575, 375),
+        (3171513275455704804, 57, 575, 2803, 375),
         (16579646408886510842, 49, 425, 2790, 350),
         (8293397534336506241, 54, 500, 3856, 350),
         (12389750870597579875, 60, 575, 2655, 350),
         (8808787662961314773, 48, 425, 2614, 350),
         (12175984616763687596, 52, 500, 3924, 350),
         (2897691040881410817, 58, 575, 2857, 350),
-        (16530575353712162195, 44, 425, 2169, 862),
-        (2721723347214570070, 47, 500, 4424, 862),
+        (16530575353712162195, 44, 425, 0, -1),
+        (12212276048580836021, 45, 500, 3289, 862),
         (16882460103525623171, 51, 575, 3033, 862),
         (15543777305659293598, 39, 425, 2709, 825),
-        (729268458472558881, 42, 500, 5625, 825),
-        (12586113021666787005, 47, 575, 3391, 825),
+        (784690576291023247, 41, 500, 0, -1),
+        (16781002162338896630, 43, 575, 3546, 825),
         (6760013737365315259, 46, 425, 136760, -1),
         (6760013737365315259, 46, 500, 211760, -1),
         (6760013737365315259, 46, 575, 286760, -1),
@@ -19307,28 +19432,28 @@ mod apply_tests {
         (10559881202604808822, 46, 505, 170920, -1),
         (10559881202604808822, 46, 580, 245920, -1),
         (10559881202604808822, 46, 655, 320920, -1),
-        (9689387512503807111, 38, 425, 6243, 300),
-        (8972395167083101383, 44, 500, 2644, 300),
-        (13101848932323016845, 47, 575, 4315, 375),
-        (9689387512503807111, 38, 425, 6243, 300),
-        (8972395167083101383, 44, 500, 2644, 300),
-        (13101848932323016845, 47, 575, 4315, 375),
+        (7871918595116185002, 35, 425, 1640, -1),
+        (10216822053783196326, 38, 500, 2655, 300),
+        (13101848932323016845, 47, 575, 6320, -1),
+        (7871918595116185002, 35, 425, 1640, -1),
+        (10216822053783196326, 38, 500, 2655, 300),
+        (13101848932323016845, 47, 575, 6320, -1),
         (15023376070360364769, 33, 425, 1946, 250),
         (15787330692610895883, 36, 500, 3093, 250),
         (121520968184332683, 40, 575, 2096, 250),
-        (7951741186289687658, 36, 425, 6766, 300),
-        (538746721912904425, 38, 500, 4708, 300),
+        (9661874240558484914, 34, 425, 0, -1),
+        (2458941995046891498, 36, 500, 2958, 300),
         (3798282381799516397, 42, 575, 5900, -1),
         (8060490194376573115, 37, 425, 3836, 250),
         (4971057354442373774, 43, 500, 2958, 250),
-        (17416874284013035757, 46, 575, 6194, 300),
+        (17416874284013035757, 46, 575, 1068, 300),
         (108756804834113249, 37, 425, 2667, 250),
         (2927001957519737051, 42, 500, 2722, 250),
         (15751293521484715482, 47, 575, 2898, 300),
-        (10006602094370671687, 40, 425, 4359, 300),
+        (4157329041814802855, 36, 425, 3397, 300),
         (7274744580661983430, 46, 500, 3573, 375),
         (14867849953184588533, 55, 575, 2007, 375),
-        (10006602094370671687, 40, 425, 4359, 300),
+        (4157329041814802855, 36, 425, 3397, 300),
         (7274744580661983430, 46, 500, 3573, 375),
         (14867849953184588533, 55, 575, 2007, 375),
         (12112318511188363086, 29, 425, 1119, 250),
@@ -19339,28 +19464,28 @@ mod apply_tests {
         (1458386236304739489, 32, 575, 2790, 250),
         (1286706388609697200, 38, 425, 2055, 250),
         (6820541977782944585, 43, 500, 2425, 250),
-        (14663479053449785642, 46, 575, 6466, 300),
+        (2738454580762097827, 45, 575, 0, -1),
         (8972645532938735457, 37, 425, 3478, 250),
         (9339178993675638720, 42, 500, 3492, 250),
-        (12299715594814379016, 46, 575, 5467, 300),
-        (7174483356901111764, 6, 74, 5836, 75),
-        (510093921513448495, 10, 88, 3806, 75),
-        (510093921513448495, 10, 101, 4721, 75),
-        (11345261379455307732, 6, 74, 5836, 100),
-        (2638162660692749876, 10, 88, 3005, 100),
-        (2638162660692749876, 10, 101, 3727, 100),
-        (16896367458532935526, 4, 74, 7250, 75),
-        (16896367458532935526, 4, 88, 1181, 75),
-        (1951521303356769526, 8, 101, 4360, 75),
-        (11978582867596402279, 7, 74, 4234, 75),
-        (17151540439270096668, 8, 88, 3778, 75),
-        (17151540439270096668, 8, 101, 4500, 75),
-        (17231468401136824877, 6, 74, 6585, 125),
-        (17734685177509697221, 14, 88, 2799, 125),
-        (4289574548617027617, 15, 101, 2509, 125),
-        (17231468401136824877, 6, 74, 6585, 125),
-        (17734685177509697221, 14, 88, 2799, 125),
-        (4289574548617027617, 15, 101, 2509, 125),
+        (12299715594814379016, 46, 575, 5000, -1),
+        (7174483356901111764, 6, 74, 3892, 75),
+        (13568102197618725926, 10, 88, 1732, 100),
+        (13568102197618725926, 10, 101, 3217, 100),
+        (11345261379455307732, 6, 74, 3892, 100),
+        (9246743459336545880, 9, 88, 3676, 125),
+        (15957419213937892404, 10, 101, 3613, 125),
+        (3456141467785446623, 12, 74, 2257, 275),
+        (10414550154922603189, 15, 88, 2678, 300),
+        (8235314305020877236, 17, 101, 2285, 300),
+        (9478175699990453087, 12, 74, 2257, 262),
+        (16784852322536401717, 15, 88, 2678, 300),
+        (478303114838970932, 17, 101, 2285, 300),
+        (16116589633584756280, 13, 74, 2241, 325),
+        (14705665410628136237, 14, 88, 2704, 325),
+        (18124412446326254745, 15, 101, 3217, 325),
+        (16116589633584756280, 13, 74, 2241, 325),
+        (14705665410628136237, 14, 88, 2704, 325),
+        (18124412446326254745, 15, 101, 3217, 325),
         (13417221493451200088, 30, 168, 2410, 362),
         (6899237017219330100, 31, 181, 3476, 362),
         (3978313872589001511, 30, 168, 2410, 350),
@@ -27475,8 +27600,11 @@ mod apply_tests {
                 if light {
                     lights += 1;
                     assert!(is_stop_or_both(c.outcome), "{key} roll {roll}: {c:?}");
+                    // (deeper cuts, slice 2: the low guard's sword light at
+                    // the head now goes around the skull's bone and on to
+                    // the glove at rolls 1000 and 1150, and is stopped)
                     assert!(
-                        key.contains("mace-light"),
+                        key.contains("mace-light") || (key == "gloves|low|sword-light|0|head" && roll >= 1000),
                         "{key}: a sword light met a glove"
                     );
                 }
@@ -27488,7 +27616,7 @@ mod apply_tests {
                 }
             }
         }
-        assert_eq!(lights, 3, "the mace light at three rolls");
+        assert_eq!(lights, 5, "the mace light at three rolls, the sword light at the head at two");
     }
 
     /// A blow at the legs under a high guard lands: every legs line against
@@ -27781,8 +27909,11 @@ mod apply_tests {
                 let Some(c) = s.clash else { continue };
                 if key.contains("-light|0|") {
                     lights += 1;
+                    // (deeper cuts, slice 2: the low guard's sword light at
+                    // the head now goes around the skull's bone and on to
+                    // the glove at rolls 1000 and 1150, and is stopped too)
                     assert!(
-                        key.contains("mace-light"),
+                        key.contains("mace-light") || (key == "gloves|low|sword-light|0|head" && roll >= 1000),
                         "{key}: a sword light met a glove"
                     );
                     assert!(is_stop_or_both(c.outcome), "{key} roll {roll}: {c:?}");
@@ -27796,7 +27927,7 @@ mod apply_tests {
                 }
             }
         }
-        assert_eq!(lights, 3, "the mace light at three rolls");
+        assert_eq!(lights, 5, "the mace light at three rolls, the sword light at the head at two");
         assert!(heavies > 0, "a sword heavy met a glove");
     }
 
@@ -29339,7 +29470,14 @@ mod apply_tests {
             let want = if req.weapon == "mace" { mace } else { sword };
             for roll in ROLLS {
                 let (s, db) = parry_blow(key, T0 - rise, true, 1, roll);
-                let c = s.clash.expect("met the guard");
+                // (deeper cuts, slice 2: an uncharged sword light at the
+                // head now goes around the skull's bone and on to the guard
+                // at rolls 1000 and 1150; at 850 its momentum is spent in
+                // the head before it gets there, and no guard is met)
+                let Some(c) = s.clash else {
+                    assert!(key.contains("|sword-light|0|head|") && roll == 850 && s.removed > 0, "{key} roll {roll}: met no guard {s:?}");
+                    continue;
+                };
                 assert_eq!(c.outcome, clash::Outcome::Stopped, "{key} roll {roll}");
                 assert_eq!(
                     c.parry,
@@ -30531,6 +30669,9 @@ mod apply_tests {
         for key in player_keys() {
             assert_eq!(player_line(&key).hand, None, "{key}");
         }
+        // (deeper cuts, slice 2, owner's word 2026-12-14: the six
+        // sword-heavy fingerprints re-recorded by the printer: the heavy's
+        // edge goes around bone it cannot shear)
         let want: &[(&str, u64)] = &[
             ("sword-light|0 850", 0x6cf217c956e2077a),
             ("sword-light|0 1000", 0xe80fd4f77dd8f47c),
@@ -30538,12 +30679,12 @@ mod apply_tests {
             ("sword-light|0.5 850", 0x960335bb97cfcfc6),
             ("sword-light|0.5 1000", 0x0bd54384cf37cb49),
             ("sword-light|0.5 1150", 0x9fcd6dc669b998f1),
-            ("sword-heavy|0 850", 0xba144111abb41cc3),
-            ("sword-heavy|0 1000", 0x3a968c8db8b117c6),
-            ("sword-heavy|0 1150", 0x615baae532ce4c42),
-            ("sword-heavy|0.5 850", 0x0ad343d3a54872fd),
-            ("sword-heavy|0.5 1000", 0xb01495fd734026d7),
-            ("sword-heavy|0.5 1150", 0x1c99d401a7b99a5e),
+            ("sword-heavy|0 850", 0x585bcb9d6ce0c125),
+            ("sword-heavy|0 1000", 0xf5d94c3509f916bd),
+            ("sword-heavy|0 1150", 0xa5e852d35d104c1c),
+            ("sword-heavy|0.5 850", 0xd307109de1f7ec01),
+            ("sword-heavy|0.5 1000", 0x2245a4b5e6cc0c31),
+            ("sword-heavy|0.5 1150", 0x979905eb5f988163),
             ("spear-light|0 850", 0xb2c8623f6899e9a9),
             ("spear-light|0 1000", 0x72b9e4c7380dcdf0),
             ("spear-light|0 1150", 0xe656895a6914a640),
@@ -30998,11 +31139,14 @@ mod apply_tests {
     /// reply's pieces); nothing else moved.
     #[test]
     fn with_one_item_every_clash_and_guard_example_is_unchanged() {
+        // (deeper cuts, slice 2, owner's word 2026-12-14: guard, parry and
+        // wind re-recorded by the printer: edges go around bone; guard and
+        // parry again: an edge stopped on bone no longer crushes it)
         let want: &[(&str, usize, u64)] = &[
             ("clash", 15, 0xbca04a6d11bdcd57),
-            ("guard", 438, 0x6fbfeb2625c92369),
-            ("parry", 576, 0xb9da59025cb1eb8d),
-            ("wind", 63, 0x2818d2f10c07d266),
+            ("guard", 438, 0x7a4fec2ad750bb17),
+            ("parry", 576, 0x57ed54c39960a782),
+            ("wind", 63, 0xb36cfd8fec4044b9),
         ];
         assert_eq!(one_item_digests(), want);
     }
@@ -32119,11 +32263,11 @@ mod apply_tests {
             ("player-strike-lines", 0, 42),
             ("clash-lines", 12, 0),
             ("clash-lines-clone", 3, 0),
-            ("guard-lines", 338, 958),
-            ("guard-lines/down", 338, 958),
+            ("guard-lines", 349, 947),
+            ("guard-lines/down", 349, 947),
             ("guard-lines-gloves", 3, 15),
             ("guard-lines-gloves/down", 3, 15),
-            ("parry-lines", 464, 1264),
+            ("parry-lines", 493, 1235),
             ("wind-lines", 21, 42),
             ("pair-lines", 9, 39),
             ("pair-lines/down", 6, 0),
@@ -32229,7 +32373,12 @@ mod apply_tests {
     /// The weapon lab, slice 5 (owner's word, 2026-12-07: "just get these
     /// new models used in the game"): 39 entries re-recorded, the weapons
     /// read from their weapon files weighing and balancing a little
-    /// otherwise.
+    /// otherwise. Deeper cuts, slice 2 (owner's word, 2026-12-14): 941
+    /// entries re-recorded by the printer, every one an edge that now goes
+    /// around bone it cannot shear (with the rule switched off, all are as
+    /// recorded before); then 70 of them again, an edge stopped on bone
+    /// leaving it whole rather than crushing it (the owner's "the bone
+    /// should hold"; with the old crush back, all are as recorded).
     #[test]
     fn every_recorded_case_replies_as_before_shields() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -32559,6 +32708,14 @@ mod apply_tests {
     /// guard-line cases whose blunt blow knocks a belt roll off were
     /// re-recorded on the owner's word (2026-11-23, blood slice 2: the
     /// knocked-off roll joins the reply's pieces), as were theirs there.
+    /// Deeper cuts, slice 2 (owner's word, 2026-12-14): re-recorded by the
+    /// printer; 798 fingerprints changed and 51 sword-light lines at the
+    /// head left this list (they now meet the guard: the edge goes around
+    /// the skull's bone it cannot shear and on to the weapon). Checked:
+    /// with the rule switched off every case replies as recorded before.
+    /// Then 70 fingerprints again (the owner's "the bone should hold"): an
+    /// edge stopped on bone leaves it whole rather than crushing it;
+    /// with the old crush back every case replies as recorded.
     const NO_WEAPON_DIGESTS: &str = "
 6cf217c956e2077a player-strike-lines|sword-light|0|850
 e80fd4f77dd8f47c player-strike-lines|sword-light|0|1000
@@ -32566,12 +32723,12 @@ b4543ba868e526c4 player-strike-lines|sword-light|0|1150
 960335bb97cfcfc6 player-strike-lines|sword-light|0.5|850
 0bd54384cf37cb49 player-strike-lines|sword-light|0.5|1000
 9fcd6dc669b998f1 player-strike-lines|sword-light|0.5|1150
-ba144111abb41cc3 player-strike-lines|sword-heavy|0|850
-3a968c8db8b117c6 player-strike-lines|sword-heavy|0|1000
-615baae532ce4c42 player-strike-lines|sword-heavy|0|1150
-0ad343d3a54872fd player-strike-lines|sword-heavy|0.5|850
-b01495fd734026d7 player-strike-lines|sword-heavy|0.5|1000
-1c99d401a7b99a5e player-strike-lines|sword-heavy|0.5|1150
+585bcb9d6ce0c125 player-strike-lines|sword-heavy|0|850
+f5d94c3509f916bd player-strike-lines|sword-heavy|0|1000
+a5e852d35d104c1c player-strike-lines|sword-heavy|0|1150
+d307109de1f7ec01 player-strike-lines|sword-heavy|0.5|850
+2245a4b5e6cc0c31 player-strike-lines|sword-heavy|0.5|1000
+979905eb5f988163 player-strike-lines|sword-heavy|0.5|1150
 b2c8623f6899e9a9 player-strike-lines|spear-light|0|850
 72b9e4c7380dcdf0 player-strike-lines|spear-light|0|1000
 e656895a6914a640 player-strike-lines|spear-light|0|1150
@@ -32608,47 +32765,47 @@ fad657759768ba88 player-strike-lines|fist-light|0.5|1000
 8163ee6f79f61499 guard-lines/down|sword|high|sword-light|0|chest|850
 6f4adeee3e4bfde2 guard-lines/down|sword|high|sword-light|0|chest|1000
 24ece22c80c5f70e guard-lines/down|sword|high|sword-light|0|chest|1150
-8a0d13873ff62dd2 guard-lines|sword|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|sword|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|sword|high|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|sword|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|sword|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|sword|high|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines|sword|high|sword-light|0|legs|850
+216d71bce027877c guard-lines|sword|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|sword|high|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|sword|high|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|sword|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|sword|high|sword-light|0|legs|1150
 22347a00dfe3bac0 guard-lines|sword|high|sword-light|510|chest|850
 5c9ed4def4cd344b guard-lines|sword|high|sword-light|510|chest|1000
 b3c4b4d1e32e32fc guard-lines|sword|high|sword-light|510|chest|1150
 22347a00dfe3bac0 guard-lines/down|sword|high|sword-light|510|chest|850
 5c9ed4def4cd344b guard-lines/down|sword|high|sword-light|510|chest|1000
 b3c4b4d1e32e32fc guard-lines/down|sword|high|sword-light|510|chest|1150
-6743f7a8e58df87a guard-lines|sword|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|sword|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|sword|high|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|sword|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|sword|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|sword|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines|sword|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines|sword|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines|sword|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|sword|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines/down|sword|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines/down|sword|high|sword-light|510|legs|1150
 b43a59bbece83d12 guard-lines|sword|high|sword-heavy|0|chest|850
-7a8204abcd6ff038 guard-lines|sword|high|sword-heavy|0|chest|1000
-5dbcfca2053cd01e guard-lines|sword|high|sword-heavy|0|chest|1150
+6c882b992d146b01 guard-lines|sword|high|sword-heavy|0|chest|1000
+62364ab47f842d6d guard-lines|sword|high|sword-heavy|0|chest|1150
 b43a59bbece83d12 guard-lines/down|sword|high|sword-heavy|0|chest|850
-7a8204abcd6ff038 guard-lines/down|sword|high|sword-heavy|0|chest|1000
-5dbcfca2053cd01e guard-lines/down|sword|high|sword-heavy|0|chest|1150
+6c882b992d146b01 guard-lines/down|sword|high|sword-heavy|0|chest|1000
+62364ab47f842d6d guard-lines/down|sword|high|sword-heavy|0|chest|1150
 c3136cea2c29795a guard-lines|sword|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines|sword|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines|sword|high|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines|sword|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines|sword|high|sword-heavy|0|legs|1150
 c3136cea2c29795a guard-lines/down|sword|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines/down|sword|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines/down|sword|high|sword-heavy|0|legs|1150
-94fd94c887143fde guard-lines|sword|high|sword-heavy|510|chest|850
-be2d651d12a63c30 guard-lines|sword|high|sword-heavy|510|chest|1000
+028c9a15867dc1c3 guard-lines/down|sword|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines/down|sword|high|sword-heavy|0|legs|1150
+1a5256d98dbda0cd guard-lines|sword|high|sword-heavy|510|chest|850
+0ecbb31d2640e4dc guard-lines|sword|high|sword-heavy|510|chest|1000
 6bd155301aa92786 guard-lines|sword|high|sword-heavy|510|chest|1150
-94fd94c887143fde guard-lines/down|sword|high|sword-heavy|510|chest|850
-be2d651d12a63c30 guard-lines/down|sword|high|sword-heavy|510|chest|1000
+1a5256d98dbda0cd guard-lines/down|sword|high|sword-heavy|510|chest|850
+0ecbb31d2640e4dc guard-lines/down|sword|high|sword-heavy|510|chest|1000
 6bd155301aa92786 guard-lines/down|sword|high|sword-heavy|510|chest|1150
-0473101917cfb2ab guard-lines|sword|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines|sword|high|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines|sword|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines|sword|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines|sword|high|sword-heavy|510|legs|1150
-0473101917cfb2ab guard-lines/down|sword|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines/down|sword|high|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines/down|sword|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines/down|sword|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines/down|sword|high|sword-heavy|510|legs|1150
 02a2df2ee8319304 guard-lines|sword|high|mace-light|0|chest|850
 58f5c4861247da5c guard-lines|sword|high|mace-light|0|chest|1000
@@ -32698,42 +32855,42 @@ edb930d07932d31b guard-lines|sword|high|mace-heavy|510|legs|1150
 d5a6773f72067b89 guard-lines/down|sword|high|mace-heavy|510|legs|850
 2616a2d760c4d161 guard-lines/down|sword|high|mace-heavy|510|legs|1000
 edb930d07932d31b guard-lines/down|sword|high|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|sword|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|sword|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|sword|middle|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|sword|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|sword|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|sword|middle|sword-light|0|head|1150
-8a0d13873ff62dd2 guard-lines|sword|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|sword|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|sword|middle|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|sword|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|sword|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|sword|middle|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|sword|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines|sword|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|sword|middle|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|sword|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|sword|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|sword|middle|sword-light|510|head|1150
-6743f7a8e58df87a guard-lines|sword|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|sword|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|sword|middle|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|sword|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|sword|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|sword|middle|sword-light|510|legs|1150
+4866c28c09175a5d guard-lines|sword|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines|sword|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines|sword|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|sword|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|sword|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|sword|middle|sword-light|0|head|1150
+66285cddbab7c361 guard-lines|sword|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines|sword|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|sword|middle|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|sword|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|sword|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|sword|middle|sword-light|0|legs|1150
+65f8138461edd75b guard-lines|sword|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|sword|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|sword|middle|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|sword|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|sword|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|sword|middle|sword-light|510|head|1150
+403ba0ae0e96534a guard-lines|sword|middle|sword-light|510|legs|850
+d13f473fdfde1873 guard-lines|sword|middle|sword-light|510|legs|1000
+14da3e05b9a32e5b guard-lines|sword|middle|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|sword|middle|sword-light|510|legs|850
+d13f473fdfde1873 guard-lines/down|sword|middle|sword-light|510|legs|1000
+14da3e05b9a32e5b guard-lines/down|sword|middle|sword-light|510|legs|1150
 89729b3946021837 guard-lines|sword|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines|sword|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines|sword|middle|sword-heavy|0|head|1150
 89729b3946021837 guard-lines/down|sword|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|sword|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|sword|middle|sword-heavy|0|head|1150
-3f4187331c81c08c guard-lines|sword|middle|sword-heavy|0|legs|850
+3dedba3d09b38f14 guard-lines|sword|middle|sword-heavy|0|legs|850
 d87d0076c9a699c6 guard-lines|sword|middle|sword-heavy|0|legs|1000
-f7ff87076d0fe9df guard-lines|sword|middle|sword-heavy|0|legs|1150
-3f4187331c81c08c guard-lines/down|sword|middle|sword-heavy|0|legs|850
+a6aa2b38d18b9fd6 guard-lines|sword|middle|sword-heavy|0|legs|1150
+3dedba3d09b38f14 guard-lines/down|sword|middle|sword-heavy|0|legs|850
 d87d0076c9a699c6 guard-lines/down|sword|middle|sword-heavy|0|legs|1000
-f7ff87076d0fe9df guard-lines/down|sword|middle|sword-heavy|0|legs|1150
+a6aa2b38d18b9fd6 guard-lines/down|sword|middle|sword-heavy|0|legs|1150
 b6b034cbd4591d9b guard-lines|sword|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|sword|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|sword|middle|sword-heavy|510|head|1150
@@ -32741,10 +32898,10 @@ b6b034cbd4591d9b guard-lines/down|sword|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|sword|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|sword|middle|sword-heavy|510|head|1150
 4c7848769fcafccf guard-lines|sword|middle|sword-heavy|510|legs|850
-6e58d33dfb7a39d7 guard-lines|sword|middle|sword-heavy|510|legs|1000
+0cd91eed1f3cab21 guard-lines|sword|middle|sword-heavy|510|legs|1000
 026e48839ec94989 guard-lines|sword|middle|sword-heavy|510|legs|1150
 4c7848769fcafccf guard-lines/down|sword|middle|sword-heavy|510|legs|850
-6e58d33dfb7a39d7 guard-lines/down|sword|middle|sword-heavy|510|legs|1000
+0cd91eed1f3cab21 guard-lines/down|sword|middle|sword-heavy|510|legs|1000
 026e48839ec94989 guard-lines/down|sword|middle|sword-heavy|510|legs|1150
 c06c118f4148c171 guard-lines|sword|middle|mace-light|0|legs|850
 57bc8851bf204ef5 guard-lines|sword|middle|mace-light|0|legs|1000
@@ -32770,24 +32927,24 @@ d2cdeb69c1347758 guard-lines/down|sword|middle|mace-heavy|0|legs|1000
 42b617971a64cba4 guard-lines/down|sword|middle|mace-heavy|510|legs|850
 6d35e84446350a88 guard-lines/down|sword|middle|mace-heavy|510|legs|1000
 9ff5adf8bb2363f1 guard-lines/down|sword|middle|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|sword|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|sword|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|sword|low|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|sword|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|sword|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|sword|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|sword|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines|sword|low|sword-light|0|head|1000
+643075d63962de6c guard-lines|sword|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|sword|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|sword|low|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|sword|low|sword-light|0|head|1150
 1143791890f107a0 guard-lines|sword|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|sword|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines|sword|low|sword-light|0|chest|1150
 1143791890f107a0 guard-lines/down|sword|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|sword|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines/down|sword|low|sword-light|0|chest|1150
-8706e8cbf889cb40 guard-lines|sword|low|sword-light|510|head|850
-cceccb2be519952d guard-lines|sword|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|sword|low|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|sword|low|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|sword|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|sword|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines|sword|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|sword|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|sword|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|sword|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|sword|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|sword|low|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|sword|low|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines|sword|low|sword-light|510|chest|1000
 dfef223aa685574e guard-lines|sword|low|sword-light|510|chest|1150
@@ -32800,24 +32957,24 @@ dfef223aa685574e guard-lines/down|sword|low|sword-light|510|chest|1150
 89729b3946021837 guard-lines/down|sword|low|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|sword|low|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|sword|low|sword-heavy|0|head|1150
-bd36b72fddf269f3 guard-lines|sword|low|sword-heavy|0|chest|850
+a802f58f32559ee4 guard-lines|sword|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines|sword|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines|sword|low|sword-heavy|0|chest|1150
-bd36b72fddf269f3 guard-lines/down|sword|low|sword-heavy|0|chest|850
+7db44b6c88a68792 guard-lines|sword|low|sword-heavy|0|chest|1150
+a802f58f32559ee4 guard-lines/down|sword|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines/down|sword|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines/down|sword|low|sword-heavy|0|chest|1150
+7db44b6c88a68792 guard-lines/down|sword|low|sword-heavy|0|chest|1150
 b6b034cbd4591d9b guard-lines|sword|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|sword|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|sword|low|sword-heavy|510|head|1150
 b6b034cbd4591d9b guard-lines/down|sword|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|sword|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|sword|low|sword-heavy|510|head|1150
-62381b29bc98efc8 guard-lines|sword|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines|sword|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines|sword|low|sword-heavy|510|chest|1150
-62381b29bc98efc8 guard-lines/down|sword|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines/down|sword|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines/down|sword|low|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines|sword|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines|sword|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines|sword|low|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines/down|sword|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines/down|sword|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines/down|sword|low|sword-heavy|510|chest|1150
 fae8a808072fbf7f guard-lines|sword|low|mace-light|0|head|850
 58f5c4861247da5c guard-lines|sword|low|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|sword|low|mace-light|0|head|1150
@@ -32886,34 +33043,34 @@ a950560a1f3afdaf guard-lines/down|sword-2h|high|sword-light|510|chest|1000
 ae30447558045235 guard-lines/down|sword-2h|high|sword-light|510|chest|1150
 0c9c54034911800e guard-lines|sword-2h|high|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines|sword-2h|high|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines|sword-2h|high|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines|sword-2h|high|sword-light|510|legs|1150
 0c9c54034911800e guard-lines/down|sword-2h|high|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines/down|sword-2h|high|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines/down|sword-2h|high|sword-light|510|legs|1150
-5fbb0ac5b8ffe7b3 guard-lines|sword-2h|high|sword-heavy|0|chest|850
+08ce5f43858b0e92 guard-lines/down|sword-2h|high|sword-light|510|legs|1150
+d6307b9bff72b852 guard-lines|sword-2h|high|sword-heavy|0|chest|850
 1556ec19297bbe0a guard-lines|sword-2h|high|sword-heavy|0|chest|1000
-1f46e71879adc810 guard-lines|sword-2h|high|sword-heavy|0|chest|1150
-5fbb0ac5b8ffe7b3 guard-lines/down|sword-2h|high|sword-heavy|0|chest|850
+4cb482970c031e53 guard-lines|sword-2h|high|sword-heavy|0|chest|1150
+d6307b9bff72b852 guard-lines/down|sword-2h|high|sword-heavy|0|chest|850
 1556ec19297bbe0a guard-lines/down|sword-2h|high|sword-heavy|0|chest|1000
-1f46e71879adc810 guard-lines/down|sword-2h|high|sword-heavy|0|chest|1150
-08bbaf8701ade72a guard-lines|sword-2h|high|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines|sword-2h|high|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines|sword-2h|high|sword-heavy|0|legs|1150
-08bbaf8701ade72a guard-lines/down|sword-2h|high|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines/down|sword-2h|high|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines/down|sword-2h|high|sword-heavy|0|legs|1150
-f308cf1dc407e23b guard-lines|sword-2h|high|sword-heavy|510|chest|850
+4cb482970c031e53 guard-lines/down|sword-2h|high|sword-heavy|0|chest|1150
+af166b59c8ec5fbc guard-lines|sword-2h|high|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines|sword-2h|high|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines|sword-2h|high|sword-heavy|0|legs|1150
+af166b59c8ec5fbc guard-lines/down|sword-2h|high|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines/down|sword-2h|high|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines/down|sword-2h|high|sword-heavy|0|legs|1150
+4812313f47250437 guard-lines|sword-2h|high|sword-heavy|510|chest|850
 fd3510d5c092e305 guard-lines|sword-2h|high|sword-heavy|510|chest|1000
-0ee319048a4933e8 guard-lines|sword-2h|high|sword-heavy|510|chest|1150
-f308cf1dc407e23b guard-lines/down|sword-2h|high|sword-heavy|510|chest|850
+35c89273e8d0e605 guard-lines|sword-2h|high|sword-heavy|510|chest|1150
+4812313f47250437 guard-lines/down|sword-2h|high|sword-heavy|510|chest|850
 fd3510d5c092e305 guard-lines/down|sword-2h|high|sword-heavy|510|chest|1000
-0ee319048a4933e8 guard-lines/down|sword-2h|high|sword-heavy|510|chest|1150
-1bbc66d1f2ec6344 guard-lines|sword-2h|high|sword-heavy|510|legs|850
+35c89273e8d0e605 guard-lines/down|sword-2h|high|sword-heavy|510|chest|1150
+25e7bc3d3ddb2001 guard-lines|sword-2h|high|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines|sword-2h|high|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines|sword-2h|high|sword-heavy|510|legs|1150
-1bbc66d1f2ec6344 guard-lines/down|sword-2h|high|sword-heavy|510|legs|850
+a1a43a223ffc098c guard-lines|sword-2h|high|sword-heavy|510|legs|1150
+25e7bc3d3ddb2001 guard-lines/down|sword-2h|high|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines/down|sword-2h|high|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines/down|sword-2h|high|sword-heavy|510|legs|1150
+a1a43a223ffc098c guard-lines/down|sword-2h|high|sword-heavy|510|legs|1150
 fae8a808072fbf7f guard-lines|sword-2h|high|mace-light|0|chest|850
 fc226d86819347f7 guard-lines|sword-2h|high|mace-light|0|chest|1000
 6deac64fb40175c5 guard-lines|sword-2h|high|mace-light|0|chest|1150
@@ -32962,54 +33119,54 @@ f435ca4c00a4ce49 guard-lines/down|sword-2h|high|mace-heavy|510|chest|1150
 38986bc298b1f9a7 guard-lines/down|sword-2h|high|mace-heavy|510|legs|850
 2220ceb9d5f51039 guard-lines/down|sword-2h|high|mace-heavy|510|legs|1000
 47649ea9e62a9037 guard-lines/down|sword-2h|high|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|sword-2h|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|sword-2h|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|sword-2h|middle|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|sword-2h|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|sword-2h|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|sword-2h|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|sword-2h|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines|sword-2h|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines|sword-2h|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|sword-2h|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|sword-2h|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|sword-2h|middle|sword-light|0|head|1150
 20cc6bdfbf91af90 guard-lines|sword-2h|middle|sword-light|0|legs|850
 60439fba720fcd45 guard-lines|sword-2h|middle|sword-light|0|legs|1000
 3d8d8f0d1c210ced guard-lines|sword-2h|middle|sword-light|0|legs|1150
 20cc6bdfbf91af90 guard-lines/down|sword-2h|middle|sword-light|0|legs|850
 60439fba720fcd45 guard-lines/down|sword-2h|middle|sword-light|0|legs|1000
 3d8d8f0d1c210ced guard-lines/down|sword-2h|middle|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|sword-2h|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines|sword-2h|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|sword-2h|middle|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|sword-2h|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|sword-2h|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|sword-2h|middle|sword-light|510|head|1150
+65f8138461edd75b guard-lines|sword-2h|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|sword-2h|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|sword-2h|middle|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|sword-2h|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|sword-2h|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|sword-2h|middle|sword-light|510|head|1150
 2d0958399df6ee47 guard-lines|sword-2h|middle|sword-light|510|legs|850
 e8c908dc0b3ae890 guard-lines|sword-2h|middle|sword-light|510|legs|1000
-1ddad02bb2728b4f guard-lines|sword-2h|middle|sword-light|510|legs|1150
+4f7b8e8c584e20e9 guard-lines|sword-2h|middle|sword-light|510|legs|1150
 2d0958399df6ee47 guard-lines/down|sword-2h|middle|sword-light|510|legs|850
 e8c908dc0b3ae890 guard-lines/down|sword-2h|middle|sword-light|510|legs|1000
-1ddad02bb2728b4f guard-lines/down|sword-2h|middle|sword-light|510|legs|1150
+4f7b8e8c584e20e9 guard-lines/down|sword-2h|middle|sword-light|510|legs|1150
 89729b3946021837 guard-lines|sword-2h|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines|sword-2h|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines|sword-2h|middle|sword-heavy|0|head|1150
 89729b3946021837 guard-lines/down|sword-2h|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|sword-2h|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|sword-2h|middle|sword-heavy|0|head|1150
-5213c63fd18df420 guard-lines|sword-2h|middle|sword-heavy|0|legs|850
-c6be703d2e58a19b guard-lines|sword-2h|middle|sword-heavy|0|legs|1000
-5f8b22f52c601c38 guard-lines|sword-2h|middle|sword-heavy|0|legs|1150
-5213c63fd18df420 guard-lines/down|sword-2h|middle|sword-heavy|0|legs|850
-c6be703d2e58a19b guard-lines/down|sword-2h|middle|sword-heavy|0|legs|1000
-5f8b22f52c601c38 guard-lines/down|sword-2h|middle|sword-heavy|0|legs|1150
+ee4d2bb495b9e2e1 guard-lines|sword-2h|middle|sword-heavy|0|legs|850
+66bbef70641c7e52 guard-lines|sword-2h|middle|sword-heavy|0|legs|1000
+237b6ebdc551b247 guard-lines|sword-2h|middle|sword-heavy|0|legs|1150
+ee4d2bb495b9e2e1 guard-lines/down|sword-2h|middle|sword-heavy|0|legs|850
+66bbef70641c7e52 guard-lines/down|sword-2h|middle|sword-heavy|0|legs|1000
+237b6ebdc551b247 guard-lines/down|sword-2h|middle|sword-heavy|0|legs|1150
 b6b034cbd4591d9b guard-lines|sword-2h|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|sword-2h|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|sword-2h|middle|sword-heavy|510|head|1150
 b6b034cbd4591d9b guard-lines/down|sword-2h|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|sword-2h|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|sword-2h|middle|sword-heavy|510|head|1150
-893c81f89ee8de83 guard-lines|sword-2h|middle|sword-heavy|510|legs|850
-ab1d9c1a6082db6d guard-lines|sword-2h|middle|sword-heavy|510|legs|1000
-c9e0ceb2d65e6c56 guard-lines|sword-2h|middle|sword-heavy|510|legs|1150
-893c81f89ee8de83 guard-lines/down|sword-2h|middle|sword-heavy|510|legs|850
-ab1d9c1a6082db6d guard-lines/down|sword-2h|middle|sword-heavy|510|legs|1000
-c9e0ceb2d65e6c56 guard-lines/down|sword-2h|middle|sword-heavy|510|legs|1150
+3970018db7a6a3db guard-lines|sword-2h|middle|sword-heavy|510|legs|850
+6aa1e0822bacfe1b guard-lines|sword-2h|middle|sword-heavy|510|legs|1000
+fa7fbc393f9cba9e guard-lines|sword-2h|middle|sword-heavy|510|legs|1150
+3970018db7a6a3db guard-lines/down|sword-2h|middle|sword-heavy|510|legs|850
+6aa1e0822bacfe1b guard-lines/down|sword-2h|middle|sword-heavy|510|legs|1000
+fa7fbc393f9cba9e guard-lines/down|sword-2h|middle|sword-heavy|510|legs|1150
 fae8a808072fbf7f guard-lines|sword-2h|middle|mace-light|0|head|850
 58f5c4861247da5c guard-lines|sword-2h|middle|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|sword-2h|middle|mace-light|0|head|1150
@@ -33058,24 +33215,24 @@ a4cd24c15fa2599f guard-lines/down|sword-2h|middle|mace-heavy|510|head|1150
 38986bc298b1f9a7 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|850
 2220ceb9d5f51039 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1000
 47649ea9e62a9037 guard-lines/down|sword-2h|middle|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|sword-2h|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|sword-2h|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|sword-2h|low|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|sword-2h|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|sword-2h|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|sword-2h|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|sword-2h|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines|sword-2h|low|sword-light|0|head|1000
+643075d63962de6c guard-lines|sword-2h|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|sword-2h|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|sword-2h|low|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|sword-2h|low|sword-light|0|head|1150
 0314319d6e14b214 guard-lines|sword-2h|low|sword-light|0|chest|850
 ca885324e27f4486 guard-lines|sword-2h|low|sword-light|0|chest|1000
 de2101f2fb9ad313 guard-lines|sword-2h|low|sword-light|0|chest|1150
 0314319d6e14b214 guard-lines/down|sword-2h|low|sword-light|0|chest|850
 ca885324e27f4486 guard-lines/down|sword-2h|low|sword-light|0|chest|1000
 de2101f2fb9ad313 guard-lines/down|sword-2h|low|sword-light|0|chest|1150
-8706e8cbf889cb40 guard-lines|sword-2h|low|sword-light|510|head|850
-cceccb2be519952d guard-lines|sword-2h|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|sword-2h|low|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|sword-2h|low|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|sword-2h|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|sword-2h|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines|sword-2h|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|sword-2h|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|sword-2h|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|sword-2h|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|sword-2h|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|sword-2h|low|sword-light|510|head|1150
 21e4d45710d63fd6 guard-lines|sword-2h|low|sword-light|510|chest|850
 e93f529a565b6fde guard-lines|sword-2h|low|sword-light|510|chest|1000
 9d02f2d2b286bbfc guard-lines|sword-2h|low|sword-light|510|chest|1150
@@ -33088,24 +33245,24 @@ e93f529a565b6fde guard-lines/down|sword-2h|low|sword-light|510|chest|1000
 89729b3946021837 guard-lines/down|sword-2h|low|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|sword-2h|low|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|sword-2h|low|sword-heavy|0|head|1150
-488d7ef14c8ad6ef guard-lines|sword-2h|low|sword-heavy|0|chest|850
-798fc9b0048735ad guard-lines|sword-2h|low|sword-heavy|0|chest|1000
-9a1c092527462952 guard-lines|sword-2h|low|sword-heavy|0|chest|1150
-488d7ef14c8ad6ef guard-lines/down|sword-2h|low|sword-heavy|0|chest|850
-798fc9b0048735ad guard-lines/down|sword-2h|low|sword-heavy|0|chest|1000
-9a1c092527462952 guard-lines/down|sword-2h|low|sword-heavy|0|chest|1150
+b105317a210387f3 guard-lines|sword-2h|low|sword-heavy|0|chest|850
+17c2fcb8a6eb0274 guard-lines|sword-2h|low|sword-heavy|0|chest|1000
+1d1389bfcef881eb guard-lines|sword-2h|low|sword-heavy|0|chest|1150
+b105317a210387f3 guard-lines/down|sword-2h|low|sword-heavy|0|chest|850
+17c2fcb8a6eb0274 guard-lines/down|sword-2h|low|sword-heavy|0|chest|1000
+1d1389bfcef881eb guard-lines/down|sword-2h|low|sword-heavy|0|chest|1150
 b6b034cbd4591d9b guard-lines|sword-2h|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|sword-2h|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|sword-2h|low|sword-heavy|510|head|1150
 b6b034cbd4591d9b guard-lines/down|sword-2h|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|sword-2h|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|sword-2h|low|sword-heavy|510|head|1150
-850eeb0246fd1b88 guard-lines|sword-2h|low|sword-heavy|510|chest|850
-7b8325301686bcfa guard-lines|sword-2h|low|sword-heavy|510|chest|1000
-5d1a11ec5365fd85 guard-lines|sword-2h|low|sword-heavy|510|chest|1150
-850eeb0246fd1b88 guard-lines/down|sword-2h|low|sword-heavy|510|chest|850
-7b8325301686bcfa guard-lines/down|sword-2h|low|sword-heavy|510|chest|1000
-5d1a11ec5365fd85 guard-lines/down|sword-2h|low|sword-heavy|510|chest|1150
+4812313f47250437 guard-lines|sword-2h|low|sword-heavy|510|chest|850
+04d2d810c0ea9ba7 guard-lines|sword-2h|low|sword-heavy|510|chest|1000
+63c98afeaaca37ac guard-lines|sword-2h|low|sword-heavy|510|chest|1150
+4812313f47250437 guard-lines/down|sword-2h|low|sword-heavy|510|chest|850
+04d2d810c0ea9ba7 guard-lines/down|sword-2h|low|sword-heavy|510|chest|1000
+63c98afeaaca37ac guard-lines/down|sword-2h|low|sword-heavy|510|chest|1150
 fae8a808072fbf7f guard-lines|sword-2h|low|mace-light|0|head|850
 58f5c4861247da5c guard-lines|sword-2h|low|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|sword-2h|low|mace-light|0|head|1150
@@ -33154,77 +33311,77 @@ a4cd24c15fa2599f guard-lines/down|sword-2h|low|mace-heavy|510|head|1150
 9a3b28b40cd350c0 guard-lines/down|sword-2h|low|mace-heavy|510|chest|850
 38bf86a3026e8bc3 guard-lines/down|sword-2h|low|mace-heavy|510|chest|1000
 0459fb4299450283 guard-lines/down|sword-2h|low|mace-heavy|510|chest|1150
-ef60bef04d0942a1 guard-lines|dagger|high|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|dagger|high|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines|dagger|high|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|dagger|high|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|dagger|high|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines/down|dagger|high|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|dagger|high|sword-light|0|head|850
+6b8cdc9ec7a6b2d2 guard-lines|dagger|high|sword-light|0|head|1000
+746394e48f7384b1 guard-lines|dagger|high|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|dagger|high|sword-light|0|head|850
+6b8cdc9ec7a6b2d2 guard-lines/down|dagger|high|sword-light|0|head|1000
+746394e48f7384b1 guard-lines/down|dagger|high|sword-light|0|head|1150
 1143791890f107a0 guard-lines|dagger|high|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|dagger|high|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines|dagger|high|sword-light|0|chest|1150
 1143791890f107a0 guard-lines/down|dagger|high|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|dagger|high|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines/down|dagger|high|sword-light|0|chest|1150
-8a0d13873ff62dd2 guard-lines|dagger|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|dagger|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|dagger|high|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|dagger|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|dagger|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|dagger|high|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|dagger|high|sword-light|510|head|850
-1aa2bd8fc83ebb3b guard-lines|dagger|high|sword-light|510|head|1000
-55489d8ae7316b6d guard-lines|dagger|high|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|dagger|high|sword-light|510|head|850
-1aa2bd8fc83ebb3b guard-lines/down|dagger|high|sword-light|510|head|1000
-55489d8ae7316b6d guard-lines/down|dagger|high|sword-light|510|head|1150
+66285cddbab7c361 guard-lines|dagger|high|sword-light|0|legs|850
+216d71bce027877c guard-lines|dagger|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|dagger|high|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|dagger|high|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|dagger|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|dagger|high|sword-light|0|legs|1150
+eea0d83e569e2e3f guard-lines|dagger|high|sword-light|510|head|850
+f6eb800251f2deab guard-lines|dagger|high|sword-light|510|head|1000
+e910daa4d3dcfbe7 guard-lines|dagger|high|sword-light|510|head|1150
+eea0d83e569e2e3f guard-lines/down|dagger|high|sword-light|510|head|850
+f6eb800251f2deab guard-lines/down|dagger|high|sword-light|510|head|1000
+e910daa4d3dcfbe7 guard-lines/down|dagger|high|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|dagger|high|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines|dagger|high|sword-light|510|chest|1000
 dfef223aa685574e guard-lines|dagger|high|sword-light|510|chest|1150
 1743b80267c592f2 guard-lines/down|dagger|high|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines/down|dagger|high|sword-light|510|chest|1000
 dfef223aa685574e guard-lines/down|dagger|high|sword-light|510|chest|1150
-6743f7a8e58df87a guard-lines|dagger|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|dagger|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|dagger|high|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|dagger|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|dagger|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|dagger|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines|dagger|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines|dagger|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines|dagger|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|dagger|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines/down|dagger|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines/down|dagger|high|sword-light|510|legs|1150
 3978262ca44c6191 guard-lines|dagger|high|sword-heavy|0|head|850
 05c109c9cd2399db guard-lines|dagger|high|sword-heavy|0|head|1000
 4391bd05530ec72b guard-lines|dagger|high|sword-heavy|0|head|1150
 3978262ca44c6191 guard-lines/down|dagger|high|sword-heavy|0|head|850
 05c109c9cd2399db guard-lines/down|dagger|high|sword-heavy|0|head|1000
 4391bd05530ec72b guard-lines/down|dagger|high|sword-heavy|0|head|1150
-bd36b72fddf269f3 guard-lines|dagger|high|sword-heavy|0|chest|850
+a802f58f32559ee4 guard-lines|dagger|high|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines|dagger|high|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines|dagger|high|sword-heavy|0|chest|1150
-bd36b72fddf269f3 guard-lines/down|dagger|high|sword-heavy|0|chest|850
+7db44b6c88a68792 guard-lines|dagger|high|sword-heavy|0|chest|1150
+a802f58f32559ee4 guard-lines/down|dagger|high|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines/down|dagger|high|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines/down|dagger|high|sword-heavy|0|chest|1150
+7db44b6c88a68792 guard-lines/down|dagger|high|sword-heavy|0|chest|1150
 c3136cea2c29795a guard-lines|dagger|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines|dagger|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines|dagger|high|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines|dagger|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines|dagger|high|sword-heavy|0|legs|1150
 c3136cea2c29795a guard-lines/down|dagger|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines/down|dagger|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines/down|dagger|high|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines/down|dagger|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines/down|dagger|high|sword-heavy|0|legs|1150
 3e024cde8aef55ca guard-lines|dagger|high|sword-heavy|510|head|850
 381d07846426871f guard-lines|dagger|high|sword-heavy|510|head|1000
 83431216c4b95cc5 guard-lines|dagger|high|sword-heavy|510|head|1150
 3e024cde8aef55ca guard-lines/down|dagger|high|sword-heavy|510|head|850
 381d07846426871f guard-lines/down|dagger|high|sword-heavy|510|head|1000
 83431216c4b95cc5 guard-lines/down|dagger|high|sword-heavy|510|head|1150
-62381b29bc98efc8 guard-lines|dagger|high|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines|dagger|high|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines|dagger|high|sword-heavy|510|chest|1150
-62381b29bc98efc8 guard-lines/down|dagger|high|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines/down|dagger|high|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines/down|dagger|high|sword-heavy|510|chest|1150
-0473101917cfb2ab guard-lines|dagger|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines|dagger|high|sword-heavy|510|legs|1000
+e4e94d73e56f18a7 guard-lines|dagger|high|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines|dagger|high|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines|dagger|high|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines/down|dagger|high|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines/down|dagger|high|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines/down|dagger|high|sword-heavy|510|chest|1150
+2f00a59018922dfb guard-lines|dagger|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines|dagger|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines|dagger|high|sword-heavy|510|legs|1150
-0473101917cfb2ab guard-lines/down|dagger|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines/down|dagger|high|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines/down|dagger|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines/down|dagger|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines/down|dagger|high|sword-heavy|510|legs|1150
 fae8a808072fbf7f guard-lines|dagger|high|mace-light|0|head|850
 58f5c4861247da5c guard-lines|dagger|high|mace-light|0|head|1000
@@ -33298,65 +33455,61 @@ edb930d07932d31b guard-lines|dagger|high|mace-heavy|510|legs|1150
 d5a6773f72067b89 guard-lines/down|dagger|high|mace-heavy|510|legs|850
 2616a2d760c4d161 guard-lines/down|dagger|high|mace-heavy|510|legs|1000
 edb930d07932d31b guard-lines/down|dagger|high|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|dagger|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|dagger|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|dagger|middle|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|dagger|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|dagger|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|dagger|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|dagger|middle|sword-light|0|head|850
+4866c28c09175a5d guard-lines/down|dagger|middle|sword-light|0|head|850
 1143791890f107a0 guard-lines|dagger|middle|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|dagger|middle|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines|dagger|middle|sword-light|0|chest|1150
 1143791890f107a0 guard-lines/down|dagger|middle|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|dagger|middle|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines/down|dagger|middle|sword-light|0|chest|1150
-8a0d13873ff62dd2 guard-lines|dagger|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|dagger|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|dagger|middle|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|dagger|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|dagger|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|dagger|middle|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|dagger|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines|dagger|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|dagger|middle|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|dagger|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|dagger|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|dagger|middle|sword-light|510|head|1150
+66285cddbab7c361 guard-lines|dagger|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines|dagger|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|dagger|middle|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|dagger|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|dagger|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|dagger|middle|sword-light|0|legs|1150
+65f8138461edd75b guard-lines|dagger|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|dagger|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|dagger|middle|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|dagger|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|dagger|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|dagger|middle|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|dagger|middle|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines|dagger|middle|sword-light|510|chest|1000
 dfef223aa685574e guard-lines|dagger|middle|sword-light|510|chest|1150
 1743b80267c592f2 guard-lines/down|dagger|middle|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines/down|dagger|middle|sword-light|510|chest|1000
 dfef223aa685574e guard-lines/down|dagger|middle|sword-light|510|chest|1150
-6743f7a8e58df87a guard-lines|dagger|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|dagger|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|dagger|middle|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|dagger|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|dagger|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|dagger|middle|sword-light|510|legs|1150
-bd36b72fddf269f3 guard-lines|dagger|middle|sword-heavy|0|chest|850
+403ba0ae0e96534a guard-lines|dagger|middle|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines|dagger|middle|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines|dagger|middle|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|dagger|middle|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines/down|dagger|middle|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines/down|dagger|middle|sword-light|510|legs|1150
+a802f58f32559ee4 guard-lines|dagger|middle|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines|dagger|middle|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines|dagger|middle|sword-heavy|0|chest|1150
-bd36b72fddf269f3 guard-lines/down|dagger|middle|sword-heavy|0|chest|850
+7db44b6c88a68792 guard-lines|dagger|middle|sword-heavy|0|chest|1150
+a802f58f32559ee4 guard-lines/down|dagger|middle|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines/down|dagger|middle|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines/down|dagger|middle|sword-heavy|0|chest|1150
+7db44b6c88a68792 guard-lines/down|dagger|middle|sword-heavy|0|chest|1150
 c3136cea2c29795a guard-lines|dagger|middle|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines|dagger|middle|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines|dagger|middle|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines|dagger|middle|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines|dagger|middle|sword-heavy|0|legs|1150
 c3136cea2c29795a guard-lines/down|dagger|middle|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines/down|dagger|middle|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines/down|dagger|middle|sword-heavy|0|legs|1150
-62381b29bc98efc8 guard-lines|dagger|middle|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines|dagger|middle|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines|dagger|middle|sword-heavy|510|chest|1150
-62381b29bc98efc8 guard-lines/down|dagger|middle|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines/down|dagger|middle|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines/down|dagger|middle|sword-heavy|510|chest|1150
-0473101917cfb2ab guard-lines|dagger|middle|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines|dagger|middle|sword-heavy|510|legs|1000
+028c9a15867dc1c3 guard-lines/down|dagger|middle|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines/down|dagger|middle|sword-heavy|0|legs|1150
+e4e94d73e56f18a7 guard-lines|dagger|middle|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines|dagger|middle|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines|dagger|middle|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines/down|dagger|middle|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines/down|dagger|middle|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines/down|dagger|middle|sword-heavy|510|chest|1150
+2f00a59018922dfb guard-lines|dagger|middle|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines|dagger|middle|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines|dagger|middle|sword-heavy|510|legs|1150
-0473101917cfb2ab guard-lines/down|dagger|middle|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines/down|dagger|middle|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines/down|dagger|middle|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines/down|dagger|middle|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines/down|dagger|middle|sword-heavy|510|legs|1150
 fae8a808072fbf7f guard-lines|dagger|middle|mace-light|0|head|850
 58f5c4861247da5c guard-lines|dagger|middle|mace-light|0|head|1000
@@ -33430,65 +33583,61 @@ edb930d07932d31b guard-lines|dagger|middle|mace-heavy|510|legs|1150
 d5a6773f72067b89 guard-lines/down|dagger|middle|mace-heavy|510|legs|850
 2616a2d760c4d161 guard-lines/down|dagger|middle|mace-heavy|510|legs|1000
 edb930d07932d31b guard-lines/down|dagger|middle|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|dagger|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|dagger|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|dagger|low|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|dagger|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|dagger|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|dagger|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|dagger|low|sword-light|0|head|850
+4866c28c09175a5d guard-lines/down|dagger|low|sword-light|0|head|850
 1143791890f107a0 guard-lines|dagger|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|dagger|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines|dagger|low|sword-light|0|chest|1150
 1143791890f107a0 guard-lines/down|dagger|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|dagger|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines/down|dagger|low|sword-light|0|chest|1150
-8a0d13873ff62dd2 guard-lines|dagger|low|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|dagger|low|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|dagger|low|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|dagger|low|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|dagger|low|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|dagger|low|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|dagger|low|sword-light|510|head|850
-cceccb2be519952d guard-lines|dagger|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|dagger|low|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|dagger|low|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|dagger|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|dagger|low|sword-light|510|head|1150
+66285cddbab7c361 guard-lines|dagger|low|sword-light|0|legs|850
+216d71bce027877c guard-lines|dagger|low|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|dagger|low|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|dagger|low|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|dagger|low|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|dagger|low|sword-light|0|legs|1150
+65f8138461edd75b guard-lines|dagger|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|dagger|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|dagger|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|dagger|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|dagger|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|dagger|low|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|dagger|low|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines|dagger|low|sword-light|510|chest|1000
 dfef223aa685574e guard-lines|dagger|low|sword-light|510|chest|1150
 1743b80267c592f2 guard-lines/down|dagger|low|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines/down|dagger|low|sword-light|510|chest|1000
 dfef223aa685574e guard-lines/down|dagger|low|sword-light|510|chest|1150
-6743f7a8e58df87a guard-lines|dagger|low|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|dagger|low|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|dagger|low|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|dagger|low|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|dagger|low|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|dagger|low|sword-light|510|legs|1150
-bd36b72fddf269f3 guard-lines|dagger|low|sword-heavy|0|chest|850
+403ba0ae0e96534a guard-lines|dagger|low|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines|dagger|low|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines|dagger|low|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|dagger|low|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines/down|dagger|low|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines/down|dagger|low|sword-light|510|legs|1150
+a802f58f32559ee4 guard-lines|dagger|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines|dagger|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines|dagger|low|sword-heavy|0|chest|1150
-bd36b72fddf269f3 guard-lines/down|dagger|low|sword-heavy|0|chest|850
+7db44b6c88a68792 guard-lines|dagger|low|sword-heavy|0|chest|1150
+a802f58f32559ee4 guard-lines/down|dagger|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines/down|dagger|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines/down|dagger|low|sword-heavy|0|chest|1150
+7db44b6c88a68792 guard-lines/down|dagger|low|sword-heavy|0|chest|1150
 c3136cea2c29795a guard-lines|dagger|low|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines|dagger|low|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines|dagger|low|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines|dagger|low|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines|dagger|low|sword-heavy|0|legs|1150
 c3136cea2c29795a guard-lines/down|dagger|low|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines/down|dagger|low|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines/down|dagger|low|sword-heavy|0|legs|1150
-62381b29bc98efc8 guard-lines|dagger|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines|dagger|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines|dagger|low|sword-heavy|510|chest|1150
-62381b29bc98efc8 guard-lines/down|dagger|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines/down|dagger|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines/down|dagger|low|sword-heavy|510|chest|1150
-0473101917cfb2ab guard-lines|dagger|low|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines|dagger|low|sword-heavy|510|legs|1000
+028c9a15867dc1c3 guard-lines/down|dagger|low|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines/down|dagger|low|sword-heavy|0|legs|1150
+e4e94d73e56f18a7 guard-lines|dagger|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines|dagger|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines|dagger|low|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines/down|dagger|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines/down|dagger|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines/down|dagger|low|sword-heavy|510|chest|1150
+2f00a59018922dfb guard-lines|dagger|low|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines|dagger|low|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines|dagger|low|sword-heavy|510|legs|1150
-0473101917cfb2ab guard-lines/down|dagger|low|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines/down|dagger|low|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines/down|dagger|low|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines/down|dagger|low|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines/down|dagger|low|sword-heavy|510|legs|1150
 fae8a808072fbf7f guard-lines|dagger|low|mace-light|0|head|850
 58f5c4861247da5c guard-lines|dagger|low|mace-light|0|head|1000
@@ -33562,18 +33711,14 @@ edb930d07932d31b guard-lines|dagger|low|mace-heavy|510|legs|1150
 d5a6773f72067b89 guard-lines/down|dagger|low|mace-heavy|510|legs|850
 2616a2d760c4d161 guard-lines/down|dagger|low|mace-heavy|510|legs|1000
 edb930d07932d31b guard-lines/down|dagger|low|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|spear|high|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|spear|high|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines|spear|high|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|spear|high|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|spear|high|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines/down|spear|high|sword-light|0|head|1150
-8706e8cbf889cb40 guard-lines|spear|high|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines|spear|high|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines|spear|high|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|spear|high|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines/down|spear|high|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines/down|spear|high|sword-light|510|head|1150
+4866c28c09175a5d guard-lines|spear|high|sword-light|0|head|850
+f04f338d3982afaf guard-lines|spear|high|sword-light|0|head|1000
+9b3d06d8123cff64 guard-lines|spear|high|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|spear|high|sword-light|0|head|850
+f04f338d3982afaf guard-lines/down|spear|high|sword-light|0|head|1000
+9b3d06d8123cff64 guard-lines/down|spear|high|sword-light|0|head|1150
+a0056a0da5fac548 guard-lines|spear|high|sword-light|510|head|850
+a0056a0da5fac548 guard-lines/down|spear|high|sword-light|510|head|850
 fae8a808072fbf7f guard-lines|spear|high|mace-light|0|head|850
 58f5c4861247da5c guard-lines|spear|high|mace-light|0|head|1000
 6deac64fb40175c5 guard-lines|spear|high|mace-light|0|head|1150
@@ -33622,18 +33767,12 @@ ba4a9b9f198edc61 guard-lines|spear|high|mace-heavy|510|chest|1000
 accbe78c21e53b5f guard-lines/down|spear|high|mace-heavy|510|chest|850
 ba4a9b9f198edc61 guard-lines/down|spear|high|mace-heavy|510|chest|1000
 0c74afbbf9d1d049 guard-lines/down|spear|high|mace-heavy|510|chest|1150
-ef60bef04d0942a1 guard-lines|spear|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|spear|middle|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines|spear|middle|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|spear|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|spear|middle|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines/down|spear|middle|sword-light|0|head|1150
-8706e8cbf889cb40 guard-lines|spear|middle|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines|spear|middle|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines|spear|middle|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|spear|middle|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines/down|spear|middle|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines/down|spear|middle|sword-light|510|head|1150
+4866c28c09175a5d guard-lines|spear|middle|sword-light|0|head|850
+185a9db625b7ad3b guard-lines|spear|middle|sword-light|0|head|1000
+1b07fb9b30a4c761 guard-lines|spear|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|spear|middle|sword-light|0|head|850
+185a9db625b7ad3b guard-lines/down|spear|middle|sword-light|0|head|1000
+1b07fb9b30a4c761 guard-lines/down|spear|middle|sword-light|0|head|1150
 fae8a808072fbf7f guard-lines|spear|middle|mace-light|0|head|850
 58f5c4861247da5c guard-lines|spear|middle|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|spear|middle|mace-light|0|head|1150
@@ -33682,42 +33821,42 @@ aaa6c03c73b1e44d guard-lines|spear|middle|mace-heavy|510|chest|1150
 9a3b28b40cd350c0 guard-lines/down|spear|middle|mace-heavy|510|chest|850
 fe064a97bf0b8d3c guard-lines/down|spear|middle|mace-heavy|510|chest|1000
 aaa6c03c73b1e44d guard-lines/down|spear|middle|mace-heavy|510|chest|1150
-ef60bef04d0942a1 guard-lines|spear|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|spear|low|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines|spear|low|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|spear|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|spear|low|sword-light|0|head|1000
-871d9a97445a99b6 guard-lines/down|spear|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|spear|low|sword-light|0|head|850
+bb2a301ce0f4e0fc guard-lines|spear|low|sword-light|0|head|1000
+15ed89c0e36a1704 guard-lines|spear|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|spear|low|sword-light|0|head|850
+bb2a301ce0f4e0fc guard-lines/down|spear|low|sword-light|0|head|1000
+15ed89c0e36a1704 guard-lines/down|spear|low|sword-light|0|head|1150
 41425ceb9bc7a327 guard-lines|spear|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|spear|low|sword-light|0|chest|1000
 5be9725f15240cfb guard-lines|spear|low|sword-light|0|chest|1150
 41425ceb9bc7a327 guard-lines/down|spear|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|spear|low|sword-light|0|chest|1000
 5be9725f15240cfb guard-lines/down|spear|low|sword-light|0|chest|1150
-8706e8cbf889cb40 guard-lines|spear|low|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines|spear|low|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines|spear|low|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|spear|low|sword-light|510|head|850
-d813c58dc64eecf2 guard-lines/down|spear|low|sword-light|510|head|1000
-f9ced6dbc13516ca guard-lines/down|spear|low|sword-light|510|head|1150
+c970bc072438b88c guard-lines|spear|low|sword-light|510|head|850
+9518ae18bb0c74a0 guard-lines|spear|low|sword-light|510|head|1000
+3cd2c0c980a629c8 guard-lines|spear|low|sword-light|510|head|1150
+c970bc072438b88c guard-lines/down|spear|low|sword-light|510|head|850
+9518ae18bb0c74a0 guard-lines/down|spear|low|sword-light|510|head|1000
+3cd2c0c980a629c8 guard-lines/down|spear|low|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|spear|low|sword-light|510|chest|850
 b15d54ff10bc5d8b guard-lines|spear|low|sword-light|510|chest|1000
 3d25bc0abd69dc7d guard-lines|spear|low|sword-light|510|chest|1150
 1743b80267c592f2 guard-lines/down|spear|low|sword-light|510|chest|850
 b15d54ff10bc5d8b guard-lines/down|spear|low|sword-light|510|chest|1000
 3d25bc0abd69dc7d guard-lines/down|spear|low|sword-light|510|chest|1150
-488d7ef14c8ad6ef guard-lines|spear|low|sword-heavy|0|chest|850
-798fc9b0048735ad guard-lines|spear|low|sword-heavy|0|chest|1000
-9a1c092527462952 guard-lines|spear|low|sword-heavy|0|chest|1150
-488d7ef14c8ad6ef guard-lines/down|spear|low|sword-heavy|0|chest|850
-798fc9b0048735ad guard-lines/down|spear|low|sword-heavy|0|chest|1000
-9a1c092527462952 guard-lines/down|spear|low|sword-heavy|0|chest|1150
-850eeb0246fd1b88 guard-lines|spear|low|sword-heavy|510|chest|850
-7b8325301686bcfa guard-lines|spear|low|sword-heavy|510|chest|1000
-5d1a11ec5365fd85 guard-lines|spear|low|sword-heavy|510|chest|1150
-850eeb0246fd1b88 guard-lines/down|spear|low|sword-heavy|510|chest|850
-7b8325301686bcfa guard-lines/down|spear|low|sword-heavy|510|chest|1000
-5d1a11ec5365fd85 guard-lines/down|spear|low|sword-heavy|510|chest|1150
+b105317a210387f3 guard-lines|spear|low|sword-heavy|0|chest|850
+17c2fcb8a6eb0274 guard-lines|spear|low|sword-heavy|0|chest|1000
+1d1389bfcef881eb guard-lines|spear|low|sword-heavy|0|chest|1150
+b105317a210387f3 guard-lines/down|spear|low|sword-heavy|0|chest|850
+17c2fcb8a6eb0274 guard-lines/down|spear|low|sword-heavy|0|chest|1000
+1d1389bfcef881eb guard-lines/down|spear|low|sword-heavy|0|chest|1150
+4812313f47250437 guard-lines|spear|low|sword-heavy|510|chest|850
+04d2d810c0ea9ba7 guard-lines|spear|low|sword-heavy|510|chest|1000
+63c98afeaaca37ac guard-lines|spear|low|sword-heavy|510|chest|1150
+4812313f47250437 guard-lines/down|spear|low|sword-heavy|510|chest|850
+04d2d810c0ea9ba7 guard-lines/down|spear|low|sword-heavy|510|chest|1000
+63c98afeaaca37ac guard-lines/down|spear|low|sword-heavy|510|chest|1150
 fae8a808072fbf7f guard-lines|spear|low|mace-light|0|head|850
 58f5c4861247da5c guard-lines|spear|low|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|spear|low|mace-light|0|head|1150
@@ -33757,11 +33896,11 @@ a4cd24c15fa2599f guard-lines|spear|low|mace-heavy|510|head|1150
 1a56e681b0137308 guard-lines/down|spear|low|mace-heavy|510|head|1000
 a4cd24c15fa2599f guard-lines/down|spear|low|mace-heavy|510|head|1150
 54cd8304c7486e47 guard-lines|gloves|high|sword-light|0|head|850
-0b1b6ba4567fd0cb guard-lines|gloves|high|sword-light|0|head|1000
-75c808a92042bcef guard-lines|gloves|high|sword-light|0|head|1150
+d09fb14d8b34bec6 guard-lines|gloves|high|sword-light|0|head|1000
+6203da77e0155839 guard-lines|gloves|high|sword-light|0|head|1150
 54cd8304c7486e47 guard-lines/down|gloves|high|sword-light|0|head|850
-0b1b6ba4567fd0cb guard-lines/down|gloves|high|sword-light|0|head|1000
-75c808a92042bcef guard-lines/down|gloves|high|sword-light|0|head|1150
+d09fb14d8b34bec6 guard-lines/down|gloves|high|sword-light|0|head|1000
+6203da77e0155839 guard-lines/down|gloves|high|sword-light|0|head|1150
 26a732388def63e4 guard-lines|gloves|high|sword-light|0|chest|850
 a4332bee87b689d0 guard-lines|gloves|high|sword-light|0|chest|1000
 8be8cc7dba3121a6 guard-lines|gloves|high|sword-light|0|chest|1150
@@ -33774,42 +33913,42 @@ eaf83307f36d51c7 guard-lines|gloves|high|sword-light|0|legs|1000
 ca0d694fda50c2c9 guard-lines/down|gloves|high|sword-light|0|legs|850
 eaf83307f36d51c7 guard-lines/down|gloves|high|sword-light|0|legs|1000
 7eaba533c2a033bf guard-lines/down|gloves|high|sword-light|0|legs|1150
-ebcab012c5c4afa9 guard-lines|gloves|high|sword-light|510|head|850
-3fc02f45f1da2ec8 guard-lines|gloves|high|sword-light|510|head|1000
-4724fc983ac20857 guard-lines|gloves|high|sword-light|510|head|1150
-ebcab012c5c4afa9 guard-lines/down|gloves|high|sword-light|510|head|850
-3fc02f45f1da2ec8 guard-lines/down|gloves|high|sword-light|510|head|1000
-4724fc983ac20857 guard-lines/down|gloves|high|sword-light|510|head|1150
+e91f7ef387e04b1f guard-lines|gloves|high|sword-light|510|head|850
+00994fa6597e6991 guard-lines|gloves|high|sword-light|510|head|1000
+0bb5f8c6d286b608 guard-lines|gloves|high|sword-light|510|head|1150
+e91f7ef387e04b1f guard-lines/down|gloves|high|sword-light|510|head|850
+00994fa6597e6991 guard-lines/down|gloves|high|sword-light|510|head|1000
+0bb5f8c6d286b608 guard-lines/down|gloves|high|sword-light|510|head|1150
 35e4bd374b6298d2 guard-lines|gloves|high|sword-light|510|chest|850
 3844d213137c2032 guard-lines|gloves|high|sword-light|510|chest|1000
-1721defdbfba5f26 guard-lines|gloves|high|sword-light|510|chest|1150
+2be09bab8e824ee3 guard-lines|gloves|high|sword-light|510|chest|1150
 35e4bd374b6298d2 guard-lines/down|gloves|high|sword-light|510|chest|850
 3844d213137c2032 guard-lines/down|gloves|high|sword-light|510|chest|1000
-1721defdbfba5f26 guard-lines/down|gloves|high|sword-light|510|chest|1150
+2be09bab8e824ee3 guard-lines/down|gloves|high|sword-light|510|chest|1150
 0c9c54034911800e guard-lines|gloves|high|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines|gloves|high|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines|gloves|high|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines|gloves|high|sword-light|510|legs|1150
 0c9c54034911800e guard-lines/down|gloves|high|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines/down|gloves|high|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines/down|gloves|high|sword-light|510|legs|1150
-ffa2829bf2c5f33c guard-lines|gloves|high|sword-heavy|0|head|850
-a3c2a00b50749d33 guard-lines|gloves|high|sword-heavy|0|head|1000
+08ce5f43858b0e92 guard-lines/down|gloves|high|sword-light|510|legs|1150
+1bd8952a66d4b0d7 guard-lines|gloves|high|sword-heavy|0|head|850
+f44e56a184369ca7 guard-lines|gloves|high|sword-heavy|0|head|1000
 7bcda6ee58edd551 guard-lines|gloves|high|sword-heavy|0|head|1150
-ffa2829bf2c5f33c guard-lines/down|gloves|high|sword-heavy|0|head|850
-a3c2a00b50749d33 guard-lines/down|gloves|high|sword-heavy|0|head|1000
+1bd8952a66d4b0d7 guard-lines/down|gloves|high|sword-heavy|0|head|850
+f44e56a184369ca7 guard-lines/down|gloves|high|sword-heavy|0|head|1000
 7bcda6ee58edd551 guard-lines/down|gloves|high|sword-heavy|0|head|1150
-63a2533287fd352a guard-lines|gloves|high|sword-heavy|0|chest|850
-0d24b910a6bc631d guard-lines|gloves|high|sword-heavy|0|chest|1000
+37cb2e5f5e46a3e8 guard-lines|gloves|high|sword-heavy|0|chest|850
+22d465c8e857a3b4 guard-lines|gloves|high|sword-heavy|0|chest|1000
 b384ac3b1822e977 guard-lines|gloves|high|sword-heavy|0|chest|1150
-63a2533287fd352a guard-lines/down|gloves|high|sword-heavy|0|chest|850
-0d24b910a6bc631d guard-lines/down|gloves|high|sword-heavy|0|chest|1000
+37cb2e5f5e46a3e8 guard-lines/down|gloves|high|sword-heavy|0|chest|850
+22d465c8e857a3b4 guard-lines/down|gloves|high|sword-heavy|0|chest|1000
 b384ac3b1822e977 guard-lines/down|gloves|high|sword-heavy|0|chest|1150
-08bbaf8701ade72a guard-lines|gloves|high|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines|gloves|high|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines|gloves|high|sword-heavy|0|legs|1150
-08bbaf8701ade72a guard-lines/down|gloves|high|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines/down|gloves|high|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines/down|gloves|high|sword-heavy|0|legs|1150
+af166b59c8ec5fbc guard-lines|gloves|high|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines|gloves|high|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines|gloves|high|sword-heavy|0|legs|1150
+af166b59c8ec5fbc guard-lines/down|gloves|high|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines/down|gloves|high|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines/down|gloves|high|sword-heavy|0|legs|1150
 63d18e26a696e5ba guard-lines|gloves|high|sword-heavy|510|head|850
 60274fffaf37424c guard-lines|gloves|high|sword-heavy|510|head|1000
 c31a86d13c0d19d7 guard-lines|gloves|high|sword-heavy|510|head|1150
@@ -33822,12 +33961,12 @@ c31a86d13c0d19d7 guard-lines/down|gloves|high|sword-heavy|510|head|1150
 36bd4c399d050f71 guard-lines/down|gloves|high|sword-heavy|510|chest|850
 84b55531076a76aa guard-lines/down|gloves|high|sword-heavy|510|chest|1000
 3cb2dff643513f83 guard-lines/down|gloves|high|sword-heavy|510|chest|1150
-1bbc66d1f2ec6344 guard-lines|gloves|high|sword-heavy|510|legs|850
+25e7bc3d3ddb2001 guard-lines|gloves|high|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines|gloves|high|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines|gloves|high|sword-heavy|510|legs|1150
-1bbc66d1f2ec6344 guard-lines/down|gloves|high|sword-heavy|510|legs|850
+a1a43a223ffc098c guard-lines|gloves|high|sword-heavy|510|legs|1150
+25e7bc3d3ddb2001 guard-lines/down|gloves|high|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines/down|gloves|high|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines/down|gloves|high|sword-heavy|510|legs|1150
+a1a43a223ffc098c guard-lines/down|gloves|high|sword-heavy|510|legs|1150
 02a2df2ee8319304 guard-lines|gloves|high|mace-light|0|head|850
 a39f4fb9d5362cd0 guard-lines|gloves|high|mace-light|0|head|1000
 69f53b3ac4f98907 guard-lines|gloves|high|mace-light|0|head|1150
@@ -33902,10 +34041,10 @@ c7f9d3f944563c7c guard-lines|gloves|high|mace-heavy|510|legs|1150
 c7f9d3f944563c7c guard-lines/down|gloves|high|mace-heavy|510|legs|1150
 8456ec777366bb53 guard-lines|gloves|middle|sword-light|0|head|850
 4c63881a65765be2 guard-lines|gloves|middle|sword-light|0|head|1000
-b87cb5dda10c4ece guard-lines|gloves|middle|sword-light|0|head|1150
+48e90502b1110766 guard-lines|gloves|middle|sword-light|0|head|1150
 8456ec777366bb53 guard-lines/down|gloves|middle|sword-light|0|head|850
 4c63881a65765be2 guard-lines/down|gloves|middle|sword-light|0|head|1000
-b87cb5dda10c4ece guard-lines/down|gloves|middle|sword-light|0|head|1150
+48e90502b1110766 guard-lines/down|gloves|middle|sword-light|0|head|1150
 3f01cc987e9fa00e guard-lines|gloves|middle|sword-light|0|chest|850
 71a3bd59236c0d54 guard-lines|gloves|middle|sword-light|0|chest|1000
 aa10580a7ed5435b guard-lines|gloves|middle|sword-light|0|chest|1150
@@ -33918,12 +34057,12 @@ eaf83307f36d51c7 guard-lines|gloves|middle|sword-light|0|legs|1000
 ca0d694fda50c2c9 guard-lines/down|gloves|middle|sword-light|0|legs|850
 eaf83307f36d51c7 guard-lines/down|gloves|middle|sword-light|0|legs|1000
 7eaba533c2a033bf guard-lines/down|gloves|middle|sword-light|0|legs|1150
-a6922941693c10d4 guard-lines|gloves|middle|sword-light|510|head|850
-1e906f05e11080bc guard-lines|gloves|middle|sword-light|510|head|1000
-3e87c0ab1a3a7331 guard-lines|gloves|middle|sword-light|510|head|1150
-a6922941693c10d4 guard-lines/down|gloves|middle|sword-light|510|head|850
-1e906f05e11080bc guard-lines/down|gloves|middle|sword-light|510|head|1000
-3e87c0ab1a3a7331 guard-lines/down|gloves|middle|sword-light|510|head|1150
+ebb4c82617d1470c guard-lines|gloves|middle|sword-light|510|head|850
+12eb7b2c1fd2df88 guard-lines|gloves|middle|sword-light|510|head|1000
+4d5e9065a789c4c4 guard-lines|gloves|middle|sword-light|510|head|1150
+ebb4c82617d1470c guard-lines/down|gloves|middle|sword-light|510|head|850
+12eb7b2c1fd2df88 guard-lines/down|gloves|middle|sword-light|510|head|1000
+4d5e9065a789c4c4 guard-lines/down|gloves|middle|sword-light|510|head|1150
 0fb337eb34f12a8c guard-lines|gloves|middle|sword-light|510|chest|850
 1dc5cac60b0527a9 guard-lines|gloves|middle|sword-light|510|chest|1000
 9f09a3863dec95d7 guard-lines|gloves|middle|sword-light|510|chest|1150
@@ -33932,34 +34071,34 @@ a6922941693c10d4 guard-lines/down|gloves|middle|sword-light|510|head|850
 9f09a3863dec95d7 guard-lines/down|gloves|middle|sword-light|510|chest|1150
 0c9c54034911800e guard-lines|gloves|middle|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines|gloves|middle|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines|gloves|middle|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines|gloves|middle|sword-light|510|legs|1150
 0c9c54034911800e guard-lines/down|gloves|middle|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines/down|gloves|middle|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines/down|gloves|middle|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines/down|gloves|middle|sword-light|510|legs|1150
 f61abe7f34d7eb64 guard-lines|gloves|middle|sword-heavy|0|chest|850
-05b55ee9dba77ab8 guard-lines|gloves|middle|sword-heavy|0|chest|1000
+2060a64fb100e7cc guard-lines|gloves|middle|sword-heavy|0|chest|1000
 a33c4a71d9249a52 guard-lines|gloves|middle|sword-heavy|0|chest|1150
 f61abe7f34d7eb64 guard-lines/down|gloves|middle|sword-heavy|0|chest|850
-05b55ee9dba77ab8 guard-lines/down|gloves|middle|sword-heavy|0|chest|1000
+2060a64fb100e7cc guard-lines/down|gloves|middle|sword-heavy|0|chest|1000
 a33c4a71d9249a52 guard-lines/down|gloves|middle|sword-heavy|0|chest|1150
-08bbaf8701ade72a guard-lines|gloves|middle|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines|gloves|middle|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines|gloves|middle|sword-heavy|0|legs|1150
-08bbaf8701ade72a guard-lines/down|gloves|middle|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines/down|gloves|middle|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines/down|gloves|middle|sword-heavy|0|legs|1150
-4e5ae827c7369269 guard-lines|gloves|middle|sword-heavy|510|chest|850
+af166b59c8ec5fbc guard-lines|gloves|middle|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines|gloves|middle|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines|gloves|middle|sword-heavy|0|legs|1150
+af166b59c8ec5fbc guard-lines/down|gloves|middle|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines/down|gloves|middle|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines/down|gloves|middle|sword-heavy|0|legs|1150
+1ae940c51382046b guard-lines|gloves|middle|sword-heavy|510|chest|850
 8aec65afac5f65b6 guard-lines|gloves|middle|sword-heavy|510|chest|1000
-d5075119f7f9adbb guard-lines|gloves|middle|sword-heavy|510|chest|1150
-4e5ae827c7369269 guard-lines/down|gloves|middle|sword-heavy|510|chest|850
+68fd25389dbd0cda guard-lines|gloves|middle|sword-heavy|510|chest|1150
+1ae940c51382046b guard-lines/down|gloves|middle|sword-heavy|510|chest|850
 8aec65afac5f65b6 guard-lines/down|gloves|middle|sword-heavy|510|chest|1000
-d5075119f7f9adbb guard-lines/down|gloves|middle|sword-heavy|510|chest|1150
-1bbc66d1f2ec6344 guard-lines|gloves|middle|sword-heavy|510|legs|850
+68fd25389dbd0cda guard-lines/down|gloves|middle|sword-heavy|510|chest|1150
+25e7bc3d3ddb2001 guard-lines|gloves|middle|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines|gloves|middle|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines|gloves|middle|sword-heavy|510|legs|1150
-1bbc66d1f2ec6344 guard-lines/down|gloves|middle|sword-heavy|510|legs|850
+a1a43a223ffc098c guard-lines|gloves|middle|sword-heavy|510|legs|1150
+25e7bc3d3ddb2001 guard-lines/down|gloves|middle|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines/down|gloves|middle|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines/down|gloves|middle|sword-heavy|510|legs|1150
+a1a43a223ffc098c guard-lines/down|gloves|middle|sword-heavy|510|legs|1150
 02a2df2ee8319304 guard-lines|gloves|middle|mace-light|0|head|850
 a39f4fb9d5362cd0 guard-lines|gloves|middle|mace-light|0|head|1000
 45a823ba269747ec guard-lines|gloves|middle|mace-light|0|head|1150
@@ -34032,60 +34171,56 @@ c7f9d3f944563c7c guard-lines|gloves|middle|mace-heavy|510|legs|1150
 01e8fa3e9e06cba2 guard-lines/down|gloves|middle|mace-heavy|510|legs|850
 974987964d526522 guard-lines/down|gloves|middle|mace-heavy|510|legs|1000
 c7f9d3f944563c7c guard-lines/down|gloves|middle|mace-heavy|510|legs|1150
-d02f073a978c3e1c guard-lines|gloves|low|sword-light|0|head|850
-29a7cec7a9e45bca guard-lines|gloves|low|sword-light|0|head|1000
-eea05b783f4c20c6 guard-lines|gloves|low|sword-light|0|head|1150
-d02f073a978c3e1c guard-lines/down|gloves|low|sword-light|0|head|850
-29a7cec7a9e45bca guard-lines/down|gloves|low|sword-light|0|head|1000
-eea05b783f4c20c6 guard-lines/down|gloves|low|sword-light|0|head|1150
-664c6de3b7b8f2be guard-lines|gloves|low|sword-light|0|chest|850
-d0c4b89e269a3ee2 guard-lines|gloves|low|sword-light|0|chest|1000
-88e402ea92a7cc6f guard-lines|gloves|low|sword-light|0|chest|1150
-664c6de3b7b8f2be guard-lines/down|gloves|low|sword-light|0|chest|850
-d0c4b89e269a3ee2 guard-lines/down|gloves|low|sword-light|0|chest|1000
-88e402ea92a7cc6f guard-lines/down|gloves|low|sword-light|0|chest|1150
+46e4bcefe7eb60a4 guard-lines|gloves|low|sword-light|0|head|850
+46e4bcefe7eb60a4 guard-lines/down|gloves|low|sword-light|0|head|850
+7d8107f94b20201e guard-lines|gloves|low|sword-light|0|chest|850
+861d98227c4dccf9 guard-lines|gloves|low|sword-light|0|chest|1000
+c0efc62af2081ec5 guard-lines|gloves|low|sword-light|0|chest|1150
+7d8107f94b20201e guard-lines/down|gloves|low|sword-light|0|chest|850
+861d98227c4dccf9 guard-lines/down|gloves|low|sword-light|0|chest|1000
+c0efc62af2081ec5 guard-lines/down|gloves|low|sword-light|0|chest|1150
 ca0d694fda50c2c9 guard-lines|gloves|low|sword-light|0|legs|850
 eaf83307f36d51c7 guard-lines|gloves|low|sword-light|0|legs|1000
 7eaba533c2a033bf guard-lines|gloves|low|sword-light|0|legs|1150
 ca0d694fda50c2c9 guard-lines/down|gloves|low|sword-light|0|legs|850
 eaf83307f36d51c7 guard-lines/down|gloves|low|sword-light|0|legs|1000
 7eaba533c2a033bf guard-lines/down|gloves|low|sword-light|0|legs|1150
-b4f53517f3d9b8e1 guard-lines|gloves|low|sword-light|510|chest|850
+9ba852e608d3225f guard-lines|gloves|low|sword-light|510|chest|850
 3eb3398d597862d1 guard-lines|gloves|low|sword-light|510|chest|1000
-6834a686d8b7ab64 guard-lines|gloves|low|sword-light|510|chest|1150
-b4f53517f3d9b8e1 guard-lines/down|gloves|low|sword-light|510|chest|850
+3d25bc0abd69dc7d guard-lines|gloves|low|sword-light|510|chest|1150
+9ba852e608d3225f guard-lines/down|gloves|low|sword-light|510|chest|850
 3eb3398d597862d1 guard-lines/down|gloves|low|sword-light|510|chest|1000
-6834a686d8b7ab64 guard-lines/down|gloves|low|sword-light|510|chest|1150
+3d25bc0abd69dc7d guard-lines/down|gloves|low|sword-light|510|chest|1150
 0c9c54034911800e guard-lines|gloves|low|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines|gloves|low|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines|gloves|low|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines|gloves|low|sword-light|510|legs|1150
 0c9c54034911800e guard-lines/down|gloves|low|sword-light|510|legs|850
 9b0160677bfbdc8a guard-lines/down|gloves|low|sword-light|510|legs|1000
-180f3f84f8c6d6f7 guard-lines/down|gloves|low|sword-light|510|legs|1150
+08ce5f43858b0e92 guard-lines/down|gloves|low|sword-light|510|legs|1150
 0da2fb2b33c27457 guard-lines|gloves|low|sword-heavy|0|chest|850
 fe9b895856b547a5 guard-lines|gloves|low|sword-heavy|0|chest|1000
 4f51f12b309be74e guard-lines|gloves|low|sword-heavy|0|chest|1150
 0da2fb2b33c27457 guard-lines/down|gloves|low|sword-heavy|0|chest|850
 fe9b895856b547a5 guard-lines/down|gloves|low|sword-heavy|0|chest|1000
 4f51f12b309be74e guard-lines/down|gloves|low|sword-heavy|0|chest|1150
-08bbaf8701ade72a guard-lines|gloves|low|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines|gloves|low|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines|gloves|low|sword-heavy|0|legs|1150
-08bbaf8701ade72a guard-lines/down|gloves|low|sword-heavy|0|legs|850
-a55ddf16ec2f7fe9 guard-lines/down|gloves|low|sword-heavy|0|legs|1000
-12e744ad1cca5146 guard-lines/down|gloves|low|sword-heavy|0|legs|1150
-25a232e3de2a8b6e guard-lines|gloves|low|sword-heavy|510|chest|850
-4f024c09bbf0dbac guard-lines|gloves|low|sword-heavy|510|chest|1000
-3535db300dda1bac guard-lines|gloves|low|sword-heavy|510|chest|1150
-25a232e3de2a8b6e guard-lines/down|gloves|low|sword-heavy|510|chest|850
-4f024c09bbf0dbac guard-lines/down|gloves|low|sword-heavy|510|chest|1000
-3535db300dda1bac guard-lines/down|gloves|low|sword-heavy|510|chest|1150
-1bbc66d1f2ec6344 guard-lines|gloves|low|sword-heavy|510|legs|850
+af166b59c8ec5fbc guard-lines|gloves|low|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines|gloves|low|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines|gloves|low|sword-heavy|0|legs|1150
+af166b59c8ec5fbc guard-lines/down|gloves|low|sword-heavy|0|legs|850
+6495b13fbcf73f66 guard-lines/down|gloves|low|sword-heavy|0|legs|1000
+20a03eb25a8f903d guard-lines/down|gloves|low|sword-heavy|0|legs|1150
+6c17184e2d3b0489 guard-lines|gloves|low|sword-heavy|510|chest|850
+98324076e72437c9 guard-lines|gloves|low|sword-heavy|510|chest|1000
+540e2c1207063e4b guard-lines|gloves|low|sword-heavy|510|chest|1150
+6c17184e2d3b0489 guard-lines/down|gloves|low|sword-heavy|510|chest|850
+98324076e72437c9 guard-lines/down|gloves|low|sword-heavy|510|chest|1000
+540e2c1207063e4b guard-lines/down|gloves|low|sword-heavy|510|chest|1150
+25e7bc3d3ddb2001 guard-lines|gloves|low|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines|gloves|low|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines|gloves|low|sword-heavy|510|legs|1150
-1bbc66d1f2ec6344 guard-lines/down|gloves|low|sword-heavy|510|legs|850
+a1a43a223ffc098c guard-lines|gloves|low|sword-heavy|510|legs|1150
+25e7bc3d3ddb2001 guard-lines/down|gloves|low|sword-heavy|510|legs|850
 86a5b43d047c6dc6 guard-lines/down|gloves|low|sword-heavy|510|legs|1000
-26ab0bb1ee6f5302 guard-lines/down|gloves|low|sword-heavy|510|legs|1150
+a1a43a223ffc098c guard-lines/down|gloves|low|sword-heavy|510|legs|1150
 02a2df2ee8319304 guard-lines|gloves|low|mace-light|0|head|850
 a39f4fb9d5362cd0 guard-lines|gloves|low|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|gloves|low|mace-light|0|head|1150
@@ -34164,47 +34299,47 @@ c7f9d3f944563c7c guard-lines/down|gloves|low|mace-heavy|510|legs|1150
 8163ee6f79f61499 guard-lines/down|mace|high|sword-light|0|chest|850
 6f4adeee3e4bfde2 guard-lines/down|mace|high|sword-light|0|chest|1000
 24ece22c80c5f70e guard-lines/down|mace|high|sword-light|0|chest|1150
-8a0d13873ff62dd2 guard-lines|mace|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|mace|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|mace|high|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|mace|high|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|mace|high|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|mace|high|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines|mace|high|sword-light|0|legs|850
+216d71bce027877c guard-lines|mace|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|mace|high|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|mace|high|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|mace|high|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|mace|high|sword-light|0|legs|1150
 22347a00dfe3bac0 guard-lines|mace|high|sword-light|510|chest|850
 5c9ed4def4cd344b guard-lines|mace|high|sword-light|510|chest|1000
 b3c4b4d1e32e32fc guard-lines|mace|high|sword-light|510|chest|1150
 22347a00dfe3bac0 guard-lines/down|mace|high|sword-light|510|chest|850
 5c9ed4def4cd344b guard-lines/down|mace|high|sword-light|510|chest|1000
 b3c4b4d1e32e32fc guard-lines/down|mace|high|sword-light|510|chest|1150
-6743f7a8e58df87a guard-lines|mace|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|mace|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|mace|high|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|mace|high|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|mace|high|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|mace|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines|mace|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines|mace|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines|mace|high|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|mace|high|sword-light|510|legs|850
+e3adcfca5b6122a2 guard-lines/down|mace|high|sword-light|510|legs|1000
+4d9a09055e19c24c guard-lines/down|mace|high|sword-light|510|legs|1150
 b43a59bbece83d12 guard-lines|mace|high|sword-heavy|0|chest|850
-7a8204abcd6ff038 guard-lines|mace|high|sword-heavy|0|chest|1000
-5dbcfca2053cd01e guard-lines|mace|high|sword-heavy|0|chest|1150
+6c882b992d146b01 guard-lines|mace|high|sword-heavy|0|chest|1000
+62364ab47f842d6d guard-lines|mace|high|sword-heavy|0|chest|1150
 b43a59bbece83d12 guard-lines/down|mace|high|sword-heavy|0|chest|850
-7a8204abcd6ff038 guard-lines/down|mace|high|sword-heavy|0|chest|1000
-5dbcfca2053cd01e guard-lines/down|mace|high|sword-heavy|0|chest|1150
+6c882b992d146b01 guard-lines/down|mace|high|sword-heavy|0|chest|1000
+62364ab47f842d6d guard-lines/down|mace|high|sword-heavy|0|chest|1150
 c3136cea2c29795a guard-lines|mace|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines|mace|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines|mace|high|sword-heavy|0|legs|1150
+028c9a15867dc1c3 guard-lines|mace|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines|mace|high|sword-heavy|0|legs|1150
 c3136cea2c29795a guard-lines/down|mace|high|sword-heavy|0|legs|850
-444f7359a01e6b8d guard-lines/down|mace|high|sword-heavy|0|legs|1000
-0e0e70bccd353f04 guard-lines/down|mace|high|sword-heavy|0|legs|1150
-94fd94c887143fde guard-lines|mace|high|sword-heavy|510|chest|850
-be2d651d12a63c30 guard-lines|mace|high|sword-heavy|510|chest|1000
+028c9a15867dc1c3 guard-lines/down|mace|high|sword-heavy|0|legs|1000
+3bf560f753eaf7b1 guard-lines/down|mace|high|sword-heavy|0|legs|1150
+1a5256d98dbda0cd guard-lines|mace|high|sword-heavy|510|chest|850
+0ecbb31d2640e4dc guard-lines|mace|high|sword-heavy|510|chest|1000
 6bd155301aa92786 guard-lines|mace|high|sword-heavy|510|chest|1150
-94fd94c887143fde guard-lines/down|mace|high|sword-heavy|510|chest|850
-be2d651d12a63c30 guard-lines/down|mace|high|sword-heavy|510|chest|1000
+1a5256d98dbda0cd guard-lines/down|mace|high|sword-heavy|510|chest|850
+0ecbb31d2640e4dc guard-lines/down|mace|high|sword-heavy|510|chest|1000
 6bd155301aa92786 guard-lines/down|mace|high|sword-heavy|510|chest|1150
-0473101917cfb2ab guard-lines|mace|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines|mace|high|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines|mace|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines|mace|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines|mace|high|sword-heavy|510|legs|1150
-0473101917cfb2ab guard-lines/down|mace|high|sword-heavy|510|legs|850
-6ad8d3c6ee07fbcc guard-lines/down|mace|high|sword-heavy|510|legs|1000
+2f00a59018922dfb guard-lines/down|mace|high|sword-heavy|510|legs|850
+1f8983aeb1535270 guard-lines/down|mace|high|sword-heavy|510|legs|1000
 d89627db794b8391 guard-lines/down|mace|high|sword-heavy|510|legs|1150
 05c116620496a06e guard-lines|mace|high|mace-light|0|head|850
 ece18d450e577f92 guard-lines|mace|high|mace-light|0|head|1000
@@ -34278,42 +34413,42 @@ edb930d07932d31b guard-lines|mace|high|mace-heavy|510|legs|1150
 d5a6773f72067b89 guard-lines/down|mace|high|mace-heavy|510|legs|850
 2616a2d760c4d161 guard-lines/down|mace|high|mace-heavy|510|legs|1000
 edb930d07932d31b guard-lines/down|mace|high|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|mace|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|mace|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|mace|middle|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|mace|middle|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|mace|middle|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|mace|middle|sword-light|0|head|1150
-8a0d13873ff62dd2 guard-lines|mace|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines|mace|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines|mace|middle|sword-light|0|legs|1150
-8a0d13873ff62dd2 guard-lines/down|mace|middle|sword-light|0|legs|850
-351fce5f274185a8 guard-lines/down|mace|middle|sword-light|0|legs|1000
-3716b1b17d0f2724 guard-lines/down|mace|middle|sword-light|0|legs|1150
-8706e8cbf889cb40 guard-lines|mace|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines|mace|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|mace|middle|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|mace|middle|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|mace|middle|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|mace|middle|sword-light|510|head|1150
-6743f7a8e58df87a guard-lines|mace|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines|mace|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines|mace|middle|sword-light|510|legs|1150
-6743f7a8e58df87a guard-lines/down|mace|middle|sword-light|510|legs|850
-87336aa5c38d83fe guard-lines/down|mace|middle|sword-light|510|legs|1000
-6e47f23f99942dc6 guard-lines/down|mace|middle|sword-light|510|legs|1150
+4866c28c09175a5d guard-lines|mace|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines|mace|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines|mace|middle|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|mace|middle|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|mace|middle|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|mace|middle|sword-light|0|head|1150
+66285cddbab7c361 guard-lines|mace|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines|mace|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines|mace|middle|sword-light|0|legs|1150
+66285cddbab7c361 guard-lines/down|mace|middle|sword-light|0|legs|850
+216d71bce027877c guard-lines/down|mace|middle|sword-light|0|legs|1000
+8f9a3e3052c979ee guard-lines/down|mace|middle|sword-light|0|legs|1150
+65f8138461edd75b guard-lines|mace|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|mace|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|mace|middle|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|mace|middle|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|mace|middle|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|mace|middle|sword-light|510|head|1150
+403ba0ae0e96534a guard-lines|mace|middle|sword-light|510|legs|850
+d13f473fdfde1873 guard-lines|mace|middle|sword-light|510|legs|1000
+14da3e05b9a32e5b guard-lines|mace|middle|sword-light|510|legs|1150
+403ba0ae0e96534a guard-lines/down|mace|middle|sword-light|510|legs|850
+d13f473fdfde1873 guard-lines/down|mace|middle|sword-light|510|legs|1000
+14da3e05b9a32e5b guard-lines/down|mace|middle|sword-light|510|legs|1150
 89729b3946021837 guard-lines|mace|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines|mace|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines|mace|middle|sword-heavy|0|head|1150
 89729b3946021837 guard-lines/down|mace|middle|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|mace|middle|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|mace|middle|sword-heavy|0|head|1150
-3f4187331c81c08c guard-lines|mace|middle|sword-heavy|0|legs|850
+3dedba3d09b38f14 guard-lines|mace|middle|sword-heavy|0|legs|850
 d87d0076c9a699c6 guard-lines|mace|middle|sword-heavy|0|legs|1000
-f7ff87076d0fe9df guard-lines|mace|middle|sword-heavy|0|legs|1150
-3f4187331c81c08c guard-lines/down|mace|middle|sword-heavy|0|legs|850
+a6aa2b38d18b9fd6 guard-lines|mace|middle|sword-heavy|0|legs|1150
+3dedba3d09b38f14 guard-lines/down|mace|middle|sword-heavy|0|legs|850
 d87d0076c9a699c6 guard-lines/down|mace|middle|sword-heavy|0|legs|1000
-f7ff87076d0fe9df guard-lines/down|mace|middle|sword-heavy|0|legs|1150
+a6aa2b38d18b9fd6 guard-lines/down|mace|middle|sword-heavy|0|legs|1150
 b6b034cbd4591d9b guard-lines|mace|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|mace|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|mace|middle|sword-heavy|510|head|1150
@@ -34321,10 +34456,10 @@ b6b034cbd4591d9b guard-lines/down|mace|middle|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|mace|middle|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|mace|middle|sword-heavy|510|head|1150
 4c7848769fcafccf guard-lines|mace|middle|sword-heavy|510|legs|850
-6e58d33dfb7a39d7 guard-lines|mace|middle|sword-heavy|510|legs|1000
+0cd91eed1f3cab21 guard-lines|mace|middle|sword-heavy|510|legs|1000
 026e48839ec94989 guard-lines|mace|middle|sword-heavy|510|legs|1150
 4c7848769fcafccf guard-lines/down|mace|middle|sword-heavy|510|legs|850
-6e58d33dfb7a39d7 guard-lines/down|mace|middle|sword-heavy|510|legs|1000
+0cd91eed1f3cab21 guard-lines/down|mace|middle|sword-heavy|510|legs|1000
 026e48839ec94989 guard-lines/down|mace|middle|sword-heavy|510|legs|1150
 05c116620496a06e guard-lines|mace|middle|mace-light|0|head|850
 fc226d86819347f7 guard-lines|mace|middle|mace-light|0|head|1000
@@ -34398,24 +34533,24 @@ c1a9c7a63980e92a guard-lines/down|mace|middle|mace-heavy|510|chest|1000
 42b617971a64cba4 guard-lines/down|mace|middle|mace-heavy|510|legs|850
 6d35e84446350a88 guard-lines/down|mace|middle|mace-heavy|510|legs|1000
 9ff5adf8bb2363f1 guard-lines/down|mace|middle|mace-heavy|510|legs|1150
-ef60bef04d0942a1 guard-lines|mace|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines|mace|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines|mace|low|sword-light|0|head|1150
-ef60bef04d0942a1 guard-lines/down|mace|low|sword-light|0|head|850
-9274a2e677a313d4 guard-lines/down|mace|low|sword-light|0|head|1000
-7958c6c709f64669 guard-lines/down|mace|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines|mace|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines|mace|low|sword-light|0|head|1000
+643075d63962de6c guard-lines|mace|low|sword-light|0|head|1150
+4866c28c09175a5d guard-lines/down|mace|low|sword-light|0|head|850
+108057c49e3fc85b guard-lines/down|mace|low|sword-light|0|head|1000
+643075d63962de6c guard-lines/down|mace|low|sword-light|0|head|1150
 1143791890f107a0 guard-lines|mace|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines|mace|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines|mace|low|sword-light|0|chest|1150
 1143791890f107a0 guard-lines/down|mace|low|sword-light|0|chest|850
 34352df0d6b631c9 guard-lines/down|mace|low|sword-light|0|chest|1000
 740ee3dff4f2115a guard-lines/down|mace|low|sword-light|0|chest|1150
-8706e8cbf889cb40 guard-lines|mace|low|sword-light|510|head|850
-cceccb2be519952d guard-lines|mace|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines|mace|low|sword-light|510|head|1150
-8706e8cbf889cb40 guard-lines/down|mace|low|sword-light|510|head|850
-cceccb2be519952d guard-lines/down|mace|low|sword-light|510|head|1000
-40808b8cfe3e468c guard-lines/down|mace|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines|mace|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines|mace|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines|mace|low|sword-light|510|head|1150
+65f8138461edd75b guard-lines/down|mace|low|sword-light|510|head|850
+a0a615f5a8850f87 guard-lines/down|mace|low|sword-light|510|head|1000
+b2df6070a741fd52 guard-lines/down|mace|low|sword-light|510|head|1150
 1743b80267c592f2 guard-lines|mace|low|sword-light|510|chest|850
 8aded436bb9cd689 guard-lines|mace|low|sword-light|510|chest|1000
 dfef223aa685574e guard-lines|mace|low|sword-light|510|chest|1150
@@ -34428,24 +34563,24 @@ dfef223aa685574e guard-lines/down|mace|low|sword-light|510|chest|1150
 89729b3946021837 guard-lines/down|mace|low|sword-heavy|0|head|850
 7b0e0b920d8025a5 guard-lines/down|mace|low|sword-heavy|0|head|1000
 18694fd5a9fc5db1 guard-lines/down|mace|low|sword-heavy|0|head|1150
-bd36b72fddf269f3 guard-lines|mace|low|sword-heavy|0|chest|850
+a802f58f32559ee4 guard-lines|mace|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines|mace|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines|mace|low|sword-heavy|0|chest|1150
-bd36b72fddf269f3 guard-lines/down|mace|low|sword-heavy|0|chest|850
+7db44b6c88a68792 guard-lines|mace|low|sword-heavy|0|chest|1150
+a802f58f32559ee4 guard-lines/down|mace|low|sword-heavy|0|chest|850
 a2e643f952e1ad82 guard-lines/down|mace|low|sword-heavy|0|chest|1000
-ddece4233ed1939e guard-lines/down|mace|low|sword-heavy|0|chest|1150
+7db44b6c88a68792 guard-lines/down|mace|low|sword-heavy|0|chest|1150
 b6b034cbd4591d9b guard-lines|mace|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines|mace|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines|mace|low|sword-heavy|510|head|1150
 b6b034cbd4591d9b guard-lines/down|mace|low|sword-heavy|510|head|850
 52e75ac6aafb8bfd guard-lines/down|mace|low|sword-heavy|510|head|1000
 79f188d6882fc687 guard-lines/down|mace|low|sword-heavy|510|head|1150
-62381b29bc98efc8 guard-lines|mace|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines|mace|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines|mace|low|sword-heavy|510|chest|1150
-62381b29bc98efc8 guard-lines/down|mace|low|sword-heavy|510|chest|850
-e22a7e3296408347 guard-lines/down|mace|low|sword-heavy|510|chest|1000
-836b300d3bf4fcbf guard-lines/down|mace|low|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines|mace|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines|mace|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines|mace|low|sword-heavy|510|chest|1150
+e4e94d73e56f18a7 guard-lines/down|mace|low|sword-heavy|510|chest|850
+6409485da7f11235 guard-lines/down|mace|low|sword-heavy|510|chest|1000
+6132f374e56dfc95 guard-lines/down|mace|low|sword-heavy|510|chest|1150
 fae8a808072fbf7f guard-lines|mace|low|mace-light|0|head|850
 58f5c4861247da5c guard-lines|mace|low|mace-light|0|head|1000
 12b35bd88c04ca68 guard-lines|mace|low|mace-light|0|head|1150
@@ -34518,66 +34653,64 @@ c1a9c7a63980e92a guard-lines/down|mace|low|mace-heavy|510|chest|1000
 1153511f59664f56 guard-lines/down|mace|low|mace-heavy|510|legs|850
 3fcdd2a939c2adcf guard-lines/down|mace|low|mace-heavy|510|legs|1000
 5d6f55390e1b25b8 guard-lines/down|mace|low|mace-heavy|510|legs|1150
-55b056691f5b8205 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|850
-81e9a87f1b069739 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1000
-39c12cbc39deb9d0 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1150
-55b056691f5b8205 guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|850
-81e9a87f1b069739 guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|1000
-39c12cbc39deb9d0 guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|1150
-22f919ff22db9363 guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|850
-d8b6aed4bfacd62c guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|1000
-d2bb49a7f87b592f guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|1150
-22f919ff22db9363 guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|850
-d8b6aed4bfacd62c guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|1000
-d2bb49a7f87b592f guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|1150
+2ce2b6c3d9413718 guard-lines-gloves|gloves|low|sword-light|0|1650@1121|850
+5d339ae0c124b66f guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1000
+2b55aebf5448ab4b guard-lines-gloves|gloves|low|sword-light|0|1650@1121|1150
+2ce2b6c3d9413718 guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|850
+5d339ae0c124b66f guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|1000
+2b55aebf5448ab4b guard-lines-gloves/down|gloves|low|sword-light|0|1650@1121|1150
+ec1e4c52838a0dcd guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|850
+24dff30c7a081b2e guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|1000
+54052a83d09c6b27 guard-lines-gloves|gloves|low|sword-heavy|0|1650@1121|1150
+ec1e4c52838a0dcd guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|850
+24dff30c7a081b2e guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|1000
+54052a83d09c6b27 guard-lines-gloves/down|gloves|low|sword-heavy|0|1650@1121|1150
 733c342ac6a39ae8 guard-lines-gloves|gloves|low|sword-light|0|1500@1221|850
-85bb06cc5ae15453 guard-lines-gloves|gloves|low|sword-light|0|1500@1221|1000
-f92b08e79996937b guard-lines-gloves|gloves|low|sword-light|0|1500@1221|1150
+84e79ebb0fba742e guard-lines-gloves|gloves|low|sword-light|0|1500@1221|1000
+54800646bf624f18 guard-lines-gloves|gloves|low|sword-light|0|1500@1221|1150
 733c342ac6a39ae8 guard-lines-gloves/down|gloves|low|sword-light|0|1500@1221|850
-85bb06cc5ae15453 guard-lines-gloves/down|gloves|low|sword-light|0|1500@1221|1000
-f92b08e79996937b guard-lines-gloves/down|gloves|low|sword-light|0|1500@1221|1150
-7056fa6f80bede67 guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|850
-1b7c609774e770d1 guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|1000
-7e9c4aebb473821c guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|1150
-7056fa6f80bede67 guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|850
-1b7c609774e770d1 guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|1000
-7e9c4aebb473821c guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|1150
+84e79ebb0fba742e guard-lines-gloves/down|gloves|low|sword-light|0|1500@1221|1000
+54800646bf624f18 guard-lines-gloves/down|gloves|low|sword-light|0|1500@1221|1150
+d1743187cb00c851 guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|850
+7c1e7d2bc880f7a6 guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|1000
+3b19eb8b5e4da0f3 guard-lines-gloves|gloves|low|sword-heavy|0|1500@1221|1150
+d1743187cb00c851 guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|850
+7c1e7d2bc880f7a6 guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|1000
+3b19eb8b5e4da0f3 guard-lines-gloves/down|gloves|low|sword-heavy|0|1500@1221|1150
 02a2df2ee8319304 guard-lines-gloves|gloves|low|mace-light|0|1800@1070|850
 a39f4fb9d5362cd0 guard-lines-gloves|gloves|low|mace-light|0|1800@1070|1000
 12b35bd88c04ca68 guard-lines-gloves|gloves|low|mace-light|0|1800@1070|1150
 02a2df2ee8319304 guard-lines-gloves/down|gloves|low|mace-light|0|1800@1070|850
 a39f4fb9d5362cd0 guard-lines-gloves/down|gloves|low|mace-light|0|1800@1070|1000
 12b35bd88c04ca68 guard-lines-gloves/down|gloves|low|mace-light|0|1800@1070|1150
-ef60bef04d0942a1 parry-lines|sword|middle|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|sword|middle|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|sword|middle|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|sword|middle|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|sword|middle|sword-light|0|head|67|1000
-7958c6c709f64669 parry-lines|sword|middle|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|sword|middle|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|sword|middle|sword-light|0|head|100|1000
-7958c6c709f64669 parry-lines|sword|middle|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|sword|middle|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|sword|middle|sword-light|0|head|133|1000
-7958c6c709f64669 parry-lines|sword|middle|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|sword|middle|sword-light|0|head|33|850
+4866c28c09175a5d parry-lines|sword|middle|sword-light|0|head|67|850
+108057c49e3fc85b parry-lines|sword|middle|sword-light|0|head|67|1000
+643075d63962de6c parry-lines|sword|middle|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|sword|middle|sword-light|0|head|100|850
+108057c49e3fc85b parry-lines|sword|middle|sword-light|0|head|100|1000
+643075d63962de6c parry-lines|sword|middle|sword-light|0|head|100|1150
+4866c28c09175a5d parry-lines|sword|middle|sword-light|0|head|133|850
+108057c49e3fc85b parry-lines|sword|middle|sword-light|0|head|133|1000
+643075d63962de6c parry-lines|sword|middle|sword-light|0|head|133|1150
 1143791890f107a0 parry-lines|sword|middle|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|sword|middle|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|sword|middle|sword-light|0|chest|33|1150
 1143791890f107a0 parry-lines|sword|middle|sword-light|0|chest|67|850
 34352df0d6b631c9 parry-lines|sword|middle|sword-light|0|chest|67|1000
 740ee3dff4f2115a parry-lines|sword|middle|sword-light|0|chest|67|1150
-8706e8cbf889cb40 parry-lines|sword|middle|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|sword|middle|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|sword|middle|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|sword|middle|sword-light|510|head|67|850
-cceccb2be519952d parry-lines|sword|middle|sword-light|510|head|67|1000
-40808b8cfe3e468c parry-lines|sword|middle|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|sword|middle|sword-light|510|head|100|850
-cceccb2be519952d parry-lines|sword|middle|sword-light|510|head|100|1000
-40808b8cfe3e468c parry-lines|sword|middle|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|sword|middle|sword-light|510|head|133|850
-cceccb2be519952d parry-lines|sword|middle|sword-light|510|head|133|1000
-40808b8cfe3e468c parry-lines|sword|middle|sword-light|510|head|133|1150
+65f8138461edd75b parry-lines|sword|middle|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|sword|middle|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|sword|middle|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|sword|middle|sword-light|510|head|67|850
+a0a615f5a8850f87 parry-lines|sword|middle|sword-light|510|head|67|1000
+b2df6070a741fd52 parry-lines|sword|middle|sword-light|510|head|67|1150
+65f8138461edd75b parry-lines|sword|middle|sword-light|510|head|100|850
+a0a615f5a8850f87 parry-lines|sword|middle|sword-light|510|head|100|1000
+b2df6070a741fd52 parry-lines|sword|middle|sword-light|510|head|100|1150
+65f8138461edd75b parry-lines|sword|middle|sword-light|510|head|133|850
+a0a615f5a8850f87 parry-lines|sword|middle|sword-light|510|head|133|1000
+b2df6070a741fd52 parry-lines|sword|middle|sword-light|510|head|133|1150
 1743b80267c592f2 parry-lines|sword|middle|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|sword|middle|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|sword|middle|sword-light|510|chest|33|1150
@@ -34593,12 +34726,12 @@ dfef223aa685574e parry-lines|sword|middle|sword-light|510|chest|67|1150
 89729b3946021837 parry-lines|sword|middle|sword-heavy|0|head|133|850
 7b0e0b920d8025a5 parry-lines|sword|middle|sword-heavy|0|head|133|1000
 18694fd5a9fc5db1 parry-lines|sword|middle|sword-heavy|0|head|133|1150
-bd36b72fddf269f3 parry-lines|sword|middle|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|sword|middle|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|sword|middle|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|sword|middle|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|sword|middle|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|sword|middle|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|sword|middle|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|sword|middle|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|sword|middle|sword-heavy|0|chest|67|1150
+7db44b6c88a68792 parry-lines|sword|middle|sword-heavy|0|chest|67|1150
 b6b034cbd4591d9b parry-lines|sword|middle|sword-heavy|510|head|67|850
 52e75ac6aafb8bfd parry-lines|sword|middle|sword-heavy|510|head|67|1000
 79f188d6882fc687 parry-lines|sword|middle|sword-heavy|510|head|67|1150
@@ -34608,12 +34741,12 @@ b6b034cbd4591d9b parry-lines|sword|middle|sword-heavy|510|head|100|850
 b6b034cbd4591d9b parry-lines|sword|middle|sword-heavy|510|head|133|850
 52e75ac6aafb8bfd parry-lines|sword|middle|sword-heavy|510|head|133|1000
 79f188d6882fc687 parry-lines|sword|middle|sword-heavy|510|head|133|1150
-62381b29bc98efc8 parry-lines|sword|middle|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|sword|middle|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|sword|middle|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|sword|middle|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|sword|middle|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|sword|middle|sword-heavy|510|chest|67|1150
+e4e94d73e56f18a7 parry-lines|sword|middle|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|sword|middle|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|sword|middle|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|sword|middle|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|sword|middle|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|sword|middle|sword-heavy|510|chest|67|1150
 03c227bcc12c6f5d parry-lines|sword|middle|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|sword|middle|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|sword|middle|mace-heavy|0|head|33|1150
@@ -34644,9 +34777,7 @@ c1a9c7a63980e92a parry-lines|sword|middle|mace-heavy|510|chest|33|1000
 2f374ac4f6a28883 parry-lines|sword|middle|mace-heavy|510|chest|67|850
 c1a9c7a63980e92a parry-lines|sword|middle|mace-heavy|510|chest|67|1000
 73b62db1cede552f parry-lines|sword|middle|mace-heavy|510|chest|67|1150
-ef60bef04d0942a1 parry-lines|sword|high|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|sword|high|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|sword|high|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|sword|high|sword-light|0|head|33|850
 1143791890f107a0 parry-lines|sword|high|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|sword|high|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|sword|high|sword-light|0|chest|33|1150
@@ -34659,9 +34790,9 @@ e1f871684f198ac9 parry-lines|sword|high|sword-light|0|chest|100|1150
 8163ee6f79f61499 parry-lines|sword|high|sword-light|0|chest|133|850
 6f4adeee3e4bfde2 parry-lines|sword|high|sword-light|0|chest|133|1000
 24ece22c80c5f70e parry-lines|sword|high|sword-light|0|chest|133|1150
-8706e8cbf889cb40 parry-lines|sword|high|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|sword|high|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|sword|high|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|sword|high|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|sword|high|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|sword|high|sword-light|510|head|33|1150
 1743b80267c592f2 parry-lines|sword|high|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|sword|high|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|sword|high|sword-light|510|chest|33|1150
@@ -34674,29 +34805,29 @@ cc5ae3fa482c69bd parry-lines|sword|high|sword-light|510|chest|100|1150
 22347a00dfe3bac0 parry-lines|sword|high|sword-light|510|chest|133|850
 5c9ed4def4cd344b parry-lines|sword|high|sword-light|510|chest|133|1000
 b3c4b4d1e32e32fc parry-lines|sword|high|sword-light|510|chest|133|1150
-bd36b72fddf269f3 parry-lines|sword|high|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|sword|high|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|sword|high|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|sword|high|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|sword|high|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|sword|high|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|sword|high|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|sword|high|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|sword|high|sword-heavy|0|chest|67|1150
-fb7f672bb2d26675 parry-lines|sword|high|sword-heavy|0|chest|100|850
+7db44b6c88a68792 parry-lines|sword|high|sword-heavy|0|chest|67|1150
+cb72960a6e8fa464 parry-lines|sword|high|sword-heavy|0|chest|100|850
 4314deac25e40582 parry-lines|sword|high|sword-heavy|0|chest|100|1000
-e6e976bb9d47d864 parry-lines|sword|high|sword-heavy|0|chest|100|1150
+4e946e784dfca560 parry-lines|sword|high|sword-heavy|0|chest|100|1150
 b43a59bbece83d12 parry-lines|sword|high|sword-heavy|0|chest|133|850
-7a8204abcd6ff038 parry-lines|sword|high|sword-heavy|0|chest|133|1000
-5dbcfca2053cd01e parry-lines|sword|high|sword-heavy|0|chest|133|1150
-62381b29bc98efc8 parry-lines|sword|high|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|sword|high|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|sword|high|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|sword|high|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|sword|high|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|sword|high|sword-heavy|510|chest|67|1150
+6c882b992d146b01 parry-lines|sword|high|sword-heavy|0|chest|133|1000
+62364ab47f842d6d parry-lines|sword|high|sword-heavy|0|chest|133|1150
+e4e94d73e56f18a7 parry-lines|sword|high|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|sword|high|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|sword|high|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|sword|high|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|sword|high|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|sword|high|sword-heavy|510|chest|67|1150
 0c84547b329d370c parry-lines|sword|high|sword-heavy|510|chest|100|850
-b37ac1fc83914de3 parry-lines|sword|high|sword-heavy|510|chest|100|1000
+190021db00ece9f2 parry-lines|sword|high|sword-heavy|510|chest|100|1000
 0a3ba4e4adc2797d parry-lines|sword|high|sword-heavy|510|chest|100|1150
-94fd94c887143fde parry-lines|sword|high|sword-heavy|510|chest|133|850
-be2d651d12a63c30 parry-lines|sword|high|sword-heavy|510|chest|133|1000
+1a5256d98dbda0cd parry-lines|sword|high|sword-heavy|510|chest|133|850
+0ecbb31d2640e4dc parry-lines|sword|high|sword-heavy|510|chest|133|1000
 6bd155301aa92786 parry-lines|sword|high|sword-heavy|510|chest|133|1150
 03c227bcc12c6f5d parry-lines|sword|high|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|sword|high|mace-heavy|0|head|33|1000
@@ -34734,30 +34865,30 @@ c1a9c7a63980e92a parry-lines|sword|high|mace-heavy|510|chest|100|1000
 2f374ac4f6a28883 parry-lines|sword|high|mace-heavy|510|chest|133|850
 c1a9c7a63980e92a parry-lines|sword|high|mace-heavy|510|chest|133|1000
 73b62db1cede552f parry-lines|sword|high|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|sword-2h|middle|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|sword-2h|middle|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|sword-2h|middle|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|sword-2h|middle|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|sword-2h|middle|sword-light|0|head|67|1000
-7958c6c709f64669 parry-lines|sword-2h|middle|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|sword-2h|middle|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|sword-2h|middle|sword-light|0|head|100|1000
-7958c6c709f64669 parry-lines|sword-2h|middle|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|sword-2h|middle|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|sword-2h|middle|sword-light|0|head|133|1000
-7958c6c709f64669 parry-lines|sword-2h|middle|sword-light|0|head|133|1150
-8706e8cbf889cb40 parry-lines|sword-2h|middle|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|sword-2h|middle|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|sword-2h|middle|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|sword-2h|middle|sword-light|510|head|67|850
-cceccb2be519952d parry-lines|sword-2h|middle|sword-light|510|head|67|1000
-40808b8cfe3e468c parry-lines|sword-2h|middle|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|sword-2h|middle|sword-light|510|head|100|850
-cceccb2be519952d parry-lines|sword-2h|middle|sword-light|510|head|100|1000
-40808b8cfe3e468c parry-lines|sword-2h|middle|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|sword-2h|middle|sword-light|510|head|133|850
-cceccb2be519952d parry-lines|sword-2h|middle|sword-light|510|head|133|1000
-40808b8cfe3e468c parry-lines|sword-2h|middle|sword-light|510|head|133|1150
+4866c28c09175a5d parry-lines|sword-2h|middle|sword-light|0|head|33|850
+108057c49e3fc85b parry-lines|sword-2h|middle|sword-light|0|head|33|1000
+643075d63962de6c parry-lines|sword-2h|middle|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|sword-2h|middle|sword-light|0|head|67|850
+108057c49e3fc85b parry-lines|sword-2h|middle|sword-light|0|head|67|1000
+643075d63962de6c parry-lines|sword-2h|middle|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|sword-2h|middle|sword-light|0|head|100|850
+108057c49e3fc85b parry-lines|sword-2h|middle|sword-light|0|head|100|1000
+643075d63962de6c parry-lines|sword-2h|middle|sword-light|0|head|100|1150
+4866c28c09175a5d parry-lines|sword-2h|middle|sword-light|0|head|133|850
+108057c49e3fc85b parry-lines|sword-2h|middle|sword-light|0|head|133|1000
+643075d63962de6c parry-lines|sword-2h|middle|sword-light|0|head|133|1150
+65f8138461edd75b parry-lines|sword-2h|middle|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|sword-2h|middle|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|sword-2h|middle|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|sword-2h|middle|sword-light|510|head|67|850
+a0a615f5a8850f87 parry-lines|sword-2h|middle|sword-light|510|head|67|1000
+b2df6070a741fd52 parry-lines|sword-2h|middle|sword-light|510|head|67|1150
+65f8138461edd75b parry-lines|sword-2h|middle|sword-light|510|head|100|850
+a0a615f5a8850f87 parry-lines|sword-2h|middle|sword-light|510|head|100|1000
+b2df6070a741fd52 parry-lines|sword-2h|middle|sword-light|510|head|100|1150
+65f8138461edd75b parry-lines|sword-2h|middle|sword-light|510|head|133|850
+a0a615f5a8850f87 parry-lines|sword-2h|middle|sword-light|510|head|133|1000
+b2df6070a741fd52 parry-lines|sword-2h|middle|sword-light|510|head|133|1150
 89729b3946021837 parry-lines|sword-2h|middle|sword-heavy|0|head|33|850
 7b0e0b920d8025a5 parry-lines|sword-2h|middle|sword-heavy|0|head|33|1000
 18694fd5a9fc5db1 parry-lines|sword-2h|middle|sword-heavy|0|head|33|1150
@@ -34806,18 +34937,18 @@ a4cd24c15fa2599f parry-lines|sword-2h|middle|mace-heavy|510|head|100|1150
 61f45196964ebddd parry-lines|sword-2h|middle|mace-heavy|510|head|133|850
 1a56e681b0137308 parry-lines|sword-2h|middle|mace-heavy|510|head|133|1000
 a4cd24c15fa2599f parry-lines|sword-2h|middle|mace-heavy|510|head|133|1150
-ef60bef04d0942a1 parry-lines|sword-2h|high|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|sword-2h|high|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|sword-2h|high|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|sword-2h|high|sword-light|0|head|33|850
+108057c49e3fc85b parry-lines|sword-2h|high|sword-light|0|head|33|1000
+643075d63962de6c parry-lines|sword-2h|high|sword-light|0|head|33|1150
 0314319d6e14b214 parry-lines|sword-2h|high|sword-light|0|chest|100|850
 ca885324e27f4486 parry-lines|sword-2h|high|sword-light|0|chest|100|1000
 de2101f2fb9ad313 parry-lines|sword-2h|high|sword-light|0|chest|100|1150
 0314319d6e14b214 parry-lines|sword-2h|high|sword-light|0|chest|133|850
 ca885324e27f4486 parry-lines|sword-2h|high|sword-light|0|chest|133|1000
 de2101f2fb9ad313 parry-lines|sword-2h|high|sword-light|0|chest|133|1150
-8706e8cbf889cb40 parry-lines|sword-2h|high|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|sword-2h|high|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|sword-2h|high|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|sword-2h|high|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|sword-2h|high|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|sword-2h|high|sword-light|510|head|33|1150
 21e4d45710d63fd6 parry-lines|sword-2h|high|sword-light|510|chest|100|850
 e93f529a565b6fde parry-lines|sword-2h|high|sword-light|510|chest|100|1000
 9d02f2d2b286bbfc parry-lines|sword-2h|high|sword-light|510|chest|100|1150
@@ -34827,21 +34958,21 @@ ae30447558045235 parry-lines|sword-2h|high|sword-light|510|chest|133|1150
 89729b3946021837 parry-lines|sword-2h|high|sword-heavy|0|head|33|850
 7b0e0b920d8025a5 parry-lines|sword-2h|high|sword-heavy|0|head|33|1000
 18694fd5a9fc5db1 parry-lines|sword-2h|high|sword-heavy|0|head|33|1150
-488d7ef14c8ad6ef parry-lines|sword-2h|high|sword-heavy|0|chest|100|850
-798fc9b0048735ad parry-lines|sword-2h|high|sword-heavy|0|chest|100|1000
-9a1c092527462952 parry-lines|sword-2h|high|sword-heavy|0|chest|100|1150
-5fbb0ac5b8ffe7b3 parry-lines|sword-2h|high|sword-heavy|0|chest|133|850
+b105317a210387f3 parry-lines|sword-2h|high|sword-heavy|0|chest|100|850
+17c2fcb8a6eb0274 parry-lines|sword-2h|high|sword-heavy|0|chest|100|1000
+1d1389bfcef881eb parry-lines|sword-2h|high|sword-heavy|0|chest|100|1150
+d6307b9bff72b852 parry-lines|sword-2h|high|sword-heavy|0|chest|133|850
 1556ec19297bbe0a parry-lines|sword-2h|high|sword-heavy|0|chest|133|1000
-1f46e71879adc810 parry-lines|sword-2h|high|sword-heavy|0|chest|133|1150
+4cb482970c031e53 parry-lines|sword-2h|high|sword-heavy|0|chest|133|1150
 b6b034cbd4591d9b parry-lines|sword-2h|high|sword-heavy|510|head|33|850
 52e75ac6aafb8bfd parry-lines|sword-2h|high|sword-heavy|510|head|33|1000
 79f188d6882fc687 parry-lines|sword-2h|high|sword-heavy|510|head|33|1150
-850eeb0246fd1b88 parry-lines|sword-2h|high|sword-heavy|510|chest|100|850
-7b8325301686bcfa parry-lines|sword-2h|high|sword-heavy|510|chest|100|1000
-5d1a11ec5365fd85 parry-lines|sword-2h|high|sword-heavy|510|chest|100|1150
-f308cf1dc407e23b parry-lines|sword-2h|high|sword-heavy|510|chest|133|850
+4812313f47250437 parry-lines|sword-2h|high|sword-heavy|510|chest|100|850
+04d2d810c0ea9ba7 parry-lines|sword-2h|high|sword-heavy|510|chest|100|1000
+63c98afeaaca37ac parry-lines|sword-2h|high|sword-heavy|510|chest|100|1150
+4812313f47250437 parry-lines|sword-2h|high|sword-heavy|510|chest|133|850
 fd3510d5c092e305 parry-lines|sword-2h|high|sword-heavy|510|chest|133|1000
-0ee319048a4933e8 parry-lines|sword-2h|high|sword-heavy|510|chest|133|1150
+35c89273e8d0e605 parry-lines|sword-2h|high|sword-heavy|510|chest|133|1150
 03c227bcc12c6f5d parry-lines|sword-2h|high|mace-heavy|0|head|67|850
 7aeac27314b1e2f3 parry-lines|sword-2h|high|mace-heavy|0|head|67|1000
 076bd56e75e879a9 parry-lines|sword-2h|high|mace-heavy|0|head|67|1150
@@ -34866,18 +34997,14 @@ d58ea59ca31be3a9 parry-lines|sword-2h|high|mace-heavy|510|chest|100|1150
 56f559e117b382e4 parry-lines|sword-2h|high|mace-heavy|510|chest|133|850
 45ef28e62d8a8c4e parry-lines|sword-2h|high|mace-heavy|510|chest|133|1000
 f435ca4c00a4ce49 parry-lines|sword-2h|high|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|dagger|middle|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|dagger|middle|sword-light|0|head|33|1000
-871d9a97445a99b6 parry-lines|dagger|middle|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|dagger|middle|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|dagger|middle|sword-light|0|head|67|1000
-871d9a97445a99b6 parry-lines|dagger|middle|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|dagger|middle|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|dagger|middle|sword-light|0|head|100|1000
-7958c6c709f64669 parry-lines|dagger|middle|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|dagger|middle|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|dagger|middle|sword-light|0|head|133|1000
-7958c6c709f64669 parry-lines|dagger|middle|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|dagger|middle|sword-light|0|head|33|850
+2682cc8833eb37ec parry-lines|dagger|middle|sword-light|0|head|33|1000
+6ebf9864432939c7 parry-lines|dagger|middle|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|dagger|middle|sword-light|0|head|67|850
+8669438db1c44257 parry-lines|dagger|middle|sword-light|0|head|67|1000
+34a2dcac5fdd6fec parry-lines|dagger|middle|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|dagger|middle|sword-light|0|head|100|850
+4866c28c09175a5d parry-lines|dagger|middle|sword-light|0|head|133|850
 1143791890f107a0 parry-lines|dagger|middle|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|dagger|middle|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|dagger|middle|sword-light|0|chest|33|1150
@@ -34890,18 +35017,18 @@ ef60bef04d0942a1 parry-lines|dagger|middle|sword-light|0|head|133|850
 1143791890f107a0 parry-lines|dagger|middle|sword-light|0|chest|133|850
 34352df0d6b631c9 parry-lines|dagger|middle|sword-light|0|chest|133|1000
 740ee3dff4f2115a parry-lines|dagger|middle|sword-light|0|chest|133|1150
-8706e8cbf889cb40 parry-lines|dagger|middle|sword-light|510|head|33|850
-d813c58dc64eecf2 parry-lines|dagger|middle|sword-light|510|head|33|1000
-f8d4319471ae1691 parry-lines|dagger|middle|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|dagger|middle|sword-light|510|head|67|850
-1a12cda4ecb8991c parry-lines|dagger|middle|sword-light|510|head|67|1000
-9f26df1b2b42e321 parry-lines|dagger|middle|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|dagger|middle|sword-light|510|head|100|850
-cceccb2be519952d parry-lines|dagger|middle|sword-light|510|head|100|1000
-40808b8cfe3e468c parry-lines|dagger|middle|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|dagger|middle|sword-light|510|head|133|850
-cceccb2be519952d parry-lines|dagger|middle|sword-light|510|head|133|1000
-40808b8cfe3e468c parry-lines|dagger|middle|sword-light|510|head|133|1150
+155e395bdcbc7715 parry-lines|dagger|middle|sword-light|510|head|33|850
+c3fb3efbfbd30b08 parry-lines|dagger|middle|sword-light|510|head|33|1000
+19fc20c9379fdcaa parry-lines|dagger|middle|sword-light|510|head|33|1150
+cc4677f692a7ba03 parry-lines|dagger|middle|sword-light|510|head|67|850
+8231be0b32cc2aaa parry-lines|dagger|middle|sword-light|510|head|67|1000
+cc3cf4626fcd64a7 parry-lines|dagger|middle|sword-light|510|head|67|1150
+65f8138461edd75b parry-lines|dagger|middle|sword-light|510|head|100|850
+a0a615f5a8850f87 parry-lines|dagger|middle|sword-light|510|head|100|1000
+b2df6070a741fd52 parry-lines|dagger|middle|sword-light|510|head|100|1150
+65f8138461edd75b parry-lines|dagger|middle|sword-light|510|head|133|850
+a0a615f5a8850f87 parry-lines|dagger|middle|sword-light|510|head|133|1000
+b2df6070a741fd52 parry-lines|dagger|middle|sword-light|510|head|133|1150
 1743b80267c592f2 parry-lines|dagger|middle|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|dagger|middle|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|dagger|middle|sword-light|510|chest|33|1150
@@ -34920,36 +35047,36 @@ f1adb1c817265719 parry-lines|dagger|middle|sword-heavy|0|head|33|1000
 dbd516297b95cb0f parry-lines|dagger|middle|sword-heavy|0|head|67|850
 b07aeb42d411645d parry-lines|dagger|middle|sword-heavy|0|head|67|1000
 28b79fcdc672d84d parry-lines|dagger|middle|sword-heavy|0|head|67|1150
-bd36b72fddf269f3 parry-lines|dagger|middle|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|dagger|middle|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|dagger|middle|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|dagger|middle|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|dagger|middle|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|dagger|middle|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|dagger|middle|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|dagger|middle|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|dagger|middle|sword-heavy|0|chest|67|1150
-bd36b72fddf269f3 parry-lines|dagger|middle|sword-heavy|0|chest|100|850
+7db44b6c88a68792 parry-lines|dagger|middle|sword-heavy|0|chest|67|1150
+a802f58f32559ee4 parry-lines|dagger|middle|sword-heavy|0|chest|100|850
 a2e643f952e1ad82 parry-lines|dagger|middle|sword-heavy|0|chest|100|1000
-ddece4233ed1939e parry-lines|dagger|middle|sword-heavy|0|chest|100|1150
-bd36b72fddf269f3 parry-lines|dagger|middle|sword-heavy|0|chest|133|850
+7db44b6c88a68792 parry-lines|dagger|middle|sword-heavy|0|chest|100|1150
+a802f58f32559ee4 parry-lines|dagger|middle|sword-heavy|0|chest|133|850
 a2e643f952e1ad82 parry-lines|dagger|middle|sword-heavy|0|chest|133|1000
-ddece4233ed1939e parry-lines|dagger|middle|sword-heavy|0|chest|133|1150
+7db44b6c88a68792 parry-lines|dagger|middle|sword-heavy|0|chest|133|1150
 21ec373b029a9666 parry-lines|dagger|middle|sword-heavy|510|head|33|850
 117095203541fcb9 parry-lines|dagger|middle|sword-heavy|510|head|33|1000
 8976a8a22fd5dca7 parry-lines|dagger|middle|sword-heavy|510|head|33|1150
 b2593c9486cab1b7 parry-lines|dagger|middle|sword-heavy|510|head|67|850
 0108b797aaef3dbc parry-lines|dagger|middle|sword-heavy|510|head|67|1000
 7d709f5625b5c3d8 parry-lines|dagger|middle|sword-heavy|510|head|67|1150
-62381b29bc98efc8 parry-lines|dagger|middle|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|dagger|middle|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|dagger|middle|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|dagger|middle|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|dagger|middle|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|dagger|middle|sword-heavy|510|chest|67|1150
-62381b29bc98efc8 parry-lines|dagger|middle|sword-heavy|510|chest|100|850
-e22a7e3296408347 parry-lines|dagger|middle|sword-heavy|510|chest|100|1000
-836b300d3bf4fcbf parry-lines|dagger|middle|sword-heavy|510|chest|100|1150
-62381b29bc98efc8 parry-lines|dagger|middle|sword-heavy|510|chest|133|850
-e22a7e3296408347 parry-lines|dagger|middle|sword-heavy|510|chest|133|1000
-836b300d3bf4fcbf parry-lines|dagger|middle|sword-heavy|510|chest|133|1150
+e4e94d73e56f18a7 parry-lines|dagger|middle|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|dagger|middle|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|dagger|middle|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|dagger|middle|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|dagger|middle|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|dagger|middle|sword-heavy|510|chest|67|1150
+e4e94d73e56f18a7 parry-lines|dagger|middle|sword-heavy|510|chest|100|850
+6409485da7f11235 parry-lines|dagger|middle|sword-heavy|510|chest|100|1000
+6132f374e56dfc95 parry-lines|dagger|middle|sword-heavy|510|chest|100|1150
+e4e94d73e56f18a7 parry-lines|dagger|middle|sword-heavy|510|chest|133|850
+6409485da7f11235 parry-lines|dagger|middle|sword-heavy|510|chest|133|1000
+6132f374e56dfc95 parry-lines|dagger|middle|sword-heavy|510|chest|133|1150
 03c227bcc12c6f5d parry-lines|dagger|middle|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|dagger|middle|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|dagger|middle|mace-heavy|0|head|33|1150
@@ -34998,18 +35125,18 @@ c1a9c7a63980e92a parry-lines|dagger|middle|mace-heavy|510|chest|100|1000
 2f374ac4f6a28883 parry-lines|dagger|middle|mace-heavy|510|chest|133|850
 c1a9c7a63980e92a parry-lines|dagger|middle|mace-heavy|510|chest|133|1000
 73b62db1cede552f parry-lines|dagger|middle|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|dagger|high|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|dagger|high|sword-light|0|head|33|1000
-871d9a97445a99b6 parry-lines|dagger|high|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|dagger|high|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|dagger|high|sword-light|0|head|67|1000
-871d9a97445a99b6 parry-lines|dagger|high|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|dagger|high|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|dagger|high|sword-light|0|head|100|1000
-871d9a97445a99b6 parry-lines|dagger|high|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|dagger|high|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|dagger|high|sword-light|0|head|133|1000
-871d9a97445a99b6 parry-lines|dagger|high|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|dagger|high|sword-light|0|head|33|850
+45fcbeafca37762f parry-lines|dagger|high|sword-light|0|head|33|1000
+773282e4ddf23a85 parry-lines|dagger|high|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|dagger|high|sword-light|0|head|67|850
+29f5c4a6c69d8669 parry-lines|dagger|high|sword-light|0|head|67|1000
+ae34e9cc27bc622a parry-lines|dagger|high|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|dagger|high|sword-light|0|head|100|850
+89b58b5de3624b79 parry-lines|dagger|high|sword-light|0|head|100|1000
+0e99ff7e6a41a3a2 parry-lines|dagger|high|sword-light|0|head|100|1150
+4866c28c09175a5d parry-lines|dagger|high|sword-light|0|head|133|850
+6b8cdc9ec7a6b2d2 parry-lines|dagger|high|sword-light|0|head|133|1000
+746394e48f7384b1 parry-lines|dagger|high|sword-light|0|head|133|1150
 1143791890f107a0 parry-lines|dagger|high|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|dagger|high|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|dagger|high|sword-light|0|chest|33|1150
@@ -35022,18 +35149,18 @@ ef60bef04d0942a1 parry-lines|dagger|high|sword-light|0|head|133|850
 1143791890f107a0 parry-lines|dagger|high|sword-light|0|chest|133|850
 34352df0d6b631c9 parry-lines|dagger|high|sword-light|0|chest|133|1000
 740ee3dff4f2115a parry-lines|dagger|high|sword-light|0|chest|133|1150
-8706e8cbf889cb40 parry-lines|dagger|high|sword-light|510|head|33|850
-1501f6e6a8c42698 parry-lines|dagger|high|sword-light|510|head|33|1000
-307d40776174d490 parry-lines|dagger|high|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|dagger|high|sword-light|510|head|67|850
-96062ac219d49c0c parry-lines|dagger|high|sword-light|510|head|67|1000
-3976d736b62d1c9e parry-lines|dagger|high|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|dagger|high|sword-light|510|head|100|850
-96062ac219d49c0c parry-lines|dagger|high|sword-light|510|head|100|1000
-3976d736b62d1c9e parry-lines|dagger|high|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|dagger|high|sword-light|510|head|133|850
-1aa2bd8fc83ebb3b parry-lines|dagger|high|sword-light|510|head|133|1000
-55489d8ae7316b6d parry-lines|dagger|high|sword-light|510|head|133|1150
+e677af75f0e02c95 parry-lines|dagger|high|sword-light|510|head|33|850
+ecbe305ecf8ec795 parry-lines|dagger|high|sword-light|510|head|33|1000
+d968a05c11e6a513 parry-lines|dagger|high|sword-light|510|head|33|1150
+e9eee534a8de9bfe parry-lines|dagger|high|sword-light|510|head|67|850
+77825224d884faac parry-lines|dagger|high|sword-light|510|head|67|1000
+48248790b14535cc parry-lines|dagger|high|sword-light|510|head|67|1150
+c3de803b25d3b244 parry-lines|dagger|high|sword-light|510|head|100|850
+77825224d884faac parry-lines|dagger|high|sword-light|510|head|100|1000
+86a85e56ab677336 parry-lines|dagger|high|sword-light|510|head|100|1150
+eea0d83e569e2e3f parry-lines|dagger|high|sword-light|510|head|133|850
+f6eb800251f2deab parry-lines|dagger|high|sword-light|510|head|133|1000
+e910daa4d3dcfbe7 parry-lines|dagger|high|sword-light|510|head|133|1150
 1743b80267c592f2 parry-lines|dagger|high|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|dagger|high|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|dagger|high|sword-light|510|chest|33|1150
@@ -35046,7 +35173,7 @@ dfef223aa685574e parry-lines|dagger|high|sword-light|510|chest|100|1150
 1743b80267c592f2 parry-lines|dagger|high|sword-light|510|chest|133|850
 8aded436bb9cd689 parry-lines|dagger|high|sword-light|510|chest|133|1000
 dfef223aa685574e parry-lines|dagger|high|sword-light|510|chest|133|1150
-0516e4b3f3ab524d parry-lines|dagger|high|sword-heavy|0|head|33|850
+3b3de8e4d19dee03 parry-lines|dagger|high|sword-heavy|0|head|33|850
 69e131d721f6fec5 parry-lines|dagger|high|sword-heavy|0|head|33|1000
 a5eac88dda9221e5 parry-lines|dagger|high|sword-heavy|0|head|33|1150
 e86ea924657a908e parry-lines|dagger|high|sword-heavy|0|head|67|850
@@ -35058,18 +35185,18 @@ a0b8982be10e9fd6 parry-lines|dagger|high|sword-heavy|0|head|100|850
 3978262ca44c6191 parry-lines|dagger|high|sword-heavy|0|head|133|850
 05c109c9cd2399db parry-lines|dagger|high|sword-heavy|0|head|133|1000
 4391bd05530ec72b parry-lines|dagger|high|sword-heavy|0|head|133|1150
-bd36b72fddf269f3 parry-lines|dagger|high|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|dagger|high|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|dagger|high|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|dagger|high|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|dagger|high|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|dagger|high|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|dagger|high|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|dagger|high|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|dagger|high|sword-heavy|0|chest|67|1150
-bd36b72fddf269f3 parry-lines|dagger|high|sword-heavy|0|chest|100|850
+7db44b6c88a68792 parry-lines|dagger|high|sword-heavy|0|chest|67|1150
+a802f58f32559ee4 parry-lines|dagger|high|sword-heavy|0|chest|100|850
 a2e643f952e1ad82 parry-lines|dagger|high|sword-heavy|0|chest|100|1000
-ddece4233ed1939e parry-lines|dagger|high|sword-heavy|0|chest|100|1150
-bd36b72fddf269f3 parry-lines|dagger|high|sword-heavy|0|chest|133|850
+7db44b6c88a68792 parry-lines|dagger|high|sword-heavy|0|chest|100|1150
+a802f58f32559ee4 parry-lines|dagger|high|sword-heavy|0|chest|133|850
 a2e643f952e1ad82 parry-lines|dagger|high|sword-heavy|0|chest|133|1000
-ddece4233ed1939e parry-lines|dagger|high|sword-heavy|0|chest|133|1150
+7db44b6c88a68792 parry-lines|dagger|high|sword-heavy|0|chest|133|1150
 4577065f16ddb309 parry-lines|dagger|high|sword-heavy|510|head|33|850
 be08c466efdb578b parry-lines|dagger|high|sword-heavy|510|head|33|1000
 af8d1179de0a6167 parry-lines|dagger|high|sword-heavy|510|head|33|1150
@@ -35082,18 +35209,18 @@ eed90c6b1d112c2d parry-lines|dagger|high|sword-heavy|510|head|100|1150
 3e024cde8aef55ca parry-lines|dagger|high|sword-heavy|510|head|133|850
 381d07846426871f parry-lines|dagger|high|sword-heavy|510|head|133|1000
 83431216c4b95cc5 parry-lines|dagger|high|sword-heavy|510|head|133|1150
-62381b29bc98efc8 parry-lines|dagger|high|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|dagger|high|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|dagger|high|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|dagger|high|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|dagger|high|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|dagger|high|sword-heavy|510|chest|67|1150
-62381b29bc98efc8 parry-lines|dagger|high|sword-heavy|510|chest|100|850
-e22a7e3296408347 parry-lines|dagger|high|sword-heavy|510|chest|100|1000
-836b300d3bf4fcbf parry-lines|dagger|high|sword-heavy|510|chest|100|1150
-62381b29bc98efc8 parry-lines|dagger|high|sword-heavy|510|chest|133|850
-e22a7e3296408347 parry-lines|dagger|high|sword-heavy|510|chest|133|1000
-836b300d3bf4fcbf parry-lines|dagger|high|sword-heavy|510|chest|133|1150
+e4e94d73e56f18a7 parry-lines|dagger|high|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|dagger|high|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|dagger|high|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|dagger|high|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|dagger|high|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|dagger|high|sword-heavy|510|chest|67|1150
+e4e94d73e56f18a7 parry-lines|dagger|high|sword-heavy|510|chest|100|850
+6409485da7f11235 parry-lines|dagger|high|sword-heavy|510|chest|100|1000
+6132f374e56dfc95 parry-lines|dagger|high|sword-heavy|510|chest|100|1150
+e4e94d73e56f18a7 parry-lines|dagger|high|sword-heavy|510|chest|133|850
+6409485da7f11235 parry-lines|dagger|high|sword-heavy|510|chest|133|1000
+6132f374e56dfc95 parry-lines|dagger|high|sword-heavy|510|chest|133|1150
 03c227bcc12c6f5d parry-lines|dagger|high|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|dagger|high|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|dagger|high|mace-heavy|0|head|33|1150
@@ -35142,36 +35269,33 @@ c1a9c7a63980e92a parry-lines|dagger|high|mace-heavy|510|chest|100|1000
 2f374ac4f6a28883 parry-lines|dagger|high|mace-heavy|510|chest|133|850
 c1a9c7a63980e92a parry-lines|dagger|high|mace-heavy|510|chest|133|1000
 73b62db1cede552f parry-lines|dagger|high|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|spear|middle|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|spear|middle|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|spear|middle|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|spear|middle|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|spear|middle|sword-light|0|head|67|1000
-7958c6c709f64669 parry-lines|spear|middle|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|spear|middle|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|spear|middle|sword-light|0|head|100|1000
-871d9a97445a99b6 parry-lines|spear|middle|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|spear|middle|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|spear|middle|sword-light|0|head|133|1000
-871d9a97445a99b6 parry-lines|spear|middle|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|spear|middle|sword-light|0|head|33|850
+108057c49e3fc85b parry-lines|spear|middle|sword-light|0|head|33|1000
+643075d63962de6c parry-lines|spear|middle|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|spear|middle|sword-light|0|head|67|850
+108057c49e3fc85b parry-lines|spear|middle|sword-light|0|head|67|1000
+643075d63962de6c parry-lines|spear|middle|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|spear|middle|sword-light|0|head|100|850
+f3f90b401c2bcc5b parry-lines|spear|middle|sword-light|0|head|100|1000
+7287d4e5980e575e parry-lines|spear|middle|sword-light|0|head|100|1150
+4866c28c09175a5d parry-lines|spear|middle|sword-light|0|head|133|850
+185a9db625b7ad3b parry-lines|spear|middle|sword-light|0|head|133|1000
+1b07fb9b30a4c761 parry-lines|spear|middle|sword-light|0|head|133|1150
 28b3223d6a86de8e parry-lines|spear|middle|sword-light|0|chest|33|850
 a1642125cfa42be4 parry-lines|spear|middle|sword-light|0|chest|33|1000
 3c5e8c3858378fa3 parry-lines|spear|middle|sword-light|0|chest|33|1150
 0314319d6e14b214 parry-lines|spear|middle|sword-light|0|chest|67|850
 b530248ff2baf9e6 parry-lines|spear|middle|sword-light|0|chest|67|1000
 6c3a24cb49414bf3 parry-lines|spear|middle|sword-light|0|chest|67|1150
-8706e8cbf889cb40 parry-lines|spear|middle|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|spear|middle|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|spear|middle|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|spear|middle|sword-light|510|head|67|850
-cceccb2be519952d parry-lines|spear|middle|sword-light|510|head|67|1000
-40808b8cfe3e468c parry-lines|spear|middle|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|spear|middle|sword-light|510|head|100|850
-d813c58dc64eecf2 parry-lines|spear|middle|sword-light|510|head|100|1000
-f9ced6dbc13516ca parry-lines|spear|middle|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|spear|middle|sword-light|510|head|133|850
-d813c58dc64eecf2 parry-lines|spear|middle|sword-light|510|head|133|1000
-f9ced6dbc13516ca parry-lines|spear|middle|sword-light|510|head|133|1150
+65f8138461edd75b parry-lines|spear|middle|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|spear|middle|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|spear|middle|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|spear|middle|sword-light|510|head|67|850
+a0a615f5a8850f87 parry-lines|spear|middle|sword-light|510|head|67|1000
+b2df6070a741fd52 parry-lines|spear|middle|sword-light|510|head|67|1150
+3e75f1b875b6efb4 parry-lines|spear|middle|sword-light|510|head|100|850
+736e1b87b178770d parry-lines|spear|middle|sword-light|510|head|100|1000
+6d3ca92194314c9f parry-lines|spear|middle|sword-light|510|head|100|1150
 1743b80267c592f2 parry-lines|spear|middle|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|spear|middle|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|spear|middle|sword-light|510|chest|33|1150
@@ -35184,24 +35308,24 @@ e93f529a565b6fde parry-lines|spear|middle|sword-light|510|chest|67|1000
 89729b3946021837 parry-lines|spear|middle|sword-heavy|0|head|67|850
 7b0e0b920d8025a5 parry-lines|spear|middle|sword-heavy|0|head|67|1000
 18694fd5a9fc5db1 parry-lines|spear|middle|sword-heavy|0|head|67|1150
-9987178d11bbb131 parry-lines|spear|middle|sword-heavy|0|chest|33|850
-abb61302726f4b36 parry-lines|spear|middle|sword-heavy|0|chest|33|1000
+2bd4905ee57f073c parry-lines|spear|middle|sword-heavy|0|chest|33|850
+55bf95d79054436a parry-lines|spear|middle|sword-heavy|0|chest|33|1000
 a375bc7aeff2f4a8 parry-lines|spear|middle|sword-heavy|0|chest|33|1150
-488d7ef14c8ad6ef parry-lines|spear|middle|sword-heavy|0|chest|67|850
-798fc9b0048735ad parry-lines|spear|middle|sword-heavy|0|chest|67|1000
-9a1c092527462952 parry-lines|spear|middle|sword-heavy|0|chest|67|1150
+b105317a210387f3 parry-lines|spear|middle|sword-heavy|0|chest|67|850
+17c2fcb8a6eb0274 parry-lines|spear|middle|sword-heavy|0|chest|67|1000
+1d1389bfcef881eb parry-lines|spear|middle|sword-heavy|0|chest|67|1150
 b6b034cbd4591d9b parry-lines|spear|middle|sword-heavy|510|head|33|850
 52e75ac6aafb8bfd parry-lines|spear|middle|sword-heavy|510|head|33|1000
 79f188d6882fc687 parry-lines|spear|middle|sword-heavy|510|head|33|1150
 b6b034cbd4591d9b parry-lines|spear|middle|sword-heavy|510|head|67|850
 52e75ac6aafb8bfd parry-lines|spear|middle|sword-heavy|510|head|67|1000
 79f188d6882fc687 parry-lines|spear|middle|sword-heavy|510|head|67|1150
-b3e60bb2ef8de2fa parry-lines|spear|middle|sword-heavy|510|chest|33|850
+31d3c6fa9f38f583 parry-lines|spear|middle|sword-heavy|510|chest|33|850
 a7a4b0c1745c0a8a parry-lines|spear|middle|sword-heavy|510|chest|33|1000
-92f71107ca4af0cd parry-lines|spear|middle|sword-heavy|510|chest|33|1150
-f308cf1dc407e23b parry-lines|spear|middle|sword-heavy|510|chest|67|850
+a33d9c404d70fad9 parry-lines|spear|middle|sword-heavy|510|chest|33|1150
+b9de1b5c0d3d55d5 parry-lines|spear|middle|sword-heavy|510|chest|67|850
 7b8325301686bcfa parry-lines|spear|middle|sword-heavy|510|chest|67|1000
-415ae58741faf7d4 parry-lines|spear|middle|sword-heavy|510|chest|67|1150
+4657f0f15367d8c6 parry-lines|spear|middle|sword-heavy|510|chest|67|1150
 03c227bcc12c6f5d parry-lines|spear|middle|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|spear|middle|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|spear|middle|mace-heavy|0|head|33|1150
@@ -35250,36 +35374,32 @@ dc5a4558fcf8fd7c parry-lines|spear|middle|mace-heavy|510|chest|33|1150
 9a3b28b40cd350c0 parry-lines|spear|middle|mace-heavy|510|chest|133|850
 fe064a97bf0b8d3c parry-lines|spear|middle|mace-heavy|510|chest|133|1000
 aaa6c03c73b1e44d parry-lines|spear|middle|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|spear|high|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|spear|high|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|spear|high|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|spear|high|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|spear|high|sword-light|0|head|67|1000
-871d9a97445a99b6 parry-lines|spear|high|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|spear|high|sword-light|0|head|100|850
-9274a2e677a313d4 parry-lines|spear|high|sword-light|0|head|100|1000
-871d9a97445a99b6 parry-lines|spear|high|sword-light|0|head|100|1150
-ef60bef04d0942a1 parry-lines|spear|high|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|spear|high|sword-light|0|head|133|1000
-871d9a97445a99b6 parry-lines|spear|high|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|spear|high|sword-light|0|head|33|850
+108057c49e3fc85b parry-lines|spear|high|sword-light|0|head|33|1000
+643075d63962de6c parry-lines|spear|high|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|spear|high|sword-light|0|head|67|850
+ca17ea881529b1a3 parry-lines|spear|high|sword-light|0|head|67|1000
+054713403735e879 parry-lines|spear|high|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|spear|high|sword-light|0|head|100|850
+13c9cdd0e9576b5b parry-lines|spear|high|sword-light|0|head|100|1000
+a96ef8311a704584 parry-lines|spear|high|sword-light|0|head|100|1150
+4866c28c09175a5d parry-lines|spear|high|sword-light|0|head|133|850
+f04f338d3982afaf parry-lines|spear|high|sword-light|0|head|133|1000
+9b3d06d8123cff64 parry-lines|spear|high|sword-light|0|head|133|1150
 41425ceb9bc7a327 parry-lines|spear|high|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|spear|high|sword-light|0|chest|33|1000
 5be9725f15240cfb parry-lines|spear|high|sword-light|0|chest|33|1150
 28b3223d6a86de8e parry-lines|spear|high|sword-light|0|chest|67|850
 a1642125cfa42be4 parry-lines|spear|high|sword-light|0|chest|67|1000
 3c5e8c3858378fa3 parry-lines|spear|high|sword-light|0|chest|67|1150
-8706e8cbf889cb40 parry-lines|spear|high|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|spear|high|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|spear|high|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|spear|high|sword-light|510|head|67|850
-1a12cda4ecb8991c parry-lines|spear|high|sword-light|510|head|67|1000
-9f26df1b2b42e321 parry-lines|spear|high|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|spear|high|sword-light|510|head|100|850
-d813c58dc64eecf2 parry-lines|spear|high|sword-light|510|head|100|1000
-f9ced6dbc13516ca parry-lines|spear|high|sword-light|510|head|100|1150
-8706e8cbf889cb40 parry-lines|spear|high|sword-light|510|head|133|850
-d813c58dc64eecf2 parry-lines|spear|high|sword-light|510|head|133|1000
-f9ced6dbc13516ca parry-lines|spear|high|sword-light|510|head|133|1150
+65f8138461edd75b parry-lines|spear|high|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|spear|high|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|spear|high|sword-light|510|head|33|1150
+b4bce820bdf782a8 parry-lines|spear|high|sword-light|510|head|67|850
+95efdf3e9cdbbbd7 parry-lines|spear|high|sword-light|510|head|67|1000
+b75d0cc80d16da3c parry-lines|spear|high|sword-light|510|head|67|1150
+b9c5732c2f6c3261 parry-lines|spear|high|sword-light|510|head|100|850
+a0056a0da5fac548 parry-lines|spear|high|sword-light|510|head|133|850
 1743b80267c592f2 parry-lines|spear|high|sword-light|510|chest|33|850
 b15d54ff10bc5d8b parry-lines|spear|high|sword-light|510|chest|33|1000
 3d25bc0abd69dc7d parry-lines|spear|high|sword-light|510|chest|33|1150
@@ -35292,11 +35412,11 @@ dfef223aa685574e parry-lines|spear|high|sword-light|510|chest|67|1150
 4a6623720d6ca18a parry-lines|spear|high|sword-heavy|0|head|67|850
 b982b73503aeecc4 parry-lines|spear|high|sword-heavy|0|head|67|1000
 69fe28b8b1ddbe74 parry-lines|spear|high|sword-heavy|0|head|67|1150
-488d7ef14c8ad6ef parry-lines|spear|high|sword-heavy|0|chest|33|850
-798fc9b0048735ad parry-lines|spear|high|sword-heavy|0|chest|33|1000
-9a1c092527462952 parry-lines|spear|high|sword-heavy|0|chest|33|1150
-9987178d11bbb131 parry-lines|spear|high|sword-heavy|0|chest|67|850
-abb61302726f4b36 parry-lines|spear|high|sword-heavy|0|chest|67|1000
+b105317a210387f3 parry-lines|spear|high|sword-heavy|0|chest|33|850
+17c2fcb8a6eb0274 parry-lines|spear|high|sword-heavy|0|chest|33|1000
+1d1389bfcef881eb parry-lines|spear|high|sword-heavy|0|chest|33|1150
+2bd4905ee57f073c parry-lines|spear|high|sword-heavy|0|chest|67|850
+55bf95d79054436a parry-lines|spear|high|sword-heavy|0|chest|67|1000
 a375bc7aeff2f4a8 parry-lines|spear|high|sword-heavy|0|chest|67|1150
 b6b034cbd4591d9b parry-lines|spear|high|sword-heavy|510|head|33|850
 52e75ac6aafb8bfd parry-lines|spear|high|sword-heavy|510|head|33|1000
@@ -35305,11 +35425,11 @@ b6b034cbd4591d9b parry-lines|spear|high|sword-heavy|510|head|33|850
 176a1d9ceb82ac55 parry-lines|spear|high|sword-heavy|510|head|67|1000
 f6b50d37a1cbc311 parry-lines|spear|high|sword-heavy|510|head|67|1150
 e4e94d73e56f18a7 parry-lines|spear|high|sword-heavy|510|chest|33|850
-a4aeb38bcaeea27c parry-lines|spear|high|sword-heavy|510|chest|33|1000
-c3284726cca4a554 parry-lines|spear|high|sword-heavy|510|chest|33|1150
-9d502af11ceab8bf parry-lines|spear|high|sword-heavy|510|chest|67|850
+04d2d810c0ea9ba7 parry-lines|spear|high|sword-heavy|510|chest|33|1000
+4dc02c6f87225bf6 parry-lines|spear|high|sword-heavy|510|chest|33|1150
+31d3c6fa9f38f583 parry-lines|spear|high|sword-heavy|510|chest|67|850
 9139a3755bcd25cb parry-lines|spear|high|sword-heavy|510|chest|67|1000
-203bf90ba1d3decc parry-lines|spear|high|sword-heavy|510|chest|67|1150
+4657f0f15367d8c6 parry-lines|spear|high|sword-heavy|510|chest|67|1150
 03c227bcc12c6f5d parry-lines|spear|high|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|spear|high|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|spear|high|mace-heavy|0|head|33|1150
@@ -35358,9 +35478,7 @@ b1f9f020c31f3d82 parry-lines|spear|high|mace-heavy|510|chest|100|850
 accbe78c21e53b5f parry-lines|spear|high|mace-heavy|510|chest|133|850
 ba4a9b9f198edc61 parry-lines|spear|high|mace-heavy|510|chest|133|1000
 0c74afbbf9d1d049 parry-lines|spear|high|mace-heavy|510|chest|133|1150
-0827a1b48871dac2 parry-lines|gloves|middle|sword-light|0|head|33|850
-90b551dde2f2b3a5 parry-lines|gloves|middle|sword-light|0|head|33|1000
-eef952ae2c385571 parry-lines|gloves|middle|sword-light|0|head|33|1150
+c60657fc6197b2a5 parry-lines|gloves|middle|sword-light|0|head|33|850
 643d81080405b00a parry-lines|gloves|middle|sword-light|0|head|67|850
 a076ccd6b27c597c parry-lines|gloves|middle|sword-light|0|head|67|1000
 a0b24bb3f581648e parry-lines|gloves|middle|sword-light|0|head|67|1150
@@ -35369,35 +35487,31 @@ a0b24bb3f581648e parry-lines|gloves|middle|sword-light|0|head|67|1150
 cbfd4d5880db4598 parry-lines|gloves|middle|sword-light|0|head|100|1150
 8456ec777366bb53 parry-lines|gloves|middle|sword-light|0|head|133|850
 4c63881a65765be2 parry-lines|gloves|middle|sword-light|0|head|133|1000
-b87cb5dda10c4ece parry-lines|gloves|middle|sword-light|0|head|133|1150
+48e90502b1110766 parry-lines|gloves|middle|sword-light|0|head|133|1150
 e66d42ea6189731a parry-lines|gloves|middle|sword-light|0|chest|33|850
 c13003175dc0a04e parry-lines|gloves|middle|sword-light|0|chest|33|1000
 0f9bfa413006f2ba parry-lines|gloves|middle|sword-light|0|chest|33|1150
 12ac02b358df033d parry-lines|gloves|middle|sword-light|0|chest|67|850
 f8306a43c6b8e30a parry-lines|gloves|middle|sword-light|0|chest|67|1000
-bbc4b645606f5868 parry-lines|gloves|middle|sword-light|0|chest|67|1150
+2f77a6b2c8dcc0c7 parry-lines|gloves|middle|sword-light|0|chest|67|1150
 7523744cc705a0c3 parry-lines|gloves|middle|sword-light|0|chest|100|850
 5db7419e06da45f4 parry-lines|gloves|middle|sword-light|0|chest|100|1000
 2e80de1f62dbdb8a parry-lines|gloves|middle|sword-light|0|chest|100|1150
 3f01cc987e9fa00e parry-lines|gloves|middle|sword-light|0|chest|133|850
 71a3bd59236c0d54 parry-lines|gloves|middle|sword-light|0|chest|133|1000
 aa10580a7ed5435b parry-lines|gloves|middle|sword-light|0|chest|133|1150
-ffd6ccf3969c3fa4 parry-lines|gloves|middle|sword-light|510|head|33|850
-6cef36fb6c377726 parry-lines|gloves|middle|sword-light|510|head|67|850
-bceb32050c3ee5e0 parry-lines|gloves|middle|sword-light|510|head|67|1000
-450f82989b8a980a parry-lines|gloves|middle|sword-light|510|head|67|1150
-5cefba682790c301 parry-lines|gloves|middle|sword-light|510|head|100|850
-8cadfe50448e73bf parry-lines|gloves|middle|sword-light|510|head|100|1000
-dc5ff2e80c2e69c7 parry-lines|gloves|middle|sword-light|510|head|100|1150
-a6922941693c10d4 parry-lines|gloves|middle|sword-light|510|head|133|850
-1e906f05e11080bc parry-lines|gloves|middle|sword-light|510|head|133|1000
-3e87c0ab1a3a7331 parry-lines|gloves|middle|sword-light|510|head|133|1150
+a4b9426c37b798b7 parry-lines|gloves|middle|sword-light|510|head|67|850
+124060b0bc7ee9e4 parry-lines|gloves|middle|sword-light|510|head|100|850
+868d11d0773f4e5e parry-lines|gloves|middle|sword-light|510|head|100|1000
+ebb4c82617d1470c parry-lines|gloves|middle|sword-light|510|head|133|850
+12eb7b2c1fd2df88 parry-lines|gloves|middle|sword-light|510|head|133|1000
+4d5e9065a789c4c4 parry-lines|gloves|middle|sword-light|510|head|133|1150
 1743b80267c592f2 parry-lines|gloves|middle|sword-light|510|chest|33|850
-8eaf149174b22025 parry-lines|gloves|middle|sword-light|510|chest|33|1000
-859d755a772d815d parry-lines|gloves|middle|sword-light|510|chest|33|1150
-135f169247d810d1 parry-lines|gloves|middle|sword-light|510|chest|67|850
-eb8553001d05fb44 parry-lines|gloves|middle|sword-light|510|chest|67|1000
-7cb3f3ce1dc13443 parry-lines|gloves|middle|sword-light|510|chest|67|1150
+46268bc7fd47ef10 parry-lines|gloves|middle|sword-light|510|chest|33|1000
+9b7044a8703147fb parry-lines|gloves|middle|sword-light|510|chest|33|1150
+b2efc33eb0d4a2d6 parry-lines|gloves|middle|sword-light|510|chest|67|850
+f9dea4a2ccaaf24d parry-lines|gloves|middle|sword-light|510|chest|67|1000
+97c272cc88a0ec98 parry-lines|gloves|middle|sword-light|510|chest|67|1150
 4c467bcd97dc4eed parry-lines|gloves|middle|sword-light|510|chest|100|850
 4f689de068456079 parry-lines|gloves|middle|sword-light|510|chest|100|1000
 1f8f031c0d9ed844 parry-lines|gloves|middle|sword-light|510|chest|100|1150
@@ -35410,24 +35524,24 @@ efc43338deff70ea parry-lines|gloves|middle|sword-heavy|0|chest|33|1150
 8d16225ccdde1e13 parry-lines|gloves|middle|sword-heavy|0|chest|67|850
 41941da347e117f7 parry-lines|gloves|middle|sword-heavy|0|chest|67|1000
 495466fc6e00027b parry-lines|gloves|middle|sword-heavy|0|chest|67|1150
-c2116439319d55a5 parry-lines|gloves|middle|sword-heavy|0|chest|100|850
-ce3daa92f1a214c3 parry-lines|gloves|middle|sword-heavy|0|chest|100|1000
-caf4c4f1591d3b35 parry-lines|gloves|middle|sword-heavy|0|chest|100|1150
+da01898bf9df32c7 parry-lines|gloves|middle|sword-heavy|0|chest|100|850
+7cefdbd97b6d4579 parry-lines|gloves|middle|sword-heavy|0|chest|100|1000
+187b33ead2bb9134 parry-lines|gloves|middle|sword-heavy|0|chest|100|1150
 f61abe7f34d7eb64 parry-lines|gloves|middle|sword-heavy|0|chest|133|850
-05b55ee9dba77ab8 parry-lines|gloves|middle|sword-heavy|0|chest|133|1000
+2060a64fb100e7cc parry-lines|gloves|middle|sword-heavy|0|chest|133|1000
 a33c4a71d9249a52 parry-lines|gloves|middle|sword-heavy|0|chest|133|1150
-4ca0d18fe6408f49 parry-lines|gloves|middle|sword-heavy|510|chest|33|850
-d88f847a1d96cc19 parry-lines|gloves|middle|sword-heavy|510|chest|33|1000
-2dae49c75bcf860c parry-lines|gloves|middle|sword-heavy|510|chest|33|1150
-8f9baf0c9d1db9d9 parry-lines|gloves|middle|sword-heavy|510|chest|67|850
-7e6618d3bfb5fef9 parry-lines|gloves|middle|sword-heavy|510|chest|67|1000
+4a23c3a1c935fb62 parry-lines|gloves|middle|sword-heavy|510|chest|33|850
+763edc87cc02b18f parry-lines|gloves|middle|sword-heavy|510|chest|33|1000
+0343f51b7ff1c3c7 parry-lines|gloves|middle|sword-heavy|510|chest|33|1150
+af7e30af2e520455 parry-lines|gloves|middle|sword-heavy|510|chest|67|850
+ceea3d1edbaf6729 parry-lines|gloves|middle|sword-heavy|510|chest|67|1000
 3adfcdec748d2f04 parry-lines|gloves|middle|sword-heavy|510|chest|67|1150
 d4750cec04b7cd5a parry-lines|gloves|middle|sword-heavy|510|chest|100|850
 99b61561dbf226df parry-lines|gloves|middle|sword-heavy|510|chest|100|1000
 379328c66d7ff7ba parry-lines|gloves|middle|sword-heavy|510|chest|100|1150
-4e5ae827c7369269 parry-lines|gloves|middle|sword-heavy|510|chest|133|850
+1ae940c51382046b parry-lines|gloves|middle|sword-heavy|510|chest|133|850
 8aec65afac5f65b6 parry-lines|gloves|middle|sword-heavy|510|chest|133|1000
-d5075119f7f9adbb parry-lines|gloves|middle|sword-heavy|510|chest|133|1150
+68fd25389dbd0cda parry-lines|gloves|middle|sword-heavy|510|chest|133|1150
 b284b6f1b34e0207 parry-lines|gloves|middle|mace-heavy|0|head|33|850
 65befa74cf34d3ea parry-lines|gloves|middle|mace-heavy|0|head|33|1000
 3b31f067ccbe3109 parry-lines|gloves|middle|mace-heavy|0|head|33|1150
@@ -35477,20 +35591,20 @@ aa0dd5f588d5efc1 parry-lines|gloves|middle|mace-heavy|510|chest|133|850
 feb1ad2690b6fbc5 parry-lines|gloves|middle|mace-heavy|510|chest|133|1000
 ee0758e5c253107e parry-lines|gloves|middle|mace-heavy|510|chest|133|1150
 e91258cfe93c797c parry-lines|gloves|high|sword-light|0|head|33|850
-da502486d94950ef parry-lines|gloves|high|sword-light|0|head|33|1000
-7052b19477bbc811 parry-lines|gloves|high|sword-light|0|head|33|1150
-8f06ac210f9245e3 parry-lines|gloves|high|sword-light|0|head|67|850
-305f1a8986f0f7b1 parry-lines|gloves|high|sword-light|0|head|67|1000
-be83f8d193aec626 parry-lines|gloves|high|sword-light|0|head|67|1150
-dd50fab09c78a2a4 parry-lines|gloves|high|sword-light|0|head|100|850
-5acdf7cfb94ad0cb parry-lines|gloves|high|sword-light|0|head|100|1000
-99a8be827e96b9f7 parry-lines|gloves|high|sword-light|0|head|100|1150
+945c6bb6207a5c3a parry-lines|gloves|high|sword-light|0|head|33|1000
+5eaa02b3961126f3 parry-lines|gloves|high|sword-light|0|head|33|1150
+e87c2564fc4f70fa parry-lines|gloves|high|sword-light|0|head|67|850
+2bdbb6db44ff2d10 parry-lines|gloves|high|sword-light|0|head|67|1000
+6b51c303d1ad59e2 parry-lines|gloves|high|sword-light|0|head|67|1150
+43cea50e2213b363 parry-lines|gloves|high|sword-light|0|head|100|850
+3ad8ca717adfa805 parry-lines|gloves|high|sword-light|0|head|100|1000
+5def5414ab7b85b3 parry-lines|gloves|high|sword-light|0|head|100|1150
 54cd8304c7486e47 parry-lines|gloves|high|sword-light|0|head|133|850
-0b1b6ba4567fd0cb parry-lines|gloves|high|sword-light|0|head|133|1000
-75c808a92042bcef parry-lines|gloves|high|sword-light|0|head|133|1150
+d09fb14d8b34bec6 parry-lines|gloves|high|sword-light|0|head|133|1000
+6203da77e0155839 parry-lines|gloves|high|sword-light|0|head|133|1150
 9f5711fe59e69e4e parry-lines|gloves|high|sword-light|0|chest|33|850
-a515de4d0708e1b8 parry-lines|gloves|high|sword-light|0|chest|33|1000
-5de667caa19876aa parry-lines|gloves|high|sword-light|0|chest|33|1150
+f34fecdaf5e41e7d parry-lines|gloves|high|sword-light|0|chest|33|1000
+c36b0d8a508086a0 parry-lines|gloves|high|sword-light|0|chest|33|1150
 fd0b6ed076b6774c parry-lines|gloves|high|sword-light|0|chest|67|850
 0e7f149edad1a48a parry-lines|gloves|high|sword-light|0|chest|67|1000
 45fbe7e7ff016c4d parry-lines|gloves|high|sword-light|0|chest|67|1150
@@ -35500,20 +35614,16 @@ fd0b6ed076b6774c parry-lines|gloves|high|sword-light|0|chest|67|850
 26a732388def63e4 parry-lines|gloves|high|sword-light|0|chest|133|850
 a4332bee87b689d0 parry-lines|gloves|high|sword-light|0|chest|133|1000
 8be8cc7dba3121a6 parry-lines|gloves|high|sword-light|0|chest|133|1150
-b64de4d7ae30444f parry-lines|gloves|high|sword-light|510|head|33|850
-da8851a2783ccb77 parry-lines|gloves|high|sword-light|510|head|33|1000
-417f026668926dba parry-lines|gloves|high|sword-light|510|head|33|1150
-6bc088e88bfe2448 parry-lines|gloves|high|sword-light|510|head|67|850
-0f3144ac46f127f7 parry-lines|gloves|high|sword-light|510|head|67|1000
-805d6ae5a224c159 parry-lines|gloves|high|sword-light|510|head|67|1150
-60565636a059149e parry-lines|gloves|high|sword-light|510|head|100|850
-c5f6c7f8cd16af34 parry-lines|gloves|high|sword-light|510|head|100|1000
-6ccf4acb2a01be72 parry-lines|gloves|high|sword-light|510|head|100|1150
-ebcab012c5c4afa9 parry-lines|gloves|high|sword-light|510|head|133|850
-3fc02f45f1da2ec8 parry-lines|gloves|high|sword-light|510|head|133|1000
-4724fc983ac20857 parry-lines|gloves|high|sword-light|510|head|133|1150
-76e6478ce3f21029 parry-lines|gloves|high|sword-light|510|chest|33|850
-2a8536d5fdbc01fb parry-lines|gloves|high|sword-light|510|chest|33|1000
+4dd01af5cc99826a parry-lines|gloves|high|sword-light|510|head|67|850
+8c8c1757cc87f6df parry-lines|gloves|high|sword-light|510|head|67|1000
+7dfe1c1abf2834c2 parry-lines|gloves|high|sword-light|510|head|100|850
+e41be4bfe980c1ef parry-lines|gloves|high|sword-light|510|head|100|1000
+94567e93fb69aad5 parry-lines|gloves|high|sword-light|510|head|100|1150
+e91f7ef387e04b1f parry-lines|gloves|high|sword-light|510|head|133|850
+00994fa6597e6991 parry-lines|gloves|high|sword-light|510|head|133|1000
+0bb5f8c6d286b608 parry-lines|gloves|high|sword-light|510|head|133|1150
+b74db0005655481b parry-lines|gloves|high|sword-light|510|chest|33|850
+cb7d3f30e948df85 parry-lines|gloves|high|sword-light|510|chest|33|1000
 f0e1713826247956 parry-lines|gloves|high|sword-light|510|chest|33|1150
 86154db80326e456 parry-lines|gloves|high|sword-light|510|chest|67|850
 abe771c4d3344310 parry-lines|gloves|high|sword-light|510|chest|67|1000
@@ -35523,24 +35633,24 @@ e95fe5df6d70220d parry-lines|gloves|high|sword-light|510|chest|100|1000
 00f6b7d0216e9297 parry-lines|gloves|high|sword-light|510|chest|100|1150
 35e4bd374b6298d2 parry-lines|gloves|high|sword-light|510|chest|133|850
 3844d213137c2032 parry-lines|gloves|high|sword-light|510|chest|133|1000
-1721defdbfba5f26 parry-lines|gloves|high|sword-light|510|chest|133|1150
-2bd5f8bed3ceb7ec parry-lines|gloves|high|sword-heavy|0|head|100|850
+2be09bab8e824ee3 parry-lines|gloves|high|sword-light|510|chest|133|1150
+ed7317ebe8ba9e8b parry-lines|gloves|high|sword-heavy|0|head|100|850
 bee0dbab4f0edb6e parry-lines|gloves|high|sword-heavy|0|head|100|1000
 f792743b5cf02b62 parry-lines|gloves|high|sword-heavy|0|head|100|1150
-ffa2829bf2c5f33c parry-lines|gloves|high|sword-heavy|0|head|133|850
-a3c2a00b50749d33 parry-lines|gloves|high|sword-heavy|0|head|133|1000
+1bd8952a66d4b0d7 parry-lines|gloves|high|sword-heavy|0|head|133|850
+f44e56a184369ca7 parry-lines|gloves|high|sword-heavy|0|head|133|1000
 7bcda6ee58edd551 parry-lines|gloves|high|sword-heavy|0|head|133|1150
 ecbdec59c2fb2f84 parry-lines|gloves|high|sword-heavy|0|chest|33|850
 7d7275d103bb8ceb parry-lines|gloves|high|sword-heavy|0|chest|33|1000
 fc2b2db93a91a0e8 parry-lines|gloves|high|sword-heavy|0|chest|33|1150
-0642a440528f40c2 parry-lines|gloves|high|sword-heavy|0|chest|67|850
-4915ad3c15aa13f3 parry-lines|gloves|high|sword-heavy|0|chest|67|1000
-87e8ec9e35592cd6 parry-lines|gloves|high|sword-heavy|0|chest|67|1150
-c5d3dc44db93bfba parry-lines|gloves|high|sword-heavy|0|chest|100|850
-2dad1efae49f3d6c parry-lines|gloves|high|sword-heavy|0|chest|100|1000
+9894f55e4a1d4237 parry-lines|gloves|high|sword-heavy|0|chest|67|850
+96b2969da69ef4de parry-lines|gloves|high|sword-heavy|0|chest|67|1000
+929bb7b3a7229876 parry-lines|gloves|high|sword-heavy|0|chest|67|1150
+88f2c1344784243a parry-lines|gloves|high|sword-heavy|0|chest|100|850
+52a16fe84717f154 parry-lines|gloves|high|sword-heavy|0|chest|100|1000
 a943d4953908f00a parry-lines|gloves|high|sword-heavy|0|chest|100|1150
-63a2533287fd352a parry-lines|gloves|high|sword-heavy|0|chest|133|850
-0d24b910a6bc631d parry-lines|gloves|high|sword-heavy|0|chest|133|1000
+37cb2e5f5e46a3e8 parry-lines|gloves|high|sword-heavy|0|chest|133|850
+22d465c8e857a3b4 parry-lines|gloves|high|sword-heavy|0|chest|133|1000
 b384ac3b1822e977 parry-lines|gloves|high|sword-heavy|0|chest|133|1150
 7700ae49f0191aa1 parry-lines|gloves|high|sword-heavy|510|head|100|850
 8a62da511e9a260b parry-lines|gloves|high|sword-heavy|510|head|100|1000
@@ -35548,11 +35658,11 @@ b384ac3b1822e977 parry-lines|gloves|high|sword-heavy|0|chest|133|1150
 63d18e26a696e5ba parry-lines|gloves|high|sword-heavy|510|head|133|850
 60274fffaf37424c parry-lines|gloves|high|sword-heavy|510|head|133|1000
 c31a86d13c0d19d7 parry-lines|gloves|high|sword-heavy|510|head|133|1150
-1ad0ddbda9d19778 parry-lines|gloves|high|sword-heavy|510|chest|33|850
-97f0060b237ab10e parry-lines|gloves|high|sword-heavy|510|chest|33|1000
-f5e2f0da6c1f6fe1 parry-lines|gloves|high|sword-heavy|510|chest|33|1150
-d75ea6cd68574a7c parry-lines|gloves|high|sword-heavy|510|chest|67|850
-2da17c67c7800d27 parry-lines|gloves|high|sword-heavy|510|chest|67|1000
+9eab5157093caf04 parry-lines|gloves|high|sword-heavy|510|chest|33|850
+66dea2e270d02fd3 parry-lines|gloves|high|sword-heavy|510|chest|33|1000
+540e2c1207063e4b parry-lines|gloves|high|sword-heavy|510|chest|33|1150
+0501b7640850ec8a parry-lines|gloves|high|sword-heavy|510|chest|67|850
+65a3e938aefd6488 parry-lines|gloves|high|sword-heavy|510|chest|67|1000
 383116a62b002f83 parry-lines|gloves|high|sword-heavy|510|chest|67|1150
 5d66ec98682f06ab parry-lines|gloves|high|sword-heavy|510|chest|100|850
 98324076e72437c9 parry-lines|gloves|high|sword-heavy|510|chest|100|1000
@@ -35608,30 +35718,28 @@ da5365e80fbb2c24 parry-lines|gloves|high|mace-heavy|510|chest|100|850
 97e982c3157910c6 parry-lines|gloves|high|mace-heavy|510|chest|133|850
 c0a238283a591d70 parry-lines|gloves|high|mace-heavy|510|chest|133|1000
 22ec88fc61d15280 parry-lines|gloves|high|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|mace|middle|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|mace|middle|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|mace|middle|sword-light|0|head|33|1150
-ef60bef04d0942a1 parry-lines|mace|middle|sword-light|0|head|67|850
-9274a2e677a313d4 parry-lines|mace|middle|sword-light|0|head|67|1000
-7958c6c709f64669 parry-lines|mace|middle|sword-light|0|head|67|1150
-ef60bef04d0942a1 parry-lines|mace|middle|sword-light|0|head|133|850
-9274a2e677a313d4 parry-lines|mace|middle|sword-light|0|head|133|1000
-7958c6c709f64669 parry-lines|mace|middle|sword-light|0|head|133|1150
+4866c28c09175a5d parry-lines|mace|middle|sword-light|0|head|33|850
+4866c28c09175a5d parry-lines|mace|middle|sword-light|0|head|67|850
+108057c49e3fc85b parry-lines|mace|middle|sword-light|0|head|67|1000
+643075d63962de6c parry-lines|mace|middle|sword-light|0|head|67|1150
+4866c28c09175a5d parry-lines|mace|middle|sword-light|0|head|133|850
+108057c49e3fc85b parry-lines|mace|middle|sword-light|0|head|133|1000
+643075d63962de6c parry-lines|mace|middle|sword-light|0|head|133|1150
 1143791890f107a0 parry-lines|mace|middle|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|mace|middle|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|mace|middle|sword-light|0|chest|33|1150
 1143791890f107a0 parry-lines|mace|middle|sword-light|0|chest|67|850
 34352df0d6b631c9 parry-lines|mace|middle|sword-light|0|chest|67|1000
 740ee3dff4f2115a parry-lines|mace|middle|sword-light|0|chest|67|1150
-8706e8cbf889cb40 parry-lines|mace|middle|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|mace|middle|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|mace|middle|sword-light|510|head|33|1150
-8706e8cbf889cb40 parry-lines|mace|middle|sword-light|510|head|67|850
-cceccb2be519952d parry-lines|mace|middle|sword-light|510|head|67|1000
-40808b8cfe3e468c parry-lines|mace|middle|sword-light|510|head|67|1150
-8706e8cbf889cb40 parry-lines|mace|middle|sword-light|510|head|133|850
-cceccb2be519952d parry-lines|mace|middle|sword-light|510|head|133|1000
-40808b8cfe3e468c parry-lines|mace|middle|sword-light|510|head|133|1150
+65f8138461edd75b parry-lines|mace|middle|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|mace|middle|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|mace|middle|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|mace|middle|sword-light|510|head|67|850
+a0a615f5a8850f87 parry-lines|mace|middle|sword-light|510|head|67|1000
+b2df6070a741fd52 parry-lines|mace|middle|sword-light|510|head|67|1150
+65f8138461edd75b parry-lines|mace|middle|sword-light|510|head|133|850
+a0a615f5a8850f87 parry-lines|mace|middle|sword-light|510|head|133|1000
+b2df6070a741fd52 parry-lines|mace|middle|sword-light|510|head|133|1150
 1743b80267c592f2 parry-lines|mace|middle|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|mace|middle|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|mace|middle|sword-light|510|chest|33|1150
@@ -35644,24 +35752,24 @@ dfef223aa685574e parry-lines|mace|middle|sword-light|510|chest|67|1150
 89729b3946021837 parry-lines|mace|middle|sword-heavy|0|head|133|850
 7b0e0b920d8025a5 parry-lines|mace|middle|sword-heavy|0|head|133|1000
 18694fd5a9fc5db1 parry-lines|mace|middle|sword-heavy|0|head|133|1150
-bd36b72fddf269f3 parry-lines|mace|middle|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|mace|middle|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|mace|middle|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|mace|middle|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|mace|middle|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|mace|middle|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|mace|middle|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|mace|middle|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|mace|middle|sword-heavy|0|chest|67|1150
+7db44b6c88a68792 parry-lines|mace|middle|sword-heavy|0|chest|67|1150
 b6b034cbd4591d9b parry-lines|mace|middle|sword-heavy|510|head|67|850
 52e75ac6aafb8bfd parry-lines|mace|middle|sword-heavy|510|head|67|1000
 79f188d6882fc687 parry-lines|mace|middle|sword-heavy|510|head|67|1150
 b6b034cbd4591d9b parry-lines|mace|middle|sword-heavy|510|head|133|850
 52e75ac6aafb8bfd parry-lines|mace|middle|sword-heavy|510|head|133|1000
 79f188d6882fc687 parry-lines|mace|middle|sword-heavy|510|head|133|1150
-62381b29bc98efc8 parry-lines|mace|middle|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|mace|middle|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|mace|middle|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|mace|middle|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|mace|middle|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|mace|middle|sword-heavy|510|chest|67|1150
+e4e94d73e56f18a7 parry-lines|mace|middle|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|mace|middle|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|mace|middle|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|mace|middle|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|mace|middle|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|mace|middle|sword-heavy|510|chest|67|1150
 03c227bcc12c6f5d parry-lines|mace|middle|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|mace|middle|mace-heavy|0|head|33|1000
 076bd56e75e879a9 parry-lines|mace|middle|mace-heavy|0|head|33|1150
@@ -35710,9 +35818,7 @@ c1a9c7a63980e92a parry-lines|mace|middle|mace-heavy|510|chest|100|1000
 2f374ac4f6a28883 parry-lines|mace|middle|mace-heavy|510|chest|133|850
 c1a9c7a63980e92a parry-lines|mace|middle|mace-heavy|510|chest|133|1000
 73b62db1cede552f parry-lines|mace|middle|mace-heavy|510|chest|133|1150
-ef60bef04d0942a1 parry-lines|mace|high|sword-light|0|head|33|850
-9274a2e677a313d4 parry-lines|mace|high|sword-light|0|head|33|1000
-7958c6c709f64669 parry-lines|mace|high|sword-light|0|head|33|1150
+4866c28c09175a5d parry-lines|mace|high|sword-light|0|head|33|850
 1143791890f107a0 parry-lines|mace|high|sword-light|0|chest|33|850
 34352df0d6b631c9 parry-lines|mace|high|sword-light|0|chest|33|1000
 740ee3dff4f2115a parry-lines|mace|high|sword-light|0|chest|33|1150
@@ -35725,9 +35831,9 @@ e1f871684f198ac9 parry-lines|mace|high|sword-light|0|chest|100|1150
 8163ee6f79f61499 parry-lines|mace|high|sword-light|0|chest|133|850
 6f4adeee3e4bfde2 parry-lines|mace|high|sword-light|0|chest|133|1000
 24ece22c80c5f70e parry-lines|mace|high|sword-light|0|chest|133|1150
-8706e8cbf889cb40 parry-lines|mace|high|sword-light|510|head|33|850
-cceccb2be519952d parry-lines|mace|high|sword-light|510|head|33|1000
-40808b8cfe3e468c parry-lines|mace|high|sword-light|510|head|33|1150
+65f8138461edd75b parry-lines|mace|high|sword-light|510|head|33|850
+a0a615f5a8850f87 parry-lines|mace|high|sword-light|510|head|33|1000
+b2df6070a741fd52 parry-lines|mace|high|sword-light|510|head|33|1150
 1743b80267c592f2 parry-lines|mace|high|sword-light|510|chest|33|850
 8aded436bb9cd689 parry-lines|mace|high|sword-light|510|chest|33|1000
 dfef223aa685574e parry-lines|mace|high|sword-light|510|chest|33|1150
@@ -35740,29 +35846,29 @@ cc5ae3fa482c69bd parry-lines|mace|high|sword-light|510|chest|100|1150
 22347a00dfe3bac0 parry-lines|mace|high|sword-light|510|chest|133|850
 5c9ed4def4cd344b parry-lines|mace|high|sword-light|510|chest|133|1000
 b3c4b4d1e32e32fc parry-lines|mace|high|sword-light|510|chest|133|1150
-bd36b72fddf269f3 parry-lines|mace|high|sword-heavy|0|chest|33|850
+a802f58f32559ee4 parry-lines|mace|high|sword-heavy|0|chest|33|850
 a2e643f952e1ad82 parry-lines|mace|high|sword-heavy|0|chest|33|1000
-ddece4233ed1939e parry-lines|mace|high|sword-heavy|0|chest|33|1150
-bd36b72fddf269f3 parry-lines|mace|high|sword-heavy|0|chest|67|850
+7db44b6c88a68792 parry-lines|mace|high|sword-heavy|0|chest|33|1150
+a802f58f32559ee4 parry-lines|mace|high|sword-heavy|0|chest|67|850
 a2e643f952e1ad82 parry-lines|mace|high|sword-heavy|0|chest|67|1000
-ddece4233ed1939e parry-lines|mace|high|sword-heavy|0|chest|67|1150
-fb7f672bb2d26675 parry-lines|mace|high|sword-heavy|0|chest|100|850
+7db44b6c88a68792 parry-lines|mace|high|sword-heavy|0|chest|67|1150
+cb72960a6e8fa464 parry-lines|mace|high|sword-heavy|0|chest|100|850
 4314deac25e40582 parry-lines|mace|high|sword-heavy|0|chest|100|1000
-e6e976bb9d47d864 parry-lines|mace|high|sword-heavy|0|chest|100|1150
+4e946e784dfca560 parry-lines|mace|high|sword-heavy|0|chest|100|1150
 b43a59bbece83d12 parry-lines|mace|high|sword-heavy|0|chest|133|850
-7a8204abcd6ff038 parry-lines|mace|high|sword-heavy|0|chest|133|1000
-5dbcfca2053cd01e parry-lines|mace|high|sword-heavy|0|chest|133|1150
-62381b29bc98efc8 parry-lines|mace|high|sword-heavy|510|chest|33|850
-e22a7e3296408347 parry-lines|mace|high|sword-heavy|510|chest|33|1000
-836b300d3bf4fcbf parry-lines|mace|high|sword-heavy|510|chest|33|1150
-62381b29bc98efc8 parry-lines|mace|high|sword-heavy|510|chest|67|850
-e22a7e3296408347 parry-lines|mace|high|sword-heavy|510|chest|67|1000
-836b300d3bf4fcbf parry-lines|mace|high|sword-heavy|510|chest|67|1150
+6c882b992d146b01 parry-lines|mace|high|sword-heavy|0|chest|133|1000
+62364ab47f842d6d parry-lines|mace|high|sword-heavy|0|chest|133|1150
+e4e94d73e56f18a7 parry-lines|mace|high|sword-heavy|510|chest|33|850
+6409485da7f11235 parry-lines|mace|high|sword-heavy|510|chest|33|1000
+6132f374e56dfc95 parry-lines|mace|high|sword-heavy|510|chest|33|1150
+e4e94d73e56f18a7 parry-lines|mace|high|sword-heavy|510|chest|67|850
+6409485da7f11235 parry-lines|mace|high|sword-heavy|510|chest|67|1000
+6132f374e56dfc95 parry-lines|mace|high|sword-heavy|510|chest|67|1150
 0c84547b329d370c parry-lines|mace|high|sword-heavy|510|chest|100|850
-b37ac1fc83914de3 parry-lines|mace|high|sword-heavy|510|chest|100|1000
+190021db00ece9f2 parry-lines|mace|high|sword-heavy|510|chest|100|1000
 0a3ba4e4adc2797d parry-lines|mace|high|sword-heavy|510|chest|100|1150
-94fd94c887143fde parry-lines|mace|high|sword-heavy|510|chest|133|850
-be2d651d12a63c30 parry-lines|mace|high|sword-heavy|510|chest|133|1000
+1a5256d98dbda0cd parry-lines|mace|high|sword-heavy|510|chest|133|850
+0ecbb31d2640e4dc parry-lines|mace|high|sword-heavy|510|chest|133|1000
 6bd155301aa92786 parry-lines|mace|high|sword-heavy|510|chest|133|1150
 03c227bcc12c6f5d parry-lines|mace|high|mace-heavy|0|head|33|850
 7aeac27314b1e2f3 parry-lines|mace|high|mace-heavy|0|head|33|1000
@@ -35825,17 +35931,17 @@ e10de25f516f7780 wind-lines|attack|sword-light|250|1150
 e9de5f39a7116bba wind-lines|attack|sword-light|0|1000
 b4b4339b2cdc1f92 wind-lines|attack|sword-light|0|1150
 fbd299cf90f930bc wind-lines|attack|sword-heavy|1000|850
-c259f235247a3bd3 wind-lines|attack|sword-heavy|1000|1000
-e991f3d6cd97c88f wind-lines|attack|sword-heavy|1000|1150
-202af4b86c5b095e wind-lines|attack|sword-heavy|400|850
-2ad7bdddf9eb89cc wind-lines|attack|sword-heavy|400|1000
+65d9f4c944e162d5 wind-lines|attack|sword-heavy|1000|1000
+907e7289faeee24f wind-lines|attack|sword-heavy|1000|1150
+9664d4b0016b14f9 wind-lines|attack|sword-heavy|400|850
+20906ce7d426b6eb wind-lines|attack|sword-heavy|400|1000
 84046c48d775dedc wind-lines|attack|sword-heavy|400|1150
-b9d47ab262ec6bf6 wind-lines|attack|sword-heavy|250|850
+7b1be86eb70927cb wind-lines|attack|sword-heavy|250|850
 5a5b5a34dd1bdf2d wind-lines|attack|sword-heavy|250|1000
-d609480982a31f72 wind-lines|attack|sword-heavy|250|1150
-02b7c8dbe0a6ef05 wind-lines|attack|sword-heavy|0|850
-8c976aabaa19cf51 wind-lines|attack|sword-heavy|0|1000
-13ac1fc9cc5ffa59 wind-lines|attack|sword-heavy|0|1150
+30b31a0e62a7a829 wind-lines|attack|sword-heavy|250|1150
+50b38c1d8bbe04a9 wind-lines|attack|sword-heavy|0|850
+3d4edaf1dcb507db wind-lines|attack|sword-heavy|0|1000
+034ff231d361aead wind-lines|attack|sword-heavy|0|1150
 616e2799ba2cd8b5 wind-lines|attack|spear-charged|1000|850
 a66be741f5c944a7 wind-lines|attack|spear-charged|1000|1000
 cd03d26a4f9f0990 wind-lines|attack|spear-charged|1000|1150
@@ -35848,12 +35954,12 @@ e190476815422da4 wind-lines|attack|spear-charged|250|1150
 0c4aca395751657b wind-lines|attack|spear-charged|0|850
 43e899b7515972de wind-lines|attack|spear-charged|0|1000
 8e58c873096d54f8 wind-lines|attack|spear-charged|0|1150
-47bb5237eb6812dc wind-lines|dash|shins|dashing|850
-5dc59f84f654ae2d wind-lines|dash|shins|dashing|1000
-17bad5f3d7bb785c wind-lines|dash|shins|dashing|1150
-34821f6e43b524c6 wind-lines|dash|head|standing|850
-d394fcba35447d28 wind-lines|dash|head|standing|1000
-2161943282806c1d wind-lines|dash|head|standing|1150
+9ba3241b4fa36834 wind-lines|dash|shins|dashing|850
+30ea8bdc40b3bd92 wind-lines|dash|shins|dashing|1000
+09bf25c878c5f8b8 wind-lines|dash|shins|dashing|1150
+292269bffb404e17 wind-lines|dash|head|standing|850
+b480782003c1bdef wind-lines|dash|head|standing|1000
+8865a7d085f0dd2f wind-lines|dash|head|standing|1150
 6efce37f8a307436 pair-lines|pair|left|light|850
 f7e5327c499cf6af pair-lines|pair|left|light|1000
 045c114121345641 pair-lines|pair|left|light|1150
@@ -35865,7 +35971,7 @@ d481aebd00255949 pair-lines|pair|right|light|1000
 239c4f260196553d pair-lines|pair|right|light|1150
 1d6a402f2b938f10 pair-lines|pair|right|heavy|850
 1afc2d2f2f62d46f pair-lines|pair|right|heavy|1000
-684cf409d4416342 pair-lines|pair|right|heavy|1150
+4ab1ff33fb8d786b pair-lines|pair|right|heavy|1150
 90d33c9d03b77e6a pair-lines|pin|1|850
 4380cedb013240bc pair-lines|pin|1|1000
 a2c2e9cbd6c61a1b pair-lines|pin|1|1150
@@ -35884,9 +35990,9 @@ afd591c8101e4296 pair-lines|pin|1.2|1000
 0f51c744ed497879 pair-lines|pin|1.25|850
 4182f31fd226bd04 pair-lines|pin|1.25|1000
 046a823e7a0257e4 pair-lines|pin|1.25|1150
-4b61fbdb0fa3043c pair-lines|pin|1.3|850
-ea7e13571c782709 pair-lines|pin|1.3|1000
-a1ccd085f6e7f3b5 pair-lines|pin|1.3|1150
+66285cddbab7c361 pair-lines|pin|1.3|850
+a251a90b8f185054 pair-lines|pin|1.3|1000
+8ac739e45bb50b98 pair-lines|pin|1.3|1150
 7b697f2d6ed57d1a pair-lines|punch|light|850
 aa65571e8407982a pair-lines|punch|light|1000
 da883663a1d37558 pair-lines|punch|light|1150

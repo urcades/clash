@@ -74,15 +74,20 @@ window.Hits = (() => {
   // The surface a blow that met flesh first goes through: of `met`'s hits
   // (first's), in the order met, the voxels of flesh before the first of
   // bone or a body's shell, at most `cap`; none when it met armour or bone
-  // first. [{ index, voxel }].
-  function surface(met, cap) {
+  // first. [{ index, voxel }]. With `aroundBone` (an edge: deeper cuts,
+  // slice 2, the server's edge goes around a bone it cannot shear), bone
+  // met after the first flesh does not end it: its voxels are in the list
+  // too (only flesh counts toward `cap`), and only a shell ends it.
+  function surface(met, cap, aroundBone) {
     const out = [];
     if (!met || met.kind !== "flesh" || !(cap > 0)) return out;
+    let flesh = 0;
     for (const i of met.hits) {
       const voxel = met.rigid.voxels[i];
-      if (!voxel || kindOf(voxel.tissue) !== "flesh") break;
+      const kind = voxel ? kindOf(voxel.tissue) : null;
+      if (kind !== "flesh" && !(aroundBone && kind === "bone")) break;
       out.push({ index: i, voxel });
-      if (out.length >= cap) break;
+      if (kind === "flesh" && ++flesh >= cap) break;
     }
     return out;
   }
@@ -130,6 +135,18 @@ window.Hits = (() => {
   // MATERIALS: [shear_y, shear_f]; a test reads them from there), by the
   // server's tissue index; null for bone and a shell (never predicted).
   const FLESH = [[20, 40], [25, 45], [35, 60], null, [30, 30], [15, 30], [15, 30], [15, 30], [15, 30], null, [25, 45], [25, 45], [35, 60], [15, 30], [15, 30], [15, 30], [15, 30]];
+  // Bone's row (the same MATERIALS: [shear_y, shear_f]): what an edge going
+  // around it pays (deeper cuts, slice 2). Never predicted cut.
+  const BONE_ROW = [115, 130];
+  // What an edge pays at a bone voxel with momentum `m` (units), by the
+  // server's rule (strike.rs, deeper cuts slice 2): its cut cost (shear_f ×
+  // cut_cost / 1000, no bind) if it shears it (m ≥ shear_y), else that ×
+  // strike.bone_drag_pm / 1000 (`k.boneDrag`, 1000) as it goes around.
+  function boneCost(m, k) {
+    const cut = Number.isFinite(k && k.cutCost) ? k.cutCost : 60, drag = Number.isFinite(k && k.boneDrag) ? k.boneDrag : 1000;
+    const full = (BONE_ROW[1] * cut) / 1000;
+    return m >= BONE_ROW[0] ? full : (full * drag) / 1000;
+  }
 
   // The momentum (whole units) a blade needs to take out the first 1, 2,
   // ... voxels of `layer` (surface's), by the server's rules (strike.rs):
@@ -273,11 +290,23 @@ window.Hits = (() => {
     // the first armour step is charged), passed and paid for or the blade
     // turned (the rest blunt: nothing more cut); then the voxel's yield
     // (or the floor) and its cost (cutOf)
+    // (deeper cuts, slice 2: an edge goes around bone it cannot shear, and
+    // never takes it here: a bone entry in the layer, surface's with
+    // aroundBone, costs the blade, and the flesh past it may be taken)
     let m = g.momentum, d = 0, softMet = false, turned = false;
-    for (; d < layer.length; d++) {
-      const voxel = layer[d].voxel, c = cutOf(layer[d], g);
+    const cutList = [];
+    for (let j = 0; j < layer.length; j++) {
+      const voxel = layer[j].voxel;
+      if (voxel && kindOf(voxel.tissue) === "bone") {
+        if (g.point || j === 0) break;
+        const floor = Number.isFinite(g.floor) ? g.floor : 8;
+        if (!(m >= floor)) break;
+        m -= boneCost(m, g);
+        continue;
+      }
+      const c = cutOf(layer[j], g);
       if (!c) break;
-      if (d > 0 && g.covered && g.covered(voxel)) break;
+      if (j > 0 && g.covered && g.covered(voxel)) break;
       if (!softMet && g.soft) {
         const mats = g.soft(voxel);
         if (mats && mats.length) {
@@ -289,12 +318,14 @@ window.Hits = (() => {
       }
       if (!(m >= c.at)) break;
       m -= c.cost;
+      cutList.push(layer[j]);
+      d++;
     }
     if (turned && d === 0) return none("soft armour");
     if (d < 1) return none(cutOf(layer[0], g) ? "momentum" : "no flesh");
     const share = Number.isFinite(g.depthPm) ? g.depthPm : 500;
     const n = Math.max(1, Math.floor((d * share) / 1000));
-    return { take: layer.slice(0, n), why: null, depth: d };
+    return { take: cutList.slice(0, n), why: null, depth: d };
   }
 
   // Whether a blow whose weapon's head (Cut.head's) meets with `contact`
@@ -508,6 +539,6 @@ window.Hits = (() => {
 
   return {
     first, surface, swingMomentum, splash, kindOf, aid, summary, BONE, ARMOR,
-    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt, ITEM, throughSoft, softOver, overKeys, bladeOnly,
+    FLESH, BONE_ROW, boneCost, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt, ITEM, throughSoft, softOver, overKeys, bladeOnly,
   };
 })();

@@ -8811,7 +8811,14 @@ const duelMain = (DM) => {
   function predictCut(c, h, met, layer, k, now) {
     if (!k.predict) return;
     if (!Hits.fleshFirst(met)) return Hits.skipped(predictBook, met.kind);
-    if (met.kind !== "flesh") layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels); // (a worn piece near it: only a hard one right over it keeps the cut off)
+    // (a worn piece near it: only a hard one right over it keeps the cut off;
+    // deeper cuts, slice 2: an edge goes around bone, so its layer goes on
+    // past the bone it meets; a piercing head thrusting stops there)
+    {
+      const r0 = rowOf(h.weapon) || h.row, z0 = r0 && Array.isArray(r0.zones) ? r0.zones : [], hd = z0.length ? z0[z0.length - 1] : null;
+      const piercing = !!hd && hd.contact === "piercing" && c.contact === "point";
+      if (met.kind !== "flesh" || !piercing) layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels, !piercing);
+    }
     // (only what the weapon's cutting zones meet: the server meets a voxel
     // the haft reaches with the haft, blunt, and cuts nothing there)
     try {
@@ -8835,7 +8842,7 @@ const duelMain = (DM) => {
         // (a point: a piercing head thrusting, in flesh; any thrust against
         // armour, as the server's plate point flag near the tip)
         point: !!head && head.contact === "piercing" && c.contact === "point", armourPoint: c.contact === "point",
-        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500),
+        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500), boneDrag: v("strike.bone_drag_pm", 1000),
       };
     } catch (e) {
       logOnce("hits predict", e);

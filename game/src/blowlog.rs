@@ -301,6 +301,9 @@ impl Blow<'_> {
         if bruised > 0 {
             took.push(format!("bruised {bruised}"));
         }
+        if o.trace.around > 0 {
+            took.push(format!("went around bone {}", o.trace.around));
+        }
         if let Some((a, b)) = o.trace.cut_steps {
             took.push(format!("blade {} mm into it", (b - a + 1) * crate::voxels::VOXEL_MM as usize));
         }
