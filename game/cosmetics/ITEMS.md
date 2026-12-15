@@ -69,3 +69,23 @@ polymer and glass are light and brittle.
 Open `index.html`. The "Items" list turns items on and off; "View: material"
 colours each voxel by material. `window.Cos.items(look, true)` returns the
 catalogue for one look.
+
+## Round 9: tactical variants, more power suits, kit
+
+- Tactical: `tactical` (woodland), `tactical-desert` (digital camo, chest
+  rig, boonie, shemagh), `tactical-urban` (grey blocks, black carrier,
+  balaclava, helmet with night-vision tubes), `tactical-jungle` (tiger
+  stripe, rolled sleeves, web belt and suspenders, bandana),
+  `tactical-arctic` (snow camo, white carrier, goggles down).
+- Power suits: `powered-recon` (matte black, slit visor, aerial),
+  `powered-medic` (white, red crosses, twin lenses), `powered-engineer`
+  (yellow, hazard stripes, faceplate, tool pack), `powered-vanguard` (red and
+  gold, T visor, one great pauldron, a fin), `powered-salvage` (plates from
+  different suits, rust).
+- `kit`: none, light (magazines, sidearm, bandage) or full (also a
+  tourniquet, radio, knife, grenades, canteen, light). Each kit thing is
+  stuck onto the outside of whatever is worn, so it sits on a vest, a rig or
+  a suit's plates. Kit carries its own real mass (`grams` on the item: a
+  pistol 950 g, six loaded magazines 2.9 kg) rather than its voxels' sheet
+  weight. On a suit the bandage becomes sealant foam and the mags clamp to
+  the thigh.
