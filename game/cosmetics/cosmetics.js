@@ -683,7 +683,7 @@
     glass: { density: 2500, mg: 5000, sheet_mm: 5, rgb: [90, 220, 240] },
   };
   const MAT_BY_RGB = new Map([[BRASS, "bronze"], [GOLD, "bronze"], [BRONZE, "bronze"], [STEEL, "steel"], [LEATHER, "leather"], [DARK_LEATHER, "leather"], [FUR, "fur"]].map(([c, m]) => [c.join(), m]));
-  const OUTFITS = ["none", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "legionary", "hoplite", "gladiator", "cataphract", "peasant", "chiton", "nomad", "druid",
+  const OUTFITS = ["none", "jerkin", "cuir-bouilli", "lamellar", "brigandine", "hauberk", "byrnie", "blackened-plate", "munition-plate", "russeted-plate", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "legionary", "hoplite", "gladiator", "cataphract", "peasant", "chiton", "nomad", "druid",
     "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage",
     "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
     "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap", "flight-suit", "eva-suit", "angular-scout", "angular-marine", "angular-heavy"];
@@ -1496,6 +1496,188 @@
         if (W.shades) { begin("sunglasses", "polymer", "over", null, 30); stick("front", -3, 3, 36, 37, 1, (u, v) => (Math.abs(u) >= 1 ? [20, 22, 26] : [60, 60, 60])); }
         break;
       }
+      case "jerkin":
+      case "cuir-bouilli":
+      case "lamellar":
+      case "brigandine":
+      case "hauberk":
+      case "byrnie":
+      case "blackened-plate":
+      case "munition-plate":
+      case "russeted-plate": {
+        // (round 11) plain, earthy armours in the game's own manner: its
+        // unbleached padding under everything, then soft or hardened
+        // leather, other ways of making mail, and other heavy plate (the
+        // game's own pieces, refinished)
+        const PAD = [204, 194, 168], PAD2 = [184, 174, 148], PAD_SEAM = [120, 108, 86];
+        const BUFF = [146, 112, 76], BOILED = [96, 62, 40], BOILED_RIM = [128, 90, 58], LACE = [52, 38, 28];
+        const IRON = [120, 120, 118], DULL = [150, 150, 146];
+        const MAIL = (x, y, z) => vary((x + y + z) & 1 ? [112, 116, 124] : [138, 142, 150], x, y, z, 0.03, 140);
+        const ALL = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13];
+        const noHead = ALL.filter((p) => p > 1);
+        res.tint = {};
+        // refinish the game's plate: its steel to `base` (keeping the light
+        // and shade of the original), its brass rims to `rim`
+        const refinish = (base, rim, rough = 0.04) => (rgb, x, y, z) => {
+          if (rgb[0] - rgb[2] > 60) return vary(rim, x, y, z, 0.05, 141);
+          const l = (rgb[0] + rgb[1] + rgb[2]) / 3 / 197;
+          return vary(base.map((c) => Math.min(255, Math.round(c * l))), x, y, z, rough, 142);
+        };
+        // an arming cap: a padded cap close on the head, its seams
+        const armingCap = (rgb) => { begin("arming cap", "padding"); head((x, y) => y >= 36, (x, y, z) => (x === 0 || z === 0 ? mix(rgb, [0, 0, 0], 0.25) : vary(rgb, x, y, z, 0.03, 143))); };
+        // a round iron cap: a dome, `brim` cells of brim (a kettle hat), a nasal
+        const ironCap = (rgb, brim, nasal) => {
+          begin("helmet", "iron");
+          head((x, y) => y >= 37, (x, y, z) => (y === 37 ? mix(rgb, [0, 0, 0], 0.25) : vary(rgb, x, y, z, 0.05, 144)), 2);
+          if (brim) layer([0], (x, y) => y === 37, (x, y, z) => vary(mix(rgb, [0, 0, 0], 0.1), x, y, z, 0.05, 145), 2 + brim);
+          if (nasal) for (let y = 33; y <= 37; y++) put(key(0, y, 6), mix(rgb, [0, 0, 0], 0.15));
+        };
+        const leatherBoots = (top) => { begin("boots", "leather"); boots(mix(BUFF, [0, 0, 0], 0.4), top); };
+        const plainBelt = (y0, rgb, buckle) => { begin("belt", "leather", "over"); outerBelt(y0, y0 + 1, rgb, buckle); };
+        switch (kind) {
+          case "jerkin": {
+            // soft leather: a buff jerkin laced up the front over the padding,
+            // short sleeves, an arming cap, high boots
+            res.pieces.cloth = noHead;
+            begin("buff jerkin", "leather", "over");
+            layer([2, 3, 12, 14], (x, y) => y >= -7 && y <= 25, (x, y, z) => {
+              if (z > 0 && Math.abs(x) <= 1 && y >= 4 && y <= 24) return Math.abs(x) === 1 && (y & 1) ? LACE : x === 0 ? mix(BUFF, [0, 0, 0], 0.5) : vary(BUFF, x, y, z, 0.05, 146);
+              if (y === -7) return mix(BUFF, [0, 0, 0], 0.3);
+              return vary(BUFF, x, y, z, 0.06, 146);
+            });
+            layer([1, 4, 8], (x, y) => y >= 17 && y <= 26, (x, y, z) => (y === 17 ? mix(BUFF, [0, 0, 0], 0.3) : vary(BUFF, x, y, z, 0.06, 147)));
+            plainBelt(-1, mix(BUFF, [0, 0, 0], 0.45), DULL);
+            armingCap(PAD2);
+            leatherBoots(-28);
+            break;
+          }
+          case "cuir-bouilli": {
+            // hardened leather: a moulded breastplate and back, a tooled rim,
+            // laminated shoulders, vambraces, greaves and knee cops, a cap
+            res.pieces.cloth = noHead;
+            const rim = (y, y0, y1) => y === y0 || y === y1;
+            begin("leather cuirass", "leather");
+            layer([2], (x, y) => y >= 8 && y <= 25, (x, y, z) => (rim(y, 8, 25) ? BOILED_RIM : z > 5 && x === 0 && y >= 12 ? mix(BOILED, [255, 255, 255], 0.08) : vary(BOILED, x, y, z, 0.05, 148)), 2);
+            begin("leather tassets", "leather");
+            layer([3, 12, 14], (x, y, z) => y >= -8 && y <= 7 && (z > -2), (x, y, z) => ((y + 9) % 4 === 0 ? LACE : y === -8 ? BOILED_RIM : vary(BOILED, x, y, z, 0.05, 149)));
+            begin("shoulder lames", "leather");
+            layer([4, 8], (x, y) => y >= 16 && y <= 26, (x, y, z) => ((y - 16) % 3 === 0 ? BOILED_RIM : vary(BOILED, x, y, z, 0.05, 150)), 2);
+            begin("vambraces", "leather");
+            layer([5, 9], (x, y) => y >= 0 && y <= 8, (x, y, z) => (y === 0 || y === 8 ? BOILED_RIM : y === 4 && z < 0 ? LACE : vary(BOILED, x, y, z, 0.05, 151)));
+            begin("greaves", "leather");
+            layer([12, 14], (x, y, z) => y >= -40 && y <= -25 && z > -2, (x, y, z) => (y === -25 || y === -40 ? BOILED_RIM : (y === -29 || y === -36) && z < 1 ? LACE : vary(BOILED, x, y, z, 0.05, 152)));
+            begin("knee cops", "leather");
+            layer([12, 14], (x, y, z) => y >= -24 && y <= -20 && z > 1, (x, y, z) => (y === -22 && z > 3 ? BOILED_RIM : vary(BOILED, x, y, z, 0.05, 153)), 2);
+            begin("leather cap", "leather");
+            head((x, y) => y >= 36, (x, y, z) => (y === 36 ? BOILED_RIM : x === 0 && y >= 39 ? BOILED_RIM : vary(BOILED, x, y, z, 0.05, 154)), 2);
+            layer([0], (x, y, z) => y >= 31 && y <= 35 && Math.abs(x) >= 4 && z < 3, (x, y, z) => vary(BOILED, x, y, z, 0.05, 155)); // cheek flaps
+            plainBelt(5, LACE, [140, 110, 70]);
+            leatherBoots(-41);
+            break;
+          }
+          case "lamellar": {
+            // small hardened-leather lames laced in rows: a long coat to the
+            // knee, shoulder guards, the game's mail on the arms, an iron cap
+            res.pieces.cloth = noHead.filter((p) => p !== 4 && p !== 5 && p !== 6 && p !== 7);
+            res.pieces.mail = [4, 5, 6, 7];
+            const lame = (x, y, z) => {
+              const row = Math.floor((y + 99) / 3), col = Math.floor((x + z * 0.5 + 99 + (row & 1)) / 2);
+              if ((y + 99) % 3 === 0) return LACE; // the lacing row
+              return vary(mix([126, 92, 58], [82, 56, 36], hash(col, row, 0, 156) * 0.6), x, y, z, 0.03, 157);
+            };
+            begin("lamellar coat", "leather");
+            for (const k of on([2, 3], (x, y) => y >= 4 && y <= 25, 2)) { const [x, y, z] = unkey(k); put(k, lame(x, y, z)); }
+            robe(3, -22, (x, y, z) => (z > -1 && Math.abs(x) <= 1 ? null : lame(x, y, z)), [3, 12, 14]);
+            begin("shoulder guards", "leather");
+            layer([4, 8], (x, y) => y >= 15 && y <= 26, (x, y, z) => lame(x, y, z), 2);
+            ironCap(IRON, 0, true);
+            begin("aventail", "leather");
+            layer([0, 1], (x, y, z) => y >= 28 && y <= 34 && z < 0, (x, y, z) => lame(x, y, z));
+            plainBelt(4, LACE, DULL);
+            leatherBoots(-30);
+            break;
+          }
+          case "brigandine": {
+            // small plates riveted inside a cloth coat: a muted wool cover, rows
+            // of rivet heads; mail sleeves; a kettle hat; leather gauntlets
+            res.pieces.cloth = noHead;
+            res.pieces.mail = [4, 5, 6, 7];
+            const WOOL = [104, 70, 54];
+            begin("brigandine", "steel", "armour", (x, y, z, rgb) => (rgb === WOOL || rgb[0] < 120 ? "cloth" : null));
+            layer([2, 3], (x, y) => y >= -3 && y <= 25, (x, y, z) => ((x & 1) === 0 && (y % 3) === 0 && Math.abs(x) <= 7 ? vary(DULL, x, y, z, 0.04, 158) : y === -3 || y === 25 ? mix(WOOL, [0, 0, 0], 0.3) : vary(WOOL, x, y, z, 0.04, 159)), 2);
+            begin("leather gauntlets", "leather");
+            layer([6, 10, 7, 11], (x, y) => y >= -9, (x, y, z) => vary(mix(BUFF, [0, 0, 0], 0.35), x, y, z, 0.05, 160));
+            ironCap(IRON, 2, false);
+            leatherBoots(-30);
+            break;
+          }
+          case "hauberk": {
+            // long mail: the game's mail shirt, its skirt let down to the knee
+            // and split for riding, a mail coif round the head, a belt
+            res.pieces.mail = noHead;
+            begin("mail hauberk", "mail");
+            robe(1, -22, (x, y, z) => (z > 0 && Math.abs(x) <= 0 && y < -8 ? null : y === -22 ? [96, 72, 50] : MAIL(x, y, z)), [3, 12, 14]);
+            begin("mail coif", "mail");
+            res.head = true;
+            layer([0, 1], (x, y, z) => y >= 27 && !(z >= 2 && y >= 31 && y <= 38 && Math.abs(x) <= 3), (x, y, z) => (z >= 2 && (y === 30 || y === 39) && Math.abs(x) <= 4 ? [96, 72, 50] : MAIL(x, y, z)));
+            plainBelt(3, LACE, DULL);
+            leatherBoots(-34);
+            break;
+          }
+          case "byrnie": {
+            // a short-sleeved mail shirt over the long padded coat, which shows
+            // below it and at the arms; a conical iron helmet with a nasal
+            res.pieces.cloth = noHead;
+            begin("mail byrnie", "mail");
+            for (const k of on([2, 3, 12, 14], (x, y) => y >= -9 && y <= 25)) { const [x, y, z] = unkey(k); put(k, y === -9 ? [96, 72, 50] : MAIL(x, y, z)); }
+            layer([1, 4, 8], (x, y) => y >= 15 && y <= 26, (x, y, z) => (y === 15 ? [96, 72, 50] : MAIL(x, y, z)));
+            begin("padded coat skirt", "padding", "under");
+            robe(-9, -20, (x, y, z) => (y === -20 ? PAD_SEAM : (y & 1) ? PAD2 : PAD), [3, 12, 14]);
+            begin("helmet", "iron");
+            res.head = true;
+            for (const k of on([0], (x, y) => y >= 36, 2)) { const [x, y, z] = unkey(k); put(k, vary(IRON, x, y, z, 0.05, 161)); }
+            // the point: the crown drawn up to a peak
+            for (let y = 42; y <= 44; y++) for (let x = -(45 - y) + 1; x <= 45 - y - 1; x++) for (let z = -(45 - y); z <= 45 - y - 1; z++) put(key(x, y, z), vary(IRON, x, y, z, 0.05, 162));
+            for (let y = 33; y <= 36; y++) put(key(0, y, 7), mix(IRON, [0, 0, 0], 0.15)); // the nasal
+            plainBelt(0, LACE, DULL);
+            leatherBoots(-32);
+            break;
+          }
+          case "blackened-plate": {
+            // the game's heavy plate, left black from the forge: dark iron, its
+            // rims iron too, the gambeson's hem at the joints
+            res.pieces["heavy-plate"] = [...Array(16).keys()];
+            res.head = true;
+            res.tint["heavy-plate"] = refinish([82, 80, 78], [52, 50, 48], 0.06);
+            break;
+          }
+          case "munition-plate": {
+            // plain, unpolished half armour: the game's light plate on the
+            // trunk, arms and head, hammer-marked and dull, black rims; the
+            // padding's legs and leather boots below, buff gloves
+            res.pieces["light-plate"] = [0, 1, 2, 3, 4, 5, 6, 7];
+            res.head = true;
+            res.tint["light-plate"] = refinish([140, 138, 134], [44, 44, 44], 0.1);
+            res.pieces.cloth = [10, 11, 12, 13];
+            begin("leather gloves", "leather", "skin");
+            paintIf((v) => [6, 7, 10, 11].includes(v.part), () => mix(BUFF, [0, 0, 0], 0.3));
+            leatherBoots(-34);
+            break;
+          }
+          case "russeted-plate": {
+            // a transitional harness: the game's mail all over, plates over it
+            // (breast, shoulders, forearms, shins, helmet) russeted brown
+            // against rust, iron rims
+            res.pieces.mail = noHead;
+            res.pieces["light-plate"] = [0, 1, 2, 4, 5, 6, 7, 12, 13];
+            res.head = true;
+            res.tint["light-plate"] = refinish([112, 78, 58], [70, 64, 60], 0.05);
+            leatherBoots(-41);
+            break;
+          }
+        }
+        break;
+      }
       case "flight-suit": {
         // an orange one-piece suit, a webbing harness, a white helmet with a
         // tinted visor down
@@ -1896,7 +2078,11 @@
     // armour
     let worn = armour(look.outfit !== "none" ? "none" : look.armour, look.form, look.helmet);
     for (const [suit, pieces] of Object.entries(fit.pieces)) {
-      for (const [k, a] of armour(suit, look.form, true)) if (pieces.includes(a.piece) && !off(gameItem(suit, a.piece))) worn.set(k, { ...a, suit });
+      for (const [k, a] of armour(suit, look.form, true)) if (pieces.includes(a.piece) && !off(gameItem(suit, a.piece))) {
+        // (round 11) an outfit may refinish the game's piece (blackened, russeted)
+        const t = fit.tint && fit.tint[suit];
+        worn.set(k, { ...a, suit, rgb: t ? t(a.rgb, ...unkey(k)) : a.rgb });
+      }
     }
     for (const [k, a] of worn) cells.set(k, a.rgb);
     for (const [k, rgb] of fit.cells) if (!cells.has(k)) cells.set(k, rgb);
