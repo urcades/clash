@@ -81,6 +81,7 @@
     trim: "weld",
     device: "plain",
     hood: false,
+    outfit: "none",
     fringe: "none", // none (the style's own) | blunt | wispy | curtain | side-swept | tendrils
   };
 
@@ -648,6 +649,210 @@
   }
 
   // ---------------------------------------------------------------------
+  // (round 5) Outfits: whole looks made of the game's own pieces and of
+  // cells laid on or around the body. Each gives { pieces (the game's
+  // armour to wear: suit → piece indices), paint (body cell → rgb, flush
+  // on the skin), cells (key → rgb, outside it), head (it covers the head) }.
+  const FUR = [124, 98, 72], DARK_LEATHER = [58, 38, 24], BRONZE = [178, 122, 62], STEEL = [188, 194, 202], GOLD = [214, 170, 60];
+  const OUTFITS = ["none", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "powered-scout", "powered-marine", "powered-heavy"];
+  // parts that touch (a shell may join across them; across any other pair
+  // it is cut, so an arm's shell never fuses to the torso's)
+  const JOINED = new Set(["0-1", "1-2", "2-3", "2-4", "2-8", "4-5", "8-9", "5-6", "9-10", "6-7", "10-11", "3-12", "3-14", "12-13", "14-15"]);
+  const joined = (a, b) => a === b || JOINED.has(Math.min(a, b) + "-" + Math.max(a, b));
+  // a shell round the body: each part's own cells grown `layers(part, x, y,
+  // z)` cells out (0: none there), keeping a cell only where every part
+  // that reached it is joined to the rest. → Map key → { part, layer }
+  function shell(body, layers) {
+    const occ = new Set(body.keys());
+    const claim = new Map();
+    const byPart = new Map();
+    for (const [k, v] of body) { if (!byPart.has(v.part)) byPart.set(v.part, []); byPart.get(v.part).push(k); }
+    for (const [part, seeds] of byPart) {
+      let front = seeds, seen = new Set();
+      for (let l = 1; l <= 4; l++) {
+        const next = [];
+        for (const k of front) {
+          const [x, y, z] = unkey(k);
+          for (const [a, b, c] of N6) {
+            const n = key(x + a, y + b, z + c);
+            if (occ.has(n) || seen.has(n)) continue;
+            if (layers(part, x + a, y + b, z + c) < l) continue;
+            seen.add(n);
+            next.push(n);
+            const had = claim.get(n);
+            if (!had) claim.set(n, { part, layer: l, parts: [part] });
+            else { had.parts.push(part); if (l < had.layer) { had.part = part; had.layer = l; } }
+          }
+        }
+        front = next;
+      }
+    }
+    for (const [k, c] of claim) if (c.parts.some((a) => c.parts.some((b) => !joined(a, b)))) claim.delete(k);
+    return claim;
+  }
+  function outfit(look, body) {
+    const kind = look.outfit, dye = DYES[look.dye], trim = DYES[look.trim];
+    const res = { pieces: {}, paint: new Map(), cells: new Map(), head: false };
+    if (!kind || kind === "none") return res;
+    const occ = new Set(body.keys());
+    const on = (parts, pred, layers = 1) => outside(occ, [...body.keys()].filter((k) => parts.includes(body.get(k).part)), layers, pred ? (x, y, z, l) => pred(x, y, z, l) : null);
+    const put = (k, rgb) => { if (!occ.has(k)) res.cells.set(k, rgb); };
+    const paintIf = (pred, rgbOf) => { for (const [k, v] of body) if (v.tissue === 0 && pred(v)) res.paint.set(k, rgbOf(v)); };
+    const ARMS = [4, 5, 8, 9], LOWER_ARMS = [5, 9], LEGS = [12, 13, 14, 15], TRUNK = [1, 2, 3];
+    const furry = (x, y, z) => vary(mix(FUR, [40, 30, 22], hash(x, y, z, 31) * 0.45), x, y, z, 0.08, 32);
+
+    // shared pieces of the sword-and-sorcery looks
+    const belt = (y0, y1, rgb, buckle) => {
+      for (const k of on([2, 3, 12, 14], (x, y) => y >= y0 && y <= y1)) {
+        const [x, y, z] = unkey(k);
+        put(k, buckle && z > 0 && Math.abs(x) <= 1 ? buckle : vary(rgb, x, y, z, 0.06, 33));
+      }
+    };
+    const flaps = (top, hemF, hemB, half, rgb, edge) => {
+      // a cloth flap front and back, hanging straight from the belt
+      const occOf = (y) => { const out = []; for (const v of body.values()) if (v.y === y && [3, 12, 14].includes(v.part)) out.push(v.x + "," + v.z); return out; };
+      for (const [y, ring] of drape(occOf, top, Math.min(hemF, hemB), (x) => Math.abs(x) <= half)) for (const c of ring) {
+        const [x, z] = c.split(",").map(Number);
+        if ((z > 0 && y < hemF) || (z < 0 && y < hemB) || z === 0) continue;
+        const hem = z > 0 ? hemF : hemB;
+        if (Math.abs(x) === half && y < hem + 3 && y < top - 3) continue; // the corners rounded off
+        put(key(x, y, z), y === hem || Math.abs(x) === half ? edge : vary(rgb, x, y, z, 0.06, 34));
+      }
+    };
+    const bracers = (rgb, stud) => {
+      for (const k of on(LOWER_ARMS, (x, y) => y >= 0 && y <= 7)) { const [x, y, z] = unkey(k); put(k, (y === 1 || y === 6) && hash(x, y, z, 35) < 0.5 ? stud : vary(rgb, x, y, z, 0.07, 36)); }
+    };
+    const furBoots = (top) => {
+      for (const k of on(LEGS, (x, y) => y <= top)) { const [x, y, z] = unkey(k); put(k, furry(x, y, z)); }
+      // a shaggy cuff
+      for (const k of on(LEGS, (x, y) => y <= top + 2 && y >= top - 1, 2)) { const [x, y, z] = unkey(k); if (hash(x, y, z, 37) < 0.55) put(k, furry(x, y, z)); }
+    };
+    const harness = (rgb, ring) => {
+      for (const k of on([2], (x, y) => y >= 6 && y <= 25)) {
+        const [x, y, z] = unkey(k);
+        const a = Math.abs(x - (y - 15) * 0.6) <= 0.9, b = Math.abs(x + (y - 15) * 0.6) <= 0.9;
+        if (a && b) put(k, ring); else if (a || b) put(k, vary(rgb, x, y, z, 0.06, 38));
+      }
+    };
+
+    switch (kind) {
+      case "barbarian":
+        belt(-1, 1, LEATHER, BRASS);
+        flaps(-2, -17, -14, 3, dye, trim);
+        harness(DARK_LEATHER, BRASS);
+        bracers(LEATHER, BRASS);
+        furBoots(-33);
+        break;
+      case "warlord":
+        belt(-1, 1, DARK_LEATHER, GOLD);
+        flaps(-2, -20, -20, 4, [40, 38, 40], GOLD);
+        bracers(DARK_LEATHER, GOLD);
+        furBoots(-30);
+        // the game's light plate on the arms and shins, and a fur mantle over the shoulders
+        res.pieces["light-plate"] = [4, 5, 12, 13];
+        for (const k of on([1, 2, 4, 8], (x, y, z, l) => y >= 19 - (z < 0 ? 6 : 0) && (l < 1 || hash(x, y, z, 39) < 0.75), 3)) { const [x, y, z] = unkey(k); res.cells.set(k, furry(x, y, z)); }
+        break;
+      case "sorceress": {
+        // a long robe from the shoulders to the floor, a deep V at the front,
+        // a sash at the waist, wide sleeves flaring at the wrist, a stand collar
+        const occOf = (y) => { const out = []; for (const v of body.values()) if (v.y === y && [1, 2, 3, 12, 14].includes(v.part)) out.push(v.x + "," + v.z); return out; };
+        for (const [y, ring] of drape(occOf, 25, -45)) for (const c of ring) {
+          const [x, z] = c.split(",").map(Number);
+          if (z > 0 && y > 6 && Math.abs(x) < (y - 6) * 0.42) continue; // the V
+          const vEdge = z > 0 && y > 6 && Math.abs(x) < (y - 6) * 0.42 + 1;
+          put(key(x, y, z), y === -45 || vEdge ? trim : y >= 3 && y <= 4 ? trim : vary(dye, x, y, z, 0.05, 40));
+        }
+        for (const k of on([4, 5, 8, 9], (x, y, z, l) => l < 1 || y <= 3)) { const [x, y, z] = unkey(k); put(k, y <= 0 ? trim : vary(dye, x, y, z, 0.05, 40)); }
+        for (const k of on([5, 9], (x, y) => y <= 1, 2)) { const [x, y, z] = unkey(k); put(k, y <= -1 ? trim : vary(dye, x, y, z, 0.05, 40)); }
+        // the collar: up the back and sides of the neck
+        for (const k of on([1], (x, y, z) => z <= 1 && y <= 29, 2)) put(k, trim);
+        // a gold circlet
+        for (const k of on([0], (x, y) => y === 39 || y === 40)) { const [x, y, z] = unkey(k); if (y === 39 || (z > 2 && x === 0)) put(k, x === 0 && z > 2 ? [80, 200, 210] : GOLD); }
+        break;
+      }
+      case "bikini-plate": {
+        // metal over the chest and hips, the rest bare but for the game's
+        // light plate on the arms, hands and legs below the knee
+        res.pieces["light-plate"] = [4, 5, 6, 7, 8, 9, 12, 13, 14, 15];
+        for (const k of on([2], (x, y, z) => y >= 13 && y <= 20 && z >= 2 && Math.abs(x) >= 1 && Math.abs(x) <= 7)) {
+          const [x, y, z] = unkey(k);
+          put(k, y === 13 || y === 20 || Math.abs(x) === 7 ? GOLD : vary(STEEL, x, y, z, 0.04, 41));
+        }
+        for (const k of on([2], (x, y, z) => (y >= 14 && y <= 15 && z < 2) || (y >= 20 && y <= 25 && Math.abs(x) >= 3 && Math.abs(x) <= 4))) put(k, DARK_LEATHER); // the straps
+        belt(-1, 0, STEEL, GOLD);
+        paintIf((v) => [3, 12, 14].includes(v.part) && v.y >= -7 + (Math.abs(v.x) >= 3 ? 3 : 0) && v.y <= -2, () => DARK_LEATHER);
+        flaps(-2, -9, -6, 2, STEEL, GOLD);
+        break;
+      }
+      case "bikini-mail": {
+        res.pieces["mail"] = [6, 7, 12, 13];
+        const mail = (x, y) => ((x + y) & 1 ? [150, 156, 166] : [112, 118, 128]);
+        paintIf((v) => v.part === 2 && v.y >= 13 && v.y <= 20 && v.z >= 2, (v) => (v.y === 13 || v.y === 20 ? GOLD : mail(v.x, v.y)));
+        paintIf((v) => v.part === 2 && ((v.y >= 14 && v.y <= 15) || (v.y >= 20 && Math.abs(v.x) >= 3 && Math.abs(v.x) <= 4)), (v) => mail(v.x, v.y));
+        paintIf((v) => [3, 12, 14].includes(v.part) && v.y >= -7 + (Math.abs(v.x) >= 3 ? 3 : 0) && v.y <= 0, (v) => (v.y === 0 ? GOLD : mail(v.x, v.y)));
+        flaps(-1, -12, -10, 2, dye, GOLD);
+        bracers(LEATHER, GOLD);
+        break;
+      }
+      case "powered-scout":
+      case "powered-marine":
+      case "powered-heavy": {
+        // full-body battle armour: a sealed shell grown out over every part,
+        // thicker on the chest, shoulders and shins, broken at the joints by
+        // a dark undersuit, the head enclosed with a visor across the eyes
+        const P = {
+          "powered-scout": { base: [214, 216, 210], accent: [232, 96, 36], under: [44, 46, 50], visor: [60, 220, 230], bulk: 0 },
+          "powered-marine": { base: [92, 104, 70], accent: [70, 80, 54], under: [40, 42, 40], visor: [230, 170, 50], bulk: 1 },
+          "powered-heavy": { base: [70, 74, 80], accent: [200, 170, 40], under: [30, 30, 34], visor: [230, 50, 40], bulk: 2 },
+        }[kind];
+        res.head = true;
+        const joint = (part, y) => (part === 5 || part === 9 ? y >= 7 : part === 4 || part === 8 ? y <= 11 : false) || ((part === 12 || part === 14) && Math.abs(y + 22) <= 1) || (part === 3 && y >= 4) || part === 1;
+        const layers = (part, x, y, z) => {
+          if (part === 7 || part === 11) return 0; // gloved fingers: painted
+          if (joint(part, y)) return 1;
+          let n = 1 + (P.bulk >= 1 ? 1 : 0);
+          if (part === 2 && z > 0 && y >= 12) n += 1; // the chest plate
+          if ((part === 4 || part === 8) && y >= 17) n += 1 + (P.bulk >= 2 ? 1 : 0); // the shoulders
+          if ((part === 12 || part === 14) && y <= -26) n += P.bulk >= 1 ? 1 : 0; // the greaves
+          if (part === 13 || part === 15) n = 1 + (P.bulk >= 1 ? 1 : 0); // the boots
+          if (part === 0) n = 2; // the helmet
+          return n;
+        };
+        const sh = shell(body, layers);
+        for (const [k, c] of sh) {
+          const [x, y, z] = unkey(k);
+          let rgb = joint(c.part, y) ? P.under : vary(P.base, x, y, z, 0.03, 42);
+          // panel seams: a darker line every few rows on the trunk and limbs
+          if (!joint(c.part, y) && c.part !== 0 && (y % 7 === 0) && c.layer > 1) rgb = mix(P.base, [0, 0, 0], 0.35);
+          // accents: a stripe down each shoulder, the boots' toes, a chest mark
+          if ((c.part === 4 || c.part === 8) && y >= 17 && Math.abs(Math.abs(x) - 11) <= 0) rgb = P.accent;
+          if ((c.part === 13 || c.part === 15) && z >= 3) rgb = P.accent;
+          if (c.part === 2 && z > 0 && y >= 18 && y <= 19 && Math.abs(x) >= 2 && Math.abs(x) <= 5) rgb = P.accent;
+          // the helmet: a visor band across the eyes, a darker crest line
+          if (c.part === 0) {
+            if (z >= 3 && y >= 35 && y <= 38 && Math.abs(x) <= 4) rgb = y === 38 ? mix(P.visor, [255, 255, 255], 0.4) : mix(P.visor, [0, 0, 0], (38 - y) * 0.15);
+            else if (x === 0 && y >= 40 && kind !== "powered-scout") rgb = P.accent;
+            else if (z >= 4 && y <= 34 && y >= 32) rgb = mix(P.base, [0, 0, 0], 0.3); // the breathing grille
+          }
+          res.cells.set(k, rgb);
+        }
+        paintIf((v) => v.part === 7 || v.part === 11 || v.part === 6 || v.part === 10, () => P.under);
+        if (P.bulk >= 2) {
+          // a pack on the back: a block over the shoulder blades, its vents
+          for (let x = -5; x <= 5; x++) for (let y = 9; y <= 22; y++) for (let z = -10; z <= -6; z++) {
+            const k = key(x, y, z);
+            if (occ.has(k) || res.cells.has(k)) continue;
+            const e = Math.abs(x) === 5 || y === 9 || y === 22 || z === -10;
+            put(k, z === -10 && y % 3 === 0 && Math.abs(x) <= 3 ? P.under : e ? mix(P.base, [0, 0, 0], 0.2) : P.base);
+          }
+        }
+        break;
+      }
+    }
+    return res;
+  }
+
+  // ---------------------------------------------------------------------
   // Everything, as coloured cells
   function compose(look) {
     const body = bodyCells(look.form);
@@ -681,12 +886,20 @@
         }
       }
     }
+    // an outfit (round 5): its paint on the skin, its own pieces of the
+    // game's armour in place of the armour chosen, its cells round the body
+    const fit = outfit(look, body);
+    for (const [k, rgb] of fit.paint) cells.set(k, rgb);
     // armour
-    const worn = armour(look.armour, look.form, look.helmet);
+    let worn = armour(look.outfit !== "none" ? "none" : look.armour, look.form, look.helmet);
+    for (const [suit, pieces] of Object.entries(fit.pieces)) {
+      for (const [k, a] of armour(suit, look.form, true)) if (pieces.includes(a.piece)) worn.set(k, a);
+    }
     for (const [k, a] of worn) cells.set(k, a.rgb);
+    for (const [k, rgb] of fit.cells) if (!cells.has(k)) cells.set(k, rgb);
     const occ = new Set(cells.keys());
     // hair, unless a helmet or a hood covers the head
-    const covered = (look.helmet && look.armour !== "none") || look.hood;
+    const covered = (look.helmet && look.armour !== "none" && look.outfit === "none") || look.hood || fit.head;
     if (!covered) {
       const h = hair(look.hair, occ, body);
       for (const [k, f] of h.paint) {
@@ -711,7 +924,7 @@
         if (!body.has(k) && z >= 4 && y <= 40 && y >= 36 && Math.abs(x) <= 3) cells.delete(k);
       }
       for (const [k, t] of fringe(look.fringe, new Set(cells.keys()))) { const [x, y, z] = unkey(k); cells.set(k, vary(mix(hairRgb, mix(hairRgb, [255, 255, 255], 0.2), t * 0.5), x, y, z, 0.09, 8)); }
-    } else if (look.beard !== "none" && !(look.helmet && look.armour !== "none" && look.armour.includes("plate"))) {
+    } else if (look.beard !== "none" && !fit.head && !(look.helmet && look.armour !== "none" && look.armour.includes("plate"))) {
       const bd = beard(look.beard, occ, body);
       for (const [k] of bd.grow) { const [x, y, z] = unkey(k); cells.set(k, vary(hairRgb, x, y, z, 0.09, 2)); }
     }
@@ -881,13 +1094,14 @@ void main() {
     hairColour: Object.keys(HAIRS),
     beard: ["none", "stubble", "moustache", "full", "forked"],
     armour: ["none", "cloth", "mail", "light-plate", "heavy-plate"],
+    outfit: OUTFITS,
     garment: ["none", "tabard", "surcoat", "cloak", "sash"],
     dye: Object.keys(DYES),
     trim: Object.keys(DYES),
     device: ["plain", "cross", "halved", "chevron"],
   };
   const SWATCH = { skin: SKINS, eyes: EYES, hairColour: HAIRS, dye: DYES, trim: DYES };
-  const LABEL = { form: "Body", skin: "Skin", eyes: "Eyes", eyeStyle: "Eye style", hair: "Hair", hairColour: "Hair colour", fringe: "Fringe", beard: "Beard", armour: "Armour", garment: "Over armour", dye: "Cloth dye", trim: "Trim", device: "Device" };
+  const LABEL = { form: "Body", skin: "Skin", eyes: "Eyes", eyeStyle: "Eye style", hair: "Hair", hairColour: "Hair colour", fringe: "Fringe", beard: "Beard", armour: "Armour", outfit: "Outfit", garment: "Over armour", dye: "Cloth dye", trim: "Trim", device: "Device" };
   const buttons = {};
   for (const [k, opts] of Object.entries(CHOICES)) {
     const row = document.createElement("div");
