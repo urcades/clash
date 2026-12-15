@@ -248,7 +248,7 @@ window.Hits = (() => {
   // The server's item materials (game/src/arms.rs ITEM_MATERIALS, in
   // items.rs MATERIALS order; a test reads them from there): [shear_y,
   // shear_f, absorb_pm, point_pm].
-  const ITEM = [[400, 600, 50, 4000], [320, 480, 60, 4000], [60, 95, 300, 1000], [30, 55, 400, 1000], [12, 28, 700, 1000], [120, 60, 30, 1000], [900, 1200, 20, 4000], [360, 520, 40, 200], [25, 45, 250, 600]];
+  const ITEM = [[400, 600, 50, 4000], [320, 480, 60, 4000], [60, 95, 300, 1000], [30, 55, 400, 1000], [12, 28, 700, 1000], [120, 60, 30, 1000], [900, 1200, 20, 4000], [360, 520, 40, 200], [25, 45, 250, 600], [2600, 900, 120, 4000], [300, 520, 450, 9000]];
 
   // A blow through the soft worn voxels `mats` (material indices) over its
   // entry, with momentum `m` (units), as strike.rs's armour layer (the
@@ -352,10 +352,11 @@ window.Hits = (() => {
   const strikesBlunt = (head, contact) => contact === "blunt" || (!!head && (head.contact === "blunt" || (head.contact === "piercing" && contact !== "point")));
 
   // The worn materials that keep a prediction off (items.rs MATERIALS, by
-  // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail).
-  // Leather, padding and cloth do not (the owner: cloth and padding no
-  // longer block; leather, as soft, is a guess): throughSoft prices them.
-  const HARD = new Set([0, 1, 2, 5, 6, 7]);
+  // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail,
+  // power armour's ceramic). Leather, padding, cloth and aramid do not (the
+  // owner: cloth and padding no longer block; leather and aramid, as soft,
+  // are guesses): throughSoft prices them.
+  const HARD = new Set([0, 1, 2, 5, 6, 7, 9]);
   // The cells right over voxel `v` (Voxels.key's): its own, and out from
   // each of its open faces (the neighbour not in its body: `occupied(key)`)
   // up to `reach` cells, to the first one of its body: what lies over a

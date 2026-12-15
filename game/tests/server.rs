@@ -1470,17 +1470,21 @@ fn the_arms_frame_names_each_weapons_weight() {
         "\"weight_g\":307,\"parts\":[{\"name\":\"steel-2mm--1\",\"from_mm\":-20,\"to_mm\":0,\"width_mm\":20,\"thickness_mm\":2,\"material\":\"steel\",\"weight_g\":6},"
     ));
     assert!(json.contains("\"fist\":{"));
-    // (items as matter, slice 3a-1: armour's cloth now sorts first)
-    assert!(json.contains(",\"materials\":{\"cloth\":{\"density\":300,"));
+    // (Shellshock: power armour's aramid now sorts first)
+    assert!(json.contains(",\"materials\":{\"aramid\":{\"density\":1440,"));
+    assert!(json.contains("\"cloth\":{\"density\":300,"));
     assert!(json.contains("\"iron\":{\"density\":7700,"));
     assert!(json.contains("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}"));
     // (the bow, ranged slice 1: the bows' draw weights and speeds, last)
     assert!(json.contains(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000,\"span_ms\":0},\"crossbow\":{\"draw_pm\":1000,\"speed_mm_s\":65000,\"span_ms\":2500},\"longbow\":{\"draw_pm\":1500,\"speed_mm_s\":60000,\"span_ms\":0}}"), "{json}");
     // (firearms, slice 1: then the guns' rows, last)
     // (slice 3: each fires on when held, or loads a round at a time)
-    assert!(json.contains(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60,\"auto\":false,\"round_ms\":0}"), "{json}");
-    assert!(json.contains("\"revolver\":{\"round\":\"heavy-round\",\"speed_mm_s\":440000,\"mag\":6,\"spare\":18,\"cycle_ms\":250,\"kick_mrad\":120,\"auto\":false,\"round_ms\":500}"));
-    assert!(json.ends_with("\"rifle\":{\"round\":\"rifle-round\",\"speed_mm_s\":850000,\"mag\":30,\"spare\":60,\"cycle_ms\":83,\"kick_mrad\":50,\"auto\":true,\"round_ms\":0}}}"));
+    assert!(json.contains(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60,\"auto\":false,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":10,\"bloom_mrad\":6,\"bloom_most_mrad\":40}"), "{json}");
+    assert!(json.contains("\"revolver\":{\"round\":\"heavy-round\",\"speed_mm_s\":440000,\"mag\":6,\"spare\":18,\"cycle_ms\":250,\"kick_mrad\":120,\"auto\":false,\"round_ms\":500,\"pellets\":1,\"spread_mrad\":8,\"bloom_mrad\":14,\"bloom_most_mrad\":45}"));
+    assert!(json.contains("\"rifle\":{\"round\":\"rifle-round\",\"speed_mm_s\":850000,\"mag\":30,\"spare\":60,\"cycle_ms\":83,\"kick_mrad\":50,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":6,\"bloom_mrad\":4,\"bloom_most_mrad\":40}"));
+    // (Shellshock: pellets, spread and bloom on every row; the shotgun and the carbine, last)
+    assert!(json.contains("\"shotgun\":{\"round\":\"pellet\",\"speed_mm_s\":400000,\"mag\":48,\"spare\":144,\"cycle_ms\":700,\"kick_mrad\":150,\"auto\":false,\"round_ms\":450,\"pellets\":8,\"spread_mrad\":45,\"bloom_mrad\":10,\"bloom_most_mrad\":30}"));
+    assert!(json.ends_with("\"carbine\":{\"round\":\"carbine-round\",\"speed_mm_s\":750000,\"mag\":60,\"spare\":120,\"cycle_ms\":100,\"kick_mrad\":32,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":7,\"bloom_mrad\":4,\"bloom_most_mrad\":40}}}"));
 }
 
 #[test]
