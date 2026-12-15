@@ -198,6 +198,8 @@ pub fn keep_pm(r: &ArenaRead<'_>, body: BodyId, wet: i64, fat: i64, k: &Knobs) -
         let pm = match stuff {
             Stuff::Cloth => k.cloth_keep_pm / 1000 * (1000 - wet * k.cloth_wet_pm / 1_000_000) / 1000,
             Stuff::Mail => k.mail_keep_pm / 1000,
+            // (shellshock: a sealed, lined suit keeps warmth as padding does)
+            Stuff::Ceramic => k.cloth_keep_pm / 1000,
             Stuff::Plate | Stuff::Iron => k.plate_keep_pm / 1000 * (1000 - wet * k.plate_wet_pm / 1_000_000) / 1000,
         };
         keep += pm * COVERS[usize::from(piece)] / 100;

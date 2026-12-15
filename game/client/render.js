@@ -742,12 +742,13 @@ void main() {
   vCorner = aCorner;
   // (creatures, slice 4: shade 4 is oil, near black) (firearms, slice 2:
   // Gun's debris: 5 stone chips, 6 timber splinters, 7 earth, 8 a spark)
-  const vec3 reds[9] = vec3[9](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
-    vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6));
+  // (shellshock: 9 a black ceramic chip, 10 gold aramid fibre)
+  const vec3 reds[11] = vec3[11](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
+    vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6), vec3(0.10, 0.10, 0.12), vec3(0.70, 0.56, 0.20));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
-  vColor = reds[int(clamp(aShade, 0.0, 8.0))] * face;
+  vColor = reds[int(clamp(aShade, 0.0, 10.0))] * face;
   // (the debris: chips and splinters bigger than a drop, a spark a little)
-  float big = aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
+  float big = aShade > 8.5 ? 2.2 : aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
   vWorld = aPos + aCorner * uSize * big;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;

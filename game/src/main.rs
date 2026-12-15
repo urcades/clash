@@ -58,6 +58,21 @@ fn main() {
             None
         }
     };
-    let (route, sockets) = duel::arenas_app_with(arenas, dm);
+    // (shellshock: the guns-only match, its own store, in the hall too)
+    let guns_dir = format!("{data}/shellshock");
+    let guns = match duel::dm::Match::open_mode(std::path::Path::new(&guns_dir), true) {
+        Ok(m) => {
+            if let Ok(addr) = listener.local_addr() {
+                m.set_port(addr.port());
+            }
+            m.keep();
+            Some(m)
+        }
+        Err(e) => {
+            eprintln!("the guns-only match is off: {e}");
+            None
+        }
+    };
+    let (route, sockets) = duel::arenas_app_modes(arenas, dm, guns);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

@@ -108,7 +108,8 @@ test("a_womans_lineup_line_ends_female", () => {
 });
 
 test("the_kits_frame_is_read", () => {
-  assert.deepEqual(Net.decode("kits\n0 naked\n1 page\nbad line here\n"), { type: "kits", kits: ["naked", "page"] });
+  assert.deepEqual(Net.decode("kits\n0 naked\n1 page\nbad line here\n"), { type: "kits", kits: ["naked", "page"], guns: [] });
+  assert.deepEqual(Net.decode("kits\n0 naked\n1 trooper guns\n").guns, [1]); // (Shellshock)
   const s = Chooser.create();
   Chooser.kits(s, ["naked", "page"]);
   assert.equal(Chooser.kitName(s, 1), "Page");

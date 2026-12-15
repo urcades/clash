@@ -337,6 +337,28 @@ window.Weapons = (() => {
       d.run(7, 16, () => [-15, 15], WOOD);
       d.span(d.n - 1, 5, 50, IRON);
     },
+    // (Shellshock) the pump shotgun: a wooden stock to the shoulder, an
+    // iron receiver over the hand, the barrel with the magazine tube under
+    // it and a wooden pump on the tube (the other hand)
+    shotgun: (d) => {
+      const butt = Math.round(320 / d.v);
+      d.run(-butt, -1, (t) => [-100 + 70 * t, 40], WOOD);
+      d.run(0, 6, () => [-15, 55], IRON);
+      d.run(7, d.n - 1, () => [20, 50], STEEL);
+      d.run(7, d.n - 3, () => [-10, 15], IRON);
+      d.run(8, 15, () => [-25, 20], WOOD);
+    },
+    // (Shellshock, Blocks' carbine) shorter than the rifle: a stock, the
+    // iron receiver with a long straight magazine under it (sixty), the
+    // barrel to the muzzle, a hand guard under its first part
+    carbine: (d) => {
+      const butt = Math.round(280 / d.v);
+      d.run(-butt, -1, () => [-70, 35], IRON);
+      d.run(0, 6, () => [-10, 50], IRON);
+      d.run(2, 4, () => [-150, -10], IRON);
+      d.run(7, d.n - 1, () => [15, 35], STEEL);
+      d.run(7, 14, () => [-15, 15], IRON);
+    },
     // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,
     // a flat leaf blade to a keen point
     "throwing-knife": (d) => {

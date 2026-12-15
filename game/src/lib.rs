@@ -134,15 +134,23 @@ pub fn arenas_app(arenas: Arc<arenas::Arenas>) -> (Route, Box<kit::Sockets>) {
 /// (`joined\n<body> <x y z mm> <yaw mrad>`, or 503 and why), and
 /// `/ws?dm=<who>` plays its body.
 pub fn arenas_app_with(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
+    arenas_app_modes(arenas, dm, None)
+}
+
+/// As `arenas_app_with`, and (Shellshock) the guns-only match, when given:
+/// the same lines with `&mode=guns` (`/dm/join?..&mode=guns`,
+/// `/ws?dm=<who>&mode=guns`).
+pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
-    let join_dm = dm.clone();
+    let (join_dm, join_guns) = (dm.clone(), guns.clone());
     let route: Route = Box::new(move |req, _| {
         // (the weapon lab, slice 2: its page and what it asks of the server)
         if let Some(r) = lab_route(req) {
             return r;
         }
         if req.path == "/dm/join" {
-            let Some(m) = &join_dm else { return Response::not_found() };
+            let chosen = if req.param("mode") == Some("guns") { &join_guns } else { &join_dm };
+            let Some(m) = chosen else { return Response::not_found() };
             let p = |k: &str| req.param(k).unwrap_or("");
             let num = |k: &str| p(k).parse::<u8>().unwrap_or(u8::MAX);
             return match m.join(p("who"), p("name"), p("body"), num("form"), num("kit")) {
@@ -179,7 +187,8 @@ pub fn arenas_app_with(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>) 
             return Some(stream);
         };
         // (deathmatch, slice 3) a page of the match
-        if let (Some(m), Some(who)) = (&dm, req.param("dm")) {
+        let chosen = if req.param("mode") == Some("guns") { &guns } else { &dm };
+        if let (Some(m), Some(who)) = (chosen, req.param("dm")) {
             // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
             let key = if who == "bots" { Some(req.param("key").unwrap_or("")) } else { None };
             session::run_dm(m.clone(), who, key, stream, &offer);

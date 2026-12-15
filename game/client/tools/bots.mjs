@@ -97,7 +97,7 @@ async function main() {
   const res = await fetch(`${base}/game.js`);
   if (!res.ok) throw new Error(`/game.js: ${res.status}`);
   const script = await res.text();
-  const url = new URL(`${base}/?dm&host=${key}${process.env.DM_WARMCHECK ? "&warmcheck" : ""}${process.env.DM_HITSCHECK ? "&hitscheck" : ""}`); // (rules as data, slice 4: DM_WARMCHECK=1, the warmth's check mode) (instant hits, slice 2: DM_HITSCHECK=1, the bots' blows timed from contact to feedback, logged each 10 s)
+  const url = new URL(`${base}/?dm&host=${key}${process.env.DM_MODE === "guns" ? "&guns" : ""}${process.env.DM_WARMCHECK ? "&warmcheck" : ""}${process.env.DM_HITSCHECK ? "&hitscheck" : ""}`); // (rules as data, slice 4: DM_WARMCHECK=1, the warmth's check mode) (instant hits, slice 2: DM_HITSCHECK=1, the bots' blows timed from contact to feedback, logged each 10 s)
   const store = new Map();
   // (each socket it opens is watched: a message is the server alive)
   let sockets = 0;

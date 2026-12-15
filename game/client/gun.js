@@ -97,8 +97,9 @@ window.Gun = (() => {
   // small cube each, by shade: Render's drop shades 5 stone, 6 timber,
   // 7 earth, 8 a spark). They fly under gravity and are gone after their
   // life, or on reaching the ground under where they were thrown.
-  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25]; // (s: chips and splinters lie a while)
-  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8 };
+  // (shellshock: 9 a chip of power armour's black ceramic, 10 a tuft of its gold aramid)
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5]; // (s: chips and splinters lie a while)
+  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10 };
   function debrisNew() {
     return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
   }
@@ -258,8 +259,8 @@ window.Gun = (() => {
   // a held gun's anchors in its model's cells (x down the grip, y along
   // the bore): the grip's middle (in the palm), a long gun's butt (in the
   // shoulder) and fore-end (in the other palm); by weapon row
-  const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0] };
-  const BUTTS = { rifle: [0.5, -16, 0] };
+  const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0] };
+  const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0] };
   const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
   // the hands' weights on the way they lie (armOnto's opts)
   const HOLD = { alongW: 0.12, pointW: 0.08, steps: 24, starts: [[90, -20, 0, 30, 0, 0], [70, 0, 40, 60, 0, 0], [100, -30, -30, 20, 0, 0]] };
@@ -375,11 +376,51 @@ window.Gun = (() => {
   function reloadMs(row, loaded, spare, knobMs) {
     const per = Number(row && row.round_ms) || 0;
     if (!(per > 0)) return knobMs;
-    return per * Math.max(1, Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)));
+    const pel = Math.max(1, Number(row.pellets) || 1); // (shellshock: a shell's pellets go in together)
+    return per * Math.max(1, Math.ceil(Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)) / pel));
+  }
+
+  // ---- (Shellshock, from Blocks) the cone a round leaves in ----
+  // A gun throws its rounds about its aim by a cone (rad, its half-angle):
+  // the row's own (spread_mrad, from the hip), grown by heat (bloom_mrad
+  // each shot, to bloom_most_mrad, cooling COOL_RAD_S), by moving (MOVE_RAD
+  // for each m/s of the body's speed) and by one hand on a two-handed gun's
+  // weight; aimed down the sight (`aimed` 0..1) all of it is × AIMED at
+  // full. The heat lives on the recoil state (recoilNew: `heat`, `heatAt`)
+  // so the player and the clone carry it alike.
+  const COOL_RAD_S = 0.08, MOVE_RAD = 0.006, AIMED = 0.35, ONE_HAND = 1.3;
+  function heatNow(st, now) {
+    const h = Number(st.heat) || 0, at = Number.isFinite(st.heatAt) ? st.heatAt : now;
+    return Math.max(0, h - COOL_RAD_S * Math.max(0, now - at) / 1000);
+  }
+  // The cone now (rad) for `row`, the body's velocity `vel` (m/s), `hands`
+  // on the gun and `aimed` 0..1.
+  function cone(st, row, vel, hands, aimed, now) {
+    const v = vel || [0, 0, 0], speed = Math.hypot(v[0], v[2]);
+    const base = num(row && row.spread_mrad, 0) / 1000;
+    const c = (base + heatNow(st, now) + MOVE_RAD * speed) * (hands >= 2 || !(row && row.auto) ? 1 : ONE_HAND);
+    return c * (1 - (1 - AIMED) * Math.max(0, Math.min(1, aimed || 0)));
+  }
+  // A shot heats the gun (after its cone was read).
+  function heat(st, row, now) {
+    const most = num(row && row.bloom_most_mrad, 0) / 1000;
+    st.heat = Math.min(most, heatNow(st, now) + num(row && row.bloom_mrad, 0) / 1000);
+    st.heatAt = now;
+  }
+  // `dir` (unit) thrown within a cone of half-angle `rad`, evenly over its
+  // disc, by `rng` (0..1).
+  function scatter(dir, rad, rng) {
+    if (!(rad > 0)) return dir.slice();
+    const r = rad * Math.sqrt(rng()), a = 2 * Math.PI * rng();
+    const up = Math.abs(dir[1]) < 0.99 ? [0, 1, 0] : [1, 0, 0];
+    const cx = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+    const nz = (w) => { const l = Math.hypot(w[0], w[1], w[2]) || 1; return w.map((c) => c / l); };
+    const s = nz(cx(dir, up)), u = nz(cx(s, dir)), x = Math.tan(r) * Math.cos(a), y = Math.tan(r) * Math.sin(a);
+    return nz([0, 1, 2].map((i) => dir[i] + s[i] * x + u[i] * y));
   }
 
   return {
-    FIRST, ROUND_DRAG, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
+    FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF,
     auto, reloadMs, SUPPORT_M,

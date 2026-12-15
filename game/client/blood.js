@@ -607,6 +607,6 @@ window.Blood = (() => {
   }
 
   return {
-    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, waterHit, drip, spray, freshDrops,
+    placeWound, knobs, create, rate, burst, constants: { BURST, BURST_MS, PULSE_LOW, SPEED, SPREAD, MAX_PER_FRAME, MAX_LANDINGS }, wounds, disconnected, clear, dropBody, ageOf, emit, step, takeLandings, drops, arenaHit, hitter, woundPoint, boneOf, waterHit, drip, spray, freshDrops,
   };
 })();

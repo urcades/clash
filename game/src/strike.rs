@@ -353,6 +353,9 @@ pub struct ArmourCell {
     /// (deeper cuts, slice 3) soft stuff (cloth, leather, padding): an
     /// edge a little under its gate slips through, spending most of itself.
     pub soft: bool,
+    /// (Shellshock) brittle (power armour's ceramic): a round that meets
+    /// it shatters it round where it met ([`shatter`]).
+    pub brittle: bool,
 }
 
 /// What a blow did to one armour voxel.
@@ -3758,6 +3761,9 @@ fn apply_as(
             }
             if let Some(w) = &worn {
                 behind_plate(&mut outcome, &placed_bodies, &armoured, w, mass_g, speed);
+                // (shellshock: brittle armour it met shatters round there)
+                let mm = crate::tuning::value_in(&r, "armour.shatter_mm")? as f64 / 1000.0;
+                shatter(&mut outcome, &armoured, w, mm);
             }
         }
         // (fix-ups, call 5) a broken rib driven into the lung, a crushed
@@ -6344,9 +6350,11 @@ fn place_armour(
                 });
                 let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
                 // (creatures, slice 4: the works plate's iron is plate too)
-                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron"));
-                let soft = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"cloth") | Some(&"leather") | Some(&"padding"));
-                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft });
+                // (shellshock: and power armour's ceramic; its aramid is soft)
+                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron") | Some(&"ceramic"));
+                let soft = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"cloth") | Some(&"leather") | Some(&"padding") | Some(&"aramid"));
+                let brittle = material.shatter_pm > 0;
+                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft, brittle });
                 any = true;
             }
         }
@@ -6359,6 +6367,46 @@ fn place_armour(
         None
     };
     Ok((out, worn))
+}
+
+/// (Shellshock) Where a round met brittle armour (power armour's ceramic),
+/// every brittle voxel of that piece within `mm` of the voxel it met goes
+/// (shattered: a disc of the face gone, the backing bare), and those within
+/// twice that are cracked (marked to the worst): a hard face stops a round
+/// once, and the next one there meets only what is behind it. `armoured`
+/// is each group's placed voxels with its armour after them (as
+/// [`place_armour`] made them).
+fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm: f64) {
+    if mm <= 0.0 {
+        return;
+    }
+    let mut met: Vec<(usize, usize)> = Vec::new();
+    for &(g, j, _) in &outcome.armour {
+        if w.cells.get(g).and_then(|c| c.get(j)).is_some_and(|c| c.brittle) && !met.contains(&(g, j)) {
+            met.push((g, j));
+        }
+    }
+    let at = |g: usize, j: usize| armoured.get(g).and_then(|a| a.as_ref()).and_then(|a| a.get(w.start[g] + j)).map(|p| p.world_mm);
+    let mut done: HashSet<(usize, usize)> = outcome.armour.iter().filter(|(_, _, h)| *h == ArmourHit::Removed).map(|&(g, j, _)| (g, j)).collect();
+    let mut cracked: HashSet<(usize, usize)> = HashSet::new();
+    for (g, j) in met {
+        let (Some(c0), Some(p0)) = (w.cells[g].get(j), at(g, j)) else { continue };
+        let item = c0.item;
+        for (k, c) in w.cells[g].iter().enumerate() {
+            if !c.brittle || c.item != item {
+                continue;
+            }
+            let Some(p) = at(g, k) else { continue };
+            let d2: f64 = (0..3).map(|i| f64::from(p[i] - p0[i]).powi(2)).sum();
+            if d2 <= mm * mm {
+                if done.insert((g, k)) {
+                    outcome.armour.push((g, k, ArmourHit::Removed));
+                }
+            } else if d2 <= 4.0 * mm * mm && cracked.insert((g, k)) {
+                outcome.armour.push((g, k, ArmourHit::Marked(crate::wear::MAX_MARK)));
+            }
+        }
+    }
 }
 
 /// The bow, slice 2 (the design's section 7, the angle): the share of an

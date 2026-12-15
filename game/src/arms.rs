@@ -89,7 +89,7 @@ const fn item_material(
 /// 1.5 × a voxel's threshold shatters it across (`shatter_pm`); stone, the
 /// arena's floor and walls as an item material (granite: hard, dense,
 /// never an edge), what a swing into them meets.
-const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
+const ITEM_MATERIALS: [(&str, ItemMaterial); 11] = [
     ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
     ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
     ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0, 1000, 850)),
@@ -104,6 +104,17 @@ const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
     // away: plate most, cloth a little, mail nothing)
     ("mail", item_material(7800, 360, 520, 120, 300, 40, 0, 0, 200, 0)),
     ("cloth", item_material(300, 25, 45, 20, 70, 250, 0, 0, 600, 200)),
+    // (Shellshock: power armour) its strike face, a hard ceramic (boron
+    // carbide's kind): far harder than steel against a point, so a fresh
+    // face stops a round, but brittle: it never dents (no spread past its
+    // yield: `shatter_pm`), and a round that meets it shatters it round
+    // the hit (`armour.shatter_mm`), so the next one there meets only the
+    // backing. Light for its strength.
+    ("ceramic", item_material(2500, 2600, 900, 160, 260, 120, 0, 1000, 4000, 900)),
+    // its backing: woven aramid fibre, soft armour. It catches a point
+    // (a round's flattened nose, a spall) well for its weight, spreads a
+    // blunt blow a little, and an edge near its gate slips through it.
+    ("aramid", item_material(1440, 300, 520, 60, 160, 450, 0, 0, 9000, 400)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -155,7 +166,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 80] = [
+const ATTACKS: [(&str, &str, Attack); 84] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -264,6 +275,11 @@ const ATTACKS: [(&str, &str, Attack); 80] = [
     (crate::gun::REVOLVER, "heavy", attack(240, 380, 180, 420)),
     (crate::gun::RIFLE, "light", attack(200, 260, 180, 420)),
     (crate::gun::RIFLE, "heavy", attack(700, 520, 240, 760)),
+    // (Shellshock) the shotgun and the carbine butt-stroke as the rifle
+    (crate::gun::SHOTGUN, "light", attack(200, 260, 180, 420)),
+    (crate::gun::SHOTGUN, "heavy", attack(700, 520, 240, 760)),
+    (crate::gun::CARBINE, "light", attack(180, 240, 170, 400)),
+    (crate::gun::CARBINE, "heavy", attack(600, 480, 230, 700)),
     // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
     // a bonk (it is for throwing)
     (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
@@ -309,7 +325,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 33] = {
+pub const THROWS: [(&str, u8); 35] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -349,6 +365,8 @@ pub const THROWS: [(&str, u8); 33] = {
         (crate::gun::PISTOL, TUMBLE),
         (crate::gun::REVOLVER, TUMBLE),
         (crate::gun::RIFLE, TUMBLE),
+        (crate::gun::SHOTGUN, TUMBLE),
+        (crate::gun::CARBINE, TUMBLE),
     ]
 };
 
@@ -380,6 +398,11 @@ fn guns_frame() -> Vec<(String, Json)> {
                     // (slice 3) held, it fires on; a round at a time, ms
                     ("auto", Json::Bool(g.auto)),
                     ("round_ms", Json::Int(g.round_ms.into())),
+                    // (Shellshock) pellets a pull; the cone and its bloom, mrad
+                    ("pellets", Json::Int(g.pellets.into())),
+                    ("spread_mrad", Json::Int(g.spread_mrad.into())),
+                    ("bloom_mrad", Json::Int(g.bloom_mrad.into())),
+                    ("bloom_most_mrad", Json::Int(g.bloom_most_mrad.into())),
                 ]),
             )
         })
@@ -475,7 +498,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 40] {
+fn weapons() -> [(&'static str, Weapon); 44] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -951,6 +974,43 @@ fn weapons() -> [(&'static str, Weapon); 40] {
             parts(
                 weapon(0, 28, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 28, Piercing, 4, 64) }]),
                 vec![part("slug", 0, 28, 7, 7, "steel")],
+            ),
+        ),
+        (
+            // (Shellshock) a pump shotgun in two hands: a wooden stock
+            // behind the hand, a steel barrel and tube 520 mm ahead. About
+            // 3.4 kg
+            crate::gun::SHOTGUN,
+            parts(
+                weapon(200, 520, 2, 300, vec![zone(0, 520, Blunt, 12, 900)]),
+                vec![part("stock", -320, 0, 40, 50, "wood"), part("barrel", 0, 520, 24, 32, "steel")],
+            ),
+        ),
+        (
+            // (Shellshock) a 00 buck pellet: an 8 mm ball, about 3 g, blunt
+            // nosed (it pays a round's share of a point's cost)
+            crate::gun::PELLET,
+            parts(
+                weapon(0, 8, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 8, Piercing, 4, 64) }]),
+                vec![part("ball", 0, 8, 8, 8, "steel")],
+            ),
+        ),
+        (
+            // (Shellshock) a carbine in two hands: shorter and lighter than
+            // the rifle. About 2.8 kg
+            crate::gun::CARBINE,
+            parts(
+                weapon(180, 460, 2, 300, vec![zone(0, 460, Blunt, 12, 800)]),
+                vec![part("stock", -280, 0, 36, 46, "wood"), part("barrel", 0, 460, 20, 26, "steel")],
+            ),
+        ),
+        (
+            // (Shellshock) the carbine's round: a pointed 5.56 mm bullet,
+            // 23 mm, about 4.5 g; it does not open up
+            crate::gun::CARBINE_ROUND,
+            parts(
+                weapon(0, 23, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 23, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 23, 6, 6, "steel")],
             ),
         ),
         (
@@ -1509,6 +1569,8 @@ mod tests {
                     "bow",
                     "broadsword",
                     "buckler",
+                    "carbine",
+                    "carbine-round",
                     "colossal-sword",
                     "crossbow",
                     "dagger",
@@ -1529,6 +1591,7 @@ mod tests {
                     "morning-star",
                     "obsidian",
                     "oil-pot",
+                    "pellet",
                     "pickaxe",
                     "pistol",
                     "rapier",
@@ -1538,6 +1601,7 @@ mod tests {
                     "round",
                     "round-shield",
                     "scimitar",
+                    "shotgun",
                     "sledgehammer",
                     "spear",
                     "spear-1h",
@@ -1569,6 +1633,8 @@ mod tests {
                         | "glaive"
                         | "colossal-sword"
                         | "rifle"
+                        | "shotgun"
+                        | "carbine"
                 ) {
                     2
                 } else {
@@ -1780,6 +1846,8 @@ mod tests {
             assert_eq!(
                 rows,
                 vec![
+                    ("aramid".to_string(), m(1440, 300, 520, 60, 160, 450, 0, 0, 9000, 400)),
+                    ("ceramic".to_string(), m(2500, 2600, 900, 160, 260, 120, 0, 1000, 4000, 900)),
                     ("cloth".to_string(), m(300, 25, 45, 20, 70, 250, 0, 0, 600, 200)),
                     ("iron".to_string(), m(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
                     ("leather".to_string(), m(900, 30, 55, 25, 75, 400, 0, 0, 1000, 850)),
@@ -2089,7 +2157,7 @@ mod tests {
             panic!()
         };
         // (slice 2b: and obsidian and stone; 3a-1: mail and cloth)
-        assert_eq!(materials.len(), 9);
+        assert_eq!(materials.len(), 11); // (Shellshock: ceramic and aramid)
         for (id, list, total) in SEEDED {
             let w = member(member(&json, "weapons"), id);
             let Json::Obj(fields) = w else { panic!() };
@@ -2517,7 +2585,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 80);
+        assert_eq!(a.len(), 84); // (Shellshock: the shotgun's and the carbine's two)
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2817,7 +2885,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 40);
+            assert_eq!(rows.len(), 44); // (Shellshock: the shotgun, the carbine and their rounds)
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -2920,7 +2988,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 80);
+            assert_eq!(r.attacks.len().unwrap(), 84); // (Shellshock: the shotgun's and the carbine's two)
         });
     }
 }

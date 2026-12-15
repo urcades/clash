@@ -197,6 +197,8 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
     let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
     let density_of = |name: &str| -> fold3::Result<i64> { Ok(r.item_materials.get(&name.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1)) };
     let (steel, mail_d, cloth_d) = (density_of("steel")?, density_of("mail")?, density_of("cloth")?);
+    let (ceramic, aramid) = (knob("armour.ceramic_g")?, knob("armour.aramid_g")?);
+    let (ceramic_d, aramid_d) = (density_of("ceramic")?, density_of("aramid")?);
     // (inventory, slice 4: and what is in the pack it wears)
     let pack = crate::gear::worn_pack(r, body)?;
     // (performance pass, slice 4: the items on it and in its pack, not
@@ -228,6 +230,8 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
                     room_mm3 += match crate::items::MATERIALS.get(vx.material as usize) {
                         Some(&"mail") => mail * 1000 / mail_d,
                         Some(&"cloth") => cloth * 1000 / cloth_d,
+                        Some(&"ceramic") => ceramic * 1000 / ceramic_d,
+                        Some(&"aramid") => aramid * 1000 / aramid_d,
                         _ => plate * 1000 / steel,
                     };
                 }

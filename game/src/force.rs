@@ -628,7 +628,7 @@ mod tests {
         // oil pot's two; weapons, batch 2: the épée's, the pickaxe's, the
         // glaive's and the colossal sword's two; firearms, slice 1: the
         // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(seen, 50, "{seen}"); // (slice 6: the javelin's two; the knife is a dagger's shape, none) // (and the crossbow's two)
+        assert_eq!(seen, 54, "{seen}"); // (Shellshock: the shotgun's and the carbine's two) // (slice 6: the javelin's two; the knife is a dagger's shape, none) // (and the crossbow's two)
     }
 
     #[test]
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(hafted, ["axe", "glaive", "mace", "morning-star", "pickaxe", "sledgehammer", "torch"]);
         // (firearms, slice 1: the round, a short point; slice 3: the heavy
         // and the rifle round)
-        assert_eq!(none, ["buckler", "dagger", "fist", "gloves", "heavy-round", "ice-pick", "kite-shield", "rifle-round", "round", "round-shield", "throwing-knife"]);
+        assert_eq!(none, ["buckler", "carbine-round", "dagger", "fist", "gloves", "heavy-round", "ice-pick", "kite-shield", "pellet", "rifle-round", "round", "round-shield", "throwing-knife"]);
         // (the bow, ranged slice 1: the arrow's point leads it, as the
         // spear's; it is never clicked)
         assert_eq!(thrust, ["arrow", "javelin", "spear", "spear-1h"]); // (slice 6: the javelin, a spear)

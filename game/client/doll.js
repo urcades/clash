@@ -40,7 +40,7 @@ window.Doll = (() => {
   const PARTS = ["head", "neck", "chest", "hips", "left upper arm", "left forearm", "left hand", "left fingers", "right upper arm", "right forearm", "right hand", "right fingers", "left leg", "left foot", "right leg", "right foot"];
   const PIECES = ["helmet", "gorget", "cuirass", "fauld", "left upper arm", "right upper arm", "left forearm", "right forearm", "left gauntlet", "right gauntlet", "left thigh", "right thigh", "left shin", "right shin", "left boot", "right boot"];
   // (creatures, slice 4: the automaton's works plate, bolted on)
-  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
+  const SUITS = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate", "power-armour"];
   const SUIT_WORDS = ["", "padded", "mail", "light plate", "heavy plate", "works plate"];
   // the pieces taken together (the server's armour::KINDS)
   const KINDS = [[0], [1], [2], [3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]];

@@ -40,8 +40,16 @@ pub const HEAVY_PLATE: u8 = 4;
 /// own fills and bolted on. Never on a stand of a body of another kind,
 /// never in a clone's roll.
 pub const WORKS: u8 = 5;
+/// (Shellshock, the guns-only mode) power armour: a two-layer shell, its
+/// outer layer a black ceramic strike face that stops a round once and
+/// shatters round where it was hit, its inner layer aramid (woven
+/// para-aramid fibre, gold) that catches what gets through; a closed
+/// helmet with a red visor. Made from the cosmetics' "powered-heavy" suit
+/// (black, yellow trim). Never on a stand, never in a clone's roll: only
+/// the guns-only kits wear it.
+pub const POWER: u8 = 6;
 /// The suits' names, by index (an armour item's weapon name; the wire's).
-pub const SUITS: [&str; 6] = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate"];
+pub const SUITS: [&str; 7] = ["none", "cloth", "mail", "light-plate", "heavy-plate", "works-plate", "power-armour"];
 
 /// The sixteen pieces, by index.
 pub const HELMET: u8 = 0;
@@ -76,6 +84,9 @@ pub enum Stuff {
     Cloth,
     /// (creatures, slice 4) the works plate's iron
     Iron,
+    /// (Shellshock) power armour's ceramic strike face (its inner layer
+    /// is aramid: [`Cell::under`])
+    Ceramic,
 }
 
 impl Stuff {
@@ -86,17 +97,29 @@ impl Stuff {
             Stuff::Mail => "mail",
             Stuff::Cloth => "cloth",
             Stuff::Iron => "iron",
+            Stuff::Ceramic => "ceramic",
         }
     }
-    /// Whether it is a shell outside the skin (plate, steel or iron).
+    /// The item material a voxel of its inner layer is ([`Cell::under`]):
+    /// power armour's aramid backing; the rest are one stuff through.
+    pub fn under_material(self) -> &'static str {
+        match self {
+            Stuff::Ceramic => "aramid",
+            _ => self.material(),
+        }
+    }
+    /// Whether it is a shell outside the skin (plate, steel or iron, or
+    /// power armour's ceramic).
     pub fn plate(self) -> bool {
-        matches!(self, Stuff::Plate | Stuff::Iron)
+        matches!(self, Stuff::Plate | Stuff::Iron | Stuff::Ceramic)
     }
     /// The colour of its shaped details (ridge, brow, cops): brighter
     /// steel; brass on the works plate.
     fn hi(self) -> [u8; 3] {
         match self {
             Stuff::Iron => [196, 156, 82],
+            // (power armour: its ridges and cops a lighter black)
+            Stuff::Ceramic => [64, 68, 76],
             _ => HI,
         }
     }
@@ -110,6 +133,9 @@ impl Stuff {
             // dark groove; design 8.2's dark iron with brass rims read as
             // a man in armour)
             Stuff::Iron => ([150, 154, 162], [52, 54, 62], [52, 54, 62], None),
+            // (power armour: near black, seams blacker, its edges the
+            // heavy suit's yellow trim; every third row a shade lighter)
+            Stuff::Ceramic => ([34, 36, 41], [14, 14, 17], [214, 178, 40], Some([40, 42, 48])),
         }
     }
 }
@@ -118,6 +144,12 @@ impl Stuff {
 const HI: [u8; 3] = [224, 230, 238];
 /// The closed helmet's eye slit.
 const SLIT: [u8; 3] = [16, 16, 20];
+/// (Shellshock) power armour's visor, across its eye line.
+const VISOR: [u8; 3] = [214, 44, 40];
+/// (Shellshock) power armour's aramid backing (seen once the shell over
+/// it is gone), and its weave's other colour.
+const ARAMID: [u8; 3] = [196, 158, 58];
+const ARAMID_ALT: [u8; 3] = [168, 132, 44];
 
 /// Piece `piece` of suit `suit`: what it is made of and how many layers
 /// outside the skin (0: in place of the skin), or `None` when the suit has
@@ -129,6 +161,7 @@ pub fn spec(suit: u8, piece: u8) -> Option<(Stuff, u8)> {
         LIGHT_PLATE => Some((Stuff::Plate, 1)),
         WORKS => Some((Stuff::Iron, 1)),
         HEAVY_PLATE => Some((Stuff::Plate, 2)),
+        POWER => Some((Stuff::Ceramic, 2)),
         MAIL if arm_or_body => Some((Stuff::Mail, 0)),
         MAIL | CLOTH if leg => Some((Stuff::Cloth, 0)),
         CLOTH if arm_or_body => Some((Stuff::Cloth, 0)),
@@ -177,6 +210,9 @@ pub struct Cell {
     pub part: PartIx,
     pub at: [i16; 3],
     pub rgb: [u8; 3],
+    /// (Shellshock) of a two-layer shell's inner layer: its stuff's
+    /// [`Stuff::under_material`] (power armour's aramid).
+    pub under: bool,
 }
 
 /// A dense grid of world cells over a box (a cell outside it is empty).
@@ -266,7 +302,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let knee_span = [span(anatomy::LEFT_LEG, 1), span(anatomy::RIGHT_LEG, 1)];
     let knee2 = [knee_span[0].0 + knee_span[0].1, knee_span[1].0 + knee_span[1].1];
     let piece_at = |p: PartIx, c: [i32; 3]| piece_of(p, c[1] as i16, knee2);
-    let closed = suit[HELMET as usize] == HEAVY_PLATE;
+    let closed = matches!(suit[HELMET as usize], HEAVY_PLATE | POWER);
     // (creatures 6: the works plate is the doll's own shell: its helmet
     // covers the face but its lenses, it leaves the ball joints bare, and
     // it has no gaps or raised details of a man's plate)
@@ -515,7 +551,7 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
     let eye_y = o(anatomy::HEAD)[1] + (f64::from(hy0) + 0.55 * hh).round() as i32;
     let head_o = o(anatomy::HEAD);
     let mut out: HashMap<u8, (Stuff, Vec<Cell>)> = HashMap::new();
-    let cell = |p: PartIx, at: [i32; 3], rgb: [u8; 3]| Cell { part: p, at: at.map(|v| v as i16), rgb };
+    let cell = |p: PartIx, at: [i32; 3], rgb: [u8; 3]| Cell { part: p, at: at.map(|v| v as i16), rgb, under: false };
     for w in &order_in {
         let Some(c) = cover.get(w) else { continue };
         let (base, seam_rgb, rim_rgb, alt) = c.stuff.colours();
@@ -561,9 +597,14 @@ pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cel
             && f64::from(z) > f64::from(head_o[2]) + hz
             && (f64::from(x) - (f64::from(head_o[0]) + hx)).abs() <= 0.6 * hw
         {
-            rgb = SLIT;
+            rgb = if c.stuff == Stuff::Ceramic { VISOR } else { SLIT };
         }
-        out.entry(c.piece).or_insert((c.stuff, Vec::new())).1.push(cell(c.part, c.at, rgb));
+        // (power armour's inner layer: aramid, gold, under the shell)
+        let under = c.stuff == Stuff::Ceramic && !c.flush && c.layer == 1;
+        if under {
+            rgb = if weave { ARAMID_ALT } else { ARAMID };
+        }
+        out.entry(c.piece).or_insert((c.stuff, Vec::new())).1.push(Cell { under, ..cell(c.part, c.at, rgb) });
     }
     for (w, p) in extra {
         let at = local(p, w);
@@ -693,14 +734,15 @@ pub fn fresh(build: &crate::build::Build, suit: u8, piece: u8) -> Vec<ItemVoxel>
     let Some((_, stuff, cells)) = built.iter().find(|(p, ..)| *p == piece) else {
         return Vec::new();
     };
-    let material = crate::items::MATERIALS.iter().position(|m| *m == stuff.material()).unwrap_or(0) as u8;
+    let index = |name: &str| crate::items::MATERIALS.iter().position(|m| *m == name).unwrap_or(0) as u8;
+    let (material, under) = (index(stuff.material()), index(stuff.under_material()));
     cells
         .iter()
         .map(|c| ItemVoxel {
             x: c.at[0],
             y: c.at[1],
             z: c.at[2],
-            material,
+            material: if c.under { under } else { material },
             purpose: crate::items::PLAIN,
             zone: crate::items::NO_ZONE,
             state: crate::items::WHOLE,
@@ -753,10 +795,13 @@ pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u
     // works plate, has it hung too, to be worn at once; no other body's
     // stand holds it)
     let own = crate::creature::row_in(tx, body)?.suit;
+    // (shellshock: power armour is hung only to be worn at once, by a body
+    // whose suit names it: no stand keeps it)
+    let power = tx.suits.get(&body)?.is_some_and(|s| s.pieces.contains(&POWER));
     let mut hung = HashMap::new();
     for (id, suit, piece) in stand_of(tx, body)? {
         let worn = tx.read().item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_some();
-        let foreign = suit == WORKS && own != Some(WORKS);
+        let foreign = (suit == WORKS && own != Some(WORKS)) || (suit == POWER && !power);
         if worn || foreign || hung.contains_key(&(suit, piece)) || spec(suit, piece).is_none() {
             tx.items.remove(&id)?;
             crate::items::forget(tx, id)?;
@@ -765,7 +810,7 @@ pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u
         }
     }
     let mut next = STAND_FIRST;
-    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE].into_iter().chain(own) {
+    for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE].into_iter().chain(own).chain(power.then_some(POWER)) {
         for piece in 0..PIECES as u8 {
             if spec(suit, piece).is_none() || hung.contains_key(&(suit, piece)) {
                 continue;

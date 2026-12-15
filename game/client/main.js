@@ -357,6 +357,7 @@ const duelMain = (DM) => {
   // (deathmatch, slice 4: on the bots' host, the bots it plays (`dm-bots`),
   // and the one driven now, or null)
   let dmBots = new Set(), driving = null;
+  const ghostShotAt = new Map(); // (Shellshock: another page's last shot by body, ms)
   let dmBoard = null, dmBoardAt = 0, dmBoardEl = null; // (slice 5: the last scoreboard, when it came, and its overlay)
   // (blood, slice 2) each body's belt rolls are drawn as Belt.drawId(body,
   // slot), 900.. (Belt.matrix): clear of the racks' 110..149
@@ -1189,8 +1190,10 @@ const duelMain = (DM) => {
       let kept = null;
       try { kept = Dm.load(window.localStorage); } catch { /* (no storage) */ }
       const name = chooser.name.trim() || (kept && kept.name) || Dm.randomName();
-      try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, kit: chooser.kit, name }); } catch { /* (no storage: the defaults) */ }
-      location.href = "/?dm=1";
+      // (shellshock: the guns-only match's kit kept beside the melee one's)
+      const kits = chooser.guns ? { kit: (kept && kept.kit) ?? 4, gunsKit: chooser.kit } : { kit: chooser.kit, gunsKit: kept && kept.gunsKit };
+      try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, ...kits, name }); } catch { /* (no storage: the defaults) */ }
+      location.href = chooser.guns ? "/?dm=1&guns=1" : "/?dm=1";
       return;
     }
     const lines = Chooser.startLines(chooser);
@@ -2344,6 +2347,7 @@ const duelMain = (DM) => {
     const wet = Water.flight(water, now, waterKnobs);
     for (const [arrow, f] of flying) {
       if (f.done) continue;
+      if (f.ghost) { ghostFlies(f, dt, wet, now); continue; } // (Shellshock: another page's round)
       const { F, bodies, solids } = of(f.by || PLAYER);
       const by = f.by || PLAYER, what = f.round ? "round" : f.bolt ? "bolt" : "arrow"; // (the sound pass, slice 2)
       if (now - f.born > 15000) { f.done = true; continue; }
@@ -2392,6 +2396,30 @@ const duelMain = (DM) => {
         f.s = seg.to;
         if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1); // (slice 1b: where its tail has really been)
       }
+    }
+  }
+  // (Shellshock) Another page's round `f`, a tracer only: it flies as
+  // rounds do and stops at the first body or block it meets, telling the
+  // server nothing (its own page does).
+  function ghostFlies(f, dt, wet, now) {
+    if (now - f.born > 5000) { f.done = true; return; }
+    const row = arms.weapons[f.weapon] || arrowRow, reach = Cut.reach(row, voxelMm || 25, true);
+    const bodies = placedBodies(fp).filter((v) => v.placed && v.id !== f.by);
+    for (const seg of Bow.fly(f.s, dt, f.c, wet, waterKnobs.arrow, windAt(f.s.p))) {
+      missilePasses(f, seg, f.by, true);
+      const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
+      let u = Infinity;
+      for (const v of bodies) { const t = Bout.firstTouch(a, b, [v], reach, [], row); if (t >= 0 && t < u) u = t; }
+      const m = Bow.meets(seg.from.p, seg.to.p);
+      if (m && m.u < u) u = m.u;
+      if (u <= 1) {
+        const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+        Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
+        f.done = true; f.doneAt = now; f.at = at;
+        return;
+      }
+      f.s = seg.to;
+      Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, Gun.TRACER_M + 0.1);
     }
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
@@ -2740,6 +2768,31 @@ const duelMain = (DM) => {
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
   const gunFrom = (dir) => { const e = standEye || [player.p[0], player.p[1] + 1.6, player.p[2]]; return [e[0] + dir[0] * 0.55, e[1] - 0.07 + dir[1] * 0.55, e[2] + dir[2] * 0.55]; };
+  // (Shellshock, from Blocks) A pull of the trigger, the player's or the
+  // clone's alike: the gun's pellets (one, or a shotgun shell's eight) of
+  // the `loaded` rounds not yet flying, each thrown within the cone
+  // (Gun.cone: the row's spread, the heat, the body's speed, `aimed`),
+  // each said (`fire <body> …` through `send`) and flown here; then the
+  // gun heats. Whether the first was taken.
+  function gunVolley(body, gun, st, loaded, from, dir, vel, aimed, now, send) {
+    const row = gun.row, n = Math.max(1, Number(row.pellets) || 1);
+    const ready = loaded.filter((q) => !flying.has(q.round)).slice(0, n);
+    if (!ready.length) return false;
+    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now);
+    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+    const k = bowKnobs(), kg = Gun.roundKg(arms, row.round);
+    let any = false;
+    for (const q of ready) {
+      const d = Gun.scatter(dir, cone, Math.random);
+      const line = `fire ${body === PLAYER ? 1 : 2} ${q.round} ${mm(from)} ${d.map((c) => Math.round(c * 1000)).join(" ")} ${mm(vel || [0, 0, 0])}`;
+      if (!send(line)) break;
+      any = true;
+      const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
+      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()], ...(body === PLAYER ? {} : { by: body }) });
+    }
+    if (any) Gun.heat(st, row, now);
+    return any;
+  }
   // This frame's press while the player holds a gun: a press of the gun's
   // hand fires its first loaded round (`fire 1 …`) at its cycle at most;
   // with none loaded, a dry click. No swing is made of it.
@@ -2763,12 +2816,7 @@ const duelMain = (DM) => {
     const muzzle = gunFrom(bowAim(standEye || player.p));
     if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
-    const v = Gun.leaving(dir, gun.row.speed_mm_s / 1000, player.v);
-    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
-    const line = `fire 1 ${next.round} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
-    if (!net || !net.send(line)) return;
-    const k = bowKnobs(), kg = Gun.roundKg(arms, gun.row.round);
-    flying.set(next.round, { s: { p: from, v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()] });
+    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
@@ -2799,7 +2847,7 @@ const duelMain = (DM) => {
     if (!gun || target) return false;
     const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag);
     if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
-    swapOffer = { text: `hold E: reload (${r.loaded.length}/${gun.row.mag}, ${r.spare.length} spare)`, take: true };
+    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); swapOffer = { text: `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
@@ -4506,7 +4554,7 @@ const duelMain = (DM) => {
       Chooser.draw(chooser);
     },
     kits(msg) {
-      Chooser.kits(chooser, msg.kits);
+      Chooser.kits(chooser, msg.kits, msg.guns || []);
       Chooser.draw(chooser);
     },
     lineupBody(msg) {
@@ -4793,6 +4841,17 @@ const duelMain = (DM) => {
     // or the fresh arena after a match): the page loads again and finds it
     dmBoard(msg) {
       dmBoard = msg; dmBoardAt = performance.now();
+    },
+    // (Shellshock) another page's round: flown here as a tracer only (its
+    // page judges what it meets), heard as a shot where it left
+    dmFire(msg) {
+      if (flying.has(msg.round) || !arms) return;
+      const gun = arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
+      const weapon = gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [msg.from.slice()], ghost: true, by: msg.body });
+      const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
+      ghostShotAt.set(msg.body, t);
+      if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)
     },
     dmLog(msg) {
       Readout.push(seenLog, { key: `dm ${msg.text}`, one: msg.text }, performance.now(), readoutKnobs);
@@ -7284,7 +7343,7 @@ const duelMain = (DM) => {
   function cloneLoose(l, now) {
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cb.vel)}`;
-    if (!net || !net.send(line)) return;
+    if (!net || !npcSend(line)) return; // (shellshock: said for the bot driven, not body 2)
     const bow = Bow.held(holds, arms, cb.id);
     flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: cb.id, bolt: !!bow && Bow.spans(bow.row) });
     Bow.loosed(bowShows.get(cb.id), now);
@@ -7311,11 +7370,12 @@ const duelMain = (DM) => {
   function cloneFire(f, now) {
     const gun = Gun.held(holds, arms, cb.id);
     if (!gun) return;
-    const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
-    const line = `fire 2 ${f.round} ${mm(f.from)} ${f.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cb.vel)}`;
-    if (!net || !net.send(line)) return;
-    const kg = Gun.roundKg(arms, gun.row.round), v = Gun.leaving(f.dir, gun.row.speed_mm_s / 1000, cb.vel);
-    flying.set(f.round, { s: { p: f.from.slice(), v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [f.from.slice()], by: cb.id });
+    // (Shellshock: the same pull as the player's: its pellets, the cone; it
+    // counts as aimed when it stands, from the hip when it moves; said for
+    // the bot driven, not body 2)
+    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), first = r.loaded.filter((q) => q.round === f.round), rest = r.loaded.filter((q) => q.round !== f.round);
+    const still = Math.hypot((cb.vel || [0, 0, 0])[0], (cb.vel || [0, 0, 0])[2]) < 0.5 ? 1 : 0;
+    if (!net || !gunVolley(cb.id, gun, cb.recoil, first.concat(rest), f.from, f.dir, cb.vel, still, now, (line) => npcSend(line))) return;
     Gun.shot(cb.recoil, gun.row, muscleOf(cb.id), gunHands(cb.id, gun), now);
     noiseAt("shot", f.from, undefined, cb.id, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
   }
@@ -9103,7 +9163,7 @@ const duelMain = (DM) => {
   const armourMet = new Map(), lastBoneBy = new Map();
   // The server's item materials, in its order (items.rs MATERIALS): an
   // item voxel's `material` is an index into it.
-  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid"];
   // Body `body`'s armour where blow `b` met it (struck part `part`, its
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick
@@ -9170,6 +9230,30 @@ const duelMain = (DM) => {
   // by bone (no clash of its holder's just now: a clash's nicks are heard
   // as the clash).
   const lastClashAt = new Map();
+  // (Shellshock) Power armour's cells `was` that are gone (not in `now`, by
+  // `key`) from `wearer`'s armour: black ceramic chips burst off where the
+  // shell broke, and gold aramid fibre where the backing tore, out from the
+  // body, falling to the ground under them.
+  function armourShards(wearer, was, now, key) {
+    const bones = wearer === PLAYER ? playerBones : npcs.has(wearer) ? npcs.get(wearer).bones : null;
+    if (!bones) return;
+    const bodySkin = wearer === PLAYER ? playerRec.skin || skin : (npcs.get(wearer).rec && npcs.get(wearer).rec.skin) || skin;
+    const vm = (voxelMm || 25) / 1000;
+    let n = 0;
+    for (const c of was) {
+      const m = ITEM_MATERIALS[c.material];
+      if ((m !== "ceramic" && m !== "aramid") || now.has(key(c))) continue;
+      if (++n > 60) break; // (enough for the eye)
+      const out = Math.hypot(c.x, c.z) > 0 ? [c.x, 0, c.z] : [0, 0, 1];
+      const at = Blood.woundPoint({ cell: [c.x, c.y, c.z], out }, bones, Blood.boneOf(c.part || 0, c.y, bodySkin), vm);
+      if (!at) continue;
+      const place = Place.current(), g = place ? Place.groundAt(place, at.p[0], at.p[2], at.p[1], 0) : null;
+      const floor = g === null || g === undefined ? -Infinity : g + 0.01;
+      const up = [at.d[0], at.d[1] + 0.5, at.d[2]];
+      if (m === "ceramic") Gun.throwDebris(debris, "ceramic", at.p, up, 2, 3.2, 0.6, floor);
+      else Gun.throwDebris(debris, "fibre", at.p, up, 1, 1.4, 0.8, floor);
+    }
+  }
   function itemChanged(item, was, voxels) {
     if (!was.length || !voxels.length) return;
     const now = performance.now(), key = (c) => `${c.part || 0}:${c.x}:${c.y}:${c.z}`;
@@ -9185,6 +9269,7 @@ const duelMain = (DM) => {
     const lost = Math.max(0, was.length - kept), wearer = wearerOf(item);
     if (wearer !== null) {
       if (lost + dent === 0) return;
+      if (lost > 0) armourShards(wearer, was, new Set(voxels.map(key)), key); // (shellshock)
       const m = cellsMaterial(was), a = (armourBy.get(wearer) || []).find((x) => x.item === item);
       armourMet.set(wearer, { t: now, cut: lost, dent, armour: m === "mail" ? "mail" : m === "cloth" ? "cloth" : "plate", heavy: !!a && (Number(a.suit) === 4 || Number(a.suit) === 5) });
       return;
@@ -9423,7 +9508,7 @@ const duelMain = (DM) => {
       const gun = Gun.held(holds, arms, body);
       if (!gun) return;
       const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
-      const rounds = Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length));
+      const rounds = Math.ceil(Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length)) / Math.max(1, Number(gun.row.pellets) || 1)); // (shellshock: shells)
       const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
       heldSound(`loading:${body}`, "loading", stage === "start" && feed === "cylinder" ? at : null, stage === "start" && feed === "cylinder" ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
       noiseAt("reload", at, undefined, body, 1, { stage, feed, weapon: gun.weapon, rounds });

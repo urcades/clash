@@ -49,7 +49,7 @@ use kit::ws::Outbox;
 
 use crate::bodies::MAX_FIGHTERS;
 use crate::pose::{Pose, POSE_INTS};
-use crate::schema::{Arena, BodyId, Cause, Death, DmDeath, DmMatch, DmSeat, Harm};
+use crate::schema::{Arena, BodyId, Cause, Death, DmDeath, DmMatch, DmSeat, Harm, ItemId};
 use crate::strike::{Placement, Request};
 use crate::wire::ClientMsg;
 
@@ -487,6 +487,9 @@ pub struct Match {
     dir: std::path::PathBuf,
     port: std::sync::atomic::AtomicU16,
     key: String,
+    /// (Shellshock) The guns-only match: every body in power armour with a
+    /// gun (its kits are `kits::offered(true)`); else the melee one.
+    guns: bool,
 }
 
 /// A page's seat in the match: its body, and its socket's connection.
@@ -534,6 +537,11 @@ impl Match {
     /// away (the helper is new; new bots come, their tallies kept by name).
     /// Else a match begins on a fresh arena, every body left taken away.
     pub fn open(path: &Path) -> Result<Arc<Match>, String> {
+        Match::open_mode(path, false)
+    }
+
+    /// (Shellshock) As [`Match::open`], the guns-only match when `guns`.
+    pub fn open_mode(path: &Path, guns: bool) -> Result<Arc<Match>, String> {
         let hall = crate::place::index_of(PLACE).ok_or("no hall")?;
         let _here = crate::place::Here::set(hall);
         let db = crate::arenas::open_arena(path)?;
@@ -567,17 +575,27 @@ impl Match {
                 (now, BTreeMap::new())
             }
         };
+        // (shellshock: guns only: no rack hangs a blade, and the bots keep
+        // to their guns, neither re-arming, re-dressing nor throwing)
+        if guns {
+            guns_only(&db).map_err(|e| format!("making the match guns only: {e}"))?;
+        }
         let inner = Inner { slots, roll: seed, ..Inner::default() };
         let mut s = seed ^ 0x5eed;
         let key = format!("{:016x}{:016x}", splitmix(&mut s), splitmix(&mut s));
         let dir = path.parent().map_or_else(|| path.to_path_buf(), Path::to_path_buf);
-        Ok(Arc::new(Match { db, hall, opened_ms, inner: Mutex::new(inner), dir, port: std::sync::atomic::AtomicU16::new(0), key }))
+        Ok(Arc::new(Match { db, hall, opened_ms, inner: Mutex::new(inner), dir, port: std::sync::atomic::AtomicU16::new(0), key, guns }))
     }
 
     /// (Slice 4) The server listens on `port`: the bots' helper may start
     /// (it reaches the server there). Never told, there are no bots.
     pub fn set_port(&self, port: u16) {
         self.port.store(port, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// (Shellshock) Whether this is the guns-only match.
+    pub fn guns(&self) -> bool {
+        self.guns
     }
 
     /// (Slice 4) Whether body `b` is a bot's.
@@ -630,7 +648,13 @@ impl Match {
             return Err(format!("there is no form {form}"));
         }
         let b = b.in_form(form);
-        let Some(k) = crate::kits::KITS.get(usize::from(kit)).copied() else { return Err(format!("there is no kit {kit}")) };
+        if usize::from(kit) >= crate::kits::KITS.len() {
+            return Err(format!("there is no kit {kit}"));
+        }
+        // (shellshock: a kit of the other mode's is the first of this one's)
+        let offered = crate::kits::offered(self.guns);
+        let kit = if offered.contains(&kit) { kit } else { offered[0] };
+        let k = crate::kits::KITS[usize::from(kit)];
         let _here = self.here();
         let mut inner = self.lock();
         let had = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id);
@@ -1227,7 +1251,7 @@ impl Match {
         // (slice 4: a bot draws its form and kit again each life)
         let (b, k) = match slot.bot {
             Some(_) => {
-                let (form, kit) = draw_bot(&mut inner.roll);
+                let (form, kit) = draw_bot(&mut inner.roll, self.guns);
                 let slot = inner.slots.get_mut(&id).expect("its slot");
                 (slot.form, slot.kit) = (form, kit);
                 (crate::build::named(BOT_BUILD).map_or(b, |x| x.in_form(form)), crate::kits::KITS[usize::from(kit)])
@@ -1283,7 +1307,7 @@ impl Match {
                 self.drop_bot(inner, id, now);
             }
         } else {
-            inner.helper.ensure(&self.dir, port, &self.key);
+            inner.helper.ensure(&self.dir, port, &self.key, self.guns);
             let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(usize::from(BOTS));
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
             if staying.len() > want {
@@ -1380,7 +1404,7 @@ impl Match {
     fn add_bot(&self, inner: &mut Inner, now: u64) -> bool {
         let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
         let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n))) else { return false };
-        let (form, kit) = draw_bot(&mut inner.roll);
+        let (form, kit) = draw_bot(&mut inner.roll, self.guns);
         let Some(b) = crate::build::named(BOT_BUILD) else { return false };
         let b = b.in_form(form);
         let k = crate::kits::KITS[usize::from(kit)];
@@ -1716,10 +1740,41 @@ fn send_to(inner: &mut Inner, body: BodyId, text: &str) {
 /// (Slice 4) The body a bot is made in, and its form and kit drawn: either
 /// form, any of the kits.
 const BOT_BUILD: &str = "slight";
-fn draw_bot(roll: &mut u64) -> (u8, u8) {
+/// (Shellshock) The guns-only match's store made so: every weapon on a
+/// rack taken away (only guns are fought with, and those come with the
+/// kits), and the bots' minds kept to their guns (`clone.gear`,
+/// `clone.armour` and `clone.throw` off).
+fn guns_only(db: &Db<Arena>) -> fold3::Result<()> {
+    db.write(|tx| {
+        let racked: Vec<ItemId> = tx
+            .read()
+            .items
+            .iter()
+            .filter_map(|row| match row {
+                Ok((id, crate::schema::ItemRow { at: crate::schema::Place::Rack(_), .. })) => Some(Ok(id)),
+                Ok(_) => None,
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<fold3::Result<_>>()?;
+        for id in racked {
+            tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
+        }
+        Ok(())
+    })?;
+    for key in ["clone.gear", "clone.armour", "clone.throw"] {
+        if let Err(e) = crate::tuning::set(db, key, 0) {
+            eprintln!("shellshock: could not set {key}: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn draw_bot(roll: &mut u64, guns: bool) -> (u8, u8) {
     let r = splitmix(roll);
-    let kits = crate::kits::KITS.len() as u64;
-    ((r % u64::from(crate::sculpt::FEMALE + 1)) as u8, ((r >> 8) % kits) as u8)
+    // (shellshock: among the match's own kits)
+    let kits = crate::kits::offered(guns);
+    ((r % u64::from(crate::sculpt::FEMALE + 1)) as u8, kits[((r >> 8) % kits.len() as u64) as usize])
 }
 
 /// (Slice 4) `dm-respawn` to the bots' host: `<body> <x y z mm> <yaw mrad>`.
@@ -1731,6 +1786,17 @@ fn respawn_line(id: BodyId, s: &crate::schema::Stance) -> String {
 fn bots_frame(inner: &Inner) -> String {
     let ids: Vec<String> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| id.to_string()).collect();
     format!("dm-bots\n{}", ids.join(" "))
+}
+
+impl Match {
+    /// (Shellshock) A round fired on page `conn` (`dm-fire <body> <round>
+    /// <from mm> <vel mm/s>`), to every other page: each flies it as a
+    /// tracer only (the firing page alone judges what it meets).
+    pub fn fired(&self, conn: u64, body: BodyId, round: ItemId, from: [i32; 3], vel: [i32; 3]) {
+        let line = format!("dm-fire\n{body} {round} {} {} {} {} {} {}", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
+        let mut inner = self.lock();
+        inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
+    }
 }
 
 fn send_all(inner: &mut Inner, text: &str) {
