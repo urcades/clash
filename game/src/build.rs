@@ -613,9 +613,10 @@ pub fn kind_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, u8, u8)>> {
     Ok(out)
 }
 
-/// Body cosmetics: a look code is under this (24 bits; the browser packs
-/// it, `groom.js`).
-pub const LOOK_MAX: i64 = 1 << 24;
+/// Body cosmetics: a look code is under this (the browser packs it,
+/// `groom.js`: the body's 20 bits, then (outfits) the outfit's 14; room
+/// to 40).
+pub const LOOK_MAX: i64 = 1 << 40;
 
 /// Keep `code` as `body`'s look (the `tuning` row `body.<id>.look`, as
 /// the figures are kept: `R` takes it away with them, and the page sends

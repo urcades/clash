@@ -3321,6 +3321,12 @@ const duelMain = (DM) => {
   // id, posed with its bones, as the armour's shell is.
   let bodyLooks = new Map();
   const grooms = new Map(), groomed = new Map(), hairs = new Map(), HAIR = 6000000;
+  // (outfits, outfit.js) the outfit its look names, laid on the same way:
+  // a template made once for its look, make and figures (not its armour:
+  // what it wears only leaves off the outfit's voxels on those pieces),
+  // fitted at every build; drawn as body OUTFIT + the id, its flush part
+  // painted on the skin with the scalp's paint
+  const outfits = new Map(), dressed = new Map(), OUTFIT = 8000000;
   function lookCodeOf(id) {
     if (bodyLooks.has(id)) return bodyLooks.get(id);
     return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), bodyFigures.get(id)), formOf(id)));
@@ -3343,13 +3349,22 @@ const duelMain = (DM) => {
       if (!g || g.sig !== sig) {
         const look = Groom.decode(code);
         const tpl = Groom.template(look, worldCells(Array.from(set.voxels.values())), worldCells(worn.flatMap((k) => k.cells)));
-        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS) };
+        // (outfits: made again only for a new look, make or figures)
+        const osig = sig.split(":").slice(0, 5).join(":");
+        let o = outfits.get(id);
+        if (!o || o.sig !== osig) outfits.set(id, (o = { sig: osig, tpl: Outfit.template(look, worldCells(Array.from(set.voxels.values()))) }));
+        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS), outfit: o.tpl };
         grooms.set(id, g);
       }
     }
-    const helmet = worldCells(worn.flatMap((k) => k.cells.filter((c) => c.part === 0))).map((c) => [c.x, c.y, c.z]);
+    const wornCells = worldCells(worn.flatMap((k) => k.cells));
+    // (outfits) its outfit, left off the pieces it wears; what the outfit
+    // keeps on the head is a helmet to the hair
+    const dress = Outfit.fit(g.outfit, set, Groom.rebase(origins), new Set(wornCells.map((c) => Outfit.pieceOf(c.part, c.y))));
+    const helmet = wornCells.filter((c) => c.part === 0).map((c) => [c.x, c.y, c.z]).concat(dress.head);
     const fit = Groom.fit(g.tpl, set, Groom.rebase(origins), helmet, (g.palette || Voxels.COLORS)[0]);
-    const out = { palette: g.palette, paint: fit.paint, hair: fit.hair, sig: fit.sig };
+    const paint = dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint;
+    const out = { palette: g.palette, paint, hair: fit.hair, sig: fit.sig, outfit: dress.set, outfitSig: dress.sig };
     groomed.set(id, out);
     return out;
   }
@@ -3488,6 +3503,8 @@ const duelMain = (DM) => {
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     if (hairs.has(id)) { hairs.delete(id); drawn.delete(HAIR + id); Render.dropBody(renderer, HAIR + id); } // (body cosmetics)
+    if (dressed.has(id)) { dressed.delete(id); drawn.delete(OUTFIT + id); Render.dropBody(renderer, OUTFIT + id); } // (outfits)
+    if (id >= Pieces.FIRST_LOOSE) outfits.delete(id);
     if (id >= Pieces.FIRST_LOOSE) grooms.delete(id);
     groomed.delete(id);
     sets.delete(id);
@@ -9163,7 +9180,7 @@ const duelMain = (DM) => {
   const armourMet = new Map(), lastBoneBy = new Map();
   // The server's item materials, in its order (items.rs MATERIALS): an
   // item voxel's `material` is an index into it.
-  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid"];
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass"]; // (outfits: the last six)
   // Body `body`'s armour where blow `b` met it (struck part `part`, its
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick
@@ -11764,6 +11781,19 @@ const duelMain = (DM) => {
             drawn.delete(HAIR + id);
             Render.dropBody(renderer, HAIR + id);
           }
+          // (outfits) its outfit's voxels, drawn as its hair is
+          const outfitSet = groom && groom.outfit;
+          if (outfitSet) {
+            const had = dressed.get(id);
+            if (!(had && had.sig === groom.outfitSig && had.skin === bodySkin && drawn.has(OUTFIT + id))) {
+              showBody(OUTFIT + id, outfitSet, Voxels.exposed(outfitSet, origins, bodySkin));
+              dressed.set(id, { set: outfitSet, sig: groom.outfitSig, skin: bodySkin });
+            }
+          } else if (dressed.has(id)) {
+            dressed.delete(id);
+            drawn.delete(OUTFIT + id);
+            Render.dropBody(renderer, OUTFIT + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -12428,6 +12458,8 @@ const duelMain = (DM) => {
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     // (body cosmetics: and its hair)
     for (const b of bodies.slice()) if (hairs.has(b.id)) bodies.push({ id: HAIR + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
+    // (outfits: and its outfit)
+    for (const b of bodies.slice()) if (b.id < HAIR && dressed.has(b.id)) bodies.push({ id: OUTFIT + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);
