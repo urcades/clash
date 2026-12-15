@@ -39,6 +39,10 @@ window.Dm = (() => {
   const KEEP = 20; // poses kept a body
 
   const wanted = (loc) => new URLSearchParams(loc.search).has("dm");
+  // (shellshock) whether this page plays the guns-only match (`/?dm&guns`)
+  const guns = (loc) => new URLSearchParams(loc.search).has("guns");
+  const GUNS_KIT = 5; // (the trooper, until one is kept)
+  let title = "DEATHMATCH";
 
   function who(storage, random) {
     const fresh = () => Array.from(random(8), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -64,7 +68,7 @@ window.Dm = (() => {
     try { storage.setItem(KEY, JSON.stringify(c)); } catch { /* (no storage: this load only) */ }
   }
   const randomName = (random = Math.random) => `${WORDS[Math.floor(random() * WORDS.length) % WORDS.length]} ${10 + Math.floor(random() * 90)}`;
-  const joinUrl = (c, w) => `/dm/join?who=${w}&name=${encodeURIComponent(c.name || "")}&body=${encodeURIComponent(c.body || "slight")}&form=${c.form | 0}&kit=${c.kit | 0}`;
+  const joinUrl = (c, w, g = false) => `/dm/join?who=${w}&name=${encodeURIComponent(c.name || "")}&body=${encodeURIComponent(c.body || "slight")}&form=${c.form | 0}&kit=${g ? (c.gunsKit ?? GUNS_KIT) | 0 : c.kit | 0}${g ? "&mode=guns" : ""}`;
   function joined(text) {
     const lines = String(text).split("\n");
     if (lines[0] !== "joined") return null;
@@ -72,7 +76,7 @@ window.Dm = (() => {
     if (n.length !== 5 || !n.every(Number.isFinite)) return null;
     return { id: n[0], pos: [n[1] / 1000, n[2] / 1000, n[3] / 1000], yaw: n[4] / 1000 };
   }
-  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}${hostKey(loc) ? `&key=${hostKey(loc)}` : ""}`;
+  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}${hostKey(loc) ? `&key=${hostKey(loc)}` : ""}${guns(loc) ? "&mode=guns" : ""}`;
 
   // kind 7: count u8, then per body: body u8, t u32, x y z i32 (mm), yaw
   // lift pitch roll and DOFS angles i16 (mrad, mm, mrad, mrad, cdeg)
@@ -217,6 +221,7 @@ window.Dm = (() => {
   // Joins (retrying while the match is full), then starts the game.
   // (slice 4: the bots' host joins no seat: it starts at once)
   function boot(loc, start) {
+    if (guns(loc)) title = "SHELLSHOCK"; // (shellshock: the board says which match)
     const key = hostKey(loc);
     if (key) { setTimeout(() => start({ id: 7, who: "bots", pos: GHOST_AT.slice(), yaw: 0, name: "bots", host: key }), 0); return; }
     const storage = window.localStorage;
@@ -233,7 +238,7 @@ window.Dm = (() => {
       note.textContent = text;
     };
     const tryJoin = () => {
-      fetch(joinUrl(c, w)).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
+      fetch(joinUrl(c, w, guns(loc))).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
         const j = ok ? joined(text) : null;
         if (!j) { say(`${text.trim() || "the match did not answer"} (trying again)`); setTimeout(tryJoin, 3000); return; }
         if (note) note.remove();
@@ -252,7 +257,7 @@ window.Dm = (() => {
   function boardLines(board, sinceMs = 0) {
     if (!board) return [];
     const left = board.leftMs - sinceMs;
-    const out = [board.over ? `THE MATCH IS OVER — a new one in ${clock(left)}` : `DEATHMATCH — ${clock(left)} left${board.goal > 0 ? `, first to ${board.goal} kills` : ""}`, ""];
+    const out = [board.over ? `THE MATCH IS OVER — a new one in ${clock(left)}` : `${title} — ${clock(left)} left${board.goal > 0 ? `, first to ${board.goal} kills` : ""}`, ""];
     const pad = (t, n) => (t.length >= n ? t.slice(0, n) : t + " ".repeat(n - t.length));
     out.push(`${pad("", 18)}${pad("kills", 7)}${pad("deaths", 8)}${board.over ? `${pad("longest life", 14)}grew` : ""}`);
     for (const r of board.rows) {
@@ -263,5 +268,5 @@ window.Dm = (() => {
     return out;
   }
 
-  return { wanted, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
+  return { wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
 })();

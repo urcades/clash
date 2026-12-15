@@ -79,6 +79,7 @@ whole yet.
 | (no PR; `claude/flail`, pushed to main) | The flail, slices 2 to 5 (project 2): hold to spin the head up and release to throw it, the thrust jabs the haft; the head strikes by its own mass and speed, held by the server to the fastest the arm can whirl the flail; the chain wraps a blade or a shield's rim and the head lands behind; the `flail` template, the chain drawn and read out and a spun test in the lab | generation 34 |
 | #49 | Fixed the freeze on hitting or killing an opponent: the sound pass gave two functions one name (`breaksHeard`), so a rib or skull break threw inside the game's frame and no frame came after it. The bone cracks are renamed (`bonesHeard`) and guarded, and a throw in a frame now costs that frame only (logged once a second) | generation 36 |
 | #53 | Body cosmetics: hair (loose, painted tight styles, thick tails and plaits), a fringe, hair colour, skin tone, eye tint, beards; a Look step on the new-game screens (`look <body> <code>`, kept as `body.<id>.look`); the clone and bots draw a look from their figures; hair falls with the head or a cut scalp and clears beside a helmet. Clothing over armour still in the sandbox (#51) | not yet deployed |
+| (this PR) | Shellshock, slice 1: a guns-only deathmatch (S on the title, its own match at `/shellshock`, `mode=guns`). Everyone wears the new power armour (suit 6, `power-armour`: a black ceramic shell over an aramid backing, two new item materials with real masses); three kits (trooper with the rifle, gunslinger with the revolver, pistoleer with the pistol), bots included; the hall racks are emptied. Ceramic shatters: a round that meets it breaks a disc of the same piece out (`armour.shatter_mm`, 45 mm) and cracks a ring around it, thrown as black chips with gold fibre. Pistols and revolvers are stopped by fresh ceramic and wound through a broken patch; the rifle goes through and takes limbs off | not yet deployed |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -1274,6 +1275,16 @@ Add to it as work goes; nothing here is scheduled.
   edges; the clone does not use the aimed pose.
 
 ---
+
+### Shellshock leftovers (2026-12-15)
+
+- Borrow from Blocks: spread that blooms on held fire and tightens when aiming,
+  a pellet shotgun, a big-magazine carbine (being built in the same thread).
+- Aramid is "dented" by blunt blows like cloth; it should only take cuts and points.
+- Bots pistol-whip at close range instead of firing.
+- Balance knobs to judge in play: `armour.shatter_mm`, the ceramic and aramid
+  rows of the item materials (aramid's point resistance decides whether a
+  pistol goes through a broken patch).
 
 ## Open questions
 

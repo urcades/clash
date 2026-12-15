@@ -415,3 +415,93 @@ fn the_revolver_loads_a_round_at_a_time_and_the_rifle_is_fast() {
     assert!(fire_at(second, now + 9050).is_err(), "within its 83 ms cycle");
     assert!(fire_at(second, now + 9090).is_ok());
 }
+
+/// (Shellshock) What each gun does to a body in power armour, shot after
+/// shot at one spot, printed (run with `--ignored --nocapture`): the
+/// armour voxels it took (ceramic shattered, aramid torn), how much of the
+/// body, whether a limb came free, dead.
+#[test]
+#[ignore]
+fn power_probe() {
+    use crate::armour::POWER;
+    let arm = || {
+        use crate::anatomy::UPPER_LEFT_ARM;
+        front_of(UPPER_LEFT_ARM, |_| true)
+    };
+    let fore = || {
+        use crate::anatomy::LOWER_LEFT_ARM;
+        front_of(LOWER_LEFT_ARM, |_| true)
+    };
+    let guns: [(&str, &str, ItemId, i64); 3] = [("pistol", ROUND, FIRST + 2, AT_10), ("revolver", HEAVY_ROUND, FIRST + 94, 430_000), ("rifle", RIFLE_ROUND, FIRST + 144, 830_000)];
+    let spots: [(&str, [f64; 3]); 5] = [("chest", CHEST), ("head", head()), ("thigh", thigh()), ("upper arm", arm()), ("forearm", fore())];
+    for (suit_name, suit) in [("bare", crate::armour::NONE), ("heavy plate", crate::armour::HEAVY_PLATE), ("power", POWER)] {
+        for (gun, round_w, first, speed) in guns {
+            for (spot, entry) in spots {
+                let db = arena();
+                if suit != crate::armour::NONE {
+                    crate::armour::choose(&db, CLONE, suit).unwrap();
+                }
+                let armour_n = |db: &Db<Arena>| {
+                    db.read(|r| -> fold3::Result<(usize, usize)> {
+                        let (mut c, mut a) = (0, 0);
+                        for (id, row) in crate::items::held(r, crate::schema::Holder::Body(CLONE))? {
+                            if !matches!(row.at, Place::Armour { .. }) {
+                                continue;
+                            }
+                            for v in crate::items::voxels_of(r, id)? {
+                                match crate::items::MATERIALS.get(usize::from(v.material)) {
+                                    Some(&"aramid") => a += 1,
+                                    _ => c += 1,
+                                }
+                            }
+                        }
+                        Ok((c, a))
+                    })
+                    .unwrap()
+                };
+                let mut line = format!("{suit_name:>11} {gun:>8} {spot:>9}:");
+                for shot in 0..4u64 {
+                    let (c0, a0) = armour_n(&db);
+                    let hurt = |db: &Db<Arena>| voxels(db).values().filter(|v| v.state == crate::schema::VoxelState::Intact).count();
+                    let body0 = hurt(&db);
+                    let round = first + shot as ItemId;
+                    // (each shot 20 mm from the last, round the spot: within the shatter)
+                    let off = [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0], [-20.0, 0.0]][shot as usize];
+                    let entry = [entry[0] + off[0], entry[1] + off[1], entry[2]];
+                    let from = [0, 1, 2].map(|k| entry[k] - FORE[k] * 10_000.0);
+                    db.write(|tx| {
+                        bodies::move_item(tx, round, Place::Flying { by: PLAYER })?;
+                        tx.loosed.upsert(round, Loosed { by: PLAYER, at_ms: T0 + shot * 1000 - 40, speed_mm_s: speed as i32, from: from.map(|c| c as i32), vel: FORE.map(|c| (c * speed as f64) as i32) })
+                    })
+                    .unwrap();
+                    let mut req = shot_req(entry, FORE, speed, 100.0, 700.0);
+                    req.weapon = round_w.into();
+                    let s = match crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0 + shot * 1000) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            line.push_str(&format!(" [{e}]"));
+                            break;
+                        }
+                    };
+                    let (c1, a1) = armour_n(&db);
+                    let body1 = hurt(&db);
+                    let dead = db.read(|r| r.deaths.get(&CLONE)).unwrap().is_some();
+                    line.push_str(&format!(
+                        " | #{} m{} shell-{} back-{} body-{}{}{}",
+                        shot + 1,
+                        s.momentum,
+                        c0 - c1,
+                        a0 - a1,
+                        body0.saturating_sub(body1),
+                        if s.pieces.is_empty() { String::new() } else { format!(" LIMB{:?}", s.pieces) },
+                        if dead { " DEAD" } else { "" }
+                    ));
+                    if dead {
+                        break;
+                    }
+                }
+                println!("{line}");
+            }
+        }
+    }
+}

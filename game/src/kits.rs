@@ -13,7 +13,7 @@
 
 use fold3::schema::Db;
 
-use crate::armour::{CLOTH as C, HEAVY_PLATE as H, LIGHT_PLATE as L, MAIL as M, NONE as N, PIECES};
+use crate::armour::{CLOTH as C, HEAVY_PLATE as H, LIGHT_PLATE as L, MAIL as M, NONE as N, PIECES, POWER as P};
 use crate::bodies::{LEFT, PLAYER, RIGHT};
 use crate::schema::{Arena, ArenaWrite, ItemId, ItemRow, Place};
 
@@ -35,8 +35,9 @@ pub struct Kit {
     pub pack: bool,
 }
 
-/// The kits, in the screens' order.
-pub const KITS: [Kit; 5] = [
+/// The kits, in the screens' order: the duel's and the deathmatch's five,
+/// then (Shellshock) the guns-only mode's, everyone in power armour.
+pub const KITS: [Kit; 8] = [
     // a cloth fauld only, and a mace
     Kit { name: "naked", armour: [N, N, N, C, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("mace", 1)), left: None, pack: false },
     // padded cloth, every piece it makes; a broadsword and a buckler; a pack
@@ -50,7 +51,23 @@ pub const KITS: [Kit; 5] = [
     // mail helmet, gorget and cuirass; light plate fauld, arms, gauntlets,
     // thighs, shins and boots; a katana
     Kit { name: "fighter", armour: [M, M, M, L, L, L, L, L, L, L, L, L, L, L, L, L], right: Some(("katana", 1)), left: None, pack: false },
+    // (Shellshock) power armour, all sixteen, and a gun: the rifle in both
+    // hands, the revolver, the pistol
+    Kit { name: "trooper", armour: [P; PIECES], right: Some((crate::gun::RIFLE, 2)), left: None, pack: false },
+    Kit { name: "gunslinger", armour: [P; PIECES], right: Some((crate::gun::REVOLVER, 1)), left: None, pack: false },
+    Kit { name: "pistoleer", armour: [P; PIECES], right: Some((crate::gun::PISTOL, 1)), left: None, pack: false },
 ];
+
+/// (Shellshock) Whether kit `k` is the guns-only mode's (it holds a gun).
+pub fn guns(k: &Kit) -> bool {
+    k.right.is_some_and(|(w, _)| crate::gun::is_gun(w))
+}
+
+/// (Shellshock) The kits a mode offers, by index: the guns-only mode's
+/// (`guns`), else the rest.
+pub fn offered(guns_only: bool) -> Vec<u8> {
+    (0..KITS.len() as u8).filter(|&i| guns(&KITS[usize::from(i)]) == guns_only).collect()
+}
 
 /// Kit `kit`'s armour as worn: each piece its suit, or none where the
 /// suit makes no such piece.
@@ -65,7 +82,8 @@ pub fn pieces(kit: &Kit) -> [u8; PIECES] {
 pub fn names() -> String {
     let mut out = String::from("kits\n");
     for (i, k) in KITS.iter().enumerate() {
-        out.push_str(&format!("{i} {}\n", k.name));
+        // (shellshock: a guns-only kit says so, a third word)
+        out.push_str(&format!("{i} {}{}\n", k.name, if guns(k) { " guns" } else { "" }));
     }
     out
 }
@@ -222,6 +240,11 @@ fn fresh(tx: &mut ArenaWrite<'_>, body: crate::schema::BodyId, weapon: &str, gri
     let mut id = crate::items::top_id(&tx.read())?.saturating_add(1);
     while tx.items.get(&id)?.is_some() {
         id = id.saturating_add(1);
+    }
+    // (shellshock: a gun comes with its rounds, its ids in the guns' kit block)
+    if crate::gun::is_gun(weapon) {
+        let id = crate::gun::arm(tx, body, weapon, hand)?;
+        return crate::bodies::set_grip(tx, body, id, grip, hand);
     }
     tx.items.upsert(id, ItemRow { weapon: weapon.to_string(), home: -1, at: Place::Held { body, hand } })?;
     crate::items::fresh(tx, id, weapon)?;

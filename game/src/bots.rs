@@ -55,7 +55,7 @@ impl Helper {
     /// Started (when not running, and not started within [`RETRY`]): node
     /// on the script written to `dir`, told the server's `port` and the
     /// bots' `key`.
-    pub fn ensure(&mut self, dir: &std::path::Path, port: u16, key: &str) {
+    pub fn ensure(&mut self, dir: &std::path::Path, port: u16, key: &str, guns: bool) {
         if self.running() || self.started.is_some_and(|t| t.elapsed() < RETRY) {
             return;
         }
@@ -85,7 +85,7 @@ impl Helper {
         if flag {
             cmd.arg("--experimental-websocket");
         }
-        cmd.arg(&script).env("DM_URL", format!("http://127.0.0.1:{port}")).env("DM_KEY", key).stdin(Stdio::null());
+        cmd.arg(&script).env("DM_URL", format!("http://127.0.0.1:{port}")).env("DM_KEY", key).env("DM_MODE", if guns { "guns" } else { "" }).stdin(Stdio::null());
         match cmd.spawn() {
             Ok(c) => {
                 println!("dm: the bots' helper started (pid {})", c.id());

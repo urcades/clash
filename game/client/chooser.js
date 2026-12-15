@@ -55,7 +55,7 @@ window.Chooser = (() => {
   // (body cosmetics) the look's rows, as the screen names them
   const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"]];
   const FORMS = ["Man", "Woman"];
-  const create = () => ({ open: false, step: "title", dm: false, name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
+  const create = () => ({ open: false, step: "title", dm: false, guns: false, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -79,8 +79,12 @@ window.Chooser = (() => {
   const ready = (s) => offered(s).length > 0 && offered(s).every((b) => b.voxels);
   const chosen = (s) => offered(s)[s.sel] || null;
 
+  // (shellshock) The kits offered, by index: the guns-only match's (s.guns),
+  // else the rest; s.kit is always one of them.
+  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!s.guns); return all.length ? all : [0]; };
+  const fitKit = (s) => { const k = kitsOffered(s); if (!k.includes(s.kit)) s.kit = k[0]; };
   // How many choices the step has (the title and Start: one).
-  const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? s.kits.length : 1);
+  const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? kitsOffered(s).length : 1);
   function back(s) {
     const i = STEPS.indexOf(s.step);
     if (i > 0) s.step = STEPS[i - 1];
@@ -124,11 +128,23 @@ window.Chooser = (() => {
       return null;
     }
     if (s.step === "title") {
-      if (enter) { s.dm = false; next(s); }
-      if (code === "KeyD") { s.dm = true; next(s); } // (deathmatch, slice 3)
+      if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
+      if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
+      if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
       return null;
     }
     if (s.step === "start") return enter ? { start: true } : null;
+    if (s.step === "kit") {
+      // (shellshock: through the kits offered, s.kit a kit's own index)
+      const ks = kitsOffered(s), n = ks.length;
+      let i = Math.max(0, ks.indexOf(s.kit));
+      if (code === "ArrowLeft" || code === "KeyA") { s.kit = ks[(i + n - 1) % n]; return null; }
+      if (code === "ArrowRight" || code === "KeyD") { s.kit = ks[(i + 1) % n]; return null; }
+      const d = /^Digit([1-9])$/.exec(code);
+      if (d && Number(d[1]) <= n) { s.kit = ks[Number(d[1]) - 1]; next(s); return null; }
+      if (enter) { s.kit = ks[i]; next(s); }
+      return null;
+    }
     const n = count(s), field = s.step === "body" ? "sel" : "kit";
     if (s[field] >= n) s[field] = n - 1;
     if (code === "ArrowLeft" || code === "KeyA") { s[field] = (s[field] + n - 1) % n; return null; }
@@ -150,10 +166,12 @@ window.Chooser = (() => {
     s.drawn = false;
   }
   // The `kits` frame's names.
-  function kits(s, names) {
+  function kits(s, names, guns = []) {
     if (!names.length) return;
     s.kits = names.slice();
+    s.gunKits = new Set(guns);
     if (s.kit >= s.kits.length) s.kit = 0;
+    fitKit(s);
     s.drawn = false;
   }
   // A kit's name as the screens show it.
@@ -244,7 +262,7 @@ window.Chooser = (() => {
     return out;
   }
 
-  const api = { create, lineup, body, kits, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, KITS, STEPS, LOOK_ROWS };
+  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, KITS, STEPS, LOOK_ROWS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -277,6 +295,11 @@ window.Chooser = (() => {
     const dmButton = document.createElement("button");
     dmButton.textContent = "Deathmatch";
     dmButton.style.cssText = BUTTON + "margin-top:10px;";
+    // (shellshock) the title's third button: the guns-only match
+    const gunsButton = document.createElement("button");
+    gunsButton.textContent = "Shellshock";
+    gunsButton.title = "guns only, everyone in power armour";
+    gunsButton.style.cssText = BUTTON + "margin-top:10px;";
     const nameLine = document.createElement("input");
     nameLine.type = "text";
     nameLine.maxLength = 16;
@@ -311,9 +334,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, hint);
+    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -327,6 +350,7 @@ window.Chooser = (() => {
     titleLink.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const was = state(); s.step = "title"; s.drawn = false; go(null, was); });
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
     dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
+    gunsButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyS"), was); });
     nameLine.addEventListener("input", () => { s.name = nameLine.value; });
     // keys while open are the screens' alone
     const keys = (e) => {
@@ -351,7 +375,7 @@ window.Chooser = (() => {
     const b = chosen(s);
     if (!b) return [];
     if (s.step === "look") return [{ key: `${b.index}:front`, body: b, kit: null }, { key: `${b.index}:back`, body: b, kit: null, back: true }];
-    if (s.step === "kit") return s.kits.map((_, k) => ({ key: `${b.index}:${k}`, body: b, kit: k }));
+    if (s.step === "kit") return kitsOffered(s).map((k) => ({ key: `${b.index}:${k}`, body: b, kit: k }));
     if (s.step === "start") return [{ key: `${b.index}:${s.kit}`, body: b, kit: s.kit }];
     return [];
   }
@@ -380,8 +404,9 @@ window.Chooser = (() => {
       col.append(canvas, name);
       if (s.step === "body" || s.step === "kit") {
         const field = s.step === "body" ? "sel" : "kit";
-        col.addEventListener("mouseenter", () => { if (s[field] !== i) { s[field] = i; draw(s); } });
-        col.addEventListener("click", (e) => { e.stopPropagation(); s[field] = i; next(s); draw(s); uiSound("confirm"); });
+        const v = s.step === "kit" ? kitsOffered(s)[i] : i; // (shellshock: a kit column is its kit's own index)
+        col.addEventListener("mouseenter", () => { if (s[field] !== v) { s[field] = v; draw(s); } });
+        col.addEventListener("click", (e) => { e.stopPropagation(); s[field] = v; next(s); draw(s); uiSound("confirm"); });
       } else col.style.cursor = "default";
       d.row.appendChild(col);
       return { col, canvas, name };
@@ -414,10 +439,10 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch",
+    title: "Enter: new game · D: deathmatch · S: shellshock (guns only)",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
-    kit: "← → to look · 1–5 or Enter to choose · or click one · Esc: back",
+    kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
     start: "Enter: start · Esc: back",
   };
   function draw(s) {
@@ -426,7 +451,7 @@ window.Chooser = (() => {
     const figs = figures(s);
     if (d.step !== s.step || d.cols.length !== figs.length) { columns(s, figs); d.step = s.step; s.drawn = false; }
     const title = s.step === "title";
-    d.heading.textContent = s.dm && s.step === "start" ? "Deathmatch" : HEADINGS[s.step];
+    d.heading.textContent = s.dm && s.step === "start" ? (s.guns ? "Shellshock" : "Deathmatch") : HEADINGS[s.step];
     d.heading.style.cssText = title
       ? "font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
       : "font-size:34px;font-weight:600;margin-bottom:26px;";
@@ -435,7 +460,7 @@ window.Chooser = (() => {
     d.row.style.display = figs.length ? "flex" : "none";
     const has = figs.length > 0 && figs.every((f) => f.body.voxels);
     if (!s.drawn && has && s.origins) { paint(s, figs); s.drawn = true; }
-    const pick = s.step === "body" ? s.sel : s.step === "kit" ? s.kit : -1;
+    const pick = s.step === "body" ? s.sel : s.step === "kit" ? kitsOffered(s).indexOf(s.kit) : -1;
     // (body cosmetics) the look's rows, shown on its step
     const looking = s.step === "look" && !!window.Groom;
     d.lookBox.style.display = looking ? "grid" : "none";
@@ -457,8 +482,9 @@ window.Chooser = (() => {
     });
     d.label.style.display = s.step === "start" ? "" : "none";
     d.label.textContent = s.step === "start" && chosen(s) ? `${FORMS[formOf(chosen(s))]} · ${kitName(s, s.kit)}` : "";
-    d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? "Join the Deathmatch" : "Start") : "Choose";
+    d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? (s.guns ? "Join Shellshock" : "Join the Deathmatch") : "Start") : "Choose";
     d.dmButton.style.display = title ? "" : "none";
+    d.gunsButton.style.display = title ? "" : "none";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";

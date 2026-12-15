@@ -58,7 +58,7 @@ pub fn is_extra(body: BodyId) -> bool {
 /// The kits an extra fighter is drawn from: every kit but a bow's (the
 /// bow is the player's own, with its quiver: `kits::arm`).
 fn kits() -> Vec<&'static crate::kits::Kit> {
-    crate::kits::KITS.iter().filter(|k| !k.right.is_some_and(|(w, _)| w == crate::shot::BOW || w == crate::shot::LONGBOW)).collect()
+    crate::kits::KITS.iter().filter(|k| !crate::kits::guns(k) && !k.right.is_some_and(|(w, _)| w == crate::shot::BOW || w == crate::shot::LONGBOW)).collect()
 }
 
 /// Where extra fighter `body` stands when made: one of the place's

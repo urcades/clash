@@ -1189,8 +1189,10 @@ const duelMain = (DM) => {
       let kept = null;
       try { kept = Dm.load(window.localStorage); } catch { /* (no storage) */ }
       const name = chooser.name.trim() || (kept && kept.name) || Dm.randomName();
-      try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, kit: chooser.kit, name }); } catch { /* (no storage: the defaults) */ }
-      location.href = "/?dm=1";
+      // (shellshock: the guns-only match's kit kept beside the melee one's)
+      const kits = chooser.guns ? { kit: (kept && kept.kit) ?? 4, gunsKit: chooser.kit } : { kit: chooser.kit, gunsKit: kept && kept.gunsKit };
+      try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, ...kits, name }); } catch { /* (no storage: the defaults) */ }
+      location.href = chooser.guns ? "/?dm=1&guns=1" : "/?dm=1";
       return;
     }
     const lines = Chooser.startLines(chooser);
@@ -4506,7 +4508,7 @@ const duelMain = (DM) => {
       Chooser.draw(chooser);
     },
     kits(msg) {
-      Chooser.kits(chooser, msg.kits);
+      Chooser.kits(chooser, msg.kits, msg.guns || []);
       Chooser.draw(chooser);
     },
     lineupBody(msg) {
@@ -7284,7 +7286,7 @@ const duelMain = (DM) => {
   function cloneLoose(l, now) {
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cb.vel)}`;
-    if (!net || !net.send(line)) return;
+    if (!net || !npcSend(line)) return; // (shellshock: said for the bot driven, not body 2)
     const bow = Bow.held(holds, arms, cb.id);
     flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: cb.id, bolt: !!bow && Bow.spans(bow.row) });
     Bow.loosed(bowShows.get(cb.id), now);
@@ -7313,7 +7315,7 @@ const duelMain = (DM) => {
     if (!gun) return;
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `fire 2 ${f.round} ${mm(f.from)} ${f.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cb.vel)}`;
-    if (!net || !net.send(line)) return;
+    if (!net || !npcSend(line)) return; // (shellshock: said for the bot driven, not body 2)
     const kg = Gun.roundKg(arms, gun.row.round), v = Gun.leaving(f.dir, gun.row.speed_mm_s / 1000, cb.vel);
     flying.set(f.round, { s: { p: f.from.slice(), v }, born: now, done: false, weapon: gun.row.round, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [f.from.slice()], by: cb.id });
     Gun.shot(cb.recoil, gun.row, muscleOf(cb.id), gunHands(cb.id, gun), now);
@@ -9103,7 +9105,7 @@ const duelMain = (DM) => {
   const armourMet = new Map(), lastBoneBy = new Map();
   // The server's item materials, in its order (items.rs MATERIALS): an
   // item voxel's `material` is an index into it.
-  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth"];
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid"];
   // Body `body`'s armour where blow `b` met it (struck part `part`, its
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick
@@ -9170,6 +9172,30 @@ const duelMain = (DM) => {
   // by bone (no clash of its holder's just now: a clash's nicks are heard
   // as the clash).
   const lastClashAt = new Map();
+  // (Shellshock) Power armour's cells `was` that are gone (not in `now`, by
+  // `key`) from `wearer`'s armour: black ceramic chips burst off where the
+  // shell broke, and gold aramid fibre where the backing tore, out from the
+  // body, falling to the ground under them.
+  function armourShards(wearer, was, now, key) {
+    const bones = wearer === PLAYER ? playerBones : npcs.has(wearer) ? npcs.get(wearer).bones : null;
+    if (!bones) return;
+    const bodySkin = wearer === PLAYER ? playerRec.skin || skin : (npcs.get(wearer).rec && npcs.get(wearer).rec.skin) || skin;
+    const vm = (voxelMm || 25) / 1000;
+    let n = 0;
+    for (const c of was) {
+      const m = ITEM_MATERIALS[c.material];
+      if ((m !== "ceramic" && m !== "aramid") || now.has(key(c))) continue;
+      if (++n > 60) break; // (enough for the eye)
+      const out = Math.hypot(c.x, c.z) > 0 ? [c.x, 0, c.z] : [0, 0, 1];
+      const at = Blood.woundPoint({ cell: [c.x, c.y, c.z], out }, bones, Blood.boneOf(c.part || 0, c.y, bodySkin), vm);
+      if (!at) continue;
+      const place = Place.current(), g = place ? Place.groundAt(place, at.p[0], at.p[2], at.p[1], 0) : null;
+      const floor = g === null || g === undefined ? -Infinity : g + 0.01;
+      const up = [at.d[0], at.d[1] + 0.5, at.d[2]];
+      if (m === "ceramic") Gun.throwDebris(debris, "ceramic", at.p, up, 2, 3.2, 0.6, floor);
+      else Gun.throwDebris(debris, "fibre", at.p, up, 1, 1.4, 0.8, floor);
+    }
+  }
   function itemChanged(item, was, voxels) {
     if (!was.length || !voxels.length) return;
     const now = performance.now(), key = (c) => `${c.part || 0}:${c.x}:${c.y}:${c.z}`;
@@ -9185,6 +9211,7 @@ const duelMain = (DM) => {
     const lost = Math.max(0, was.length - kept), wearer = wearerOf(item);
     if (wearer !== null) {
       if (lost + dent === 0) return;
+      if (lost > 0) armourShards(wearer, was, new Set(voxels.map(key)), key); // (shellshock)
       const m = cellsMaterial(was), a = (armourBy.get(wearer) || []).find((x) => x.item === item);
       armourMet.set(wearer, { t: now, cut: lost, dent, armour: m === "mail" ? "mail" : m === "cloth" ? "cloth" : "plate", heavy: !!a && (Number(a.suit) === 4 || Number(a.suit) === 5) });
       return;

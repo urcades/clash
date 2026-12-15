@@ -97,8 +97,9 @@ window.Gun = (() => {
   // small cube each, by shade: Render's drop shades 5 stone, 6 timber,
   // 7 earth, 8 a spark). They fly under gravity and are gone after their
   // life, or on reaching the ground under where they were thrown.
-  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25]; // (s: chips and splinters lie a while)
-  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8 };
+  // (shellshock: 9 a chip of power armour's black ceramic, 10 a tuft of its gold aramid)
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5]; // (s: chips and splinters lie a while)
+  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10 };
   function debrisNew() {
     return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
   }

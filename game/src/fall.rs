@@ -255,6 +255,7 @@ pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
 pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     let knob = |k: &str| tuning::value_in(r, k);
     let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
+    let (ceramic, aramid) = (knob("armour.ceramic_g")?, knob("armour.aramid_g")?);
     let mut armour_mg = 0i64;
     // (performance pass, slice 4: the items on it, not every item)
     for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
@@ -265,6 +266,8 @@ pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
                 armour_mg += match crate::items::MATERIALS.get(v.material as usize) {
                     Some(&"mail") => mail,
                     Some(&"cloth") => cloth,
+                    Some(&"ceramic") => ceramic,
+                    Some(&"aramid") => aramid,
                     _ => plate,
                 };
             }

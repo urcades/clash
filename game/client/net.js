@@ -530,13 +530,17 @@ window.Net = (() => {
       return { type: "lineup", bodies };
     }
     // (the new-game screens) the starting kits: one `<index> <name>` line each
+    // (shellshock: a guns-only kit's line has a third word, `guns`)
     if (kind === "kits") {
-      const kits = [];
+      const kits = [], guns = [];
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if (w.length === 2 && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) kits[Number(w[0])] = w[1];
+        if ((w.length === 2 || (w.length === 3 && w[2] === "guns")) && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) {
+          kits[Number(w[0])] = w[1];
+          if (w[2] === "guns") guns.push(Number(w[0]));
+        }
       }
-      return { type: "kits", kits: kits.filter((k) => k !== undefined) };
+      return { type: "kits", kits: kits.filter((k) => k !== undefined), guns };
     }
     if (kind === "figures") {
       // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>

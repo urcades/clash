@@ -189,8 +189,38 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     // (slice 6: the knives' and javelins' ids above the guns' are hurl's)
     // (deathmatch, slice 1: the hall's racks hang no firearms)
-    let want = if crate::place::is_hall() { Vec::new() } else { spawn_rows() };
-    seed_block(tx, FIRST, crate::hurl::FIRST, want)
+    // (shellshock: the kits' guns, from KIT_FIRST, are no rack's: a duel's
+    // R takes them back; the hall's matches keep them through a restart)
+    if crate::place::is_hall() {
+        return seed_block(tx, FIRST, KIT_FIRST, Vec::new());
+    }
+    seed_block(tx, FIRST, crate::hurl::FIRST, spawn_rows())
+}
+
+/// (Shellshock) The first id of a gun given by a kit (the guns-only mode's
+/// bodies) and its rounds: above the racks' guns, below hurl's, so
+/// [`rounds`] knows them and [`seed`] leaves them be.
+pub const KIT_FIRST: ItemId = FIRST + (1 << 20);
+
+/// (Shellshock) A fresh `weapon` (a gun) in `body`'s `hand`, loaded, with
+/// its spares, on the next free ids from [`KIT_FIRST`] (after the last
+/// given: a dead body's gun lies where it fell). Returns the gun's id.
+pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fold3::Result<ItemId> {
+    let Some(g) = row(weapon) else { return refuse(format!("{weapon} is not a gun")) };
+    let last = tx.read().items.range(KIT_FIRST..crate::hurl::FIRST).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>()?.into_iter().max();
+    let gun = last.map_or(KIT_FIRST, |l| l + 1);
+    let n = ItemId::from(g.mag) + ItemId::from(g.spare);
+    if gun + n >= crate::hurl::FIRST {
+        return refuse("no ids left for a kit's gun".into());
+    }
+    tx.items.upsert(gun, ItemRow { weapon: weapon.into(), home: -1, at: Place::Held { body, hand } })?;
+    crate::items::restore(tx, gun, weapon)?;
+    for slot in 0..(g.mag + g.spare) {
+        let id = gun + 1 + ItemId::from(slot);
+        tx.items.upsert(id, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: gun, slot } })?;
+        crate::items::restore(tx, id, g.round)?;
+    }
+    Ok(gun)
 }
 
 /// The rows `want` written whole in ids `from..to`, and no other row there

@@ -89,7 +89,7 @@ const fn item_material(
 /// 1.5 × a voxel's threshold shatters it across (`shatter_pm`); stone, the
 /// arena's floor and walls as an item material (granite: hard, dense,
 /// never an edge), what a swing into them meets.
-const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
+const ITEM_MATERIALS: [(&str, ItemMaterial); 11] = [
     ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
     ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
     ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0, 1000, 850)),
@@ -104,6 +104,17 @@ const ITEM_MATERIALS: [(&str, ItemMaterial); 9] = [
     // away: plate most, cloth a little, mail nothing)
     ("mail", item_material(7800, 360, 520, 120, 300, 40, 0, 0, 200, 0)),
     ("cloth", item_material(300, 25, 45, 20, 70, 250, 0, 0, 600, 200)),
+    // (Shellshock: power armour) its strike face, a hard ceramic (boron
+    // carbide's kind): far harder than steel against a point, so a fresh
+    // face stops a round, but brittle: it never dents (no spread past its
+    // yield: `shatter_pm`), and a round that meets it shatters it round
+    // the hit (`armour.shatter_mm`), so the next one there meets only the
+    // backing. Light for its strength.
+    ("ceramic", item_material(2500, 2600, 900, 160, 260, 120, 0, 1000, 4000, 900)),
+    // its backing: woven aramid fibre, soft armour. It catches a point
+    // (a round's flattened nose, a spall) well for its weight, spreads a
+    // blunt blow a little, and an edge near its gate slips through it.
+    ("aramid", item_material(1440, 300, 520, 60, 160, 450, 0, 0, 9000, 400)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
