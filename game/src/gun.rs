@@ -55,6 +55,9 @@ pub const FIRST: ItemId = 1 << 23;
 /// clone's: the pistols 58, 59 (slice 1), the revolvers 60, 61 and the
 /// rifles 62, 63 (slice 3).
 pub const PLACES: [u8; 6] = [58, 59, 60, 61, 62, 63];
+/// (Faster networking) The most a shot may come before its gun has cycled,
+/// ms: the jitter of its line on the way up (a third of the cycle at most).
+pub const EARLY_MOST_MS: u64 = 40;
 /// The most the shooter's own motion may add to a round, mm/s (a run).
 pub const RUN_MOST_MM_S: i64 = 8000;
 
@@ -463,7 +466,12 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         if had.since_ms != 0 {
             return refuse("reloading".into());
         }
-        if now_ms < had.ready_ms {
+        // (faster networking: a shot judged by when its line came, so two
+        // shots the page spaced a cycle apart may come a little closer;
+        // up to a third of the cycle, at most EARLY_MOST_MS, early is let
+        // by, and the next shot is timed from when this one was due)
+        let cycle = u64::try_from(g.cycle_ms.max(0)).unwrap_or(0);
+        if now_ms + (cycle / 3).min(EARLY_MOST_MS) < had.ready_ms {
             return refuse(format!("the gun fires again in {} ms", had.ready_ms - now_ms));
         }
         let have = rounds(&r, gun)?;
@@ -483,9 +491,8 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let total = (fv[0] * fv[0] + fv[1] * fv[1] + fv[2] * fv[2]).sqrt().round() as i32;
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
-        let cycle = u64::try_from(g.cycle_ms.max(0)).unwrap_or(0);
         if shell_done {
-            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms: now_ms.saturating_add(cycle) })?;
+            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms: now_ms.max(had.ready_ms).saturating_add(cycle) })?;
         }
         Ok(total)
     })

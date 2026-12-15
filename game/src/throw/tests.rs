@@ -458,7 +458,7 @@ fn a_thrown_thing_lands_on_the_floor() {
     assert!(db.read(|r| r.pieces.get(&piece)).unwrap().unwrap().rested);
     // a page that reconnects: a thing still in flight falls where it was thrown
     in_flight(&db, SPEAR, [0.0, 1500.0, 0.0], FORE, 9000, 300);
-    crate::shot::land_flying(&db).unwrap();
+    crate::shot::land_flying(&db, None).unwrap();
     assert!(matches!(at(&db, SPEAR), Place::Floor(_)), "{:?}", at(&db, SPEAR));
     // and R puts every thrown thing home
     in_flight(&db, SWORD, [0.0, 1500.0, 0.0], FORE, 9000, 300);

@@ -637,6 +637,44 @@ fn read_apart(mut sock: Socket) -> std::sync::mpsc::Receiver<(Instant, Message)>
     rx
 }
 
+/// (Faster networking) The lines waiting on `lines`, the first one waited
+/// for, with every `dm-at` but each body's newest left out: a connection
+/// that fell behind (the bots' helper's, five bodies' poses and their
+/// strikes and shots on one socket, on a busy box) catches up at once
+/// rather than handing the match each body's poses seconds late, and a
+/// blow checked meanwhile against them refused ("was not there"). Each
+/// pose kept still carries when it came. `host`: the lines name their
+/// body first (the bots' helper's); a page's poses are all its own body's.
+fn newest_poses(lines: &std::sync::mpsc::Receiver<(Instant, Message)>, host: bool) -> Option<Vec<(Instant, Message)>> {
+    let mut batch = vec![lines.recv().ok()?];
+    while batch.len() < LINES_WAITING
+        && let Ok(m) = lines.try_recv()
+    {
+        batch.push(m);
+    }
+    Some(keep_newest_poses(batch, host))
+}
+
+fn keep_newest_poses(batch: Vec<(Instant, Message)>, host: bool) -> Vec<(Instant, Message)> {
+    let whose = |m: &Message| -> Option<String> {
+        let Message::Text(line) = m else { return None };
+        let rest = line.strip_prefix("dm-at ")?;
+        Some(if host { rest.split_whitespace().next().unwrap_or("").to_string() } else { String::new() })
+    };
+    let mut last: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, (_, m)) in batch.iter().enumerate() {
+        if let Some(k) = whose(m) {
+            last.insert(k, i);
+        }
+    }
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (_, m))| whose(m).is_none_or(|k| last.get(&k) == Some(i)))
+        .map(|(_, l)| l)
+        .collect()
+}
+
 fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
     if let Ok((bank, state, rung, (kills, spares))) = db.read(|r| -> fold3::Result<_> {
         Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?, crate::ladder::tally(r)?))
@@ -698,7 +736,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     }
     // (the bow, ranged slice 1: nor flies any arrow: each lies where it was
     // loosed)
-    if let Err(e) = crate::shot::land_flying(&db) {
+    // (faster networking: in the match, only its own body's; another
+    // page's rounds still in the air are its page's to land)
+    let landed = match &seat {
+        None => crate::shot::land_flying(&db, None),
+        Some(seat) if seat.host => Ok(()),
+        Some(seat) => crate::shot::land_flying(&db, Some(seat.body)),
+    };
+    if let Err(e) = landed {
         error(&out, &format!("could not land the arrows: {e}"));
     }
 
@@ -977,7 +1022,23 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (deathmatch fix-ups 2: each line with when it came in, `came`; its
     // limits and the match's checks judge it then)
     let lines = read_apart(sock);
-    while let Ok((came, msg)) = lines.recv() {
+    // (faster networking: in the match, a backlog's stale poses dropped)
+    let host = seat.as_ref().is_some_and(|s| s.host);
+    let mut waiting = std::collections::VecDeque::new();
+    loop {
+        if waiting.is_empty() {
+            match &seat {
+                Some(_) => match newest_poses(&lines, host) {
+                    Some(b) => waiting.extend(b),
+                    None => break,
+                },
+                None => match lines.recv() {
+                    Ok(l) => waiting.push_back(l),
+                    Err(_) => break,
+                },
+            }
+        }
+        let Some((came, msg)) = waiting.pop_front() else { break };
         let Message::Text(line) = msg else { continue };
         let at_ms = now_ms().saturating_sub(u64::try_from(came.elapsed().as_millis()).unwrap_or(0));
         // (deathmatch, slice 3) its body's pose, and its round trip
@@ -1835,7 +1896,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // speed it left at: `fired <round> <mm/s>`)
             Ok(ClientMsg::Fire(f)) => {
                 let body = f.body;
-                crate::gun::fire(&db, &f, now_ms())
+                // (faster networking: judged by when its line came, so a
+                // backlog here doesn't bunch two shots into one cycle)
+                crate::gun::fire(&db, &f, at_ms)
                     .map(|speed| {
                         out.text(&format!("fired\n{} {speed}", f.round));
                         // (Shellshock) the other pages see its tracer
@@ -1848,9 +1911,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     .map_err(|why| format!("body {body}: {why}"))
             }
             Ok(ClientMsg::Reload(body, step)) => match step {
-                wire::WRAP_START => crate::gun::reload_start(&db, body, now_ms()),
-                wire::WRAP_DONE => crate::gun::reload_done(&db, body, now_ms()),
-                _ => crate::gun::reload_stop(&db, body, now_ms()),
+                wire::WRAP_START => crate::gun::reload_start(&db, body, at_ms),
+                wire::WRAP_DONE => crate::gun::reload_done(&db, body, at_ms),
+                _ => crate::gun::reload_stop(&db, body, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
@@ -2015,6 +2078,26 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
 
 #[cfg(test)]
 mod tests {
+
+    /// Faster networking: a backlog keeps each body's newest pose only,
+    /// every other line, in order.
+    #[test]
+    fn a_backlog_keeps_each_bodys_newest_pose() {
+        use kit::ws::Message;
+        let t = Instant::now();
+        let l = |s: &str| (t, Message::Text(s.to_string()));
+        let text = |v: Vec<(Instant, Message)>| -> Vec<String> {
+            v.into_iter()
+                .map(|(_, m)| match m {
+                    Message::Text(s) => s,
+                    _ => String::new(),
+                })
+                .collect()
+        };
+        let batch = || vec![l("dm-at 7 1"), l("dm-at 8 1"), l("strike x"), l("dm-at 7 2"), l("dm-at 7 3"), l("dm-pong 5")];
+        assert_eq!(text(keep_newest_poses(batch(), true)), ["dm-at 8 1", "strike x", "dm-at 7 3", "dm-pong 5"]);
+        assert_eq!(text(keep_newest_poses(batch(), false)), ["strike x", "dm-at 7 3", "dm-pong 5"]);
+    }
 
     /// Persistence: only lines new or changed go, then the ids gone.
     #[test]
