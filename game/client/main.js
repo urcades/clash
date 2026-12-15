@@ -1305,10 +1305,28 @@ const duelMain = (DM) => {
     }
     return (sum * (Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250)) / 1000;
   };
+  // (faster networking: worked out once a body a frame, not at each ask:
+  // a suit of power armour's every voxel was walked several times a frame
+  // for each bot, about a ninth of the bots' helper's time)
+  const burdenMemo = new Map();
+  // (and the armour's weight, walked voxel by voxel, at most every 250 ms a
+  // body: a step's pace may lag a cut or a soaking by that much)
+  const armourWeights = new Map();
+  const armourWeight = (id) => {
+    const now = performance.now(), kept = armourWeights.get(id);
+    if (kept && now - kept.at < 250) return kept.w;
+    const w = Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs));
+    armourWeights.set(id, { at: now, w });
+    return w;
+  };
   const burdenOf0 = (id) => {
+    const kept = burdenMemo.get(id);
+    if (kept) return kept;
     const held = arms ? Weapons.carried(arms, holds, id) : null;
-    const worn = Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs)) + gearBurden(id); // (inventory, slice 4: and what it carries) (weather, slice 2: soaked cloth heavier)
-    return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+    const worn = armourWeight(id) + gearBurden(id); // (inventory, slice 4: and what it carries) (weather, slice 2: soaked cloth heavier)
+    const b = Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+    burdenMemo.set(id, b);
+    return b;
   };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
   const burdenOf = (id) => {
@@ -2538,10 +2556,15 @@ const duelMain = (DM) => {
       drawn.add(arrow);
       if (showItem(id, arrow, "arrow", 0, false)) { bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE }); shown.add(id); }
     };
+    // (faster networking: the draw ids taken, gathered once a frame, not
+    // once an arrow: with many rounds about and every id taken, that was
+    // about a tenth of the bots' helper's time)
+    let taken = null;
     const slotOf = (arrow) => {
       if (arrowDraw.has(arrow)) return arrowDraw.get(arrow) - Bow.DRAW;
-      const taken = new Set(arrowDraw.values());
-      for (let i = 0; i < Bow.DRAWS; i++) if (!taken.has(Bow.DRAW + i)) { arrowDraw.set(arrow, Bow.DRAW + i); return i; }
+      if (!taken) taken = new Set(arrowDraw.values());
+      if (taken.size >= Bow.DRAWS) return -1;
+      for (let i = 0; i < Bow.DRAWS; i++) if (!taken.has(Bow.DRAW + i)) { arrowDraw.set(arrow, Bow.DRAW + i); taken.add(Bow.DRAW + i); return i; }
       return -1;
     };
     const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
@@ -10924,6 +10947,7 @@ const duelMain = (DM) => {
     requestAnimationFrame(frame);
   }
   function frameOnce(now) {
+    burdenMemo.clear();
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
     mechFrame(now); // (hazards, slice 4: the mechanisms)

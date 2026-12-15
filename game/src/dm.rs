@@ -1308,7 +1308,10 @@ impl Match {
             }
         } else {
             inner.helper.ensure(&self.dir, port, &self.key, self.guns);
-            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(usize::from(BOTS));
+            // (faster networking: `dm.bots`, the most bots a match fills with: each
+            // costs the bots' helper about a fifth of its time)
+            let most = usize::try_from(self.knob("dm.bots", i64::from(BOTS)).clamp(0, i64::from(BOTS))).unwrap_or(0);
+            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(most);
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
             if staying.len() > want {
                 self.let_go(inner, &staying, staying.len() - want, now);

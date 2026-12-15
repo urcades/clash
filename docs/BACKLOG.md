@@ -220,7 +220,12 @@ each frame's work), now on a fixed 50 ms schedule (`BOTS_FRAME_MS`); a late
 pose glides on its last step up to 80 ms instead of freezing; the floor is 70.
 On one core locally the helper is most of the CPU (about 35 to 40 % of a
 core, the server 6 to 11 %, rain about 3 % of that); the live box's size is
-the lever left.
+the lever left. Measured live after that (2026-12-15, Shellshock): the bots' helper ran
+6 to 8 frames a second at about 150 ms of CPU a frame (budget 50), so bots
+moved 8 times a second with gaps up to 1.6 s; the network was fine. Two hot
+spots cut (arrow draw slots rebuilt per arrow; armour weight walked voxel by
+voxel several times a frame): about 16 % less helper CPU on a recorded match
+replayed. New knob `dm.bots` (5): the most bots a match fills with.
 
 Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
