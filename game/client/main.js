@@ -8842,7 +8842,7 @@ const duelMain = (DM) => {
         // (a point: a piercing head thrusting, in flesh; any thrust against
         // armour, as the server's plate point flag near the tip)
         point: !!head && head.contact === "piercing" && c.contact === "point", armourPoint: c.contact === "point",
-        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500), boneDrag: v("strike.bone_drag_pm", 1000),
+        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500), softSlip: v("armour.soft_slip_pm", 350), softKeep: v("armour.soft_keep_pm", 400), boneDrag: v("strike.bone_drag_pm", 1000),
       };
     } catch (e) {
       logOnce("hits predict", e);

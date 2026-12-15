@@ -253,15 +253,21 @@ window.Hits = (() => {
     if (!mats || !mats.length) return { m, turned: false };
     const cut = Number.isFinite(k.cutCost) ? k.cutCost : 60, edge = Number.isFinite(k.edgePm) ? k.edgePm : 5500;
     const pierce = Number.isFinite(k.pierce) ? k.pierce : 1000, pc = Number.isFinite(k.pierceCost) ? k.pierceCost : 500;
-    let cost = 0;
+    // (deeper cuts, slice 3: an edge with softSlip of a voxel's yield, short
+    // of it, slips through, the voxel keeping softKeep per mille of what is
+    // left: the layer keeps their mean, as strike.rs's)
+    const slip = Number.isFinite(k.softSlip) ? k.softSlip : 350, softKeep = Number.isFinite(k.softKeep) ? k.softKeep : 400;
+    let cost = 0, keep = 0;
     for (const i of mats) {
       const row = ITEM[i];
       if (!row) return { m: 0, turned: true };
       const at = k.armourPoint ? (row[0] * row[3] / 1000 * pierce) / 1000 : (row[0] * edge) / 1000;
-      if (!(m >= at)) return { m: 0, turned: true };
+      const slips = !k.armourPoint && !(m >= at) && m >= (at * slip) / 1000;
+      if (!(m >= at) && !slips) return { m: 0, turned: true };
       cost += k.armourPoint ? (row[1] * cut * pc / 1000 * pierce / 1000) / 1000 : (row[1] * cut * edge) / 1e6;
+      keep += slips ? softKeep : 1000;
     }
-    return { m: m - cost / mats.length, turned: false };
+    return { m: ((m - cost / mats.length) * keep) / (mats.length * 1000), turned: false };
   }
 
   // The cautious rule: of `layer` (surface's), the voxels a blow may take

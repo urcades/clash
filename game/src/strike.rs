@@ -350,6 +350,9 @@ pub struct ArmourCell {
     pub thick_dent_pm: i64,
     /// Plate (steel armour): what a lance's point passes more easily.
     pub plate: bool,
+    /// (deeper cuts, slice 3) soft stuff (cloth, leather, padding): an
+    /// edge a little under its gate slips through, spending most of itself.
+    pub soft: bool,
 }
 
 /// What a blow did to one armour voxel.
@@ -374,6 +377,10 @@ pub struct ArmourKnobs {
     pub heavy_pm: i64,
     pub heavy_dent_pm: i64,
     pub lance_pm: i64,
+    /// (deeper cuts, slice 3) an edge with at least `soft_slip_pm` of soft
+    /// stuff's gate gets through it, keeping `soft_keep_pm` of what is left.
+    pub soft_slip_pm: i64,
+    pub soft_keep_pm: i64,
 }
 
 impl ArmourKnobs {
@@ -388,6 +395,8 @@ impl ArmourKnobs {
             heavy_pm: get("armour.heavy_pm")?,
             heavy_dent_pm: get("armour.heavy_dent_pm")?,
             lance_pm: get("armour.lance_pm")?,
+            soft_slip_pm: get("armour.soft_slip_pm")?,
+            soft_keep_pm: get("armour.soft_keep_pm")?,
         })
     }
 }
@@ -997,6 +1006,12 @@ pub(crate) fn resolve_halted(
                 if m_in >= at {
                     outcome.armour.push((g, j, ArmourHit::Removed));
                     (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / 1000, 1000)
+                } else if cell.soft && m_in >= at * k.soft_slip_pm / 1000 {
+                    // (deeper cuts, slice 3) soft stuff: an edge a little
+                    // under its gate slips through, keeping only
+                    // `soft_keep_pm` of what is left after the cut
+                    outcome.armour.push((g, j, ArmourHit::Removed));
+                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / 1000, k.soft_keep_pm)
                 } else {
                     if m_in >= at * k.mark_pm / 1000 {
                         outcome.armour.push((g, j, mark(cell.mark)));
@@ -6285,7 +6300,8 @@ fn place_armour(
                 let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
                 // (creatures, slice 4: the works plate's iron is plate too)
                 let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron"));
-                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate });
+                let soft = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"cloth") | Some(&"leather") | Some(&"padding"));
+                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft });
                 any = true;
             }
         }
@@ -12217,7 +12233,8 @@ mod apply_tests {
     /// - a very strong body's (charged) light cut cleaves plate, and an
     ///   ordinary one does not;
     /// - mail turns an edge; a point gets through;
-    /// - cloth stops a light cut; a charged cut goes through it;
+    /// - an uncharged light cut gets through cloth, taking less than on
+    ///   bare flesh (deeper cuts, slice 3); a charged cut goes through it;
     /// - (the owner's three) heavy plate turns the cut that cleaves light
     ///   plate; a mace crushes under mail at least as under plate, near as
     ///   on bare flesh; a sledgehammer dents plate and tears a few voxels at
@@ -12240,8 +12257,13 @@ mod apply_tests {
         assert_eq!((s.removed, gone), (0, 0), "mail turns an edge: {s:?}");
         let (s, gone, _, _) = on_armour("dagger", "light", 0, None, MAIL, 1000);
         assert!(gone > 0 && s.removed > 0, "a point gets through mail: {s:?}");
+        // (deeper cuts, slice 3, the owner's "Yes, through cloth") an
+        // uncharged light cut gets through cloth, but spends most of itself
+        // there: it opens little more than the skin
         let (s, gone, _, _) = on_armour("broadsword", "light", 0, chest, CLOTH, 1000);
-        assert_eq!((s.removed, gone), (0, 0), "cloth stops a light cut: {s:?}");
+        assert!(gone > 0 && s.removed > 0, "an uncharged light cut gets through cloth: {s:?}");
+        let (bare, _, _, _) = on_armour("broadsword", "light", 0, chest, crate::armour::NONE, 1000);
+        assert!(s.removed < bare.removed, "but takes less than on bare flesh: {} of {}", s.removed, bare.removed);
         let (s, gone, _, _) = on_armour("broadsword", "heavy", 1000, chest, CLOTH, 1000);
         assert!(gone > 0 && s.removed > 0, "a charged cut goes through cloth: {s:?}");
         // (the owner's three, 2026-11-25) heavy plate is two layers: the

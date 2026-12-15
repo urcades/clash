@@ -590,3 +590,32 @@ every result as recorded before:
   Other examples that moved: a charged light forearm stump; a slanted cut
   on the hand frees one piece; a well-timed block's 850 roll at the head;
   the glove guards at the head (the edge now reaches the guard).
+
+### As built (slice 3)
+
+Light cuts get through cloth (section 5), in the worn-armour layer of
+`resolve_halted`: an edge short of a soft voxel's gate (cloth, leather,
+padding; `ArmourCell::soft`) but with at least `armour.soft_slip_pm` (350)
+of it slips through: the voxel is cut, its cut cost paid, and it keeps only
+`armour.soft_keep_pm` (400) of what is left. Under that share it is turned,
+as before. Cloth's material row is not changed. A charged light or a heavy
+(over the gate) is as before; mail and plate are not soft. `Hits.throughSoft`
+follows (`softSlip`, `softKeep` from the same knobs).
+
+Measured (roll 1000, default body, cloth suit; "removed" = voxels taken):
+
+| Blow | Target | Before | After |
+|---|---|---|---|
+| katana light, uncharged | cloth upper arm, square / 45° | 0, turned | 2 / 1 skin |
+| katana light, uncharged | cloth forearm, square / 45° | 0, turned | 3 / 2 skin |
+| broadsword light, uncharged | cloth arms | 0, turned | 1-3 skin |
+| dagger light, uncharged | cloth arms | 0, turned | 1-2 skin (and a bruise) |
+| charged lights, heavies | cloth | as before | as before |
+
+The armour layer takes about two thirds of an uncharged light (the katana's
+81: 54 spent in the cloth), as the design guessed.
+
+No pinned fixture moved (no recorded case has a cloth-covered target).
+One example changed, as the design asks: section 8's "cloth stops a light
+cut" now reads "an uncharged light cut gets through cloth, taking less than
+on bare flesh".

@@ -94,7 +94,17 @@ test("the item materials are the server's (game/src/arms.rs ITEM_MATERIALS)", ()
 test("through soft armour over the entry: passed at its yield and paid for, or the blade turned", () => {
   const CLOTH = 8, PADDING = 4, k = { cutCost: 60, edgePm: 5500, pierce: 1000, pierceCost: 500 };
   // an edge: cloth yields at 25 × 5.5 = 137.5 units, costs 45 × 60 × 5500 / 10^6
-  assert.deepEqual(Hits.throughSoft([CLOTH], 100, k), { m: 0, turned: true });
+  // (deeper cuts, slice 3) short of the yield but at armour.soft_slip_pm
+  // (350) of it, 48.125, an edge slips through, keeping
+  // armour.soft_keep_pm (400) of what is left; under that it is turned
+  assert.deepEqual(Hits.throughSoft([CLOTH], 40, k), { m: 0, turned: true });
+  const slip = Hits.throughSoft([CLOTH], 100, k);
+  assert.equal(slip.turned, false);
+  assert.ok(Math.abs(slip.m - (100 - 14.85) * 0.4) < 1e-9);
+  assert.deepEqual(Hits.throughSoft([CLOTH], 100, { ...k, softSlip: 1000 }), { m: 0, turned: true });
+  // a layer of one slipped and one passed keeps their mean
+  const mixed = Hits.throughSoft([CLOTH, 4], 100, k);
+  assert.ok(Math.abs(mixed.m - (100 - (14.85 + 9.24) / 2) * 1400 / 2000) < 1e-9);
   const e = Hits.throughSoft([CLOTH], 200, k);
   assert.equal(e.turned, false);
   assert.ok(Math.abs(e.m - (200 - 14.85)) < 1e-9);
@@ -108,7 +118,11 @@ test("through soft armour over the entry: passed at its yield and paid for, or t
   assert.deepEqual(Hits.throughSoft([], 50, k), { m: 50, turned: false });
   // in the rule: turned, none; passed, the depth on what is left
   const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), soft = () => [CLOTH];
-  assert.equal(Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  assert.equal(Hits.predictable(layer, { momentum: 40, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  // (slice 3) slipped through: less deep than on bare flesh
+  const slipped = Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k, soft });
+  const bare = Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k });
+  assert.ok(slipped.why === null && slipped.depth >= 1 && slipped.depth < bare.depth, `${slipped.depth} ${bare.depth}`);
   assert.equal(Hits.predictable(layer, { momentum: 160, depthPm: 1000, ...K, ...k, soft }).depth, 4);
   assert.equal(Hits.predictable(layer, { momentum: 160 + 14.85 - 147, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
   // softOver: the soft cells on the voxel or a face of it
