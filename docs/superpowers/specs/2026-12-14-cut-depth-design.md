@@ -416,3 +416,240 @@ check`, the guard and parry tests, duel-sim, the page on 8098 (a knight
 in the ring; the page ran, no console errors from that load; no blows
 were struck in the short look). Not checked: a two-handed stab or lunge
 thrown on the page by hand.
+
+### As built (slice 6b)
+
+The owner's answer to the walking cleave: step back. When a fitted blade
+cut is let go too near for the waist alone, the body plants and takes a
+short step back during the swing.
+
+- `Bout.fitPlan` (bout.js; `Bout.fit` is now its `shift`) gives { shift,
+  step, plant, away }. The waist's real reach back is `Attack.fitRange`
+  (attack.js: how far the bend's limits carry the shoulder for this swing,
+  about 0.04-0.11 m; the `swing.fit_back_mm` knob is only a cap). If the
+  foe will be nearer than that, the body plants: its own approach stops,
+  so only the foe's closing counts. Still too near by more than
+  `swing.step_min_mm`, it steps back the rest, at most `swing.step_mm`.
+  Not in the air. Not when a planted body would fall short of its foe (a
+  run-in from afar comes on, as before).
+- main.js `stepSwing` → `stepBackFrame`, for the player, the clone and
+  the bots (`stepBodyOf`): the plant drops the walker's speed toward the
+  foe (the player's `v`, the clone's or bot's Clone `v`) and holds the
+  player's forward key (`planting`) and the mind's goal (Clone.step) until
+  the blow ends. From `swing.step_delay_ms` after release the step is a
+  push on the walker (`Move.shove`, speed √(2 · push.drag · step)), so it
+  goes through the normal movement: Move.step for the player,
+  Nav.stepBody for the clone and bots, walls and edges and the solid
+  bodies all apply. It slows on the feet's grip (on ice it goes further).
+- Knobs (4; 659 → 663): `swing.step_mm` 250, `swing.step_min_mm` 30,
+  `swing.step_delay_ms` 0, `swing.step_closing_mm_s` 500 (below).
+- Test: `fit.test.mjs` (`bout_fit_plan_steps_back_when_the_waist_is_not_enough`).
+
+Study (the same runs; plant and step modelled as the game does them;
+middle height, uncharged; mean/best voxels removed per distance):
+
+| | before 6 | after 6, 7 | after 6b |
+|---|---|---|---|
+| katana 2h heavy cleave, walking in | 8/66 | 9/66 | 46/78 |
+| katana 2h heavy cleave, running in | 0/0 | 0/0 | 24/68 |
+| katana 2h heavy cleave, standing | 63/77 | 62/83 | 62/83 |
+| broadsword 2h heavy cleave, walking in | 13/102 | 7/59 | 47/85 |
+| broadsword 2h heavy cleave, running in | 0/0 | 1/1 | 37/80 |
+| zweihander heavy cleave, walking in | 0/0 | 0/0 | 46/75 |
+| zweihander heavy cleave, running in | 0/0 | 0/0 | 42/122 |
+| zweihander heavy cleave, standing | 68/133 | 73/136 | 61/72 |
+| jumping chop forward (katana 2h / zweihander) | 62 / 71 | 58 / 69 | 58 / 69 |
+| 1h heavy standing (katana / broadsword / falchion) | 49 / 47 / 50 | 43 / 41 / 44 | 43 / 34 / 36 |
+
+All runs summed: 114,330 → 129,362 → 138,527. The 2h heavy cleave's
+median 62 → 72, forearm or hilt first 16% → 5%. The 1h heavies walking
+and running in are unchanged (they meet the foe in reach already).
+
+Tuned before the merge: the first version also stepped a body standing
+close, and lost there (zweihander 136 → 59 at 0.8 m, falchion 69 → 30 at
+0.7 m, broadsword 54 → 24 at 0.8 m). Now a body steps only while it comes
+in at least `swing.step_closing_mm_s` (500, a fourth knob: 662 → 663);
+standing, the waist alone, as slice 6. The study again:
+
+| | after 6, 7 | 6b first | 6b tuned |
+|---|---|---|---|
+| zweihander cleave standing at 0.8 m | 136 | 59 | 136 |
+| falchion heavy slash standing at 0.7 m | 69 | 30 | 69 |
+| broadsword heavy slash standing at 0.8 m | 54 | 24 | 54 |
+| katana 2h cleave walking / running in | 9 / 0 | 46 / 24 | 46 / 24 |
+| broadsword 2h cleave walking / running in | 7 / 1 | 47 / 37 | 47 / 37 |
+| zweihander cleave walking / running in | 0 / 0 | 46 / 42 | 46 / 42 |
+| all runs summed | 129,362 | 138,527 | 139,457 |
+
+Checked: the client suite (the timing tests failed under a machine load
+of 145 and are not this slice's code), `cargo test` (tuning, server),
+the page on 8098 (fighter in the ring, the clone came in close, the
+player's blow landed and cut; no console errors from that load). The
+clone's ranges: its mind stands off at 0.85 of its reach, so it rarely
+plants; duel-sim does not see fits or steps. Not checked: the step with
+the real keys and a wall at the back; bots in a deathmatch.
+
+### As built (slice 7b)
+
+The one-handed backhand re-keyed (approved by the owner): six new arm rows
+and waist twists [32, 1.3, -19.7] in `attack.js`, from a key search with a
+pace term (the light swing's fastest tip step between samples held near
+0.037 m; `SWING_PACE` in `swing-keys.mjs`). Continuity: worst tip step
+0.0272 m per ms (the old keys 0.0268), under the 0.03 limit; meets 13-26°.
+The backhand is out of `MEET_KNOWN` (the sweep stays).
+
+Re-recorded pins, each for the new backhand only:
+
+- `game/client/test/fixtures/sword-paths.json`: light|backhand|0,
+  light|backhand|0.4, heavy|backhand|0, heavy|backhand|0.4 (the others
+  differ by under 5e-11).
+- `game/client/test/fixtures/one-handed-poses.json`: the eight backhand
+  entries (mace and morning-star, light and heavy, pitch 0 and 0.4).
+- `Blade.COVER` in `blade.js`: the backhand rows of every family
+  (`guard-cover.mjs`).
+- `pair-lines.json`: unchanged, after the fix below.
+
+The page and the server disagreed (a fix, not a pin). The pair recorder,
+like `main.js`'s `cutFrame`, tested a held weapon on the straight sweep
+between two frames; the server tests the path the strike sends (the arc
+from the contact on). The new backhand is fast and curved: between two
+frames its chord crossed the left dagger at turn -0.8 while its arc passed
+21 mm wide of it, so the page said "met the dagger" and the server met
+nothing. Now a weapon met on the chord counts only if the path that would
+be sent from that point meets a weapon too (`Bout.weaponOn`, an `arc`
+argument to `Bout.firstTouch` and `Bout.lastTouch`, used by `cutFrame`
+and `record-pair-lines.mjs`). The other recorders (clash, guard, parry
+lines) still test the chord alone; their fixtures did not move. Not
+checked: the arc is `Attack.path`'s stroke, without `carryThrough` or the
+thrust's `fromSkin` start that `strikeLine` adds.
+
+The heavy backhand stays poor (35% flat, 36% forearm or hilt first,
+contact a fifth of the way up the blade). The key tool rates its meets as
+the light's (14-26°), so the trouble is in the swing in motion, not the
+keys' shape; guess: its longer sweep (a ±1.1 past the keys) and windup
+bring the hand in first. Not fixed here.
+
+### As built (slice 2)
+
+The edge goes around bone (section 4), in `resolve_halted` (`strike.rs`):
+
+- An edged blow (keen) that cannot shear a bone voxel leaves it and goes on,
+  paying that voxel's cut cost as drag (`strike.bone_drag_pm`, 1000 = the
+  full cost, bound by the blade's width as a cut is). The blow log says
+  "went around bone N".
+- It goes around only while flesh of that body is still ahead on its path;
+  with nothing left but bone (a skeleton) it stops on the bone as before.
+- The owner's "the bone should hold": an edge stopped on bone it cannot
+  shear leaves that bone whole. It no longer crushes it. A point, a blunt
+  blow, or an edge stopped on other tissue crushes as before. Before this,
+  two uncharged dagger slashes on one place freed the forearm by crushing
+  its bone (Q34); now they do not.
+- `Hits` (`hits.js`) follows: an edge's predicted layer runs on past bone
+  (only flesh counts toward its size), and pays `boneCost` for bone it
+  cannot shear; it never stops on bone it reached first.
+
+Measured with the server's `apply()` (roll 1000, default body, the
+weapon's own path across the part, "removed" = voxels taken):
+
+| Blow | Target | Before | After |
+|---|---|---|---|
+| katana light, uncharged | bare forearm, square | 7, stopped at bone | 11, around 1 bone, not stopped |
+| katana light, uncharged | bare forearm, 45° | 6, stopped at bone | 8, around 2 |
+| katana light, charged | bare upper arm, 45° | 17, crushed 1 bone | 20, around 4, momentum spent |
+| katana light, charged | bare forearm, 45° | 16, cut off | 25, cut off |
+| katana light, charged | cloth upper arm, 45° | 17 | 19 |
+| katana heavy | bare torso, square | 35, crushed 1 bone | 37, around 2 |
+| dagger light, uncharged | bare forearm, square | 7, cut off (crushed bone) | 11, not cut off |
+| broadsword light, uncharged | bare forearm, square | 7, cut off (crushed bone) | 11, not cut off |
+| heavies on the arms | all | unchanged | unchanged |
+| uncharged lights on cloth | all | turned | unchanged (slice 3) |
+
+The charged light katana at 45° into a bare upper arm does not yet leave
+it hanging: its momentum is spent beside the bone (even with drag 0 it
+takes 26). The width bind (`strike.bind`) is the limit; see the bind
+change below.
+
+Re-recorded pins (owner's word, 2026-12-14), each checked by switching the
+rule off (and, for the second pass, the old crush back on), which gave
+every result as recorded before:
+
+- `replies-before-3d3.json`: 941 entries (edges around bone), then 70 of
+  them again (bone holds).
+- `NO_WEAPON_DIGESTS`: 798 fingerprints changed and 51 sword-light head
+  lines left the list (the edge goes around the skull and on to the guard,
+  so they now meet a weapon: guard-lines 338/958 → 349/947, also /down;
+  parry-lines 464/1264 → 493/1235); then 70 fingerprints again (bone
+  holds).
+- The no-hand digests: 6 sword-heavy entries.
+- The one-item digests: guard, parry and wind (guard and parry again for
+  bone holds).
+- `SWORD_SCENES`: 80 of 200. `SWORD_STRIKES` did not move.
+- Calibration: "stopped at bone" now reads "bone holds" (the bone is not
+  cut). The skeleton's light sword cut now takes nothing and frees
+  nothing (it stopped on bone and left it whole); it used to crush it.
+  Other examples that moved: a charged light forearm stump; a slanted cut
+  on the hand frees one piece; a well-timed block's 850 roll at the head;
+  the glove guards at the head (the edge now reaches the guard).
+
+### As built (slice 3)
+
+Light cuts get through cloth (section 5), in the worn-armour layer of
+`resolve_halted`: an edge short of a soft voxel's gate (cloth, leather,
+padding; `ArmourCell::soft`) but with at least `armour.soft_slip_pm` (350)
+of it slips through: the voxel is cut, its cut cost paid, and it keeps only
+`armour.soft_keep_pm` (400) of what is left. Under that share it is turned,
+as before. Cloth's material row is not changed. A charged light or a heavy
+(over the gate) is as before; mail and plate are not soft. `Hits.throughSoft`
+follows (`softSlip`, `softKeep` from the same knobs).
+
+Measured (roll 1000, default body, cloth suit; "removed" = voxels taken):
+
+| Blow | Target | Before | After |
+|---|---|---|---|
+| katana light, uncharged | cloth upper arm, square / 45° | 0, turned | 2 / 1 skin |
+| katana light, uncharged | cloth forearm, square / 45° | 0, turned | 3 / 2 skin |
+| broadsword light, uncharged | cloth arms | 0, turned | 1-3 skin |
+| dagger light, uncharged | cloth arms | 0, turned | 1-2 skin (and a bruise) |
+| charged lights, heavies | cloth | as before | as before |
+
+The armour layer takes about two thirds of an uncharged light (the katana's
+81: 54 spent in the cloth), as the design guessed.
+
+No pinned fixture moved (no recorded case has a cloth-covered target).
+One example changed, as the design asks: section 8's "cloth stops a light
+cut" now reads "an uncharged light cut gets through cloth, taking less than
+on bare flesh".
+
+### As built (slice 5)
+
+Flat judged at contact (section 8c). A clicked swing whose line says its
+edge is judged where its blade first meets: the server runs the meeting
+once with the whole weapon (grip and forearm too) and takes the first voxel
+an edged zone meets, its sample and its place along the blade
+(`strike::flat_at`; `flat_on` is now `flat_at` at the first sample in the
+middle of the first edged zone, as before). The page's edge, said at the
+first sample, is carried to the contact's sample by the least turn of the
+blade's axis (guess: a roll about the blade's own axis between samples is
+not seen). An edge that meets nothing is not flat. The page's `Hits.flat`
+follows, from `Hits.first`'s sample and the met voxel put on the blade.
+
+Measured on the swing study's 3490 paths (the clone standing; paths
+recorded before slices 6b and 7b, so the backhands are the old keys):
+
+- Landing flat: 189 before, 30 after. 160 no longer flat, 1 newly flat (a
+  zweihänder light stab). Every changed result changed with its flat call;
+  nothing else moved.
+- Most of the 160 were two-handed stabs and lunges (katana and broadsword,
+  132): judged at contact their way runs along the blade, so the point
+  leads. Then sweeps (falchion, katana, 15) and backhands (13).
+- Still flat: 30, mostly one-handed backhands (25) and a few two-handed
+  stabs.
+- Voxels taken by the 160: the light ones now cut (for example the
+  broadsword's two-handed light stab, 0 → 228 over 25 cases); the
+  katana's two-handed heavy lunge takes less (4624 → 3096 over 24): landing
+  flat, it had crushed and freed more than its point now cuts.
+
+The cost: a clicked swing with an edge runs the meeting twice (once to
+judge, once to carve).
+
+No pinned fixture moved (the recorded lines do not say their edge).

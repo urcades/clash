@@ -74,15 +74,20 @@ window.Hits = (() => {
   // The surface a blow that met flesh first goes through: of `met`'s hits
   // (first's), in the order met, the voxels of flesh before the first of
   // bone or a body's shell, at most `cap`; none when it met armour or bone
-  // first. [{ index, voxel }].
-  function surface(met, cap) {
+  // first. [{ index, voxel }]. With `aroundBone` (an edge: deeper cuts,
+  // slice 2, the server's edge goes around a bone it cannot shear), bone
+  // met after the first flesh does not end it: its voxels are in the list
+  // too (only flesh counts toward `cap`), and only a shell ends it.
+  function surface(met, cap, aroundBone) {
     const out = [];
     if (!met || met.kind !== "flesh" || !(cap > 0)) return out;
+    let flesh = 0;
     for (const i of met.hits) {
       const voxel = met.rigid.voxels[i];
-      if (!voxel || kindOf(voxel.tissue) !== "flesh") break;
+      const kind = voxel ? kindOf(voxel.tissue) : null;
+      if (kind !== "flesh" && !(aroundBone && kind === "bone")) break;
       out.push({ index: i, voxel });
-      if (out.length >= cap) break;
+      if (kind === "flesh" && ++flesh >= cap) break;
     }
     return out;
   }
@@ -130,6 +135,18 @@ window.Hits = (() => {
   // MATERIALS: [shear_y, shear_f]; a test reads them from there), by the
   // server's tissue index; null for bone and a shell (never predicted).
   const FLESH = [[20, 40], [25, 45], [35, 60], null, [30, 30], [15, 30], [15, 30], [15, 30], [15, 30], null, [25, 45], [25, 45], [35, 60], [15, 30], [15, 30], [15, 30], [15, 30]];
+  // Bone's row (the same MATERIALS: [shear_y, shear_f]): what an edge going
+  // around it pays (deeper cuts, slice 2). Never predicted cut.
+  const BONE_ROW = [115, 130];
+  // What an edge pays at a bone voxel with momentum `m` (units), by the
+  // server's rule (strike.rs, deeper cuts slice 2): its cut cost (shear_f ×
+  // cut_cost / 1000, no bind) if it shears it (m ≥ shear_y), else that ×
+  // strike.bone_drag_pm / 1000 (`k.boneDrag`, 1000) as it goes around.
+  function boneCost(m, k) {
+    const cut = Number.isFinite(k && k.cutCost) ? k.cutCost : 60, drag = Number.isFinite(k && k.boneDrag) ? k.boneDrag : 1000;
+    const full = (BONE_ROW[1] * cut) / 1000;
+    return m >= BONE_ROW[0] ? full : (full * drag) / 1000;
+  }
 
   // The momentum (whole units) a blade needs to take out the first 1, 2,
   // ... voxels of `layer` (surface's), by the server's rules (strike.rs):
@@ -179,22 +196,33 @@ window.Hits = (() => {
 
   // Whether a swing of `row` along `samples` (metres) lands with its
   // blade's flat, the page's edge direction `edge` (world) at the first
-  // sample: the server's strike::flat_on, in metres (`voxelM`: a voxel's
+  // sample: the server's strike::flat_at, in metres (`voxelM`: a voxel's
   // size; `flatDeg`: meet.flat_deg; `thrustCos`: strike.thrust_cos / 1000).
-  function flat(samples, row, edge, flatDeg, thrustCos, voxelM) {
+  // (deeper cuts, slice 5: judged where the blade meets, at sample `k`,
+  // `alongMm` from its base; without them, at the middle of its first
+  // edged zone at the first sample, as strike::flat_on.) The edge is
+  // carried to sample k by the least turn of the blade's axis.
+  function flat(samples, row, edge, flatDeg, thrustCos, voxelM, k = 0, alongMm = null) {
     const z = row && Array.isArray(row.zones) ? row.zones.find((q) => q.contact === "edged") : null;
     const len = Number(row && row.length_mm) || 0;
     if (!z || !samples || !samples.length || !(len > 0) || !edge) return false;
+    const kk = Math.max(0, Math.min(samples.length - 1, Math.floor(Number(k) || 0)));
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], norm = (a) => Math.hypot(a[0], a[1], a[2]);
-    const first = samples[0], ax = [0, 1, 2].map((i) => first.tip[i] - first.base[i]), al = norm(ax);
-    if (al < 1e-9) return false;
-    const axis = ax.map((x) => x / al), across = (d) => { const a = dot(d, axis); return [0, 1, 2].map((i) => d[i] - axis[i] * a); };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const unit = (s) => { const a = [0, 1, 2].map((i) => s.tip[i] - s.base[i]), l = norm(a); return l < 1e-9 ? null : a.map((x) => x / l); };
+    const axis0 = unit(samples[0]), axis = unit(samples[kk]);
+    if (!axis0 || !axis) return false;
     const el0 = norm(edge);
-    if (el0 < 1e-9 || Math.abs(dot(edge, axis)) > el0 * Math.sin((15 * Math.PI) / 180)) return false;
-    const e = across(edge), t = (Number(z.from_mm) + Number(z.to_mm)) / 2 / len;
-    const at = (s) => [0, 1, 2].map((i) => s.base[i] + (s.tip[i] - s.base[i]) * t), p0 = at(first);
+    if (el0 < 1e-9 || Math.abs(dot(edge, axis0)) > el0 * Math.sin((15 * Math.PI) / 180)) return false;
+    let ec = edge;
+    const c = dot(axis0, axis);
+    if (c > -1 + 1e-9) { const v = cross(axis0, axis), vxe = cross(v, edge), vvxe = cross(v, vxe); ec = [0, 1, 2].map((i) => edge[i] + vxe[i] + vvxe[i] / (1 + c)); }
+    const across = (d) => { const a = dot(d, axis); return [0, 1, 2].map((i) => d[i] - axis[i] * a); };
+    const e = across(ec), t = Math.max(0, Math.min(1, (Number.isFinite(alongMm) ? alongMm : (Number(z.from_mm) + Number(z.to_mm)) / 2) / len));
+    const at = (s) => [0, 1, 2].map((i) => s.base[i] + (s.tip[i] - s.base[i]) * t), p0 = at(samples[kk]);
     let d = null;
-    for (let k = 1; k < samples.length && !d; k++) { const p = at(samples[k]), q = [0, 1, 2].map((i) => p[i] - p0[i]); if (norm(q) >= voxelM / 2) d = q; }
+    for (let j = kk + 1; j < samples.length && !d; j++) { const p = at(samples[j]), q = [0, 1, 2].map((i) => p[i] - p0[i]); if (norm(q) >= voxelM / 2) d = q; }
+    for (let j = kk - 1; j >= 0 && !d; j--) { const p = at(samples[j]), q = [0, 1, 2].map((i) => p0[i] - p[i]); if (norm(q) >= voxelM / 2) d = q; }
     if (!d || Math.abs(dot(d, axis)) >= norm(d) * thrustCos) return false;
     const dd = across(d), dl = norm(dd), el = norm(e);
     if (dl < 1e-9 || el < 1e-9) return false;
@@ -236,15 +264,21 @@ window.Hits = (() => {
     if (!mats || !mats.length) return { m, turned: false };
     const cut = Number.isFinite(k.cutCost) ? k.cutCost : 60, edge = Number.isFinite(k.edgePm) ? k.edgePm : 5500;
     const pierce = Number.isFinite(k.pierce) ? k.pierce : 1000, pc = Number.isFinite(k.pierceCost) ? k.pierceCost : 500;
-    let cost = 0;
+    // (deeper cuts, slice 3: an edge with softSlip of a voxel's yield, short
+    // of it, slips through, the voxel keeping softKeep per mille of what is
+    // left: the layer keeps their mean, as strike.rs's)
+    const slip = Number.isFinite(k.softSlip) ? k.softSlip : 350, softKeep = Number.isFinite(k.softKeep) ? k.softKeep : 400;
+    let cost = 0, keep = 0;
     for (const i of mats) {
       const row = ITEM[i];
       if (!row) return { m: 0, turned: true };
       const at = k.armourPoint ? (row[0] * row[3] / 1000 * pierce) / 1000 : (row[0] * edge) / 1000;
-      if (!(m >= at)) return { m: 0, turned: true };
+      const slips = !k.armourPoint && !(m >= at) && m >= (at * slip) / 1000;
+      if (!(m >= at) && !slips) return { m: 0, turned: true };
       cost += k.armourPoint ? (row[1] * cut * pc / 1000 * pierce / 1000) / 1000 : (row[1] * cut * edge) / 1e6;
+      keep += slips ? softKeep : 1000;
     }
-    return { m: m - cost / mats.length, turned: false };
+    return { m: ((m - cost / mats.length) * keep) / (mats.length * 1000), turned: false };
   }
 
   // The cautious rule: of `layer` (surface's), the voxels a blow may take
@@ -273,11 +307,23 @@ window.Hits = (() => {
     // the first armour step is charged), passed and paid for or the blade
     // turned (the rest blunt: nothing more cut); then the voxel's yield
     // (or the floor) and its cost (cutOf)
+    // (deeper cuts, slice 2: an edge goes around bone it cannot shear, and
+    // never takes it here: a bone entry in the layer, surface's with
+    // aroundBone, costs the blade, and the flesh past it may be taken)
     let m = g.momentum, d = 0, softMet = false, turned = false;
-    for (; d < layer.length; d++) {
-      const voxel = layer[d].voxel, c = cutOf(layer[d], g);
+    const cutList = [];
+    for (let j = 0; j < layer.length; j++) {
+      const voxel = layer[j].voxel;
+      if (voxel && kindOf(voxel.tissue) === "bone") {
+        if (g.point || j === 0) break;
+        const floor = Number.isFinite(g.floor) ? g.floor : 8;
+        if (!(m >= floor)) break;
+        m -= boneCost(m, g);
+        continue;
+      }
+      const c = cutOf(layer[j], g);
       if (!c) break;
-      if (d > 0 && g.covered && g.covered(voxel)) break;
+      if (j > 0 && g.covered && g.covered(voxel)) break;
       if (!softMet && g.soft) {
         const mats = g.soft(voxel);
         if (mats && mats.length) {
@@ -289,12 +335,14 @@ window.Hits = (() => {
       }
       if (!(m >= c.at)) break;
       m -= c.cost;
+      cutList.push(layer[j]);
+      d++;
     }
     if (turned && d === 0) return none("soft armour");
     if (d < 1) return none(cutOf(layer[0], g) ? "momentum" : "no flesh");
     const share = Number.isFinite(g.depthPm) ? g.depthPm : 500;
     const n = Math.max(1, Math.floor((d * share) / 1000));
-    return { take: layer.slice(0, n), why: null, depth: d };
+    return { take: cutList.slice(0, n), why: null, depth: d };
   }
 
   // Whether a blow whose weapon's head (Cut.head's) meets with `contact`
@@ -508,6 +556,6 @@ window.Hits = (() => {
 
   return {
     first, surface, swingMomentum, splash, kindOf, aid, summary, BONE, ARMOR,
-    FLESH, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt, ITEM, throughSoft, softOver, overKeys, bladeOnly,
+    FLESH, BONE_ROW, boneCost, needs, solidNear, flat, predictable, book, predict, skipped, show, refused, answered, arrived, applied, due, forgetBody, clear, view, predictSummary, vkey, HARD, hardOver, fleshFirst, strikesBlunt, ITEM, throughSoft, softOver, overKeys, bladeOnly,
   };
 })();

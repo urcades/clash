@@ -559,7 +559,7 @@ pub(crate) fn figures_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// The `kind` frame (creatures 1a): each body's kind and form.
 pub(crate) fn kind_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
-    Ok(wire::kinds(&crate::build::kind_rows(r)?))
+    Ok(wire::kinds_looks(&crate::build::kind_rows(r)?, &crate::build::look_rows(r)?))
 }
 
 /// The `blood` frame (blood, slice 1).
@@ -1084,7 +1084,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "fighter-off" | "corpse" | "choose" | "figures" | "pulse" | "wrap"
+                | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
@@ -1789,6 +1789,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
             Ok(ClientMsg::Kind(body, kind)) => crate::creature::set_kind(&db, body, kind),
+            // (body cosmetics) a body's look, kept and sent in the `kind` frame
+            Ok(ClientMsg::Look(body, code)) => crate::build::set_look(&db, body, code),
             // (blood, slice 2) wrapping, picking up a roll, and the test aids
             Ok(ClientMsg::Wrap(body, step)) => {
                 if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {

@@ -41,6 +41,8 @@ test("the_screens_go_title_body_kit_start_and_back", () => {
   Chooser.key(s, "KeyD");
   assert.equal(s.sel, 0, "wraps round");
   Chooser.key(s, "Digit2");
+  assert.equal(s.step, "look", "(body cosmetics) the look's step");
+  Chooser.key(s, "Enter");
   assert.equal(s.step, "kit");
   assert.equal(Chooser.chosen(s).index, 4);
   Chooser.key(s, "ArrowLeft");
@@ -55,7 +57,7 @@ test("the_screens_go_title_body_kit_start_and_back", () => {
   assert.deepEqual(Chooser.key(s, "Enter"), { start: true });
   assert.deepEqual(Chooser.startLines(s), ["choose slight female", "kit 2"]);
   assert.equal(Chooser.chooseLine(Chooser.offered(s)[0]), "choose slight");
-  Chooser.key(s, "Escape"); Chooser.key(s, "Escape"); Chooser.key(s, "Backspace");
+  Chooser.key(s, "Escape"); Chooser.key(s, "Escape"); Chooser.key(s, "Escape"); Chooser.key(s, "Backspace");
   assert.equal(s.step, "title");
   Chooser.key(s, "Escape");
   assert.equal(s.step, "title");

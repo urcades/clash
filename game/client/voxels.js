@@ -221,6 +221,10 @@ window.Voxels = (() => {
   // its voxels count as solid for the normals and the creases, never
   // drawn: an automaton's flush shell is shaded as the surface of the body
   // under it, not as a thin skin of its own.
+  // (body cosmetics) `look.paint` (a Map, Voxels.key → [r, g, b]): an
+  // intact skin voxel of the set drawn in that colour, as armour's colour
+  // is (tight hair and stubble on the scalp, Groom.fit); armour's own
+  // colour (the voxel's rgb) wins over it.
   // (performance pass, slice 5) `cache` (optional, Voxels.cache()'s, kept
   // with the set): what was worked out for each voxel last time (shown or a
   // cap, its normal, ao, over and tone) is reused for the voxels further
@@ -235,6 +239,7 @@ window.Voxels = (() => {
     const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
     const cold = look && look.cold > 0 ? Math.min(1, look.cold) : 0;
     const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
+    const painted = look && look.paint && look.paint.size ? look.paint : null;
     const all = Array.from(set.voxels.values());
     let groups = [all];
     if (!origins) {
@@ -259,7 +264,10 @@ window.Voxels = (() => {
     // bands, and what comes after them (its code: SHADE's, below)
     const pre = new Float32Array(3 * n), codes = new Uint8Array(n);
     out.forEach((s, i) => {
-      const v = s.voxel;
+      const v0 = s.voxel;
+      // (body cosmetics: a painted skin voxel is drawn as a coloured one)
+      const paintRgb = painted && !s.cap && !v0.rgb && v0.tissue === SKIN && v0.state !== CRUSHED ? painted.get(key(v0.part, v0.x, v0.y, v0.z)) : undefined;
+      const v = paintRgb ? { ...v0, rgb: paintRgb } : v0;
       parts[i] = v.part;
       bones[i] = s.bone; bones2[i] = s.bone2; weights[i] = Math.round(s.w * 255);
       positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;

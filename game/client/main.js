@@ -1151,6 +1151,9 @@ const duelMain = (DM) => {
   const GROW_EVERY_MS = 2000;
   const efforts = new Map([[PLAYER, Growth.create()], [CLONE, Growth.create()]]);
   let growSentAt = 0;
+  // (body cosmetics) the look this browser chose (Groom's code), kept
+  const LOOK_KEY = "clash.look";
+  const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
@@ -1178,6 +1181,8 @@ const duelMain = (DM) => {
   // [female]`), then its kit; nothing was sent before
   function startChosen() {
     // (deathmatch, slice 3: the match's page, with the choice kept for it)
+    // (body cosmetics: the look chosen, kept by this browser and sent for its body)
+    try { window.localStorage.setItem(LOOK_KEY, String(Chooser.lookCode(chooser))); } catch { /* (no storage) */ }
     if (chooser.dm) {
       const b = Chooser.chosen(chooser);
       if (!b) return;
@@ -1192,6 +1197,7 @@ const duelMain = (DM) => {
     if (!lines.length) return;
     if (!(net && net.connected && net.connected())) { Panel.error(panel, "not connected: nothing was started"); return; }
     for (const line of lines) net.send(line);
+    net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
@@ -1199,6 +1205,7 @@ const duelMain = (DM) => {
   }
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
   Chooser.mount(chooser, { onStart: startChosen });
+  if (storedLook() !== null) chooser.groom = Groom.decode(storedLook()); // (body cosmetics: the look kept)
   // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
   // (mechUseFrame), Done spends (`spend <m> <e> <s>`, from where you stand)
   const terminal = Terminal.create();
@@ -1897,6 +1904,8 @@ const duelMain = (DM) => {
   // with an arrow in a thigh or shin (Lodged.moveInput, the clone's too)
   const pullState = Lodged.create();
   const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
+  // (slice 6b) planted for a step back, the forward key gives nothing
+  const planting = (sample) => (stepPlanted(fp) && sample.fwd > 0 ? { ...sample, fwd: 0 } : sample);
   const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
@@ -3252,6 +3261,52 @@ const duelMain = (DM) => {
   let standBy = new Map(), standTarget = null, standEye = null;
   const standMiddles = new Map([[1, new Map()], [2, new Map()]]);
   const standAt = Stand.mannequins().map(() => new Float32Array(16));
+  // (body cosmetics) Each body's look (Groom): the code its page chose
+  // (the `kind` frame's fourth number, bodyLooks), else one drawn from its
+  // id, form and figures (a new opponent's figures are drawn anew, and so
+  // its look). Laid on as a template, made once for its look, make,
+  // figures and armour (its grown hair and its painted scalp, from its
+  // voxels then), and fitted to its voxels at every build (Groom.fit: hair
+  // that no longer hangs from its head is gone). A piece keeps the
+  // template of the body it was cut from, as it was when first seen.
+  // Humans only (kind 0). The grown hair is a set drawn as body HAIR + the
+  // id, posed with its bones, as the armour's shell is.
+  let bodyLooks = new Map();
+  const grooms = new Map(), groomed = new Map(), hairs = new Map(), HAIR = 6000000;
+  function lookCodeOf(id) {
+    if (bodyLooks.has(id)) return bodyLooks.get(id);
+    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), bodyFigures.get(id)), formOf(id)));
+  }
+  const worldCells = (cells) => cells.map((c) => { const o = Groom.rebase(origins)[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; });
+  function groomOf(id, set) {
+    if (HEADLESS || !origins) return null;
+    const worn = (armourBy.get(id) || []).map(({ item }) => itemCells.get(item)).filter((known) => known);
+    let g = grooms.get(id);
+    if (id >= Pieces.FIRST_LOOSE) {
+      if (!g) {
+        const rec = pieces.pieces.get(id), from = rec && rec.kind !== Pieces.ITEM ? grooms.get(rec.origin) : null;
+        if (!from) return null;
+        grooms.set(id, (g = from));
+      }
+    } else {
+      if (kindOf(id) !== 0) return null;
+      const code = lookCodeOf(id), f = bodyFigures.get(id) || {};
+      const sig = `${code}:${formOf(id)}:${f.frame}:${f.muscle}:${f.fat}:${(armourBy.get(id) || []).map((a) => a.item).join(",")}:${worn.length}`;
+      if (!g || g.sig !== sig) {
+        const look = Groom.decode(code);
+        const tpl = Groom.template(look, worldCells(Array.from(set.voxels.values())), worldCells(worn.flatMap((k) => k.cells)));
+        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS) };
+        grooms.set(id, g);
+      }
+    }
+    const helmet = worldCells(worn.flatMap((k) => k.cells.filter((c) => c.part === 0))).map((c) => [c.x, c.y, c.z]);
+    const fit = Groom.fit(g.tpl, set, Groom.rebase(origins), helmet, (g.palette || Voxels.COLORS)[0]);
+    const out = { palette: g.palette, paint: fit.paint, hair: fit.hair, sig: fit.sig };
+    groomed.set(id, out);
+    return out;
+  }
+  // a body's look (Voxels.exposed's) with its groom's palette and paint
+  const groomLook = (g, look) => (g ? { ...(look || {}), palette: g.palette || (look && look.palette) || undefined, paint: g.paint } : look);
   // The wearer of armour item `item`, or null.
   const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
   // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
@@ -3384,6 +3439,9 @@ const duelMain = (DM) => {
   function dropSet(id) {
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
+    if (hairs.has(id)) { hairs.delete(id); drawn.delete(HAIR + id); Render.dropBody(renderer, HAIR + id); } // (body cosmetics)
+    if (id >= Pieces.FIRST_LOOSE) grooms.delete(id);
+    groomed.delete(id);
     sets.delete(id);
     shadeBuilt.delete(id);
     cuttable.delete(id);
@@ -4389,6 +4447,8 @@ const duelMain = (DM) => {
       // (stats and builds 2: the pieces frame ends a connect's snapshots:
       // ask whether a life is in progress, to choose a body if not)
       if (connecting && net) net.send("life");
+      // (body cosmetics: and the look this browser chose, kept for its body)
+      if (connecting && net && !HOST && storedLook() !== null) net.send(`look ${PLAYER} ${storedLook()}`);
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (a corpse new while the clone lives here: the next one stands)
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
@@ -4562,6 +4622,11 @@ const duelMain = (DM) => {
       const was = bodyKinds;
       bodyKinds = msg.kinds;
       for (const [id, set] of sets) if (((was.get(id) || {}).kind | 0) !== kindOf(id)) set.dirty = true;
+      // (body cosmetics: and each body's chosen look, drawn anew when it changed)
+      const looksWas = bodyLooks;
+      bodyLooks = new Map();
+      for (const [id, k] of msg.kinds) if (Number.isInteger(k.look)) bodyLooks.set(id, k.look);
+      for (const [id, set] of sets) if (looksWas.get(id) !== bodyLooks.get(id)) set.dirty = true;
       // (slice 2: a kind that does not tire, the undead, spends no wind;
       // the ` menu's kind pin follows the frame)
       for (const id of bodyIds()) {
@@ -5714,14 +5779,60 @@ const duelMain = (DM) => {
     const out = Attack.step({ swing: f.swing, early: f.early }, inp, now, begin);
     f.swing = out.swing;
     f.early = out.early;
-    // (deeper cuts, slice 6: let go, a swing fits its foe's range, Bout.fit)
-    if (f.swing && !f.swing.held && f.swing.fit === undefined) Attack.fit(f.swing, Bout.fit(rig, f, foeOf(f), f.swing, now, Bout.fitKnobs(tuningValues)));
+    // (deeper cuts, slice 6: let go, a swing fits its foe's range, Bout.fit;
+    // slice 6b: too near for the waist alone, the body plants and steps
+    // back, Bout.fitPlan, stepBackFrame)
+    if (f.swing && !f.swing.held && f.swing.fit === undefined) {
+      const k = Bout.fitKnobs(tuningValues), b = stepBodyOf(f);
+      const plan = Bout.fitPlan(rig, f, foeOf(f), f.swing, now, k, !!b && b.ground);
+      Attack.fit(f.swing, plan.shift);
+      f.stepBack = plan.plant && b ? { swing: f.swing, m: plan.step, away: plan.away, at: now + k.stepDelayMs, planted: false, given: false } : null;
+    }
+    stepBackFrame(f, now);
     if (out.dropped && f.cut && f.cut.swing === out.dropped) finishCut(f);
     if (out.begun) {
       beginCut(f, out.begun);
       f.heard = true;
     }
   }
+  // (slice 6b) The walker fighter `f`'s body moves by: { walker (Move's
+  // state for the player, Nav's for the clone and the bots), state (the
+  // clone's or a bot's Clone state), ground }; null for none.
+  function stepBodyOf(f) {
+    if (f === fp) return { walker: player, state: null, ground: !!player.ground };
+    const n = npcs.get(f.id);
+    return n && !n.puppet && n.walker ? { walker: n.walker, state: n.state, ground: !n.walker.air } : null;
+  }
+  // (slice 6b) This frame of fighter `f`'s step back (f.stepBack, set when
+  // its swing is let go): at once its feet plant (its own speed toward the
+  // foe is dropped; the player's forward key and the mind's goal are held
+  // while it lasts: stepPlanted); from `at` (swing.step_delay_ms on) a
+  // push back of `m` metres given to the walker (Move.shove: carried by the
+  // normal movement, Move.step's or Nav.stepBody's, walls and edges and
+  // all; it slows at push.drag on the feet's grip). It ends with the
+  // swing's blow.
+  function stepBackFrame(f, now) {
+    const sb = f.stepBack;
+    if (!sb) return;
+    const stage = f.swing === sb.swing ? Attack.phase(f.swing, now).stage : "done";
+    if (stage !== "windup" && stage !== "hold" && stage !== "active") { f.stepBack = null; return; }
+    const b = stepBodyOf(f);
+    if (!b) { f.stepBack = null; return; }
+    if (!sb.planted) {
+      sb.planted = true;
+      if (b.state) b.state.v = 0;
+      else { const v = b.walker.v, c = -(v[0] * sb.away[0] + v[2] * sb.away[1]); if (c > 0) { v[0] += c * sb.away[0]; v[2] += c * sb.away[1]; } }
+    }
+    if (!sb.given && now >= sb.at) {
+      sb.given = true;
+      if (sb.m > 0 && b.ground) {
+        const sp = Math.sqrt(2 * Math.max(0.1, Move.C.PUSH_DRAG) * sb.m);
+        Move.shove(b.walker, [sb.away[0] * sp, sb.away[1] * sp]);
+      }
+    }
+  }
+  // (slice 6b) Whether fighter `f` stands planted for its step back.
+  const stepPlanted = (f) => !!(f && f.stepBack);
   // Whether the button of press `p` ({ hand, kind }: Input.takeAttack's) is
   // still down: each hand's swing follows its own button (3D-1).
   const pressHeld = (p) => !!p && Input.attackHeld(input, p.hand);
@@ -6170,7 +6281,9 @@ const duelMain = (DM) => {
       if (cut.sentAt === null && (swing.stoppedAt === null || gw >= 0)) {
         // the earliest touch of any body near this frame's sweep (placed this frame)
         // (and the other fighter's held weapons: a blade meeting only one still strikes)
-        let g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon);
+        // (slice 7b: a weapon met only if the path the strike sends meets it too)
+        const arc = (x) => Attack.path(rig, f.root, f.angles, weapon, swing, cut.prevBlade ? cut.prevU + (ph.u - cut.prevU) * x : ph.u, PATH_SAMPLES);
+        let g0 = Bout.firstTouch(cut.prevBlade, blade, placedBodies(f), reach, foeSolids(f), weapon, arc);
         // (solid bodies, slice 3: whatever meets first) its grip and the
         // forearm behind it meet bodies too (Cut.whole, the server's
         // strike::whole), and may meet one first
@@ -6200,7 +6313,8 @@ const duelMain = (DM) => {
       if (ph && ph.stage === "recover" && cut.prevBlade && cut.sentAt === null && swing.stoppedAt === null && posed && weapon) {
         const end = Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0];
         if (cut.thrust) Cut.thrustAt(cut.thrust, end, reach, thrustCos, voxelMm || 25);
-        let u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon);
+        const arc = (x) => Attack.path(rig, f.root, f.angles, weapon, swing, cut.prevU + (1 - cut.prevU) * x, PATH_SAMPLES); // (slice 7b)
+        let u = Bout.lastTouch(cut.prevBlade, cut.prevU, end, placedBodies(f), reach, foeSolids(f), weapon, arc);
         const wh = wholeOf(weapon, cut.swing); // (solid bodies, slice 3: its grip and forearm too)
         if (wh) {
           const u1 = Bout.lastTouch(wh.blade(cut.prevBlade), cut.prevU, wh.blade(end), placedBodies(f), wh.reach, null, weapon);
@@ -8767,7 +8881,14 @@ const duelMain = (DM) => {
   function predictCut(c, h, met, layer, k, now) {
     if (!k.predict) return;
     if (!Hits.fleshFirst(met)) return Hits.skipped(predictBook, met.kind);
-    if (met.kind !== "flesh") layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels); // (a worn piece near it: only a hard one right over it keeps the cut off)
+    // (a worn piece near it: only a hard one right over it keeps the cut off;
+    // deeper cuts, slice 2: an edge goes around bone, so its layer goes on
+    // past the bone it meets; a piercing head thrusting stops there)
+    {
+      const r0 = rowOf(h.weapon) || h.row, z0 = r0 && Array.isArray(r0.zones) ? r0.zones : [], hd = z0.length ? z0[z0.length - 1] : null;
+      const piercing = !!hd && hd.contact === "piercing" && c.contact === "point";
+      if (met.kind !== "flesh" || !piercing) layer = Hits.surface({ ...met, kind: "flesh" }, k.voxels, !piercing);
+    }
     // (only what the weapon's cutting zones meet: the server meets a voxel
     // the haft reaches with the haft, blunt, and cuts nothing there)
     try {
@@ -8784,14 +8905,14 @@ const duelMain = (DM) => {
       const v = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
       const row = rowOf(h.weapon) || h.row, zs = row && Array.isArray(row.zones) ? row.zones : [], head = zs.length ? zs[zs.length - 1] : null;
       g = {
-        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
+        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000, ...flatAt(h, met)),
         solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
         covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel, occupied), soft: (voxel) => Hits.softOver(cover && cover.soft, voxel, occupied),
         momentum: predictMomentum(h), depthPm: k.depthPm, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
         // (a point: a piercing head thrusting, in flesh; any thrust against
         // armour, as the server's plate point flag near the tip)
         point: !!head && head.contact === "piercing" && c.contact === "point", armourPoint: c.contact === "point",
-        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500),
+        pierce: head && Number.isFinite(head.pierce_pm) ? head.pierce_pm : 1000, pierceCost: v("strike.pierce_cost", 500), edgePm: v("armour.edge_pm", 5500), softSlip: v("armour.soft_slip_pm", 350), softKeep: v("armour.soft_keep_pm", 400), boneDrag: v("strike.bone_drag_pm", 1000),
       };
     } catch (e) {
       logOnce("hits predict", e);
@@ -8808,6 +8929,19 @@ const duelMain = (DM) => {
   // roll (850), its push (its figures' muscle, ‰: the server's
   // drive_blow_pm) and its wind (Wind.strength); a thrust's legs and pain
   // are left out.
+  // (deeper cuts, slice 5) where blow `h` first meets `met` (Hits.first's),
+  // for Hits.flat: [the sample before it, mm along the blade there from
+  // its base, the met voxel's centre put on the blade's line]
+  function flatAt(h, met) {
+    const ss = h.samples;
+    if (!met || !ss || !ss.length || !Number.isFinite(met.firstAt) || !met.at) return [];
+    const k = Math.max(0, Math.min(ss.length - 1, Math.floor(met.firstAt))), s = ss[k];
+    const ax = [0, 1, 2].map((i) => s.tip[i] - s.base[i]), l = Math.hypot(ax[0], ax[1], ax[2]);
+    if (!(l > 0)) return [];
+    const along = (ax[0] * (met.at[0] - s.base[0]) + ax[1] * (met.at[1] - s.base[1]) + ax[2] * (met.at[2] - s.base[2])) / l;
+    const row = rowOf(h.weapon) || h.row, len = Number(row && row.length_mm) || 0;
+    return [k, len > 0 ? (along / l) * len : along * 1000];
+  }
   function predictMomentum(h) {
     const f = bodyFigures.get(h.by), muscle = f && Number.isFinite(f.muscle) ? f.muscle : 1000;
     return ((h.momentum || 0) * 850 * muscle) / 1e6 * Math.min(1, windStrength(h.by, performance.now()));
@@ -10526,7 +10660,7 @@ const duelMain = (DM) => {
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,
-      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
+      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: groomLook(groomed.get(PLAYER), kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER)))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
       lastFight,
     };
   }
@@ -10779,7 +10913,7 @@ const duelMain = (DM) => {
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(moveSample(), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -11464,12 +11598,15 @@ const duelMain = (DM) => {
           const exposedAt = performance.now();
           // (instant hits, slice 3: less the voxels a prediction hides, Hits.view)
           const meshSet = HEADLESS ? set : Hits.view(predictBook, id, set);
-          const exposed = HEADLESS ? null : Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
+          // (body cosmetics: in its look's skin, eyes and painted scalp)
+          const groom = HEADLESS ? null : groomOf(id, set);
+          const bodyLook = groomLook(groom, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
+          const exposed = HEADLESS ? null : Voxels.exposed(meshSet, origins, bodySkin, undefined, bodyLook, memo);
           set.dirty = false;
           meshAid.exposedMs += performance.now() - exposedAt;
           if (memo && meshAid.check) {
             meshAid.checked++;
-            if (!sameMesh(exposed, Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade)))) meshAid.differ++;
+            if (!sameMesh(exposed, Voxels.exposed(meshSet, origins, bodySkin, undefined, bodyLook))) meshAid.differ++;
           }
           lookAid.builds++;
           if (m) {
@@ -11524,6 +11661,20 @@ const duelMain = (DM) => {
             Render.dropBody(renderer, SHELL + id);
           }
           meshAid.shellMs += performance.now() - shellAt;
+          // (body cosmetics) its grown hair, drawn as the shell is (the same
+          // set drawn as it is while the same cells are kept)
+          const hairSet = groom && groom.hair;
+          if (hairSet) {
+            const had = hairs.get(id);
+            if (!(had && had.sig === groom.sig && had.skin === bodySkin && drawn.has(HAIR + id))) {
+              showBody(HAIR + id, hairSet, Voxels.exposed(hairSet, origins, bodySkin));
+              hairs.set(id, { set: hairSet, sig: groom.sig, skin: bodySkin });
+            }
+          } else if (hairs.has(id)) {
+            hairs.delete(id);
+            drawn.delete(HAIR + id);
+            Render.dropBody(renderer, HAIR + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -11833,7 +11984,7 @@ const duelMain = (DM) => {
           // unless it flees or you are below and it is losing; with a bow the
           // high ground, against yours from cover to cover: cloneGoal)
           const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
@@ -12186,6 +12337,8 @@ const duelMain = (DM) => {
     }
     // (corpse gear: a frozen wearer's shell is frozen with it, its shadow kept and drawn only in view, as its own)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
+    // (body cosmetics: and its hair)
+    for (const b of bodies.slice()) if (hairs.has(b.id)) bodies.push({ id: HAIR + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);

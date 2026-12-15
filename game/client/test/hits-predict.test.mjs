@@ -94,7 +94,17 @@ test("the item materials are the server's (game/src/arms.rs ITEM_MATERIALS)", ()
 test("through soft armour over the entry: passed at its yield and paid for, or the blade turned", () => {
   const CLOTH = 8, PADDING = 4, k = { cutCost: 60, edgePm: 5500, pierce: 1000, pierceCost: 500 };
   // an edge: cloth yields at 25 × 5.5 = 137.5 units, costs 45 × 60 × 5500 / 10^6
-  assert.deepEqual(Hits.throughSoft([CLOTH], 100, k), { m: 0, turned: true });
+  // (deeper cuts, slice 3) short of the yield but at armour.soft_slip_pm
+  // (350) of it, 48.125, an edge slips through, keeping
+  // armour.soft_keep_pm (400) of what is left; under that it is turned
+  assert.deepEqual(Hits.throughSoft([CLOTH], 40, k), { m: 0, turned: true });
+  const slip = Hits.throughSoft([CLOTH], 100, k);
+  assert.equal(slip.turned, false);
+  assert.ok(Math.abs(slip.m - (100 - 14.85) * 0.4) < 1e-9);
+  assert.deepEqual(Hits.throughSoft([CLOTH], 100, { ...k, softSlip: 1000 }), { m: 0, turned: true });
+  // a layer of one slipped and one passed keeps their mean
+  const mixed = Hits.throughSoft([CLOTH, 4], 100, k);
+  assert.ok(Math.abs(mixed.m - (100 - (14.85 + 9.24) / 2) * 1400 / 2000) < 1e-9);
   const e = Hits.throughSoft([CLOTH], 200, k);
   assert.equal(e.turned, false);
   assert.ok(Math.abs(e.m - (200 - 14.85)) < 1e-9);
@@ -108,7 +118,11 @@ test("through soft armour over the entry: passed at its yield and paid for, or t
   assert.deepEqual(Hits.throughSoft([], 50, k), { m: 50, turned: false });
   // in the rule: turned, none; passed, the depth on what is left
   const layer = layerOf([SKIN, FAT, MUSCLE, MUSCLE]), soft = () => [CLOTH];
-  assert.equal(Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  assert.equal(Hits.predictable(layer, { momentum: 40, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
+  // (slice 3) slipped through: less deep than on bare flesh
+  const slipped = Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k, soft });
+  const bare = Hits.predictable(layer, { momentum: 100, depthPm: 1000, ...K, ...k });
+  assert.ok(slipped.why === null && slipped.depth >= 1 && slipped.depth < bare.depth, `${slipped.depth} ${bare.depth}`);
   assert.equal(Hits.predictable(layer, { momentum: 160, depthPm: 1000, ...K, ...k, soft }).depth, 4);
   assert.equal(Hits.predictable(layer, { momentum: 160 + 14.85 - 147, depthPm: 1000, ...K, ...k, soft }).why, "soft armour");
   // softOver: the soft cells on the voxel or a face of it
@@ -189,6 +203,19 @@ test("a weapon or shield within reach of the path, and a blade landing flat", ()
   // a thrust (travel along the blade) never lands flat
   const thrust = [0, 1, 2].map((i) => ({ base: [0, i * 0.05, 0], tip: [0, 0.8 + i * 0.05, 0] }));
   assert.equal(Hits.flat(thrust, row, [0, 0, 1], 45, 0.9, 0.02), false);
+  // (deeper cuts, slice 5, as strike.rs's flat_is_judged_where_the_blade_meets)
+  // judged where the blade meets: sample k, mm along it; edge-first along
+  // +x, then turned to move along +z
+  const v = (x, z) => ({ base: [x, 0, z], tip: [x, 0.8, z] }), edge = [1, 0, 0];
+  const bent = [v(0, 0), v(0.05, 0), v(0.1, 0), v(0.1, 0.05), v(0.1, 0.1)];
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 0, 400), false);
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 2, 400), true);
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 4, 400), true, "at the end: its way there");
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025), Hits.flat(bent, row, edge, 45, 0.82, 0.025, 0, 400));
+  // the edge carried as the blade turns (+y to -x: it faces +y)
+  const lying = (x, y, z) => ({ base: [x, y, z], tip: [x - 0.8, y, z] });
+  assert.equal(Hits.flat([v(0, 0), lying(0, 0, 0), lying(0, 0, 0), lying(0, 0.05, 0)], row, edge, 45, 0.82, 0.025, 2, 400), false);
+  assert.equal(Hits.flat([v(0, 0), lying(0, 0, 0), lying(0, 0, 0), lying(0, 0, 0.05)], row, edge, 45, 0.82, 0.025, 2, 400), true);
 });
 
 // A body's voxel set and a strike's reveal queue, as the page has them; the
@@ -302,4 +329,31 @@ test("a body made anew forgets its predictions; the view is the set itself when 
   assert.equal(s.B.hidden.size, 0);
   assert.equal(Hits.view(s.B, 2, s.set), s.set);
   assert.equal(Hits.predict(s.B, "3:2", 2, [], s.q, 1000), null, "nothing to take: no prediction");
+});
+
+test("deeper cuts, slice 2: an edge's layer goes on past bone, which it pays for and never takes", () => {
+  // the bone row is the server's (game/src/arms.rs MATERIALS)
+  const rs = fs.readFileSync(path.join(here, "../../src/arms.rs"), "utf8");
+  const m = rs.match(/\(Tissue::Bone, material\((\d+), (\d+),/);
+  assert.deepEqual(Hits.BONE_ROW, [Number(m[1]), Number(m[2])]);
+  // surface: bone ends the layer unless the edge goes around it; a shell always ends it
+  const rigid = { voxels: [vox(0, SKIN), vox(1, MUSCLE), vox(2, BONE), vox(3, MUSCLE), vox(4, Hits.ARMOR), vox(5, SKIN)] };
+  const met = { kind: "flesh", hits: [0, 1, 2, 3, 4, 5], rigid };
+  assert.deepEqual(Hits.surface(met, 10).map((e) => e.index), [0, 1]);
+  assert.deepEqual(Hits.surface(met, 10, true).map((e) => e.index), [0, 1, 2, 3]);
+  assert.deepEqual(Hits.surface(met, 2, true).map((e) => e.index), [0, 1], "only flesh counts toward the cap");
+  assert.deepEqual(Hits.surface(met, 3, true).map((e) => e.index), [0, 1, 2, 3]);
+  // the cost at a bone voxel: its cut (130 × 60 / 1000) when sheared, × bone_drag_pm when gone around
+  assert.ok(Math.abs(Hits.boneCost(200, K) - 7.8) < 1e-9);
+  assert.ok(Math.abs(Hits.boneCost(100, K) - 7.8) < 1e-9);
+  assert.ok(Math.abs(Hits.boneCost(100, { ...K, boneDrag: 500 }) - 3.9) < 1e-9);
+  assert.ok(Math.abs(Hits.boneCost(200, { ...K, boneDrag: 500 }) - 7.8) < 1e-9, "a bone it shears costs its cut");
+  // predictable: skin (20, 2.4), muscle (35, 3.6), bone (drag 7.8), muscle (35)
+  const layer = Hits.surface(met, 10, true), g = { momentum: 60, depthPm: 1000, ...K };
+  const p = Hits.predictable(layer, g);
+  assert.equal(p.depth, 3, "the muscle past the bone: 60 - 2.4 - 3.6 - 7.8 = 46.2 ≥ 35");
+  assert.deepEqual(p.take.map((e) => e.index), [0, 1, 3], "never the bone");
+  assert.equal(Hits.predictable(layer, { ...g, momentum: 48 }).depth, 2, "48 - 13.8 = 34.2 < 35: stops past the bone");
+  assert.equal(Hits.predictable(layer, { ...g, point: true }).depth, 2, "a point stops at bone");
+  assert.equal(Hits.predictable(layer, { ...g, boneDrag: 0, momentum: 48 }).depth, 3, "no drag: through");
 });
