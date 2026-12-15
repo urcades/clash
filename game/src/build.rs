@@ -606,6 +606,33 @@ pub fn kind_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, u8, u8)>> {
     Ok(out)
 }
 
+/// Body cosmetics: a look code is under this (24 bits; the browser packs
+/// it, `groom.js`).
+pub const LOOK_MAX: i64 = 1 << 24;
+
+/// Keep `code` as `body`'s look (the `tuning` row `body.<id>.look`, as
+/// the figures are kept: `R` takes it away with them, and the page sends
+/// it again with its next choice of body).
+pub fn set_look(db: &Db<Arena>, body: BodyId, code: i64) -> Result<(), String> {
+    if !(0..LOOK_MAX).contains(&code) {
+        return Err(format!("no look {code}"));
+    }
+    db.write(|tx| tx.tuning.upsert(key(body, "look"), code)).map_err(|e| e.to_string())
+}
+
+/// Every fighter's kept look (body cosmetics), in body order.
+pub fn look_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64)>> {
+    let mut out = Vec::new();
+    for body in crate::bodies::FIGHTERS {
+        if let Some(c) = r.tuning.get(&key(body, "look"))? {
+            if r.bodies.contains(&body)? {
+                out.push((body, c));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether a `figures` frame names only default bodies (or none).
 pub fn frame_rows_all_default(frame: &str) -> bool {
     let w0 = default_weight_g();

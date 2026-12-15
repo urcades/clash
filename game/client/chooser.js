@@ -6,6 +6,10 @@
 //   "title": CLASH and a New Game button (Enter);
 //   "body":  the slight man and the slight woman, side by side (←/→ or A D
 //            move, 1/2 or Enter choose, or click one);
+//   "look":  (body cosmetics) the chosen body from the front and the back,
+//            with its hair, fringe, hair colour, skin, eyes and beard
+//            (Groom), each row stepped with ←/→ (↑/↓ pick the row, or
+//            click), R a look drawn at random, Enter goes on;
 //   "kit":   the chosen body five times, once in each starting kit (←/→,
 //            1–5 or Enter, or click one);
 //   "start": the chosen body in its kit, and a Start button (Enter).
@@ -47,9 +51,11 @@ window.Chooser = (() => {
   // (slice 2) the starting kits' names, until the server's `kits` frame
   // tells them (its table, `kits::KITS`, is the one that counts)
   const KITS = ["naked", "page", "ranger", "knight", "fighter"];
-  const STEPS = ["title", "body", "kit", "start"];
+  const STEPS = ["title", "body", "look", "kit", "start"];
+  // (body cosmetics) the look's rows, as the screen names them
+  const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"]];
   const FORMS = ["Man", "Woman"];
-  const create = () => ({ open: false, step: "title", dm: false, name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), asked: false, dom: null, drawn: false, views: new Map() });
+  const create = () => ({ open: false, step: "title", dm: false, name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -85,9 +91,38 @@ window.Chooser = (() => {
     if (i < STEPS.length - 1) s.step = STEPS[i + 1];
     s.drawn = false;
   }
+  // (body cosmetics) the look chosen: kept, else drawn for the chosen body's form
+  function groomOf(s) {
+    if (!s.groom) s.groom = window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s)));
+    return s.groom;
+  }
+  // Step row `field` of the look by `d` (±1) through its choices.
+  function stepLook(s, field, d) {
+    const names = window.Groom.CHOICES[field], g = { ...groomOf(s) };
+    const i = Math.max(0, names.indexOf(g[field]));
+    g[field] = names[(i + d + names.length) % names.length];
+    s.groom = g;
+    s.drawn = false;
+  }
+  function rollLook(s) {
+    s.groom = window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s)));
+    s.drawn = false;
+  }
+  // The look's code (Groom.encode), what main.js sends as `look <body> <code>`.
+  const lookCode = (s) => window.Groom.encode(groomOf(s));
   function key(s, code) {
     if (code === "Escape" || code === "Backspace") { back(s); return null; }
     const enter = code === "Enter" || code === "Space" || code === "NumpadEnter";
+    if (s.step === "look") {
+      const n = LOOK_ROWS.length;
+      if (code === "ArrowUp" || code === "KeyW") s.lookRow = (s.lookRow + n - 1) % n;
+      else if (code === "ArrowDown" || code === "KeyS") s.lookRow = (s.lookRow + 1) % n;
+      else if (code === "ArrowLeft" || code === "KeyA") stepLook(s, LOOK_ROWS[s.lookRow][0], -1);
+      else if (code === "ArrowRight" || code === "KeyD") stepLook(s, LOOK_ROWS[s.lookRow][0], 1);
+      else if (code === "KeyR") rollLook(s);
+      else if (enter) next(s);
+      return null;
+    }
     if (s.step === "title") {
       if (enter) { s.dm = false; next(s); }
       if (code === "KeyD") { s.dm = true; next(s); } // (deathmatch, slice 3)
@@ -179,7 +214,37 @@ window.Chooser = (() => {
     return { cells, lo, hi };
   }
 
-  const api = { create, lineup, body, kits, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, KITS, STEPS };
+  // (body cosmetics) A figure's front view with the chosen look: its skin
+  // and eyes (a palette), its painted scalp and its grown hair, fitted
+  // under what the kit wears on its head. `back`: seen from behind.
+  function groomed(voxels, origins, look, figures, over, back) {
+    const G = window.Groom, V = window.Voxels, base = G.rebase(origins);
+    const world = (c) => { const o = base[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; };
+    const tpl = G.template(look, voxels.map(world), []);
+    const set = V.create();
+    for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
+    const helmet = (over || []).filter((c) => c.part === 0).map(world).map((c) => [c.x, c.y, c.z]);
+    const palette = G.palette(look, V.COLORS);
+    const fit = G.fit(tpl, set, base, helmet, (palette || V.COLORS)[0]);
+    const hair = fit.hair ? Array.from(fit.hair.voxels.values()).map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) : [];
+    const shade = { ...(V.look(figures) || {}), palette: palette || undefined, paint: fit.paint };
+    if (!back) return project(voxels, origins, shade, hair.concat(over || []));
+    // from behind: the body turned half round (x and z negated), drawn the same way
+    const turn = (c) => ({ ...c, x: -c.x, z: -c.z });
+    const o2 = origins.map((o) => (o ? [-o[0], o[1], -o[2]] : o));
+    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(fit.paint) }, hair.concat(over || []).map(turn));
+  }
+  // a paint map's keys turned half round, as `groomed`'s back view turns the cells
+  function turnPaint(paint) {
+    const V = window.Voxels, out = new Map();
+    for (const [k, rgb] of paint) {
+      const z = (k % 256) - 128, y = (Math.floor(k / 256) % 256) - 128, x = (Math.floor(k / 65536) % 256) - 128, part = Math.floor(k / 16777216);
+      out.set(V.key(part, -x, y, -z), rgb);
+    }
+    return out;
+  }
+
+  const api = { create, lineup, body, kits, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, KITS, STEPS, LOOK_ROWS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -219,9 +284,36 @@ window.Chooser = (() => {
     nameLine.style.cssText = `margin-top:14px;padding:6px 10px;border:none;border-radius:3px;font:15px ${SERIF};width:220px;text-align:center;color:${BLUE};`;
     const hint = document.createElement("div");
     hint.style.cssText = "position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:12px;opacity:0.6;";
-    root.append(backButton, titleLink, heading, row, label, nameLine, action, dmButton, hint);
+    // (body cosmetics) the look's rows: ‹ name ›, and a Random button
+    const lookBox = document.createElement("div");
+    lookBox.style.cssText = "margin-top:14px;display:grid;grid-template-columns:auto auto;gap:4px 14px;align-items:center;";
+    const lookRows = LOOK_ROWS.map(([field, name], i) => {
+      const t = document.createElement("div");
+      t.textContent = name;
+      t.style.cssText = "text-align:right;font-size:14px;cursor:pointer;";
+      const ctl = document.createElement("div");
+      ctl.style.cssText = "display:flex;align-items:center;gap:6px;";
+      const mk = (txt, d) => {
+        const b = document.createElement("button");
+        b.textContent = txt;
+        b.style.cssText = BUTTON + "padding:1px 9px;font-size:14px;";
+        b.addEventListener("click", (e) => { e.stopPropagation(); s.lookRow = i; stepLook(s, field, d); uiSound("click"); draw(s); });
+        return b;
+      };
+      const val = document.createElement("div");
+      val.style.cssText = "min-width:96px;text-align:center;font-size:14px;";
+      ctl.append(mk("‹", -1), val, mk("›", 1));
+      t.addEventListener("click", (e) => { e.stopPropagation(); s.lookRow = i; draw(s); });
+      lookBox.append(t, ctl);
+      return { field, t, val };
+    });
+    const randomButton = document.createElement("button");
+    randomButton.textContent = "Random";
+    randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
+    randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
+    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, nameLine, hint, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -258,14 +350,22 @@ window.Chooser = (() => {
     if (s.step === "body") return offered(s).map((b) => ({ key: `${b.index}`, body: b, kit: null }));
     const b = chosen(s);
     if (!b) return [];
+    if (s.step === "look") return [{ key: `${b.index}:front`, body: b, kit: null }, { key: `${b.index}:back`, body: b, kit: null, back: true }];
     if (s.step === "kit") return s.kits.map((_, k) => ({ key: `${b.index}:${k}`, body: b, kit: k }));
     if (s.step === "start") return [{ key: `${b.index}:${s.kit}`, body: b, kit: s.kit }];
     return [];
   }
   // A figure's front view, made once.
+  // (body cosmetics: after the body is chosen, in the chosen look)
   function view(s, f) {
-    if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures), f.kit === null ? null : s.looks.get(f.key)));
-    return s.views.get(f.key);
+    const kitCells = f.kit === null ? null : s.looks.get(f.key);
+    if (s.step === "body" || !window.Groom) {
+      if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures), kitCells));
+      return s.views.get(f.key);
+    }
+    const k = `${f.key}:${lookCode(s)}`;
+    if (!s.views.has(k)) s.views.set(k, groomed(f.body.voxels, s.origins, groomOf(s), f.body.figures, kitCells, !!f.back));
+    return s.views.get(k);
   }
 
   function columns(s, figs) {
@@ -312,10 +412,11 @@ window.Chooser = (() => {
     });
   }
 
-  const HEADINGS = { title: "CLASH", body: "Select Body", kit: "Select Starting Class", start: "Start" };
+  const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
     title: "Enter: new game · D: deathmatch",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
+    look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · 1–5 or Enter to choose · or click one · Esc: back",
     start: "Enter: start · Esc: back",
   };
@@ -335,9 +436,21 @@ window.Chooser = (() => {
     const has = figs.length > 0 && figs.every((f) => f.body.voxels);
     if (!s.drawn && has && s.origins) { paint(s, figs); s.drawn = true; }
     const pick = s.step === "body" ? s.sel : s.step === "kit" ? s.kit : -1;
+    // (body cosmetics) the look's rows, shown on its step
+    const looking = s.step === "look" && !!window.Groom;
+    d.lookBox.style.display = looking ? "grid" : "none";
+    d.randomButton.style.display = looking ? "" : "none";
+    if (looking) {
+      const g = groomOf(s);
+      d.lookRows.forEach((r, i) => {
+        r.val.textContent = g[r.field];
+        r.t.style.opacity = i === s.lookRow ? "1" : "0.65";
+        r.t.style.textDecoration = i === s.lookRow ? "underline" : "none";
+      });
+    }
     d.cols.forEach((c, i) => {
       const f = figs[i];
-      c.name.textContent = s.step === "body" ? FORMS[formOf(f.body)] : kitName(s, f.kit);
+      c.name.textContent = s.step === "body" ? FORMS[formOf(f.body)] : s.step === "look" ? (f.back ? "Back" : "Front") : kitName(s, f.kit);
       c.name.style.display = s.step === "start" ? "none" : "";
       c.col.style.borderBottomColor = i === pick ? "#fff" : "transparent";
       c.name.style.opacity = pick < 0 || i === pick ? "1" : "0.65";
