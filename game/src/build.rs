@@ -251,11 +251,18 @@ impl Build {
     }
 
     /// What the arm puts into a clicked blow's force, per mille (slice 1d,
-    /// the owner's demigod): its push itself, the muscle figure, where the
-    /// swing's timing takes √ of it ([`Build::swing_pm`]): a strong arm
-    /// keeps driving the weapon through the cut. Exactly 1000 by default.
-    pub fn drive_blow_pm(&self) -> i64 {
-        self.push_pm()
+    /// the owner's demigod; deeper cuts, slice 4): at or above the default
+    /// muscle, its push itself (a strong arm keeps driving the weapon
+    /// through the cut); below it, the push raised to `exp_pm` / 1000
+    /// (`build.blow_exp_pm`: 500 = √, as the swing's timing takes it,
+    /// [`Build::swing_pm`]): a slight arm (600) swings at about 775, not
+    /// 600. The two meet at 1000. A thrust keeps the push itself (`exp_pm`
+    /// 1000). Exactly 1000 by default.
+    pub fn drive_blow_pm(&self, exp_pm: i64) -> i64 {
+        if self.muscle >= 1000 || exp_pm == 1000 {
+            return self.push_pm();
+        }
+        ((f64::from(self.muscle.max(1)) / 1000.0).powf(exp_pm as f64 / 1000.0) * 1000.0).round() as i64
     }
 
     /// The legs' drive, per mille: (muscle ÷ 1000)^[`LEG_DRIVE`].
@@ -657,6 +664,20 @@ pub fn share_g(share: i64, weight_g: i64) -> i64 {
 mod tests {
     use super::*;
 
+
+    /// Deeper cuts, slice 4 (the owner: √ only for bodies weaker than
+    /// normal): a slight arm's blow loses less (√), a strong one's is its
+    /// figure as before, the two meet at 1000, and the exponent knob at
+    /// 1000 (a thrust's) is the figure throughout.
+    #[test]
+    fn a_slight_arm_loses_less_and_a_strong_one_is_as_before() {
+        let at = |muscle: i32, exp: i64| Build { muscle, ..DEFAULT }.drive_blow_pm(exp);
+        assert_eq!(at(600, 500), 775);
+        assert_eq!(at(1000, 500), 1000);
+        assert_eq!((at(999, 500), at(1001, 500)), (999, 1001));
+        assert_eq!((at(2000, 500), at(11000, 500)), (2000, 11000));
+        assert_eq!(at(600, 1000), 600);
+    }
     #[test]
     fn the_default_is_the_middle_of_every_range() {
         for (lo, hi) in [FRAME, MUSCLE, ENDURANCE, SPEED] {

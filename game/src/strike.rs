@@ -3205,12 +3205,21 @@ fn apply_as(
             // does not only throw the weapon, it keeps driving it through
             // the cut (the timing stays on √ push: `quickened`); exactly as
             // before for the default body)
+            // (deeper cuts, slice 4: below the default muscle, a cut's or a
+            // blunt blow's drive is the push to `build.blow_exp_pm`, √ by
+            // default: a slight arm loses less; at or above it, and for a
+            // thrust, the push itself as before)
             let build = crate::build::of(&r, req.attacker)?;
-            let drive = build.drive_blow_pm();
+            let thrust = crate::force::is_thrust(&weapon, &req.variant);
+            let drive = if thrust {
+                build.drive_blow_pm(1000)
+            } else {
+                build.drive_blow_pm(crate::tuning::value_in(&r, "build.blow_exp_pm")?)
+            };
             why.build = drive;
             if drive == 1000 {
                 force
-            } else if crate::force::is_thrust(&weapon, &req.variant) {
+            } else if thrust {
                 // (1b: a thrust drives the body's share too: × √ of its mass)
                 let m = thrust_mass_pm(&r, req.attacker, &weapon)?;
                 scaled(scaled(force, drive), ((m * 1000) as u64).isqrt() as i64)
@@ -5939,7 +5948,8 @@ fn defence(
     let arm_pm = crate::build::of(r, defender)?.swing_pm();
     let guard_strength = scaled(guard_strength, arm_pm);
     // (1d: its own swing met drives as its clicked blow does: × its push)
-    let swing_strength = scaled(swing_strength, crate::build::of(r, defender)?.drive_blow_pm());
+    // (deeper cuts, slice 4: to `build.blow_exp_pm`, as a clicked swing's)
+    let swing_strength = scaled(swing_strength, crate::build::of(r, defender)?.drive_blow_pm(crate::tuning::value_in(r, "build.blow_exp_pm")?));
     let weight_g = crate::arms::weight_in(r, &holding.weapon)?;
     // (stage 3D-3: a heavier guard rises slower, before the wind
     // stretches it)

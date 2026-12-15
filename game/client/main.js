@@ -8908,7 +8908,7 @@ const duelMain = (DM) => {
         blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000, ...flatAt(h, met)),
         solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
         covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel, occupied), soft: (voxel) => Hits.softOver(cover && cover.soft, voxel, occupied),
-        momentum: predictMomentum(h), depthPm: k.depthPm, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
+        momentum: predictMomentum(h, c.contact === "point"), depthPm: k.depthPm, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
         // (a point: a piercing head thrusting, in flesh; any thrust against
         // armour, as the server's plate point flag near the tip)
         point: !!head && head.contact === "piercing" && c.contact === "point", armourPoint: c.contact === "point",
@@ -8924,11 +8924,6 @@ const duelMain = (DM) => {
     if (pr) Cut.hold(c.q, pr.changes);
     if (pr && hitsAid.log) pr.guess = { weapon: h.weapon, contact: c.contact, guess: Math.round(g.momentum), need: Math.round(Hits.needs(p.take, g).pop()), n: p.take.length, depth: p.depth, soft: g.soft(layer[0].voxel).length, near: p.take.filter((e) => armourOver(met.body, e.voxel)).length, tissues: p.take.map((e) => e.voxel.tissue).join("") }; // (the check's log)
   }
-  // The momentum a prediction counts on (units): the swing's guess
-  // (h.momentum) as the server starts it for the striker at its lowest
-  // roll (850), its push (its figures' muscle, ‰: the server's
-  // drive_blow_pm) and its wind (Wind.strength); a thrust's legs and pain
-  // are left out.
   // (deeper cuts, slice 5) where blow `h` first meets `met` (Hits.first's),
   // for Hits.flat: [the sample before it, mm along the blade there from
   // its base, the met voxel's centre put on the blade's line]
@@ -8942,9 +8937,18 @@ const duelMain = (DM) => {
     const row = rowOf(h.weapon) || h.row, len = Number(row && row.length_mm) || 0;
     return [k, len > 0 ? (along / l) * len : along * 1000];
   }
-  function predictMomentum(h) {
+  // The momentum a prediction counts on (units): the swing's guess
+  // (h.momentum) as the server starts it for the striker at its lowest
+  // roll (850), its push (its figures' muscle, ‰: the server's
+  // drive_blow_pm: √ below the default muscle (build.blow_exp_pm), the
+  // figure itself at or above it, deeper cuts slice 4; the figure itself
+  // for a thrust) and its wind (Wind.strength); a thrust's legs and pain
+  // are left out.
+  function predictMomentum(h, thrust) {
     const f = bodyFigures.get(h.by), muscle = f && Number.isFinite(f.muscle) ? f.muscle : 1000;
-    return ((h.momentum || 0) * 850 * muscle) / 1e6 * Math.min(1, windStrength(h.by, performance.now()));
+    const exp = thrust ? 1000 : Number.isFinite(tuningValues["build.blow_exp_pm"]) ? tuningValues["build.blow_exp_pm"] : 500;
+    const drive = muscle >= 1000 ? muscle / 1000 : Math.pow(Math.max(1, muscle) / 1000, exp / 1000);
+    return (h.momentum || 0) * 0.85 * drive * Math.min(1, windStrength(h.by, performance.now()));
   }
   // Whether body `id`'s guard, as this page knows it, is up or was just
   // pressed (a parry may come): a puppet's is not known here (its posed

@@ -653,3 +653,35 @@ The cost: a clicked swing with an edge runs the meeting twice (once to
 judge, once to carve).
 
 No pinned fixture moved (the recorded lines do not say their edge).
+
+### As built (slice 4)
+
+Strength (section 7), as the owner chose ("Yes" to the square root only
+for bodies weaker than normal): a clicked cut's or blunt blow's build
+factor is √(muscle ÷ 1000) below the default muscle and the muscle figure
+itself (as today) at or above it; the two meet at 1000. Thrusts keep the
+figure throughout. `Build::drive_blow_pm(exp_pm)` takes the knob
+`build.blow_exp_pm` (500 = √; 1000 = the figure everywhere). The defender's
+swing met in a clash takes the same factor. The page's `predictMomentum`
+follows (its thrust: the figure).
+
+What else reads the muscle figure: the clone's judgement of a lance
+(`Blade.through`, `LANCE_MUSCLE`) is about thrusts and does not move; the
+ladder spends points on the figure, not on force; the timing
+(`Build::swing_pm`) was already √.
+
+Measured (roll 1000, the slight body, muscle 600; momentum, then voxels
+removed):
+
+| Blow | Before | After |
+|---|---|---|
+| katana light, uncharged | 48; upper arm 4, torso 4 | 62; upper arm 7, torso 6 |
+| katana light, charged | 121; upper arm 17 | 156; upper arm 25 |
+| katana heavy | 275; torso 28 | 355; torso 31 |
+| broadsword light, uncharged | 52; upper arm 5 | 68; upper arm 8 |
+| broadsword heavy | 300; torso 30 | 387; torso 32 |
+| dagger (its blows are thrusts) | unchanged | unchanged |
+
+Muscle 2000 and above: unchanged (the demigod and "a very strong light cut
+cleaves plate" pass as before). No pinned fixture moved (the recorded
+cases are default bodies).
