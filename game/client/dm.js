@@ -10,10 +10,11 @@
 // id as the player's (main.js's `duelMain`), its socket `/ws?dm=<who>`.
 //
 // Every other body is a puppet, drawn from the poses the server sends about
-// 30 times a second (binary kind 7: Dm.decode), a little behind real time
-// (`dm.interp_ms`), between the two poses either side (Dm.track, Dm.push,
-// Dm.at). The page reports its own body's pose as often (`dm-at <pose>`,
-// Dm.atLine); a move the server finds impossible comes back as `dm-back`.
+// 60 times a second (binary kind 7, only the poses new since the last:
+// Dm.decode), a little behind real time (as little as the route's own
+// unevenness lets, from `dm.interp_min_ms` up to `dm.interp_ms`), between
+// the two poses either side (Dm.track, Dm.push, Dm.at). The page reports
+// its own body's pose 30 times a second (`dm-at <pose>`, Dm.atLine); a move the server finds impossible comes back as `dm-back`.
 //
 //   Dm.wanted(location) → whether this page plays the match
 //   Dm.who(storage, random) → this browser's id (made once, kept)
@@ -22,7 +23,7 @@
 //   Dm.joinUrl(choice, who), Dm.joined(text) → { id, pos (m), yaw } or null
 //   Dm.wsUrl(location, who)
 //   Dm.decode(view) → { type: "poses", bodies: [{ body, t, pose }] }
-//   Dm.track() / Dm.push(track, t, pose, arrived) / Dm.at(track, now, interpMs)
+//   Dm.track() / Dm.push(track, t, pose, arrived) / Dm.at(track, now, interpMs, floorMs)
 //   Dm.angles(pose, order, out): a pose's joint angles into a Rig angle set
 //   Dm.atLine(words) → the `dm-at` line for Cut.poseWords' words
 //   Dm.mine(line, id) → a line worded for body 1 (the modules' way) said
@@ -94,26 +95,58 @@ window.Dm = (() => {
     return { type: "poses", bodies };
   }
 
-  const track = () => ({ samples: [], offset: null });
+  // A body's poses, the clock's offset, and how far behind it must be drawn
+  // to stay smooth (`need`: the worst wait lately past a pose for the next,
+  // ms; `lag`: the delay drawn now, eased toward it).
+  const track = () => ({ samples: [], offset: null, arrivedAt: null, need: [], lag: null, drawnAt: null });
+  const NEED_KEEP = 90; // (about 3 s of poses)
   // A pose reported at server time `t` (ms) come at local time `arrived`:
-  // kept once, in order; the clock's offset is the earliest any came.
+  // kept once, in order; the clock's offset is the earliest any came,
+  // let creep up 1 ms a second (so two clocks that drift apart, or a route
+  // that got slower for good, are followed rather than starved).
   function push(tr, t, pose, arrived) {
     const last = tr.samples[tr.samples.length - 1];
     if (last && t <= last.t) return;
     tr.samples.push({ t, pose });
     if (tr.samples.length > KEEP) tr.samples.shift();
     const off = arrived - t;
-    tr.offset = tr.offset === null ? off : Math.min(tr.offset, off);
+    const crept = tr.offset === null ? off : tr.offset + Math.max(0, arrived - tr.arrivedAt) / 1000;
+    tr.offset = Math.min(crept, off);
+    tr.arrivedAt = arrived;
+    // (how long past the last pose's time this one came: the delay a
+    // smooth drawing needs, on this route at this rate)
+    if (last) {
+      tr.need.push(arrived - tr.offset - last.t);
+      if (tr.need.length > NEED_KEEP) tr.need.shift();
+    }
   }
-  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+  // The delay to draw `tr` at: the second worst of its recent needs and 4
+  // ms to spare, within `floorMs` and `interpMs`; eased toward it (at most
+  // a tenth faster or slower than real time), so nothing jumps.
+  function lagOf(tr, now, interpMs, floorMs) {
+    const lo = Math.min(floorMs, interpMs);
+    let want = interpMs;
+    if (tr.need.length >= 10) {
+      const sorted = tr.need.slice().sort((a, b) => b - a);
+      want = Math.max(lo, Math.min(interpMs, sorted[1] + 4));
+    }
+    const dt = tr.drawnAt === null ? Infinity : Math.max(0, now - tr.drawnAt);
+    tr.drawnAt = now;
+    if (tr.lag === null || !Number.isFinite(dt) || dt > 500) tr.lag = want;
+    else tr.lag += Math.max(-dt / 10, Math.min(dt / 10, want - tr.lag));
+    return tr.lag;
+  }
   const mix = (a, b, u) => a + (b - a) * u;
+  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
   // The pose to draw at local time `now`: `interpMs` behind the latest
-  // the server can have sent, between the two either side (the newest when
+  // the server can have sent (with `floorMs`, less when the poses come
+  // steadily enough: lagOf), between the two either side (the newest when
   // none is newer), or null before any.
-  function at(tr, now, interpMs) {
+  function at(tr, now, interpMs, floorMs) {
     const s = tr.samples;
     if (!s.length) return null;
-    const want = now - tr.offset - interpMs;
+    const lag = floorMs === undefined ? interpMs : lagOf(tr, now, interpMs, floorMs);
+    const want = now - tr.offset - lag;
     if (want <= s[0].t) return s[0].pose;
     if (want >= s[s.length - 1].t) return s[s.length - 1].pose;
     let i = s.length - 1;

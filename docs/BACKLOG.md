@@ -201,6 +201,20 @@ noise). Changes the owner should judge: rain now soaks the bots too; a body
 dropped in from 4 m at spawn no longer takes fall damage; a blow 1 m beside
 the target, once taken, is now refused. Not played by the owner.
 
+**Faster networking** (2026-12-14, measured on a local server, five bots and a
+silent page): the whole 14 KB `tuning` frame went to every page at every
+commit to `tuning` (each body's figures live there), about 1.4 a second, a
+third of the stream; now only changed knobs go. Binary frames (poses,
+voxels, items) are compressed like long text (a joining page's voxels 380
+to about 135 KB). Poses go out at 60 Hz, only the new ones (a pose waits
+here at most 16 ms, not 33); pages report on a steady 30 Hz schedule (a 60 Hz
+screen sometimes gave 20); others are drawn as little behind as their
+poses' unevenness lets (`dm.interp_min_ms` 45 up to `dm.interp_ms` 100;
+about 53 ms on a steady route, was always 100). `game.js` is sent without
+its comment-only lines (1.14 MB to 0.69 MB gzipped, token for token the
+same). A page's steady stream in a fight: about 21 to 10 KB/s. To judge in
+play: whether others look more current and still smooth.
+
 Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no

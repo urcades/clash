@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use fold3::schema::{Change, Db, Subscription};
-use kit::ws::{Frame, Outbox, Prepared, encode};
+use kit::ws::{Outbox, Prepared};
 
 use crate::schema::{Arena, ArenaRead, BodyId, ItemId, ItemVoxel, VoxelKey, VoxelRow};
 use crate::session::{self as s, FreshSent};
@@ -138,10 +138,19 @@ fn whole(last: &String, now: &String) -> Option<String> {
     (last != now).then(|| now.clone())
 }
 
-/// The tuning frame: sent at every commit, as it always was.
+/// The tuning frame: only the knobs that changed (a page sets each knob a
+/// frame names and leaves the rest). It used to go whole at every commit to
+/// `tuning`, where each body's figures are kept too: in a busy deathmatch
+/// about 14 KB (4.5 KB compressed) more than once a second, a third of
+/// what a page was sent, for nothing.
 #[allow(clippy::ptr_arg)]
-fn every(_: &String, now: &String) -> Option<String> {
-    Some(now.clone())
+fn changed_knobs(last: &String, now: &String) -> Option<String> {
+    if last == now {
+        return None;
+    }
+    let was: std::collections::HashSet<&str> = last.lines().collect();
+    let changed: Vec<&str> = now.lines().skip(1).filter(|l| !was.contains(l)).collect();
+    (!changed.is_empty()).then(|| format!("tuning\n{}\n", changed.join("\n")))
 }
 
 impl<S: Send + Sync + 'static> Feed<S> {
@@ -243,7 +252,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
 // The voxels: each commit's changes, by body, as they come.
 
 enum CPhase {
-    Pending(Vec<(u64, Arc<Vec<Vec<u8>>>)>),
+    Pending(Vec<(u64, Arc<Vec<Prepared>>)>),
     Live(u64),
 }
 
@@ -270,7 +279,7 @@ impl Commits {
             for (e, frames) in waiting {
                 if e > since {
                     for f in frames.iter() {
-                        if !l.out.raw(f.clone()) {
+                        if !l.out.prepared(f) {
                             g.remove(at);
                             return;
                         }
@@ -300,8 +309,9 @@ impl Commits {
                     };
                     by_body.entry(key.body).or_default().push((key, after));
                 }
-                let frames: Arc<Vec<Vec<u8>>> = Arc::new(
-                    by_body.into_iter().map(|(body, changes)| encode(&Frame::Binary(wire::changes(body, &changes)))).collect(),
+                // (compressed once, for every page that agreed to it)
+                let frames: Arc<Vec<Prepared>> = Arc::new(
+                    by_body.into_iter().map(|(body, changes)| Prepared::binary(&wire::changes(body, &changes))).collect(),
                 );
                 let mut g = lock(&self.listeners);
                 g.retain_mut(|l| match &mut l.phase {
@@ -310,7 +320,7 @@ impl Commits {
                         true
                     }
                     CPhase::Live(since) if *since >= commit.epoch => true,
-                    CPhase::Live(_) => frames.iter().all(|f| l.out.raw(f.clone())),
+                    CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f)),
                 });
             }
         });
@@ -349,7 +359,7 @@ pub(crate) struct ItemsMemo {
     builds: HashMap<BodyId, crate::build::Build>,
     floor: Option<Arc<String>>,
     worn: HashMap<ItemId, Option<Arc<Prepared>>>,
-    encoded: HashMap<(ItemId, usize), (Arc<Vec<ItemVoxel>>, Arc<Vec<u8>>)>,
+    encoded: HashMap<(ItemId, usize), (Arc<Vec<ItemVoxel>>, Arc<Prepared>)>,
 }
 
 impl ItemsMemo {
@@ -416,12 +426,12 @@ impl ItemsMemo {
         Ok(w)
     }
 
-    fn encoded(&mut self, item: ItemId, voxels: &Arc<Vec<ItemVoxel>>) -> Arc<Vec<u8>> {
+    fn encoded(&mut self, item: ItemId, voxels: &Arc<Vec<ItemVoxel>>) -> Arc<Prepared> {
         let key = (item, Arc::as_ptr(voxels) as usize);
         if let Some((_, e)) = self.encoded.get(&key) {
             return e.clone();
         }
-        let e = Arc::new(encode(&Frame::Binary(wire::item_voxels(item, voxels))));
+        let e = Arc::new(Prepared::binary(&wire::item_voxels(item, voxels)));
         self.encoded.insert(key, (voxels.clone(), e.clone()));
         e
     }
@@ -429,7 +439,7 @@ impl ItemsMemo {
 
 /// What one round sends a page.
 enum ItemOut {
-    Bytes(Arc<Vec<u8>>),
+    Bytes(Arc<Prepared>),
     Text(Arc<Prepared>),
 }
 
@@ -531,8 +541,7 @@ impl Items {
             i += 1;
             match o {
                 Ok(list) => list.iter().all(|m| match m {
-                    ItemOut::Bytes(b) => l.out.raw(b.to_vec()),
-                    ItemOut::Text(p) => l.out.prepared(p),
+                    ItemOut::Bytes(p) | ItemOut::Text(p) => l.out.prepared(p),
                 }),
                 Err(e) => {
                     error(&l.out, &format!("could not read the items: {e}"));
@@ -858,7 +867,7 @@ impl Hub {
             Feed::new("organs", s::organs_frame, whole),
             Feed::new("pain", s::pain_frame, whole),
             Feed::new("wounds", s::wounds_frame, whole),
-            Feed::new("tuning", tuning_read, every),
+            Feed::new("tuning", tuning_read, changed_knobs),
             Feed::new("capabilities", s::caps_frame, whole),
         ];
         debug_assert_eq!(texts.len(), TEXTS);
@@ -1031,6 +1040,7 @@ fn has_hub(db: &Arc<Db<Arena>>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kit::ws::{Frame, encode};
     use std::sync::mpsc::{Receiver, channel};
 
     /// The frames `rx` is given within `ms`.
@@ -1053,7 +1063,7 @@ mod tests {
         (join(db, &out, flag(), flag()).unwrap(), out, rx)
     }
 
-    /// The tuning frame (sent at every commit to `tuning`) through one
+    /// The tuning frame (its changed knobs, at a commit to `tuning`) through one
     /// feed to three pages: each is sent what is built from a commit newer
     /// than its own snapshot, at once if it came while it waited to start,
     /// and the pages are sent the same bytes; the store's hub goes with its
@@ -1068,9 +1078,10 @@ mod tests {
         let (a, _ao, ra) = page(&db);
         a.start_text(Text::Tuning, epoch(&db), frame(&db));
         assert!(has_hub(&db));
+        let one = |v: i64| encode(&Frame::Text(format!("tuning\n{knob} {v}\n")));
         set(1000);
         let got = given(&ra, 1500);
-        assert_eq!(got, vec![encode(&Frame::Text(frame(&db)))]);
+        assert_eq!(got, vec![one(1000)]);
         // (b: a commit before its snapshot is not sent it)
         let (b, _bo, rb) = page(&db);
         set(2000);
@@ -1085,14 +1096,17 @@ mod tests {
         set(3000);
         std::thread::sleep(Duration::from_millis(500));
         c.start_text(Text::Tuning, since_c, first_c);
-        assert_eq!(given(&rc, 100), vec![encode(&Frame::Text(frame(&db)))]);
+        assert_eq!(given(&rc, 100), vec![one(3000)]);
         given(&ra, 100);
         given(&rb, 100);
         // (then every page the same bytes)
         set(4000);
         let (fa, fb, fc) = (given(&ra, 1500), given(&rb, 300), given(&rc, 300));
-        assert_eq!(fa, vec![encode(&Frame::Text(frame(&db)))]);
+        assert_eq!(fa, vec![one(4000)]);
         assert_eq!((&fa, &fa), (&fb, &fc));
+        // (a commit to `tuning` that changes no knob sends nothing)
+        set(4000);
+        assert!(given(&ra, 1000).is_empty());
         drop((a, b));
         assert!(has_hub(&db));
         drop(c);

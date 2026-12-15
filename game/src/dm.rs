@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fold3::schema::Db;
-use kit::ws::{Frame, Outbox};
+use kit::ws::Outbox;
 
 use crate::bodies::MAX_FIGHTERS;
 use crate::pose::{Pose, POSE_INTS};
@@ -56,8 +56,17 @@ use crate::wire::ClientMsg;
 /// The place the match plays in.
 pub const PLACE: &str = "hall";
 
-/// How often every page is sent every body's pose (about 30 a second).
+/// How often the match's own work runs (about 30 a second): the leavers,
+/// the referee, the bots.
 pub const BEAT: Duration = Duration::from_millis(33);
+
+/// How often every page is sent the poses that came since the last
+/// (about 60 a second): a pose waits at most this long here, so the pages
+/// see each other about 8 ms sooner on average and need less buffer to
+/// draw them smoothly. Only new poses go, so it costs no more than one
+/// frame a [`BEAT`] did; all of them go once a [`PING_EVERY`] (a page
+/// that has just come, a body whose page went quiet).
+pub const POSE_BEAT: Duration = Duration::from_millis(16);
 
 /// How often each page is pinged for its round trip.
 const PING_EVERY: Duration = Duration::from_secs(1);
@@ -446,6 +455,8 @@ struct Inner {
     slots: BTreeMap<BodyId, Slot>,
     /// Every page's socket: (its connection, its body, its outbox).
     outs: Vec<(u64, BodyId, Outbox)>,
+    /// Each body's newest pose time the pages were last sent.
+    sent_t: BTreeMap<BodyId, u64>,
     next_conn: u64,
     /// A draw's state. (Rules as data, slice 5: the tallies, the clock and
     /// the death lines are in the store; slice 6: where bodies died lately
@@ -900,17 +911,27 @@ impl Match {
         let m = self.clone();
         let _here = self.here();
         crate::place::spawn(move || {
-            let mut pinged = Instant::now();
+            let (mut pinged, mut worked) = (Instant::now(), Instant::now());
+            let mut next = Instant::now();
             loop {
-                std::thread::sleep(BEAT);
+                // (on a fixed schedule: the work below doesn't stretch it)
+                next += POSE_BEAT;
+                let now = Instant::now();
+                match next.checked_duration_since(now) {
+                    Some(wait) => std::thread::sleep(wait),
+                    None => next = now,
+                }
                 let second = pinged.elapsed() >= PING_EVERY;
                 m.beat(second);
                 if second {
                     pinged = Instant::now();
                 }
-                m.sweep();
-                m.referee(second);
-                m.bots();
+                if worked.elapsed() + Duration::from_millis(2) >= BEAT || second {
+                    worked = Instant::now();
+                    m.sweep();
+                    m.referee(second);
+                    m.bots();
+                }
             }
         });
     }
@@ -920,14 +941,26 @@ impl Match {
         if inner.outs.is_empty() {
             return;
         }
-        let poses: Vec<(BodyId, u32, Pose)> = inner
-            .slots
+        // the poses come since the last beat (all of them once a second)
+        let Inner { slots, sent_t, .. } = &mut *inner;
+        let poses: Vec<(BodyId, u32, Pose)> = slots
             .iter()
-            .filter_map(|(id, s)| s.seen.back().map(|(t, p)| (*id, t.saturating_sub(self.opened_ms) as u32, *p)))
+            .filter_map(|(id, s)| s.seen.back().map(|(t, p)| (*id, *t, *p)))
+            .filter(|(id, t, _)| ping || sent_t.get(id) != Some(t))
+            .map(|(id, t, p)| (id, t.saturating_sub(self.opened_ms) as u32, p))
             .collect();
-        let frame = Frame::Binary(poses_frame(&poses));
-        inner.outs.retain(|(_, _, out)| out.send(&frame));
-        crate::benchstat::relayed();
+        sent_t.retain(|id, _| slots.contains_key(id));
+        for (id, s) in slots.iter() {
+            if let Some((t, _)) = s.seen.back() {
+                sent_t.insert(*id, *t);
+            }
+        }
+        if !poses.is_empty() {
+            // (compressed once for every page: about a fifth the size)
+            let frame = kit::ws::Prepared::binary(&poses_frame(&poses));
+            inner.outs.retain(|(_, _, out)| out.prepared(&frame));
+            crate::benchstat::relayed();
+        }
         if ping {
             let line = format!("dm-ping\n{}", now_ms());
             inner.outs.retain(|(_, _, out)| out.text(&line));

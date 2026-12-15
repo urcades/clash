@@ -4251,9 +4251,9 @@ const duelMain = (DM) => {
     throwWinds.delete(id);
   }
   // (deathmatch, slice 3) Puppet `n` as its page posed it `dm.interp_ms`
-  // ago (Dm.at): its angles, root and place; false before any pose came.
+  // ago, or less as its poses come steadily (`dm.interp_min_ms`; Dm.at): its angles, root and place; false before any pose came.
   function puppetSet(n, now) {
-    const p = Dm.at(n.track, now, Number(tuningValues["dm.interp_ms"] ?? 100000) / 1000);
+    const p = Dm.at(n.track, now, Number(tuningValues["dm.interp_ms"] ?? 100000) / 1000, Number(tuningValues["dm.interp_min_ms"] ?? 100000) / 1000);
     if (!p || !rig) return false;
     if (!n.angles) n.angles = Rig.zero(rig);
     Dm.angles(p, Cut.JOINT_ORDER, n.angles);
@@ -4270,7 +4270,15 @@ const duelMain = (DM) => {
   // (deathmatch, slice 3) Each frame in the match: the player's pose
   // reported about 30 times a second (`dm-at`), and its fighter's other
   // (its live weapon's foe) the nearest living puppet.
-  let dmSentAt = -Infinity;
+  // (when the next `dm-at` is due: every 33 ms on a fixed schedule, sent
+  // by the frame that comes up to 6 ms early, so a 60 Hz screen's frames,
+  // 16.7 ms apart, give a steady 30 a second rather than now and then 20)
+  let dmDue = -Infinity;
+  const dmTimeToSend = (now) => {
+    if (now < dmDue - 6) return false;
+    dmDue = now - dmDue > 33 ? now + 33 : dmDue + 33;
+    return true;
+  };
   function dmFrame(now) {
     if (!DM) return;
     // (slice 5) the scoreboard while I is held, and all through the match's end
@@ -4296,17 +4304,16 @@ const duelMain = (DM) => {
     fp.other = best;
     // (slice 4: the bots' host reports each bot's pose, `dm-at <body> <pose>`)
     if (HOST) {
-      if (!net || !rig || now - dmSentAt < 33) return;
-      dmSentAt = now;
+      if (!net || !rig || !dmTimeToSend(now)) return;
       for (const n of npcs.values()) {
         if (n.puppet || !n.angles || !sets.has(n.id) || !n.state.known) continue;
         try { net.send(`dm-at ${n.id} ${Cut.poseWords(Clone.target(n.state, n.angles, n.root, n.id).pose).join(" ")}`); } catch (e) { logOnce("dm-at", e); }
       }
       return;
     }
-    if (!net || !rig || !playerAngles || !sets.has(PLAYER) || now - dmSentAt < 33) return;
+    if (!net || !rig || !playerAngles || !sets.has(PLAYER) || now < dmDue - 6) return;
     try {
-      if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmSentAt = now;
+      if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmTimeToSend(now);
     } catch (e) {
       logOnce("dm-at", e);
     }
