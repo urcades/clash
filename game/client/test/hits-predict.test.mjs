@@ -203,6 +203,19 @@ test("a weapon or shield within reach of the path, and a blade landing flat", ()
   // a thrust (travel along the blade) never lands flat
   const thrust = [0, 1, 2].map((i) => ({ base: [0, i * 0.05, 0], tip: [0, 0.8 + i * 0.05, 0] }));
   assert.equal(Hits.flat(thrust, row, [0, 0, 1], 45, 0.9, 0.02), false);
+  // (deeper cuts, slice 5, as strike.rs's flat_is_judged_where_the_blade_meets)
+  // judged where the blade meets: sample k, mm along it; edge-first along
+  // +x, then turned to move along +z
+  const v = (x, z) => ({ base: [x, 0, z], tip: [x, 0.8, z] }), edge = [1, 0, 0];
+  const bent = [v(0, 0), v(0.05, 0), v(0.1, 0), v(0.1, 0.05), v(0.1, 0.1)];
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 0, 400), false);
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 2, 400), true);
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025, 4, 400), true, "at the end: its way there");
+  assert.equal(Hits.flat(bent, row, edge, 45, 0.82, 0.025), Hits.flat(bent, row, edge, 45, 0.82, 0.025, 0, 400));
+  // the edge carried as the blade turns (+y to -x: it faces +y)
+  const lying = (x, y, z) => ({ base: [x, y, z], tip: [x - 0.8, y, z] });
+  assert.equal(Hits.flat([v(0, 0), lying(0, 0, 0), lying(0, 0, 0), lying(0, 0.05, 0)], row, edge, 45, 0.82, 0.025, 2, 400), false);
+  assert.equal(Hits.flat([v(0, 0), lying(0, 0, 0), lying(0, 0, 0), lying(0, 0, 0.05)], row, edge, 45, 0.82, 0.025, 2, 400), true);
 });
 
 // A body's voxel set and a strike's reveal queue, as the page has them; the

@@ -8835,7 +8835,7 @@ const duelMain = (DM) => {
       const v = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
       const row = rowOf(h.weapon) || h.row, zs = row && Array.isArray(row.zones) ? row.zones : [], head = zs.length ? zs[zs.length - 1] : null;
       g = {
-        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000),
+        blunt: !!c.blunt || Hits.strikesBlunt(Cut.head(row, voxelMm || 25), c.contact), flat: Hits.flat(h.samples, h.row, h.edge, v("meet.flat_deg", 45), thrustCos, (voxelMm || 25) / 1000, ...flatAt(h, met)),
         solidNear: Hits.solidNear(h.samples, h.solids, h.row, k.nearM), guarded: guardedNow(met.body, now),
         covered: (voxel) => Hits.hardOver(cover && cover.hard, voxel, occupied), soft: (voxel) => Hits.softOver(cover && cover.soft, voxel, occupied),
         momentum: predictMomentum(h), depthPm: k.depthPm, cutCost: v("strike.cut_cost", 60), floor: v("strike.floor", 8000) / 1000,
@@ -8859,6 +8859,19 @@ const duelMain = (DM) => {
   // roll (850), its push (its figures' muscle, ‰: the server's
   // drive_blow_pm) and its wind (Wind.strength); a thrust's legs and pain
   // are left out.
+  // (deeper cuts, slice 5) where blow `h` first meets `met` (Hits.first's),
+  // for Hits.flat: [the sample before it, mm along the blade there from
+  // its base, the met voxel's centre put on the blade's line]
+  function flatAt(h, met) {
+    const ss = h.samples;
+    if (!met || !ss || !ss.length || !Number.isFinite(met.firstAt) || !met.at) return [];
+    const k = Math.max(0, Math.min(ss.length - 1, Math.floor(met.firstAt))), s = ss[k];
+    const ax = [0, 1, 2].map((i) => s.tip[i] - s.base[i]), l = Math.hypot(ax[0], ax[1], ax[2]);
+    if (!(l > 0)) return [];
+    const along = (ax[0] * (met.at[0] - s.base[0]) + ax[1] * (met.at[1] - s.base[1]) + ax[2] * (met.at[2] - s.base[2])) / l;
+    const row = rowOf(h.weapon) || h.row, len = Number(row && row.length_mm) || 0;
+    return [k, len > 0 ? (along / l) * len : along * 1000];
+  }
   function predictMomentum(h) {
     const f = bodyFigures.get(h.by), muscle = f && Number.isFinite(f.muscle) ? f.muscle : 1000;
     return ((h.momentum || 0) * 850 * muscle) / 1e6 * Math.min(1, windStrength(h.by, performance.now()));

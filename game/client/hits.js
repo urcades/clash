@@ -196,22 +196,33 @@ window.Hits = (() => {
 
   // Whether a swing of `row` along `samples` (metres) lands with its
   // blade's flat, the page's edge direction `edge` (world) at the first
-  // sample: the server's strike::flat_on, in metres (`voxelM`: a voxel's
+  // sample: the server's strike::flat_at, in metres (`voxelM`: a voxel's
   // size; `flatDeg`: meet.flat_deg; `thrustCos`: strike.thrust_cos / 1000).
-  function flat(samples, row, edge, flatDeg, thrustCos, voxelM) {
+  // (deeper cuts, slice 5: judged where the blade meets, at sample `k`,
+  // `alongMm` from its base; without them, at the middle of its first
+  // edged zone at the first sample, as strike::flat_on.) The edge is
+  // carried to sample k by the least turn of the blade's axis.
+  function flat(samples, row, edge, flatDeg, thrustCos, voxelM, k = 0, alongMm = null) {
     const z = row && Array.isArray(row.zones) ? row.zones.find((q) => q.contact === "edged") : null;
     const len = Number(row && row.length_mm) || 0;
     if (!z || !samples || !samples.length || !(len > 0) || !edge) return false;
+    const kk = Math.max(0, Math.min(samples.length - 1, Math.floor(Number(k) || 0)));
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], norm = (a) => Math.hypot(a[0], a[1], a[2]);
-    const first = samples[0], ax = [0, 1, 2].map((i) => first.tip[i] - first.base[i]), al = norm(ax);
-    if (al < 1e-9) return false;
-    const axis = ax.map((x) => x / al), across = (d) => { const a = dot(d, axis); return [0, 1, 2].map((i) => d[i] - axis[i] * a); };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const unit = (s) => { const a = [0, 1, 2].map((i) => s.tip[i] - s.base[i]), l = norm(a); return l < 1e-9 ? null : a.map((x) => x / l); };
+    const axis0 = unit(samples[0]), axis = unit(samples[kk]);
+    if (!axis0 || !axis) return false;
     const el0 = norm(edge);
-    if (el0 < 1e-9 || Math.abs(dot(edge, axis)) > el0 * Math.sin((15 * Math.PI) / 180)) return false;
-    const e = across(edge), t = (Number(z.from_mm) + Number(z.to_mm)) / 2 / len;
-    const at = (s) => [0, 1, 2].map((i) => s.base[i] + (s.tip[i] - s.base[i]) * t), p0 = at(first);
+    if (el0 < 1e-9 || Math.abs(dot(edge, axis0)) > el0 * Math.sin((15 * Math.PI) / 180)) return false;
+    let ec = edge;
+    const c = dot(axis0, axis);
+    if (c > -1 + 1e-9) { const v = cross(axis0, axis), vxe = cross(v, edge), vvxe = cross(v, vxe); ec = [0, 1, 2].map((i) => edge[i] + vxe[i] + vvxe[i] / (1 + c)); }
+    const across = (d) => { const a = dot(d, axis); return [0, 1, 2].map((i) => d[i] - axis[i] * a); };
+    const e = across(ec), t = Math.max(0, Math.min(1, (Number.isFinite(alongMm) ? alongMm : (Number(z.from_mm) + Number(z.to_mm)) / 2) / len));
+    const at = (s) => [0, 1, 2].map((i) => s.base[i] + (s.tip[i] - s.base[i]) * t), p0 = at(samples[kk]);
     let d = null;
-    for (let k = 1; k < samples.length && !d; k++) { const p = at(samples[k]), q = [0, 1, 2].map((i) => p[i] - p0[i]); if (norm(q) >= voxelM / 2) d = q; }
+    for (let j = kk + 1; j < samples.length && !d; j++) { const p = at(samples[j]), q = [0, 1, 2].map((i) => p[i] - p0[i]); if (norm(q) >= voxelM / 2) d = q; }
+    for (let j = kk - 1; j >= 0 && !d; j--) { const p = at(samples[j]), q = [0, 1, 2].map((i) => p0[i] - p[i]); if (norm(q) >= voxelM / 2) d = q; }
     if (!d || Math.abs(dot(d, axis)) >= norm(d) * thrustCos) return false;
     const dd = across(d), dl = norm(dd), el = norm(e);
     if (dl < 1e-9 || el < 1e-9) return false;

@@ -2023,50 +2023,76 @@ pub fn flat(weapon: &Weapon) -> Weapon {
 
 /// Solid bodies, slice 3: whether a swing of `weapon` along `path` lands
 /// with its blade's flat, the page saying its edge's direction (`edge`,
-/// world, any length) at the first sample. The middle of its first edged
-/// zone is followed from the first sample to the first that has carried
-/// it half a voxel; its way there, across the blade, against the edge
-/// across the blade: turned more than `flat_deg` from it, the flat leads.
-/// Not flat: a weapon with no edged zone, a way along the blade (a
-/// thrust: `|cos| ≥ thrust_cos / 1000`, the point leads), no way, or an
-/// edge the server does not believe (not across the blade within 15°: the
-/// edge then leads, as it did before the page said).
+/// world, any length) at the first sample: judged, as before deeper cuts
+/// slice 5, at the middle of its first edged zone at the first sample
+/// ([`flat_at`] there). Not flat: a weapon with no edged zone.
 pub fn flat_on(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, thrust_cos: i64) -> bool {
     let Some(z) = weapon.zones.iter().find(|z| z.contact == Contact::Edged) else {
         return false;
     };
-    let (Some(first), true) = (path.first(), weapon.length_mm > 0) else {
+    flat_at(path, weapon, edge, flat_deg, thrust_cos, 0, (z.from_mm + z.to_mm) / 2)
+}
+
+/// Deeper cuts, slice 5 (flat judged at contact): whether the blade lands
+/// flat where it meets, `along_mm` from its base at sample `k`. The page's
+/// edge (at the first sample) is carried to sample `k` by the turn that
+/// takes the blade's axis there (the least turn: a roll about the blade's
+/// own axis between the samples is not seen). That point is followed from
+/// sample `k` to the first later sample that has carried it half a voxel
+/// (else, at the path's end, from the latest earlier one that has); its
+/// way there, across the blade, against the edge across the blade: turned
+/// more than `flat_deg` from it, the flat leads. Not flat: no way, a way
+/// along the blade (a thrust: `|cos| ≥ thrust_cos / 1000`, the point
+/// leads), or an edge the server does not believe (not across the blade
+/// within 15° at the first sample: the edge then leads).
+pub fn flat_at(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, thrust_cos: i64, k: usize, along_mm: i32) -> bool {
+    let (Some(first), Some(here), true) = (path.first(), path.get(k), weapon.length_mm > 0) else {
         return false;
     };
     let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let (b0, t0) = (first.base.map(f64::from), first.tip.map(f64::from));
-    let axis = [0, 1, 2].map(|i| t0[i] - b0[i]);
-    let al = norm(axis);
-    if al < 1e-6 {
+    let unit_axis = |s: &Sample| {
+        let a = [0, 1, 2].map(|i| f64::from(s.tip[i]) - f64::from(s.base[i]));
+        let l = norm(a);
+        (l >= 1e-6).then(|| a.map(|x| x / l))
+    };
+    let (Some(axis0), Some(axis)) = (unit_axis(first), unit_axis(here)) else {
+        return false;
+    };
+    let e = edge.map(f64::from);
+    let el = norm(e);
+    if el < 1e-6 || dot(e, axis0).abs() > el * (15f64).to_radians().sin() {
         return false;
     }
-    let axis = axis.map(|x| x / al);
+    // the edge carried by the least turn from axis0 to axis (Rodrigues)
+    let e = {
+        let c = dot(axis0, axis);
+        let v = [axis0[1] * axis[2] - axis0[2] * axis[1], axis0[2] * axis[0] - axis0[0] * axis[2], axis0[0] * axis[1] - axis0[1] * axis[0]];
+        if c <= -1.0 + 1e-9 {
+            e
+        } else {
+            let vxe = [v[1] * e[2] - v[2] * e[1], v[2] * e[0] - v[0] * e[2], v[0] * e[1] - v[1] * e[0]];
+            let vxvxe = [v[1] * vxe[2] - v[2] * vxe[1], v[2] * vxe[0] - v[0] * vxe[2], v[0] * vxe[1] - v[1] * vxe[0]];
+            [0, 1, 2].map(|i| e[i] + vxe[i] + vxvxe[i] / (1.0 + c))
+        }
+    };
     let across = |d: V3| {
         let a = dot(d, axis);
         [0, 1, 2].map(|i| d[i] - axis[i] * a)
     };
-    let e = edge.map(f64::from);
-    let el = norm(e);
-    if el < 1e-6 || dot(e, axis).abs() > el * (15f64).to_radians().sin() {
-        return false;
-    }
     let e = across(e);
-    let t = f64::from(z.from_mm + z.to_mm) / 2.0 / f64::from(weapon.length_mm);
+    let t = (f64::from(along_mm) / f64::from(weapon.length_mm)).clamp(0.0, 1.0);
     let at = |s: &Sample| [0, 1, 2].map(|i| f64::from(s.base[i]) + f64::from(s.tip[i] - s.base[i]) * t);
-    let p0 = at(first);
-    let Some(d) = path[1..]
-        .iter()
-        .map(|s| {
-            let p = at(s);
-            [0, 1, 2].map(|i| p[i] - p0[i])
-        })
-        .find(|d| norm(*d) >= f64::from(VOXEL_MM) / 2.0)
-    else {
+    let p0 = at(here);
+    let far = |d: &V3| norm(*d) >= f64::from(VOXEL_MM) / 2.0;
+    let ahead = path[k + 1..].iter().map(|s| {
+        let p = at(s);
+        [0, 1, 2].map(|i| p[i] - p0[i])
+    });
+    let behind = path[..k].iter().rev().map(|s| {
+        let p = at(s);
+        [0, 1, 2].map(|i| p0[i] - p[i])
+    });
+    let Some(d) = ahead.clone().find(far).or_else(|| behind.clone().find(far)) else {
         return false;
     };
     if dot(d, axis).abs() >= norm(d) * thrust_cos as f64 / 1000.0 {
@@ -3318,7 +3344,16 @@ fn apply_as(
         let (met_by, arm) = match winds.edge {
             Some(e) if own && !live && flail.is_none() && !stomp => {
                 let mk = MeetKnobs::read(&r)?;
-                let flat_led = flat_on(&req.path, &weapon, e, mk.flat_deg, knobs.thrust_cos);
+                // (deeper cuts, slice 5: judged where and when the blade
+                // first meets: the first voxel an edged zone of the whole
+                // weapon meets, its sample and its place along the blade;
+                // an edge that meets nothing does not land flat)
+                let (whole_w, whole_arm) = whole(&weapon, &mk, e);
+                let (met_at, instants) = meetings_in(&groups, &req.path, &whole_w, knobs.thrust_cos, whole_arm.as_ref());
+                let flat_led = met_at
+                    .iter()
+                    .find(|m| whole_w.zones.get(m.zone).is_some_and(|z| z.contact == Contact::Edged))
+                    .is_some_and(|m| flat_at(&req.path, &weapon, e, mk.flat_deg, knobs.thrust_cos, instants[m.instant].interval, m.along_mm));
                 landed_flat = flat_led;
                 whole(&if flat_led { flat(&weapon) } else { weapon.clone() }, &mk, e)
             }
@@ -12576,6 +12611,38 @@ mod apply_tests {
         let (_, _, free, _) = blow(Some(0));
         let (_, _, dear, _) = blow(Some(5000));
         assert!(free.removed >= s.removed && s.removed >= dear.removed, "{} {} {}", free.removed, s.removed, dear.removed);
+    }
+
+    /// Deeper cuts, slice 5: flat is judged where the blade meets. A
+    /// vertical blade (edge facing +x) swept edge-first along +x, then
+    /// turned to move along +z (its flat leading): at the first sample the
+    /// edge leads; where it meets after the turn, the flat does. Judged at
+    /// the first sample in the middle of its edged zone, `flat_on` is
+    /// `flat_at` there. The edge is carried with the blade as it turns.
+    #[test]
+    fn flat_is_judged_where_the_blade_meets() {
+        let katana = weapon_row(&arena(), "katana");
+        let w = Weapon {
+            length_mm: 800,
+            zones: vec![Zone { from_mm: 0, to_mm: 800, contact: Contact::Edged, ..katana.zones[katana.zones.len() - 1].clone() }],
+            ..katana
+        };
+        let s = |x: f32, z: f32| Sample { base: [x, 0.0, z], tip: [x, 800.0, z] };
+        let path = vec![s(0.0, 0.0), s(50.0, 0.0), s(100.0, 0.0), s(100.0, 50.0), s(100.0, 100.0)];
+        let edge = [1, 0, 0];
+        assert!(!flat_at(&path, &w, edge, 45, THRUST_COS_DEFAULT, 0, 400));
+        assert!(flat_at(&path, &w, edge, 45, THRUST_COS_DEFAULT, 2, 400));
+        assert!(flat_at(&path, &w, edge, 45, THRUST_COS_DEFAULT, 4, 400), "at the end: its way there");
+        assert_eq!(flat_on(&path, &w, edge, 45, THRUST_COS_DEFAULT), flat_at(&path, &w, edge, 45, THRUST_COS_DEFAULT, 0, 400));
+        // the blade turned a quarter about z by sample 2 (+y to -x): the
+        // edge, carried by the same turn, faces +y; moving +y the edge
+        // leads, moving +z the flat does (uncarried, the edge would lie
+        // along the blade and nothing would be flat)
+        let lying = |x: f32, y: f32, z: f32| Sample { base: [x, y, z], tip: [x - 800.0, y, z] };
+        let up = vec![s(0.0, 0.0), lying(0.0, 0.0, 0.0), lying(0.0, 0.0, 0.0), lying(0.0, 50.0, 0.0)];
+        let aside = vec![s(0.0, 0.0), lying(0.0, 0.0, 0.0), lying(0.0, 0.0, 0.0), lying(0.0, 0.0, 50.0)];
+        assert!(!flat_at(&up, &w, edge, 45, THRUST_COS_DEFAULT, 2, 400));
+        assert!(flat_at(&aside, &w, edge, 45, THRUST_COS_DEFAULT, 2, 400));
     }
 
     fn heavy(path: Vec<Sample>) -> Request {

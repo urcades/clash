@@ -619,3 +619,37 @@ No pinned fixture moved (no recorded case has a cloth-covered target).
 One example changed, as the design asks: section 8's "cloth stops a light
 cut" now reads "an uncharged light cut gets through cloth, taking less than
 on bare flesh".
+
+### As built (slice 5)
+
+Flat judged at contact (section 8c). A clicked swing whose line says its
+edge is judged where its blade first meets: the server runs the meeting
+once with the whole weapon (grip and forearm too) and takes the first voxel
+an edged zone meets, its sample and its place along the blade
+(`strike::flat_at`; `flat_on` is now `flat_at` at the first sample in the
+middle of the first edged zone, as before). The page's edge, said at the
+first sample, is carried to the contact's sample by the least turn of the
+blade's axis (guess: a roll about the blade's own axis between samples is
+not seen). An edge that meets nothing is not flat. The page's `Hits.flat`
+follows, from `Hits.first`'s sample and the met voxel put on the blade.
+
+Measured on the swing study's 3490 paths (the clone standing; paths
+recorded before slices 6b and 7b, so the backhands are the old keys):
+
+- Landing flat: 189 before, 30 after. 160 no longer flat, 1 newly flat (a
+  zweihänder light stab). Every changed result changed with its flat call;
+  nothing else moved.
+- Most of the 160 were two-handed stabs and lunges (katana and broadsword,
+  132): judged at contact their way runs along the blade, so the point
+  leads. Then sweeps (falchion, katana, 15) and backhands (13).
+- Still flat: 30, mostly one-handed backhands (25) and a few two-handed
+  stabs.
+- Voxels taken by the 160: the light ones now cut (for example the
+  broadsword's two-handed light stab, 0 → 228 over 25 cases); the
+  katana's two-handed heavy lunge takes less (4624 → 3096 over 24): landing
+  flat, it had crushed and freed more than its point now cuts.
+
+The cost: a clicked swing with an edge runs the meeting twice (once to
+judge, once to carve).
+
+No pinned fixture moved (the recorded lines do not say their edge).
