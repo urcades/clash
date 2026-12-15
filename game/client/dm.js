@@ -37,6 +37,7 @@ window.Dm = (() => {
   const POSES = 7, DOFS = 35;
   const WORDS = ["Ash", "Bram", "Cole", "Dace", "Edda", "Fenn", "Gale", "Hask", "Ivo", "Jory", "Kell", "Lark", "Mott", "Nell", "Orr", "Pike", "Quill", "Rook", "Sable", "Tarn", "Ulf", "Vale", "Wren", "Yarr"];
   const KEEP = 20; // poses kept a body
+  const EXTRA_MS = 80; // the longest a late pose is carried on past the newest
 
   const wanted = (loc) => new URLSearchParams(loc.search).has("dm");
   // (shellshock) whether this page plays the guns-only match (`/?dm&guns`)
@@ -152,7 +153,15 @@ window.Dm = (() => {
     const lag = floorMs === undefined ? interpMs : lagOf(tr, now, interpMs, floorMs);
     const want = now - tr.offset - lag;
     if (want <= s[0].t) return s[0].pose;
-    if (want >= s[s.length - 1].t) return s[s.length - 1].pose;
+    if (want >= s[s.length - 1].t) {
+      // (past the newest: a late pose. Carried on along its last step, its
+      // place and facing only, for at most EXTRA_MS, so a gap is a glide
+      // rather than a stop and a jump; then held)
+      const b = s[s.length - 1], a = s[s.length - 2];
+      if (!a || b.t - a.t <= 0 || b.t - a.t > 150) return b.pose;
+      const u = Math.min(want - b.t, EXTRA_MS) / (b.t - a.t);
+      return { ...b.pose, pos: [0, 1, 2].map((k) => b.pose.pos[k] + (b.pose.pos[k] - a.pose.pos[k]) * u), yaw: b.pose.yaw + wrap(b.pose.yaw - a.pose.yaw) * u };
+    }
     let i = s.length - 1;
     while (s[i - 1].t > want) i--;
     const a = s[i - 1], b = s[i], u = Math.max(0, Math.min(1, (want - a.t) / (b.t - a.t)));

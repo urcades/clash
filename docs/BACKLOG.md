@@ -210,11 +210,17 @@ voxels, items) are compressed like long text (a joining page's voxels 380
 to about 135 KB). Poses go out at 60 Hz, only the new ones (a pose waits
 here at most 16 ms, not 33); pages report on a steady 30 Hz schedule (a 60 Hz
 screen sometimes gave 20); others are drawn as little behind as their
-poses' unevenness lets (`dm.interp_min_ms` 45 up to `dm.interp_ms` 100;
+poses' unevenness lets (`dm.interp_min_ms`, 45 then 70 after the owner's first play, up to `dm.interp_ms` 100;
 about 53 ms on a steady route, was always 100). `game.js` is sent without
 its comment-only lines (1.14 MB to 0.69 MB gzipped, token for token the
 same). A page's steady stream in a fight: about 21 to 10 KB/s. To judge in
-play: whether others look more current and still smooth.
+play: whether others look more current and still smooth. After the owner's first play ("nearly unplayable", 2026-12-15): the bots
+moved only about 18 times a second, unevenly (their helper waited 33 ms after
+each frame's work), now on a fixed 50 ms schedule (`BOTS_FRAME_MS`); a late
+pose glides on its last step up to 80 ms instead of freezing; the floor is 70.
+On one core locally the helper is most of the CPU (about 35 to 40 % of a
+core, the server 6 to 11 %, rain about 3 % of that); the live box's size is
+the lever left.
 
 Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

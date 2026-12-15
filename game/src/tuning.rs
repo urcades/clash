@@ -800,7 +800,7 @@ pub const KNOBS: &[Knob] = &[
     // draws them as far behind as their poses' recent unevenness needs,
     // from this up to `dm.interp_ms` (ms; set it to `dm.interp_ms` for a
     // fixed delay)
-    knob("dm.interp_min_ms", 45000, 0, 1000000),
+    knob("dm.interp_min_ms", 70000, 0, 1000000),
     knob("dm.move_mm_s", 14000000, 0, 100000000),
     knob("dm.slack_mm", 1500000, 0, 20000000),
     // (rules as data, slice 3: `dm::Match::check_blow`) a blow's target is

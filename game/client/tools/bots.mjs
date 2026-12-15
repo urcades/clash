@@ -22,7 +22,7 @@ import vm from "node:vm";
 const base = process.env.DM_URL || "http://127.0.0.1:8090";
 const key = process.env.DM_KEY || "";
 const SILENT_MS = 20000; // nothing from the server this long: it is gone
-const FRAME_MS = 33; // a frame every this many ms (the page's ~30 a second)
+const FRAME_MS = Number(process.env.BOTS_FRAME_MS) || 50; // a frame every this many ms, on a fixed schedule (20 a second, evenly: what the bots really ran at when it was 33 and the work came on top, about 18, unevenly; 30 costs about twice the CPU)
 const out = console.log.bind(console); // (the page's console is put in its place below)
 const say = (...a) => out("bots:", ...a);
 
@@ -92,7 +92,7 @@ const record = process.env.BOTS_RECORD ? (await import("node:fs")).createWriteSt
 const note = (e) => record && record.write(JSON.stringify({ t: performance.now(), ...e }) + "\n");
 const bytes = (d) => (typeof d === "string" ? { text: d } : { b64: Buffer.from(d).toString("base64") });
 
-let heard = Date.now(), frames = 0;
+let heard = Date.now(), frames = 0, frameDue = 0;
 async function main() {
   const res = await fetch(`${base}/game.js`);
   if (!res.ok) throw new Error(`/game.js: ${res.status}`);
@@ -127,7 +127,13 @@ async function main() {
     document: thing({ getElementById: () => element(), createElement: () => element(), body: element(), querySelector: () => null, addEventListener() {}, exitPointerLock() {}, hidden: true }),
     navigator: thing({}), devicePixelRatio: 1, innerWidth: 800, innerHeight: 600,
     addEventListener() {}, removeEventListener() {},
-    requestAnimationFrame: (f) => setTimeout(() => { const t = performance.now(); note({ k: "frame" }); frames++; f(t); }, FRAME_MS),
+    // (on a fixed schedule: a frame's own work no longer adds to the wait,
+    // which made the bots move about 18 times a second, unevenly, not 30)
+    requestAnimationFrame: (f) => {
+      const now = performance.now();
+      frameDue = Math.max(frameDue + FRAME_MS, now);
+      return setTimeout(() => { const t = performance.now(); note({ k: "frame" }); frames++; f(t); }, frameDue - now);
+    },
     Worker: function () { return { postMessage() {}, terminate() {}, addEventListener() {}, onmessage: null }; },
     AudioContext: function () { return hole(); },
   };
