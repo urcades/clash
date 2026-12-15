@@ -37,7 +37,7 @@ pub struct Kit {
 
 /// The kits, in the screens' order: the duel's and the deathmatch's five,
 /// then (Shellshock) the guns-only mode's, everyone in power armour.
-pub const KITS: [Kit; 8] = [
+pub const KITS: [Kit; 10] = [
     // a cloth fauld only, and a mace
     Kit { name: "naked", armour: [N, N, N, C, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("mace", 1)), left: None, pack: false },
     // padded cloth, every piece it makes; a broadsword and a buckler; a pack
@@ -56,6 +56,9 @@ pub const KITS: [Kit; 8] = [
     Kit { name: "trooper", armour: [P; PIECES], right: Some((crate::gun::RIFLE, 2)), left: None, pack: false },
     Kit { name: "gunslinger", armour: [P; PIECES], right: Some((crate::gun::REVOLVER, 1)), left: None, pack: false },
     Kit { name: "pistoleer", armour: [P; PIECES], right: Some((crate::gun::PISTOL, 1)), left: None, pack: false },
+    // the shotgun and the carbine (from Blocks), both in two hands
+    Kit { name: "breacher", armour: [P; PIECES], right: Some((crate::gun::SHOTGUN, 2)), left: None, pack: false },
+    Kit { name: "ranger", armour: [P; PIECES], right: Some((crate::gun::CARBINE, 2)), left: None, pack: false },
 ];
 
 /// (Shellshock) Whether kit `k` is the guns-only mode's (it holds a gun).

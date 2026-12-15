@@ -503,6 +503,11 @@ window.Net = (() => {
       }
       return { type: "dmBoard", over: head[0] === "end", leftMs: Number(head[1]), goal: Number(head[2]), rows };
     }
+    // (Shellshock) another page's round: `<body> <round> <from mm> <vel mm/s>`
+    if (kind === "dm-fire") {
+      const n = ints(rest);
+      return n && n.length === 8 ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000) } : null;
+    }
     if (kind === "dm-log") return rest.trim() ? { type: "dmLog", text: rest.trim() } : null;
     // (slice 4: to the bots' host, the bot made anew and where it stands,
     // `<body> <x y z mm> <yaw mrad>`; and the bots it plays)

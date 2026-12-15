@@ -43,6 +43,12 @@ pub const HEAVY_ROUND: &str = "heavy-round";
 /// (Slice 3) The rifle's weapon row, and its round's.
 pub const RIFLE: &str = "rifle";
 pub const RIFLE_ROUND: &str = "rifle-round";
+/// (Shellshock, from Blocks) a pump shotgun firing eight pellets a shell,
+/// and a carbine with a 60-round magazine; no rack place (kits only).
+pub const SHOTGUN: &str = "shotgun";
+pub const PELLET: &str = "pellet";
+pub const CARBINE: &str = "carbine";
+pub const CARBINE_ROUND: &str = "carbine-round";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -76,13 +82,24 @@ pub struct GunRow {
     /// stopped reload keeps what it loaded); 0: a whole load in
     /// `gun.reload_ms`.
     pub round_ms: i32,
+    /// (Shellshock) Rounds that leave together on one pull (a shotgun's
+    /// pellets): its loaded slots are `mag` of them, `pellets` a shell; the
+    /// cycle starts once a shell's last has gone, and a round-at-a-time
+    /// reload puts in a shell's worth.
+    pub pellets: u8,
+    /// (Shellshock, from Blocks: the browser's, sent with the row) the cone
+    /// a round leaves in from the hip, mrad (half-angle); grown this much
+    /// by each shot, to at most `bloom_most_mrad` (it cools in the browser).
+    pub spread_mrad: i32,
+    pub bloom_mrad: i32,
+    pub bloom_most_mrad: i32,
 }
 
 /// Every gun row: the pistol (a semi-automatic, one hand, fifteen 8 g
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 3] = [
+pub const GUNS: [(&str, GunRow); 5] = [
     (
         PISTOL,
         GunRow {
@@ -94,6 +111,10 @@ pub const GUNS: [(&str, GunRow); 3] = [
             kick_mrad: 60,
             auto: false,
             round_ms: 0,
+            pellets: 1,
+            spread_mrad: 10,
+            bloom_mrad: 6,
+            bloom_most_mrad: 40,
         },
     ),
     (
@@ -107,6 +128,10 @@ pub const GUNS: [(&str, GunRow); 3] = [
             kick_mrad: 120,
             auto: false,
             round_ms: 500,
+            pellets: 1,
+            spread_mrad: 8,
+            bloom_mrad: 14,
+            bloom_most_mrad: 45,
         },
     ),
     (
@@ -120,6 +145,48 @@ pub const GUNS: [(&str, GunRow); 3] = [
             kick_mrad: 50,
             auto: true,
             round_ms: 0,
+            pellets: 1,
+            spread_mrad: 6,
+            bloom_mrad: 4,
+            bloom_most_mrad: 40,
+        },
+    ),
+    (
+        // (Shellshock) a pump shotgun: two hands, six shells of eight 3 g
+        // pellets at 400 m/s, a pump between shots, a shell in at a time
+        SHOTGUN,
+        GunRow {
+            round: PELLET,
+            speed_mm_s: 400_000,
+            mag: 48,
+            spare: 144,
+            cycle_ms: 700,
+            kick_mrad: 150,
+            auto: false,
+            round_ms: 450,
+            pellets: 8,
+            spread_mrad: 45,
+            bloom_mrad: 10,
+            bloom_most_mrad: 30,
+        },
+    ),
+    (
+        // (Shellshock, Blocks' carbine) two hands, sixty 4.5 g rounds at
+        // 750 m/s, held for 10 a second
+        CARBINE,
+        GunRow {
+            round: CARBINE_ROUND,
+            speed_mm_s: 750_000,
+            mag: 60,
+            spare: 120,
+            cycle_ms: 100,
+            kick_mrad: 32,
+            auto: true,
+            round_ms: 0,
+            pellets: 1,
+            spread_mrad: 7,
+            bloom_mrad: 4,
+            bloom_most_mrad: 40,
         },
     ),
 ];
@@ -167,7 +234,7 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
     // rounds; the pistols' first, as slice 1 numbered them)
     let mut out = Vec::new();
     let mut base = FIRST;
-    for (n, (weapon, g)) in GUNS.iter().enumerate() {
+    for (n, (weapon, g)) in GUNS.iter().take(PLACES.len() / 2).enumerate() {
         let places = &PLACES[2 * n..2 * n + 2];
         for (i, &place) in places.iter().enumerate() {
             out.push((base + i as ItemId, ItemRow { weapon: (*weapon).into(), home: i32::from(place), at: Place::Rack(place) }));
@@ -399,9 +466,12 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         if now_ms < had.ready_ms {
             return refuse(format!("the gun fires again in {} ms", had.ready_ms - now_ms));
         }
-        if !rounds(&r, gun)?.iter().any(|&(slot, id)| id == f.round && slot < g.mag) {
+        let have = rounds(&r, gun)?;
+        if !have.iter().any(|&(slot, id)| id == f.round && slot < g.mag) {
             return refuse(format!("round {} is not loaded", f.round));
         }
+        let loaded = have.iter().filter(|&&(slot, _)| slot < g.mag).count();
+        let shell_done = g.pellets <= 1 || (loaded - 1) % usize::from(g.pellets) == 0;
         let speed = f64::from(g.speed_mm_s);
         let mut own = f.body_mm_s.map(f64::from);
         let ol = (own[0] * own[0] + own[1] * own[1] + own[2] * own[2]).sqrt();
@@ -414,7 +484,9 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         let cycle = u64::try_from(g.cycle_ms.max(0)).unwrap_or(0);
-        tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms: now_ms.saturating_add(cycle) })?;
+        if shell_done {
+            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms: now_ms.saturating_add(cycle) })?;
+        }
         Ok(total)
     })
     .map_err(refusal)
@@ -469,7 +541,7 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
             if n < 1 {
                 return refuse(format!("the round is in in {} ms", i64::from(g.round_ms) - since));
             }
-            usize::try_from(n).unwrap_or(usize::MAX)
+            usize::try_from(n).unwrap_or(usize::MAX).saturating_mul(usize::from(g.pellets.max(1)))
         } else {
             if since < k.reload_ms {
                 return refuse(format!("the reload is done in {} ms", k.reload_ms - since));

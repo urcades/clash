@@ -612,6 +612,8 @@ pub fn placed_anew(db: &Db<Arena>, motion: &crate::motion::Store, falls: &crate:
 /// (Rules as data, slice 2) The most `at` lines a body's page may send in
 /// a second (it sends about 30).
 pub const AT_PER_SECOND: u32 = 45;
+/// (Shellshock) Things in flight meeting blocks a second, a connection.
+pub const MEETS_PER_SECOND: u32 = 96;
 
 /// The most lines read from a page and not yet acted on; past it the
 /// reader waits, and the page's socket with it.
@@ -918,6 +920,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     let mut tended: std::collections::HashMap<(BodyId, bool), u64> = std::collections::HashMap::new();
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
     let mut stone_rate = Rate::per_second(crate::stone::PER_SECOND);
+    // (Shellshock: rounds meeting the room have their own count, a shotgun's
+    // eight pellets and a bots' host's many guns heaped on the stones')
+    let mut meets_rate = Rate::per_second(MEETS_PER_SECOND);
     // (fix 8, 2026-12-09: a swing's blow on the place has its own limit, so
     // a weapon leaned on a wall, which meets it every frame, never uses up
     // the blows' lines)
@@ -1201,7 +1206,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             // (the arena, slice 4: a thing in flight met a block; counted
             // with the stone lines)
             Ok(ClientMsg::Meets(item, block, surface, variant)) => {
-                if stone_rate.allow(came) {
+                if meets_rate.allow(came) {
                     crate::matter::thing_meets(&db, item, block, surface, &variant, now_ms()).map(|_| ())
                 } else {
                     Err("slow down".into())
@@ -1833,6 +1838,12 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 crate::gun::fire(&db, &f, now_ms())
                     .map(|speed| {
                         out.text(&format!("fired\n{} {speed}", f.round));
+                        // (Shellshock) the other pages see its tracer
+                        if let Some(seat) = &seat
+                            && let Ok(Some(l)) = db.read(|r| r.loosed.get(&f.round))
+                        {
+                            seat.m.fired(seat.conn, body, f.round, l.from, l.vel);
+                        }
                     })
                     .map_err(|why| format!("body {body}: {why}"))
             }

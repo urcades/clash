@@ -1788,6 +1788,17 @@ fn bots_frame(inner: &Inner) -> String {
     format!("dm-bots\n{}", ids.join(" "))
 }
 
+impl Match {
+    /// (Shellshock) A round fired on page `conn` (`dm-fire <body> <round>
+    /// <from mm> <vel mm/s>`), to every other page: each flies it as a
+    /// tracer only (the firing page alone judges what it meets).
+    pub fn fired(&self, conn: u64, body: BodyId, round: ItemId, from: [i32; 3], vel: [i32; 3]) {
+        let line = format!("dm-fire\n{body} {round} {} {} {} {} {} {}", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
+        let mut inner = self.lock();
+        inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
+    }
+}
+
 fn send_all(inner: &mut Inner, text: &str) {
     inner.outs.retain(|(_, _, out)| out.text(text));
 }
