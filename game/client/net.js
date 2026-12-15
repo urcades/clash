@@ -739,7 +739,9 @@ window.Net = (() => {
       const kinds = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
+        // (body cosmetics: and a fourth, its chosen look, Groom's code)
         if (n && n.length === 3 && n[1] >= 0 && n[2] >= 0) kinds.set(n[0], { kind: n[1], form: n[2] });
+        else if (n && n.length === 4 && n[1] >= 0 && n[2] >= 0 && n[3] >= 0) kinds.set(n[0], { kind: n[1], form: n[2], look: n[3] });
       }
       return { type: "kind", kinds };
     }

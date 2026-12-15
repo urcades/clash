@@ -1151,6 +1151,9 @@ const duelMain = (DM) => {
   const GROW_EVERY_MS = 2000;
   const efforts = new Map([[PLAYER, Growth.create()], [CLONE, Growth.create()]]);
   let growSentAt = 0;
+  // (body cosmetics) the look this browser chose (Groom's code), kept
+  const LOOK_KEY = "clash.look";
+  const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
@@ -1178,6 +1181,8 @@ const duelMain = (DM) => {
   // [female]`), then its kit; nothing was sent before
   function startChosen() {
     // (deathmatch, slice 3: the match's page, with the choice kept for it)
+    // (body cosmetics: the look chosen, kept by this browser and sent for its body)
+    try { window.localStorage.setItem(LOOK_KEY, String(Chooser.lookCode(chooser))); } catch { /* (no storage) */ }
     if (chooser.dm) {
       const b = Chooser.chosen(chooser);
       if (!b) return;
@@ -1192,6 +1197,7 @@ const duelMain = (DM) => {
     if (!lines.length) return;
     if (!(net && net.connected && net.connected())) { Panel.error(panel, "not connected: nothing was started"); return; }
     for (const line of lines) net.send(line);
+    net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
@@ -1199,6 +1205,7 @@ const duelMain = (DM) => {
   }
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
   Chooser.mount(chooser, { onStart: startChosen });
+  if (storedLook() !== null) chooser.groom = Groom.decode(storedLook()); // (body cosmetics: the look kept)
   // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
   // (mechUseFrame), Done spends (`spend <m> <e> <s>`, from where you stand)
   const terminal = Terminal.create();
@@ -3254,6 +3261,52 @@ const duelMain = (DM) => {
   let standBy = new Map(), standTarget = null, standEye = null;
   const standMiddles = new Map([[1, new Map()], [2, new Map()]]);
   const standAt = Stand.mannequins().map(() => new Float32Array(16));
+  // (body cosmetics) Each body's look (Groom): the code its page chose
+  // (the `kind` frame's fourth number, bodyLooks), else one drawn from its
+  // id, form and figures (a new opponent's figures are drawn anew, and so
+  // its look). Laid on as a template, made once for its look, make,
+  // figures and armour (its grown hair and its painted scalp, from its
+  // voxels then), and fitted to its voxels at every build (Groom.fit: hair
+  // that no longer hangs from its head is gone). A piece keeps the
+  // template of the body it was cut from, as it was when first seen.
+  // Humans only (kind 0). The grown hair is a set drawn as body HAIR + the
+  // id, posed with its bones, as the armour's shell is.
+  let bodyLooks = new Map();
+  const grooms = new Map(), groomed = new Map(), hairs = new Map(), HAIR = 6000000;
+  function lookCodeOf(id) {
+    if (bodyLooks.has(id)) return bodyLooks.get(id);
+    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), bodyFigures.get(id)), formOf(id)));
+  }
+  const worldCells = (cells) => cells.map((c) => { const o = Groom.rebase(origins)[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; });
+  function groomOf(id, set) {
+    if (HEADLESS || !origins) return null;
+    const worn = (armourBy.get(id) || []).map(({ item }) => itemCells.get(item)).filter((known) => known);
+    let g = grooms.get(id);
+    if (id >= Pieces.FIRST_LOOSE) {
+      if (!g) {
+        const rec = pieces.pieces.get(id), from = rec && rec.kind !== Pieces.ITEM ? grooms.get(rec.origin) : null;
+        if (!from) return null;
+        grooms.set(id, (g = from));
+      }
+    } else {
+      if (kindOf(id) !== 0) return null;
+      const code = lookCodeOf(id), f = bodyFigures.get(id) || {};
+      const sig = `${code}:${formOf(id)}:${f.frame}:${f.muscle}:${f.fat}:${(armourBy.get(id) || []).map((a) => a.item).join(",")}:${worn.length}`;
+      if (!g || g.sig !== sig) {
+        const look = Groom.decode(code);
+        const tpl = Groom.template(look, worldCells(Array.from(set.voxels.values())), worldCells(worn.flatMap((k) => k.cells)));
+        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS) };
+        grooms.set(id, g);
+      }
+    }
+    const helmet = worldCells(worn.flatMap((k) => k.cells.filter((c) => c.part === 0))).map((c) => [c.x, c.y, c.z]);
+    const fit = Groom.fit(g.tpl, set, Groom.rebase(origins), helmet, (g.palette || Voxels.COLORS)[0]);
+    const out = { palette: g.palette, paint: fit.paint, hair: fit.hair, sig: fit.sig };
+    groomed.set(id, out);
+    return out;
+  }
+  // a body's look (Voxels.exposed's) with its groom's palette and paint
+  const groomLook = (g, look) => (g ? { ...(look || {}), palette: g.palette || (look && look.palette) || undefined, paint: g.paint } : look);
   // The wearer of armour item `item`, or null.
   const wearerOf = (item) => { for (const [body, list] of armourBy) if (list.some((a) => a.item === item)) return body; return null; };
   // Body `id`'s set (`set`) dressed in its armour, before it is shaded: an
@@ -3386,6 +3439,9 @@ const duelMain = (DM) => {
   function dropSet(id) {
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
+    if (hairs.has(id)) { hairs.delete(id); drawn.delete(HAIR + id); Render.dropBody(renderer, HAIR + id); } // (body cosmetics)
+    if (id >= Pieces.FIRST_LOOSE) grooms.delete(id);
+    groomed.delete(id);
     sets.delete(id);
     shadeBuilt.delete(id);
     cuttable.delete(id);
@@ -4384,6 +4440,8 @@ const duelMain = (DM) => {
       // (stats and builds 2: the pieces frame ends a connect's snapshots:
       // ask whether a life is in progress, to choose a body if not)
       if (connecting && net) net.send("life");
+      // (body cosmetics: and the look this browser chose, kept for its body)
+      if (connecting && net && !HOST && storedLook() !== null) net.send(`look ${PLAYER} ${storedLook()}`);
       for (const id of Pieces.sync(pieces, msg.pieces, now)) dropSet(id);
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (a corpse new while the clone lives here: the next one stands)
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
@@ -4557,6 +4615,11 @@ const duelMain = (DM) => {
       const was = bodyKinds;
       bodyKinds = msg.kinds;
       for (const [id, set] of sets) if (((was.get(id) || {}).kind | 0) !== kindOf(id)) set.dirty = true;
+      // (body cosmetics: and each body's chosen look, drawn anew when it changed)
+      const looksWas = bodyLooks;
+      bodyLooks = new Map();
+      for (const [id, k] of msg.kinds) if (Number.isInteger(k.look)) bodyLooks.set(id, k.look);
+      for (const [id, set] of sets) if (looksWas.get(id) !== bodyLooks.get(id)) set.dirty = true;
       // (slice 2: a kind that does not tire, the undead, spends no wind;
       // the ` menu's kind pin follows the frame)
       for (const id of bodyIds()) {
@@ -10590,7 +10653,7 @@ const duelMain = (DM) => {
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,
-      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
+      set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: groomLook(groomed.get(PLAYER), kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER)))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
       lastFight,
     };
   }
@@ -11528,12 +11591,15 @@ const duelMain = (DM) => {
           const exposedAt = performance.now();
           // (instant hits, slice 3: less the voxels a prediction hides, Hits.view)
           const meshSet = HEADLESS ? set : Hits.view(predictBook, id, set);
-          const exposed = HEADLESS ? null : Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade), memo);
+          // (body cosmetics: in its look's skin, eyes and painted scalp)
+          const groom = HEADLESS ? null : groomOf(id, set);
+          const bodyLook = groomLook(groom, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade));
+          const exposed = HEADLESS ? null : Voxels.exposed(meshSet, origins, bodySkin, undefined, bodyLook, memo);
           set.dirty = false;
           meshAid.exposedMs += performance.now() - exposedAt;
           if (memo && meshAid.check) {
             meshAid.checked++;
-            if (!sameMesh(exposed, Voxels.exposed(meshSet, origins, bodySkin, undefined, kindLook(id, bake && (lk.pale > 0 || lk.bands.length || lk.cold > 0) ? { ...(shade || {}), ...lk } : shade)))) meshAid.differ++;
+            if (!sameMesh(exposed, Voxels.exposed(meshSet, origins, bodySkin, undefined, bodyLook))) meshAid.differ++;
           }
           lookAid.builds++;
           if (m) {
@@ -11588,6 +11654,20 @@ const duelMain = (DM) => {
             Render.dropBody(renderer, SHELL + id);
           }
           meshAid.shellMs += performance.now() - shellAt;
+          // (body cosmetics) its grown hair, drawn as the shell is (the same
+          // set drawn as it is while the same cells are kept)
+          const hairSet = groom && groom.hair;
+          if (hairSet) {
+            const had = hairs.get(id);
+            if (!(had && had.sig === groom.sig && had.skin === bodySkin && drawn.has(HAIR + id))) {
+              showBody(HAIR + id, hairSet, Voxels.exposed(hairSet, origins, bodySkin));
+              hairs.set(id, { set: hairSet, sig: groom.sig, skin: bodySkin });
+            }
+          } else if (hairs.has(id)) {
+            hairs.delete(id);
+            drawn.delete(HAIR + id);
+            Render.dropBody(renderer, HAIR + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -12250,6 +12330,8 @@ const duelMain = (DM) => {
     }
     // (corpse gear: a frozen wearer's shell is frozen with it, its shadow kept and drawn only in view, as its own)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
+    // (body cosmetics: and its hair)
+    for (const b of bodies.slice()) if (hairs.has(b.id)) bodies.push({ id: HAIR + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);

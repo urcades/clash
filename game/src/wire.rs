@@ -561,9 +561,26 @@ pub fn blood(rows: &[(BodyId, i64, bool, u16)]) -> String {
 /// (no line is one: the frame is `kind` bare in a fight of two men). Sent
 /// on connect and whenever a body's make changes.
 pub fn kinds(rows: &[(BodyId, u8, u8)]) -> String {
+    kinds_looks(rows, &[])
+}
+
+/// The `kind` frame with (body cosmetics) each body's chosen look: a
+/// fourth number on its line, `<body> <kind> <form> <look>`; a body with
+/// a look and the ordinary make gets a line of its own (`<body> 0 0
+/// <look>`).
+pub fn kinds_looks(rows: &[(BodyId, u8, u8)], looks: &[(BodyId, i64)]) -> String {
     let mut out = String::from("kind\n");
+    let look = |b: &BodyId| looks.iter().find(|(l, _)| l == b).map(|(_, c)| *c);
     for (body, kind, form) in rows {
-        out.push_str(&format!("{body} {kind} {form}\n"));
+        match look(body) {
+            Some(c) => out.push_str(&format!("{body} {kind} {form} {c}\n")),
+            None => out.push_str(&format!("{body} {kind} {form}\n")),
+        }
+    }
+    for (body, c) in looks {
+        if !rows.iter().any(|(b, _, _)| b == body) {
+            out.push_str(&format!("{body} 0 0 {c}\n"));
+        }
     }
     out
 }
@@ -1384,6 +1401,10 @@ pub enum ClientMsg {
     /// Creatures, slice 2, a test aid (the ` menu's kind pin): a body (1
     /// or 2) is made of a kind (`creature::set_kind`).
     Kind(BodyId, u8),
+    /// Body cosmetics: a body's look (hair, fringe, hair colour, skin,
+    /// eyes, beard), packed by the browser (`groom.js`) into a number under
+    /// [`crate::build::LOOK_MAX`]; the server only keeps and sends it.
+    Look(BodyId, i64),
     /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
     /// stops (`wrap-stop`) wrapping a wound.
     Wrap(BodyId, u8),
@@ -2210,6 +2231,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 .map(|k| ClientMsg::Kind(body, k))
                 .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 4)".into())
         }
+        ["look", body, code] => {
+            let body = fighter(body).map_err(|_| "a look line names a fighter".to_string())?;
+            code.parse::<i64>()
+                .ok()
+                .filter(|c| (0..crate::build::LOOK_MAX).contains(c))
+                .map(|c| ClientMsg::Look(body, c))
+                .ok_or_else(|| "a look line is `look <body> <code>`".into())
+        }
         [word @ ("wrap" | "wrap-done" | "wrap-stop"), body] => {
             let step = match *word {
                 "wrap" => WRAP_START,
@@ -2433,6 +2462,8 @@ mod tests {
     #[test]
     fn the_kind_and_undead_lines() {
         assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
+        assert_eq!(parse("look 1 70000"), Ok(ClientMsg::Look(PLAYER, 70000)));
+        assert!(parse("look 1 -1").is_err());
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
         assert!(parse("kind 9 2").is_err());
