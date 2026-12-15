@@ -685,3 +685,48 @@ removed):
 Muscle 2000 and above: unchanged (the demigod and "a very strong light cut
 cleaves plate" pass as before). No pinned fixture moved (the recorded
 cases are default bodies).
+
+### As built (the bind lowered)
+
+`strike.bind` 200 → 45 (the owner: "Yes, lower it", then "Full drop",
+2026-12-15). 45 is the highest value at which a fully charged light katana
+at 45° into a bare upper arm cuts all its flesh, goes around the bone and
+is not stopped (the arm hangs by the bone); at 50 one skin voxel stops it.
+`Hits` does not read the bind (its guess leaves it out, the cautious side).
+
+Measured on top of slices 2 to 5 (roll 1000, default body, voxels taken;
+before → after):
+
+| Blow | Target | 200 | 45 |
+|---|---|---|---|
+| katana light, charged | bare upper arm, 45° | 20, momentum spent | 41, around 2 bone, not stopped |
+| katana light, uncharged | bare torso, square | 8 | 15 |
+| katana heavy | bare torso, square | 37 | 77 (into the lung) |
+| broadsword heavy | bare torso, square | 38 | 88 (lung 20, heart 3) |
+| dagger heavy | bare upper arm, 45° | 21 | 43, not stopped |
+| heavies | bare arms | unchanged voxels | more momentum left |
+| katana light, uncharged, slight body (600) | bare torso | 6 | 12 |
+
+Ruling Q24 changed by the owner (2026-12-15, "Let's keep it and accept
+slivers"): a heavy slanted across the neck at roll 1150 now goes through,
+takes the head off, and frees a small flap of torso and neck (11 voxels)
+and a sliver of neck (8).
+
+Chest calibration ruling (the owner, 2026-12-15, "Yes"): a heavy at its
+strongest roll (1150) may touch the spinal cord. The square heavy through
+the chest's gap row does so at 45. Lower rolls must still stop in the chest
+short of the cord, and no roll may come out the back.
+
+Examples that moved with it, each checked by the change alone (the commit
+before passes them all): a charged light slanted across the hand goes
+through it; the spent guard against heavies opens on blows [3, 4, 3] (was
+[3, 3, 4]); the low glove guard's sword light at the head meets the glove
+at every roll; the carve's stopping time 775 (the window is now 500-800);
+the chest heavy calibration takes up to 127 of 164 torso voxels (the
+limit is now four fifths).
+
+Pins re-recorded (the bind alone changed): `replies-before-3d3.json`, 2127
+entries; `NO_WEAPON_DIGESTS`, 1625 fingerprints, 59 lines left the list
+(guard-lines 360/936 and /down, gloves 6/12 and /down, parry-lines
+524/1204); the no-hand digests, 18 sword entries; the one-item guard,
+parry and wind; `SWORD_SCENES`, all 200; `SWORD_STRIKES`, all 3.

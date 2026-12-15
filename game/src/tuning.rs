@@ -72,7 +72,10 @@ pub const KNOBS: &[Knob] = &[
     knob("strike.crush_cost", 20, 0, 1000),
     knob("strike.speed_gain", 10000, 0, 50000),
     knob("strike.floor", 8000, 0, 100000),
-    knob("strike.bind", 200, 0, 1000),
+    // (deeper cuts, the owner's "Full drop", 2026-12-15: 200 → 45, the
+    // least that lets a fully charged light katana at 45° into a bare
+    // upper arm cut all its flesh and go around the bone: the arm hangs)
+    knob("strike.bind", 45, 0, 1000),
     // (deeper cuts, slice 2) an edge that cannot shear a bone voxel goes
     // around it, paying this share of its cut cost as drag, per mille
     knob("strike.bone_drag_pm", 1000, 0, 5000),
@@ -1828,7 +1831,7 @@ mod tests {
         let get = |k: &str| all.iter().find(|(n, _)| n == k).unwrap().1;
         assert_eq!(get("strike.cut_cost"), 60);
         assert_eq!(get("strike.speed_gain"), 10000);
-        assert_eq!(get("strike.bind"), 200);
+        assert_eq!(get("strike.bind"), 45); // (deeper cuts: lowered from 200)
         assert_eq!(get("strike.hit_pause_ms"), 60000);
         assert_eq!(get("strike.charge_ms"), 900_000);
         assert_eq!(get("strike.charge_gain"), 1500);
