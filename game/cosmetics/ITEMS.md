@@ -89,3 +89,17 @@ catalogue for one look.
   pistol 950 g, six loaded magazines 2.9 kg) rather than its voxels' sheet
   weight. On a suit the bandage becomes sealant foam and the mags clamp to
   the thigh.
+
+## Round 10: insurgents vs response team
+
+Original two-sided close-quarters looks in the spirit of team tactical
+shooters (no franchise faction copied, no lettering):
+- Insurgents: `insurgent-jacket` (leather jacket, jeans, sneakers, ski mask,
+  chest rig), `insurgent-hoodie` (hood up, cargo trousers, face bandana),
+  `insurgent-track` (tracksuit with stripes, beanie, bandana, rig),
+  `insurgent-fatigue` (camo jacket over jeans, olive balaclava, tan rig).
+- Response team: `response-swat` (navy, carrier, helmet with visor down),
+  `response-gasmask` (black, gas mask with filter, headset), `response-ranger`
+  (ranger green, tan carrier, goggles up, headset), `response-cap` (navy,
+  cap, sunglasses, headset). Carriers carry a blank pale ID panel front and
+  back, and shoulder patches in a team colour.

@@ -685,7 +685,8 @@
   const MAT_BY_RGB = new Map([[BRASS, "bronze"], [GOLD, "bronze"], [BRONZE, "bronze"], [STEEL, "steel"], [LEATHER, "leather"], [DARK_LEATHER, "leather"], [FUR, "fur"]].map(([c, m]) => [c.join(), m]));
   const OUTFITS = ["none", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "legionary", "hoplite", "gladiator", "cataphract", "peasant", "chiton", "nomad", "druid",
     "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage",
-    "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic", "flight-suit", "eva-suit", "angular-scout", "angular-marine", "angular-heavy"];
+    "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
+    "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap", "flight-suit", "eva-suit", "angular-scout", "angular-marine", "angular-heavy"];
   // parts that touch (a shell may join across them; across any other pair
   // it is cut, so an arm's shell never fuses to the torso's)
   const JOINED = new Set(["0-1", "1-2", "2-3", "2-4", "2-8", "4-5", "8-9", "5-6", "9-10", "6-7", "10-11", "3-12", "3-14", "12-13", "14-15"]);
@@ -1381,6 +1382,120 @@
         }
         break;
       }
+      case "insurgent-jacket":
+      case "insurgent-hoodie":
+      case "insurgent-track":
+      case "insurgent-fatigue":
+      case "response-swat":
+      case "response-gasmask":
+      case "response-ranger":
+      case "response-cap": {
+        // (round 10) two sides of a close-quarters fight: insurgents in
+        // street clothes with masks and rigs, a response team in uniform,
+        // carriers and helmets
+        const W = {
+          "insurgent-jacket": { top: "jacket", topRgb: [72, 46, 32], legs: "jeans", shoes: "sneakers", face: "skimask", faceRgb: [28, 28, 30], vest: "rig", vestRgb: [86, 88, 64] },
+          "insurgent-hoodie": { top: "hoodie", topRgb: [110, 112, 116], legs: "cargo", legsRgb: [150, 136, 102], shoes: "boots", bootRgb: [60, 46, 36], face: "bandana", faceRgb: [150, 36, 34] },
+          "insurgent-track": { top: "track", topRgb: [34, 70, 52], legs: "track", shoes: "sneakers", face: "bandana", faceRgb: [30, 30, 30], head: "beanie", headRgb: [40, 40, 44], vest: "rig", vestRgb: [44, 44, 42] },
+          "insurgent-fatigue": { top: "camo", legs: "jeans", shoes: "boots", bootRgb: [70, 56, 40], face: "skimask", faceRgb: [78, 82, 58], vest: "rig", vestRgb: [150, 128, 92] },
+          "response-swat": { top: "uniform", topRgb: [36, 44, 66], legs: "uniform", shoes: "boots", bootRgb: [26, 26, 28], gloves: [26, 26, 28], vest: "carrier", vestRgb: [30, 34, 44], head: "helmet", headRgb: [32, 36, 46], visor: true, pads: true, patch: [200, 180, 80] },
+          "response-gasmask": { top: "uniform", topRgb: [34, 34, 36], legs: "uniform", shoes: "boots", bootRgb: [22, 22, 24], gloves: [22, 22, 24], vest: "carrier", vestRgb: [26, 26, 28], head: "helmet", headRgb: [30, 30, 32], face: "gasmask", headset: true, pads: true },
+          "response-ranger": { top: "uniform", topRgb: [72, 78, 62], legs: "uniform", shoes: "boots", bootRgb: [130, 104, 72], gloves: [110, 96, 74], vest: "carrier", vestRgb: [150, 130, 96], head: "helmet", headRgb: [150, 132, 98], goggles: true, headset: true, pads: true, patch: [70, 120, 170] },
+          "response-cap": { top: "uniform", topRgb: [40, 50, 74], legs: "uniform", shoes: "boots", bootRgb: [26, 26, 28], gloves: [26, 26, 28], vest: "carrier", vestRgb: [44, 54, 78], head: "cap", headRgb: [30, 36, 54], shades: true, headset: true, patch: [220, 220, 220] },
+        }[kind];
+        if (W.vest) res.vestRgb = W.vestRgb;
+        const woodland = (x, y, z) => { const n = hash(x >> 1, y >> 1, z >> 1, 76); return n < 0.3 ? [92, 96, 70] : n < 0.6 ? [124, 118, 88] : n < 0.8 ? [70, 62, 48] : [150, 140, 106]; };
+        const dark = (rgb, t) => mix(rgb, [0, 0, 0], t);
+        const ARM_TRUNK = [1, 2, 3, 4, 5, 8, 9];
+        // the top: a jacket (collar, zip), a hoodie, a tracksuit (stripes down
+        // the sleeves), a camo shirt, or a uniform
+        begin(W.top === "uniform" ? "uniform" : W.top === "track" ? "tracksuit" : W.top === "camo" ? "camo jacket" : W.top, W.top === "jacket" ? "leather" : "cloth", "skin");
+        const outerX = { 4: 13, 5: 15, 8: -13, 9: -15 };
+        paintIf((v) => ARM_TRUNK.includes(v.part) && !(W.top !== "uniform" && v.part === 3 && v.y < 2), (v) => {
+          if (W.top === "camo") return woodland(v.x, v.y, v.z);
+          if (W.top === "track" && outerX[v.part] !== undefined && Math.abs(v.x - outerX[v.part]) <= 1 && Math.abs(v.z) <= 0) return [230, 230, 226];
+          if (W.top === "jacket" && v.part === 2 && v.z >= 5 && v.x === 0) return [150, 150, 150];
+          return vary(W.topRgb, v.x, v.y, v.z, W.top === "jacket" ? 0.07 : 0.04, 120);
+        });
+        if (W.top === "jacket") layer([1, 2], (x, y) => y >= 25 && y <= 28, (x, y, z) => vary(dark(W.topRgb, 0.1), x, y, z, 0.06, 121), 2);
+        if (W.top === "hoodie") {
+          // the hood up round the head, the face open; a front pocket
+          res.head = true;
+          layer([0, 1], (x, y, z) => y >= 29 && !(z >= 2 && y <= 39 && Math.abs(x) <= 3), (x, y, z) => vary(dark(W.topRgb, 0.08), x, y, z, 0.05, 122), 1);
+          stick("front", -4, 4, 2, 6, 1, (u, v) => (v === 6 || Math.abs(u) === 4 ? dark(W.topRgb, 0.15) : W.topRgb));
+        }
+        // the legs
+        const legRgb = W.legs === "jeans" ? [52, 70, 110] : W.legs === "track" ? W.topRgb : W.legs === "cargo" ? W.legsRgb : W.topRgb;
+        begin(W.legs === "jeans" ? "jeans" : W.legs === "track" ? "tracksuit" : W.legs === "cargo" ? "cargo trousers" : "uniform", "cloth", "skin");
+        paintIf((v) => (v.part === 3 && v.y < 2) || ((v.part === 12 || v.part === 14) && v.y > -40), (v) => {
+          if (W.legs === "track" && v.part !== 3 && Math.abs(v.x) >= 7 && Math.abs(v.z) <= 0) return [230, 230, 226];
+          if (W.legs === "jeans" && v.part !== 3 && (v.y === -22 || v.y === -9) && hash(v.x, v.y, v.z, 123) < 0.4) return [120, 140, 170]; // worn patches
+          return vary(legRgb, v.x, v.y, v.z, W.legs === "jeans" ? 0.06 : 0.04, 124);
+        });
+        if (W.legs === "cargo") for (const [face, lim] of [["left", (x) => x >= 1 && x <= 11], ["right", (x) => x <= -1 && x >= -11]]) stick(face, -2, 2, -14, -9, 1, (u, v) => (v === -9 ? dark(legRgb, 0.2) : legRgb), lim);
+        // shoes
+        begin(W.shoes, W.shoes === "sneakers" ? "polymer" : "leather");
+        if (W.shoes === "sneakers") layer([12, 13, 14, 15], (x, y) => y <= -42, (x, y, z) => (y <= -46 ? [60, 60, 62] : vary([232, 232, 228], x, y, z, 0.03, 125)));
+        else boots(W.bootRgb, -36);
+        if (W.gloves) { begin("gloves", "leather", "skin"); paintIf((v) => [6, 7, 10, 11].includes(v.part), () => W.gloves); }
+        if (W.pads) { begin("knee pads", "polymer"); layer([12, 14], (x, y, z) => z > 0 && y >= -25 && y <= -20, () => [30, 30, 32]); }
+        // the vest
+        if (W.vest === "carrier") {
+          begin("plate carrier", "aramid", "armour");
+          layer([2], (x, y) => y >= 7 && y <= 24, (x, y, z) => (y === 24 || y === 7 ? dark(W.vestRgb, 0.2) : vary(W.vestRgb, x, y, z, 0.04, 126)), 2);
+          layer([2], (x, y, z) => y >= 24 && y <= 27 && Math.abs(x) >= 2 && Math.abs(x) <= 5, () => W.vestRgb, 2);
+          // a pale identification panel across the back and the chest (no lettering)
+          stick("back", -4, 4, 18, 20, 1, () => [214, 214, 206]);
+          stick("front", -3, 3, 20, 21, 1, () => [214, 214, 206]);
+        } else if (W.vest === "rig") {
+          begin("chest rig", "cloth", "over");
+          rebase();
+          for (const sx of [-1, 1]) for (const k of strap([[2 * sx, 12, 7], [4 * sx, 20, 6], [5 * sx, 26, 0], [4 * sx, 20, -6], [0, 12, -6]], 2)) put(k, dark(W.vestRgb, 0.15));
+          stick("front", -6, 6, 6, 11, 1, (u, v, d, x, y, z) => (v === 11 || Math.abs(u) === 6 ? dark(W.vestRgb, 0.25) : vary(W.vestRgb, x, y, z, 0.04, 127)));
+          outerBelt(5, 6, dark(W.vestRgb, 0.25));
+        }
+        if (W.patch) { begin("shoulder patches", "cloth", "over"); for (const f of ["left", "right"]) stick(f, -1, 1, 20, 22, 1, (u, v) => (u === 0 && v === 21 ? dark(W.patch, 0.5) : W.patch), f === "left" ? (x) => x >= 7 : (x) => x <= -7); }
+        // the face
+        if (W.face === "skimask") {
+          begin("ski mask", "cloth", "skin");
+          res.head = true;
+          paintIf((v) => (v.part === 0 || v.part === 1) && !(v.z >= 3 && v.y >= 36 && v.y <= 38 && Math.abs(v.x) <= 3) && !(v.z >= 4 && v.y >= 32 && v.y <= 33 && Math.abs(v.x) <= 1), (v) => vary(W.faceRgb, v.x, v.y, v.z, 0.06, 128));
+        } else if (W.face === "bandana") {
+          begin("face bandana", "cloth", "over");
+          layer([0, 1], (x, y, z) => (y <= 35 && y >= 30 && z >= (res.head ? 2 : -1)) || (y >= 28 && y <= 30 && z >= 2), (x, y, z) => vary(W.faceRgb, x, y, z, 0.07, 129));
+          for (const [y, z] of [[34, -5], [33, -6], [32, -6]]) put(key(0, y, z), W.faceRgb); // the knot
+        } else if (W.face === "gasmask") {
+          begin("gas mask", "polymer", "over", (x, y, z, rgb) => (rgb[2] > 120 ? "glass" : null), 900);
+          res.head = true;
+          stick("front", -3, 3, 31, 38, 1, (u, v) => (v >= 36 && v <= 37 && Math.abs(Math.abs(u) - 2) <= 1 && Math.abs(u) >= 1 ? [120, 150, 170] : [40, 40, 42]));
+          stick("front", -1, 1, 30, 33, 2, (u, v, d) => (d === 2 && v <= 32 ? [70, 72, 68] : [40, 40, 42])); // the filter
+        }
+        // the head
+        if (W.head === "helmet") {
+          begin("helmet", "aramid", "armour", (x, y, z) => (W.visor && z >= 6 && y <= 38 ? "polymer" : null));
+          head((x, y) => y >= 37, (x, y, z) => vary(W.headRgb, x, y, z, 0.04, 130), 2);
+          layer([0], (x, y, z) => y === 37 && z >= 0, () => W.headRgb, 3);
+          if (W.visor) stick("front", -4, 4, 33, 36, 1, (u, v) => (v === 36 ? dark(W.headRgb, 0.2) : [110, 130, 150]));
+          if (W.goggles) for (let x = -3; x <= 3; x++) put(key(x, 40, 7), Math.abs(x) >= 1 && Math.abs(x) <= 2 ? [60, 120, 140] : [30, 30, 30]);
+        } else if (W.head === "beanie") {
+          begin("beanie", "cloth", "over");
+          res.head = true;
+          head((x, y) => y >= 38, (x, y, z) => vary(W.headRgb, x, y, z, 0.05, 131), 1);
+          layer([0], (x, y) => y >= 38 && y <= 39, (x, y, z) => dark(W.headRgb, 0.15), 2);
+        } else if (W.head === "cap") {
+          begin("cap", "cloth", "over");
+          res.head = true;
+          head((x, y) => y >= 39, (x, y, z) => vary(W.headRgb, x, y, z, 0.04, 132), 1);
+          for (let x = -3; x <= 3; x++) for (let z = 6; z <= 8; z++) put(key(x, 39, z), dark(W.headRgb, 0.1)); // the bill
+        }
+        if (W.headset) {
+          begin("headset", "polymer", "over", null, 350);
+          for (const [f, lim] of [["left", (x) => x >= 0], ["right", (x) => x <= 0]]) stick(f, -1, 1, 34, 36, 2, (u, v, d) => (d === 2 ? [60, 62, 60] : [30, 30, 30]), lim);
+          stick("front", 2, 3, 33, 33, 1, () => [30, 30, 30]); // the boom mic
+        }
+        if (W.shades) { begin("sunglasses", "polymer", "over", null, 30); stick("front", -3, 3, 36, 37, 1, (u, v) => (Math.abs(u) >= 1 ? [20, 22, 26] : [60, 60, 60])); }
+        break;
+      }
       case "flight-suit": {
         // an orange one-piece suit, a webbing harness, a white helmet with a
         // tinted visor down
@@ -1624,7 +1739,7 @@
     if (look.kit && look.kit !== "none") {
       const powered = kind.startsWith("powered") || kind.startsWith("angular");
       const full = look.kit === "full";
-      const POUCH = res.items.has("chest rig") ? [150, 128, 92] : kind === "tactical-urban" ? [36, 38, 40] : kind === "tactical-arctic" ? [210, 212, 214] : kind === "tactical-jungle" ? [70, 74, 50] : [74, 78, 62];
+      const POUCH = res.vestRgb ? res.vestRgb : res.items.has("chest rig") ? [150, 128, 92] : kind === "tactical-urban" ? [36, 38, 40] : kind === "tactical-arctic" ? [210, 212, 214] : kind === "tactical-jungle" ? [70, 74, 50] : [74, 78, 62];
       const MAG = [40, 40, 42], GUN = [34, 34, 36], STEELISH = [150, 154, 160];
       const pouchRgb = powered ? [60, 62, 60] : POUCH;
       const shade = (rgb, t) => mix(rgb, [0, 0, 0], t);
