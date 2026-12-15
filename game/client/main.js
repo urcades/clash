@@ -405,6 +405,17 @@ const duelMain = (DM) => {
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity / (1 + (AIM_ZOOM - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
+  // (painted look) 0 (zero) steps the look: painted with the painterly filter,
+  // painted alone, the plain look; this page's own, kept
+  const PAINTS = [{ look: true, filter: true }, { look: true, filter: false }, { look: false, filter: false }];
+  let paintStep = 0;
+  try { const v = Number(localStorage.getItem("duel.paint")); if (v >= 0 && v < PAINTS.length) paintStep = Math.floor(v); } catch { /* (no storage: painted) */ }
+  window.addEventListener("keydown", (e) => {
+    if (e.code !== "Digit0" || e.repeat || input.panel || e.ctrlKey || e.metaKey || e.altKey || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
+    paintStep = (paintStep + 1) % PAINTS.length;
+    try { localStorage.setItem("duel.paint", String(paintStep)); } catch { /* (not kept) */ }
+  });
+  window.duelPaint = (n) => { paintStep = ((Math.floor(n) % PAINTS.length) + PAINTS.length) % PAINTS.length; }; // (the console's, and screenshots')
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
   // the camera's last view matrix, where sounds are heard from)
@@ -12487,6 +12498,7 @@ const duelMain = (DM) => {
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
       wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
+      paint: PAINTS[paintStep], // (painted look: 0 steps it)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
