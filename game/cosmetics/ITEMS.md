@@ -1,0 +1,71 @@
+# Outfits as items (round 8, experimental)
+
+Every outfit in the viewer is now a set of separate items. Each item has its
+own voxels, a layer and a material for every voxel. Nothing here is wired
+into the game; `items.json` is a catalogue the game could import later.
+
+## items.json
+
+- `materials`: each material's density (kg/m³), `mg` (what one worn voxel
+  weighs, in milligrams), `sheet_mm` and whether the game already has it.
+- `items[]`: `name`, `outfit`, `layer`, `material` (the main one),
+  `materials` (voxel counts), `covers` (the game's armour pieces it sits
+  over, from `armour::piece_of`), `mass_g`, `voxel_count`, `voxels`.
+- Each voxel is `[part, x, y, z, material, rrggbb, flush]`. The cell is in the
+  part's own frame, as `armour::Cell` is (world = `armour::origins()[part]` +
+  cell). `flush` 1 means it lies in place of a skin cell, as the game's cloth
+  and mail suits do. 0 means it sits outside the body, as plate does.
+- Items an outfit borrows from the game's own suits are listed as
+  `{game: true, suit, piece}` and have no voxels of their own.
+
+Layers, from the skin out: `skin` (flush, like the game's cloth), `under`
+(worn under armour), `armour`, `over` (belts, mantles, sashes). An item keeps
+its whole shape even where a later one covers it, so a chiton is still a
+whole chiton under a cuirass.
+
+## Mass
+
+A worn voxel is a sheet over a 20 mm face, not a solid 20 mm cube. The game
+already weighs its own armour this way (tuning `armour.plate_g` 4600 mg,
+`armour.mail_g` 5000, `armour.cloth_g` 1250), so these use the same numbers
+for steel, iron, mail and cloth. The other materials are density × 400 mm² ×
+a sheet thickness.
+
+| material | game? | density | sheet | mg per voxel |
+|---|---|---|---|---|
+| steel, iron | yes | 7850, 7700 | 1.5 mm | 4600 (the game's plate) |
+| mail | yes | 7800 | | 5000 (the game's) |
+| cloth | yes | 300 | | 1250 (the game's) |
+| leather | yes | 900 | 3 mm | 1080 |
+| padding | yes | 250 | 15 mm | 1500 |
+| bronze | new | 8800 | 1.5 mm | 5280 |
+| scale (lamellar) | new | 4200 (plates + lacing) | 3 mm | 5040 |
+| fur | new | 350 | 15 mm | 2100 |
+| straw | new | 120 | 5 mm | 240 |
+| aramid (soft armour) | new | 1440 | 8 mm | 4610 |
+| polymer (plastic) | new | 1200 | 3 mm | 1440 |
+| ceramic (hard plate) | new | 2600 | 6 mm | 6240 |
+| glass (visors) | new | 2500 | 5 mm | 5000 |
+
+The resulting outfits are in a believable range: the legionary is about 13 kg
+(cuirass 9.6), the hoplite 15.5 (cuirass 8.1, greaves 3.5), the cataphract's
+scale coat 14.6, a robe 6 to 7, and the powered suits 30 to 68 kg.
+
+The new materials would each need a full `ITEM_MATERIALS` row (shear, impact,
+absorb, keen, shatter, point, spread) before the game could use them. Their
+rough feel: bronze is a softer, heavier steel; scale is between mail and plate;
+fur and straw are cloth that hardly stops anything; aramid catches points and
+spreads blunt blows; ceramic is very hard but shatters (`shatter_pm` high);
+polymer and glass are light and brittle.
+
+## Known rough spots
+
+- Robes and gowns are filled solid where they fall clear of the body, so
+  long ones weigh a little more than a real garment would.
+- A tunic under a cuirass is only drawn where it shows (sleeves and skirt).
+
+## Regenerate
+
+Open `index.html`. The "Items" list turns items on and off; "View: material"
+colours each voxel by material. `window.Cos.items(look, true)` returns the
+catalogue for one look.
