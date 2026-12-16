@@ -238,28 +238,41 @@ test("held_keys_ignore_the_panel_and_modifiers", () => {
   assert.deepEqual([Input.blockHeld(i), Input.crouchHeld(i), Input.cloneGuardHeld(i)], [true, true, true], "plain");
 });
 
-test("r_requests_a_reset_once", () => {
+test("r_requests_a_reload_once", () => {
   const i = Input.create();
-  assert.equal(Input.takeReset(i), false);
+  assert.equal(Input.takeReload(i), false);
   Input.keyDown(i, "KeyR", 0, false);
-  assert.equal(Input.takeReset(i), true);
-  assert.equal(Input.takeReset(i), false);
+  assert.equal(Input.takeReload(i), true);
+  assert.equal(Input.takeReload(i), false);
   Input.keyDown(i, "KeyR", 10, true);
-  assert.equal(Input.takeReset(i), false, "a held key does not repeat");
+  assert.equal(Input.takeReload(i), false, "a held key does not repeat");
   i.locked = true;
   Input.keyDown(i, "KeyR", 20, false);
-  assert.equal(Input.takeReset(i), true, "locked or not");
+  assert.equal(Input.takeReload(i), true, "locked or not");
+});
+
+test("escape_asks_for_the_menu_unless_it_closes_the_doll", () => {
+  const i = Input.create();
+  Input.keyDown(i, "Escape", 1000, false);
+  assert.equal(Input.takeMenu(i), "toggle");
+  Input.keyDown(i, "Tab", 2000, false);
+  Input.keyDown(i, "Escape", 3000, false);
+  assert.equal(i.tab, false);
+  assert.equal(Input.takeMenu(i), null, "the Escape that closed the doll");
+  i.lockLostAt = 4000;
+  Input.keyDown(i, "Escape", 4100, false);
+  assert.equal(Input.takeMenu(i), null, "the Escape that let go of the lock asked already");
 });
 
 test("shortcuts_with_ctrl_meta_or_alt_are_not_game_keys", () => {
   const i = Input.create();
   for (const code of ["KeyZ", "KeyG", "KeyR"]) Input.keyDown(i, code, 0, false, true);
   assert.equal(Input.takeAttack(i), null, "Ctrl+Z (undo), Ctrl+G, Cmd+R (reload) do not attack");
-  assert.equal(Input.takeReset(i), false);
+  assert.equal(Input.takeReload(i), false);
   Input.keyDown(i, "KeyG", 0, false, false);
   assert.deepEqual(Input.takeAttack(i), R(), "plain G still attacks");
   Input.keyDown(i, "KeyR", 0, false);
-  assert.equal(Input.takeReset(i), true, "no modifiers given counts as none");
+  assert.equal(Input.takeReload(i), true, "no modifiers given counts as none");
 });
 
 // -- held attacks ----------------------------------------------------------

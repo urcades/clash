@@ -35,7 +35,10 @@
 // instead (`takeHand`: "left" or "right", one-shot), never an attack and
 // never held: letting go of E with the button still down starts nothing,
 // and a button already down when E went down keeps charging and takes
-// nothing. R asks for a reset (`takeReset`), locked or not. F, C and B are
+// nothing. R asks for a reload of the gun in hand (`takeReload`), locked
+// or not. Escape (or the pointer lock lost to it) asks for the menu
+// (`takeMenu`: "toggle" or "open"); the menu holds the reset and the other
+// meta actions that R once had. F, C and B are
 // held keys, locked or not, tracked while down: F the block
 // (`blockHeld`), C the crouch (`crouchHeld`), B the clone's test guard
 // (`cloneGuardHeld`); none asks for an attack. `[` and
@@ -77,10 +80,11 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, take: null, sheathe: null, qAlone: false, reset: false, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
+    attack: null, take: null, sheathe: null, qAlone: false, reload: false, menu: null, lockLostAt: -1e9, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
     close: false, // (bodies, slice 4: Escape or TAB, to close the after-fight report)
     tab: false, // (bodies, slice 5: the paper doll is open)
+    menuOpen: false, // (the Esc menu is up: the game's keys and buttons are its)
   });
   const HAND_KEYS = { KeyZ: "left", KeyG: "right" };
   const HAND_BUTTONS = { 0: "left", 2: "right" };
@@ -88,6 +92,9 @@ window.Input = (() => {
   const TEST_KEYS = { KeyK: "light", KeyL: "heavy", KeyH: "hand" };
 
   const VIEWS = ["first", "third", "over"];
+  // An Escape this soon after the pointer lock went is the one that let go
+  // of it (a browser may or may not hand it on): it asked for the menu then.
+  const LOCK_ESCAPE_MS = 400;
   const TAB_OFF = new Set(["KeyE", "KeyO", "KeyY"]); // (bodies, slice 5: not taken while the doll is open)
 
   // Open or close the paper doll (bodies, slice 5). Opening lets go of the
@@ -148,13 +155,17 @@ window.Input = (() => {
     }
     else if (code === "KeyQ") { if (!i.panel && !modified) { i.held.add(code); i.qAlone = true; } }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
-    else if (code === "KeyR") { if (!i.panel && !modified) i.reset = true; }
+    else if (code === "KeyR") { if (!i.panel && !i.tab && !modified) i.reload = true; }
     else if (code === "Escape" || code === "Tab") {
       // (bodies, slice 4: the report closes; slice 5: TAB opens and closes
-      // the doll, Escape closes it)
+      // the doll, Escape closes it; an Escape with no doll open asks for
+      // the menu, unless it is the one that just let go of the lock, which
+      // asked already)
       if (!i.panel) {
+        const doll = i.tab;
         i.close = true;
         setTab(i, code === "Tab" ? !i.tab : false);
+        if (code === "Escape" && !doll && t - i.lockLostAt > LOCK_ESCAPE_MS) i.menu = "toggle";
       }
     }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
@@ -188,7 +199,7 @@ window.Input = (() => {
 
   // A mouse button pressed on the canvas.
   function mouseDown(i, button) {
-    if ((i.locked || over(i)) && !i.panel && !i.tab && HAND_BUTTONS[button]) press(i, HAND_BUTTONS[button], `mouse${button}`);
+    if ((i.locked || over(i)) && !i.panel && !i.tab && !i.menuOpen && HAND_BUTTONS[button]) press(i, HAND_BUTTONS[button], `mouse${button}`);
   }
 
   // A mouse button released (anywhere).
@@ -259,10 +270,26 @@ window.Input = (() => {
     return c;
   }
 
-  function takeReset(i) {
-    const r = i.reset;
-    i.reset = false;
+  // Whether R (a reload of the gun in hand) was pressed since the last call.
+  function takeReload(i) {
+    const r = i.reload;
+    i.reload = false;
     return r;
+  }
+
+  // The menu asked for since the last call: "toggle" (Escape), "open" (the
+  // pointer lock lost to the browser's Escape, or the window left), or null.
+  function takeMenu(i) {
+    const m = i.menu;
+    i.menu = null;
+    return m;
+  }
+
+  // The Esc menu shown or put away: while it is up everything is let go
+  // and only Escape reaches the game.
+  function setMenu(i, open) {
+    i.menuOpen = open;
+    if (open) releaseAll(i);
   }
 
   // The eye asked to move on since the last call ("left", "right" or null).
@@ -337,7 +364,7 @@ window.Input = (() => {
     const now = () => performance.now();
     const isLocked = () => document.pointerLockElement === canvas;
     canvas.addEventListener("click", () => {
-      if (i.panel || over(i) || isLocked()) return;
+      if (i.panel || i.menuOpen || over(i) || isLocked()) return;
       // Newer browsers return a promise that rejects when the lock is
       // refused (e.g. inside an embedding document); older ones may throw.
       try {
@@ -358,7 +385,11 @@ window.Input = (() => {
       // (a lock asked for by a click just before V brought the overhead
       // view: let it go again)
       if (i.locked && over(i)) document.exitPointerLock();
-      if (!i.locked && !over(i) && !i.tab) releaseAll(i);
+      if (!i.locked && !over(i) && !i.tab) {
+        releaseAll(i);
+        // (lost to the browser's Escape, not to the panel: the menu)
+        if (!i.panel && !i.menuOpen) { i.menu = "open"; i.lockLostAt = now(); }
+      }
     });
     window.addEventListener("blur", () => releaseAll(i));
     document.addEventListener("visibilitychange", () => {
@@ -367,6 +398,11 @@ window.Input = (() => {
     window.addEventListener("keydown", (e) => {
       // While the panel is open, keys belong to its fields.
       if (i.panel && e.code !== "Backquote") return;
+      // (the menu up: only Escape, which puts it away)
+      if (i.menuOpen) {
+        if (e.code === "Escape" && !e.repeat) i.menu = "toggle";
+        return;
+      }
       const was = i.tab;
       keyDown(i, e.code, now(), e.repeat, e.ctrlKey || e.metaKey || e.altKey);
       if ((i.panel || over(i) || i.tab) && isLocked()) document.exitPointerLock();
@@ -394,5 +430,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReset, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReload, takeMenu, setMenu, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, releaseAll, sample, attach };
 })();
