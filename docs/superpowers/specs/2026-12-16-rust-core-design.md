@@ -192,6 +192,22 @@ A part moves when the loop around it moves with it.
      mannequins and the one Stand.nearest names; its memory's Sets cross
      as lists. Checked over 42,000 random decisions against the old
      dress.js.
+     Hazard (`hazard.rs`, slice 5q): saving itself (out from under a
+     moving part, out of deep water, putting down or shedding what sinks
+     it, to water or off the fire when aflame, out of smoke, off thin
+     ice), the chances against the player (a rope cut, a lever held) and
+     waiting by a goal in danger, with the danger itself on its way (the
+     map's reachable places weighed by `danger`). The fixed map (Hazard.make's
+     zones, ropes, levers) is copied to the core once a place
+     (`hazard_make`); what changes (the water, the fire and its smoke,
+     the parts' poses and motions, a block's level, a segment, the
+     lever's offer) the page answers through a new import, `env.world`
+     (op, ...), which the server's bots will answer from its own water,
+     fire and mech (a `World`). Hazard.danger/fn/at stay the page's for
+     its own routing. Checked over 126,000 random checks (with
+     fires, smoke, moving and loose parts, cut ropes, deep water) and
+     14,000 frames of the test's walks to the lever and the rope against
+     the old hazard.js.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one

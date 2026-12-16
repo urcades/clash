@@ -26,6 +26,7 @@ pub mod brink;
 pub mod dress;
 pub mod feet;
 pub mod gear;
+pub mod hazard;
 pub mod cower;
 pub mod flight;
 pub mod gunner;

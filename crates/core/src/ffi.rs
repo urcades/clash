@@ -22,6 +22,9 @@ use crate::walk::{self, Frame, Ground, Walker, Wet};
 unsafe extern "C" {
     fn cb(kind: u32, x: f64, y: f64, z: f64) -> f64;
     fn now() -> f64;
+    /// What moves in the place, asked of the page (Hazard's [`World`]):
+    /// `op` and its arguments, see [`PageWorld`].
+    fn world(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64;
 }
 
 static mut OUT: Vec<f64> = Vec::new();
@@ -1317,4 +1320,135 @@ pub extern "C" fn dress_fn() -> u32 {
         _ => Val::Undef,
     };
     tape_answer(&r)
+}
+
+// ---- hazards (slice 5q) ----
+/// The page's world: what moves, asked through the `world` import (1
+/// water body (x y z bed) → depth, its wade afloat level under as fields
+/// 0..3; 2 a field; 3 water at (x z) → level or NaN, its bottom field 4;
+/// 4 by a fire (x y z); 5 smoke at (x y z); 6 mechanism i moving; 7 its
+/// pose; 8 its root's motion → −1 none, 1 falling or swinging, 0 else,
+/// its rate field 5; 9 loose; 10 block id's level; 11 a segment (ax ay az
+/// cx cz, level) → its `at` x or NaN, z field 6; 12 the offer at (x y z) →
+/// 1 or 0, its use field 8).
+struct PageWorld {
+    water: bool,
+    fire: bool,
+    mech: bool,
+}
+fn w(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64 {
+    unsafe { world(op, a, b, c, d, e) }
+}
+fn wf(k: f64) -> f64 {
+    w(2, k, 0.0, 0.0, 0.0, 0.0)
+}
+impl crate::hazard::World for PageWorld {
+    fn has_water(&self) -> bool {
+        self.water
+    }
+    fn has_fire(&self) -> bool {
+        self.fire
+    }
+    fn has_mech(&self) -> bool {
+        self.mech
+    }
+    fn water_body(&mut self, p: [f64; 3], bed: f64) -> crate::hazard::WaterBody {
+        let depth = w(1, p[0], p[1], p[2], bed, 0.0);
+        if !(depth > 0.0) {
+            return crate::hazard::WaterBody { depth, ..Default::default() };
+        }
+        crate::hazard::WaterBody { depth, wade: wf(0.0), afloat: wf(1.0) != 0.0, level: wf(2.0), under: wf(3.0) != 0.0 }
+    }
+    fn water_at(&mut self, x: f64, z: f64) -> Option<(f64, f64)> {
+        let l = w(3, x, z, 0.0, 0.0, 0.0);
+        if l.is_nan() { None } else { Some((l, wf(4.0))) }
+    }
+    fn by_fire(&mut self, x: f64, y: f64, z: f64) -> bool {
+        w(4, x, y, z, 0.0, 0.0) != 0.0
+    }
+    fn smoke_at(&mut self, p: [f64; 3]) -> f64 {
+        w(5, p[0], p[1], p[2], 0.0, 0.0)
+    }
+    fn moving(&mut self, i: usize) -> bool {
+        w(6, i as f64, 0.0, 0.0, 0.0, 0.0) != 0.0
+    }
+    fn pose(&mut self, i: usize) -> f64 {
+        w(7, i as f64, 0.0, 0.0, 0.0, 0.0)
+    }
+    fn row(&mut self, i: usize) -> Option<(bool, f64)> {
+        let r = w(8, i as f64, 0.0, 0.0, 0.0, 0.0);
+        if r < 0.0 { None } else { Some((r == 1.0, wf(5.0))) }
+    }
+    fn loose(&mut self, i: usize) -> bool {
+        w(9, i as f64, 0.0, 0.0, 0.0, 0.0) != 0.0
+    }
+    fn level(&mut self, id: usize) -> f64 {
+        w(10, id as f64, 0.0, 0.0, 0.0, 0.0)
+    }
+    fn segment(&mut self, a: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
+        let x = w(11, a[0], a[1], a[2], c[0], c[2]);
+        if x.is_nan() { None } else { Some([x, wf(7.0), wf(6.0)]) }
+    }
+    fn offer(&mut self, p: [f64; 3]) -> Option<f64> {
+        if w(12, p[0], p[1], p[2], 0.0, 0.0) != 0.0 { Some(wf(8.0)) } else { None }
+    }
+}
+/// Tape [map] (Hazard.make's, see hazard::Map::of) → its handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn hazard_make() -> u32 {
+    let a = tape_args();
+    let m = crate::hazard::Map::of(a.first().unwrap_or(crate::val::undef()));
+    let h = Box::into_raw(Box::new(m)) as usize as u32;
+    tape_answer(&crate::val::Val::Num(h as f64))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hazard_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut crate::hazard::Map) });
+}
+fn hazard_h<'a>(map: &'a crate::hazard::Map, place_h: f64, world: &'a mut PageWorld, v: &'a crate::val::Val, nav: Option<(&'a Nav, &'a mut Scratch)>) -> crate::hazard::H<'a> {
+    use crate::val::Val;
+    crate::hazard::H {
+        map,
+        b: unsafe { place(place_h as u32) },
+        w: world,
+        floats: !matches!(v.get("floats"), Val::Bool(false)),
+        wind: v.get("wind").num(),
+        vk: v.get("k"),
+        nav,
+        mech_reach: v.get("mechReach").num(),
+    }
+}
+/// Tape [map, place, me, level, ctx, view] → Hazard.bankOut's point or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn hazard_bank_out() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let map = unsafe { &*(a[0].num() as usize as *const crate::hazard::Map) };
+    let v = &a[5];
+    let mut world = PageWorld { water: v.get("water").truthy(), fire: v.get("fire").truthy(), mech: v.get("mech").truthy() };
+    let mut h = hazard_h(map, a[1].num(), &mut world, v, None);
+    let me = [a[2].n(0), a[2].n(1), a[2].n(2)];
+    let r = crate::hazard::bank_out(&mut h, me, a[3].num(), &a[4]);
+    tape_answer(&r.map(|p| Val::Arr(p.iter().map(|&x| Val::Num(x)).collect())).unwrap_or(Val::Null))
+}
+/// Tape [st, map, decision, ctx, k, now, place, nav (null: none), view {
+/// floats, wind, k, water, fire, mech, mechReach }] → [st, answer]
+/// (Hazard.decide past its `!H.v`).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn hazard_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(9, Val::Undef);
+    let mut st = a[0].spread();
+    let map = unsafe { &*(a[1].num() as usize as *const crate::hazard::Map) };
+    let r = {
+        let v = &a[8];
+        let mut world = PageWorld { water: v.get("water").truthy(), fire: v.get("fire").truthy(), mech: v.get("mech").truthy() };
+        let nav = if a[7].finite() { Some((unsafe { &*(nav(a[7].num() as u32) as *const Nav) }, scratch())) } else { None };
+        let mut h = hazard_h(map, a[6].num(), &mut world, v, nav);
+        crate::hazard::decide(&mut h, &mut st, &a[2], &a[3], &a[4], a[5].num())
+    };
+    tape_answer(&Val::Arr(vec![st, r]))
 }

@@ -323,9 +323,12 @@ to a drop, keeping its own back from one, `crates/core/src/brink.rs`, over
 the core's mirror of the place), exact over 15,900 random checks on the
 arena and the hall; and so is the clone at its armour stand (Dress: the
 choice by your weapon, the trip, going back mid-fight,
-`crates/core/src/dress.rs`), exact over 42,000 random decisions. Left in
-slice 5: Guard, Hazard (with the water, fire and moving parts it reads),
-Clone and the view itself. Under them, the swing's posing (attack.js's arm through
+`crates/core/src/dress.rs`), exact over 42,000 random decisions; and so
+are its hazards (Hazard: saving itself from water, fire, smoke, ice and
+moving parts, waiting out of danger, cutting a rope or pulling a lever
+over you, `crates/core/src/hazard.rs`, the page answering what the water,
+fire and parts are doing now), exact over 126,000 random checks and
+14,000 walked frames. Left in slice 5: Guard, Clone and the view itself. Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from
 attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of

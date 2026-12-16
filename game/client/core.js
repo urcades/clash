@@ -40,7 +40,9 @@ window.Core = (() => {
   // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
   const cbs = [null, null, null, null, null, null, null, null, null, null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
-  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos, masin: Math.asin, mlog: Math.log, mtan: Math.tan, matan: Math.atan } }).exports;
+  // (slice 5q) the place's hazards as they are now, asked by op: Hazard's
+  let worldFn = null;
+  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), world: (op, a, b, c, d, e) => worldFn(op, a, b, c, d, e), now: clock, msin: Math.sin, mcos: Math.cos, masin: Math.asin, mlog: Math.log, mtan: Math.tan, matan: Math.atan } }).exports;
   const mem = () => X.memory.buffer;
   const out = (n) => new Float64Array(mem(), X.out_ptr(), n);
   const freed = typeof FinalizationRegistry !== "undefined" ? new FinalizationRegistry(([f, h]) => X[f](h)) : null;
@@ -474,6 +476,21 @@ window.Core = (() => {
   const bladeFn = (args, rng) => withRng(rng, () => call("blade_fn", args, 4));
   // ---- the clone's feet (slice 5n) ----
   const feetDecide = (args, rng) => withRng(rng, () => call("feet_decide", args, 5));
+  // ---- hazards (slice 5q) ----
+  // the core's copy of Hazard.make's fixed map (made once a place, let go with it)
+  function hazardMake(map, owner) {
+    const h = call("hazard_make", [map], Infinity);
+    if (freed) freed.register(owner, ["hazard_free", h]);
+    return h;
+  }
+  // `f` with `world` the page's answers to the core's questions
+  function withWorld(world, f) {
+    const outer = worldFn;
+    worldFn = world;
+    try { return f(); } finally { worldFn = outer; }
+  }
+  const hazardDecide = (args, world) => withWorld(world, () => call("hazard_decide", args, 5));
+  const hazardBankOut = (args, world) => withWorld(world, () => call("hazard_bank_out", args, 5));
 
   // ---- the swing's posing (Attack's: crates/core/src/attack.rs) ----
   // A weapon row lent to the core once, by its key (the core keeps what
@@ -499,5 +516,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();
