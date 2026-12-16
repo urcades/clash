@@ -422,7 +422,7 @@ window.Gun = (() => {
   return {
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
-    recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF,
+    recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF, GUN_CURL,
     auto, reloadMs, SUPPORT_M,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
