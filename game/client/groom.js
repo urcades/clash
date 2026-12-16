@@ -79,7 +79,7 @@ window.Groom = (() => {
     "peasant", "chiton", "nomad", "druid", "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer",
     "powered-vanguard", "powered-salvage", "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
     "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap",
-    "flight-suit", "eva-suit"];
+    "flight-suit", "eva-suit", "visor-rig"];
   const KITS = ["none", "light", "full"];
   const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
   // [field, names, bits] (the outfit's fields after the body's 20 bits:
