@@ -19,7 +19,7 @@ its round, speed, magazine, cycle, kick, spread and the few new fields below.
 | `lmg` | `rifle-round` | 100-round drum, 11 rounds/s, 5.5 s reload, two hands, blooms but holds steadier than the gatling. |
 | `slug-gun` | `slug`, a 28 g solid slug at 480 m/s (3.2 kJ) | A shotgun firing one heavy slug a shell: breaks through cover and armour the pellets cannot. Pump, a shell at a time. |
 | `smg` | `round` (the pistol's) | 25 rounds/s (40 ms), 40-round stick, one hand or two, wide cone from the hip. |
-| `charge-pistol` | a battery (see below) | Hold to charge (up to 1.2 s), let go to fire a bolt whose energy grows with the charge and costs battery in step. A tap fires a weak bolt. |
+| `charge-pistol` | a battery (see below) | Plays like the energy pistols Ed named (Halo's plasma pistol, Marathon's V11 Punch): taps fire quick, visible, slowish bolts that sear; firing fast heats it until it vents. Held, it charges an overcharged bolt that curves gently toward the body in the reticle and breaks armour (shatters and cooks power armour's ceramic where it lands), costs about five taps of battery and overheats the gun ~1.5 s after. |
 | `beam` | a battery | Held, a continuous beam that deposits heat where it lands: chars flesh, heats armour, sets cloth, timber and oil alight. Drains its battery in a few seconds. |
 | `grenade-launcher` | `grenade`, slow (75 m/s), arcing | Bursts on impact: a blast that knocks out and cracks blocks near it (the place's matter rules), throws fragments, and strikes bodies by the blast. 6 in the cylinder, a round at a time. |
 | `flamethrower` | fuel (oil) | Held, a stream of burning oil globs: where one lands, oil spills and catches (the hazards' fire), burning on for its fuel; a body it splashes is lit. |
