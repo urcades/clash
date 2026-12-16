@@ -114,9 +114,9 @@ male-form entries in items.json (the outfit code works on both forms).
 
 Most of them wear the game's own cloth or mail suit underneath (padding,
 mail sleeves). Those pieces are listed as `{game: true, suit, piece}`.
-Seven outfits refinish the game's plate instead of adding cells:
-blackened-plate, munition-plate, russeted-plate, bronze-plate, russet-brass,
-black-brass and, under the hood, the outfit's `res.tint[suit](rgb, x, y, z)`.
+Six outfits refinish the game's plate instead of adding cells (the
+outfit's `res.tint[suit](rgb, x, y, z)`): blackened-plate, munition-plate,
+russeted-plate, bronze-plate, russet-brass and black-brass.
 Their game pieces carry `finish` (the outfit) and `recolour`: the game's own
 cells, `[part, x, y, z, rrggbb]` in armour::Cell's part frame, in the new
 colour. As items they are the game's plate pieces in a new finish. In
