@@ -373,6 +373,9 @@ pub enum Action {
     /// (The ladder, slice 3) the terminal in your half: the page opens its
     /// panel; points are spent by a `spend` line.
     Terminal,
+    /// (The gun range, slice 2) the ammo crate by the rack: full
+    /// magazines in the chest rig for the gun in hand (`gun::restock`).
+    Ammo,
 }
 
 /// (Hazards, slice 4) A `use` line: the thing (a mechanism's name, or a
@@ -767,6 +770,7 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     "push" => Action::Push,
                     "bell" => Action::Bell,
                     "terminal" => Action::Terminal,
+                    "ammo" => Action::Ammo,
                     a => return Err(bad(&format!("action {a}"))),
                 };
                 use_targets.push(w[3].to_string());

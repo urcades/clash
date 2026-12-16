@@ -76,6 +76,13 @@ box terminal wall 17900 0 -39000 18900 700 -38000 1000 700 1000 0 0
 box terminal-top wall 17600 700 -39300 18900 950 -37700 1300 250 1600 0 0
 use terminal terminal gate-s
 
+# ---- the ammo crate: against the outer east wall, south of the terminal;
+# E there fills the chest rig's magazines for the gun in hand
+box ammo timber 17800 0 -41800 18900 900 -40600 550 300 600 0 0
+box ammo-lid iron 17750 900 -41850 18950 960 -40550 1200 60 1300 0 0
+use ammo ammo gate-s
+anchor ammo 18350 0 -41200 0
+
 # ---- the halves: the corridor cut across at the middle of the west and east ----
 box half-w wall -19000 -1500 -500 -13000 4000 500 2000 500 1000 1 0
 box half-e wall 13000 -1500 -500 19000 4000 500 2000 500 1000 1 0

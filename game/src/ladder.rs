@@ -546,6 +546,8 @@ pub fn range_arm(db: &Db<Arena>) -> fold3::Result<()> {
             }
             Ok(())
         })?;
+        // (slice 2: its magazines, in a write of their own past the gun's ids)
+        crate::gun::stock_held(db, body)?;
     }
     Ok(())
 }
@@ -602,6 +604,22 @@ mod tests {
         crate::kits::choose(&db, 5, 1_000).unwrap();
         assert_eq!(held(crate::bodies::PLAYER).as_deref(), Some(crate::gun::RIFLE));
         assert_eq!(held(crate::bodies::CLONE).as_deref(), Some(crate::gun::PISTOL));
+        // (slice 2: a rig of magazines; a reload empties nothing but changes one)
+        crate::gun::stock_held(&db, crate::bodies::PLAYER).unwrap();
+        let rig = |body| db.read(|r| crate::gun::rig_of(r, body)).unwrap();
+        assert_eq!(rig(crate::bodies::CLONE).len(), usize::from(crate::gun::RIG_START));
+        assert_eq!(rig(crate::bodies::PLAYER).len(), usize::from(crate::gun::RIG_START));
+        let gun = db.read(|r| r.holds.get(&(crate::bodies::PLAYER, crate::bodies::RIGHT))).unwrap().unwrap();
+        let rounds = |item| db.read(|r| crate::gun::rounds(r, item)).unwrap();
+        let mag = usize::from(crate::gun::row(crate::gun::RIFLE).unwrap().mag);
+        assert_eq!(rounds(gun).len(), mag, "the rifle's spares went to the rig");
+        let shot: Vec<_> = rounds(gun).into_iter().take(3).map(|(_, id)| id).collect();
+        db.write(|tx| { for id in &shot { tx.items.remove(id)?; } Ok(()) }).unwrap();
+        crate::gun::reload_start(&db, crate::bodies::PLAYER, 100_000).unwrap();
+        crate::gun::reload_done(&db, crate::bodies::PLAYER, 200_000).unwrap();
+        assert_eq!(rounds(gun).len(), mag, "a full magazine in");
+        let left: Vec<usize> = rig(crate::bodies::PLAYER).iter().map(|(_, id, _)| rounds(*id).len()).collect();
+        assert_eq!(left.iter().filter(|&&n| n == mag - 3).count(), 1, "the old one back in its pouch: {left:?}");
     }
 
     #[test]

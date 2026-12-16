@@ -1370,7 +1370,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             Ok(ClientMsg::Choose(name, form)) => crate::build::choose(&db, &name, form),
             // (the new-game screens: the kit chosen with the body, at Start)
-            Ok(ClientMsg::Kit(n)) => crate::kits::choose(&db, n, now_ms()),
+            // (the gun range, slice 2: and its magazines on the chest rig)
+            Ok(ClientMsg::Kit(n)) => crate::kits::choose(&db, n, now_ms()).and_then(|()| {
+                if !crate::place::is_range() {
+                    return Ok(());
+                }
+                crate::gun::stock_held(&db, bodies::PLAYER).map_err(|e| format!("could not fill the rig: {e}"))
+            }),
             Ok(ClientMsg::Grow(body, report)) => {
                 if grow_rate.allow(came) {
                     crate::growth::effort(&db, body, report)
@@ -1579,6 +1585,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                                     bodies::set_grip(tx, bodies::CLONE, id, grip, bodies::RIGHT)
                                 })
                                     .map_err(|e| format!("could not arm the opponent: {e}"))?;
+                                // (slice 2: its magazines on its chest rig)
+                                crate::gun::stock_held(&db, bodies::CLONE).map_err(|e| format!("could not arm the opponent: {e}"))?;
                                 if let Some(id) = back {
                                     crate::ladder::bring_back(&db, id)?;
                                 }

@@ -522,6 +522,8 @@ pub enum Done {
     Bell,
     /// (The ladder, slice 3) the terminal: nothing here (the page's panel).
     Terminal,
+    /// (The gun range, slice 2) the ammo crate: the rig filled.
+    Ammo,
 }
 
 /// `body`, held last at `at` (feet, mm), does `use` line `u` at `now`
@@ -625,6 +627,11 @@ pub fn use_thing(db: &Db<Arena>, body: BodyId, u: usize, at: Option<[i32; 3]>, n
                 Ok(Done::Bell)
             }
             Action::Terminal => Ok(Done::Terminal),
+            Action::Ammo => {
+                drop(r);
+                crate::gun::restock(tx, body)?;
+                Ok(Done::Ammo)
+            }
             Action::Push => {
                 if td.kind != MechKind::Swing || loose(&r, b, t)? {
                     return refuse(format!("the {} does not swing", td.name));

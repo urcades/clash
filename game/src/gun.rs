@@ -516,7 +516,9 @@ pub fn reload_start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Str
         if loaded >= usize::from(g.mag) {
             return refuse("the gun is full".into());
         }
-        if !have.iter().any(|(s, _)| *s >= g.mag) {
+        // (the gun range, slice 2: or a magazine for it in the rig)
+        let weapon = r.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
+        if !have.iter().any(|(s, _)| *s >= g.mag) && !has_mag(&r, body, &weapon)? {
             return refuse("no rounds left".into());
         }
         let had = r.draws.get(&body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
@@ -555,8 +557,13 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
             }
             usize::MAX
         };
+        // (the gun range, slice 2: a gun with no spares of its own and a
+        // magazine in the rig changes magazines)
+        let spare = rounds(&r, gun)?.iter().any(|(s, _)| *s >= g.mag);
         drop(r);
-        load(tx, gun, g, most)?;
+        if spare || !change_mag(tx, body, gun, g, now_ms)? {
+            load(tx, gun, g, most)?;
+        }
         tx.draws.upsert(body, Draw { since_ms: 0, ..d })
     })
     .map_err(refusal)
@@ -596,6 +603,210 @@ pub fn reload_stop(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
         Ok(())
     })
     .map_err(refusal)
+}
+
+// ---- (The gun range, slice 2) magazines ----
+//
+// A magazine is an item of its own (`<gun>-mag`, no `weapons` row: the
+// swap and the rack refuse it, as a bandage roll) holding real rounds at
+// `Place::Quiver { bow: mag, slot }`, carried in the chest rig: belt slots
+// [`RIG_FIRST`].. (`Place::Belt`, after the five pouches the belt has),
+// [`RIG`] of them, over the cuirass. A gun fed by magazines carries no
+// spare rounds of its own: its reload ([`reload_done`]) takes the fullest
+// magazine of its kind from the rig; the rounds left in the gun go into
+// that magazine, which goes back in its pouch, or falls at the feet empty.
+// The range's guns come so ([`stock_rig`]); the ammo crate (`use ... ammo`)
+// fills the rig for the gun in hand (and a gun's own spares, for the guns
+// with no magazine: the revolver and the shotgun).
+
+/// The first belt slot of the chest rig, and how many pouches it has.
+pub const RIG_FIRST: u8 = 8;
+pub const RIG: u8 = 6;
+/// The guns fed by magazines, and their magazines' item names.
+pub const MAGS: [(&str, &str); 3] = [(PISTOL, "pistol-mag"), (RIFLE, "rifle-mag"), (CARBINE, "carbine-mag")];
+/// Full magazines the range gives with a gun.
+pub const RIG_START: u8 = 4;
+
+/// The magazine item name of gun `gun`, if it takes magazines.
+pub fn mag_of(gun: &str) -> Option<&'static str> {
+    MAGS.iter().find(|(g, _)| *g == gun).map(|(_, m)| *m)
+}
+
+/// The gun a magazine item `mag` feeds.
+pub fn gun_of_mag(mag: &str) -> Option<&'static str> {
+    MAGS.iter().find(|(_, m)| *m == mag).map(|(g, _)| *g)
+}
+
+/// Whether item name `weapon` is a magazine.
+pub fn is_mag(weapon: &str) -> bool {
+    gun_of_mag(weapon).is_some()
+}
+
+/// `body`'s chest rig as committed in `r`: (slot, magazine, its name), by slot.
+pub fn rig_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
+    let mut out = Vec::new();
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+        if let Place::Belt { body: b, slot } = item.at
+            && b == body
+            && slot >= RIG_FIRST
+            && is_mag(&item.weapon)
+        {
+            out.push((slot, id, item.weapon));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// The first kit id past every committed one (and past `after`).
+fn next_kit(r: &ArenaRead<'_>, after: ItemId) -> fold3::Result<ItemId> {
+    let last = r.items.range(KIT_FIRST..crate::hurl::FIRST).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>()?.into_iter().max();
+    Ok(last.map_or(KIT_FIRST, |l| l + 1).max(after))
+}
+
+/// `body`'s rig holds at least `n` full magazines for gun `gun` and none
+/// for another (each
+/// magazine of its kind filled, new ones in the free pouches), and the
+/// gun `held` (when given) has no spare rounds of its own; for a gun with
+/// no magazine, its spares are made whole instead. New items take kit ids
+/// past every committed one: call it in a transaction of its own, after
+/// the one that made the gun.
+pub fn stock_rig(tx: &mut ArenaWrite<'_>, body: BodyId, gun: &str, held: Option<ItemId>, n: u8) -> fold3::Result<()> {
+    let Some(g) = row(gun) else { return Ok(()) };
+    let r = tx.read();
+    let mut next = next_kit(&r, KIT_FIRST)?;
+    let Some(mag) = mag_of(gun) else {
+        // (the revolver, the shotgun: the gun's own spares made whole)
+        if let Some(item) = held {
+            let have = rounds(&r, item)?;
+            drop(r);
+            for slot in g.mag..g.mag + g.spare {
+                if !have.iter().any(|(s, _)| *s == slot) {
+                    tx.items.upsert(next, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: item, slot } })?;
+                    crate::items::restore(tx, next, g.round)?;
+                    next += 1;
+                }
+            }
+        }
+        return Ok(());
+    };
+    // (magazines for another gun go back: the crate's, or the rack's with
+    // the gun they fed; their rounds with them)
+    let mut rig = Vec::new();
+    let mut gone = Vec::new();
+    for (slot, id, name) in rig_of(&r, body)? {
+        if name == mag {
+            rig.push((slot, id, name));
+        } else {
+            gone.push(id);
+            gone.extend(rounds(&r, id)?.into_iter().map(|(_, round)| round));
+        }
+    }
+    let mut fill: Vec<(ItemId, Vec<u8>)> = Vec::new();
+    let mut kind = 0u8;
+    for (_, id, name) in &rig {
+        if name == mag {
+            kind += 1;
+            let have: Vec<u8> = rounds(&r, *id)?.into_iter().map(|(s, _)| s).collect();
+            fill.push((*id, (0..g.mag).filter(|s| !have.contains(s)).collect()));
+        }
+    }
+    let spares: Vec<ItemId> = match held {
+        Some(item) => rounds(&r, item)?.into_iter().filter(|(s, _)| *s >= g.mag).map(|(_, id)| id).collect(),
+        None => Vec::new(),
+    };
+    let free: Vec<u8> = (RIG_FIRST..RIG_FIRST + RIG).filter(|s| !rig.iter().any(|(t, _, _)| t == s)).collect();
+    drop(r);
+    for id in spares.into_iter().chain(gone) {
+        tx.items.remove(&id)?;
+        crate::items::forget(tx, id)?;
+    }
+    for (id, slots) in fill {
+        for slot in slots {
+            tx.items.upsert(next, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: id, slot } })?;
+            crate::items::restore(tx, next, g.round)?;
+            next += 1;
+        }
+    }
+    for slot in free.into_iter().take(usize::from(n.saturating_sub(kind))) {
+        let id = next;
+        next += 1;
+        tx.items.upsert(id, ItemRow { weapon: mag.into(), home: -1, at: Place::Belt { body, slot } })?;
+        for s in 0..g.mag {
+            tx.items.upsert(next, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: id, slot: s } })?;
+            crate::items::restore(tx, next, g.round)?;
+            next += 1;
+        }
+    }
+    Ok(())
+}
+
+/// (The ammo crate) `body`'s rig filled for the gun it holds: every
+/// pouch a full magazine of its kind ([`RIG`]); a gun with no magazine
+/// has its spares made whole. Refused holding no gun.
+pub fn restock(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    let Some((gun, _, _)) = held(tx, body)? else {
+        return refuse("hold a gun to take rounds for it".into());
+    };
+    let weapon = tx.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
+    stock_rig(tx, body, &weapon, Some(gun), RIG)
+}
+
+/// [`stock_rig`] for whatever gun `body` holds, [`RIG_START`] magazines,
+/// in a transaction of its own (the range's guns, as they are given).
+pub fn stock_held(db: &Db<Arena>, body: BodyId) -> fold3::Result<()> {
+    db.write(|tx| {
+        let Some((gun, _, _)) = held(tx, body)? else { return Ok(()) };
+        let weapon = tx.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
+        stock_rig(tx, body, &weapon, Some(gun), RIG_START)
+    })
+}
+
+/// The fullest magazine for gun `gun` in `body`'s rig, with a round in
+/// it, as committed in `r`: (magazine, its rounds by slot).
+fn fullest(r: &ArenaRead<'_>, body: BodyId, gun: &str) -> fold3::Result<Option<(ItemId, Vec<(u8, ItemId)>)>> {
+    let Some(mag) = mag_of(gun) else { return Ok(None) };
+    let mut best: Option<(ItemId, Vec<(u8, ItemId)>)> = None;
+    for (_, id, name) in rig_of(r, body)? {
+        if name != mag {
+            continue;
+        }
+        let have = rounds(r, id)?;
+        if !have.is_empty() && best.as_ref().is_none_or(|(_, b)| have.len() > b.len()) {
+            best = Some((id, have));
+        }
+    }
+    Ok(best)
+}
+
+/// The magazine change: the fullest magazine's rounds into the gun, the
+/// rounds the gun had into that magazine, which stays in its pouch, or
+/// falls at the feet empty.
+fn change_mag(tx: &mut ArenaWrite<'_>, body: BodyId, gun: ItemId, g: GunRow, now_ms: u64) -> fold3::Result<bool> {
+    let r = tx.read();
+    let weapon = r.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
+    let Some((mag, fresh)) = fullest(&r, body, &weapon)? else { return Ok(false) };
+    let old: Vec<ItemId> = rounds(&r, gun)?.into_iter().filter(|(s, _)| *s < g.mag).map(|(_, id)| id).collect();
+    drop(r);
+    for (j, id) in old.iter().enumerate() {
+        if let Some(row) = tx.items.get(id)? {
+            tx.items.upsert(*id, ItemRow { at: Place::Quiver { bow: mag, slot: j as u8 }, ..row })?;
+        }
+    }
+    for (i, (_, id)) in fresh.iter().enumerate().take(usize::from(g.mag)) {
+        if let Some(row) = tx.items.get(id)? {
+            tx.items.upsert(*id, ItemRow { at: Place::Quiver { bow: gun, slot: i as u8 }, ..row })?;
+        }
+    }
+    if old.is_empty() {
+        bodies::put_on_floor(tx, mag, body, now_ms, [0; 6])?;
+    }
+    Ok(true)
+}
+
+/// Whether `body` has a magazine with a round in it for gun `weapon`.
+fn has_mag(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool> {
+    Ok(fullest(r, body, weapon)?.is_some())
 }
 
 #[cfg(test)]

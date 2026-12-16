@@ -1024,6 +1024,7 @@ const duelMain = (DM) => {
   // (firearms, slice 4: the clone and the gun, Gunner, over Archer: its
   // memory, and its own recoil, Gun.shot's and Gun.settle's as the player's)
   window.duelGunner = () => ({ ...cb.gnr, last: cb.gunnerLast }); // (for the console and the browser checks)
+  window.duelRig = () => ({ pouches: Object.fromEntries(pouches || []), offer: swapOffer && swapOffer.text, rounds: [...arrowsBy].filter(([, x]) => x.kind === "quiver").length, drawn: [...itemShown].filter(([k]) => k >= 910 && k < 922) }); // (the gun range, slice 2: browser checks)
   window.duelClone = () => ({ id: cb.id, hands: holds ? [holds.get(`${cb.id}:0`), holds.get(`${cb.id}:1`)] : null, pos: cb.state.pos.slice(), you: player.p.slice(), mode: cb.mode, fighting, chooser: chooser.open, gun: holds && arms ? (Gun.held(holds, arms, cb.id) || {}).weapon : null, mine: holds && arms ? (Gun.held(holds, arms, PLAYER) || {}).weapon : null, belief: cb.senses && cb.senses.belief ? cb.senses.belief.kind : null }); // (the gun range: browser checks)
   let playerDonAt = -Infinity;
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
@@ -2079,6 +2080,31 @@ const duelMain = (DM) => {
       if (m && showWeapon(drawId, small ? small.weapon : Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
     }
   }
+  // (The gun range, slice 2) body `id`'s chest rig: the magazines in its
+  // pouches (belt slots RIG_FIRST.., the server's `gun::RIG_FIRST`), drawn
+  // in a row across the front of the chest, over the armour. Drawn ids
+  // 910..921: RIG_DRAW + RIG × (body − 1) + pouch (bodies 1, 2 only).
+  const RIG_FIRST = 8, RIG = 6, RIG_DRAW = 910, rigBones = Array.from({ length: 2 * RIG }, () => new Float32Array(16));
+  function rigMatrix(bones, k, out) {
+    const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
+    if (torso < 0) return null;
+    const o = 16 * torso, at = [-0.15 + 0.06 * k, 0.1, 0.22];
+    for (let i = 0; i < 12; i++) out[i] = bones[o + i];
+    for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
+    out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+    return out;
+  }
+  function drawRig(bodies, id, bones) {
+    if (id < 1 || id > 2) return;
+    const mine = pouches.get(id) || [];
+    for (let k = 0; k < RIG; k++) {
+      const drawId = RIG_DRAW + RIG * (id - 1) + k, h = mine.find((r) => r.slot === RIG_FIRST + k);
+      if (!h || !models.has(h.weapon)) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      if (itemShown.has(drawId) && itemShown.get(drawId) !== h.weapon) dropSet(drawId);
+      const m = rigMatrix(bones, k, rigBones[RIG * (id - 1) + k]);
+      if (m && showWeapon(drawId, h.weapon, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
   // (inventory, slice 1) what hangs on body `id`'s right hip and back
   // strap, drawn on its body posed by `bones`
   function drawHung(bodies, id, bones) {
@@ -2849,7 +2875,7 @@ const duelMain = (DM) => {
     }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
     gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), next = r.loaded.find((q) => !flying.has(q.round));
+    const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const muzzle = gunFrom(bowAim(standEye || player.p));
     if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
@@ -2867,6 +2893,12 @@ const duelMain = (DM) => {
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
   }
+  // (The gun range, slice 2) Gun `gun`'s rounds as body `body` has them:
+  // its own, and the rounds in the magazines for it in its chest rig.
+  function gunRounds(body, gun) {
+    const name = Gun.magOf(gun.weapon), mags = name ? (pouches.get(body) || []).filter((p) => p.weapon === name).map((p) => p.item) : [];
+    return Gun.rounds(arrowsBy, gun.item, gun.row.mag, mags);
+  }
   // E held with a gun in hand, room in its magazine and spare rounds, and
   // nothing nearer to take: it reloads (`reload 1 0`; done `reload 1 1`
   // after gun.reload_ms; let go early, `reload 1 2`). Whether E was the
@@ -2882,9 +2914,9 @@ const duelMain = (DM) => {
       return false;
     }
     if (!gun || target) return false;
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag);
+    const r = gunRounds(PLAYER, gun);
     if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
-    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); swapOffer = { text: `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
+    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); const fed = r.mags.filter((m) => m.n > 0); swapOffer = { text: fed.length ? `hold E: change magazine (${r.loaded.length}/${gun.row.mag}; ${fed.length} magazine${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
@@ -5631,6 +5663,22 @@ const duelMain = (DM) => {
         points.push(v.x * metres, v.y * metres, v.z * metres);
       }
       models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+      // (the gun range, slice 2: the magazines, the browser's own models:
+      // a steel box, longer for the rifle's and the carbine's, with a
+      // brass round showing at its lips)
+      for (const [name, tall, wide] of [["pistol-mag", 5, 1], ["rifle-mag", 8, 2], ["carbine-mag", 9, 2]]) {
+        // (in an olive pouch to two thirds of its height, the steel and the
+        // round's brass above it, so it shows against black power armour)
+        const mc = [], ms = Voxels.create(), mp = [], STEEL = [70, 72, 78], BRASS = [196, 150, 70], OLIVE = [96, 100, 62], pouch = Math.ceil((tall * 2) / 3);
+        for (let y = 0; y < tall; y++) for (let x = -1; x <= wide; x++) for (let z = 0; z < 3; z++) {
+          const inPouch = y < pouch, rim = x < 0 || x >= wide || z === 2;
+          if (!inPouch && rim) continue;
+          const rgb = inPouch ? OLIVE.map((c) => c - (y === pouch - 1 ? 0 : 10)) : y === tall - 1 && z === 0 ? BRASS : STEEL.map((c) => c + (x + z) * 6);
+          mc.push({ part: 0, x, y: y - tall + 2, z: z - 1, rgb });
+        }
+        for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
+      }
       // (inventory, slice 2: the quiver, a leather tube, the browser's own
       // model: about 9 cm across and 50 cm long at 20 mm voxels)
       {
@@ -7446,7 +7494,7 @@ const duelMain = (DM) => {
     if (!arms || !holds || !arrowsBy.size) return null;
     const gun = Gun.held(holds, arms, cb.id);
     if (!gun) return null;
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), kg = Gun.roundKg(arms, gun.row.round);
+    const r = gunRounds(cb.id, gun), kg = Gun.roundKg(arms, gun.row.round);
     return {
       guard: geared.guard, gun, hands: gunHands(cb.id, gun), loaded: r.loaded.map((q) => q.round).filter((q) => !flying.has(q)), spare: r.spare.length,
       reloadMs: gunKnobs().reloadMs, recoil: cb.recoil, vel: cb.vel, dragC: Gun.dragPerM(bowKnobs(), kg),
@@ -7463,7 +7511,7 @@ const duelMain = (DM) => {
     // (Shellshock: the same pull as the player's: its pellets, the cone; it
     // counts as aimed when it stands, from the hip when it moves; said for
     // the bot driven, not body 2)
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), first = r.loaded.filter((q) => q.round === f.round), rest = r.loaded.filter((q) => q.round !== f.round);
+    const r = gunRounds(cb.id, gun), first = r.loaded.filter((q) => q.round === f.round), rest = r.loaded.filter((q) => q.round !== f.round);
     const still = Math.hypot((cb.vel || [0, 0, 0])[0], (cb.vel || [0, 0, 0])[2]) < 0.5 ? 1 : 0;
     if (!net || !gunVolley(cb.id, gun, cb.recoil, first.concat(rest), f.from, f.dir, cb.vel, still, now, (line) => npcSend(line))) return;
     Gun.shot(cb.recoil, gun.row, muscleOf(cb.id), gunHands(cb.id, gun), now);
@@ -9605,7 +9653,7 @@ const duelMain = (DM) => {
     if (m[1] === "reload") {
       const gun = Gun.held(holds, arms, body);
       if (!gun) return;
-      const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
+      const r = gunRounds(body, gun), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
       const rounds = Math.ceil(Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length)) / Math.max(1, Number(gun.row.pellets) || 1)); // (shellshock: shells)
       const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
       heldSound(`loading:${body}`, "loading", stage === "start" && feed === "cylinder" ? at : null, stage === "start" && feed === "cylinder" ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
@@ -12118,6 +12166,7 @@ const duelMain = (DM) => {
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
+        drawRig(bodies, PLAYER, bones); // (the gun range, slice 2)
         drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }
       // (deathmatch, slice 2) each npc posed and drawn, by the one wiring
@@ -12341,6 +12390,7 @@ const duelMain = (DM) => {
           if (ro && ro.at && showItem(cb.draw.off, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: cb.draw.off, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
           drawStowed(bodies, cb.id, cb.draw.stowed, cb.bones, cb.stowedBones); // (3D-4)
           drawBelt(bodies, cb.id, cb.bones); // (blood, slice 2)
+          drawRig(bodies, cb.id, cb.bones); // (the gun range, slice 2)
           drawHung(bodies, cb.id, cb.bones); // (inventory, slice 1)
         } else for (const r of Object.values(lastHeld.get(cb.id))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
       };
