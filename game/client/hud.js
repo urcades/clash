@@ -253,7 +253,7 @@ window.Hud = (() => {
 
   // (blood, slice 2) With `wrap` (0..1 while the player wraps, else null)
   // the wrap's meter rings the same place the charge meter would.
-  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null, cross = null }) {
+  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null, cross = null, inset = 0 }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -331,7 +331,7 @@ window.Hud = (() => {
       ctx.fill();
     }
     if (cross && !over) crosshair(ctx, width / 2, height / 2, cross);
-    if (swap) hintAt(ctx, width, height, swap);
+    if (swap) hintAt(ctx, width, height, swap, inset);
     if (label) {
       ctx.font = `${LABEL_PX}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.textBaseline = "top";
@@ -345,7 +345,7 @@ window.Hud = (() => {
     // bottom left, above the testing bars when they show)
     if (seenLog && seenLog.length) logDraw(ctx, seenLog, MARGIN, false);
     const bars = wind ? windBars(wind, { width, height }) : [];
-    if (felt && felt.length) logDraw(ctx, felt, height - MARGIN - (bars.length ? bars.length * (BAR_H + BAR_GAP) + 12 : 0), true);
+    if (felt && felt.length) logDraw(ctx, felt, height - MARGIN - inset - (bars.length ? bars.length * (BAR_H + BAR_GAP) + 12 : 0), true);
     if (wind) windDraw(ctx, bars);
     if (screen) screenText(ctx, width, height, screen);
     if (report) reportDraw(ctx, width, height, report, !!screen);
@@ -521,10 +521,10 @@ window.Hud = (() => {
 
   // The swap hint at the bottom centre: a ring filling as E is held (none
   // with `ring` false), then the words; a refused swap's words above it.
-  function hintAt(ctx, width, height, { text, progress = 0, ring: hasRing = true, error = null }) {
+  function hintAt(ctx, width, height, { text, progress = 0, ring: hasRing = true, error = null }, inset = 0) {
     ctx.font = `${HINT_PX}px ui-monospace, Menlo, Consolas, monospace`;
     ctx.textBaseline = "middle";
-    const y = height - HINT_BOTTOM;
+    const y = height - Math.max(HINT_BOTTOM, inset + 22);
     if (error) {
       const w = ctx.measureText(error).width;
       ctx.fillStyle = BACKING;
