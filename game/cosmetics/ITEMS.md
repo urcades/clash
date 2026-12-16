@@ -144,3 +144,8 @@ shell (long and boxy, running back past the skull, its jaw cut back at an
 angle) with a cap-like peak jutting out over a big dark visor streaked amber
 (the lower face showing through at the bottom), mesh panels on the crown's
 sides, a dial and two buttons on each cheek and a lip at the back.
+
+Second revision: the visor is all orange like snow goggles (gold at the brow,
+deep orange below, toward rose at the sides as a polarized lens, two pale
+reflection streaks), and a chin guard now closes the face below the visor,
+covering the mouth and jaw and meeting the shell at a dark seam.
