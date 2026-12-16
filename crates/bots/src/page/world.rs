@@ -20,16 +20,8 @@ pub const GHOST: i64 = 7;
 pub const CLONE: i64 = 0;
 pub const MAX_FIGHTERS: i64 = 6;
 
-/// The arms rows (the `arms` frame).
-#[derive(Debug, Clone)]
-pub struct Arms {
-    pub weapons: Val,
-    pub attacks: Val,
-    pub materials: Val,
-    pub bows: Val,
-    pub throws: Val,
-    pub guns: Val,
-}
+pub use super::weapons::Arms;
+use super::weapons::{HoldMap, Weps};
 
 #[derive(Default)]
 pub struct World {
@@ -68,6 +60,19 @@ pub struct World {
     pub dm_due: f64,
     /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
     pub sets: HashSet<i64>,
+    /// `holds` (as shown: no cut runs on the host, Shellshock has none) and
+    /// the rest of the holds frame (stowed, backs, belts, hung, pouches,
+    /// withs, packs).
+    pub holds: HoldMap,
+    pub held_rest: crate::net::Holds,
+    /// `itemWeapon`: what each item held once is.
+    pub item_weapon: HashMap<i64, String>,
+    /// `rack`: the rack's places.
+    pub rack: BTreeMap<i64, Option<crate::net::Held>>,
+    /// `bodyFigures`: each body's figures, as the server last said.
+    pub figures: BTreeMap<i64, crate::net::Figures>,
+    /// The weapons module's state (muscle, swing timing, worn items).
+    pub weps: Weps,
 }
 
 impl World {
@@ -118,6 +123,33 @@ impl World {
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Holds(mut h) => {
+                // TODO(6e): Clone.holdsArrive's gate while a cut runs (melee), handlingHeard's sounds, Rack.swapHeld
+                let holds = std::mem::take(&mut h.holds);
+                for v in holds.values() {
+                    if let Some(w) = v.weapon.as_ref().filter(|w| !w.is_empty()) {
+                        self.item_weapon.insert(v.item, w.clone());
+                    }
+                }
+                self.holds = holds;
+                self.held_rest = h;
+            }
+            Msg::Rack(places) => self.rack = places,
+            Msg::Figures(figures) => {
+                // TODO: Panel/showStats/shading are the page's drawing
+                let ids: Vec<i64> = std::iter::once(GHOST).chain(self.npcs.iter().map(|n| n.id)).collect();
+                for id in ids {
+                    let f = figures.get(&id);
+                    let muscle = f.map_or(1000.0, |f| f.muscle as f64);
+                    if let Some(n) = self.npc_mut(id) {
+                        super::wind::set_endurance(&mut n.wind, f.map_or(1000.0, |f| f.endurance as f64));
+                    }
+                    self.weps.set_swing(id, (muscle * 1000.0).sqrt().floor());
+                    self.weps.set_muscle(id, muscle);
+                }
+                self.figures = figures;
+            }
+            Msg::Worn { item, worn } => self.weps.set_worn(item, worn),
             Msg::Scale(mm) => {
                 self.voxel_mm = Some(mm);
                 self.place_parts();

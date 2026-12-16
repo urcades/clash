@@ -153,6 +153,8 @@ pub struct Npc {
     pub dead_at: Option<f64>,
     pub hit_at: f64,
     pub hit_seen: f64,
+    /// Its wind (`n.wind`).
+    pub wind: super::wind::Wind,
 }
 
 impl Npc {
@@ -176,6 +178,7 @@ impl Npc {
             dead_at: None,
             hit_at: f64::NEG_INFINITY,
             hit_seen: f64::NEG_INFINITY,
+            wind: super::wind::Wind::default(),
         }
     }
 }

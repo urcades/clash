@@ -10,6 +10,7 @@ pub mod npc;
 pub mod place;
 pub mod rig;
 pub mod target;
+pub mod weapons;
 pub mod wind;
 pub mod world;
 
