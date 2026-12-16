@@ -15,14 +15,12 @@ an idle human seated through /dm/join and /ws?dm=).
 - The recording's reader (`rec.rs`), the keyed random streams (`rng.rs`,
   bots-replay.mjs's `seeded`), the replay (`bin/replay.rs`).
 - `dm-ping` answered `dm-pong <t>` (main.js 4980).
+- net.js's decoding (`net.rs`, `json.rs` for JSON.parse with JavaScript's
+  key order): every message of the recorded Shellshock match decodes, and
+  the same ones fail as in net.js (`bin/decode.rs`).
 
 ## To port (Shellshock first, from V8 coverage of a recorded match)
 
-- net.js: the messages the host is told (place, anatomy, tuning, arms,
-  bodies' voxels, pieces, wounds, breaks, holds, rack, stance, caps, eyes,
-  death, kind, blood, pain, organs, water, float, fire, mech, figures,
-  weather, grid, dm, dm-bots, dm-board, dm-back, dm-respawn, fired, floor,
-  worn, warmth, shove, shot, gridt/gridh/gridc).
 - main.js: what each message does to the page's world; the frame (the
   ghost player's part only where it touches the bots); npcThink's glue,
   mindView, playerLook, Bout.view; npcPose; the swing's machine; the gun

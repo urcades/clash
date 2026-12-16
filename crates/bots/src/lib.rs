@@ -15,6 +15,8 @@
 //! caller's (ms, as `performance.now()`); the server's wall clock as
 //! `Date.now()` is the start's date plus the clock's run since.
 
+pub mod json;
+pub mod net;
 pub mod rec;
 pub mod rng;
 

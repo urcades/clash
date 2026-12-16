@@ -174,7 +174,7 @@ const inPage = (code, o) => (own ? vm.runInContext(code, ctx, o) : vm.runInThisC
 // functions on the stack (positions left out: the same place in two
 // versions of a file)
 Error.stackTraceLimit = 64;
-const streams = new Map();
+const streams = new Map(), drawn = new Map();
 function seeded(key) {
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
@@ -193,6 +193,7 @@ inPage("Math").random = function random() {
   const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));
+  drawn.set(key, (drawn.get(key) || 0) + 1);
   return f();
 };
 const script = gameScript();
@@ -223,5 +224,7 @@ for (const e of events) {
   await flush();
 }
 process.stdout.write(out.join("\n") + "\n");
+// (Rust core, slice 6: --keys, each random stream's key and how many it drew, for the native host's port)
+if (args.includes("--keys")) for (const [k, n] of drawn) warn(`key ${n} ${k}`);
 const used = process.cpuUsage(cpu0);
 warn(`replayed ${frames} frames, ${out.length} lines sent, ${streams.size} random streams${stopped ? `; stopped: ${stopped}` : ""}; ${((used.user + used.system) / 1e6).toFixed(1)} s of CPU (${own ? "own context" : "node's context"})`);
