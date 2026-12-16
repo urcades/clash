@@ -64,6 +64,8 @@ window.Clone = (() => {
   // how far from the centre lines it keeps: 0.6 m from the field's walls
   // (the place's: the old room's at ±12 m)
   const limit0 = () => (window.Place ? window.Place.current().half : 12) - 0.6;
+  // (the gun range: a long place's z is held this much farther out)
+  const zMore = () => (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0);
   const STILL_S = 0.5, MIN_GAP_MS = 250;
   const STANDING = 0, KNEELING = 1, SITTING = 2, DRAGGING = 3, CRUMPLED = 4, CRAWLING = 7, RISING = 8;
   // capability bits of a `caps` line (game/src/caps.rs)
@@ -319,7 +321,7 @@ window.Clone = (() => {
     if (s.v > 0 && dist > 1e-6 && Number.isFinite(dist)) {
       // straight away from the player, held off the walls (sliding along them)
       const nx = clamp(s.pos[0] + (dx / dist) * s.v * dt, -limit, limit);
-      const nz = clamp(s.pos[2] + (dz / dist) * s.v * dt, -limit, limit);
+      const nz = clamp(s.pos[2] + (dz / dist) * s.v * dt, -limit - zMore(), limit + zMore());
       mx = nx - s.pos[0];
       mz = nz - s.pos[2];
       s.pos[0] = nx;
@@ -362,7 +364,7 @@ window.Clone = (() => {
     if (s.v > 0 && left > 1e-9) {
       const run = Math.min(s.v * dt, left);
       const nx = clamp(s.pos[0] + (gx / left) * run, -limit, limit);
-      const nz = clamp(s.pos[2] + (gz / left) * run, -limit, limit);
+      const nz = clamp(s.pos[2] + (gz / left) * run, -limit - zMore(), limit + zMore());
       mx = nx - s.pos[0];
       mz = nz - s.pos[2];
       s.pos[0] = nx;
@@ -413,7 +415,7 @@ window.Clone = (() => {
     window.Move.friction(c, dt);
     if (!(Math.hypot(c.v[0], c.v[2]) > SLID)) { s.coast = null; return [0, 0]; }
     const wx = s.pos[0] + c.v[0] * dt, wz = s.pos[2] + c.v[2] * dt;
-    const nx = clamp(wx, -limit, limit), nz = clamp(wz, -limit, limit);
+    const nx = clamp(wx, -limit, limit), nz = clamp(wz, -limit - zMore(), limit + zMore());
     if (nx !== wx) c.v[0] = 0;
     if (nz !== wz) c.v[2] = 0;
     const m = [nx - s.pos[0], nz - s.pos[2]];
@@ -433,7 +435,7 @@ window.Clone = (() => {
     const d = s.dash, M = window.Move;
     const travel = M.dashLeft(d.elapsed, dt);
     const nx = clamp(s.pos[0] + d.dir[0] * d.speed * travel, -limit, limit);
-    const nz = clamp(s.pos[2] + d.dir[1] * d.speed * travel, -limit, limit);
+    const nz = clamp(s.pos[2] + d.dir[1] * d.speed * travel, -limit - zMore(), limit + zMore());
     const mx = nx - s.pos[0], mz = nz - s.pos[2];
     s.pos[0] = nx;
     s.pos[2] = nz;

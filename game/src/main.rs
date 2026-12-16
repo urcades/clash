@@ -73,6 +73,27 @@ fn main() {
             None
         }
     };
-    let (route, sockets) = duel::arenas_app_modes(arenas, dm, guns);
+    // (the gun range: its own arenas, in the range's plan whatever the
+    // place above)
+    let range_dir = format!("{data}/arenas-range");
+    let range = if place == "range" {
+        None
+    } else {
+        match arenas::Arenas::new(&range_dir) {
+            Ok(a) => {
+                let _here = duel::place::index_of("range").map(duel::place::Here::set);
+                for id in a.delete_stale() {
+                    println!("deleted range arena {id}: unused for a day");
+                }
+                a.keep();
+                Some(a)
+            }
+            Err(e) => {
+                eprintln!("the range is off: could not make {range_dir}: {e}.");
+                None
+            }
+        }
+    };
+    let (route, sockets) = duel::arenas_app_ranged(arenas, range, dm, guns);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

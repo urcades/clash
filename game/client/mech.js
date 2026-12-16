@@ -28,7 +28,7 @@ window.Mech = (() => {
   // wheel has before any frame; mech.swing_ms, how long a swing takes to
   // die away; mech.reach_mm, how near E reaches, m)
   const DEFAULTS = { wheel_mrad_s: 700, swing_ms: 12000, reach: 1.6 };
-  const VERB = { sluice: "work the sluice", lift: "work the lift", drop: "trip the portcullis", wind: "turn the windlass", door: "open or shut the door", push: "push it", bell: "ring the bell: the next bout", terminal: "the terminal: spend your points" };
+  const VERB = { sluice: "work the sluice", lift: "work the lift", drop: "trip the portcullis", wind: "turn the windlass", door: "open or shut the door", push: "push it", bell: "ring the bell: the next bout", terminal: "the terminal: spend your points", ammo: "fill your magazines for the gun in hand" };
 
   function make(b) {
     const mechs = b.plan.mechs, n = mechs.length, B = b.orig || b.blocks;

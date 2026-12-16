@@ -113,15 +113,16 @@ window.Feet = (() => {
     return [Math.min(...xs) - RACK_SIDE, Math.max(...xs) + RACK_SIDE];
   }
   const room = () => window.Clone.LIMIT - WALL_KEEP;
+  const zMore = () => (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0); // (the gun range: a long place's z reaches farther)
   function inside(p) {
     const r = room();
-    if (Math.abs(p[0]) > r || Math.abs(p[1]) > r) return false;
+    if (Math.abs(p[0]) > r || Math.abs(p[1]) > r + zMore()) return false;
     const [x0, x1] = rackSpan();
     return !(p[0] >= x0 && p[0] <= x1 && (p[1] < wallZ() + RACK_KEEP || p[1] > -wallZ() - RACK_KEEP));
   }
   // `p` brought inside: into the room, then off the rack
   function keep(p) {
-    const r = room(), q = [Math.max(-r, Math.min(r, p[0])), Math.max(-r, Math.min(r, p[1]))];
+    const r = room(), rz = r + zMore(), q = [Math.max(-r, Math.min(r, p[0])), Math.max(-rz, Math.min(rz, p[1]))];
     const [x0, x1] = rackSpan();
     if (q[0] >= x0 && q[0] <= x1 && q[1] < wallZ() + RACK_KEEP) q[1] = wallZ() + RACK_KEEP;
     if (q[0] >= x0 && q[0] <= x1 && q[1] > -wallZ() - RACK_KEEP) q[1] = -wallZ() - RACK_KEEP;

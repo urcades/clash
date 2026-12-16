@@ -808,6 +808,8 @@ window.Bout = (() => {
       const h = holds.get(`${id}:${n}`), row = h && arms.weapons ? arms.weapons[h.weapon] : null;
       if (!row) continue;
       const st = Attack.style(row);
+      // (the gun range: a gun in hand is armed, whatever its blows' style)
+      if (arms.guns && arms.guns[h.weapon] && !out.armed) { out.armed = true; out.hand = hand; out.family = Attack.carryOf(row, 1); continue; }
       if (st === "shield") { if (!out.shield) { out.shield = hand; out.plate = h.weapon; } }
       else if (st === "fists") { out.gloves = true; out.family = out.family || "fists"; }
       else if (!out.armed) {
