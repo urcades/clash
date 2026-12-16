@@ -792,6 +792,23 @@ const duelMain = (DM) => {
     return it !== undefined && it !== null ? { item: typeof it === "object" ? it.item : it, weapon: null } : null;
   }
   let flameLights = []; // (weather and light, slice L2: this frame's, FireLight.gather)
+  // (Shellshock) The muzzle flashes: each shot's burst of light a little
+  // ahead of the muzzle, for Gun.FLASH_MS (and drawn at least once, however
+  // slow the frames), its strength by the round's energy; a shell's pellets
+  // (or one volley) one flash. Lit as a flame is (FireLight's "muzzle"):
+  // the place, the bodies and the fog around it. The player's own at
+  // OWN_FLASH of its strength: in fog a flash at the eye lights all the air
+  // seen, a white-out each shot.
+  const flashes = [], OWN_FLASH = 0.2;
+  let flashSeq = 0;
+  function muzzleFlash(from, v, kg, now, own) {
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, p = from.map((c, i) => c + (v[i] / sp) * 0.1);
+    const much = Math.min(1, 0.45 + (0.5 * (kg || 0.008) * sp * sp) / 4000) * (own ? OWN_FLASH : 1);
+    const near = flashes.find((f) => now - f.born < 30 && Math.hypot(f.p[0] - p[0], f.p[1] - p[1], f.p[2] - p[2]) < 0.4);
+    if (near) { near.much = Math.max(near.much, much); return; }
+    flashes.push({ p, much, born: now, shown: false, key: `m${++flashSeq}` });
+  }
+  window.duelFlash = (from, v, kg, own) => muzzleFlash(from, v || [0, 0, 400], kg || 0.008, performance.now(), own); // (browser checks: a flash there)
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
     litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
@@ -821,6 +838,13 @@ const duelMain = (DM) => {
       const f = oilFlames[i], p = [(f[0] + f[3]) / 2000, f[4] / 1000 + 0.08, (f[2] + f[5]) / 2000];
       fireExtra.push({ p, size: 0.32, light: i < 2 ? "body" : undefined, by: "oil" });
       if (i % 4 === 0 && litDrawn.length < 12) litDrawn.push({ id: `oil${i}`, p, lit: true });
+    }
+    for (let i = flashes.length - 1; i >= 0; i--) {
+      const f = flashes[i], age = now - f.born;
+      if (f.shown && age > Gun.FLASH_MS || age > 1000) { flashes.splice(i, 1); continue; }
+      f.shown = true;
+      const fade = Math.max(0.4, 1 - Math.max(0, age) / Gun.FLASH_MS);
+      fireExtra.push({ p: f.p, size: 0.05 + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key });
     }
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
@@ -2846,6 +2870,7 @@ const duelMain = (DM) => {
       if (!send(line)) break;
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
+      muzzleFlash(from, v, kg, now, body === PLAYER);
       flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }) });
     }
     if (any) Gun.heat(st, row, now);
@@ -4959,6 +4984,7 @@ const duelMain = (DM) => {
       if (flying.has(msg.round) || !arms) return;
       const gun = arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
+      muzzleFlash(msg.from, msg.v, kg, performance.now());
       flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
