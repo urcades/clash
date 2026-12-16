@@ -71,6 +71,8 @@ pub struct World {
     pub rack: BTreeMap<i64, Option<crate::net::Held>>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
+    /// The knobs the tuning frame sets.
+    pub knobs: super::knobs::Knobs,
     /// The weapons module's state (muscle, swing timing, worn items).
     pub weps: Weps,
 }
@@ -111,6 +113,8 @@ impl World {
                 for (key, value) in &values {
                     if let Some(k) = key.strip_prefix("move.") {
                         self.move_c.apply_tuning(k, value / 1000.0);
+                    } else {
+                        self.knobs.tuning(key, *value);
                     }
                 }
             }

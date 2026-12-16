@@ -470,3 +470,26 @@ pub fn refill(w: &mut Wind, lung_pm: f64, k: &Knobs) {
     reset(w);
     set_lungs(w, lung_pm, k);
 }
+
+impl Knobs {
+    /// `windKnobs` as the page's record (its keys in DEFAULTS' order), for
+    /// the minds that take it whole.
+    pub fn to_val(&self) -> clash_core::val::Val {
+        use clash_core::val::Val;
+        let mut o = Val::obj();
+        for (k, v) in [
+            ("dash", self.dash), ("light", self.light), ("heavy", self.heavy), ("charge", self.charge), ("jump", self.jump),
+            ("hold_per_s", self.hold_per_s), ("run_per_s", self.run_per_s), ("block", self.block), ("regen_per_s", self.regen_per_s), ("guard_regen", self.guard_regen),
+            ("rest_ms", self.rest_ms), ("fresh", self.fresh), ("gasp_ms", self.gasp_ms),
+            ("dash_floor", self.dash_floor), ("force_floor", self.force_floor), ("windup", self.windup), ("guard_floor", self.guard_floor), ("raise", self.raise), ("jump_floor", self.jump_floor),
+            ("lung_gain", self.lung_gain), ("lungs_floor", self.lungs_floor), ("rib", self.rib), ("ribs_floor", self.ribs_floor), ("clone_rest", self.clone_rest), ("clone_ready", self.clone_ready),
+        ] {
+            o.set(k, v.into());
+        }
+        o.set("show", self.show.into());
+        for (k, v) in [("swim_per_s", self.swim_per_s), ("under_per_s", self.under_per_s), ("smoke_per_s", self.smoke_per_s), ("flame_per_s", self.flame_per_s)] {
+            o.set(k, v.into());
+        }
+        o
+    }
+}
