@@ -405,6 +405,17 @@ const duelMain = (DM) => {
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity / (1 + (AIM_ZOOM - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
+  // (painted look) 0 (zero) steps the look: painted with the painterly filter,
+  // painted alone, the plain look; this page's own, kept
+  const PAINTS = [{ look: true, filter: true }, { look: true, filter: false }, { look: false, filter: false }];
+  let paintStep = 0;
+  try { const v = Number(localStorage.getItem("duel.paint")); if (v >= 0 && v < PAINTS.length) paintStep = Math.floor(v); } catch { /* (no storage: painted) */ }
+  window.addEventListener("keydown", (e) => {
+    if (e.code !== "Digit0" || e.repeat || input.panel || e.ctrlKey || e.metaKey || e.altKey || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
+    paintStep = (paintStep + 1) % PAINTS.length;
+    try { localStorage.setItem("duel.paint", String(paintStep)); } catch { /* (not kept) */ }
+  });
+  window.duelPaint = (n) => { paintStep = ((Math.floor(n) % PAINTS.length) + PAINTS.length) % PAINTS.length; }; // (the console's, and screenshots')
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
   // the camera's last view matrix, where sounds are heard from)
@@ -1305,10 +1316,28 @@ const duelMain = (DM) => {
     }
     return (sum * (Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250)) / 1000;
   };
+  // (faster networking: worked out once a body a frame, not at each ask:
+  // a suit of power armour's every voxel was walked several times a frame
+  // for each bot, about a ninth of the bots' helper's time)
+  const burdenMemo = new Map();
+  // (and the armour's weight, walked voxel by voxel, at most every 250 ms a
+  // body: a step's pace may lag a cut or a soaking by that much)
+  const armourWeights = new Map();
+  const armourWeight = (id) => {
+    const now = performance.now(), kept = armourWeights.get(id);
+    if (kept && now - kept.at < 250) return kept.w;
+    const w = Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs));
+    armourWeights.set(id, { at: now, w });
+    return w;
+  };
   const burdenOf0 = (id) => {
+    const kept = burdenMemo.get(id);
+    if (kept) return kept;
     const held = arms ? Weapons.carried(arms, holds, id) : null;
-    const worn = Weapons.armourBurden(armourOn(id), tuningValues, Rain.clothWeight(rain.bodies.get(id) || 0, rainKnobs)) + gearBurden(id); // (inventory, slice 4: and what it carries) (weather, slice 2: soaked cloth heavier)
-    return Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+    const worn = armourWeight(id) + gearBurden(id); // (inventory, slice 4: and what it carries) (weather, slice 2: soaked cloth heavier)
+    const b = Move.burden(held === null ? null : held + worn, arms ? Weapons.weight(arms, "broadsword") : null, bodyFigures.get(id));
+    burdenMemo.set(id, b);
+    return b;
   };
   // (blood, slice 3: a surging body steps quicker, Pain.pace)
   const burdenOf = (id) => {
@@ -2538,10 +2567,15 @@ const duelMain = (DM) => {
       drawn.add(arrow);
       if (showItem(id, arrow, "arrow", 0, false)) { bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE }); shown.add(id); }
     };
+    // (faster networking: the draw ids taken, gathered once a frame, not
+    // once an arrow: with many rounds about and every id taken, that was
+    // about a tenth of the bots' helper's time)
+    let taken = null;
     const slotOf = (arrow) => {
       if (arrowDraw.has(arrow)) return arrowDraw.get(arrow) - Bow.DRAW;
-      const taken = new Set(arrowDraw.values());
-      for (let i = 0; i < Bow.DRAWS; i++) if (!taken.has(Bow.DRAW + i)) { arrowDraw.set(arrow, Bow.DRAW + i); return i; }
+      if (!taken) taken = new Set(arrowDraw.values());
+      if (taken.size >= Bow.DRAWS) return -1;
+      for (let i = 0; i < Bow.DRAWS; i++) if (!taken.has(Bow.DRAW + i)) { arrowDraw.set(arrow, Bow.DRAW + i); taken.add(Bow.DRAW + i); return i; }
       return -1;
     };
     const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
@@ -3329,7 +3363,9 @@ const duelMain = (DM) => {
   const outfits = new Map(), dressed = new Map(), OUTFIT = 8000000;
   function lookCodeOf(id) {
     if (bodyLooks.has(id)) return bodyLooks.get(id);
-    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), bodyFigures.get(id)), formOf(id)));
+    // (drawn from its id and form only: its figures change as it grows
+    // and come after its kind, so a look drawn from them changed in play)
+    return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), null), formOf(id)));
   }
   const worldCells = (cells) => cells.map((c) => { const o = Groom.rebase(origins)[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; });
   function groomOf(id, set) {
@@ -10943,6 +10979,7 @@ const duelMain = (DM) => {
     requestAnimationFrame(frame);
   }
   function frameOnce(now) {
+    burdenMemo.clear();
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
     mechFrame(now); // (hazards, slice 4: the mechanisms)
@@ -12495,6 +12532,7 @@ const duelMain = (DM) => {
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
       wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
+      paint: PAINTS[paintStep], // (painted look: 0 steps it)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

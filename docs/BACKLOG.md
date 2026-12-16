@@ -80,6 +80,8 @@ whole yet.
 | #49 | Fixed the freeze on hitting or killing an opponent: the sound pass gave two functions one name (`breaksHeard`), so a rib or skull break threw inside the game's frame and no frame came after it. The bone cracks are renamed (`bonesHeard`) and guarded, and a throw in a frame now costs that frame only (logged once a second) | generation 36 |
 | #53 | Body cosmetics: hair (loose, painted tight styles, thick tails and plaits), a fringe, hair colour, skin tone, eye tint, beards; a Look step on the new-game screens (`look <body> <code>`, kept as `body.<id>.look`); the clone and bots draw a look from their figures; hair falls with the head or a cut scalp and clears beside a helmet. Clothing over armour still in the sandbox (#51) | not yet deployed |
 | (this PR) | Shellshock, slice 1: a guns-only deathmatch (S on the title, its own match at `/shellshock`, `mode=guns`). Everyone wears the new power armour (suit 6, `power-armour`: a black ceramic shell over an aramid backing, two new item materials with real masses); three kits (trooper with the rifle, gunslinger with the revolver, pistoleer with the pistol), bots included; the hall racks are emptied. Ceramic shatters: a round that meets it breaks a disc of the same piece out (`armour.shatter_mm`, 45 mm) and cracks a ring around it, thrown as black chips with gold fibre. Pistols and revolvers are stopped by fresh ceramic and wound through a broken patch; the rifle goes through and takes limbs off. From Blocks: a round leaves within a cone that blooms on held fire, widens on the move and tightens aimed (`spread_mrad`, `bloom_mrad`, `bloom_most_mrad` on each gun row; the player and the clone share it); a pump shotgun (8 pellets a shell; the breacher kit) and a 60-round carbine (the ranger kit); every page sees the others' rounds as tracers (`dm-fire`); rounds meeting the room have their own rate (`MEETS_PER_SECOND` 96). Blocks' rewind already holds for rounds (deathmatch blows are checked where the target was) | not yet deployed |
+| #52, #55, #56, (this PR) | Faster networking and fixes after the owner's deathmatch plays: smaller stream and join, 60 Hz poses, adaptive puppet delay (#52, gen 12); bots on a fixed 50 ms beat and late poses glide (#55, gen 13); bots' helper hot spots cut, knob `dm.bots` (#56, gen 14); a backlog keeps each body's newest pose, shots judged by arrival with 40 ms jitter allowed, joining lands only its own rounds, looks no longer reshuffle (this PR). See "Faster networking" below. |
+| (this PR) | The painted look: each voxel's colour nudged and mottled by noise fixed to the thing (bodies by their own cells, the place by its 20 mm cells and pattern), painted light (cool shadows, warm light), and a painterly screen filter (generalised Kuwahara) drawn off screen as the air is. `0` steps it: painted with the filter (default), painted alone, plain; kept per browser. Chosen from the diorama (#57, not merged), where corner AO and soft edges also looked good; those need per-face neighbour data the game's meshes don't carry yet. | not yet deployed |
 | (this PR) | Outfits in the game: the cosmetics sandbox's 36 outfits (ancient, sword and sorcery, tactical in five camos, insurgents and response team, flight and EVA suits, eight power suits) with kit (none, light, full), cloth dye and trim, on the Look step and in the look code (now up to 40 bits). Drawn only (`game/client/outfit.js`): the kit's real armour goes over it (an outfit's voxels on a worn piece are left off), it falls with a cut part, and an outfit's helmet clears hair. Six new item materials (bronze, scale, fur, straw, polymer, glass) that nothing is made of yet. Fixed: a chosen look never reached the page (the `kind` feed now wakes on `tuning`). Tourniquet and vanguard pauldron fixed. The warlord's and bikinis' borrowed game plate is left to the kits. Open: outfits give no protection or weight yet | not yet deployed |
 
 Also finished, with no code change: a survey of the codebase; a check of
@@ -221,7 +223,25 @@ each frame's work), now on a fixed 50 ms schedule (`BOTS_FRAME_MS`); a late
 pose glides on its last step up to 80 ms instead of freezing; the floor is 70.
 On one core locally the helper is most of the CPU (about 35 to 40 % of a
 core, the server 6 to 11 %, rain about 3 % of that); the live box's size is
-the lever left.
+the lever left. Measured live after that (2026-12-15, Shellshock): the bots' helper ran
+6 to 8 frames a second at about 150 ms of CPU a frame (budget 50), so bots
+moved 8 times a second with gaps up to 1.6 s; the network was fine. Two hot
+spots cut (arrow draw slots rebuilt per arrow; armour weight walked voxel by
+voxel several times a frame): about 16 % less helper CPU on a recorded match
+replayed. New knob `dm.bots` (5): the most bots a match fills with.
+After the owner's next play ("attacks never connect", looks reshuffling,
+2026-12-15): on the busy live box the server fell seconds behind on the bots'
+one socket (five bodies' poses plus their strikes and shots), so a player's
+blow was checked against where a bot was seconds before ("was not there");
+now a backlog keeps only each body's newest pose (locally, two busy cores:
+bots' poses late p99 about 2.5 s down to about 130 ms). Shots and reloads are
+judged by when their line came, a shot up to a third of its cycle (at most 40
+ms) early is let by (refused shots made later hits "not in flight"), and a page
+joining the match lands only its own body's rounds, not everyone's. A body's
+look without a chosen one is drawn from its id and form only (its figures
+change as it grows, and the look with them). Still seen: the bots' pages send
+`meets` for rounds already lodged or landed (refused, harmless), and many sword
+contacts are refused as "flinched" or "armour turned it" (rules, not lag).
 
 Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

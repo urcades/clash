@@ -768,13 +768,14 @@ pub fn fetch(db: &Db<Arena>, body: BodyId, arrow: ItemId) -> Result<(), String> 
 
 /// Every arrow in flight lies where it was loosed from (a page that
 /// reconnects flies none of them); (throwing, slice 1) a thrown thing in
-/// flight falls to the floor from there.
-pub fn land_flying(db: &Db<Arena>) -> fold3::Result<()> {
+/// flight falls to the floor from there. (Faster networking) `by`: only
+/// those that body loosed (a page joining the match).
+pub fn land_flying(db: &Db<Arena>, by: Option<BodyId>) -> fold3::Result<()> {
     db.write(|tx| {
         // (performance pass, slice 4: the items in flight, not every item)
         let flying: Vec<(ItemId, ItemRow)> = crate::items::held(&tx.read(), crate::schema::Holder::Air)?
             .into_iter()
-            .filter(|(_, i)| matches!(i.at, Place::Flying { .. }))
+            .filter(|(_, i)| matches!(i.at, Place::Flying { by: b } if by.is_none_or(|by| by == b)))
             .collect();
         for (id, row) in flying {
             let l = tx.read().loosed.get(&id)?;
@@ -1819,7 +1820,7 @@ mod arena_tests {
         // a reload: what flies lies where it was loosed
         draw(&db, PLAYER, T0 + 2000).unwrap();
         loose(&db, &a_loose(FIRST + 3, 1000), T0 + 2900).unwrap();
-        land_flying(&db).unwrap();
+        land_flying(&db, None).unwrap();
         assert!(matches!(at(&db, FIRST + 3), Place::Stuck { at } if at[0] == 0 && at[2] == -4000));
     }
 

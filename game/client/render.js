@@ -239,10 +239,53 @@ vec3 aired(vec3 c, highp vec3 p) {
   // and the clone's senses hide by the same rule
   const DARK_SIGMA = window.Sight ? Sight.DARK_SIGMA : 0.086, DARK_LEAST = 0.005;
   const FLAME_SEEN = window.Sight && Sight.FLAME_SEEN ? Sight.FLAME_SEEN : 2; // (fix 5) a flame's light counts this many times in the darkness's measure (Sight's)
+  // (painted look: docs and the experiment at game/diorama/) a voxel's
+  // colour nudged per voxel and mottled by noise fixed to the thing (p, m),
+  // \`grain\` its strength (0 none); and the light painted: a cool shadow,
+  // a warm light, a warm band where one turns to the other. uPaint 0: the
+  // plain look, as before.
+  const PAINT_GLSL = `uniform float uPaint;
+uint paintH(uvec3 v) {
+  v = v * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return v.x ^ v.y ^ v.z;
+}
+highp float paintHash(ivec3 c, uint s) { return float(paintH(uvec3(c + 65536) + uvec3(s * 7919u, s * 104729u, s * 1299709u)) & 0xffffffu) / 16777215.0; }
+float paintNoise(highp vec3 p) {
+  highp vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  ivec3 c = ivec3(i);
+  float a = mix(mix(paintHash(c, 1u), paintHash(c + ivec3(1, 0, 0), 1u), f.x), mix(paintHash(c + ivec3(0, 1, 0), 1u), paintHash(c + ivec3(1, 1, 0), 1u), f.x), f.y);
+  float b = mix(mix(paintHash(c + ivec3(0, 0, 1), 1u), paintHash(c + ivec3(1, 0, 1), 1u), f.x), mix(paintHash(c + ivec3(0, 1, 1), 1u), paintHash(c + ivec3(1, 1, 1), 1u), f.x), f.y);
+  return mix(a, b, f.z);
+}
+float paintFbm(highp vec3 p) { return 0.55 * paintNoise(p) + 0.3 * paintNoise(p * 2.13 + 11.7) + 0.15 * paintNoise(p * 4.37 + 3.1); }
+vec3 paintColour(vec3 c, highp vec3 p, ivec3 cell, float grain) {
+  float v = paintHash(cell, 3u) * 2.0 - 1.0, hue = paintHash(cell, 5u) * 2.0 - 1.0;
+  c *= 1.0 + 0.05 * grain * v;
+  c *= mix(vec3(1.0), hue > 0.0 ? vec3(1.04, 1.0, 0.95) : vec3(0.96, 0.99, 1.05), abs(hue) * 0.4 * grain);
+  float big = paintFbm(p * 2.2 + 5.0), mid = paintFbm(p * 7.0) - 0.5;
+  c *= 1.0 + grain * (0.22 * (big - 0.5) + 0.12 * mid);
+  c *= mix(vec3(1.0), mix(vec3(1.04, 1.0, 0.92), vec3(0.94, 0.98, 1.06), big), min(grain, 1.0));
+  return max(c, vec3(0.0));
+}
+vec3 paintLight(vec3 c, vec3 light) {
+  const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+  float l = dot(light, Y), full = max(dot(uKeyColor + uSkyAmb, Y), 0.05);
+  float t = smoothstep(0.12, 0.85, l / full);
+  vec3 col = c * light * mix(vec3(0.9, 0.95, 1.1), vec3(1.06, 1.0, 0.9), t);
+  col += c * vec3(0.35, 0.12, 0.02) * t * (1.0 - t) * 2.0 * l;
+  float y = dot(col, Y);
+  return max(mix(vec3(y), col, 1.12), vec3(0.0));
+}
+`;
   const LIT = `uniform highp vec3 uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uSkyAmb;
-uniform vec3 uGroundAmb;
+${PAINT_GLSL}uniform vec3 uGroundAmb;
 uniform highp sampler2DShadow uShadow;
 uniform highp mat4 uShadowVP[2];
 uniform highp vec4 uShadowInfo;
@@ -635,7 +678,12 @@ ${CUBE_EDGE}void main() {
   // the direct light wrapped a little past the edge, the old half-Lambert's
   // softness)
   vec3 shade = vAo < 0.05 ? vec3(1.0) : lightAt(n, face, vWorld, 0.35) * mix(0.55, 1.0, vAo);
-  vec3 c = min(vColor * shade, vec3(1.0));
+  vec3 c;
+  if (uPaint > 0.5 && vAo >= 0.05) {
+    // (painted look) noise fixed to the body's own cells, so it moves with it
+    vec3 albedo = paintColour(vColor, (vCell + vCorner) * 0.02, ivec3(floor(vCell + 0.5)), 1.0);
+    c = min(paintLight(albedo, shade), vec3(1.0));
+  } else c = min(vColor * shade, vec3(1.0));
   // (fix-ups: snow on things) a voxel's top facing the sky, kept still in
   // the snowfall, whitens voxel by voxel as the snow settles (a share of
   // them first, all at uSnowCap 1)
@@ -912,6 +960,11 @@ void main() {
     float stripe = 0.5 + 0.5 * sin(across * 180.0 + vShade * 40.0 + sin((wh.x >= wh.y ? uv.x : uv.y) * 3.0) * 2.0);
     c *= (0.84 + 0.2 * stripe) * mix(0.6, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
   }
+  if (uPaint > 0.5) {
+    // (painted look) per 20 mm cell and mottled, by the pattern
+    float grain = pattern == 0 ? 1.2 : pattern == 1 || pattern == 5 ? 1.3 : pattern == 12 ? 0.0 : pattern == 6 || pattern == 9 || pattern == 10 ? 0.6 : 0.85;
+    c = paintColour(c, vLocal, ivec3(floor(vLocal * 50.0 + vNormalL * 0.5)), grain);
+  }
   if (vHurt > 0.5) {
     // (slices 4-5) a hurt block: darker, and cracks across its face, more
     // with each level (chipped, cracked, cut into)
@@ -973,7 +1026,7 @@ void main() {
   }
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
-  outColor = vec4(sensed(min(c * shade + sheen, vec3(1.0)), vPos, edge), 1.0);
+  outColor = vec4(sensed(min((uPaint > 0.5 ? paintLight(c, shade) : c * shade) + sheen, vec3(1.0)), vPos, edge), 1.0);
 }`;
 
   // (weather, slice 2) The falling rain: thin streaks, one an instance,
@@ -1749,6 +1802,56 @@ void main() {
   }
   outColor = vec4(s.rgb * (1.0 - m), s.a + (1.0 - s.a) * m);
 }`;
+  // (painted look) what was drawn off screen, onto the screen through a
+  // painterly filter: a generalised Kuwahara (8 sectors, polynomial
+  // weights; Kyprianidis et al.), uRadius pixels: flat patches like brush
+  // strokes, edges kept
+  const PAINT_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uColor;
+uniform int uRadius;
+out vec4 outColor;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  int r = uRadius;
+  vec4 m[8];
+  vec3 s[8];
+  for (int k = 0; k < 8; k++) { m[k] = vec4(0.0); s[k] = vec3(0.0); }
+  float zeta = 2.0 / float(r), sz = sin(0.58);
+  float eta = (zeta + cos(0.58)) / (sz * sz);
+  ivec2 size = textureSize(uColor, 0) - 1;
+  for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) {
+    vec2 v = vec2(x, y) / float(r);
+    if (dot(v, v) > 1.0) continue;
+    vec3 c = texelFetch(uColor, clamp(at + ivec2(x, y), ivec2(0), size), 0).rgb;
+    float w[8];
+    float vxx = zeta - eta * v.x * v.x, vyy = zeta - eta * v.y * v.y, z;
+    z = max(0.0, v.y + vxx); w[0] = z * z;
+    z = max(0.0, -v.x + vyy); w[2] = z * z;
+    z = max(0.0, -v.y + vxx); w[4] = z * z;
+    z = max(0.0, v.x + vyy); w[6] = z * z;
+    vec2 u = 0.70710678 * vec2(v.x - v.y, v.x + v.y);
+    vxx = zeta - eta * u.x * u.x; vyy = zeta - eta * u.y * u.y;
+    z = max(0.0, u.y + vxx); w[1] = z * z;
+    z = max(0.0, -u.x + vyy); w[3] = z * z;
+    z = max(0.0, -u.y + vxx); w[5] = z * z;
+    z = max(0.0, u.x + vyy); w[7] = z * z;
+    float sum = 0.0;
+    for (int k = 0; k < 8; k++) sum += w[k];
+    float g = exp(-3.125 * dot(v, v)) / max(sum, 1e-5);
+    for (int k = 0; k < 8; k++) { float wk = w[k] * g; m[k] += vec4(c * wk, wk); s[k] += c * c * wk; }
+  }
+  vec4 o = vec4(0.0);
+  for (int k = 0; k < 8; k++) {
+    if (m[k].w <= 0.0) continue;
+    vec3 mean = m[k].rgb / m[k].w;
+    vec3 var = abs(s[k] / m[k].w - mean * mean);
+    float wk = 1.0 / (1.0 + pow(8000.0 * (var.r + var.g + var.b), 4.0));
+    o += vec4(mean * wk, wk);
+  }
+  outColor = vec4(o.w > 0.0 ? o.rgb / o.w : texelFetch(uColor, at, 0).rgb, 1.0);
+}`;
+  const NO_PAINT = Object.freeze({ look: false, filter: false });
   // (L3) what was drawn off screen, onto the screen
   const AIR_COPY_FS = `#version 300 es
 precision mediump float;
@@ -1869,6 +1972,7 @@ void main() {
     const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
     const airJoin = airProg ? program(gl, SKY_VS, AIR_JOIN_FS, "light in the air's join", warnOptional) : null;
     const airCopy = airJoin ? program(gl, SKY_VS, AIR_COPY_FS, "light in the air's copy", warnOptional) : null;
+    const paintProg = airCopy ? program(gl, SKY_VS, PAINT_FS, "painterly filter", warnOptional) : null; // (painted look: drawn off screen as the air is)
     // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
     const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
     gl.bindVertexArray(fireVao);
@@ -2080,6 +2184,7 @@ void main() {
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
       flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), shadowLeast: gl.getUniformLocation(prog, "uShadowLeast"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
       dark: gl.getUniformLocation(prog, "uDark"), darkFull: gl.getUniformLocation(prog, "uDarkFull"),
+      paint: gl.getUniformLocation(prog, "uPaint"), // (painted look)
     });
     const plainLit = (prog) => gl.getUniformLocation(prog, "uLit");
     // (L3) the even air's uniforms of a see-through thing's program (AIR_SEEN)
@@ -2105,6 +2210,7 @@ void main() {
           fall: gl.getUniformLocation(airProg, "uAirFall"), fog: gl.getUniformLocation(airProg, "uAirFog"), fogMix: gl.getUniformLocation(airProg, "uAirFogMix"), bank: gl.getUniformLocation(airProg, "uAirBank"), banks: gl.getUniformLocation(airProg, "uAirBanks") }, // (weather, slice 5: the fog's lie)
         join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
         copy: { prog: airCopy, color: gl.getUniformLocation(airCopy, "uColor") },
+        paint: paintProg ? { prog: paintProg, color: gl.getUniformLocation(paintProg, "uColor"), radius: gl.getUniformLocation(paintProg, "uRadius") } : null,
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
       } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
@@ -3344,6 +3450,7 @@ void main() {
     const setWind = (loc, w) => gl.uniform4f(loc, w ? w.v[0] : 0, w ? w.v[1] : 0, w ? w.carried[0] : 0, w ? w.carried[1] : 0);
     const blind = frame.blind || null, noise = blind && frame.noise ? frame.noise : null;
     const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
+    const paint = frame.paint || NO_PAINT; // (painted look) { look, filter }
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
     const eye = window.Mat.invert(frame.view) || IDENTITY;
     // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
@@ -3376,8 +3483,11 @@ void main() {
     // off screen, the air's pass laid over it, then the see-through
     // things, then all of it onto the screen; with nothing in it, as before
     const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
-    const airT = airOn ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
-    if (airT) gl.bindFramebuffer(gl.FRAMEBUFFER, airT.scene.fb);
+    // (painted look) the painterly filter draws off screen too, in the air's targets
+    const filterOn = !!(paint.filter && r.air && r.air.paint);
+    const offT = airOn || filterOn ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
+    const airT = airOn ? offT : null;
+    if (offT) gl.bindFramebuffer(gl.FRAMEBUFFER, offT.scene.fb);
     // the sky: murked by the lesser eye (all of it only when both are blind)
     const clear = blind ? window.Sight.murkColor(horizon, Math.min(blind.left, blind.right), blind.keep) : horizon;
     gl.clearColor(clear[0], clear[1], clear[2], 1);
@@ -3430,6 +3540,7 @@ void main() {
       gl.uniform4f(p.dark, eye[12], eye[13], eye[14], Math.max(0, Math.min(1, frame.dazzle || 0))); // (L4)
       gl.uniform1f(p.darkFull, window.Sight ? Sight.adapted(frame.light || null) : 0);
       gl.uniform1i(p.flames, flames.count);
+      gl.uniform1f(p.paint, paint.look ? 1 : 0); // (painted look)
       gl.uniform1f(p.shadowLeast, r.leastOff ? -1 : FLAME_SHADOW_LEAST); // (deathmatch, slice 6c)
       if (flames.count) {
         gl.uniform4fv(p.flame, flames.pos, 0, 4 * flames.count);
@@ -3930,17 +4041,20 @@ void main() {
       gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
-    if (airT) {
-      // (L3) all of it onto the screen: resolved, then copied
+    if (offT) {
+      // (L3) all of it onto the screen: resolved, then copied (painted
+      // look: through the painterly filter, its radius ~3 CSS pixels)
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, airT.scene.fb);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, airT.colorFb.fb);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, offT.scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, offT.colorFb.fb);
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.useProgram(r.air.copy.prog);
+      const q = filterOn ? r.air.paint : r.air.copy;
+      gl.useProgram(q.prog);
       gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D, airT.color);
-      gl.uniform1i(r.air.copy.color, 7);
+      gl.bindTexture(gl.TEXTURE_2D, offT.color);
+      gl.uniform1i(q.color, 7);
+      if (filterOn) gl.uniform1i(q.radius, Math.max(2, Math.min(5, Math.round(3 * w / Math.max(1, r.canvas.clientWidth || w)))));
       gl.activeTexture(gl.TEXTURE0);
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);

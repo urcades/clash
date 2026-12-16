@@ -354,10 +354,12 @@ window.Hits = (() => {
   const strikesBlunt = (head, contact) => contact === "blunt" || (!!head && (head.contact === "blunt" || (head.contact === "piercing" && contact !== "point")));
 
   // The worn materials that keep a prediction off (items.rs MATERIALS, by
-  // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail).
-  // Leather, padding and cloth do not (the owner: cloth and padding no
-  // longer block; leather, as soft, is a guess): throughSoft prices them.
-  const HARD = new Set([0, 1, 2, 5, 6, 7, 9, 11, 12, 16]); // (Shellshock: ceramic; outfits: bronze, scale, glass)
+  // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail,
+  // power armour's ceramic; outfits: bronze, scale, glass). Leather,
+  // padding, cloth and aramid do not (the owner: cloth and padding no
+  // longer block; leather and aramid, as soft, are guesses): throughSoft
+  // prices them.
+  const HARD = new Set([0, 1, 2, 5, 6, 7, 9, 11, 12, 16]);
   // The cells right over voxel `v` (Voxels.key's): its own, and out from
   // each of its open faces (the neighbour not in its body: `occupied(key)`)
   // up to `reach` cells, to the first one of its body: what lies over a
