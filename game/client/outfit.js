@@ -978,6 +978,144 @@ window.Outfit = (() => {
         if (W.shades) { begin("sunglasses", "polymer", "over", null, 30); stick("front", -3, 3, 36, 37, 1, (u, v) => (Math.abs(u) >= 1 ? [20, 22, 26] : [60, 60, 60])); }
         break;
       }
+      case "visor-rig": { // (round 13, sandbox 619bff1)
+        // (round 13) power-armour-adjacent: a light grey padded suit with
+        // plates at the knees and thighs, a bulky helmet with a big tinted
+        // wraparound visor and pods at the ears, a chunky slate-blue modular
+        // rig (chest pouches with red tabs, a buckle ladder, big pouches at
+        // the waist), a yellow hose from a tank on the back
+        const SUIT = [178, 180, 178], SUIT_DARK = [134, 136, 136], SLATE = [66, 84, 106], BLACK = [26, 26, 28], YELLOW = [214, 210, 52], RED = [214, 52, 48];
+        res.head = true;
+        begin("suit", "polymer", "under");
+        const sh = shell(body, (part) => (part === 0 ? 0 : part === 7 || part === 11 ? 0 : 1));
+        for (const [k, c] of sh) {
+          const [x, y, z] = unkey(k);
+          let rgb = vary(SUIT, x, y, z, 0.025, 180);
+          if ((c.part === 5 || c.part === 9) && (y === 0 || y === 1)) rgb = BLACK; // wrist bands
+          if ((c.part === 12 || c.part === 14) && (y === -2 || y === -21)) rgb = SUIT_DARK; // seams
+          if (c.part === 14 && y <= -5 && y >= -19 && (y + 99) % 3 === 0) rgb = BLACK; // grip stripes round one thigh
+          setCell(k, rgb);
+        }
+        begin("gloves", "polymer", "skin");
+        paintIf((v) => [6, 7, 10, 11].includes(v.part), () => [150, 152, 152]);
+        begin("thigh and knee plates", "ceramic");
+        layer([12], (x, y, z) => z > 0 && y >= -18 && y <= -6, (x, y, z) => (y === -6 || y === -18 ? SUIT_DARK : vary([196, 198, 196], x, y, z, 0.02, 181)), 2);
+        layer([12, 14], (x, y, z) => z > 1 && y >= -25 && y <= -20, (x, y, z) => (y === -20 || y === -25 ? SUIT_DARK : [196, 198, 196]), 2);
+        begin("boots", "polymer");
+        boots(SUIT_DARK, -40);
+        // the helmet: two cells round the head, a ridge on top; open under
+        // the visor at the mouth and chin
+        // the helmet, after a full-face motorcycle helmet: a long, boxy
+        // shell running back past the skull, its jaw cut back at an angle; a
+        // big dark visor in the face opening (streaked amber, the lower face
+        // showing through at the bottom); a cap-like peak jutting out over
+        // it; a mesh panel on each side of the crown; a dial and buttons on
+        // the cheeks; a lip at the back
+        const GREY = [176, 178, 176], PALE = [198, 200, 198], SHADE = [140, 142, 142];
+        // the face opening: from the brow down past the mouth, the nose, mouth
+        // and chin's front bare. Goggles fill its top: a lens over the eyes
+        // and cheekbones, its lower edge cut up round the bridge of the nose,
+        // laid one cell off the face and wrapping back into the shell at the
+        // sides. Below, the chin guard wraps the jaw and the bottom of the
+        // face and meets the shell at the cheeks.
+        const OPEN = (x, y) => y >= 30 && y <= 38 && Math.abs(x) <= (y <= 31 ? 2 : 3);
+        const LENS_AT = (x, y) => y >= 35 && y <= 38 && Math.abs(x) <= 3 && !(y === 35 && Math.abs(x) <= 1);
+        // the goggles: a band round the front of the head like a cylinder,
+        // from temple to temple, its lower edge cut up round the nose
+        const BAND = (x, y, z) => y >= 34 && y <= 38 && z >= -1 && !(y === 34 && Math.abs(x) <= 2) && !(y === 35 && Math.abs(x) <= 1);
+        const bandR = (x, z) => Math.hypot(x, z - 0.3);
+        const SIDE_LENS = () => false;
+        const faceZ = new Map();
+        for (const k of occ) { const [x, y, z] = unkey(k); if (y >= 28 && y <= 41 && body.get(k).part <= 1) faceZ.set(x + "," + y, Math.max(faceZ.get(x + "," + y) ?? -99, z)); }
+        const lens = new Set();
+        begin("helmet", "polymer", "armour", (x, y, z) => (lens.has(key(x, y, z)) ? "glass" : null), 2400);
+        const lensRgb = (x, y) => {
+          // orange like snow goggles: gold at the brow, deep orange below,
+          // toward rose at the sides as a polarized lens; streaks of light
+          const t = (38 - y) / 4, side = Math.min(1, Math.abs(x) / 6.5);
+          let rgb = mix(mix([250, 196, 54], [232, 108, 30], t), [196, 70, 92], side * side * 0.6);
+          if ((x === -2 && y >= 36) || (x === 1 && y >= 37)) rgb = mix(rgb, [255, 244, 200], 0.5);
+          return rgb;
+        };
+        const shellOf = (x, y, z) => {
+          const e = (Math.abs(x) / 6.3) ** 3 + (Math.abs(y - 36.6) / 7.4) ** 3 + (Math.abs(z + 0.3) / 7.8) ** 3;
+          if (e > 1) return false;
+          if (y <= 32 && z > 8 - (32 - y) * 0.6) return false; // the jaw cut back
+          if (y >= 42 && z > 4) return false; // the brow rounded over
+          return true;
+        };
+        const front = new Map(); // x,y → the shell's frontmost z
+        for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) if (shellOf(x, y, z)) { const id = x + "," + y; front.set(id, Math.max(front.get(id) ?? -99, z)); }
+        for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) {
+          if (!shellOf(x, y, z) || occ.has(key(x, y, z))) continue;
+          if (z >= 1 && OPEN(x, y)) continue; // the opening
+          if (BAND(x, y, z) && bandR(x, z) >= 4.6) continue; // where the goggles wrap
+          if ((y === 39 || y === 33) && z >= -1 && bandR(x, z) >= 4.6 && !(y === 33 && OPEN(x, y))) { put(key(x, y, z), [36, 36, 38]); continue; } // the goggles' frame
+          let rgb = vary(GREY, x, y, z, 0.02, 182);
+          if (SIDE_LENS(x, y, z)) { rgb = lensRgb(x, y); lens.add(key(x, y, z)); }
+          else if (z >= 1 && (OPEN(x + 1, y) || OPEN(x - 1, y) || OPEN(x, y + 1) || OPEN(x, y - 1)) && z >= front.get(x + "," + y) - 2) rgb = z >= front.get(x + "," + y) ? [36, 36, 38] : SHADE; // the opening's rim, grey within
+          else if (Math.abs(x) >= 5 && y >= 39 && y <= 42 && z >= -1 && z <= 4) rgb = (x + y + z) & 1 ? [104, 106, 106] : [150, 152, 152]; // the mesh
+          else if (y >= 42 && z <= -3 && z >= -6 && Math.abs(x) <= 3) rgb = PALE; // a pale panel on the crown
+          else if (y <= 34 && z >= -2) rgb = z === -2 ? [36, 36, 38] : y <= 29 && z >= 2 && Math.abs(x) <= 3 ? (z >= 5 && Math.abs(x) <= 1 && (x & 1) === 0 ? [120, 122, 122] : PALE) : vary([188, 190, 188], x, y, z, 0.02, 184); // the chin guard, a seam where it meets the shell
+          put(key(x, y, z), rgb);
+        }
+        // the goggles' lens: a curved band one to two cells off the face,
+        // running round into the temples
+        for (let y = 34; y <= 38; y++) for (let x = -7; x <= 7; x++) for (let z = -1; z <= 8; z++) {
+          const r = bandR(x, z), k = key(x, y, z);
+          if (!BAND(x, y, z) || r < 5.1 || r > 6.4 || occ.has(k)) continue;
+          lens.add(k);
+          put(k, lensRgb(x, y));
+        }
+        // its lower rim round the nose
+        for (let x = -2; x <= 2; x++) { const y = Math.abs(x) <= 1 ? 35 : 34; for (let z = 4; z <= 8; z++) if (bandR(x, z) >= 5.1 && bandR(x, z) <= 6.4) put(key(x, y, z), [36, 36, 38]); }
+        // the peak: a cap's bill jutting out over the visor
+        for (let x = -5; x <= 5; x++) {
+          const f = front.get(x + "," + 39) ?? 6;
+          for (let d = 1; d <= 3 - (Math.abs(x) >= 4 ? 1 : 0); d++) for (const y of [39, 40]) put(key(x, y, f + d), y === 39 ? SHADE : vary(GREY, x, y, f + d, 0.02, 183));
+        }
+        // a lip at the back
+        for (let x = -4; x <= 4; x++) {
+          let zb = 99;
+          for (let z = -9; z <= 8; z++) if (shellOf(x, 38, z)) { zb = z; break; }
+          if (zb < 99) for (const y of [37, 38]) put(key(x, y, zb - 1), y === 37 ? SHADE : GREY);
+        }
+        // the cheeks: a round dial and two buttons on each side
+        for (const [f, lim] of [["left", (x) => x >= 0], ["right", (x) => x <= 0]]) {
+          stick(f, -3, -1, 33, 35, 1, (u, v) => (u === -2 && v === 34 ? [60, 62, 64] : BLACK), lim);
+          stick(f, 0, 1, 30, 32, 1, (u, v) => (v === 32 ? [230, 150, 40] : v === 31 ? [80, 130, 140] : PALE), lim);
+        }
+        // the rig: a thick slate vest, its shoulder straps
+        begin("modular rig", "aramid", "armour", (x, y, z, rgb) => (rgb === RED ? "polymer" : null), 9000);
+        layer([2], (x, y) => y >= 7 && y <= 25, (x, y, z) => (y === 7 || y === 25 ? mix(SLATE, BLACK, 0.4) : vary(SLATE, x, y, z, 0.03, 183)), 2);
+        layer([2], (x, y, z) => y >= 24 && y <= 27 && Math.abs(x) >= 2 && Math.abs(x) <= 6, () => SLATE, 3);
+        // two chest pouches, each with a red tab on top
+        for (const px of [-4, 3]) {
+          stick("front", px - 2, px + 1, 16, 21, 2, (u, v, d) => (d === 2 && (u === px - 2 || u === px + 1 || v === 16) ? mix(SLATE, BLACK, 0.3) : SLATE));
+          stick("front", px - 2, px + 1, 22, 22, 1, () => RED);
+        }
+        // the buckle ladder down the middle
+        stick("front", -1, 1, 8, 15, 1, (u, v) => (Math.abs(u) === 1 && v % 2 === 0 ? BLACK : mix(SLATE, BLACK, 0.15)));
+        // big pouches at the waist, forward of the arms
+        for (const sx of [-1, 1]) stick("front", sx > 0 ? 4 : -8, sx > 0 ? 8 : -4, 1, 8, 3, (u, v, d) => (v === 8 && d >= 2 ? mix(SLATE, BLACK, 0.35) : d === 3 && (u === 4 || u === -4) ? mix(SLATE, BLACK, 0.2) : vary(SLATE, u, v, d, 0.03, 184)), (x) => Math.abs(x) <= 9);
+        begin("belt", "polymer", "over");
+        outerBelt(-1, 0, BLACK, YELLOW);
+        // the tank: a round-shouldered cylinder on the back, a dark valve
+        begin("air tank", "steel", "armour", null, 6500);
+        const zb = Math.min(...[...res.cells.keys()].map(unkey).filter(([x, y, z]) => Math.abs(x) <= 4 && y >= 10 && y <= 20).map((c) => c[2]));
+        const cz = zb - 5;
+        for (let y = 5; y <= 25; y++) for (let x = -6; x <= 6; x++) for (let z = cz - 5; z <= cz + 5; z++) {
+          const r = Math.hypot(x / 1.15, z - cz), cap = y > 22 ? (y - 22) * 1.4 : y < 8 ? (8 - y) * 1.4 : 0;
+          if (r > 4.6 - cap) continue;
+          put(key(x, y, z), y === 11 || y === 19 ? [80, 90, 88] : vary([104, 118, 114], x, y, z, 0.03, 185));
+        }
+        for (let y = 26; y <= 28; y++) for (let x = -1; x <= 1; x++) put(key(x, y, cz), y === 28 ? BLACK : [60, 62, 64]); // the valve
+        // the hose: from the valve over the right shoulder to the front buckle
+        begin("hose", "polymer", "over", null, 400);
+        rebase();
+        for (const k of strap([[-2, 27, cz + 2], [-6, 27, -4], [-7, 27, 2], [-6, 20, 9], [-4, 12, 10], [-2, 4, 10]], 1)) put(k, YELLOW);
+        break;
+      }
       case "flight-suit": {
         // an orange one-piece suit, a webbing harness, a white helmet with a
         // tinted visor down

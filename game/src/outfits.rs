@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn the_catalogue_reads_whole() {
         let c = catalogue();
-        assert_eq!(c.len(), 52);
+        assert_eq!(c.len(), 53); // (round 13: visor-rig)
         let items: usize = c.iter().map(|o| o.items.len()).sum();
         assert!(items > 500, "{items}");
         for o in c {
