@@ -136,6 +136,8 @@ pub struct World {
     pub armour: BTreeMap<i64, Vec<crate::net::WornPiece>>,
     /// `flying`: the rounds flown here, by id: confirmed by the floor frame.
     pub flying: Flights,
+    /// Bow.armsOf(rig)
+    pub arms_of: Option<super::arms::ArmsOf>,
     /// each body's voxels, placed (cuttable's rigid, placeBody)
     pub vox: std::collections::HashMap<i64, super::fly::Vox>,
     /// `bodyFigures`: each body's figures, as the server last said.
@@ -465,6 +467,7 @@ impl World {
                     n.angles = Some(r.zero());
                 }
                 self.motion = Some(Box::new(clash_core::motion::Motion::new(r.core.clone())));
+                self.arms_of = super::arms::arms_of(&r);
                 self.rig = Some(r);
             }
             Err(e) => eprintln!("anatomy: {e}"),

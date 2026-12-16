@@ -490,7 +490,12 @@ impl World {
         n.pose.stride = n.state.stride;
         n.pose.travel = moved.travel;
         n.pose.t = now / 1000.0;
-        // its legs posed (Motion.step, Motion.angles; TODO: its look, crouch, arms)
+        // (its head turns toward its foe's: lookAt, from its head as last drawn)
+        if fighting {
+            self.npc_look(i);
+        }
+        let n = &mut self.npcs[i];
+        // its legs posed (Motion.step, Motion.angles; TODO: crouch posed, posture)
         if let (Some(m), Some(a)) = (self.motion.as_mut(), n.angles.as_mut()) {
             let p = &mut n.pose;
             m.step(&mut p.feet, js::max(0.0, p.speed), p.stride, p.travel, p.boost, dt);
@@ -519,6 +524,9 @@ impl World {
             let feet = if p.feet.ready { Some(&p.feet) } else { None };
             m.angles(&st, feet, a);
         }
+        // its arms: the carry (Clone.finish), the gun along its look (gunPose)
+        self.npc_arms(i, now);
+        let n = &mut self.npcs[i];
         // Motion.root: drawn where its posture puts it (standing: its place)
         n.root.pos = n.state.pos;
         n.root.yaw = n.pose.yaw;
