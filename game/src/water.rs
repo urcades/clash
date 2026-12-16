@@ -225,7 +225,14 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
                 }
             }
             Place::Armour { body: b, .. } if b == body => {
+                // (outfits as items: an outfit voxel's share of its mass in its material's density)
+                let share = crate::outfits::voxel_mg(&item.weapon);
                 for vx in crate::items::voxels_of(r, id)? {
+                    if let Some(mg) = share {
+                        let d = density_of(crate::items::MATERIALS.get(vx.material as usize).copied().unwrap_or("steel"))?;
+                        room_mm3 += mg * 1000 / d;
+                        continue;
+                    }
                     // mg × 1000 / (kg/m³) = mm³
                     room_mm3 += match crate::items::MATERIALS.get(vx.material as usize) {
                         Some(&"mail") => mail * 1000 / mail_d,

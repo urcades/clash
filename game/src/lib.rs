@@ -43,6 +43,7 @@ pub mod motion;
 pub mod lodged;
 pub mod page;
 pub mod organs;
+pub mod outfits;
 pub mod pain;
 pub mod ladder;
 pub mod place;
@@ -190,7 +191,8 @@ pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>,
         let chosen = if req.param("mode") == Some("guns") { &guns } else { &dm };
         if let (Some(m), Some(who)) = (chosen, req.param("dm")) {
             // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
-            let key = if who == "bots" { Some(req.param("key").unwrap_or("")) } else { None };
+            // (bots over both cores: `&part=<n>`, which of the helpers)
+            let key = if who == "bots" { Some((req.param("key").unwrap_or(""), req.param("part").and_then(|p| p.parse().ok()).unwrap_or(0))) } else { None };
             session::run_dm(m.clone(), who, key, stream, &offer);
             return None;
         }

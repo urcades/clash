@@ -77,7 +77,7 @@ window.Dm = (() => {
     if (n.length !== 5 || !n.every(Number.isFinite)) return null;
     return { id: n[0], pos: [n[1] / 1000, n[2] / 1000, n[3] / 1000], yaw: n[4] / 1000 };
   }
-  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}${hostKey(loc) ? `&key=${hostKey(loc)}` : ""}${guns(loc) ? "&mode=guns" : ""}`;
+  const wsUrl = (loc, w) => `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/ws?dm=${w}${hostKey(loc) ? `&key=${hostKey(loc)}${hostPart(loc)}` : ""}${guns(loc) ? "&mode=guns" : ""}`;
 
   // kind 7: count u8, then per body: body u8, t u32, x y z i32 (mm), yaw
   // lift pitch roll and DOFS angles i16 (mrad, mm, mrad, mrad, cdeg)
@@ -224,6 +224,8 @@ window.Dm = (() => {
   }
   // (slice 4) The bots' host's key (`/?dm&host=<key>`), or null: a page.
   const hostKey = (loc) => { const k = new URLSearchParams(loc.search).get("host"); return k && /^[0-9a-f]{1,64}$/.test(k) ? k : null; };
+  // (bots over both cores) Which of the bots' helpers it is (`&part=<n>`), as the socket's words.
+  const hostPart = (loc) => { const p = new URLSearchParams(loc.search).get("part"); return p && /^[0-9]$/.test(p) ? `&part=${p}` : ""; };
   // Where the host's ghost stands: a corner of the field, off the island.
   const GHOST_AT = [30.5, 0, 30.5];
 

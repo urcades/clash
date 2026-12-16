@@ -7386,12 +7386,16 @@ const duelMain = (DM) => {
   // ctx): its bow in hand or on its back, its quiver, the arrows it may
   // fetch, an arrow in it to pull, the change-over line, its wind and pace,
   // the player's bow, pace and reach.
+  let lyingArrows = { at: null, list: [] }; // (archerCtx: the arrows lying loose, and the frame they were found in)
   function archerCtx(view, geared, now) {
     if (!arms || !holds) return null;
     const bow = Bow.held(holds, arms, cb.id), carried = Bow.carried(holds, stowed, arms, cb.id, backs), st = stowed.get(cb.id);
     const cq = quiverOf(cb.id, carried); // (inventory, slice 2)
     const quiver = cq !== null ? Bow.quiver(arrowsBy, cq).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
-    const lying = [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) }));
+    // (bots over both cores: the same for every bot, found once a frame; a
+    // match's rounds stuck in walls grow into the hundreds)
+    if (lyingArrows.at !== now) lyingArrows = { at: now, list: [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) })) };
+    const lying = lyingArrows.list;
     const back = backs.get(cb.id), k = bowKnobs();
     const shield = Weapons.items(holds, cb.id, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield");
     const struck = cb.hitAt > cb.archerSeenAt;
@@ -7543,6 +7547,7 @@ const duelMain = (DM) => {
   // high; null: lowered), knocked open, a swing of theirs recovering, the
   // parts its wounds are on (anatomy ids), the leg it limps on (a broken
   // or failing leg), an eye gone. Never a key.
+  const cellMarks = new WeakMap(); // (an item's voxels as they came → its dents twice and scores once, summed: playerLook)
   function playerLook() {
     const now = performance.now();
     const caps = playerRec.caps ? playerRec.caps.caps : null, has = (bit) => caps === null || ((caps >> bit) & 1) === 1;
@@ -7565,15 +7570,22 @@ const duelMain = (DM) => {
     // (the clone's armour tactics: the damage seen on each piece, as drawn:
     // 3 a voxel gone (fewer than the most it was seen with), 2 one dented,
     // 1 one scored; Blade.weakened reads it)
+    // (bots over both cores: a piece's marks counted once for each set of
+    // its voxels that comes, not each frame for each bot looking: power
+    // armour has thousands)
     const wear = new Array(16).fill(0);
     for (const a of worn) {
       const known = itemCells.get(a.item);
       if (!known || !(a.piece >= 0 && a.piece < 16)) continue;
       const n = known.cells.length, most = Math.max(armourSeen.get(a.item) || 0, n);
       armourSeen.set(a.item, most);
-      let w = 3 * (most - n);
-      for (const c of known.cells) w += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
-      wear[a.piece] = w;
+      let marks = cellMarks.get(known);
+      if (marks === undefined) {
+        marks = 0;
+        for (const c of known.cells) marks += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
+        cellMarks.set(known, marks);
+      }
+      wear[a.piece] = 3 * (most - n) + marks;
     }
     // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
     // (the ladder, slice 4: the openings the clone presses on: wrapping or

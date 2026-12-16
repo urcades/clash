@@ -184,7 +184,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,
         M::Belt(b, _) | M::Hone(b, _) | M::Mend(b, _) | M::Unbelt(b, _, _) | M::Hang(b, _, _) | M::Unhang(b, _, _) | M::Gear(b, _) => *b,
-        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) => *b,
+        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) => *b,
         M::Loose(l) => l.body,
         M::Fire(f) => f.body,
         M::Throw(t) => t.body,
@@ -470,9 +470,16 @@ struct Inner {
     /// (Slice 4) Humans who asked for a seat while bots held them all (their
     /// `who`, when): a bot makes room for each.
     waiting: BTreeMap<String, Instant>,
-    /// (Slice 4) The bots' helper process, and the bots last told to it.
-    helper: crate::bots::Helper,
-    told_bots: Vec<BodyId>,
+    /// (Slice 4) The bots' helper processes, and the bots last told to
+    /// them. (Bots over both cores: [`crate::bots::hosts`] helpers, each
+    /// playing its share of the bots on a socket of its own.)
+    helpers: Vec<crate::bots::Helper>,
+    told_bots: Vec<(BodyId, u8)>,
+    /// (Bots over both cores) Which helper plays each bot (kept while it
+    /// lives, so no bot changes hands mid-fight), and which helper each
+    /// helper's socket (by its connection) is.
+    bot_host: BTreeMap<BodyId, u8>,
+    host_conns: BTreeMap<u64, u8>,
 }
 
 /// The one deathmatch: its store and its pages.
@@ -498,14 +505,16 @@ pub struct Seat {
     pub body: BodyId,
     pub who: String,
     pub conn: u64,
-    /// (Slice 4) The bots' helper: it plays every bot body, none of its own.
+    /// (Slice 4) The bots' helper: it plays bot bodies, none of its own.
+    /// (Bots over both cores: `part`, which helper; it plays its share.)
     pub host: bool,
+    pub part: u8,
 }
 
 impl Seat {
     /// (Slice 4) Whether this socket plays body `b`.
     pub fn plays(&self, b: BodyId) -> bool {
-        if self.host { self.m.is_bot(b) } else { b == self.body }
+        if self.host { self.m.plays_bot(b, self.part) } else { b == self.body }
     }
 }
 
@@ -601,6 +610,13 @@ impl Match {
     /// (Slice 4) Whether body `b` is a bot's.
     pub fn is_bot(&self, b: BodyId) -> bool {
         self.lock().slots.get(&b).is_some_and(|s| s.bot.is_some())
+    }
+
+    /// (Bots over both cores) Whether body `b` is a bot that helper `part`
+    /// plays.
+    pub fn plays_bot(&self, b: BodyId, part: u8) -> bool {
+        let inner = self.lock();
+        inner.slots.get(&b).is_some_and(|s| s.bot.is_some()) && host_of(&inner, b) == part
     }
 
     pub fn db(&self) -> &Arc<Db<Arena>> {
@@ -746,20 +762,25 @@ impl Match {
 
     /// (Slice 4) The bots' helper's socket, when it shows the match's key:
     /// a seat that plays every bot body.
-    pub fn attach_host(self: &Arc<Self>, key: &str, out: Outbox) -> Option<Seat> {
+    /// (Bots over both cores) `part`: which of the helpers it is.
+    pub fn attach_host(self: &Arc<Self>, key: &str, part: u8, out: Outbox) -> Option<Seat> {
         if key != self.key {
             return None;
         }
         let mut inner = self.lock();
         inner.next_conn += 1;
         let conn = inner.next_conn;
-        inner.outs.retain(|(_, b, _)| *b != HOST);
+        // (its own earlier socket, if any, let go; the other helpers' kept)
+        let Inner { outs, host_conns, .. } = &mut *inner;
+        outs.retain(|(c, b, _)| *b != HOST || host_conns.get(c) != Some(&part));
+        host_conns.retain(|_, p| *p != part);
+        host_conns.insert(conn, part);
         inner.outs.push((conn, HOST, out));
-        println!("dm: the bots' helper is connected");
+        println!("dm: the bots' helper {part} is connected");
         inner.told_bots.clear();
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
-        Some(Seat { m: self.clone(), body: HOST, who: "bots".into(), conn, host: true })
+        Some(Seat { m: self.clone(), body: HOST, who: "bots".into(), conn, host: true, part })
     }
 
     /// A page's socket for `who`, which joined: its seat, or `None`.
@@ -779,14 +800,16 @@ impl Match {
         println!("dm: {who} plays body {id}");
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
-        Some(Seat { m: self.clone(), body: id, who: who.to_string(), conn, host: false })
+        Some(Seat { m: self.clone(), body: id, who: who.to_string(), conn, host: false, part: 0 })
     }
 
     fn detach(&self, who: &str, conn: u64) {
         let mut inner = self.lock();
         inner.outs.retain(|(c, _, _)| *c != conn);
         if who == "bots" {
-            println!("dm: the bots' helper's socket closed");
+            if let Some(part) = inner.host_conns.remove(&conn) {
+                println!("dm: the bots' helper {part}'s socket closed");
+            }
             return;
         }
         println!("dm: a socket of {who} closed");
@@ -1300,14 +1323,20 @@ impl Match {
         inner.waiting.retain(|_, t| t.elapsed() < Duration::from_secs(15));
         let humans = inner.slots.values().filter(|s| s.bot.is_none()).count();
         let port = self.port.load(std::sync::atomic::Ordering::Relaxed);
+        let hosts = crate::bots::hosts();
         if humans == 0 || port == 0 {
-            inner.helper.stop();
+            for h in &mut inner.helpers {
+                h.stop();
+            }
             let ids: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
             for id in ids {
                 self.drop_bot(inner, id, now);
             }
         } else {
-            inner.helper.ensure(&self.dir, port, &self.key, self.guns);
+            inner.helpers.resize_with(usize::from(hosts), crate::bots::Helper::default);
+            for (part, h) in inner.helpers.iter_mut().enumerate() {
+                h.ensure(&self.dir, port, &self.key, self.guns, part as u8);
+            }
             // (faster networking: `dm.bots`, the most bots a match fills with: each
             // costs the bots' helper about a fifth of its time)
             let most = usize::try_from(self.knob("dm.bots", i64::from(BOTS)).clamp(0, i64::from(BOTS))).unwrap_or(0);
@@ -1323,11 +1352,21 @@ impl Match {
                 }
             }
         }
+        // (bots over both cores: each bot to the helper with the fewest, and
+        // kept there while it lives)
         let bots: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
-        if bots != inner.told_bots {
-            inner.told_bots = bots;
-            let frame = bots_frame(inner);
-            inner.outs.retain(|(_, b, out)| *b != HOST || out.text(&frame));
+        inner.bot_host.retain(|id, p| bots.contains(id) && *p < hosts);
+        for id in &bots {
+            if !inner.bot_host.contains_key(id) {
+                let least = (0..hosts).min_by_key(|p| inner.bot_host.values().filter(|q| *q == p).count()).unwrap_or(0);
+                inner.bot_host.insert(*id, least);
+            }
+        }
+        let told: Vec<(BodyId, u8)> = bots.iter().map(|id| (*id, host_of(inner, *id))).collect();
+        if told != inner.told_bots {
+            inner.told_bots = told;
+            let Inner { outs, host_conns, told_bots, .. } = &mut *inner;
+            outs.retain(|(c, b, out)| *b != HOST || out.text(&bots_frame(told_bots, host_conns.get(c).copied().unwrap_or(0))));
         }
     }
 
@@ -1735,9 +1774,21 @@ pub fn board_frame(scores: &BTreeMap<String, Score>, seated: &[&str], over: bool
 }
 
 fn send_to(inner: &mut Inner, body: BodyId, text: &str) {
-    // (slice 4: a bot's lines to the helper's socket)
-    let to = if inner.slots.get(&body).is_some_and(|s| s.bot.is_some()) { HOST } else { body };
-    inner.outs.retain(|(_, b, out)| *b != to || out.text(text));
+    // (slice 4: a bot's lines to the helper's socket; bots over both cores:
+    // the helper that plays it)
+    if inner.slots.get(&body).is_some_and(|s| s.bot.is_some()) {
+        let part = host_of(inner, body);
+        let Inner { outs, host_conns, .. } = inner;
+        outs.retain(|(c, b, out)| *b != HOST || host_conns.get(c).copied().unwrap_or(0) != part || out.text(text));
+    } else {
+        inner.outs.retain(|(_, b, out)| *b != body || out.text(text));
+    }
+}
+
+/// (Bots over both cores) The helper that plays bot `body` (the first,
+/// before one is chosen).
+fn host_of(inner: &Inner, body: BodyId) -> u8 {
+    inner.bot_host.get(&body).copied().unwrap_or(0)
 }
 
 /// (Slice 4) The body a bot is made in, and its form and kit drawn: either
@@ -1786,8 +1837,9 @@ fn respawn_line(id: BodyId, s: &crate::schema::Stance) -> String {
 }
 
 /// (Slice 4) `dm-bots`: the bot bodies the helper's socket plays.
-fn bots_frame(inner: &Inner) -> String {
-    let ids: Vec<String> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| id.to_string()).collect();
+/// (Bots over both cores: helper `part`'s share of the bots `told`.)
+fn bots_frame(told: &[(BodyId, u8)], part: u8) -> String {
+    let ids: Vec<String> = told.iter().filter(|(_, p)| *p == part).map(|(id, _)| id.to_string()).collect();
     format!("dm-bots\n{}", ids.join(" "))
 }
 
