@@ -86,6 +86,11 @@ window.Paint = (() => {
   const MAX_BATCH = 256, SEND_S = 0.1, MAX_UNSENT = 4096;
   const LOOSE_S = 3;
   const BLADE = 100; // the player's weapon in the hand: painted, never sent
+  // (blood on armour) bodies from here are drawn over a body (main.js's
+  // armour shell, SHELL + its id): painted on this page only, never sent
+  // (the server keeps paint on body voxels alone) and kept through a load
+  const OVERLAY = 5000000;
+  const sent = (body) => body !== BLADE && !(body >= OVERLAY);
   // (slice 3) faces: cells, tiles, the atlas and the directory (Render's)
   const CELL_MM = 20, TILE = 16, TILE_MM = TILE * CELL_MM;
   const ATLAS = 4096, ATLAS_ROW = ATLAS / TILE, SLOTS = ATLAS_ROW * ATLAS_ROW; // tile places (0 is none)
@@ -197,7 +202,7 @@ window.Paint = (() => {
     mark(state.tints, body, k);
     if (level >= 2 && wet > 0) mark(state.active, body, k);
     else unmark(state.active, body, k);
-    if (send && body !== BLADE) {
+    if (send && sent(body)) {
       const v = unkey(k);
       enqueue(state, state.outBody, `${body}:${k}`, { body, part: v.part, x: v.x, y: v.y, z: v.z, s: level });
     }
@@ -1078,9 +1083,10 @@ window.Paint = (() => {
         const x = view.world[3 * i], y = view.world[3 * i + 1], z = view.world[3 * i + 2];
         if (!takes(under(x, y, z))) continue;
         setBody(state, body, kk, lv - 1, 0, false, lookOf(packed));
+        out.push([x, z, 1]);
+        if (!sent(body)) continue;
         const v = unkey(kk);
         enqueue(state, state.outWash, `b${body}:${kk}`, { kind: "body", body, part: v.part, x: v.x, y: v.y, z: v.z, s: lv - 1, at: [Math.round(x * 1000), Math.round(y * 1000), Math.round(z * 1000)] });
-        out.push([x, z, 1]);
       }
     }
     if (under) for (const t of state.tiles.values()) {
@@ -1266,7 +1272,7 @@ window.Paint = (() => {
   // spots waiting to be sent too, unless `keepQueue`.
   function forgetStored(state, keepQueue) {
     for (const body of state.bodies.keys()) {
-      if (body === BLADE) continue;
+      if (!sent(body)) continue; // (the blade's, and an armour shell's: this page's own)
       for (const k of state.bodies.get(body).keys()) mark(state.tints, body, k);
       state.bodies.delete(body);
       state.active.delete(body);
@@ -1579,7 +1585,7 @@ window.Paint = (() => {
     create, land, hole, step, putBack, line, load, clear, clearBlade, swapBlade, weaponStains, keepWeapon, shiftKey, shapeRows, wearWeapon, stainQueue, stainKeep, stainReply, stainRefused, STAIN_STRIKES, bodyLevel, bodyLook, arenaLevel, tint, shape, removed, added, dropBody, moveBody, paintBlade,
     smear, smearFloor, smearWall, sole, plant, print, rect, patch, track, moved,
     SMEAR_THIN, SMEAR_MAX, CARRY_FROM, SMEAR_RATE, SMEAR_BURST, LOAD_MIN, PRINT_STEPS,
-    takeTints, takeTexels, takeDrips, bodyPaint, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
+    takeTints, takeTexels, takeDrips, bodyPaint, OVERLAY, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
     // (slice 3) faces, drying and washing
     scuff, SCUFF, // (weapon damage, slice 5)
     stain, rainWash, // (weather, slice 7)
