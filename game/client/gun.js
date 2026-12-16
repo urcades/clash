@@ -188,7 +188,7 @@ window.Gun = (() => {
     return { loaded, spare, mags: magList };
   }
   // (The gun range, slice 2) The magazine item name of gun `weapon`.
-  const MAG_OF = { pistol: "pistol-mag", rifle: "rifle-mag", carbine: "carbine-mag" };
+  const MAG_OF = { pistol: "pistol-mag", revolver: "speedloader", rifle: "rifle-mag", carbine: "carbine-mag" };
   const magOf = (weapon) => MAG_OF[weapon] || null;
   // Whether a reload can start: room in the magazine and a spare round.
   const canReload = (r, mag) => r.loaded.length < mag && r.spare.length > 0;
@@ -379,12 +379,16 @@ window.Gun = (() => {
   const kindOf = (row, hands) => (row && Number(row.hands) >= 2 ? "long" : hands >= 2 ? "pair" : "one");
   // (Slice 3) Whether gun row `row` fires on while its button is held.
   const auto = (row) => !!(row && row.auto);
+  // (the gun range) a speedloaded reload takes as long as this many rounds one at a time
+  const SPEEDLOADER_ROUNDS = 2;
   // (Slice 3) How long a reload takes now: a round-at-a-time gun's
   // (`round_ms`) a round for each empty slot there is a spare for; else
   // the knob's whole load.
-  function reloadMs(row, loaded, spare, knobMs) {
+  function reloadMs(row, loaded, spare, knobMs, fromMag = false) {
     const per = Number(row && row.round_ms) || 0;
     if (!(per > 0)) return knobMs;
+    // (the gun range: from a speedloader the whole cylinder goes in at once)
+    if (fromMag) return SPEEDLOADER_ROUNDS * per;
     const pel = Math.max(1, Number(row.pellets) || 1); // (shellshock: a shell's pellets go in together)
     return per * Math.max(1, Math.ceil(Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)) / pel));
   }

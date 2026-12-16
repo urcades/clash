@@ -306,6 +306,19 @@ pub fn swap(
         if taken_row.weapon == crate::bandage::ROLL {
             return refuse("a roll goes on the belt, not in the hand".into());
         }
+        // (the gun range: a magazine or a speedloader goes in the chest
+        // rig's first free pouch, its rounds with it; no hand changes)
+        if crate::gun::is_mag(&taken_row.weapon) {
+            let rig = crate::gun::rig_of(&r, body)?;
+            let free = (crate::gun::RIG_FIRST..crate::gun::RIG_FIRST + crate::gun::RIG).find(|s| !rig.iter().any(|(t, ..)| t == s));
+            let Some(slot) = free else {
+                return refuse("the chest rig is full".into());
+            };
+            if let Take::Floor(id) = take {
+                bodies::remove_loose(tx, id)?;
+            }
+            return bodies::move_item(tx, taken, Place::Belt { body, slot });
+        }
         let Some(weapon) = r.weapons.get(&taken_row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", taken_row.weapon));
         };

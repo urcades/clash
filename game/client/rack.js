@@ -105,6 +105,9 @@ window.Rack = (() => {
   // bar's cells end a voxel under it: half a voxel clear); a cell's top is
   // HALF_CELL voxels above its centre
   const SHIELD_BELOW = 1.5, HALF_CELL = 0.5;
+  // (the gun range) m a handgun's grip hangs under its place's height, and
+  // a magazine's top
+  const PISTOL_BELOW = 0.1, MAG_BELOW = 0.06;
   // body ids: the bar, then one per place (110–119 are the rack's)
   const BAR = 110, FIRST = 111;
   // the clone's rack's bar (its places are FIRST + 9..17: 120..128)
@@ -188,7 +191,12 @@ window.Rack = (() => {
   // (weapons, batch 2) the third row's five, places 48..52 (items 38..42)
   // and the clone's copies on 53..57 (items 43..47)
   const THIRD_ROW = ["epee", "ice-pick", "pickaxe", "glaive", "colossal-sword"];
-  const SPAWN = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
+  // (the gun range: its racks are stocked with guns by the server, so a
+  // fresh rack is what its `rack` frame says; nothing guessed here)
+  let range = false;
+  const setRange = (on) => { range = !!on; };
+  const SPAWN = () => (range ? new Map() : spawnRing());
+  const spawnRing = () => new Map([[0, null], [1, { item: 3, weapon: "mace" }], [2, { item: 4, weapon: "morning-star" }],
     [3, { item: 5, weapon: "spear" }], [4, { item: 6, weapon: "dagger" }], [5, { item: 7, weapon: "gloves" }],
     [6, null], [7, { item: 9, weapon: "kite-shield" }], [8, { item: 10, weapon: "buckler" }],
     ...["broadsword", "mace", "morning-star", "spear", "dagger", "gloves", "round-shield", "kite-shield", "buckler"].map((weapon, p) => [PER + p, { item: 11 + p, weapon }]),
@@ -216,6 +224,10 @@ window.Rack = (() => {
   const spawnHolds = (player, clone) => new Map([[`${player}:1`, { item: 1, weapon: "broadsword" }], [`${clone}:0`, { item: 8, weapon: "round-shield" }],
     [`${clone}:1`, { item: 2, weapon: "broadsword" }]]);
 
+  // (the gun range) the magazines and speedloaders: no weapon row; a take
+  // puts one in the chest rig (the server's gun::MAGS)
+  const MAGS = new Set(["pistol-mag", "speedloader", "rifle-mag", "carbine-mag"]);
+  const isMag = (weapon) => MAGS.has(weapon);
   // How a weapon is named on screen.
   const name = (weapon) => String(weapon).replace(/-/g, " ");
 
@@ -309,7 +321,9 @@ window.Rack = (() => {
 
   // What R puts back at once (the server's frames follow, only if they
   // changed): the rack as at spawn, no hold, no refused swap shown.
-  const afterReset = () => ({ rack: SPAWN(), hold: holdState(), error: null });
+  // (the gun range: the rack as shown stays until the server's frame,
+  // which comes only if R changed it)
+  const afterReset = (now) => ({ rack: range && now ? now : SPAWN(), hold: holdState(), error: null });
 
   // Whether a swap may be aimed at all: the panel shut (`panel` false), no
   // swing or charge running (`swinging` false), the socket open.
@@ -478,6 +492,8 @@ window.Rack = (() => {
     if (!target || !grasp || !(grasp.left || grasp.right)) return null;
     // (weapon damage, slice 6: a broken-off end, made a weapon when taken)
     if (target.weapon === "debris") return { text: "hold E: take up the broken-off end", take: true };
+    // (the gun range: a magazine or a speedloader goes in the chest rig)
+    if (MAGS.has(target.weapon)) return { text: `hold E: put the ${name(target.weapon)} in your chest rig`, take: true };
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
     const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]) || oneHandToo === true;
@@ -571,6 +587,22 @@ window.Rack = (() => {
       out[13] = p.pos[1] + ((row && row.grip_mm) || 0) / 1000 + m;
       return out;
     }
+    if (style === "pistol" || style === "mag") {
+      // (the gun range) a handgun hung flat on the wall from its peg, its
+      // side out, muzzle along the wall, its slide just under the bar; a
+      // magazine or a speedloader upright, clear under the bar
+      if (style === "pistol") {
+        out[1] = 1; // its across (the slide's way) up
+        out[4] = -1; // its length along the wall
+        out[13] = p.pos[1] - PISTOL_BELOW;
+      } else {
+        out[0] = out[5] = 1;
+        out[13] = p.pos[1] - MAG_BELOW;
+      }
+      // (the clone's rack: half a turn about y)
+      if (rackOf(place)) for (const i of [0, 2, 4, 6, 8, 10]) out[i] = -out[i] || 0;
+      return out;
+    }
     if (style === "spear") {
       out[0] = out[5] = 1;
       out[13] = ((row && row.grip_mm) || 0) / 1000 + m; // the butt on the floor
@@ -593,6 +625,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
+    setRange, isMag,
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
