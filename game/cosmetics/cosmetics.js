@@ -511,7 +511,7 @@
     for (const [piece, p, x, y, z, r, g, b] of B.bodies[form].suits[suit]) {
       if (!helmet && (piece === 0 || piece === 1)) continue;
       const o = OG[p];
-      out.set(key(o[0] + x, o[1] + y, o[2] + z), { rgb: [r, g, b], piece });
+      out.set(key(o[0] + x, o[1] + y, o[2] + z), { rgb: [r, g, b], piece, part: p });
     }
     return out;
   }
@@ -2152,7 +2152,20 @@
       const main = Object.entries(mats).sort((a, b) => b[1] - a[1])[0][0];
       out.push({ name: it.name, outfit: look.outfit, layer: it.layer, material: main, materials: mats, covers: [...covers], mass_g: Math.round(it.grams ?? grams), voxel_count: voxels.length, voxels });
     }
-    for (const [suit, pieces] of Object.entries(fit.pieces)) for (const p of pieces) out.push({ name: gameItem(suit, p), outfit: look.outfit, game: true, suit, piece: PIECE_NAMES[p] });
+    for (const [suit, pieces] of Object.entries(fit.pieces)) for (const p of pieces) {
+      const row = { name: gameItem(suit, p), outfit: look.outfit, game: true, suit, piece: PIECE_NAMES[p] };
+      // (round 11) a refinished piece (blackened, russeted, bronze): the
+      // game's own cells, each in its new colour, as [part, x, y, z, rrggbb]
+      if (fit.tint && fit.tint[suit]) {
+        row.finish = look.outfit;
+        row.recolour = [];
+        for (const [k, a] of cells.worn) if (a.suit === suit && a.piece === p) {
+          const [x, y, z] = unkey(k), part = a.part, o = OG[part];
+          row.recolour.push([part, x - o[0], y - o[1], z - o[2], a.rgb.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")]);
+        }
+      }
+      out.push(row);
+    }
     return out;
   }
 

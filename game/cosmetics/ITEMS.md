@@ -103,3 +103,27 @@ shooters (no franchise faction copied, no lettering):
   (ranger green, tan carrier, goggles up, headset), `response-cap` (navy,
   cap, sunglasses, headset). Carriers carry a blank pale ID panel front and
   back, and shoulder patches in a team colour.
+
+## Rounds 11 and 12: plain armours, bronze and brass
+
+New outfits: `jerkin`, `cuir-bouilli`, `lamellar`, `brigandine`, `hauberk`,
+`byrnie`, `blackened-plate`, `munition-plate`, `russeted-plate` (round 11);
+`bronze-plate`, `russet-brass`, `black-brass`, `bronze-scale`,
+`brass-brigandine`, `bronze-lamellar`, `bronze-cuirass` (round 12). All are
+male-form entries in items.json (the outfit code works on both forms).
+
+Most of them wear the game's own cloth or mail suit underneath (padding,
+mail sleeves). Those pieces are listed as `{game: true, suit, piece}`.
+Seven outfits refinish the game's plate instead of adding cells:
+blackened-plate, munition-plate, russeted-plate, bronze-plate, russet-brass,
+black-brass and, under the hood, the outfit's `res.tint[suit](rgb, x, y, z)`.
+Their game pieces carry `finish` (the outfit) and `recolour`: the game's own
+cells, `[part, x, y, z, rrggbb]` in armour::Cell's part frame, in the new
+colour. As items they are the game's plate pieces in a new finish. In
+material terms: blackened, munition and russeted stay steel; bronze-plate is
+bronze; russet-brass and black-brass are steel with brass (bronze) rims.
+
+Bronze is aged, with a little verdigris (hash-placed, heavier in dark
+creases). Helpers in cosmetics.js: `lameOf`, `scaleOf`, `bronzeFinish`,
+`aged`, `refinish`, `spangen` (the conical riveted helmet with nasal),
+`ironCap` (with a brim for a kettle hat), `armingCap`.
