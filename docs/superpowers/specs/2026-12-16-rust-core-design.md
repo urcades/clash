@@ -121,6 +121,28 @@ A part moves when the loop around it moves with it.
    - Each part is checked as before: line for line, the same lines sent on
      the recorded matches, and where the answers are numbers, both ways
      compared at every call.
+   - The records cross as they are (`crates/core/src/val.rs`): a `Val` is
+     a page record with JavaScript's rules (what is true, what a number
+     is, what a missing key gives), on a tape of f64s with a string table
+     both sides keep alike. A plain object crosses as its contents and as
+     itself, so one handed back untouched is the same object; past a
+     call's depth, or not plain, only as itself; one the core keeps past
+     the call is pinned until it lets it go. A crossing costs a few µs and
+     grows with what crosses, so each part is handed only the fields it
+     reads. Until the whole mind is the core's, each part crosses on its
+     own; then a bot's mind crosses once a frame, and in slice 6 not at
+     all.
+   - The recorded-match replay draws each random number from a stream
+     keyed by the calling functions; frames in the parts the core runs are
+     left out of the key (`bots-replay.mjs`'s UNKEYED), so a port draws
+     the numbers the JavaScript drew. Old and new trees are replayed with
+     the same tool.
+   - Done: Cower (the helpless body), WeatherMind, Senses (its memory the
+     core's), Mind (the plain mind). Each exact over its random calls,
+     the same lines sent, the bots' CPU the same within noise. Dm (the
+     page's networking) and Creature (the kinds' drawing rows) are not
+     the mind and stay: the view's `self.kind` carries the flags the mind
+     reads.
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.

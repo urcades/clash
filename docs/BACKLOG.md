@@ -264,6 +264,15 @@ match, every one the same); the bots' CPU in Shellshock down about 12 %.
 Second part: a missile's flight with its touches in one call into the core,
 and no tracer trails kept headless. Third part: a weapon meeting the held
 weapons. With slices 1 to 4 the bots' CPU is about 13 % lower in Shellshock.
+Slice 5 (the mind), in parts: the helpless clone's cowering and pleading;
+the page's records crossing into the core (`crates/core/src/val.rs`: a
+decision or a view with JavaScript's own rules, page objects kept across
+calls when the core holds them); the weather mind; the senses (sight,
+memory, hearing: their memory now the core's); the plain mind. Each exact
+over its random calls and the same lines sent on both recorded matches;
+the bots' CPU the same as with the JavaScript within noise (these move code,
+not speed: the big drop is the server running its bots, slice 6). Left in
+slice 5: Ward, Stand, Guard, Pace, Feet, Blade, Clone and the view itself.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
