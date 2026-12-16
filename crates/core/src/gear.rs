@@ -11,7 +11,7 @@
 #![allow(clippy::unnecessary_unwrap)]
 
 use crate::attack::{self, Style};
-use crate::blade::{self, Head};
+use crate::blade;
 use crate::js;
 use crate::val::{same, Val};
 use std::collections::HashMap;
@@ -50,29 +50,16 @@ const FOLLOW_MS: f64 = 400.0;
 const STRIKE: f64 = 0.7;
 
 /// A weapon's blade as Bout.trial takes it (ctx.blade's).
-#[derive(Clone, Debug)]
-pub struct Blade {
-    /// Attack.style's name for it (the page's string)
-    pub style: &'static str,
-    /// its row (the core's key), None for none
-    pub key: Option<u32>,
-    /// the rig it is swung on (a posing handle), None for none
-    pub rig: Option<u32>,
-    pub head: Head,
-    pub grip: f64,
-    pub left: bool,
-}
+pub use crate::blade::Wielded as Blade;
 
-/// What the page answers.
-pub trait Kit {
+/// What the page answers (and the trial of a blow).
+pub trait Kit: blade::Trials {
     /// ctx.blade(weapon, hand, grip)
     fn blade(&mut self, weapon: f64, left: bool, grip: f64) -> Option<Blade>;
     /// ctx.reach(weapon, hand, grip)
     fn reach(&mut self, weapon: f64, left: bool, grip: f64) -> f64;
     /// ctx.grips(weapon): (has 1, has 2)
     fn grips(&mut self, weapon: f64) -> (bool, bool);
-    /// Bout.trial(w, kind, variant, height, fwd, 0, at)
-    fn trial(&mut self, w: &Blade, heavy: bool, variant: &str, height: f64, fwd: f64, at: f64) -> f64;
 }
 
 fn style_of(name: &str) -> Style {
@@ -208,7 +195,7 @@ fn score(kit: &mut dyn Kit, ctx: &Val, weapon: &Val, hand: &str, grip: f64, s: &
             for v in vs {
                 for (i, f) in hs.iter().enumerate() {
                     tried += 1.0;
-                    let d = kit.trial(&w, heavy, v, f * TALL, at, f * TALL);
+                    let d = kit.trial(&w, heavy, v, f * TALL, at, 0.0, f * TALL);
                     if d <= blade::HIT + BODY_PAD && !blade::guarded(s, *f, 0.0, None) {
                         open += if !suit.truthy() || blade::through(w.head, v, suit, parts[i], s.get("muscle").num()) { 1.0 } else { s.get("unfit").num() };
                     }
@@ -237,7 +224,7 @@ fn shove_reach(kit: &mut dyn Kit, w: &Blade, aim: f64, least: f64) -> f64 {
     let mut far = 0.0;
     let mut d = least;
     while d <= least + 1.5 {
-        if kit.trial(w, false, v, aim, js::max(0.05, d - blade::DEPTH), aim) <= blade::HIT {
+        if kit.trial(w, false, v, aim, js::max(0.05, d - blade::DEPTH), 0.0, aim) <= blade::HIT {
             far = d;
         }
         d += SHOVE_STEP;

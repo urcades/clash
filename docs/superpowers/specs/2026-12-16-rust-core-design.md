@@ -164,6 +164,12 @@ A part moves when the loop around it moves with it.
      weapon's blade, reach and grips) are asked through the core, a weapon
      by its index in the ctx's `weapons`; the trial of a blow runs in the
      core. Checked over 24,000 random decisions against the old gear.js.
+     Blade (`blade.rs`, slice 5m): what it sees of the player, the targets
+     in the owner's order, plate's gaps and battered pieces, and the plan
+     for a standing or a lying player, each blow tried in the core; blade.js
+     keeps its tables (written out for the core) and hands the core only
+     what it reads. Checked over 41,600 random calls against the old
+     blade.js.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one

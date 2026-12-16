@@ -1082,7 +1082,7 @@ impl crate::gear::Kit for PageKit {
                 2 => Head::Piercing,
                 _ => Head::Other,
             },
-            grip,
+            grip: Some(grip),
             left,
         })
     }
@@ -1093,8 +1093,13 @@ impl crate::gear::Kit for PageKit {
         let g = unsafe { cb(12, weapon, 0.0, 0.0) } as u32;
         (g & 1 != 0, g & 2 != 0)
     }
+}
+
+/// The trial of a blow (Bout.trial), run on the posing handle the blade names.
+struct CoreTrials;
+impl crate::blade::Trials for CoreTrials {
     #[allow(static_mut_refs)]
-    fn trial(&mut self, w: &crate::gear::Blade, heavy: bool, variant: &str, height: f64, fwd: f64, at: f64) -> f64 {
+    fn trial(&mut self, w: &crate::blade::Wielded, heavy: bool, variant: &str, height: f64, fwd: f64, right: f64, at: f64) -> f64 {
         let (Some(key), Some(h)) = (w.key, w.rig) else { return f64::INFINITY };
         let Some(Some(row)) = (unsafe { ROWS.get(key as usize) }) else { return f64::INFINITY };
         let m = unsafe { &mut *(h as usize as *mut Motion) };
@@ -1102,8 +1107,13 @@ impl crate::gear::Kit for PageKit {
         let Motion { rig, attack, .. } = m;
         let c = attack.as_mut().unwrap();
         let st = c.stances.clone();
-        let p = c.trial_path(rig, &st, key, row, w.style, Some(w.grip), w.left, heavy, variant, height);
-        crate::attack::trial_gap(p.as_deref().map(|v| &v[..]), fwd, 0.0, at)
+        let p = c.trial_path(rig, &st, key, row, w.style, w.grip, w.left, heavy, variant, height);
+        crate::attack::trial_gap(p.as_deref().map(|v| &v[..]), fwd, right, at)
+    }
+}
+impl crate::blade::Trials for PageKit {
+    fn trial(&mut self, w: &crate::blade::Wielded, heavy: bool, variant: &str, height: f64, fwd: f64, right: f64, at: f64) -> f64 {
+        CoreTrials.trial(w, heavy, variant, height, fwd, right, at)
     }
 }
 
@@ -1148,4 +1158,48 @@ pub extern "C" fn tape_tell() -> u32 {
     t.clear();
     crate::val::tell_all(t);
     t.len() as u32
+}
+
+// ---- the clone's blade (slice 5m) ----
+
+/// Tape [name, ...args] → Blade's `name` (blade.js's): plan and downed
+/// [view, knobs, strikeAt, env { muscle, crouch }, hasRng]; seen [view];
+/// targets, weakened, weakness [s]; gaps [s, head, muscle]; guarded [s, f,
+/// side, variant]; through [head, variant, suit, part, muscle]; stuffOf
+/// [suit, piece].
+#[unsafe(no_mangle)]
+pub extern "C" fn blade_fn() -> u32 {
+    use crate::blade;
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let list = |ts: Vec<blade::Target>| Val::Arr(ts.iter().map(|t| t.to_val()).collect());
+    let r = match a[0].str().unwrap_or("") {
+        name @ ("plan" | "downed") => {
+            let env = blade::Env { muscle: a[4].get("muscle").num(), crouch: a[4].get("crouch").truthy() };
+            let mut rng = page_rng();
+            let mut none = || f64::NAN;
+            let rng: &mut dyn FnMut() -> f64 = if a[5].truthy() { &mut rng } else { &mut none };
+            if name == "plan" {
+                blade::plan(&mut CoreTrials, &a[1], &a[2], rng, a[3].num(), &env)
+            } else {
+                blade::downed(&mut CoreTrials, &a[1], &a[2], rng, a[3].num(), &env)
+            }
+        }
+        "seen" => blade::seen(&a[1]),
+        "targets" => list(blade::targets(&a[1])),
+        "weakened" => list(blade::weakened(&a[1])),
+        "weakness" => Val::Num(blade::weakness(&a[1])),
+        "gaps" => list(blade::gaps(&a[1], blade::head_of(&a[2]), a[3].num())),
+        "guarded" => Val::Bool(blade::guarded(&a[1], a[2].num(), a[3].num(), a[4].str().filter(|v| !v.is_empty()))),
+        "through" => Val::Bool(blade::through(blade::head_of(&a[1]), a[2].str().unwrap_or(""), &a[3], a[4].str().unwrap_or(""), a[5].num())),
+        "stuffOf" => Val::from(match blade::stuff_of(blade::int32(a[1].num()), blade::int32(a[2].num())) {
+            blade::Stuff::Plate => "plate",
+            blade::Stuff::Mail => "mail",
+            blade::Stuff::Cloth => "cloth",
+            blade::Stuff::None => "none",
+        }),
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
 }

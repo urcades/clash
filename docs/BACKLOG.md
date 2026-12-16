@@ -314,9 +314,9 @@ noise in Shellshock) until the whole mind crosses once a frame; the big drop
 is the server running its bots, slice 6. Gear (the clone's weapon
 choice at the rack, its shield and two hands) is the core's too, over
 Blade's reading of armour and cover (`crates/core/src/gear.rs`,
-`blade.rs`), exact over 24,000 random decisions. Left in
-slice 5: Feet, Dress, Guard, the rest of Blade, Clone
-and the view itself. Under them, the swing's posing (attack.js's arm through
+`blade.rs`), exact over 24,000 random decisions; and so is Blade, where
+it strikes and with what blow (exact over 41,600 random calls). Left in
+slice 5: Feet, Dress, Guard, Clone and the view itself. Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from
 attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of
