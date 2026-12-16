@@ -32,11 +32,13 @@ pub struct Host {
     out: Vec<String>,
     /// The socket is open.
     open: bool,
+    /// What the page knows of the match (main.js's closures).
+    pub world: page::World,
 }
 
 impl Host {
     pub fn new(guns: bool, rng: Box<dyn Random>) -> Host {
-        Host { guns, rng, out: Vec::new(), open: false }
+        Host { guns, rng, out: Vec::new(), open: false, world: page::World::default() }
     }
 
     /// A line sent on the socket (dropped while it is not open, as
@@ -68,18 +70,26 @@ impl Host {
     pub fn advance(&mut self, _now: f64) {}
 
     /// A text frame heard.
-    pub fn text(&mut self, _now: f64, text: &str) {
+    pub fn text(&mut self, now: f64, text: &str) {
         let (kind, rest) = text.split_once('\n').unwrap_or((text, ""));
         if kind == "dm-ping" {
             let t = rest.trim();
             if !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()) {
                 self.send(format!("dm-pong {t}"));
             }
+            return;
+        }
+        if let Some(msg) = net::decode_text(text) {
+            self.world.heard(now, msg);
         }
     }
 
     /// A binary frame heard.
-    pub fn binary(&mut self, _now: f64, _bytes: &[u8]) {}
+    pub fn binary(&mut self, now: f64, bytes: &[u8]) {
+        if let Some(msg) = net::decode_binary(bytes) {
+            self.world.heard(now, msg);
+        }
+    }
 
     /// A frame of the page (requestAnimationFrame's), at `now`.
     pub fn frame(&mut self, _now: f64) {
