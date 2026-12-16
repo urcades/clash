@@ -1221,7 +1221,8 @@ const duelMain = (DM) => {
       try { kept = Dm.load(window.localStorage); } catch { /* (no storage) */ }
       const name = chooser.name.trim() || (kept && kept.name) || Dm.randomName();
       // (shellshock: the guns-only match's kit kept beside the melee one's)
-      const kits = chooser.guns ? { kit: (kept && kept.kit) ?? 4, gunsKit: chooser.kit } : { kit: chooser.kit, gunsKit: kept && kept.gunsKit };
+      // (shellshock's modern armour: and its armour, kept with its kit)
+      const kits = chooser.guns ? { kit: (kept && kept.kit) ?? 4, gunsKit: chooser.kit, armour: Chooser.armourName(chooser) } : { kit: chooser.kit, gunsKit: kept && kept.gunsKit, armour: kept && kept.armour };
       try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, ...kits, name }); } catch { /* (no storage: the defaults) */ }
       location.href = chooser.guns ? "/?dm=1&guns=1" : "/?dm=1";
       return;
@@ -1239,6 +1240,7 @@ const duelMain = (DM) => {
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
   Chooser.mount(chooser, { onStart: startChosen });
   if (storedLook() !== null) chooser.groom = Groom.decode(storedLook()); // (body cosmetics: the look kept)
+  try { const kept = Dm.load(window.localStorage); if (kept && kept.armour) Chooser.armourOf(chooser, kept.armour); } catch { /* (no storage) */ } // (shellshock's modern armour: the one kept)
   // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
   // (mechUseFrame), Done spends (`spend <m> <e> <s>`, from where you stand)
   const terminal = Terminal.create();

@@ -69,7 +69,7 @@ window.Dm = (() => {
     try { storage.setItem(KEY, JSON.stringify(c)); } catch { /* (no storage: this load only) */ }
   }
   const randomName = (random = Math.random) => `${WORDS[Math.floor(random() * WORDS.length) % WORDS.length]} ${10 + Math.floor(random() * 90)}`;
-  const joinUrl = (c, w, g = false) => `/dm/join?who=${w}&name=${encodeURIComponent(c.name || "")}&body=${encodeURIComponent(c.body || "slight")}&form=${c.form | 0}&kit=${g ? (c.gunsKit ?? GUNS_KIT) | 0 : c.kit | 0}${g ? "&mode=guns" : ""}`;
+  const joinUrl = (c, w, g = false) => `/dm/join?who=${w}&name=${encodeURIComponent(c.name || "")}&body=${encodeURIComponent(c.body || "slight")}&form=${c.form | 0}&kit=${g ? (c.gunsKit ?? GUNS_KIT) | 0 : c.kit | 0}${g ? `&mode=guns&armour=${encodeURIComponent(c.armour || "")}` : ""}`;
   function joined(text) {
     const lines = String(text).split("\n");
     if (lines[0] !== "joined") return null;

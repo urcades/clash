@@ -57,7 +57,12 @@ window.Chooser = (() => {
   const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"],
     ["outfit", "Outfit"], ["kit", "Kit"], ["dye", "Cloth dye"], ["trim", "Trim"]];
   const FORMS = ["Man", "Woman"];
-  const create = () => ({ open: false, step: "title", dm: false, guns: false, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
+  // (shellshock's modern armour) what a guns kit is worn in: the kit's own
+  // black power armour, or one of the outfits the server knows as modern
+  // armour (dm::BOT_OUTFITS), worn as real items in its place
+  const ARMOURS = ["power armour", "tactical", "tactical-urban", "tactical-arctic", "response-swat", "response-gasmask", "response-ranger", "response-cap",
+    "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage", "visor-rig"];
+  const create = () => ({ open: false, step: "title", dm: false, guns: false, armour: 0, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -86,6 +91,14 @@ window.Chooser = (() => {
   // (the gun range: its kits are the guns')
   const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!(s.guns || s.range)); return all.length ? all : [0]; };
   const fitKit = (s) => { const k = kitsOffered(s); if (!k.includes(s.kit)) s.kit = k[0]; };
+  // (shellshock's modern armour) whether the screens offer armour (a guns
+  // kit's), the armour's name, its outfit (none: the kit's own suit), and
+  // a step through them by `d` (±1)
+  const armoured = (s) => !!(s.guns || s.range);
+  const armourName = (s) => ARMOURS[s.armour] || ARMOURS[0];
+  const armourOutfit = (s) => (armoured(s) && s.armour > 0 ? armourName(s) : null);
+  const stepArmour = (s, d) => { s.armour = ((s.armour | 0) + d + ARMOURS.length) % ARMOURS.length; s.views.clear(); s.drawn = false; };
+  const armourOf = (s, name) => { const i = ARMOURS.indexOf(name); s.armour = i < 0 ? 0 : i; };
   // How many choices the step has (the title and Start: one).
   const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? kitsOffered(s).length : 1);
   function back(s) {
@@ -145,6 +158,9 @@ window.Chooser = (() => {
       // (shellshock: through the kits offered, s.kit a kit's own index)
       const ks = kitsOffered(s), n = ks.length;
       let i = Math.max(0, ks.indexOf(s.kit));
+      // (shellshock's modern armour: ↑ ↓ through the armours)
+      if (armoured(s) && (code === "ArrowUp" || code === "KeyW")) { stepArmour(s, -1); return null; }
+      if (armoured(s) && (code === "ArrowDown" || code === "KeyS")) { stepArmour(s, 1); return null; }
       if (code === "ArrowLeft" || code === "KeyA") { s.kit = ks[(i + n - 1) % n]; return null; }
       if (code === "ArrowRight" || code === "KeyD") { s.kit = ks[(i + 1) % n]; return null; }
       const d = /^Digit([1-9])$/.exec(code);
@@ -164,7 +180,9 @@ window.Chooser = (() => {
   // The line that chooses body `b`: `choose <name>`, ` female` for a woman.
   const chooseLine = (b) => `choose ${b.name}${formOf(b) === 1 ? " female" : ""}`;
   // What Start sends: the body, then its kit (`kit <n>`).
-  const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `kit ${s.kit}`] : []);
+  // (the gun range: and the armour chosen, worn in place of the kit's
+  // suit: the `outfit` line, for the player's body, 1)
+  const startLines = (s) => (chosen(s) ? [chooseLine(chosen(s)), `kit ${s.kit}`, ...(s.range && armourOutfit(s) ? [`outfit 1 ${armourOutfit(s)}`] : [])] : []);
   // (slice 3) What kit `kit` looks like on lineup body `index`: its
   // armour's and its held weapons' cells (kind 6), drawn over the body.
   function look(s, index, kit, cells) {
@@ -285,7 +303,7 @@ window.Chooser = (() => {
     return out;
   }
 
-  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, KITS, STEPS, LOOK_ROWS };
+  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, armourName, armourOutfit, armourOf, stepArmour, KITS, STEPS, LOOK_ROWS, ARMOURS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -311,6 +329,21 @@ window.Chooser = (() => {
     row.style.cssText = "display:flex;gap:18px;align-items:flex-end;justify-content:center;max-width:100vw;box-sizing:border-box;padding:0 12px;";
     const label = document.createElement("div");
     label.style.cssText = "margin-top:10px;font-size:16px;min-height:22px;";
+    // (shellshock's modern armour) Armour ‹ name › under a guns kit's figures
+    const armourBox = document.createElement("div");
+    armourBox.style.cssText = "margin-top:12px;display:flex;align-items:center;gap:8px;font-size:15px;";
+    const armourVal = document.createElement("div");
+    armourVal.style.cssText = "min-width:150px;text-align:center;";
+    const armourStep = (txt, d) => {
+      const b = document.createElement("button");
+      b.textContent = txt;
+      b.style.cssText = BUTTON + "padding:1px 9px;font-size:14px;";
+      b.addEventListener("click", (e) => { e.stopPropagation(); stepArmour(s, d); uiSound("click"); draw(s); });
+      return b;
+    };
+    const armourTitle = document.createElement("div");
+    armourTitle.textContent = "Armour";
+    armourBox.append(armourTitle, armourStep("‹", -1), armourVal, armourStep("›", 1));
     const action = document.createElement("button");
     action.style.cssText = BUTTON + "margin-top:18px;";
     // (deathmatch, slice 3) the title's second button, and the match's
@@ -360,9 +393,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, hint);
+    root.append(backButton, titleLink, heading, row, label, armourBox, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, rangeButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, dmButton, gunsButton, rangeButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -414,8 +447,12 @@ window.Chooser = (() => {
       if (!s.views.has(f.key)) s.views.set(f.key, project(f.body.voxels, s.origins, window.Voxels.look(f.body.figures), kitCells));
       return s.views.get(f.key);
     }
-    const k = `${f.key}:${lookCode(s)}`;
-    if (!s.views.has(k)) s.views.set(k, groomed(f.body.voxels, s.origins, groomOf(s), f.body.figures, kitCells, !!f.back));
+    // (shellshock's modern armour: a guns kit's figure in the armour chosen,
+    // drawn as its outfit, in place of the kit's suit and gun)
+    const dressed = f.kit !== null && armourOutfit(s);
+    const k = `${f.key}:${lookCode(s)}:${dressed || ""}`;
+    const look = dressed ? { ...groomOf(s), outfit: dressed, kit: "full" } : groomOf(s);
+    if (!s.views.has(k)) s.views.set(k, groomed(f.body.voxels, s.origins, look, f.body.figures, dressed ? null : kitCells, !!f.back));
     return s.views.get(k);
   }
 
@@ -470,6 +507,7 @@ window.Chooser = (() => {
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
+    armour: "← → a kit · ↑ ↓ its armour · a number or Enter to choose · Esc: back",
     start: "Enter: start · Esc: back",
   };
   function draw(s) {
@@ -508,7 +546,9 @@ window.Chooser = (() => {
       c.name.style.opacity = pick < 0 || i === pick ? "1" : "0.65";
     });
     d.label.style.display = s.step === "start" ? "" : "none";
-    d.label.textContent = s.step === "start" && chosen(s) ? `${FORMS[formOf(chosen(s))]} · ${kitName(s, s.kit)}` : "";
+    d.label.textContent = s.step === "start" && chosen(s) ? `${FORMS[formOf(chosen(s))]} · ${kitName(s, s.kit)}${armoured(s) ? ` · ${armourName(s)}` : ""}` : "";
+    d.armourBox.style.display = s.step === "kit" && armoured(s) ? "flex" : "none";
+    d.armourVal.textContent = armourName(s);
     d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? (s.guns ? "Join Shellshock" : "Join the Deathmatch") : "Start") : "Choose";
     d.dmButton.style.display = title ? "" : "none";
     d.gunsButton.style.display = title ? "" : "none";
@@ -518,7 +558,7 @@ window.Chooser = (() => {
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
   }
 

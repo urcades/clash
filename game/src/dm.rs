@@ -395,6 +395,9 @@ struct Slot {
     /// human wants its seat).
     bot: Option<u8>,
     leaving: bool,
+    /// (Shellshock) The armour a human chose at its join, worn each life
+    /// in place of its kit's suit (not kept over a restart).
+    outfit: Outfit,
 }
 
 impl Slot {
@@ -419,6 +422,7 @@ impl Slot {
             poise: crate::push::Poise::default(),
             bot: (seat.bot != 0).then_some(seat.bot),
             leaving: false,
+            outfit: None,
         }
     }
 
@@ -652,6 +656,14 @@ impl Match {
     /// in `build` (`form`) and `kit`, or the one it has while that stands
     /// alive. Refused when the match is full or a choice is not one.
     pub fn join(&self, who: &str, name: &str, build: &str, form: u8, kit: u8) -> Result<(BodyId, crate::schema::Stance), String> {
+        self.join_in(who, name, build, form, kit, "")
+    }
+
+    /// [`Match::join`] (Shellshock) in armour `armour`: one of
+    /// [`BOT_OUTFITS`]' outfits, worn in place of the kit's suit (only in
+    /// the guns-only match; anything else, the kit's own suit).
+    pub fn join_in(&self, who: &str, name: &str, build: &str, form: u8, kit: u8, armour: &str) -> Result<(BodyId, crate::schema::Stance), String> {
+        let outfit = if self.guns { modern(armour) } else { None };
         if !valid_who(who) {
             return Err("a browser's id is 1 to 32 characters, a-z and 0-9".into());
         }
@@ -717,7 +729,7 @@ impl Match {
                 let died = if last.is_none() { self.db.read(|r| died_pose(r, id)).ok().flatten() } else { None };
                 let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
                 let seat = DmSeat { who: who.to_string(), name: name.clone(), build: build.to_string(), form, kit, bot: 0, life_ms: now, dead_ms: None, back_ms: None };
-                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, None).map_err(|e| format!("could not make your body: {e}"))?;
+                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit).map_err(|e| format!("could not make your body: {e}"))?;
                 self.anew(id, Some(&s), now);
                 (s, true)
             }
@@ -742,9 +754,10 @@ impl Match {
             poise: crate::push::Poise::default(),
             bot: None,
             leaving: false,
+            outfit,
         });
         slot.name = name.clone();
-        (slot.build, slot.form, slot.kit) = (build.to_string(), form, kit);
+        (slot.build, slot.form, slot.kit, slot.outfit) = (build.to_string(), form, kit, outfit);
         if made {
             // (a socket open before is the page that played the one before)
             (slot.life_ms, slot.dead, slot.back_ms) = (now, None, None);
@@ -1279,7 +1292,8 @@ impl Match {
                 (slot.form, slot.kit) = (form, kit);
                 (crate::build::named(BOT_BUILD).map_or(b, |x| x.in_form(form)), crate::kits::KITS[usize::from(kit)], outfit)
             }
-            None => (b, k, None),
+            // (shellshock: a human's chosen armour)
+            None => (b, k, slot.outfit),
         };
         let Some(slot) = inner.slots.get(&id) else { return };
         let seat = DmSeat { life_ms: now, dead_ms: None, back_ms: None, ..slot.seat() };
@@ -1488,6 +1502,7 @@ impl Match {
                 poise: crate::push::Poise::default(),
                 bot: Some(n),
                 leaving: false,
+                outfit: None,
             },
         );
         println!("dm: {name} plays body {id}");
@@ -1518,7 +1533,7 @@ impl Match {
             let at = at.unwrap_or([0, 0, 0, 0]);
             placed.push([at[0], at[1], at[2]]);
             // (shellshock: a bot draws its outfit again)
-            let outfit = if slot.bot.is_some() && self.guns { bot_outfit(splitmix(&mut inner.roll)) } else { None };
+            let outfit = if slot.bot.is_some() && self.guns { bot_outfit(splitmix(&mut inner.roll)) } else { slot.outfit };
             made.push((id, slot.name.clone(), b.in_form(slot.form), k, at, outfit));
         }
         // (rules as data, slice 5: the seats begin new lives, every tally at
@@ -1900,6 +1915,12 @@ pub const BOT_OUTFITS: [&[Outfit]; 3] = [
         Some("visor-rig"),
     ],
 ];
+
+/// (Shellshock) Outfit `name` when it is one of [`BOT_OUTFITS`]' (the
+/// armour a player may choose), else none.
+pub fn modern(name: &str) -> Outfit {
+    BOT_OUTFITS.iter().flat_map(|f| f.iter()).flatten().find(|o| **o == name).copied()
+}
 
 /// (Shellshock) A bot's outfit drawn from `r`: a family, then one of it.
 pub fn bot_outfit(r: u64) -> Outfit {
