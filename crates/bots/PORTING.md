@@ -24,6 +24,24 @@ an idle human seated through /dm/join and /ws?dm=).
   key order): every message of the recorded Shellshock match decodes, and
   the same ones fail as in net.js (`bin/decode.rs`).
 
+- Move (`page/movement.rs`: Move.C and applyTuning, burden, dash rule,
+  friction, grip, shoves, part/heft), Clone (`page/clone.rs`: step,
+  approach, dash, stance line/report/restore, legs, posture), Target
+  (`page/target.rs`), Place's segment and ray.
+- The roster (`page/npc.rs`, `page/world.rs`: makeNpc so far as ported,
+  addNpc, dropNpc, the place/blocks/tuning/snapshot/dm/dm-back/dm-respawn/
+  dm-bots/fighter/stance/caps/death handlers, chooseFoes): the bots and
+  their foes match the page frame for frame until the bots first move.
+
+## How the minds are called natively
+
+Core's `ffi.rs` is wasm only (handles are 32-bit pointers; callbacks are
+the page's imports), so the host calls the minds directly: `page/think.rs`
+(to come) mirrors ffi.rs's `front_run`/`back_run` and each `*_run`, with
+the host's own Kit, Trials and World. Keep the two in step. The arguments
+are built as the page's modules' `args()` build them, as `Val` records,
+so a frame's think arguments can be compared with the page's as JSON.
+
 ## To port (Shellshock first, from V8 coverage of a recorded match)
 
 - main.js: what each message does to the page's world; the frame (the
