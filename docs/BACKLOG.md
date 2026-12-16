@@ -262,7 +262,8 @@ postures stay in motion.js for now. Slice 4, first part: a blade's or a
 missile's first touch on the bodies (34 million calls in a recorded Shellshock
 match, every one the same); the bots' CPU in Shellshock down about 12 %.
 Second part: a missile's flight with its touches in one call into the core,
-and no tracer trails kept headless.
+and no tracer trails kept headless. Third part: a weapon meeting the held
+weapons. With slices 1 to 4 the bots' CPU is about 13 % lower in Shellshock.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

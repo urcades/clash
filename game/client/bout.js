@@ -314,6 +314,12 @@ window.Bout = (() => {
     if (!blade || !solidList || !solidList.length || !weapon) return null;
     const zb = solidZones(weapon);
     if (!zb.length) return null;
+    // (Rust core, slice 4: in the core when it has loaded, crates/core/src/contact.rs, line for line this)
+    const Core = window.Core;
+    if (Core && Core.ready) {
+      const r = Core.weaponTouch(prev, blade, solidList, zb);
+      return r ? { u: r[0], along: r[1], solid: r[2] } : null;
+    }
     const met = (s) => s.plate || s.zones.length;
     const first = (b) => {
       for (let i = 0; i < solidList.length; i++) {

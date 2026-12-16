@@ -214,5 +214,31 @@ window.Core = (() => {
     return segs;
   }
 
-  return { ready: true, body, moved, firstTouch, fly, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // Bout.weaponTouch's (past its checks): [u, along, solid] or null; `zb`
+  // the weapon's solidZones
+  function weaponTouch(prev, blade, solids, zb) {
+    const d = [prev ? 1 : 0];
+    if (prev) d.push(prev.base[0], prev.base[1], prev.base[2], prev.tip[0], prev.tip[1], prev.tip[2]); else d.push(0, 0, 0, 0, 0, 0);
+    d.push(blade.base[0], blade.base[1], blade.base[2], blade.tip[0], blade.tip[1], blade.tip[2], zb.length);
+    for (const z of zb) d.push(z.from, z.to, z.half);
+    d.push(solids.length);
+    for (const s of solids) {
+      d.push(s.plate ? 1 : 0, s.base[0], s.base[1], s.base[2], s.tip[0], s.tip[1], s.tip[2]);
+      if (s.plate) {
+        d.push(s.plate.half, s.plate.corners.length);
+        for (const c of s.plate.corners) d.push(c[0], c[1], c[2]);
+      } else {
+        const zs = s.zones || [];
+        d.push(zs.length);
+        for (const z of zs) d.push(z.from, z.to, z.half);
+      }
+    }
+    const at = X.desc_ptr(d.length);
+    new Float64Array(mem(), at, d.length).set(d);
+    if (!X.weapon_touch()) return null;
+    const o = out(3);
+    return [o[0], o[1], o[2]];
+  }
+
+  return { ready: true, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

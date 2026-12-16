@@ -532,3 +532,54 @@ pub unsafe extern "C" fn fly(dt: f64, c: f64, wet: u32, keep: f64, windy: u32, w
     }
     steps.len() as u32
 }
+
+/// Where between blade `prev` and `blade` a weapon first meets any of the
+/// held weapons (`Core.weaponTouch`, `Bout.weaponTouch`). DESC: whether
+/// there is a prev, its base and tip, the blade's base and tip, the
+/// weapon's zone count and zones (from, to, half), the solid count, then
+/// per solid: whether a plate, base, tip, then a plate's half and corner
+/// count and corners, or the zone count and zones. Out: u, along, solid;
+/// the answer is whether it met one.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn weapon_touch() -> u32 {
+    let d = unsafe { &DESC };
+    let mut i = 0;
+    let mut next = || {
+        i += 1;
+        d[i - 1]
+    };
+    let has_prev = next() != 0.0;
+    let v3 = |next: &mut dyn FnMut() -> f64| [next(), next(), next()];
+    let pb = v3(&mut next);
+    let pt = v3(&mut next);
+    let (bb, bt) = (v3(&mut next), v3(&mut next));
+    let nz = next() as usize;
+    let zb: Vec<contact::SZone> = (0..nz).map(|_| contact::SZone { from: next(), to: next(), half: next() }).collect();
+    let ns = next() as usize;
+    let mut solids = Vec::with_capacity(ns);
+    for _ in 0..ns {
+        let plate = next() != 0.0;
+        let (base, tip) = (v3(&mut next), v3(&mut next));
+        if plate {
+            let half = next();
+            let k = next() as usize;
+            let corners = (0..k).map(|_| v3(&mut next)).collect();
+            solids.push(contact::Solid { base, tip, zones: Vec::new(), plate: Some((corners, half)) });
+        } else {
+            let k = next() as usize;
+            let zones = (0..k).map(|_| contact::SZone { from: next(), to: next(), half: next() }).collect();
+            solids.push(contact::Solid { base, tip, zones, plate: None });
+        }
+    }
+    let prev = has_prev.then_some(Blade { base: pb, tip: pt });
+    let o = out();
+    o.clear();
+    match contact::weapon_touch(prev.as_ref(), &Blade { base: bb, tip: bt }, &solids, &zb) {
+        Some((u, along, k)) => {
+            o.extend_from_slice(&[u, along, k as f64]);
+            1
+        }
+        None => 0,
+    }
+}

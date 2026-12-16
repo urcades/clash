@@ -337,3 +337,191 @@ pub fn is_near(samples: &[Blade], centre: V3, radius: f64, reach: &Reach) -> boo
     }
     path_distance(samples, centre) - radius < reach.most()
 }
+
+// ---- held weapons met (`bout.js`'s weaponTouch) ----
+
+/// A stretch of a weapon (`solidZones`' or a solid's): from..to along it
+/// (fractions) and its half thickness (metres).
+#[derive(Clone, Copy, Debug)]
+pub struct SZone {
+    pub from: f64,
+    pub to: f64,
+    pub half: f64,
+}
+
+/// A held weapon as a solid (`Bout.solids`'): its ends and zones, or a
+/// shield's plate (its corners and half thickness), all of it that is met.
+#[derive(Clone, Debug)]
+pub struct Solid {
+    pub base: V3,
+    pub tip: V3,
+    pub zones: Vec<SZone>,
+    pub plate: Option<(Vec<V3>, f64)>,
+}
+
+#[inline]
+fn dot(a: V3, c: V3) -> f64 {
+    a[0] * c[0] + a[1] * c[1] + a[2] * c[2]
+}
+
+/// The closest points of segments p0–p1 and q0–q1: (s, t, squared
+/// distance) (`closest`).
+pub fn closest(p0: V3, p1: V3, q0: V3, q1: V3) -> (f64, f64, f64) {
+    let d1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    let d2 = [q1[0] - q0[0], q1[1] - q0[1], q1[2] - q0[2]];
+    let r = [p0[0] - q0[0], p0[1] - q0[1], p0[2] - q0[2]];
+    let cl = |x: f64| if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x };
+    let (a, e, ff) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t);
+    if a <= 1e-18 && e <= 1e-18 {
+        s = 0.0;
+        t = 0.0;
+    } else if a <= 1e-18 {
+        s = 0.0;
+        t = cl(ff / e);
+    } else {
+        let c = dot(d1, r);
+        if e <= 1e-18 {
+            t = 0.0;
+            s = cl(-c / a);
+        } else {
+            let b = dot(d1, d2);
+            let den = a * e - b * b;
+            let s0 = if den > 1e-18 { cl((b * ff - c * e) / den) } else { 0.0 };
+            let t0 = (b * s0 + ff) / e;
+            if t0 < 0.0 {
+                t = 0.0;
+                s = cl(-c / a);
+            } else if t0 > 1.0 {
+                t = 1.0;
+                s = cl((b - c) / a);
+            } else {
+                s = s0;
+                t = t0;
+            }
+        }
+    }
+    let x = [p0[0] + d1[0] * s - q0[0] - d2[0] * t, p0[1] + d1[1] * s - q0[1] - d2[1] * t, p0[2] + d1[2] * s - q0[2] - d2[2] * t];
+    (s, t, dot(x, x))
+}
+
+/// The least distance from segment p0–p1 to the flat convex polygon
+/// `corners` (`plateGap`).
+pub fn plate_gap(p0: V3, p1: V3, corners: &[V3]) -> f64 {
+    let k = corners.len();
+    let mut n = [0.0; 3];
+    for i in 0..k {
+        let (a, b) = (corners[i], corners[(i + 1) % k]);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let ln = js::hypot3(n[0], n[1], n[2]);
+    if !(ln > 0.0) {
+        return f64::INFINITY;
+    }
+    n = [n[0] / ln, n[1] / ln, n[2] / ln];
+    let c = corners[0];
+    let d0 = dot([p0[0] - c[0], p0[1] - c[1], p0[2] - c[2]], n);
+    let d1 = dot([p1[0] - c[0], p1[1] - c[1], p1[2] - c[2]], n);
+    let inside = |p: V3| {
+        for i in 0..k {
+            let (a, b) = (corners[i], corners[(i + 1) % k]);
+            let e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let q = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            if dot([e[1] * q[2] - e[2] * q[1], e[2] * q[0] - e[0] * q[2], e[0] * q[1] - e[1] * q[0]], n) < 0.0 {
+                return false;
+            }
+        }
+        true
+    };
+    if (d0 <= 0.0 && d1 >= 0.0) || (d0 >= 0.0 && d1 <= 0.0) {
+        let t = if d0 == d1 { 0.0 } else { d0 / (d0 - d1) };
+        if inside(mix(p0, p1, t)) {
+            return 0.0;
+        }
+    }
+    let mut least = f64::INFINITY;
+    if inside([p0[0] - n[0] * d0, p0[1] - n[1] * d0, p0[2] - n[2] * d0]) {
+        least = d0.abs();
+    }
+    if inside([p1[0] - n[0] * d1, p1[1] - n[1] * d1, p1[2] - n[2] * d1]) {
+        least = js::min(least, d1.abs());
+    }
+    for i in 0..k {
+        least = js::min(least, closest(p0, p1, corners[i], corners[(i + 1) % k]).2.sqrt());
+    }
+    least
+}
+
+/// Whether blade `b` (zones `zb`) and solid `s` touch: where along the
+/// solid (0..1), or −1 (`meets`).
+pub fn meets(b: &Blade, zb: &[SZone], s: &Solid) -> f64 {
+    if let Some((corners, half)) = &s.plate {
+        for za in zb {
+            let (pa, pb) = (mix(b.base, b.tip, za.from), mix(b.base, b.tip, za.to));
+            if plate_gap(pa, pb, corners) <= za.half + half {
+                return 0.0;
+            }
+        }
+        return -1.0;
+    }
+    let (mut best, mut deep) = (-1.0, f64::NEG_INFINITY);
+    for za in zb {
+        let (pa, pb) = (mix(b.base, b.tip, za.from), mix(b.base, b.tip, za.to));
+        for zs in &s.zones {
+            let (qa, qb) = (mix(s.base, s.tip, zs.from), mix(s.base, s.tip, zs.to));
+            let (_, t, d2) = closest(pa, pb, qa, qb);
+            let depth = za.half + zs.half - d2.sqrt();
+            if depth >= 0.0 && depth > deep {
+                deep = depth;
+                best = zs.from + (zs.to - zs.from) * t;
+            }
+        }
+    }
+    best
+}
+
+const MAX_FINE: f64 = 4096.0;
+
+/// Where between `prev` and `blade` the weapon (zones `zb`, not empty)
+/// first meets any of `solids`: (u, along, solid), or None
+/// (`weaponTouch`, past its checks of what it is given).
+pub fn weapon_touch(prev: Option<&Blade>, blade: &Blade, solids: &[Solid], zb: &[SZone]) -> Option<(f64, f64, usize)> {
+    let met = |s: &Solid| s.plate.is_some() || !s.zones.is_empty();
+    let first = |b: &Blade| {
+        for (i, s) in solids.iter().enumerate() {
+            if !met(s) {
+                continue;
+            }
+            let along = meets(b, zb, s);
+            if along >= 0.0 {
+                return Some((along, i));
+            }
+        }
+        None
+    };
+    let Some(prev) = prev else {
+        return first(blade).map(|(along, i)| (1.0, along, i));
+    };
+    let thin = |zs: &[SZone]| zs.iter().fold(f64::INFINITY, |m, z| js::min(m, z.half));
+    let others: Vec<&Solid> = solids.iter().filter(|s| met(s)).collect();
+    if others.is_empty() {
+        return None;
+    }
+    let least = others.iter().fold(f64::INFINITY, |m, s| js::min(m, match &s.plate {
+        Some((_, half)) => *half,
+        None => thin(&s.zones),
+    }));
+    let step = js::max(0.001, thin(zb) + least);
+    let n = js::min(MAX_FINE, js::max(1.0, (js::max(dist(prev.base, blade.base), dist(prev.tip, blade.tip)) / step).ceil()));
+    let mut i = 1.0;
+    while i <= n {
+        let u = i / n;
+        if let Some((along, k)) = first(&Blade { base: mix(prev.base, blade.base, u), tip: mix(prev.tip, blade.tip, u) }) {
+            return Some((u, along, k));
+        }
+        i += 1.0;
+    }
+    None
+}
