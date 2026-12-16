@@ -18,7 +18,7 @@
 //!   it and reports what it meets; the server judges the hit as a strike
 //!   with the round as the weapon (`crate::strike::apply_shot`).
 //! - **Reloading** ([`reload_start`], [`reload_done`], [`reload_stop`]):
-//!   E held with the gun in hand, `gun.reload_ms`; the spare rounds fill
+//!   R pressed with the gun in hand (it runs to the end on its own), `gun.reload_ms`; the spare rounds fill
 //!   the empty loaded slots. The start is stamped in the body's `draws`
 //!   row (as a draw or a wind-up is: one thing a body is busy with); the
 //!   next shot's time is its `ready_ms`.
@@ -613,6 +613,13 @@ pub fn reload_start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Str
     .map_err(refusal)
 }
 
+/// How much sooner than `gun.reload_ms` (or a round's `round_ms`) after
+/// its start a reload's done is taken: the page times the reload from its
+/// own send, and the start can reach the server later than the done does.
+/// Without it a jittery connection had its finished reloads refused ("the
+/// reload is done in 40 ms"), the gun left empty.
+const RELOAD_GRACE_MS: i64 = 250;
+
 /// `body`'s reload is done at `now_ms` (`gun.reload_ms` after its start):
 /// its spare rounds, by slot, fill the gun's empty loaded slots. (Slice 3)
 /// A gun loaded a round at a time (`round_ms`, the revolver) takes a round
@@ -627,7 +634,9 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
             return refuse("not reloading".into());
         };
         let k = Knobs::read(&r)?;
-        let since = i64::try_from(now_ms.saturating_sub(d.since_ms)).unwrap_or(i64::MAX);
+        // (the done line can come in sooner after the start than the page
+        // timed it, by the network's jitter: RELOAD_GRACE_MS of it is let by)
+        let since = i64::try_from(now_ms.saturating_sub(d.since_ms)).unwrap_or(i64::MAX).saturating_add(RELOAD_GRACE_MS);
         let most = if g.round_ms > 0 {
             let n = since / i64::from(g.round_ms);
             if n < 1 {

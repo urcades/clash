@@ -54,9 +54,9 @@ test("cause wording", () => {
 
 test("screen", () => {
   assert.equal(Mortal.screen("alive", { cause: "head", weapon: "spear" }), null);
-  assert.deepEqual(Mortal.screen("dead", { cause: "head", weapon: "spear" }), { title: "YOU DIED", sub: "Decapitated by a spear", hint: "press R", dim: 0.55, murk: false });
-  assert.deepEqual(Mortal.screen("dead", null), { title: "YOU DIED", sub: "", hint: "press R", dim: 0.55, murk: false });
-  assert.deepEqual(Mortal.screen("unconscious", null), { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true });
+  assert.deepEqual(Mortal.screen("dead", { cause: "head", weapon: "spear" }), { title: "YOU DIED", sub: "Decapitated by a spear", hint: "press Esc", dim: 0.55, murk: false });
+  assert.deepEqual(Mortal.screen("dead", null), { title: "YOU DIED", sub: "", hint: "press Esc", dim: 0.55, murk: false });
+  assert.deepEqual(Mortal.screen("unconscious", null), { title: "UNCONSCIOUS — press Esc", sub: "", hint: "", dim: 0, murk: true });
 });
 
 test("moveInput", () => {
