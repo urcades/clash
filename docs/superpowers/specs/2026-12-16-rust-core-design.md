@@ -145,6 +145,73 @@ A part moves when the loop around it moves with it.
      and Move's dash worked out by the page first; Bout's trial of a duck
      and a lunge's dash scale asked through the core; the room's figures
      handed over, `crates/core/src/room.rs`), Mend (wrapping its wounds).
+     Under the rest, Attack's swing posing (`crates/core/src/attack.rs`):
+     the arm through every style's swing (the keyed blade swings, the
+     chop's and the carried poses' swivel plans, the spear's and dagger's
+     strokes, the fists, the shield, the ground blow, the stomp), the bone
+     matrices (as f32, as the page keeps them), where the weapon is, a
+     swing's path, aiming at a height (`aimPitch`) and the clone's trial of
+     a blow (`Bout.trialPath`, now the core's). Its tables are attack.js's
+     own numbers, written out by `game/client/tools/core-attack-data.mjs`;
+     Math.tan and Math.atan are the page's (`env.mtan`, `env.matan`), as
+     sin and cos are. Checked: `apply` and `path` against attack.js over
+     36,000 random poses and 3,100 paths of every style, and the trial
+     over 4,900 random rows, blows and heights, all bit for bit.
+     Gear (`crates/core/src/gear.rs`: changing weapons at a rack, the
+     shield, two hands, which hand strikes), over Blade's reading of
+     armour and cover (`crates/core/src/blade.rs`; COVER written out by
+     `game/client/tools/core-blade-data.mjs`). The ctx's closures (a
+     weapon's blade, reach and grips) are asked through the core, a weapon
+     by its index in the ctx's `weapons`; the trial of a blow runs in the
+     core. Checked over 24,000 random decisions against the old gear.js.
+     Blade (`blade.rs`, slice 5m): what it sees of the player, the targets
+     in the owner's order, plate's gaps and battered pieces, and the plan
+     for a standing or a lying player, each blow tried in the core; blade.js
+     keeps its tables (written out for the core) and hands the core only
+     what it reads. Checked over 41,600 random calls against the old
+     blade.js.
+     Feet (`feet.rs`, slice 5n): the measure, circling, the step-in and
+     the blade's blows, re-arming (`arsenal`, the way round the player),
+     how hurt and how careful, fleeing, cowering and pleading, over the
+     plain mind, Blade and the room (`room.rs`) all in the core; one
+     call a frame (`feet_decide`). The page hands it what the feet read of
+     the view, the blade's own view, the room's figures, the racks'
+     stands and the take's reaches; Feet.hurt, care and arsenal are the
+     core's too (`feet_fn`). Checked over 46,000 random decisions (the
+     feet's memory and the plain mind's included) and 40,000 random
+     bodies against the old feet.js.
+     Brink (`brink.rs`, slice 5o): the drops round a body, driving the
+     player to one behind them and keeping its own back off one, over the
+     core's mirror of the place (`Core.place`) and Hazard's zones. Checked
+     over 15,900 random senses and decisions on the arena and the hall
+     against the old brink.js.
+     Dress (`dress.rs`, slice 5p): the choice by the player's weapon (its
+     head, through Blade's reading; cached by head, style and muscle),
+     the reasons to go back and the time for it (Gear's `there`,
+     `yours`), the trip and its takes. The page hands it its stand's
+     mannequins and the one Stand.nearest names; its memory's Sets cross
+     as lists. Checked over 42,000 random decisions against the old
+     dress.js.
+     Hazard (`hazard.rs`, slice 5q): saving itself (out from under a
+     moving part, out of deep water, putting down or shedding what sinks
+     it, to water or off the fire when aflame, out of smoke, off thin
+     ice), the chances against the player (a rope cut, a lever held) and
+     waiting by a goal in danger, with the danger itself on its way (the
+     map's reachable places weighed by `danger`). The fixed map (Hazard.make's
+     zones, ropes, levers) is copied to the core once a place
+     (`hazard_make`); what changes (the water, the fire and its smoke,
+     the parts' poses and motions, a block's level, a segment, the
+     lever's offer) the page answers through a new import, `env.world`
+     (op, ...), which the server's bots will answer from its own water,
+     fire and mech (a `World`). Hazard.danger/fn/at stay the page's for
+     its own routing. Checked over 126,000 random checks (with
+     fires, smoke, moving and loose parts, cut ropes, deep water) and
+     14,000 frames of the test's walks to the lever and the rope against
+     the old hazard.js.
+     A call may now be made from inside another's callback (`Core.call`
+     keeps each call's page objects apart and tells the core's new
+     strings first: `tape_tell`); every tape export answers, even one
+     with nothing to say, since the page reads an answer after each.
      Each exact over its random calls,
      the same lines sent, the bots' CPU the same within noise. Dm (the
      page's networking) and Creature (the kinds' drawing rows) are not

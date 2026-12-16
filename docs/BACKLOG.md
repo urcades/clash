@@ -315,9 +315,28 @@ over its random calls and the same lines sent on both recorded matches.
 Each layer crossing into the core on its own costs a little: with six such
 layers the bots' CPU is about 6 % above the JavaScript's in melee (within
 noise in Shellshock) until the whole mind crosses once a frame; the big drop
-is the server running its bots, slice 6. Left in
-slice 5: Gear, Feet, Dress, Guard, Blade, Clone
-and the view itself.
+is the server running its bots, slice 6. Gear (the clone's weapon
+choice at the rack, its shield and two hands) is the core's too, over
+Blade's reading of armour and cover (`crates/core/src/gear.rs`,
+`blade.rs`), exact over 24,000 random decisions; and so is Blade, where
+it strikes and with what blow (exact over 41,600 random calls); and so are
+its feet (Feet: the measure, circling, stepping in, re-arming, being hurt,
+fleeing, cowering and pleading, `crates/core/src/feet.rs`), exact over
+46,000 random decisions; and so is its sense of edges (Brink: driving you
+to a drop, keeping its own back from one, `crates/core/src/brink.rs`, over
+the core's mirror of the place), exact over 15,900 random checks on the
+arena and the hall; and so is the clone at its armour stand (Dress: the
+choice by your weapon, the trip, going back mid-fight,
+`crates/core/src/dress.rs`), exact over 42,000 random decisions; and so
+are its hazards (Hazard: saving itself from water, fire, smoke, ice and
+moving parts, waiting out of danger, cutting a rope or pulling a lever
+over you, `crates/core/src/hazard.rs`, the page answering what the water,
+fire and parts are doing now), exact over 126,000 random checks and
+14,000 walked frames. Left in slice 5: Guard, Clone and the view itself. Under them, the swing's posing (attack.js's arm through
+every style's swing, where the weapon is, the swing's path and the clone's
+trial of a blow, `crates/core/src/attack.rs`, its tables written from
+attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of
+thousands of random swings, and the clone's trial of a blow now the core's.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
