@@ -1851,7 +1851,7 @@ void main() {
   }
   outColor = vec4(o.w > 0.0 ? o.rgb / o.w : texelFetch(uColor, at, 0).rgb, 1.0);
 }`;
-  const NO_PAINT = Object.freeze({ look: false, filter: false });
+  const PAINTED = Object.freeze({ look: true, filter: true }); // (the owner: always, no switch)
   // (L3) what was drawn off screen, onto the screen
   const AIR_COPY_FS = `#version 300 es
 precision mediump float;
@@ -3450,7 +3450,7 @@ void main() {
     const setWind = (loc, w) => gl.uniform4f(loc, w ? w.v[0] : 0, w ? w.v[1] : 0, w ? w.carried[0] : 0, w ? w.carried[1] : 0);
     const blind = frame.blind || null, noise = blind && frame.noise ? frame.noise : null;
     const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
-    const paint = frame.paint || NO_PAINT; // (painted look) { look, filter }
+    const paint = frame.paint || PAINTED; // (painted look) { look, filter }: always on
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
     const eye = window.Mat.invert(frame.view) || IDENTITY;
     // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
