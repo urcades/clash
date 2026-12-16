@@ -227,6 +227,24 @@ A part moves when the loop around it moves with it.
      the server's guard. Checked by both recorded matches (the same lines
      as main) and 20 simulated duels; CPU the same within noise (the
      crossings were already a small share).
+     The bot's view stays the page's: it is the boundary. The page fills
+     it (main.js `mindView`, `playerLook`, Bout.view, then
+     Senses.perceive in the core); in slice 6 the server fills the same
+     record from its own state. What the mind reads of it:
+     - `fighting`; `items` [{ id, pos, weapon, two }] (takeable weapons
+       on the floor); `rack` [{ place, item, pos, weapon, two }].
+     - `self`: pos, yaw, posture, alive, awake, grasp { left, right },
+       armed, empty (free hands), reach, style, hand, radius, swinging,
+       readyAt, strikeEnd (while a swing runs), wind, capacity, body (its
+       wounds and breaks, Feet.hurt's), kind (Creature.mind's flags),
+       blade { row, style, grip, hand, rig } (what its blade trials swing).
+     - `other`: pos, radius, alive, awake, down, chest, top, centre, head,
+       parts (lying), joints (standing), reach, yaw, swinging, swing
+       (Ward.seen's), hands, look (playerLook's: guard level, opened,
+       recovering, wounds, limp, eye gone, breath, suit, wear), blade.
+     Each layer's own context (Gear's rack and kit, Archer's quiver,
+     Hazard's world, ...) is gathered beside it in npcThink; slice 6
+     gathers the same from the server's tables.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one
