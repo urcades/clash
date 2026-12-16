@@ -7691,6 +7691,14 @@ const duelMain = (DM) => {
       joints: standing ? standingJoints(playerBones) : null, // (the clone's armour tactics: plate's gaps where they are)
       look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
+    // (Rust core, slice 6: the plain view the server's own bots see, for
+    // checking them against this page in a replay: no posed bones or
+    // placed voxels, and of what can be seen of the foe only the server's
+    // facts; window.duelPlainView, off but in bots-replay's --plain)
+    if (window.duelPlainView) {
+      Object.assign(you, { chest: null, top: null, centre: null, head: null, parts: null, joints: null, look: plainLook(you.look) });
+      me.body = { ...me.body, wounds: [], pain: undefined };
+    }
     // (a weapon it can take up lies on the floor: not one still falling)
     const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null, rowId: it.weapon }));
     return Bout.view(cb.f, fighting, me, you, items, rig, rack); // (and the rack's: 3E, it re-arms there too)
@@ -7700,6 +7708,7 @@ const duelMain = (DM) => {
   // high; null: lowered), knocked open, a swing of theirs recovering, the
   // parts its wounds are on (anatomy ids), the leg it limps on (a broken
   // or failing leg), an eye gone. Never a key.
+  const plainLook = (l) => ({ guard: null, opened: false, recovering: false, wounds: [], limp: l.limp, eyeGone: l.eyeGone, breath: "easy" });
   const cellMarks = new WeakMap(); // (an item's voxels as they came → its dents twice and scores once, summed: playerLook)
   function playerLook() {
     const now = performance.now();
@@ -11758,7 +11767,7 @@ const duelMain = (DM) => {
       // (L4: how much of the player its eyes get through the dark and the air)
       const cloneEye = [cb.state.pos[0], cb.state.pos[1] + (cb.pose.down ? 0.35 : 1.6), cb.state.pos[2]];
       const playerChest = [player.p[0], player.p[1] + (playerPose.down ? 0.3 : 1.2), player.p[2]];
-      const seen = Senses.perceive(cb.senses, truth, cloneEyes, mindKnobs, now, Math.random, seenShare(cb.id, cloneEye, playerChest, cloneEyes, now));
+      const seen = Senses.perceive(cb.senses, truth, cloneEyes, mindKnobs, now, Math.random, window.duelPlainView ? 1 : seenShare(cb.id, cloneEye, playerChest, cloneEyes, now));
       const isClone = cb.id === CLONE, dashAsked = isClone && cloneDashAsked; // (deathmatch, slice 2: the test keys, the ladder and the HUD's notes are the clone's)
       if (isClone) lastSeen = seen; // (the ladder, slice 4: its temper reads it)
       // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)

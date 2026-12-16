@@ -198,6 +198,9 @@ inPage("Math").random = function random() {
 };
 const script = gameScript();
 const cpu0 = process.cpuUsage();
+// (Rust core, slice 6: --plain, the bots see the plain view the server's
+// own bots see: main.js's window.duelPlainView)
+if (args.includes("--plain")) (own ? g : globalThis).duelPlainView = true;
 inPage(script, { filename: "game.js" });
 
 // (Rust core, slice 6: --dump <file>, each bot's state after each frame,
