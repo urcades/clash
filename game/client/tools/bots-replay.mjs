@@ -184,7 +184,7 @@ function seeded(key) {
 // (frames in the core's module and in UNKEYED files are not part of a
 // stream's key)
 const inCore = (l) => {
-  if (l.includes("wasm")) return true;
+  if (l.includes("wasm") || (l.includes("bots-replay.mjs") && /at (?:Object\.)?think /.test(l))) return true; // (--think's wrapper is no part of a key)
   const m = /game\.js:(\d+):/.exec(l);
   return !!m && unkeyed.some(([a, b]) => +m[1] >= a && +m[1] <= b);
 };
@@ -194,7 +194,9 @@ inPage("Math").random = function random() {
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));
   drawn.set(key, (drawn.get(key) || 0) + 1);
-  return f();
+  const x = f();
+  if (process.env.BOTS_KEYS) process.stderr.write(`draw ${key} ${x}\n`);
+  return x;
 };
 const script = gameScript();
 const cpu0 = process.cpuUsage();
@@ -215,12 +217,12 @@ function dumpFrame() {
   dumped.push(JSON.stringify(o));
 }
 // (--think <file>: the arguments of every Core.think, one JSON line each,
-// [frame, front, back] with functions left out: replay.rs --think the same)
+// [frame, front, back, answer] with functions left out: replay.rs --think the same)
 const thinkTo = opt("think", null), thought = [];
 const jr = (k, v) => (typeof v === "function" ? undefined : typeof v === "number" ? r6(v) : v instanceof Set ? [...v] : v instanceof Map ? [...v] : v);
 if (thinkTo) {
   const C = (own ? g : globalThis).Core, think0 = C.think;
-  C.think = function think(a, b, rng) { thought.push(JSON.stringify([frameNo, a, b], jr)); return think0.call(this, a, b, rng); };
+  C.think = function think(a, b, rng) { if (process.env.BOTS_KEYS) process.stderr.write("think\n"); const args = JSON.stringify([frameNo, a, b], jr); const out = think0.call(this, a, b, rng); thought.push(`${args.slice(0, -1)},${JSON.stringify(out, jr)}]`); return out; };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;

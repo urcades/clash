@@ -43,7 +43,11 @@ pub struct Keyed(pub HashMap<String, Stream>);
 
 impl Random for Keyed {
     fn next(&mut self, key: &str) -> f64 {
-        self.0.entry(key.to_string()).or_insert_with(|| Stream::seeded(key)).next()
+        let x = self.0.entry(key.to_string()).or_insert_with(|| Stream::seeded(key)).next();
+        if std::env::var_os("BOTS_KEYS").is_some() {
+            eprintln!("draw {key} {}", clash_core::js::show(x));
+        }
+        x
     }
 }
 

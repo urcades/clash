@@ -29,6 +29,16 @@ pub struct Flying {
     pub confirmed: bool,
     pub by: i64,
     pub round: bool,
+    /// where it is and its velocity (m, m/s: `s`), when flown, flown out
+    pub p: [f64; 3],
+    pub v: [f64; 3],
+    pub born: f64,
+    pub done: bool,
+    /// its row's name, kg, drag a metre, length
+    pub weapon: String,
+    pub kg: f64,
+    pub c: f64,
+    pub len: f64,
 }
 
 #[derive(Default)]
@@ -115,6 +125,7 @@ pub struct World {
     /// The frame's number and each Core.think's arguments as JSON
     /// (replay --think), when kept.
     pub frame_no: u64,
+    pub think_count: usize,
     /// `last` and the frame's `frameMs` (frameOnce's).
     pub last: f64,
     pub frame_ms: f64,

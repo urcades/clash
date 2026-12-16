@@ -177,6 +177,29 @@ pub struct Npc {
     pub wrapping: bool,
     pub wrap_asked: bool,
     pub take: Option<(i64, f64)>,
+    /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
+    pub crouch: (f64, f64),
+    pub aim_drop: f64,
+    /// What npcPose's Clone.step is told: the dash asked, the decision.
+    pub dash_order: DashOrder,
+    pub decision: clash_core::val::Val,
+    pub clone_stands: bool,
+    pub legs: usize,
+    /// its feet's mode said last, what it senses (cb.sensed), its run
+    pub mode: Option<String>,
+    pub sensed: clash_core::val::Val,
+    pub ran: bool,
+    pub ward_aim: clash_core::val::Val,
+    pub swing_paid: bool,
+}
+
+/// cb.dashOrder.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DashOrder {
+    pub dash: bool,
+    pub boost_scale: f64,
+    pub down: bool,
+    pub toward: bool,
 }
 
 impl Npc {
@@ -215,6 +238,17 @@ impl Npc {
             wrapping: false,
             wrap_asked: false,
             take: None,
+            crouch: (0.0, 0.0),
+            aim_drop: 0.0,
+            dash_order: DashOrder::default(),
+            decision: clash_core::val::Val::Null,
+            clone_stands: true,
+            legs: 0,
+            mode: None,
+            sensed: clash_core::val::Val::Null,
+            ran: false,
+            ward_aim: clash_core::val::Val::Null,
+            swing_paid: false,
         }
     }
 }
