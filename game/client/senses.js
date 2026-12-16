@@ -119,9 +119,10 @@ window.Senses = (() => {
     const other = C().sensesCall("senses_perceive", s, [!!view, view && selfOf(view.self), view && view.other, eyes, K(knobs), now, look, lim, limZ], 2, rng)[0];
     return other === undefined ? view : { ...view, other };
   }
+  // senses_steer's arguments after the decision (slice 5r)
+  const steerArgs = (view, m, now) => [view && { fighting: view.fighting, self: selfOf(view.self) }, m, now];
   function steer(s, d, view, m, now) {
-    const v = view && { fighting: view.fighting, self: selfOf(view.self) };
-    const out = C().call("senses_steer", [d, v, m, now], 2, s.core)[0];
+    const out = C().call("senses_steer", [d, ...steerArgs(view, m, now)], 2, s.core)[0];
     return out === undefined ? d : out;
   }
 
@@ -144,7 +145,7 @@ window.Senses = (() => {
   }
 
   return {
-    create, reset, prime, figures, field, bearing, hear, struck, perceive, steer, note, on,
+    create, reset, prime, figures, field, bearing, hear, struck, perceive, steer, steerArgs, note, on,
     EYE_OUT, EYE_IN, MEMORY_MS, SEES, SEEN_AT, DIM, FRESH_MS, ONE_EYE_LATE, ONE_EYE, GUESS_MS, VEL_MS, ERR_MS, NEAR_MS, TOUCH_M, PLACE, SEARCH_RATE, RUN_LOUD, REACT, AIM, REACT_FLOOR,
   };
 })();

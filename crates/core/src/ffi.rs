@@ -822,12 +822,14 @@ pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> 
 /// resting, m's tookAt].
 #[unsafe(no_mangle)]
 pub extern "C" fn mind_decide() -> u32 {
+    tape_answer(&mind_run(tape_args()))
+}
+fn mind_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(6, Val::Undef);
     let mut m = a[0].spread();
     let d = crate::mind::decide(&mut m, &a[1], &a[2], a[3].num(), &mut page_rng(), a[4].num(), a[5].num());
-    tape_answer(&Val::Arr(vec![d, m.get("resting").clone(), m.get("tookAt").clone()]))
+    Val::Arr(vec![d, m.get("resting").clone(), m.get("tookAt").clone()])
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn mind_swung(recovered_at: f64, pause_min: f64, pause_max: f64) -> f64 {
@@ -854,15 +856,17 @@ pub extern "C" fn mind_aim_at() -> u32 {
 /// is inside the room is asked of the page (cb 5), chance too (cb 4).
 #[unsafe(no_mangle)]
 pub extern "C" fn ward_decide() -> u32 {
+    tape_answer(&ward_run(tape_args()))
+}
+fn ward_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(10, Val::Undef);
     let mut w = a[0].spread();
     let hurt = crate::ward::Hurt::of(&a[7]);
     let feet = a[9].truthy();
     let mut inside = |x: f64, z: f64| !feet || unsafe { cb(5, x, z, 0.0) } != 0.0;
     let (out, guard, aim, say) = crate::ward::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &hurt, a[8].truthy(), &mut inside);
-    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef), guard.into(), aim, say.into()]))
+    Val::Arr(vec![w, out.unwrap_or(Val::Undef), guard.into(), aim, say.into()])
 }
 
 // ---- the clone's wind and dash (slice 5f) ----
@@ -873,8 +877,10 @@ pub extern "C" fn ward_decide() -> u32 {
 /// page (cb 6), the dash scale for a gap too (cb 7: NaN for none).
 #[unsafe(no_mangle)]
 pub extern "C" fn pace_decide() -> u32 {
+    tape_answer(&pace_run(tape_args()))
+}
+fn pace_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(8, Val::Undef);
     let mut p = a[0].spread();
     let q = &a[7];
@@ -899,7 +905,7 @@ pub extern "C" fn pace_decide() -> u32 {
         if s.is_nan() { None } else { Some(s) }
     };
     let (out, guard, say) = crate::pace::decide(&mut p, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &pre, &mut ducks, &mut scale);
-    tape_answer(&Val::Arr(vec![p, out.unwrap_or(Val::Undef), guard.into(), say.into()]))
+    Val::Arr(vec![p, out.unwrap_or(Val::Undef), guard.into(), say.into()])
 }
 
 // ---- the clone's wrapping (slice 5g) ----
@@ -1225,8 +1231,10 @@ fn feet_ctx<'a>(room: &crate::val::Val, stands: &'a crate::val::Val, item_reach:
 /// (Feet.decide; `m` the plain mind's { nextAt, tookAt, resting }).
 #[unsafe(no_mangle)]
 pub extern "C" fn feet_decide() -> u32 {
+    tape_answer(&feet_run(tape_args()))
+}
+fn feet_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(14, Val::Undef);
     let mut f = a[0].spread();
     let mut m = a[1].spread();
@@ -1235,7 +1243,7 @@ pub extern "C" fn feet_decide() -> u32 {
     let mut none = || f64::NAN;
     let rng: &mut dyn FnMut() -> f64 = if a[5].truthy() { &mut rng } else { &mut none };
     let d = crate::feet::decide(&mut CoreTrials, &mut f, &mut m, &a[2], &a[3], a[4].num(), rng, &cx);
-    tape_answer(&Val::Arr(vec![f, d, m.get("resting").clone(), m.get("tookAt").clone()]))
+    Val::Arr(vec![f, d, m.get("resting").clone(), m.get("tookAt").clone()])
 }
 /// Tape [name, ...]: hurt [body] → { hurt, side }; care [h, knobs];
 /// arsenal [view, me, room, stands, itemReach, rackReach] → the list.
@@ -1451,4 +1459,75 @@ pub extern "C" fn hazard_decide() -> u32 {
         crate::hazard::decide(&mut h, &mut st, &a[2], &a[3], &a[4], a[5].num())
     };
     tape_answer(&Val::Arr(vec![st, r]))
+}
+
+// ---- the clone's frame in one call (slice 5r) ----
+/// How the page's attack `hand` crosses to `world` op 20: undefined 0,
+/// null 1, "left" 2, "right" 3, else 4.
+fn hand_code(h: &crate::val::Val) -> f64 {
+    use crate::val::Val;
+    match h.inner() {
+        Val::Undef => 0.0,
+        Val::Null => 1.0,
+        _ if h.is("left") => 2.0,
+        _ if h.is("right") => 3.0,
+        _ => 4.0,
+    }
+}
+/// What Pace.decide's `pre` is with no decision (pace.js's NO_PRE).
+fn no_pre() -> crate::val::Val {
+    use crate::val::Val;
+    Val::Arr(vec![false.into(), 500.0.into(), 180.0.into(), 70.0.into(), 0.0.into(), Val::Null, 0.0.into(), 2.0.into(), false.into(), 12.5.into(), 1.0.into(), Val::Null])
+}
+/// Tape [told, first (Feet.decide's 14 args when told, else Mind.decide's
+/// 6), senses handle, steer [view, m, now], ward (Ward.decide's 10, the
+/// decision at 2), pace (Pace.decide's 8: the decision at 2, its ctx at 4
+/// without guard and ward, its pre at 7, null when it has none)] →
+/// [first's answer, the warded decision, ward's answer, pace's answer]:
+/// the clone's feet (or plain mind), its senses' steer, its guard and its
+/// pace, one after another as npcThink had them. The attack's cost
+/// (Pace's pre) is asked of the page: `world` op 20 (heavy, holdMs, hand
+/// code, move fwd, move side).
+#[unsafe(no_mangle)]
+pub extern "C" fn think_front() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let told = a[0].truthy();
+    let first = if told { feet_run(a[1].items().to_vec()) } else { mind_run(a[1].items().to_vec()) };
+    let d = if told { first.at(1).clone() } else { first.at(0).clone() };
+    let st = &a[3];
+    let steered = crate::senses::steer(senses(a[2].num() as u32), &d, st.at(0), st.at(1), st.at(2).num()).unwrap_or(d);
+    let mut wa = a[4].items().to_vec();
+    wa.resize(10, Val::Undef);
+    wa[2] = steered.clone();
+    let wout = ward_run(wa);
+    let dw = if wout.at(1).is_undef() { steered } else { wout.at(1).clone() };
+    let mut pa = a[5].items().to_vec();
+    pa.resize(8, Val::Undef);
+    pa[2] = dw.clone();
+    let mut ctx = pa[4].spread();
+    ctx.set("guard", wout.at(2).clone());
+    let mut ward = Val::obj();
+    ward.set("read", wout.at(0).get("read").clone());
+    ctx.set("ward", ward);
+    pa[4] = ctx;
+    pa[7] = if pa[7].nullish() || !dw.truthy() {
+        no_pre()
+    } else {
+        let mut pre = pa[7].slice();
+        let at = dw.get("attack");
+        let cost = if at.truthy() {
+            let mv = at.get("move");
+            w(20, if at.get("kind").is("heavy") { 1.0 } else { 0.0 }, at.get("holdMs").num(), hand_code(at.get("hand")), mv.get("fwd").num(), mv.get("side").num())
+        } else {
+            0.0
+        };
+        if let Val::Arr(x) = &mut pre {
+            x[4] = cost.into();
+        }
+        pre
+    };
+    let pout = pace_run(pa);
+    tape_answer(&Val::Arr(vec![first, dw, wout, pout]))
 }

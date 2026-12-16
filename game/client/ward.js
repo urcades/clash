@@ -193,16 +193,24 @@ window.Ward = (() => {
   const beliefOf = (b) => b && { kind: b.kind, oneEye: b.oneEye, blind: b.blind, heard: b.heard, struck: b.struck };
   const gearOf = (g) => g && { guards: g.guards, shield: !!g.shield, lowers: g.lowers, riseMs: g.riseMs, windowMs: g.windowMs, restMs: g.restMs, up: g.up, downAt: g.downAt, own: g.own && { windup: g.own.windup, active: g.own.active } };
   const knobsOf = (k) => k && { guard: k.guard, mind: k.mind, skill: k.skill, bold: k.bold, read: k.read, parry: k.parry, walk: k.walk, react: k.react };
-  function decide(w, view, d, belief, gear, knobs, now, rng) {
+  // ward_decide's arguments, the decision `d` at 2 (slice 5r: also
+  // crossed with the clone's other layers; Feet.inside asked of the page)
+  function args(w, view, d, belief, gear, knobs, now) {
     const h = view && view.self && on(knobs) ? hurtOf(view.self.body) : { level: null, side: 0, hurt: 0 };
-    const feet = window.Feet;
-    const [w2, out, guard, aim, say] = window.Core.wardDecide(w, viewOf(view), d, beliefOf(belief), gearOf(gear), knobsOf(knobs), now, rng, [h.level, h.side, h.hurt, h.blindSide || 0], !!window.Senses, feet ? feet.inside : null);
+    return [w, viewOf(view), d, beliefOf(belief), gearOf(gear), knobsOf(knobs), now, [h.level, h.side, h.hurt, h.blindSide || 0], !!window.Senses, !!window.Feet];
+  }
+  // its answer kept: { decision, guard, aim, say }
+  function took(w, d, [w2, out, guard, aim, say]) {
     Object.assign(w, w2);
     return { decision: out === undefined ? d : out, guard, aim, say };
   }
+  function decide(w, view, d, belief, gear, knobs, now, rng) {
+    const a = args(w, view, d, belief, gear, knobs, now), feet = window.Feet;
+    return took(w, d, window.Core.wardDecide(...a.slice(0, 7), rng, a[7], a[8], feet ? feet.inside : null));
+  }
 
   return {
-    create, reset, seen, figures, level, side, decide, misread, parryAt, parries, hurtOf, on,
+    create, reset, seen, figures, level, side, decide, args, took, misread, parryAt, parries, hurtOf, on,
     READ, PARRY, LAND, HIGH_M, LOW_M, SIDE, ONE_EYE_READ, BLIND_SIDE_READ, HURT_READ, REACH_PAD, STEP_PAD, STRIKE_BOLD, STRIKE_LEAD, AFTER_MS, OPEN_MS, HOLD_MS, SHIELD_HOLD, REST_MS, LOW_WIND, OK_WIND, BREATHLESS, BLIND_MS, MIN_UP_MS, ORDER,
   };
 })();

@@ -301,6 +301,7 @@ window.Core = (() => {
   let SYM = 0;
   // (objects deeper than `deep` go only as themselves)
   let deep = Infinity;
+  function Deep(list, depth) { this.list = list; this.depth = depth; }
   const isNum = (x) => typeof x === "number";
   function put(v, n, depth = 0) {
     let t = room(n, 4);
@@ -311,6 +312,13 @@ window.Core = (() => {
     if (ty === "number") { t[n++] = 4; t[n++] = v; return n; }
     if (ty === "string") { n = sym(v, n); t = room(n, 2); t[n++] = 5; t[n++] = SYM; return n; }
     const proto = ty === "object" ? Object.getPrototypeOf(v) : undefined;
+    // (a list put as one call's arguments would be, with its own depth:
+    // several exports' arguments in one call, slice 5r)
+    if (proto === Deep.prototype) {
+      const outer = deep;
+      deep = v.depth + depth;
+      try { return put(v.list, n, depth); } finally { deep = outer; }
+    }
     // (past `deep`, a short list of numbers still goes as its contents: a
     // point, a direction)
     if (depth > deep && !(Array.isArray(v) && v.length <= 16 && v.every(isNum))) { t[n++] = 8; t[n++] = refs.length; refs.push(v); return n; }
@@ -489,6 +497,21 @@ window.Core = (() => {
     worldFn = world;
     try { return f(); } finally { worldFn = outer; }
   }
+  // ---- the clone's frame in one call (slice 5r) ----
+  // Feet (or the plain mind), the senses' steer, Ward and Pace one after
+  // another (see ffi.rs think_front); `attackCost(attack)` Pace's cost of
+  // the attack the decision carries, asked mid-call
+  function thinkFront(told, first, sensesH, steer, ward, pace, rng, inside, ducks, scale, attackCost) {
+    const HANDS = [undefined, null, "left", "right", undefined];
+    cbs[4] = rng || null;
+    cbs[5] = inside ? (x, z) => (inside([x, z]) ? 1 : 0) : null;
+    cbs[6] = () => (ducks() ? 1 : 0);
+    cbs[7] = (gap, by) => { const s = scale(gap, by); return s === null ? NaN : s; };
+    const ask = (op, heavy, holdMs, hand, fwd, side) => (op === 20 ? attackCost({ kind: heavy ? "heavy" : "light", holdMs: Number.isNaN(holdMs) ? undefined : holdMs, hand: HANDS[hand], move: Number.isNaN(fwd) && Number.isNaN(side) ? undefined : { fwd, side } }) : 0);
+    try {
+      return withWorld(ask, () => call("think_front", [told, new Deep(first, told ? 5 : 3), sensesH, new Deep(steer, 2), new Deep(ward, 3), new Deep(pace, 4)], Infinity));
+    } finally { cbs[4] = cbs[5] = cbs[6] = cbs[7] = null; }
+  }
   const hazardDecide = (args, world) => withWorld(world, () => call("hazard_decide", args, 5));
   const hazardBankOut = (args, world) => withWorld(world, () => call("hazard_bank_out", args, 5));
 
@@ -516,5 +539,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, thinkFront, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

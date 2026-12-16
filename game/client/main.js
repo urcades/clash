@@ -11759,15 +11759,20 @@ const duelMain = (DM) => {
       // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)
       // (solid bodies, slice 5: you near a drop behind you, its blows the ones that push, Brink's `pushy`)
       const feetKnobs = cb.pushy > 0 || cb.press ? { ...Pace.knobs(mindKnobs), pushy: cb.pushy, press: cb.press } : Pace.knobs(mindKnobs);
-      const steered = Senses.steer(cb.senses, Feet.decide(cb.feet, cb.mind, seen, feetKnobs, now, Math.random), seen, cb.mind, now);
       // (stage 3E-3: its guard, Ward, on what it perceives: it may step out,
       // raise its guard, time a parry or strike first; off, `steered` as it is)
-      const warded = Ward.decide(cb.ward, seen, steered, cb.senses.belief, cloneGear(seen, now), mindKnobs, now, Math.random);
       // (stage 3E-4: its wind and dash, Pace: it paces itself, presses a
       // gasping player, dashes out or in, ducks, runs; off, Ward's as it is)
       // (slice 4: its pace plans on what its blows and dashes really cost and
       // on the dash its burden lets it make: cloneOrderSwing, burdenOf)
-      const paced = Pace.decide(cb.pace, seen, warded.decision, cb.senses.belief, { guard: warded.guard, ward: cb.ward, wind: windKnobs, gasping: Wind.gasping(cb.wind, now), ready: now >= cb.mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs, swing: cloneOrderSwing, burden: burdenOf(cb.id) }, mindKnobs, now, Math.random);
+      // (Rust core, slice 5r: its feet, steer, guard and pace in one call)
+      const paceCtx = { wind: windKnobs, gasping: Wind.gasping(cb.wind, now), ready: now >= cb.mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs, swing: cloneOrderSwing, burden: burdenOf(cb.id) };
+      const feetTold = Feet.told(feetKnobs);
+      const [fa, wardedD, wa, pa] = Core.thinkFront(feetTold, feetTold ? Feet.args(cb.feet, cb.mind, seen, feetKnobs, now, Math.random) : Mind.args(cb.mind, seen, feetKnobs, now), cb.senses.core, Senses.steerArgs(seen, cb.mind, now),
+        Ward.args(cb.ward, seen, null, cb.senses.belief, cloneGear(seen, now), mindKnobs, now), Pace.args(cb.pace, seen, cb.senses.belief, paceCtx, mindKnobs, now),
+        Math.random, Feet.inside, Pace.ducker(seen, paceCtx), Pace.dashScale, Pace.costOf(paceCtx));
+      if (feetTold) Feet.took(cb.feet, cb.mind, fa); else Mind.took(cb.mind, fa);
+      const warded = Ward.took(cb.ward, wardedD, wa), paced = Pace.took(cb.pace, warded.decision, pa);
       // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
       // shield used, two hands on a downed player, each hand's blow; off,
       // Pace's as it is)
