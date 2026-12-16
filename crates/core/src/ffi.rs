@@ -923,3 +923,30 @@ pub extern "C" fn archer_decide() -> u32 {
     let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num());
     tape_answer(&Val::Arr(vec![st, r]))
 }
+
+// ---- the clone and the gun (slice 5i) ----
+/// Tape [s, view, d, ctx, knobs, now, limit] → [s, { decision, guard, lines, say, fire }].
+#[unsafe(no_mangle)]
+pub extern "C" fn gunner_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::gunner::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+
+// ---- the clone and throwing (slice 5j) ----
+/// Tape [t, view, d, ctx, knobs, aimK, now, limit] → [t, { decision, guard,
+/// windup, letDown, throw, line, say }]. A held thing's full speed and drag
+/// asked of the page (cb 8: hand, hands, 0 speed | 1 drag).
+#[unsafe(no_mangle)]
+pub extern "C" fn thrower_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut st = a[0].spread();
+    let mut flight = |hand: f64, hands: f64, which: f64| unsafe { cb(8, hand, hands, which) };
+    let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), &mut flight);
+    tape_answer(&Val::Arr(vec![st, r]))
+}

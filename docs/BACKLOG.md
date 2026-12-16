@@ -271,12 +271,15 @@ calls when the core holds them); the weather mind; the senses (sight,
 memory, hearing: their memory now the core's); the plain mind; the clone's
 guard (Ward: reading a swing, stepping out, guarding, parrying, striking
 first, feints); its pace (wind, dash, duck, run); its wrapping of its
-wounds; the bow (aimed by the arc, drawn, loosed, arrows fetched); each also
+wounds; the bow (aimed by the arc, drawn, loosed, arrows fetched); the gun (bursts,
+reloads); throwing (the wind-up, the throw, drawing after); each also
 checked by whole simulated duels. Each exact
-over its random calls and the same lines sent on both recorded matches;
-the bots' CPU the same as with the JavaScript within noise (these move code,
-not speed: the big drop is the server running its bots, slice 6). Left in
-slice 5: the gun, throwing, Gear, Feet, Dress, Guard, Blade, Clone
+over its random calls and the same lines sent on both recorded matches.
+Each layer crossing into the core on its own costs a little: with six such
+layers the bots' CPU is about 6 % above the JavaScript's in melee (within
+noise in Shellshock) until the whole mind crosses once a frame; the big drop
+is the server running its bots, slice 6. Left in
+slice 5: Gear, Feet, Dress, Guard, Blade, Clone
 and the view itself.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light

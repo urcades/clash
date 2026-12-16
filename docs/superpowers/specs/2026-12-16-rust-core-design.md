@@ -158,9 +158,14 @@ A part moves when the loop around it moves with it.
      The Archer (the bow: aimed by the arc, drawn, loosed, arrows fetched)
      is the core's too; Math.asin and Math.log are the page's (`env.masin`,
      `env.mlog`) as sin and cos are, since the spread found one in the last
-     bit. Crossing into the core costs about 25 µs a call for these layers
-     (about 1 s of the 55 s a Shellshock replay takes, for Ward, Pace, Mend
-     and the Archer together); it goes when the whole mind crosses once.
+     bit. The Gunner (bursts, reloads, the gun put down) and the Thrower
+     (what it throws, the wind-up, the throw, drawing after; a thing's
+     full speed and drag asked of the page) are the core's too.
+     Crossing into the core costs about 25 µs a call for each layer; with
+     the six layers the bots run each frame (Ward, Pace, Mend, Archer,
+     Gunner, Thrower) the bots' CPU is about 6 % higher than with the
+     JavaScript in melee and within noise in Shellshock. It goes when the
+     whole mind crosses once a frame (the next step), and in slice 6.
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.
