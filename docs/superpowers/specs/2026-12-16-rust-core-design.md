@@ -101,7 +101,26 @@ A part moves when the loop around it moves with it.
    CPU is about 13 % lower in Shellshock (62.8 to 54.5 s) and 5 to 8 % in
    melee.
 5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather
-   minds).
+   minds). Measured after slice 4 (Shellshock replay): the mind's own
+   modules are a small share of the bots' CPU; what costs is main.js's glue
+   that gathers what a bot sees each frame (`playerLook` about 4 %,
+   `mindView`, `asFoe`, `npcThink`, each 1 to 2 %), reading the page's
+   world state (wounds, breaks, worn armour, guard, sight). So this slice
+   is mostly about shape, not speed:
+   - The mind modules are about 7,400 lines (clone 640, blade 718, feet
+     758, bout 1,333, guard 491, hazard 540, senses 335, ward 353, pace
+     306, archer, gunner, thrower, cower, stand, mind, weather-mind, dm,
+     creature) and lean on `Attack` (about 4,000 lines), `Weapons`, `Move`
+     and `Place`. Order, leaves first: Cower, WeatherMind, Dm, Creature,
+     Senses, Mind, Ward, Stand; then Guard, Pace, Feet, Blade; then Clone
+     and Bout's view; `Attack`'s pure parts as they are needed.
+   - The glue becomes one plain record, the bot's view (what `mindView`
+     and `playerLook` build today), that the page fills now and the server
+     fills from its own state in slice 6. The record is the boundary: the
+     mind reads only it, so the same mind runs in both.
+   - Each part is checked as before: line for line, the same lines sent on
+     the recorded matches, and where the answers are numbers, both ways
+     compared at every call.
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.
