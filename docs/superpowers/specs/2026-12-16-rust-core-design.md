@@ -302,7 +302,7 @@ sent as the JavaScript host, byte for byte):
 - 6a. The page's maths in the core: V8's Math.sin and Math.cos (glibc's,
   as V8 builds them), asin, log, tan, atan and pow (fdlibm's), so the
   native bots compute what node computes and the replay check stays exact.
-  (The owner's choice; the other way was Rust's own maths and a drifting
+  (Asked of the owner; the other way is Rust's own maths and a drifting
   replay.)
 - 6b. The host: a bot host in the server (bots over threads, a frame every
   50 ms), the virtual socket, and a replay tool in Rust that feeds a
