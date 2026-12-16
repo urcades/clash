@@ -69,113 +69,30 @@ window.Mind = (() => {
   // metres beyond the head push's radius the downed stand-off keeps (the
   // clone walks to about its goal, not exactly onto it)
   const HEAD_SLACK = 0.1;
-  const SLASHING = new Set(["blade", "blade2"]);
-  const NOTHING = () => ({ goal: null, face: null, attack: null, take: null, crouch: false, resting: false });
-  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
-
+  // (decide, swung, chargeHold, headClearOff and aimAt are the shared
+  // core's: crates/core/src/mind.rs, which keeps its own copies of the
+  // figures above; decide is handed only what it reads)
+  const C = () => window.Core;
   const create = () => ({ nextAt: 0, order: null, tookAt: null, resting: false });
 
-  // what to do with a chance `u` in [0, 1): { kind, holdMs }
-  function choose(knobs, rng) {
-    const l = Math.max(0, knobs.light || 0), h = Math.max(0, knobs.heavy || 0), c = Math.max(0, knobs.charged || 0);
-    const total = l + h + c;
-    if (!(total > 0)) return { kind: "light", holdMs: 0 };
-    const u = rng() * total;
-    if (u < l) return { kind: "light", holdMs: 0 };
-    if (u < l + h) return { kind: "heavy", holdMs: 0 };
-    const kind = rng() < 0.5 ? "light" : "heavy";
-    return { kind, holdMs: (knobs.chargeMs || 0) * (0.4 + 0.6 * rng()) };
-  }
+  const selfOf = (me) => me && { alive: me.alive, awake: me.awake, pos: me.pos, style: me.style, hand: me.hand, yaw: me.yaw, reach: me.reach, radius: me.radius, wind: me.wind, capacity: me.capacity, swinging: me.swinging, grasp: me.grasp, armed: me.armed, empty: me.empty };
+  const otherOf = (you) => you && { down: you.down, alive: you.alive, awake: you.awake, centre: you.centre, pos: you.pos, head: you.head, radius: you.radius, chest: you.chest, top: you.top };
+  const knobsOf = (k) => k && { light: k.light, heavy: k.heavy, charged: k.charged, chargeMs: k.chargeMs, cloneReady: k.cloneReady, cloneRest: k.cloneRest };
 
   function decide(m, view, knobs, now, rng) {
-    const me = view && view.self, you = view && view.other;
-    if (!view || !view.fighting || !me || !you || !me.alive || !me.awake) return NOTHING();
-    // (a downed foe: by its body's middle, nearer, turned for a slash)
-    const downed = !!you.down && !!you.alive && !!you.awake;
-    const at = downed && Array.isArray(you.centre) && Number.isFinite(you.centre[0]) && Number.isFinite(you.centre[2]) ? you.centre : you.pos;
-    const dx = me.pos[0] - at[0], dz = me.pos[2] - at[2], dist = Math.hypot(dx, dz);
-    const turn = downed && SLASHING.has(me.style) ? (me.hand === "left" ? DOWN_TURN : -DOWN_TURN) : 0;
-    const face = dist > 1e-9 ? wrap(Math.atan2(dx, dz) + turn) : me.yaw;
-    let off = Math.max((downed ? DOWN_STAND_OFF : 1) * STAND_OFF * me.reach, me.radius + you.radius);
-    const ux = dist > 1e-9 ? dx / dist : Math.sin(me.yaw), uz = dist > 1e-9 ? dz / dist : Math.cos(me.yaw);
-    if (downed && Array.isArray(you.head)) off = Math.max(off, headClearOff(at, [ux, uz], you.head, me.radius + window.Mortal.HEAD_MARGIN + HEAD_SLACK));
-    // (a dead or unconscious foe ends any rest: nothing to back away from)
-    if (!you.alive || !you.awake) m.resting = false;
-    else if (rests(m, me, knobs)) {
-      const back = Math.max(REST_OFF * me.reach, off);
-      return { goal: [at[0] + ux * back, at[2] + uz * back], face: dist > 1e-9 ? wrap(Math.atan2(dx, dz)) : me.yaw, attack: null, take: null, crouch: false, resting: true };
-    }
-    const goal = [at[0] + ux * off, at[2] + uz * off];
-    const out = { goal, face, attack: null, take: null, crouch: false, resting: false };
-    if (!you.alive || !you.awake) return out;
-    const within = dist <= Math.max(me.reach, off + ATTACK_SLACK);
-    const grasping = !!(me.grasp && (me.grasp.left || me.grasp.right));
-    if (!grasping) return out;
-    // (striking or about to: its swing runs, or its pause is over; between
-    // its blows it stands)
-    out.crouch = !!you.down && within && (!!me.swinging || now >= m.nextAt);
-    if (!me.armed && !me.swinging && m.tookAt !== now) {
-      const reach = window.Rack.ITEM_REACH;
-      let best = null, bd = Infinity;
-      for (const it of view.items || []) {
-        if (!it.weapon) continue;
-        const d = Math.hypot(it.pos[0] - me.pos[0], it.pos[2] - me.pos[2]);
-        if (d <= reach && d < bd) { best = it; bd = d; }
-      }
-      // (into an empty hand that grasps, the right first, 3D-1 call 16; a
-      // hand holding a shield is not empty, stage 3D-3: with none, no take,
-      // and it shoves; `me.empty` not told, both are)
-      const free = (hand) => !!me.grasp[hand] && !(me.empty && me.empty[hand] === false);
-      const hand = free("right") ? "right" : free("left") ? "left" : null;
-      if (best && hand) {
-        m.tookAt = now;
-        out.take = best.id;
-        out.takeHand = hand;
-        return out;
-      }
-    }
-    if (me.swinging || now < m.nextAt || !within) return out;
-    if (Math.abs(wrap(face - me.yaw)) > FACING) return out;
-    const pick = choose(knobs, rng);
-    out.attack = { kind: pick.kind, holdMs: pick.holdMs, height: aimAt(you) - me.pos[1], hand: me.hand === "left" ? "left" : "right" };
-    return out;
+    const v = view && { fighting: view.fighting, self: selfOf(view.self), other: otherOf(view.other), items: view.items };
+    const [d, resting, tookAt] = C().mindDecide({ nextAt: m.nextAt, tookAt: m.tookAt, resting: m.resting }, v, knobsOf(knobs), now, rng, window.Mortal ? window.Mortal.HEAD_MARGIN : NaN, window.Rack ? window.Rack.ITEM_REACH : NaN);
+    m.resting = resting;
+    m.tookAt = tookAt;
+    return d;
   }
 
-  // Whether it rests this frame (and `m.resting` kept): see the header. No
-  // wind in the view, it never rests.
-  function rests(m, me, knobs) {
-    const wind = Number(me.wind);
-    if (!Number.isFinite(wind)) return (m.resting = false);
-    const capacity = Number.isFinite(Number(me.capacity)) ? Number(me.capacity) : 1000;
-    const ready = Math.min(Number(knobs.cloneReady), capacity - READY_SLACK), low = Math.min(Number(knobs.cloneRest), ready);
-    if (m.resting) {
-      if (wind >= ready) m.resting = false;
-    } else if (wind < low && !me.swinging) m.resting = true;
-    return m.resting;
-  }
-
-  const chargeHold = (def, holdMs) => (holdMs > 0 && def ? Math.max(1, Number(def.windup_ms) || 0) + holdMs : 0);
-
-  // The least distance along `u` ([x, z], unit) from `at` that keeps a
-  // point `radius` (metres) from the head `head` (world [x, y, z]): 0 when
-  // nowhere on that line comes within it.
-  function headClearOff(at, u, head, radius) {
-    const hx = head[0] - at[0], hz = head[2] - at[2];
-    const along = hx * u[0] + hz * u[1], disc = along * along - (hx * hx + hz * hz) + radius * radius;
-    return disc > 0 ? along + Math.sqrt(disc) : 0;
-  }
-
-  // The world height the clone aims at: a standing foe's chest; a downed
-  // one's DOWN_AIM of the way from its feet to its top, or its chest when
-  // that is lower (into the body, not over it).
-  function aimAt(you) {
-    if (!you.down) return you.chest;
-    const feet = you.pos[1], into = feet + DOWN_AIM * (you.top - feet);
-    return Number.isFinite(you.chest) ? Math.min(into, you.chest) : into;
-  }
+  const chargeHold = (def, holdMs) => C().mindChargeHold(!!def, def ? def.windup_ms : NaN, holdMs);
+  const headClearOff = (at, u, head, radius) => C().mindHeadClearOff(at[0], at[2], u[0], u[1], head[0], head[2], radius);
+  const aimAt = (you) => C().mindAimAt(you);
 
   function swung(m, recoveredAt, knobs, rng) {
-    m.nextAt = recoveredAt + knobs.pauseMin + (knobs.pauseMax - knobs.pauseMin) * rng();
+    m.nextAt = C().mindSwung(recoveredAt, knobs.pauseMin, knobs.pauseMax, rng);
     return m;
   }
 

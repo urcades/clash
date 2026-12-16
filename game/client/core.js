@@ -394,6 +394,18 @@ window.Core = (() => {
 
   const sensesBearing = (x, z, yaw, px, pz) => X.senses_bearing(x, z, yaw, px, pz);
 
+  // ---- the plain mind (slice 5) ----
+  // (rng the page's chance, asked for through the core)
+  function withRng(rng, f) {
+    cbs[4] = rng || null;
+    try { return f(); } finally { cbs[4] = null; }
+  }
+  const mindDecide = (m, view, knobs, now, rng, headMargin, itemReach) => withRng(rng, () => call("mind_decide", [m, view, knobs, now, headMargin, itemReach], 3));
+  const mindSwung = (at, min, max, rng) => withRng(rng, () => X.mind_swung(at, min, max));
+  const mindChargeHold = (hasDef, windup, holdMs) => X.mind_charge_hold(hasDef ? 1 : 0, windup, holdMs);
+  const mindHeadClearOff = (ax, az, ux, uz, hx, hz, r) => X.mind_head_clear_off(ax, az, ux, uz, hx, hz, r);
+  const mindAimAt = (you) => call("mind_aim_at", [you], 1);
+
   // ---- the weather mind (slice 5) ----
   const weatherCost = (drag, depth, grip, fire, slip, foot) => X.weather_cost(drag, depth, grip, fire ? 1 : 0, slip, foot);
   const weatherTemper = (by, fog, snow, shiver, fogBold, coldBold) => X.weather_temper(by, fog, snow, shiver, fogBold, coldBold);
@@ -401,5 +413,5 @@ window.Core = (() => {
   const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

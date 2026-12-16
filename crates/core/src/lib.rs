@@ -21,6 +21,7 @@ pub mod cower;
 pub mod flight;
 pub mod ik;
 pub mod js;
+pub mod mind;
 pub mod motion;
 pub mod nav;
 pub mod place;

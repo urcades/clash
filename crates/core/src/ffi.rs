@@ -812,3 +812,35 @@ pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> 
     let pos = Val::Arr(vec![Val::Num(x), Val::Num(0.0), Val::Num(z)]);
     crate::senses::bearing(&pos, yaw, &Val::Arr(vec![Val::Num(px), Val::Num(0.0), Val::Num(pz)]))
 }
+
+// ---- the plain mind ----
+
+/// Tape [m, view, knobs, now, headMargin, itemReach] → [decision, m's
+/// resting, m's tookAt].
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let mut m = a[0].spread();
+    let d = crate::mind::decide(&mut m, &a[1], &a[2], a[3].num(), &mut page_rng(), a[4].num(), a[5].num());
+    tape_answer(&Val::Arr(vec![d, m.get("resting").clone(), m.get("tookAt").clone()]))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_swung(recovered_at: f64, pause_min: f64, pause_max: f64) -> f64 {
+    crate::mind::swung(recovered_at, pause_min, pause_max, &mut page_rng())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_charge_hold(has_def: u32, windup: f64, hold_ms: f64) -> f64 {
+    crate::mind::charge_hold(has_def != 0, windup, hold_ms)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_head_clear_off(ax: f64, az: f64, ux: f64, uz: f64, hx: f64, hz: f64, radius: f64) -> f64 {
+    crate::mind::head_clear_off([ax, az], [ux, uz], [hx, hz], radius)
+}
+/// Tape [you] → the height it aims at.
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_aim_at() -> u32 {
+    let a = tape_args();
+    tape_answer(&crate::mind::aim_at(a.first().unwrap_or(crate::val::undef())))
+}
