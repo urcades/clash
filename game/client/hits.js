@@ -501,6 +501,7 @@ window.Hits = (() => {
     for (const c of changes) if (c.removed) removed.add(vkey(c));
     for (const pr of B.list.slice()) {
       if (pr.body !== body || (pr.replyAt === null && !removed.size)) continue;
+      if (pr.ownReply && pr.replyAt === null) continue; // (a round's: only after its own reply, not another round's frame in a burst)
       if (end(B, pr, "not removed", removed)) out.push(body);
     }
     return out;
@@ -514,12 +515,13 @@ window.Hits = (() => {
     if (!hid.size) B.hidden.delete(body);
   }
   // Each frame (`now`): a prediction with nothing to settle it
-  // REVEAL_AFTER_MS (Cut's) after its strike goes back. Returns the bodies
+  // REVEAL_AFTER_MS (Cut's; its own `afterMs`, a round's) after its strike
+  // goes back. Returns the bodies
   // whose mesh changed.
   function due(B, now, afterMs) {
     B.frame++;
     const out = [];
-    for (const pr of B.list.slice()) if (now - pr.sentAt >= afterMs && end(B, pr, pr.replyAt === null ? "no reply" : "no changes")) out.push(pr.body);
+    for (const pr of B.list.slice()) if (now - pr.sentAt >= (pr.afterMs || afterMs) && end(B, pr, pr.replyAt === null ? "no reply" : "no changes")) out.push(pr.body);
     return out;
   }
   // Body `body` was made anew or dropped (its set replaced): its

@@ -2550,7 +2550,7 @@ const duelMain = (DM) => {
     }
     if (!line) return;
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
-    if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow });
+    if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow, round: f.round ? { arrow, f, speed: sp, kg: f.kg || 0.008, d } : null });
   }
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
@@ -3020,7 +3020,7 @@ const duelMain = (DM) => {
   // a heavier cone out of the exit along the way on (a round that stayed
   // in: the entry's only, heavier)
   function gunExit(f, msg) {
-    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0)) return;
+    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0) || f.sprayed) return; // (bullet hits at once: sprayed at contact already)
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
     const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
@@ -3478,7 +3478,7 @@ const duelMain = (DM) => {
   // shell set, or null when it has none.
   // (performance pass, slice 5) dressSet kept with the set (Dressing)
   function dressKept(id, set) {
-    const items = (armourBy.get(id) || []).map(({ item }) => itemCells.get(item)).filter((known) => known);
+    const items = (armourBy.get(id) || []).map(({ item }) => shellShown(item, itemCells.get(item))).filter((known) => known);
     const kept = set.dressing || (set.dressing = Dressing.create());
     const { shell } = Dressing.dress(kept, set, items);
     if (meshAid.check) { meshAid.checked++; if (!Dressing.check(set, items, shell)) meshAid.differ++; }
@@ -3497,7 +3497,7 @@ const duelMain = (DM) => {
       return false;
     };
     for (const { item } of worn) {
-      const known = itemCells.get(item);
+      const known = shellShown(item, itemCells.get(item));
       if (!known) continue;
       for (const c of known.cells) {
         const k = Voxels.key(c.part, c.x, c.y, c.z), v = set.voxels.get(k);
@@ -4854,6 +4854,7 @@ const duelMain = (DM) => {
       // (weapon damage, slice 3: the item that last lost voxels, where its
       // debris starts)
       const before = itemCells.get(msg.item);
+      shellHide.delete(msg.item); // (bullet hits at once: the server's shell now, not the guess)
       if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
       if (before) itemChanged(msg.item, before.cells, msg.voxels); // (the sound pass, slice 3: armour met, a weapon damaged)
       // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
@@ -9160,7 +9161,8 @@ const duelMain = (DM) => {
       logOnce("hits sound", e);
     }
     // a splash where it met flesh (blood only: not an undead's ooze, an automaton's oil)
-    if (met.kind === "flesh" && k.splash > 0 && (!(met.body === PLAYER || npcs.has(met.body)) || fluidOf(met.body) === "blood")) {
+    if (h.round) roundFelt(c, h, met, k, now); // (bullet hits at once: the wound or the shattered shell, its blood, the flinch)
+    else if (met.kind === "flesh" && k.splash > 0 && (!(met.body === PLAYER || npcs.has(met.body)) || fluidOf(met.body) === "blood")) {
       const sp = Hits.splash(layer.length, h.travel, k.splash, bloodKnobs);
       if (sp) Blood.spray(blood, met.at, sp.dir, sp.n, sp.speed, sp.spread, bloodKnobs.max_drops);
     }
@@ -9231,6 +9233,137 @@ const duelMain = (DM) => {
     const pr = Hits.predict(predictBook, h.key, met.body, p.take, c.q, now);
     if (pr) Cut.hold(c.q, pr.changes);
     if (pr && hitsAid.log) pr.guess = { weapon: h.weapon, contact: c.contact, guess: Math.round(g.momentum), need: Math.round(Hits.needs(p.take, g).pop()), n: p.take.length, depth: p.depth, soft: g.soft(layer[0].voxel).length, near: p.take.filter((e) => armourOver(met.body, e.voxel)).length, tissues: p.take.map((e) => e.voxel.tissue).join("") }; // (the check's log)
+  }
+  // ---- bullet hits at once (Shellshock): a round's damage shown at contact ----
+  // A round of this page's own fighter that met a body (`h.round`: { arrow,
+  // f (its flight), speed m/s, kg, d (its way, unit) }, `met` Hits.first's)
+  // shows what it most likely did now, not when the reply comes: the struck
+  // body flinches; on power armour's ceramic the disc the server shatters
+  // (`armour.shatter_mm` round the shell cell it met, strike.rs shatter) is
+  // hidden and its chips burst off; in bare flesh the channel it bores
+  // (the server's round_cavity walk: drag by tissue, spent at
+  // force.fast_mm_s) is hidden, as a clicked swing's predicted cut is, and
+  // blood sprays from the entry (and the exit, through). All of it is only
+  // hidden from the meshes: the reply and the server's changes settle it
+  // (what it did not take shows again), and so do ROUND_PREDICT_MS.
+  const ROUND_PREDICT_MS = 1500;
+  // item → { keys (cells "part:x:y:z" hidden), at, src, view }
+  const shellHide = new Map();
+  const tune = (key, d) => (Number.isFinite(tuningValues[key]) ? tuningValues[key] : d);
+  function roundFelt(c, h, met, k, now) {
+    if (HEADLESS) return; // (nothing drawn: the bots' host spends no time on it)
+    const r = h.round, body = met.body;
+    const vm = (voxelMm || 25) / 1000, fast = tune("force.fast_mm_s", 40000000) / 1e6;
+    // the flinch: the round's momentum (shot::momentum_pm's units), as absorbed
+    const guess = r.kg * r.speed * Live.UNITS_PER_NS * Math.max(1, r.speed / Math.max(1, fast));
+    const fl = (yaw) => Cut.flinch(guess * k.flinch, r.d, yaw, now);
+    if (npcs.has(body)) { const n = npcs.get(body); n.flinch = fl(n.pose.yaw) || n.flinch; }
+    else if (body === PLAYER) playerFlinch = fl(playerPose.yaw) || playerFlinch;
+    try {
+      if (met.kind === "armour") shellShatters(body, r, met, vm, now);
+      else if (met.kind === "flesh") roundBores(c, h, met, vm, fast, now);
+    } catch (e) {
+      logOnce("round felt", e);
+    }
+  }
+  // The channel a round bores in bare flesh, hidden now; blood from it.
+  function roundBores(c, h, met, vm, fast, now) {
+    const r = h.round, weapon = h.weapon || "";
+    const hollow = weapon === "round" || weapon === "heavy-round"; // (gun.rs hollow: the pistol's and the revolver's)
+    const drag = (tune("shot.tissue_drag_pm", 60) * (hollow ? tune("gun.hollow_pm", 2000) / 1000 : 1)) / 1e6;
+    const DENSITY = { 1: 900, 3: 1900, 7: 400 }; // (strike.rs round_density_pm: fat, bone, lung; the rest as muscle)
+    let v = r.speed, last = null, spent = false;
+    const take = [];
+    for (const i of met.hits) {
+      const voxel = met.rigid.voxels[i];
+      if (!voxel || voxel.tissue === Hits.ARMOR) { spent = true; break; }
+      if (v <= fast) { spent = true; break; }
+      take.push({ index: i, voxel });
+      last = i;
+      v *= 1 - Math.min(1, drag * (DENSITY[voxel.tissue] || 1000));
+      if (take.length >= 64) { spent = true; break; }
+    }
+    if (!take.length) return;
+    const through = !spent && met.hits.length < 96 && v > fast;
+    const pr = Hits.predict(predictBook, `shot:${r.arrow}`, met.body, take, null, now);
+    if (pr) {
+      pr.ownReply = true;
+      pr.afterMs = ROUND_PREDICT_MS;
+      let shown = false;
+      for (const ch of pr.changes) shown = Hits.show(predictBook, ch, now) || shown;
+      if (shown) meshAgain([met.body]);
+    }
+    if (met.body !== PLAYER && npcs.has(met.body) && fluidOf(met.body) !== "blood") return;
+    const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
+    if (through && last !== null) {
+      const w = met.rigid.world, out = [w[3 * last], w[3 * last + 1], w[3 * last + 2]];
+      Blood.spray(blood, out, r.d, Math.min(480, 80 + 4 * take.length), 6, 0.45, cap);
+    }
+    r.f.sprayed = true; // (the reply's spray not again: gunExit)
+  }
+  // Power armour's ceramic met: the disc the server shatters round the
+  // shell cell the round met first, hidden now; its chips burst off.
+  function shellShatters(body, r, met, vm, now) {
+    const bones = body === PLAYER ? playerBones : npcs.has(body) ? npcs.get(body).bones : null;
+    if (!bones) return;
+    const bodySkin = body === PLAYER ? playerRec.skin || skin : (npcs.get(body).rec && npcs.get(body).rec.skin) || skin;
+    const mv = met.voxel, p0 = met.at.map((x, i) => x - r.d[i] * 0.3), CERAMIC = 9;
+    // the shell cell nearest the round's line, first along it
+    let best = null;
+    for (const { item } of armourBy.get(body) || []) {
+      const known = itemCells.get(item);
+      if (!known) continue;
+      const hid = shellHide.get(item);
+      for (const cell of known.cells) {
+        if (cell.material !== CERAMIC || (cell.part || 0) !== mv.part) continue;
+        if (Math.max(Math.abs(cell.x - mv.x), Math.abs(cell.y - mv.y), Math.abs(cell.z - mv.z)) > 4) continue;
+        if (hid && hid.keys.has(`${cell.part || 0}:${cell.x}:${cell.y}:${cell.z}`)) continue; // (shattered already: the next meets what is behind)
+        const at = Blood.woundPoint({ cell: [cell.x, cell.y, cell.z], out: r.d }, bones, Blood.boneOf(cell.part || 0, cell.y, bodySkin), vm);
+        if (!at) continue;
+        const p = at.p.map((x, i) => x - at.d[i] * vm * 0.5), q = p.map((x, i) => x - p0[i]);
+        const t = q[0] * r.d[0] + q[1] * r.d[1] + q[2] * r.d[2];
+        const off = Math.hypot(q[0] - t * r.d[0], q[1] - t * r.d[1], q[2] - t * r.d[2]);
+        if (off > 1.5 * vm) continue;
+        if (!best || t < best.t) best = { item, cell, p, t };
+      }
+    }
+    if (!best) return;
+    const known = itemCells.get(best.item), R = tune("armour.shatter_mm", 45000) / 1e6 / vm, c0 = best.cell;
+    let hide = shellHide.get(best.item);
+    if (!hide) shellHide.set(best.item, (hide = { keys: new Set(), at: now, src: null, view: null }));
+    hide.at = now;
+    hide.src = null;
+    for (const cell of known.cells) {
+      if (cell.material !== CERAMIC || (cell.part || 0) !== (c0.part || 0)) continue;
+      if (Math.hypot(cell.x - c0.x, cell.y - c0.y, cell.z - c0.z) <= R) hide.keys.add(`${cell.part || 0}:${cell.x}:${cell.y}:${cell.z}`);
+    }
+    const set = sets.get(body);
+    if (set) set.dirty = true;
+    const place = Place.current(), g = place ? Place.groundAt(place, best.p[0], best.p[2], best.p[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.01, up = [-r.d[0], 0.5 - r.d[1], -r.d[2]];
+    Gun.throwDebris(debris, "ceramic", best.p, up, 10, 3.2, 0.6, floor);
+    Gun.throwDebris(debris, "spark", best.p, up, 6, 6, 0.5, floor);
+  }
+  // Item `item`'s cells as drawn (`known`, itemCells'): less a shattered
+  // disc not yet confirmed (the same object while that does not change).
+  function shellShown(item, known) {
+    const hide = known && shellHide.get(item);
+    if (!hide || !hide.keys.size) return known;
+    if (hide.src !== known) {
+      hide.src = known;
+      hide.view = { ...known, cells: known.cells.filter((c) => !hide.keys.has(`${c.part || 0}:${c.x}:${c.y}:${c.z}`)) };
+    }
+    return hide.view;
+  }
+  // Each frame: a shattered disc the server has not confirmed shows again.
+  function shellHideDue(now) {
+    for (const [item, hide] of shellHide) {
+      if (now - hide.at < ROUND_PREDICT_MS) continue;
+      shellHide.delete(item);
+      const wearer = wearerOf(item), set = wearer !== null ? sets.get(wearer) : null;
+      if (set) set.dirty = true;
+    }
   }
   // (deeper cuts, slice 5) where blow `h` first meets `met` (Hits.first's),
   // for Hits.flat: [the sample before it, mm along the blade there from
@@ -9865,7 +9998,7 @@ const duelMain = (DM) => {
   function missileAwait(item, by, body, at, what, weapon, contact, heldMet, now, hit) {
     const c = { targets: [body], at: at.slice(), contact, missile: what };
     awaitBlow(c, now);
-    if (hit && !heldMet) contactFelt(c, { by, samples: hit.samples, bodies: [hit.v], reach: hit.reach || Cut.reach(hit.row, voxelMm || 25, true), solids: [], row: hit.row, weapon, missile: what, charge: 0, flinch: false }, now);
+    if (hit && !heldMet) contactFelt(c, { by, samples: hit.samples, bodies: [hit.v], reach: hit.reach || Cut.reach(hit.row, voxelMm || 25, true), solids: [], row: hit.row, weapon, missile: what, charge: 0, flinch: false, round: hit.round || null }, now);
     missilesSent.set(item, { c, by, body, what, weapon, heldMet });
     while (missilesSent.size > 16) missilesSent.delete(missilesSent.keys().next().value);
   }
@@ -9878,6 +10011,7 @@ const duelMain = (DM) => {
     const now = performance.now(), part = SoundEvents.strikingPart(rowOf(ms.weapon), ms.c.contact);
     const facts = { by: ms.by, weapon: ms.weapon, charge: 0, blunt: ms.c.contact === "blunt", own: ms.body === PLAYER, material: part && part.material, weight: gramsOf(ms.weapon), missile: ms.what, armour: armourKind(ms.body), heldMet: ms.heldMet };
     hitReplied(ms.c, now);
+    meshAgain(Hits.answered(predictBook, `shot:${msg.arrow}`, msg.removed, now)); // (bullet hits at once: nothing removed, its predicted wound shows again)
     const waits = blowStruck(ms.c, msg, facts, now);
     noiseAt("blow", ms.c.at, Noise.blowReach(0, facts.blunt), 0, 1, facts, !waits && !ms.c.felt); // (instant hits, slice 2: felt, heard at contact)
     if (!waits) hitFed(ms.c, now);
@@ -11180,7 +11314,8 @@ const duelMain = (DM) => {
     last = now;
     flailClock.now = now; flailClock.dt = Math.min(0.1, frameMs / 1000); // (the flail, slice 2: flailRoll's)
     blowsDue(performance.now()); // (blows heard once what they did has come)
-    { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.due(predictBook, performance.now(), Cut.REVEAL_AFTER_MS)); if (open) predictLog(open); } // (instant hits, slice 3: a prediction nothing settled shows again)
+    { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.due(predictBook, performance.now(), Cut.REVEAL_AFTER_MS)); if (open) predictLog(open); }
+    shellHideDue(performance.now()); // (bullet hits at once: a shattered shell nothing confirmed shows again) // (instant hits, slice 3: a prediction nothing settled shows again)
     if (input.view !== lastView) {
       // entering overhead the body keeps its heading and the camera starts
       // over the feet; leaving it, the look is the body's heading, level
