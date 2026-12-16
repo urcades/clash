@@ -328,6 +328,9 @@ pub struct Trace {
     /// The armour voxel (group, index in [`Worn::cells`]) that turned the
     /// weapon, alongside `Outcome::turned`.
     pub turned_by: Vec<(usize, usize)>,
+    /// (Blades turned by armour, shown) When each turn of `Outcome::turned`
+    /// happened, per mille of the path's time (as `stopped_pm`).
+    pub turned_at: Vec<i32>,
 }
 
 /// One body's voxels as placed for a strike, and the bones that carry them.
@@ -977,11 +980,13 @@ pub(crate) fn resolve_halted(
             // an edged zone as a point, against items only)
             let point = contact == Contact::Piercing
                 || (contact == Contact::Edged && thrusting && along_mm >= z.to_mm - 2 * VOXEL_MM);
+            let turn_pm = instants[instant].time_pm;
             let mut turn = |outcome: &mut Outcome, lead: Contact| {
                 if !turned[g] {
                     turned[g] = true;
                     outcome.turned.push((g, zone, along_mm, lead, m_in));
                     outcome.trace.turned_by.push((g, j));
+                    outcome.trace.turned_at.push(turn_pm);
                 }
             };
             // (what this voxel charges the layer: a cost and a share kept)
@@ -2397,6 +2402,23 @@ pub struct Struck {
     /// (Solid bodies, slice 2) The level speed each body it pushed is
     /// carried back at: (body, [vx, vz] mm/s) ([`crate::push`]).
     pub shoves: Vec<(BodyId, [i32; 2])>,
+    /// (Blades turned by armour, shown) When worn armour first turned the
+    /// edge or point, per mille of the path's time as `stopped_pm` (-1:
+    /// it was not turned); and where, once per body ([`Glanced`]). The
+    /// browser stops the blade there with sparks and a ring.
+    pub turned_pm: i32,
+    pub glanced: Vec<Glanced>,
+}
+
+/// (Blades turned by armour, shown) Where worn armour turned a blow: the
+/// wearer, the armour voxel's body part and its cell in that part's frame,
+/// and whether a point (else an edge) was turned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glanced {
+    pub body: BodyId,
+    pub part: u8,
+    pub cell: [i16; 3],
+    pub point: bool,
 }
 
 impl std::fmt::Debug for Struck {
@@ -3783,6 +3805,15 @@ fn apply_as(
         };
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
         let mut torn: HashMap<ItemId, usize> = HashMap::new();
+        // (blades turned by armour, shown) the armour voxels that turned it
+        let mut glanced: Vec<Glanced> = Vec::new();
+        if let Some(w) = &worn {
+            for (&(g, j), t) in outcome.trace.turned_by.iter().zip(&outcome.turned) {
+                let (Some(cell), Some(body)) = (w.cells.get(g).and_then(|c| c.get(j)), placed_bodies.get(g)) else { continue };
+                let Some(v) = tx.item_voxels.get(&(cell.item, cell.index))? else { continue };
+                glanced.push(Glanced { body: body.0, part: v.part, cell: [v.x, v.y, v.z], point: t.3 == Contact::Piercing });
+            }
+        }
         if let Some(w) = &worn {
             for &(g, j, hit) in &outcome.armour {
                 let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
@@ -4726,6 +4757,8 @@ fn apply_as(
             clash: clash.map(|(c, _, _, _, _)| c),
             reached: reached(&outcome.effects),
             shoves,
+            turned_pm: outcome.trace.turned_at.iter().copied().min().unwrap_or(-1),
+            glanced,
         })
     })
     .map_err(|e| match e.rejected::<Refused>() {
@@ -12352,6 +12385,10 @@ mod apply_tests {
         let (s, gone, worn, _) = on_armour("katana", "heavy", 1000, chest, LIGHT_PLATE, 1000);
         assert_eq!((s.removed, s.crushed, gone), (0, 0, 0), "katana on plate: {s:?}");
         assert!(worn > 0, "katana on plate scuffs it");
+        // (blades turned by armour, shown) the reply says when and where
+        assert!(s.turned_pm >= 0, "katana on plate is turned: {s:?}");
+        assert_eq!(s.glanced.len(), 1, "one glance on the one body");
+        assert!(!s.glanced[0].point);
         let (s, _, worn, breaks) = on_armour("mace", "heavy", 1000, forearm, LIGHT_PLATE, 1000);
         assert!(worn > 0 && breaks > 0, "mace on plate: dents {worn}, breaks {breaks}: {s:?}");
         let (s, gone, _, _) = on_armour("broadsword", "light", 1000, chest, LIGHT_PLATE, 11000);

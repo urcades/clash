@@ -4930,6 +4930,11 @@ const duelMain = (DM) => {
       if (HOST) { if (msg.body !== undefined) botAnew(msg.body, msg.pos, msg.yaw); return; }
       if (DM) location.reload();
     },
+    // (blades turned by armour, shown) where worn armour turned a blow
+    glanced(msg) {
+      if (HOST) return;
+      glancedHeard(msg.rows, performance.now());
+    },
     // (slice 4) the bots the host plays: each driven, the rest puppets
     dmBots(msg) {
       if (!HOST) return;
@@ -6580,12 +6585,12 @@ const duelMain = (DM) => {
     if (!worn || !worn.length) return null;
     let c = coverCache.get(body);
     if (!c || c.ver !== itemVer || c.worn !== worn) {
-      const keys = new Set(), hard = new Set(), soft = new Map();
+      const keys = new Set(), hard = new Map(), soft = new Map();
       for (const { item } of worn) {
         for (const v of (itemCells.get(item) || { cells: [] }).cells) {
           const key = Voxels.key(v.part, v.x, v.y, v.z);
           keys.add(key);
-          if (Hits.HARD.has(v.material)) hard.add(key); // (instant hits, slice 3: what keeps a prediction off)
+          if (Hits.HARD.has(v.material)) hard.set(key, v.material); // (instant hits, slice 3: what keeps a prediction off; blades turned by armour, shown: its material)
           else if (Number.isInteger(v.material)) soft.set(key, v.material); // (and what a predicted cut goes through: Hits.throughSoft)
         }
       }
@@ -8944,6 +8949,93 @@ const duelMain = (DM) => {
     if (hitsAid.since) console.log(`hits: ${JSON.stringify(window.duelHits())}`);
     hitsAid.since = now;
   }
+  // ---- blades turned by armour, shown ----
+  // Worn armour that turns an edge or a point (strike.rs: under its yield,
+  // the weapon goes on as a bar and cuts nothing) stops the blade there:
+  // sparks fly off the armour and it rings, and the blade springs back.
+  // This page's own blow shows it at contact when it can tell
+  // (turnedAtContact); the server's `glanced` frame shows every other
+  // (another player's, a bot's, one this page could not tell), and
+  // stops this page's blade (`struck`'s turnedPm, Bout.answer).
+  // glancedAt: body → when a glance on it was last shown (the server's
+  // word for the same blow is then not shown again).
+  const glancedAt = new Map(), GLANCE_SAME_MS = 500;
+  // Whether blow `c` (`h`: contactFelt's), which met worn armour first
+  // (`met`), is turned there: an edge or point (not blunt, not a missile)
+  // on a hard worn cell whose yield (Hits.ITEM's shear_y × armour.edge_pm,
+  // a point's × point_pm; one layer) is over the guessed momentum. { out
+  // (the way off the armour, world: against the blow's travel), point,
+  // material (item material index) } or null.
+  function turnedAtContact(c, h, met) {
+    if (h.missile || c.blunt || !(h.momentum > 0) || !met.voxel) return null;
+    const contact = c.contact || "edge";
+    if (contact === "blunt") return null;
+    const cover = coverOf(met.body), v = met.voxel;
+    if (!cover || !cover.hard.size) return null;
+    let material = null;
+    for (let dx = -2; dx <= 2 && material === null; dx++) for (let dy = -2; dy <= 2 && material === null; dy++) for (let dz = -2; dz <= 2 && material === null; dz++) {
+      const m = cover.hard.get(Voxels.key(v.part, v.x + dx, v.y + dy, v.z + dz));
+      if (m !== undefined) material = m;
+    }
+    const row = material === null ? null : Hits.ITEM[material];
+    if (!row) return null;
+    const point = contact === "point", edgePm = Number.isFinite(tuningValues["armour.edge_pm"]) ? tuningValues["armour.edge_pm"] : 5500;
+    const yieldAt = point ? (row[0] * row[3]) / 1000 : (row[0] * edgePm) / 1000;
+    if (!(h.momentum < yieldAt)) return null;
+    const t = h.travel || [0, 0, 1], l = Math.hypot(t[0], t[1], t[2]) || 1;
+    return { out: t.map((x) => -x / l), point, material };
+  }
+  // The striking fighter's blade (blow `c`, `h`: contactFelt's) stops
+  // where it is now and springs back (Bout.glance), as the server's turn
+  // will stop it (Bout.answer).
+  function glanceStop(h, c, now) {
+    const f = h.swing ? fighters().find((x) => x.swing === h.swing) : null;
+    if (!f || f.cut !== c || !Number.isFinite(c.uAt)) return;
+    const ph = Attack.phase(f.swing, now);
+    if (ph.stage !== "windup" && ph.stage !== "active") return;
+    if (f.swing.stoppedAt === null || f.swing.stoppedAt === undefined) f.swing.stoppedAt = Cut.stopAt(c.uAt, 0, ph.stage === "active" ? ph.u : 0, c.uEnd);
+    Bout.glance(f, h.travel, now);
+  }
+  // A glance on body `body`'s armour shown at `at` (world), off it along
+  // `out`: sparks off metal, and the armour's ring (Sound's armourStruck,
+  // glancing). `g`: { by, point, momentum (units), material (item material
+  // index) }.
+  function glanceShown(body, at, out, g, now) {
+    glancedAt.set(body, now);
+    const name = ITEM_MATERIALS[g.material] || "steel";
+    const armour = name === "mail" ? "mail" : name === "cloth" || name === "leather" || name === "padding" || name === "fur" || name === "straw" ? "cloth" : "plate";
+    const much = g.momentum > 0 ? Math.min(1, g.momentum / 600) : 0.4;
+    if (armour !== "cloth" && name !== "wood") {
+      const up = [out[0], out[1] + 0.5, out[2]], l = Math.hypot(up[0], up[1], up[2]) || 1;
+      Gun.throwDebris(debris, "spark", at, up.map((x) => x / l), Math.round(10 + 14 * much), 3.5 + 3 * much, 0.6);
+    }
+    const a = (armourBy.get(body) || [])[0];
+    try {
+      Sound.play(SoundEvents.describe("blow", at, 0, now, {
+        by: g.by, contact: g.point ? "point" : "edge", momentum: g.momentum > 0 ? g.momentum : undefined, tissue: {},
+        armour, heavy: !!a && (Number(a.suit) === 4 || Number(a.suit) === 5), own: body === PLAYER || g.by === PLAYER,
+      }), listenerView);
+    } catch (e) {
+      logOnce("glance sound", e);
+    }
+  }
+  // The server's `glanced` (`rows`: { attacker, body, part, cell, point,
+  // momentum }): each glance not shown already, shown where its armour cell
+  // is on the body as drawn now.
+  function glancedHeard(rows, now) {
+    for (const g of rows) {
+      if (now - (glancedAt.get(g.body) ?? -Infinity) < GLANCE_SAME_MS) continue;
+      const bones = g.body === PLAYER ? playerBones : npcs.has(g.body) ? npcs.get(g.body).bones : null;
+      if (!bones) continue;
+      const bodySkin = g.body === PLAYER ? playerRec.skin || skin : (npcs.get(g.body).rec && npcs.get(g.body).rec.skin) || skin;
+      const [x, y, z] = g.cell, out = Math.hypot(x, z) > 0 ? [x, 0, z] : [0, 0, 1];
+      const at = Blood.woundPoint({ cell: [x, y, z], out }, bones, Blood.boneOf(g.part, y, bodySkin), (voxelMm || 25) / 1000);
+      if (!at) continue;
+      let material = 0;
+      for (const a of armourBy.get(g.body) || []) for (const c of (itemCells.get(a.item) || { cells: [] }).cells) if (c.part === g.part && c.x === x && c.y === y && c.z === z) material = c.material;
+      glanceShown(g.body, at.p, at.d, { by: g.attacker, point: g.point, momentum: g.momentum, material }, now);
+    }
+  }
   // Blow record `c` sent at `now` by body `h.by`: felt now if it may be.
   // `h`: { by, samples (its path from contact on), bodies (the placed
   // records it may meet), reach, solids (the foe's held weapons, or none),
@@ -8967,6 +9059,16 @@ const duelMain = (DM) => {
     c.felt = true;
     hitsAid.felt++;
     hitFed(c, now);
+    // (blades turned by armour, shown) an edge or point on hard armour it
+    // cannot cut: turned there, as the server will say; the blade stops
+    // and springs back, sparks fly, the armour rings
+    const turned = met.kind === "armour" ? turnedAtContact(c, h, met) : null;
+    if (turned) {
+      glanceStop(h, c, now);
+      glanceShown(met.body, met.at, turned.out, { by: h.by, point: turned.point, momentum: h.momentum, material: turned.material }, now);
+      if (h.swing && hitPauseMs > 0) Bout.pause(h.swing, now, hitPauseMs);
+      return;
+    }
     const layer = Hits.surface(met, k.voxels);
     if (h.predict) predictBook.stats.clicked = (predictBook.stats.clicked || 0) + 1; // (the measure: clicked swings and thrusts felt)
     if (h.predict) predictCut(c, h, met, layer, k, now); // (slice 3: the surface taken out at once, if surely cut)

@@ -1195,6 +1195,16 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         // that owns each body pushed (the match keeps it for the move check)
         // (slice 4: each with whether it was past the body's balance, by
         // its legs, mass and muscle and its page's poise: knocked down)
+        // (blades turned by armour, shown) where armour turned a blow's edge
+        // or point: to this page and, in the deathmatch, to every other
+        let glance = |attacker: BodyId, s: &strike::Struck| {
+            if let Some(line) = wire::glanced(attacker, s) {
+                out.text(&line);
+                if let Some(seat) = &seat {
+                    seat.m.glanced(seat.conn, &line);
+                }
+            }
+        };
         let shove = |s: &strike::Struck| {
             if s.shoves.is_empty() {
                 return;
@@ -1391,6 +1401,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::clash(c));
                     }
                     out.text(&wire::struck(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
@@ -1402,6 +1413,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::lived(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
@@ -1412,6 +1424,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::flailed(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
