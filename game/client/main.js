@@ -2459,7 +2459,7 @@ const duelMain = (DM) => {
   function ghostFlies(f, dt, wet, now) {
     if (now - f.born > 5000) { f.done = true; return; }
     const row = arms.weapons[f.weapon] || arrowRow, reach = Cut.reach(row, voxelMm || 25, true);
-    const bodies = placedBodies(fp).filter((v) => v.placed && v.id !== f.by);
+    const bodies = Bout.placed(placedAll(), { id: f.by }, pieceKind).filter((v) => v.placed); // (every body but its shooter's: this page's own too, so it is seen to hit you)
     for (const seg of Bow.flyTouching(f.s, dt, f.c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) {
       missilePasses(f, seg, f.by, true);
       let u = seg.hit ? seg.hit.u : Infinity;
@@ -2467,6 +2467,7 @@ const duelMain = (DM) => {
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+        if (seg.hit && seg.hit.u === u && seg.hit.v) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page)
         if (f.trail) Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
@@ -2474,6 +2475,37 @@ const duelMain = (DM) => {
       f.s = seg.to;
       if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, Gun.TRACER_M + 0.1);
     }
+  }
+  // (Blood on every page) Another page's round sprays here too: its own
+  // page sprays from its shot's reply (gunExit, roundBores), this one when
+  // its tracer met a body (ghostMet) and the server took flesh from that
+  // body (ghostTorn: a `changes` frame's removed voxels), in either order
+  // within GHOST_MS. A round that only met armour takes no flesh and sprays
+  // nothing.
+  const GHOST_MS = 600, ghostMets = [], ghostTears = new Map();
+  function ghostMet(body, at, v, now) {
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
+    const torn = ghostTears.get(body);
+    if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(body); ghostSpray(body, at, d, torn.n); return; }
+    ghostMets.push({ body, at, d, t: now });
+    while (ghostMets.length && (ghostMets.length > 32 || now - ghostMets[0].t > GHOST_MS)) ghostMets.shift();
+  }
+  function ghostTorn(body, changes) {
+    if (HEADLESS || !Array.isArray(changes)) return;
+    let n = 0;
+    for (const c of changes) if (c.removed && c.tissue !== Hits.ARMOR) n++;
+    if (!n) return;
+    const now = performance.now(), i = ghostMets.findIndex((m) => m.body === body && now - m.t <= GHOST_MS);
+    if (i < 0) { ghostTears.set(body, { n, t: now }); if (ghostTears.size > 32) ghostTears.delete(ghostTears.keys().next().value); return; }
+    const m = ghostMets.splice(i, 1)[0];
+    ghostSpray(body, m.at, m.d, n);
+  }
+  function ghostSpray(body, at, d, torn) {
+    if (body < Pieces.FIRST_LOOSE && fluidOf(body) !== "blood") return;
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x);
+    Blood.spray(blood, at, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
+    const depth = Math.min(0.5, (torn * (voxelMm || 25)) / 1000);
+    Blood.spray(blood, at.map((c, k) => c + d[k] * depth), d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
   // in `seg`: the block takes it (`meets`, once a block), a hole is left
@@ -3595,6 +3627,7 @@ const duelMain = (DM) => {
   function dropSet(id) {
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
+    Paint.dropBody(paint, SHELL + id); // (blood on armour: its shell's paint)
     if (hairs.has(id)) { hairs.delete(id); drawn.delete(HAIR + id); Render.dropBody(renderer, HAIR + id); } // (body cosmetics)
     if (dressed.has(id)) { dressed.delete(id); drawn.delete(OUTFIT + id); Render.dropBody(renderer, OUTFIT + id); } // (outfits)
     if (id >= Pieces.FIRST_LOOSE) outfits.delete(id);
@@ -4569,6 +4602,7 @@ const duelMain = (DM) => {
     },
     changes(msg) {
       blowChanges(msg.body, msg.changes); // (a strike's: tallied for its sound, before they are applied)
+      ghostTorn(msg.body, msg.changes); // (blood on every page: another page's round tore flesh)
       { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.arrived(predictBook, msg.body, msg.changes, performance.now())); if (open) predictLog(open); } // (instant hits, slice 3: what the server did not take shows again)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
@@ -4612,6 +4646,9 @@ const duelMain = (DM) => {
       // (stage 3E: a corpse new in play takes the dead clone's paint, as the
       // server moved it)
       for (const [id, rec] of pieces.pieces) if (!connecting && !before.has(id) && rec.kind === Pieces.BODY && rec.origin === CLONE) Paint.moveBody(paint, CLONE, id);
+      // (blood on armour) the blood on a body's shell goes with it to its
+      // corpse, any body's (the shell's paint is this page's own: Paint.OVERLAY)
+      for (const [id, rec] of pieces.pieces) if (!connecting && !before.has(id) && rec.kind === Pieces.BODY) Paint.moveBody(paint, SHELL + rec.origin, SHELL + id);
       // a weapon of the player's new now: dropped by its hand (it falls from
       // there), unless a swap just put it down (at its feet)
       for (const [id, rec] of pieces.pieces) {
@@ -6737,6 +6774,9 @@ const duelMain = (DM) => {
     // (`stamp`: a body placed again gets a new one, so a resting corpse's
     // drop grid is built once and kept: Blood.hitter's cache)
     const bodies = placed.map((v) => ({ id: v.id, centre: v.centre, radius: v.radius, world: v.rigid.world, count: v.rigid.count, voxels: v.voxels, stamp: v.placeSeq }));
+    // (blood on armour) drops meet a body's armour shell before its skin
+    // under it, and paint it (Ed: blood never showed on power armour)
+    for (const v of placed) if (v.shell && v.shell.rigid.count) bodies.push({ id: v.shell.id, of: v.id, centre: v.centre, radius: v.radius + 3 * metres, get world() { return shellWorld(v); }, count: v.shell.rigid.count, voxels: v.shell.voxels, stamp: v.placeSeq });
     const hit = Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null);
     Blood.step(blood, dt, snowy() ? snowHitter(hit) : hit);
     Gun.debrisStep(debris, dt); // (firearms, slice 2: chips and sparks)
@@ -6761,6 +6801,7 @@ const duelMain = (DM) => {
     }
     const running = new Map();
     for (const v of placed) if (v.rigid) running.set(v.id, { world: v.rigid.world, get shape() { return v.shape; }, half: metres / 2 }); // (slice 5: the shape made only if paint runs on it)
+    for (const v of placed) if (v.shell && v.shell.rigid.count) running.set(v.shell.id, { get world() { return shellWorld(v); }, get shape() { return v.shell.shape; }, half: metres / 2 }); // (blood on armour: runs and drips on the shell)
     // nothing is taken from the queue while the socket is closed; a batch
     // that still fails to go waits again
     const batch = Paint.step(paint, dt, running, !!net && net.connected(), bloodKnobs);
@@ -7234,7 +7275,26 @@ const duelMain = (DM) => {
 
   // Places a cuttable body with `bones` (Cut.place) and finds its bounding
   // sphere and top.
+  // (blood on armour) Body `id`'s armour shell (`set`, dressSet's) as drops
+  // meet it and paint runs on it, drawn as body SHELL + id: placed with its
+  // body's bones only when a drop comes near (shellWorld), its shape made
+  // when paint first runs on it.
+  function shellEntry(id, set, bodySkin) {
+    const rigid = Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000), shapeOrigins = origins;
+    return {
+      id: SHELL + id, rigid, voxels: rigid.voxels, seq: -1,
+      get shape() { return this.shaped || (this.shaped = Paint.shape(rigid.voxels, Voxels.shownIndex(set, shapeOrigins), shapeOrigins)); },
+    };
+  }
+  // Body entry `v`'s shell's voxels where they are this frame (placed again
+  // only when its body was).
+  function shellWorld(v) {
+    const s = v.shell;
+    if (s.seq !== v.placeSeq && v.bonesAt) { Cut.place(s.rigid, v.bonesAt); s.seq = v.placeSeq; }
+    return s.rigid.world;
+  }
   function placeBody(v, bones) {
+    v.bonesAt = bones; // (blood on armour: its shell placed with them when a drop comes near)
     const w = Cut.place(v.rigid, bones), half = (voxelMm || 25) / 2000;
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let i = 0; i < v.rigid.count; i++) {
@@ -12111,6 +12171,9 @@ const duelMain = (DM) => {
               placed: false, centre: [0, 0, 0], radius: 0, top: 0,
               // (performance pass, slice 5: made when paint first runs on it, not with every build)
               get shape() { return this.shaped || (this.shaped = Paint.shape(voxels, paintInstance, shapeOrigins)); },
+              // (blood on armour) its armour's shell (what lies outside its
+              // skin: plate, power armour) as drops meet it, or null
+              shell: shell ? shellEntry(id, shell, bodySkin) : null,
             };
             if (id === PLAYER) playerBody = entry;
             else cuttable.set(id, entry);
