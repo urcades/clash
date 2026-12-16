@@ -69,7 +69,18 @@ A part moves when the loop around it moves with it.
    the server will ask its own. Done: the same lines sent on both recorded
    matches; CPU the same within noise. The player's `Move.step` is not a
    bot's and moves later.
-3. Posing: the gait, the legs' and arms' reach (IK), the body's angles.
+3. Posing: the gait's walker (`Motion.step`) and the standing pose
+   (`Motion.angles`: the walk and run by two-bone IK, the air, the dash, a
+   lame leg, going down, the look, the breath, the shiver, limp parts, the
+   crouch), in `crates/core/src/motion.rs` over `rig.rs` and `ik.rs`. The
+   rig goes in once (`Core.motion`), the walker record and the state each
+   call; a posture (kneeling, sitting, dragging, crumpled) is still posed
+   over it by the page. Math.sin and Math.cos are the page's own
+   (`env.msin`, `env.mcos`): V8's differ from Rust's in the last bit about
+   once in a hundred. Done: bit for bit the old angles and walkers over
+   8 million random values, the same lines sent on both recorded matches;
+   a step and a pose about 3 times faster (50 to 15 µs); the bots' CPU the
+   same within noise.
 4. Flight and contact: arrows, rounds, a blade's first touch.
 5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather
    minds).

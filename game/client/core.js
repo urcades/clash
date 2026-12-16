@@ -13,6 +13,8 @@
 //     its arrays copied in); Core.sync(b, ids): those blocks copied again
 //     after a change (Place.apply, raise, setOff).
 //   Core.nav* : Nav's map, ways, reachable places, straight walks.
+//   Core.motion/mio/motionStep/motionAngles: Motion's walker and standing
+//     pose (slice 3).
 //   Core.ready: whether the core loaded (the grid's worker has none).
 window.Core = (() => {
   const B64 = typeof window !== "undefined" ? window.CORE_WASM : undefined;
@@ -36,7 +38,7 @@ window.Core = (() => {
   // danger, 2 its footing (each set for the call that needs it)
   const cbs = [null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
-  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock } }).exports;
+  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos } }).exports;
   const mem = () => X.memory.buffer;
   const out = (n) => new Float64Array(mem(), X.out_ptr(), n);
   const freed = typeof FinalizationRegistry !== "undefined" ? new FinalizationRegistry(([f, h]) => X[f](h)) : null;
@@ -111,5 +113,17 @@ window.Core = (() => {
   const walkIO = () => new Float64Array(mem(), X.io_ptr(), 40);
   const walkStep = (b, dt, jump) => X.walk_step(place(b), dt, jump ? 1 : 0);
 
-  return { ready: true, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // ---- posing (Motion's) ----
+  // a rig's posing from its description (Motion's `coreRig`: f64s laid out
+  // as ffi.rs's DESC says), its record and state in MIO (100 f64s)
+  function motion(desc) {
+    const at = X.desc_ptr(desc.length); // (before the view: it may grow the memory)
+    new Float64Array(mem(), at, desc.length).set(desc);
+    return X.motion_new();
+  }
+  const mio = () => new Float64Array(mem(), X.mio_ptr(), 100);
+  const motionStep = (h, dt) => X.motion_step(h, dt);
+  const motionAngles = (h, walker) => out(X.motion_angles(h, walker ? 1 : 0));
+
+  return { ready: true, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

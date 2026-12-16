@@ -13,6 +13,7 @@
 
 use crate::nav::{self, Body, Nav, Scratch, Waypoint};
 use crate::place::Place;
+use crate::motion::{Foot, Motion, State, Walker as Stride};
 use crate::walk::{self, Frame, Ground, Walker, Wet};
 
 #[link(wasm_import_module = "env")]
@@ -254,3 +255,152 @@ pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
     let (a, b) = (s.shove.is_some(), s.shove.unwrap_or_default());
     (io[9], io[10], io[11]) = (f64::from(u8::from(a)), b[0], b[1]);
 }
+
+// ---- posing (Motion's) ----
+
+/// A rig the page describes (`Core.rig`) in this buffer of f64s: the counts
+/// of parts, bones and joints; the torso, neck and head joints and the head
+/// part; per side (left, right) its leg, knee, foot, arm, forearm, hand and
+/// fingers joints, its leg and foot parts and its shin bone (−1 for none);
+/// then per part its pivot and parent, per bone its part, parent, joint,
+/// whether it has a knee and that, per joint its part, kind, dof count and
+/// per dof axis, sign, lo, hi.
+static mut DESC: Vec<f64> = Vec::new();
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn desc_ptr(n: u32) -> u32 {
+    let d = unsafe { &mut DESC };
+    d.clear();
+    d.resize(n as usize, 0.0);
+    d.as_ptr() as usize as u32
+}
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn motion_new() -> u32 {
+    use crate::rig::{Bone, Dof, Joint, Kind, Part, Rig, SideKeys};
+    let d = unsafe { &DESC };
+    let mut i = 0;
+    let mut next = || {
+        i += 1;
+        d[i - 1]
+    };
+    let ix = |x: f64| (x >= 0.0).then_some(x as usize);
+    let (np, nb, nj) = (next() as usize, next() as usize, next() as usize);
+    let (torso, neck, head, head_part) = (ix(next()), ix(next()), ix(next()), ix(next()));
+    let mut side = [SideKeys::default(); 2];
+    for s in side.iter_mut() {
+        *s = SideKeys { leg: ix(next()), knee: ix(next()), foot: ix(next()), arm: ix(next()), forearm: ix(next()), hand: ix(next()), fingers: ix(next()), leg_part: ix(next()), foot_part: ix(next()), shin_bone: ix(next()) };
+    }
+    let parts = (0..np).map(|_| Part { pivot: [next(), next(), next()], parent: ix(next()) }).collect();
+    let bones = (0..nb)
+        .map(|_| {
+            let (part, parent, joint, knee) = (next() as usize, ix(next()), ix(next()), next() != 0.0);
+            let k = [next(), next(), next()];
+            Bone { part, parent, joint, knee: knee.then_some(k) }
+        })
+        .collect();
+    let mut joint_part = Vec::with_capacity(nj);
+    let joints = (0..nj)
+        .map(|_| {
+            joint_part.push(ix(next()));
+            let kind = Kind::of(next() as u32);
+            let n = next() as usize;
+            Joint { kind, dofs: (0..n).map(|_| Dof { axis: next() as usize, sign: next(), lo: next(), hi: next() }).collect() }
+        })
+        .collect();
+    let rig = Rig { parts, bones, joints, joint_part, torso, neck, head, head_part, side };
+    Box::into_raw(Box::new(Motion::new(rig))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn motion_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Motion) });
+}
+
+/// What posing is told (`MIO`, 100 f64s, at [`mio_ptr`]): 0-39 the walker
+/// record (0 ready, 1 D, 2 G, 3 v, 4 w, 5 r, 6 lift, 7-8 dir, 9-10 tr,
+/// 11 c, 12 skew, 13-14 Q, 15 wide; from 16, 12 a foot: stance, e, ex, dx,
+/// b, gl, glo, len, zlo, xlo, dxlo, lands; NaN for unset); 40-67 the state
+/// (40 speed, 41 stride, 42 air, 43 boost, 44-45 travel, 46 t, 47 vy,
+/// 48-49 lame, 50 down, 51 downFor, 52-54 look yaw, pitch, waist, 55 a
+/// breath? 56-59 it, 60 shiver, 61 limp, 62 limpFor? 63 dead, 64 crouch,
+/// 65 posing); 68-99 limpFor by part.
+static mut MIO: [f64; 100] = [0.0; 100];
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn mio_ptr() -> u32 {
+    unsafe { MIO.as_ptr() as usize as u32 }
+}
+
+fn walker_in(io: &[f64; 100]) -> Stride {
+    let on = |v: f64| v != 0.0;
+    let mut k = Stride { ready: on(io[0]), d: io[1], g: io[2], v: io[3], w: io[4], r: io[5], lift: io[6], dir: [io[7], io[8]], tr: [io[9], io[10]], c: io[11], skew: io[12], q: [io[13], io[14]], wide: io[15], ..Stride::default() };
+    for (n, f) in k.feet.iter_mut().enumerate() {
+        let o = &io[16 + 12 * n..28 + 12 * n];
+        *f = Foot { stance: on(o[0]), e: o[1], ex: o[2], dx: o[3], b: o[4], gl: o[5], glo: o[6], len: o[7], zlo: o[8], xlo: o[9], dxlo: o[10], lands: o[11] };
+    }
+    k
+}
+fn walker_out(k: &Stride, io: &mut [f64; 100]) {
+    io[..16].copy_from_slice(&[f64::from(u8::from(k.ready)), k.d, k.g, k.v, k.w, k.r, k.lift, k.dir[0], k.dir[1], k.tr[0], k.tr[1], k.c, k.skew, k.q[0], k.q[1], k.wide]);
+    for (n, f) in k.feet.iter().enumerate() {
+        io[16 + 12 * n..28 + 12 * n].copy_from_slice(&[f64::from(u8::from(f.stance)), f.e, f.ex, f.dx, f.b, f.gl, f.glo, f.len, f.zlo, f.xlo, f.dxlo, f.lands]);
+    }
+}
+
+/// The walker record in MIO moved on by dt to the state's speed (40, ≥ 0),
+/// stride (41), travel (44-45) and boost (43) (`Motion.step`).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn motion_step(h: u32, dt: f64) {
+    let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &mut MIO) };
+    let mut k = walker_in(io);
+    m.step(&mut k, io[40], io[41], [io[44], io[45]], io[43], dt);
+    walker_out(&k, io);
+}
+
+/// The angle set for the state in MIO (with its walker record when
+/// `walker`) into the out buffer: each joint's dofs in turn, then lift and
+/// speed; the count (`Motion.angles` but the posture).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn motion_angles(h: u32, walker: u32) -> u32 {
+    let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &MIO) };
+    let on = |v: f64| v != 0.0;
+    let k = (walker != 0).then(|| walker_in(io));
+    let s = State {
+        speed: io[40],
+        stride: io[41],
+        air: io[42],
+        boost: io[43],
+        travel: [io[44], io[45]],
+        t: io[46],
+        vy: io[47],
+        lame_leg: [on(io[48]), on(io[49])],
+        down: on(io[50]),
+        down_for: io[51],
+        look_yaw: io[52],
+        look_pitch: io[53],
+        look_waist: io[54],
+        breath: on(io[55]).then_some([io[56], io[57], io[58], io[59]]),
+        shiver: io[60],
+        limp: io[61] as i64,
+        limp_for: on(io[62]).then(|| io[68..100].to_vec()),
+        dead: on(io[63]),
+        crouch: io[64],
+        posing: on(io[65]),
+    };
+    let mut a = m.rig.zero();
+    m.angles(&s, k.as_ref(), &mut a);
+    let o = out();
+    o.clear();
+    for (j, joint) in m.rig.joints.iter().enumerate() {
+        o.extend_from_slice(&a.v[j][..joint.dofs.len()]);
+    }
+    o.push(a.lift);
+    o.push(a.speed);
+    o.len() as u32
+}
+

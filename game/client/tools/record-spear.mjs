@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
 
 const client = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 globalThis.window = globalThis;
-for (const f of ["mat.js", "rig.js", "ik.js", "motion.js", "attack.js"]) vm.runInThisContext(fs.readFileSync(path.join(client, f), "utf8"), { filename: f });
+globalThis.CORE_WASM = fs.readFileSync(path.join(client, "core.wasm")).toString("base64"); // (the shared core, as the page has it)
+for (const f of ["core.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js"]) vm.runInThisContext(fs.readFileSync(path.join(client, f), "utf8"), { filename: f });
 const { Rig, Motion, Attack } = globalThis;
 const fixture = JSON.parse(fs.readFileSync(path.join(client, "../tests/fixtures/poses.json"), "utf8"));
 const rig = Rig.build(fixture.anatomy, fixture.voxel_mm);

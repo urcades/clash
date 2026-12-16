@@ -27,6 +27,109 @@ pub fn hypot(a: f64, b: f64) -> f64 {
     sum.sqrt() * max
 }
 
+// Math.sin and Math.cos: V8's (a port of glibc's) differ from Rust's libm
+// in the last bit about once in a hundred, so in the page the core asks
+// the page's own (`env.msin`, `env.mcos`).
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn msin(x: f64) -> f64;
+    fn mcos(x: f64) -> f64;
+}
+
+/// `Math.sin(x)`.
+#[inline]
+pub fn sin(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { msin(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.sin();
+}
+
+/// `Math.cos(x)`.
+#[inline]
+pub fn cos(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { mcos(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.cos();
+}
+
+/// V8's `Math.hypot` of any number of values (as [`hypot`]).
+pub fn hypot_n(v: &[f64]) -> f64 {
+    let mut max = 0.0f64;
+    let mut nan = false;
+    for &x in v {
+        let a = x.abs();
+        if a.is_nan() {
+            nan = true;
+        } else if a > max {
+            max = a;
+        }
+    }
+    if max == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if nan {
+        return f64::NAN;
+    }
+    if max == 0.0 {
+        return 0.0;
+    }
+    let (mut sum, mut comp) = (0.0f64, 0.0f64);
+    for &x in v {
+        let n = x.abs() / max;
+        let summand = n * n - comp;
+        let pre = sum + summand;
+        comp = (pre - sum) - summand;
+        sum = pre;
+    }
+    sum.sqrt() * max
+}
+
+/// `Math.hypot(a, b, c)`.
+#[inline]
+pub fn hypot3(a: f64, b: f64, c: f64) -> f64 {
+    hypot_n(&[a, b, c])
+}
+
+/// `Math.max(a, b)`: NaN when either is.
+#[inline]
+pub fn max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a > b || (a == 0.0 && b == 0.0 && b.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.min(a, b)`: NaN when either is.
+#[inline]
+pub fn min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a < b || (a == 0.0 && b == 0.0 && a.is_sign_negative()) {
+        a
+    } else {
+        b
+    }
+}
+
+/// `Math.round(x)`: half up.
+#[inline]
+pub fn round(x: f64) -> f64 {
+    let f = x.floor();
+    if x - f >= 0.5 { f + 1.0 } else { f }
+}
+
+/// `Number(x) || 0` for a number: NaN (and 0) to 0.
+#[inline]
+pub fn or0(x: f64) -> f64 {
+    if x.is_nan() { 0.0 } else { x }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
