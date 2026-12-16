@@ -3,6 +3,7 @@
 //! `world` is main.js's own state and handlers.
 pub mod clone;
 pub mod movement;
+pub mod npc;
 pub mod place;
 pub mod wind;
 pub mod world;

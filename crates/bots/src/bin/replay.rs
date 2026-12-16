@@ -8,7 +8,8 @@
 //!   node game/client/tools/bots-replay.mjs /tmp/recg.jsonl > js.txt
 //!   cmp rust.txt js.txt
 //!
-//! Options: --frames N (stop after N frames).
+//! Options: --frames N (stop after N frames); --dump <file> (each bot's
+//! state after each frame, as bots-replay.mjs --dump writes it).
 use clash_bots::rec::{self, Event};
 use clash_bots::{rng, Host};
 use std::io::Write;
@@ -20,6 +21,7 @@ fn main() {
         std::process::exit(2);
     };
     let max_frames = args.iter().position(|a| a == "--frames").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(u64::MAX);
+    let mut dump = args.iter().position(|a| a == "--dump").and_then(|i| args.get(i + 1)).map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("the dump file")));
     let text = std::fs::read_to_string(path).expect("the recording");
     let events = rec::read(&text);
     let guns = events.iter().any(|e| matches!(e, Event::Start { url, .. } if url.contains("&guns")));
@@ -39,6 +41,9 @@ fn main() {
             Event::Frame { .. } => {
                 frames += 1;
                 host.frame(clock);
+                if let Some(d) = dump.as_mut() {
+                    writeln!(d, "{}", host.world.dump(frames)).unwrap();
+                }
             }
             Event::Open { .. } => host.opened(clock),
             Event::Close { .. } => host.closed(clock),
@@ -52,5 +57,8 @@ fn main() {
         }
     }
     out.flush().unwrap();
+    if let Some(d) = dump.as_mut() {
+        d.flush().unwrap();
+    }
     eprintln!("replayed {frames} frames, {sent} lines sent; {:.1} s", cpu.elapsed().as_secs_f64());
 }

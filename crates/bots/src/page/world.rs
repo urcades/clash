@@ -1,17 +1,46 @@
 //! What main.js keeps in its closures, as the bots' host needs it, and
 //! its socket's handlers (main.js `handlers`): each message heard made so.
 
+use super::clone;
+use super::movement;
+use super::npc::Npc;
 use super::place::{self, Built};
 use crate::net::Msg;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// The host's player: a ghost, a body the server never has.
+pub const GHOST: i64 = 7;
+/// The clone's id in the match (none: 0).
+pub const CLONE: i64 = 0;
+pub const MAX_FIGHTERS: i64 = 6;
 
 #[derive(Default)]
 pub struct World {
     /// The place the page plays in (`Place.current()`), as the server's
     /// `place` frame built it (`serverPlace`).
     pub place: Option<Built>,
+    /// `Move.C`.
+    pub move_c: movement::C,
+    /// The fighters (`npcs`), in the order made (a Map).
+    pub npcs: Vec<Npc>,
+    /// `dmBots`: the bots this host drives.
+    pub dm_bots: HashSet<i64>,
+    /// `dmNames`: the match's roster.
+    pub dm_names: BTreeMap<i64, String>,
+    /// `botsDue`: a bot made anew before its body came here.
+    pub bots_due: HashMap<i64, ([f64; 3], f64)>,
+    /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
+    pub sets: HashSet<i64>,
 }
 
 impl World {
+    pub fn npc(&self, id: i64) -> Option<&Npc> {
+        self.npcs.iter().find(|n| n.id == id)
+    }
+    pub fn npc_mut(&mut self, id: i64) -> Option<&mut Npc> {
+        self.npcs.iter_mut().find(|n| n.id == id)
+    }
+
     /// A message heard (main.js's `handlers[msg.type](msg)`).
     pub fn heard(&mut self, _now: f64, msg: Msg) {
         match msg {
@@ -21,8 +50,119 @@ impl World {
                     b.apply(&changes);
                 }
             }
+            Msg::Snapshot { body, .. } => {
+                let body = i64::from(body);
+                if body > CLONE && body <= MAX_FIGHTERS {
+                    self.add_npc(body, None);
+                }
+                self.sets.insert(body);
+            }
+            Msg::Dm(roster) => {
+                let gone: Vec<i64> = self.npcs.iter().filter(|n| !roster.contains_key(&n.id)).map(|n| n.id).collect();
+                for id in gone {
+                    self.drop_npc(id);
+                }
+                for (id, name) in &roster {
+                    if let Some(n) = self.npc_mut(*id) {
+                        n.name = Some(name.clone());
+                    }
+                }
+                self.dm_names = roster;
+            }
+            Msg::DmBack { pos, body: Some(body) } => {
+                if let Some(n) = self.npc_mut(body) {
+                    if !n.puppet {
+                        n.state.pos = pos;
+                        n.walker.vy = 0.0;
+                    }
+                }
+            }
+            Msg::DmRespawn(Some((body, pos, yaw))) => self.bot_anew(body, pos, yaw),
+            Msg::DmBots(ids) => {
+                self.dm_bots = ids.into_iter().collect();
+                for n in self.npcs.iter_mut() {
+                    let bot = self.dm_bots.contains(&n.id);
+                    if bot == !n.puppet {
+                        continue;
+                    }
+                    n.puppet = !bot;
+                    if bot {
+                        n.senses_prime = true;
+                    }
+                }
+            }
+            Msg::Fighter { body, pos, yaw } => {
+                let e = clone::Entry { pos: pos.map(|v| v as f64), yaw: yaw as f64, pitch: 0.0, roll: 0.0, posture: clone::STANDING };
+                self.add_npc(body, Some(e));
+            }
+            Msg::Stance(stances) => {
+                for (id, st) in &stances {
+                    if !(*id > CLONE && *id <= MAX_FIGHTERS) {
+                        continue;
+                    }
+                    if !self.add_npc(*id, None) {
+                        continue;
+                    }
+                    let e = clone::Entry { pos: st.pos.map(|v| v as f64), yaw: st.yaw as f64, pitch: st.pitch as f64, roll: st.roll as f64, posture: st.posture };
+                    let place = self.place.as_ref();
+                    let n = self.npcs.iter_mut().find(|n| n.id == *id).unwrap();
+                    clone::restore(&mut n.state, Some(&e), place);
+                    n.state.known = true;
+                    n.pose.yaw = n.state.yaw;
+                    n.pose.settle(0, None);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// addNpc(id, stance): true when it is (or now is) here.
+    fn add_npc(&mut self, id: i64, stance: Option<clone::Entry>) -> bool {
+        if self.npc(id).is_some() {
+            return true;
+        }
+        if !(id > CLONE && id <= MAX_FIGHTERS) || id == GHOST {
+            return false;
+        }
+        let mut n = Npc::new(id, self.place.as_ref());
+        n.puppet = !self.dm_bots.contains(&id);
+        n.name = self.dm_names.get(&id).cloned();
+        n.state.body = id;
+        let mut stance = stance;
+        if let Some((pos, yaw)) = self.bots_due.remove(&id) {
+            stance = Some(clone::Entry { pos: pos.map(|v| v * 1000.0), yaw: yaw * 1000.0, pitch: 0.0, roll: 0.0, posture: clone::STANDING });
+        }
+        if let Some(e) = stance {
+            clone::restore(&mut n.state, Some(&e), self.place.as_ref());
+            n.state.known = true;
+            n.pose.yaw = n.state.yaw;
+            n.pose.settle(0, None);
+        }
+        self.npcs.push(n);
+        true
+    }
+
+    fn drop_npc(&mut self, id: i64) {
+        if id == CLONE {
+            return;
+        }
+        self.npcs.retain(|n| n.id != id);
+        self.sets.remove(&id);
+    }
+
+    /// botAnew(id, pos, yaw): a bot made anew (cloneReborn: to port).
+    fn bot_anew(&mut self, id: i64, pos: [f64; 3], yaw: f64) {
+        let Some(n) = self.npc_mut(id) else {
+            self.bots_due.insert(id, (pos, yaw));
+            return;
+        };
+        // TODO(6c): cloneReborn({ pos, yaw }) whole
+        n.state.pos = pos;
+        n.state.yaw = yaw;
+        n.state.sent = None;
+        n.state.sent_posture = None;
+        n.foe = None;
+        n.hit_seen = n.hit_at;
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {
@@ -44,5 +184,29 @@ impl World {
         }
         self.place = Some(b);
         self.place.as_mut().unwrap().apply(changes);
+    }
+
+    /// One JSON line of the bots' state (bots-replay.mjs --dump's).
+    pub fn dump(&self, frame: u64) -> String {
+        let r6 = |v: f64| if v.is_finite() { clash_core::js::show(format!("{:.11e}", v).parse::<f64>().map(|x| x).unwrap_or(v)) } else { format!("\"{}\"", clash_core::js::show(v)) };
+        let mut s = format!("{{\"f\":{frame},\"n\":[");
+        let mut first = true;
+        for n in self.npcs.iter().filter(|n| !n.puppet) {
+            if !first {
+                s.push(',');
+            }
+            first = false;
+            s.push_str(&format!(
+                "{{\"id\":{},\"pos\":[{},{},{}],\"yaw\":{},\"known\":{}}}",
+                n.id,
+                r6(n.state.pos[0]),
+                r6(n.state.pos[1]),
+                r6(n.state.pos[2]),
+                r6(n.state.yaw),
+                n.state.known
+            ));
+        }
+        s.push_str("]}");
+        s
     }
 }
