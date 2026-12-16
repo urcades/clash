@@ -454,13 +454,15 @@ window.SoundEvents = (() => {
   const BOW_KINDS = ["bow", "longbow", "crossbow"];
   const BOW_STAGES = ["nock", "loose", "latch", "letdown"];
   const FLIGHTS = ["point", "tumble", "flat"];
-  const FEEDS = ["magazine", "cylinder", "rifle"];
+  const FEEDS = ["magazine", "cylinder", "rifle", "tube"];
   // What sort of bow row `row` (its `bows` row) named `weapon` is: a
   // crossbow spans (span_ms), the longbow by its name, else a bow.
   const bowKindOf = (weapon, row) => (row && Number(row.span_ms) > 0 ? "crossbow" : weapon === "longbow" ? "longbow" : "bow");
-  // How a gun row (`row`, its `guns` row) is loaded: round by round into a
-  // cylinder (round_ms), a two-handed gun's magazine and bolt, a magazine.
-  const feedOf = (row, hands) => (row && Number(row.round_ms) > 0 ? "cylinder" : Number(hands) >= 2 ? "rifle" : "magazine");
+  // How a gun row (`row`, its `guns` row) is loaded: shell by shell into a
+  // pump gun's tube (round_ms, several pellets a shell), round by round
+  // into a cylinder (round_ms), a two-handed gun's magazine and bolt, a
+  // magazine.
+  const feedOf = (row, hands) => (row && Number(row.round_ms) > 0 ? (Number(row.pellets) > 1 ? "tube" : "cylinder") : Number(hands) >= 2 ? "rifle" : "magazine");
   // A bow's moment: `stage` nock | loose | latch (a crossbow spanned) |
   // letdown; the bow (`weapon`, `bow` its kind: bow | longbow | crossbow),
   // its draw `weight` (its draw_pm ÷ 1000: 1 a plain bow), the `share` of
@@ -507,7 +509,7 @@ window.SoundEvents = (() => {
     };
   }
   // A gun's reload: `stage` start | done | stop (let go early), how it is
-  // fed (`feed` magazine | cylinder | rifle: feedOf), the gun's `weapon`,
+  // fed (`feed` magazine | cylinder | rifle | tube: feedOf), the gun's `weapon`,
   // the `rounds` going in.
   function reload(d) {
     return { stage: ["start", "done", "stop"].includes(d.stage) ? d.stage : null, feed: FEEDS.includes(d.feed) ? d.feed : null, weapon: str(d.weapon), rounds: num(d.rounds) };
