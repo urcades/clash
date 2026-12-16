@@ -6,6 +6,7 @@ pub mod cut;
 pub mod dm;
 pub mod guard;
 pub mod gun;
+pub mod hazard;
 pub mod jsx;
 pub mod knobs;
 pub mod movement;
