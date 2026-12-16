@@ -19,6 +19,9 @@ use std::sync::mpsc::{Sender, channel};
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 /// The largest message accepted from a client; the pages send lines.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// The longest message a server's socket is read for (its joins carry a
+/// whole arena).
+pub const MAX_SERVER_MESSAGE: usize = 256 * 1024 * 1024;
 
 /// SHA-1 of `data`, for the handshake (not for anything secret).
 pub fn sha1(data: &[u8]) -> [u8; 20] {
@@ -219,11 +222,19 @@ pub struct Reader<R> {
     /// whether the message being pieced together set it.
     deflate: bool,
     squeezed: bool,
+    /// Reading a server's frames (unmasked), as a client does.
+    of_server: bool,
 }
 
 impl<R: Read> Reader<R> {
     pub fn new(inner: R) -> Self {
-        Reader { inner, partial: None, deflate: false, squeezed: false }
+        Reader { inner, partial: None, deflate: false, squeezed: false, of_server: false }
+    }
+
+    /// A reader of what a server sends (its frames unmasked): the server's
+    /// own bots play as a client of it (Rust core, slice 6).
+    pub fn of_server(inner: R) -> Self {
+        Reader { of_server: true, ..Reader::new(inner) }
     }
 
     /// A reader of a socket that agreed to `permessage-deflate`.
@@ -239,8 +250,8 @@ impl<R: Read> Reader<R> {
             let mut head = [0; 2];
             self.inner.read_exact(&mut head)?;
             let (fin, opcode, masked) = (head[0] & 0x80 != 0, head[0] & 0x0F, head[1] & 0x80 != 0);
-            if !masked {
-                return Err(bad("a client frame must be masked"));
+            if masked == self.of_server {
+                return Err(bad(if self.of_server { "a server frame must not be masked" } else { "a client frame must be masked" }));
             }
             let rsv1 = head[0] & 0x40 != 0;
             if head[0] & 0x30 != 0 || (rsv1 && (!self.deflate || opcode == 0 || opcode >= 8)) {
@@ -263,15 +274,20 @@ impl<R: Read> Reader<R> {
                 n => n as usize,
             };
             let so_far = self.partial.as_ref().map_or(0, |p| p.1.len());
-            if len + so_far > MAX_MESSAGE {
+            let most = if self.of_server { MAX_SERVER_MESSAGE } else { MAX_MESSAGE };
+            if len + so_far > most {
                 return Err(bad("message too long"));
             }
             let mut key = [0; 4];
-            self.inner.read_exact(&mut key)?;
+            if masked {
+                self.inner.read_exact(&mut key)?;
+            }
             let mut payload = vec![0; len];
             self.inner.read_exact(&mut payload)?;
-            for (i, b) in payload.iter_mut().enumerate() {
-                *b ^= key[i % 4];
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= key[i % 4];
+                }
             }
             let whole = match opcode {
                 // control frames may come between a message's pieces
@@ -298,7 +314,7 @@ impl<R: Read> Reader<R> {
             let whole = if std::mem::take(&mut self.squeezed) {
                 let mut data = whole.1;
                 data.extend_from_slice(&[0, 0, 0xff, 0xff]);
-                (whole.0, crate::deflate::inflate_flushed(&data, MAX_MESSAGE).map_err(bad)?)
+                (whole.0, crate::deflate::inflate_flushed(&data, if self.of_server { MAX_SERVER_MESSAGE } else { MAX_MESSAGE }).map_err(bad)?)
             } else {
                 whole
             };

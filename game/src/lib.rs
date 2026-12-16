@@ -19,6 +19,7 @@ pub mod cold;
 pub mod creature;
 pub mod damage;
 pub mod bots;
+pub mod native_bots;
 pub mod dm;
 pub mod down;
 pub mod fall;

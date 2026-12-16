@@ -13,9 +13,7 @@ use clash_core::rig::{Angles, Root};
 const ARMS: [[&str; 4]; 2] = [["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"], ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"]];
 const PALM: [V3; 2] = [[0.02, -0.045, -0.01], [-0.02, -0.045, -0.01]];
 const DOWN_HAND: V3 = [0.0, -1.0, 0.0];
-const ALONG_W: f64 = 0.05;
 const ELBOW_W: f64 = 0.15;
-const STEPS: usize = 12;
 const DIFF: f64 = 0.5;
 const START: [[f64; 6]; 2] = [[80.0, 10.0, 0.0, 5.0, 0.0, 0.0], [80.0, 60.0, 0.0, 120.0, 0.0, 0.0]];
 // gun.js

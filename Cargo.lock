@@ -47,6 +47,7 @@ dependencies = [
 name = "duel"
 version = "0.1.0"
 dependencies = [
+ "clash-bots",
  "fold3",
  "kit",
  "paperdoll",

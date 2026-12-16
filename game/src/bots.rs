@@ -39,6 +39,9 @@ pub fn hosts() -> u8 {
 #[derive(Default)]
 pub struct Helper {
     child: Option<Child>,
+    /// (Rust core, slice 6) The bots played natively instead, in a thread
+    /// of the server's own ([`crate::native_bots`]).
+    native: Option<crate::native_bots::Native>,
     started: Option<Instant>,
     /// Said once: node could not be started.
     warned: bool,
@@ -47,6 +50,14 @@ pub struct Helper {
 impl Helper {
     /// Whether the helper is running now (one that exited is reaped).
     pub fn running(&mut self) -> bool {
+        if let Some(n) = &mut self.native {
+            if n.running() {
+                return true;
+            }
+            eprintln!("dm: the native bots stopped");
+            self.native = None;
+            return false;
+        }
         match &mut self.child {
             Some(c) => match c.try_wait() {
                 Ok(None) => true,
@@ -72,6 +83,16 @@ impl Helper {
             return;
         }
         self.started = Some(Instant::now());
+        if crate::native_bots::wanted(guns) {
+            match crate::native_bots::Native::start(port, key, guns, part) {
+                Ok(n) => {
+                    println!("dm: the native bots {part} started");
+                    self.native = Some(n);
+                }
+                Err(e) => eprintln!("dm: NO BOTS: the native bots could not start: {e}"),
+            }
+            return;
+        }
         let node = std::env::var("CLASH_NODE").unwrap_or_else(|_| "node".into());
         let script = dir.join("bots.mjs");
         if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&script, SCRIPT)) {
@@ -109,6 +130,10 @@ impl Helper {
 
     /// Stopped, if running.
     pub fn stop(&mut self) {
+        if let Some(mut n) = self.native.take() {
+            n.stop();
+            println!("dm: the native bots stopped (no one is in the match)");
+        }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
