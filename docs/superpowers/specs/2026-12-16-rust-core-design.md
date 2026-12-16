@@ -112,7 +112,8 @@ A part moves when the loop around it moves with it.
      306, archer, gunner, thrower, cower, stand, mind, weather-mind, dm,
      creature) and lean on `Attack` (about 4,000 lines), `Weapons`, `Move`
      and `Place`. Order, leaves first: Cower, WeatherMind, Dm, Creature,
-     Senses, Mind, Ward, Stand; then Guard, Pace, Feet, Blade; then Clone
+     Senses, Mind, Ward; then Pace, Gear, Feet, Dress, Mend and the ranged
+     minds (Archer, Gunner, Thrower), Guard, Blade; then Clone
      and Bout's view; `Attack`'s pure parts as they are needed.
    - The glue becomes one plain record, the bot's view (what `mindView`
      and `playerLook` build today), that the page fills now and the server
@@ -138,11 +139,17 @@ A part moves when the loop around it moves with it.
      the numbers the JavaScript drew. Old and new trees are replayed with
      the same tool.
    - Done: Cower (the helpless body), WeatherMind, Senses (its memory the
-     core's), Mind (the plain mind). Each exact over its random calls,
+     core's), Mind (the plain mind), Ward (the clone's guard; whether a
+     point is in the room is still the page's, asked through the core).
+     Each exact over its random calls,
      the same lines sent, the bots' CPU the same within noise. Dm (the
      page's networking) and Creature (the kinds' drawing rows) are not
      the mind and stay: the view's `self.kind` carries the flags the mind
-     reads.
+     reads. `Stand` is the armour stand, not a mind; the clone's armour
+     choices are Dress's. Ward is not called by the deathmatch bots, so the
+     recorded matches do not reach it: it is checked by random decisions
+     and by whole simulated duels (`tools/duel-sim.mjs`, the same tables
+     old and new).
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.

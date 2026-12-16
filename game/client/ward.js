@@ -185,165 +185,20 @@ window.Ward = (() => {
     return { act: "late" };
   }
 
+  // (slice 5e: the decision is the core's, crates/core/src/ward.rs; it is
+  // handed only what it reads)
+  const selfOf = (me) => me && { alive: me.alive, awake: me.awake, pos: me.pos, yaw: me.yaw, hand: me.hand, reach: me.reach, radius: me.radius, wind: me.wind, capacity: me.capacity, swinging: me.swinging };
+  const otherOf = (you) => you && { alive: you.alive, awake: you.awake, down: you.down, pos: you.pos, reach: you.reach, radius: you.radius, chest: you.chest, swing: you.swing, look: you.look && { recovering: you.look.recovering, opened: you.look.opened }, hands: you.hands && { hand: you.hands.hand } };
+  const viewOf = (v) => v && { fighting: v.fighting, self: selfOf(v.self), other: otherOf(v.other) };
+  const beliefOf = (b) => b && { kind: b.kind, oneEye: b.oneEye, blind: b.blind, heard: b.heard, struck: b.struck };
+  const gearOf = (g) => g && { guards: g.guards, shield: !!g.shield, lowers: g.lowers, riseMs: g.riseMs, windowMs: g.windowMs, restMs: g.restMs, up: g.up, downAt: g.downAt, own: g.own && { windup: g.own.windup, active: g.own.active } };
+  const knobsOf = (k) => k && { guard: k.guard, mind: k.mind, skill: k.skill, bold: k.bold, read: k.read, parry: k.parry, walk: k.walk, react: k.react };
   function decide(w, view, d, belief, gear, knobs, now, rng) {
-    const off = { decision: d, guard: false, aim: null, say: "" };
-    if (!on(knobs) || !view || !view.fighting || !view.self || !view.other || !d) {
-      if (w.read || w.up) reset(w);
-      return off;
-    }
-    const me = view.self, you = view.other;
-    if (me.alive === false || me.awake === false || d.intent === "helpless" || !gear) {
-      w.read = null; w.plan = null; w.up = false; w.heldSince = null;
-      return off;
-    }
-    const f = figures(knobs), hurt = hurtOf(me.body);
-    const rearm = d.intent === "rearm";
-    const sees = !belief || belief.kind === "sees";
-    let out = d, guard = false, aim = null, say = "";
-
-    // --- the swing it perceives ---
-    const s = sees && you.alive !== false ? you.swing || null : null;
-    if (s && s.t0 !== w.seenT0) { w.seenT0 = s.t0; w.firstAt = now; }
-    const noticed = s && (belief ? true : now - w.firstAt >= f.reactMs); // (senses off: a reaction time late here)
-    if (w.read && (!s || s.t0 !== w.read.t0)) {
-      // the swing it answered is over or gone: fooled if it never struck
-      // (dropped in its windup or hold) or struck where it did not guard
-      const r = w.read;
-      if (sees && r.committed && (r.lastStage === "windup" || r.lastStage === "hold" || (r.moved && r.answered !== "step" && r.level !== r.lastTrue))) {
-        w.openUntil = now + OPEN_MS;
-        w.say = "fooled by a feint";
-      }
-      w.read = null;
-      w.plan = null;
-    }
-    const open = now < w.openUntil;
-    if (noticed && !w.read && s.stage !== "recover") {
-      const truth = level(s.height, s.variant), sd = side(s);
-      let p = f.reading * (1 - HURT_READ * Math.min(1, hurt.hurt / 1000));
-      if (belief && belief.oneEye) {
-        p *= ONE_EYE_READ;
-        const b = window.Senses ? window.Senses.bearing(me, you.pos) : 0;
-        if (hurt.blindSide && Math.sign(b) === hurt.blindSide) p *= BLIND_SIDE_READ;
-      }
-      const m = misread(truth, sd, p, hurt, rng);
-      w.read = { t0: s.t0, level: m.level, side: m.side, lastTrue: truth, p, held: s.stage === "hold", committed: false, answered: null, moved: false, lastStage: s.stage, landAt: s.landAt, plan: null };
-    }
-    const r = w.read;
-    if (r && s) {
-      if (s.stage === "hold") r.held = true;
-      r.lastStage = s.stage;
-      // as it develops: an aim moved (a held charge turned) is re-read
-      const truth = level(s.height, s.variant);
-      if (truth !== r.lastTrue) {
-        r.lastTrue = truth;
-        r.moved = true;
-        if (rng() < r.p) r.level = truth;
-      }
-      const dist = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]);
-      const threat = dist <= num(you.reach, 1.3) + (me.radius || 0) + (you.radius || 0) + REACH_PAD;
-      if (s.stage === "recover") r.plan = r.plan && r.plan.until !== null && now < r.plan.until ? r.plan : null;
-      else if (open) r.plan = null;
-      else if (!threat) { r.plan = null; say = `read a ${word(s)}, out of its reach`; }
-      else if (!r.plan || r.landAt !== s.landAt) {
-        r.landAt = s.landAt;
-        const keep = r.plan && (r.plan.act === "guard" || r.plan.act === "parry") && w.up;
-        r.plan = keep ? { act: "guard", at: now, until: s.landAt === null ? null : s.endAt + AFTER_MS } : plan(w, s, view, gear, knobs, f, now, rng);
-        if (rearm && r.plan.act !== "guard" && r.plan.act !== "parry") r.plan = { act: "late" };
-        if (rearm && !gear.shield) r.plan = { act: "late" };
-      }
-      const p = r.plan, lv = LEVEL_WORD[r.level];
-      if (p) {
-        if (p.act === "step") {
-          out = { ...out, goal: p.goal, face: yawTo(me.pos, you.pos), pace: null, attack: null };
-          say = `read a ${lv} ${word(s)}, stepped out`;
-          r.committed = true;
-          r.answered = "step";
-        } else if (p.act === "guard") {
-          guard = true;
-          say = `read a ${lv} ${word(s)}, guarding ${lv}`;
-          r.committed = true;
-          r.answered = "guard";
-        } else if (p.act === "parry") {
-          guard = now >= p.at;
-          say = guard ? `parrying ${lv}` : `read a ${lv} ${word(s)}, waiting to parry`;
-          r.committed = true;
-          r.answered = "parry";
-        } else if (p.act === "strike") {
-          const a = d.attack && d.attack.kind === "light" ? d.attack : { kind: "light", holdMs: 0, height: num(you.chest, me.pos[1] + 1.3) - me.pos[1], hand: me.hand === "left" ? "left" : "right" };
-          out = { ...out, attack: a };
-          say = `read a ${word(s)}, striking first`;
-        } else if (p.act === "late") say = `read a ${lv} ${word(s)}, too late`;
-      }
-      if (guard) aim = { level: r.level, side: r.side };
-    }
-
-    // --- blind: guards on a swing heard close, or a blow felt ---
-    if (belief && belief.blind && gear.guards && !rearm) {
-      const h = belief.heard, st = belief.struck;
-      const near = h && h.kind === "swing" && now - h.noticeAt <= BLIND_NEAR && Math.hypot(h.pos[0] - me.pos[0], h.pos[2] - me.pos[2]) <= num(you.reach, 1.3) + (me.radius || 0) * 2 + BLIND_PAD;
-      const felt = st && now - st.t <= BLIND_NEAR;
-      if ((near || felt) && now >= w.blindUntil - BLIND_MS + BLIND_NEAR) {
-        const at = felt ? st.pos : h.pos, b = window.Senses ? window.Senses.bearing(me, at) : 0;
-        w.blindUntil = now + BLIND_MS;
-        w.blindSide = Math.abs(b) < 0.5 ? 0 : Math.sign(b) * SIDE;
-      }
-      if (now < w.blindUntil) {
-        guard = true;
-        aim = { level: 0, side: w.blindSide };
-        say = "blind: heard a swing, guarding the middle";
-      }
-    }
-
-    // --- the held guard: no swing to answer ---
-    const wind = num(me.wind, 1000) / Math.max(1, num(me.capacity, 1000));
-    if (wind < LOW_WIND) w.tired = true;
-    else if (wind >= OK_WIND) w.tired = false;
-    // (a weapon merely held is no threat: the player must be coming in on
-    // it, inside their reach of its body, CLOSING m/s or faster, and it
-    // keeps the guard CLOSE_KEEP_MS after; a weapon's guard never while it
-    // strikes or steps in itself; a shield's stays up while its sword swings)
-    // (the player's own movement toward it, not its own: a lunge of its own is no threat)
-    const gap = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]);
-    if (w.lastAt !== undefined && now > w.lastAt && w.lastYou && gap > 1e-6) {
-      const ux = (me.pos[0] - you.pos[0]) / gap, uz = (me.pos[2] - you.pos[2]) / gap;
-      const raw = (((you.pos[0] - w.lastYou[0]) * ux + (you.pos[2] - w.lastYou[1]) * uz) / (now - w.lastAt)) * 1000;
-      w.closing = (w.closing || 0) + (raw - (w.closing || 0)) * Math.min(1, (now - w.lastAt) / CLOSE_TAU_MS);
-    }
-    w.lastYou = [you.pos[0], you.pos[2]];
-    w.lastAt = now;
-    if ((w.closing || 0) >= CLOSING) w.comingUntil = now + CLOSE_KEEP_MS;
-    if (!guard && !(r && r.plan) && !open && gear.guards && !rearm && sees) {
-      const dist = gap;
-      const inReach = dist <= num(you.reach, 1.3) + (me.radius || 0) + HELD_PAD;
-      const look = you.look || {};
-      const coming = now < (w.comingUntil || -Infinity);
-      const ready = you.alive !== false && you.awake !== false && !you.down && !look.recovering && !look.opened && coming;
-      const striking = (!!out.attack || me.swinging || d.intent === "in") && gear.lowers;
-      if (inReach && ready && !striking && !w.tired && now >= w.restUntil) {
-        if (w.heldSince === null) w.heldSince = now;
-        if (now - w.heldSince > HOLD_MS * (gear.shield ? SHIELD_HOLD : 1)) {
-          w.heldSince = null;
-          w.restUntil = now + REST_MS;
-        } else {
-          guard = true;
-          const weaponSide = you.hands && you.hands.hand === "left" ? -HELD_SIDE : HELD_SIDE;
-          aim = { level: hurt.level !== null ? hurt.level : 0, side: hurt.side ? hurt.side * HELD_SIDE : weaponSide };
-          say = hurt.level !== null || hurt.side ? "holding its guard over what is hurt" : "holding its guard up";
-        }
-      } else {
-        w.heldSince = null;
-        if (w.tired && inReach) say = "lowered its guard to breathe";
-      }
-    }
-    if (guard && out.attack && gear.lowers) out = { ...out, attack: null }; // (a weapon guard is lowered to strike: not both)
-    // (no flicker: a raised guard stays up MIN_UP_MS, unless it strikes)
-    if (!guard && w.up && now - w.upAt < MIN_UP_MS && !(out.attack && gear.lowers) && !(r && r.plan && r.plan.act === "parry")) { guard = true; aim = w.aim; }
-    if (guard && !w.up) w.upAt = now;
-    w.up = guard;
-    if (guard) w.aim = aim;
-    if (open && !say) say = w.say || "fooled by a feint";
-    if (say) w.say = say;
-    return { decision: out, guard, aim: guard ? aim : null, say };
+    const h = view && view.self && on(knobs) ? hurtOf(view.self.body) : { level: null, side: 0, hurt: 0 };
+    const feet = window.Feet;
+    const [w2, out, guard, aim, say] = window.Core.wardDecide(w, viewOf(view), d, beliefOf(belief), gearOf(gear), knobsOf(knobs), now, rng, [h.level, h.side, h.hurt, h.blindSide || 0], !!window.Senses, feet ? feet.inside : null);
+    Object.assign(w, w2);
+    return { decision: out === undefined ? d : out, guard, aim, say };
   }
 
   return {

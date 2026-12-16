@@ -268,11 +268,15 @@ Slice 5 (the mind), in parts: the helpless clone's cowering and pleading;
 the page's records crossing into the core (`crates/core/src/val.rs`: a
 decision or a view with JavaScript's own rules, page objects kept across
 calls when the core holds them); the weather mind; the senses (sight,
-memory, hearing: their memory now the core's); the plain mind. Each exact
+memory, hearing: their memory now the core's); the plain mind; the clone's
+guard (Ward: reading a swing, stepping out, guarding, parrying, striking
+first, feints; checked by random decisions and whole simulated duels, since
+the deathmatch bots never call it). Each exact
 over its random calls and the same lines sent on both recorded matches;
 the bots' CPU the same as with the JavaScript within noise (these move code,
 not speed: the big drop is the server running its bots, slice 6). Left in
-slice 5: Ward, Stand, Guard, Pace, Feet, Blade, Clone and the view itself.
+slice 5: Pace, Gear, Feet, Dress, Mend, the ranged minds, Guard, Blade, Clone
+and the view itself.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

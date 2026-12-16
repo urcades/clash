@@ -29,6 +29,7 @@ pub mod rig;
 pub mod senses;
 pub mod val;
 pub mod walk;
+pub mod ward;
 pub mod weather_mind;
 
 #[cfg(target_arch = "wasm32")]

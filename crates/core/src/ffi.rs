@@ -844,3 +844,20 @@ pub extern "C" fn mind_aim_at() -> u32 {
     let a = tape_args();
     tape_answer(&crate::mind::aim_at(a.first().unwrap_or(crate::val::undef())))
 }
+
+// ---- the clone's guard (slice 5e) ----
+/// Tape [w, view, d, belief, gear, knobs, now, hurt, hasSenses, hasFeet]
+/// → [w, decision (undefined: `d` itself), guard, aim, say]. Whether a point
+/// is inside the room is asked of the page (cb 5), chance too (cb 4).
+#[unsafe(no_mangle)]
+pub extern "C" fn ward_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(10, Val::Undef);
+    let mut w = a[0].spread();
+    let hurt = crate::ward::Hurt::of(&a[7]);
+    let feet = a[9].truthy();
+    let mut inside = |x: f64, z: f64| !feet || unsafe { cb(5, x, z, 0.0) } != 0.0;
+    let (out, guard, aim, say) = crate::ward::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &hurt, a[8].truthy(), &mut inside);
+    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef), guard.into(), aim, say.into()]))
+}
