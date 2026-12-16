@@ -62,8 +62,13 @@ A part moves when the loop around it moves with it.
    the straight walk) and the place's queries under them. Done: the same
    answers and the same lines sent; the map builds 2.7 times faster; the
    bots' CPU the same within noise.
-2. The step: the clone's and the bots' feet (`Nav.stepBody`, water, ice,
-   snow, shoves) and the player's (`Move.step`).
+2. The step: the clone's, the extras' and the bots' feet (`Nav.stepBody`
+   and its water rule, ice, snow, a gust's nudge, a blow's shove:
+   `crates/core/src/walk.rs`). What is at the feet (the water, the snow, the
+   hold, the nudge) the page asks first, at `from` as before, and hands in;
+   the server will ask its own. Done: the same lines sent on both recorded
+   matches; CPU the same within noise. The player's `Move.step` is not a
+   bot's and moves later.
 3. Posing: the gait, the legs' and arms' reach (IK), the body's angles.
 4. Flight and contact: arrows, rounds, a blade's first touch.
 5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather

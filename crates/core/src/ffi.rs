@@ -13,6 +13,7 @@
 
 use crate::nav::{self, Body, Nav, Scratch, Waypoint};
 use crate::place::Place;
+use crate::walk::{self, Frame, Ground, Walker, Wet};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -198,4 +199,58 @@ pub unsafe extern "C" fn nav_clear(p: u32, ax: f64, ay: f64, az: f64, cx: f64, c
         d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64),
         f.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64),
     ))
+}
+
+// ---- the walker's feet ----
+
+/// What a step is told and answers (`IO`, 40 f64s; the page writes it at
+/// [`io_ptr`]): 0-2 its feet (where its move takes it; out: where it is),
+/// 3 vy, 4 air, 5 swim, 6 a slide? 7-8 it, 9 a shove? 10-11 it; 12-14 from;
+/// 15 hull, 16 height, 17 step, 18 gravity, 19 jump speed; 20 in water?
+/// 21 depth, 22 afloat, 23 wade, 24 swim, 25-26 flow, 27 level, 28 float y,
+/// 29 sink; 30 snow? 31 its drag; 32 hold; 33 a nudge? 34-35 it; 36 Move
+/// there, 37 sv_accelerate, 38 sv_maxspeed, 39 PUSH_DRAG.
+static mut IO: [f64; 40] = [0.0; 40];
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn io_ptr() -> u32 {
+    unsafe { IO.as_ptr() as usize as u32 }
+}
+
+/// One step of the walker in IO (`Nav.stepBody`); IO's walker updated.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
+    let io = unsafe { &mut IO };
+    let on = |v: f64| v != 0.0;
+    let mut s = Walker {
+        pos: [io[0], io[1], io[2]],
+        vy: io[3],
+        air: on(io[4]),
+        swim: on(io[5]),
+        slide: on(io[6]).then_some([io[7], io[8]]),
+        shove: on(io[9]).then_some([io[10], io[11]]),
+    };
+    let from = [io[12], io[13], io[14]];
+    let o = Frame { hull: io[15], height: io[16], step: io[17], gravity: io[18], jump_speed: io[19] };
+    let at = Ground {
+        wet: on(io[20]).then_some(Wet { depth: io[21], afloat: on(io[22]), wade: io[23], swim: io[24], flow: [io[25], io[26]], level: io[27], float_y: io[28], sink: io[29] }),
+        snow_drag: on(io[30]).then_some(io[31]),
+        hold: io[32],
+        nudge: on(io[33]).then_some([io[34], io[35]]),
+        moves: on(io[36]),
+        sv_accelerate: io[37],
+        sv_maxspeed: io[38],
+        push_drag: io[39],
+    };
+    walk::step_body(unsafe { place(p) }, &mut s, from, dt, jump != 0, &o, &at);
+    io[0..3].copy_from_slice(&s.pos);
+    io[3] = s.vy;
+    io[4] = f64::from(u8::from(s.air));
+    io[5] = f64::from(u8::from(s.swim));
+    let (a, b) = (s.slide.is_some(), s.slide.unwrap_or_default());
+    (io[6], io[7], io[8]) = (f64::from(u8::from(a)), b[0], b[1]);
+    let (a, b) = (s.shove.is_some(), s.shove.unwrap_or_default());
+    (io[9], io[10], io[11]) = (f64::from(u8::from(a)), b[0], b[1]);
 }

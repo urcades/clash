@@ -189,127 +189,34 @@ window.Nav = (() => {
   }
 
   // ---- the walker's feet ----
+  // (Rust core, slice 2: the step itself is the core's, crates/core/src/
+  // walk.rs, line for line what was here, water's `wade` with it. What the
+  // feet stand in is asked here first, at `from`, as it was: the water, the
+  // snow, the hold (Move.grip of the footing, the wet, the packed snow, the
+  // oil), a gust's nudge; and Move's numbers.)
   function stepBody(s, b, from, dt, jump, opts) {
-    const o = opt(opts), Pl = P(), p = s.pos, H = o.height;
-    // (hazards, slice 2) in water: Water.body's rule, as Move's
-    const wet = o.water ? o.water(from) : null;
-    if (wet && wet.depth > 0) { s.shove = null; return wade(s, b, from, dt, jump, o, wet); } // (solid bodies, slice 2: water takes a shove)
-    s.swim = false;
-    const up = s.air ? 0 : o.step;
-    // (hazards) on ice the step is held to what the feet's hold can change
-    const M = window.Move;
-    // (weather, slice 3) in snow, as Move's: loose snow shortens the step, packed snow slips
-    const sn = !s.air && o.snow ? o.snow(from) : null;
-    if (sn && sn.drag < 1) { p[0] = from[0] + (p[0] - from[0]) * Math.max(0, sn.drag); p[2] = from[2] + (p[2] - from[2]) * Math.max(0, sn.drag); }
-    const hold = !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull), o.wet ? o.wet(from) : 0, sn ? sn.packed : 0, o.slick ? o.slick(from) : 0) : 1; // (weather, slice 2: and wet ground; slice 7: and oil)
-    if (hold < 1 && dt > 0) {
-      const want = [(p[0] - from[0]) / dt, (p[2] - from[2]) / dt], v = s.slide || want;
-      const most = M.C.sv_accelerate * M.C.sv_maxspeed * hold * dt;
-      const dv = [want[0] - v[0], want[1] - v[1]], n = Math.hypot(dv[0], dv[1]);
-      const k = n > most ? most / n : 1;
-      p[0] = from[0] + (v[0] + dv[0] * k) * dt;
-      p[2] = from[2] + (v[1] + dv[1] * k) * dt;
-    }
-    // (weather, slice 4) a strong gust's nudge (Gale.nudge, o.nudge(from)), as Move's
-    const nd = o.nudge ? o.nudge(from) : null;
-    if (nd && dt > 0) { p[0] += nd[0] * dt; p[2] += nd[1] * dt; }
-    // (solid bodies, slice 2) a blow's shove (Move.shoveStep, as Move's):
-    // carried with the step, held by the place as the step is
-    const sh = M && dt > 0 ? M.shoveStep(s, dt, hold, !!s.air) : null;
-    if (sh) { p[0] += sh[0]; p[2] += sh[1]; }
-    const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
-    if (!fitsAt(from[0], from[2], from[1])) {
-      // (already in something, a stance kept from before: it walks out as it likes)
-    } else if (!fitsAt(p[0], p[2], from[1])) {
-      if (fitsAt(p[0], from[2], from[1])) p[2] = from[2];
-      else if (fitsAt(from[0], p[2], from[1])) p[0] = from[0];
-      else { p[0] = from[0]; p[2] = from[2]; }
-    }
-    // the highest top under its hull, no higher than `reach` above its feet
-    const groundUnder = (y, reach) => {
-      let g = null;
-      for (const [dx, dz] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-        const t = Pl.groundAt(b, p[0] + dx * (o.hull - 0.01), p[2] + dz * (o.hull - 0.01), y + reach);
-        if (t !== null && (g === null || t > g)) g = t;
-      }
-      return g;
-    };
-    // (a wall that stopped the step stops the shove that way)
-    if (sh && s.shove) { if (p[0] === from[0]) s.shove[0] = 0; if (p[2] === from[2]) s.shove[1] = 0; }
-    // (its slide is its own step's: the shove is not carried twice)
-    if (dt > 0) s.slide = [(p[0] - from[0] - (sh ? sh[0] : 0)) / dt, (p[2] - from[2] - (sh ? sh[1] : 0)) / dt];
-    if (jump && !s.air) { s.air = true; s.vy = o.jumpSpeed; }
-    if (!s.air) {
-      let ground = groundUnder(from[1], o.step);
-      if (ground === null) ground = from[1];
-      if (ground >= from[1] - 1e-6) { p[1] = ground; s.vy = 0; return p; }
-      s.air = true; s.vy = 0;
-    }
-    s.vy -= o.gravity * dt;
-    let y = from[1] + s.vy * dt;
-    // its head meets something rising: it stops rising
-    if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
-    const ground = groundUnder(Math.max(from[1], y), 0);
-    if (s.vy <= 0 && ground !== null && y <= ground + 1e-6) { y = ground; s.vy = 0; s.air = false; }
-    p[1] = y;
-    return p;
-  }
-
-  // (hazards, slice 2) The walker's feet in water (`wet`: Water.body's
-  // for its feet at `from`), by Move's water rule: wading, its step × the
-  // wade, no jump past the waist; afloat, its step held to the swim's
-  // speed, its feet drawn to the float's place, no gravity, hauled out
-  // onto a bank a step over the water; sinking, its fall held to the
-  // sink; the current carrying it. s.swim while afloat (s.air false: a
-  // fall into the water lands there, for Fall).
-  function wade(s, b, from, dt, jump, o, wet) {
-    const Pl = P(), p = s.pos, H = o.height;
-    const dx = p[0] - from[0], dz = p[2] - from[2], sp = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
-    const k = wet.afloat ? (sp > wet.swim ? wet.swim / sp : 1) : wet.wade;
-    p[0] = from[0] + dx * k + wet.flow[0] * dt;
-    p[2] = from[2] + dz * k + wet.flow[1] * dt;
-    s.slide = null;
-    const up = wet.afloat ? Math.max(o.step, wet.level + o.step - from[1]) : s.air ? 0 : o.step;
-    const fitsAt = (x, z, y) => !Pl.hits(b, [x, y + up, z], H - up, o.hull);
-    if (fitsAt(from[0], from[2], from[1]) && !fitsAt(p[0], p[2], from[1])) {
-      if (fitsAt(p[0], from[2], from[1])) p[2] = from[2];
-      else if (fitsAt(from[0], p[2], from[1])) p[0] = from[0];
-      else { p[0] = from[0]; p[2] = from[2]; }
-    }
-    let g = null;
-    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), from[1] + up);
-      if (t !== null && (g === null || t > g)) g = t;
-    }
-    if (wet.afloat) {
-      const vy = Math.max(-wet.sink, Math.min(1.5, (wet.floatY - from[1]) * 4));
-      let y = from[1] + vy * dt;
-      s.air = false;
-      s.vy = 0;
-      if (g !== null && g >= y - 1e-6) { y = g; s.swim = false; } else s.swim = true;
-      p[1] = y;
-      return p;
-    }
-    s.swim = false;
-    if (jump && !s.air && wet.depth < 1) { s.air = true; s.vy = o.jumpSpeed * wet.wade; }
-    if (!s.air) {
-      const ground = g === null ? from[1] : g;
-      // (a step down, as Move's wading feet: they follow it)
-      const low = g !== null && g < from[1] - 1e-6 && from[1] - g <= o.step + 1e-6;
-      if (low || (ground >= from[1] - 1e-6 && ground <= from[1] + o.step + 1e-6)) { p[1] = ground; s.vy = 0; return p; }
-      s.air = true;
-      s.vy = 0;
-    }
-    s.vy = Math.max(-wet.sink, s.vy - o.gravity * dt);
-    let y = from[1] + s.vy * dt;
-    if (s.vy > 0 && Pl.hits(b, [p[0], y, p[2]], H, o.hull)) { s.vy = 0; y = from[1]; }
-    let under = null;
-    for (const [ex, ez] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const t = Pl.groundAt(b, p[0] + ex * (o.hull - 0.01), p[2] + ez * (o.hull - 0.01), Math.max(from[1], y));
-      if (t !== null && (under === null || t > under)) under = t;
-    }
-    if (s.vy <= 0 && under !== null && y <= under + 1e-6) { y = under; s.vy = 0; s.air = false; }
-    p[1] = y;
+    const o = opt(opts), Pl = P(), M = window.Move;
+    const wet = o.water ? o.water(from) : null, inWater = !!(wet && wet.depth > 0);
+    const sn = !inWater && !s.air && o.snow ? o.snow(from) : null;
+    const hold = inWater ? 1 : !s.air && M && Pl.footing ? M.grip(Pl.footing(b, from, o.hull), o.wet ? o.wet(from) : 0, sn ? sn.packed : 0, o.slick ? o.slick(from) : 0) : 1;
+    const nd = !inWater && o.nudge ? o.nudge(from) : null;
+    const io = C().walkIO(), p = s.pos;
+    io[0] = p[0]; io[1] = p[1]; io[2] = p[2]; io[3] = s.vy; io[4] = s.air ? 1 : 0; io[5] = s.swim ? 1 : 0;
+    io[6] = s.slide ? 1 : 0; io[7] = s.slide ? s.slide[0] : 0; io[8] = s.slide ? s.slide[1] : 0;
+    io[9] = s.shove ? 1 : 0; io[10] = s.shove ? s.shove[0] : 0; io[11] = s.shove ? s.shove[1] : 0;
+    io[12] = from[0]; io[13] = from[1]; io[14] = from[2];
+    io[15] = o.hull; io[16] = o.height; io[17] = o.step; io[18] = o.gravity; io[19] = o.jumpSpeed;
+    io[20] = inWater ? 1 : 0;
+    if (inWater) { io[21] = wet.depth; io[22] = wet.afloat ? 1 : 0; io[23] = wet.wade; io[24] = wet.swim; io[25] = wet.flow[0]; io[26] = wet.flow[1]; io[27] = wet.level; io[28] = wet.floatY; io[29] = wet.sink; }
+    io[30] = sn ? 1 : 0; io[31] = sn ? sn.drag : 0; io[32] = hold;
+    io[33] = nd ? 1 : 0; io[34] = nd ? nd[0] : 0; io[35] = nd ? nd[1] : 0;
+    io[36] = M ? 1 : 0; io[37] = M ? M.C.sv_accelerate : 0; io[38] = M ? M.C.sv_maxspeed : 0; io[39] = M ? M.C.PUSH_DRAG : 0;
+    C().walkStep(b, dt, !!jump);
+    const r = C().walkIO();
+    p[0] = r[0]; p[1] = r[1]; p[2] = r[2];
+    s.vy = r[3]; s.air = r[4] !== 0; s.swim = r[5] !== 0;
+    s.slide = r[6] ? [r[7], r[8]] : null;
+    s.shove = r[9] ? [r[10], r[11]] : null;
     return p;
   }
 

@@ -106,5 +106,10 @@ window.Core = (() => {
     try { return X.nav_clear(place(b), a[0], a[1], a[2], c[0], c[1], c[2], step, height, hull, danger ? 1 : 0, footing ? 1 : 0) !== 0; } finally { cbs[1] = cbs[2] = null; }
   }
 
-  return { ready: true, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // ---- the walker's feet (Nav.stepBody's) ----
+  // its 40 numbers in and out (crates/core/src/ffi.rs's IO, as laid out there)
+  const walkIO = () => new Float64Array(mem(), X.io_ptr(), 40);
+  const walkStep = (b, dt, jump) => X.walk_step(place(b), dt, jump ? 1 : 0);
+
+  return { ready: true, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();
