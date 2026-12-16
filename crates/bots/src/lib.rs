@@ -17,6 +17,7 @@
 
 pub mod json;
 pub mod net;
+pub mod page;
 pub mod rec;
 pub mod rng;
 
