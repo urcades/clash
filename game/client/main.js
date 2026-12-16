@@ -331,6 +331,9 @@ const duelMain = (DM) => {
   // each bot it plays an npc; while a bot is driven, PLAYER and the
   // player's records name its foe, asFoe)
   const HOST = !!(DM && DM.host), GHOST = 7;
+  // (the gun range, slice 1: `/?range=1`, the ring's loop in a long lane
+  // for gunfights, in the server's range arenas)
+  const RANGE = !DM && typeof location !== "undefined" && new URLSearchParams(location.search).has("range");
   // (performance pass, slice 1) The bots' host with no screen (bots.mjs
   // sets `window.duelHeadless`; a browser's page never has it, and it is
   // read only on the host): nothing drawn, no mesh built for looks, no
@@ -1021,6 +1024,7 @@ const duelMain = (DM) => {
   // (firearms, slice 4: the clone and the gun, Gunner, over Archer: its
   // memory, and its own recoil, Gun.shot's and Gun.settle's as the player's)
   window.duelGunner = () => ({ ...cb.gnr, last: cb.gunnerLast }); // (for the console and the browser checks)
+  window.duelClone = () => ({ id: cb.id, hands: holds ? [holds.get(`${cb.id}:0`), holds.get(`${cb.id}:1`)] : null, pos: cb.state.pos.slice(), you: player.p.slice(), mode: cb.mode, fighting, chooser: chooser.open, gun: holds && arms ? (Gun.held(holds, arms, cb.id) || {}).weapon : null, mine: holds && arms ? (Gun.held(holds, arms, PLAYER) || {}).weapon : null, belief: cb.senses && cb.senses.belief ? cb.senses.belief.kind : null }); // (the gun range: browser checks)
   let playerDonAt = -Infinity;
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1156,6 +1160,7 @@ const duelMain = (DM) => {
   const LOOK_KEY = "clash.look";
   const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
+  chooser.range = RANGE; // (the gun range: its gun kits, its title)
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
@@ -1444,13 +1449,18 @@ const duelMain = (DM) => {
   // rung is the fallen plus one; the opponent's skill climbs with it
   // (2 at rung 1 to 10 at rung 9; clone.skill off the ring), and in the
   // ring it makes no rack or stand trips (it arrives kitted).
-  const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000, SQUARE_IN = 11.4;
+  const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000;
+  // (the gun range: the square's faces are the plan's `square` anchor, x
+  // then z; the ring's 12 m without one. Inside: 0.6 m in from them.)
+  const squareOf = () => { const a = Place.current() && Place.anchor(Place.current(), "square"); return a ? [a.pos[0], a.pos[2]] : [12, 12]; };
+  const squareIn = () => squareOf().map((v) => v - 0.6);
   const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity,
     // (slice 5, mercy: the server's state, 0 fighting, 1 yielding, 2 spared;
     // since when it has pleaded unhit, its wounds then; when `yield` and
     // `spared` were last sent; whether its hands were emptied)
     state: 0, rung: null, askedAt: -Infinity, kills: 0, spares: 0, runOver: false, runKept: false, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
-  const SPARE_MS = 5000, THROUGH_Z = 13.8, LADDER_LINE_MS = 1000;
+  const SPARE_MS = 5000, LADDER_LINE_MS = 1000;
+  const throughZ = () => squareOf()[1] + 1.8; // (13.8 in the ring)
   const cloneWoundCount = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   const ladderEnded = () => deaths.has(CLONE) || ladder.state === 2;
   // (slice 5) the mercy watch, each frame while it stands: pleading, and no
@@ -1470,7 +1480,7 @@ const duelMain = (DM) => {
       ladder.dropped = true;
       for (const n of [0, 1]) if (holds && holds.get(`${CLONE}:${n}`)) net.send(Rack.putLine(n === 1 ? "right" : "left", false, CLONE));
     }
-    if (cb.state.pos[2] > THROUGH_Z && now - ladder.sparedAt > LADDER_LINE_MS) {
+    if (cb.state.pos[2] > throughZ() && now - ladder.sparedAt > LADDER_LINE_MS) {
       const told = Clone.line(cb.state);
       if (net.send(told)) Clone.sent(cb.state, told, now);
       if (net.send("spared")) ladder.sparedAt = now;
@@ -1479,7 +1489,8 @@ const duelMain = (DM) => {
   // (slice 6) the run: its figures at its start (kept per arena, so a
   // reload still knows them), its words on the death screen, and the ten
   // best runs kept in this browser (an arena's store goes after a day idle)
-  const RUN_KEY = () => `clash.run.${arenaId}`, BEST_KEY = "clash.best", BEST_MAX = 10;
+  // (the gun range: its runs and its best kept apart from the ring's)
+  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
   const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
   function runStart() {
@@ -1514,7 +1525,7 @@ const duelMain = (DM) => {
   // seconds while they change, and put back as an item's kept stains before
   // it is first taken in hand (Paint.keepWeapon); R forgets them
   const bladeStore = {
-    key: () => `clash.blood.${arenaId}`, at: -Infinity, last: "", loaded: null,
+    key: () => `clash.blood.${RANGE ? "range-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
     fill(item) {
       if (this.loaded === null) this.loaded = store.get(this.key()) || {};
       if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
@@ -1533,8 +1544,9 @@ const duelMain = (DM) => {
   // line first when off it, then out to its half; spared, it stays
   function mercyGoal() {
     const p = cb.state.pos;
-    if (p[2] < SQUARE_IN && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], SQUARE_IN - 1)];
-    return [0, 16];
+    const sz = squareIn()[1], half = Place.current() && Place.anchor(Place.current(), "opponent-half");
+    if (p[2] < sz && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], sz - 1)];
+    return [0, half ? half.pos[2] : 16];
   }
   let skillKnob = 5, boldKnob = 0.4, ladderPointsAt = null, lastSeen = null;
   const inRing = () => !!(Place.current() && Place.anchor(Place.current(), "bell"));
@@ -1559,7 +1571,7 @@ const duelMain = (DM) => {
       ladder.deadAt = null; ladder.opened = false; ladder.bellAt = null; ladder.spawnSent = false;
       mercyStep(now);
       const n = gateRow("gate-n"), p = cb.state.pos;
-      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < SQUARE_IN && Math.abs(p[2]) < SQUARE_IN && now - ladder.shutAt > LADDER_SHUT_MS) {
+      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < squareIn()[0] && Math.abs(p[2]) < squareIn()[1] && now - ladder.shutAt > LADDER_SHUT_MS) {
         // (where it stands first: a walking clone reports only when still)
         const told = Clone.line(cb.state);
         if (net.send(told)) Clone.sent(cb.state, told, now);
@@ -1765,7 +1777,9 @@ const duelMain = (DM) => {
   // A line the minds' modules (Mend, Gear, Archer, Gunner, Thrower) word
   // for body 2, said for the npc driven now (`cb`), and sent.
   const npcLine = (l) => (cb.id === CLONE || typeof l !== "string" ? l : l.replace(/^(\S+) 2(?= |$)/, `$1 ${cb.id}`));
-  const npcSend = (l) => net.send(npcLine(l));
+  const npcSent = []; // (the gun range: a testing aid, the clone's last lines)
+  const npcSend = (l) => { if (typeof l === "string") { npcSent.push(l); if (npcSent.length > 40) npcSent.shift(); } return net.send(npcLine(l)); };
+  window.duelNpcSent = () => npcSent.slice();
   // (for the console and the browser checks: each npc's place, mind's mode and state)
   window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null, edge: n.brink ? n.brink.kind : null, pushy: n.pushy || 0, edges: n.brink ? { ...n.brink.counts } : null, shoves: n.kit ? n.kit.shoves : 0, two: n.kit && n.kit.two ? n.kit.two.step : null, puppet: !!n.puppet, foe: n.foe ?? null, crowd: n.aim ? n.aim.crowd : null, switches: n.aim ? n.aim.switches : null })); // (deathmatch, slice 4: and on the bots' host, each bot's foe)
   // (deathmatch, slice 4: a testing aid, read only: an npc's body as driven)
@@ -5389,7 +5403,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId, RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -7360,6 +7374,7 @@ const duelMain = (DM) => {
     // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)
     if (arms && arms.bows) for (const it of floorItems()) if (!it.moving && arms.bows[it.weapon]) list.push({ place: `floor:${it.id}`, floor: it.id, item: (floorItem && floorItem.get(it.id)) ?? null, weapon: it.weapon, row: arms.weapons[it.weapon] || null, pos: it.pos, bow: true });
     if (inRing()) list = list.filter((e) => e.floor !== undefined); // (the ladder, slice 2: no rack trips; it arrives kitted)
+    if (RANGE) list = list.filter((e) => e.floor !== undefined && !(arms && arms.guns && arms.guns[e.weapon])); // (the gun range: it keeps the gun it came with, unless empty-handed)
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
@@ -7426,7 +7441,9 @@ const duelMain = (DM) => {
   // ctx): the gun in its hands and its rounds, its recoil, the reload's
   // time, its pace, the round's drag, the player's reach.
   function gunnerCtx(view, geared, now) {
-    if (!arms || !holds) return null;
+    // (the gun range: not before the floor frame has told its rounds, or
+    // an armed clone at the start thinks its gun empty and puts it down)
+    if (!arms || !holds || !arrowsBy.size) return null;
     const gun = Gun.held(holds, arms, cb.id);
     if (!gun) return null;
     const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), kg = Gun.roundKg(arms, gun.row.round);

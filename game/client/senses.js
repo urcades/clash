@@ -224,8 +224,8 @@ window.Senses = (() => {
     } else {
       kind = "memory";
       const g = Math.min(now - seen.t, GUESS_MS) / 1000;
-      const lim = window.Clone ? window.Clone.LIMIT : Infinity;
-      const gx = Math.max(-lim, Math.min(lim, seen.other.pos[0] + s.vel[0] * g)), gz = Math.max(-lim, Math.min(lim, seen.other.pos[2] + s.vel[1] * g));
+      const lim = window.Clone ? window.Clone.LIMIT : Infinity, limZ = lim + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0); // (the gun range: a long place)
+      const gx = Math.max(-lim, Math.min(lim, seen.other.pos[0] + s.vel[0] * g)), gz = Math.max(-limZ, Math.min(limZ, seen.other.pos[2] + s.vel[1] * g));
       other = moved(seen.other, gx - seen.other.pos[0], gz - seen.other.pos[2]);
     }
     // (seeing them move: where they will be when its blow lands)
@@ -243,8 +243,9 @@ window.Senses = (() => {
         gx = me.pos[0] + r2 * Math.cos(a);
         gz = me.pos[2] + r2 * Math.sin(a);
       }
+      const limZ = lim + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0); // (the gun range: a long place)
       gx = Math.max(-lim, Math.min(lim, gx));
-      gz = Math.max(-lim, Math.min(lim, gz));
+      gz = Math.max(-limZ, Math.min(limZ, gz));
       const sw = other.swinging, swing = other.swing;
       other = moved(other, gx - p[0], gz - p[2]);
       other.swinging = sw;

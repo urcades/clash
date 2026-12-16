@@ -36,8 +36,11 @@ pub const POINTS_PER_WIN: i32 = 3;
 pub const STEP_PM: i32 = 40;
 
 /// Whether feet at `p` (mm) are inside the square, clear of its gates.
+/// (The gun range: the square's faces are the plan's, `place::square_mm`;
+/// the range's lane is long in z.)
 pub fn inside(p: [i32; 3]) -> bool {
-    p[0].abs() < SQUARE_MM - IN_MM && p[2].abs() < SQUARE_MM - IN_MM
+    let [sx, sz] = crate::place::square_mm();
+    p[0].abs() < sx - IN_MM && p[2].abs() < sz - IN_MM
 }
 
 /// Whether your gate's motion `row` says the bell has rung since the
@@ -133,7 +136,7 @@ pub fn spared(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), Stri
         return Err("there are no gates here".into());
     }
     let Some(p) = at else { return Err("the opponent has not been seen".into()) };
-    if p[2] < SQUARE_MM + THROUGH_MM {
+    if p[2] < crate::place::square_mm()[1] + THROUGH_MM {
         return Err("the opponent is not through its gate yet".into());
     }
     db.write(|tx| {
@@ -471,6 +474,82 @@ pub fn suit_at(rung: u32, seed: u64) -> [u8; crate::armour::PIECES] {
     out
 }
 
+/// (The gun range, slice 1) The opponent's gun, the hand it is held in
+/// grip (1 or 2 hands, at the right) and its suit, for `rung`
+/// and the spawn's draw `seed`: a pistol on rung 1, a revolver on 2, then
+/// any gun (the rifle, the carbine and the shotgun from rung 3); its suit
+/// climbs as the ring's does ([`suit_at`]) and from rung 7 the stuff may
+/// be power armour (always from rung 10), so the ceramic is met late.
+pub fn range_kit(rung: u32, seed: u64) -> (&'static str, u8, [u8; crate::armour::PIECES]) {
+    use crate::gun::{CARBINE, PISTOL, REVOLVER, RIFLE, SHOTGUN};
+    let mut s = seed ^ 0x5241_4e47_4500_0001;
+    let gun = match rung {
+        0..=1 => PISTOL,
+        2 => REVOLVER,
+        _ => [PISTOL, REVOLVER, RIFLE, CARBINE, SHOTGUN][(splitmix(&mut s) % 5) as usize],
+    };
+    let grip = if gun == PISTOL || gun == REVOLVER { 1 } else { 2 };
+    let mut suit = suit_at(rung, seed);
+    let power = rung >= 10 || (rung >= 7 && splitmix(&mut s) % 3 == 0);
+    if power {
+        suit = [crate::armour::POWER; crate::armour::PIECES];
+    }
+    (gun, grip, suit)
+}
+
+/// (The gun range, slice 1) In the range, a body still holding what a
+/// fresh arena gives it (the player's broadsword, the clone's sword and
+/// round shield: `bodies::SPAWN_HOLDS`) has them put home on its rack and
+/// takes a loaded pistol instead, so every run starts with guns; anything
+/// else held is left be. At the arena's setup and after `R`.
+pub fn range_arm(db: &Db<Arena>) -> fold3::Result<()> {
+    use crate::bodies::{CLONE, LEFT, PLAYER, RIGHT, SPAWN_HOLDS};
+    use crate::schema::Place;
+    if !crate::place::is_range() {
+        return Ok(());
+    }
+    // (a transaction a body: `gun::arm` finds its next ids in what was
+    // committed, so two guns in one would take the same)
+    for body in [PLAYER, CLONE] {
+        db.write(|tx| {
+            let mut took = false;
+            for hand in [RIGHT, LEFT] {
+                let Some(item) = tx.holds.get(&(body, hand))? else { continue };
+                if !SPAWN_HOLDS.iter().any(|((b, h), id)| *b == body && *h == hand && *id == item) {
+                    continue;
+                }
+                let Some(row) = tx.items.get(&item)? else { continue };
+                // (home to its rack place; one with none, the clone's
+                // sword, goes: `R` makes it again)
+                if let Ok(place) = u8::try_from(row.home) {
+                    crate::bodies::move_item(tx, item, Place::Rack(place))?;
+                } else {
+                    tx.holds.remove(&(body, hand))?;
+                    tx.items.remove(&item)?;
+                    crate::items::forget(tx, item)?;
+                }
+                took = true;
+            }
+            let holds_gun = |tx: &crate::schema::ArenaWrite<'_>| -> fold3::Result<bool> {
+                for hand in [LEFT, RIGHT] {
+                    if let Some(item) = tx.holds.get(&(body, hand))? {
+                        if tx.items.get(&item)?.is_some_and(|r| crate::gun::is_gun(&r.weapon)) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            };
+            if took && !holds_gun(tx)? && tx.holds.get(&(body, RIGHT))?.is_none() {
+                let gun = crate::gun::arm(tx, body, crate::gun::PISTOL, RIGHT)?;
+                crate::bodies::set_grip(tx, body, gun, 1, RIGHT)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// The opponent of `rung`, from the spawn's draw `seed`: its kind (from
 /// [`kinds_at`], at their weights; `spawn.pin` still wins) and form (a
 /// woman by `spawn.female_pm`), the slight body with the points of
@@ -505,6 +584,25 @@ pub fn opponent_as(r: &ArenaRead<'_>, seed: u64, rung: u32, make: Option<(u8, u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_range_arms_both_with_pistols_and_a_kit_keeps_the_clones() {
+        let _here = crate::place::Here::set(crate::place::index_of("range").unwrap());
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        range_arm(&db).unwrap();
+        let held = |body| db.read(|r| -> fold3::Result<Option<String>> {
+            Ok(match r.holds.get(&(body, crate::bodies::RIGHT))? { Some(id) => r.items.get(&id)?.map(|i| i.weapon), None => None })
+        }).unwrap();
+        assert_eq!(held(crate::bodies::CLONE).as_deref(), Some(crate::gun::PISTOL));
+        assert_eq!(held(crate::bodies::PLAYER).as_deref(), Some(crate::gun::PISTOL));
+        crate::build::choose(&db, "slight", 0).unwrap();
+        assert_eq!(held(crate::bodies::CLONE).as_deref(), Some(crate::gun::PISTOL), "after choose");
+        crate::kits::choose(&db, 5, 1_000).unwrap();
+        assert_eq!(held(crate::bodies::PLAYER).as_deref(), Some(crate::gun::RIFLE));
+        assert_eq!(held(crate::bodies::CLONE).as_deref(), Some(crate::gun::PISTOL));
+    }
 
     #[test]
     fn rung_one_is_slight_and_bare_and_the_ladder_climbs() {

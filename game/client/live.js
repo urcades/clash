@@ -715,7 +715,8 @@ window.Live = (() => {
   function shyGoal(goal, normal, limit = window.Place.current().half - 0.6) {
     if (!goal || !normal) return goal;
     const c = (x) => Math.max(-limit, Math.min(limit, x));
-    return [c(goal[0] - normal[0] * SHY_M), c(goal[1] - normal[2] * SHY_M)];
+    const zl = limit + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), cz = (z) => Math.max(-zl, Math.min(zl, z)); // (the gun range: a long place)
+    return [c(goal[0] - normal[0] * SHY_M), cz(goal[1] - normal[2] * SHY_M)];
   }
 
   // (items as matter, slice 2b) The `stone` line telling the server that

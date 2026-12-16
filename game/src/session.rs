@@ -1420,7 +1420,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 fire_seen.clear();
                 postures.forget(None);
                 // (inventory, slice 3: and the packs laid again by the racks)
-                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).map_err(|e| e.to_string())
+                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).and_then(|()| crate::ladder::range_arm(&db)).map_err(|e| e.to_string())
             }
             Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {
@@ -1568,6 +1568,22 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             .map_err(|e| format!("could not make the opponent: {e}"))
                         })
                         .and_then(|(back, (build, suit))| {
+                            // (the gun range: a gun and the range's suit
+                            // for the rung, in place of a blade's loadout)
+                            if crate::place::is_range() {
+                                let rung = db.read(|r| crate::ladder::rung(r)).map_err(|e| format!("could not read the ladder: {e}"))?;
+                                let (gun, grip, suit) = crate::ladder::range_kit(rung, seed);
+                                crate::respawn::spawn_suited(&db, &spawn, &[], &build, &suit, now_ms())?;
+                                db.write(|tx| {
+                                    let id = crate::gun::arm(tx, bodies::CLONE, gun, bodies::RIGHT)?;
+                                    bodies::set_grip(tx, bodies::CLONE, id, grip, bodies::RIGHT)
+                                })
+                                    .map_err(|e| format!("could not arm the opponent: {e}"))?;
+                                if let Some(id) = back {
+                                    crate::ladder::bring_back(&db, id)?;
+                                }
+                                return Ok(back);
+                            }
                             let loadout = db
                                 .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                                 .map_err(|e| format!("could not draw a loadout: {e}"))?;

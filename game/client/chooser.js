@@ -83,7 +83,8 @@ window.Chooser = (() => {
 
   // (shellshock) The kits offered, by index: the guns-only match's (s.guns),
   // else the rest; s.kit is always one of them.
-  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!s.guns); return all.length ? all : [0]; };
+  // (the gun range: its kits are the guns')
+  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!(s.guns || s.range)); return all.length ? all : [0]; };
   const fitKit = (s) => { const k = kitsOffered(s); if (!k.includes(s.kit)) s.kit = k[0]; };
   // How many choices the step has (the title and Start: one).
   const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? kitsOffered(s).length : 1);
@@ -135,6 +136,8 @@ window.Chooser = (() => {
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
+      // (the gun range: its own page, `/?range=1`; from there, back to the ring)
+      if (code === "KeyG" && typeof location !== "undefined") location.href = s.range ? "/" : "/?range=1";
       return null;
     }
     if (s.step === "start") return enter ? { start: true } : null;
@@ -320,6 +323,9 @@ window.Chooser = (() => {
     gunsButton.textContent = "Shellshock";
     gunsButton.title = "guns only, everyone in power armour";
     gunsButton.style.cssText = BUTTON + "margin-top:10px;";
+    // (the gun range) the title's fourth button: the range, or back to the ring from it
+    const rangeButton = document.createElement("button");
+    rangeButton.style.cssText = BUTTON + "margin-top:10px;";
     const nameLine = document.createElement("input");
     nameLine.type = "text";
     nameLine.maxLength = 16;
@@ -354,9 +360,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, hint);
+    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, rangeButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -371,6 +377,7 @@ window.Chooser = (() => {
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
     dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
     gunsButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyS"), was); });
+    rangeButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyG"), was); });
     nameLine.addEventListener("input", () => { s.name = nameLine.value; });
     // keys while open are the screens' alone
     const keys = (e) => {
@@ -459,7 +466,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch · S: shellshock (guns only)",
+    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · G: the gun range",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
@@ -505,10 +512,14 @@ window.Chooser = (() => {
     d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? (s.guns ? "Join Shellshock" : "Join the Deathmatch") : "Start") : "Choose";
     d.dmButton.style.display = title ? "" : "none";
     d.gunsButton.style.display = title ? "" : "none";
+    d.rangeButton.style.display = title ? "" : "none";
+    d.rangeButton.textContent = s.range ? "Back to the Ring" : "Gun Range";
+    d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : HINTS[s.step];
+    if (s.range && title) d.heading.textContent = "THE RANGE";
   }
 
   function setOpen(s, open, origins) {

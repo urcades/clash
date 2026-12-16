@@ -1,0 +1,207 @@
+# The range (the gun range, slice 1): the ring's loop stretched into a long
+# lane for gunfights. A 24 m × 72 m walled lane at the middle with cover
+# down its length, inside a walled corridor cut into two staging halves,
+# yours on the south (−z), the opponent's on the north (+z), each with its
+# gate, and in yours the bell, the terminal, the gun rack (the outer south
+# wall) and the armour stand (the outer west wall). The lines are the
+# field's (`place.txt`'s header says them); the server builds this plan
+# for a page that asks for the range (`/?range=1`), in its own arenas
+# (`{data}/arenas-range`), whatever DUEL_PLACE chose.
+#
+# Units: millimetres; x right, y up, z toward the opponent's half.
+#   the lane: inner faces at x ±12 m, z ±36 m, its walls 1 m thick
+#   the corridor: 6 m wide on the sides, 6 m at the ends (outer walls'
+#   inner faces at x ±19 m, z ±43 m)
+#   the gates: 4 m openings in the middle of the lane's south and north
+#   walls, closed by iron portcullises on the lane's side
+#   the cover, mirrored through the middle: stone stops a round, timber is
+#   shot through and splinters
+
+plan 1
+field -19000 -1500 -43000 19000 12000 43000
+
+material floor earth earth 87 92 102 0 1600
+material wall stone ashlar 115 120 140 0 2500
+material iron stone iron 70 68 66 10 7800
+material timber timber grain 102 72 46 12 600
+material sand earth earth 150 132 96 8 1500
+matter iron 0 0 0 1200 0 0
+matter timber 90 140 120 250 4 5000
+
+ground 250 -1500 4000 0 1 floor floor 4000 0
+
+# (the square's extent, for the loop: x half-width, z half-length)
+anchor square 12000 0 36000 0
+
+# ---- the outer walls ----
+box outer-s wall -20000 -1500 -44000 20000 4000 -43000 2000 500 1000 1 0
+box outer-n wall -20000 -1500 43000 20000 4000 44000 2000 500 1000 1 0
+box outer-w wall -20000 -1500 -43000 -19000 4000 43000 1000 500 2000 1 0
+box outer-e wall 19000 -1500 -43000 20000 4000 43000 1000 500 2000 1 0
+
+# ---- the lane, its gates in the south and north walls ----
+box square-sw wall -13000 -1500 -37000 -2000 4000 -36000 2000 500 1000 1 0
+box square-se wall 2000 -1500 -37000 13000 4000 -36000 2000 500 1000 1 0
+box square-nw wall -13000 -1500 36000 -2000 4000 37000 2000 500 1000 1 0
+box square-ne wall 2000 -1500 36000 13000 4000 37000 2000 500 1000 1 0
+box square-w wall -13000 -1500 -36000 -12000 4000 36000 1000 500 2000 1 0
+box square-e wall 12000 -1500 -36000 13000 4000 36000 1000 500 2000 1 0
+
+# ---- the portcullises (as the ring's), lowered 3 m at the start
+box gate-s-post-w timber -2300 0 -35940 -2000 6300 -35820 300 500 120 0 0
+box gate-s-post-e timber 2000 0 -35940 2300 6300 -35820 300 500 120 0 0
+box gate-s-beam timber -2000 6000 -35940 2000 6300 -35820 1000 300 120 0 0
+grid gate-s-bars iron -1950 3000 -35940 2000 6000 -35820 200 1000 60 1000 120
+box gate-s-band1 iron -2000 3000 -35940 2000 3060 -35820 2000 60 120 0 0
+box gate-s-band2 iron -2000 4500 -35940 2000 4560 -35820 2000 60 120 0 0
+box gate-s-band3 iron -2000 5900 -35940 2000 5960 -35820 2000 60 120 0 0
+mech gate-s slide gate-s-bars,gate-s-band1,gate-s-band2,gate-s-band3 0 0 0 y -3000 0 -3000 - 0
+box gate-n-post-w timber -2300 0 35820 -2000 6300 35940 300 500 120 0 0
+box gate-n-post-e timber 2000 0 35820 2300 6300 35940 300 500 120 0 0
+box gate-n-beam timber -2000 6000 35820 2000 6300 35940 1000 300 120 0 0
+grid gate-n-bars iron -1950 3000 35820 2000 6000 35940 200 1000 60 1000 120
+box gate-n-band1 iron -2000 3000 35820 2000 3060 35940 2000 60 120 0 0
+box gate-n-band2 iron -2000 4500 35820 2000 4560 35940 2000 60 120 0 0
+box gate-n-band3 iron -2000 5900 35820 2000 5960 35940 2000 60 120 0 0
+mech gate-n slide gate-n-bars,gate-n-band1,gate-n-band2,gate-n-band3 0 0 0 y -3000 0 -3000 - 0
+
+# ---- the bell: on a post inside the lane, east of your gate
+box bell-post timber 2700 0 -35700 2860 2600 -35540 160 500 160 0 0
+box bell-arm timber 2700 2440 -35540 2860 2600 -35200 160 160 340 0 0
+box bell iron 2580 1900 -35360 2980 2380 -35000 400 480 360 0 0
+use bell bell gate-s
+
+# ---- the terminal: an anvil-shaped stone against the outer east wall in your half
+box terminal wall 17900 0 -39000 18900 700 -38000 1000 700 1000 0 0
+box terminal-top wall 17600 700 -39300 18900 950 -37700 1300 250 1600 0 0
+use terminal terminal gate-s
+
+# ---- the halves: the corridor cut across at the middle of the west and east ----
+box half-w wall -19000 -1500 -500 -13000 4000 500 2000 500 1000 1 0
+box half-e wall 13000 -1500 -500 19000 4000 500 2000 500 1000 1 0
+
+# ---- the cover, from your gate to the middle, mirrored into the north.
+# Waist-high walls (1.1 m: crouch behind them, shoot over them), tall
+# stone pillars, timber crates and barricades that rounds go through.
+box wall-a-s wall -3000 0 -30600 3000 1100 -30000 1000 500 600 1 0
+box wall-a-n wall -3000 0 30000 3000 1100 30600 1000 500 600 1 0
+box crate-a1-s timber -9000 0 -28200 -7800 1200 -27000 600 300 600 0 0
+box crate-a1-n timber 7800 0 27000 9000 1200 28200 600 300 600 0 0
+box crate-a2-s timber 7600 0 -27600 8800 1200 -26400 600 300 600 0 0
+box crate-a2-n timber -8800 0 26400 -7600 1200 27600 600 300 600 0 0
+box crate-a3-s timber 7600 0 -28800 8800 1200 -27600 600 300 600 0 0
+box crate-a3-n timber -8800 0 27600 -7600 1200 28800 600 300 600 0 0
+box pillar-b1-s wall -7000 0 -23000 -6000 3200 -22000 1000 500 1000 1 0
+box pillar-b1-n wall 6000 0 22000 7000 3200 23000 1000 500 1000 1 0
+box pillar-b2-s wall 5000 0 -21500 6000 3200 -20500 1000 500 1000 1 0
+box pillar-b2-n wall -6000 0 20500 -5000 3200 21500 1000 500 1000 1 0
+box barricade-b-s timber -2500 0 -18800 1500 1300 -18500 600 300 300 0 0
+box barricade-b-n timber -1500 0 18500 2500 1300 18800 600 300 300 0 0
+box wall-c1-s wall -11000 0 -14600 -6500 1100 -14000 1000 500 600 1 0
+box wall-c1-n wall 6500 0 14000 11000 1100 14600 1000 500 600 1 0
+box wall-c2-s wall 3500 0 -13100 8000 1100 -12500 1000 500 600 1 0
+box wall-c2-n wall -8000 0 12500 -3500 1100 13100 1000 500 600 1 0
+box crate-c1-s timber -1200 0 -11200 0 1200 -10000 600 300 600 0 0
+box crate-c1-n timber 0 0 10000 1200 1200 11200 600 300 600 0 0
+box crate-c2-s timber 0 0 -11400 1200 1200 -10200 600 300 600 0 0
+box crate-c2-n timber -1200 0 10200 0 1200 11400 600 300 600 0 0
+box pillar-d1-s wall -5000 0 -7500 -4000 3200 -6500 1000 500 1000 1 0
+box pillar-d1-n wall 4000 0 6500 5000 3200 7500 1000 500 1000 1 0
+box pillar-d2-s wall 8500 0 -6500 9500 3200 -5500 1000 500 1000 1 0
+box pillar-d2-n wall -9500 0 5500 -8500 3200 6500 1000 500 1000 1 0
+box barricade-d-s timber -10500 0 -4300 -7500 1300 -4000 600 300 300 0 0
+box barricade-d-n timber 7500 0 4000 10500 1300 4300 600 300 300 0 0
+box wall-mid-w wall -8000 0 -300 -2000 1100 300 2000 500 600 1 0
+box wall-mid-e wall 2000 0 -300 8000 1100 300 2000 500 600 1 0
+
+# ---- named places ----
+# you 8 m in front of your gate facing north, the opponent mirrored
+anchor player 0 0 -28000 3142
+anchor clone 0 0 28000 0
+# your gun rack along the outer south wall (the opponent's mirrored on the
+# north); your armour stand on the outer west wall in your half
+anchor rack 0 0 -43000 0
+anchor bell 2780 0 -35180 0
+anchor opponent-half 0 0 39500 0
+anchor terminal 18400 0 -38500 0
+anchor stand -19000 0 -34500 0
+
+# ---- the lamps: torches on the lane's walls and round the corridor
+box lamp-wm30-bracket iron -12000 2100 -30075 -11840 2250 -29925 160 150 150 0 0
+box lamp-wm30-torch timber -11930 2250 -30030 -11870 2460 -29970 60 210 60 0 0
+anchor lamp-wm30 -11900 2560 -30000 1571
+box lamp-em30-bracket iron 11840 2100 -30075 12000 2250 -29925 160 150 150 0 0
+box lamp-em30-torch timber 11870 2250 -30030 11930 2460 -29970 60 210 60 0 0
+anchor lamp-em30 11900 2560 -30000 -1571
+box lamp-wm18-bracket iron -12000 2100 -18075 -11840 2250 -17925 160 150 150 0 0
+box lamp-wm18-torch timber -11930 2250 -18030 -11870 2460 -17970 60 210 60 0 0
+anchor lamp-wm18 -11900 2560 -18000 1571
+box lamp-em18-bracket iron 11840 2100 -18075 12000 2250 -17925 160 150 150 0 0
+box lamp-em18-torch timber 11870 2250 -18030 11930 2460 -17970 60 210 60 0 0
+anchor lamp-em18 11900 2560 -18000 -1571
+box lamp-wm6-bracket iron -12000 2100 -6075 -11840 2250 -5925 160 150 150 0 0
+box lamp-wm6-torch timber -11930 2250 -6030 -11870 2460 -5970 60 210 60 0 0
+anchor lamp-wm6 -11900 2560 -6000 1571
+box lamp-em6-bracket iron 11840 2100 -6075 12000 2250 -5925 160 150 150 0 0
+box lamp-em6-torch timber 11870 2250 -6030 11930 2460 -5970 60 210 60 0 0
+anchor lamp-em6 11900 2560 -6000 -1571
+box lamp-w6-bracket iron -12000 2100 5925 -11840 2250 6075 160 150 150 0 0
+box lamp-w6-torch timber -11930 2250 5970 -11870 2460 6030 60 210 60 0 0
+anchor lamp-w6 -11900 2560 6000 1571
+box lamp-e6-bracket iron 11840 2100 5925 12000 2250 6075 160 150 150 0 0
+box lamp-e6-torch timber 11870 2250 5970 11930 2460 6030 60 210 60 0 0
+anchor lamp-e6 11900 2560 6000 -1571
+box lamp-w18-bracket iron -12000 2100 17925 -11840 2250 18075 160 150 150 0 0
+box lamp-w18-torch timber -11930 2250 17970 -11870 2460 18030 60 210 60 0 0
+anchor lamp-w18 -11900 2560 18000 1571
+box lamp-e18-bracket iron 11840 2100 17925 12000 2250 18075 160 150 150 0 0
+box lamp-e18-torch timber 11870 2250 17970 11930 2460 18030 60 210 60 0 0
+anchor lamp-e18 11900 2560 18000 -1571
+box lamp-w30-bracket iron -12000 2100 29925 -11840 2250 30075 160 150 150 0 0
+box lamp-w30-torch timber -11930 2250 29970 -11870 2460 30030 60 210 60 0 0
+anchor lamp-w30 -11900 2560 30000 1571
+box lamp-e30-bracket iron 11840 2100 29925 12000 2250 30075 160 150 150 0 0
+box lamp-e30-torch timber 11870 2250 29970 11930 2460 30030 60 210 60 0 0
+anchor lamp-e30 11900 2560 30000 -1571
+box lamp-sm9-bracket iron -8575 2100 -36000 -8425 2250 -35840 150 150 160 0 0
+box lamp-sm9-torch timber -8530 2250 -35930 -8470 2460 -35870 60 210 60 0 0
+anchor lamp-sm9 -8500 2560 -35900 0
+box lamp-nm9-bracket iron -8575 2100 35840 -8425 2250 36000 150 150 160 0 0
+box lamp-nm9-torch timber -8530 2250 35870 -8470 2460 35930 60 210 60 0 0
+anchor lamp-nm9 -8500 2560 35900 3142
+box lamp-s8-bracket iron 8425 2100 -36000 8575 2250 -35840 150 150 160 0 0
+box lamp-s8-torch timber 8470 2250 -35930 8530 2460 -35870 60 210 60 0 0
+anchor lamp-s8 8500 2560 -35900 0
+box lamp-n8-bracket iron 8425 2100 35840 8575 2250 36000 150 150 160 0 0
+box lamp-n8-torch timber 8470 2250 35870 8530 2460 35930 60 210 60 0 0
+anchor lamp-n8 8500 2560 35900 3142
+box lamp-ring-w-40-bracket iron -19000 2100 -39575 -18840 2250 -39425 160 150 150 0 0
+box lamp-ring-w-40-torch timber -18930 2250 -39530 -18870 2460 -39470 60 210 60 0 0
+anchor lamp-ring-w-40 -18900 2560 -39500 1571
+box lamp-ring-e-40-bracket iron 18840 2100 -39575 19000 2250 -39425 160 150 150 0 0
+box lamp-ring-e-40-torch timber 18870 2250 -39530 18930 2460 -39470 60 210 60 0 0
+anchor lamp-ring-e-40 18900 2560 -39500 -1571
+box lamp-ring-w39-bracket iron -19000 2100 39425 -18840 2250 39575 160 150 150 0 0
+box lamp-ring-w39-torch timber -18930 2250 39470 -18870 2460 39530 60 210 60 0 0
+anchor lamp-ring-w39 -18900 2560 39500 1571
+box lamp-ring-e39-bracket iron 18840 2100 39425 19000 2250 39575 160 150 150 0 0
+box lamp-ring-e39-torch timber 18870 2250 39470 18930 2460 39530 60 210 60 0 0
+anchor lamp-ring-e39 18900 2560 39500 -1571
+box lamp-ring-s-10-bracket iron -9575 2100 -43000 -9425 2250 -42840 150 150 160 0 0
+box lamp-ring-s-10-torch timber -9530 2250 -42930 -9470 2460 -42870 60 210 60 0 0
+anchor lamp-ring-s-10 -9500 2560 -42900 0
+box lamp-ring-n-10-bracket iron -9575 2100 42840 -9425 2250 43000 150 150 160 0 0
+box lamp-ring-n-10-torch timber -9530 2250 42870 -9470 2460 42930 60 210 60 0 0
+anchor lamp-ring-n-10 -9500 2560 42900 3142
+box lamp-ring-s9-bracket iron 9425 2100 -43000 9575 2250 -42840 150 150 160 0 0
+box lamp-ring-s9-torch timber 9470 2250 -42930 9530 2460 -42870 60 210 60 0 0
+anchor lamp-ring-s9 9500 2560 -42900 0
+box lamp-ring-n9-bracket iron 9425 2100 42840 9575 2250 43000 150 150 160 0 0
+box lamp-ring-n9-torch timber 9470 2250 42870 9530 2460 42930 60 210 60 0 0
+anchor lamp-ring-n9 9500 2560 42900 3142
+
+# ---- the drainage grates along the corridor's outer walls
+grate ring-s -19000 -43000 19000 -42700
+grate ring-n -19000 42700 19000 43000
+grate ring-w -19000 -42700 -18700 42700
+grate ring-e 18700 -42700 19000 42700

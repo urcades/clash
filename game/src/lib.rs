@@ -142,6 +142,14 @@ pub fn arenas_app_with(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>) 
 /// the same lines with `&mode=guns` (`/dm/join?..&mode=guns`,
 /// `/ws?dm=<who>&mode=guns`).
 pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
+    arenas_app_ranged(arenas, None, dm, guns)
+}
+
+/// As `arenas_app_modes`, and (the gun range, slice 1) the range's own
+/// arenas, when given: `/ws?arena=<id>&mode=range` plays in arena `id` of
+/// those, in the range's plan (`place::Here`, held on the socket's thread
+/// for its setup and its session).
+pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
     let (join_dm, join_guns) = (dm.clone(), guns.clone());
     let route: Route = Box::new(move |req, _| {
@@ -196,7 +204,17 @@ pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>,
             session::run_dm(m.clone(), who, key, stream, &offer);
             return None;
         }
-        match arenas.enter(req.param("arena").unwrap_or("")) {
+        // (the gun range: its own arenas, played in its plan)
+        let ranged = req.param("mode") == Some("range");
+        let _here = match (&range, ranged) {
+            (Some(_), true) => crate::place::index_of("range").map(crate::place::Here::set),
+            _ => None,
+        };
+        let which = match (&range, ranged) {
+            (Some(r), true) => r,
+            _ => &arenas,
+        };
+        match which.enter(req.param("arena").unwrap_or("")) {
             // the lease is held until the socket closes; (weather, slice 9)
             // a run with no weather yet draws one as a page enters
             Ok(lease) => {

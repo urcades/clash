@@ -41,10 +41,14 @@
 // rounds already in). With no rounds at all it puts the gun down at its
 // feet (its feet re-arm: Gear takes it to the rack).
 window.Gunner = (() => {
-  const NEAR_M = 3, FAR_M = 18; // m: the range it keeps
-  const FIRE_M = 35; // m: it fires at you this near, seen (walking in too)
+  const NEAR = 3, FAR = 18; // m: the range it keeps
+  const FIRE = 35; // m: it fires at you this near, seen (walking in too)
   const SETTLE = 3; // m inside FAR_M it walks in to
   const RUN_PAST = 4; // m past FAR_M it runs
+  // (the gun range: in a long place it keeps a gunfight's range instead,
+  // and fires from across the lane)
+  const LONG = { near: 8, far: 32, fire: 90 };
+  const long = () => !!(window.Place && window.Place.current() && window.Place.current().zMore > 0);
   const BURST_AUTO = [3, 6], BURST_SEMI = [2, 3]; // rounds a burst (drawn)
   const PULL_MS = 180; // ms a pull of the trigger adds to a gun that does not fire on
   const PAUSE_MS = [500, 900]; // ms between bursts (drawn)
@@ -53,6 +57,7 @@ window.Gunner = (() => {
   const CORNERED = 0.3; // m: a backing goal this short means it cannot back
   const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5;
   const clampLim = (x) => Math.max(-limit(), Math.min(limit(), x));
+  const clampZ = (z) => { const l = limit() + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0); return Math.max(-l, Math.min(l, z)); }; // (the gun range: a long place)
   const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
   const num = (v, or) => (Number.isFinite(Number(v)) ? Number(v) : or);
   const drawn = (rng, [lo, hi]) => lo + (hi - lo) * rng();
@@ -82,7 +87,7 @@ window.Gunner = (() => {
     const radii = (me.radius || 0) + (you.radius || 0), face = yawTo(M, P);
     const row = ctx.gun.row || {}, loaded = ctx.loaded || [], spare = num(ctx.spare, 0);
     const out = { ...d, attack: null, dash: false, dashIn: false, crouch: false, take: null, intent: "gun", face, pace: null };
-    const backGoal = () => { const g = [clampLim(M[0] - ux * BACK_STEP), clampLim(M[1] - uz * BACK_STEP)]; return Math.hypot(g[0] - M[0], g[1] - M[1]) > CORNERED ? g : null; };
+    const backGoal = () => { const g = [clampLim(M[0] - ux * BACK_STEP), clampZ(M[1] - uz * BACK_STEP)]; return Math.hypot(g[0] - M[0], g[1] - M[1]) > CORNERED ? g : null; };
     const youReach = num(ctx.youReach, 1);
 
     // ---- reloading ----
@@ -114,6 +119,7 @@ window.Gunner = (() => {
 
     // ---- its feet: in to its range, back off inside NEAR_M, else stand ----
     let goal = M.slice(), run = false, say = "keeping its range";
+    const FAR_M = long() ? LONG.far : FAR, NEAR_M = long() ? LONG.near : NEAR, FIRE_M = long() ? LONG.fire : FIRE;
     // (far, or not seeing you: the layers below's way in, which finds a way round walls)
     if (dist > FAR_M || ctx.sees === false) { goal = d.goal || goal; run = !!d.run || dist > FAR_M + RUN_PAST; say = ctx.sees === false ? "looking for you" : "in to its range"; }
     else if (dist < NEAR_M) { const g = backGoal(); if (g) { goal = g; say = "too near: backing off, firing"; } }
@@ -138,5 +144,5 @@ window.Gunner = (() => {
     return { decision: { ...out, goal, run }, guard: false, lines, say, fire };
   }
 
-  return { create, reset, decide, kicked, NEAR_M, FAR_M, SETTLE, RUN_PAST, FIRE_M, BURST_AUTO, BURST_SEMI, PULL_MS, PAUSE_MS, RELOAD_ROOM };
+  return { create, reset, decide, kicked, NEAR_M: NEAR, FAR_M: FAR, SETTLE, RUN_PAST, FIRE_M: FIRE, LONG, BURST_AUTO, BURST_SEMI, PULL_MS, PAUSE_MS, RELOAD_ROOM };
 })();

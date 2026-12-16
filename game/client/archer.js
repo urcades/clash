@@ -124,6 +124,7 @@ window.Archer = (() => {
 
   const yawTo = (from, to) => Math.atan2(from[0] - to[0], from[1] - to[1]);
   const clampLim = (x) => Math.max(-limit(), Math.min(limit(), x));
+  const clampZ = (z) => { const l = limit() + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0); return Math.max(-l, Math.min(l, z)); }; // (the gun range: a long place)
 
   // The pitch (rad) that carries an arrow from `from` to `to` at `speed`,
   // found by flying it (Bow.step: gravity and drag) and correcting by the
@@ -221,7 +222,7 @@ window.Archer = (() => {
   function weave(a, now, rng, M, ux, uz, dist, weaveM) {
     if (!a.weave || now >= a.weave.until) a.weave = { sign: a.weave ? -a.weave.sign : rng() < 0.5 ? -1 : 1, until: now + WEAVE_MS[0] + (WEAVE_MS[1] - WEAVE_MS[0]) * rng() };
     const side = a.weave.sign * weaveM, ahead = Math.min(AHEAD_M, dist);
-    return [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
+    return [clampLim(M[0] + ux * ahead - uz * side), clampZ(M[1] + uz * ahead + ux * side)];
   }
 
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
@@ -314,7 +315,7 @@ window.Archer = (() => {
       let goal = M.slice(), run = false, backing = false;
       if (dist > knobs.farM && !a.draw) { const k2 = (dist - (knobs.farM - SETTLE)) / dist; goal = [M[0] + dx * k2, M[1] + dz * k2]; run = dist > knobs.farM + RUN_PAST; }
       else if (dist < knobs.nearM) {
-        const g = [clampLim(M[0] - ux * BACK_STEP), clampLim(M[1] - uz * BACK_STEP)];
+        const g = [clampLim(M[0] - ux * BACK_STEP), clampZ(M[1] - uz * BACK_STEP)];
         if (Math.hypot(g[0] - M[0], g[1] - M[1]) > CORNERED) { goal = g; run = true; backing = true; }
       }
       const face = yawTo(M, P);

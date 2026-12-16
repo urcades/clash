@@ -391,7 +391,7 @@ window.Place = (() => {
       plan, blocks, count, groundCount, owner: Int32Array.from(owner), boxes, digest, groundCell: Int32Array.from(groundCell),
       ground: { x0: fx0, z0: fz0, cell, w: gw, d: gd, heights, index: groundIndex, bottom: G.bottom, top: groundTop },
       cols: { x0: cx0, z0: cz0, w: cw, d: cd, start: fill, ids, top: colTop },
-      half: Math.min(fx1, -fx0, fz1, -fz0) / 1000, field: plan.field.map((v) => v / 1000), anchors,
+      half: Math.min(fx1, -fx0, fz1, -fz0) / 1000, zMore: Math.max(0, Math.min(fz1, -fz0) - Math.min(fx1, -fx0)) / 1000, field: plan.field.map((v) => v / 1000), anchors,
       mark: new Int32Array(count), stamp: 0,
       // (slices 4-5: what a fight has done to each block: its level, 0
       // whole .. GONE; how far it has fallen, mm; the blocks as the plan

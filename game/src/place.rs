@@ -34,9 +34,15 @@ const RING: &str = include_str!("../models/ring.txt");
 pub const HALL_FILE: &str = "game/models/hall.txt";
 const HALL: &str = include_str!("../models/hall.txt");
 
-/// The plans by name: the field (the arena, project 10), the ring and the
-/// hall.
-pub const PLACES: [&str; 3] = ["field", "ring", "hall"];
+/// (The gun range, slice 1) the range (`game/models/range.txt`): the ring's
+/// loop in a long lane with cover, for gunfights; its own arenas
+/// (`{data}/arenas-range`), a page's choice whatever `DUEL_PLACE` chose.
+pub const RANGE_FILE: &str = "game/models/range.txt";
+const RANGE: &str = include_str!("../models/range.txt");
+
+/// The plans by name: the field (the arena, project 10), the ring, the
+/// hall and (the gun range) the range.
+pub const PLACES: [&str; 4] = ["field", "ring", "hall", "range"];
 static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
@@ -93,9 +99,21 @@ pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> std::thread::JoinHandle<()> 
     })
 }
 
-/// Whether the server plays in the ring (the ladder, slice 1).
+/// Whether the server plays in the ring (the ladder, slice 1); (the gun
+/// range) the range is the ring's loop too, so it answers yes.
 pub fn is_ring() -> bool {
-    current() == 1
+    current() == 1 || current() == 3
+}
+
+/// (The gun range, slice 1) Whether this thread plays in the range.
+pub fn is_range() -> bool {
+    current() == 3
+}
+
+/// (The gun range) The ring's square's inner faces, mm: x then z (the
+/// plan's `square` anchor; the ring's 12 m square without one).
+pub fn square_mm() -> [i32; 2] {
+    get().anchor("square").map_or([12_000, 12_000], |a| [a[0], a[2]])
 }
 
 /// (Deathmatch, slice 1) Whether the server plays in the hall. Elsewhere
@@ -113,6 +131,7 @@ fn plan_of(i: usize) -> (&'static str, &'static str) {
     match i {
         1 => (RING, RING_FILE),
         2 => (HALL, HALL_FILE),
+        3 => (RANGE, RANGE_FILE),
         _ => (PLAN, PLAN_FILE),
     }
 }
@@ -1028,7 +1047,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
 /// The arena's plan, built once.
 /// (Deathmatch, slice 3: each place's own, for the thread's place.)
 pub fn get() -> &'static Built {
-    static BUILT: [OnceLock<Built>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static BUILT: [OnceLock<Built>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
     let i = current();
     BUILT[i].get_or_init(|| {
         let (text, file) = plan_of(i);

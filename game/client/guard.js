@@ -340,8 +340,10 @@ window.Guard = (() => {
   // moves treat as solid (main.js LIMIT, Clone.LIMIT), so a push never
   // leaves it where it cannot move; one already past it is brought back.
   function shove(p, prev, d, limit) {
-    const lim = Number(limit);
+    // (the gun range: a long place is held farther along z, by its zMore)
+    const zMore = typeof window !== "undefined" && window.Place && window.Place.current && window.Place.current() ? window.Place.current().zMore || 0 : 0;
     for (const [k, by] of [[0, d ? Number(d[0]) || 0 : 0], [2, d ? Number(d[1]) || 0 : 0]]) {
+      const lim = Number(limit) + (k === 2 ? zMore : 0);
       const to = Math.max(-lim, Math.min(lim, p[k] + by)), moved = to - p[k];
       if (moved === 0) continue;
       p[k] = to;
