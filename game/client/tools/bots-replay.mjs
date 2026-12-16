@@ -44,7 +44,7 @@ const here = path.dirname(fileURLToPath(import.meta.url)), gameDir = path.resolv
 // whoever asked the mind, the same whether the mind is JavaScript or the
 // core's (whose own helpers differ), so a tree before a port and after it
 // draw the same numbers. Run both trees with this same tool.
-const UNKEYED = ["core.js", "cower.js", "weather-mind.js", "senses.js", "mind.js", "ward.js", "pace.js", "archer.js", "gunner.js", "thrower.js"];
+const UNKEYED = ["core.js", "cower.js", "weather-mind.js", "senses.js", "mind.js", "ward.js", "pace.js", "archer.js", "gunner.js", "thrower.js", "gear.js"];
 // [first, last] line in game.js of each UNKEYED file (filled by gameScript)
 const unkeyed = [];
 

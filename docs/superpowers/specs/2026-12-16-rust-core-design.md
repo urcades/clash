@@ -157,6 +157,17 @@ A part moves when the loop around it moves with it.
      sin and cos are. Checked: `apply` and `path` against attack.js over
      36,000 random poses and 3,100 paths of every style, and the trial
      over 4,900 random rows, blows and heights, all bit for bit.
+     Gear (`crates/core/src/gear.rs`: changing weapons at a rack, the
+     shield, two hands, which hand strikes), over Blade's reading of
+     armour and cover (`crates/core/src/blade.rs`; COVER written out by
+     `game/client/tools/core-blade-data.mjs`). The ctx's closures (a
+     weapon's blade, reach and grips) are asked through the core, a weapon
+     by its index in the ctx's `weapons`; the trial of a blow runs in the
+     core. Checked over 24,000 random decisions against the old gear.js.
+     A call may now be made from inside another's callback (`Core.call`
+     keeps each call's page objects apart and tells the core's new
+     strings first: `tape_tell`); every tape export answers, even one
+     with nothing to say, since the page reads an answer after each.
      Each exact over its random calls,
      the same lines sent, the bots' CPU the same within noise. Dm (the
      page's networking) and Creature (the kinds' drawing rows) are not

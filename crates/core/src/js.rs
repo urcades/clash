@@ -188,6 +188,42 @@ pub fn show(x: f64) -> String {
     }
 }
 
+/// `x.toFixed(d)` (|x| < 1e21): the exact decimal, rounded half up (away
+/// from zero), as the page's.
+pub fn fixed(x: f64, d: usize) -> String {
+    if !x.is_finite() {
+        return show(x);
+    }
+    let neg = x < 0.0;
+    // (every digit of the binary value: rounded here by hand, ties up)
+    let exact = format!("{:.1100}", x.abs());
+    let (int, frac) = exact.split_once('.').unwrap();
+    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes().take(d)).map(|b| b - b'0').collect();
+    if frac.as_bytes()[d] >= b'5' {
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, 1);
+                break;
+            }
+            i -= 1;
+            if digits[i] == 9 {
+                digits[i] = 0;
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let n = digits.len() - d;
+    let mut s: String = digits[..n].iter().map(|c| (c + b'0') as char).collect();
+    if d > 0 {
+        s.push('.');
+        s.extend(digits[n..].iter().map(|c| (c + b'0') as char));
+    }
+    if neg { format!("-{s}") } else { s }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -196,5 +232,17 @@ mod tests {
         assert_eq!(super::hypot(0.0, -0.0), 0.0);
         assert!(super::hypot(f64::NAN, 1.0).is_nan());
         assert_eq!(super::hypot(f64::NAN, f64::NEG_INFINITY), f64::INFINITY);
+    }
+    #[test]
+    fn fixed_is_the_pages() {
+        use super::fixed;
+        assert_eq!(fixed(0.125, 2), "0.13");
+        assert_eq!(fixed(1.005, 2), "1.00");
+        assert_eq!(fixed(0.995, 2), "0.99");
+        assert_eq!(fixed(9.999, 2), "10.00");
+        assert_eq!(fixed(-0.001, 2), "-0.00");
+        assert_eq!(fixed(-0.0, 2), "0.00");
+        assert_eq!(fixed(2.5, 0), "3");
+        assert_eq!(fixed(0.3, 2), "0.30");
     }
 }

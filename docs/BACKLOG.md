@@ -311,8 +311,11 @@ over its random calls and the same lines sent on both recorded matches.
 Each layer crossing into the core on its own costs a little: with six such
 layers the bots' CPU is about 6 % above the JavaScript's in melee (within
 noise in Shellshock) until the whole mind crosses once a frame; the big drop
-is the server running its bots, slice 6. Left in
-slice 5: Gear, Feet, Dress, Guard, Blade, Clone
+is the server running its bots, slice 6. Gear (the clone's weapon
+choice at the rack, its shield and two hands) is the core's too, over
+Blade's reading of armour and cover (`crates/core/src/gear.rs`,
+`blade.rs`), exact over 24,000 random decisions. Left in
+slice 5: Feet, Dress, Guard, the rest of Blade, Clone
 and the view itself. Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from

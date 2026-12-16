@@ -38,7 +38,7 @@ window.Core = (() => {
   }
   // what the core calls back: 0 a search's danger, 1 a straight walk's
   // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
-  const cbs = [null, null, null, null, null, null, null, null, null];
+  const cbs = [null, null, null, null, null, null, null, null, null, null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
   const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos, masin: Math.asin, mlog: Math.log, mtan: Math.tan, matan: Math.atan } }).exports;
   const mem = () => X.memory.buffer;
@@ -333,13 +333,33 @@ window.Core = (() => {
   // `fn` with `args` (a list); objects deeper than `depth` (the list 0) go
   // only as themselves. Numbers after the list go as the export's own
   // arguments.
+  // (A call may be made from inside another's callback, the page asked
+  // something mid-call: its list of page objects is its own, the outer
+  // call's put back after; the core's new strings told first. The core
+  // makes no pins in a call that calls back so: the senses' calls are the
+  // only ones that pin.)
+  let calling = 0;
   function call(f, args, depth = Infinity, ...more) {
+    const outerRefs = refs, outerDeep = deep;
+    // (inside another call the core may have made strings it has not told
+    // yet: told first, so that both tables agree on the next number)
+    if (calling > 0) {
+      const len = X.tape_tell(), t = new Float64Array(mem(), X.tape_out_ptr(), len);
+      for (let i = 0; i < len;) {
+        const m = t[i + 1], s = String.fromCharCode.apply(null, t.subarray(i + 2, i + 2 + m));
+        syms.set(s, symList.length); symList.push(s);
+        i += 2 + m;
+      }
+    }
+    calling++;
     refs = [];
     deep = depth;
     const n = put(args, 0);
     const at = X.tape_ptr(n);
     new Float64Array(mem(), at, n).set(tape.subarray(0, n));
-    const len = X[f](...more);
+    const mine = refs;
+    let len;
+    try { len = X[f](...more); } finally { refs = mine; deep = outerDeep; calling--; }
     const t = new Float64Array(mem(), X.tape_out_ptr(), len);
     let i = 0;
     // (the pins made, then those let go: these after the answer is read)
@@ -370,7 +390,7 @@ window.Core = (() => {
     };
     const v = get();
     for (let k = 0; k < gone.length; k++) pins.delete(gone[k]);
-    refs = [];
+    refs = outerRefs;
     return v;
   }
 
@@ -440,6 +460,17 @@ window.Core = (() => {
   }
   const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 
+  // ---- the clone's gear (slice 5l) ----
+  // (`kit`: [blade(wi, hand, grip) → descriptor number or −1, field(b, f),
+  // reach(wi, hand, grip), grips(wi) → bits], the weapons by their index in
+  // ctx.weapons)
+  function gearDecide(g, view, d, ctx, knobs, now, rng, kit) {
+    cbs[4] = rng || null;
+    [cbs[9], cbs[10], cbs[11], cbs[12]] = kit;
+    try { return call("gear_decide", [g, view, d, ctx, knobs, now, !!rng], 3); } finally { cbs[4] = cbs[9] = cbs[10] = cbs[11] = cbs[12] = null; }
+  }
+  const gearBlow = (g, result) => call("gear_blow", [g, result], 2);
+
   // ---- the swing's posing (Attack's: crates/core/src/attack.rs) ----
   // A weapon row lent to the core once, by its key (the core keeps what
   // posing reads of it; the page's rows do not change).
@@ -464,5 +495,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

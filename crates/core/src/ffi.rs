@@ -1021,7 +1021,7 @@ static mut ROWS: Vec<Option<crate::attack::Row>> = Vec::new();
 /// Tape [row] → kept as row `key` (the page's key for it).
 #[unsafe(no_mangle)]
 #[allow(static_mut_refs)]
-pub extern "C" fn attack_row(key: u32) {
+pub extern "C" fn attack_row(key: u32) -> u32 {
     let a = tape_args();
     let rows = unsafe { &mut ROWS };
     let k = key as usize;
@@ -1029,6 +1029,8 @@ pub extern "C" fn attack_row(key: u32) {
         rows.resize(k + 1, None);
     }
     rows[k] = Some(crate::attack::Row::from_val(a.first().unwrap_or(crate::val::undef())));
+    // (an answer all the same: the page reads one after every call)
+    tape_answer(&crate::val::Val::Undef)
 }
 
 /// Tape [style, grip, hand, kind, variant, height] for posing handle `h`
@@ -1051,4 +1053,99 @@ pub unsafe extern "C" fn attack_trial_path(h: u32, key: u32) -> u32 {
         None => tape_answer(&Val::Null),
         Some(p) => tape_answer(&Val::Arr(p.iter().flat_map(|(b, t)| [b[0], b[1], b[2], t[0], t[1], t[2]]).map(Val::Num).collect())),
     }
+}
+
+// ---- the clone's gear (slice 5l) ----
+
+/// The page's answers for Gear (cb 9: a weapon's blade, its descriptor's
+/// number or −1; cb 10: a descriptor's field; cb 11: its reach; cb 12: its
+/// grips, 1 | 2 bits); the trial run here, on the posing handle the blade
+/// names.
+struct PageKit;
+const KIT_STYLES: [&str; 7] = ["blade", "blade2", "spear", "spear1", "dagger", "fists", "shield"];
+impl crate::gear::Kit for PageKit {
+    fn blade(&mut self, weapon: f64, left: bool, grip: f64) -> Option<crate::gear::Blade> {
+        use crate::blade::Head;
+        let b = unsafe { cb(9, weapon, if left { 0.0 } else { 1.0 }, grip) };
+        if b < 0.0 {
+            return None;
+        }
+        let field = |f: f64| unsafe { cb(10, b, f, 0.0) };
+        let (st, key, rig, head) = (field(0.0), field(1.0), field(2.0), field(3.0));
+        Some(crate::gear::Blade {
+            style: if st >= 0.0 { KIT_STYLES.get(st as usize).copied().unwrap_or("?") } else { "?" },
+            key: (key >= 0.0).then_some(key as u32),
+            rig: (rig > 0.0).then_some(rig as u32),
+            head: match head as i32 {
+                0 => Head::Edged,
+                1 => Head::Blunt,
+                2 => Head::Piercing,
+                _ => Head::Other,
+            },
+            grip,
+            left,
+        })
+    }
+    fn reach(&mut self, weapon: f64, left: bool, grip: f64) -> f64 {
+        unsafe { cb(11, weapon, if left { 0.0 } else { 1.0 }, grip) }
+    }
+    fn grips(&mut self, weapon: f64) -> (bool, bool) {
+        let g = unsafe { cb(12, weapon, 0.0, 0.0) } as u32;
+        (g & 1 != 0, g & 2 != 0)
+    }
+    #[allow(static_mut_refs)]
+    fn trial(&mut self, w: &crate::gear::Blade, heavy: bool, variant: &str, height: f64, fwd: f64, at: f64) -> f64 {
+        let (Some(key), Some(h)) = (w.key, w.rig) else { return f64::INFINITY };
+        let Some(Some(row)) = (unsafe { ROWS.get(key as usize) }) else { return f64::INFINITY };
+        let m = unsafe { &mut *(h as usize as *mut Motion) };
+        m.attack();
+        let Motion { rig, attack, .. } = m;
+        let c = attack.as_mut().unwrap();
+        let st = c.stances.clone();
+        let p = c.trial_path(rig, &st, key, row, w.style, Some(w.grip), w.left, heavy, variant, height);
+        crate::attack::trial_gap(p.as_deref().map(|v| &v[..]), fwd, 0.0, at)
+    }
+}
+
+/// Tape [g, view, d, ctx, knobs, now, hasRng] → [g, { decision, guard,
+/// line, say }] (Gear.decide past its `off`).
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut g = a[0].spread();
+    let mut rng = page_rng();
+    let r = crate::gear::decide(&mut PageKit, &mut g, &a[1], &a[2], &a[3], &a[4], a[5].num(), if a[6].truthy() { Some(&mut rng) } else { None });
+    tape_answer(&Val::Arr(vec![g, r]))
+}
+/// Tape [g, result] → g (Gear.blow).
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_blow() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(2, Val::Undef);
+    let mut g = a[0].spread();
+    crate::gear::blow(&mut g, a[1].str().unwrap_or(""));
+    tape_answer(&g)
+}
+/// Tape [view, ctx, gun] → the bow's score (Gear.bowScore), or a gun's.
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_bow_score() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(3, Val::Undef);
+    tape_answer(&Val::Num(crate::gear::bow_score_of(&a[0], &a[1], a[2].truthy())))
+}
+
+/// The strings the core has made that the page has not been told yet,
+/// told now (for a call the page makes from inside another's callback:
+/// the two tables must agree before it sends its own). Its length.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_tell() -> u32 {
+    let t = unsafe { &mut TAPE_OUT };
+    t.clear();
+    crate::val::tell_all(t);
+    t.len() as u32
 }
