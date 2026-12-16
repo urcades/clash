@@ -978,7 +978,7 @@ window.Outfit = (() => {
         if (W.shades) { begin("sunglasses", "polymer", "over", null, 30); stick("front", -3, 3, 36, 37, 1, (u, v) => (Math.abs(u) >= 1 ? [20, 22, 26] : [60, 60, 60])); }
         break;
       }
-      case "visor-rig": { // (round 13, sandbox 57710a6)
+      case "visor-rig": { // (round 13, sandbox 34eda54)
         // (round 13) power-armour-adjacent: a light grey padded suit with
         // plates at the knees and thighs, a bulky helmet with a big tinted
         // wraparound visor and pods at the ears, a chunky slate-blue modular
@@ -1012,13 +1012,14 @@ window.Outfit = (() => {
         // it; a mesh panel on each side of the crown; a dial and buttons on
         // the cheeks; a lip at the back
         const GREY = [176, 178, 176], PALE = [198, 200, 198], SHADE = [140, 142, 142];
-        const OPEN = (x, y) => y >= 31 && y <= 38 && Math.abs(x) <= 4 - (y <= 32 ? 1 : 0);
-        const SEE = (x, y) => y >= 31 && y <= 33 && Math.abs(x) <= 2; // the face through the visor
+        // the face opening runs from the brow to the nose; below it the chin
+        // guard closes over the mouth and jaw
+        const OPEN = (x, y) => y >= 33 && y <= 38 && Math.abs(x) <= 4;
         begin("helmet", "polymer", "armour", (x, y, z) => (OPEN(x, y) && z >= 3 ? "glass" : null), 2400);
         const shellOf = (x, y, z) => {
           const e = (Math.abs(x) / 6.3) ** 3 + (Math.abs(y - 36.6) / 7.4) ** 3 + (Math.abs(z + 0.3) / 7.8) ** 3;
           if (e > 1) return false;
-          if (y <= 33 && z > 7 - (33 - y) * 0.7) return false; // the jaw cut back
+          if (y <= 32 && z > 8 - (32 - y) * 0.6) return false; // the jaw cut back
           if (y >= 42 && z > 4) return false; // the brow rounded over
           return true;
         };
@@ -1030,15 +1031,16 @@ window.Outfit = (() => {
           if (z >= 2 && OPEN(x, y)) {
             // the face opening: the visor one cell in from the shell's face
             if (z > 6) continue;
-            if (SEE(x, y)) { if (z >= 5) continue; rgb = mix([30, 30, 32], [0, 0, 0], 0.2); }
-            else {
-              const streak = y >= 34 && (x === -2 || x === 0 || x === 1);
-              rgb = streak ? mix([250, 210, 60], [230, 110, 30], x === 1 ? 0.8 : (38 - y) * 0.12) : [22, 22, 26];
-            }
+            // an orange visor, like snow goggles: gold at the brow, deep
+            // orange below, shading toward rose at the sides as polarized
+            // lenses do; a few pale streaks of reflection
+            const t = (38 - y) / 5, side = Math.abs(x) / 4;
+            rgb = mix(mix([250, 196, 54], [232, 108, 30], t), [196, 70, 92], side * side * 0.55);
+            if ((x === -2 && y >= 35) || (x === 1 && y >= 36)) rgb = mix(rgb, [255, 244, 200], 0.5);
           } else if (z >= 2 && (OPEN(x + 1, y) || OPEN(x - 1, y) || OPEN(x, y + 1) || OPEN(x, y - 1)) && z >= front.get(x + "," + y) - 1) rgb = [36, 36, 38]; // the opening's rim
           else if (Math.abs(x) >= 5 && y >= 38 && y <= 42 && z >= -1 && z <= 4) rgb = (x + y + z) & 1 ? [104, 106, 106] : [150, 152, 152]; // the mesh
           else if (y >= 42 && z <= -3 && z >= -6 && Math.abs(x) <= 3) rgb = PALE; // a pale panel on the crown
-          else if (y <= 31 && z >= 2 && Math.abs(x) <= 3) rgb = PALE; // the chin bar's plate
+          else if (y <= 32 && z >= -2) rgb = (y === 32 && z >= -1) || (z === -2) ? [36, 36, 38] : y <= 31 && z >= 2 && Math.abs(x) <= 4 ? (z >= 5 && Math.abs(x) <= 1 && (y & 1) ? [120, 122, 122] : PALE) : vary([188, 190, 188], x, y, z, 0.02, 184); // the chin guard, a seam where it meets the shell
           put(key(x, y, z), rgb);
         }
         // the peak: a cap's bill jutting out over the visor
