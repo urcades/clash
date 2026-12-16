@@ -314,6 +314,21 @@ impl World {
                     }
                 }
             }
+            Msg::Poses(rows) => {
+                for b in rows {
+                    let body = i64::from(b.body);
+                    if body == GHOST {
+                        continue;
+                    }
+                    if self.npc(body).is_none() && !(self.sets.contains(&body) && self.add_npc(now, "poses", body, None)) {
+                        continue;
+                    }
+                    let pose = dm::Pose { pos: b.pos, yaw: b.yaw, lift: b.lift, pitch: b.pitch, roll: b.roll, cdeg: b.cdeg.iter().map(|&c| f64::from(c)).collect() };
+                    if let Some(n) = self.npc_mut(body).filter(|n| n.puppet) {
+                        dm::push(&mut n.track, f64::from(b.t), pose, now);
+                    }
+                }
+            }
             Msg::Shove(rows) => {
                 for (body, v, down) in rows {
                     self.shoved_at.insert(body, now);
@@ -441,6 +456,30 @@ impl World {
         for (_, l) in lines {
             self.send(&l);
         }
+    }
+
+    /// puppetSet(n, now): another page's body as its page posed it, a
+    /// moment ago.
+    pub fn puppet_set(&mut self, i: usize, now: f64) -> bool {
+        let interp = self.tuned("dm.interp_ms").unwrap_or(100_000.0) / 1000.0;
+        let floor = self.tuned("dm.interp_min_ms").unwrap_or(100_000.0) / 1000.0;
+        let Some(r) = self.rig.as_ref() else { return false };
+        let n = &mut self.npcs[i];
+        let Some(p) = dm::at(&mut n.track, now, interp, Some(floor)) else { return false };
+        let a = n.angles.get_or_insert_with(|| r.zero());
+        dm::angles(&p, r, a);
+        n.root.pos = p.pos;
+        n.state.pos = p.pos;
+        n.root.yaw = p.yaw;
+        n.state.yaw = p.yaw;
+        n.pose.yaw = p.yaw;
+        n.root.pitch = p.pitch;
+        n.root.roll = p.roll;
+        n.state.known = true;
+        let ms = super::view::mortal_state(n.caps.as_ref().map(|c| c.caps));
+        n.f.locked = ms == "dead" || ms == "unconscious";
+        n.f.crumpled = n.f.locked;
+        true
     }
 
     /// chooseFoes(now): each bot's foe this frame.

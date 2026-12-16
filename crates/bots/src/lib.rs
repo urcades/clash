@@ -105,7 +105,10 @@ impl Host {
         }
         for i in 0..self.world.npcs.len() {
             if self.world.npcs[i].puppet {
-                continue; // TODO: puppetSet (others' bodies posed from their poses)
+                if self.world.sets.contains(&self.world.npcs[i].id) {
+                    self.world.puppet_set(i, now);
+                }
+                continue;
             }
             self.world.driving = Some(self.world.npcs[i].id);
             self.world.npc_pose(i, now);
