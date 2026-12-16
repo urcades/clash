@@ -26,6 +26,10 @@ fn main() {
     let events = rec::read(&text);
     let guns = events.iter().any(|e| matches!(e, Event::Start { url, .. } if url.contains("&guns")));
     let mut host = Host::new(guns, Box::new(rng::Keyed::default()));
+    let think_to = args.iter().position(|a| a == "--think").and_then(|i| args.get(i + 1)).cloned();
+    if think_to.is_some() {
+        host.world.think_log = Some(vec![]);
+    }
     let (mut frames, mut sent, mut clock) = (0u64, 0usize, 0.0f64);
     let cpu = std::time::Instant::now();
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -40,6 +44,7 @@ fn main() {
         match e {
             Event::Frame { .. } => {
                 frames += 1;
+                host.world.frame_no = frames;
                 host.frame(clock);
                 if let Some(d) = dump.as_mut() {
                     writeln!(d, "{}", host.world.dump(frames)).unwrap();
@@ -59,6 +64,9 @@ fn main() {
     out.flush().unwrap();
     if let Some(d) = dump.as_mut() {
         d.flush().unwrap();
+    }
+    if let (Some(p), Some(log)) = (think_to, host.world.think_log.as_ref()) {
+        std::fs::write(p, log.join("\n") + "\n").expect("the think file");
     }
     eprintln!("replayed {frames} frames, {sent} lines sent; {:.1} s", cpu.elapsed().as_secs_f64());
 }

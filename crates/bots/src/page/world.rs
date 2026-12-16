@@ -92,6 +92,23 @@ pub struct World {
     pub knobs: super::knobs::Knobs,
     /// The weapons module's state (muscle, swing timing, worn items).
     pub weps: Weps,
+    /// `itemCells`: each item's voxels' materials, in order (what armour weighs).
+    pub cells: HashMap<i64, Vec<u8>>,
+    /// armourWeight's 250 ms memory and burdenOf's for the frame.
+    pub armour_weights: HashMap<i64, (f64, f64)>,
+    pub burden_memo: HashMap<i64, movement::Burden>,
+    /// `lungsOf`, `bloodOf`, `breaks`.
+    pub lungs: HashMap<i64, f64>,
+    pub blood: BTreeMap<i64, crate::net::Blood>,
+    pub breaks: Vec<crate::net::Break>,
+    /// The rig's posing (Motion), made with the rig, and the reaches
+    /// measured on it.
+    pub motion: Option<Box<clash_core::motion::Motion>>,
+    pub reach: super::view::Reach,
+    /// The frame's number and each Core.think's arguments as JSON
+    /// (replay --think), when kept.
+    pub frame_no: u64,
+    pub think_log: Option<Vec<String>>,
 }
 
 impl World {
@@ -138,12 +155,23 @@ impl World {
             Msg::Caps(bodies) => {
                 // TODO(6c): Bout.holding (held with a running cut), lungs (Wind.setLungs), showCaps
                 for (body, entry) in bodies {
+                    self.lungs.insert(body, entry.lungs_pm as f64);
                     if let Some(n) = self.npc_mut(body) {
                         n.caps = Some(entry);
                     }
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Blood(b) => self.blood = b,
+            // TODO(6e): Bout.holdWhole while a cut runs (melee)
+            Msg::Breaks(b) => self.breaks = b,
+            Msg::ItemVoxels { item, voxels } => {
+                if voxels.is_empty() {
+                    self.cells.remove(&(item as i64));
+                } else {
+                    self.cells.insert(item as i64, voxels.iter().map(|v| v.material).collect());
+                }
+            }
             Msg::Holds(mut h) => {
                 // TODO(6e): Clone.holdsArrive's gate while a cut runs (melee), handlingHeard's sounds, Rack.swapHeld
                 let holds = std::mem::take(&mut h.holds);
@@ -288,6 +316,7 @@ impl World {
                 for n in self.npcs.iter_mut() {
                     n.angles = Some(r.zero());
                 }
+                self.motion = Some(Box::new(clash_core::motion::Motion::new(r.core.clone())));
                 self.rig = Some(r);
             }
             Err(e) => eprintln!("anatomy: {e}"),

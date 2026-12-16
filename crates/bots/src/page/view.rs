@@ -85,8 +85,18 @@ impl Reach {
     /// The row's key for the core's measures (one per distinct row).
     pub fn key_of(&mut self, row: &Val) -> u32 {
         let k = format!("{row:?}");
+        if let Some(&n) = self.keys.get(&k) {
+            return n;
+        }
         let n = self.keys.len() as u32;
-        *self.keys.entry(k).or_insert(n)
+        self.keys.insert(k, n);
+        // (lent to the core's trials, as Core.rowKey's rows are)
+        clash_core::ffi::lend_row(n, Row::from_val(row));
+        n
+    }
+    /// The key of a row already kept.
+    pub fn known_key(&self, row: &Val) -> Option<u32> {
+        self.keys.get(&format!("{row:?}")).copied()
     }
     pub fn reach(&mut self, m: &mut Motion, row: &Val, style: Style, grip: u8, left: bool) -> f64 {
         let key = self.key_of(row);

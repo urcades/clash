@@ -88,8 +88,17 @@ impl Host {
     /// A frame of the page (requestAnimationFrame's), at `now`.
     pub fn frame(&mut self, now: f64) {
         // TODO(6d): frameOnce up to here (main.js 11406-12076)
+        self.world.burden_memo.clear();
         self.world.choose_foes(now);
-        // TODO(6d): each bot driven (npcThink), corpsesFrame
+        for i in 0..self.world.npcs.len() {
+            if self.world.npcs[i].puppet {
+                continue;
+            }
+            self.world.driving = Some(self.world.npcs[i].id);
+            self.world.npc_think(i, now);
+            self.world.driving = None;
+        }
+        // TODO(6d): corpsesFrame
         self.world.dm_frame(now);
     }
 }

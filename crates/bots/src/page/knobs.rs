@@ -50,6 +50,12 @@ pub struct Knobs {
     pub clone_run_speed: Option<f64>,
     pub regear_ms: Option<f64>,
     pub dash_drop_m: Option<f64>,
+    /// `parryWindowMs`, `parryRestMs`, `raiseMs`, `guardWeights`.
+    pub parry_window_ms: f64,
+    pub parry_rest_ms: f64,
+    pub raise_ms: f64,
+    pub raise_g: Option<f64>,
+    pub walk_g: Option<f64>,
 }
 
 impl Default for Knobs {
@@ -59,7 +65,7 @@ impl Default for Knobs {
         for (k, v) in [("light", 0.6), ("heavy", 0.25), ("charged", 0.15), ("pauseMin", 600.0), ("pauseMax", 1200.0), ("chargeMs", 900.0), ("walk", 2.8), ("cloneRest", w.clone_rest), ("cloneReady", w.clone_ready)] {
             mind.set(k, v.into());
         }
-        Knobs { mind, wind: w, crouch: Crouch::default(), sight: HashMap::new(), evade: true, evade_range: 1.8, clone_run_speed: None, regear_ms: None, dash_drop_m: None }
+        Knobs { mind, wind: w, crouch: Crouch::default(), sight: HashMap::new(), evade: true, evade_range: 1.8, clone_run_speed: None, regear_ms: None, dash_drop_m: None, parry_window_ms: 240.0, parry_rest_ms: 300.0, raise_ms: super::guard::RAISE_MS, raise_g: None, walk_g: None }
     }
 }
 
@@ -106,6 +112,11 @@ impl Knobs {
             "gear.pick_margin_pm" => mk.set("pickMargin", (max0(value) / 1000.0).into()),
             "gear.follow_ms" => mk.set("followMs", max0(value).into()),
             "clone.stand" => mk.set("stand", (if value > 0.0 { 1.0 } else { 0.0 }).into()),
+            "parry.window_ms" => self.parry_window_ms = max0(value / 1000.0),
+            "parry.rest_ms" => self.parry_rest_ms = max0(value / 1000.0),
+            "guard.raise_ms" => self.raise_ms = max0(value / 1000.0),
+            "guard.raise_g" => self.raise_g = Some(max0(value)),
+            "guard.walk_g" => self.walk_g = Some(max0(value)),
             "dash.drop_mm" => self.dash_drop_m = Some(max0(value / 1000.0)),
             _ if key.starts_with("sight.") => {
                 let v = value / 1000.0;
