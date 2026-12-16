@@ -37,7 +37,7 @@ pub struct Kit {
 
 /// The kits, in the screens' order: the duel's and the deathmatch's five,
 /// then (Shellshock) the guns-only mode's, everyone in power armour.
-pub const KITS: [Kit; 10] = [
+pub const KITS: [Kit; 17] = [
     // a cloth fauld only, and a mace
     Kit { name: "naked", armour: [N, N, N, C, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("mace", 1)), left: None, pack: false },
     // padded cloth, every piece it makes; a broadsword and a buckler; a pack
@@ -59,6 +59,14 @@ pub const KITS: [Kit; 10] = [
     // the shotgun and the carbine (from Blocks), both in two hands
     Kit { name: "breacher", armour: [P; PIECES], right: Some((crate::gun::SHOTGUN, 2)), left: None, pack: false },
     Kit { name: "ranger", armour: [P; PIECES], right: Some((crate::gun::CARBINE, 2)), left: None, pack: false },
+    // (modern guns, slice 1) the seven bullet guns, each in both hands
+    Kit { name: "marksman", armour: [P; PIECES], right: Some((crate::gun::SNIPER, 2)), left: None, pack: false },
+    Kit { name: "gunner", armour: [P; PIECES], right: Some((crate::gun::GATLING, 2)), left: None, pack: false },
+    Kit { name: "magnum", armour: [P; PIECES], right: Some((crate::gun::HAND_CANNON, 2)), left: None, pack: false },
+    Kit { name: "rifleman", armour: [P; PIECES], right: Some((crate::gun::BURST_RIFLE, 2)), left: None, pack: false },
+    Kit { name: "suppressor", armour: [P; PIECES], right: Some((crate::gun::LMG, 2)), left: None, pack: false },
+    Kit { name: "slugger", armour: [P; PIECES], right: Some((crate::gun::SLUG_GUN, 2)), left: None, pack: false },
+    Kit { name: "sprayer", armour: [P; PIECES], right: Some((crate::gun::SMG, 2)), left: None, pack: false },
 ];
 
 /// (Shellshock) Whether kit `k` is the guns-only mode's (it holds a gun).

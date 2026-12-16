@@ -44,14 +44,16 @@ fn grip_dir() -> V3 {
 }
 fn grips_of(weapon: &str) -> V3 {
     match weapon {
-        "revolver" => [1.0, -3.0, 0.0],
-        "rifle" | "shotgun" | "carbine" => [0.5, -3.0, 0.0],
+        "revolver" | "hand-cannon" => [1.0, -3.0, 0.0],
+        "rifle" | "shotgun" | "carbine" | "sniper" | "gatling" | "burst-rifle" | "lmg" | "slug-gun" => [0.5, -3.0, 0.0],
         _ => [0.5, -1.0, 0.0],
     }
 }
 fn butt_of(weapon: &str) -> V3 {
     match weapon {
-        "carbine" => [0.5, -14.0, 0.0],
+        "carbine" | "burst-rifle" => [0.5, -14.0, 0.0],
+        "sniper" => [0.5, -18.0, 0.0],
+        "gatling" => [0.5, -10.0, 0.0],
         _ => [0.5, -16.0, 0.0],
     }
 }

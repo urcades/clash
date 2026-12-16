@@ -49,6 +49,18 @@ pub const SHOTGUN: &str = "shotgun";
 pub const PELLET: &str = "pellet";
 pub const CARBINE: &str = "carbine";
 pub const CARBINE_ROUND: &str = "carbine-round";
+/// (Modern guns, slice 1: `docs/superpowers/specs/2026-12-16-modern-guns-
+/// design.md`) seven bullet guns, kits only, and their new rounds.
+pub const SNIPER: &str = "sniper";
+pub const SNIPER_ROUND: &str = "sniper-round";
+pub const GATLING: &str = "gatling";
+pub const HAND_CANNON: &str = "hand-cannon";
+pub const CANNON_ROUND: &str = "cannon-round";
+pub const BURST_RIFLE: &str = "burst-rifle";
+pub const LMG: &str = "lmg";
+pub const SLUG_GUN: &str = "slug-gun";
+pub const SLUG: &str = "slug";
+pub const SMG: &str = "smg";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -96,13 +108,55 @@ pub struct GunRow {
     pub spread_mrad: i32,
     pub bloom_mrad: i32,
     pub bloom_most_mrad: i32,
+    /// (Modern guns) ms to reload a whole load; 0: the `gun.reload_ms`
+    /// knob's.
+    pub reload_ms: i32,
+    /// (Modern guns) It fires only held in both hands (the hand cannon).
+    pub two_hand: bool,
+    /// (Modern guns, the page's, sent with the row) rounds a pull fires
+    /// `cycle_ms` apart (the burst rifle), then `rest_ms` before the next
+    /// pull; 0 or 1: one.
+    pub burst: u8,
+    pub rest_ms: i32,
+    /// (Modern guns, the page's) ms the gun turns, held, before its first
+    /// round (the gatling).
+    pub spin_ms: i32,
+    /// (Modern guns, the page's) how far F zooms with it, per mille; 0:
+    /// the page's own.
+    pub zoom_pm: i32,
+    /// (Modern guns, the page's) the cone aimed down the sight, per mille
+    /// of the hip's; 0: the page's own (the sniper's is far tighter).
+    pub aimed_pm: i32,
 }
+
+/// (Modern guns) The new fields as the older rows have them.
+const PLAIN: GunRow = GunRow {
+    round: ROUND,
+    speed_mm_s: 0,
+    mag: 0,
+    spare: 0,
+    cycle_ms: 0,
+    kick_mrad: 0,
+    auto: false,
+    round_ms: 0,
+    pellets: 1,
+    spread_mrad: 0,
+    bloom_mrad: 0,
+    bloom_most_mrad: 0,
+    reload_ms: 0,
+    two_hand: false,
+    burst: 1,
+    rest_ms: 0,
+    spin_ms: 0,
+    zoom_pm: 0,
+    aimed_pm: 0,
+};
 
 /// Every gun row: the pistol (a semi-automatic, one hand, fifteen 8 g
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 5] = [
+pub const GUNS: [(&str, GunRow); 12] = [
     (
         PISTOL,
         GunRow {
@@ -118,6 +172,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 10,
             bloom_mrad: 6,
             bloom_most_mrad: 40,
+            ..PLAIN
         },
     ),
     (
@@ -135,6 +190,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 8,
             bloom_mrad: 14,
             bloom_most_mrad: 45,
+            ..PLAIN
         },
     ),
     (
@@ -152,6 +208,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 6,
             bloom_mrad: 4,
             bloom_most_mrad: 40,
+            ..PLAIN
         },
     ),
     (
@@ -171,6 +228,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 45,
             bloom_mrad: 10,
             bloom_most_mrad: 30,
+            ..PLAIN
         },
     ),
     (
@@ -190,6 +248,143 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 7,
             bloom_mrad: 4,
             bloom_most_mrad: 40,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a heavy bolt-action rifle: five 42 g rounds at
+        // 880 m/s (~16 kJ, four rifles' worth), a hard kick, lost from the
+        // hip but dead true down its scope (six times)
+        SNIPER,
+        GunRow {
+            round: SNIPER_ROUND,
+            speed_mm_s: 880_000,
+            mag: 5,
+            spare: 25,
+            cycle_ms: 1400,
+            kick_mrad: 320,
+            spread_mrad: 22,
+            bloom_mrad: 20,
+            bloom_most_mrad: 60,
+            reload_ms: 3000,
+            zoom_pm: 6000,
+            aimed_pm: 25,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a rotary gun: it spins up before it fires, then
+        // pours rifle rounds at 33 a second from a 150-round belt (and 100
+        // more), a long reload
+        GATLING,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 150,
+            spare: 100,
+            cycle_ms: 30,
+            kick_mrad: 22,
+            auto: true,
+            spread_mrad: 14,
+            bloom_mrad: 2,
+            bloom_most_mrad: 50,
+            reload_ms: 6000,
+            spin_ms: 600,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a heavy handgun firing a 20 g hollow point at
+        // 460 m/s (~2.1 kJ); it fires only in both hands
+        HAND_CANNON,
+        GunRow {
+            round: CANNON_ROUND,
+            speed_mm_s: 460_000,
+            mag: 5,
+            spare: 20,
+            cycle_ms: 400,
+            kick_mrad: 260,
+            spread_mrad: 8,
+            bloom_mrad: 25,
+            bloom_most_mrad: 60,
+            reload_ms: 2400,
+            two_hand: true,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a burst rifle: three rifle rounds a pull 55 ms
+        // apart, a third of a second between bursts, a tight cone
+        BURST_RIFLE,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 36,
+            spare: 72,
+            cycle_ms: 55,
+            kick_mrad: 30,
+            spread_mrad: 3,
+            bloom_mrad: 5,
+            bloom_most_mrad: 25,
+            burst: 3,
+            rest_ms: 330,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a drum-fed light machine gun: 100 rifle rounds at
+        // 11 a second, steadier than the gatling, a long reload
+        LMG,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 100,
+            spare: 100,
+            cycle_ms: 90,
+            kick_mrad: 40,
+            auto: true,
+            spread_mrad: 9,
+            bloom_mrad: 3,
+            bloom_most_mrad: 35,
+            reload_ms: 5500,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a pump gun firing one solid 28 g slug a shell at
+        // 480 m/s (~3.2 kJ): what pellets cannot break, it does
+        SLUG_GUN,
+        GunRow {
+            round: SLUG,
+            speed_mm_s: 480_000,
+            mag: 6,
+            spare: 24,
+            cycle_ms: 750,
+            kick_mrad: 200,
+            round_ms: 500,
+            spread_mrad: 6,
+            bloom_mrad: 15,
+            bloom_most_mrad: 40,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a machine pistol: forty pistol rounds at 25 a
+        // second, wild from the hip
+        SMG,
+        GunRow {
+            round: ROUND,
+            speed_mm_s: 380_000,
+            mag: 40,
+            spare: 80,
+            cycle_ms: 40,
+            kick_mrad: 22,
+            auto: true,
+            spread_mrad: 14,
+            bloom_mrad: 3,
+            bloom_most_mrad: 55,
+            reload_ms: 1600,
+            ..PLAIN
         },
     ),
 ];
@@ -197,7 +392,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
 /// (Slice 3) Whether round `weapon` opens up in flesh (a hollow point:
 /// the pistol's and the revolver's), not a full-jacketed rifle round.
 pub fn hollow(weapon: &str) -> bool {
-    weapon == ROUND || weapon == HEAVY_ROUND
+    weapon == ROUND || weapon == HEAVY_ROUND || weapon == CANNON_ROUND
 }
 
 /// The gun row of weapon `weapon`, if it is a gun.
@@ -462,6 +657,10 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         if let Some(why) = unable(&r, f.body, hand, now_ms)? {
             return refuse(why);
         }
+        // (modern guns: the hand cannon fires only in both hands)
+        if g.two_hand && tx.holds.get(&(f.body, if hand == LEFT { RIGHT } else { LEFT }))? != Some(gun) {
+            return refuse("it takes both hands".into());
+        }
         let had = r.draws.get(&f.body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
         if had.since_ms != 0 {
             return refuse("reloading".into());
@@ -552,8 +751,10 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
             }
             usize::try_from(n).unwrap_or(usize::MAX).saturating_mul(usize::from(g.pellets.max(1)))
         } else {
-            if since < k.reload_ms {
-                return refuse(format!("the reload is done in {} ms", k.reload_ms - since));
+            // (modern guns: a gun's own reload time, else the knob's)
+            let whole = if g.reload_ms > 0 { i64::from(g.reload_ms) } else { k.reload_ms };
+            if since < whole {
+                return refuse(format!("the reload is done in {} ms", whole - since));
             }
             usize::MAX
         };

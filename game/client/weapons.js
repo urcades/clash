@@ -50,7 +50,9 @@ window.Weapons = (() => {
   // colours by shape (`colours`); the sword's are Attack.sword's own
   const STEEL = [188, 194, 204], GUARD = [120, 96, 60], HILT = [70, 52, 40];
   const DARK_WOOD = [74, 50, 32], WOOD = [112, 78, 48], PALE = [214, 218, 224], IRON = [96, 100, 108];
-  const RAG = [92, 78, 58], CLAY = [148, 86, 56]; // (hazards, slice 3) a torch's rag, an oil pot's clay
+  const RAG = [92, 78, 58], CLAY = [148, 86, 56];
+  // (modern guns) black polymer, dark gunmetal, olive drab, the scope's glass
+  const POLYMER = [40, 42, 44], GUNMETAL = [70, 74, 82], DRAB = [86, 92, 64], GLASS = [90, 140, 170]; // (hazards, slice 3) a torch's rag, an oil pot's clay
   const COLOURS = {
     sword: { blade: STEEL, guard: GUARD, grip: HILT },
     dagger: { blade: STEEL, guard: GUARD, grip: HILT },
@@ -358,6 +360,80 @@ window.Weapons = (() => {
       d.run(2, 4, () => [-150, -10], IRON);
       d.run(7, d.n - 1, () => [15, 35], STEEL);
       d.run(7, 14, () => [-15, 15], IRON);
+    },
+    // (modern guns, slice 1) the sniper: a long drab stock with a cheek
+    // rest, a dark receiver with the bolt's knob, a scope on top, a long
+    // heavy barrel to a broad muzzle brake
+    sniper: (d) => {
+      const butt = Math.round(380 / d.v);
+      d.run(-butt, -1, (t) => [-110 + 80 * t, 45], DRAB);
+      d.run(-butt + 2, -butt + 6, () => [45, 60], DRAB);
+      d.run(0, 7, () => [-15, 55], GUNMETAL);
+      d.run(1, 3, () => [-80, -15], GUNMETAL);
+      d.span(5, -20, -10, STEEL, 1);
+      d.run(-2, 9, () => [60, 90], POLYMER);
+      d.span(-2, 60, 90, GLASS);
+      d.span(9, 60, 90, GLASS);
+      d.run(8, d.n - 3, () => [15, 45], GUNMETAL);
+      d.run(d.n - 2, d.n - 1, () => [5, 55], POLYMER, 1);
+    },
+    // the gatling: a squat steel housing with a carry handle, a bundle of
+    // barrels (three columns deep) held by two collars, a belt box under
+    gatling: (d) => {
+      const back = Math.round(200 / d.v);
+      d.run(-back, 2, () => [-40, 60], GUNMETAL, 1);
+      d.run(-back + 1, 0, () => [60, 80], POLYMER);
+      d.run(-2, 4, () => [-140, -40], DRAB, 1);
+      d.run(3, d.n - 1, () => [-15, 45], STEEL, 1);
+      d.span(6, -25, 55, IRON, 1);
+      d.span(d.n - 3, -25, 55, IRON, 1);
+    },
+    // the hand cannon: a big dark slab of a slide, a long barrel, a thick
+    // grip
+    "hand-cannon": (d) => {
+      d.run(-d.g, d.n - 1, () => [15, 65], GUNMETAL);
+      d.span(d.n - 1, 25, 55, POLYMER);
+      d.run(-d.g - 1, -1, () => [-75, 15], POLYMER);
+      d.span(1, -25, 15, IRON);
+    },
+    // the burst rifle: a bullpup-like slab: a drab stock and body, a
+    // magazine behind the grip's line, a short sight on top, a barrel
+    "burst-rifle": (d) => {
+      const butt = Math.round(280 / d.v);
+      d.run(-butt, 6, (t, y) => (y < 0 ? [-80 + 50 * t, 45] : [-25, 55]), DRAB);
+      d.run(-butt + 2, -butt + 5, () => [-130, -80], POLYMER);
+      d.run(1, 4, () => [55, 75], POLYMER);
+      d.run(7, d.n - 1, () => [10, 35], GUNMETAL);
+      d.run(7, 13, () => [-15, 10], DRAB);
+    },
+    // the LMG: a stock, a wide receiver with a round drum under it, a heavy
+    // barrel with a carrying handle and a bipod folded under the muzzle
+    lmg: (d) => {
+      const butt = Math.round(320 / d.v);
+      d.run(-butt, -1, (t) => [-90 + 60 * t, 40], POLYMER);
+      d.run(0, 8, () => [-20, 60], GUNMETAL, 1);
+      d.run(1, 7, (t) => [-170 + 60 * Math.abs(t - 0.5), -20], DRAB, 2);
+      d.run(9, d.n - 1, () => [15, 45], STEEL);
+      d.run(10, 14, () => [60, 75], POLYMER);
+      d.run(d.n - 8, d.n - 2, () => [-10, 15], IRON);
+    },
+    // the slug gun: the pump gun's shape, darker, with a rifled barrel's
+    // ribbed shroud
+    "slug-gun": (d) => {
+      const butt = Math.round(320 / d.v);
+      d.run(-butt, -1, (t) => [-100 + 70 * t, 40], POLYMER);
+      d.run(0, 6, () => [-15, 55], GUNMETAL);
+      d.run(7, d.n - 1, (t, y) => [20, y % 3 === 0 ? 60 : 50], STEEL);
+      d.run(7, d.n - 3, () => [-10, 15], IRON);
+      d.run(8, 15, () => [-25, 20], DRAB);
+    },
+    // the SMG: a stubby black box over the hand, the magazine down
+    // through the grip, a short barrel with a suppressor-thick muzzle
+    smg: (d) => {
+      d.run(-d.g, 7, () => [10, 60], POLYMER);
+      d.run(-d.g - 3, -1, () => [-100, 10], POLYMER);
+      d.run(8, d.n - 1, () => [20, 50], GUNMETAL);
+      d.span(1, -20, 10, IRON);
     },
     // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,
     // a flat leaf blade to a keen point

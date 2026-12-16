@@ -407,7 +407,7 @@ const duelMain = (DM) => {
   // them yet, and these defaults stand until it does). The `over_*` values
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
-  Input.attach(input, canvas, () => cam.sensitivity / (1 + (AIM_ZOOM - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
+  Input.attach(input, canvas, () => cam.sensitivity / (1 + (aimZoom() - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
   // the camera's last view matrix, where sounds are heard from)
@@ -1209,6 +1209,7 @@ const duelMain = (DM) => {
     cb.feet = Feet.create();
     cb.sensesPrime = true;
   }
+  window.duelChooserClose = () => closeChooser(performance.now()); // (modern guns, browser checks: a kit sent by hand, back to the fight)
   // (the new-game screens) Start: the body chosen (`choose <name>
   // [female]`), then its kit; nothing was sent before
   function startChosen() {
@@ -2339,7 +2340,9 @@ const duelMain = (DM) => {
     aimT = now;
     aimUp = aimWanted() ? Math.min(1, aimUp + dt / AIM_EASE_MS) : Math.max(0, aimUp - dt / AIM_EASE_MS);
   }
-  const aimFov = () => cam.fov_deg / (1 + (AIM_ZOOM - 1) * aimUp);
+  // (modern guns: the held gun's own zoom, the sniper's scope)
+  const aimZoom = () => { const g = Gun.held(holds, arms, PLAYER); return (g && Gun.zoomOf(g.row)) || AIM_ZOOM; };
+  const aimFov = () => cam.fov_deg / (1 + (aimZoom() - 1) * aimUp);
   const aimWalk = (sample) => (aimUp > 0 ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
   // The first thing along the camera's middle line: { point, body (CLONE
   // or null), t (m from the camera) }; the far point when nothing.
@@ -2875,7 +2878,7 @@ const duelMain = (DM) => {
   // (Gun.recoilNew's), its reload (Lodged.progress's shape: { since }), and
   // the pose's ease for each body ({ w, t }).
   let gunReadyAt = 0;
-  const gunRecoil = Gun.recoilNew(), gunReload = { since: null, spent: false };
+  const gunRecoil = Gun.recoilNew(), gunReload = { since: null, spent: false }, gunTrigger = Gun.triggerNew();
   const gunShows = new Map([[PLAYER, { w: 0, t: 0 }], [CLONE, { w: 0, t: 0 }]]);
   const gunKnobs = () => Gun.knobs(tuningValues);
   const GUN_EASE_MS = 140;
@@ -2921,18 +2924,35 @@ const duelMain = (DM) => {
     // that fires on (the rifle) fires at its cycle while the button is held)
     const two = gunHands(PLAYER, gun) === 2, mine = (hand) => two || hand === (gun.hand ? "right" : "left");
     const press = !!inp.pressed && mine(pressedHand(fp, inp.pressed));
-    const holding = !press && Gun.auto(gun.row) && gunAuto && (Input.attackHeld(input, "right") && mine("right") || Input.attackHeld(input, "left") && mine("left"));
-    if (!press && !holding) { if (!Input.attackHeld(input, "right") && !Input.attackHeld(input, "left")) gunAuto = false; return; }
+    const anyHeld = Input.attackHeld(input, "right") && mine("right") || Input.attackHeld(input, "left") && mine("left");
+    const holding = !press && Gun.auto(gun.row) && gunAuto && anyHeld;
+    // (modern guns: a burst runs on by itself once pulled)
+    const bursting = gunTrigger.burstLeft > 0;
+    if (!anyHeld && !press) gunTrigger.spunSince = null;
+    if (!press && !holding && !bursting) { if (!Input.attackHeld(input, "right") && !Input.attackHeld(input, "left")) gunAuto = false; return; }
     if (press) {
       inp.pressed = null;
       fp.early = null;
       gunAuto = true;
     }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
-    gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
+    // (modern guns: one that takes both hands clicks dry in one)
+    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    // (modern guns: the gatling turns before its first round, held)
+    const spin = Gun.spinMs(gun.row);
+    if (spin > 0) {
+      if (gunTrigger.spunSince === null) gunTrigger.spunSince = now;
+      if (now - gunTrigger.spunSince < spin) return;
+    }
+    // (modern guns: a pull of a burst gun fires its burst)
+    if (!bursting && Gun.burstOf(gun.row) > 1) gunTrigger.burstLeft = Gun.burstOf(gun.row);
+    if (gunTrigger.burstLeft > 0) gunTrigger.burstLeft--;
+    // (modern guns: timed from when the round was due while it fires on, so
+    // a 25-a-second gun is not held to the frame rate's multiples)
+    gunReadyAt = (now - gunReadyAt < 34 ? gunReadyAt : now) + Math.max(20, Number(gun.row.cycle_ms) || 120) + (gunTrigger.burstLeft > 0 ? 0 : Gun.restMs(gun.row));
     const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const muzzle = gunFrom(bowAim(standEye || player.p));
-    if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
     if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
@@ -7587,7 +7607,7 @@ const duelMain = (DM) => {
     const r = gunRounds(cb.id, gun), kg = Gun.roundKg(arms, gun.row.round);
     return {
       guard: geared.guard, gun, hands: gunHands(cb.id, gun), loaded: r.loaded.map((q) => q.round).filter((q) => !flying.has(q)), spare: r.spare.length,
-      reloadMs: gunKnobs().reloadMs, recoil: cb.recoil, vel: cb.vel, dragC: Gun.dragPerM(bowKnobs(), kg),
+      reloadMs: Number(gun.row.reload_ms) > 0 ? Number(gun.row.reload_ms) : gunKnobs().reloadMs, recoil: cb.recoil, vel: cb.vel, // (modern guns: a gun's own reload) dragC: Gun.dragPerM(bowKnobs(), kg),
       sees: !cb.senses.belief || cb.senses.belief.kind === "sees", // (not from memory: a round through a wall is wasted) swinging: !!fc.swing || !!cloneTake, locked: fc.locked,
       youReach: view && view.other && Number.isFinite(view.other.reach) ? view.other.reach : 1, putLine: Rack.putLine(gun.hand ? "right" : "left", false, cb.id),
     };
