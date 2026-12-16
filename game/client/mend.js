@@ -71,7 +71,7 @@ window.Mend = (() => {
     if (!ctx.force && dist < knobs.range) {
       m.state = "back";
       const k = dist > 1e-6 ? STEP / dist : 0;
-      const goal = [Math.max(-limit(), Math.min(limit(), M[0] + dx * k)), Math.max(-limit(), Math.min(limit(), M[1] + dz * k))];
+      const goal = [Math.max(-limit(), Math.min(limit(), M[0] + dx * k)), Math.max(-limit() - (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), Math.min(limit() + (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), M[1] + dz * k))];
       const face = Math.atan2(M[0] - P[0], M[1] - P[1]);
       return { decision: { ...d, attack: null, dash: false, dashIn: false, run: true, goal, face, pace: null, intent: "mend", mode: "mend" }, line: null, say: "backing off to wrap", wrapping: false };
     }

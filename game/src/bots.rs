@@ -28,9 +28,11 @@ pub const SCRIPT: &str = include_str!("../client/tools/bots.mjs");
 pub const RETRY: Duration = Duration::from_secs(5);
 
 /// (Bots over both cores) How many helpers share the bots: `CLASH_BOT_HOSTS`
-/// (1 to 4), else 2 (the live box's cores).
+/// (1 to 4), else 1: on the live box (two burstable cores) two helpers each
+/// still ran the whole world, cost ~46% more CPU and gave no faster bots
+/// (2026-12-16); 2 may pay off on a box with steady cores.
 pub fn hosts() -> u8 {
-    std::env::var("CLASH_BOT_HOSTS").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(2).clamp(1, 4)
+    std::env::var("CLASH_BOT_HOSTS").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4)
 }
 
 /// The helper process, while it runs, and when it was last started.

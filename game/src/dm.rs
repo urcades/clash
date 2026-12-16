@@ -1854,6 +1854,16 @@ impl Match {
     }
 }
 
+impl Match {
+    /// (Blades turned by armour, shown) A blow's `glanced` frame
+    /// (`wire::glanced`) to every page but the striking one's (`conn`) and
+    /// the bots' helpers (sparks and sound are for eyes and ears).
+    pub fn glanced(&self, conn: u64, line: &str) {
+        let mut inner = self.lock();
+        inner.outs.retain(|(c, b, out)| *c == conn || *b == HOST || out.text(line));
+    }
+}
+
 fn send_all(inner: &mut Inner, text: &str) {
     inner.outs.retain(|(_, _, out)| out.text(text));
 }

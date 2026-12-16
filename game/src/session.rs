@@ -1195,6 +1195,16 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         // that owns each body pushed (the match keeps it for the move check)
         // (slice 4: each with whether it was past the body's balance, by
         // its legs, mass and muscle and its page's poise: knocked down)
+        // (blades turned by armour, shown) where armour turned a blow's edge
+        // or point: to this page and, in the deathmatch, to every other
+        let glance = |attacker: BodyId, s: &strike::Struck| {
+            if let Some(line) = wire::glanced(attacker, s) {
+                out.text(&line);
+                if let Some(seat) = &seat {
+                    seat.m.glanced(seat.conn, &line);
+                }
+            }
+        };
         let shove = |s: &strike::Struck| {
             if s.shoves.is_empty() {
                 return;
@@ -1370,7 +1380,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             Ok(ClientMsg::Choose(name, form)) => crate::build::choose(&db, &name, form),
             // (the new-game screens: the kit chosen with the body, at Start)
-            Ok(ClientMsg::Kit(n)) => crate::kits::choose(&db, n, now_ms()),
+            // (the gun range, slice 2: and its magazines on the chest rig)
+            Ok(ClientMsg::Kit(n)) => crate::kits::choose(&db, n, now_ms()).and_then(|()| {
+                if !crate::place::is_range() {
+                    return Ok(());
+                }
+                crate::gun::stock_held(&db, bodies::PLAYER).map_err(|e| format!("could not fill the rig: {e}"))
+            }),
             Ok(ClientMsg::Grow(body, report)) => {
                 if grow_rate.allow(came) {
                     crate::growth::effort(&db, body, report)
@@ -1391,6 +1407,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::clash(c));
                     }
                     out.text(&wire::struck(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
@@ -1402,6 +1419,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::lived(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
@@ -1412,6 +1430,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                         out.text(&wire::met(c));
                     }
                     out.text(&wire::flailed(&s));
+                    glance(req.attacker, &s);
                     shove(&s);
                 })
             }
@@ -1420,7 +1439,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 fire_seen.clear();
                 postures.forget(None);
                 // (inventory, slice 3: and the packs laid again by the racks)
-                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).map_err(|e| e.to_string())
+                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).and_then(|()| crate::ladder::range_arm(&db)).map_err(|e| e.to_string())
             }
             Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {
@@ -1568,6 +1587,24 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             .map_err(|e| format!("could not make the opponent: {e}"))
                         })
                         .and_then(|(back, (build, suit))| {
+                            // (the gun range: a gun and the range's suit
+                            // for the rung, in place of a blade's loadout)
+                            if crate::place::is_range() {
+                                let rung = db.read(|r| crate::ladder::rung(r)).map_err(|e| format!("could not read the ladder: {e}"))?;
+                                let (gun, grip, suit) = crate::ladder::range_kit(rung, seed);
+                                crate::respawn::spawn_suited(&db, &spawn, &[], &build, &suit, now_ms())?;
+                                db.write(|tx| {
+                                    let id = crate::gun::arm(tx, bodies::CLONE, gun, bodies::RIGHT)?;
+                                    bodies::set_grip(tx, bodies::CLONE, id, grip, bodies::RIGHT)
+                                })
+                                    .map_err(|e| format!("could not arm the opponent: {e}"))?;
+                                // (slice 2: its magazines on its chest rig)
+                                crate::gun::stock_held(&db, bodies::CLONE).map_err(|e| format!("could not arm the opponent: {e}"))?;
+                                if let Some(id) = back {
+                                    crate::ladder::bring_back(&db, id)?;
+                                }
+                                return Ok(back);
+                            }
                             let loadout = db
                                 .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                                 .map_err(|e| format!("could not draw a loadout: {e}"))?;

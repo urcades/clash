@@ -797,7 +797,8 @@ pub fn refill(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<HashMap<(u
     let own = crate::creature::row_in(tx, body)?.suit;
     // (shellshock: power armour is hung only to be worn at once, by a body
     // whose suit names it: no stand keeps it)
-    let power = tx.suits.get(&body)?.is_some_and(|s| s.pieces.contains(&POWER));
+    // (the gun range: its stands hang power armour for anyone to take)
+    let power = crate::place::is_range() || tx.suits.get(&body)?.is_some_and(|s| s.pieces.contains(&POWER));
     let mut hung = HashMap::new();
     for (id, suit, piece) in stand_of(tx, body)? {
         let worn = tx.read().item_voxels.range((id, 0)..=(id, u16::MAX)).next().is_some();
@@ -1081,7 +1082,8 @@ pub fn restock(db: &fold3::schema::Db<crate::schema::Arena>, now_ms: u64) -> fol
             if !bodies_seen.contains(&body) {
                 continue;
             }
-            for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE] {
+            // (the gun range: its stands' power armour refills too)
+            for suit in [CLOTH, MAIL, LIGHT_PLATE, HEAVY_PLATE].into_iter().chain(crate::place::is_range().then_some(POWER)) {
                 for piece in 0..PIECES as u8 {
                     if spec(suit, piece).is_none() {
                         continue;

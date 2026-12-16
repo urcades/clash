@@ -51,6 +51,11 @@ use crate::schema::{Arena, ArenaRead, BodyId};
 /// close in time are the same fall.
 pub const PAIR_MS: u64 = 1_500;
 
+/// ms: a fall's time in the air (from the last pose on the ground to the
+/// pose that lands it, as they came in) is taken this much longer, for the
+/// network's jitter, before the drop is held to what that time allows.
+pub const AIR_SLACK_MS: u64 = 150;
+
 /// The knobs a pose is seen by, natural units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Knobs {
@@ -62,6 +67,9 @@ pub struct Knobs {
     pub push_ms: u64,
     /// Whether the page's `fallcheck` lines are compared.
     pub check: bool,
+    /// mm/s²: Move's gravity (`move.sv_gravity`): no fall comes down
+    /// faster.
+    pub gravity_mm_s2: i64,
 }
 
 impl Knobs {
@@ -73,6 +81,7 @@ impl Knobs {
             step_mm: i32::try_from(get("move.STEP")?).unwrap_or(300),
             push_ms: u64::try_from(get("fall.push_ms")? / 1000).unwrap_or(0),
             check: get("fall.check")? > 0,
+            gravity_mm_s2: get("move.sv_gravity")?,
         })
     }
 }
@@ -187,6 +196,15 @@ struct Body {
     /// body that left on its feet and went limp in the air (its page plays
     /// the landing's blow at once) still lands here.
     left_limp: bool,
+    /// ms: when it was last seen on the ground.
+    ground_ms: u64,
+}
+
+/// mm: the most a body can come down in `ms` of falling at `gravity_mm_s2`
+/// (from rest, [`AIR_SLACK_MS`] added).
+pub fn most_drop_mm(gravity_mm_s2: i64, ms: u64) -> i64 {
+    let t = i64::try_from(ms.saturating_add(AIR_SLACK_MS)).unwrap_or(i64::MAX / 4).min(60_000);
+    gravity_mm_s2.max(0).saturating_mul(t * t) / 2_000_000
 }
 
 /// One durable store's bodies' feet ([`of`]).
@@ -232,7 +250,7 @@ impl Falls {
         {
             return kn;
         }
-        let kn = db.read(Knobs::read).unwrap_or(Knobs { air_mm: 60, step_mm: 300, push_ms: 400, check: false });
+        let kn = db.read(Knobs::read).unwrap_or(Knobs { air_mm: 60, step_mm: 300, push_ms: 400, check: false, gravity_mm_s2: 27_500 });
         *k = Some((Instant::now(), kn));
         kn
     }
@@ -249,6 +267,7 @@ impl Falls {
         if !b.seen {
             b.seen = true;
             b.air = Air { air: !grounded, top: y, ground_y: y, ..Air::default() };
+            b.ground_ms = t;
             return Seen { air: !grounded, top_mm: y, landing: None };
         }
         let pushing = b.shoved_ms.is_some_and(|s| t >= s && t - s <= k.push_ms);
@@ -257,11 +276,22 @@ impl Falls {
         if b.air.air && !was_air {
             b.left_limp = ragdoll;
         }
+        let aloft_ms = t.saturating_sub(b.ground_ms);
+        if !b.air.air {
+            b.ground_ms = t;
+        }
         let limp = b.left_limp;
         let top_mm = if b.air.air { b.air.top } else { y };
         // (its feet on what holds them, as the page's Move puts them: the
         // pose seen up to `fall.air_mm` over it)
         let on = footing.map_or(y, |g| g.min(y));
+        // (no body comes down further than gravity takes it in the time it
+        // was seen in the air: poses that jump about, two pages playing one
+        // body, a backlog, do not make a run of falls from on high)
+        let landed = landed.map(|(top, pushed)| {
+            let most = i64::from(on).saturating_add(most_drop_mm(k.gravity_mm_s2, aloft_ms));
+            (i32::try_from(i64::from(top).min(most)).unwrap_or(top), pushed)
+        });
         let landing = landed.and_then(|(top, pushed)| {
             (i64::from(top) - i64::from(on) > i64::from(k.step_mm) && !limp).then(|| Landing {
                 body,
@@ -478,7 +508,7 @@ mod tests {
         db
     }
 
-    const K: Knobs = Knobs { air_mm: 60, step_mm: 300, push_ms: 400, check: false };
+    const K: Knobs = Knobs { air_mm: 60, step_mm: 300, push_ms: 400, check: false, gravity_mm_s2: 27_500 };
 
     #[test]
     fn the_rule_is_the_pages() {
@@ -534,6 +564,27 @@ mod tests {
         f.see(&K, CLONE, 3000, &p(2000), None);
         f.forget(CLONE);
         assert!(f.see(&K, CLONE, 3033, &p(-300), Some(-300)).landing.is_none());
+    }
+
+    #[test]
+    fn poses_that_jump_about_make_no_run_of_falls_from_on_high() {
+        // (live, 2026-12-15: a body struck by ~20 landings at full force
+        // in 3 s) poses 8 m up and on the floor, one after the other
+        let f = Falls::default();
+        let p = |y: i32| Pose::rest([0, y, 0], 0);
+        let mut worst = 0;
+        for i in 0..90u64 {
+            let (y, foot) = if i % 2 == 0 { (0, Some(0)) } else { (8000, None) };
+            if let Some(l) = f.see(&K, CLONE, i * 33, &p(y), foot).landing {
+                worst = worst.max(l.top_mm);
+            }
+        }
+        assert!(worst <= 700, "a fall from {worst} mm in 66 ms");
+        // a real fall from 8 m (Move's gravity: 0.76 s) is all there
+        f.see(&K, CLONE, 10_000, &p(8000), Some(8000));
+        f.see(&K, CLONE, 10_033, &p(7990), None);
+        let l = f.see(&K, CLONE, 10_800, &p(0), Some(0)).landing.expect("a landing");
+        assert_eq!(l.top_mm, 8000);
     }
 
     /// A body walked as Move walks it (60 frames a second, its hull on the
