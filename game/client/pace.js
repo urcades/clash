@@ -210,7 +210,7 @@ window.Pace = (() => {
   // the cost of the attack `a` (pre's), by ctx's wind and swing
   function costOf(ctx) {
     const c = ctx || {}, W = window.Wind, wk = c.wind || (W ? W.DEFAULTS : {});
-    return (a) => (globalThis.__lastCost = cost(a, wk, num(c.chargeMs, 900), typeof c.swing === "function" ? c.swing(a) : null));
+    return (a) => cost(a, wk, num(c.chargeMs, 900), typeof c.swing === "function" ? c.swing(a) : null);
   }
   // its answer kept: { decision, guard, say }
   function took(p, d, [p2, out, guard, say]) {
