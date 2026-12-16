@@ -43,6 +43,7 @@ pub mod motion;
 pub mod lodged;
 pub mod page;
 pub mod organs;
+pub mod outfits;
 pub mod pain;
 pub mod ladder;
 pub mod place;

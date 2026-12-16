@@ -1857,6 +1857,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Kind(body, kind)) => crate::creature::set_kind(&db, body, kind),
             // (body cosmetics) a body's look, kept and sent in the `kind` frame
             Ok(ClientMsg::Look(body, code)) => crate::build::set_look(&db, body, code),
+            // (outfits as items) the test line that dresses a body in one
+            Ok(ClientMsg::Outfit(body, name)) => crate::outfits::dress(&db, body, &name),
             // (blood, slice 2) wrapping, picking up a roll, and the test aids
             Ok(ClientMsg::Wrap(body, step)) => {
                 if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {

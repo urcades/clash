@@ -1405,6 +1405,9 @@ pub enum ClientMsg {
     /// eyes, beard), packed by the browser (`groom.js`) into a number under
     /// [`crate::build::LOOK_MAX`]; the server only keeps and sends it.
     Look(BodyId, i64),
+    /// (Outfits as items) a test line: body takes off what it wears and
+    /// puts on outfit `name` (`crate::outfits`; "none": nothing).
+    Outfit(BodyId, String),
     /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
     /// stops (`wrap-stop`) wrapping a wound.
     Wrap(BodyId, u8),
@@ -2231,6 +2234,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 .map(|k| ClientMsg::Kind(body, k))
                 .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 4)".into())
         }
+        ["outfit", body, name] => {
+            let body = fighter(body).map_err(|_| "an outfit line names a fighter".to_string())?;
+            if *name == "none" || crate::outfits::outfit(name).is_some() {
+                Ok(ClientMsg::Outfit(body, (*name).to_string()))
+            } else {
+                Err(format!("there is no outfit {name}"))
+            }
+        }
         ["look", body, code] => {
             let body = fighter(body).map_err(|_| "a look line names a fighter".to_string())?;
             code.parse::<i64>()
@@ -2463,6 +2474,8 @@ mod tests {
     fn the_kind_and_undead_lines() {
         assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
         assert_eq!(parse("look 1 70000"), Ok(ClientMsg::Look(PLAYER, 70000)));
+        assert_eq!(parse("outfit 1 legionary"), Ok(ClientMsg::Outfit(PLAYER, "legionary".into())));
+        assert!(parse("outfit 1 tuxedo").is_err());
         assert!(parse("look 1 -1").is_err());
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
