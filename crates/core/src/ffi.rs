@@ -1,0 +1,952 @@
+//! The page's way in (WebAssembly): plain numbers and pointers, no glue
+//! library. `game/client/core.js` is the other side.
+//!
+//! Handles are the boxed things' addresses. The page asks for where a
+//! place's arrays are ([`place_ptr`]) and writes them itself. Answers too
+//! long for a number go in the out buffer ([`out_ptr`]): f64s.
+//!
+//! The page lends what this calls back (`env.cb(kind, x, y, z)`: 0 the
+//! danger a search weighs, 1 a straight walk's danger, 2 its footing) and
+//! the clock (`env.now()`, ms).
+
+#![allow(clippy::missing_safety_doc)]
+
+use crate::nav::{self, Body, Nav, Scratch, Waypoint};
+use crate::place::Place;
+use crate::contact::{self, Blade, Body as Placed, Profile, Reach, Zone};
+use crate::flight;
+use crate::motion::{Foot, Motion, State, Walker as Stride};
+use crate::walk::{self, Frame, Ground, Walker, Wet};
+
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn cb(kind: u32, x: f64, y: f64, z: f64) -> f64;
+    fn now() -> f64;
+}
+
+static mut OUT: Vec<f64> = Vec::new();
+static mut SCRATCH: Option<Scratch> = None;
+static mut WAY: Vec<Waypoint> = Vec::new();
+static mut REACH: Vec<(usize, f64)> = Vec::new();
+
+#[allow(static_mut_refs)]
+fn out() -> &'static mut Vec<f64> {
+    unsafe { &mut OUT }
+}
+#[allow(static_mut_refs)]
+fn scratch() -> &'static mut Scratch {
+    unsafe { SCRATCH.get_or_insert_with(Scratch::default) }
+}
+
+unsafe fn place<'a>(h: u32) -> &'a Place {
+    unsafe { &*(h as usize as *const Place) }
+}
+unsafe fn place_mut<'a>(h: u32) -> &'a mut Place {
+    unsafe { &mut *(h as usize as *mut Place) }
+}
+unsafe fn nav<'a>(h: u32) -> &'a mut Nav {
+    unsafe { &mut *(h as usize as *mut Nav) }
+}
+
+/// Where the out buffer is (after a call that filled it).
+#[unsafe(no_mangle)]
+pub extern "C" fn out_ptr() -> u32 {
+    out().as_ptr() as usize as u32
+}
+
+// ---- the place ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn place_new(count: u32, gw: i32, gd: i32, cw: i32, cd: i32, ids: u32) -> u32 {
+    Box::into_raw(Box::new(Place::new(count as usize, gw, gd, cw, cd, ids as usize))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn place_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Place) });
+}
+/// Its field (m) and the corners of its ground (mm, and its cell) and index.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn place_frame(h: u32, f0: f64, f1: f64, f2: f64, f3: f64, f4: f64, f5: f64, gx0: f64, gz0: f64, cell: f64, cx0: i32, cz0: i32) {
+    let p = unsafe { place_mut(h) };
+    p.field = [f0, f1, f2, f3, f4, f5];
+    (p.ground.x0, p.ground.z0, p.ground.cell) = (gx0, gz0, cell);
+    (p.cols.x0, p.cols.z0) = (cx0, cz0);
+}
+/// Where one of its arrays is: 0 blocks (i32), 1 level (u8), 2 off (u8),
+/// 3 the ground's index (i32), 4 the ground's tops (f64), 5 the index's
+/// starts (i32), 6 its ids (i32), 7 its tops (f64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn place_ptr(h: u32, which: u32) -> u32 {
+    let p = unsafe { place_mut(h) };
+    (match which {
+        0 => p.blocks.as_mut_ptr() as usize,
+        1 => p.level.as_mut_ptr() as usize,
+        2 => p.off.as_mut_ptr() as usize,
+        3 => p.ground.index.as_mut_ptr() as usize,
+        4 => p.ground.top.as_mut_ptr() as usize,
+        5 => p.cols.start.as_mut_ptr() as usize,
+        6 => p.cols.ids.as_mut_ptr() as usize,
+        _ => p.cols.top.as_mut_ptr() as usize,
+    }) as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn place_hits(h: u32, x: f64, y: f64, z: f64, height: f64, r: f64) -> u32 {
+    u32::from(unsafe { place(h) }.hits([x, y, z], height, r))
+}
+/// The ground's top, NaN for none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn place_ground_at(h: u32, x: f64, z: f64, y: f64, reach: f64) -> f64 {
+    unsafe { place(h) }.ground_at(x, z, y, reach).unwrap_or(f64::NAN)
+}
+
+// ---- the map ----
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_new(p: u32, hull: f64, height: f64, step: f64, jump: f64) -> u32 {
+    Box::into_raw(Box::new(Nav::new(unsafe { place(p) }, Body { hull, height, step, jump }))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Nav) });
+}
+/// Built for about `ms` (the page's clock): whether done.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_grow(h: u32, p: u32, ms: f64) -> u32 {
+    let t0 = unsafe { now() };
+    let more = || ms == f64::INFINITY || unsafe { now() } - t0 <= ms;
+    u32::from(unsafe { nav(h) }.grow(unsafe { place(p) }, more))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_touch(h: u32, x0: f64, z0: f64, x1: f64, z1: f64) {
+    unsafe { nav(h) }.touch(x0, z0, x1, z1);
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_digest(h: u32) -> u32 {
+    unsafe { nav(h) }.digest()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_nodes(h: u32) -> u32 {
+    unsafe { nav(h) }.nodes() as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_node_at(h: u32, x: f64, y: f64, z: f64) -> i32 {
+    unsafe { nav(h) }.node_at([x, y, z]) as i32
+}
+/// A node's middle, in the out buffer (3).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nav_node_xyz(h: u32, node: u32) {
+    let p = unsafe { nav(h) }.node_xyz(node as usize);
+    let o = out();
+    o.clear();
+    o.extend_from_slice(&p);
+}
+
+fn search_danger(on: u32) -> Option<impl FnMut(f64, f64, f64) -> f64> {
+    (on != 0).then_some(|x, y, z| unsafe { cb(0, x, y, z) })
+}
+
+/// The way (`Nav.find`): its waypoints in the out buffer, 5 each (x y z
+/// kind node), and their number; −1 for none.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, static_mut_refs)]
+pub unsafe extern "C" fn nav_find(h: u32, ax: f64, ay: f64, az: f64, cx: f64, cy: f64, cz: f64, max_drop: f64, budget: f64, danger: u32) -> i32 {
+    let n = unsafe { nav(h) };
+    let way = unsafe { &mut WAY };
+    let mut d = search_danger(danger);
+    let found = n.find(scratch(), [ax, ay, az], [cx, cy, cz], max_drop, budget, d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64), way);
+    if !found {
+        return -1;
+    }
+    let o = out();
+    o.clear();
+    for w in way.iter() {
+        o.extend_from_slice(&[w.at[0], w.at[1], w.at[2], f64::from(w.kind), w.node as f64]);
+    }
+    way.len() as i32
+}
+
+/// Every place reachable (`Nav.spot` scores them): 4 each in the out
+/// buffer (x y z cost), in the order settled, and their number; −1 none.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, static_mut_refs)]
+pub unsafe extern "C" fn nav_reachable(h: u32, ax: f64, ay: f64, az: f64, max_cost: f64, max_drop: f64, budget: f64, danger: u32) -> i32 {
+    let n = unsafe { nav(h) };
+    let reach = unsafe { &mut REACH };
+    let mut d = search_danger(danger);
+    if !n.reachable(scratch(), [ax, ay, az], max_cost, max_drop, budget, d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64), reach) {
+        return -1;
+    }
+    let o = out();
+    o.clear();
+    for &(v, g) in reach.iter() {
+        let p = n.node_xyz(v);
+        o.extend_from_slice(&[p[0], p[1], p[2], g]);
+    }
+    reach.len() as i32
+}
+
+/// Whether a body walks straight from a to c (`Nav.clear`).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nav_clear(p: u32, ax: f64, ay: f64, az: f64, cx: f64, cy: f64, cz: f64, step: f64, height: f64, hull: f64, danger: u32, footing: u32) -> u32 {
+    let mut d = (danger != 0).then_some(|x, y, z| unsafe { cb(1, x, y, z) });
+    let mut f = (footing != 0).then_some(|x, y, z| unsafe { cb(2, x, y, z) });
+    u32::from(nav::clear(
+        unsafe { place(p) },
+        [ax, ay, az],
+        [cx, cy, cz],
+        step,
+        height,
+        hull,
+        d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64),
+        f.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64),
+    ))
+}
+
+// ---- the walker's feet ----
+
+/// What a step is told and answers (`IO`, 40 f64s; the page writes it at
+/// [`io_ptr`]): 0-2 its feet (where its move takes it; out: where it is),
+/// 3 vy, 4 air, 5 swim, 6 a slide? 7-8 it, 9 a shove? 10-11 it; 12-14 from;
+/// 15 hull, 16 height, 17 step, 18 gravity, 19 jump speed; 20 in water?
+/// 21 depth, 22 afloat, 23 wade, 24 swim, 25-26 flow, 27 level, 28 float y,
+/// 29 sink; 30 snow? 31 its drag; 32 hold; 33 a nudge? 34-35 it; 36 Move
+/// there, 37 sv_accelerate, 38 sv_maxspeed, 39 PUSH_DRAG.
+static mut IO: [f64; 40] = [0.0; 40];
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn io_ptr() -> u32 {
+    unsafe { IO.as_ptr() as usize as u32 }
+}
+
+/// One step of the walker in IO (`Nav.stepBody`); IO's walker updated.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
+    let io = unsafe { &mut IO };
+    let on = |v: f64| v != 0.0;
+    let mut s = Walker {
+        pos: [io[0], io[1], io[2]],
+        vy: io[3],
+        air: on(io[4]),
+        swim: on(io[5]),
+        slide: on(io[6]).then_some([io[7], io[8]]),
+        shove: on(io[9]).then_some([io[10], io[11]]),
+    };
+    let from = [io[12], io[13], io[14]];
+    let o = Frame { hull: io[15], height: io[16], step: io[17], gravity: io[18], jump_speed: io[19] };
+    let at = Ground {
+        wet: on(io[20]).then_some(Wet { depth: io[21], afloat: on(io[22]), wade: io[23], swim: io[24], flow: [io[25], io[26]], level: io[27], float_y: io[28], sink: io[29] }),
+        snow_drag: on(io[30]).then_some(io[31]),
+        hold: io[32],
+        nudge: on(io[33]).then_some([io[34], io[35]]),
+        moves: on(io[36]),
+        sv_accelerate: io[37],
+        sv_maxspeed: io[38],
+        push_drag: io[39],
+    };
+    walk::step_body(unsafe { place(p) }, &mut s, from, dt, jump != 0, &o, &at);
+    io[0..3].copy_from_slice(&s.pos);
+    io[3] = s.vy;
+    io[4] = f64::from(u8::from(s.air));
+    io[5] = f64::from(u8::from(s.swim));
+    let (a, b) = (s.slide.is_some(), s.slide.unwrap_or_default());
+    (io[6], io[7], io[8]) = (f64::from(u8::from(a)), b[0], b[1]);
+    let (a, b) = (s.shove.is_some(), s.shove.unwrap_or_default());
+    (io[9], io[10], io[11]) = (f64::from(u8::from(a)), b[0], b[1]);
+}
+
+// ---- posing (Motion's) ----
+
+/// A rig the page describes (`Core.rig`) in this buffer of f64s: the counts
+/// of parts, bones and joints; the torso, neck and head joints and the head
+/// part; per side (left, right) its leg, knee, foot, arm, forearm, hand and
+/// fingers joints, its leg and foot parts and its shin bone (−1 for none);
+/// then per part its pivot and parent, per bone its part, parent, joint,
+/// whether it has a knee and that, per joint its part, kind, dof count and
+/// per dof axis, sign, lo, hi.
+static mut DESC: Vec<f64> = Vec::new();
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn desc_ptr(n: u32) -> u32 {
+    let d = unsafe { &mut DESC };
+    d.clear();
+    d.resize(n as usize, 0.0);
+    d.as_ptr() as usize as u32
+}
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn motion_new() -> u32 {
+    use crate::rig::{Bone, Dof, Joint, Kind, Part, Rig, SideKeys};
+    let d = unsafe { &DESC };
+    let mut i = 0;
+    let mut next = || {
+        i += 1;
+        d[i - 1]
+    };
+    let ix = |x: f64| (x >= 0.0).then_some(x as usize);
+    let (np, nb, nj) = (next() as usize, next() as usize, next() as usize);
+    let (torso, neck, head, head_part) = (ix(next()), ix(next()), ix(next()), ix(next()));
+    let mut side = [SideKeys::default(); 2];
+    for s in side.iter_mut() {
+        *s = SideKeys { leg: ix(next()), knee: ix(next()), foot: ix(next()), arm: ix(next()), forearm: ix(next()), hand: ix(next()), fingers: ix(next()), leg_part: ix(next()), foot_part: ix(next()), shin_bone: ix(next()) };
+    }
+    let parts = (0..np).map(|_| Part { pivot: [next(), next(), next()], parent: ix(next()) }).collect();
+    let bones = (0..nb)
+        .map(|_| {
+            let (part, parent, joint, knee) = (next() as usize, ix(next()), ix(next()), next() != 0.0);
+            let k = [next(), next(), next()];
+            Bone { part, parent, joint, knee: knee.then_some(k) }
+        })
+        .collect();
+    let mut joint_part = Vec::with_capacity(nj);
+    let joints = (0..nj)
+        .map(|_| {
+            joint_part.push(ix(next()));
+            let kind = Kind::of(next() as u32);
+            let n = next() as usize;
+            Joint { kind, dofs: (0..n).map(|_| Dof { axis: next() as usize, sign: next(), lo: next(), hi: next() }).collect() }
+        })
+        .collect();
+    let rig = Rig { parts, bones, joints, joint_part, torso, neck, head, head_part, side };
+    Box::into_raw(Box::new(Motion::new(rig))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn motion_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Motion) });
+}
+
+/// What posing is told (`MIO`, 100 f64s, at [`mio_ptr`]): 0-39 the walker
+/// record (0 ready, 1 D, 2 G, 3 v, 4 w, 5 r, 6 lift, 7-8 dir, 9-10 tr,
+/// 11 c, 12 skew, 13-14 Q, 15 wide; from 16, 12 a foot: stance, e, ex, dx,
+/// b, gl, glo, len, zlo, xlo, dxlo, lands; NaN for unset); 40-67 the state
+/// (40 speed, 41 stride, 42 air, 43 boost, 44-45 travel, 46 t, 47 vy,
+/// 48-49 lame, 50 down, 51 downFor, 52-54 look yaw, pitch, waist, 55 a
+/// breath? 56-59 it, 60 shiver, 61 limp, 62 limpFor? 63 dead, 64 crouch,
+/// 65 posing); 68-99 limpFor by part.
+static mut MIO: [f64; 100] = [0.0; 100];
+
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn mio_ptr() -> u32 {
+    unsafe { MIO.as_ptr() as usize as u32 }
+}
+
+fn walker_in(io: &[f64; 100]) -> Stride {
+    let on = |v: f64| v != 0.0;
+    let mut k = Stride { ready: on(io[0]), d: io[1], g: io[2], v: io[3], w: io[4], r: io[5], lift: io[6], dir: [io[7], io[8]], tr: [io[9], io[10]], c: io[11], skew: io[12], q: [io[13], io[14]], wide: io[15], ..Stride::default() };
+    for (n, f) in k.feet.iter_mut().enumerate() {
+        let o = &io[16 + 12 * n..28 + 12 * n];
+        *f = Foot { stance: on(o[0]), e: o[1], ex: o[2], dx: o[3], b: o[4], gl: o[5], glo: o[6], len: o[7], zlo: o[8], xlo: o[9], dxlo: o[10], lands: o[11] };
+    }
+    k
+}
+fn walker_out(k: &Stride, io: &mut [f64; 100]) {
+    io[..16].copy_from_slice(&[f64::from(u8::from(k.ready)), k.d, k.g, k.v, k.w, k.r, k.lift, k.dir[0], k.dir[1], k.tr[0], k.tr[1], k.c, k.skew, k.q[0], k.q[1], k.wide]);
+    for (n, f) in k.feet.iter().enumerate() {
+        io[16 + 12 * n..28 + 12 * n].copy_from_slice(&[f64::from(u8::from(f.stance)), f.e, f.ex, f.dx, f.b, f.gl, f.glo, f.len, f.zlo, f.xlo, f.dxlo, f.lands]);
+    }
+}
+
+/// The walker record in MIO moved on by dt to the state's speed (40, ≥ 0),
+/// stride (41), travel (44-45) and boost (43) (`Motion.step`).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn motion_step(h: u32, dt: f64) {
+    let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &mut MIO) };
+    let mut k = walker_in(io);
+    m.step(&mut k, io[40], io[41], [io[44], io[45]], io[43], dt);
+    walker_out(&k, io);
+}
+
+/// The angle set for the state in MIO (with its walker record when
+/// `walker`) into the out buffer: each joint's dofs in turn, then lift and
+/// speed; the count (`Motion.angles` but the posture).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn motion_angles(h: u32, walker: u32) -> u32 {
+    let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &MIO) };
+    let on = |v: f64| v != 0.0;
+    let k = (walker != 0).then(|| walker_in(io));
+    let s = State {
+        speed: io[40],
+        stride: io[41],
+        air: io[42],
+        boost: io[43],
+        travel: [io[44], io[45]],
+        t: io[46],
+        vy: io[47],
+        lame_leg: [on(io[48]), on(io[49])],
+        down: on(io[50]),
+        down_for: io[51],
+        look_yaw: io[52],
+        look_pitch: io[53],
+        look_waist: io[54],
+        breath: on(io[55]).then_some([io[56], io[57], io[58], io[59]]),
+        shiver: io[60],
+        limp: io[61] as i64,
+        limp_for: on(io[62]).then(|| io[68..100].to_vec()),
+        dead: on(io[63]),
+        crouch: io[64],
+        posing: on(io[65]),
+    };
+    let mut a = m.rig.zero();
+    m.angles(&s, k.as_ref(), &mut a);
+    let o = out();
+    o.clear();
+    for (j, joint) in m.rig.joints.iter().enumerate() {
+        o.extend_from_slice(&a.v[j][..joint.dofs.len()]);
+    }
+    o.push(a.lift);
+    o.push(a.speed);
+    o.len() as u32
+}
+
+
+// ---- contact (Cut's and Bout's) ----
+
+/// A placed body of `count` voxels (`Core.body`); the page writes its bones
+/// once and its world (and axes, [`body_axes`]) after each `Cut.place`.
+#[unsafe(no_mangle)]
+pub extern "C" fn body_new(count: u32) -> u32 {
+    let n = count as usize;
+    Box::into_raw(Box::new(Placed { count: n, bone: vec![0; n], world: vec![0.0; 3 * n], axes: Vec::new() })) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Placed) });
+}
+/// Where its arrays are: 0 bone (u16), 1 world (f32), 2 axes (f64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_ptr(h: u32, which: u32) -> u32 {
+    let b = unsafe { &mut *(h as usize as *mut Placed) };
+    (match which {
+        0 => b.bone.as_mut_ptr() as usize,
+        1 => b.world.as_mut_ptr() as usize,
+        _ => b.axes.as_mut_ptr() as usize,
+    }) as u32
+}
+/// Room for `bones` bones' axes (9 f64s each); where they are.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_axes(h: u32, bones: u32) -> u32 {
+    let b = unsafe { &mut *(h as usize as *mut Placed) };
+    b.axes.resize(9 * bones as usize, 0.0);
+    b.axes.as_mut_ptr() as usize as u32
+}
+
+/// A box profile from DESC (`Core.reach`): thrust, lengthMm, grow, max,
+/// step, the zone count, then per zone fromMm, toMm, g, point.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn reach_new() -> u32 {
+    let d = unsafe { &DESC };
+    let n = d[5] as usize;
+    let zones = (0..n).map(|i| Zone { from_mm: d[6 + 4 * i], to_mm: d[7 + 4 * i], g: d[8 + 4 * i], point: d[9 + 4 * i] != 0.0 }).collect();
+    let p = Profile { thrust: d[0] != 0.0, length_mm: d[1], zones, grow: d[2], max: d[3], step: d[4] };
+    Box::into_raw(Box::new(Reach::Box(p))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reach_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Reach) });
+}
+
+/// Where between blade `prev` and `blade` (in DESC: whether there is a
+/// prev, its base and tip, the blade's base and tip, then per body its
+/// centre, radius and handle) the blade first touches any of the bodies
+/// near its path, by reach `reach` (a profile's handle; 0: the sphere of
+/// radius `r`), `thrust` its thrust: the least fraction, −1 for none
+/// (`Bout.firstTouch`, the bodies' part).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn first_touch(reach: u32, r: f64, thrust: u32, bodies: u32) -> f64 {
+    let d = unsafe { &DESC };
+    let sphere;
+    let reach: &Reach = if reach == 0 {
+        sphere = Reach::Sphere(r);
+        &sphere
+    } else {
+        unsafe { &*(reach as usize as *const Reach) }
+    };
+    let blade = |o: usize| Blade { base: [d[o], d[o + 1], d[o + 2]], tip: [d[o + 3], d[o + 4], d[o + 5]] };
+    let (prev, now) = ((d[0] != 0.0).then(|| blade(1)), blade(7));
+    let samples: Vec<Blade> = prev.iter().copied().chain(std::iter::once(now)).collect();
+    let mut g0 = -1.0;
+    for i in 0..bodies as usize {
+        let o = 13 + 5 * i;
+        if !contact::is_near(&samples, [d[o], d[o + 1], d[o + 2]], d[o + 3], reach) {
+            continue;
+        }
+        let body = unsafe { &*(d[o + 4] as usize as *const Placed) };
+        let g = contact::first_touch(prev.as_ref(), &now, body, reach, thrust != 0);
+        if g >= 0.0 && (g0 < 0.0 || g < g0) {
+            g0 = g;
+        }
+    }
+    g0
+}
+
+// ---- flight (Bow's) ----
+
+static mut STEPS: Vec<(flight::State, flight::State)> = Vec::new();
+static mut HITS: Vec<Option<(f64, usize)>> = Vec::new();
+
+/// A missile's flight over `dt` and, per step until one touches, its first
+/// touch on the bodies (`Core.fly`). DESC: p, v, then per body its centre,
+/// radius and handle. `wet`: whether to ask the page (cb kind 3) if a
+/// point is under water; `wind` (wx, wy, wz) when `windy`; `reach` as
+/// [`first_touch`]'s. Out: per step from p, v, to p, v, then the touch's u
+/// and body (−1 none; −2 not asked, after the first touch); the step count.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, static_mut_refs)]
+pub unsafe extern "C" fn fly(dt: f64, c: f64, wet: u32, keep: f64, windy: u32, wx: f64, wy: f64, wz: f64, len: f64, reach: u32, r: f64, bodies: u32) -> u32 {
+    let d = unsafe { &DESC };
+    let sphere;
+    let reach: &Reach = if reach == 0 {
+        sphere = Reach::Sphere(r);
+        &sphere
+    } else {
+        unsafe { &*(reach as usize as *const Reach) }
+    };
+    let s = flight::State { p: [d[0], d[1], d[2]], v: [d[3], d[4], d[5]] };
+    let list: Vec<([f64; 3], f64, &Placed)> = (0..bodies as usize).map(|i| {
+        let o = 6 + 5 * i;
+        ([d[o], d[o + 1], d[o + 2]], d[o + 3], unsafe { &*(d[o + 4] as usize as *const Placed) })
+    }).collect();
+    let (steps, hits) = unsafe { (&mut STEPS, &mut HITS) };
+    let mut under = |p: [f64; 3]| unsafe { cb(3, p[0], p[1], p[2]) } != 0.0;
+    flight::fly(s, dt, c, if wet != 0 { Some(&mut under) } else { None }, keep, (windy != 0).then_some([wx, wy, wz]), steps);
+    flight::touches(steps, len, &list, reach, hits);
+    let o = out();
+    o.clear();
+    for (i, (a, b)) in steps.iter().enumerate() {
+        o.extend_from_slice(&[a.p[0], a.p[1], a.p[2], a.v[0], a.v[1], a.v[2], b.p[0], b.p[1], b.p[2], b.v[0], b.v[1], b.v[2]]);
+        match hits.get(i) {
+            Some(Some((u, k))) => o.extend_from_slice(&[*u, *k as f64]),
+            Some(None) => o.extend_from_slice(&[-1.0, -1.0]),
+            None => o.extend_from_slice(&[-1.0, -2.0]),
+        }
+    }
+    steps.len() as u32
+}
+
+/// Where between blade `prev` and `blade` a weapon first meets any of the
+/// held weapons (`Core.weaponTouch`, `Bout.weaponTouch`). DESC: whether
+/// there is a prev, its base and tip, the blade's base and tip, the
+/// weapon's zone count and zones (from, to, half), the solid count, then
+/// per solid: whether a plate, base, tip, then a plate's half and corner
+/// count and corners, or the zone count and zones. Out: u, along, solid;
+/// the answer is whether it met one.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn weapon_touch() -> u32 {
+    let d = unsafe { &DESC };
+    let mut i = 0;
+    let mut next = || {
+        i += 1;
+        d[i - 1]
+    };
+    let has_prev = next() != 0.0;
+    let v3 = |next: &mut dyn FnMut() -> f64| [next(), next(), next()];
+    let pb = v3(&mut next);
+    let pt = v3(&mut next);
+    let (bb, bt) = (v3(&mut next), v3(&mut next));
+    let nz = next() as usize;
+    let zb: Vec<contact::SZone> = (0..nz).map(|_| contact::SZone { from: next(), to: next(), half: next() }).collect();
+    let ns = next() as usize;
+    let mut solids = Vec::with_capacity(ns);
+    for _ in 0..ns {
+        let plate = next() != 0.0;
+        let (base, tip) = (v3(&mut next), v3(&mut next));
+        if plate {
+            let half = next();
+            let k = next() as usize;
+            let corners = (0..k).map(|_| v3(&mut next)).collect();
+            solids.push(contact::Solid { base, tip, zones: Vec::new(), plate: Some((corners, half)) });
+        } else {
+            let k = next() as usize;
+            let zones = (0..k).map(|_| contact::SZone { from: next(), to: next(), half: next() }).collect();
+            solids.push(contact::Solid { base, tip, zones, plate: None });
+        }
+    }
+    let prev = has_prev.then_some(Blade { base: pb, tip: pt });
+    let o = out();
+    o.clear();
+    match contact::weapon_touch(prev.as_ref(), &Blade { base: bb, tip: bt }, &solids, &zb) {
+        Some((u, along, k)) => {
+            o.extend_from_slice(&[u, along, k as f64]);
+            1
+        }
+        None => 0,
+    }
+}
+
+// ---- the helpless clone's body (Cower) ----
+
+/// `Cower.create(seed)` into MIO 0-4 (cower, plead, flinch, phase, side).
+#[unsafe(no_mangle)]
+pub extern "C" fn cower_create(seed: f64) {
+    let c = crate::cower::create(seed);
+    let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
+    io[..5].copy_from_slice(&[c.cower, c.plead, c.flinch, c.phase, c.side]);
+}
+
+fn cower_in(io: &[f64; 100]) -> crate::cower::Cower {
+    crate::cower::Cower { cower: io[0], plead: io[1], flinch: io[2], phase: io[3], side: io[4] }
+}
+
+/// `Cower.step` on the record in MIO 0-2 (written back); mode 1 cower,
+/// 2 plead, else none.
+#[unsafe(no_mangle)]
+pub extern "C" fn cower_step(mode: u32, flinch: f64, frame_ms: f64) {
+    use crate::cower::Mode;
+    let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
+    let mut c = cower_in(io);
+    let m = match mode {
+        1 => Mode::Cower,
+        2 => Mode::Plead,
+        _ => Mode::None,
+    };
+    crate::cower::step(&mut c, m, flinch, frame_ms);
+    io[..3].copy_from_slice(&[c.cower, c.plead, c.flinch]);
+}
+
+/// `Cower.pose` for motion `h`'s rig. MIO: 0-4 the record, 5-6 works,
+/// 7-8 held, 9 t; from 10, 3 angles each of the left arm, forearm, hand,
+/// the right's, the left and right fingers, torso, neck, head (written
+/// back).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cower_pose(h: u32) {
+    let (m, io) = unsafe { (&*(h as usize as *const Motion), &mut *core::ptr::addr_of_mut!(MIO)) };
+    let r = &m.rig;
+    let c = cower_in(io);
+    let s = &r.side;
+    let slots = [s[0].arm, s[0].forearm, s[0].hand, s[1].arm, s[1].forearm, s[1].hand, s[0].fingers, s[1].fingers, r.torso, r.neck, r.head];
+    let mut a = r.zero();
+    for (k, j) in slots.iter().enumerate() {
+        if let Some(j) = *j {
+            a.v[j].copy_from_slice(&io[10 + 3 * k..13 + 3 * k]);
+        }
+    }
+    crate::cower::pose(r, &mut a, &c, [io[5] != 0.0, io[6] != 0.0], [io[7] != 0.0, io[8] != 0.0], io[9]);
+    for (k, j) in slots.iter().enumerate() {
+        if let Some(j) = *j {
+            io[10 + 3 * k..13 + 3 * k].copy_from_slice(&a.v[j]);
+        }
+    }
+}
+
+// ---- page records on a tape (crate::val) ----
+
+static mut TAPE: Vec<f64> = Vec::new();
+static mut TAPE_OUT: Vec<f64> = Vec::new();
+
+/// Room for `n` f64s of tape in (the page writes there, then calls).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_ptr(n: u32) -> u32 {
+    let t = unsafe { &mut TAPE };
+    if t.len() < n as usize {
+        t.resize(n as usize, 0.0);
+    }
+    t.as_ptr() as usize as u32
+}
+/// Where the last call's answer tape is.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_out_ptr() -> u32 {
+    unsafe { TAPE_OUT.as_ptr() as usize as u32 }
+}
+#[allow(static_mut_refs)]
+fn tape_args() -> Vec<crate::val::Val> {
+    let t = unsafe { &TAPE };
+    let mut i = 0;
+    crate::val::read(t, &mut i).into_items()
+}
+/// Writes the answer; its length.
+#[allow(static_mut_refs)]
+fn tape_answer(v: &crate::val::Val) -> u32 {
+    let t = unsafe { &mut TAPE_OUT };
+    t.clear();
+    crate::val::tell_pins(t);
+    crate::val::tell_all(t);
+    crate::val::write(t, v);
+    t.len() as u32
+}
+
+// ---- the weather mind ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_cost(drag: f64, depth: f64, grip: f64, fire: u32, slip: f64, foot: f64) -> f64 {
+    crate::weather_mind::cost(drag, depth, grip, fire != 0, slip, foot)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_temper(by: f64, fog: f64, snow: f64, shiver: f64, fog_bold: f64, cold_bold: f64) -> f64 {
+    crate::weather_mind::temper(by, fog, snow, shiver, fog_bold, cold_bold)
+}
+/// `WeatherMind.decide`: the tape holds [w, view, d, belief, ctx, k, now];
+/// the answer is [w, out] (out undefined: off, the page keeps `d`).
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let now = a[6].num();
+    let mut w = a[0].spread();
+    let out = crate::weather_mind::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], now);
+    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef)]))
+}
+
+// ---- the clone's senses ----
+
+fn page_rng() -> impl FnMut() -> f64 {
+    || unsafe { cb(4, 0.0, 0.0, 0.0) }
+}
+fn senses(h: u32) -> &'static mut crate::senses::Senses {
+    unsafe { &mut *(h as usize as *mut crate::senses::Senses) }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_new() -> u32 {
+    Box::into_raw(Box::new(crate::senses::Senses::new())) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn senses_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut crate::senses::Senses) });
+}
+/// What the page mirrors of the memory: [belief, vel].
+fn senses_mirror(s: &crate::senses::Senses) -> crate::val::Val {
+    crate::val::Val::Arr(vec![s.belief.clone(), crate::val::Val::pair(s.vel[0], s.vel[1])])
+}
+/// Tape [] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_reset(h: u32) -> u32 {
+    let s = senses(h);
+    s.reset();
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [other, now] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_prime(h: u32) -> u32 {
+    let a = tape_args();
+    let s = senses(h);
+    crate::senses::prime(s, a.first().unwrap_or(crate::val::undef()), a.get(1).map_or(f64::NAN, |v| v.num()));
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [noise, self, knobs] → [heard?, mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_hear(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(3, crate::val::Val::Undef);
+    let s = senses(h);
+    let heard = crate::senses::hear(s, &a[0], &a[1], &a[2], &mut page_rng());
+    tape_answer(&crate::val::Val::Arr(vec![heard.into(), senses_mirror(s)]))
+}
+/// Tape [at, self, now] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_struck(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(3, crate::val::Val::Undef);
+    let s = senses(h);
+    crate::senses::struck(s, &a[0], &a[1], a[2].num());
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [a view?, its self, its other, eyes, knobs, now, look, lim] → [the
+/// perceived other (undefined: the view itself), mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_perceive(h: u32) -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(9, Val::Undef);
+    let s = senses(h);
+    let look = if a[6].finite() { a[6].num() } else { f64::NAN };
+    let view = if a[0].truthy() {
+        let mut v = Val::obj();
+        v.set("self", std::mem::take(&mut a[1]));
+        v.set("other", std::mem::take(&mut a[2]));
+        v
+    } else {
+        Val::Null
+    };
+    let out = crate::senses::perceive(s, &view, &a[3], &a[4], a[5].num(), &mut page_rng(), look, a[7].num(), a[8].num());
+    tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default(), senses_mirror(s)]))
+}
+/// Tape [d, view, m, now] → [steered (undefined: `d` itself)].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_steer(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(4, crate::val::Val::Undef);
+    let out = crate::senses::steer(senses(h), &a[0], &a[1], &a[2], a[3].num());
+    tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default()]))
+}
+/// Tape [knobs] → { reactMs, aimM, rangeErr, lead, velErr, hear, place }.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_figures() -> u32 {
+    use crate::val::Val;
+    let a = tape_args();
+    let f = crate::senses::figures(a.first().unwrap_or(&Val::Undef));
+    let mut o = Val::obj();
+    for (k, v) in [("reactMs", f.react_ms), ("aimM", f.aim_m), ("rangeErr", f.range_err), ("lead", f.lead), ("velErr", f.vel_err), ("hear", f.hear), ("place", f.place)] {
+        o.set(k, Val::Num(v));
+    }
+    tape_answer(&o)
+}
+/// Tape [eyes, knobs] → { left, right }.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_field() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(2, Val::Undef);
+    let (l, r) = crate::senses::field(&a[0], &a[1]);
+    let mut o = Val::obj();
+    o.set("left", Val::Num(l));
+    o.set("right", Val::Num(r));
+    tape_answer(&o)
+}
+/// `Senses.bearing` of numbers: self's x, z, yaw and the point's x, z.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> f64 {
+    use crate::val::Val;
+    let pos = Val::Arr(vec![Val::Num(x), Val::Num(0.0), Val::Num(z)]);
+    crate::senses::bearing(&pos, yaw, &Val::Arr(vec![Val::Num(px), Val::Num(0.0), Val::Num(pz)]))
+}
+
+// ---- the plain mind ----
+
+/// Tape [m, view, knobs, now, headMargin, itemReach] → [decision, m's
+/// resting, m's tookAt].
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let mut m = a[0].spread();
+    let d = crate::mind::decide(&mut m, &a[1], &a[2], a[3].num(), &mut page_rng(), a[4].num(), a[5].num());
+    tape_answer(&Val::Arr(vec![d, m.get("resting").clone(), m.get("tookAt").clone()]))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_swung(recovered_at: f64, pause_min: f64, pause_max: f64) -> f64 {
+    crate::mind::swung(recovered_at, pause_min, pause_max, &mut page_rng())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_charge_hold(has_def: u32, windup: f64, hold_ms: f64) -> f64 {
+    crate::mind::charge_hold(has_def != 0, windup, hold_ms)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_head_clear_off(ax: f64, az: f64, ux: f64, uz: f64, hx: f64, hz: f64, radius: f64) -> f64 {
+    crate::mind::head_clear_off([ax, az], [ux, uz], [hx, hz], radius)
+}
+/// Tape [you] → the height it aims at.
+#[unsafe(no_mangle)]
+pub extern "C" fn mind_aim_at() -> u32 {
+    let a = tape_args();
+    tape_answer(&crate::mind::aim_at(a.first().unwrap_or(crate::val::undef())))
+}
+
+// ---- the clone's guard (slice 5e) ----
+/// Tape [w, view, d, belief, gear, knobs, now, hurt, hasSenses, hasFeet]
+/// → [w, decision (undefined: `d` itself), guard, aim, say]. Whether a point
+/// is inside the room is asked of the page (cb 5), chance too (cb 4).
+#[unsafe(no_mangle)]
+pub extern "C" fn ward_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(10, Val::Undef);
+    let mut w = a[0].spread();
+    let hurt = crate::ward::Hurt::of(&a[7]);
+    let feet = a[9].truthy();
+    let mut inside = |x: f64, z: f64| !feet || unsafe { cb(5, x, z, 0.0) } != 0.0;
+    let (out, guard, aim, say) = crate::ward::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &hurt, a[8].truthy(), &mut inside);
+    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef), guard.into(), aim, say.into()]))
+}
+
+// ---- the clone's wind and dash (slice 5f) ----
+/// Tape [p, view, d, belief, ctx, knobs, now, pre] → [p, decision
+/// (undefined: `d` itself), guard, say]; `pre` [wind, fresh, dashCost,
+/// lightCost, attackCost, seen, strikeAt, hold, atRack, dashSpeed, dashBy,
+/// room [r, x0, x1, wallZ] | null]. Bout's trial of a duck is asked of the
+/// page (cb 6), the dash scale for a gap too (cb 7: NaN for none).
+#[unsafe(no_mangle)]
+pub extern "C" fn pace_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut p = a[0].spread();
+    let q = &a[7];
+    let rm = q.at(11);
+    let pre = crate::pace::Pre {
+        wind: q.at(0).truthy(),
+        fresh: q.at(1).num(),
+        dash_cost: q.at(2).num(),
+        light_cost: q.at(3).num(),
+        attack_cost: q.at(4).num(),
+        seen: q.at(5).clone(),
+        strike_at: q.at(6).num(),
+        hold: q.at(7).num(),
+        at_rack: q.at(8).truthy(),
+        dash_speed: q.at(9).num(),
+        dash_by: q.at(10).num(),
+        room: if rm.nullish() { None } else { Some(crate::room::Room { r: rm.n(0), x0: rm.n(1), x1: rm.n(2), wz: rm.n(3), z_more: rm.n(4) }) },
+    };
+    let mut ducks = || unsafe { cb(6, 0.0, 0.0, 0.0) } != 0.0;
+    let mut scale = |gap: f64, by: f64| {
+        let s = unsafe { cb(7, gap, by, 0.0) };
+        if s.is_nan() { None } else { Some(s) }
+    };
+    let (out, guard, say) = crate::pace::decide(&mut p, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &pre, &mut ducks, &mut scale);
+    tape_answer(&Val::Arr(vec![p, out.unwrap_or(Val::Undef), guard.into(), say.into()]))
+}
+
+// ---- the clone's wrapping (slice 5g) ----
+/// Tape [m, view, d, ctx, knobs, now, limit] → [m, { decision, line, say, wrapping }].
+#[unsafe(no_mangle)]
+pub extern "C" fn mend_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut m = a[0].spread();
+    let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num(), a[7].num());
+    tape_answer(&Val::Arr(vec![m, r]))
+}
+
+// ---- the clone and the bow (slice 5h) ----
+/// Tape [a, view, d, ctx, knobs, now, limit] → [a, { decision, guard,
+/// lines, say, loose, drawing[, throwBow] }] (its `fetched` a list).
+#[unsafe(no_mangle)]
+pub extern "C" fn archer_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+
+// ---- the clone and the gun (slice 5i) ----
+/// Tape [s, view, d, ctx, knobs, now, limit] → [s, { decision, guard, lines, say, fire }].
+#[unsafe(no_mangle)]
+pub extern "C" fn gunner_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::gunner::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+
+// ---- the clone and throwing (slice 5j) ----
+/// Tape [t, view, d, ctx, knobs, aimK, now, limit] → [t, { decision, guard,
+/// windup, letDown, throw, line, say }]. A held thing's full speed and drag
+/// asked of the page (cb 8: hand, hands, 0 speed | 1 drag).
+#[unsafe(no_mangle)]
+pub extern "C" fn thrower_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(9, Val::Undef);
+    let mut st = a[0].spread();
+    let mut flight = |hand: f64, hands: f64, which: f64| unsafe { cb(8, hand, hands, which) };
+    let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), a[8].num(), &mut flight);
+    tape_answer(&Val::Arr(vec![st, r]))
+}

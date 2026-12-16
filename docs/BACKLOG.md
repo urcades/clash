@@ -275,7 +275,47 @@ is only hidden from the meshes: the shot's reply and the server's changes
 settle it (what it did not take shows again), or 1.5 s with neither. Not
 predicted: the wound under armour, the cavity's crushed ring, cracks.
 
-Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
+**Shared Rust core** (2026-12-16, in progress; design:
+`docs/superpowers/specs/2026-12-16-rust-core-design.md`): the fighter's code
+moved, a part at a time, into one Rust crate (`crates/core`) that the page and
+the bots' host run as WebAssembly (`game/client/core.wasm`, built by
+`tools/build-core.sh`), so the player, the clone and the bots run the same
+code; once the whole bot is there the server runs its bots natively, with no
+node helper. Slice 1: the clone's map and ways over the place (Nav: its map,
+the way, the reachable places, the straight walk) and the place's queries
+under them. Bit for bit what the JS did (a recorded match replayed sends the
+same lines; the map, every way, spot and straight walk the same on all three
+places); the map builds about 2.7 times faster (the arena 1.3 s to 0.5 s);
+the bots' CPU is the same within noise (the way-finding was about 5 % of it).
+Slice 2: the walker's step (the clone's, the extras' and the bots' feet, with
+water, ice, snow, gusts and shoves), the same lines sent again. Slice 3:
+posing (the gait's walker and the standing pose: walk, air, dash, lame, down,
+look, breath, shiver, limp, crouch), bit for bit and about 3 times faster;
+postures stay in motion.js for now. Slice 4, first part: a blade's or a
+missile's first touch on the bodies (34 million calls in a recorded Shellshock
+match, every one the same); the bots' CPU in Shellshock down about 12 %.
+Second part: a missile's flight with its touches in one call into the core,
+and no tracer trails kept headless. Third part: a weapon meeting the held
+weapons. With slices 1 to 4 the bots' CPU is about 13 % lower in Shellshock.
+Slice 5 (the mind), in parts: the helpless clone's cowering and pleading;
+the page's records crossing into the core (`crates/core/src/val.rs`: a
+decision or a view with JavaScript's own rules, page objects kept across
+calls when the core holds them); the weather mind; the senses (sight,
+memory, hearing: their memory now the core's); the plain mind; the clone's
+guard (Ward: reading a swing, stepping out, guarding, parrying, striking
+first, feints); its pace (wind, dash, duck, run); its wrapping of its
+wounds; the bow (aimed by the arc, drawn, loosed, arrows fetched); the gun (bursts,
+reloads); throwing (the wind-up, the throw, drawing after); each also
+checked by whole simulated duels. Each exact
+over its random calls and the same lines sent on both recorded matches.
+Each layer crossing into the core on its own costs a little: with six such
+layers the bots' CPU is about 6 % above the JavaScript's in melee (within
+noise in Shellshock) until the whole mind crosses once a frame; the big drop
+is the server running its bots, slice 6. Left in
+slice 5: Gear, Feet, Dress, Guard, Blade, Clone
+and the view itself.
+
+Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun

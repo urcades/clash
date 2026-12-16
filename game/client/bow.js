@@ -188,6 +188,30 @@ window.Bow = (() => {
     }
     return out;
   }
+  // (Rust core, slice 4) The flight `fly` gives, each step with `hit`: the
+  // first of `bodies` (Bout.placed's, { centre, radius, rigid }) the
+  // missile (`len` long, as `blade`) touches in it by `reach`, { u, v },
+  // the least u, the first body of equals (Bout.firstTouch, body by body);
+  // null for none. Steps after the first that touches have none asked
+  // (`hit` undefined): the flight stops there. In the core
+  // (crates/core/src/flight.rs) when it has loaded, line for line this.
+  function flyTouching(s, dt, c, wet, keep, wind, len, bodies, reach) {
+    if (keep === undefined) keep = 1;
+    if (len === undefined) len = LENGTH_M;
+    const Core = window.Core;
+    if (Core && Core.ready && (!wind || typeof wind !== "function") && bodies.every((v) => v.rigid && v.rigid.local)) return Core.fly(s, dt, c, wet, keep, wind, len, bodies, reach);
+    const out = fly(s, dt, c, wet, keep, wind);
+    for (const seg of out) {
+      const a = blade(seg.from.p, seg.from.v, len), b = blade(seg.to.p, seg.to.v, len);
+      seg.hit = null;
+      for (const v of bodies) {
+        const u = window.Bout.firstTouch(a, b, [v], reach, [], null);
+        if (u >= 0 && (!seg.hit || u < seg.hit.u)) seg.hit = { u, v };
+      }
+      if (seg.hit) break;
+    }
+    return out;
+  }
   // The arrow as a blade (Bout.firstTouch's): its tail and tip (m) for a
   // tip at `p` flying along `v`.
   // (firearms, slice 1: a round's own short `len`)
@@ -748,7 +772,7 @@ window.Bow = (() => {
   return {
     FIRST, QUIVER, G, REF_KG, STEP_M, ROOM, LENGTH_M, DRAW, DRAWS, WALK_MOST,
     knobs, fullMs, capPm, sharePm, spans, spanMs, spanSharePm, holdCost, held, carried, changeOver, quiver, carriedBy, massKg,
-    dragPerM, step, fly, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
+    dragPerM, step, fly, flyTouching, blade, leaving, meets, quatTo, rotate, transform, lying, landing,
     matrix, matrixAt, inShield, nearest, markAt,
     showNew, showStep, loosed, meter, phases, line, nockAt, kick, hands, armsOf, armOnto, quiverAt, pose, palmAt, toWorld, toBody,
     bowParts, bowMatrix, cellAt, ribbon, rgba, trailPush, streak, streakAlpha, RIBBON_FLOATS,

@@ -39,13 +39,32 @@ if (!recFile || recFile.startsWith("--")) { console.error("usage: bots-replay.mj
 const headless = opt("headless", "1") === "1", freshHoles = opt("hole", "cached") === "fresh", maxFrames = Number(opt("frames", "Infinity"));
 const here = path.dirname(fileURLToPath(import.meta.url)), gameDir = path.resolve(here, "../..");
 
+// The modules whose frames are not part of a random stream's key (below):
+// the shared core's and the minds' it now runs. A mind's draw is keyed by
+// whoever asked the mind, the same whether the mind is JavaScript or the
+// core's (whose own helpers differ), so a tree before a port and after it
+// draw the same numbers. Run both trees with this same tool.
+const UNKEYED = ["core.js", "cower.js", "weather-mind.js", "senses.js", "mind.js", "ward.js", "pace.js", "archer.js", "gunner.js", "thrower.js"];
+// [first, last] line in game.js of each UNKEYED file (filled by gameScript)
+const unkeyed = [];
+
 // The page's script: as the server joins it (page.rs's FILES, "\n" between).
 function gameScript() {
   const g = opt("game", null);
-  if (g) return fs.readFileSync(g, "utf8");
+  if (g) { warn("bots-replay: --game: random streams keyed by every frame"); return fs.readFileSync(g, "utf8"); }
   const rs = fs.readFileSync(path.join(gameDir, "src/page.rs"), "utf8");
   const files = rs.slice(rs.indexOf("const FILES"), rs.indexOf("];", rs.indexOf("const FILES"))).match(/include_str!\("[^"]+"\)/g).map((m) => /"([^"]+)"/.exec(m)[1]);
-  return files.map((f) => fs.readFileSync(path.join(gameDir, "src", f), "utf8")).join("\n");
+  // (Rust core, slice 1: the core ahead of it, as page.rs sends it)
+  const wasm = path.join(gameDir, "client/core.wasm");
+  const core = fs.existsSync(wasm) ? `window.CORE_WASM = "${fs.readFileSync(wasm).toString("base64")}";\n` : "";
+  const texts = files.map((f) => fs.readFileSync(path.join(gameDir, "src", f), "utf8"));
+  let line = core ? 2 : 1; // (the core's one line first)
+  files.forEach((f, i) => {
+    const n = texts[i].split("\n").length;
+    if (UNKEYED.includes(path.basename(f))) unkeyed.push([line, line + n - 1]);
+    line += n;
+  });
+  return core + texts.join("\n");
 }
 
 const events = fs.readFileSync(recFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -162,8 +181,15 @@ function seeded(key) {
   let s = h >>> 0 || 1;
   return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
 }
+// (frames in the core's module and in UNKEYED files are not part of a
+// stream's key)
+const inCore = (l) => {
+  if (l.includes("wasm")) return true;
+  const m = /game\.js:(\d+):/.exec(l);
+  return !!m && unkeyed.some(([a, b]) => +m[1] >= a && +m[1] <= b);
+};
 inPage("Math").random = function random() {
-  const lines = new Error().stack.split("\n").slice(2);
+  const lines = new Error().stack.split("\n").slice(2).filter((l) => !inCore(l));
   const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));

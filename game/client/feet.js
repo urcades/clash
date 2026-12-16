@@ -120,6 +120,9 @@ window.Feet = (() => {
     const [x0, x1] = rackSpan();
     return !(p[0] >= x0 && p[0] <= x1 && (p[1] < wallZ() + RACK_KEEP || p[1] > -wallZ() - RACK_KEEP));
   }
+  // (slice 5f: the room's figures for the core: [half-width, the racks'
+  // span along their walls, the rack wall's z])
+  const roomOf = () => [room(), ...rackSpan(), wallZ(), zMore()];
   // `p` brought inside: into the room, then off the rack
   function keep(p) {
     const r = room(), rz = r + zMore(), q = [Math.max(-r, Math.min(r, p[0])), Math.max(-rz, Math.min(rz, p[1]))];
@@ -755,5 +758,5 @@ window.Feet = (() => {
     return { ...plain, goal: keep(b.goal), face: b.face, attack, crouch: plain.crouch, pace: null, intent: "in", mode: "fight", say: b.say, weak: 0 };
   }
 
-  return { create, decide, fears, temper, TEMPER_SIZE, TEMPER_REACH, TEMPER_SUIT, TEMPER_HURT, TEMPER_WIND, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, fears, temper, TEMPER_SIZE, TEMPER_REACH, TEMPER_SUIT, TEMPER_HURT, TEMPER_WIND, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, roomOf, side, hurt, care, figures, arsenal, danger, segDist, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

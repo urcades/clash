@@ -56,73 +56,23 @@ window.Cower = (() => {
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const smooth = (u) => u * u * (3 - 2 * u);
 
+  // (create, step and pose are the shared core's: crates/core/src/cower.rs)
   function create(seed = 0) {
-    // (the tremble's phase and the side the face turns, from the seed)
-    const s = Math.abs(Math.sin((Number(seed) || 0) * 12.9898 + 78.233)) * 43758.5453;
-    const r = s - Math.floor(s);
-    return { cower: 0, plead: 0, flinch: 0, phase: r * 2 * Math.PI, side: r < 0.5 ? 1 : -1 };
+    return window.Core.cowerCreate(Number(seed) || 0);
   }
 
   function step(c, mode, flinch, frameMs) {
-    const dt = Math.max(0, Number(frameMs) || 0), k = dt / RISE_MS;
-    const want = { cower: mode === "cower" ? 1 : 0, plead: mode === "plead" ? 1 : 0 };
-    // (the falling one first, so the two together never pass 1)
-    for (const key of ["cower", "plead"]) if (c[key] > want[key]) c[key] = Math.max(want[key], c[key] - k);
-    for (const key of ["cower", "plead"]) {
-      const other = key === "cower" ? c.plead : c.cower;
-      if (c[key] < want[key]) c[key] = Math.min(want[key], c[key] + k, 1 - other);
-    }
-    const f = mode === "cower" ? clamp(Number(flinch) || 0, 0, 1) : 0;
-    c.flinch = f > c.flinch ? Math.min(f, c.flinch + dt / FLINCH_RISE_MS) : Math.max(f, c.flinch - dt / FLINCH_FALL_MS);
-    return c;
+    return window.Core.cowerStep(c, mode, Number(flinch) || 0, Number(frameMs) || 0);
   }
 
   const weights = (c) => ({ cower: smooth(clamp(c.cower, 0, 1)), plead: smooth(clamp(c.plead, 0, 1)) });
 
-  // The target arm (degrees, 6) for weights `w` and flinch `fl`, with a
-  // tremble `tr` (degrees) on the shoulder, and the total weight.
-  function target(w, fl, tr, q) {
-    const total = Math.min(1, w.cower + w.plead);
-    if (!(total > 0)) return 0;
-    for (let i = 0; i < 6; i++) {
-      const cw = COWER[i] + (FLINCH[i] - COWER[i]) * fl;
-      q[i] = (w.cower * cw + w.plead * PLEAD[i]) / (w.cower + w.plead);
-    }
-    q[0] += tr;
-    return total;
-  }
-  const Q = new Array(6);
+  // the joints cower_pose reads and writes, in its order
+  const IDS = [...ARMS[0], ...ARMS[1], ...FINGERS, "torso", "neck", "head"];
 
   function pose(rig, angles, c, { works = [true, true], held = [false, false], lying = false, t = 0 } = {}) {
     if (lying || !c) return angles;
-    const w = weights(c), fl = clamp(c.flinch, 0, 1), total = Math.min(1, w.cower + w.plead);
-    if (!(total > 0)) return angles;
-    const tremble = TREMBLE_DEG * w.plead * Math.sin(2 * Math.PI * TREMBLE_HZ * t + c.phase);
-    const put = (id, i, v, by) => {
-      const a = angles[id];
-      if (!a || !rig.joints[id]) return;
-      const d = rig.joints[id].dofs[i];
-      a[i] = clamp(a[i] + (v - a[i]) * by, d.lo, d.hi);
-    };
-    for (let n = 0; n < 2; n++) {
-      if (!works[n] || held[n]) continue;
-      // (each arm its own tremble: the left a little behind the right)
-      const by = target(w, fl, n === 0 ? tremble * 0.8 : tremble, Q), arm = ARMS[n];
-      put(arm[0], 0, Q[0], by); put(arm[0], 1, Q[1], by); put(arm[0], 2, Q[2], by);
-      put(arm[1], 0, Q[3], by); put(arm[2], 0, Q[4], by); put(arm[2], 1, Q[5], by);
-      // (pleading, the hand open)
-      if (w.plead > 0) put(FINGERS[n], 0, OPEN_CURL, w.plead);
-    }
-    // the waist, neck and head: the mode's lean (the cower's turned to its side)
-    const lean = (key) => {
-      const cw = LEAN.cower[key] + (LEAN.flinch[key] - LEAN.cower[key]) * fl;
-      return (w.cower * cw + w.plead * LEAN.plead[key]) / (w.cower + w.plead);
-    };
-    put("torso", 1, lean("bend"), total);
-    put("neck", 1, lean("neck"), total);
-    put("head", 1, lean("head") + tremble * 0.5, total);
-    put("head", 0, lean("turn") * c.side, total);
-    return angles;
+    return window.Core.cowerPose(window.Motion.coreRig(rig).h, IDS, angles, c, works, held, t);
   }
 
   return { create, step, weights, pose, COWER, FLINCH, PLEAD, LEAN, RISE_MS, FLINCH_RISE_MS, FLINCH_FALL_MS, TREMBLE_DEG, TREMBLE_HZ, OPEN_CURL };

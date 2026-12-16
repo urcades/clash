@@ -10,7 +10,7 @@ const PLAN = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.ur
 const b = Place.build(Place.parse(PLAN));
 let t = performance.now();
 const nav = Nav.build(b);
-console.log(`built in ${(performance.now() - t).toFixed(0)} ms; nodes ${[...nav.count].reduce((a, c) => a + c, 0)}`);
+console.log(`built in ${(performance.now() - t).toFixed(0)} ms; nodes ${Nav.nodes(nav)}`);
 const show = (name, a, c, drop) => {
   t = performance.now();
   const w = Nav.find(nav, a, c, drop);

@@ -136,97 +136,27 @@ window.Thrower = (() => {
     return false;
   }
 
-  // The speed (m/s) and drag of `w` (pick's) thrown at `sharePm` by ctx's body.
-  function flight(ctx, w, sharePm) {
-    const k = ctx.throwK;
-    const speed = window.Throw.fullSpeed(k, w.row, w.hands, num(ctx.muscle, 1000), num(ctx.armPm, 1000)) * (Math.floor(sharePm) / 1000);
-    return { speed, c: window.Throw.dragPerM(k, window.Throw.figures(w.row, w.shape)) };
-  }
-
+  // (slice 5j: the decision is the core's, crates/core/src/thrower.rs; it
+  // is handed only what it reads, and asks a thing's speed and drag)
+  const viewOf = (v) => v && {
+    self: v.self && { pos: v.self.pos, radius: v.self.radius, reach: v.self.reach },
+    other: v.other && { pos: v.other.pos, radius: v.other.radius, alive: v.other.alive, down: v.other.down, centre: v.other.centre, chest: v.other.chest, vel: v.other.vel, look: v.other.look && { guard: v.other.look.guard, winding: v.other.look.winding }, hands: v.other.hands && { shield: v.other.hands.shield } },
+  };
+  const heldOf = (h) => h && { item: h.item, weapon: h.weapon, shape: h.shape, hands: h.hands, bow: h.bow };
+  const ctxOf = (c) => c && {
+    guard: c.guard, bow: c.bow, bowThrow: c.bowThrow, winding: c.winding && { hand: c.winding.hand, item: c.winding.item, since: c.winding.since },
+    mine: c.mine && { right: heldOf(c.mine.right), left: heldOf(c.mine.left) }, stowed: c.stowed && { weapon: c.stowed.weapon, shape: c.stowed.shape },
+    throwK: c.throwK && { windupMs: c.throwK.windupMs, leastPm: c.throwK.leastPm }, wind: c.wind, sees: c.sees, swinging: c.swinging, wrapping: c.wrapping, locked: c.locked, struck: c.struck, pulling: c.pulling, shield: c.shield, incoming: c.incoming, gale: c.gale,
+  };
+  const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5; // (the Archer's)
   function decide(t, view, d, ctx, knobs, aimK, now, rng = Math.random) {
-    const frameMs = t.lastAt === null ? 0 : Math.max(0, now - t.lastAt);
-    t.lastAt = now;
-    const out = (decision, o = {}) => ({ decision, guard: o.guard !== undefined ? o.guard : ctx ? ctx.guard : false, windup: null, letDown: false, throw: null, line: null, say: null, ...o });
-    const winding = !!(ctx && ctx.winding);
-    const letDown = (say) => { t.letdowns++; t.inBand = null; return out(d, { letDown: true, say }); };
-    if (!knobs || !knobs.on || !ctx || !view || !view.self || !view.other) { t.inBand = null; return winding ? letDown(null) : out(d); }
-    // (slice 3: with a bow it throws only the bow, when the Archer says)
-    const bowing = !!ctx.bow && (!!ctx.bowThrow || winding);
-    if ((ctx.bow && !bowing) || ctx.locked || ctx.wrapping || ctx.pulling) { t.inBand = null; t.threw = null; return winding ? letDown(null) : out(d); }
-    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
-    const dx = P[0] - M[0], dz = P[1] - M[1], dist = Math.hypot(dx, dz), ux = dist > 1e-6 ? dx / dist : 0, uz = dist > 1e-6 ? dz / dist : 1;
-    const radii = (me.radius || 0) + (you.radius || 0);
-    const stand = (Number.isFinite(me.reach) ? me.reach : 1) + radii, A = window.Archer;
-    const fight = !d.mode || /^fight/.test(d.mode);
-    const look = you.look || {};
-    const up = you.alive !== false && !you.down;
-    const still = (say, o = {}) => out({ ...d, attack: null, dash: false, dashIn: false, run: false, crouch: false, take: null, goal: M.slice(), pace: null, face: yawTo(M, P), intent: "throw" }, { guard: false, say, ...o });
-
-    // ---- its wind-up ----
-    if (winding) {
-      const w = pick(ctx);
-      if (!w || w.item !== ctx.winding.item) return letDown("its wind-up: what it held is gone");
-      const share = window.Throw.sharePm(ctx.throwK, now - ctx.winding.since);
-      // (slice 3: its bow, to be rid of it: you coming in throws it at what
-      // it has, if that is enough; else it is let down)
-      const close = dist < stand + A.CLOSE_PAD, early = w.bow && close && share >= ctx.throwK.leastPm;
-      if (!fight || !up || ctx.struck || ctx.swinging || ctx.wind <= 0 || ctx.sees === false || (close && !early)) return letDown("its wind-up let down");
-      if (share < 1000 && !early) return still(`winding up (${Math.round(share)})`);
-      const { speed, c } = flight(ctx, w, share);
-      const tg = A.target(you), led = Array.isArray(you.vel) ? A.STRIKE_S : 0;
-      const aimed0 = A.aim(A.fromOf(me.pos, [ux, 0, uz]), tg.at, you.vel || [0, 0], speed, c, led, ctx.gale || null); // (weather, slice 8: and the wind, ctx.gale)
-      const aimed = A.aim(A.fromOf(me.pos, aimed0.dir), tg.at, you.vel || [0, 0], speed, c, led, ctx.gale || null);
-      // (you got out of its reach while it wound up: let down; the bow is
-      // thrown all the same)
-      if (!w.bow && !reaches(A.fromOf(me.pos, aimed.dir), aimed.to, speed, c)) return letDown("you are out of its reach: let down");
-      const dir = A.spread(aimed.dir, aimK.aimRad, rng), from = A.fromOf(me.pos, dir);
-      t.throws++;
-      t.inBand = null;
-      t.threw = { hand: ctx.winding.hand, item: w.item, at: now, askedAt: -Infinity };
-      return still(tg.legs ? `threw its ${w.weapon} at your legs` : `threw its ${w.weapon}`, { throw: { from, dir, weapon: w.weapon, item: w.item } });
-    }
-
-    // ---- (slice 3) its bow, thrown at you when the Archer says ----
-    if (bowing) {
-      const w = pick(ctx);
-      if (!w || !w.bow || ctx.swinging || ctx.wind <= 0 || ctx.struck || !up) return out(d);
-      return still(`too near: winding up its ${w.weapon}`, { windup: w.hand });
-    }
-
-    // ---- after a throw: its stowed weapon drawn ----
-    if (t.threw) {
-      const th = t.threw, handKey = th.hand === 0 ? "left" : "right";
-      const empty = !(ctx.mine || {})[handKey];
-      if (now - th.at > DRAW_GIVE_MS || !ctx.stowed || !weaponShape(ctx.stowed.shape) || (!empty && now - th.at > DRAW_RETRY_MS)) t.threw = null;
-      else if (empty && !ctx.swinging && now - th.askedAt >= DRAW_RETRY_MS) {
-        th.askedAt = now;
-        t.draws++;
-        return out(d, { line: `draw 2 ${th.hand}`, say: `drawing its ${ctx.stowed.weapon}` });
-      }
-    }
-
-    // ---- facing your wind-up: sidestepping, or behind its shield ----
-    if (fight && up && (look.winding || ctx.incoming) && dist > stand + A.CLOSE_PAD) {
-      t.inBand = null;
-      t.dodgeMs += frameMs;
-      const goal = A.weave(t, now, rng, M, ux, uz, dist, aimK.weaveM);
-      const guard = !!ctx.shield;
-      return out({ ...d, goal, face: yawTo(M, P), run: !guard, pace: null, intent: "in" }, { guard, say: guard ? "your throw: in behind its shield" : "your throw: sidestepping" });
-    }
-
-    // ---- whether to wind up ----
-    const band = fight && !d.resting && up && dist >= knobs.nearM && dist <= knobs.farM && ctx.sees !== false;
-    if (!band) { t.inBand = null; return out(d); }
-    if (t.inBand === null) t.inBand = { since: now, d: dist };
-    if (now - t.inBand.since < knobs.waitMs) return out(d);
-    // (it closed on you in that while: you are not keeping away; it looks again from here)
-    if (dist < t.inBand.d - CLOSED_M) { t.inBand = { since: now, d: dist }; return out(d); }
-    if (ctx.swinging || ctx.wind <= 0 || ctx.struck) return out(d);
-    const w = pick(ctx);
-    if (!w) return out(d);
-    const { speed, c } = flight(ctx, w, 1000);
-    if (!reaches(A.fromOf(me.pos, [ux, 0, uz]), A.target(you).at, speed, c)) return out(d, { say: `you are too far for its ${w.weapon}` });
-    return still(`you keep away: winding up its ${w.weapon}`, { windup: w.hand });
+    const flightOf = (hand, hands, which) => {
+      const k = ctx.throwK, w = hand === 1 ? ctx.mine.right : ctx.mine.left;
+      return which === 0 ? window.Throw.fullSpeed(k, w.row, hands, num(ctx.muscle, 1000), num(ctx.armPm, 1000)) : window.Throw.dragPerM(k, window.Throw.figures(w.row, w.shape));
+    };
+    const [t2, out] = window.Core.throwerDecide(t, viewOf(view), d, ctxOf(ctx), knobs, aimK, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), flightOf);
+    Object.assign(t, t2);
+    return out;
   }
 
   return { create, reset, knobs, pick, reaches, decide, DRAW_RETRY_MS, DRAW_GIVE_MS, REACH_ERR, CLOSED_M };
