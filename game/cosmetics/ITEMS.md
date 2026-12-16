@@ -149,3 +149,10 @@ Second revision: the visor is all orange like snow goggles (gold at the brow,
 deep orange below, toward rose at the sides as a polarized lens, two pale
 reflection streaks), and a chin guard now closes the face below the visor,
 covering the mouth and jaw and meeting the shell at a dark seam.
+
+Third revision: the visor is goggles, not a panel. The face opening runs from
+the brow past the mouth; an orange lens covers the eyes and cheekbones one
+cell off the face, its lower edge cut up round the bridge of the nose, and
+wraps back into the shell at the sides. The nose, mouth and the front of the
+chin are bare. The chin guard wraps the jaw and the bottom of the face and
+meets the shell at the cheeks.

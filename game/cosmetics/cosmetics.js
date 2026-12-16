@@ -1840,10 +1840,27 @@
         // it; a mesh panel on each side of the crown; a dial and buttons on
         // the cheeks; a lip at the back
         const GREY = [176, 178, 176], PALE = [198, 200, 198], SHADE = [140, 142, 142];
-        // the face opening runs from the brow to the nose; below it the chin
-        // guard closes over the mouth and jaw
-        const OPEN = (x, y) => y >= 33 && y <= 38 && Math.abs(x) <= 4;
-        begin("helmet", "polymer", "armour", (x, y, z) => (OPEN(x, y) && z >= 3 ? "glass" : null), 2400);
+        // the face opening: from the brow down past the mouth, the nose, mouth
+        // and chin's front bare. Goggles fill its top: a lens over the eyes
+        // and cheekbones, its lower edge cut up round the bridge of the nose,
+        // laid one cell off the face and wrapping back into the shell at the
+        // sides. Below, the chin guard wraps the jaw and the bottom of the
+        // face and meets the shell at the cheeks.
+        const OPEN = (x, y) => y >= 30 && y <= 38 && Math.abs(x) <= (y <= 31 ? 2 : 3);
+        const LENS_AT = (x, y) => y >= 35 && y <= 38 && Math.abs(x) <= 3 && !(y === 35 && Math.abs(x) <= 1);
+        const SIDE_LENS = (x, y, z) => Math.abs(x) >= 4 && Math.abs(x) <= 5 && y >= 35 && y <= 38 && z >= 0 && z <= 3;
+        const faceZ = new Map();
+        for (const k of occ) { const [x, y, z] = unkey(k); if (y >= 28 && y <= 41 && body.get(k).part <= 1) faceZ.set(x + "," + y, Math.max(faceZ.get(x + "," + y) ?? -99, z)); }
+        const lens = new Set();
+        begin("helmet", "polymer", "armour", (x, y, z) => (lens.has(key(x, y, z)) ? "glass" : null), 2400);
+        const lensRgb = (x, y) => {
+          // orange like snow goggles: gold at the brow, deep orange below,
+          // toward rose at the sides as a polarized lens; streaks of light
+          const t = (38 - y) / 4, side = Math.min(1, Math.abs(x) / 5);
+          let rgb = mix(mix([250, 196, 54], [232, 108, 30], t), [196, 70, 92], side * side * 0.6);
+          if ((x === -2 && y >= 36) || (x === 1 && y >= 37)) rgb = mix(rgb, [255, 244, 200], 0.5);
+          return rgb;
+        };
         const shellOf = (x, y, z) => {
           const e = (Math.abs(x) / 6.3) ** 3 + (Math.abs(y - 36.6) / 7.4) ** 3 + (Math.abs(z + 0.3) / 7.8) ** 3;
           if (e > 1) return false;
@@ -1855,21 +1872,23 @@
         for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) if (shellOf(x, y, z)) { const id = x + "," + y; front.set(id, Math.max(front.get(id) ?? -99, z)); }
         for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) {
           if (!shellOf(x, y, z) || occ.has(key(x, y, z))) continue;
+          if (z >= 1 && OPEN(x, y)) continue; // the opening
           let rgb = vary(GREY, x, y, z, 0.02, 182);
-          if (z >= 2 && OPEN(x, y)) {
-            // the face opening: the visor one cell in from the shell's face
-            if (z > 6) continue;
-            // an orange visor, like snow goggles: gold at the brow, deep
-            // orange below, shading toward rose at the sides as polarized
-            // lenses do; a few pale streaks of reflection
-            const t = (38 - y) / 5, side = Math.abs(x) / 4;
-            rgb = mix(mix([250, 196, 54], [232, 108, 30], t), [196, 70, 92], side * side * 0.55);
-            if ((x === -2 && y >= 35) || (x === 1 && y >= 36)) rgb = mix(rgb, [255, 244, 200], 0.5);
-          } else if (z >= 2 && (OPEN(x + 1, y) || OPEN(x - 1, y) || OPEN(x, y + 1) || OPEN(x, y - 1)) && z >= front.get(x + "," + y) - 1) rgb = [36, 36, 38]; // the opening's rim
-          else if (Math.abs(x) >= 5 && y >= 38 && y <= 42 && z >= -1 && z <= 4) rgb = (x + y + z) & 1 ? [104, 106, 106] : [150, 152, 152]; // the mesh
+          if (SIDE_LENS(x, y, z)) { rgb = lensRgb(x, y); lens.add(key(x, y, z)); }
+          else if (z >= 1 && (OPEN(x + 1, y) || OPEN(x - 1, y) || OPEN(x, y + 1) || OPEN(x, y - 1)) && z >= front.get(x + "," + y) - 2) rgb = z >= front.get(x + "," + y) ? [36, 36, 38] : SHADE; // the opening's rim, grey within
+          else if (Math.abs(x) >= 5 && y >= 39 && y <= 42 && z >= -1 && z <= 4) rgb = (x + y + z) & 1 ? [104, 106, 106] : [150, 152, 152]; // the mesh
           else if (y >= 42 && z <= -3 && z >= -6 && Math.abs(x) <= 3) rgb = PALE; // a pale panel on the crown
-          else if (y <= 32 && z >= -2) rgb = (y === 32 && z >= -1) || (z === -2) ? [36, 36, 38] : y <= 31 && z >= 2 && Math.abs(x) <= 4 ? (z >= 5 && Math.abs(x) <= 1 && (y & 1) ? [120, 122, 122] : PALE) : vary([188, 190, 188], x, y, z, 0.02, 184); // the chin guard, a seam where it meets the shell
+          else if (y <= 34 && z >= -2) rgb = z === -2 ? [36, 36, 38] : y <= 29 && z >= 2 && Math.abs(x) <= 3 ? (z >= 5 && Math.abs(x) <= 1 && (x & 1) === 0 ? [120, 122, 122] : PALE) : vary([188, 190, 188], x, y, z, 0.02, 184); // the chin guard, a seam where it meets the shell
           put(key(x, y, z), rgb);
+        }
+        // the goggles' lens, one cell off the face
+        for (let y = 35; y <= 38; y++) for (let x = -3; x <= 3; x++) {
+          if (!LENS_AT(x, y)) continue;
+          const z = (faceZ.get(x + "," + y) ?? 3) + 1;
+          lens.add(key(x, y, z));
+          put(key(x, y, z), lensRgb(x, y));
+          // the frame: a dark rim along the lens's lower edge, round the nose
+          if (!LENS_AT(x, y - 1)) put(key(x, y - 1, z), [36, 36, 38]);
         }
         // the peak: a cap's bill jutting out over the visor
         for (let x = -5; x <= 5; x++) {
