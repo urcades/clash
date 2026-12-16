@@ -1,0 +1,1386 @@
+//! npcThink (main.js 11735): a bot's mind run for a frame, as the page
+//! runs it under the plain view (`window.duelPlainView`: what the server's
+//! own bots can know; game/client/tools/bots-replay.mjs --plain is the
+//! reference). Its arguments are gathered here as the page gathers them,
+//! the whole mind crosses to the core in one call (ffi::think_vals), and
+//! what each layer answers is acted on after, in the page's order.
+
+use clash_core::js;
+use clash_core::val::Val;
+
+use super::minds::{self, FeetExtra};
+use super::movement::{self, Burden};
+use super::view::{self, Ctx, FloorItem, Me, You};
+use super::weapons;
+use super::wind::{self, SwingCostOf};
+use super::world::{World, GHOST};
+use crate::rec;
+
+/// The key of npcThink's draws of Math.random (its own and its layers').
+pub const RNG_KEY: &str = "npcThink<asFoe<drive<frameOnce<frame<?";
+
+const GRASP_LEFT: i64 = 0;
+const GRASP_RIGHT: i64 = 1;
+const CONSCIOUS: i64 = 4;
+const ALIVE: i64 = 5;
+const EYE_BITS: [i64; 2] = [6, 7];
+const MAIL: u8 = 7;
+const CLOTH: u8 = 8;
+const PACK_SPOT: i64 = 3;
+
+fn has(caps: Option<i64>, bit: i64) -> bool {
+    caps.is_none_or(|c| (c >> bit) & 1 == 1)
+}
+
+/// What the page works out for the bot before its mind runs.
+pub struct Front {
+    pub told: bool,
+    pub first: Val,
+    pub steer: Val,
+    pub ward: Val,
+    pub pace: Val,
+    pub seen: Val,
+    pub pace_ctx: Val,
+}
+
+impl World {
+    pub(crate) fn tv(&self, key: &str, d: f64) -> f64 {
+        self.tuning.get(key).copied().filter(|v| v.is_finite()).unwrap_or(d)
+    }
+
+    /// The grams of the armour body `id` wears, voxel by voxel in their
+    /// order (armourBurden's sum, before its burden share).
+    pub(crate) fn armour_sum(&self, id: i64) -> f64 {
+        let (plate, mail, cloth) = (self.tv("armour.plate_g", 4600.0) / 1000.0, self.tv("armour.mail_g", 5000.0) / 1000.0, self.tv("armour.cloth_g", 1250.0) / 1000.0);
+        let mut sum = 0.0;
+        for p in self.armour.get(&id).map_or(&[][..], |v| &v[..]) {
+            // (voxel by voxel, in their order, as the page sums them)
+            for &m in self.cells.get(&p.item).map_or(&[][..], |v| &v[..]) {
+                sum += if m == MAIL { mail } else if m == CLOTH { cloth } else { plate };
+            }
+        }
+        sum
+    }
+
+    /// Weapons.armourBurden over what body `id` wears, kept 250 ms
+    /// (armourWeight).
+    pub(crate) fn armour_weight(&mut self, id: i64, now: f64) -> f64 {
+        if let Some(&(at, w)) = self.armour_weights.get(&id) {
+            if now - at < 250.0 {
+                return w;
+            }
+        }
+        let sum = self.armour_sum(id);
+        let w = (sum * self.tv("armour.burden_pm", 250.0)) / 1000.0;
+        self.armour_weights.insert(id, (now, w));
+        w
+    }
+
+    /// gearBurden: what body `id` carries off its hands.
+    pub(crate) fn gear_burden(&self, id: i64) -> f64 {
+        let Some(arms) = self.arms.as_ref() else { return 0.0 };
+        let h = &self.held_rest;
+        let mut things: Vec<&crate::net::Held> = vec![];
+        things.extend(h.stowed.get(&id));
+        things.extend(h.backs.as_ref().and_then(|b| b.get(&id)));
+        if let Some(l) = h.hung.as_ref().and_then(|m| m.get(&id)) {
+            things.extend(l.iter().map(|(_, x)| x));
+        }
+        if let Some(l) = h.pouches.as_ref().and_then(|m| m.get(&id)) {
+            things.extend(l.iter().map(|(_, x)| x));
+        }
+        let pack = h.hung.as_ref().and_then(|m| m.get(&id)).and_then(|l| l.iter().find(|(s, _)| *s == PACK_SPOT)).map(|(_, x)| x.item);
+        if let Some(p) = pack {
+            if let Some(l) = h.packs.get(&p) {
+                things.extend(l.iter().map(|(_, x)| x));
+            }
+        }
+        let mut sum = 0.0;
+        for t in things {
+            let Some(w) = t.weapon.as_deref().filter(|w| !w.is_empty()) else { continue };
+            let g = if arms.row(w).is_some() { weapons::item_grams(arms, &self.weps, w, t.item) } else { None };
+            sum += g.unwrap_or(match w {
+                "roll" => 60.0,
+                "quiver" => 450.0,
+                "pack" => 900.0,
+                _ => 0.0,
+            });
+        }
+        (sum * self.tv("gear.burden_pm", 250.0)) / 1000.0
+    }
+
+    /// burdenOf (kept for the frame). TODO(6e): Pain.pace.
+    pub fn burden_of(&mut self, id: i64, now: f64) -> Burden {
+        if let Some(b) = self.burden_memo.get(&id) {
+            return *b;
+        }
+        let held = self.arms.as_ref().and_then(|a| weapons::carried(a, &self.weps, &self.holds, id));
+        let worn = self.armour_weight(id, now) + self.gear_burden(id);
+        let body = self.figures.get(&id).map(|f| movement::Body { weight: Some(f.weight as f64), speed: Some(f.speed as f64), muscle: Some(f.muscle as f64) });
+        let b = movement::burden(held.map(|h| h + worn), self.arms.as_ref().and_then(|a| weapons::weight(a, "broadsword")), body.as_ref());
+        self.burden_memo.insert(id, b);
+        b
+    }
+}
+
+/// Creature.mind for a human (TODO: the kinds frame's other kinds).
+fn kind_mind() -> Val {
+    rec! { "kind" => 0.0, "fears" => true, "bandages" => true, "dresses" => true, "breathes" => true, "fire" => "save", "water" => "save" }
+}
+
+fn num_list(xs: &[f64]) -> Val {
+    Val::Arr(xs.iter().map(|&x| Val::Num(x)).collect())
+}
+
+impl World {
+    /// The anatomy's part names (anatomyParts' ids).
+    fn part_names(&self) -> Vec<String> {
+        self.anatomy.as_ref().map_or(vec![], |a| a.items().iter().map(|p| p.get("id").str().unwrap_or("").to_string()).collect())
+    }
+
+    fn breaks_of(&self, body: i64) -> Val {
+        Val::Arr(
+            self.breaks
+                .iter()
+                .filter(|b| b.body == body)
+                .map(|b| rec! { "body" => b.body as f64, "part" => b.part as f64, "segment" => b.segment as f64, "level" => b.level as f64, "y" => b.y as f64 })
+                .collect(),
+        )
+    }
+
+    /// cloneBody under the plain view (no wounds, no pain).
+    fn clone_body(&self, id: i64) -> Val {
+        let n = self.npc(id);
+        let caps = n.and_then(|n| n.caps.as_ref());
+        rec! {
+            "caps" => caps.map_or(Val::Null, |c| (c.caps as f64).into()),
+            "parts" => caps.map_or(Val::Null, |c| (c.parts as f64).into()),
+            "names" => Val::Arr(self.part_names().into_iter().map(Val::from).collect()),
+            "breaks" => self.breaks_of(id),
+            "wounds" => Val::Arr(vec![]),
+            "lungsPm" => self.lungs.get(&id).copied().unwrap_or(1000.0),
+            "bloodPm" => self.blood.get(&id).map_or(Val::Undef, |b| (b.pm as f64).into()),
+        }
+    }
+
+    /// plainLook(playerLook()): what the plain view tells of the foe.
+    fn plain_look(&self, body: i64, caps: Option<i64>) -> Val {
+        let names = self.part_names();
+        let leg_broken = |side: &str| {
+            self.breaks.iter().any(|b| {
+                b.body == body && b.level >= 2 && names.get(b.part as usize).is_some_and(|n| *n == format!("{side}-leg") || *n == format!("{side}-foot"))
+            })
+        };
+        let limp: Val = if !has(caps, 2) || leg_broken("left") {
+            "left".into()
+        } else if !has(caps, 3) || leg_broken("right") {
+            "right".into()
+        } else {
+            Val::Null
+        };
+        let eye: Val = if !has(caps, 6) {
+            "left".into()
+        } else if !has(caps, 7) {
+            "right".into()
+        } else {
+            Val::Null
+        };
+        rec! { "guard" => Val::Null, "opened" => false, "recovering" => false, "wounds" => Val::Arr(vec![]), "limp" => limp, "eyeGone" => eye, "breath" => "easy" }
+    }
+
+    /// cloneGear (Ward's gear).
+    fn clone_gear(&self, id: i64, seen: &Val, now: f64, guard_up: bool, guard_t0: f64) -> Val {
+        let Some(arms) = self.arms.as_ref() else { return Val::Null };
+        let hs = super::guard::hands(Some(arms), &self.holds, id);
+        let entries: Vec<weapons::Item> = weapons::items(&self.holds, id, Some(arms)).into_iter().filter(|e| hs.contains(&e.left)).collect();
+        let rows: Vec<&Val> = entries.iter().filter_map(|e| arms.row(&e.weapon)).collect();
+        let pw = self.knobs.parry_window_ms;
+        let window = rows.iter().fold(0.0, |m: f64, r| js::max(m, if r.get("parry_ms").num() > 0.0 { r.get("parry_ms").num() } else { pw }));
+        let window = if window != 0.0 { window } else { pw };
+        let hand_left = seen.get("self").truthy() && seen.get("self").get("hand").is("left");
+        let light = weapons::swing_for(arms, &self.weps, &self.holds, id, "light", Some(hand_left), None).or_else(|| weapons::swing_for(arms, &self.weps, &self.holds, id, "light", None, None));
+        let worn = self.wears(id);
+        let n = self.npc(id).unwrap();
+        let rise = {
+            let base = super::guard::raise_ms(self.knobs.raise_ms, super::guard::grams(Some(arms), &self.holds, id), self.knobs.raise_g);
+            wind::raise(base, wind::strength(&n.wind, now, &self.knobs.wind), &self.knobs.wind)
+        };
+        rec! {
+            "guards" => !hs.is_empty(),
+            "shield" => rows.iter().any(|r| view::style_name(view::style_of(r, None)) == "shield"),
+            "lowers" => super::guard::swing_lowers(Some(arms), &self.holds, id, Some(hand_left), worn),
+            "riseMs" => rise, "windowMs" => window, "restMs" => self.knobs.parry_rest_ms, "up" => guard_up,
+            "downAt" => if guard_up { f64::NEG_INFINITY } else { guard_t0 },
+            "own" => light.as_ref().filter(|l| l.def.truthy()).map_or(Val::Null, |l| rec! { "windup" => num0(l.def.get("windup_ms")), "active" => num0(l.def.get("active_ms")) }),
+        }
+    }
+
+    /// wears(id): what it holds is the gloves.
+    pub fn wears(&self, id: i64) -> bool {
+        let Some(arms) = self.arms.as_ref() else { return false };
+        weapons::held(&self.holds, id).and_then(|h| arms.row(&h.weapon)).is_some_and(|r| view::style_name(view::style_of(r, None)) == "fists")
+    }
+
+    /// cloneOrderSwing(a): what its order's swing costs are worked from.
+    fn order_swing(&self, id: i64, kind: &str, hand: Val, grasp: (bool, bool), crouch: bool) -> Option<(String, &'static str, Option<f64>)> {
+        let arms = self.arms.as_ref()?;
+        let hand_for = if self.wears(id) {
+            None
+        } else {
+            let w = view::clone_weapon(&self.holds, id, Some(arms));
+            w.map(|(_, left)| if hand.is("left") { true } else if hand.is("right") { false } else { left })
+        };
+        let held = self.pressed(id, kind, hand_for, grasp)?;
+        let style = view::style_of(&held.row, Some(held.grip as f64));
+        let mv = clash_core::attack::Move { fwd: 0.0, side: 0.0, ground: Some(true), crouch, down: false, boost: None };
+        let variant = clash_core::attack::variant(&mv, style, kind == "heavy");
+        let wpm = held.def.get("wind_pm");
+        Some((view::style_name(style).to_string(), variant, if held.def.truthy() && !wpm.is_undef() { Some(wpm.num()) } else { None }))
+    }
+
+    /// Weapons.pressed's swing.
+    fn pressed(&self, id: i64, kind: &str, hand: Option<bool>, grasp: (bool, bool)) -> Option<weapons::Swing> {
+        let arms = self.arms.as_ref()?;
+        if self.wears(id) {
+            return weapons::swing_for(arms, &self.weps, &self.holds, id, kind, None, None);
+        }
+        let mut s = match hand {
+            Some(left) => weapons::swing_for(arms, &self.weps, &self.holds, id, kind, Some(left), Some(grasp)),
+            None => weapons::swing_for(arms, &self.weps, &self.holds, id, kind, None, None),
+        }?;
+        if weapons::pair(&self.holds, id) {
+            s.paired = true;
+        }
+        Some(s)
+    }
+
+    /// Feet.roomOf(): [LIMIT − 0.5, −3, 3, Rack.WALL_Z, zMore].
+    pub fn room_of(&self) -> Val {
+        let b = self.place.as_ref();
+        let limit = b.map_or(12.0, |b| b.half) - 0.6;
+        let wall = b.and_then(|b| b.anchor("rack")).map_or(-3.4, |a| a.0[2]);
+        num_list(&[limit - 0.5, -3.0, 3.0, wall, b.map_or(0.0, |b| b.z_more)])
+    }
+
+    /// The front of npcThink for the bot at `i` (its view, what it
+    /// perceives, the arguments of Feet/Mind, steer, Ward and Pace).
+    pub fn think_front(&mut self, i: usize, now: f64) -> Front {
+        let id = self.npcs[i].id;
+        let caps = self.npcs[i].caps.as_ref().map(|c| c.caps);
+        let grasp = (caps.is_none_or(|c| (c >> GRASP_LEFT) & 1 == 1), caps.is_none_or(|c| (c >> GRASP_RIGHT) & 1 == 1));
+        let mstate = view::mortal_state(caps);
+        let locked = mstate == "dead" || mstate == "unconscious";
+        {
+            let n = &mut self.npcs[i];
+            n.f.locked = locked;
+            n.f.grasp = grasp;
+            n.f.crumpled = locked; // TODO(6e): Down.limp
+        }
+        // mindView
+        let n = &self.npcs[i];
+        let foe = n.foe.and_then(|f| self.npc(f));
+        let me = Me {
+            pos: n.state.pos,
+            yaw: n.state.yaw,
+            posture: n.state.posture as f64,
+            caps,
+            radius: movement::BODY_RADIUS,
+            wind: n.wind.wind,
+            capacity: n.wind.capacity,
+            body: self.clone_body(id),
+            kind: kind_mind(),
+        };
+        let you = match foe {
+            Some(m) => {
+                let standing = m.pose.posture.as_ref().is_none_or(|p| p.to == super::clone::STANDING);
+                let fcaps = m.caps.as_ref().map(|c| c.caps);
+                You {
+                    pos: m.state.pos,
+                    posture: if standing { super::clone::STANDING as f64 } else { m.pose.posture.as_ref().unwrap().to as f64 },
+                    caps: fcaps,
+                    id: m.id,
+                    yaw: m.pose.yaw,
+                    swinging: false, // TODO(6e): fp.swing
+                    swing: Val::Null,
+                    radius: movement::BODY_RADIUS,
+                    chest: None,
+                    top: None,
+                    centre: None,
+                    head: None,
+                    parts: Val::Null,
+                    joints: Val::Null,
+                    look: self.plain_look(m.id, fcaps),
+                }
+            }
+            // TODO: the ghost as the foe (no foe yet)
+            None => You {
+                pos: [0.0; 3],
+                posture: 0.0,
+                caps: None,
+                id: GHOST,
+                yaw: 0.0,
+                swinging: false,
+                swing: Val::Null,
+                radius: movement::BODY_RADIUS,
+                chest: None,
+                top: None,
+                centre: None,
+                head: None,
+                parts: Val::Null,
+                joints: Val::Null,
+                look: self.plain_look(GHOST, None),
+            },
+        };
+        let items: Vec<FloorItem> = vec![]; // TODO: floorItems() not moving
+        let fighter = view::Fighter { id, grasp, swing: None, order: false };
+        let truth = {
+            let rig_handle = self.motion.as_deref_mut().map_or(0.0, |m| clash_core::ffi::handle(m));
+            let mut c = Ctx { arms: self.arms.as_ref(), weps: &self.weps, holds: &self.holds, motion: self.motion.as_deref_mut(), reach: &mut self.reach, rig_handle };
+            view::view(&mut c, &fighter, true, &me, &you, &items)
+        };
+        let mk = self.knobs.mind.clone();
+        // a new body's minds primed
+        if self.npcs[i].senses_prime {
+            let n = &mut self.npcs[i];
+            clash_core::senses::prime(&mut n.minds.senses, truth.get("other"), now);
+            n.minds.prime();
+            n.pushy = 0.0;
+            n.press = false;
+            n.senses_prime = false;
+            // TODO: throwWinds, dressWounds, donRefused
+        }
+        let eyes = rec! { "left" => self.blind(id, caps, 0), "right" => self.blind(id, caps, 1) };
+        let seen = {
+            let rng = self.rng.as_mut().expect("the world's rng");
+            let mut draw = || rng.next(RNG_KEY);
+            let b = self.place.as_ref();
+            let lim = b.map_or(12.0, |b| b.half) - 0.6;
+            let zm = b.map_or(0.0, |b| b.z_more);
+            minds::perceive(&mut self.npcs[i].minds.senses, &truth, &eyes, &mk, now, &mut draw, 1.0, lim, lim + zm)
+        };
+        let n = &self.npcs[i];
+        let pace_on = pace_on(&mk);
+        let mut feet_knobs = if pace_on { let mut k = mk.spread(); k.set("cloneRest", 0.0.into()); k } else { mk.clone() };
+        if n.pushy > 0.0 || n.press {
+            feet_knobs.set("pushy", n.pushy.into());
+            feet_knobs.set("press", n.press.into());
+        }
+        let burden = self.burden_of(id, now);
+        let n = &self.npcs[i];
+        let pace_ctx = rec! {
+            "gasping" => wind::gasping(&n.wind, now), "ready" => now >= n.minds.mind.next_at, "crouchDrop" => self.knobs.crouch.drop, "crouchMs" => self.knobs.crouch.ms,
+            "chargeMs" => mk.get("chargeMs").clone(),
+        };
+        let told = minds::feet_told(&feet_knobs);
+        let blade_on = minds::blade_on(&feet_knobs);
+        let bv = if told && blade_on && seen.truthy() && seen.get("self").truthy() && seen.get("other").truthy() { self.blade_view(&seen) } else { Val::Null };
+        let n = &self.npcs[i];
+        let first = if told {
+            let env = rec! { "muscle" => self.weps.muscle_pm(2), "crouch" => true };
+            minds::feet_args(&n.minds.feet, &n.minds.mind, &seen, &feet_knobs, now, true, FeetExtra { blade_view: bv, env, room: self.room_of(), stands: Val::Arr(vec![]) })
+        } else {
+            minds::mind_args(&n.minds.mind, &seen, &feet_knobs, now)
+        };
+        let mm = { let m = &n.minds.mind; rec! { "nextAt" => m.next_at, "order" => Val::Null, "tookAt" => m.took_at.clone(), "resting" => m.resting } };
+        let steer = minds::steer_args(&seen, &mm, now);
+        let gear = self.clone_gear(id, &seen, now, n.guard.up, n.guard.t0);
+        let hurt = if seen.truthy() && seen.get("self").truthy() && ward_on(&mk) { self.hurt_of(seen.get("self").get("body")) } else { num_list_v(&[Val::Null, 0.0.into(), 0.0.into(), 0.0.into()]) };
+        let ward = minds::ward_args(&n.minds.ward, &seen, &Val::Null, &n.minds.senses.belief, &gear, &mk, now, hurt);
+        let pre = if !pace_on || !seen.truthy() || !seen.get("self").truthy() || !seen.get("other").truthy() { Val::Null } else { self.pace_pre(i, &seen, &burden, &mk, &self.knobs.wind) };
+        let n = &self.npcs[i];
+        let pace = minds::pace_args(&n.minds.pace, &seen, &n.minds.senses.belief, &pace_ctx, &mk, now, pre);
+        Front { told, first, steer, ward, pace, seen, pace_ctx }
+    }
+
+    /// Sight.blind (TODO: eyes shut by sand, the eyes frame).
+    fn blind(&self, _id: i64, caps: Option<i64>, eye: usize) -> f64 {
+        if !has(caps, EYE_BITS[eye]) || !has(caps, CONSCIOUS) || !has(caps, ALIVE) {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Ward.hurtOf(body): [level, side, hurt, blindSide].
+    fn hurt_of(&self, body: &Val) -> Val {
+        if !body.truthy() {
+            return num_list_v(&[Val::Null, 0.0.into(), 0.0.into(), 0.0.into()]);
+        }
+        let (hurt, side) = clash_core::feet::hurt(body);
+        let c = body.get("caps");
+        let caps = if c.finite() && c.num().fract() == 0.0 { Some(c.num() as i64) } else { None };
+        let lost = |bit: i64| caps.is_some_and(|c| c & (1 << bit) == 0);
+        let names: Vec<&str> = body.get("names").items().iter().map(|v| v.str().unwrap_or("")).collect();
+        let legs: Vec<f64> = ["left-leg", "left-foot", "right-leg", "right-foot"].iter().filter_map(|n| names.iter().position(|x| x == n)).map(|i| i as f64).collect();
+        let leg_hurt = lost(2) || lost(3) || body.get("breaks").items().iter().any(|b| legs.contains(&b.get("part").num()) && (b.get("level").num() as i64) >= 1);
+        let level: Val = if leg_hurt { (-1.0).into() } else if lost(6) || lost(7) { 1.0.into() } else { Val::Null };
+        let side = match side {
+            Some("left") => 1.0,
+            Some("right") => -1.0,
+            _ => 0.0,
+        };
+        let blind_side = if lost(6) && !lost(7) { 1.0 } else if lost(7) && !lost(6) { -1.0 } else { 0.0 };
+        num_list_v(&[level, side.into(), hurt.into(), blind_side.into()])
+    }
+
+    /// Blade.viewOf(view), its blades as the core takes them (wielded).
+    fn blade_view(&mut self, v: &Val) -> Val {
+        let me = v.get("self");
+        let you = v.get("other");
+        let look = you.get("look");
+        let blade = self.wielded(me.get("blade"));
+        let look_v = super::minds::and(look, |l| {
+            let mut o = Val::obj();
+            for k in ["guard", "opened", "recovering", "wounds", "limp", "eyeGone", "healing", "staggered", "blinded", "suit", "wear"] {
+                o.set(k, l.get(k).clone());
+            }
+            o
+        });
+        let mut other = Val::obj();
+        for k in ["pos", "radius", "yaw", "top", "chest", "down", "joints", "hands", "centre", "head", "parts"] {
+            other.set(k, you.get(k).clone());
+        }
+        other.set("look", look_v);
+        rec! {
+            "self" => rec! { "pos" => me.get("pos").clone(), "radius" => me.get("radius").clone(), "reach" => me.get("reach").clone(), "wind" => me.get("wind").clone(), "blade" => blade },
+            "other" => other,
+        }
+    }
+
+    /// Blade's `wielded(b)`: { key, rig, style, grip, hand, head }.
+    fn wielded(&mut self, b: &Val) -> Val {
+        if !b.truthy() || !b.get("row").truthy() || !b.get("rig").truthy() {
+            return Val::Null;
+        }
+        let row = b.get("row");
+        let key = self.reach.key_of(row);
+        let zs = weapons::zones(row);
+        let head = zs.last().map_or(Val::from("edged"), |z| z.get("contact").clone());
+        rec! { "key" => key as f64, "rig" => b.get("rig").clone(), "style" => b.get("style").clone(), "grip" => b.get("grip").clone(), "hand" => b.get("hand").clone(), "head" => head }
+    }
+
+    /// Pace.preOf(view, {}, ctx, k).
+    fn pace_pre(&self, i: usize, view: &Val, bd: &Burden, k: &Val, wk: &wind::Knobs) -> Val {
+        let n = &self.npcs[i];
+        let me = view.get("self");
+        let you = view.get("other");
+        let dash_by = if bd.dash > 0.0 { bd.dash } else { 1.0 };
+        let radii = num0(me.get("radius")) + num0(you.get("radius"));
+        let reach = num_or(me.get("reach"), 1.0);
+        let strike_at = clash_core::feet::strike(reach, radii);
+        let s = if minds::blade_on(k) { clash_core::blade::seen(&self.blade_view_ro(view)) } else { Val::Null };
+        let light = self.order_swing(n.id, "light", Val::Undef, (true, true), false);
+        let light_cost = match &light {
+            Some((style, variant, wpm)) => wind::swing_cost(&SwingCostOf { kind: "light", charge: 0.0, wind_pm: *wpm, style, variant }, wk),
+            None => wind::swing_cost(&SwingCostOf { kind: "light", charge: 0.0, wind_pm: None, style: "", variant: "" }, wk),
+        };
+        let your_reach = num_or(you.get("reach"), 1.3);
+        let hold = clash_core::feet::hold(if your_reach != 0.0 { your_reach } else { reach }, strike_at, k);
+        list_v(vec![
+            true.into(),
+            wk.fresh.into(),
+            wind::cost(wind::Cost::Dash(bd.dash_cost), wk).into(),
+            light_cost.into(),
+            0.0.into(),
+            super::minds::and(&s, |s| rec! { "opened" => s.get("opened").clone(), "busy" => s.get("busy").clone(), "turned" => s.get("turned").clone() }),
+            strike_at.into(),
+            hold.into(),
+            false.into(), // TODO: atRack (Shellshock has no rack)
+            self.move_c.dash_speed(Some(1.0)).into(),
+            dash_by.into(),
+            self.room_of(),
+        ])
+    }
+
+    /// blade_view without keeping a new row key (the row was kept by Feet's).
+    fn blade_view_ro(&self, v: &Val) -> Val {
+        // (the same record: its row's key is known by now)
+        let me = v.get("self");
+        let b = me.get("blade");
+        let mut out = Val::obj();
+        let mut s = Val::obj();
+        for k in ["pos", "radius", "reach", "wind"] {
+            s.set(k, me.get(k).clone());
+        }
+        let w = if !b.truthy() || !b.get("row").truthy() || !b.get("rig").truthy() {
+            Val::Null
+        } else {
+            let row = b.get("row");
+            let key = self.reach.known_key(row).map_or(Val::Null, |k| (k as f64).into());
+            let zs = weapons::zones(row);
+            let head = zs.last().map_or(Val::from("edged"), |z| z.get("contact").clone());
+            rec! { "key" => key, "rig" => b.get("rig").clone(), "style" => b.get("style").clone(), "grip" => b.get("grip").clone(), "hand" => b.get("hand").clone(), "head" => head }
+        };
+        s.set("blade", w);
+        out.set("self", s);
+        let you = v.get("other");
+        let mut other = Val::obj();
+        for k in ["pos", "radius", "yaw", "top", "chest", "down", "joints", "hands", "centre", "head", "parts"] {
+            other.set(k, you.get(k).clone());
+        }
+        other.set(
+            "look",
+            super::minds::and(you.get("look"), |l| {
+                let mut o = Val::obj();
+                for k in ["guard", "opened", "recovering", "wounds", "limp", "eyeGone", "healing", "staggered", "blinded", "suit", "wear"] {
+                    o.set(k, l.get(k).clone());
+                }
+                o
+            }),
+        );
+        out.set("other", other);
+        out
+    }
+}
+
+fn num0(v: &Val) -> f64 {
+    let x = v.num();
+    if x.is_finite() { x } else { 0.0 }
+}
+/// The page's `num(v, d)`: v as a number when finite, else d.
+fn num_or(v: &Val, d: f64) -> f64 {
+    let x = v.num();
+    if x.is_finite() { x } else { d }
+}
+fn list_v(v: Vec<Val>) -> Val {
+    Val::Arr(v)
+}
+fn num_list_v(v: &[Val]) -> Val {
+    Val::Arr(v.to_vec())
+}
+fn pace_on(k: &Val) -> bool {
+    k.truthy() && k.get("pace").num() > 0.0 && k.get("mind").num() > 0.0 && k.get("skill").num().is_finite() && k.get("bold").num().is_finite()
+}
+fn ward_on(k: &Val) -> bool {
+    k.truthy() && k.get("guard").num() > 0.0 && k.get("mind").num() > 0.0 && k.get("skill").num().is_finite() && k.get("bold").num().is_finite()
+}
+
+fn wound_val(w: &crate::net::Wound) -> Val {
+    let v3 = |a: [i64; 3]| Val::Arr(a.iter().map(|&x| Val::Num(x as f64)).collect());
+    let mut o = rec! {
+        "body" => w.body as f64, "seq" => w.seq as f64, "part" => w.part as f64, "cell" => v3(w.cell), "out" => v3(w.out),
+        "size" => w.size as f64, "cls" => w.cls as f64, "severed" => w.severed, "atMs" => w.at_ms as f64,
+    };
+    if let Some((drain, artery, inner, core)) = w.blood {
+        o.set("drain", (drain as f64).into());
+        o.set("artery", artery.into());
+        o.set("inner", inner.into());
+        o.set("core", core.into());
+    }
+    if let Some(r) = w.rolls {
+        o.set("rolls", (r as f64).into());
+    }
+    if let Some(s) = w.spilled {
+        o.set("spilled", s.into());
+    }
+    if let Some(p) = w.plugged {
+        o.set("plugged", p.into());
+    }
+    o
+}
+
+/// Lodged's arm of a part (0 left, 1 right; None off the arms), its hand.
+fn arm_of(p: i64) -> Option<usize> {
+    match p {
+        4 | 5 => Some(0),
+        8 | 9 => Some(1),
+        _ => None,
+    }
+}
+fn hand_of(p: i64) -> Option<usize> {
+    match p {
+        6 | 7 => Some(0),
+        10 | 11 => Some(1),
+        _ => None,
+    }
+}
+
+/// What the page works out for the layers after Pace.
+pub struct Back {
+    pub retches: bool,
+    pub mend: Val,
+    pub archer: Val,
+    pub gunner: Val,
+    pub thrower: [Val; 2],
+    pub brink: Val,
+    pub asks: bool,
+    pub on_feet: bool,
+}
+
+impl World {
+    fn retching(&self, id: i64, now: f64) -> bool {
+        let Some(&(since, every)) = self.organs.get(&id) else { return false };
+        let Some(since) = since else { return false };
+        if !(every > 0.0) || now < since {
+            return false;
+        }
+        let ms = self.tuning.get("retch.ms").copied().filter(|v| v.is_finite()).map_or(1500.0, |v| v / 1000.0);
+        (now - since) % every < ms
+    }
+
+    /// Lodged.inBody: the arrows lodged in `body`, as (arrow, part).
+    fn lodged_in(&self, body: i64) -> Vec<(i64, i64)> {
+        self.arrows
+            .iter()
+            .filter_map(|(&id, a)| match a {
+                crate::net::Arrow::Lodged { body: b, part, .. } if *b == body => Some((id, *part)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn shield_held(&self, id: i64) -> bool {
+        let Some(arms) = self.arms.as_ref() else { return false };
+        weapons::items(&self.holds, id, Some(arms)).iter().any(|e| arms.row(&e.weapon).is_some_and(|r| view::style_name(view::style_of(r, None)) == "shield"))
+    }
+
+    fn sees(&self, i: usize, memory: bool) -> bool {
+        let b = &self.npcs[i].minds.senses.belief;
+        !b.truthy() || b.get("kind").is("sees") || (memory && b.get("kind").is("memory"))
+    }
+
+    fn you_seen_speed(&self, i: usize) -> f64 {
+        let v = self.npcs[i].minds.senses.vel;
+        js::max(self.move_c.sv_maxspeed * self.move_c.WALK, js::hypot(v[0], v[1]))
+    }
+
+    fn bow_knobs(&self) -> super::gun::BowKnobs {
+        super::gun::bow_knobs(&self.tuning)
+    }
+
+    /// archerCtx(view, { guard: false }, now).
+    fn archer_ctx(&mut self, i: usize, view: &Val, now: f64) -> Val {
+        let Some(arms) = self.arms.as_ref() else { return Val::Null };
+        let n = &self.npcs[i];
+        let id = n.id;
+        let h = &self.held_rest;
+        let bow = super::gun::bow_held(&self.holds, Some(arms), id);
+        let carried = super::gun::bow_carried(&self.holds, &h.stowed, Some(arms), id, h.backs.as_ref());
+        let st = h.stowed.get(&id);
+        let worn_q = h.hung.as_ref().and_then(|m| m.get(&id)).and_then(|l| l.iter().find(|(s, _)| *s == 2)).map(|(_, x)| x.item);
+        let cq = worn_q.or_else(|| carried.and_then(|b| h.withs.get(&b).copied()));
+        let quiver: Vec<Val> = cq.map_or(vec![], |q| super::gun::quiver(&self.arrows, q).into_iter().map(|(a, _)| a).filter(|a| !self.flying.contains_key(a)).map(|a| Val::Num(a as f64)).collect());
+        let back = h.backs.as_ref().and_then(|b| b.get(&id));
+        let k = self.bow_knobs();
+        let struck = n.hit_at > n.archer_seen_at;
+        let lodged = self.lodged_in(id);
+        let g = [n.f.grasp.0, n.f.grasp.1];
+        let pullable = lodged.iter().any(|&(_, p)| match hand_of(p).or(arm_of(p)) {
+            None => g[0] || g[1],
+            Some(side) => g[1 - side],
+        });
+        let hindered = lodged.iter().any(|&(_, p)| arm_of(p).is_some());
+        let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
+        let pull_ms = self.tuning.get("lodged.pull_ms").copied().filter(|v| v.is_finite()).unwrap_or(1_500_000.0) / 1000.0;
+        let foe = n.foe.unwrap_or(GHOST);
+        let you_bow = super::gun::bow_held(&self.holds, Some(arms), foe).is_some() || (super::gun::held(&self.holds, Some(arms), id).is_none() && super::gun::held(&self.holds, Some(arms), foe).is_some());
+        let you_reach = view.get("other").get("reach");
+        let thrower_on = self.tuning.get("clone.throw").copied().filter(|v| v.is_finite()).unwrap_or(1000.0) > 0.0;
+        let shape = |w: &str| arms.throws.get(w).str().map(|s| s.to_string());
+        let throw_bow = bow.is_some() && thrower_on && shape(&bow.as_ref().unwrap().1).is_some() && st.is_some_and(|s| s.weapon.as_deref().and_then(shape).is_some_and(|x| x == "point" || x == "tumble"));
+        let ctx = rec! {
+            "gale" => self.clone_gale(n.state.pos),
+            "guard" => false,
+            "bow" => bow.as_ref().map_or(Val::Null, |(item, w, row)| rec! { "item" => *item as f64, "weapon" => w.as_str(), "row" => row.clone() }),
+            "onBack" => back.is_some_and(|b| b.weapon.as_deref().is_some_and(|w| arms.bows.get(w).truthy())),
+            "stowed" => st.and_then(|s| s.weapon.as_deref()).map_or(Val::Null, Val::from),
+            "changeOver" => super::gun::change_over(&self.holds, &h.stowed, h.backs.as_ref(), Some(arms), id, false).map_or(Val::Null, |s| Val::from(s.as_str())),
+            "quiver" => Val::Arr(quiver.clone()),
+            "lying" => Val::Arr(vec![]), // TODO: lyingArrows (only read when it fetches: a bow and no arrows)
+            "pullable" => pullable, "hindered" => hindered, "muscle" => muscle, "bowK" => k.to_val(),
+            "dragC" => super::gun::bow_drag_per_m(&k, super::gun::mass_kg(Some(arms))),
+            "pullMs" => pull_ms, "wind" => n.wind.wind, "vel" => num_list(&n.vel), "youBow" => you_bow, "shield" => self.shield_held(id),
+            "youSpeed" => self.you_seen_speed(i),
+            "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
+            "sees" => self.sees(i, true),
+            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => struck,
+            "throwBow" => throw_bow,
+        };
+        self.npcs[i].archer_seen_at = now;
+        ctx
+    }
+
+    /// gunnerCtx(view, { guard: false }, now).
+    fn gunner_ctx(&self, i: usize, view: &Val) -> Val {
+        let Some(arms) = self.arms.as_ref() else { return Val::Null };
+        if self.arrows.is_empty() {
+            return Val::Null;
+        }
+        let n = &self.npcs[i];
+        let id = n.id;
+        let Some(gun) = super::gun::held(&self.holds, Some(arms), id) else { return Val::Null };
+        let r = self.gun_rounds(id, &gun);
+        let kg = super::gun::round_kg(Some(arms), gun.row.get("round"));
+        let you_reach = view.get("other").get("reach");
+        rec! {
+            "guard" => false,
+            "gun" => rec! { "item" => gun.item as f64, "weapon" => gun.weapon.as_str(), "hand" => gun.hand as f64, "row" => gun.row.clone() },
+            "hands" => super::gun::hands(&self.holds, id, &gun) as f64,
+            "loaded" => Val::Arr(r.loaded.iter().map(|q| q.round).filter(|q| !self.flying.contains_key(q)).map(|q| Val::Num(q as f64)).collect()),
+            "spare" => r.spare.len() as f64,
+            "reloadMs" => super::gun::knobs(&self.tuning).reload_ms,
+            "recoil" => rec! { "up" => n.recoil.up, "aside" => n.recoil.aside },
+            "vel" => num_list(&n.vel),
+            "dragC" => super::gun::drag_per_m(&self.bow_knobs(), kg),
+            "sees" => self.sees(i, false),
+            "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
+            "putLine" => format!("put {id} {} feet", if gun.hand != 0 { 1 } else { 0 }).as_str(),
+        }
+    }
+
+    /// gunRounds(body, gun).
+    pub fn gun_rounds(&self, body: i64, gun: &super::gun::GunHeld) -> super::gun::Rounds {
+        let mags: Vec<i64> = match super::gun::mag_of(&gun.weapon) {
+            Some(name) => self.held_rest.pouches.as_ref().and_then(|m| m.get(&body)).map_or(vec![], |l| l.iter().filter(|(_, p)| p.weapon.as_deref() == Some(name)).map(|(_, p)| p.item).collect()),
+            None => vec![],
+        };
+        super::gun::rounds(&self.arrows, gun.item, gun.row.get("mag").num() as i64, &mags)
+    }
+
+    /// throwerCtx(view, { guard: false }, now, bowThrow).
+    fn thrower_ctx(&self, i: usize, bow_throw: bool) -> Val {
+        let Some(arms) = self.arms.as_ref() else { return Val::Null };
+        let n = &self.npcs[i];
+        let id = n.id;
+        let shape = |w: &str| arms.throws.get(w).str().map_or(Val::Null, Val::from);
+        let hd = |hand: i64| -> Val {
+            let Some(h) = self.holds.get(&(id, hand)) else { return Val::Null };
+            let Some(w) = h.weapon.as_deref().filter(|w| arms.row(w).is_some()) else { return Val::Null };
+            let o = self.holds.get(&(id, 1 - hand));
+            let mut v = rec! { "item" => h.item as f64, "weapon" => w, "row" => arms.row(w).unwrap().clone(), "shape" => shape(w), "hands" => if o.is_some_and(|o| o.item == h.item) { 2.0 } else { 1.0 } };
+            if arms.bows.get(w).truthy() {
+                v.set("bow", true.into());
+            }
+            v
+        };
+        let hr = &self.held_rest;
+        let st = hr.stowed.get(&id).or_else(|| hr.hung.as_ref().and_then(|m| m.get(&id)).and_then(|l| l.iter().find(|(s, _)| *s == 0).or_else(|| l.iter().find(|(s, _)| *s == 1))).map(|(_, x)| x));
+        let tk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
+        let throw_k = rec! { "arcMm" => tk("throw.arc_mm", 2_000_000.0) / 1000.0, "windupMs" => js::max(1.0, tk("throw.windup_ms", 600_000.0) / 1000.0), "leastPm" => tk("throw.least_pm", 250.0), "dragPm" => tk("shot.drag_pm", 1270.0), "stickVoxels" => tk("shot.stick_voxels", 2000.0) / 1000.0, "armPm" => tk("lodged.arm_pm", 600.0) };
+        rec! {
+            "gale" => self.clone_gale(self.npcs[i].state.pos),
+            "guard" => false,
+            "bow" => super::gun::bow_held(&self.holds, Some(arms), id).is_some(),
+            "winding" => Val::Null, // TODO(6e): throwWinds
+            "mine" => rec! { "right" => hd(1), "left" => hd(0) },
+            "stowed" => st.and_then(|s| s.weapon.as_deref()).map_or(Val::Null, |w| rec! { "weapon" => w, "shape" => shape(w) }),
+            "throwK" => throw_k,
+            "muscle" => self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64),
+            "wind" => n.wind.wind, "sees" => self.sees(i, true),
+            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
+            "pulling" => n.minds.arch.get("pull").truthy(), "shield" => self.shield_held(id),
+            "incoming" => false, // TODO(6e): hurled things in flight
+            "bowThrow" => bow_throw,
+        }
+    }
+
+    /// The back of npcThink's arguments.
+    pub fn think_back(&mut self, i: usize, seen: &Val, now: f64) -> Back {
+        let id = self.npcs[i].id;
+        let caps = self.npcs[i].caps.as_ref().map(|c| c.caps);
+        let on_feet = true; // TODO(6e): downOf(id).state < Down.LIMP
+        let retches = self.retching(id, now);
+        {
+            let n = &mut self.npcs[i];
+            if let Some((at, p)) = n.prev_at {
+                if now > at {
+                    let dts = (now - at) / 1000.0;
+                    n.vel = [(n.state.pos[0] - p[0]) / dts, 0.0, (n.state.pos[2] - p[2]) / dts];
+                }
+            }
+            n.prev_at = Some((now, n.state.pos));
+        }
+        let aid_on = js::round(self.tuning.get("clone.aid").copied().filter(|v| v.is_finite()).unwrap_or(0.0) / 1000.0) != 0.0;
+        let asks = !retches && !aid_on;
+        // Gun.settle of its recoil
+        if let Some(arms) = self.arms.as_ref() {
+            let cg = super::gun::held(&self.holds, Some(arms), id);
+            let hands = cg.as_ref().map_or(1, |g| super::gun::hands(&self.holds, id, g));
+            let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
+            super::gun::settle(&mut self.npcs[i].recoil, muscle, hands, self.frame_ms);
+        }
+        self.foot_new.set(0);
+        let b = self.place.as_ref();
+        let limit = b.map_or(12.0, |b| b.half) - 1.5;
+        let zm = b.map_or(0.0, |b| b.z_more);
+        // Mend
+        let mend = if true /* TODO(6e): fighting && !cb.f.swing */ {
+            let hands = caps.map_or(2.0, |c| (if c & 1 != 0 { 1.0 } else { 0.0 }) + (if c & 2 != 0 { 1.0 } else { 0.0 }));
+            let n = &self.npcs[i];
+            let struck = n.hit_at > n.mend_seen_at || n.struck_at > n.mend_seen_at;
+            let tv = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).map_or(d, |v| v / 1000.0);
+            let wrap_ms = { let ms = tv("bandage.wrap_ms", 2500.0); let one = tv("bandage.one_hand_pm", 1600.0); if hands >= 2.0 { ms } else { ms * one / 1000.0 } };
+            let woozy = self.blood.get(&id).map_or(0.0, |b| {
+                // TODO(6e): Pain.surging
+                let pm = b.pm as f64;
+                if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
+            });
+            let ctx = rec! {
+                "wounds" => Val::Arr(self.wounds.iter().filter(|(_, w)| w.body == id).map(|(_, w)| wound_val(w)).collect()),
+                "rolls" => self.held_rest.belts.get(&id).map_or(0.0, |b| b.len() as f64),
+                "hands" => hands, "woozy" => woozy, "wrapMs" => wrap_ms, "struck" => struck, "force" => n.wrap_asked,
+                "down" => n.f.locked, // TODO(6e): Down.allows(state, "wrap")
+                "bandages" => true,
+            };
+            let tvk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
+            let knobs = rec! { "wrapUl" => tvk("clone.wrap_ul_s", 20_000_000.0) / 1000.0, "range" => tvk("clone.wrap_range_mm", 3_000_000.0) / 1e6, "retryMs" => tvk("clone.wrap_retry_ms", 2_000_000.0) / 1000.0 };
+            let a = minds::mend_args(&n.minds.mend, seen, &ctx, &knobs, now, limit, zm);
+            self.npcs[i].mend_seen_at = now;
+            a
+        } else {
+            Val::Null
+        };
+        let tvk = |w: &World, k: &str, d: f64| w.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
+        let ak = rec! {
+            "on" => tvk(self, "clone.archer", 1000.0) > 0.0,
+            "aimRad" => js::max(0.0, tvk(self, "clone.aim_mrad", 25000.0)) / 1e6,
+            "nearM" => js::max(0.0, tvk(self, "clone.bow_near_mm", 5_000_000.0)) / 1e6,
+            "farM" => js::max(0.0, tvk(self, "clone.bow_far_mm", 12_000_000.0)) / 1e6,
+            "weaveM" => js::max(0.0, tvk(self, "clone.weave_mm", 1_500_000.0)) / 1e6,
+        };
+        let actx = if asks { self.archer_ctx(i, seen, now) } else { Val::Null };
+        let n = &self.npcs[i];
+        let mut arch = n.minds.arch.clone();
+        let archer = minds::archer_args(&arch, seen, &actx, &ak, now, limit, zm);
+        let gctx = if asks { self.gunner_ctx(i, seen) } else { Val::Null };
+        let gunner = minds::gunner_args(&n.minds.gnr, seen, &gctx, &ak, now, limit, zm);
+        let trk = rec! {
+            "on" => tvk(self, "clone.throw", 1000.0) > 0.0,
+            "nearM" => js::max(0.0, tvk(self, "clone.throw_near_mm", 4_000_000.0)) / 1e6,
+            "farM" => js::max(0.0, tvk(self, "clone.throw_far_mm", 10_000_000.0)) / 1e6,
+            "waitMs" => js::max(0.0, tvk(self, "clone.throw_wait_ms", 1_500_000.0)) / 1000.0,
+        };
+        let thrower = [false, true].map(|bt| {
+            let ctx = if asks { self.thrower_ctx(i, bt) } else { Val::Null };
+            minds::thrower_args(&self.npcs[i].minds.thr, seen, &ctx, &trk, &ak, now, limit, zm)
+        });
+        self.npcs[i].thrower_seen_at = now;
+        let _ = &mut arch;
+        // Brink
+        let n = &self.npcs[i];
+        let brink = if asks && on_feet {
+            let me = seen.get("self");
+            let you = seen.get("other");
+            let you_p = if you.truthy() && you.get("pos").truthy() { you.get("pos").clone() } else { Val::Null };
+            let sr = if me.truthy() && me.get("radius").truthy() { me.get("radius").num() } else { movement::BODY_RADIUS };
+            let yr = if you.truthy() && you.get("radius").truthy() { you.get("radius").num() } else { movement::BODY_RADIUS };
+            let reach = me.get("reach").num();
+            let ctx = rec! {
+                "me" => num_list(&n.state.pos), "you" => you_p, "youDown" => you.get("down").truthy(), "youAlive" => !(you.truthy() && matches!(you.get("alive"), Val::Bool(false))),
+                "radii" => sr + yr, "stand" => clash_core::feet::strike(if reach != 0.0 && !reach.is_nan() { reach } else { 1.0 }, sr + yr),
+                "shovedMe" => now - self.shoved_at.get(&n.id).copied().unwrap_or(f64::NEG_INFINITY), "shovedYou" => now - n.foe.and_then(|f| self.shoved_at.get(&f).copied()).unwrap_or(f64::NEG_INFINITY),
+                "take" => n.take.is_some(),
+            };
+            let bk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).map_or(d, |v| v / 1000.0);
+            let want = js::max(0.0, js::min(1.0, bk("clone.edge_pm", 1000.0) / 1000.0));
+            let knobs = rec! {
+                "on" => want > 0.0, "want" => want, "dropM" => bk("clone.edge_drop_mm", 1500.0) / 1000.0, "deadM" => js::max(0.1, bk("clone.edge_dead_mm", 6000.0) / 1000.0),
+                "lookM" => bk("clone.edge_look_mm", 4000.0) / 1000.0, "driveM" => bk("clone.edge_drive_mm", 3000.0) / 1000.0, "backM" => bk("clone.edge_back_mm", 1500.0) / 1000.0,
+                "pressMs" => bk("clone.edge_press_ms", 1500.0),
+            };
+            let place = self.place.as_mut().map_or(Val::Null, |b| clash_core::ffi::handle(&mut b.core).into());
+            let zones = self.zones.as_ref().map_or(Val::Null, |z| rec! { "zones" => z.clone() });
+            minds::brink_args(&self.npcs[i].minds.brink, &ctx, place, zones, &knobs, now)
+        } else {
+            Val::Null
+        };
+        Back { retches, mend, archer, gunner, thrower, brink, asks, on_feet }
+    }
+}
+
+
+impl Back {
+    /// The record npcThink hands Core.think (as dumped).
+    pub fn to_val(&self) -> Val {
+        rec! {
+            "retches" => self.retches, "dress" => Val::Null, "gear" => Val::Null, "mend" => self.mend.clone(), "archer" => self.archer.clone(), "gunner" => self.gunner.clone(),
+            "thrower" => Val::Arr(self.thrower.to_vec()), "weather" => Val::Null, "brink" => self.brink.clone(), "hazard" => Val::Null, "kit" => Val::Null,
+            "flight" => Val::Arr(vec![Val::Null, Val::Null]), "world" => Val::Null,
+        }
+    }
+}
+
+/// The page's side of Core.think for one bot: Math.random, Feet.inside,
+/// Pace's duck and dash scale, the attack's cost.
+struct ThinkHost<'a> {
+    w: &'a World,
+    rng: &'a mut dyn crate::rng::Random,
+    id: i64,
+    grasp: (bool, bool),
+    crouch: bool,
+    room: clash_core::room::Room,
+    now: f64,
+}
+
+impl ThinkHost<'_> {
+    /// Pace.dashLength(scale, dash).
+    fn dash_length(&self, scale: f64, dash: f64) -> f64 {
+        let m = &self.w.move_c;
+        let speed = m.dash_speed(Some(scale * if dash > 0.0 { dash } else { 1.0 }));
+        let run = speed * m.BOOST_MS / 1000.0;
+        let mut v = [m.dash_exit(speed, 0.0), 0.0, 0.0];
+        let mut slid = 0.0;
+        let mut i = 0;
+        while i < 300 && js::hypot(v[0], v[2]) > 0.01 {
+            m.friction(&mut v, 1.0 / 60.0, None);
+            slid += js::hypot(v[0], v[2]) * (1.0 / 60.0);
+            i += 1;
+        }
+        run + slid
+    }
+    /// Pace.dashScale(gap, dash): NaN for none.
+    fn dash_scale(&self, gap: f64, dash: f64) -> f64 {
+        if !(gap > 0.0) || gap > self.dash_length(1.0, dash) {
+            return f64::NAN;
+        }
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..20 {
+            let mid = (lo + hi) / 2.0;
+            if self.dash_length(mid, dash) < gap {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+    /// Pace.costOf(paceCtx)(a).
+    fn attack_cost(&self, heavy: bool, hold_ms: f64, hand: Val, mv: Option<(f64, f64)>) -> f64 {
+        let wk = &self.w.knobs.wind;
+        let kind = if heavy { "heavy" } else { "light" };
+        let charge_ms = num_or(self.w.knobs.mind.get("chargeMs"), 900.0);
+        let charge = if heavy && charge_ms > 0.0 { js::min(1.0, (if hold_ms.is_finite() { hold_ms } else { 0.0 }) / charge_ms) } else { 0.0 };
+        match self.w.order_swing_mv(self.id, kind, hand, self.grasp, self.crouch, mv.unwrap_or((0.0, 0.0))) {
+            Some((style, variant, wpm)) => wind::swing_cost(&SwingCostOf { kind, charge, wind_pm: wpm, style: &style, variant }, wk),
+            None => wind::swing_cost(&SwingCostOf { kind, charge, wind_pm: None, style: "", variant: "" }, wk),
+        }
+    }
+}
+
+impl clash_core::ffi::host::Host for ThinkHost<'_> {
+    fn cb(&mut self, kind: u32, x: f64, y: f64, _z: f64) -> f64 {
+        match kind {
+            4 => self.rng.next(RNG_KEY),
+            5 => self.room.inside([x, y]) as u8 as f64,
+            6 => 0.0, // TODO(6e): Pace.ducker (a seen swing's trial)
+            7 => self.dash_scale(x, y),
+            _ => f64::NAN, // TODO(6e): 8 a throw's flight, 9-12 the gear's kit
+        }
+    }
+    fn now(&mut self) -> f64 {
+        self.now
+    }
+    fn world(&mut self, op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64 {
+        match op {
+            20 => {
+                let hand: Val = match c as i64 {
+                    1 => Val::Null,
+                    2 => "left".into(),
+                    3 => "right".into(),
+                    _ => Val::Undef,
+                };
+                self.attack_cost(a != 0.0, b, hand, if d.is_nan() && e.is_nan() { None } else { Some((d, e)) })
+            }
+            _ => 0.0, // 21: which throw (the flight is asked by hand); TODO hazard's
+        }
+    }
+}
+
+fn room_of_val(r: &Val) -> clash_core::room::Room {
+    clash_core::room::Room { r: r.n(0), x0: r.n(1), x1: r.n(2), wz: r.n(3), z_more: r.n(4) }
+}
+
+impl World {
+    /// cloneOrderSwing with its move.
+    pub fn order_swing_mv(&self, id: i64, kind: &str, hand: Val, grasp: (bool, bool), crouch: bool, mv: (f64, f64)) -> Option<(String, &'static str, Option<f64>)> {
+        let arms = self.arms.as_ref()?;
+        let hand_for = if self.wears(id) {
+            None
+        } else {
+            let w = view::clone_weapon(&self.holds, id, Some(arms));
+            w.map(|(_, left)| if hand.is("left") { true } else if hand.is("right") { false } else { left })
+        };
+        let held = self.pressed(id, kind, hand_for, grasp)?;
+        let style = view::style_of(&held.row, Some(held.grip as f64));
+        let m = clash_core::attack::Move { fwd: mv.0, side: mv.1, ground: Some(true), crouch, down: false, boost: None };
+        let variant = clash_core::attack::variant(&m, style, kind == "heavy");
+        let wpm = held.def.get("wind_pm");
+        Some((view::style_name(style).to_string(), variant, if held.def.truthy() && !wpm.is_undef() { Some(wpm.num()) } else { None }))
+    }
+
+    /// npcThink for the bot at `i`.
+    pub fn npc_think(&mut self, i: usize, now: f64) {
+        let f = self.think_front(i, now);
+        let senses = clash_core::ffi::handle(&mut *self.npcs[i].minds.senses);
+        let b = self.think_back(i, &f.seen, now);
+        let logged = self.think_log.as_ref().map(|_| {
+            let front = rec! { "told" => f.told, "first" => f.first.clone(), "senses" => senses, "steer" => f.steer.clone(), "ward" => f.ward.clone(), "pace" => f.pace.clone() };
+            format!("[{},{},{}", self.frame_no, crate::json::stringify(&front), crate::json::stringify(&b.to_val()))
+        });
+        let id = self.npcs[i].id;
+        // Core.think
+        let mut front = vec![f.told.into(), f.first.clone(), senses.into(), f.steer.clone(), f.ward.clone(), f.pace.clone()];
+        let mut back = vec![
+            Val::Null, Val::Null, b.retches.into(), Val::Null, Val::Null, b.mend.clone(), b.archer.clone(), b.gunner.clone(),
+            b.thrower[0].clone(), b.thrower[1].clone(), Val::Null, b.brink.clone(), Val::Null,
+        ];
+        // (debugging: BOTS_JS_ARGS=<think dump>:<line> thinks on the page's
+        // arguments of that line in place of ours, its handles ours)
+        if let Some((p, at)) = std::env::var("BOTS_JS_ARGS").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.to_string(), b.parse::<usize>().unwrap_or(1)))) {
+            self.think_count += 1;
+            if self.think_count == at {
+                let line = std::fs::read_to_string(p).unwrap().lines().nth(at - 1).unwrap().to_string();
+                let v = crate::json::parse(&line).unwrap();
+                let rig = self.motion.as_deref_mut().map_or(0.0, |m| clash_core::ffi::handle(m));
+                fn fix(v: &Val, rig: f64) -> Val {
+                    match v {
+                        Val::Obj(_) => {
+                            let mut o = v.spread();
+                            let keys: Vec<String> = if let Val::Obj(kv) = v { kv.iter().map(|(k, _)| k.as_str().to_string()).collect() } else { vec![] };
+                            for k in keys {
+                                let x = if k == "rig" { rig.into() } else { fix(v.get(&k), rig) };
+                                o.set(&k, x);
+                            }
+                            o
+                        }
+                        Val::Arr(a) => Val::Arr(a.iter().map(|x| fix(x, rig)).collect()),
+                        Val::Str(s) if s.as_str() == "-Infinity" => f64::NEG_INFINITY.into(),
+                        Val::Str(s) if s.as_str() == "Infinity" => f64::INFINITY.into(),
+                        _ => v.clone(),
+                    }
+                }
+                let (jf, jb) = (fix(v.at(1), rig), fix(v.at(2), rig));
+                front = vec![jf.get("told").clone(), jf.get("first").clone(), senses.into(), jf.get("steer").clone(), jf.get("ward").clone(), jf.get("pace").clone()];
+                let mut br = jb.get("brink").clone();
+                if br.truthy() {
+                    let mut a = br.items().to_vec();
+                    a[3] = back[11].at(3).clone();
+                    br = Val::Arr(a);
+                }
+                back = vec![Val::Null, Val::Null, jb.get("retches").clone(), Val::Null, Val::Null, jb.get("mend").clone(), jb.get("archer").clone(), jb.get("gunner").clone(), jb.get("thrower").at(0).clone(), jb.get("thrower").at(1).clone(), Val::Null, br, Val::Null];
+                eprintln!("think on the page's arguments of line {at}");
+            }
+        }
+        let mut rng = self.rng.take().expect("the world's rng");
+        if std::env::var_os("BOTS_KEYS").is_some() {
+            eprintln!("think");
+        }
+        let out = {
+            let n = &self.npcs[i];
+            let mut h = ThinkHost { w: self, rng: &mut *rng, id, grasp: n.f.grasp, crouch: n.aim_drop > 0.0, room: room_of_val(&self.room_of()), now };
+            clash_core::ffi::host::with(&mut h, || clash_core::ffi::think_vals(front, back))
+        };
+        self.rng = Some(rng);
+        if let (Some(l), Some(log)) = (logged, self.think_log.as_mut()) {
+            log.push(format!("{l},{}]", crate::json::stringify(&out)));
+        }
+        let (fr, br) = (out.at(0), out.at(1));
+        self.npc_took(i, now, &f, &b, fr, br);
+    }
+
+    /// What each layer answered, acted on (npcThink after Core.think).
+    fn npc_took(&mut self, i: usize, now: f64, f: &Front, b: &Back, fr: &Val, br: &Val) {
+        let id = self.npcs[i].id;
+        let n = &mut self.npcs[i];
+        let m = &mut n.minds;
+        let _d0 = if f.told { minds::feet_took(&mut m.feet, &mut m.mind, fr.at(0)) } else { minds::mind_took(&mut m.mind, fr.at(0)) };
+        let warded = minds::ward_took(&mut m.ward, fr.at(1), fr.at(2));
+        let paced = minds::pace_took(&mut m.pace, warded.get("decision"), fr.at(3));
+        // (no Dress but for the ring's clone, no Gear in Shellshock: Pace's as it is)
+        let mut decision = paced.get("decision").clone();
+        let mut guard = paced.get("guard").truthy();
+        let mut lines: Vec<String> = vec![];
+        let mended = if b.mend.truthy() { minds::took2(&mut m.mend, br.at(2)) } else { rec! { "decision" => decision.clone(), "line" => Val::Null, "say" => Val::Null, "wrapping" => false } };
+        n.wrap_asked = false;
+        n.wrapping = mended.get("wrapping").truthy();
+        if let Some(l) = mended.get("line").str() {
+            lines.push(l.to_string());
+        }
+        decision = mended.get("decision").clone();
+        if b.retches {
+            let mut o = decision.spread();
+            o.set("attack", Val::Null);
+            o.set("dash", false.into());
+            o.set("run", false.into());
+            decision = o;
+        }
+        if n.wrapping || b.retches {
+            guard = false;
+        }
+        let _ = guard;
+        // the bow
+        let archered = minds::took2(&mut m.arch, br.at(3));
+        for l in archered.get("lines").items() {
+            if let Some(l) = l.str() {
+                lines.push(l.to_string());
+            }
+        }
+        // TODO(6e): cloneLoose (a bot's bow), the draw's wind
+        decision = archered.get("decision").clone();
+        // the gun
+        let gunned = minds::took2(&mut m.gnr, br.at(4));
+        for l in gunned.get("lines").items() {
+            if let Some(l) = l.str() {
+                lines.push(l.to_string());
+            }
+        }
+        let fire = gunned.get("fire").clone();
+        let fire_at = lines.len();
+        decision = gunned.get("decision").clone();
+        let mut guard = gunned.get("guard").truthy();
+        let thrown = minds::took2(&mut m.thr, br.at(5));
+        // TODO(6e): throwing (letDown, windup, throw)
+        if let Some(l) = thrown.get("line").str() {
+            lines.push(l.to_string());
+        }
+        decision = thrown.get("decision").clone();
+        guard = thrown.get("guard").truthy();
+        // the edges
+        let brr = br.at(7);
+        if brr.truthy() {
+            let r = minds::took2(&mut m.brink, brr);
+            n.pushy = num0(r.get("pushy"));
+            n.press = r.get("press").truthy();
+            if r.get("kind").truthy() {
+                decision = r.get("decision").clone();
+            }
+        } else {
+            n.pushy = 0.0;
+            n.press = false;
+        }
+        // what the layers said, in their order (the gun's fire after its lines)
+        for (k, l) in lines.iter().enumerate() {
+            if k == fire_at && fire.truthy() {
+                self.clone_fire(i, &fire, now);
+            }
+            self.npc_send(id, l);
+        }
+        if fire_at == lines.len() && fire.truthy() {
+            self.clone_fire(i, &fire, now);
+        }
+        self.npc_act(i, now, decision, guard, &f.seen, warded.get("aim"));
+    }
+
+    /// npcSend: a line of body 2's said for the bot driven.
+    pub fn npc_send(&mut self, id: i64, l: &str) -> bool {
+        let line = match l.split_once(' ') {
+            Some((k, rest)) if rest == "2" || rest.starts_with("2 ") => format!("{k} {id}{}", &rest[1..]),
+            _ => l.to_string(),
+        };
+        self.send(&line)
+    }
+}
+
+impl World {
+    /// cloneFire(f, now): the gun's volley said and flown, its recoil kicked.
+    fn clone_fire(&mut self, i: usize, f: &Val, now: f64) {
+        let id = self.npcs[i].id;
+        let Some(arms) = self.arms.as_ref() else { return };
+        let Some(gun) = super::gun::held(&self.holds, Some(arms), id) else { return };
+        let r = self.gun_rounds(id, &gun);
+        let round = f.get("round").num();
+        let mut loaded: Vec<i64> = r.loaded.iter().filter(|q| q.round as f64 == round).map(|q| q.round).collect();
+        loaded.extend(r.loaded.iter().filter(|q| q.round as f64 != round).map(|q| q.round));
+        let vel = self.npcs[i].vel;
+        let still = if js::hypot(vel[0], vel[2]) < 0.5 { 1.0 } else { 0.0 };
+        let from = [f.get("from").n(0), f.get("from").n(1), f.get("from").n(2)];
+        let dir = [f.get("dir").n(0), f.get("dir").n(1), f.get("dir").n(2)];
+        // gunVolley
+        let row = gun.row.clone();
+        let pellets = row.get("pellets").num();
+        let np = js::max(1.0, if pellets.is_finite() && pellets != 0.0 { pellets } else { 1.0 }) as usize;
+        let ready: Vec<i64> = loaded.into_iter().filter(|q| !self.flying.contains_key(q)).take(np).collect();
+        if ready.is_empty() {
+            return;
+        }
+        let hands = super::gun::hands(&self.holds, id, &gun);
+        let cone = super::gun::cone(&self.npcs[i].recoil, &row, vel, hands, still, now);
+        let mm = |a: [f64; 3]| a.iter().map(|c| js::show(js::round(c * 1000.0))).collect::<Vec<_>>().join(" ");
+        let k = self.bow_knobs();
+        let kg = super::gun::round_kg(Some(arms), row.get("round"));
+        let round_name = row.get("round").str().unwrap_or("").to_string();
+        let speed = row.get("speed_mm_s").num() / 1000.0;
+        let mut any = false;
+        for q in ready {
+            let d = {
+                let rng = self.rng.as_mut().expect("the world's rng");
+                let mut draw = || rng.next("Object.scatter<gunVolley<cloneFire<npcThink<asFoe<drive<frameOnce<frame<?");
+                super::gun::scatter(dir, cone, &mut draw)
+            };
+            let line = format!("fire 2 {q} {} {} {}", mm(from), mm(d), mm(vel));
+            if !self.npc_send(id, &line) {
+                break;
+            }
+            any = true;
+            let v = super::gun::leaving(d, speed, Some(vel));
+            self.flying.insert(q, super::world::Flying { confirmed: false, by: id, round: true, p: from, v, born: now, done: false, weapon: round_name.clone(), kg, c: super::gun::drag_per_m(&k, kg), len: 0.015, met: vec![] });
+        }
+        if !any {
+            return;
+        }
+        super::gun::heat(&mut self.npcs[i].recoil, &row, now);
+        let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
+        super::gun::shot(&mut self.npcs[i].recoil, &row, muscle, hands, now);
+    }
+
+    /// npcThink after its layers: its order of the decision, its guard,
+    /// crouch, dash, take, wind.
+    fn npc_act(&mut self, i: usize, now: f64, decision: Val, guard_wanted: bool, seen: &Val, ward_aim: &Val) {
+        let id = self.npcs[i].id;
+        let frame_ms = self.frame_ms;
+        let wk = self.knobs.wind.clone();
+        let ck = self.knobs.crouch;
+        let walk = self.knobs.m("walk");
+        let legs = self.lodged_in(id).iter().filter_map(|&(_, p)| match p {
+            12 => Some(0),
+            14 => Some(1),
+            _ => None,
+        }).collect::<std::collections::BTreeSet<_>>().len();
+        let leg_pm = self.tuning.get("lodged.leg_pm").copied().filter(|v| v.is_finite()).unwrap_or(600.0);
+        let retching = self.retching(id, now);
+        let woozy = self.blood.get(&id).map_or(0.0, |b| {
+            let pm = b.pm as f64;
+            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
+        });
+        let burden = self.burden_of(id, now);
+        let speeds = wind::Speeds { run: self.move_c.sv_maxspeed, walk: self.move_c.sv_maxspeed * self.move_c.WALK, slow: ck.speed };
+        let held_key = self.held_key(id);
+        let n = &mut self.npcs[i];
+        n.sensed = if n.minds.senses.belief.truthy() { seen.clone() } else { Val::Null };
+        if let Some(mode) = decision.get("mode").str() {
+            if n.mode.as_deref() != Some(mode) {
+                n.mode = Some(mode.to_string());
+            }
+        }
+        let cmode = match decision.get("mode").str() {
+            Some("cower") => clash_core::cower::Mode::Cower,
+            Some("plead") => clash_core::cower::Mode::Plead,
+            _ => clash_core::cower::Mode::None,
+        };
+        clash_core::cower::step(&mut n.minds.cower, cmode, num0(decision.get("flinch")), frame_ms);
+        // its guard (TODO(6e): stuck, Down.allows)
+        let mind_guard = guard_wanted;
+        if mind_guard {
+            n.ward_aim = ward_aim.clone();
+        }
+        super::guard::key(&mut n.guard, mind_guard, now);
+        let opened = super::guard::opened(&n.guard, now);
+        let guard_key = super::guard::test_key(&mut n.guard, false, now) || mind_guard;
+        // TODO(6e): the attack's order (Bout.give), melee
+        // its crouch
+        let cp0 = n.pose.posture.as_ref();
+        let stands = n.state.posture == super::clone::STANDING && cp0.is_none_or(|p| p.to == super::clone::STANDING && p.u >= 1.0);
+        let you_down = seen.get("other").get("down").truthy();
+        let clone_wants = decision.get("crouch").truthy() || (you_down && false); // TODO(6e): its order or swing over you down
+        let crouching = (clone_wants || n.wrapping || retching) && stands && !n.f.locked && !opened;
+        if n.f.locked {
+            n.crouch = (0.0, 0.0);
+        } else {
+            let by = if ck.ms > 0.0 { js::max(0.0, frame_ms) / ck.ms } else { f64::INFINITY };
+            let u = if crouching { n.crouch.0 + by } else { n.crouch.0 - by };
+            let u = if u >= 1.0 - 1e-6 { 1.0 } else if u <= 1e-6 { 0.0 } else { u };
+            let depth = js::max(0.0, ck.drop);
+            n.crouch = (u, if u <= 0.0 { 0.0 } else if u >= 1.0 { depth } else { depth * u * u * (3.0 - 2.0 * u) });
+        }
+        n.aim_drop = if crouching { ck.drop } else { n.crouch.1 };
+        // its dash asked, through the refusals (Crouch, Guard, Mortal, Stage, Lodged, Wind)
+        let mut sm = DashSample { boost: decision.get("dash").truthy(), down: false, walk: true, cap: None, boost_scale: None };
+        if n.crouch.1 > 0.0 {
+            sm = DashSample { boost: false, down: true, walk: true, cap: Some(js::max(0.0, ck.speed)), boost_scale: sm.boost_scale };
+        }
+        if opened {
+            sm = DashSample { boost: false, down: true, walk: true, cap: Some(js::max(0.0, ck.speed)), boost_scale: sm.boost_scale };
+        } else if n.guard.up {
+            sm.boost = false; // TODO: walkPm's cap (guard.walk_g)
+        }
+        let posture = if n.f.locked { super::clone::CRUMPLED } else if stands { super::clone::STANDING } else { js::max(super::clone::KNEELING as f64, n.state.posture as f64) as i64 };
+        if posture != 0 {
+            sm.boost = false;
+            sm.down = true;
+            sm.cap = Some(super::clone::SPEEDS.get(posture as usize).copied().unwrap_or(0.0));
+        }
+        if woozy > 0.0 {
+            let cap = walk * (1.0 - (1.0 - 0.55) * js::min(1.0, woozy));
+            sm.boost = false;
+            sm.cap = Some(sm.cap.map_or(cap, |c| js::min(c, cap)));
+        }
+        if legs > 0 {
+            let cap = walk * leg_pm / 1000.0 * if legs >= 2 { 0.5 } else { 1.0 };
+            sm.boost = false;
+            sm.cap = Some(sm.cap.map_or(cap, |c| js::min(c, cap)));
+        }
+        let sm = wind::move_input(sm, &n.wind, now, &wk, speeds);
+        let pace_dash = decision.get("dash").truthy() && decision.get("dashScale").finite();
+        let tired = sm.boost_scale.filter(|x| x.is_finite()).unwrap_or(1.0);
+        let scale = (if pace_dash { tired * decision.get("dashScale").num() } else { tired }) * burden.dash;
+        n.dash_order = Some(super::npc::DashOrder { dash: sm.boost && !sm.down, boost_scale: scale, down: sm.down, toward: decision.get("dashIn").truthy() });
+        if n.take.is_some_and(|(_, at)| now - at > 1200.0) {
+            n.take = None;
+        }
+        // TODO(6e): Bout.takeLine (a weapon on the floor), the hip, swings
+        super::guard::holding(&mut n.guard, held_key, now);
+        let wants = super::guard::wants(&n.guard, &super::guard::Wants { held: guard_key, swinging: false, pressed: false, locked: n.f.locked, crumpled: n.f.crumpled }, now);
+        let gline = super::guard::step(&mut n.guard, wants, now);
+        // its wind (TODO(6e): a swing's cost, Cold, fire, water)
+        if n.f.locked {
+            let lungs = 1000.0;
+            wind::refill(&mut n.wind, lungs, &wk);
+        } else {
+            let doing = wind::Doing { running: n.ran, air: false, dashing: n.state.dash.is_some(), holding: false, swinging: false, guarding: n.guard.up, swimming: false, under: false, smoky: false, aflame: false, chill: None };
+            wind::step(&mut n.wind, frame_ms, &doing, now, &wk);
+        }
+        n.clone_stands = stands;
+        n.legs = legs;
+        n.decision = decision;
+        if let Some(l) = gline {
+            if self.send(&l) {
+                super::guard::sent(&mut self.npcs[i].guard);
+            }
+        }
+        // TODO: cb.pose.breath (drawn), Mind.swung after a swing
+    }
+
+    /// heldKey(body).
+    fn held_key(&self, body: i64) -> Option<String> {
+        let list = weapons::items(&self.holds, body, self.arms.as_ref());
+        if list.is_empty() {
+            return None;
+        }
+        let hs = super::guard::hands(self.arms.as_ref(), &self.holds, body);
+        let hw = |left: bool| if left { "left" } else { "right" };
+        Some(format!(
+            "{}|{}",
+            list.iter().map(|e| format!("{}:{}:{}:{}", e.item, e.weapon, hw(e.left), e.grip)).collect::<Vec<_>>().join(","),
+            hs.iter().map(|&l| hw(l)).collect::<Vec<_>>().join(",")
+        ))
+    }
+}
+
+/// The movement sample the dash is asked through.
+#[derive(Debug, Clone, Copy)]
+struct DashSample {
+    boost: bool,
+    down: bool,
+    walk: bool,
+    cap: Option<f64>,
+    boost_scale: Option<f64>,
+}
+impl wind::Sample for DashSample {
+    fn walk(&self) -> bool {
+        self.walk
+    }
+    fn cap(&self) -> Option<f64> {
+        self.cap
+    }
+    fn set_tired(&mut self, boost_scale: f64, _jump_scale: f64) {
+        self.boost_scale = Some(boost_scale);
+    }
+    fn set_gasping(&mut self, cap: f64) {
+        self.walk = true;
+        self.boost = false;
+        self.cap = Some(cap);
+    }
+    fn set_cap(&mut self, cap: f64) {
+        self.cap = Some(cap);
+    }
+}

@@ -5,6 +5,7 @@
 //! records ([`Val`]); its memory is the core's (the copies of the player it
 //! saw keep their page objects pinned).
 
+use crate::js::JsF64;
 use std::rc::Rc;
 
 use crate::js;
@@ -140,7 +141,7 @@ pub fn field(eyes: &Val, k: &Val) -> (f64, f64) {
 pub fn bearing(pos: &Val, yaw: f64, p: &Val) -> f64 {
     let (vx, vz) = (p.n(0) - pos.n(0), p.n(2) - pos.n(2));
     let (s, c) = (js::sin(yaw), js::cos(yaw));
-    (-c * vx + s * vz).atan2(-s * vx - c * vz)
+    (-c * vx + s * vz).jatan2(-s * vx - c * vz)
 }
 fn in_field(fl: (f64, f64), b: f64) -> bool {
     if b >= 0.0 { fl.0 > 0.0 && b <= fl.0 } else { fl.1 > 0.0 && -b <= fl.1 }
@@ -372,7 +373,7 @@ pub fn perceive(s: &mut Senses, view: &Val, eyes: &Val, k: &Val, now: f64, rng: 
             let vr = s.vel[0] * ux + s.vel[1] * uz;
             let vt = -s.vel[0] * uz + s.vel[1] * ux;
             let r2 = js::max(me.get("radius").or(0.0) + other.get("radius").or(0.0), r + vr * t);
-            let a = uz.atan2(ux) + (vt / r) * t;
+            let a = uz.jatan2(ux) + (vt / r) * t;
             gx = me_pos.n(0) + r2 * js::cos(a);
             gz = me_pos.n(2) + r2 * js::sin(a);
         }
@@ -460,7 +461,7 @@ pub fn steer(s: &Senses, d: &Val, view: &Val, m: &Val, now: f64) -> Option<Val> 
     let hp = h.get("pos");
     let (dx, dz) = (pos.n(0) - hp.n(0), pos.n(2) - hp.n(2));
     let dist = js::hypot(dx, dz);
-    let face = if dist > 1e-9 { Val::Num(dx.atan2(dz)) } else { me.get("yaw").clone() };
+    let face = if dist > 1e-9 { Val::Num(dx.jatan2(dz)) } else { me.get("yaw").clone() };
     let reach = me.get("reach").or(0.0);
     let strike_at = js::max(0.7 * reach, me.get("radius").or(0.0) * 2.0);
     out.set("face", face.clone());

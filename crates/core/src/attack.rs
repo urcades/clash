@@ -9,6 +9,7 @@
 //! What attack.js keeps on the rig (`cache`) is a [`Cache`] here, made once
 //! per rig; the swing is a [`Swing`], the weapon row a [`Row`].
 
+use crate::js::JsF64;
 use crate::attack_data as data;
 use crate::ik::{self, M3, V3};
 use crate::js::{self, hypot, hypot3};
@@ -989,11 +990,11 @@ impl Cache {
         let r = u[2] * f[1] - u[1] * f[2];
         let k = (d * d - ik::dot(u, u) - ik::dot(f, f)) / 2.0 - p;
         let rho = hypot(q, r);
-        let base = r.atan2(q);
-        let spread = clamp(k / rho, -1.0, 1.0).acos();
+        let base = r.jatan2(q);
+        let spread = clamp(k / rho, -1.0, 1.0).jacos();
         let (mut best, mut best_e) = (j.lo, f64::INFINITY);
         for a in [base + spread, base - spread] {
-            let mut e = js::sin(a).atan2(js::cos(a)) / (j.sign * DEG);
+            let mut e = js::sin(a).jatan2(js::cos(a)) / (j.sign * DEG);
             let off = js::max(js::max(0.0, j.lo - e), e - j.hi);
             e = clamp(e, j.lo, j.hi);
             if off < best_e {
@@ -1047,8 +1048,8 @@ impl Cache {
             ik::aim(&self.wrist, GRIP, ik::tapply(&rf, r.blade), &mut out.w, None, None);
         }
         let blade = ik::apply(&ik::mul(&rf, &ik::rotation(&self.wrist, &out.w)), GRIP);
-        let res = clamp(ik::dot(blade, r.blade), -1.0, 1.0).acos();
-        let turn = js::sin(phi).atan2(js::cos(phi)).abs();
+        let res = clamp(ik::dot(blade, r.blade), -1.0, 1.0).jacos();
+        let turn = js::sin(phi).jatan2(js::cos(phi)).abs();
         let twist = out.s[2] / self.shoulder.dofs[2].hi;
         out.cost = MISS_WEIGHT * miss + res + POLE_WEIGHT * turn + TWIST_WEIGHT * twist * twist;
         out
@@ -1092,7 +1093,7 @@ fn shoulder_to(j: &Joint, rt: &M3, ref_: &[f64; 5], q: &mut [f64; 3], iters: usi
         let r23 = ik::mul(&r2, &r3);
         let e_ = ik::tmul(&ik::mul(&r1, &r23), rt);
         let ca = clamp((e_[0] + e_[4] + e_[8] - 1.0) / 2.0, -1.0, 1.0);
-        let ang = ca.acos();
+        let ang = ca.jacos();
         let sn = js::sin(ang);
         let k = if sn > 1e-6 { ang / (2.0 * sn) } else { 0.5 };
         let e = [(e_[5] - e_[7]) * k, (e_[6] - e_[2]) * k, (e_[1] - e_[3]) * k];
@@ -1204,13 +1205,13 @@ impl Cache {
             let w = keys_at(span, 0.0);
             let at = self.shoulder_of(&[w[0], w[1], 0.0], 0.0).at;
             let (dy, dz, below) = (height - at[1], dist - at[2], SLASH_LEVEL - at[1]);
-            return clamp((dy.atan2(dz) - js::asin(clamp(below / hypot(dy, dz), -1.0, 1.0))) / DEG, -STAB_AIM, STAB_AIM);
+            return clamp((dy.jatan2(dz) - js::asin(clamp(below / hypot(dy, dz), -1.0, 1.0))) / DEG, -STAB_AIM, STAB_AIM);
         }
         let rest = self.rest_at;
         let (dy, dz) = (aimed_height(s) - rest[1], AIM_DIST - rest[2]);
         let level = SLASH_LEVEL - rest[1];
-        let spot = dy.atan2(dz);
-        let turn = (spot - level.atan2(AIM_DIST - rest[2])) / DEG;
+        let spot = dy.jatan2(dz);
+        let turn = (spot - level.jatan2(AIM_DIST - rest[2])) / DEG;
         clamp(turn, -SLASH_TILT[0], SLASH_TILT[1])
     }
 
@@ -1229,7 +1230,7 @@ impl Cache {
         let disc = b * b - 4.0 * a * c;
         let z = if disc >= 0.0 { (-b + disc.sqrt()) / (2.0 * a) } else { FIST_SPOT };
         let y = l + z * k;
-        let turn = ((y - at[1]).atan2(z - at[2]) - y0.atan2(z0)) / DEG;
+        let turn = ((y - at[1]).jatan2(z - at[2]) - y0.jatan2(z0)) / DEG;
         (turn, [0.0, y, z])
     }
 
@@ -1925,7 +1926,7 @@ fn stroke_aim_of(s: &Swing, lever: f64) -> StrokeAim {
     let r = hypot(dy, dz);
     let want = clamp(aimed - pv[1], -0.95 * r, 0.95 * r);
     let most = v.aim.unwrap_or(stroke.aim);
-    let turn = clamp((want.atan2((r * r - want * want).sqrt()) - dy.atan2(dz)) / DEG, -most, most);
+    let turn = clamp((want.jatan2((r * r - want * want).sqrt()) - dy.jatan2(dz)) / DEG, -most, most);
     StrokeAim { path, pv, x: ik::axis_turn(0, -turn * DEG), floor: stroke.low_draw * clamp01((path.low - LOW_FROM) / (1.0 - LOW_FROM - 0.1)) }
 }
 struct Target {

@@ -7,3 +7,4 @@ edition = "2024"
 fold3 = { git = "https://github.com/flowercomputers/bog", rev = "81cc0704ad7f4d69d1255e05b4145428697577b7" }
 paperdoll = { path = "../crates/paperdoll" }
 kit = { path = "../crates/kit" }
+clash-bots = { path = "../crates/bots" }

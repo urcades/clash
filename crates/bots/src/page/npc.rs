@@ -1,0 +1,273 @@
+//! A fighter the page keeps (main.js's `makeNpc`): the clone, the
+//! deathmatch's other bodies (puppets, drawn from the server's poses) and
+//! the host's own bots (driven). Its fields come over as the parts that
+//! use them are ported; each keeps main.js's name.
+
+use super::clone::{self, State};
+use super::place::Built;
+
+/// `Motion`'s posture record on a pose (`s.posture`).
+#[derive(Debug, Clone, Default)]
+pub struct Posture {
+    pub from: i64,
+    pub to: i64,
+    pub u: f64,
+    pub fall: i64,
+    pub go: f64,
+    pub span: f64,
+    /// `snap`: the angle set eased from (None: none)
+    pub snap: Option<Vec<f64>>,
+}
+
+pub const STUMBLE_S: f64 = 1.0;
+
+pub fn fall_index(f: &str) -> i64 {
+    match f {
+        "back" => 1,
+        "left" => 2,
+        "right" => 3,
+        _ => 0,
+    }
+}
+
+/// The pose state (main.js's `pose`, Motion's `s`).
+#[derive(Debug, Clone)]
+pub struct Pose {
+    pub yaw: f64,
+    pub speed: f64,
+    pub stride: f64,
+    pub air: f64,
+    pub boost: f64,
+    pub t: f64,
+    pub vy: f64,
+    pub feet: clash_core::motion::Walker,
+    pub look_yaw: f64,
+    pub look_pitch: f64,
+    pub travel: [f64; 2],
+    pub limp: f64,
+    pub limp_for: Vec<f64>,
+    pub stand: [bool; 2],
+    pub down: bool,
+    pub down_for: f64,
+    pub dead: bool,
+    pub posture: Option<Posture>,
+    pub lame: i64,
+    pub hands: [bool; 2],
+    pub fall: String,
+}
+
+impl Pose {
+    pub fn new() -> Pose {
+        let mut p = Pose {
+            yaw: 0.0,
+            speed: 0.0,
+            stride: 0.0,
+            air: 0.0,
+            boost: 0.0,
+            t: 0.0,
+            vy: 0.0,
+            feet: clash_core::motion::Walker::default(),
+            look_yaw: 0.0,
+            look_pitch: 0.0,
+            travel: [0.0, 1.0],
+            limp: 0.0,
+            limp_for: vec![0.0; 16],
+            stand: [true, true],
+            down: false,
+            down_for: 0.0,
+            dead: false,
+            posture: None,
+            lame: 0,
+            hands: [true, true],
+            fall: "forward".into(),
+        };
+        p.settle(0, None);
+        p
+    }
+
+    /// Motion.settle(s, target, fall)
+    pub fn settle(&mut self, target: i64, fall: Option<&str>) {
+        let p = self.posture.get_or_insert_with(|| Posture { u: 1.0, ..Posture::default() });
+        p.from = target;
+        p.to = target;
+        p.u = 1.0;
+        p.snap = None;
+        p.go = 0.0;
+        p.span = STUMBLE_S;
+        if let Some(f) = fall {
+            p.fall = fall_index(f);
+        }
+    }
+}
+
+impl Default for Pose {
+    fn default() -> Pose {
+        Pose::new()
+    }
+}
+
+/// Where it is drawn (Motion.root).
+#[derive(Debug, Clone, Default)]
+pub struct Root {
+    pub pos: [f64; 3],
+    pub yaw: f64,
+    pub pitch: f64,
+    pub roll: f64,
+    pub lift: f64,
+}
+
+/// The walker its step moves (`n.walker`: pos is its state's).
+#[derive(Debug, Clone, Default)]
+pub struct Walker {
+    pub vy: f64,
+    pub air: bool,
+    pub shove: Option<[f64; 2]>,
+    pub swim: bool,
+    pub slide: Option<[f64; 2]>,
+}
+
+/// Its fighter (Bout.fighter), as far as ported.
+#[derive(Debug, Clone, Default)]
+pub struct Fighter {
+    /// its grasp (left, right), from its caps
+    pub grasp: (bool, bool),
+    pub locked: bool,
+    pub crumpled: bool,
+    /// the body it fights (its live weapon's foe)
+    pub other: i64,
+}
+
+pub struct Npc {
+    pub id: i64,
+    /// Its mortal record's caps (`n.rec.caps`, applyCaps's).
+    pub caps: Option<crate::net::Caps>,
+    pub f: Fighter,
+    /// Target's record (`n.aim`), made by chooseFoes.
+    pub aim: Option<super::target::Target>,
+    pub state: State,
+    pub walker: Walker,
+    pub pose: Pose,
+    pub root: Root,
+    /// another page's body, drawn from the server's poses
+    pub puppet: bool,
+    pub name: Option<String>,
+    pub angles: Option<clash_core::rig::Angles>,
+    pub foe: Option<i64>,
+    pub senses_prime: bool,
+    pub dead_at: Option<f64>,
+    pub hit_at: f64,
+    pub hit_seen: f64,
+    /// Its wind (`n.wind`).
+    pub wind: super::wind::Wind,
+    /// Its minds' memories.
+    pub minds: super::minds::State,
+    /// `n.pushy`, `n.press` (Brink's), `n.vel`, `n.prevAt`.
+    pub pushy: f64,
+    pub press: bool,
+    pub vel: [f64; 3],
+    pub prev_at: Option<(f64, [f64; 3])>,
+    /// Its guard (`n.guard`).
+    pub guard: super::guard::Guard,
+    /// struckAt, and when Mend, the Archer and the Thrower last looked
+    /// for a blow (mendSeenAt, archerSeenAt, throwerSeenAt).
+    pub struck_at: f64,
+    pub mend_seen_at: f64,
+    pub archer_seen_at: f64,
+    pub thrower_seen_at: f64,
+    /// Its gun's recoil (Gun.recoilNew), wrapping, a take asked (item, at).
+    pub recoil: super::gun::Recoil,
+    pub wrapping: bool,
+    pub wrap_asked: bool,
+    pub take: Option<(i64, f64)>,
+    /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
+    pub crouch: (f64, f64),
+    pub aim_drop: f64,
+    /// What npcPose's Clone.step is told: the dash asked, the decision.
+    pub dash_order: Option<DashOrder>,
+    pub decision: clash_core::val::Val,
+    pub clone_stands: bool,
+    pub legs: usize,
+    /// its feet's mode said last, what it senses (cb.sensed), its run
+    pub mode: Option<String>,
+    pub sensed: clash_core::val::Val,
+    pub ran: bool,
+    pub ward_aim: clash_core::val::Val,
+    pub swing_paid: bool,
+    /// its way (Nav.router), the dashes paid for (cb.paid)
+    pub router: super::pose::Router,
+    pub paid: Option<(f64, f64)>,
+    /// its drawn top over its feet (n.top), once posed
+    pub top: Option<f64>,
+    /// its bones as last placed (Rig.matrices: 16 f32 a bone)
+    pub bones: Vec<f32>,
+    /// gunShows' record
+    pub gun_show: super::arms::Show,
+    /// a puppet's poses (n.track)
+    pub track: super::dm::Track,
+}
+
+/// cb.dashOrder.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DashOrder {
+    pub dash: bool,
+    pub boost_scale: f64,
+    pub down: bool,
+    pub toward: bool,
+}
+
+impl Npc {
+    /// makeNpc(id), as far as ported.
+    pub fn new(id: i64, place: Option<&Built>, minds: super::minds::State) -> Npc {
+        let state = clone::create(place);
+        Npc {
+            id,
+            caps: None,
+            f: Fighter::default(),
+            aim: None,
+            state,
+            walker: Walker::default(),
+            pose: Pose::new(),
+            root: Root::default(),
+            puppet: false,
+            name: None,
+            angles: None,
+            foe: None,
+            senses_prime: true,
+            dead_at: None,
+            hit_at: f64::NEG_INFINITY,
+            hit_seen: f64::NEG_INFINITY,
+            wind: super::wind::Wind::default(),
+            minds,
+            pushy: 0.0,
+            press: false,
+            vel: [0.0; 3],
+            prev_at: None,
+            guard: super::guard::create(id),
+            struck_at: f64::NEG_INFINITY,
+            mend_seen_at: f64::NEG_INFINITY,
+            archer_seen_at: f64::NEG_INFINITY,
+            thrower_seen_at: f64::NEG_INFINITY,
+            recoil: super::gun::recoil_new(),
+            wrapping: false,
+            wrap_asked: false,
+            take: None,
+            crouch: (0.0, 0.0),
+            aim_drop: 0.0,
+            dash_order: None,
+            decision: clash_core::val::Val::Null,
+            clone_stands: true,
+            legs: 0,
+            mode: None,
+            sensed: clash_core::val::Val::Null,
+            ran: false,
+            ward_aim: clash_core::val::Val::Null,
+            swing_paid: false,
+            router: super::pose::Router::default(),
+            paid: None,
+            top: None,
+            bones: Vec::new(),
+            gun_show: Default::default(),
+            track: super::dm::Track::default(),
+        }
+    }
+}

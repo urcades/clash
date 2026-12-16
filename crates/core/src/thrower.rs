@@ -5,6 +5,7 @@
 //! thing's full speed and drag (`Throw.fullSpeed`, `Throw.dragPerM`) the
 //! page answers when asked (`flight`).
 
+use crate::js::JsF64;
 use crate::archer;
 use crate::flight::{self, State};
 use crate::js;
@@ -17,7 +18,7 @@ const CLOSED_M: f64 = 1.0;
 const CLOSE_PAD: f64 = 1.5;
 
 fn yaw_to(from: [f64; 2], to: [f64; 2]) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 fn arr3(a: [f64; 3]) -> Val {
     Val::Arr(vec![Val::Num(a[0]), Val::Num(a[1]), Val::Num(a[2])])

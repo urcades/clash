@@ -8,6 +8,7 @@
 //!
 //! Line for line the page's, with its numbers (see `js`).
 
+use crate::js::JsF64;
 use crate::ik::{self, M3, V3};
 use crate::js::{self, hypot, hypot3};
 use crate::rig::{Angles, Kind, Rig};
@@ -379,10 +380,10 @@ fn smin(a: f64, b: f64, k: f64) -> f64 {
 }
 fn soft(x: f64, lo: f64, hi: f64, k: f64) -> f64 {
     if x > hi - k {
-        return hi - k * (-(x - hi + k) / k).exp();
+        return hi - k * (-(x - hi + k) / k).jexp();
     }
     if x < lo + k {
-        return lo + k * ((x - lo - k) / k).exp();
+        return lo + k * ((x - lo - k) / k).jexp();
     }
     x
 }
@@ -764,7 +765,7 @@ impl Motion {
             k.lift = if self.gaits { self.place(k, stride) } else { 0.0 };
             return;
         }
-        k.v += (v - k.v) * (1.0 - (-dt / SPEED_LAG).exp());
+        k.v += (v - k.v) * (1.0 - (-dt / SPEED_LAG).jexp());
         k.w = toward(k.w, weight_of(k.v), WEIGHT_RATE * dt);
         k.r = toward(k.r, run_of(k.v), RUN_RATE * dt);
         Self::aim(k, travel, boost, Some(dt));
@@ -790,7 +791,7 @@ impl Motion {
         let pole = [g.out * KNEE_POLE, 0.0, 1.0];
         let hi = (g.l1 + g.l2) * ik::REACH;
         let dist = hypot3(a_t[0] - h[0], a_t[1] - h[1], a_t[2] - h[2]);
-        let ease = REACH_EASE + SWING_EASE * (1.0 - ((-3.0 * js::or0(free)) / SWING_EASE).exp());
+        let ease = REACH_EASE + SWING_EASE * (1.0 - ((-3.0 * js::or0(free)) / SWING_EASE).jexp());
         if dist > hi - ease {
             let k = soft(dist, 0.0, hi, ease) / dist;
             for i in 0..3 {
@@ -1203,7 +1204,7 @@ impl Motion {
                 }
                 let toe = [aa[0] + to[0], aa[1] + to[1], aa[2] + to[2]];
                 let fwd = ik::apply(&rf, [0.0, 0.0, 1.0]);
-                (aa, toe, fwd[1].atan2(hypot(fwd[0], fwd[2])) * RAD)
+                (aa, toe, fwd[1].jatan2(hypot(fwd[0], fwd[2])) * RAD)
             };
             let (_, was_toe, was_th) = toe_of(a, a.lift);
             let sole = [0.0, -g.ankle[1], TOE];

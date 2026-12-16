@@ -7,6 +7,7 @@
 //! player, Bout's trial of their blade, the rack) the page works out first
 //! ([`Pre`]) or answers when asked (`ducks`, `dash_scale`).
 
+use crate::js::JsF64;
 use crate::js;
 use crate::room::Room;
 use crate::val::{same, Val};
@@ -45,7 +46,7 @@ fn or0(v: &Val) -> f64 {
     v.or(0.0)
 }
 fn yaw_to(from: &Val, to: &Val) -> f64 {
-    (from.n(0) - to.n(0)).atan2(from.n(2) - to.n(2))
+    (from.n(0) - to.n(0)).jatan2(from.n(2) - to.n(2))
 }
 
 pub fn on(k: &Val) -> bool {

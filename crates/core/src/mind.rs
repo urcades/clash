@@ -3,6 +3,7 @@
 //! attacks. Line for line over the page's records ([`Val`]); its memory `m`
 //! goes in and its changes come back.
 
+use crate::js::JsF64;
 use crate::js;
 use crate::val::{same, Val};
 
@@ -111,7 +112,7 @@ pub fn decide(m: &mut Val, view: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() 
     let slashing = style.is("blade") || style.is("blade2");
     let turn = if downed && slashing { if me.get("hand").is("left") { DOWN_TURN } else { -DOWN_TURN } } else { 0.0 };
     let yaw = me.get("yaw");
-    let face = if dist > 1e-9 { Val::Num(wrap(dx.atan2(dz) + turn)) } else { yaw.clone() };
+    let face = if dist > 1e-9 { Val::Num(wrap(dx.jatan2(dz) + turn)) } else { yaw.clone() };
     let reach = me.get("reach").num();
     let radii = me.get("radius").num() + you.get("radius").num();
     let mut off = js::max((if downed { DOWN_STAND_OFF } else { 1.0 }) * STAND_OFF * reach, radii);
@@ -126,7 +127,7 @@ pub fn decide(m: &mut Val, view: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() 
         let back = js::max(REST_OFF * reach, off);
         let mut o = Val::obj();
         o.set("goal", Val::pair(at.n(0) + ux * back, at.n(2) + uz * back));
-        o.set("face", if dist > 1e-9 { Val::Num(wrap(dx.atan2(dz))) } else { yaw.clone() });
+        o.set("face", if dist > 1e-9 { Val::Num(wrap(dx.jatan2(dz))) } else { yaw.clone() });
         o.set("attack", Val::Null);
         o.set("take", Val::Null);
         o.set("crouch", false.into());

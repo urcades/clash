@@ -6,6 +6,7 @@
 //! standing player (`plan`) and a lying one (`downed`), each blow tried by
 //! the game's own swing ([`Trials`], Bout.trial).
 
+use crate::js::JsF64;
 use crate::attack::{self, Style};
 use crate::blade_data::{Cover, COVER, COVER_LEVELS, GUARD_HANDS, PARTS};
 use crate::js;
@@ -265,7 +266,7 @@ pub struct Wielded {
     /// its row (the core's key), None for none
     pub key: Option<u32>,
     /// the rig it is swung on (a posing handle), None for none
-    pub rig: Option<u32>,
+    pub rig: Option<usize>,
     pub head: Head,
     pub grip: Option<f64>,
     pub left: bool,
@@ -281,7 +282,7 @@ impl Wielded {
         Some(Wielded {
             style: v.get("style").str().unwrap_or("?"),
             key: (key.finite() && key.num() >= 0.0).then(|| key.num() as u32),
-            rig: (rig.finite() && rig.num() > 0.0).then(|| rig.num() as u32),
+            rig: (rig.finite() && rig.num() > 0.0).then(|| rig.num() as usize),
             head: head_of(v.get("head")),
             grip: v.get("grip").finite().then(|| v.get("grip").num()),
             left: v.get("hand").is("left"),
@@ -351,7 +352,7 @@ pub fn seen(view: &Val) -> Val {
     if yaw.finite() {
         let y = yaw.num();
         let (mp, yp) = (me.get("pos"), you.get("pos"));
-        let to = (mp.n(0) - yp.n(0)).atan2(mp.n(2) - yp.n(2));
+        let to = (mp.n(0) - yp.n(0)).jatan2(mp.n(2) - yp.n(2));
         turned = wrap(y + PI - to).abs() > TURNED;
         let (dx, dz) = (mp.n(0) - yp.n(0), mp.n(2) - yp.n(2));
         let d = js::or0(js::hypot(dx, dz));
@@ -774,7 +775,7 @@ fn try_blows(tr: &mut dyn Trials, w: &Wielded, list: &[Blow], h: f64, spot: [f64
     for &stand in stands {
         let at = places(stand);
         let (rx, rz) = (spot[0] - at[0], spot[1] - at[1]);
-        let to = (at[0] - spot[0]).atan2(at[1] - spot[1]);
+        let to = (at[0] - spot[0]).jatan2(at[1] - spot[1]);
         for &crouch in modes {
             let mut best: Option<Found> = None;
             for &turn in &turns {
@@ -885,7 +886,7 @@ pub fn plan(tr: &mut dyn Trials, view: &Val, knobs: &Val, rng: &mut dyn FnMut() 
     let drop = if cd.finite() { cd.num() } else { 0.3 };
     let radii = me.get("radius").num() + you.get("radius").num();
     let (mp, yp) = (me.get("pos"), you.get("pos"));
-    let ry = if you.get("yaw").finite() { you.get("yaw").num() } else { (mp.n(0) - yp.n(0)).atan2(mp.n(2) - yp.n(2)) + PI };
+    let ry = if you.get("yaw").finite() { you.get("yaw").num() } else { (mp.n(0) - yp.n(0)).jatan2(mp.n(2) - yp.n(2)) + PI };
     let rr = [js::cos(ry), -js::sin(ry)];
     let (dx, dz) = (mp.n(0) - yp.n(0), mp.n(2) - yp.n(2));
     let d0 = js::or0(js::hypot(dx, dz));

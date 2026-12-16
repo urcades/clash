@@ -274,5 +274,64 @@ A part moves when the loop around it moves with it.
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.
 
+### Slice 6, planned (2026-12-16)
+
+What a bot's frame still runs in JavaScript, measured: a local Shellshock
+match recorded (`BOTS_RECORD`, 3,662 bot frames, 24,000 lines sent: 18,200
+`dm-at`, 1,300 `paint`, 1,065 `fire`, 1,050 `meets`, 900 `land`, 500
+`poise`, the rest rarer) and replayed under V8's coverage. About 12,000
+lines run at least once every four frames: main.js 4,100 (npcThink's
+glue, mindView and playerLook, npcPose, the swing's machine, the gun's
+fire and its rounds, the corpses), attack.js 720, paint.js 710 and
+blood.js 310 (blood on the bodies: `paint`), ragdoll.js 500 (the dead),
+place.js 380, the core's glue 270, motion.js 270, pieces.js 250, net.js
+230 (what the page is told), bout, cut, rig, weapons, movement, bow, gun
+about 200 each, clone, live, guard, wind and the rest under 180 each. So
+slice 6 is that much more porting, plus a server side that tells the bots
+what a page is told.
+
+The server's bots keep speaking the page's lines, both ways: the native
+host plays its bots on a socket of the match like the helper's, but in
+the server's own process (no websocket, no compression, no node). The
+match's code stays as it is, a recorded match replays against it, and
+`CLASH_BOTS=node` brings the helper back while the port is young.
+
+The parts, each checked by replaying a recorded match (the same lines
+sent as the JavaScript host, byte for byte):
+
+- 6a. The page's maths in the core (`crates/core/src/vmath.rs`), the
+  owner's choice: natively, `js::sin`, `cos`, `tan`, `atan`, `asin`, `log`
+  and the `JsF64` methods (`jatan2`, `jacos`, `jexp`, `jpow`, in place of
+  Rust's `atan2`, `acos`, `exp`, `powf` across the core) compute what node
+  24 computes. V8's are fdlibm's (its kernels, its `rem_pio2`, `k_tan`,
+  `atan2` and `log10` as fdlibm wrote them; `atan`, `asin`, `acos`, `exp`
+  as musl ported them) and libc's `pow` with V8's short ways (a square is
+  `x * x`, a power of a half a square root) and JavaScript's NaNs. Rust's
+  own (glibc's) differed in 1 to 10 % of random values. Checked against
+  node 24 over a million random values each (any bits, huge, tiny, near
+  multiples of pi/2, the specials): all bit for bit; a few hard points
+  pinned (`crates/core/tests/vmath.rs`). The page's WebAssembly still asks
+  the page's own maths, and the recorded Shellshock match replays the
+  same with the rebuilt core.
+- 6b. The host: a bot host in the server (bots over threads, a frame every
+  50 ms), the virtual socket, and a replay tool in Rust that feeds a
+  recording's messages to it and prints the lines it sends.
+- 6c. What the bots are told: the messages the bots read (the place and
+  its changes, poses, holds, worn, wounds, breaks, caps, organs, pain,
+  warmth, blood, figures, the floor, rounds in flight, weather, water,
+  fire, mech) decoded into the host's world, as net.js and main.js's
+  handlers keep it.
+- 6d. A Shellshock bot's whole frame: the view, npcThink's joins, npcPose,
+  the gun (aim, fire, recoil, reload, the rounds' flight: `fire`, `meets`,
+  `land`, `shot`), wind, cold, down, crouch, guard, blood on itself
+  (`paint`), the corpse, `dm-at`, `poise`, `stance`, `heat`. Playable:
+  Shellshock's bots native, melee's still the helper's. Deployed, then
+  measured on the live box (the gate: 20 Hz steady).
+- 6e. Melee: the swing's machine and the blows (strike lines), the guard,
+  the bow, throwing, the rack, gear and dressing, hazards' world (a
+  `World` over the server's water, fire and mech), wrapping. Then the
+  helper retired.
+- 6f. Bots spread over the box's cores; the box tried on xsmall again.
+
 Each slice: measured by the recorded-match replay (CPU a frame, before and
 after), playable, merged and deployed on the owner's go.

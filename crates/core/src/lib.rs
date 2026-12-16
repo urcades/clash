@@ -32,6 +32,7 @@ pub mod flight;
 pub mod gunner;
 pub mod ik;
 pub mod js;
+pub mod vmath;
 pub mod mend;
 pub mod mind;
 pub mod motion;
@@ -47,5 +48,4 @@ pub mod walk;
 pub mod ward;
 pub mod weather_mind;
 
-#[cfg(target_arch = "wasm32")]
-mod ffi;
+pub mod ffi;

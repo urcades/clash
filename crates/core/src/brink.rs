@@ -3,6 +3,7 @@
 //! own back from one. Line for line over the core's place ([`Place`]) and
 //! the page's records ([`Val`]); its memory `st` goes in and comes back.
 
+use crate::js::JsF64;
 use crate::js;
 use crate::place::Place;
 use crate::val::Val;
@@ -205,7 +206,7 @@ pub fn decide(st: &mut Val, d: &Val, ctx: &Val, b: Option<&Place>, h: &Val, kv: 
         };
         st.set("behind", behind.map(|e| e.to_val()).unwrap_or(Val::Null));
     }
-    let face = (me[0] - you[0]).atan2(me[2] - you[2]);
+    let face = (me[0] - you[0]).jatan2(me[2] - you[2]);
     let sm = ctx.get("shovedMe");
     let shoved_me = sm.finite() && sm.num() < k.press_ms;
     let sy = ctx.get("shovedYou");
@@ -291,6 +292,6 @@ pub fn decide(st: &mut Val, d: &Val, ctx: &Val, b: Option<&Place>, h: &Val, kv: 
             return quit(st);
         }
     }
-    let dec = with(d, vec![("goal", Val::pair(goal[0], goal[1])), ("face", (me[0] - you[0]).atan2(me[2] - you[2]).into()), ("pace", Val::Null)]);
+    let dec = with(d, vec![("goal", Val::pair(goal[0], goal[1])), ("face", (me[0] - you[0]).jatan2(me[2] - you[2]).into()), ("pace", Val::Null)]);
     out(st, "round", dec, 0.0, "round to put the edge behind you", false)
 }
