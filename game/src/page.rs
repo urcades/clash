@@ -68,6 +68,7 @@ const FILES: [&str; 99] = [
     include_str!("../client/mortal.js"),
     include_str!("../client/readout.js"),
     include_str!("../client/doll.js"),
+    include_str!("../client/bar.js"),
     include_str!("../client/crouch.js"),
     include_str!("../client/wind.js"),
     include_str!("../client/stage.js"),

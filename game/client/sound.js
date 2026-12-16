@@ -4038,8 +4038,16 @@ window.Sound = (() => {
     });
     box.append(button, slider, label, uiSlider);
     document.body.appendChild(box);
-    st.control = { button, slider, uiSlider };
+    st.control = { box, button, slider, uiSlider };
     showControl();
+  }
+  // (the owner, 2026-12-16) The control moved into `parent` (the TAB
+  // screen), at its top right, off the game's own screen.
+  function dock(parent) {
+    if (!st.control || !parent) return;
+    const b = st.control.box;
+    b.style.position = "absolute"; b.style.right = "16px"; b.style.top = "14px"; b.style.bottom = "auto"; b.style.opacity = "0.8";
+    parent.appendChild(b);
   }
   function showControl() {
     if (!st.control) return;
@@ -4049,6 +4057,6 @@ window.Sound = (() => {
     st.control.uiSlider.value = String(Math.round(st.uiVolume * 100));
   }
 
-  return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
+  return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, dock, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
     muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale, setFog };
 })();

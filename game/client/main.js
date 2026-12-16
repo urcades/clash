@@ -1142,28 +1142,15 @@ const duelMain = (DM) => {
   // (creatures 1b) whether this clone's life has been named in the seen log
   // ("You face an orc."): once, when first seen; again after it dies
   let cloneNamed = false;
-  // DEBUG, the test arena only (owner, 2026-11-19: "this is just for
-  // debugging"; stats stay invisible in the eventual game): the player's
-  // figures and weight as numbers along the lower centre edge. Remove with
-  // the arena's other debugging aids.
-  const statsReadout = document.createElement("div");
-  statsReadout.style.cssText = "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:15;pointer-events:none;" +
-    "font:12px/1.2 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.45);padding:3px 8px;border-radius:4px;white-space:nowrap";
-  document.body.appendChild(statsReadout);
-  const showStats = () => {
-    const f = bodyFigures.get(PLAYER) || {};
-    // (creatures 5: a figure of 0 is told as 0, a skeleton's or an
-    // automaton's fat; only a figure not told is the default's 1000)
-    const n = (v) => (v !== undefined && v !== null && Number.isFinite(Number(v)) ? Number(v) : 1000);
-    const kg = ((Number(f.weight) > 0 ? Number(f.weight) : Move.DEFAULT_BODY_G) / 1000).toFixed(1);
-    statsReadout.textContent = `frame ${n(f.frame)}  muscle ${n(f.muscle)}  fat ${n(f.fat)}  endurance ${n(f.endurance)}  speed ${n(f.speed)}  ${kg} kg`;
-  };
-  showStats();
-  // (the ladder, slice 2) the rung, small, top left, in the ring only
-  const rungReadout = document.createElement("div");
-  rungReadout.style.cssText = "position:fixed;left:8px;top:8px;z-index:15;pointer-events:none;display:none;" +
-    "font:12px/1.2 ui-monospace,Menlo,monospace;color:#e8e8e8;background:rgba(0,0,0,0.45);padding:3px 8px;border-radius:4px;white-space:nowrap";
-  document.body.appendChild(rungReadout);
+  // (the HUD pass, 2026-12-16) The bottom bar (Bar): the run and your
+  // figures (the owner, 2026-11-19, had them as a debugging line; 2026-12-16
+  // gathered into the bar with the rung), what is in your hands (a gun's
+  // rounds and magazines), what hangs on you to draw, and the belt.
+  // Drawn by barFrame.
+  const barDom = Bar.mount();
+  let barAt = -Infinity, barUp = true, barRun = null, barInset = 0, barPatch = null, barBody = null, barBodyAt = -Infinity, barProj = { key: null, p: null };
+  window.duelBar = (patch) => { barPatch = patch || null; barAt = -Infinity; }; // (browser checks: fields laid over the bar's view)
+  const showStats = () => { barAt = -Infinity; };
   const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
   // (stats and builds, slice 2) Choosing a body: at a fresh arena's first
   // connect (the server answers `life 0`) and after R (a fresh start: from a
@@ -1194,14 +1181,14 @@ const duelMain = (DM) => {
     chooserFighting = fighting;
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
-    statsReadout.style.display = "none"; // (the new-game screens: the debug figures hide while they are open)
+    barUp = false; Bar.setShown(barDom, false); // (the new-game screens: the bar hides while they are open)
     Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
   }
   function closeChooser(now) {
     if (!chooser.open) return;
     Chooser.setOpen(chooser, false);
-    statsReadout.style.display = "";
+    barUp = true; Bar.setShown(barDom, true);
     Sound.ui("close"); // (the sound pass, slice 6)
     fighting = chooserFighting === null ? true : chooserFighting;
     chooserFighting = null;
@@ -1319,6 +1306,7 @@ const duelMain = (DM) => {
   const strapState = Doll.strapCreate();
   let strapAsk = null, dollQueue = [], playerStrapAt = -Infinity, shedBy = new Map(), dollSetVer = 0, dollDrawnAt = -Infinity;
   Doll.mount(doll, { onDrop: dollDrop });
+  if (Sound.dock && doll.dom) Sound.dock(doll.dom.root); // (the owner, 2026-12-16: the sound and ui volumes on TAB, not on the game's screen)
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -8130,6 +8118,51 @@ const duelMain = (DM) => {
     Rain.view(rain, hud, size.width, size.height, dt, open, input.pitch, lit);
     hud.restore();
   }
+  // (the HUD pass) The bottom bar from the game as it stands, at most
+  // every 100 ms (Bar writes only what changed).
+  function barFrame(now) {
+    if (!barUp || now - barAt < 100) return;
+    barAt = now;
+    const hand = (h) => { const x = holds && holds.get(`${PLAYER}:${h}`); return x && x.weapon ? { item: x.item, weapon: x.weapon } : null; };
+    const gun = arms ? Gun.held(holds, arms, PLAYER) : null;
+    let g = null;
+    if (gun) {
+      const r = gunRounds(PLAYER, gun), cap = Number(gun.row.mag) || 0, inMags = r.mags.reduce((a, m) => a + m.n, 0);
+      const reload = gunReload.since === null ? null : Math.min(1, (now - gunReload.since) / (gunReload.ms || gunKnobs().reloadMs));
+      g = { item: gun.item, cap, per: Number(gun.row.pellets) || 1, loaded: r.loaded.length, mags: r.mags.map((m) => ({ n: m.n, cap })), loose: Math.max(0, r.spare.length - inMags), reload };
+    }
+    const bow = arms ? Bow.carried(holds, stowed, arms, PLAYER, backs) : null, q = quiverOf(PLAYER, bow);
+    const arrows = (q !== null ? Bow.quiver(arrowsBy, q).length : 0) + Bow.carriedBy(arrowsBy, PLAYER).length;
+    const magRounds = (item) => { let n = 0; for (const [, a] of arrowsBy) if (a && a.kind === "quiver" && a.bow === item) n++; return n; };
+    const magCap = (w) => { const row = Gun.rowOf(arms, w.replace(/-mag$/, "")); return row ? Number(row.mag) || 0 : 0; };
+    const m = Bar.model(Object.assign({
+      run: barRun, figures: bodyFigures.get(PLAYER) || {},
+      holds: [hand(0), hand(1)], gun: g, arrows: bow ? arrows : null,
+      stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null, hung: (hung.get(PLAYER) || []).filter((h) => h.spot < 2),
+      belt: belts.get(PLAYER) || [], pouches: pouches.get(PLAYER) || [], magRounds, magCap,
+      quiver: wornQuiver(PLAYER) !== null ? arrows : null,
+      pack: wornPack(PLAYER) !== null ? (packs.get(wornPack(PLAYER)) || []).length : null,
+    }, barPatch || {}));
+    const pictureOf = (item, weapon) => { const own = item !== null && item !== undefined ? itemModel(item) : null; return (own && own.cells.length ? own : models.get(weapon) || { cells: [] }).cells; };
+    // (round 2, the owner: your body in white with its hurts at the lower
+    // left, and what you felt beside it, as Blocks' health corner)
+    let body = barBody;
+    if (now - barBodyAt >= 250) {
+      barBodyAt = now;
+      try {
+        const v = dollView(now);
+        if (v.set && v.origins) {
+          if (barProj.key !== v.setKey) barProj = { key: v.setKey, p: Doll.project(v.set, v.origins, 0, v.look, v.shell) };
+          const p = barProj.p, hurt = Doll.hurt(v), marks = Doll.marks(v, v.origins).filter((k) => k.kind === "wound").map((k) => ({ x: k.at[0], y: k.at[1], bleeds: !!k.bleeds }));
+          const dead = Number.isInteger(v.parts) ? v.parts : null;
+          body = { cells: p.cells, lo: p.lo, hi: p.hi, hurt, dead, marks, key: `${v.setKey}:${dead}:${[...hurt].map(([k, w]) => `${k}=${w.toFixed(2)}`).join(",")}:${marks.map((k) => `${k.x},${k.y},${k.bleeds}`).join(";")}` };
+        } else body = null;
+      } catch (e) { logOnce("bar body", e); body = null; }
+      barBody = body;
+    }
+    const felt = Readout.shown(feltLog, now, readoutKnobs);
+    try { Bar.draw(barDom, m, pictureOf, { body, felt: Object.assign([], barPatch && barPatch.felt ? barPatch.felt : felt) }); barInset = 0; } catch (e) { logOnce("bar", e); }
+  }
   function drawHud(now, posed, viewProj, size, blind, screen) {
     const dpr = window.devicePixelRatio || 1;
     const { width, height } = size;
@@ -8192,7 +8225,8 @@ const duelMain = (DM) => {
       ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
     const cross = rangedUp() ? { red: !!(rangedAim && rangedAim.body), tick: Math.max(0, 1 - (now - hitTickAt) / TICK_MS), gap: 150 * Math.abs(gunRecoil.up) } : null;
-    Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross });
+    barFrame(now);
+    Hud.draw(hud, { width, height, points, felt: barUp ? null : felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross, inset: barUp ? barInset : 0 });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
@@ -12170,14 +12204,11 @@ const duelMain = (DM) => {
       bladeStore.step(now); // (slice 6: its weapons' blood kept)
       mindKnobs.skill = Math.min(10, rungNow() + 1);
       mindKnobs.bold = weatherTemper(ringTemper(now), now); // (slice 4: its temper, from the fight as it sees it; weather, slice 8: and the weather)
-      rungReadout.style.display = "";
-      const banked = terminal.bank > 0 ? ` · ${terminal.bank} point${terminal.bank === 1 ? "" : "s"} to spend at the terminal` : "";
-      const spareNote = ladder.state === 1 ? ": it yields, let it go" : "";
-      rungReadout.textContent = (ladderEnded() ? `rung ${rungNow()} won${ladder.state === 2 ? " (spared)" : ""}: rest, then ring the bell by your gate` : `rung ${rungNow()}${spareNote}`) + banked;
+      barRun = { rung: rungNow(), state: ladderEnded() ? (ladder.state === 2 ? 3 : 2) : ladder.state === 1 ? 1 : 0, points: terminal.bank | 0 };
     } else {
       mindKnobs.skill = skillKnob;
       mindKnobs.bold = weatherTemper(boldKnob, now); // (weather, slice 8)
-      rungReadout.style.display = "none";
+      barRun = null;
     }
     if (inRing()) { /* (the ladder's own call above) */ } else if (rig && cb.angles && Respawn.step(respawn, { cloneDead: deaths.has(CLONE), playerLocked: fp.locked, connected: !!net && net.connected(), now, delayMs: spawnDelayMs })) {
       const at = Respawn.place(player.p);
