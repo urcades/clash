@@ -40,7 +40,7 @@ window.Core = (() => {
   // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
   const cbs = [null, null, null, null, null, null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
-  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos, masin: Math.asin, mlog: Math.log } }).exports;
+  const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos, masin: Math.asin, mlog: Math.log, mtan: Math.tan, matan: Math.atan } }).exports;
   const mem = () => X.memory.buffer;
   const out = (n) => new Float64Array(mem(), X.out_ptr(), n);
   const freed = typeof FinalizationRegistry !== "undefined" ? new FinalizationRegistry(([f, h]) => X[f](h)) : null;
@@ -440,6 +440,29 @@ window.Core = (() => {
   }
   const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 
+  // ---- the swing's posing (Attack's: crates/core/src/attack.rs) ----
+  // A weapon row lent to the core once, by its key (the core keeps what
+  // posing reads of it; the page's rows do not change).
+  const rowKeys = new WeakMap();
+  let rowCount = 0;
+  function rowKey(row) {
+    let k = rowKeys.get(row);
+    if (k === undefined) {
+      rowKeys.set(row, (k = rowCount++));
+      call("attack_row", [row], Infinity, k);
+    }
+    return k;
+  }
+  // Bout.trialPath's samples ({ base, tip } each), or null, for posing
+  // handle `h` (Motion.coreRig's).
+  function trialPath(h, row, style, grip, hand, kind, variant, height) {
+    const f = call("attack_trial_path", [style, Number.isFinite(grip) ? grip : null, hand, kind, variant, height], Infinity, h, rowKey(row));
+    if (!f) return null;
+    const out = [];
+    for (let i = 0; i < f.length; i += 6) out.push({ base: [f[i], f[i + 1], f[i + 2]], tip: [f[i + 3], f[i + 4], f[i + 5]] });
+    return out;
+  }
+
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

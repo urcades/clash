@@ -950,3 +950,105 @@ pub extern "C" fn thrower_decide() -> u32 {
     let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), a[8].num(), &mut flight);
     tape_answer(&Val::Arr(vec![st, r]))
 }
+
+// ---- the swing's posing (Attack's) ----
+
+/// The swing's posing kept for posing handle `h`'s rig (made once).
+fn attack_cache(m: &mut Motion) -> &mut crate::attack::Cache {
+    m.attack()
+}
+/// An angle set from a flat list: 3 a joint in the rig's order, then lift
+/// and speed.
+fn angles_of(rig: &crate::rig::Rig, v: &crate::val::Val) -> crate::rig::Angles {
+    let mut a = rig.zero();
+    let n = rig.joints.len();
+    for j in 0..n {
+        for k in 0..3 {
+            a.v[j][k] = v.n(3 * j + k);
+        }
+    }
+    a.lift = v.n(3 * n);
+    a.speed = v.n(3 * n + 1);
+    a
+}
+fn angles_val(a: &crate::rig::Angles) -> crate::val::Val {
+    use crate::val::Val;
+    let mut out: Vec<Val> = a.v.iter().flat_map(|r| r.iter().map(|x| Val::Num(*x))).collect();
+    out.push(Val::Num(a.lift));
+    out.push(Val::Num(a.speed));
+    Val::Arr(out)
+}
+
+/// Tape [swing, row, angles, root [x, y, z, yaw, pitch, roll], fromU, n]
+/// for posing handle `h` → the samples [bx, by, bz, tx, ty, tz, ...]
+/// (Attack.path).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn attack_path(h: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let swing = crate::attack::Swing::from_val(&a[0]);
+    let row = crate::attack::Row::from_val(&a[1]);
+    let base = angles_of(&m.rig, &a[2]);
+    let r = &a[3];
+    let root = crate::rig::Root { pos: [r.n(0), r.n(1), r.n(2)], yaw: r.n(3), pitch: r.n(4), roll: r.n(5) };
+    let rig = m.rig.clone();
+    let out = attack_cache(m).path(&rig, &root, &base, &row, &swing, a[4].num(), a[5].num() as usize);
+    tape_answer(&Val::Arr(out.iter().flat_map(|(b, t)| [b[0], b[1], b[2], t[0], t[1], t[2]]).map(Val::Num).collect()))
+}
+
+/// Tape [angles, swing | null, t, row | null, hand, grip | null, paired]
+/// for posing handle `h` → the angles posed (Attack.apply).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn attack_apply(h: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut ang = angles_of(&m.rig, &a[0]);
+    let swing = (!a[1].nullish()).then(|| crate::attack::Swing::from_val(&a[1]));
+    let row = (!a[3].nullish()).then(|| crate::attack::Row::from_val(&a[3]));
+    let grip = a[5].finite().then(|| a[5].num());
+    let rig = m.rig.clone();
+    attack_cache(m).apply(&rig, &mut ang, swing.as_ref(), a[2].num(), row.as_ref(), a[4].is("left"), grip, a[6].truthy());
+    tape_answer(&angles_val(&ang))
+}
+
+/// The weapon rows the page has lent (`Core.row`), by key.
+static mut ROWS: Vec<Option<crate::attack::Row>> = Vec::new();
+
+/// Tape [row] → kept as row `key` (the page's key for it).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn attack_row(key: u32) {
+    let a = tape_args();
+    let rows = unsafe { &mut ROWS };
+    let k = key as usize;
+    if rows.len() <= k {
+        rows.resize(k + 1, None);
+    }
+    rows[k] = Some(crate::attack::Row::from_val(a.first().unwrap_or(crate::val::undef())));
+}
+
+/// Tape [style, grip, hand, kind, variant, height] for posing handle `h`
+/// and row `key` → the trial's samples [bx, by, bz, tx, ty, tz, ...], or
+/// null (Bout.trialPath).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn attack_trial_path(h: u32, key: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let Some(Some(row)) = (unsafe { ROWS.get(key as usize) }) else { return tape_answer(&Val::Null) };
+    let rig = m.rig.clone();
+    let c = m.attack();
+    let st = c.stances.clone();
+    let grip = a[1].finite().then(|| a[1].num());
+    let p = c.trial_path(&rig, &st, key, row, a[0].str().unwrap_or("undefined"), grip, a[2].is("left"), a[3].is("heavy"), a[4].str().unwrap_or(""), a[5].num());
+    match p {
+        None => tape_answer(&Val::Null),
+        Some(p) => tape_answer(&Val::Arr(p.iter().flat_map(|(b, t)| [b[0], b[1], b[2], t[0], t[1], t[2]]).map(Val::Num).collect())),
+    }
+}

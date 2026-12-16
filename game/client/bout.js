@@ -671,6 +671,13 @@ window.Bout = (() => {
     const h = Math.round(height / TRIAL_STEP) * TRIAL_STEP;
     const key = `${w.style}|${w.grip}|${w.hand}|${kind}|${variant}|${h.toFixed(2)}`;
     if (byKey.has(key)) return byKey.get(key);
+    // (the shared core's, Rust: crates/core/src/attack.rs, the same swing
+    // and path bit for bit)
+    if (window.Core && window.Core.trialPath && Motion.coreRig) {
+      const samples = window.Core.trialPath(Motion.coreRig(w.rig).h, w.row, w.style, w.grip, w.hand, kind, variant, height);
+      byKey.set(key, samples);
+      return samples;
+    }
     const def = { windup_ms: 100, active_ms: 100, recover_ms: 100, base_momentum: 0 };
     const held = { weapon: "trial", row: w.row, def, hand: w.hand, grip: w.grip, attack: kind };
     let samples = null;

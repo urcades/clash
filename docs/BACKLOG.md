@@ -313,7 +313,11 @@ layers the bots' CPU is about 6 % above the JavaScript's in melee (within
 noise in Shellshock) until the whole mind crosses once a frame; the big drop
 is the server running its bots, slice 6. Left in
 slice 5: Gear, Feet, Dress, Guard, Blade, Clone
-and the view itself.
+and the view itself. Under them, the swing's posing (attack.js's arm through
+every style's swing, where the weapon is, the swing's path and the clone's
+trial of a blow, `crates/core/src/attack.rs`, its tables written from
+attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of
+thousands of random swings, and the clone's trial of a blow now the core's.
 
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).

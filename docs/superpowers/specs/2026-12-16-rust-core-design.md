@@ -145,6 +145,18 @@ A part moves when the loop around it moves with it.
      and Move's dash worked out by the page first; Bout's trial of a duck
      and a lunge's dash scale asked through the core; the room's figures
      handed over, `crates/core/src/room.rs`), Mend (wrapping its wounds).
+     Under the rest, Attack's swing posing (`crates/core/src/attack.rs`):
+     the arm through every style's swing (the keyed blade swings, the
+     chop's and the carried poses' swivel plans, the spear's and dagger's
+     strokes, the fists, the shield, the ground blow, the stomp), the bone
+     matrices (as f32, as the page keeps them), where the weapon is, a
+     swing's path, aiming at a height (`aimPitch`) and the clone's trial of
+     a blow (`Bout.trialPath`, now the core's). Its tables are attack.js's
+     own numbers, written out by `game/client/tools/core-attack-data.mjs`;
+     Math.tan and Math.atan are the page's (`env.mtan`, `env.matan`), as
+     sin and cos are. Checked: `apply` and `path` against attack.js over
+     36,000 random poses and 3,100 paths of every style, and the trial
+     over 4,900 random rows, blows and heights, all bit for bit.
      Each exact over its random calls,
      the same lines sent, the bots' CPU the same within noise. Dm (the
      page's networking) and Creature (the kinds' drawing rows) are not

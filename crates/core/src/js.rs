@@ -38,6 +38,8 @@ unsafe extern "C" {
     fn mcos(x: f64) -> f64;
     fn masin(x: f64) -> f64;
     fn mlog(x: f64) -> f64;
+    fn mtan(x: f64) -> f64;
+    fn matan(x: f64) -> f64;
 }
 
 /// `Math.sin(x)`.
@@ -153,6 +155,23 @@ pub fn asin(x: f64) -> f64 {
     return unsafe { masin(x) };
     #[cfg(not(target_arch = "wasm32"))]
     return x.asin();
+}
+
+/// `Math.tan(x)` (the page's, as sin).
+#[inline]
+pub fn tan(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { mtan(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.tan();
+}
+/// `Math.atan(x)` (the page's, as sin).
+#[inline]
+pub fn atan(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { matan(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.atan();
 }
 
 /// `String(x)` for a number (integers and short decimals: what the page's

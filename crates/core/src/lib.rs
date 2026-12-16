@@ -18,6 +18,8 @@
 
 pub mod contact;
 pub mod archer;
+pub mod attack;
+pub mod attack_data;
 pub mod cower;
 pub mod flight;
 pub mod gunner;
