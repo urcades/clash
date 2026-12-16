@@ -266,7 +266,7 @@ pub struct Wielded {
     /// its row (the core's key), None for none
     pub key: Option<u32>,
     /// the rig it is swung on (a posing handle), None for none
-    pub rig: Option<u32>,
+    pub rig: Option<usize>,
     pub head: Head,
     pub grip: Option<f64>,
     pub left: bool,
@@ -282,7 +282,7 @@ impl Wielded {
         Some(Wielded {
             style: v.get("style").str().unwrap_or("?"),
             key: (key.finite() && key.num() >= 0.0).then(|| key.num() as u32),
-            rig: (rig.finite() && rig.num() > 0.0).then(|| rig.num() as u32),
+            rig: (rig.finite() && rig.num() > 0.0).then(|| rig.num() as usize),
             head: head_of(v.get("head")),
             grip: v.get("grip").finite().then(|| v.get("grip").num()),
             left: v.get("hand").is("left"),

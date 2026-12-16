@@ -48,5 +48,4 @@ pub mod walk;
 pub mod ward;
 pub mod weather_mind;
 
-#[cfg(target_arch = "wasm32")]
-mod ffi;
+pub mod ffi;
