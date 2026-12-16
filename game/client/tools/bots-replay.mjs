@@ -164,14 +164,27 @@ function seeded(key) {
   let s = h >>> 0 || 1;
   return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
 }
+// (the shared core's own frames, core.js's and the module's, are not part
+// of a stream's key: a mind's draw is keyed by the mind that asks, whether
+// it asks from JavaScript or through the core)
+let coreLines = [0, -1];
+const inCore = (l) => {
+  if (l.includes("wasm")) return true;
+  const m = /game\.js:(\d+):/.exec(l);
+  return !!m && +m[1] >= coreLines[0] && +m[1] <= coreLines[1];
+};
 inPage("Math").random = function random() {
-  const lines = new Error().stack.split("\n").slice(2);
+  const lines = new Error().stack.split("\n").slice(2).filter((l) => !inCore(l));
   const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));
   return f();
 };
 const script = gameScript();
+{
+  const ls = script.split("\n"), at = ls.findIndex((l) => l.startsWith("window.Core = (() => {"));
+  if (at >= 0) coreLines = [at + 1, at + 1 + ls.slice(at).findIndex((l) => l === "})();")];
+}
 const cpu0 = process.cpuUsage();
 inPage(script, { filename: "game.js" });
 

@@ -11,14 +11,17 @@
 //! it on, test it present, or drop it), 9 an object the page keeps whose
 //! contents the core reads too (then its index, then the value: handed back
 //! untouched it goes back as that same object), 10 a string new to the
-//! table (then its length and each UTF-16 unit; it takes the next number).
+//! table (then its length and each UTF-16 unit; it takes the next number),
+//! 11 a pinned page object (then its pin: [`Pinned`]). An answer starts
+//! with the pins made and let go ([`tell_pins`]).
 //!
 //! The string table is one list both sides keep alike: a string either
 //! side sends first goes with its units, and from then on by its number.
 //! It only grows (the mind's words, keys and the page's names are few).
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum Val {
+    #[default]
     Undef,
     Null,
     Bool(bool),
@@ -26,12 +29,111 @@ pub enum Val {
     Str(Sym),
     Arr(Vec<Val>),
     Obj(Vec<(Sym, Val)>),
-    Ref(u32),
-    /// A page object (its index) and what it holds.
-    Kept(u32, Box<Val>),
+    Ref(Handle),
+    /// A page object and what it holds.
+    Kept(Handle, std::rc::Rc<Val>),
 }
 
-pub static UNDEF: Val = Val::Undef;
+/// A page object: by its index in this call's list, or pinned (kept by the
+/// page across calls for as long as the core holds it: [`Pinned`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handle {
+    Call(u32),
+    Pin(u32),
+}
+
+/// Pins made this call (pin, index in the call's list) and pins let go,
+/// told the page with the answer.
+static mut PINNED: Vec<(u32, u32)> = Vec::new();
+static mut RELEASED: Vec<u32> = Vec::new();
+static mut NEXT_PIN: u32 = 0;
+
+/// A value the core keeps past the call: its page objects pinned, and let
+/// go when it is dropped.
+#[derive(Debug)]
+pub struct Pinned(pub Val);
+
+impl Pinned {
+    #[allow(static_mut_refs)]
+    pub fn new(v: &Val) -> Pinned {
+        fn pin(v: &Val) -> Val {
+            let h = |h: Handle| match h {
+                Handle::Call(r) => unsafe {
+                    let p = NEXT_PIN;
+                    NEXT_PIN = NEXT_PIN.wrapping_add(1);
+                    PINNED.push((p, r));
+                    Handle::Pin(p)
+                },
+                pinned => pinned,
+            };
+            match v {
+                Val::Ref(x) => Val::Ref(h(*x)),
+                Val::Kept(x, inner) => Val::Kept(h(*x), std::rc::Rc::new(pin(inner))),
+                Val::Arr(a) => Val::Arr(a.iter().map(pin).collect()),
+                Val::Obj(kv) => Val::Obj(kv.iter().map(|(k, x)| (*k, pin(x))).collect()),
+                x => x.clone(),
+            }
+        }
+        Pinned(pin(v))
+    }
+}
+
+impl Drop for Pinned {
+    #[allow(static_mut_refs)]
+    fn drop(&mut self) {
+        fn walk(v: &Val) {
+            match v {
+                Val::Ref(Handle::Pin(p)) => unsafe { RELEASED.push(*p) },
+                Val::Kept(x, inner) => {
+                    if let Handle::Pin(p) = x {
+                        unsafe { RELEASED.push(*p) }
+                    }
+                    walk(inner);
+                }
+                Val::Arr(a) => a.iter().for_each(walk),
+                Val::Obj(kv) => kv.iter().for_each(|(_, x)| walk(x)),
+                _ => {}
+            }
+        }
+        walk(&self.0);
+    }
+}
+
+/// The pins made and let go since last asked, onto the head of an answer:
+/// [made, (pin, index)..., let go, pin...].
+#[allow(static_mut_refs)]
+pub fn tell_pins(t: &mut Vec<f64>) {
+    let (made, gone) = unsafe { (&mut PINNED, &mut RELEASED) };
+    t.push(made.len() as f64);
+    for (p, r) in made.drain(..) {
+        t.push(p as f64);
+        t.push(r as f64);
+    }
+    t.push(gone.len() as f64);
+    for p in gone.drain(..) {
+        t.push(p as f64);
+    }
+}
+
+/// `a === b`.
+pub fn same(a: &Val, b: &Val) -> bool {
+    match (a, b) {
+        (Val::Num(x), Val::Num(y)) => x == y,
+        (Val::Ref(x) | Val::Kept(x, _), Val::Ref(y) | Val::Kept(y, _)) => x == y,
+        (Val::Arr(_) | Val::Obj(_), _) | (_, Val::Arr(_) | Val::Obj(_)) => false,
+        _ => a == b,
+    }
+}
+
+/// (undefined, to lend: the core runs on one thread)
+struct Undef(Val);
+unsafe impl Sync for Undef {}
+static UNDEF_V: Undef = Undef(Val::Undef);
+#[allow(non_snake_case)]
+#[inline]
+fn UNDEF_REF() -> &'static Val {
+    &UNDEF_V.0
+}
 
 /// A string by its number in the string table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +170,11 @@ impl Sym {
     }
 }
 
+/// undefined, to lend.
+pub fn undef() -> &'static Val {
+    UNDEF_REF()
+}
+
 impl Val {
     /// What a kept object holds (anything else, itself).
     pub fn inner(&self) -> &Val {
@@ -93,15 +200,23 @@ impl Val {
     /// `x.key` (undefined when missing or `x` is no record).
     pub fn get(&self, key: &str) -> &Val {
         match self.inner() {
-            Val::Obj(kv) => kv.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v).unwrap_or(&UNDEF),
-            _ => &UNDEF,
+            Val::Obj(kv) => kv.iter().find(|(k, _)| k.as_str() == key).map(|(_, v)| v).unwrap_or(UNDEF_REF()),
+            _ => UNDEF_REF(),
+        }
+    }
+    /// The list's items, taken (a kept list's copied).
+    pub fn into_items(self) -> Vec<Val> {
+        match self {
+            Val::Arr(a) => a,
+            Val::Kept(_, v) => v.items().to_vec(),
+            _ => Vec::new(),
         }
     }
     /// `x[i]` of a list.
     pub fn at(&self, i: usize) -> &Val {
         match self.inner() {
-            Val::Arr(a) => a.get(i).unwrap_or(&UNDEF),
-            _ => &UNDEF,
+            Val::Arr(a) => a.get(i).unwrap_or(UNDEF_REF()),
+            _ => UNDEF_REF(),
         }
     }
     /// `x.key = v` (a new key goes last, as on the page).
@@ -249,12 +364,12 @@ pub fn read(t: &[f64], i: &mut usize) -> Val {
         }
         8 => {
             *i += 1;
-            Val::Ref(t[*i - 1] as u32)
+            Val::Ref(Handle::Call(t[*i - 1] as u32))
         }
         9 => {
             let r = t[*i] as u32;
             *i += 1;
-            Val::Kept(r, Box::new(read(t, i)))
+            Val::Kept(Handle::Call(r), std::rc::Rc::new(read(t, i)))
         }
         _ => {
             // (a new string, then what was to be read)
@@ -314,10 +429,16 @@ pub fn write(t: &mut Vec<f64>, v: &Val) {
                 write(t, x);
             }
         }
-        Val::Ref(r) | Val::Kept(r, _) => {
-            t.push(8.0);
-            t.push(*r as f64);
-        }
+        Val::Ref(h) | Val::Kept(h, _) => match h {
+            Handle::Call(r) => {
+                t.push(8.0);
+                t.push(*r as f64);
+            }
+            Handle::Pin(p) => {
+                t.push(11.0);
+                t.push(*p as f64);
+            }
+        },
     }
 }
 
@@ -356,7 +477,7 @@ mod tests {
         let mut v = Val::obj();
         v.set("goal", Val::pair(1.5, -0.0));
         v.set("say", "careful on the ice".into());
-        v.set("attack", Val::Ref(3));
+        v.set("attack", Val::Ref(Handle::Call(3)));
         v.set("pace", Val::Null);
         v.set("x", Val::Undef);
         // (read back as the page would send it: its strings already told)

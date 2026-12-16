@@ -25,6 +25,7 @@ pub mod motion;
 pub mod nav;
 pub mod place;
 pub mod rig;
+pub mod senses;
 pub mod val;
 pub mod walk;
 pub mod weather_mind;

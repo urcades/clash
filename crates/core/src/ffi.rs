@@ -664,13 +664,14 @@ pub extern "C" fn tape_out_ptr() -> u32 {
 fn tape_args() -> Vec<crate::val::Val> {
     let t = unsafe { &TAPE };
     let mut i = 0;
-    crate::val::read(t, &mut i).items().to_vec()
+    crate::val::read(t, &mut i).into_items()
 }
 /// Writes the answer; its length.
 #[allow(static_mut_refs)]
 fn tape_answer(v: &crate::val::Val) -> u32 {
     let t = unsafe { &mut TAPE_OUT };
     t.clear();
+    crate::val::tell_pins(t);
     crate::val::tell_all(t);
     crate::val::write(t, v);
     t.len() as u32
@@ -697,4 +698,117 @@ pub extern "C" fn weather_decide() -> u32 {
     let mut w = a[0].spread();
     let out = crate::weather_mind::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], now);
     tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef)]))
+}
+
+// ---- the clone's senses ----
+
+fn page_rng() -> impl FnMut() -> f64 {
+    || unsafe { cb(4, 0.0, 0.0, 0.0) }
+}
+fn senses(h: u32) -> &'static mut crate::senses::Senses {
+    unsafe { &mut *(h as usize as *mut crate::senses::Senses) }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_new() -> u32 {
+    Box::into_raw(Box::new(crate::senses::Senses::new())) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn senses_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut crate::senses::Senses) });
+}
+/// What the page mirrors of the memory: [belief, vel].
+fn senses_mirror(s: &crate::senses::Senses) -> crate::val::Val {
+    crate::val::Val::Arr(vec![s.belief.clone(), crate::val::Val::pair(s.vel[0], s.vel[1])])
+}
+/// Tape [] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_reset(h: u32) -> u32 {
+    let s = senses(h);
+    s.reset();
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [other, now] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_prime(h: u32) -> u32 {
+    let a = tape_args();
+    let s = senses(h);
+    crate::senses::prime(s, a.first().unwrap_or(crate::val::undef()), a.get(1).map_or(f64::NAN, |v| v.num()));
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [noise, self, knobs] → [heard?, mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_hear(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(3, crate::val::Val::Undef);
+    let s = senses(h);
+    let heard = crate::senses::hear(s, &a[0], &a[1], &a[2], &mut page_rng());
+    tape_answer(&crate::val::Val::Arr(vec![heard.into(), senses_mirror(s)]))
+}
+/// Tape [at, self, now] → [mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_struck(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(3, crate::val::Val::Undef);
+    let s = senses(h);
+    crate::senses::struck(s, &a[0], &a[1], a[2].num());
+    tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
+}
+/// Tape [a view?, its self, its other, eyes, knobs, now, look, lim] → [the
+/// perceived other (undefined: the view itself), mirror].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_perceive(h: u32) -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let s = senses(h);
+    let look = if a[6].finite() { a[6].num() } else { f64::NAN };
+    let view = if a[0].truthy() {
+        let mut v = Val::obj();
+        v.set("self", std::mem::take(&mut a[1]));
+        v.set("other", std::mem::take(&mut a[2]));
+        v
+    } else {
+        Val::Null
+    };
+    let out = crate::senses::perceive(s, &view, &a[3], &a[4], a[5].num(), &mut page_rng(), look, a[7].num());
+    tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default(), senses_mirror(s)]))
+}
+/// Tape [d, view, m, now] → [steered (undefined: `d` itself)].
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_steer(h: u32) -> u32 {
+    let mut a = tape_args();
+    a.resize(4, crate::val::Val::Undef);
+    let out = crate::senses::steer(senses(h), &a[0], &a[1], &a[2], a[3].num());
+    tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default()]))
+}
+/// Tape [knobs] → { reactMs, aimM, rangeErr, lead, velErr, hear, place }.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_figures() -> u32 {
+    use crate::val::Val;
+    let a = tape_args();
+    let f = crate::senses::figures(a.first().unwrap_or(&Val::Undef));
+    let mut o = Val::obj();
+    for (k, v) in [("reactMs", f.react_ms), ("aimM", f.aim_m), ("rangeErr", f.range_err), ("lead", f.lead), ("velErr", f.vel_err), ("hear", f.hear), ("place", f.place)] {
+        o.set(k, Val::Num(v));
+    }
+    tape_answer(&o)
+}
+/// Tape [eyes, knobs] → { left, right }.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_field() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(2, Val::Undef);
+    let (l, r) = crate::senses::field(&a[0], &a[1]);
+    let mut o = Val::obj();
+    o.set("left", Val::Num(l));
+    o.set("right", Val::Num(r));
+    tape_answer(&o)
+}
+/// `Senses.bearing` of numbers: self's x, z, yaw and the point's x, z.
+#[unsafe(no_mangle)]
+pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> f64 {
+    use crate::val::Val;
+    let pos = Val::Arr(vec![Val::Num(x), Val::Num(0.0), Val::Num(z)]);
+    crate::senses::bearing(&pos, yaw, &Val::Arr(vec![Val::Num(px), Val::Num(0.0), Val::Num(pz)]))
 }

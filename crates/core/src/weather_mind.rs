@@ -73,6 +73,11 @@ pub fn toward(p: &Val, from: &Val, m: f64) -> Val {
     }
 }
 
+/// `!o.goal || Math.hypot(o.goal[0] - me[0], o.goal[1] - me[2]) < 0.3`
+fn goal_near(g: &Val, me: &Val) -> bool {
+    !g.truthy() || js::hypot(g.n(0) - me.n(0), g.n(1) - me.n(2)) < 0.3
+}
+
 fn inc(w: &mut Val, key: &str) {
     let n = w.get(key).num() + 1.0;
     w.set(key, Val::Num(n));
@@ -208,10 +213,7 @@ pub fn decide(w: &mut Val, view: &Val, d: &Val, b: &Val, ctx: &Val, k: &Val, now
             goal_set = true;
             doing = "warm".into();
             inc(w, "warms");
-        } else if {
-            let g = o.get("goal");
-            !g.truthy() || js::hypot(g.n(0) - me.n(0), g.n(1) - me.n(2)) < 0.3
-        } {
+        } else if goal_near(o.get("goal"), me) {
             let mut circle = w.get("circle").spread();
             if !w.get("circle").truthy() {
                 circle = Val::obj();

@@ -38,7 +38,7 @@ window.Core = (() => {
   }
   // what the core calls back: 0 a search's danger, 1 a straight walk's
   // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
-  const cbs = [null, null, null, null];
+  const cbs = [null, null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
   const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos } }).exports;
   const mem = () => X.memory.buffer;
@@ -279,7 +279,7 @@ window.Core = (() => {
   // number in the string table both sides keep alike (a new one first with
   // its units).
   let tape = new Float64Array(4096), refs = [];
-  const syms = new Map(), symList = [];
+  const syms = new Map(), symList = [], pins = new Map();
   function room(n, more) {
     if (n + more > tape.length) { const u = new Float64Array(Math.max(tape.length * 2, n + more + 64)); u.set(tape); tape = u; }
     return tape;
@@ -297,7 +297,10 @@ window.Core = (() => {
     return n;
   }
   let SYM = 0;
-  function put(v, n) {
+  // (objects deeper than `deep` go only as themselves)
+  let deep = Infinity;
+  const isNum = (x) => typeof x === "number";
+  function put(v, n, depth = 0) {
     let t = room(n, 4);
     if (v === undefined) { t[n++] = 0; return n; }
     if (v === null) { t[n++] = 1; return n; }
@@ -306,10 +309,13 @@ window.Core = (() => {
     if (ty === "number") { t[n++] = 4; t[n++] = v; return n; }
     if (ty === "string") { n = sym(v, n); t = room(n, 2); t[n++] = 5; t[n++] = SYM; return n; }
     const proto = ty === "object" ? Object.getPrototypeOf(v) : undefined;
+    // (past `deep`, a short list of numbers still goes as its contents: a
+    // point, a direction)
+    if (depth > deep && !(Array.isArray(v) && v.length <= 16 && v.every(isNum))) { t[n++] = 8; t[n++] = refs.length; refs.push(v); return n; }
     if (Array.isArray(v)) {
       t[n++] = 9; t[n++] = refs.length; refs.push(v);
       t[n++] = 6; t[n++] = v.length;
-      for (let i = 0; i < v.length; i++) n = put(v[i], n);
+      for (let i = 0; i < v.length; i++) n = put(v[i], n, depth + 1);
       return n;
     }
     if (proto === Object.prototype || proto === null) {
@@ -318,20 +324,28 @@ window.Core = (() => {
       for (let i = 0; i < keys.length; i++) { n = sym(keys[i], n); ids[i] = SYM; }
       t = room(n, 2);
       t[n++] = 7; t[n++] = keys.length;
-      for (let i = 0; i < keys.length; i++) { t = room(n, 1); t[n++] = ids[i]; n = put(v[keys[i]], n); }
+      for (let i = 0; i < keys.length; i++) { t = room(n, 1); t[n++] = ids[i]; n = put(v[keys[i]], n, depth + 1); }
       return n;
     }
     t[n++] = 8; t[n++] = refs.length; refs.push(v);
     return n;
   }
-  function call(f, args) {
+  // `fn` with `args` (a list); objects deeper than `depth` (the list 0) go
+  // only as themselves. Numbers after the list go as the export's own
+  // arguments.
+  function call(f, args, depth = Infinity, ...more) {
     refs = [];
+    deep = depth;
     const n = put(args, 0);
     const at = X.tape_ptr(n);
     new Float64Array(mem(), at, n).set(tape.subarray(0, n));
-    const len = X[f]();
+    const len = X[f](...more);
     const t = new Float64Array(mem(), X.tape_out_ptr(), len);
     let i = 0;
+    // (the pins made, then those let go: these after the answer is read)
+    for (let m = t[i++]; m > 0; m--) { pins.set(t[i], refs[t[i + 1]]); i += 2; }
+    const gone = t.subarray(i + 1, i + 1 + t[i]);
+    i += 1 + t[i];
     const get = () => {
       for (;;) {
         switch (t[i++]) {
@@ -344,6 +358,7 @@ window.Core = (() => {
           case 6: { const m = t[i++], a = new Array(m); for (let k = 0; k < m; k++) a[k] = get(); return a; }
           case 7: { const m = t[i++], o = {}; for (let k = 0; k < m; k++) { const key = symList[t[i++]]; o[key] = get(); } return o; }
           case 8: return refs[t[i++]];
+          case 11: return pins.get(t[i++]);
           case 10: {
             const m = t[i++], s = String.fromCharCode.apply(null, t.subarray(i, i + m));
             i += m;
@@ -354,15 +369,37 @@ window.Core = (() => {
       }
     };
     const v = get();
+    for (let k = 0; k < gone.length; k++) pins.delete(gone[k]);
     refs = [];
     return v;
   }
+
+  // ---- the clone's senses (slice 5): the memory the core's ----
+  function sensesNew(s) {
+    const h = X.senses_new();
+    if (freed) freed.register(s, ["senses_free", h]);
+    return h;
+  }
+  // `fn` on senses `s` (its handle `s.core`) with `args`; its answer's last
+  // item the mirror [belief, vel] put on `s`; `rng` the page's chance
+  function sensesCall(f, s, args, depth, rng) {
+    cbs[4] = rng || null;
+    const a = call(f, args, depth, s.core);
+    cbs[4] = null;
+    const [belief, vel] = a[a.length - 1];
+    s.belief = belief;
+    s.vel = vel;
+    return a;
+  }
+
+  const sensesBearing = (x, z, yaw, px, pz) => X.senses_bearing(x, z, yaw, px, pz);
 
   // ---- the weather mind (slice 5) ----
   const weatherCost = (drag, depth, grip, fire, slip, foot) => X.weather_cost(drag, depth, grip, fire ? 1 : 0, slip, foot);
   const weatherTemper = (by, fog, snow, shiver, fogBold, coldBold) => X.weather_temper(by, fog, snow, shiver, fogBold, coldBold);
   // [w, out]: the memory after, and { decision, say, light, doing } (undefined: off)
-  const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now]);
+  const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 
-  return { ready: true, call, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  const pinned = () => pins.size; // (how many page objects the core holds)
+  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();
