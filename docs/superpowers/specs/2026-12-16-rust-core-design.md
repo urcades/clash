@@ -90,9 +90,12 @@ A part moves when the loop around it moves with it.
    box is not copied. Exact over 34 million calls in the recorded
    Shellshock match (the old and new answer compared at each call), the
    same lines sent on both matches; with slices 1 to 3 the bots' CPU drops
-   about 12 % in Shellshock (68 to 60 s) and about 5 to 9 % in melee. Next:
-   the flight itself (`Bow.fly`, `bowFly`'s loop per segment) and the held
-   weapons' meeting (`weaponTouch`, `closest`).
+   about 12 % in Shellshock (68 to 60 s) and about 5 to 9 % in melee. Second
+   part done: the flight (`Bow.fly`) with each step's first touch on the
+   bodies in one call (`Bow.flyTouching`, `crates/core/src/flight.rs`),
+   asking the page whether a point is under water; and the bots' host keeps
+   no tracer trails (they are only drawn). The same lines sent on both
+   matches. Next: the held weapons' meeting (`weaponTouch`, `closest`).
 5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather
    minds).
 6. The server runs its bots natively: a bot's frame in Rust, in the server's

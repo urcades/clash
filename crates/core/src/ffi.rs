@@ -14,6 +14,7 @@
 use crate::nav::{self, Body, Nav, Scratch, Waypoint};
 use crate::place::Place;
 use crate::contact::{self, Blade, Body as Placed, Profile, Reach, Zone};
+use crate::flight;
 use crate::motion::{Foot, Motion, State, Walker as Stride};
 use crate::walk::{self, Frame, Ground, Walker, Wet};
 
@@ -486,4 +487,48 @@ pub unsafe extern "C" fn first_touch(reach: u32, r: f64, thrust: u32, bodies: u3
         }
     }
     g0
+}
+
+// ---- flight (Bow's) ----
+
+static mut STEPS: Vec<(flight::State, flight::State)> = Vec::new();
+static mut HITS: Vec<Option<(f64, usize)>> = Vec::new();
+
+/// A missile's flight over `dt` and, per step until one touches, its first
+/// touch on the bodies (`Core.fly`). DESC: p, v, then per body its centre,
+/// radius and handle. `wet`: whether to ask the page (cb kind 3) if a
+/// point is under water; `wind` (wx, wy, wz) when `windy`; `reach` as
+/// [`first_touch`]'s. Out: per step from p, v, to p, v, then the touch's u
+/// and body (−1 none; −2 not asked, after the first touch); the step count.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments, static_mut_refs)]
+pub unsafe extern "C" fn fly(dt: f64, c: f64, wet: u32, keep: f64, windy: u32, wx: f64, wy: f64, wz: f64, len: f64, reach: u32, r: f64, bodies: u32) -> u32 {
+    let d = unsafe { &DESC };
+    let sphere;
+    let reach: &Reach = if reach == 0 {
+        sphere = Reach::Sphere(r);
+        &sphere
+    } else {
+        unsafe { &*(reach as usize as *const Reach) }
+    };
+    let s = flight::State { p: [d[0], d[1], d[2]], v: [d[3], d[4], d[5]] };
+    let list: Vec<([f64; 3], f64, &Placed)> = (0..bodies as usize).map(|i| {
+        let o = 6 + 5 * i;
+        ([d[o], d[o + 1], d[o + 2]], d[o + 3], unsafe { &*(d[o + 4] as usize as *const Placed) })
+    }).collect();
+    let (steps, hits) = unsafe { (&mut STEPS, &mut HITS) };
+    let mut under = |p: [f64; 3]| unsafe { cb(3, p[0], p[1], p[2]) } != 0.0;
+    flight::fly(s, dt, c, if wet != 0 { Some(&mut under) } else { None }, keep, (windy != 0).then_some([wx, wy, wz]), steps);
+    flight::touches(steps, len, &list, reach, hits);
+    let o = out();
+    o.clear();
+    for (i, (a, b)) in steps.iter().enumerate() {
+        o.extend_from_slice(&[a.p[0], a.p[1], a.p[2], a.v[0], a.v[1], a.v[2], b.p[0], b.p[1], b.p[2], b.v[0], b.v[1], b.v[2]]);
+        match hits.get(i) {
+            Some(Some((u, k))) => o.extend_from_slice(&[*u, *k as f64]),
+            Some(None) => o.extend_from_slice(&[-1.0, -1.0]),
+            None => o.extend_from_slice(&[-1.0, -2.0]),
+        }
+    }
+    steps.len() as u32
 }

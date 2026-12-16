@@ -36,8 +36,8 @@ window.Core = (() => {
     return out;
   }
   // what the core calls back: 0 a search's danger, 1 a straight walk's
-  // danger, 2 its footing (each set for the call that needs it)
-  const cbs = [null, null, null];
+  // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
+  const cbs = [null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
   const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos } }).exports;
   const mem = () => X.memory.buffer;
@@ -191,5 +191,28 @@ window.Core = (() => {
     return X.first_touch(r, r ? 0 : p, thrust ? 1 : 0, n);
   }
 
-  return { ready: true, body, moved, firstTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // ---- flight (Bow's) ----
+  // Bow.flyTouching's: the flight of state `s` and each step's first touch
+  // on `list` (asked of the page: `wet`, whether a point is under water)
+  function fly(s, dt, c, wet, keep, wind, len, list, p) {
+    const r = reach(p), hs = list.map((v) => body(v.rigid)), n = list.length;
+    const at = X.desc_ptr(6 + 5 * n), d = new Float64Array(mem(), at, 6 + 5 * n);
+    for (let k = 0; k < 3; k++) { d[k] = s.p[k]; d[3 + k] = s.v[k]; }
+    for (let i = 0; i < n; i++) {
+      const v = list[i], o = 6 + 5 * i;
+      d[o] = v.centre[0]; d[o + 1] = v.centre[1]; d[o + 2] = v.centre[2]; d[o + 3] = v.radius; d[o + 4] = hs[i];
+    }
+    cbs[3] = wet ? (x, y, z) => (wet([x, y, z]) ? 1 : 0) : null;
+    let m;
+    try { m = X.fly(dt, c, wet ? 1 : 0, keep, wind ? 1 : 0, wind ? wind[0] : 0, wind ? wind[1] : 0, wind ? wind[2] : 0, len, r, r ? 0 : p, n); } finally { cbs[3] = null; }
+    const o = out(14 * m), segs = new Array(m);
+    for (let i = 0; i < m; i++) {
+      const q = 14 * i, from = { p: [o[q], o[q + 1], o[q + 2]], v: [o[q + 3], o[q + 4], o[q + 5]] }, to = { p: [o[q + 6], o[q + 7], o[q + 8]], v: [o[q + 9], o[q + 10], o[q + 11]] };
+      const k = o[q + 13];
+      segs[i] = { from, to, hit: k >= 0 ? { u: o[q + 12], v: list[k] } : k === -1 ? null : undefined };
+    }
+    return segs;
+  }
+
+  return { ready: true, body, moved, firstTouch, fly, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

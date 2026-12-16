@@ -2343,7 +2343,7 @@ const duelMain = (DM) => {
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 1 ${arrow} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
     if (net && net.send(line)) {
-      flying.set(arrow, { s: { p: from, v }, born: now, done: false, trail: [Bow.blade(from, v).base], bolt: Bow.spans(bow.row) });
+      flying.set(arrow, { s: { p: from, v }, born: now, done: false, trail: HEADLESS ? null : [Bow.blade(from, v).base], bolt: Bow.spans(bow.row) }); // (headless, no streak is drawn: no trail)
       Bow.loosed(bowShows.get(PLAYER), now); // (slice 1b: the string snaps forward)
       noiseAt("bow", handsOf(PLAYER) || from, undefined, PLAYER, 1, { ...bowSound(bow), stage: "loose", share: share / 1000 }); // (the sound pass, slice 2)
     }
@@ -2384,15 +2384,12 @@ const duelMain = (DM) => {
       const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
       const c = f.c !== undefined ? f.c : arrowC;
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
-      for (const seg of Bow.fly(f.s, dt, c, wet, waterKnobs.arrow, windAt(f.s.p))) { // (weather, slice 4: carried by the wind)
+      // (Rust core, slice 4: each step's first touch on the bodies with it, Bow.flyTouching)
+      for (const seg of Bow.flyTouching(f.s, dt, c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) { // (weather, slice 4: carried by the wind)
         missilePasses(f, seg, by, what === "round"); // (the sound pass, slice 2: a hiss passing near, a splash)
         missileWet(f, seg, wet, by, what);
         const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
-        let hit = null;
-        for (const v of bodies) {
-          const u = Bout.firstTouch(a, b, [v], reach, [], row);
-          if (u >= 0 && (!hit || u < hit.u)) hit = { u, v };
-        }
+        let hit = seg.hit;
         const w = Bout.weaponTouch(a, b, solids, row), foe = foeOf(F);
         const fv = foe && bodies.find((v) => v.id === foe.id);
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv, w };
@@ -2434,21 +2431,19 @@ const duelMain = (DM) => {
     if (now - f.born > 5000) { f.done = true; return; }
     const row = arms.weapons[f.weapon] || arrowRow, reach = Cut.reach(row, voxelMm || 25, true);
     const bodies = placedBodies(fp).filter((v) => v.placed && v.id !== f.by);
-    for (const seg of Bow.fly(f.s, dt, f.c, wet, waterKnobs.arrow, windAt(f.s.p))) {
+    for (const seg of Bow.flyTouching(f.s, dt, f.c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) {
       missilePasses(f, seg, f.by, true);
-      const a = Bow.blade(seg.from.p, seg.from.v, f.len), b = Bow.blade(seg.to.p, seg.to.v, f.len);
-      let u = Infinity;
-      for (const v of bodies) { const t = Bout.firstTouch(a, b, [v], reach, [], row); if (t >= 0 && t < u) u = t; }
+      let u = seg.hit ? seg.hit.u : Infinity;
       const m = Bow.meets(seg.from.p, seg.to.p);
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
-        Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
+        if (f.trail) Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
       }
       f.s = seg.to;
-      Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, Gun.TRACER_M + 0.1);
+      if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, Gun.TRACER_M + 0.1);
     }
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
@@ -2822,7 +2817,7 @@ const duelMain = (DM) => {
       if (!send(line)) break;
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
-      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: [from.slice()], ...(body === PLAYER ? {} : { by: body }) });
+      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -4884,7 +4879,7 @@ const duelMain = (DM) => {
       if (flying.has(msg.round) || !arms) return;
       const gun = arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
-      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: [msg.from.slice()], ghost: true, by: msg.body });
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
       if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)
@@ -7381,7 +7376,7 @@ const duelMain = (DM) => {
     const line = `loose 2 ${l.arrow} ${l.share} ${mm(l.from)} ${l.dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(cb.vel)}`;
     if (!net || !npcSend(line)) return; // (shellshock: said for the bot driven, not body 2)
     const bow = Bow.held(holds, arms, cb.id);
-    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: [Bow.blade(l.from, l.v).base], by: cb.id, bolt: !!bow && Bow.spans(bow.row) });
+    flying.set(l.arrow, { s: { p: l.from.slice(), v: l.v.slice() }, born: now, done: false, trail: HEADLESS ? null : [Bow.blade(l.from, l.v).base], by: cb.id, bolt: !!bow && Bow.spans(bow.row) });
     Bow.loosed(bowShows.get(cb.id), now);
     if (bow) noiseAt("bow", handsOf(cb.id) || l.from, undefined, cb.id, 1, { ...bowSound(bow), stage: "loose", share: l.share / 1000 }); // (the sound pass, slice 2)
   }
