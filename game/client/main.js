@@ -138,8 +138,8 @@
 // The HUD shows Mortal.screen over the view: dead, the world dimmed and
 // unmurked (no blindness given to the renderer or the HUD) with `YOU DIED`,
 // the cause from the latest `death` frame (`deaths`; none until its row
-// comes) and `press R`; unconscious, the murk as Sight gives it with
-// `UNCONSCIOUS — press R`. A reload shows the same from the frames alone.
+// comes) and `press Esc`; unconscious, the murk as Sight gives it with
+// `UNCONSCIOUS — press Esc`. A reload shows the same from the frames alone.
 // When the clone's shown caps go from alive to dead (Mortal.died: not on a
 // connect to a dead clone), `CLONE DEAD` takes the view name's place for its
 // time (Hud.slot: the later of the two). R clears all of it here at once.
@@ -1243,6 +1243,48 @@ const duelMain = (DM) => {
     if (document.exitPointerLock) document.exitPointerLock();
     if (net) net.send("points");
   }
+  // The Esc menu (Menu): the meta actions off the play keys. "Start again"
+  // is the reset that R once was (the arena, the ladder's run, the range:
+  // `reset`, the server's range_arm and packs with it); not in the
+  // deathmatch, where the dead come back by themselves, dm.respawn_s after.
+  const menu = Menu.create();
+  let startAgainAsked = false;
+  function menuItems(down) {
+    const out = [];
+    if (!DM) out.push({ id: "again", label: down ? "Start again" : "Start again (reset)", first: down });
+    out.push({ id: "resume", label: "Resume", first: !down });
+    return out;
+  }
+  function openMenu(down) {
+    if (menu.open) return;
+    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves." : "R reloads a gun. E takes, puts and uses.");
+    Input.setMenu(input, true);
+    Sound.ui("open");
+    if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+  }
+  function closeMenu(relock) {
+    if (!menu.open) return;
+    Menu.setOpen(menu, false);
+    Input.setMenu(input, false);
+    Sound.ui("close");
+    // (a click is a gesture the lock may be asked on; Escape is not)
+    if (relock && !Input.over(input) && canvas.requestPointerLock) {
+      try { const asked = canvas.requestPointerLock(); if (asked && typeof asked.catch === "function") asked.catch(() => {}); } catch { /* stay unlocked */ }
+    }
+  }
+  // (`down`: the player dead or out, Start again first)
+  function menuAsked(m, down) {
+    if (chooser.open || terminal.open || input.panel) return;
+    if (m === "toggle" && menu.open) closeMenu(false);
+    else openMenu(down);
+  }
+  Menu.mount(menu, {
+    onPick: (id) => {
+      closeMenu(id === "resume");
+      if (id === "again") startAgainAsked = true;
+    },
+  });
+  window.duelMenu = () => ({ open: menu.open, items: menu.items.map((it) => it.id), sel: menu.sel, held: input.menuOpen, asked: input.menu });
   Terminal.mount(terminal, {
     onDone: (steps) => {
       tellStanceNow(performance.now());
@@ -2863,7 +2905,7 @@ const duelMain = (DM) => {
   // (Gun.recoilNew's), its reload (Lodged.progress's shape: { since }), and
   // the pose's ease for each body ({ w, t }).
   let gunReadyAt = 0;
-  const gunRecoil = Gun.recoilNew(), gunReload = { since: null, spent: false };
+  const gunRecoil = Gun.recoilNew(), gunReload = { since: null };
   const gunShows = new Map([[PLAYER, { w: 0, t: 0 }], [CLONE, { w: 0, t: 0 }]]);
   const gunKnobs = () => Gun.knobs(tuningValues);
   const GUN_EASE_MS = 140;
@@ -2915,6 +2957,9 @@ const duelMain = (DM) => {
       inp.pressed = null;
       fp.early = null;
       gunAuto = true;
+      // (a press while reloading stops it, as R again does: a revolver
+      // keeps the rounds in by then; the next press fires)
+      if (gunReload.since !== null) { gunReloadStop(now); gunAuto = false; return; }
     }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
     gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
@@ -2942,35 +2987,41 @@ const duelMain = (DM) => {
     const name = Gun.magOf(gun.weapon), mags = name ? (pouches.get(body) || []).filter((p) => p.weapon === name).map((p) => p.item) : [];
     return Gun.rounds(arrowsBy, gun.item, gun.row.mag, mags);
   }
-  // E held with a gun in hand, room in its magazine and spare rounds, and
-  // nothing nearer to take: it reloads (`reload 1 0`; done `reload 1 1`
-  // after gun.reload_ms; let go early, `reload 1 2`). Whether E was the
-  // reload's this frame.
-  function gunReloadFrame(target) {
-    const gun = Gun.held(holds, arms, PLAYER), eHeld = !fp.locked && input.held.has("KeyE");
-    const now = performance.now();
-    if (!eHeld) gunReload.spent = false;
-    if (gunReload.since !== null && (!eHeld || !gun)) {
-      gunReload.since = null;
-      if (net) net.send("reload 1 2");
-      lineSound("reload 1 2", now); // (the sound pass, slice 2)
-      return false;
+  // R pressed with a gun in hand, room in its magazine and spare rounds:
+  // it reloads (`reload 1 0`), and the reload runs to its end by itself
+  // (`reload 1 1` after gun.reload_ms, or a round-at-a-time gun's rounds).
+  // R again, a hand's press (gunFire), the gun gone or the body locked
+  // stops it (`reload 1 2`: a revolver keeps the rounds in by then). Not E:
+  // nothing within reach takes the reload's key from it any more, so a
+  // weapon on the floor, the rack or the stand near cannot swallow it.
+  // Returns the hint to show where nothing nearer is offered, or null.
+  function gunReloadFrame(pressed) {
+    const gun = Gun.held(holds, arms, PLAYER), now = performance.now();
+    if (gunReload.since !== null) {
+      if (!gun || fp.locked || pressed) gunReloadStop(now);
+      else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
+        gunReload.since = null;
+        if (net) net.send("reload 1 1");
+        lineSound("reload 1 1", now); // (the sound pass, slice 2)
+      }
+      return null;
     }
-    if (!gun || target) return false;
+    if (!gun) return null;
     const r = gunRounds(PLAYER, gun);
-    if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
-    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); const fed = r.mags.filter((m) => m.n > 0); swapOffer = { text: fed.length ? `hold E: change magazine (${r.loaded.length}/${gun.row.mag}; ${fed.length} magazine${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
-    putOffer = null;
-    if (!eHeld || gunReload.spent) return true;
-    if (gunReload.since === null) {
+    if (!Gun.canReload(r, gun.row.mag)) return null;
+    if (pressed && !fp.locked) {
       if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); lineSound("reload 1 0", now); }
-    } else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
-      gunReload.since = null;
-      gunReload.spent = true;
-      if (net) net.send("reload 1 1");
-      lineSound("reload 1 1", now); // (the sound pass, slice 2)
+      return null;
     }
-    return true;
+    const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per), fed = r.mags.filter((m) => m.n > 0);
+    return { text: fed.length ? `R: change magazine (${r.loaded.length}/${gun.row.mag}; ${fed.length} magazine${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `R: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true };
+  }
+  // The reload stopped short (`reload 1 2`).
+  function gunReloadStop(now) {
+    if (gunReload.since === null) return;
+    gunReload.since = null;
+    if (net) net.send("reload 1 2");
+    lineSound("reload 1 2", now); // (the sound pass, slice 2)
   }
   // The walk while reloading: no run, dash or jump.
   const gunWalk = (sample) => (gunReload.since !== null ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
@@ -8923,7 +8974,10 @@ const duelMain = (DM) => {
   // button pressed while E is held, taken every frame) asks at once, into
   // that hand; with nothing in reach it puts that hand's item down
   // (Rack.putLine: on its rack place near the rack, else at the feet).
-  function swapFrame(dt, take, moving) {
+  function swapFrame(dt, take, moving, reloadPressed) {
+    // (R: the gun's reload, whatever is near; its hint shown below only
+    // where E has nothing else to offer)
+    const reloadHint = gunReloadFrame(reloadPressed);
     // (weapon damage, slice 7: U held hones what a hand holds, anywhere)
     if (honeFrame(dt)) return;
     // (the bow, slice 3: plain E with an arrow in the player pulls it)
@@ -8945,7 +8999,6 @@ const duelMain = (DM) => {
     // (slice 3: one out of a fallen body, when nearer than all these)
     if (fallenPull(dt, swapTarget)) return;
     if (bowFetch(dt, swapTarget)) return;
-    if (gunReloadFrame(swapTarget)) return; // (firearms, slice 1: E reloads the gun in hand)
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
     if (mechUseFrame(dt, swapTarget)) return;
@@ -8963,7 +9016,7 @@ const duelMain = (DM) => {
       if (Rack.hold(holdE, eHeldRoll, dt, true, `pick:${swapTarget.id}`, null) && net) net.send(`pick 1 ${swapTarget.id}`);
       return;
     }
-    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)); // (the spear offered to one hand: its one-handed rows; the weight from the materials)
+    swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)) || reloadHint; // (the spear offered to one hand: its one-handed rows; the weight from the materials) (R: the reload's hint where nothing is offered)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
     // (a put-down has no target: nothing in reach, a hand holding something,
@@ -11142,6 +11195,7 @@ const duelMain = (DM) => {
     // TAB that closes it opens no doll)
     if (Input.takeClose(input) && reportShown) {
       reportShown = null;
+      Input.takeMenu(input); // (the Escape that closed it brings no menu)
       Sound.ui("close"); // (the sound pass, slice 6)
       Input.setTab(input, false);
     }
@@ -11582,11 +11636,11 @@ const duelMain = (DM) => {
       Sound.ui(panelOpen ? "open" : "close"); // (the sound pass, slice 6)
     }
 
-    // (deathmatch, slice 5: in the match R does nothing: the dead come
-    // back by themselves, dm.respawn_s after)
-    if (DM && Input.takeReset(input)) {
-      // (nothing)
-    } else if (!DM && Input.takeReset(input)) {
+    // (the Esc menu: Escape, or the lock lost to it, brings it up; not
+    // over the new-game screens or the terminal, which have their own)
+    { const m = Input.takeMenu(input); if (m) menuAsked(m, playerState === "dead" || playerState === "unconscious"); }
+    if (startAgainAsked) {
+      startAgainAsked = false;
       // not sent (the socket is closed): nothing is reset, here or there
       if (!(net && net.send("reset"))) Panel.error(panel, "not connected: nothing was reset");
       else {
@@ -11610,6 +11664,9 @@ const duelMain = (DM) => {
     // (a hand's button while E is held: a take or a put-down, read every
     // frame, locked too, so one never read cannot fire later: swapFrame)
     const takeAsked = Input.takeHand(input);
+    // (R: a reload of the gun in hand, taken every frame so one never read
+    // cannot fire later: swapFrame, gunReloadFrame)
+    const reloadAsked = Input.takeReload(input);
     // Q held + a hand's button (3D-4): that hand stows its item, or draws
     // the stowed one when empty (Rack.sheatheLine); not while locked or
     // swinging; the server's refusal shows over the HUD as a put-down's
@@ -12900,7 +12957,7 @@ const duelMain = (DM) => {
       drawStands(bodies); // (the armour stand, 6d)
       drawAnvil(bodies); // (weapon damage, slice 7)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
-      swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now));
+      swapFrame(frameMs / 1000, takeAsked, Attack.stowRunning(playerMove, now), reloadAsked);
       wrapFrame(now);
       strapFrame(now); // (bodies, slice 5)
       for (const n of npcs.values()) if (!n.puppet) drive(n, () => cloneStrapFrame(now));
@@ -12957,7 +13014,7 @@ const duelMain = (DM) => {
     const screen0 = Mortal.screen(playerState, myDeath, myDeath && myDeath.attacker === CLONE ? Creature.who(kindOf(CLONE), formOf(CLONE)) : null);
     // (the ladder, slice 6: dead in the ring, the run's words under it)
     // (deathmatch, slice 5: no R in the match; the dead come back by themselves)
-    const screen1 = screen0 && DM ? { ...screen0, title: screen0.title.replace(" — press R", ""), hint: screen0.hint ? "back in a moment" : "" } : screen0;
+    const screen1 = screen0 && DM ? { ...screen0, title: screen0.title.replace(" — press Esc", ""), hint: screen0.hint ? "back in a moment" : "" } : screen0;
     const screen = screen1 && myDeath && inRing() ? { ...screen1, run: runLines() } : screen1;
     const blind = screen && !screen.murk
       ? null
