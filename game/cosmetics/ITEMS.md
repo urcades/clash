@@ -127,3 +127,14 @@ Bronze is aged, with a little verdigris (hash-placed, heavier in dark
 creases). Helpers in cosmetics.js: `lameOf`, `scaleOf`, `bronzeFinish`,
 `aged`, `refinish`, `spangen` (the conical riveted helmet with nasal),
 `ironCap` (with a brim for a kettle hat), `armingCap`.
+
+## Round 13: visor rig
+
+`visor-rig` (after a reference illustration of Ed's, an original design):
+items `suit` (polymer shell, black grip stripes round the right thigh,
+wrist bands), `gloves`, `thigh and knee plates` (ceramic), `boots`,
+`helmet` (an egg-shaped polymer shell, open at the mouth, a wraparound
+visor of glass graded dark to amber to yellow with a pale streak, a brow
+over it, pods at the ears with lamps; 2.4 kg), `modular rig` (slate aramid
+vest, chest pouches with red tabs, a buckle ladder, big waist pouches;
+9 kg), `belt`, `air tank` (steel, 6.5 kg) and `hose` (yellow, 0.4 kg).

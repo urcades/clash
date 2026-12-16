@@ -685,7 +685,7 @@
   const MAT_BY_RGB = new Map([[BRASS, "bronze"], [GOLD, "bronze"], [BRONZE, "bronze"], [STEEL, "steel"], [LEATHER, "leather"], [DARK_LEATHER, "leather"], [FUR, "fur"]].map(([c, m]) => [c.join(), m]));
   const OUTFITS = ["none", "jerkin", "cuir-bouilli", "lamellar", "brigandine", "hauberk", "byrnie", "blackened-plate", "munition-plate", "russeted-plate", "bronze-plate", "russet-brass", "black-brass", "bronze-scale", "brass-brigandine", "bronze-lamellar", "bronze-cuirass", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "legionary", "hoplite", "gladiator", "cataphract", "peasant", "chiton", "nomad", "druid",
     "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage",
-    "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
+    "visor-rig", "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
     "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap", "flight-suit", "eva-suit", "angular-scout", "angular-marine", "angular-heavy"];
   // parts that touch (a shell may join across them; across any other pair
   // it is cut, so an arm's shell never fuses to the torso's)
@@ -1804,6 +1804,98 @@
             break;
           }
         }
+        break;
+      }
+      case "visor-rig": {
+        // (round 13) power-armour-adjacent: a light grey padded suit with
+        // plates at the knees and thighs, a bulky helmet with a big tinted
+        // wraparound visor and pods at the ears, a chunky slate-blue modular
+        // rig (chest pouches with red tabs, a buckle ladder, big pouches at
+        // the waist), a yellow hose from a tank on the back
+        const SUIT = [178, 180, 178], SUIT_DARK = [134, 136, 136], SLATE = [66, 84, 106], BLACK = [26, 26, 28], YELLOW = [214, 210, 52], RED = [214, 52, 48];
+        res.head = true;
+        begin("suit", "polymer", "under");
+        const sh = shell(body, (part) => (part === 0 ? 0 : part === 7 || part === 11 ? 0 : 1));
+        for (const [k, c] of sh) {
+          const [x, y, z] = unkey(k);
+          let rgb = vary(SUIT, x, y, z, 0.025, 180);
+          if ((c.part === 5 || c.part === 9) && (y === 0 || y === 1)) rgb = BLACK; // wrist bands
+          if ((c.part === 12 || c.part === 14) && (y === -2 || y === -21)) rgb = SUIT_DARK; // seams
+          if (c.part === 14 && y <= -5 && y >= -19 && (y + 99) % 3 === 0) rgb = BLACK; // grip stripes round one thigh
+          setCell(k, rgb);
+        }
+        begin("gloves", "polymer", "skin");
+        paintIf((v) => [6, 7, 10, 11].includes(v.part), () => [150, 152, 152]);
+        begin("thigh and knee plates", "ceramic");
+        layer([12], (x, y, z) => z > 0 && y >= -18 && y <= -6, (x, y, z) => (y === -6 || y === -18 ? SUIT_DARK : vary([196, 198, 196], x, y, z, 0.02, 181)), 2);
+        layer([12, 14], (x, y, z) => z > 1 && y >= -25 && y <= -20, (x, y, z) => (y === -20 || y === -25 ? SUIT_DARK : [196, 198, 196]), 2);
+        begin("boots", "polymer");
+        boots(SUIT_DARK, -40);
+        // the helmet: two cells round the head, a ridge on top; open under
+        // the visor at the mouth and chin
+        // the visor wraps round to the cheeks: across the front and back
+        // along each side as far as the ear pods
+        const VIS = (x, y, z) => y >= 34 && y <= 39 && (z >= 3 || (z >= 0 && Math.abs(x) >= 5));
+        begin("helmet", "polymer", "armour", (x, y, z) => (VIS(x, y, z) ? "glass" : null), 2400);
+        // a round, bulky shell: an egg round the head, open at the mouth
+        const shellCells = [];
+        for (let y = 29; y <= 44; y++) for (let x = -7; x <= 7; x++) for (let z = -7; z <= 8; z++) {
+          const e = (x / 6.6) ** 2 + ((y - 36.6) / 7.2) ** 2 + ((z - 0.6) / 6.8) ** 2;
+          if (e > 1 || occ.has(key(x, y, z))) continue;
+          if (z >= 2 && y <= 33 && Math.abs(x) <= 2) continue; // the mouth and chin
+          shellCells.push(key(x, y, z));
+        }
+        for (const k of shellCells) {
+          const [x, y, z] = unkey(k);
+          let rgb = vary([190, 192, 190], x, y, z, 0.02, 182);
+          if (VIS(x, y, z)) {
+            const edge = y === 34 || y === 39 || (Math.abs(x) >= 5 && z <= 0);
+            if (edge) rgb = BLACK;
+            else {
+              // the visor: dark at the brow, amber to yellow below, a pale streak across
+              const t = (39 - y) / 5;
+              rgb = mix([30, 22, 16], [248, 196, 40], Math.min(1, t * 1.25));
+              if ((x + y + 99) % 6 === 0 || (x + y + 100) % 6 === 0) rgb = mix(rgb, [255, 250, 220], 0.45);
+            }
+          }
+          put(k, rgb);
+        }
+        // a brow over the visor
+        for (let x = -6; x <= 6; x++) {
+          const zs = [...res.cells.keys()].map(unkey).filter(([a, b]) => a === x && b === 40).map((c) => c[2]);
+          if (zs.length) put(key(x, 40, Math.max(...zs) + 1), [168, 170, 168]);
+        }
+        // pods at the ears: a disc, a dark ring, a lamp
+        for (const [f, lim] of [["left", (x) => x >= 0], ["right", (x) => x <= 0]]) stick(f, -2, 1, 33, 37, 2, (u, v, d) => (d === 2 && (u === -2 || u === 1 || v === 33 || v === 37) ? BLACK : d === 2 && u === 0 && v === 35 ? (f === "left" ? [90, 220, 240] : YELLOW) : [168, 170, 168]), lim);
+        // the rig: a thick slate vest, its shoulder straps
+        begin("modular rig", "aramid", "armour", (x, y, z, rgb) => (rgb === RED ? "polymer" : null), 9000);
+        layer([2], (x, y) => y >= 7 && y <= 25, (x, y, z) => (y === 7 || y === 25 ? mix(SLATE, BLACK, 0.4) : vary(SLATE, x, y, z, 0.03, 183)), 2);
+        layer([2], (x, y, z) => y >= 24 && y <= 27 && Math.abs(x) >= 2 && Math.abs(x) <= 6, () => SLATE, 3);
+        // two chest pouches, each with a red tab on top
+        for (const px of [-4, 3]) {
+          stick("front", px - 2, px + 1, 16, 21, 2, (u, v, d) => (d === 2 && (u === px - 2 || u === px + 1 || v === 16) ? mix(SLATE, BLACK, 0.3) : SLATE));
+          stick("front", px - 2, px + 1, 22, 22, 1, () => RED);
+        }
+        // the buckle ladder down the middle
+        stick("front", -1, 1, 8, 15, 1, (u, v) => (Math.abs(u) === 1 && v % 2 === 0 ? BLACK : mix(SLATE, BLACK, 0.15)));
+        // big pouches at the waist, forward of the arms
+        for (const sx of [-1, 1]) stick("front", sx > 0 ? 4 : -8, sx > 0 ? 8 : -4, 1, 8, 3, (u, v, d) => (v === 8 && d >= 2 ? mix(SLATE, BLACK, 0.35) : d === 3 && (u === 4 || u === -4) ? mix(SLATE, BLACK, 0.2) : vary(SLATE, u, v, d, 0.03, 184)), (x) => Math.abs(x) <= 9);
+        begin("belt", "polymer", "over");
+        outerBelt(-1, 0, BLACK, YELLOW);
+        // the tank: a round-shouldered cylinder on the back, a dark valve
+        begin("air tank", "steel", "armour", null, 6500);
+        const zb = Math.min(...[...res.cells.keys()].map(unkey).filter(([x, y, z]) => Math.abs(x) <= 4 && y >= 10 && y <= 20).map((c) => c[2]));
+        const cz = zb - 5;
+        for (let y = 5; y <= 25; y++) for (let x = -6; x <= 6; x++) for (let z = cz - 5; z <= cz + 5; z++) {
+          const r = Math.hypot(x / 1.15, z - cz), cap = y > 22 ? (y - 22) * 1.4 : y < 8 ? (8 - y) * 1.4 : 0;
+          if (r > 4.6 - cap) continue;
+          put(key(x, y, z), y === 11 || y === 19 ? [80, 90, 88] : vary([104, 118, 114], x, y, z, 0.03, 185));
+        }
+        for (let y = 26; y <= 28; y++) for (let x = -1; x <= 1; x++) put(key(x, y, cz), y === 28 ? BLACK : [60, 62, 64]); // the valve
+        // the hose: from the valve over the right shoulder to the front buckle
+        begin("hose", "polymer", "over", null, 400);
+        rebase();
+        for (const k of strap([[-2, 27, cz + 2], [-6, 27, -4], [-7, 27, 2], [-6, 20, 9], [-4, 12, 10], [-2, 4, 10]], 1)) put(k, YELLOW);
         break;
       }
       case "flight-suit": {
