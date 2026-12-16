@@ -7755,7 +7755,10 @@ const duelMain = (DM) => {
   // the place now (its water, fire, mechanisms), its kit (a blade's edge
   // for a rope; what it holds put down when it does not float), the E it
   // holds at a lever by the player's offer (Mech.offer at its feet)
-  function hazardFrame(view, decision, now, dt) {
+  // Hazard's arguments this frame (Rust core, slice 5r: its decision, and
+  // what its ctx has of it, mode, goalY and maxDrop, the core's), or null
+  // off this place
+  function hazardArgs(view, now, dt) {
     const b = Place.current();
     if (!b || hazard.b !== b) return null;
     const m = mech && mech.b === b ? mech : null, floats = waterHow[cb.id].floats;
@@ -7764,19 +7767,20 @@ const duelMain = (DM) => {
     const edge = handOf((row) => (row.zones || []).some((z) => z.contact === "edged"));
     const heavy = floats ? undefined : handOf(() => true);
     const word = (n) => (n === 1 ? "right" : "left");
-    const nk = Nav.knobs(tuningValues), g = decision.goal;
-    return Hazard.decide(cb.hazardState, hazard, decision, {
+    const nk = Nav.knobs(tuningValues);
+    const a = Hazard.args(cb.hazardState, hazard, null, {
       nav: nav && nav.done ? nav : null, me: cb.state.pos, yaw: cb.state.yaw, you: view.other.pos, youDown: !!view.other.down, reach: (view.self && view.self.reach) || 1,
       hull: HULL, step: Move.C.STEP, height: Move.C.HEIGHT, aflame: Fire.aflame(fire, cb.id) !== 0,
       heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
-      swinging: !!cb.f.swing, fighting, mode: decision.mode, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
-      maxDrop: cloneMaxDrop(decision, nk),
+      swinging: !!cb.f.swing, fighting, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
       kind: Creature.mind(kindOf(cb.id)), // (creatures 5: how its kind saves itself, if at all)
       // (bodies, slice 5: the armour it would take off to float, the
       // heaviest kind first; none while it floats)
       shed: floats ? null : Doll.heaviest((armourBy.get(cb.id) || []).filter((a) => !cb.shedDone.has(a.piece)), (id) => (itemCells.get(id) || {}).cells),
-      goalY: g ? (Math.hypot(g[0] - player.p[0], g[1] - player.p[2]) < 4 ? player.p[1] : (Place.groundAt(b, g[0], g[1]) ?? cb.state.pos[1])) : NaN,
     }, Hazard.knobs(tuningValues), now);
+    // (its way down as far as its blood and legs allow: the more fleeing;
+    // its goal's height: yours near you, else the ground there)
+    return a && { ...a, maxDrop: [cloneMaxDrop({}, nk), cloneMaxDrop({ mode: "flee" }, nk)], you: player.p, y: cb.state.pos[1] };
   }
   // (the ladder, slice 4) the clone's boldness in the ring: Feet.temper
   // over clone.bold_pm's, from what it sees of both bodies (size, the reach
@@ -11765,37 +11769,77 @@ const duelMain = (DM) => {
       // gasping player, dashes out or in, ducks, runs; off, Ward's as it is)
       // (slice 4: its pace plans on what its blows and dashes really cost and
       // on the dash its burden lets it make: cloneOrderSwing, burdenOf)
-      // (Rust core, slice 5r: its feet, steer, guard and pace in one call)
+      // (Rust core, slice 5r: every layer of its mind crosses to the core in
+      // one call a frame, Core.think)
       const paceCtx = { wind: windKnobs, gasping: Wind.gasping(cb.wind, now), ready: now >= cb.mind.nextAt, crouchDrop: crouchKnobs.drop, crouchMs: crouchKnobs.ms, chargeMs: mindKnobs.chargeMs, swing: cloneOrderSwing, burden: burdenOf(cb.id) };
       const feetTold = Feet.told(feetKnobs);
-      const [fa, wardedD, wa, pa] = Core.thinkFront(feetTold, feetTold ? Feet.args(cb.feet, cb.mind, seen, feetKnobs, now, Math.random) : Mind.args(cb.mind, seen, feetKnobs, now), cb.senses.core, Senses.steerArgs(seen, cb.mind, now),
-        Ward.args(cb.ward, seen, null, cb.senses.belief, cloneGear(seen, now), mindKnobs, now), Pace.args(cb.pace, seen, cb.senses.belief, paceCtx, mindKnobs, now),
-        Math.random, Feet.inside, Pace.ducker(seen, paceCtx), Pace.dashScale, Pace.costOf(paceCtx));
+      const firstA = feetTold ? Feet.args(cb.feet, cb.mind, seen, feetKnobs, now, Math.random) : Mind.args(cb.mind, seen, feetKnobs, now);
+      const steerA = Senses.steerArgs(seen, cb.mind, now), wardA = Ward.args(cb.ward, seen, null, cb.senses.belief, cloneGear(seen, now), mindKnobs, now), paceA = Pace.args(cb.pace, seen, cb.senses.belief, paceCtx, mindKnobs, now);
+      // (and the layers after, Dress to Hazard: their arguments gathered
+      // here, the decision and guard each passes on filled in by the core,
+      // what each answers acted on after, in the same order as before)
+      const cloneOnFeet = downOf(cb.id).state < Down.LIMP;
+      const retches = retchingNow(cb.id, now);
+      if (cb.prevAt !== null && now > cb.prevAt.at) {
+        const dts = (now - cb.prevAt.at) / 1000;
+        cb.vel = [(cb.state.pos[0] - cb.prevAt.p[0]) / dts, 0, (cb.state.pos[2] - cb.prevAt.p[2]) / dts];
+      }
+      cb.prevAt = { at: now, p: cb.state.pos.slice() };
+      const ak = Archer.knobs(tuningValues);
+      const aidOn = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0; // (the test aid: no bow of its own mind)
+      const asks = fighting && !retches && !chooser.open && !aidOn, open = { guard: false };
+      const cg = Gun.held(holds, arms, cb.id);
+      Gun.settle(cb.recoil, muscleOf(cb.id), cg ? gunHands(cb.id, cg) : 1, frameMs);
+      const cw0 = throwWinds.get(cb.id);
+      if (cw0 && (!holds.get(`${cb.id}:${cw0.hand}`) || holds.get(`${cb.id}:${cw0.hand}`).item !== cw0.item)) throwLetDown(cb.id);
+      footNew = 0;
+      const wk = WeatherMind.knobs(tuningValues);
+      const bk = Brink.knobs(tuningValues);
+      const youP = seen && seen.other && seen.other.pos ? seen.other.pos : player.p, sr = (seen && seen.self && seen.self.radius) || HULL, yr = (seen && seen.other && seen.other.radius) || HULL;
+      cb.shedWant = null;
+      const hzOn = hazard && fighting && !chooser.open && !aidOn && cb.state.pos;
+      const dressA = fighting && isClone ? Dress.args(cb.dress, seen, null, dressCtx(now), inRing() ? { ...mindKnobs, stand: 0 } : mindKnobs, now) : null;
+      const gCtx = gearCtx(seen, false, now), gearA = Gear.args(cb.kit, seen, null, gCtx, mindKnobs, now, Math.random);
+      const mendOn = fighting && !cb.f.swing, mendA = mendOn ? Mend.args(cb.mend, seen, null, mendCtx(now, cloneCaps), mendKnobs(), now) : null;
+      const archerA = Archer.args(cb.arch, seen, null, asks ? archerCtx(seen, open, now) : null, ak, now);
+      const gunnerA = Gunner.args(cb.gnr, seen, null, asks ? gunnerCtx(seen, open, now) : null, ak, now);
+      // (its pick depends on whether the bow is thrown, Archer's: both ready)
+      const trk = Thrower.knobs(tuningValues), seenAt = cb.throwerSeenAt, throwerA = [false, true].map((bowThrow) => (cb.throwerSeenAt = seenAt, Thrower.args(cb.thr, seen, null, asks ? throwerCtx(seen, open, now, bowThrow) : null, trk, ak, now)));
+      const weatherA = asks && cb.state.pos ? WeatherMind.args(cb.wits, seen, null, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
+      const brinkA = asks && cb.state.pos && cloneOnFeet ? Brink.args(cb.brink, null, {
+        b: Place.current(), hazard, me: cb.state.pos, you: youP, youDown: !!(seen && seen.other && seen.other.down), youAlive: !(seen && seen.other && seen.other.alive === false),
+        radii: sr + yr, stand: Feet.strike(Number(seen && seen.self && seen.self.reach) || 1, sr + yr),
+        shovedMe: now - (shovedAt.get(cb.id) ?? -Infinity), shovedYou: now - (shovedAt.get(PLAYER) ?? -Infinity), take: !!cb.take,
+      }, bk, now) : null;
+      const hzA = hzOn ? hazardArgs(seen, now, frameMs / 1000) : null;
+      const [[fa, wardedD, wa, pa], [dr, gr, mr, ar, nr, tr, wr, brr, hr]] = Core.think(
+        { told: feetTold, first: firstA, senses: cb.senses.core, steer: steerA, ward: wardA, pace: paceA, inside: Feet.inside, ducks: Pace.ducker(seen, paceCtx), scale: Pace.dashScale, attackCost: Pace.costOf(paceCtx) },
+        { retches, dress: dressA, gear: gearA && gearA.args, mend: mendA, archer: archerA, gunner: gunnerA, thrower: throwerA.map((t) => t.args), weather: weatherA, brink: brinkA, hazard: hzA, kit: gearA && gearA.kit, flight: throwerA.map((t) => t.flight), world: hzA ? hzA.world : null },
+        Math.random);
       if (feetTold) Feet.took(cb.feet, cb.mind, fa); else Mind.took(cb.mind, fa);
       const warded = Ward.took(cb.ward, wardedD, wa), paced = Pace.took(cb.pace, warded.decision, pa);
+      gCtx.guard = paced.guard; // (what Gear was told, the core's: Pace's guard)
       // (stage 3E-5: its gear, Gear: a change of weapon at the rack, its
       // shield used, two hands on a downed player, each hand's blow; off,
       // Pace's as it is)
       // (the armour stand, slice 2: a new clone dresses at its own stand
       // first, Dress; while it does, its gear waits)
-      const dressed = fighting && isClone ? Dress.decide(cb.dress, seen, paced.decision, dressCtx(now), inRing() ? { ...mindKnobs, stand: 0 } : mindKnobs, now) : { decision: paced.decision, line: null, say: null, dressing: false };
+      const dressed = Dress.took(cb.dress, paced.decision, dr);
       cb.donRefused = false;
       // (slice 2: off its feet its gear, its dressing and its takes wait: a
       // call, stricter than the server's table, which lets a body that is
       // down reach the floor)
-      const cloneOnFeet = downOf(cb.id).state < Down.LIMP;
       if (dressed.line && cloneOnFeet && net && npcSend(dressed.line)) cb.donAt = now;
-      const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.decide(cb.kit, seen, paced.decision, gearCtx(seen, paced.guard, now), mindKnobs, now, Math.random);
+      const geared0 = dressed.dressing ? { decision: dressed.decision, guard: false, line: null, say: dressed.say } : Gear.took(cb.kit, paced.decision, gCtx, gr);
       if (!dressed.dressing && dressed.say && !geared0.say) geared0.say = dressed.say;
       if (geared0.line && fighting && cloneOnFeet && net && !cb.take && !cb.f.swing && npcSend(geared0.line)) cb.kitLineAt = now;
       // (blood, slice 2: its wounds, Mend: it backs off and wraps, and after
       // a blow fights a while before it tries again; the ` menu's "wrap now")
-      const mended = fighting && !cb.f.swing ? Mend.decide(cb.mend, seen, geared0.decision, mendCtx(now, cloneCaps), mendKnobs(), now) : { decision: geared0.decision, line: null, say: null, wrapping: false };
+      const mended = mendOn ? Mend.took(cb.mend, mr) : { decision: geared0.decision, line: null, say: null, wrapping: false };
       cb.wrapAsked = false;
       cb.wrapping = mended.wrapping;
       if (mended.line && net) npcSend(mended.line);
       // (blood, slice 4: retching, it neither strikes nor guards)
-      const retches = retchingNow(cb.id, now);
       if (retches) mended.decision = { ...mended.decision, attack: null, dash: false, run: false };
       const geared = { ...geared0, decision: mended.decision, guard: mended.wrapping || retches ? false : geared0.guard, say: mended.say ? `${geared0.say ? `${geared0.say} · ` : ""}${mended.say}` : geared0.say };
       // (the bow, slice 4: Archer, over Mend: with its bow it keeps its
@@ -11803,14 +11847,7 @@ const duelMain = (DM) => {
       // of itself; facing yours it closes weaving. Its lines sent, its loose
       // flown here; passive or retching, a draw it held let down)
       {
-        if (cb.prevAt !== null && now > cb.prevAt.at) {
-          const dts = (now - cb.prevAt.at) / 1000;
-          cb.vel = [(cb.state.pos[0] - cb.prevAt.p[0]) / dts, 0, (cb.state.pos[2] - cb.prevAt.p[2]) / dts];
-        }
-        cb.prevAt = { at: now, p: cb.state.pos.slice() };
-        const ak = Archer.knobs(tuningValues);
-        const aidOn = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0; // (the test aid: no bow of its own mind)
-        const archered = Archer.decide(cb.arch, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? archerCtx(seen, geared, now) : null, ak, now, Math.random);
+        const archered = Archer.took(cb.arch, ar);
         for (const line of archered.lines) if (net && npcSend(line)) lineSound(npcLine(line), now); // (the sound pass, slice 2)
         if (archered.loose) cloneLoose(archered.loose, now);
         geared.decision = archered.decision;
@@ -11821,12 +11858,10 @@ const duelMain = (DM) => {
         // range, fires in bursts, reloads (backing off first), puts an empty
         // gun down; its recoil settles as the player's does)
         {
-          const cg = Gun.held(holds, arms, cb.id);
-          Gun.settle(cb.recoil, muscleOf(cb.id), cg ? gunHands(cb.id, cg) : 1, frameMs);
-          const gunned = Gunner.decide(cb.gnr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? gunnerCtx(seen, geared, now) : null, ak, now, Math.random);
+          const gunned = Gunner.took(cb.gnr, nr);
           for (const line of gunned.lines) if (net && npcSend(line)) lineSound(npcLine(line), now); // (the sound pass, slice 2)
           if (gunned.fire) cloneFire(gunned.fire, now);
-          cb.gunnerLast = { me: seen && seen.self && seen.self.pos, you: seen && seen.other && seen.other.pos, alive: seen && seen.other && seen.other.alive, sw: !!cb.f.swing, take: !!cb.take, say: gunned.say, fire: !!gunned.fire, held: !!cg, ctx: !!(fighting && !retches && !chooser.open && !aidOn) };
+          cb.gunnerLast = { me: seen && seen.self && seen.self.pos, you: seen && seen.other && seen.other.pos, alive: seen && seen.other && seen.other.alive, sw: !!cb.f.swing, take: !!cb.take, say: gunned.say, fire: !!gunned.fire, held: !!cg, ctx: !!asks };
           geared.decision = gunned.decision;
           geared.guard = gunned.guard;
           if (gunned.say) geared.say = geared.say ? `${geared.say} · ${gunned.say}` : gunned.say;
@@ -11839,9 +11874,7 @@ const duelMain = (DM) => {
         // dagger, or its weapon with another stowed when you keep 4 to 10 m
         // off, by the player's wind-up and throw; it sidesteps your wind-up;
         // after a throw it draws what it has stowed)
-        const cw0 = throwWinds.get(cb.id);
-        if (cw0 && (!holds.get(`${cb.id}:${cw0.hand}`) || holds.get(`${cb.id}:${cw0.hand}`).item !== cw0.item)) throwLetDown(cb.id);
-        const thrown = Thrower.decide(cb.thr, seen, geared.decision, fighting && !retches && !chooser.open && !aidOn ? throwerCtx(seen, geared, now, !!archered.throwBow) : null, Thrower.knobs(tuningValues), ak, now, Math.random);
+        const thrown = Thrower.took(cb.thr, tr);
         if (thrown.letDown) throwLetDown(cb.id);
         if (thrown.windup !== null) throwWindUp(cb.id, thrown.windup, now);
         if (thrown.throw) throwLaunch(cb.id, thrown.throw.from, thrown.throw.dir, cb.vel, now);
@@ -11854,10 +11887,8 @@ const duelMain = (DM) => {
       // ground, a torch at night, your trail when it has lost you, a fire
       // when chilled, closing unseen in thick air; what it is told is what a
       // player could see or feel: cloneWeather)
-      footNew = 0;
       {
-        const wk = WeatherMind.knobs(tuningValues), aidW = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0;
-        const wm = fighting && !retches && !chooser.open && !aidW && cb.state.pos ? WeatherMind.decide(cb.wits, seen, geared.decision, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
+        const wm = wr ? WeatherMind.took(cb.wits, geared.decision, wr) : null;
         if (wm) {
           geared.decision = wm.decision;
           if (wm.say) geared.say = geared.say ? `${geared.say} · ${wm.say}` : wm.say;
@@ -11869,13 +11900,7 @@ const duelMain = (DM) => {
       // close, its blows the ones that push, pressing after a shove) and
       // keeps its own back from one; Hazard, after, still saves it)
       {
-        const bk = Brink.knobs(tuningValues), aidB = Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) !== 0;
-        const youP = seen && seen.other && seen.other.pos ? seen.other.pos : player.p, sr = (seen && seen.self && seen.self.radius) || HULL, yr = (seen && seen.other && seen.other.radius) || HULL;
-        const br = fighting && !retches && !chooser.open && !aidB && cb.state.pos && cloneOnFeet ? Brink.decide(cb.brink, geared.decision, {
-          b: Place.current(), hazard, me: cb.state.pos, you: youP, youDown: !!(seen && seen.other && seen.other.down), youAlive: !(seen && seen.other && seen.other.alive === false),
-          radii: sr + yr, stand: Feet.strike(Number(seen && seen.self && seen.self.reach) || 1, sr + yr),
-          shovedMe: now - (shovedAt.get(cb.id) ?? -Infinity), shovedYou: now - (shovedAt.get(PLAYER) ?? -Infinity), take: !!cb.take,
-        }, bk, now) : null;
+        const br = brr ? Brink.took(cb.brink, brr) : null;
         cb.pushy = br ? br.pushy : 0;
         cb.press = !!(br && br.press);
         if (br && br.kind) {
@@ -11888,9 +11913,8 @@ const duelMain = (DM) => {
       // off breaking ice; out from under a falling part), takes a chance (a
       // rope cut over you, by its blade as any blow; a lever over your head,
       // E held as yours is: `use 2 <thing>`), and waits out of danger)
-      cb.shedWant = null;
-      if (hazard && fighting && !chooser.open && Math.round((Number(tuningValues["clone.aid"]) || 0) / 1000) === 0 && cb.state.pos) {
-        const hz = hazardFrame(seen, geared.decision, now, frameMs / 1000);
+      if (hzOn) {
+        const hz = hzA ? Hazard.took(cb.hazardState, geared.decision, hr) : null;
         // (inventory, slice 5: sinking, its pack goes before its plate: taken
         // off into a free hand, then put down)
         const sinking = !!hz && (!!hz.drop || Number.isInteger(hz.shed));

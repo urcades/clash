@@ -142,16 +142,26 @@ window.Dress = (() => {
   const lists = (st) => ({ ...st, tried: [...st.tried], only: st.only && [...st.only], reason: st.reason && { ...st.reason, kinds: st.reason.kinds && [...st.reason.kinds] } });
   const sets = (st) => ({ ...st, tried: new Set(st.tried), only: st.only && new Set(st.only), reason: st.reason && { ...st.reason, kinds: st.reason.kinds && new Set(st.reason.kinds) } });
 
-  function decide(st, view, d, ctx, knobs, now) {
-    if (!on(knobs) || !ctx || !view || !view.self || !view.other) return { decision: d, line: null, say: null, dressing: false };
+  // dress_decide's arguments, the decision at 2 (null: it does nothing;
+  // slice 5r: also crossed with the clone's other layers)
+  function args(st, view, d, ctx, knobs, now) {
+    if (!on(knobs) || !ctx || !view || !view.self || !view.other) return null;
     const S = window.Stand, me = view.self;
     const ms = S ? S.mannequins().filter((m) => m.body === CLONE_BODY).map((m) => ({ suit: m.suit, pos: m.pos, facing: m.facing })) : [];
     const near = S && me.pos ? S.nearest(me.pos, me.yaw, CLONE_BODY) : null;
     const c = { ...ctx, you: undefined, youHead: headOf(ctx.you) };
-    const [ns, out] = C().call("dress_decide", [lists(st), view, d, c, knobs, now, ms, near ? near.m.suit : NaN], 4);
-    Object.assign(st, sets(ns));
-    return out;
+    return [lists(st), view, d, c, knobs, now, ms, near ? near.m.suit : NaN];
+  }
+  // its answer kept (null: it did nothing): { decision, line, say, dressing }
+  function took(st, d, r) {
+    if (!r) return { decision: d, line: null, say: null, dressing: false };
+    Object.assign(st, sets(r[0]));
+    return r[1];
+  }
+  function decide(st, view, d, ctx, knobs, now) {
+    const a = args(st, view, d, ctx, knobs, now);
+    return took(st, d, a && C().call("dress_decide", a, 4));
   }
 
-  return { create, reset, on, choose, arrows, pick, ARROWS, wants, having, wornOf, decide, mannequin, KINDS, KIND_PARTS, STOP, START_MS, KEEP, ANSWER_MS, GAP_MS, BREAK_SLACK, TRIP_MS, HOLD_MS };
+  return { create, reset, on, choose, arrows, pick, ARROWS, wants, having, wornOf, decide, args, took, mannequin, KINDS, KIND_PARTS, STOP, START_MS, KEEP, ANSWER_MS, GAP_MS, BREAK_SLACK, TRIP_MS, HOLD_MS };
 })();

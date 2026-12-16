@@ -238,8 +238,14 @@ window.Archer = (() => {
     bowK: c.bowK && { drawMs: c.bowK.drawMs, drawMinMs: c.bowK.drawMinMs, reachPm: c.bowK.reachPm, nockMs: c.bowK.nockMs },
     quiver: c.quiver, changeOver: c.changeOver, stowed: c.stowed, throwBow: c.throwBow, lying: c.bow && !(c.quiver || []).length && !a.draw ? c.lying : undefined, muscle: c.muscle, hindered: c.hindered, wind: c.wind, sees: c.sees, dragC: c.dragC, gale: c.gale, vel: c.vel, onBack: c.onBack, youBow: c.youBow, shield: c.shield,
   };
+  // archer_decide's arguments, the decision at 2 (slice 5r)
+  const args = (a, view, d, ctx, knobs, now) => [{ ...a, fetched: [...a.fetched] }, viewOf(view), d, ctxOf(ctx, a), knobs, now, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0)];
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
-    const [a2, out] = window.Core.archerDecide({ ...a, fetched: [...a.fetched] }, viewOf(view), d, ctxOf(ctx, a), knobs, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0));
+    const [a0, v, dd, c, k, t, lim, zm] = args(a, view, d, ctx, knobs, now);
+    return took(a, window.Core.archerDecide(a0, v, dd, c, k, t, rng, lim, zm));
+  }
+  // its answer kept (its fetched arrows a Set again)
+  function took(a, [a2, out]) {
     const fetched = a.fetched;
     Object.assign(a, a2);
     a.fetched = fetched;
@@ -247,5 +253,5 @@ window.Archer = (() => {
     return out;
   }
 
-  return { create, reset, knobs, aim, arc, drift, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };
+  return { create, reset, knobs, aim, arc, drift, spread, weave, decide, args, took, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };
 })();

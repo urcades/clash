@@ -105,11 +105,14 @@ window.WeatherMind = (() => {
     return { fighting: view.fighting, self: me && { pos: me.pos, reach: me.reach, radius: me.radius }, other: you && { pos: you.pos, radius: you.radius } };
   };
 
-  function decide(w, view, d, belief, ctx, k, now) {
-    const b = belief && { kind: belief.kind, look: belief.look };
-    const [w2, out] = window.Core.weatherDecide(w, viewOf(view), d, b, ctx, k, now);
+  // weather_decide's arguments, the decision at 2 (slice 5r)
+  const args = (w, view, d, belief, ctx, k, now) => [w, viewOf(view), d, belief && { kind: belief.kind, look: belief.look }, ctx, k, now];
+  function took(w, d, [w2, out]) {
     Object.assign(w, w2);
     return out === undefined ? { decision: d, say: null, light: null, doing: null } : out;
   }
-  return { DEFAULTS, knobs, cost, temper, create, reset, decide, ENGAGED_M, ARRIVE_M, WADE_M, FIRE_COST, WARM_M, DIM };
+  function decide(w, view, d, belief, ctx, k, now) {
+    return took(w, d, window.Core.weatherDecide(...args(w, view, d, belief, ctx, k, now)));
+  }
+  return { DEFAULTS, knobs, cost, temper, create, reset, decide, args, took, ENGAGED_M, ARRIVE_M, WADE_M, FIRE_COST, WARM_M, DIM };
 })();

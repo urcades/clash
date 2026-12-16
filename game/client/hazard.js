@@ -278,16 +278,24 @@ window.Hazard = (() => {
   }
   // what the core reads of ctx (its nav by handle; `offer` asked through world)
   const CTX = ["me", "yaw", "you", "youDown", "reach", "hull", "step", "height", "aflame", "heavy", "shed", "edge", "swinging", "fighting", "mode", "dt", "kind", "maxDrop", "goalY"];
-  function decide(st, H, decision, c, k = DEFAULTS, now = 0) {
-    const none = { decision, use: null, drop: null, say: null, kind: null };
-    if (!k.on || !H || !H.v || !decision) return none;
+  // hazard_decide's arguments, the decision at 2, and the page's world
+  // (null: off; slice 5r: also crossed with the clone's other layers)
+  function args(st, H, decision, c, k = DEFAULTS, now = 0) {
+    if (!k.on || !H || !H.v) return null;
     const cx = { nav: !!c.nav, offer: !!c.offer };
     for (const key of CTX) if (c[key] !== undefined) cx[key] = c[key];
     const navH = c.nav && c.nav.done ? c.nav.h : null;
-    const [ns, out] = C().hazardDecide([st, coreMap(H), decision, cx, k, now, C().place(H.b), navH, viewOf(H)], world(H, c));
-    Object.assign(st, ns);
-    return out;
+    return { args: [st, coreMap(H), decision, cx, k, now, C().place(H.b), navH, viewOf(H)], world: world(H, c) };
+  }
+  function took(st, decision, r) {
+    if (!r) return { decision, use: null, drop: null, say: null, kind: null };
+    Object.assign(st, r[0]);
+    return r[1];
+  }
+  function decide(st, H, decision, c, k = DEFAULTS, now = 0) {
+    const a = decision ? args(st, H, decision, c, k, now) : null;
+    return took(st, decision, a && C().hazardDecide(a.args, a.world));
   }
 
-  return { DEFAULTS, knobs, make, view, danger, fn, at, create, decide, bankOut };
+  return { DEFAULTS, knobs, make, view, danger, fn, at, create, decide, args, took, bankOut };
 })();

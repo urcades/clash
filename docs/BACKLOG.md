@@ -332,7 +332,13 @@ are its hazards (Hazard: saving itself from water, fire, smoke, ice and
 moving parts, waiting out of danger, cutting a rope or pulling a lever
 over you, `crates/core/src/hazard.rs`, the page answering what the water,
 fire and parts are doing now), exact over 126,000 random checks and
-14,000 walked frames. Left in slice 5: Guard, Clone and the view itself. Under them, the swing's posing (attack.js's arm through
+14,000 walked frames. And the clone's whole mind now crosses to the core
+once a frame (slice 5r, `Core.think`: every layer from its feet to its
+hazards one after another in Rust, the page gathering each layer's
+arguments first and acting on the answers after), the same lines sent as
+before. Guard stays the page's: it is the body's guard key and its
+pacing on the wire, which the server's own bots will not need. Left in
+slice 5: the view itself (what the page gathers for the mind each frame). Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from
 attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of

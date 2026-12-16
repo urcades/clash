@@ -202,14 +202,23 @@ window.Gear = (() => {
   const bowScore = (view, ctx) => window.Core.call("gear_bow_score", [viewOf(view), paces(ctx), false], 3);
   const gunScore = (view, ctx) => window.Core.call("gear_bow_score", [viewOf(view), paces(ctx), true], 3);
 
-  function decide(g, view, d, ctx, knobs, now, rng = null) {
-    const off = { decision: d, guard: ctx ? ctx.guard : false, line: null, say: null };
-    if (!on(knobs) || !ctx || !view || !view.self || !view.other) return off;
+  // gear_decide's arguments, the decision at 2, and its kit's questions
+  // (null: off; slice 5r: also crossed with the clone's other layers)
+  function args(g, view, d, ctx, knobs, now, rng = null) {
+    if (!on(knobs) || !ctx || !view || !view.self || !view.other) return null;
     const { out, weapons } = ctxOf(ctx);
-    const [g2, r] = window.Core.gearDecide(g, viewOf(view), d, out, knobs, now, typeof rng === "function" ? rng : null, kitOf(ctx, weapons));
-    Object.assign(g, g2);
-    return r;
+    return { args: [g, viewOf(view), d, out, knobs, now, typeof rng === "function"], kit: kitOf(ctx, weapons) };
+  }
+  // its answer kept (null: off): { decision, guard, line, say }
+  function took(g, d, ctx, r) {
+    if (!r) return { decision: d, guard: ctx ? ctx.guard : false, line: null, say: null };
+    Object.assign(g, r[0]);
+    return r[1];
+  }
+  function decide(g, view, d, ctx, knobs, now, rng = null) {
+    const a = args(g, view, d, ctx, knobs, now, rng);
+    return took(g, d, ctx, a && window.Core.gearDecide(...a.args.slice(0, 6), typeof rng === "function" ? rng : null, a.kit));
   }
 
-  return { create, reset, on, decide, blow, bowScore, gunScore, GUN_W, BOW_W, FAR_M, FAR_MS, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, TAKE_S, MARGIN, PICK_MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
+  return { create, reset, on, decide, args, took, blow, bowScore, gunScore, GUN_W, BOW_W, FAR_M, FAR_MS, there, yours: yoursAt, STOPPED_N, SHOVE_AFTER, SHOVE_AIM, SHOVE_SLACK, TAKE_S, MARGIN, PICK_MARGIN, REACH_W, REACH_CAP, TRIP_MS, SEEN_MS, OUTREACH, UP_MS, STEP_MS, HEIGHTS };
 })();

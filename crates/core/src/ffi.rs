@@ -694,13 +694,15 @@ pub extern "C" fn weather_temper(by: f64, fog: f64, snow: f64, shiver: f64, fog_
 /// the answer is [w, out] (out undefined: off, the page keeps `d`).
 #[unsafe(no_mangle)]
 pub extern "C" fn weather_decide() -> u32 {
+    tape_answer(&weather_run(tape_args()))
+}
+fn weather_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(7, Val::Undef);
     let now = a[6].num();
     let mut w = a[0].spread();
     let out = crate::weather_mind::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], now);
-    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef)]))
+    Val::Arr(vec![w, out.unwrap_or(Val::Undef)])
 }
 
 // ---- the clone's senses ----
@@ -912,12 +914,14 @@ fn pace_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 /// Tape [m, view, d, ctx, knobs, now, limit] → [m, { decision, line, say, wrapping }].
 #[unsafe(no_mangle)]
 pub extern "C" fn mend_decide() -> u32 {
+    tape_answer(&mend_run(tape_args()))
+}
+fn mend_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(8, Val::Undef);
     let mut m = a[0].spread();
     let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num(), a[7].num());
-    tape_answer(&Val::Arr(vec![m, r]))
+    Val::Arr(vec![m, r])
 }
 
 // ---- the clone and the bow (slice 5h) ----
@@ -925,24 +929,28 @@ pub extern "C" fn mend_decide() -> u32 {
 /// lines, say, loose, drawing[, throwBow] }] (its `fetched` a list).
 #[unsafe(no_mangle)]
 pub extern "C" fn archer_decide() -> u32 {
+    tape_answer(&archer_run(tape_args()))
+}
+fn archer_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(8, Val::Undef);
     let mut st = a[0].spread();
     let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 
 // ---- the clone and the gun (slice 5i) ----
 /// Tape [s, view, d, ctx, knobs, now, limit] → [s, { decision, guard, lines, say, fire }].
 #[unsafe(no_mangle)]
 pub extern "C" fn gunner_decide() -> u32 {
+    tape_answer(&gunner_run(tape_args()))
+}
+fn gunner_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(8, Val::Undef);
     let mut st = a[0].spread();
     let r = crate::gunner::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 
 // ---- the clone and throwing (slice 5j) ----
@@ -951,13 +959,15 @@ pub extern "C" fn gunner_decide() -> u32 {
 /// asked of the page (cb 8: hand, hands, 0 speed | 1 drag).
 #[unsafe(no_mangle)]
 pub extern "C" fn thrower_decide() -> u32 {
+    tape_answer(&thrower_run(tape_args()))
+}
+fn thrower_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(9, Val::Undef);
     let mut st = a[0].spread();
     let mut flight = |hand: f64, hands: f64, which: f64| unsafe { cb(8, hand, hands, which) };
     let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), a[8].num(), &mut flight);
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 
 // ---- the swing's posing (Attack's) ----
@@ -1130,13 +1140,15 @@ impl crate::blade::Trials for PageKit {
 /// line, say }] (Gear.decide past its `off`).
 #[unsafe(no_mangle)]
 pub extern "C" fn gear_decide() -> u32 {
+    tape_answer(&gear_run(tape_args()))
+}
+fn gear_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(7, Val::Undef);
     let mut g = a[0].spread();
     let mut rng = page_rng();
     let r = crate::gear::decide(&mut PageKit, &mut g, &a[1], &a[2], &a[3], &a[4], a[5].num(), if a[6].truthy() { Some(&mut rng) } else { None });
-    tape_answer(&Val::Arr(vec![g, r]))
+    Val::Arr(vec![g, r])
 }
 /// Tape [g, result] → g (Gear.blow).
 #[unsafe(no_mangle)]
@@ -1278,12 +1290,14 @@ fn place_of(v: &crate::val::Val) -> Option<&'static Place> {
 /// [st, { decision, pushy, press, kind, say }] (Brink.decide).
 #[unsafe(no_mangle)]
 pub extern "C" fn brink_decide() -> u32 {
+    tape_answer(&brink_run(tape_args()))
+}
+fn brink_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(7, Val::Undef);
     let mut st = a[0].spread();
     let r = crate::brink::decide(&mut st, &a[1], &a[2], place_of(&a[3]), &a[4], &a[5], a[6].num());
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 /// Tape [name, place, H, p, dir, k]: sense (dir [x, z]) or around → the
 /// drop or null.
@@ -1307,12 +1321,14 @@ pub extern "C" fn brink_fn() -> u32 {
 /// decision, line, say, dressing }] (Dress.decide; st's Sets as lists).
 #[unsafe(no_mangle)]
 pub extern "C" fn dress_decide() -> u32 {
+    tape_answer(&dress_run(tape_args()))
+}
+fn dress_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(8, Val::Undef);
     let mut st = a[0].spread();
     let r = crate::dress::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &a[6], a[7].num());
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 /// Tape [name, ...]: choose [head (null: none), style, muscle] or arrows
 /// [] → the ten suits.
@@ -1446,8 +1462,10 @@ pub extern "C" fn hazard_bank_out() -> u32 {
 #[unsafe(no_mangle)]
 #[allow(static_mut_refs)]
 pub extern "C" fn hazard_decide() -> u32 {
+    tape_answer(&hazard_run(tape_args()))
+}
+fn hazard_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(9, Val::Undef);
     let mut st = a[0].spread();
     let map = unsafe { &*(a[1].num() as usize as *const crate::hazard::Map) };
@@ -1458,7 +1476,7 @@ pub extern "C" fn hazard_decide() -> u32 {
         let mut h = hazard_h(map, a[6].num(), &mut world, v, nav);
         crate::hazard::decide(&mut h, &mut st, &a[2], &a[3], &a[4], a[5].num())
     };
-    tape_answer(&Val::Arr(vec![st, r]))
+    Val::Arr(vec![st, r])
 }
 
 // ---- the clone's frame in one call (slice 5r) ----
@@ -1488,10 +1506,8 @@ fn no_pre() -> crate::val::Val {
 /// pace, one after another as npcThink had them. The attack's cost
 /// (Pace's pre) is asked of the page: `world` op 20 (heavy, holdMs, hand
 /// code, move fwd, move side).
-#[unsafe(no_mangle)]
-pub extern "C" fn think_front() -> u32 {
+fn front_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     use crate::val::Val;
-    let mut a = tape_args();
     a.resize(6, Val::Undef);
     let told = a[0].truthy();
     let first = if told { feet_run(a[1].items().to_vec()) } else { mind_run(a[1].items().to_vec()) };
@@ -1529,5 +1545,134 @@ pub extern "C" fn think_front() -> u32 {
         pre
     };
     let pout = pace_run(pa);
-    tape_answer(&Val::Arr(vec![first, dw, wout, pout]))
+    Val::Arr(vec![first, dw, wout, pout])
+}
+/// `layer`'s arguments with the decision `d` at `at` (`args` a list from the page).
+fn with_d(args: &crate::val::Val, at: usize, d: &crate::val::Val, n: usize) -> Vec<crate::val::Val> {
+    let mut a = args.items().to_vec();
+    a.resize(n, crate::val::Val::Undef);
+    a[at] = d.clone();
+    a
+}
+/// `ctx` (a record, or null) with `kv` set.
+fn ctx_with(ctx: &crate::val::Val, kv: Vec<(&str, crate::val::Val)>) -> crate::val::Val {
+    if ctx.nullish() {
+        return ctx.clone();
+    }
+    let mut c = ctx.spread();
+    for (k, v) in kv {
+        c.set(k, v);
+    }
+    c
+}
+/// Tape [[d] (Pace's decision, as deep as Gear took it), guard (Pace's), retches, dress, gear,
+/// mend, archer, gunner, thrower (its bow not thrown), thrower (thrown:
+/// `world` op 21 tells the page which), weather, brink, hazard] → each layer's
+/// answer (null for one not asked): the clone's layers after its pace, as
+/// npcThink had them, one after another (each a list of its export's
+/// arguments, the decision left for this to fill; null: not asked this
+/// frame; gear null: off, the decision and guard as they are). Hazard's
+/// [args, maxDrop [not fleeing, fleeing], player's feet, its own height]:
+/// its ctx's mode, goalY and maxDrop are the decision's.
+fn back_run(d0: crate::val::Val, guard0: bool, mut a: Vec<crate::val::Val>) -> crate::val::Val {
+    use crate::val::Val;
+    a.resize(13, Val::Undef);
+    let retches = a[2].truthy();
+    let field = |r: &Val, k: &str| r.get(k).clone();
+    // dress, then gear (dressing, the gear waits)
+    let dress = if a[3].nullish() { Val::Null } else { dress_run(with_d(&a[3], 2, &d0, 8)) };
+    let dressed = if dress.nullish() { Val::Null } else { dress.at(1).clone() };
+    let dressing = dressed.truthy() && dressed.get("dressing").truthy();
+    let gear = if dressing || a[4].nullish() {
+        Val::Null
+    } else {
+        let mut ga = with_d(&a[4], 2, &d0, 7);
+        ga[3] = ctx_with(&ga[3], vec![("guard", guard0.into())]);
+        gear_run(ga)
+    };
+    let (mut d, guard_g) = if dressing {
+        (field(&dressed, "decision"), false)
+    } else if gear.nullish() {
+        (d0.clone(), guard0)
+    } else {
+        (field(gear.at(1), "decision"), gear.at(1).get("guard").truthy())
+    };
+    // mend; retching, no blow, dash or run
+    let mend = if a[5].nullish() { Val::Null } else { mend_run(with_d(&a[5], 2, &d, 8)) };
+    let wrapping = mend.truthy() && mend.at(1).get("wrapping").truthy();
+    if mend.truthy() {
+        d = field(mend.at(1), "decision");
+    }
+    if retches {
+        let mut o = d.spread();
+        o.set("attack", Val::Null);
+        o.set("dash", false.into());
+        o.set("run", false.into());
+        d = o;
+    }
+    let mut guard = if wrapping || retches { false } else { guard_g };
+    // the bow, the gun, throwing
+    let mut aa = with_d(&a[6], 2, &d, 8);
+    aa[3] = ctx_with(&aa[3], vec![("guard", guard.into()), ("wrapping", wrapping.into())]);
+    let archer = archer_run(aa);
+    d = field(archer.at(1), "decision");
+    guard = archer.at(1).get("guard").truthy();
+    let mut na = with_d(&a[7], 2, &d, 8);
+    na[3] = ctx_with(&na[3], vec![("guard", guard.into())]);
+    let gunner = gunner_run(na);
+    d = field(gunner.at(1), "decision");
+    guard = gunner.at(1).get("guard").truthy();
+    let bow_throw = archer.at(1).get("throwBow").truthy();
+    w(21, if bow_throw { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0);
+    let mut ta = with_d(&a[if bow_throw { 9 } else { 8 }], 2, &d, 9);
+    ta[3] = ctx_with(&ta[3], vec![("guard", guard.into()), ("wrapping", wrapping.into()), ("pulling", archer.at(0).get("pull").truthy().into())]);
+    let thrower = thrower_run(ta);
+    d = field(thrower.at(1), "decision");
+    // the weather, edges, hazards
+    let weather = if a[10].nullish() { Val::Null } else { weather_run(with_d(&a[10], 2, &d, 7)) };
+    if weather.truthy() && !weather.at(1).is_undef() {
+        d = field(weather.at(1), "decision");
+    }
+    let brink = if a[11].nullish() { Val::Null } else { brink_run(with_d(&a[11], 1, &d, 7)) };
+    if brink.truthy() && brink.at(1).truthy() && brink.at(1).get("kind").truthy() {
+        d = field(brink.at(1), "decision");
+    }
+    let hazard = if a[12].nullish() {
+        Val::Null
+    } else {
+        let hz = &a[12];
+        let mut ha = with_d(hz.at(0), 2, &d, 9);
+        let g = d.get("goal");
+        let (you, own_y) = (hz.at(2), hz.at(3).num());
+        let goal_y = if g.truthy() {
+            if crate::js::hypot(g.n(0) - you.n(0), g.n(1) - you.n(2)) < 4.0 {
+                you.n(1)
+            } else {
+                unsafe { place(ha[6].num() as u32) }.ground_at(g.n(0), g.n(1), f64::INFINITY, 0.0).unwrap_or(own_y)
+            }
+        } else {
+            f64::NAN
+        };
+        let mut kv = vec![("goalY", Val::Num(goal_y)), ("maxDrop", hz.at(1).at(if d.get("mode").is("flee") { 1 } else { 0 }).clone())];
+        if !d.get("mode").is_undef() {
+            kv.push(("mode", d.get("mode").clone()));
+        }
+        ha[3] = ctx_with(&ha[3], kv);
+        hazard_run(ha)
+    };
+    Val::Arr(vec![dress, gear, mend, archer, gunner, thrower, weather, brink, hazard])
+}
+/// Tape [front (think_front's), back (think_back's, its decision and
+/// guard Pace's here)] → [front's answer, back's]: the clone's whole chain
+/// of layers in one call.
+#[unsafe(no_mangle)]
+pub extern "C" fn think() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(2, Val::Undef);
+    let front = front_run(a[0].items().to_vec());
+    let pace = front.at(3);
+    let d = if pace.at(1).is_undef() { front.at(1).clone() } else { pace.at(1).clone() };
+    let back = back_run(d, pace.at(2).truthy(), a[1].items().to_vec());
+    tape_answer(&Val::Arr(vec![front, back]))
 }
