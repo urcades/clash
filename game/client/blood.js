@@ -558,7 +558,7 @@ window.Blood = (() => {
         if (w && (!best || w.t <= best.t)) best = w;
       }
       for (const b of bodies) {
-        if (b.id === skip || !b.count) continue;
+        if (b.id === skip || (b.of !== undefined && b.of === skip) || !b.count) continue; // (`of`: an armour shell's body)
         const h = bodyHit(b, p0, p1);
         if (h && (!best || h.t < best.t)) best = h;
       }

@@ -25,11 +25,13 @@ window.Bout = (() => {
   }
 
   // The placed bodies (`all`, entries with an `id`) fighter `f` may hit:
-  // every body but its own, and the pieces whose kind (`kindOf(id)`) is 1;
-  // other loose bodies cannot be struck.
+  // every body but its own, the pieces whose kind (`kindOf(id)`) is 1 and
+  // the corpses (kind 0, Pieces.BODY: a body laid down when its fighter
+  // came back, so a corpse takes rounds and blades to the end, Ed); items
+  // cannot be struck.
   function placed(all, f, kindOf) {
     const loose = window.Pieces.FIRST_LOOSE;
-    return all.filter((v) => (v.id < loose ? v.id !== f.id : kindOf(v.id) === 1));
+    return all.filter((v) => (v.id < loose ? v.id !== f.id : kindOf(v.id) === 1 || kindOf(v.id) === window.Pieces.BODY));
   }
 
   // Fighter `f`'s horizontal speed toward `target` (world), m/s (never negative).
