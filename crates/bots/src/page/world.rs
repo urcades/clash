@@ -29,11 +29,18 @@ pub struct World {
     pub dm_names: BTreeMap<i64, String>,
     /// `botsDue`: a bot made anew before its body came here.
     pub bots_due: HashMap<i64, ([f64; 3], f64)>,
+    /// `tuningValues`: each knob's value as the server sent it (×1000).
+    pub tuning: HashMap<String, f64>,
     /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
     pub sets: HashSet<i64>,
 }
 
 impl World {
+    /// `Number(tuningValues[key])`, None when not there.
+    pub fn tuned(&self, key: &str) -> Option<f64> {
+        self.tuning.get(key).copied()
+    }
+
     pub fn npc(&self, id: i64) -> Option<&Npc> {
         self.npcs.iter().find(|n| n.id == id)
     }
@@ -45,6 +52,17 @@ impl World {
     pub fn heard(&mut self, _now: f64, msg: Msg) {
         match msg {
             Msg::Place { blocks, digest, plan, changes, .. } => self.on_place(blocks, digest, &plan, &changes),
+            Msg::Tuning(values) => {
+                for (key, value) in &values {
+                    self.tuning.insert(key.clone(), *value);
+                }
+                // TODO(6c): the rest of main.js's tuning handler (5293-5400), knob by knob as their users come over
+                for (key, value) in &values {
+                    if let Some(k) = key.strip_prefix("move.") {
+                        self.move_c.apply_tuning(k, value / 1000.0);
+                    }
+                }
+            }
             Msg::Blocks(changes) => {
                 if let Some(b) = self.place.as_mut() {
                     b.apply(&changes);

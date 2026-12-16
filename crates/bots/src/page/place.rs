@@ -894,3 +894,87 @@ impl Built {
         out
     }
 }
+
+/// Where a stretch first enters a block (Place.segment's answer).
+#[derive(Debug, Clone, Copy)]
+pub struct Meet {
+    /// the entry share (segment) or metres (ray)
+    pub t: f64,
+    pub normal: [f64; 3],
+    pub block: usize,
+    pub at: [f64; 3],
+    pub material: i32,
+}
+
+impl Built {
+    /// Slab test of a → c against block id: the entry share and the face's outward normal.
+    pub fn enter(&self, id: usize, a: [f64; 3], c: [f64; 3]) -> Option<(f64, [f64; 3])> {
+        let (mut t0, mut t1, mut axis, mut sign) = (0.0f64, 1.0f64, -1i32, 0.0);
+        for k in 0..3 {
+            let (l, u, d) = (self.lo(id, k), self.hi(id, k), c[k] - a[k]);
+            if d.abs() < 1e-12 {
+                if a[k] < l || a[k] > u {
+                    return None;
+                }
+                continue;
+            }
+            let (mut ta, mut tb, mut s) = ((l - a[k]) / d, (u - a[k]) / d, -1.0);
+            if ta > tb {
+                std::mem::swap(&mut ta, &mut tb);
+                s = 1.0;
+            }
+            if ta > t0 || (axis < 0 && ta >= t0) {
+                t0 = ta;
+                axis = k as i32;
+                sign = s;
+            }
+            if tb < t1 {
+                t1 = tb;
+            }
+            if t0 > t1 {
+                return None;
+            }
+        }
+        if axis < 0 {
+            return None;
+        }
+        let mut normal = [0.0; 3];
+        normal[axis as usize] = sign;
+        Some((t0, normal))
+    }
+
+    /// Where the stretch a → c first enters a block, or None.
+    pub fn segment(&self, a: [f64; 3], c: [f64; 3]) -> Option<Meet> {
+        let mut best: Option<(f64, [f64; 3], usize)> = None;
+        let (x0, x1) = (clash_core::js::min(a[0], c[0]), clash_core::js::max(a[0], c[0]));
+        let (z0, z1) = (clash_core::js::min(a[2], c[2]), clash_core::js::max(a[2], c[2]));
+        let mut test = |id: usize| {
+            if let Some((t, n)) = self.enter(id, a, c) {
+                if best.is_none_or(|b| t < b.0) {
+                    best = Some((t, n, id));
+                }
+            }
+            false
+        };
+        let ymin = clash_core::js::min(a[1], c[1]);
+        self.core.near_ground(x0, z0, x1, z1, ymin, &mut test);
+        self.core.near(x0, z0, x1, z1, ymin, &mut test);
+        let (t, normal, block) = best?;
+        Some(Meet { t, normal, block, at: [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t), material: self.core.blocks[7 * block + 6] })
+    }
+
+    /// The first block along a long ray from `a` along unit `dir`, at most `len` m (`piece` m at a time; 1 the default).
+    pub fn ray(&self, a: [f64; 3], dir: [f64; 3], len: f64, piece: f64) -> Option<Meet> {
+        let mut d = 0.0;
+        while d < len {
+            let e = clash_core::js::min(len, d + piece);
+            let from = [0, 1, 2].map(|k| a[k] + dir[k] * d);
+            let to = [0, 1, 2].map(|k| a[k] + dir[k] * e);
+            if let Some(m) = self.segment(from, to) {
+                return Some(Meet { t: d + m.t * (e - d), ..m });
+            }
+            d += piece;
+        }
+        None
+    }
+}
