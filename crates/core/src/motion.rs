@@ -288,6 +288,8 @@ pub struct State {
 /// A rig's posing: the rig and what is made once for it (motion.js's `cache`).
 pub struct Motion {
     pub rig: Rig,
+    /// What the swing's posing keeps for the rig (attack.rs), once asked.
+    pub attack: Option<Box<crate::attack::Cache>>,
     gaits: bool,
     geo: [Option<Geo>; 2],
     legs: [Option<Legs>; 2],
@@ -436,7 +438,7 @@ impl Motion {
         }
         let gaits = geo[0].is_some() && geo[1].is_some();
         let (walk, air) = (rig.zero(), rig.zero());
-        Motion { rig, gaits, geo, legs, slack, down, leg_keys, walk, air, feet: [FootT::default(); 2], caps: [0.0; 2], gp: Numbers::default(), temp: Walker::default(), probe: FootT::default(), probe2: FootT::default(), qs: [0.0; 2], qp: [0.0; 2] }
+        Motion { rig, attack: None, gaits, geo, legs, slack, down, leg_keys, walk, air, feet: [FootT::default(); 2], caps: [0.0; 2], gp: Numbers::default(), temp: Walker::default(), probe: FootT::default(), probe2: FootT::default(), qs: [0.0; 2], qp: [0.0; 2] }
     }
 
     fn geo(&self, n: usize) -> Geo {
@@ -1241,4 +1243,57 @@ fn inhaled(b: [f64; 4]) -> f64 {
 }
 fn heave_of(b: [f64; 4], free: f64) -> f64 {
     HEAVE * clamp01((clamp01(b[1]) - HEAVE_FROM) / (1.0 - HEAVE_FROM)) * (1.0 - inhaled(b)) * free
+}
+
+impl State {
+    /// A body standing at rest at time `t` (what motion.js reads of a
+    /// plain `{ speed: 0, stride: 0, air: 0, boost: 0, t }`: no look, no
+    /// travel given, no shiver (NaN, as `undefined` is)).
+    pub fn rest(t: f64) -> State {
+        State {
+            speed: 0.0,
+            stride: 0.0,
+            air: 0.0,
+            boost: 0.0,
+            travel: [0.0, 1.0],
+            t,
+            vy: 0.0,
+            lame_leg: [false, false],
+            down: false,
+            down_for: 0.0,
+            look_yaw: 0.0,
+            look_pitch: 0.0,
+            look_waist: f64::NAN,
+            breath: None,
+            shiver: f64::NAN,
+            limp: 0,
+            limp_for: None,
+            dead: false,
+            crouch: 0.0,
+            posing: false,
+        }
+    }
+}
+
+impl Motion {
+    /// What the swing's posing keeps for this rig (attack.rs's cache, with
+    /// the foot's sole as Rig.pose of the rest stance gives it), made once.
+    pub fn attack(&mut self) -> &mut crate::attack::Cache {
+        if self.attack.is_none() {
+            let mut c = crate::attack::Cache::new(&self.rig);
+            let mut a = self.rig.zero();
+            self.angles(&State::rest(0.0), None, &mut a);
+            self.rig.clamp(&mut a);
+            let mut bones = vec![];
+            self.rig.matrices(&crate::rig::Root::default(), &a, &mut bones);
+            c.set_sole(&bones);
+            let mut t1 = self.rig.zero();
+            self.angles(&State::rest(1.0), None, &mut t1);
+            let mut t0 = self.rig.zero();
+            self.angles(&State::rest(0.0), None, &mut t0);
+            c.stances = std::rc::Rc::new(crate::attack::Stances { t0, t1 });
+            self.attack = Some(Box::new(c));
+        }
+        self.attack.as_mut().unwrap()
+    }
 }

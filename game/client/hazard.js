@@ -4,7 +4,9 @@
 // keeps out of danger and takes what is in front of it. One rule for both
 // bodies: it acts only through what the player has (its walk, its swing,
 // E at a thing, putting down what it holds); this module only chooses.
-// Pure; the page and the duel simulator use it alike.
+// Pure; the page and the duel simulator use it alike. (Rust core, slice
+// 5q: deciding is the core's, crates/core/src/hazard.rs; the map and the
+// danger on a way stay here, and the page answers what moves.)
 //
 //   Hazard.DEFAULTS; Hazard.knobs(values) → k (the `clone.*` hazard knobs,
 //     and `fire.douse_mm`, `fire.thick_pm`, in m and shares)
@@ -214,327 +216,78 @@ window.Hazard = (() => {
     return best;
   }
 
-  // ---- saving itself ----
+  // ---- saving itself, chances, the layer: the core's (slice 5q) ----
   const create = () => ({ save: null, wait: null, chance: null, next: 0, hold: 0, tries: 0, swung: false, done: [] });
+  const C = () => window.Core;
+  // the core's copy of H's fixed map, made the first time it is asked for
+  function coreMap(H) {
+    if (H.core === undefined) {
+      const plan = H.b.plan;
+      H.core = C().hazardMake({
+        zones: H.zones.map((z) => ({ kind: z.kind, at: z.at, y0: z.y0, y1: z.y1, mech: z.mech, live: z.live })),
+        ropes: H.ropes, levers: H.levers, targets: [...H.targets],
+        mechs: plan.mechs.map((d) => ({ kind: d.kind, lo: d.lo, hi: d.hi, start: d.start, name: d.name })),
+        mechBlocks: H.b.mechBlocks,
+      }, H);
+    }
+    return H.core;
+  }
+  // the page's answers to the core's questions about what moves (see
+  // ffi.rs's PageWorld): each op's number answer, its other fields kept
+  // in `f` for op 2
+  function world(H, c) {
+    const v = H.v, b = H.b, f = new Float64Array(9), WK = v.waterK || (window.Water && window.Water.DEFAULTS);
+    return (op, x, y, z, d, e) => {
+      switch (op) {
+        case 1: {
+          const w = window.Water.body(v.water, [x, y, z], Number.isNaN(d) ? null : d, v.now, { floats: v.floats !== false, head: 1.62 }, WK);
+          if (!(w.depth > 0)) return w.depth;
+          f[0] = w.wade; f[1] = w.afloat ? 1 : 0; f[2] = w.level; f[3] = w.under ? 1 : 0;
+          return w.depth;
+        }
+        case 2: return f[x];
+        case 3: { const w = window.Water.at(v.water, x, y, v.now, WK); if (!w) return NaN; f[4] = w.bottom; return w.level; }
+        case 4: return byFire(H, x, y, z) ? 1 : 0;
+        case 5: return window.Fire.smokeAt(v.fire, b, [x, y, z]);
+        case 6: return moving(H, x) ? 1 : 0;
+        case 7: return poseOf(H, x);
+        case 8: {
+          const M = window.Mech, row = M.rowOf(v.mech, M.root(b, x));
+          if (!row) return -1;
+          f[5] = row.rate;
+          return row.mode === M.FALL || row.mode === M.SWING ? 1 : 0;
+        }
+        case 9: return b.mechLoose[x] ? 1 : 0;
+        case 10: return b.level[x];
+        case 11: { const hit = P().segment(b, [x, y, z], [d, y, e]); if (!hit) return NaN; f[6] = hit.at[2]; f[7] = hit.at[1]; return hit.at[0]; }
+        case 12: { const o = c && c.offer ? c.offer([x, y, z]) : null; if (!o) return 0; f[8] = o.use; return 1; }
+      }
+      return 0;
+    };
+  }
+  // what the core reads of H.v
+  const viewOf = (H) => {
+    const v = H.v;
+    return { floats: v.floats, wind: v.wind, k: v.k || DEFAULTS, water: !!(v.water && window.Water), fire: !!(v.fire && window.Fire), mech: !!(v.mech && window.Mech), mechReach: (v.mech && v.mech.knobs && v.mech.knobs.reach) || 1.6 };
+  };
   // the nearest bank out of the water (`level`): a top at most a step over
   // the water and not far under it, clear to stand on, not wet, with the
   // water's surface clear to it (swum to straight)
   function bankOut(H, me, level, c) {
-    const b = H.b, Pl = P(), W = H.v.water, step = c.step || 0.3, hull = c.hull || 0.4, height = c.height || 1.8;
-    for (let r = 0.5; r <= 12; r += 0.5) {
-      const n = Math.max(8, Math.round((2 * Math.PI * r) / 0.5));
-      let best = null;
-      for (let q = 0; q < n; q++) {
-        const a = (q / n) * 2 * Math.PI, x = me[0] + r * Math.sin(a), z = me[2] + r * Math.cos(a);
-        const g = Pl.groundAt(b, x, z, level + step + 0.05);
-        if (g === null || g < level - 0.6) continue;
-        const w = window.Water.at(W, x, z, H.v.now, H.v.waterK || window.Water.DEFAULTS);
-        if (w && w.level > g + 0.05) continue;
-        if (Pl.hits(b, [x, g + step, z], height - step, hull)) continue;
-        // (its whole hull on the bank, not hung on an edge over the water)
-        let wet = false;
-        for (const [ox, oz] of [[hull, 0], [-hull, 0], [0, hull], [0, -hull]]) {
-          const g2 = Pl.groundAt(b, x + ox, z + oz, g + step + 0.05), w2 = window.Water.at(W, x + ox, z + oz, H.v.now, H.v.waterK || window.Water.DEFAULTS);
-          if (g2 === null || Math.abs(g2 - g) > step || (w2 && w2.level > g2 + 0.05)) { wet = true; break; }
-        }
-        if (wet || danger(H, x, g, z) > 1) continue;
-        // (nor swum to across the ice: it would climb onto it)
-        const ices = H.zones.filter((zn) => (zn.kind === "ice" || zn.kind === "thinIce") && Math.abs(zn.y0 + 0.1 - level) < 0.5);
-        let across = false;
-        for (let t = 0; t <= 1 && ices.length; t += 0.1) {
-          const sx = me[0] + (x - me[0]) * t, sz = me[2] + (z - me[2]) * t;
-          if (ices.some((zn) => inside(grow(zn.at, hull), sx, sz))) { across = true; break; }
-        }
-        if (across) continue;
-        const hit = Pl.segment(b, [me[0], level + 0.15, me[2]], [x, level + 0.15, z]);
-        if (hit && Math.hypot(hit.at[0] - x, hit.at[2] - z) > 0.8) continue;
-        if (!best || g < best[1]) best = [x, g, z];
-      }
-      if (best) return best;
-    }
-    return null;
+    return C().hazardBankOut([coreMap(H), C().place(H.b), me, level, { step: c.step, hull: c.hull, height: c.height }, viewOf(H)], world(H, null));
   }
-  // the nearest water deep enough to put a fire out, within `most` m
-  function waterNear(H, me, most, douse) {
-    const W = H.v.water;
-    if (!W) return null;
-    for (let r = 0; r <= most; r += 0.5) {
-      const n = r === 0 ? 1 : Math.max(8, Math.round((2 * Math.PI * r) / 0.75));
-      for (let q = 0; q < n; q++) {
-        const a = (q / n) * 2 * Math.PI, x = me[0] + r * Math.sin(a), z = me[2] + r * Math.cos(a);
-        const w = window.Water.at(W, x, z, H.v.now, H.v.waterK || window.Water.DEFAULTS);
-        if (!w) continue;
-        const deep = (x, z) => {
-          const w = window.Water.at(W, x, z, H.v.now, H.v.waterK || window.Water.DEFAULTS);
-          if (!w) return null;
-          const g = P().groundAt(H.b, x, z, w.level);
-          const bed = g === null ? w.bottom : g;
-          return w.level - bed >= douse ? bed : null;
-        };
-        // (deep enough under its whole hull, not on the water's edge)
-        const bed = deep(x, z);
-        if (bed !== null && [[0.5, 0], [-0.5, 0], [0, 0.5], [0, -0.5]].every(([ox, oz]) => deep(x + ox, z + oz) !== null)) return [x, bed, z];
-      }
-    }
-    return null;
-  }
-  // the nearest place by its way (within `most` m) that `ok` takes
-  function nearestBy(H, c, most, ok) {
-    if (!c.nav || !window.Nav) return null;
-    // (its way's cost counts the danger on it, so the cost's bound is wide
-    // and the reach is kept by distance)
-    const me = c.me, far = (n) => Math.hypot(n.x - me[0], n.z - me[2]) > most;
-    const s = window.Nav.spot(c.nav, me, most * 50, c.maxDrop ?? Infinity, (n, g) => (!far(n) && ok(n) ? -g : -Infinity), 8000, fn(H));
-    return s ? [s.x, s.y, s.z] : null;
-  }
-  // out from under a falling, lowering, swinging or turning part: the
-  // nearest way out of its box (and a hull), straight
-  function outOf(H, me, c) {
-    const b = H.b, hull = (c.hull || 0.4) + 0.3;
-    for (const zn of H.zones) {
-      if (zn.mech === undefined || zn.mech < 0 || !inside(zn.at, me[0], me[2]) || me[1] > zn.y1 + 0.3) continue;
-      const i = zn.mech, d = b.plan.mechs[i];
-      const row = H.v.mech && window.Mech ? window.Mech.rowOf(H.v.mech, window.Mech.root(b, i)) : null;
-      const falling = row && (row.mode === window.Mech.FALL || row.mode === window.Mech.SWING || (d.kind === "slide" && row.rate < 0) || d.kind === "turn");
-      if (!falling || !moving(H, i)) continue;
-      const a = grow(zn.at, hull - 0.3);
-      const ways = [[a[0] - 0.05, me[2]], [a[2] + 0.05, me[2]], [me[0], a[1] - 0.05], [me[0], a[3] + 0.05]];
-      let best = null;
-      for (const [x, z] of ways) {
-        const g = P().groundAt(b, x, z, me[1] + (c.step || 0.3));
-        if (g === null || g < me[1] - 1) continue;
-        const dd = Math.hypot(x - me[0], z - me[2]);
-        if (!best || dd < best.d) best = { d: dd, p: [x, g, z] };
-      }
-      if (best) return { kind: "under", goal: best.p, straight: true, say: `out from under the ${d.name}` };
-    }
-    return null;
-  }
-  // What it does to save itself now, or null: out from under a moving
-  // part; out of deep water (putting down what sinks it when it does not
-  // float); to water when it burns, else off the fire it stands in, else
-  // it lies down and rolls (`roll`, slice 2 of the bodies); out of smoke; off
-  // breaking ice.
-  function save(H, st, c, k, now) {
-    const b = H.b, me = c.me, v = H.v;
-    const under = outOf(H, me, c);
-    if (under) return under;
-    const keep = (kind, f) => {
-      if (st.save && st.save.kind === kind && now - st.save.at < SAVE_MS) return st.save.goal ? st.save : null;
-      const g = f();
-      st.save = { kind, at: now, goal: g ? g.goal : null, straight: g ? !!g.straight : false, say: g ? g.say : null };
-      return g ? st.save : null;
-    };
-    // (creatures 5, design 10.2: its kind's flags, ctx.kind (Creature.mind's;
-    // not told: a man's). "none": it does not save itself (the undead and
-    // the skeleton feel nothing and cannot drown); "walk": the automaton
-    // walks off a fire, never to water, and walks the bottom out of deep
-    // water, putting nothing down and shedding nothing; no breath, no smoke)
-    const kf = c.kind || null, waterHow = (kf && kf.water) || "save", fireHow = (kf && kf.fire) || "save", breathes = !(kf && kf.breathes === false);
-    // deep water
-    if (v.water && window.Water && waterHow !== "none") {
-      const bed = P().groundAt(b, me[0], me[2], me[1] + 0.05);
-      const w = window.Water.body(v.water, me, bed, now, { floats: v.floats !== false, head: 1.62 }, v.waterK || window.Water.DEFAULTS);
-      if (w.depth > 0 && (w.afloat || w.depth >= CHEST * 0.9 || w.under)) {
-        const s = keep("water", () => {
-          const out = bankOut(H, me, w.level, c) || (c.nav ? nearestBy(H, c, 30, (n) => !wet(H, n.x, n.y, n.z) || wet(H, n.x, n.y, n.z).depth < 0.5) : null);
-          return out ? { goal: out, straight: waterHow === "walk" ? false : w.afloat, say: waterHow === "walk" ? "walks the bottom out" : "out of the water" } : null;
-        });
-        if (waterHow === "walk") { if (s) return { kind: "water", goal: s.goal, straight: false, run: false, drop: null, shed: null, say: s.say }; }
-        else {
-        const drop = !w.afloat && (w.under || w.depth >= CHEST) && c.heavy ? c.heavy.hand : null;
-        // (bodies, slice 5: nothing in hand sinks it, its armour does: it
-        // takes off a piece, the heaviest first, as TAB's strip does)
-        const shed = !drop && !w.afloat && (w.under || w.depth >= CHEST) && Number.isInteger(c.shed) ? c.shed : null;
-        if (s || drop || shed !== null) return { kind: "water", goal: s ? s.goal : null, straight: s ? s.straight : false, run: true, drop, shed, say: drop ? "puts down what sinks it" : shed !== null ? "sheds its armour" : s.say };
-        }
-      }
-    }
-    // aflame (the readout and bodies, slice 2): to water within
-    // `clone.douse_mm`; else, on the burning block, off it first; else it
-    // lies down and rolls (`roll`: main's Down asks crouch and a dash, then
-    // dashes while down, by the player's rule) until the flames are out
-    if (c.aflame && fireHow === "walk") {
-      const s = keep("fire", () => {
-        if (!byFire(H, me[0], me[1], me[2])) return null;
-        const off = nearestBy(H, c, 12, (n) => !byFire(H, n.x, n.y, n.z));
-        return off ? { goal: off, say: "walks off the fire, burning" } : null;
-      });
-      if (s) return { kind: "fire", goal: s.goal, straight: s.straight, run: false, say: s.say };
-    }
-    if (c.aflame && fireHow === "save") {
-      const s = keep("fire", () => {
-        const w = waterNear(H, me, k.douseM, k.douse);
-        if (w) return { goal: w, straight: true, say: "to the water, burning" };
-        if (!byFire(H, me[0], me[1], me[2])) return null;
-        const off = nearestBy(H, c, 12, (n) => !byFire(H, n.x, n.y, n.z) && !(v.fire && window.Fire.smokeAt(v.fire, b, [n.x, n.y + 1.6, n.z]) >= k.leaveSmoke));
-        return off ? { goal: off, say: "off the fire, burning" } : null;
-      });
-      if (s) return { kind: "fire", goal: s.goal, straight: s.straight, run: true, say: s.say };
-      return { kind: "fire", goal: null, roll: true, say: "lies down and rolls, burning" };
-    }
-    // smoke at its head
-    if (breathes && v.fire && window.Fire && window.Fire.smokeAt(v.fire, b, [me[0], me[1] + 1.6, me[2]]) >= k.leaveSmoke) {
-      const s = keep("smoke", () => {
-        const out = nearestBy(H, c, 30, (n) => window.Fire.smokeAt(v.fire, b, [n.x, n.y + 1.6, n.z]) < k.leaveSmoke / 2 && !byFire(H, n.x, n.y, n.z));
-        return out ? { goal: out, say: "out of the smoke" } : null;
-      });
-      if (s) return { kind: "smoke", goal: s.goal, run: true, say: s.say };
-    }
-    // on ice over water (it breaks under it)
-    const on = H.zones.find((zn) => zn.kind === "thinIce" && inside(zn.at, me[0], me[2]) && me[1] >= zn.y0 && me[1] <= zn.y1);
-    if (on) {
-      const s = keep("ice", () => {
-        const off = nearestBy(H, c, 10, (n) => !H.zones.some((zn) => (zn.kind === "thinIce" || zn.kind === "ice") && inside(grow(zn.at, 0.4), n.x, n.z) && n.y >= zn.y0 && n.y <= zn.y1));
-        return off ? { goal: off, say: "off the ice" } : null;
-      });
-      if (s) return { kind: "ice", goal: s.goal, say: s.say };
-    }
-    st.save = null;
-    return null;
-  }
-
-  // ---- chances ----
-  // whether the body with feet `p` stands under mechanism i (its box, the
-  // portcullis's line a little wider; below it)
-  function under(H, i, p) {
-    const bx = H.targets.get(i);
-    if (!bx || !p) return false;
-    const at = mmBox(bx), d = H.b.plan.mechs[i];
-    const a = d.kind === "slide" ? grow(at, 0.1, 0.6) : grow(at, 0.25);
-    return inside(a, p[0], p[2]) && p[1] < bx[1] / 1000 - 0.3;
-  }
-  // whether what i holds is still up: hanging, or raised and still
-  function up(H, i) {
-    const b = H.b, d = b.plan.mechs[i];
-    if (b.mechLoose[i] || !blocksThere(b, b.mechBlocks[i])) return false;
-    if (d.kind === "slide") return poseOf(H, i) > Math.min(d.lo, d.hi) + 50 && !moving(H, i);
-    return true;
-  }
-  // the chances open now: [{ kind: "cut" | "use", mech, rope | lever }]
-  function open(H, c) {
-    const out = [];
-    for (const r of H.ropes) if (c.edge && blocksThere(H.b, r.blocks) && up(H, r.mech) && under(H, r.mech, c.you)) out.push({ kind: "cut", mech: r.mech, rope: r });
-    for (const l of H.levers) if (c.offer && up(H, l.mech) && under(H, l.mech, c.you)) out.push({ kind: "use", mech: l.mech, lever: l });
-    return out;
-  }
-  // where it stands to take chance `ch`: by its way, within k.chanceM
-  function placeFor(H, ch, c, k) {
-    if (!c.nav || !window.Nav) return null;
-    const most = k.chanceM;
-    if (ch.kind === "cut") {
-      const bx = ch.rope.box.map((x) => x / 1000);
-      const s = window.Nav.spot(c.nav, c.me, most, c.maxDrop ?? Infinity, (n, g) => {
-        const dx = Math.max(bx[0] - n.x, 0, n.x - bx[3]), dz = Math.max(bx[2] - n.z, 0, n.z - bx[5]), d = Math.hypot(dx, dz);
-        if (d < 0.4 || d > 1.0) return -Infinity;
-        const lo = Math.max(bx[1], n.y + 1.0), hi = Math.min(bx[4], n.y + 1.6);
-        if (hi - lo < 0.15 || under(H, ch.mech, [n.x, n.y, n.z])) return -Infinity;
-        return -g - 2 * Math.abs(d - 0.7);
-      }, 8000, fn(H));
-      if (!s) return null;
-      const lo = Math.max(bx[1], s.y + 1.0), hi = Math.min(bx[4], s.y + 1.6);
-      return { x: s.x, y: s.y, z: s.z, cost: s.cost, aim: [(bx[0] + bx[3]) / 2, (bx[2] + bx[5]) / 2], height: Math.min(1.5, Math.max(1.05, (lo + hi) / 2 - s.y + 0.1)) };
-    }
-    const bx = ch.lever.box.map((x) => x / 1000), reach = (H.v.mech && H.v.mech.knobs && H.v.mech.knobs.reach) || 1.6;
-    const s = window.Nav.spot(c.nav, c.me, most, c.maxDrop ?? Infinity, (n, g) => {
-      const dx = Math.max(bx[0] - n.x, 0, n.x - bx[3]), dy = Math.max(bx[1] - (n.y + 1.2), 0, n.y + 1.2 - bx[4]), dz = Math.max(bx[2] - n.z, 0, n.z - bx[5]);
-      if (Math.hypot(dx, dy, dz) > reach * 0.7 || under(H, ch.mech, [n.x, n.y, n.z])) return -Infinity;
-      return -g;
-    }, 8000, fn(H));
-    return s ? { x: s.x, y: s.y, z: s.z, cost: s.cost, aim: [(bx[0] + bx[3]) / 2, (bx[2] + bx[5]) / 2] } : null;
-  }
-  const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
-  // A chance in front of it: begun when one is open, cheap (its place
-  // within k.chanceM of way) and you are out of its reach; kept while it
-  // stays open and you stay off; given up past its time. → { goal, goalY,
-  // face, attack, use, say } or null.
-  function chance(H, st, c, k, now) {
-    const done = (why) => { st.chance = null; st.next = now + k.chanceMs; st.done.push({ why, at: now }); return null; };
-    // (on its floor: the one under the chandelier is near by the map only)
-    const youNear = Math.hypot(c.you[0] - c.me[0], c.you[2] - c.me[2]) <= (c.reach || 1) + 1 && Math.abs(c.you[1] - c.me[1]) < 1.5;
-    if (st.chance) {
-      const ch = st.chance;
-      const still = open(H, c).find((o) => o.kind === ch.kind && o.mech === ch.mech);
-      if (!still) return done(ch.kind === "cut" && !blocksThere(H.b, ch.rope.blocks) ? "cut" : ch.used ? "used" : "closed");
-      if (youNear) return done("you came");
-      if (now - ch.since > ch.most) return done("too long");
-    } else {
-      if (!k.chance || now < st.next || youNear || c.youDown || !c.fighting || c.mode === "flee" || c.mode === "helpless") return null;
-      const list = open(H, c);
-      if (!list.length) return null;
-      let best = null;
-      for (const o of list) {
-        const at = placeFor(H, o, c, k);
-        if (at && (!best || at.cost < best.at.cost)) best = { ...o, at };
-      }
-      if (!best) { st.next = now + SPOT_MS; return null; }
-      st.chance = { ...best, since: now, most: 4000 + (best.at.cost / 1.6) * 1000, tries: 0, hold: 0, swung: false, used: false };
-    }
-    const ch = st.chance, s = ch.at, me = c.me;
-    const there = Math.hypot(s.x - me[0], s.z - me[2]) < 0.3 && Math.abs(s.y - me[1]) < 0.4;
-    const face = Math.atan2(me[0] - s.aim[0], me[2] - s.aim[1]);
-    const out = { goal: [s.x, s.z], goalY: s.y, face: Math.hypot(s.x - me[0], s.z - me[2]) < 1.5 ? face : undefined, attack: null, use: null, say: ch.kind === "cut" ? "the rope over you" : "the lever over your head" };
-    if (!there) { ch.hold = 0; return out; }
-    if (ch.kind === "cut") {
-      if (c.swinging) { ch.swung = true; return out; }
-      if (ch.swung) { ch.swung = false; ch.tries++; if (ch.tries >= TRIES) return done("missed"); }
-      if (Math.abs(wrap(face - (c.yaw ?? face))) < 0.2) out.attack = { kind: "heavy", height: s.height, holdMs: 0, hand: c.edge.hand, target: "rope" };
-      return out;
-    }
-    const offer = c.offer ? c.offer(me) : null;
-    if (offer && offer.use === ch.lever.use) {
-      ch.hold += c.dt || 0;
-      if (ch.hold >= HOLD_S && !ch.used) { ch.used = true; out.use = ch.lever.use; }
-    } else ch.hold = 0;
-    return out;
-  }
-
-  // ---- the layer ----
+  // what the core reads of ctx (its nav by handle; `offer` asked through world)
+  const CTX = ["me", "yaw", "you", "youDown", "reach", "hull", "step", "height", "aflame", "heavy", "shed", "edge", "swinging", "fighting", "mode", "dt", "kind", "maxDrop", "goalY"];
   function decide(st, H, decision, c, k = DEFAULTS, now = 0) {
     const none = { decision, use: null, drop: null, say: null, kind: null };
     if (!k.on || !H || !H.v || !decision) return none;
-    const me = c.me;
-    // saving itself first
-    const s = save(H, st, c, k, now);
-    if (s) {
-      st.chance = null;
-      st.wait = null;
-      const g = s.goal;
-      const d = { ...decision, attack: null, dash: false, dashIn: false, run: !!s.run, pace: undefined, mode: decision.mode, roll: !!s.roll };
-      if (g) { d.goal = [g[0], g[2]]; d.goalY = g[1]; d.straight = !!s.straight; d.face = Math.atan2(me[0] - g[0], me[2] - g[2]); }
-      return { decision: d, use: null, drop: s.drop || null, shed: s.shed ?? null, say: s.say, kind: s.kind };
-    }
-    let d = decision, say = null, kind = null, use = null;
-    // on ice it keeps its feet: no run, no dash
-    if (H.zones.some((zn) => (zn.kind === "ice" || zn.kind === "thinIce") && inside(zn.at, me[0], me[2]) && me[1] >= zn.y0 && me[1] <= zn.y1)) d = { ...d, run: false, dash: false, dashIn: false };
-    // a chance in front of it
-    const ch = c.you ? chance(H, st, c, k, now) : null;
-    if (ch) {
-      d = { ...d, goal: ch.goal, goalY: ch.goalY, attack: ch.attack, run: false, dash: false, dashIn: false, take: null };
-      if (ch.face !== undefined) d.face = ch.face;
-      return { decision: d, use: ch.use, drop: null, say: ch.say, kind: "chance" };
-    }
-    // a goal in danger: it waits by it, out of it
-    if (d.goal && c.nav && window.Nav) {
-      const gy = Number.isFinite(d.goalY) ? d.goalY : c.goalY;
-      const dg = Number.isFinite(gy) ? danger(H, d.goal[0], gy, d.goal[1]) : 0;
-      if (dg > k.refuse) {
-        const w = st.wait;
-        if (!w || now - w.at >= WAIT_MS || Math.hypot(w.goal[0] - d.goal[0], w.goal[1] - d.goal[1]) > 1) {
-          const tx = d.goal[0], tz = d.goal[1];
-          const sp = window.Nav.spot(c.nav, me, 14, c.maxDrop ?? Infinity, (n, g) => (danger(H, n.x, n.y, n.z) <= k.refuse / 2 ? -Math.hypot(n.x - tx, n.z - tz) - 0.1 * g : -Infinity), 8000, fn(H));
-          st.wait = { at: now, goal: d.goal.slice(), spot: sp };
-        }
-        if (st.wait.spot) {
-          const sp = st.wait.spot;
-          d = { ...d, goal: [sp.x, sp.z], goalY: sp.y };
-          say = "waits out of the danger";
-          kind = "wait";
-        }
-      } else st.wait = null;
-    }
-    return { decision: d, use, drop: null, say, kind };
+    const cx = { nav: !!c.nav, offer: !!c.offer };
+    for (const key of CTX) if (c[key] !== undefined) cx[key] = c[key];
+    const navH = c.nav && c.nav.done ? c.nav.h : null;
+    const [ns, out] = C().hazardDecide([st, coreMap(H), decision, cx, k, now, C().place(H.b), navH, viewOf(H)], world(H, c));
+    Object.assign(st, ns);
+    return out;
   }
 
-  return { DEFAULTS, knobs, make, view, danger, fn, at, create, decide, save, chance, open, under, bankOut, waterNear };
+  return { DEFAULTS, knobs, make, view, danger, fn, at, create, decide, bankOut };
 })();

@@ -18,6 +18,15 @@
 
 pub mod contact;
 pub mod archer;
+pub mod attack;
+pub mod attack_data;
+pub mod blade;
+pub mod blade_data;
+pub mod brink;
+pub mod dress;
+pub mod feet;
+pub mod gear;
+pub mod hazard;
 pub mod cower;
 pub mod flight;
 pub mod gunner;

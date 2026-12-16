@@ -73,6 +73,14 @@ pub fn axis_turn(i: usize, a: f64) -> M3 {
     m
 }
 
+/// A right-handed turn of `a` radians about the unit vector `k`.
+pub fn axis_angle(k: V3, a: f64) -> M3 {
+    let (c, s) = (js::cos(a), js::sin(a));
+    let t = 1.0 - c;
+    let [x, y, z] = norm(k);
+    [t * x * x + c, t * x * y + s * z, t * x * z - s * y, t * x * y - s * z, t * y * y + c, t * y * z + s * x, t * x * z + s * y, t * y * z - s * x, t * z * z + c]
+}
+
 /// The rotation of joint `j` at dof angles `v` (degrees).
 pub fn rotation(j: &Joint, v: &[f64]) -> M3 {
     let mut m: Option<M3> = None;

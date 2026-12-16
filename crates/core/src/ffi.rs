@@ -22,6 +22,9 @@ use crate::walk::{self, Frame, Ground, Walker, Wet};
 unsafe extern "C" {
     fn cb(kind: u32, x: f64, y: f64, z: f64) -> f64;
     fn now() -> f64;
+    /// What moves in the place, asked of the page (Hazard's [`World`]):
+    /// `op` and its arguments, see [`PageWorld`].
+    fn world(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64;
 }
 
 static mut OUT: Vec<f64> = Vec::new();
@@ -948,5 +951,504 @@ pub extern "C" fn thrower_decide() -> u32 {
     let mut st = a[0].spread();
     let mut flight = |hand: f64, hands: f64, which: f64| unsafe { cb(8, hand, hands, which) };
     let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), a[8].num(), &mut flight);
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+
+// ---- the swing's posing (Attack's) ----
+
+/// The swing's posing kept for posing handle `h`'s rig (made once).
+fn attack_cache(m: &mut Motion) -> &mut crate::attack::Cache {
+    m.attack()
+}
+/// An angle set from a flat list: 3 a joint in the rig's order, then lift
+/// and speed.
+fn angles_of(rig: &crate::rig::Rig, v: &crate::val::Val) -> crate::rig::Angles {
+    let mut a = rig.zero();
+    let n = rig.joints.len();
+    for j in 0..n {
+        for k in 0..3 {
+            a.v[j][k] = v.n(3 * j + k);
+        }
+    }
+    a.lift = v.n(3 * n);
+    a.speed = v.n(3 * n + 1);
+    a
+}
+fn angles_val(a: &crate::rig::Angles) -> crate::val::Val {
+    use crate::val::Val;
+    let mut out: Vec<Val> = a.v.iter().flat_map(|r| r.iter().map(|x| Val::Num(*x))).collect();
+    out.push(Val::Num(a.lift));
+    out.push(Val::Num(a.speed));
+    Val::Arr(out)
+}
+
+/// Tape [swing, row, angles, root [x, y, z, yaw, pitch, roll], fromU, n]
+/// for posing handle `h` → the samples [bx, by, bz, tx, ty, tz, ...]
+/// (Attack.path).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn attack_path(h: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let swing = crate::attack::Swing::from_val(&a[0]);
+    let row = crate::attack::Row::from_val(&a[1]);
+    let base = angles_of(&m.rig, &a[2]);
+    let r = &a[3];
+    let root = crate::rig::Root { pos: [r.n(0), r.n(1), r.n(2)], yaw: r.n(3), pitch: r.n(4), roll: r.n(5) };
+    let rig = m.rig.clone();
+    let out = attack_cache(m).path(&rig, &root, &base, &row, &swing, a[4].num(), a[5].num() as usize);
+    tape_answer(&Val::Arr(out.iter().flat_map(|(b, t)| [b[0], b[1], b[2], t[0], t[1], t[2]]).map(Val::Num).collect()))
+}
+
+/// Tape [angles, swing | null, t, row | null, hand, grip | null, paired]
+/// for posing handle `h` → the angles posed (Attack.apply).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn attack_apply(h: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut ang = angles_of(&m.rig, &a[0]);
+    let swing = (!a[1].nullish()).then(|| crate::attack::Swing::from_val(&a[1]));
+    let row = (!a[3].nullish()).then(|| crate::attack::Row::from_val(&a[3]));
+    let grip = a[5].finite().then(|| a[5].num());
+    let rig = m.rig.clone();
+    attack_cache(m).apply(&rig, &mut ang, swing.as_ref(), a[2].num(), row.as_ref(), a[4].is("left"), grip, a[6].truthy());
+    tape_answer(&angles_val(&ang))
+}
+
+/// The weapon rows the page has lent (`Core.row`), by key.
+static mut ROWS: Vec<Option<crate::attack::Row>> = Vec::new();
+
+/// Tape [row] → kept as row `key` (the page's key for it).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn attack_row(key: u32) -> u32 {
+    let a = tape_args();
+    let rows = unsafe { &mut ROWS };
+    let k = key as usize;
+    if rows.len() <= k {
+        rows.resize(k + 1, None);
+    }
+    rows[k] = Some(crate::attack::Row::from_val(a.first().unwrap_or(crate::val::undef())));
+    // (an answer all the same: the page reads one after every call)
+    tape_answer(&crate::val::Val::Undef)
+}
+
+/// Tape [style, grip, hand, kind, variant, height] for posing handle `h`
+/// and row `key` → the trial's samples [bx, by, bz, tx, ty, tz, ...], or
+/// null (Bout.trialPath).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn attack_trial_path(h: u32, key: u32) -> u32 {
+    use crate::val::Val;
+    let m = unsafe { &mut *(h as usize as *mut Motion) };
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let Some(Some(row)) = (unsafe { ROWS.get(key as usize) }) else { return tape_answer(&Val::Null) };
+    let rig = m.rig.clone();
+    let c = m.attack();
+    let st = c.stances.clone();
+    let grip = a[1].finite().then(|| a[1].num());
+    let p = c.trial_path(&rig, &st, key, row, a[0].str().unwrap_or("undefined"), grip, a[2].is("left"), a[3].is("heavy"), a[4].str().unwrap_or(""), a[5].num());
+    match p {
+        None => tape_answer(&Val::Null),
+        Some(p) => tape_answer(&Val::Arr(p.iter().flat_map(|(b, t)| [b[0], b[1], b[2], t[0], t[1], t[2]]).map(Val::Num).collect())),
+    }
+}
+
+// ---- the clone's gear (slice 5l) ----
+
+/// The page's answers for Gear (cb 9: a weapon's blade, its descriptor's
+/// number or −1; cb 10: a descriptor's field; cb 11: its reach; cb 12: its
+/// grips, 1 | 2 bits); the trial run here, on the posing handle the blade
+/// names.
+struct PageKit;
+const KIT_STYLES: [&str; 7] = ["blade", "blade2", "spear", "spear1", "dagger", "fists", "shield"];
+impl crate::gear::Kit for PageKit {
+    fn blade(&mut self, weapon: f64, left: bool, grip: f64) -> Option<crate::gear::Blade> {
+        use crate::blade::Head;
+        let b = unsafe { cb(9, weapon, if left { 0.0 } else { 1.0 }, grip) };
+        if b < 0.0 {
+            return None;
+        }
+        let field = |f: f64| unsafe { cb(10, b, f, 0.0) };
+        let (st, key, rig, head) = (field(0.0), field(1.0), field(2.0), field(3.0));
+        Some(crate::gear::Blade {
+            style: if st >= 0.0 { KIT_STYLES.get(st as usize).copied().unwrap_or("?") } else { "?" },
+            key: (key >= 0.0).then_some(key as u32),
+            rig: (rig > 0.0).then_some(rig as u32),
+            head: match head as i32 {
+                0 => Head::Edged,
+                1 => Head::Blunt,
+                2 => Head::Piercing,
+                _ => Head::Other,
+            },
+            grip: Some(grip),
+            left,
+        })
+    }
+    fn reach(&mut self, weapon: f64, left: bool, grip: f64) -> f64 {
+        unsafe { cb(11, weapon, if left { 0.0 } else { 1.0 }, grip) }
+    }
+    fn grips(&mut self, weapon: f64) -> (bool, bool) {
+        let g = unsafe { cb(12, weapon, 0.0, 0.0) } as u32;
+        (g & 1 != 0, g & 2 != 0)
+    }
+}
+
+/// The trial of a blow (Bout.trial), run on the posing handle the blade names.
+struct CoreTrials;
+impl crate::blade::Trials for CoreTrials {
+    #[allow(static_mut_refs)]
+    fn trial(&mut self, w: &crate::blade::Wielded, heavy: bool, variant: &str, height: f64, fwd: f64, right: f64, at: f64) -> f64 {
+        let (Some(key), Some(h)) = (w.key, w.rig) else { return f64::INFINITY };
+        let Some(Some(row)) = (unsafe { ROWS.get(key as usize) }) else { return f64::INFINITY };
+        let m = unsafe { &mut *(h as usize as *mut Motion) };
+        m.attack();
+        let Motion { rig, attack, .. } = m;
+        let c = attack.as_mut().unwrap();
+        let st = c.stances.clone();
+        let p = c.trial_path(rig, &st, key, row, w.style, w.grip, w.left, heavy, variant, height);
+        crate::attack::trial_gap(p.as_deref().map(|v| &v[..]), fwd, right, at)
+    }
+}
+impl crate::blade::Trials for PageKit {
+    fn trial(&mut self, w: &crate::blade::Wielded, heavy: bool, variant: &str, height: f64, fwd: f64, right: f64, at: f64) -> f64 {
+        CoreTrials.trial(w, heavy, variant, height, fwd, right, at)
+    }
+}
+
+/// Tape [g, view, d, ctx, knobs, now, hasRng] → [g, { decision, guard,
+/// line, say }] (Gear.decide past its `off`).
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut g = a[0].spread();
+    let mut rng = page_rng();
+    let r = crate::gear::decide(&mut PageKit, &mut g, &a[1], &a[2], &a[3], &a[4], a[5].num(), if a[6].truthy() { Some(&mut rng) } else { None });
+    tape_answer(&Val::Arr(vec![g, r]))
+}
+/// Tape [g, result] → g (Gear.blow).
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_blow() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(2, Val::Undef);
+    let mut g = a[0].spread();
+    crate::gear::blow(&mut g, a[1].str().unwrap_or(""));
+    tape_answer(&g)
+}
+/// Tape [view, ctx, gun] → the bow's score (Gear.bowScore), or a gun's.
+#[unsafe(no_mangle)]
+pub extern "C" fn gear_bow_score() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(3, Val::Undef);
+    tape_answer(&Val::Num(crate::gear::bow_score_of(&a[0], &a[1], a[2].truthy())))
+}
+
+/// The strings the core has made that the page has not been told yet,
+/// told now (for a call the page makes from inside another's callback:
+/// the two tables must agree before it sends its own). Its length.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_tell() -> u32 {
+    let t = unsafe { &mut TAPE_OUT };
+    t.clear();
+    crate::val::tell_all(t);
+    t.len() as u32
+}
+
+// ---- the clone's blade (slice 5m) ----
+
+/// Tape [name, ...args] → Blade's `name` (blade.js's): plan and downed
+/// [view, knobs, strikeAt, env { muscle, crouch }, hasRng]; seen [view];
+/// targets, weakened, weakness [s]; gaps [s, head, muscle]; guarded [s, f,
+/// side, variant]; through [head, variant, suit, part, muscle]; stuffOf
+/// [suit, piece].
+#[unsafe(no_mangle)]
+pub extern "C" fn blade_fn() -> u32 {
+    use crate::blade;
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let list = |ts: Vec<blade::Target>| Val::Arr(ts.iter().map(|t| t.to_val()).collect());
+    let r = match a[0].str().unwrap_or("") {
+        name @ ("plan" | "downed") => {
+            let env = blade::Env { muscle: a[4].get("muscle").num(), crouch: a[4].get("crouch").truthy() };
+            let mut rng = page_rng();
+            let mut none = || f64::NAN;
+            let rng: &mut dyn FnMut() -> f64 = if a[5].truthy() { &mut rng } else { &mut none };
+            if name == "plan" {
+                blade::plan(&mut CoreTrials, &a[1], &a[2], rng, a[3].num(), &env)
+            } else {
+                blade::downed(&mut CoreTrials, &a[1], &a[2], rng, a[3].num(), &env)
+            }
+        }
+        "seen" => blade::seen(&a[1]),
+        "targets" => list(blade::targets(&a[1])),
+        "weakened" => list(blade::weakened(&a[1])),
+        "weakness" => Val::Num(blade::weakness(&a[1])),
+        "gaps" => list(blade::gaps(&a[1], blade::head_of(&a[2]), a[3].num())),
+        "guarded" => Val::Bool(blade::guarded(&a[1], a[2].num(), a[3].num(), a[4].str().filter(|v| !v.is_empty()))),
+        "through" => Val::Bool(blade::through(blade::head_of(&a[1]), a[2].str().unwrap_or(""), &a[3], a[4].str().unwrap_or(""), a[5].num())),
+        "stuffOf" => Val::from(match blade::stuff_of(blade::int32(a[1].num()), blade::int32(a[2].num())) {
+            blade::Stuff::Plate => "plate",
+            blade::Stuff::Mail => "mail",
+            blade::Stuff::Cloth => "cloth",
+            blade::Stuff::None => "none",
+        }),
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
+}
+
+// ---- the clone's feet (slice 5n) ----
+fn feet_ctx<'a>(room: &crate::val::Val, stands: &'a crate::val::Val, item_reach: f64, rack_reach: f64, head_margin: f64, bv: &'a crate::val::Val, env: &crate::val::Val, blade: bool) -> crate::feet::Ctx<'a> {
+    crate::feet::Ctx {
+        room: crate::room::Room { r: room.n(0), x0: room.n(1), x1: room.n(2), wz: room.n(3), z_more: room.n(4) },
+        stands,
+        item_reach,
+        rack_reach,
+        head_margin,
+        bv,
+        env: crate::blade::Env { muscle: env.get("muscle").num(), crouch: env.get("crouch").truthy() },
+        blade,
+    }
+}
+/// Tape [f, m, view, knobs, now, hasRng, bladeView, env, room, stands,
+/// itemReach, rackReach, headMargin, bladeThere] → [f, decision, m.resting, m.tookAt]
+/// (Feet.decide; `m` the plain mind's { nextAt, tookAt, resting }).
+#[unsafe(no_mangle)]
+pub extern "C" fn feet_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(14, Val::Undef);
+    let mut f = a[0].spread();
+    let mut m = a[1].spread();
+    let cx = feet_ctx(&a[8], &a[9], a[10].num(), a[11].num(), a[12].num(), &a[6], &a[7], a[13].truthy());
+    let mut rng = page_rng();
+    let mut none = || f64::NAN;
+    let rng: &mut dyn FnMut() -> f64 = if a[5].truthy() { &mut rng } else { &mut none };
+    let d = crate::feet::decide(&mut CoreTrials, &mut f, &mut m, &a[2], &a[3], a[4].num(), rng, &cx);
+    tape_answer(&Val::Arr(vec![f, d, m.get("resting").clone(), m.get("tookAt").clone()]))
+}
+/// Tape [name, ...]: hurt [body] → { hurt, side }; care [h, knobs];
+/// arsenal [view, me, room, stands, itemReach, rackReach] → the list.
+#[unsafe(no_mangle)]
+pub extern "C" fn feet_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let r = match a[0].str().unwrap_or("") {
+        "hurt" => {
+            let (h, side) = crate::feet::hurt(&a[1]);
+            let mut o = Val::obj();
+            o.set("hurt", h.into());
+            o.set("side", side.map(Val::from).unwrap_or(Val::Null));
+            o
+        }
+        "care" => Val::Num(crate::feet::care(a[1].num(), &a[2])),
+        "arsenal" => {
+            let cx = feet_ctx(&a[3], &a[4], a[5].num(), a[6].num(), f64::NAN, crate::val::undef(), crate::val::undef(), false);
+            Val::Arr(crate::feet::arsenal(&a[1], &a[2], &cx).iter().map(|k| k.to_val()).collect())
+        }
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
+}
+
+// ---- the minds' sense of edges (slice 5o) ----
+fn place_of(v: &crate::val::Val) -> Option<&'static Place> {
+    if v.finite() { Some(unsafe { place(v.num() as u32) }) } else { None }
+}
+/// Tape [st, d, ctx, place (its core handle; null: none), H, k, now] →
+/// [st, { decision, pushy, press, kind, say }] (Brink.decide).
+#[unsafe(no_mangle)]
+pub extern "C" fn brink_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::brink::decide(&mut st, &a[1], &a[2], place_of(&a[3]), &a[4], &a[5], a[6].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+/// Tape [name, place, H, p, dir, k]: sense (dir [x, z]) or around → the
+/// drop or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn brink_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let k = crate::brink::K::of(&a[5]);
+    let p = [a[3].n(0), a[3].n(1), a[3].n(2)];
+    let e = match (place_of(&a[1]), a[0].str().unwrap_or("")) {
+        (Some(b), "sense") => crate::brink::sense(b, &a[2], p, [a[4].n(0), a[4].n(1)], &k),
+        (Some(b), "around") => crate::brink::around(b, &a[2], p, &k),
+        _ => None,
+    };
+    tape_answer(&e.map(|e| e.to_val()).unwrap_or(Val::Null))
+}
+
+// ---- the clone at its armour stand (slice 5p) ----
+/// Tape [st, view, d, ctx, knobs, now, mannequins, nearSuit] → [st, {
+/// decision, line, say, dressing }] (Dress.decide; st's Sets as lists).
+#[unsafe(no_mangle)]
+pub extern "C" fn dress_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::dress::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &a[6], a[7].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+/// Tape [name, ...]: choose [head (null: none), style, muscle] or arrows
+/// [] → the ten suits.
+#[unsafe(no_mangle)]
+pub extern "C" fn dress_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(4, Val::Undef);
+    let list = |v: Vec<f64>| Val::Arr(v.into_iter().map(Val::Num).collect());
+    let r = match a[0].str().unwrap_or("") {
+        "choose" => list(crate::dress::choose(if a[1].nullish() { None } else { Some(crate::blade::head_of(&a[1])) }, a[2].str().unwrap_or(""), if a[3].is_undef() { 1000.0 } else { a[3].num() }, None)),
+        "arrows" => list(crate::dress::arrows(None)),
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
+}
+
+// ---- hazards (slice 5q) ----
+/// The page's world: what moves, asked through the `world` import (1
+/// water body (x y z bed) → depth, its wade afloat level under as fields
+/// 0..3; 2 a field; 3 water at (x z) → level or NaN, its bottom field 4;
+/// 4 by a fire (x y z); 5 smoke at (x y z); 6 mechanism i moving; 7 its
+/// pose; 8 its root's motion → −1 none, 1 falling or swinging, 0 else,
+/// its rate field 5; 9 loose; 10 block id's level; 11 a segment (ax ay az
+/// cx cz, level) → its `at` x or NaN, z field 6; 12 the offer at (x y z) →
+/// 1 or 0, its use field 8).
+struct PageWorld {
+    water: bool,
+    fire: bool,
+    mech: bool,
+}
+fn w(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64 {
+    unsafe { world(op, a, b, c, d, e) }
+}
+fn wf(k: f64) -> f64 {
+    w(2, k, 0.0, 0.0, 0.0, 0.0)
+}
+impl crate::hazard::World for PageWorld {
+    fn has_water(&self) -> bool {
+        self.water
+    }
+    fn has_fire(&self) -> bool {
+        self.fire
+    }
+    fn has_mech(&self) -> bool {
+        self.mech
+    }
+    fn water_body(&mut self, p: [f64; 3], bed: f64) -> crate::hazard::WaterBody {
+        let depth = w(1, p[0], p[1], p[2], bed, 0.0);
+        if !(depth > 0.0) {
+            return crate::hazard::WaterBody { depth, ..Default::default() };
+        }
+        crate::hazard::WaterBody { depth, wade: wf(0.0), afloat: wf(1.0) != 0.0, level: wf(2.0), under: wf(3.0) != 0.0 }
+    }
+    fn water_at(&mut self, x: f64, z: f64) -> Option<(f64, f64)> {
+        let l = w(3, x, z, 0.0, 0.0, 0.0);
+        if l.is_nan() { None } else { Some((l, wf(4.0))) }
+    }
+    fn by_fire(&mut self, x: f64, y: f64, z: f64) -> bool {
+        w(4, x, y, z, 0.0, 0.0) != 0.0
+    }
+    fn smoke_at(&mut self, p: [f64; 3]) -> f64 {
+        w(5, p[0], p[1], p[2], 0.0, 0.0)
+    }
+    fn moving(&mut self, i: usize) -> bool {
+        w(6, i as f64, 0.0, 0.0, 0.0, 0.0) != 0.0
+    }
+    fn pose(&mut self, i: usize) -> f64 {
+        w(7, i as f64, 0.0, 0.0, 0.0, 0.0)
+    }
+    fn row(&mut self, i: usize) -> Option<(bool, f64)> {
+        let r = w(8, i as f64, 0.0, 0.0, 0.0, 0.0);
+        if r < 0.0 { None } else { Some((r == 1.0, wf(5.0))) }
+    }
+    fn loose(&mut self, i: usize) -> bool {
+        w(9, i as f64, 0.0, 0.0, 0.0, 0.0) != 0.0
+    }
+    fn level(&mut self, id: usize) -> f64 {
+        w(10, id as f64, 0.0, 0.0, 0.0, 0.0)
+    }
+    fn segment(&mut self, a: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
+        let x = w(11, a[0], a[1], a[2], c[0], c[2]);
+        if x.is_nan() { None } else { Some([x, wf(7.0), wf(6.0)]) }
+    }
+    fn offer(&mut self, p: [f64; 3]) -> Option<f64> {
+        if w(12, p[0], p[1], p[2], 0.0, 0.0) != 0.0 { Some(wf(8.0)) } else { None }
+    }
+}
+/// Tape [map] (Hazard.make's, see hazard::Map::of) → its handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn hazard_make() -> u32 {
+    let a = tape_args();
+    let m = crate::hazard::Map::of(a.first().unwrap_or(crate::val::undef()));
+    let h = Box::into_raw(Box::new(m)) as usize as u32;
+    tape_answer(&crate::val::Val::Num(h as f64))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn hazard_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut crate::hazard::Map) });
+}
+fn hazard_h<'a>(map: &'a crate::hazard::Map, place_h: f64, world: &'a mut PageWorld, v: &'a crate::val::Val, nav: Option<(&'a Nav, &'a mut Scratch)>) -> crate::hazard::H<'a> {
+    use crate::val::Val;
+    crate::hazard::H {
+        map,
+        b: unsafe { place(place_h as u32) },
+        w: world,
+        floats: !matches!(v.get("floats"), Val::Bool(false)),
+        wind: v.get("wind").num(),
+        vk: v.get("k"),
+        nav,
+        mech_reach: v.get("mechReach").num(),
+    }
+}
+/// Tape [map, place, me, level, ctx, view] → Hazard.bankOut's point or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn hazard_bank_out() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let map = unsafe { &*(a[0].num() as usize as *const crate::hazard::Map) };
+    let v = &a[5];
+    let mut world = PageWorld { water: v.get("water").truthy(), fire: v.get("fire").truthy(), mech: v.get("mech").truthy() };
+    let mut h = hazard_h(map, a[1].num(), &mut world, v, None);
+    let me = [a[2].n(0), a[2].n(1), a[2].n(2)];
+    let r = crate::hazard::bank_out(&mut h, me, a[3].num(), &a[4]);
+    tape_answer(&r.map(|p| Val::Arr(p.iter().map(|&x| Val::Num(x)).collect())).unwrap_or(Val::Null))
+}
+/// Tape [st, map, decision, ctx, k, now, place, nav (null: none), view {
+/// floats, wind, k, water, fire, mech, mechReach }] → [st, answer]
+/// (Hazard.decide past its `!H.v`).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn hazard_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(9, Val::Undef);
+    let mut st = a[0].spread();
+    let map = unsafe { &*(a[1].num() as usize as *const crate::hazard::Map) };
+    let r = {
+        let v = &a[8];
+        let mut world = PageWorld { water: v.get("water").truthy(), fire: v.get("fire").truthy(), mech: v.get("mech").truthy() };
+        let nav = if a[7].finite() { Some((unsafe { &*(nav(a[7].num() as u32) as *const Nav) }, scratch())) } else { None };
+        let mut h = hazard_h(map, a[6].num(), &mut world, v, nav);
+        crate::hazard::decide(&mut h, &mut st, &a[2], &a[3], &a[4], a[5].num())
+    };
     tape_answer(&Val::Arr(vec![st, r]))
 }

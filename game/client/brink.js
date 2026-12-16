@@ -64,146 +64,24 @@ window.Brink = (() => {
     };
   }
 
-  const P = () => window.Place;
-  const STEP_UP = 0.3; // m: a body's step (Move.C.STEP)
-  // whether spikes stand at feet (x, y, z) (Hazard's zones)
-  function spiked(H, x, y, z) {
-    if (!H || !H.zones) return false;
-    for (const zn of H.zones) if (zn.kind === "spikes" && x >= zn.at[0] && x <= zn.at[2] && z >= zn.at[1] && z <= zn.at[3] && y >= zn.y0 - 0.5 && y <= zn.y1 + 0.5) return true;
-    return false;
-  }
-
-  function sense(b, H, p, dir, k = DEFAULTS) {
-    if (!b) return null;
-    const Pl = P();
-    let y = p[1];
-    for (let d = STEP; d <= k.lookM + 1e-9; d += STEP) {
-      const x = p[0] + dir[0] * d, z = p[2] + dir[1] * d;
-      if (Pl.hits(b, [x, y + STEP_UP, z], 1.2, WALL_R)) return null; // (a wall or a parapet: no way over it)
-      // (no ground found: a look on a cell's very edge (a way along an
-      // axis); looked again a hair over, and still none, nothing there is
-      // counted, not a bottomless drop)
-      const g = Pl.groundAt(b, x, z, y, STEP_UP) ?? Pl.groundAt(b, x + 1e-4, z + 1e-4, y, STEP_UP);
-      if (g === null) continue;
-      const fall = y - g;
-      if (fall > STEP_UP + 1e-6) {
-        const spikes = spiked(H, x, g, z);
-        if (fall >= k.dropM || spikes) return { dist: d, fall, spikes, deadly: spikes ? 1 : Math.min(1, fall / k.deadM) };
-      }
-      y = g; // (on down a small step, as a pushed body goes)
-    }
-    return null;
-  }
-
-  function around(b, H, p, k = DEFAULTS) {
-    let best = null;
-    for (let i = 0; i < DIRS; i++) {
-      const a = (2 * Math.PI * i) / DIRS, dir = [Math.sin(a), Math.cos(a)];
-      const e = sense(b, H, p, dir, k);
-      if (e && e.deadly * k.want >= MIN_DEADLY && (!best || e.dist < best.dist)) best = { ...e, dir };
-    }
-    return best;
-  }
+  // (slice 5o: sense, around and decide are the shared core's:
+  // crates/core/src/brink.rs, over the core's mirror of the place
+  // (Core.place) and Hazard's zones; it keeps its own copies of the
+  // figures above)
+  const C = () => window.Core;
+  const zonesOf = (H) => H && { zones: H.zones };
+  const sense = (b, H, p, dir, k = DEFAULTS) => (b ? C().call("brink_fn", ["sense", C().place(b), zonesOf(H), p, dir, k], 4) : null);
+  const around = (b, H, p, k = DEFAULTS) => C().call("brink_fn", ["around", C().place(b), zonesOf(H), p, null, k], 4);
 
   const create = () => ({ at: -Infinity, you: null, back: null, behind: null, backUntil: -Infinity, backGoal: null, kind: null, counts: { back: 0, press: 0, drive: 0, round: 0 } });
   const reset = (st) => Object.assign(st, create(), { counts: st.counts });
 
-  const unit = (dx, dz) => { const n = Math.hypot(dx, dz); return n > 1e-9 ? [dx / n, dz / n] : null; };
-
-  // a place off the line from you that has no drop at its back (nor on the
-  // way there): its sides and forward-sides, the one with its back the
-  // farthest from a drop
-  function offLine(b, H, me, you, k) {
-    const u = unit(you[0] - me[0], you[2] - me[2]);
-    if (!u) return null;
-    let best = null;
-    for (const a of [Math.PI / 2, -Math.PI / 2, Math.PI / 4, -Math.PI / 4]) {
-      const c = Math.cos(a), s = Math.sin(a), dir = [u[0] * c - u[1] * s, u[0] * s + u[1] * c];
-      const way = sense(b, H, me, dir, { ...k, lookM: SIDE_M + 0.5 });
-      if (way && way.deadly * k.want >= MIN_DEADLY) continue;
-      const q = [me[0] + dir[0] * SIDE_M, me[1], me[2] + dir[1] * SIDE_M];
-      const bu = unit(q[0] - you[0], q[2] - you[2]);
-      const back = bu ? sense(b, H, q, bu, k) : null;
-      const room = back && back.deadly * k.want >= MIN_DEADLY ? back.dist : k.lookM + 1;
-      if (!best || room > best.room + 1e-6) best = { goal: [q[0], q[2]], room };
-    }
-    return best;
-  }
-
   function decide(st, d, ctx, k = DEFAULTS, now = 0) {
-    const none = { decision: d, pushy: 0, press: false, kind: null, say: null };
-    if (!k.on || !d || !ctx || !ctx.b || !ctx.me || !ctx.you) { st.kind = null; return none; }
-    const mode = d.mode || "fight";
-    if (mode === "flee" || mode === "regear" || mode === "yield" || mode === "helpless" || mode === "cower" || mode === "plead" || ctx.take || d.take) { st.kind = null; return none; }
-    const me = ctx.me, you = ctx.you;
-    if (now - st.at >= SENSE_MS) {
-      st.at = now;
-      st.you = ctx.youAlive === false || ctx.youDown ? null : around(ctx.b, ctx.hazard, you, k);
-      const bu = unit(me[0] - you[0], me[2] - you[2]);
-      st.back = bu ? sense(ctx.b, ctx.hazard, me, bu, k) : null;
-      // (the way its push sends you: the drop that way, if any)
-      st.behind = bu && st.you ? sense(ctx.b, ctx.hazard, you, [-bu[0], -bu[1]], k) : null;
-    }
-    const face = Math.atan2(me[0] - you[0], me[2] - you[2]);
-    const shovedMe = Number.isFinite(ctx.shovedMe) && ctx.shovedMe < k.pressMs;
-    const shovedYou = Number.isFinite(ctx.shovedYou) && ctx.shovedYou < k.pressMs;
-    const out = (kind, decision, pushy, say, press = false) => { if (st.kind !== kind) st.counts[kind]++; st.kind = kind; return { decision, pushy, press, kind, say }; };
-    // ---- its own back: off the line (farther out after a shove) ----
-    const backM = k.backM * (shovedMe ? 2 : 1);
-    // (only with you near and on its level: a shove comes from there)
-    const near = Math.hypot(you[0] - me[0], you[2] - me[2]) <= k.lookM + NEAR_PAD && Math.abs(you[1] - me[1]) <= 1;
-    const backNear = near && st.back && st.back.deadly * k.want >= MIN_DEADLY && st.back.dist <= backM;
-    if (backNear && (now >= st.backUntil || !st.backGoal)) {
-      const o = offLine(ctx.b, ctx.hazard, me, you, k);
-      st.backGoal = o ? o.goal : null;
-      st.backUntil = now + BACK_HOLD_MS;
-    }
-    if (now < st.backUntil && st.backGoal) {
-      return out("back", { ...d, goal: st.backGoal, face, pace: null, dash: false, dashIn: false }, 0, shovedMe ? "shoved: away from the edge" : "its back to the edge: off the line");
-    }
-    st.backGoal = null;
-    if (mode !== "fight" || ctx.youDown || ctx.youAlive === false) { st.kind = null; return none; }
-    const E = st.you;
-    if (!E || E.dist > k.driveM) { st.kind = null; return none; }
-    const u = unit(you[0] - me[0], you[2] - me[2]);
-    // (only near you and on your level: from afar its way to you is its own)
-    if (!u || Math.hypot(you[0] - me[0], you[2] - me[2]) > k.lookM + NEAR_PAD || Math.abs(you[1] - me[1]) > 1) { st.kind = null; return none; }
-    const B = st.behind && st.behind.deadly * k.want >= MIN_DEADLY && st.behind.dist <= k.driveM ? st.behind : null;
-    const along = B ? 1 : u[0] * E.dir[0] + u[1] * E.dir[1];
-    // (its striking distance: close enough to strike and to follow, not
-    // so close its blows cannot reach)
-    const close = Math.max(ctx.radii || 0.5, 0) + 0.05;
-    const stand = Math.max(close, Number.isFinite(ctx.stand) ? ctx.stand : 1.2);
-    // (its pushing blows only once a shove would carry you over: the
-    // heavies cost it wind and land less; farther, its blows as they come)
-    const pushy = (B || E).dist <= PUSH_M ? Math.min(1, k.want * (B || E).deadly) : 0;
-    // (stepping in to strike, the feet's own goal (on this line); else held
-    // on the line at the feet's distance, never circled off it; pressing,
-    // in to its striking distance)
-    const feetAt = d.goal ? Math.hypot(d.goal[0] - you[0], d.goal[1] - you[2]) : stand;
-    const onLine = (at) => (d.intent === "in" && d.goal ? d.goal : [you[0] - u[0] * at, you[2] - u[1] * at]);
-    const faceIn = d.intent === "in" && Number.isFinite(d.face) ? d.face : face; // (stepping in, the blow's own facing)
-    // ---- you shoved near a drop: in at once ----
-    if (shovedYou && along > 0) return out("press", { ...d, goal: onLine(stand), face: faceIn, pace: null, run: false }, pushy, "pressing after the shove", true);
-    // ---- the drop behind you: in, blows that push ----
-    if (along >= BEHIND) return out("drive", { ...d, goal: onLine(Math.max(close, feetAt)), face: faceIn, pace: null, run: false }, pushy, "driving you to the edge", true);
-    // ---- the drop near you, not behind you: round to put it there ----
-    const s = [you[0] - E.dir[0] * stand, you[2] - E.dir[1] * stand];
-    const v = unit(me[0] - you[0], me[2] - you[2]) || [-E.dir[0], -E.dir[1]];
-    // (only where a body stands, on your level: else no room behind you
-    // that way, and it fights as it would)
-    const Pl = P(), standsAt = (q) => { const g = Pl.groundAt(ctx.b, q[0], q[1], you[1], STEP_UP); return g !== null && Math.abs(g - you[1]) <= STEP_UP + 0.05 && !Pl.hits(ctx.b, [q[0], g + STEP_UP, q[1]], 1.2, ROOM_R); };
-    if (!standsAt(s)) { st.kind = null; return none; }
-    let goal = s;
-    if (v[0] * -E.dir[0] + v[1] * -E.dir[1] < VIA) {
-      // (by your side first: never walking through you or along the edge)
-      const side = v[0] * -E.dir[1] + v[1] * E.dir[0] >= 0 ? 1 : -1;
-      const w = [-E.dir[1] * side, E.dir[0] * side];
-      goal = [you[0] + (w[0] - E.dir[0] * 0.5) * stand, you[2] + (w[1] - E.dir[1] * 0.5) * stand];
-      if (!standsAt(goal)) { st.kind = null; return none; }
-    }
-    return out("round", { ...d, goal, face: Math.atan2(me[0] - you[0], me[2] - you[2]), pace: null }, 0, "round to put the edge behind you");
+    const c = ctx && { me: ctx.me, you: ctx.you, youDown: ctx.youDown, youAlive: ctx.youAlive, radii: ctx.radii, stand: ctx.stand, shovedMe: ctx.shovedMe, shovedYou: ctx.shovedYou, take: ctx.take };
+    const [ns, out] = C().call("brink_decide", [st, d, c, ctx && ctx.b ? C().place(ctx.b) : null, ctx ? zonesOf(ctx.hazard) : null, k, now], 3);
+    Object.assign(st, ns);
+    return out;
   }
 
-  return { DEFAULTS, knobs, sense, around, create, reset, decide, spiked, STEP, DIRS, SENSE_MS, BACK_HOLD_MS, SIDE_M, MIN_DEADLY };
+  return { DEFAULTS, knobs, sense, around, create, reset, decide, STEP, DIRS, SENSE_MS, BACK_HOLD_MS, SIDE_M, MIN_DEADLY };
 })();

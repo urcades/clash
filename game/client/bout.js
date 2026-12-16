@@ -25,11 +25,13 @@ window.Bout = (() => {
   }
 
   // The placed bodies (`all`, entries with an `id`) fighter `f` may hit:
-  // every body but its own, and the pieces whose kind (`kindOf(id)`) is 1;
-  // other loose bodies cannot be struck.
+  // every body but its own, the pieces whose kind (`kindOf(id)`) is 1 and
+  // the corpses (kind 0, Pieces.BODY: a body laid down when its fighter
+  // came back, so a corpse takes rounds and blades to the end, Ed); items
+  // cannot be struck.
   function placed(all, f, kindOf) {
     const loose = window.Pieces.FIRST_LOOSE;
-    return all.filter((v) => (v.id < loose ? v.id !== f.id : kindOf(v.id) === 1));
+    return all.filter((v) => (v.id < loose ? v.id !== f.id : kindOf(v.id) === 1 || kindOf(v.id) === window.Pieces.BODY));
   }
 
   // Fighter `f`'s horizontal speed toward `target` (world), m/s (never negative).
@@ -671,6 +673,13 @@ window.Bout = (() => {
     const h = Math.round(height / TRIAL_STEP) * TRIAL_STEP;
     const key = `${w.style}|${w.grip}|${w.hand}|${kind}|${variant}|${h.toFixed(2)}`;
     if (byKey.has(key)) return byKey.get(key);
+    // (the shared core's, Rust: crates/core/src/attack.rs, the same swing
+    // and path bit for bit)
+    if (window.Core && window.Core.trialPath && Motion.coreRig) {
+      const samples = window.Core.trialPath(Motion.coreRig(w.rig).h, w.row, w.style, w.grip, w.hand, kind, variant, height);
+      byKey.set(key, samples);
+      return samples;
+    }
     const def = { windup_ms: 100, active_ms: 100, recover_ms: 100, base_momentum: 0 };
     const held = { weapon: "trial", row: w.row, def, hand: w.hand, grip: w.grip, attack: kind };
     let samples = null;
