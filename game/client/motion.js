@@ -1223,7 +1223,7 @@ window.Motion = (() => {
 
 
   return {
-    angles, feet: walker, step, demo, eyeBob, eyeBreath, cycle, gait: gaitOnly,
+    angles, coreRig, feet: walker, step, demo, eyeBob, eyeBreath, cycle, gait: gaitOnly,
     posture, settle, lay, root, hull, floor, fallOf, fallOfTilt, STUMBLE_S, STRIDES,
   };
 })();

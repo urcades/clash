@@ -16,6 +16,7 @@
 //   Core.motion/mio/motionStep/motionAngles: Motion's walker and standing
 //     pose (slice 3).
 //   Core.body/moved/firstTouch: placed bodies and the contact test (slice 4).
+//   Core.cowerCreate/cowerStep/cowerPose: the helpless clone's body (slice 5).
 //   Core.ready: whether the core loaded (the grid's worker has none).
 window.Core = (() => {
   const B64 = typeof window !== "undefined" ? window.CORE_WASM : undefined;
@@ -240,5 +241,36 @@ window.Core = (() => {
     return [o[0], o[1], o[2]];
   }
 
-  return { ready: true, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // ---- the helpless clone's body (Cower; slice 5) ----
+  const COWER_MODE = { cower: 1, plead: 2 };
+  function cowerCreate(seed) {
+    X.cower_create(seed);
+    const io = mio();
+    return { cower: io[0], plead: io[1], flinch: io[2], phase: io[3], side: io[4] };
+  }
+  function cowerStep(c, mode, flinch, frameMs) {
+    const io = mio();
+    io[0] = c.cower; io[1] = c.plead; io[2] = c.flinch;
+    X.cower_step(COWER_MODE[mode] || 0, flinch, frameMs);
+    c.cower = io[0]; c.plead = io[1]; c.flinch = io[2];
+    return c;
+  }
+  // `ids`: the 11 joints' names in cower_pose's order; rows absent from `angles` skipped
+  function cowerPose(h, ids, angles, c, works, held, t) {
+    const io = mio();
+    io[0] = c.cower; io[1] = c.plead; io[2] = c.flinch; io[3] = c.phase; io[4] = c.side;
+    io[5] = works[0] ? 1 : 0; io[6] = works[1] ? 1 : 0; io[7] = held[0] ? 1 : 0; io[8] = held[1] ? 1 : 0; io[9] = t;
+    for (let k = 0; k < ids.length; k++) {
+      const a = angles[ids[k]];
+      for (let i = 0; i < 3; i++) io[10 + 3 * k + i] = a ? a[i] : 0;
+    }
+    X.cower_pose(h);
+    for (let k = 0; k < ids.length; k++) {
+      const a = angles[ids[k]];
+      if (a) for (let i = 0; i < a.length && i < 3; i++) a[i] = io[10 + 3 * k + i];
+    }
+    return angles;
+  }
+
+  return { ready: true, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

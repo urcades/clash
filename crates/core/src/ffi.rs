@@ -583,3 +583,58 @@ pub extern "C" fn weapon_touch() -> u32 {
         None => 0,
     }
 }
+
+// ---- the helpless clone's body (Cower) ----
+
+/// `Cower.create(seed)` into MIO 0-4 (cower, plead, flinch, phase, side).
+#[unsafe(no_mangle)]
+pub extern "C" fn cower_create(seed: f64) {
+    let c = crate::cower::create(seed);
+    let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
+    io[..5].copy_from_slice(&[c.cower, c.plead, c.flinch, c.phase, c.side]);
+}
+
+fn cower_in(io: &[f64; 100]) -> crate::cower::Cower {
+    crate::cower::Cower { cower: io[0], plead: io[1], flinch: io[2], phase: io[3], side: io[4] }
+}
+
+/// `Cower.step` on the record in MIO 0-2 (written back); mode 1 cower,
+/// 2 plead, else none.
+#[unsafe(no_mangle)]
+pub extern "C" fn cower_step(mode: u32, flinch: f64, frame_ms: f64) {
+    use crate::cower::Mode;
+    let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
+    let mut c = cower_in(io);
+    let m = match mode {
+        1 => Mode::Cower,
+        2 => Mode::Plead,
+        _ => Mode::None,
+    };
+    crate::cower::step(&mut c, m, flinch, frame_ms);
+    io[..3].copy_from_slice(&[c.cower, c.plead, c.flinch]);
+}
+
+/// `Cower.pose` for motion `h`'s rig. MIO: 0-4 the record, 5-6 works,
+/// 7-8 held, 9 t; from 10, 3 angles each of the left arm, forearm, hand,
+/// the right's, the left and right fingers, torso, neck, head (written
+/// back).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cower_pose(h: u32) {
+    let (m, io) = unsafe { (&*(h as usize as *const Motion), &mut *core::ptr::addr_of_mut!(MIO)) };
+    let r = &m.rig;
+    let c = cower_in(io);
+    let s = &r.side;
+    let slots = [s[0].arm, s[0].forearm, s[0].hand, s[1].arm, s[1].forearm, s[1].hand, s[0].fingers, s[1].fingers, r.torso, r.neck, r.head];
+    let mut a = r.zero();
+    for (k, j) in slots.iter().enumerate() {
+        if let Some(j) = *j {
+            a.v[j].copy_from_slice(&io[10 + 3 * k..13 + 3 * k]);
+        }
+    }
+    crate::cower::pose(r, &mut a, &c, [io[5] != 0.0, io[6] != 0.0], [io[7] != 0.0, io[8] != 0.0], io[9]);
+    for (k, j) in slots.iter().enumerate() {
+        if let Some(j) = *j {
+            io[10 + 3 * k..13 + 3 * k].copy_from_slice(&a.v[j]);
+        }
+    }
+}
