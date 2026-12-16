@@ -124,8 +124,22 @@ pub struct Walker {
     pub shove: Option<[f64; 2]>,
 }
 
+/// Its fighter (Bout.fighter), as far as ported.
+#[derive(Debug, Clone, Default)]
+pub struct Fighter {
+    pub locked: bool,
+    pub crumpled: bool,
+    /// the body it fights (its live weapon's foe)
+    pub other: i64,
+}
+
 pub struct Npc {
     pub id: i64,
+    /// Its mortal record's caps (`n.rec.caps`, applyCaps's).
+    pub caps: Option<crate::net::Caps>,
+    pub f: Fighter,
+    /// Target's record (`n.aim`), made by chooseFoes.
+    pub aim: Option<super::target::Target>,
     pub state: State,
     pub walker: Walker,
     pub pose: Pose,
@@ -147,6 +161,9 @@ impl Npc {
         let state = clone::create(place);
         Npc {
             id,
+            caps: None,
+            f: Fighter::default(),
+            aim: None,
             state,
             walker: Walker::default(),
             pose: Pose::new(),

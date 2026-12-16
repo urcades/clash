@@ -208,7 +208,7 @@ const r6 = (v) => (typeof v === "number" ? (Number.isFinite(v) ? +v.toPrecision(
 function dumpFrame() {
   const npcs = (own ? g : globalThis).duelBotRecords?.();
   const o = { f: frameNo, n: [] };
-  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known });
+  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null });
   dumped.push(JSON.stringify(o));
 }
 const flush = () => new Promise((r) => setImmediate(r));

@@ -5,6 +5,8 @@ use super::clone;
 use super::movement;
 use super::npc::Npc;
 use super::place::{self, Built};
+use super::target;
+use clash_core::js;
 use crate::net::Msg;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -31,6 +33,8 @@ pub struct World {
     pub bots_due: HashMap<i64, ([f64; 3], f64)>,
     /// `tuningValues`: each knob's value as the server sent it (×1000).
     pub tuning: HashMap<String, f64>,
+    /// `deaths`: the death rows, by body.
+    pub deaths: BTreeMap<i64, crate::net::Death>,
     /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
     pub sets: HashSet<i64>,
 }
@@ -63,6 +67,15 @@ impl World {
                     }
                 }
             }
+            Msg::Caps(bodies) => {
+                // TODO(6c): Bout.holding (held with a running cut), lungs (Wind.setLungs), showCaps
+                for (body, entry) in bodies {
+                    if let Some(n) = self.npc_mut(body) {
+                        n.caps = Some(entry);
+                    }
+                }
+            }
+            Msg::Death(deaths) => self.deaths = deaths,
             Msg::Blocks(changes) => {
                 if let Some(b) = self.place.as_mut() {
                     b.apply(&changes);
@@ -131,6 +144,57 @@ impl World {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// chooseFoes(now): each bot's foe this frame.
+    pub fn choose_foes(&mut self, now: f64) {
+        let tk = target::knobs(|k| self.tuned(k));
+        let bodies: Vec<target::Body> = self
+            .npcs
+            .iter()
+            .filter(|n| self.sets.contains(&n.id) && n.state.known)
+            .map(|n| target::Body { id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !self.deaths.contains_key(&n.id) && !n.f.locked, target: if n.puppet { None } else { Some(n.foe) } })
+            .collect();
+        let place = self.place.as_ref();
+        for n in self.npcs.iter_mut() {
+            if n.puppet {
+                continue;
+            }
+            let aim = n.aim.get_or_insert_with(target::create);
+            if n.hit_at > n.hit_seen {
+                n.hit_seen = n.hit_at;
+                let (mut by, mut near) = (None, target::FIGHT_M);
+                for o in &bodies {
+                    if o.id == n.id || !o.alive {
+                        continue;
+                    }
+                    let d = js::hypot(o.pos[0] - n.state.pos[0], o.pos[2] - n.state.pos[2]);
+                    if d < near && target::fighting(n.id, n.state.pos, std::slice::from_ref(o), -1) > 0 {
+                        near = d;
+                        by = Some(o.id);
+                    }
+                }
+                if let Some(by) = by {
+                    target::hurt(aim, by, now);
+                }
+            }
+            let eye = [n.state.pos[0], n.state.pos[1] + 1.6, n.state.pos[2]];
+            let sees = |o: &target::Body| {
+                let c = [o.pos[0], o.pos[1] + 1.2, o.pos[2]];
+                let d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
+                let len = js::hypot3(d[0], d[1], d[2]);
+                let Some(b) = place else { return true };
+                if len < 0.01 {
+                    return true;
+                }
+                match b.ray(eye, d.map(|v| v / len), len, 1.0) {
+                    None => true,
+                    Some(hit) => hit.t >= len - 0.3,
+                }
+            };
+            n.foe = target::choose(aim, n.id, n.state.pos, &bodies, now, &tk, sees);
+            n.f.other = n.foe.unwrap_or(GHOST);
         }
     }
 
@@ -215,13 +279,14 @@ impl World {
             }
             first = false;
             s.push_str(&format!(
-                "{{\"id\":{},\"pos\":[{},{},{}],\"yaw\":{},\"known\":{}}}",
+                "{{\"id\":{},\"pos\":[{},{},{}],\"yaw\":{},\"known\":{},\"foe\":{}}}",
                 n.id,
                 r6(n.state.pos[0]),
                 r6(n.state.pos[1]),
                 r6(n.state.pos[2]),
                 r6(n.state.yaw),
-                n.state.known
+                n.state.known,
+                n.foe.map_or("null".to_string(), |f| f.to_string())
             ));
         }
         s.push_str("]}");
