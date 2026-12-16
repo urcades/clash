@@ -89,5 +89,7 @@ impl Host {
         let _ = self.rng.next("frame");
         // TODO(6d): frameOnce up to here (main.js 11406-12076)
         self.world.choose_foes(now);
+        // TODO(6d): each bot driven (npcThink), corpsesFrame
+        self.world.dm_frame(now);
     }
 }

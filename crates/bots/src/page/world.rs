@@ -9,6 +9,8 @@ use super::target;
 use clash_core::js;
 use crate::net::Msg;
 use super::dm;
+use super::cut;
+use super::rig::{self, Rig};
 use clash_core::val::Val;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -58,6 +60,12 @@ pub struct World {
     pub arms: Option<Arms>,
     /// `pieces.connected`: the pieces frame has come since the socket opened.
     pub pieces_connected: bool,
+    /// `voxelMm`, `anatomyParts` and the rig built of them (placeParts).
+    pub voxel_mm: Option<f64>,
+    pub anatomy: Option<Val>,
+    pub rig: Option<Rig>,
+    /// `dmDue`: when the next `dm-at` is due.
+    pub dm_due: f64,
     /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
     pub sets: HashSet<i64>,
 }
@@ -110,6 +118,14 @@ impl World {
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Scale(mm) => {
+                self.voxel_mm = Some(mm);
+                self.place_parts();
+            }
+            Msg::Anatomy(parts) => {
+                self.anatomy = Some(parts);
+                self.place_parts();
+            }
             Msg::Arms { weapons, attacks, materials, bows, throws, guns } => {
                 // TODO(6c): Net.usableArms (the player's held weapon in it): the ghost holds none
                 let or_obj = |v: Option<Val>| v.filter(|v| v.truthy()).unwrap_or_else(Val::obj);
@@ -195,6 +211,53 @@ impl World {
         }
     }
 
+    /// placeParts(): the rig, once both the scale and the anatomy have come.
+    fn place_parts(&mut self) {
+        let (Some(mm), Some(a)) = (self.voxel_mm, self.anatomy.as_ref()) else { return };
+        match rig::build(a, Some(mm)) {
+            Ok(r) => {
+                for n in self.npcs.iter_mut() {
+                    n.angles = Some(r.zero());
+                }
+                self.rig = Some(r);
+            }
+            Err(e) => eprintln!("anatomy: {e}"),
+        }
+        // TODO(6c): skin, rest, the bones' indices, origins
+    }
+
+    /// dmTimeToSend(now): every 33 ms on a fixed beat, up to 6 ms early.
+    fn dm_time_to_send(&mut self, now: f64) -> bool {
+        if now < self.dm_due - 6.0 {
+            return false;
+        }
+        self.dm_due = if now - self.dm_due > 33.0 { now + 33.0 } else { self.dm_due + 33.0 };
+        true
+    }
+
+    /// dmFrame(now) on the host: each bot's pose reported, `dm-at`.
+    pub fn dm_frame(&mut self, now: f64) {
+        // TODO(6d): fp.other (the ghost's: nothing for the host)
+        if !self.open || self.rig.is_none() || !self.dm_time_to_send(now) {
+            return;
+        }
+        let mut lines = Vec::new();
+        for n in &self.npcs {
+            let Some(angles) = n.angles.as_ref() else { continue };
+            if n.puppet || !self.sets.contains(&n.id) || !n.state.known {
+                continue;
+            }
+            // Clone.target(n.state, n.angles, n.root, n.id).pose: by its root
+            let pose = cut::Pose { pos: n.root.pos, yaw: n.root.yaw, pitch: n.root.pitch, roll: n.root.roll, angles };
+            if let Some(w) = cut::pose_words(self.rig.as_ref().unwrap(), &pose) {
+                lines.push((n.id, format!("dm-at {} {}", n.id, w)));
+            }
+        }
+        for (_, l) in lines {
+            self.send(&l);
+        }
+    }
+
     /// chooseFoes(now): each bot's foe this frame.
     pub fn choose_foes(&mut self, now: f64) {
         let tk = target::knobs(|k| self.tuned(k));
@@ -255,6 +318,9 @@ impl World {
             return false;
         }
         let mut n = Npc::new(id, self.place.as_ref());
+        if let Some(r) = &self.rig {
+            n.angles = Some(r.zero());
+        }
         n.puppet = !self.dm_bots.contains(&id);
         n.name = self.dm_names.get(&id).cloned();
         n.state.body = id;

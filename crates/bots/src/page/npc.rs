@@ -147,7 +147,7 @@ pub struct Npc {
     /// another page's body, drawn from the server's poses
     pub puppet: bool,
     pub name: Option<String>,
-    pub angles: Option<Vec<f64>>,
+    pub angles: Option<clash_core::rig::Angles>,
     pub foe: Option<i64>,
     pub senses_prime: bool,
     pub dead_at: Option<f64>,
