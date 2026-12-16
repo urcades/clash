@@ -9886,7 +9886,8 @@ const duelMain = (DM) => {
       const r = gunRounds(body, gun), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
       const rounds = Math.ceil(Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length)) / Math.max(1, Number(gun.row.pellets) || 1)); // (shellshock: shells)
       const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
-      heldSound(`loading:${body}`, "loading", stage === "start" && feed === "cylinder" ? at : null, stage === "start" && feed === "cylinder" ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
+      const oneByOne = stage === "start" && (feed === "cylinder" || feed === "tube"); // (a revolver's rounds, a shotgun's shells)
+      heldSound(`loading:${body}`, "loading", oneByOne ? at : null, oneByOne ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
       noiseAt("reload", at, undefined, body, 1, { stage, feed, weapon: gun.weapon, rounds });
       return;
     }
@@ -9937,7 +9938,11 @@ const duelMain = (DM) => {
   // A missile in flight (`f`: flying's or hurled's, `by` its owner) over
   // segment `seg`: passing within WHIZ_M of the listener (not its own) a
   // short hiss, once; of the clone's head (not its own), a noise it hears.
-  const WHIZ_M = 2.5;
+  // (gun sounds) A round's crack carries further (WHIZ_ROUND_M), and a
+  // shotgun's pellets passing together are a few cracks, not eight
+  // (WHIZ_BURST within WHIZ_BURST_MS).
+  const WHIZ_M = 2.5, WHIZ_ROUND_M = 4, WHIZ_BURST = 3, WHIZ_BURST_MS = 40;
+  const whizBurst = { t: -Infinity, n: 0 };
   function missilePasses(f, seg, by, round) {
     f.passed = f.passed || new Set();
     const a = seg.from.p, b = seg.to.p, ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
@@ -9950,10 +9955,16 @@ const duelMain = (DM) => {
       const t = ((ear[0] - a[0]) * ab[0] + (ear[1] - a[1]) * ab[1] + (ear[2] - a[2]) * ab[2]) / len2;
       if (!(t >= 0 && t < 1)) continue;
       const p = a.map((c, i) => c + ab[i] * t), near = Math.hypot(ear[0] - p[0], ear[1] - p[1], ear[2] - p[2]);
-      if (near > WHIZ_M) continue;
+      if (near > (round ? WHIZ_ROUND_M : WHIZ_M)) continue;
       f.passed.add(who);
       const v = seg.to.v;
-      noiseAt("whiz", p, undefined, by, 1, { speed: Math.hypot(v[0], v[1], v[2]), round, near }, who === PLAYER);
+      let heard = who === PLAYER;
+      if (heard && round) {
+        const t = performance.now();
+        if (t - whizBurst.t > WHIZ_BURST_MS) { whizBurst.t = t; whizBurst.n = 0; }
+        heard = ++whizBurst.n <= WHIZ_BURST;
+      }
+      noiseAt("whiz", p, undefined, by, 1, { speed: Math.hypot(v[0], v[1], v[2]), round, near }, heard);
     }
   }
   // A missile (`what` arrow | bolt | round | thrown) going into water at `p`.

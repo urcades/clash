@@ -1903,8 +1903,20 @@ window.Sound = (() => {
   function whiz(v, d) {
     const near = Math.max(0.2, Math.min(3, d.near || 1)), g = 1 / (0.6 + near);
     if (d.round) {
-      if ((d.speed || 0) > 343) noise(v, { dur: 0.006, type: "highpass", freq: 3500 * vary(0.08), q: 0.7, gain: 0.22 * g, attack: 0.0003 });
-      tone(v, { delay: 0.004, dur: 0.09 * vary(0.2), freq: 3200 * vary(0.1), to: 1700, glide: 0.09, gain: 0.02 * g, attack: 0.005 });
+      // (gun sounds) A round passing: faster than sound, its shock wave's
+      // crack (a sharp double snap, the N-wave's two edges: harder for a
+      // faster round, much louder the nearer it came) before a short
+      // tearing zip falling in pitch as it goes by; slower than sound,
+      // only the zip and a thin whine.
+      const speed = d.speed || 0, hard = Math.max(0, Math.min(1, (speed - 343) / 500)), close = Math.min(1.6, 1.2 / (0.4 + near));
+      if (speed > 343) {
+        noise(v, { dur: 0.004, type: "highpass", freq: 2600 * vary(0.08), q: 0.7, gain: (0.65 + 0.3 * hard) * close, attack: 0.0002 });
+        noise(v, { delay: 0.0025 + 0.002 * hard, dur: 0.004, type: "highpass", freq: 2200 * vary(0.08), q: 0.7, gain: (0.4 + 0.2 * hard) * close, attack: 0.0002 });
+        noise(v, { dur: 0.025 * vary(0.2), freq: 1400 * vary(0.1), q: 0.8, gain: 0.16 * close, attack: 0.0005 });
+      }
+      const zd = (0.09 + 0.05 * Math.min(1, near / 3)) * vary(0.15);
+      noise(v, { delay: 0.003, dur: zd, freq: [[0, 5200 * vary(0.1)], [zd, 1300 * vary(0.1)]], q: 4, gain: 0.13 * close, attack: zd * 0.25 });
+      tone(v, { delay: 0.003, dur: zd * 1.2, freq: 3400 * vary(0.1), to: 1100, glide: zd * 1.2, gain: (speed > 343 ? 0.02 : 0.05) * close, attack: zd * 0.3 });
       return;
     }
     const dur = (0.16 + 0.06 * near) * vary(0.15), f0 = 2400 * Math.min(1.3, Math.max(0.6, (d.speed || 50) / 50)) * vary(0.1);
@@ -1977,60 +1989,98 @@ window.Sound = (() => {
     }
     noise(v, { delay: 0.04, dur: 0.12 * vary(0.2), freq: [[0, 2000], [0.12, 900]], q: 1.2, gain: 0.015, attack: 0.02 });
   }
+  // (gun sounds) A sharp mechanical clack at `delay`: a click of steel on
+  // steel (`f` its pitch), `gain` how hard, `ringy` how much of a ring.
+  function clack(v, { delay = 0, f, gain, ringy = 0.25 }) {
+    noise(v, { delay, dur: 0.007, type: "highpass", freq: f * 1.6 * vary(0.08), q: 0.7, gain: gain * vary(0.12), attack: 0.0004 });
+    tone(v, { delay, dur: 0.025 * vary(0.15), type: "triangle", freq: f * vary(0.06), to: f * 0.75, gain: gain * 0.7 * vary(0.12), attack: 0.0008 });
+    if (ringy > 0) ring(v, { delay, f0: f * 1.3 * vary(0.05), decay: 0.08, gain: gain * ringy, n: 3 });
+  }
   // A gun's reload (SoundEvents' reload) by how it is fed: a magazine
-  // released, slid out and dropped clattering, then a full one seated and
-  // the slide racked; a rifle's the same with its heavier bolt pulled and
-  // let fly; a revolver's cylinder swung open and its empties tinkling
-  // out (each round then pushed in: loading), then snapped shut. Let go
-  // early, a click.
+  // released with a click, slid out and dropped clattering, then a full
+  // one slid in and seated with a hard clack and the slide pulled back and
+  // slammed home; a rifle's the same, heavier, its bolt racked; a
+  // revolver's cylinder unlatched and swung open, its empties tinkling
+  // out (each round then pushed in: loading), then snapped shut; a pump
+  // gun's shells thumbed in (loading), then its pump racked back and
+  // forward. Let go early, a click.
   function reload(v, d) {
     const feed = d.feed || "magazine";
     if (d.stage === "stop") {
-      tone(v, { dur: 0.015, type: "triangle", freq: 1700 * vary(0.08), gain: 0.03, attack: 0.001 });
+      clack(v, { f: 1700, gain: 0.08, ringy: 0 });
       return;
     }
     if (d.stage === "start") {
-      tone(v, { dur: 0.012, type: "triangle", freq: 1900 * vary(0.08), gain: 0.05, attack: 0.001 });
-      if (feed === "cylinder") {
-        noise(v, { delay: 0.03, dur: 0.06, freq: [[0, 1600], [0.06, 1000]], q: 3, gain: 0.03, attack: 0.01 });
-        ring(v, { delay: 0.09, f0: 1100 * vary(0.05), decay: 0.06, gain: 0.015, n: 3 });
-        for (let i = 0; i < 6; i++) ring(v, { delay: 0.25 + i * 0.03 * vary(0.5) + Math.random() * 0.05, f0: 3800 * vary(0.12), decay: 0.06, gain: 0.012 * vary(0.3), n: 2 });
+      if (feed === "tube") {
+        // (the gun tipped over, a shell taken from the belt)
+        noise(v, { dur: 0.08, freq: [[0, 900], [0.08, 600]], q: 1.5, gain: 0.04, attack: 0.02 });
+        clack(v, { delay: 0.1, f: 1400, gain: 0.05, ringy: 0 });
         return;
       }
-      noise(v, { delay: 0.02, dur: 0.07, freq: [[0, 1300], [0.07, 700]], q: 3, gain: 0.035, attack: 0.01 });
-      // (the empty magazine dropped on the floor)
-      tone(v, { delay: 0.4 * vary(0.1), dur: 0.04, type: "triangle", freq: 700 * vary(0.1), to: 500, gain: 0.04, attack: 0.001 });
-      ring(v, { delay: 0.4, f0: 1800 * vary(0.08), decay: 0.07, gain: 0.012, n: 3 });
-      tone(v, { delay: 0.5 * vary(0.1), dur: 0.03, type: "triangle", freq: 650 * vary(0.1), gain: 0.02, attack: 0.001 });
+      if (feed === "cylinder") {
+        clack(v, { f: 2000, gain: 0.12, ringy: 0.1 });
+        noise(v, { delay: 0.03, dur: 0.07, freq: [[0, 1600], [0.07, 1000]], q: 3, gain: 0.06, attack: 0.01 });
+        clack(v, { delay: 0.1, f: 1100, gain: 0.12, ringy: 0.35 });
+        // (the ejector pushed: the empties out and tinkling down)
+        noise(v, { delay: 0.2, dur: 0.05, freq: [[0, 1200], [0.05, 2000]], q: 3, gain: 0.04, attack: 0.01 });
+        for (let i = 0; i < 6; i++) ring(v, { delay: 0.3 + i * 0.03 * vary(0.5) + Math.random() * 0.06, f0: 3800 * vary(0.12), decay: 0.07, gain: 0.035 * vary(0.3), n: 2 });
+        return;
+      }
+      const heavy = feed === "rifle" ? 0.8 : 1;
+      // the release pressed, the magazine sliding out
+      clack(v, { f: 2300 * heavy, gain: 0.12, ringy: 0 });
+      noise(v, { delay: 0.03, dur: 0.09, freq: [[0, 1800 * heavy], [0.09, 800 * heavy]], q: 2.5, gain: 0.08, attack: 0.01 });
+      // (the empty magazine dropped on the floor, bouncing once)
+      const at = 0.42 * vary(0.1);
+      tone(v, { delay: at, dur: 0.04, type: "triangle", freq: 700 * heavy * vary(0.1), to: 500, gain: 0.1, attack: 0.001 });
+      ring(v, { delay: at, f0: 1800 * heavy * vary(0.08), decay: 0.08, gain: 0.03, n: 3 });
+      tone(v, { delay: at + 0.1 * vary(0.2), dur: 0.03, type: "triangle", freq: 650 * heavy * vary(0.1), gain: 0.05, attack: 0.001 });
       return;
     }
     if (d.stage !== "done") return;
     if (feed === "cylinder") {
-      noise(v, { dur: 0.04, freq: [[0, 900], [0.04, 1500]], q: 3, gain: 0.025, attack: 0.008 });
-      tone(v, { delay: 0.04, dur: 0.02, type: "triangle", freq: 1300 * vary(0.06), gain: 0.07, attack: 0.001 });
-      ring(v, { delay: 0.04, f0: 1250 * vary(0.05), decay: 0.08, gain: 0.02, n: 3 });
+      noise(v, { dur: 0.05, freq: [[0, 900], [0.05, 1600]], q: 3, gain: 0.05, attack: 0.008 });
+      clack(v, { delay: 0.05, f: 1300, gain: 0.22, ringy: 0.3 });
+      // (the cylinder's ratchet as it is turned to the first round)
+      for (let i = 0; i < 2; i++) clack(v, { delay: 0.16 + i * 0.07, f: 2600, gain: 0.05, ringy: 0 });
       return;
     }
-    const rifle = feed === "rifle", bolt = rifle ? 0.75 : 1;
-    noise(v, { dur: 0.05, freq: [[0, 700], [0.05, 1300]], q: 2.5, gain: 0.03, attack: 0.01 });
-    tone(v, { delay: 0.05, dur: 0.02, type: "triangle", freq: 1100 * vary(0.06), gain: 0.07, attack: 0.001 });
-    // the slide or bolt pulled back and let fly home
-    const back = 0.2 + 0.05 * Math.random();
-    noise(v, { delay: back, dur: 0.05, freq: [[0, 1600 * bolt], [0.05, 900 * bolt]], q: 3, gain: 0.035, attack: 0.006 });
-    ring(v, { delay: back + 0.05, f0: 1500 * bolt * vary(0.05), decay: 0.05, gain: 0.015, n: 3 });
-    tone(v, { delay: back + 0.12, dur: 0.025, type: "triangle", freq: 900 * bolt * vary(0.06), gain: 0.08, attack: 0.001 });
-    ring(v, { delay: back + 0.12, f0: 1300 * bolt * vary(0.05), decay: 0.09, gain: 0.025, n: 3 });
+    if (feed === "tube") {
+      // the pump racked back and slammed forward
+      noise(v, { dur: 0.08, freq: [[0, 700], [0.08, 1300]], q: 2, gain: 0.07, attack: 0.01 });
+      clack(v, { delay: 0.08, f: 750, gain: 0.22, ringy: 0.2 });
+      noise(v, { delay: 0.12, dur: 0.07, freq: [[0, 1300], [0.07, 700]], q: 2, gain: 0.07, attack: 0.01 });
+      clack(v, { delay: 0.2, f: 950, gain: 0.26, ringy: 0.3 });
+      return;
+    }
+    const bolt = feed === "rifle" ? 0.75 : 1;
+    // the full magazine slid in and seated (a hard clack, a palm's slap)
+    noise(v, { dur: 0.06, freq: [[0, 800 * bolt], [0.06, 1600 * bolt]], q: 2.5, gain: 0.06, attack: 0.01 });
+    clack(v, { delay: 0.06, f: 1200 * bolt, gain: 0.22, ringy: 0.2 });
+    tone(v, { delay: 0.065, dur: 0.05, freq: 190 * vary(0.1), to: 90, gain: 0.1, attack: 0.002 });
+    // the slide or bolt pulled back (a scrape, a click at the end) and let fly home
+    const back = 0.22 + 0.05 * Math.random();
+    noise(v, { delay: back, dur: 0.06, freq: [[0, 1300 * bolt], [0.06, 2200 * bolt]], q: 3, gain: 0.07, attack: 0.006 });
+    clack(v, { delay: back + 0.06, f: 2000 * bolt, gain: 0.1, ringy: 0 });
+    clack(v, { delay: back + 0.13, f: 900 * bolt, gain: 0.28, ringy: 0.3 });
   }
-  // (held) A revolver's rounds going in, one every `roundMs`: a round's
-  // brass sliding in and a small click.
+  // (held) A revolver's rounds or a pump gun's shells going in, one every
+  // `roundMs`: a round's brass sliding into its chamber and a click; a
+  // shell pushed past the lifter into the tube with a duller clack.
   function loading(v, d) {
     let stopped = false, timer = null, n = 0;
-    const every = Math.max(150, d.roundMs || 500), most = Number.isFinite(d.rounds) && d.rounds > 0 ? d.rounds : 6;
+    const every = Math.max(150, d.roundMs || 500), most = Number.isFinite(d.rounds) && d.rounds > 0 ? d.rounds : 6, tube = d.feed === "tube";
     function next() {
       if (stopped || n >= most) return;
       const at = Math.max(0, st.ctx.currentTime - v.at + 0.01);
-      noise(v, { delay: at, dur: 0.03, freq: 2600 * vary(0.1), q: 3, gain: 0.015, attack: 0.008 });
-      tone(v, { delay: at + 0.03, dur: 0.012, type: "triangle", freq: 2200 * vary(0.08), gain: 0.03, attack: 0.001 });
+      if (tube) {
+        noise(v, { delay: at, dur: 0.06, freq: [[0, 1300], [0.06, 700]], q: 2, gain: 0.06, attack: 0.01 });
+        clack(v, { delay: at + 0.06, f: 1500, gain: 0.13, ringy: 0.1 });
+        tone(v, { delay: at + 0.06, dur: 0.04, freq: 280 * vary(0.1), to: 160, gain: 0.06, attack: 0.002 });
+      } else {
+        noise(v, { delay: at, dur: 0.035, freq: 2600 * vary(0.1), q: 3, gain: 0.045, attack: 0.008 });
+        clack(v, { delay: at + 0.035, f: 2300, gain: 0.12, ringy: 0.15 });
+      }
       n++;
       timer = setTimeout(next, every * vary(0.05));
     }
