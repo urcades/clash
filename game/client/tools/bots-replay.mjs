@@ -214,6 +214,14 @@ function dumpFrame() {
   if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null });
   dumped.push(JSON.stringify(o));
 }
+// (--think <file>: the arguments of every Core.think, one JSON line each,
+// [frame, front, back] with functions left out: replay.rs --think the same)
+const thinkTo = opt("think", null), thought = [];
+const jr = (k, v) => (typeof v === "function" ? undefined : typeof v === "number" ? r6(v) : v instanceof Set ? [...v] : v instanceof Map ? [...v] : v);
+if (thinkTo) {
+  const C = (own ? g : globalThis).Core, think0 = C.think;
+  C.think = function think(a, b, rng) { thought.push(JSON.stringify([frameNo, a, b], jr)); return think0.call(this, a, b, rng); };
+}
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;
 for (const e of events) {
@@ -240,6 +248,7 @@ for (const e of events) {
 }
 process.stdout.write(out.join("\n") + "\n");
 if (dumpTo) fs.writeFileSync(dumpTo, dumped.join("\n") + "\n");
+if (thinkTo) fs.writeFileSync(thinkTo, thought.join("\n") + "\n");
 // (Rust core, slice 6: --keys, each random stream's key and how many it drew, for the native host's port)
 if (args.includes("--keys")) for (const [k, n] of drawn) warn(`key ${n} ${k}`);
 const used = process.cpuUsage(cpu0);

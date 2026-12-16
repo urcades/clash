@@ -157,3 +157,73 @@ fn string(t: &str, b: &[u8], i: &mut usize) -> Option<String> {
         *i += ch.len_utf8();
     }
 }
+
+/// A number as bots-replay's `r6` writes it: 12 significant digits;
+/// a non-finite one as its name, a string.
+pub fn r6(v: f64) -> String {
+    if v.is_finite() {
+        clash_core::js::show(format!("{:.11e}", v).parse::<f64>().unwrap_or(v))
+    } else {
+        format!("\"{}\"", clash_core::js::show(v))
+    }
+}
+
+fn quote(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// JSON.stringify(v) with numbers as `r6` (undefined: left out of a
+/// record, null in a list).
+pub fn stringify(v: &Val) -> String {
+    let mut out = String::new();
+    write(v, &mut out);
+    out
+}
+fn write(v: &Val, out: &mut String) {
+    match v.inner() {
+        Val::Undef | Val::Null => out.push_str("null"),
+        Val::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Val::Num(n) => out.push_str(&r6(*n)),
+        Val::Str(s) => quote(s.as_str(), out),
+        Val::Arr(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write(x, out);
+            }
+            out.push(']');
+        }
+        Val::Obj(kv) => {
+            out.push('{');
+            let mut first = true;
+            for (k, x) in kv {
+                if x.is_undef() {
+                    continue;
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                quote(k.as_str(), out);
+                out.push(':');
+                write(x, out);
+            }
+            out.push('}');
+        }
+        _ => out.push_str("null"),
+    }
+}

@@ -8971,7 +8971,7 @@ const duelMain = (DM) => {
     const t = performance.now();
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     // (deathmatch, slice 2: each npc hears it, from where it stands)
-    if (pos) for (const n of npcs.values()) if (!n.puppet) drive(n, () => {
+    if (pos && !window.duelPlainView) for (const n of npcs.values()) if (!n.puppet) drive(n, () => { // (the plain view: the server's bots hear nothing yet)
       // (weather, slice 2: the rain's own noise masks a share of what the
       // clone would hear, all of it out in the rain, half under a roof)
       let masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cb.state.pos[0], cb.state.pos[1] + 1.7, cb.state.pos[2]]) ? 1 : 0.5) : 1;
@@ -11815,13 +11815,13 @@ const duelMain = (DM) => {
       const gunnerA = Gunner.args(cb.gnr, seen, null, asks ? gunnerCtx(seen, open, now) : null, ak, now);
       // (its pick depends on whether the bow is thrown, Archer's: both ready)
       const trk = Thrower.knobs(tuningValues), seenAt = cb.throwerSeenAt, throwerA = [false, true].map((bowThrow) => (cb.throwerSeenAt = seenAt, Thrower.args(cb.thr, seen, null, asks ? throwerCtx(seen, open, now, bowThrow) : null, trk, ak, now)));
-      const weatherA = asks && cb.state.pos ? WeatherMind.args(cb.wits, seen, null, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
+      const weatherA = asks && cb.state.pos && !window.duelPlainView ? WeatherMind.args(cb.wits, seen, null, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
       const brinkA = asks && cb.state.pos && cloneOnFeet ? Brink.args(cb.brink, null, {
         b: Place.current(), hazard, me: cb.state.pos, you: youP, youDown: !!(seen && seen.other && seen.other.down), youAlive: !(seen && seen.other && seen.other.alive === false),
         radii: sr + yr, stand: Feet.strike(Number(seen && seen.self && seen.self.reach) || 1, sr + yr),
         shovedMe: now - (shovedAt.get(cb.id) ?? -Infinity), shovedYou: now - (shovedAt.get(PLAYER) ?? -Infinity), take: !!cb.take,
       }, bk, now) : null;
-      const hzA = hzOn ? hazardArgs(seen, now, frameMs / 1000) : null;
+      const hzA = hzOn && !window.duelPlainView ? hazardArgs(seen, now, frameMs / 1000) : null; // (the plain view: no weather or hazard minds yet)
       const [[fa, wardedD, wa, pa], [dr, gr, mr, ar, nr, tr, wr, brr, hr]] = Core.think(
         { told: feetTold, first: firstA, senses: cb.senses.core, steer: steerA, ward: wardA, pace: paceA, inside: Feet.inside, ducks: Pace.ducker(seen, paceCtx), scale: Pace.dashScale, attackCost: Pace.costOf(paceCtx) },
         { retches, dress: dressA, gear: gearA && gearA.args, mend: mendA, archer: archerA, gunner: gunnerA, thrower: throwerA.map((t) => t.args), weather: weatherA, brink: brinkA, hazard: hzA, kit: gearA && gearA.kit, flight: throwerA.map((t) => t.flight), world: hzA ? hzA.world : null },

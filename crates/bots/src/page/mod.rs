@@ -4,6 +4,7 @@
 pub mod clone;
 pub mod cut;
 pub mod dm;
+pub mod guard;
 pub mod jsx;
 pub mod knobs;
 pub mod movement;

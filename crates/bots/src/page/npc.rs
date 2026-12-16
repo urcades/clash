@@ -162,6 +162,8 @@ pub struct Npc {
     pub press: bool,
     pub vel: [f64; 3],
     pub prev_at: Option<(f64, [f64; 3])>,
+    /// Its guard (`n.guard`).
+    pub guard: super::guard::Guard,
 }
 
 impl Npc {
@@ -191,6 +193,7 @@ impl Npc {
             press: false,
             vel: [0.0; 3],
             prev_at: None,
+            guard: super::guard::create(id),
         }
     }
 }
