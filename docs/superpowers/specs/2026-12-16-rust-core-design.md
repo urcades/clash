@@ -180,6 +180,11 @@ A part moves when the loop around it moves with it.
      core's too (`feet_fn`). Checked over 46,000 random decisions (the
      feet's memory and the plain mind's included) and 40,000 random
      bodies against the old feet.js.
+     Brink (`brink.rs`, slice 5o): the drops round a body, driving the
+     player to one behind them and keeping its own back off one, over the
+     core's mirror of the place (`Core.place`) and Hazard's zones. Checked
+     over 15,900 random senses and decisions on the arena and the hall
+     against the old brink.js.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one

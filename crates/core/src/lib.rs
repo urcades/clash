@@ -22,6 +22,7 @@ pub mod attack;
 pub mod attack_data;
 pub mod blade;
 pub mod blade_data;
+pub mod brink;
 pub mod feet;
 pub mod gear;
 pub mod cower;

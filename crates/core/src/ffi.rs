@@ -1258,3 +1258,35 @@ pub extern "C" fn feet_fn() -> u32 {
     };
     tape_answer(&r)
 }
+
+// ---- the minds' sense of edges (slice 5o) ----
+fn place_of(v: &crate::val::Val) -> Option<&'static Place> {
+    if v.finite() { Some(unsafe { place(v.num() as u32) }) } else { None }
+}
+/// Tape [st, d, ctx, place (its core handle; null: none), H, k, now] →
+/// [st, { decision, pushy, press, kind, say }] (Brink.decide).
+#[unsafe(no_mangle)]
+pub extern "C" fn brink_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::brink::decide(&mut st, &a[1], &a[2], place_of(&a[3]), &a[4], &a[5], a[6].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+/// Tape [name, place, H, p, dir, k]: sense (dir [x, z]) or around → the
+/// drop or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn brink_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(6, Val::Undef);
+    let k = crate::brink::K::of(&a[5]);
+    let p = [a[3].n(0), a[3].n(1), a[3].n(2)];
+    let e = match (place_of(&a[1]), a[0].str().unwrap_or("")) {
+        (Some(b), "sense") => crate::brink::sense(b, &a[2], p, [a[4].n(0), a[4].n(1)], &k),
+        (Some(b), "around") => crate::brink::around(b, &a[2], p, &k),
+        _ => None,
+    };
+    tape_answer(&e.map(|e| e.to_val()).unwrap_or(Val::Null))
+}

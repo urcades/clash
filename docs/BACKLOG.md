@@ -318,8 +318,11 @@ Blade's reading of armour and cover (`crates/core/src/gear.rs`,
 it strikes and with what blow (exact over 41,600 random calls); and so are
 its feet (Feet: the measure, circling, stepping in, re-arming, being hurt,
 fleeing, cowering and pleading, `crates/core/src/feet.rs`), exact over
-46,000 random decisions. Left in slice 5: Dress, Guard, Clone and the view
-itself. Under them, the swing's posing (attack.js's arm through
+46,000 random decisions; and so is its sense of edges (Brink: driving you
+to a drop, keeping its own back from one, `crates/core/src/brink.rs`, over
+the core's mirror of the place), exact over 15,900 random checks on the
+arena and the hall. Left in slice 5: Dress, Guard, Hazard, Clone and the
+view itself. Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from
 attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of
