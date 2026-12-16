@@ -807,6 +807,48 @@ pub fn reset(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(reset_in)
 }
 
+/// The loose bodies a [`reset`] would remove (corpses and cut pieces,
+/// not lying items, which the reset puts back), removed ahead of it, a few
+/// per transaction; returns how many. A match's corpses are about half a
+/// megabyte of writes each, so a long match's took the reset's one
+/// transaction over fold3's 64 MB limit, and every reset after failed
+/// (2026-12-16). Lying items are left to the reset: their rows go with
+/// their pieces there.
+pub fn clear_loose_ahead(db: &Db<Arena>) -> fold3::Result<usize> {
+    let ids: Vec<BodyId> = db.read(|r| {
+        let mut items: BTreeSet<BodyId> = BTreeSet::new();
+        let mut loose: BTreeSet<BodyId> = BTreeSet::new();
+        for row in r.pieces.iter() {
+            let (id, p) = row?;
+            if p.kind == Kind::Item {
+                items.insert(id);
+            } else {
+                loose.insert(id);
+            }
+        }
+        for row in r.bodies.range(FIRST_PIECE..) {
+            let id = row?.0;
+            if !items.contains(&id) {
+                loose.insert(id);
+            }
+        }
+        Ok(loose.into_iter().collect())
+    })?;
+    for chunk in ids.chunks(LOOSE_PER_WRITE) {
+        db.write(|tx| {
+            for &id in chunk {
+                remove_loose(tx, id)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(ids.len())
+}
+
+/// Loose bodies [`clear_loose_ahead`] removes in one transaction (a few
+/// megabytes of writes at most).
+const LOOSE_PER_WRITE: usize = 4;
+
 /// [`reset`] inside a caller's transaction (deathmatch, slice 5: the
 /// match's fresh arena, its bodies made after it).
 pub(crate) fn reset_in(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {

@@ -1531,6 +1531,14 @@ impl Match {
         let clock = self.match_row().clock_ms;
         // (the bodies made in a transaction after the reset's: in one, a new
         // body's views kept the old one's harm; see [`lay_and_seat`])
+        // (the reset's biggest writes, the corpses and the marks on the
+        // arena, made ahead in small transactions: in the reset's one they
+        // took it over fold3's 64 MB limit)
+        let t = std::time::Instant::now();
+        match clear_ahead(&self.db) {
+            Ok(n) => println!("dm: {n} corpses and pieces cleared ahead of the reset in {} ms", t.elapsed().as_millis()),
+            Err(e) => eprintln!("dm: could not clear ahead of the reset: {e}"),
+        }
         let r = self
             .db
             .write(|tx| {
@@ -1730,6 +1738,39 @@ fn roster_frame(inner: &Inner) -> String {
         out.push_str(&format!("{id} {}\n", s.name));
     }
     out
+}
+
+/// Rows of an arena-wide table [`clear_ahead`] removes in one transaction.
+const DRAIN_PER_WRITE: usize = 20_000;
+
+/// What [`fresh_in`] would clear that can grow without bound in a match,
+/// cleared ahead of it in small transactions: the loose bodies (corpses,
+/// cut pieces), then the arena's marks, blood and changes and the weather
+/// grid. Returns how many loose bodies went.
+fn clear_ahead(db: &Db<Arena>) -> fold3::Result<usize> {
+    let n = crate::bodies::clear_loose_ahead(db)?;
+    macro_rules! drain {
+        ($t:ident) => {
+            loop {
+                let keys: Vec<_> = db.read(|r| r.$t.iter().take(DRAIN_PER_WRITE).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>())?;
+                if keys.is_empty() {
+                    break;
+                }
+                db.write(|tx| {
+                    for k in &keys {
+                        tx.$t.remove(k)?;
+                    }
+                    Ok(())
+                })?;
+            }
+        };
+    }
+    drain!(paint_arena);
+    drain!(paint_place);
+    drain!(place_changes);
+    drain!(grid_cells);
+    drain!(harms);
+    Ok(n)
 }
 
 /// (Slice 5) The arena made fresh in `tx`, for a match: `R`'s reset, then
