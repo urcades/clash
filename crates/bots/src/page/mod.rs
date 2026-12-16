@@ -2,6 +2,7 @@
 //! them: each a file of the same name, line for line with the JavaScript;
 //! `world` is main.js's own state and handlers.
 pub mod clone;
+pub mod dm;
 pub mod jsx;
 pub mod movement;
 pub mod npc;

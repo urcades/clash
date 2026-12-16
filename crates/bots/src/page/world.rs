@@ -8,6 +8,8 @@ use super::place::{self, Built};
 use super::target;
 use clash_core::js;
 use crate::net::Msg;
+use super::dm;
+use clash_core::val::Val;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The host's player: a ghost, a body the server never has.
@@ -15,6 +17,17 @@ pub const GHOST: i64 = 7;
 /// The clone's id in the match (none: 0).
 pub const CLONE: i64 = 0;
 pub const MAX_FIGHTERS: i64 = 6;
+
+/// The arms rows (the `arms` frame).
+#[derive(Debug, Clone)]
+pub struct Arms {
+    pub weapons: Val,
+    pub attacks: Val,
+    pub materials: Val,
+    pub bows: Val,
+    pub throws: Val,
+    pub guns: Val,
+}
 
 #[derive(Default)]
 pub struct World {
@@ -35,11 +48,32 @@ pub struct World {
     pub tuning: HashMap<String, f64>,
     /// `deaths`: the death rows, by body.
     pub deaths: BTreeMap<i64, crate::net::Death>,
+    /// The socket is open.
+    pub open: bool,
+    /// The lines sent, waiting for the socket.
+    pub out: Vec<String>,
+    /// `driving`: the bot driven now.
+    pub driving: Option<i64>,
+    /// `arms`: the arms rows (null until the frame comes).
+    pub arms: Option<Arms>,
+    /// `pieces.connected`: the pieces frame has come since the socket opened.
+    pub pieces_connected: bool,
     /// `sets`: the bodies whose voxels are here (by id; the voxels come later).
     pub sets: HashSet<i64>,
 }
 
 impl World {
+    /// `net.send(line)` on the host: worded for the ghost when no bot is
+    /// driven, said only when it names no body or the bot driven.
+    pub fn send(&mut self, line: &str) -> bool {
+        let l = if self.driving.is_none() { dm::mine(line, GHOST) } else { line.to_string() };
+        if !dm::host_line(&l, &self.dm_bots, self.driving) || !self.open {
+            return false;
+        }
+        self.out.push(l);
+        true
+    }
+
     /// `Number(tuningValues[key])`, None when not there.
     pub fn tuned(&self, key: &str) -> Option<f64> {
         self.tuning.get(key).copied()
@@ -76,6 +110,20 @@ impl World {
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Arms { weapons, attacks, materials, bows, throws, guns } => {
+                // TODO(6c): Net.usableArms (the player's held weapon in it): the ghost holds none
+                let or_obj = |v: Option<Val>| v.filter(|v| v.truthy()).unwrap_or_else(Val::obj);
+                self.arms = Some(Arms { weapons, attacks, materials, bows: or_obj(bows), throws: or_obj(throws), guns: or_obj(guns) });
+                self.send("items");
+            }
+            Msg::Pieces { .. } => {
+                // TODO(6c): the pieces themselves (Pieces.sync, the floor's items)
+                let connecting = !self.pieces_connected;
+                self.pieces_connected = true;
+                if connecting {
+                    self.send("life");
+                }
+            }
             Msg::Blocks(changes) => {
                 if let Some(b) = self.place.as_mut() {
                     b.apply(&changes);

@@ -28,42 +28,35 @@ pub struct Host {
     /// `&guns`: the guns-only match (Shellshock).
     pub guns: bool,
     rng: Box<dyn Random>,
-    /// The lines sent, waiting to be taken.
-    out: Vec<String>,
-    /// The socket is open.
-    open: bool,
     /// What the page knows of the match (main.js's closures).
     pub world: page::World,
 }
 
 impl Host {
     pub fn new(guns: bool, rng: Box<dyn Random>) -> Host {
-        Host { guns, rng, out: Vec::new(), open: false, world: page::World::default() }
+        Host { guns, rng, world: page::World::default() }
     }
 
     /// A line sent on the socket (dropped while it is not open, as
     /// net.send answers false).
     fn send(&mut self, line: String) -> bool {
-        if !self.open {
-            return false;
-        }
-        self.out.push(line);
-        true
+        self.world.send(&line)
     }
 
     /// The lines sent since last taken.
     pub fn take_lines(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.out)
+        std::mem::take(&mut self.world.out)
     }
 
     /// The socket opened.
     pub fn opened(&mut self, _now: f64) {
-        self.open = true;
+        self.world.open = true;
     }
 
     /// The socket closed.
     pub fn closed(&mut self, _now: f64) {
-        self.open = false;
+        self.world.open = false;
+        // TODO(6c): main.js's close handler (pieces.connected false etc.)
     }
 
     /// Timers due by `now` run (the page's setTimeout and setInterval).
