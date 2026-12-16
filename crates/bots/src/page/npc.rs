@@ -198,6 +198,8 @@ pub struct Npc {
     pub paid: Option<(f64, f64)>,
     /// its drawn top over its feet (n.top), once posed
     pub top: Option<f64>,
+    /// its bones as last placed (Rig.matrices: 16 f32 a bone)
+    pub bones: Vec<f32>,
     /// a puppet's poses (n.track)
     pub track: super::dm::Track,
 }
@@ -261,6 +263,7 @@ impl Npc {
             router: super::pose::Router::default(),
             paid: None,
             top: None,
+            bones: Vec::new(),
             track: super::dm::Track::default(),
         }
     }

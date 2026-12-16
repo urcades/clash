@@ -1213,7 +1213,7 @@ impl World {
             }
             any = true;
             let v = super::gun::leaving(d, speed, Some(vel));
-            self.flying.insert(q, super::world::Flying { confirmed: false, by: id, round: true, p: from, v, born: now, done: false, weapon: round_name.clone(), kg, c: super::gun::drag_per_m(&k, kg), len: 0.015 });
+            self.flying.insert(q, super::world::Flying { confirmed: false, by: id, round: true, p: from, v, born: now, done: false, weapon: round_name.clone(), kg, c: super::gun::drag_per_m(&k, kg), len: 0.015, met: vec![] });
         }
         if !any {
             return;

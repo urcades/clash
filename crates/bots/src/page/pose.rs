@@ -519,7 +519,6 @@ impl World {
             let feet = if p.feet.ready { Some(&p.feet) } else { None };
             m.angles(&st, feet, a);
         }
-        n.top = Some(self.move_c.HEIGHT); // TODO: its drawn top (the voxels' highest, posed)
         // Motion.root: drawn where its posture puts it (standing: its place)
         n.root.pos = n.state.pos;
         n.root.yaw = n.pose.yaw;

@@ -39,6 +39,48 @@ pub struct Flying {
     pub kg: f64,
     pub c: f64,
     pub len: f64,
+    /// the blocks it met (roundMeets' `f.met`)
+    pub met: Vec<usize>,
+}
+
+/// `flying` as the page's Map keeps it: in the order first put (round ids
+/// are not in firing order), so they fly in the page's order.
+#[derive(Debug, Default)]
+pub struct Flights {
+    order: Vec<i64>,
+    map: std::collections::HashMap<i64, Flying>,
+}
+
+impl Flights {
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+    pub fn contains_key(&self, id: &i64) -> bool {
+        self.map.contains_key(id)
+    }
+    pub fn insert(&mut self, id: i64, f: Flying) {
+        if self.map.insert(id, f).is_none() {
+            self.order.push(id);
+        }
+    }
+    pub fn remove(&mut self, id: &i64) {
+        if self.map.remove(id).is_some() {
+            self.order.retain(|x| x != id);
+        }
+    }
+    pub fn get_mut(&mut self, id: &i64) -> Option<&mut Flying> {
+        self.map.get_mut(id)
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &i64> {
+        self.order.iter()
+    }
+}
+
+impl std::ops::Index<&i64> for Flights {
+    type Output = Flying;
+    fn index(&self, id: &i64) -> &Flying {
+        &self.map[id]
+    }
 }
 
 #[derive(Default)]
@@ -93,7 +135,9 @@ pub struct World {
     pub floor_items: BTreeMap<i64, i64>,
     pub armour: BTreeMap<i64, Vec<crate::net::WornPiece>>,
     /// `flying`: the rounds flown here, by id: confirmed by the floor frame.
-    pub flying: BTreeMap<i64, Flying>,
+    pub flying: Flights,
+    /// each body's voxels, placed (cuttable's rigid, placeBody)
+    pub vox: std::collections::HashMap<i64, super::fly::Vox>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
     /// `Math.random` (the host's: keyed by the page's callers in a replay).
@@ -308,6 +352,7 @@ impl World {
                     }
                     self.sets.insert(body);
                 }
+                self.vox_changes(body, &changes);
                 if !changes.is_empty() {
                     if let Some(n) = self.npc_mut(body) {
                         n.hit_at = now; // (a blow ends its wrap; Target.hurt)
@@ -344,8 +389,9 @@ impl World {
             Msg::Grid(g) => self.grid_w.load(&g),
             Msg::GridChange(c) => self.grid_w.change(c),
             Msg::GridClock(s) => self.grid_w.server = Some((s, now)),
-            Msg::Snapshot { body, .. } => {
+            Msg::Snapshot { body, voxels } => {
                 let body = i64::from(body);
+                self.vox_snapshot(body, &voxels);
                 if body > CLONE && body <= MAX_FIGHTERS {
                     self.add_npc(now, "snapshot", body, None);
                 }

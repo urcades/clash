@@ -103,22 +103,29 @@ impl Host {
             self.world.npc_think(i, now);
             self.world.driving = None;
         }
+        // (dmFrame: right after the thinking, so each bot's pose reported
+        // is the one it was last drawn in, a frame ago)
+        self.world.dm_frame(now);
         for i in 0..self.world.npcs.len() {
             if self.world.npcs[i].puppet {
-                if self.world.sets.contains(&self.world.npcs[i].id) {
-                    self.world.puppet_set(i, now);
+                if self.world.sets.contains(&self.world.npcs[i].id) && self.world.puppet_set(i, now) {
+                    self.world.place_npc(i);
                 }
                 continue;
             }
             self.world.driving = Some(self.world.npcs[i].id);
             self.world.npc_pose(i, now);
             self.world.driving = None;
+            if self.world.sets.contains(&self.world.npcs[i].id) {
+                self.world.place_npc(i);
+            }
         }
+        // (bowFly: the rounds the bots fired, after every body is placed)
+        self.world.bow_fly(now, dt);
         // (galeFrame, rainFrame: late in the page's frame, once it draws)
         if self.world.rig.is_some() {
             self.world.weather_frame(now);
         }
         // TODO(6d): corpsesFrame
-        self.world.dm_frame(now);
     }
 }
