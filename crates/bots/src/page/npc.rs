@@ -127,6 +127,8 @@ pub struct Walker {
 /// Its fighter (Bout.fighter), as far as ported.
 #[derive(Debug, Clone, Default)]
 pub struct Fighter {
+    /// its grasp (left, right), from its caps
+    pub grasp: (bool, bool),
     pub locked: bool,
     pub crumpled: bool,
     /// the body it fights (its live weapon's foe)
@@ -164,6 +166,17 @@ pub struct Npc {
     pub prev_at: Option<(f64, [f64; 3])>,
     /// Its guard (`n.guard`).
     pub guard: super::guard::Guard,
+    /// struckAt, and when Mend, the Archer and the Thrower last looked
+    /// for a blow (mendSeenAt, archerSeenAt, throwerSeenAt).
+    pub struck_at: f64,
+    pub mend_seen_at: f64,
+    pub archer_seen_at: f64,
+    pub thrower_seen_at: f64,
+    /// Its gun's recoil (Gun.recoilNew), wrapping, a take asked (item, at).
+    pub recoil: super::gun::Recoil,
+    pub wrapping: bool,
+    pub wrap_asked: bool,
+    pub take: Option<(i64, f64)>,
 }
 
 impl Npc {
@@ -194,6 +207,14 @@ impl Npc {
             vel: [0.0; 3],
             prev_at: None,
             guard: super::guard::create(id),
+            struck_at: f64::NEG_INFINITY,
+            mend_seen_at: f64::NEG_INFINITY,
+            archer_seen_at: f64::NEG_INFINITY,
+            thrower_seen_at: f64::NEG_INFINITY,
+            recoil: super::gun::recoil_new(),
+            wrapping: false,
+            wrap_asked: false,
+            take: None,
         }
     }
 }

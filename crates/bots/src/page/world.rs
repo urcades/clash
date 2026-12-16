@@ -101,6 +101,13 @@ pub struct World {
     pub lungs: HashMap<i64, f64>,
     pub blood: BTreeMap<i64, crate::net::Blood>,
     pub breaks: Vec<crate::net::Break>,
+    /// `blood.wounds`: the open wounds, by `body:seq`, in the order come
+    /// (Blood.wounds keeps a wound where it was).
+    pub wounds: Vec<((i64, i64), crate::net::Wound)>,
+    /// `organsState`: each body's retching (since, every).
+    pub organs: HashMap<i64, (Option<f64>, f64)>,
+    /// Hazard.make(place)'s zones (for Brink), made with the place.
+    pub zones: Option<Val>,
     /// The rig's posing (Motion), made with the rig, and the reaches
     /// measured on it.
     pub motion: Option<Box<clash_core::motion::Motion>>,
@@ -108,6 +115,9 @@ pub struct World {
     /// The frame's number and each Core.think's arguments as JSON
     /// (replay --think), when kept.
     pub frame_no: u64,
+    /// `last` and the frame's `frameMs` (frameOnce's).
+    pub last: f64,
+    pub frame_ms: f64,
     pub think_log: Option<Vec<String>>,
 }
 
@@ -163,6 +173,20 @@ impl World {
             }
             Msg::Death(deaths) => self.deaths = deaths,
             Msg::Blood(b) => self.blood = b,
+            Msg::Organs(rows) => {
+                self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
+            }
+            // TODO(6e): Bout.holdWhole while a cut runs (melee)
+            Msg::Wounds(list) => {
+                let key = |w: &crate::net::Wound| (w.body, w.seq);
+                self.wounds.retain(|(k, _)| list.iter().any(|w| key(w) == *k));
+                for w in list {
+                    match self.wounds.iter_mut().find(|(k, _)| *k == key(&w)) {
+                        Some(e) => e.1 = w,
+                        None => self.wounds.push((key(&w), w)),
+                    }
+                }
+            }
             // TODO(6e): Bout.holdWhole while a cut runs (melee)
             Msg::Breaks(b) => self.breaks = b,
             Msg::ItemVoxels { item, voxels } => {
@@ -484,6 +508,11 @@ impl World {
         }
         self.place = Some(b);
         self.place.as_mut().unwrap().apply(changes);
+        // (Place.listen: the hazards made anew, each bot's hazard mind afresh)
+        self.zones = Some(super::hazard::zones(self.place.as_ref().unwrap()));
+        for n in self.npcs.iter_mut() {
+            n.minds.hazard = super::minds::hazard_create();
+        }
     }
 
     /// One JSON line of the bots' state (bots-replay.mjs --dump's).

@@ -15,6 +15,7 @@ const MASK = new Set(["rig", "senses"]);
 function diff(x, y, path, out) {
   if (out.length >= most) return;
   if (x === y) return;
+  if (/\.brink\[3\]$/.test(path)) return; // (the core place's handle)
   if (typeof x === "number" && typeof y === "number" && (x === y || (Number.isNaN(x) && Number.isNaN(y)))) return;
   if (x && y && typeof x === "object" && typeof y === "object" && Array.isArray(x) === Array.isArray(y)) {
     if (Array.isArray(x)) {

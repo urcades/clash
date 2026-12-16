@@ -89,6 +89,8 @@ impl Host {
     pub fn frame(&mut self, now: f64) {
         // TODO(6d): frameOnce up to here (main.js 11406-12076)
         self.world.burden_memo.clear();
+        self.world.frame_ms = (now - self.world.last).max(0.0);
+        self.world.last = now;
         self.world.choose_foes(now);
         for i in 0..self.world.npcs.len() {
             if self.world.npcs[i].puppet {
