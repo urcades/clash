@@ -910,3 +910,16 @@ pub extern "C" fn mend_decide() -> u32 {
     let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num());
     tape_answer(&Val::Arr(vec![m, r]))
 }
+
+// ---- the clone and the bow (slice 5h) ----
+/// Tape [a, view, d, ctx, knobs, now, limit] → [a, { decision, guard,
+/// lines, say, loose, drawing[, throwBow] }] (its `fetched` a list).
+#[unsafe(no_mangle)]
+pub extern "C" fn archer_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}

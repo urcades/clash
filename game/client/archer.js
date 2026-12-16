@@ -224,152 +224,27 @@ window.Archer = (() => {
     return [clampLim(M[0] + ux * ahead - uz * side), clampLim(M[1] + uz * ahead + ux * side)];
   }
 
+  // (slice 5h: the decision is the core's, crates/core/src/archer.rs; it
+  // is handed only what it reads, its `fetched` set as a list)
+  const viewOf = (v) => v && {
+    self: v.self && { pos: v.self.pos, radius: v.self.radius, reach: v.self.reach },
+    other: v.other && { pos: v.other.pos, radius: v.other.radius, alive: v.other.alive, down: v.other.down, centre: v.other.centre, chest: v.other.chest, vel: v.other.vel, look: v.other.look && { guard: v.other.look.guard, drawing: v.other.look.drawing }, hands: v.other.hands && { shield: v.other.hands.shield } },
+  };
+  // (the arrows lying only when it would fetch: a bow held, its quiver
+  // empty, no draw held; Shellshock leaves dozens about)
+  const ctxOf = (c, a) => c && {
+    guard: c.guard, locked: c.locked, wrapping: c.wrapping, youReach: c.youReach, youSpeed: c.youSpeed, pullMs: c.pullMs, pullable: c.pullable, struck: c.struck, swinging: c.swinging,
+    bow: c.bow && { row: c.bow.row && { draw_pm: c.bow.row.draw_pm, speed_mm_s: c.bow.row.speed_mm_s, span_ms: c.bow.row.span_ms } },
+    bowK: c.bowK && { drawMs: c.bowK.drawMs, drawMinMs: c.bowK.drawMinMs, reachPm: c.bowK.reachPm, nockMs: c.bowK.nockMs },
+    quiver: c.quiver, changeOver: c.changeOver, stowed: c.stowed, throwBow: c.throwBow, lying: c.bow && !(c.quiver || []).length && !a.draw ? c.lying : undefined, muscle: c.muscle, hindered: c.hindered, wind: c.wind, sees: c.sees, dragC: c.dragC, gale: c.gale, vel: c.vel, onBack: c.onBack, youBow: c.youBow, shield: c.shield,
+  };
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
-    const lines = [];
-    const letDown = () => { if (a.draw) { lines.push("letdown 2"); a.draw = null; a.letdowns++; } };
-    const stopPull = () => { if (a.pull) { lines.push("pull-stop 2"); a.pull = null; a.pullsStopped++; a.pullAt = now + PULL_RETRY_MS; } };
-    const off = () => ({ decision: d, guard: ctx ? ctx.guard : false, lines, say: null, loose: null, drawing: null });
-    if (!knobs || !knobs.on || !ctx || !view || !view.self || !view.other) { letDown(); stopPull(); return off(); }
-    const me = view.self, you = view.other, M = [me.pos[0], me.pos[2]], P = [you.pos[0], you.pos[2]];
-    const dx = P[0] - M[0], dz = P[1] - M[1], dist = Math.hypot(dx, dz), ux = dist > 1e-6 ? dx / dist : 0, uz = dist > 1e-6 ? dz / dist : 1;
-    const radii = (me.radius || 0) + (you.radius || 0);
-    const fight = !d.mode || /^fight/.test(d.mode);
-    const look = you.look || {};
-    if (ctx.locked || ctx.wrapping) { letDown(); stopPull(); return off(); }
-    const still = (say) => ({ decision: { ...d, attack: null, dash: false, dashIn: false, run: false, crouch: false, goal: M.slice(), pace: null, face: yawTo(M, P) }, guard: false, lines, say, loose: null, drawing: a.draw ? { since: a.draw.since } : null });
-
-    // ---- pulling an arrow out of itself ----
-    const youReach = Number.isFinite(ctx.youReach) ? ctx.youReach : 1;
-    const roomS = Math.max(0, dist - youReach - radii) / Math.max(0.1, num(ctx.youSpeed, 1.6));
-    const room = roomS >= ctx.pullMs / 1000 + ROOM_PAD_S;
-    if (a.pull) {
-      if (!ctx.pullable || ctx.struck || dist < youReach + radii + 0.5) { stopPull(); }
-      else if (now - a.pull.since >= ctx.pullMs) {
-        lines.push(`pull-done 2 ${Math.round(M[0] * 1000)} ${Math.round(M[1] * 1000)}`);
-        a.pull = null;
-        a.pulls++;
-        return still("pulled an arrow out");
-      } else return still("pulling an arrow out");
-    }
-    if (ctx.pullable && room && now >= a.pullAt && !ctx.struck && (fight || d.intent === "evade") && !ctx.swinging && !a.fetch) {
-      letDown();
-      a.pull = { since: now };
-      lines.push("pull 2");
-      return still("room: pulling an arrow out");
-    }
-
-    // ---- with a bow in both hands ----
-    if (ctx.bow) {
-      const k = ctx.bowK, quiver = ctx.quiver || [];
-      const out = { ...d, attack: null, dash: false, dashIn: false, crouch: false, take: null };
-      const canChange = !!ctx.changeOver && now - a.changeAt >= CHANGE_MS && !ctx.swinging;
-      const change = (say) => {
-        letDown();
-        a.changeAt = now;
-        a.changes++;
-        a.fetch = null;
-        lines.push(ctx.changeOver);
-        return { decision: { ...out, goal: M.slice(), face: yawTo(M, P), run: false, pace: null }, guard: false, lines, say, loose: null, drawing: null };
-      };
-      if (!fight && d.intent !== "regear" && d.mode !== "dress") { letDown(); return { decision: out, guard: false, lines, say: null, loose: null, drawing: null }; }
-      // (too near: its stowed weapon; throwing, slice 3: with that weapon
-      // free to draw it throws the bow at you instead (ctx.throwBow), the
-      // Thrower winding up and throwing, then drawing it; not thrown in
-      // BOW_THROW_MS, it changes over as before)
-      if (dist < knobs.nearM && ctx.stowed && canChange) {
-        if (ctx.throwBow && (!a.bowThrow || now - a.bowThrow.since < BOW_THROW_MS)) {
-          letDown();
-          a.fetch = null;
-          if (!a.bowThrow) { a.bowThrow = { since: now }; a.bowThrows++; }
-          return { decision: { ...out, goal: M.slice(), face: yawTo(M, P), run: false, pace: null, intent: "bow" }, guard: false, lines, say: `inside ${knobs.nearM} m: its bow thrown at you`, loose: null, drawing: null, throwBow: true };
-        }
-        a.bowThrow = null;
-        return change(`inside ${knobs.nearM} m: the change-over`);
-      }
-      a.bowThrow = null;
-      // (no arrows: fetch, else change over)
-      if (!quiver.length && !a.draw) {
-        if (a.fetch && (now - a.fetch.at > ANSWER_MS && a.fetch.sent)) { a.fetched.add(a.fetch.arrow); a.fetch = null; }
-        // (only those at least nearM from you: it does not walk into your reach for one)
-        const lying = (ctx.lying || []).filter((x) => !a.fetched.has(x.arrow) && Math.hypot(x.at[0] - P[0], x.at[2] - P[1]) >= knobs.nearM);
-        const near = lying.length ? lying.reduce((b, x) => (Math.hypot(x.at[0] - M[0], x.at[2] - M[1]) < Math.hypot(b.at[0] - M[0], b.at[2] - M[1]) ? x : b)) : null;
-        if (near && dist >= knobs.nearM) {
-          if (!a.fetch || a.fetch.arrow !== near.arrow) a.fetch = { arrow: near.arrow, at: now, by: null, sent: false };
-          const far = Math.hypot(near.at[0] - M[0], near.at[2] - M[1]);
-          if (far > FETCH_REACH) {
-            a.fetch.by = null;
-            return { decision: { ...out, goal: [near.at[0], near.at[2]], face: yawTo(M, [near.at[0], near.at[2]]), run: far > 2, pace: null, intent: "fetch" }, guard: false, lines, say: "out of arrows: fetching", loose: null, drawing: null };
-          }
-          if (a.fetch.by === null) a.fetch.by = now;
-          if (!a.fetch.sent && now - a.fetch.by >= FETCH_HOLD_MS) { lines.push(`fetch 2 ${near.arrow}`); a.fetch.sent = true; a.fetch.at = now; a.fetches++; }
-          return still("taking up an arrow");
-        }
-        a.fetch = null;
-        if (canChange) return change(ctx.stowed ? "out of arrows: the change-over" : "out of arrows: the bow on its back");
-        return { decision: { ...out, goal: M.slice(), face: yawTo(M, P), run: false, pace: null }, guard: false, lines, say: "out of arrows", loose: null, drawing: null };
-      }
-      // (a quiver refilled: what it fetched is forgotten)
-      if (quiver.length) { a.fetch = null; a.fetched.clear(); }
-      // its feet: in to SETTLE inside farM, back off inside nearM, else stand
-      let goal = M.slice(), run = false, backing = false;
-      if (dist > knobs.farM && !a.draw) { const k2 = (dist - (knobs.farM - SETTLE)) / dist; goal = [M[0] + dx * k2, M[1] + dz * k2]; run = dist > knobs.farM + RUN_PAST; }
-      else if (dist < knobs.nearM) {
-        const g = [clampLim(M[0] - ux * BACK_STEP), clampLim(M[1] - uz * BACK_STEP)];
-        if (Math.hypot(g[0] - M[0], g[1] - M[1]) > CORNERED) { goal = g; run = true; backing = true; }
-      }
-      const face = yawTo(M, P);
-      // the draw: once nocked, standing, seeing or remembering you
-      const muscle = num(ctx.muscle, 1000), drawPm = num(ctx.bow.row.draw_pm, 1000);
-      if (a.draw && (ctx.hindered || (ctx.wind <= 0 && !(window.Bow.spans && window.Bow.spans(ctx.bow.row))) || backing || ctx.swinging)) letDown();
-      if (!a.draw && !backing && quiver.length && !ctx.hindered && now >= a.readyAt && ctx.wind > 0 && ctx.sees !== false && you.alive !== false && dist <= knobs.farM + 1 && !ctx.swinging) { // (not at the dead)
-        a.draw = { since: now, arrow: quiver[0] };
-        lines.push("nock 2");
-      }
-      let loose = null, say = backing ? "too near: backing off" : dist > knobs.farM ? "in to its range" : "keeping its range";
-      if (a.draw) {
-        goal = M.slice();
-        // (ranged part 3, slice 5b: a crossbow is spanned, all or nothing, at its full speed)
-        const span = window.Bow.spans && window.Bow.spans(ctx.bow.row);
-        const share = span ? window.Bow.spanSharePm(ctx.bow.row, muscle, now - a.draw.since) : window.Bow.sharePm(k, drawPm, muscle, now - a.draw.since), cap = span ? 1000 : window.Bow.capPm(k, drawPm, muscle);
-        say = `drawing (${Math.round(share)} of ${Math.round(cap)})`;
-        if (share >= cap) {
-          const t = target(you), speed = (num(ctx.bow.row.speed_mm_s, 50000) / 1000) * (share / 1000);
-          const from0 = fromOf(me.pos, [ux, 0, uz]);
-          const led = Array.isArray(you.vel) ? STRIKE_S : 0; // (Senses has led a seen mover already)
-          // (aimed from where the arrow leaves along that aim: once more from there)
-          const aimed0 = aim(from0, t.at, you.vel || [0, 0], speed, ctx.dragC, led, ctx.gale || null); // (weather, slice 8: and the wind it reads, ctx.gale)
-          const aimed = aim(fromOf(me.pos, aimed0.dir), t.at, you.vel || [0, 0], speed, ctx.dragC, led, ctx.gale || null);
-          const dir = spread(aimed.dir, knobs.aimRad, rng), from = fromOf(me.pos, dir);
-          const v = window.Bow.leaving(dir, num(ctx.bow.row.speed_mm_s, 50000) / 1000, share / 1000, ctx.vel || [0, 0, 0]);
-          loose = { arrow: a.draw.arrow, share: Math.floor(share), from, dir, v, legs: t.legs };
-          a.draw = null;
-          a.readyAt = now + k.nockMs;
-          a.shots++;
-          say = t.legs ? "loosed at your legs" : "loosed";
-        }
-      }
-      return { decision: { ...out, goal, face, run, pace: null, intent: "bow" }, guard: false, lines, say, loose, drawing: a.draw ? { since: a.draw.since } : null };
-    }
-    letDown();
-    a.fetch = null;
-    a.bowThrow = null;
-
-    // ---- its bow on its back, a weapon in hand: back to the bow when you are far ----
-    if (ctx.onBack && ctx.changeOver && (ctx.quiver || []).length && fight && !ctx.swinging && !ctx.youBow && dist >= (knobs.nearM + knobs.farM) / 2 && now - a.changeAt >= CHANGE_MS) {
-      a.changeAt = now;
-      a.changes++;
-      lines.push(ctx.changeOver);
-      return { decision: { ...d, attack: null, dash: false }, guard: false, lines, say: "you are far: the bow again", loose: null, drawing: null };
-    }
-
-    // ---- facing your bow: closing, weaving, behind its shield ----
-    const stand = (Number.isFinite(me.reach) ? me.reach : 1) + radii;
-    if (ctx.youBow && fight && dist > stand + CLOSE_PAD) {
-      const goal = weave(a, now, rng, M, ux, uz, dist, knobs.weaveM);
-      const guard = !!ctx.shield && !!look.drawing;
-      return { decision: { ...d, goal, face: yawTo(M, P), run: !guard, pace: null, intent: "in" }, guard, lines, say: guard ? "your draw: in behind its shield" : "your bow: closing, weaving", loose: null, drawing: null };
-    }
-    return { decision: d, guard: ctx.guard, lines, say: null, loose: null, drawing: null };
+    const [a2, out] = window.Core.archerDecide({ ...a, fetched: [...a.fetched] }, viewOf(view), d, ctxOf(ctx, a), knobs, now, rng, limit());
+    const fetched = a.fetched;
+    Object.assign(a, a2);
+    a.fetched = fetched;
+    if (a2.fetched.length !== fetched.size || a2.fetched.some((x) => !fetched.has(x))) { fetched.clear(); for (const x of a2.fetched) fetched.add(x); }
+    return out;
   }
 
   return { create, reset, knobs, aim, arc, drift, spread, weave, decide, fromOf, target, EYE, CHEST, LEGS, CLOSE_PAD, AHEAD_M, WEAVE_MS, SETTLE, CHANGE_MS, FETCH_HOLD_MS, FETCH_REACH, ROOM_PAD_S, STRIKE_S, BOW_THROW_MS };

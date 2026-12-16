@@ -29,12 +29,15 @@ pub fn hypot(a: f64, b: f64) -> f64 {
 
 // Math.sin and Math.cos: V8's (a port of glibc's) differ from Rust's libm
 // in the last bit about once in a hundred, so in the page the core asks
-// the page's own (`env.msin`, `env.mcos`).
+// the page's own (`env.msin`, `env.mcos`); Math.asin and Math.log too
+// (`env.masin`, `env.mlog`: the bow's spread found one in the last bit).
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn msin(x: f64) -> f64;
     fn mcos(x: f64) -> f64;
+    fn masin(x: f64) -> f64;
+    fn mlog(x: f64) -> f64;
 }
 
 /// `Math.sin(x)`.
@@ -128,6 +131,28 @@ pub fn round(x: f64) -> f64 {
 #[inline]
 pub fn or0(x: f64) -> f64 {
     if x.is_nan() { 0.0 } else { x }
+}
+
+/// `Math.sqrt(x)` (exact in both).
+#[inline]
+pub fn sqrt(x: f64) -> f64 {
+    x.sqrt()
+}
+/// `Math.log(x)` (the page's, as sin).
+#[inline]
+pub fn log(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { mlog(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.ln();
+}
+/// `Math.asin(x)` (the page's, as sin).
+#[inline]
+pub fn asin(x: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    return unsafe { masin(x) };
+    #[cfg(not(target_arch = "wasm32"))]
+    return x.asin();
 }
 
 /// `String(x)` for a number (integers and short decimals: what the page's

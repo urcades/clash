@@ -150,10 +150,17 @@ A part moves when the loop around it moves with it.
      page's networking) and Creature (the kinds' drawing rows) are not
      the mind and stay: the view's `self.kind` carries the flags the mind
      reads. `Stand` is the armour stand, not a mind; the clone's armour
-     choices are Dress's. Ward, Pace and Mend are not called by the deathmatch bots, so
-     the recorded matches do not reach them: it is checked by random decisions
-     and by whole simulated duels (`tools/duel-sim.mjs`, the same tables
-     old and new).
+     choices are Dress's. The clone's layers are checked by random
+     decisions, by the recorded matches (the bots run them too), and by
+     whole simulated duels (`tools/duel-sim.mjs`, the same tables old and
+     new). The page's own console is quiet in the replay tool: count calls
+     through a global, not a log.
+     The Archer (the bow: aimed by the arc, drawn, loosed, arrows fetched)
+     is the core's too; Math.asin and Math.log are the page's (`env.masin`,
+     `env.mlog`) as sin and cos are, since the spread found one in the last
+     bit. Crossing into the core costs about 25 µs a call for these layers
+     (about 1 s of the 55 s a Shellshock replay takes, for Ward, Pace, Mend
+     and the Archer together); it goes when the whole mind crosses once.
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
    process, the bots spread over its cores; the node helper retired. The
    speed gate: bots at a steady 20 Hz on the live box, in both modes.
