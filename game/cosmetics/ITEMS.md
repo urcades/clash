@@ -156,3 +156,8 @@ cell off the face, its lower edge cut up round the bridge of the nose, and
 wraps back into the shell at the sides. The nose, mouth and the front of the
 chin are bare. The chin guard wraps the jaw and the bottom of the face and
 meets the shell at the cheeks.
+
+Fourth revision: the goggles are a curved band (a cylinder round the head's
+vertical axis, radius 5.1 to 6.4, rows 34 to 38, z >= -1) wrapping from
+temple to temple round the front of the helmet, cut up round the nose, with
+a dark frame above and below; the cheek buttons moved down below it.
