@@ -240,7 +240,7 @@ test("key_e_is_a_held_key_and_releaseAll_clears_it", () => {
   assert.ok(i.held.has("KeyE"));
   assert.deepEqual(Input.sample(i), { yaw: 0, fwd: 0, side: 0, jump: false, boost: null, walk: true }, "it moves nothing");
   assert.equal(Input.takeAttack(i), null);
-  assert.equal(Input.takeReset(i), false);
+  assert.equal(Input.takeReload(i), false);
   assert.equal(i.third, false);
   Input.keyUp(i, "KeyE", 10);
   assert.ok(!i.held.has("KeyE"));

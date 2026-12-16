@@ -163,8 +163,8 @@ window.Mortal = (() => {
 
   // What the HUD draws over the view; null when alive.
   function screen(st, death, killer = null) {
-    if (st === "dead") return { title: "YOU DIED", sub: cause(death, killer), hint: "press R", dim: 0.55, murk: false };
-    if (st === "unconscious") return { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true };
+    if (st === "dead") return { title: "YOU DIED", sub: cause(death, killer), hint: "press Esc", dim: 0.55, murk: false };
+    if (st === "unconscious") return { title: "UNCONSCIOUS — press Esc", sub: "", hint: "", dim: 0, murk: true };
     return null;
   }
 
