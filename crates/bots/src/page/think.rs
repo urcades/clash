@@ -44,18 +44,13 @@ pub struct Front {
 }
 
 impl World {
-    fn tv(&self, key: &str, d: f64) -> f64 {
+    pub(crate) fn tv(&self, key: &str, d: f64) -> f64 {
         self.tuning.get(key).copied().filter(|v| v.is_finite()).unwrap_or(d)
     }
 
-    /// Weapons.armourBurden over what body `id` wears, kept 250 ms
-    /// (armourWeight).
-    fn armour_weight(&mut self, id: i64, now: f64) -> f64 {
-        if let Some(&(at, w)) = self.armour_weights.get(&id) {
-            if now - at < 250.0 {
-                return w;
-            }
-        }
+    /// The grams of the armour body `id` wears, voxel by voxel in their
+    /// order (armourBurden's sum, before its burden share).
+    pub(crate) fn armour_sum(&self, id: i64) -> f64 {
         let (plate, mail, cloth) = (self.tv("armour.plate_g", 4600.0) / 1000.0, self.tv("armour.mail_g", 5000.0) / 1000.0, self.tv("armour.cloth_g", 1250.0) / 1000.0);
         let mut sum = 0.0;
         for p in self.armour.get(&id).map_or(&[][..], |v| &v[..]) {
@@ -64,13 +59,25 @@ impl World {
                 sum += if m == MAIL { mail } else if m == CLOTH { cloth } else { plate };
             }
         }
+        sum
+    }
+
+    /// Weapons.armourBurden over what body `id` wears, kept 250 ms
+    /// (armourWeight).
+    pub(crate) fn armour_weight(&mut self, id: i64, now: f64) -> f64 {
+        if let Some(&(at, w)) = self.armour_weights.get(&id) {
+            if now - at < 250.0 {
+                return w;
+            }
+        }
+        let sum = self.armour_sum(id);
         let w = (sum * self.tv("armour.burden_pm", 250.0)) / 1000.0;
         self.armour_weights.insert(id, (now, w));
         w
     }
 
     /// gearBurden: what body `id` carries off its hands.
-    fn gear_burden(&self, id: i64) -> f64 {
+    pub(crate) fn gear_burden(&self, id: i64) -> f64 {
         let Some(arms) = self.arms.as_ref() else { return 0.0 };
         let h = &self.held_rest;
         let mut things: Vec<&crate::net::Held> = vec![];
@@ -672,7 +679,7 @@ impl World {
         let shape = |w: &str| arms.throws.get(w).str().map(|s| s.to_string());
         let throw_bow = bow.is_some() && thrower_on && shape(&bow.as_ref().unwrap().1).is_some() && st.is_some_and(|s| s.weapon.as_deref().and_then(shape).is_some_and(|x| x == "point" || x == "tumble"));
         let ctx = rec! {
-            "gale" => Val::Null, // TODO: windAt (Shellshock has no wind)
+            "gale" => self.clone_gale(n.state.pos),
             "guard" => false,
             "bow" => bow.as_ref().map_or(Val::Null, |(item, w, row)| rec! { "item" => *item as f64, "weapon" => w.as_str(), "row" => row.clone() }),
             "onBack" => back.is_some_and(|b| b.weapon.as_deref().is_some_and(|w| arms.bows.get(w).truthy())),
@@ -717,7 +724,7 @@ impl World {
             "dragC" => super::gun::drag_per_m(&self.bow_knobs(), kg),
             "sees" => self.sees(i, false),
             "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
-            "putLine" => format!("put {id} {} feet", if gun.hand != 0 { "right" } else { "left" }).as_str(),
+            "putLine" => format!("put {id} {} feet", if gun.hand != 0 { 1 } else { 0 }).as_str(),
         }
     }
 
@@ -751,7 +758,7 @@ impl World {
         let tk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
         let throw_k = rec! { "arcMm" => tk("throw.arc_mm", 2_000_000.0) / 1000.0, "windupMs" => js::max(1.0, tk("throw.windup_ms", 600_000.0) / 1000.0), "leastPm" => tk("throw.least_pm", 250.0), "dragPm" => tk("shot.drag_pm", 1270.0), "stickVoxels" => tk("shot.stick_voxels", 2000.0) / 1000.0, "armPm" => tk("lodged.arm_pm", 600.0) };
         rec! {
-            "gale" => Val::Null, // TODO: windAt
+            "gale" => self.clone_gale(self.npcs[i].state.pos),
             "guard" => false,
             "bow" => super::gun::bow_held(&self.holds, Some(arms), id).is_some(),
             "winding" => Val::Null, // TODO(6e): throwWinds
@@ -792,6 +799,7 @@ impl World {
             let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
             super::gun::settle(&mut self.npcs[i].recoil, muscle, hands, self.frame_ms);
         }
+        self.foot_new.set(0);
         let b = self.place.as_ref();
         let limit = b.map_or(12.0, |b| b.half) - 1.5;
         let zm = b.map_or(0.0, |b| b.z_more);
@@ -860,7 +868,7 @@ impl World {
             let ctx = rec! {
                 "me" => num_list(&n.state.pos), "you" => you_p, "youDown" => you.get("down").truthy(), "youAlive" => !(you.truthy() && matches!(you.get("alive"), Val::Bool(false))),
                 "radii" => sr + yr, "stand" => clash_core::feet::strike(if reach != 0.0 && !reach.is_nan() { reach } else { 1.0 }, sr + yr),
-                "shovedMe" => f64::INFINITY, "shovedYou" => f64::INFINITY, // TODO(6e): shovedAt
+                "shovedMe" => now - self.shoved_at.get(&n.id).copied().unwrap_or(f64::NEG_INFINITY), "shovedYou" => now - n.foe.and_then(|f| self.shoved_at.get(&f).copied()).unwrap_or(f64::NEG_INFINITY),
                 "take" => n.take.is_some(),
             };
             let bk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).map_or(d, |v| v / 1000.0);
@@ -1305,7 +1313,7 @@ impl World {
         let pace_dash = decision.get("dash").truthy() && decision.get("dashScale").finite();
         let tired = sm.boost_scale.filter(|x| x.is_finite()).unwrap_or(1.0);
         let scale = (if pace_dash { tired * decision.get("dashScale").num() } else { tired }) * burden.dash;
-        n.dash_order = super::npc::DashOrder { dash: sm.boost && !sm.down, boost_scale: scale, down: sm.down, toward: decision.get("dashIn").truthy() };
+        n.dash_order = Some(super::npc::DashOrder { dash: sm.boost && !sm.down, boost_scale: scale, down: sm.down, toward: decision.get("dashIn").truthy() });
         if n.take.is_some_and(|(_, at)| now - at > 1200.0) {
             n.take = None;
         }

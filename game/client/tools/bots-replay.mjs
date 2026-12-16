@@ -204,6 +204,12 @@ const cpu0 = process.cpuUsage();
 // own bots see: main.js's window.duelPlainView)
 if (args.includes("--plain")) (own ? g : globalThis).duelPlainView = true;
 inPage(script, { filename: "game.js" });
+// (and the place's map grown whole when made, as the server's bots grow it,
+// not a few ms a frame)
+if (args.includes("--plain")) {
+  const N = (own ? g : globalThis).Nav, create0 = N.create;
+  N.create = function create(b, o) { const nav = create0(b, o); N.grow(nav); return nav; };
+}
 
 // (Rust core, slice 6: --dump <file>, each bot's state after each frame,
 // one JSON line a frame, for the native host's port: src/bin/replay.rs

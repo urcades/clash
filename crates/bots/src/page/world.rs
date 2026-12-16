@@ -130,6 +130,26 @@ pub struct World {
     pub last: f64,
     pub frame_ms: f64,
     pub think_log: Option<Vec<String>>,
+    /// The place's map (Nav, grown whole), its search's scratch, the sky
+    /// map; the grid's weather, the rain and the wind (rainFrame, gale);
+    /// each body's poise told (tellPoise's poiseSent).
+    pub nav: Option<Box<clash_core::nav::Nav>>,
+    pub nav_scratch: std::cell::RefCell<clash_core::nav::Scratch>,
+    pub sky: Option<super::weather::Sky>,
+    pub grid_w: super::weather::GridWeather,
+    pub rain: super::weather::Rain,
+    pub rain_at: Option<f64>,
+    pub gale: super::weather::Gale,
+    pub gale_at: Option<f64>,
+    pub gale_knobs: super::weather::GaleKnobs,
+    pub poise_sent: HashMap<i64, super::pose::Poise>,
+    /// solidBodies' partWas: each body's feet when last parted
+    pub part_was: HashMap<i64, [f64; 3]>,
+    /// cloneFooting's cells (footCache: cost, when) and how many new this bot's frame
+    pub foot_cache: std::cell::RefCell<HashMap<(i64, i64, i64), (f64, f64)>>,
+    pub foot_new: std::cell::Cell<usize>,
+    /// shovedAt: when each body last took a shove
+    pub shoved_at: HashMap<i64, f64>,
 }
 
 impl World {
@@ -170,6 +190,7 @@ impl World {
                         self.move_c.apply_tuning(k, value / 1000.0);
                     } else {
                         self.knobs.tuning(key, *value);
+                        self.gale_knobs.knob(key, *value);
                     }
                 }
             }
@@ -274,9 +295,40 @@ impl World {
             }
             Msg::Blocks(changes) => {
                 if let Some(b) = self.place.as_mut() {
-                    b.apply(&changes);
+                    let ch: Vec<usize> = b.apply(&changes).iter().map(|c| c.0).collect();
+                    self.place_touched(&ch);
                 }
             }
+            Msg::Changes { body, changes } => {
+                // (applyChanges: no cut runs on the host; the voxels are not kept)
+                let body = i64::from(body);
+                if !self.sets.contains(&body) {
+                    if !(body > CLONE && body <= MAX_FIGHTERS) {
+                        return;
+                    }
+                    self.sets.insert(body);
+                }
+                if !changes.is_empty() {
+                    if let Some(n) = self.npc_mut(body) {
+                        n.hit_at = now; // (a blow ends its wrap; Target.hurt)
+                    }
+                }
+            }
+            Msg::Shove(rows) => {
+                for (body, v, down) in rows {
+                    self.shoved_at.insert(body, now);
+                    let Some(n) = self.npcs.iter_mut().find(|n| n.id == body && !n.puppet) else { continue };
+                    if down {
+                        // TODO(6e): Down (a bad fall's limp, its ragdoll thrown)
+                        n.walker.shove = None;
+                        continue;
+                    }
+                    movement::shove(&mut n.walker.shove, v);
+                }
+            }
+            Msg::Grid(g) => self.grid_w.load(&g),
+            Msg::GridChange(c) => self.grid_w.change(c),
+            Msg::GridClock(s) => self.grid_w.server = Some((s, now)),
             Msg::Snapshot { body, .. } => {
                 let body = i64::from(body);
                 if body > CLONE && body <= MAX_FIGHTERS {
@@ -524,6 +576,7 @@ impl World {
         for n in self.npcs.iter_mut() {
             n.minds.hazard = super::minds::hazard_create();
         }
+        self.nav_anew();
     }
 
     /// One JSON line of the bots' state (bots-replay.mjs --dump's).

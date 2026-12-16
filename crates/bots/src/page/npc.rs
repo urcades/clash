@@ -122,6 +122,8 @@ pub struct Walker {
     pub vy: f64,
     pub air: bool,
     pub shove: Option<[f64; 2]>,
+    pub swim: bool,
+    pub slide: Option<[f64; 2]>,
 }
 
 /// Its fighter (Bout.fighter), as far as ported.
@@ -181,7 +183,7 @@ pub struct Npc {
     pub crouch: (f64, f64),
     pub aim_drop: f64,
     /// What npcPose's Clone.step is told: the dash asked, the decision.
-    pub dash_order: DashOrder,
+    pub dash_order: Option<DashOrder>,
     pub decision: clash_core::val::Val,
     pub clone_stands: bool,
     pub legs: usize,
@@ -191,6 +193,11 @@ pub struct Npc {
     pub ran: bool,
     pub ward_aim: clash_core::val::Val,
     pub swing_paid: bool,
+    /// its way (Nav.router), the dashes paid for (cb.paid)
+    pub router: super::pose::Router,
+    pub paid: Option<(f64, f64)>,
+    /// its drawn top over its feet (n.top), once posed
+    pub top: Option<f64>,
 }
 
 /// cb.dashOrder.
@@ -240,7 +247,7 @@ impl Npc {
             take: None,
             crouch: (0.0, 0.0),
             aim_drop: 0.0,
-            dash_order: DashOrder::default(),
+            dash_order: None,
             decision: clash_core::val::Val::Null,
             clone_stands: true,
             legs: 0,
@@ -249,6 +256,9 @@ impl Npc {
             ran: false,
             ward_aim: clash_core::val::Val::Null,
             swing_paid: false,
+            router: super::pose::Router::default(),
+            paid: None,
+            top: None,
         }
     }
 }

@@ -1,0 +1,372 @@
+//! What of the weather the bots' feet and aim feel (close, not line for
+//! line where noted): the sky map (sky.js `map`/`touch`/`topAt`), the rain
+//! on the open ground (rain.js `frame`/`footing`/`open`), the wind (gale.js
+//! `frame`/`keep`/`at`/`nudge`), from the grid's weather (grid.js: its
+//! strength, bearing, gusts and clock). The grid's cells (puddles, blood,
+//! oil, snow) are not kept: the host's feet stand on dry, bare ground but
+//! for the rain (TODO(6e)).
+
+use crate::net::GridChange;
+use clash_core::js::{self, JsF64};
+use clash_core::place::Place as Core;
+
+// ---- the sky map (sky.js) ----
+
+const SKY_CELL: f64 = 0.25;
+pub const SKY_LOW: f64 = -100.0;
+
+#[derive(Debug, Clone, Default)]
+pub struct Sky {
+    pub x0: f64,
+    pub z0: f64,
+    pub w: usize,
+    pub d: usize,
+    pub top: Vec<f32>,
+}
+
+impl Sky {
+    /// Sky.map(built)
+    pub fn map(b: &Core) -> Sky {
+        let f = b.field;
+        let (x0, z0) = (f[0], f[2]);
+        let w = js::max(1.0, ((f[3] - f[0]) / SKY_CELL).ceil()) as usize;
+        let d = js::max(1.0, ((f[5] - f[2]) / SKY_CELL).ceil()) as usize;
+        let mut m = Sky { x0, z0, w, d, top: vec![0.0; w * d] };
+        m.fill(b, 0, 0, w as i64 - 1, d as i64 - 1);
+        m
+    }
+    fn fill(&mut self, b: &Core, i0: i64, j0: i64, i1: i64, j1: i64) {
+        let (x0, z0, cell, w) = (self.x0, self.z0, SKY_CELL, self.w as i64);
+        for j in j0..=j1 {
+            for k in (j * w + i0)..=(j * w + i1) {
+                self.top[k as usize] = SKY_LOW as f32;
+            }
+        }
+        let bl = &b.blocks;
+        for id in 0..b.count {
+            if b.level[id] >= clash_core::place::GONE || b.off[id] != 0 {
+                continue;
+            }
+            let o = 7 * id;
+            let a0 = i0.max(((f64::from(bl[o]) / 1000.0 - x0) / cell - 0.5).ceil() as i64);
+            let a1 = i1.min(((f64::from(bl[o + 3]) / 1000.0 - x0) / cell - 0.5).ceil() as i64 - 1);
+            if a0 > a1 {
+                continue;
+            }
+            let c0 = j0.max(((f64::from(bl[o + 2]) / 1000.0 - z0) / cell - 0.5).ceil() as i64);
+            let c1 = j1.min(((f64::from(bl[o + 5]) / 1000.0 - z0) / cell - 0.5).ceil() as i64 - 1);
+            if c0 > c1 {
+                continue;
+            }
+            let y = (f64::from(bl[o + 4]) / 1000.0) as f32;
+            for j in c0..=c1 {
+                for i in a0..=a1 {
+                    let k = (j * w + i) as usize;
+                    if y > self.top[k] {
+                        self.top[k] = y;
+                    }
+                }
+            }
+        }
+    }
+    /// Sky.touch(m, built, box [x0, z0, x1, z1]): whether it changed.
+    pub fn touch(&mut self, b: &Core, bx: [f64; 4]) -> bool {
+        let i0 = 0.max(((bx[0] - self.x0) / SKY_CELL).floor() as i64 - 1);
+        let i1 = (self.w as i64 - 1).min(((bx[2] - self.x0) / SKY_CELL).floor() as i64 + 1);
+        let j0 = 0.max(((bx[1] - self.z0) / SKY_CELL).floor() as i64 - 1);
+        let j1 = (self.d as i64 - 1).min(((bx[3] - self.z0) / SKY_CELL).floor() as i64 + 1);
+        if i0 > i1 || j0 > j1 {
+            return false;
+        }
+        let before = self.top.clone();
+        self.fill(b, i0, j0, i1, j1);
+        before != self.top
+    }
+    /// Sky.topAt(m, x, z)
+    pub fn top_at(&self, x: f64, z: f64) -> f64 {
+        let i = ((x - self.x0) / SKY_CELL).floor();
+        let j = ((z - self.z0) / SKY_CELL).floor();
+        if i < 0.0 || j < 0.0 || i >= self.w as f64 || j >= self.d as f64 {
+            SKY_LOW
+        } else {
+            f64::from(self.top[j as usize * self.w + i as usize])
+        }
+    }
+    /// Rain.open(map, p)
+    pub fn open(m: Option<&Sky>, p: [f64; 3]) -> bool {
+        m.is_none_or(|m| m.top_at(p[0], p[2]) <= p[1] + 0.05)
+    }
+}
+
+// ---- the grid's weather (grid.js: load, change, clock) ----
+
+#[derive(Debug, Clone, Default)]
+pub struct GridWeather {
+    pub loaded: bool,
+    pub step: i64,
+    pub rain: i64,
+    pub wind: i64,
+    pub wind_dir: i64,
+    pub gust: i64,
+    pub fog: i64,
+    /// the server's step and when it was heard (Grid.clock)
+    pub server: Option<(i64, f64)>,
+    pub pending: Vec<GridChange>,
+}
+
+const STEP_MS: f64 = 50.0;
+
+impl GridWeather {
+    pub fn load(&mut self, g: &crate::net::Grid) {
+        self.loaded = true;
+        self.step = g.step;
+        self.rain = g.rain.clamp(0, 1000);
+        self.wind = g.wind.clamp(0, 1000);
+        self.wind_dir = g.wind_dir % 360;
+        self.gust = g.gust.clamp(0, 1000);
+        self.fog = g.fog.clamp(0, 1000);
+        self.pending.clear();
+        for c in &g.changes {
+            self.change(c.clone());
+        }
+    }
+    pub fn change(&mut self, c: GridChange) {
+        if !self.loaded {
+            return;
+        }
+        let step = match &c {
+            GridChange::Rain { step, .. } | GridChange::Wind { step, .. } | GridChange::Fog { step, .. } => *step,
+            _ => return,
+        };
+        if step <= self.step {
+            return;
+        }
+        self.pending.push(c);
+    }
+    /// Grid.timeOf(G, now): s, or None.
+    pub fn time_of(&self, now: f64) -> Option<f64> {
+        self.server.map(|(s, at)| (s as f64 + (now - at) / STEP_MS) * (STEP_MS / 1000.0))
+    }
+    /// The grid stepped on to the server's clock (close: only its weather).
+    pub fn run(&mut self, now: f64) {
+        let Some(t) = self.time_of(now) else { return };
+        let to = (t * 1000.0 / STEP_MS).floor() as i64;
+        if to <= self.step {
+            return;
+        }
+        self.step = to;
+        let mut left = Vec::new();
+        for c in std::mem::take(&mut self.pending) {
+            match c {
+                GridChange::Rain { step, pm } if step <= to => self.rain = pm.clamp(0, 1000),
+                GridChange::Fog { step, pm } if step <= to => self.fog = pm.clamp(0, 1000),
+                GridChange::Wind { step, pm, dir, gust } if step <= to => {
+                    self.wind = pm.clamp(0, 1000);
+                    self.wind_dir = ((dir % 360) + 360) % 360;
+                    self.gust = gust.clamp(0, 1000);
+                }
+                c => left.push(c),
+            }
+        }
+        self.pending = left;
+    }
+}
+
+// ---- the rain on the ground (rain.js) ----
+
+#[derive(Debug, Clone, Default)]
+pub struct Rain {
+    pub pm: f64,
+    pub share: f64,
+    pub ground: f64,
+}
+
+const RAIN_EASE_S: f64 = 3.0;
+const GROUND_WET_S: f64 = 25.0;
+const GROUND_DRY_S: f64 = 240.0;
+const DAMP_SLOW: f64 = 4.0;
+
+impl Rain {
+    /// Rain.frame(R, pm, dt, damp)
+    pub fn frame(&mut self, pm: f64, dt: f64, damp: f64) {
+        let t = js::max(0.0, js::min(0.25, if dt.is_nan() { 0.0 } else { dt }));
+        self.pm = js::max(0.0, js::min(1000.0, pm));
+        let want = self.pm / 1000.0;
+        self.share += (want - self.share) * js::min(1.0, t / RAIN_EASE_S);
+        if (want - self.share).abs() < 1e-3 {
+            self.share = want;
+        }
+        if self.share > 0.01 {
+            self.ground = js::min(1.0, self.ground + (t * (0.3 + self.share)) / GROUND_WET_S);
+        } else if self.ground < damp {
+            self.ground = js::min(damp, self.ground + t / (GROUND_WET_S * DAMP_SLOW));
+        } else {
+            self.ground = js::max(js::max(0.0, damp), self.ground - t / GROUND_DRY_S);
+        }
+    }
+    /// Rain.footing(R, pattern, open)
+    pub fn footing(&self, pattern: &str, open: bool) -> f64 {
+        let slick = match pattern {
+            "flag" | "cobble" | "ashlar" | "rock" | "grain" | "iron" | "ice" => 1.0,
+            "earth" | "grass" => 0.5,
+            _ => 0.0,
+        };
+        if open && self.ground > 0.0 { self.ground * slick } else { 0.0 }
+    }
+}
+
+// ---- the wind (gale.js) ----
+
+#[derive(Debug, Clone, Copy)]
+pub struct GaleKnobs {
+    pub speed: f64,
+    pub nudge_at: f64,
+    pub nudge: f64,
+}
+
+impl Default for GaleKnobs {
+    fn default() -> Self {
+        GaleKnobs { speed: 14.0, nudge_at: 11.0, nudge: 0.04 }
+    }
+}
+
+impl GaleKnobs {
+    pub fn knob(&mut self, key: &str, v: f64) -> bool {
+        match key {
+            "gale.speed_mm_s" => self.speed = js::max(0.0, v / 1e6),
+            "gale.nudge_mm_s" => self.nudge_at = js::max(0.0, v / 1e6),
+            "gale.nudge_pm" => self.nudge = js::max(0.0, js::min(1.0, v / 1e6)),
+            "gale.mask_pm" => {}
+            _ => return false,
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Gale {
+    pub pm: f64,
+    pub share: f64,
+    pub gust_pm: f64,
+    pub angle: f64,
+    pub bearing: f64,
+    pub gust: f64,
+    pub v: [f64; 2],
+    pub speed: f64,
+    pub dir: [f64; 2],
+    pub t: f64,
+}
+
+impl Default for Gale {
+    fn default() -> Self {
+        Gale { pm: 0.0, share: 0.0, gust_pm: 0.0, angle: 0.0, bearing: 0.0, gust: 1.0, v: [0.0; 2], speed: 0.0, dir: [1.0, 0.0], t: 0.0 }
+    }
+}
+
+const EASE_S: f64 = 3.0;
+const KNOT_S: f64 = 1.7;
+const LULL: f64 = 0.4;
+const RISE: f64 = 0.8;
+const WANDER: f64 = 0.3;
+const WANDER_S: f64 = 47.0;
+const SWING: f64 = 0.12;
+const LOOKS: [f64; 6] = [0.4, 0.9, 1.6, 2.6, 4.0, 6.0];
+const LEE: f64 = 6.0;
+const ROOF_KEEP: f64 = 0.12;
+const ROOF_OVER: f64 = 0.3;
+const REF_KG: f64 = 76.7;
+
+fn mix(h: u32, v: u32) -> u32 {
+    let mut x = h ^ v.wrapping_mul(0x9e37_79b1);
+    x = (x ^ (x >> 15)).wrapping_mul(0x85eb_ca6b);
+    x ^ (x >> 13)
+}
+fn draw(n: f64, seed: u32) -> f64 {
+    // mix(seed, n | 0) / 2^32 (n | 0: ToInt32)
+    let n = (n as i64) as i32 as u32;
+    f64::from(mix(seed, n)) / 4_294_967_296.0
+}
+fn smooth(x: f64, seed: u32) -> f64 {
+    let n = x.floor();
+    let f = x - n;
+    let s = f * f * (3.0 - 2.0 * f);
+    draw(n, seed) * (1.0 - s) + draw(n + 1.0, seed) * s
+}
+/// Gale.gustAt(t, gust)
+pub fn gust_at(t: f64, gust: f64) -> f64 {
+    if !t.is_finite() {
+        return 1.0;
+    }
+    let g = js::max(0.0, js::min(1.0, gust));
+    let big = smooth(t / KNOT_S, 0x6a57);
+    let flutter = smooth(t / (KNOT_S * 0.27), 0x1f3b) - 0.5;
+    js::max(0.2, 1.0 + g * (-LULL + (LULL + RISE) * big * big + 0.25 * flutter))
+}
+
+impl Gale {
+    /// Gale.frame(W, wind, t, dt, k)
+    pub fn frame(&mut self, wind: Option<(i64, i64, i64)>, t: Option<f64>, dt: f64, k: &GaleKnobs) {
+        let d = js::max(0.0, js::min(0.25, if dt.is_nan() { 0.0 } else { dt }));
+        let (pm, dir, gust) = wind.unwrap_or((0, 0, 0));
+        self.pm = pm.clamp(0, 1000) as f64;
+        self.gust_pm = gust.clamp(0, 1000) as f64;
+        let want = self.pm / 1000.0;
+        let toward = (dir as f64 * std::f64::consts::PI) / 180.0;
+        self.share += (want - self.share) * js::min(1.0, d / EASE_S);
+        if (want - self.share).abs() < 1e-3 {
+            self.share = want;
+        }
+        let turn = toward - self.angle;
+        let turn = js::sin(turn).jatan2(js::cos(turn));
+        self.angle = if self.share > 0.002 { self.angle + turn * js::min(1.0, d / EASE_S) } else { toward };
+        self.t = match t {
+            Some(t) if t.is_finite() => t,
+            _ => self.t + d,
+        };
+        self.gust = gust_at(self.t, self.gust_pm / 1000.0);
+        self.bearing = self.angle + WANDER * (smooth(self.t / WANDER_S, 0x2c11) * 2.0 - 1.0) + SWING * (self.gust - 1.0);
+        self.dir = [js::cos(self.bearing), js::sin(self.bearing)];
+        self.speed = self.share * k.speed * self.gust;
+        self.v = [self.dir[0] * self.speed, self.dir[1] * self.speed];
+    }
+    /// Gale.keep(W, map, p)
+    pub fn keep(&self, map: Option<&Sky>, p: [f64; 3]) -> f64 {
+        let Some(map) = map else { return 1.0 };
+        if !(self.speed > 0.0) {
+            return 1.0;
+        }
+        let own = map.top_at(p[0], p[2]);
+        let kept = if own > p[1] + ROOF_OVER { ROOF_KEEP } else { 1.0 };
+        let mut lee: f64 = 0.0;
+        for d in LOOKS {
+            let top = map.top_at(p[0] - self.dir[0] * d, p[2] - self.dir[1] * d);
+            let h = top - p[1];
+            if h > 0.05 {
+                lee = js::max(lee, js::max(0.0, js::min(1.0, 1.0 - d / (LEE * h))));
+            }
+        }
+        kept * (1.0 - 0.9 * lee)
+    }
+    /// Gale.at(W, map, p)
+    pub fn at(&self, map: Option<&Sky>, p: [f64; 3]) -> [f64; 3] {
+        if !(self.speed > 0.0) {
+            return [0.0; 3];
+        }
+        let k = self.keep(map, p);
+        [self.v[0] * k, 0.0, self.v[1] * k]
+    }
+    /// Gale.nudge(W, map, p, kg, k): None for none.
+    pub fn nudge(&self, map: Option<&Sky>, p: [f64; 3], kg: f64, k: &GaleKnobs) -> Option<[f64; 2]> {
+        if !(self.speed > k.nudge_at) || !(k.nudge > 0.0) {
+            return None;
+        }
+        let chest = [p[0], p[1] + 1.2, p[2]];
+        let sp = self.speed * self.keep(map, chest);
+        if sp <= k.nudge_at {
+            return Some([0.0, 0.0]);
+        }
+        let light = js::max(0.5, js::min(2.5, REF_KG / js::max(5.0, if kg > 0.0 { kg } else { REF_KG })));
+        let v = (sp - k.nudge_at) * k.nudge * light;
+        Some([self.dir[0] * v, self.dir[1] * v])
+    }
+}

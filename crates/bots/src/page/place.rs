@@ -841,6 +841,32 @@ impl Built {
         let yaw = if (q - yaw0).abs() <= 0.001 { q } else { yaw0 };
         Some(([x, g.unwrap_or(a[1] as f64 / 1000.0), z], yaw))
     }
+    /// `footing(b, p, r = 0.4)`: the block under feet at p (its material
+    /// is the footing's name), or None.
+    pub fn footing(&self, p: [f64; 3], r: f64) -> Option<usize> {
+        let (mut mid, mut any, mut mid_top, mut any_top) = (None, None, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut test = |id: usize| {
+            let top = self.hi(id, 1);
+            if top > p[1] + 0.01 || top < p[1] - 0.05 {
+                return false;
+            }
+            if !(p[0] + r > self.lo(id, 0) && p[0] - r < self.hi(id, 0) && p[2] + r > self.lo(id, 2) && p[2] - r < self.hi(id, 2)) {
+                return false;
+            }
+            if top > any_top {
+                any_top = top;
+                any = Some(id);
+            }
+            if p[0] >= self.lo(id, 0) && p[0] < self.hi(id, 0) && p[2] >= self.lo(id, 2) && p[2] < self.hi(id, 2) && top > mid_top {
+                mid_top = top;
+                mid = Some(id);
+            }
+            false
+        };
+        self.core.near_ground(p[0] - r, p[2] - r, p[0] + r, p[2] + r, f64::NEG_INFINITY, &mut test);
+        self.core.near(p[0] - r, p[2] - r, p[0] + r, p[2] + r, f64::NEG_INFINITY, &mut test);
+        mid.or(any)
+    }
     pub fn material(&self, id: usize) -> &Material {
         &self.plan.materials[self.core.blocks[7 * id + 6] as usize]
     }

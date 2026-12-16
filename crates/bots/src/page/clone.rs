@@ -36,6 +36,10 @@ pub fn home(place: Option<&Built>) -> [f64; 3] {
 pub fn home_yaw(place: Option<&Built>) -> f64 {
     place.and_then(|b| b.anchor("clone")).map_or(0.0, |a| a.1)
 }
+/// Clone.LIMIT
+pub fn limit(place: Option<&Built>) -> f64 {
+    limit0(place)
+}
 fn limit0(place: Option<&Built>) -> f64 {
     place.map_or(12.0, |b| b.half) - 0.6
 }

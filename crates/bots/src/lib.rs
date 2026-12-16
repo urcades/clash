@@ -91,6 +91,9 @@ impl Host {
         self.world.burden_memo.clear();
         self.world.frame_ms = (now - self.world.last).max(0.0);
         self.world.last = now;
+        // (frameOnce: the solid bodies parted, after the player's move)
+        let dt = (self.world.frame_ms / 1000.0).min(0.1);
+        self.world.solid_bodies(dt);
         self.world.choose_foes(now);
         for i in 0..self.world.npcs.len() {
             if self.world.npcs[i].puppet {
@@ -99,6 +102,18 @@ impl Host {
             self.world.driving = Some(self.world.npcs[i].id);
             self.world.npc_think(i, now);
             self.world.driving = None;
+        }
+        for i in 0..self.world.npcs.len() {
+            if self.world.npcs[i].puppet {
+                continue; // TODO: puppetSet (others' bodies posed from their poses)
+            }
+            self.world.driving = Some(self.world.npcs[i].id);
+            self.world.npc_pose(i, now);
+            self.world.driving = None;
+        }
+        // (galeFrame, rainFrame: late in the page's frame, once it draws)
+        if self.world.rig.is_some() {
+            self.world.weather_frame(now);
         }
         // TODO(6d): corpsesFrame
         self.world.dm_frame(now);

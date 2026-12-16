@@ -17,6 +17,8 @@ pub mod rack;
 pub mod rig;
 pub mod target;
 pub mod think;
+pub mod pose;
+pub mod weather;
 pub mod view;
 pub mod weapons;
 pub mod wind;
