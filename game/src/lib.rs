@@ -162,7 +162,7 @@ pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
             let Some(m) = chosen else { return Response::not_found() };
             let p = |k: &str| req.param(k).unwrap_or("");
             let num = |k: &str| p(k).parse::<u8>().unwrap_or(u8::MAX);
-            return match m.join(p("who"), p("name"), p("body"), num("form"), num("kit")) {
+            return match m.join_in(p("who"), p("name"), p("body"), num("form"), num("kit"), p("armour")) {
                 Ok((body, s)) => Response::text(format!("joined\n{body} {} {} {} {}\n", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad)),
                 Err(why) => Response { status: "503 Service Unavailable", ..Response::text(format!("{why}\n")) },
             };

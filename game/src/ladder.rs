@@ -480,7 +480,7 @@ pub fn suit_at(rung: u32, seed: u64) -> [u8; crate::armour::PIECES] {
 /// any gun (the rifle, the carbine and the shotgun from rung 3); its suit
 /// climbs as the ring's does ([`suit_at`]) and from rung 7 the stuff may
 /// be power armour (always from rung 10), so the ceramic is met late.
-pub fn range_kit(rung: u32, seed: u64) -> (&'static str, u8, [u8; crate::armour::PIECES]) {
+pub fn range_kit(rung: u32, seed: u64) -> (&'static str, u8, [u8; crate::armour::PIECES], Option<&'static str>) {
     use crate::gun::{CARBINE, PISTOL, REVOLVER, RIFLE, SHOTGUN};
     let mut s = seed ^ 0x5241_4e47_4500_0001;
     let gun = match rung {
@@ -491,10 +491,18 @@ pub fn range_kit(rung: u32, seed: u64) -> (&'static str, u8, [u8; crate::armour:
     let grip = if gun == PISTOL || gun == REVOLVER { 1 } else { 2 };
     let mut suit = suit_at(rung, seed);
     let power = rung >= 10 || (rung >= 7 && splitmix(&mut s) % 3 == 0);
+    // (shellshock's modern armour: where it would wear power armour, it
+    // draws as a Shellshock bot does, tactical, response team or powered;
+    // an outfit is worn in place of the suit)
+    let mut outfit = None;
     if power {
         suit = [crate::armour::POWER; crate::armour::PIECES];
+        outfit = crate::dm::bot_outfit(splitmix(&mut s));
+        if outfit.is_some() {
+            suit = [crate::armour::NONE; crate::armour::PIECES];
+        }
     }
-    (gun, grip, suit)
+    (gun, grip, suit, outfit)
 }
 
 /// (The gun range, slice 1) In the range, a body still holding what a
