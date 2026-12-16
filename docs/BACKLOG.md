@@ -99,6 +99,7 @@ whole yet.
 | #76 | Blades turned by armour shown: when worn armour turns an edge or point (most sword hits on plate), the blade stops there and springs back, sparks fly off the armour and it rings. The striker's own page shows it at contact when its guess says the armour holds; the server's `struck` reply now carries ` t <pm>` (when it turned) and a `glanced` frame (where) goes to every page, so other players in the deathmatch see and hear it too. Arena and deathmatch alike. | not yet deployed |
 | #76 | No run of full-force landings: the server judged every pose that came back down after one higher up as a fresh fall from that height, so poses jumping about (two pages on one body, a backlog) struck ~20 maximum-force landings in 3 s and killed a fighter live. A fall is now held to what gravity (`move.sv_gravity`) allows in the time the body was seen in the air, plus 150 ms for jitter (`falls::most_drop_mm`); real falls are as before. | not yet deployed |
 | (this PR) | Blood and gore on bodies (Ed's Shellshock play): blood lands on armour worn outside the skin (plate, power armour), runs and drips there and goes with the body to its corpse (this page's own paint, not stored); another page's round that tears flesh sprays here too, and its tracer stops on your own body; corpses take rounds and blades to the end (they were left out of what a shot or swing can meet once laid down, so a body stopped taking damage once its fighter came back). | not yet deployed |
+| (this PR) | Shellshock bots in modern armour: each bot draws an outfit every life, a third tactical (plate carrier and helmet, aramid), a third the response team's (counter-terrorist style, aramid), a third powered suits, the visor rig or the black power armour (`dm::BOT_OUTFITS`). Worn as real items (`outfits::wear`), so rounds meet aramid, ceramic, polymer and glass; a corpse keeps the outfit it died in. Players choose the same armours (an Armour ‹ › row under a guns kit on the class screen, ↑ ↓; Shellshock joins with `armour=`, kept per browser, not over a server restart; the range sends `outfit 1 <name>` at Start). The range's opponent, where it wore power armour (rung 7 on), draws the same way. The heavy powered suits weigh 68 to 75 kg against the black suit's 47 kg | not yet deployed |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -1421,6 +1422,7 @@ Add to it as work goes; nothing here is scheduled.
   throw a muzzle flash there.
 - Aramid is "dented" by blunt blows like cloth; it should only take cuts and points.
 - Bots pistol-whip at close range instead of firing.
+- Shellshock bots' outfits (2026-12-16): the insurgents are left out (no ballistic armour); the heavy powered suits may slow bots down; the class screen's preview shows the chosen armour without the kit's gun.
 - Balance knobs to judge in play: `armour.shatter_mm`, the ceramic and aramid
   rows of the item materials (aramid's point resistance decides whether a
   pistol goes through a broken patch).

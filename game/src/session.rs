@@ -1591,8 +1591,12 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             // for the rung, in place of a blade's loadout)
                             if crate::place::is_range() {
                                 let rung = db.read(|r| crate::ladder::rung(r)).map_err(|e| format!("could not read the ladder: {e}"))?;
-                                let (gun, grip, suit) = crate::ladder::range_kit(rung, seed);
+                                let (gun, grip, suit, outfit) = crate::ladder::range_kit(rung, seed);
                                 crate::respawn::spawn_suited(&db, &spawn, &[], &build, &suit, now_ms())?;
+                                // (shellshock's modern armour, as its bots wear it)
+                                if let Some(fit) = outfit.and_then(crate::outfits::outfit) {
+                                    db.write(|tx| crate::outfits::wear(tx, bodies::CLONE, fit, &build)).map_err(|e| format!("could not dress the opponent: {e}"))?;
+                                }
                                 db.write(|tx| {
                                     let id = crate::gun::arm(tx, bodies::CLONE, gun, bodies::RIGHT)?;
                                     bodies::set_grip(tx, bodies::CLONE, id, grip, bodies::RIGHT)
