@@ -1,0 +1,11 @@
+[package]
+name = "clash-bots"
+version = "0.1.0"
+edition = "2024"
+
+# The deathmatch's bots, played natively by the server (Rust core, slice 6:
+# docs/superpowers/specs/2026-12-16-rust-core-design.md): the page's bots'
+# host (game/client/tools/bots.mjs running the page's script) ported to
+# Rust over the shared core, speaking the same lines.
+[dependencies]
+clash-core = { path = "../core" }

@@ -6,6 +6,7 @@
 //! is (`Feet.hurt`) and whether a point is inside the room (`Feet.inside`)
 //! the page tells it, until the feet are the core's.
 
+use crate::js::JsF64;
 use crate::js;
 use crate::senses;
 use crate::val::{same, Val};
@@ -210,7 +211,7 @@ pub fn parries(at: f64, land_at: f64, rise_ms: f64, window_ms: f64) -> bool {
     land_at - at >= rise_ms && land_at - at <= window_ms
 }
 fn yaw_to(me: &Val, p: &Val) -> f64 {
-    (me.n(0) - p.n(0)).atan2(me.n(2) - p.n(2))
+    (me.n(0) - p.n(0)).jatan2(me.n(2) - p.n(2))
 }
 fn land(s: &Val) -> Option<f64> {
     let l = s.get("landAt");

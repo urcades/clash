@@ -174,7 +174,7 @@ const inPage = (code, o) => (own ? vm.runInContext(code, ctx, o) : vm.runInThisC
 // functions on the stack (positions left out: the same place in two
 // versions of a file)
 Error.stackTraceLimit = 64;
-const streams = new Map();
+const streams = new Map(), drawn = new Map();
 function seeded(key) {
   let h = 2166136261;
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
@@ -184,7 +184,7 @@ function seeded(key) {
 // (frames in the core's module and in UNKEYED files are not part of a
 // stream's key)
 const inCore = (l) => {
-  if (l.includes("wasm")) return true;
+  if (l.includes("wasm") || (l.includes("bots-replay.mjs") && /at (?:Object\.)?think /.test(l))) return true; // (--think's wrapper is no part of a key)
   const m = /game\.js:(\d+):/.exec(l);
   return !!m && unkeyed.some(([a, b]) => +m[1] >= a && +m[1] <= b);
 };
@@ -193,12 +193,43 @@ inPage("Math").random = function random() {
   const key = lines.map((l) => { const m = /^\s*at (?:async )?([^ (]+)(?: \(|$| \[)/.exec(l); return m && !m[1].includes(":") ? m[1] : "?"; }).join("<");
   let f = streams.get(key);
   if (!f) streams.set(key, (f = seeded(key)));
-  return f();
+  drawn.set(key, (drawn.get(key) || 0) + 1);
+  const x = f();
+  if (process.env.BOTS_KEYS) process.stderr.write(`draw ${key} ${x}\n`);
+  return x;
 };
 const script = gameScript();
 const cpu0 = process.cpuUsage();
+// (Rust core, slice 6: --plain, the bots see the plain view the server's
+// own bots see: main.js's window.duelPlainView)
+if (args.includes("--plain")) (own ? g : globalThis).duelPlainView = true;
 inPage(script, { filename: "game.js" });
+// (and the place's map grown whole when made, as the server's bots grow it,
+// not a few ms a frame)
+if (args.includes("--plain")) {
+  const N = (own ? g : globalThis).Nav, create0 = N.create;
+  N.create = function create(b, o) { const nav = create0(b, o); N.grow(nav); return nav; };
+}
 
+// (Rust core, slice 6: --dump <file>, each bot's state after each frame,
+// one JSON line a frame, for the native host's port: src/bin/replay.rs
+// --dump writes the same)
+const dumpTo = opt("dump", null), dumped = [];
+const r6 = (v) => (typeof v === "number" ? (Number.isFinite(v) ? +v.toPrecision(12) : String(v)) : v);
+function dumpFrame() {
+  const npcs = (own ? g : globalThis).duelBotRecords?.();
+  const o = { f: frameNo, n: [] };
+  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null });
+  dumped.push(JSON.stringify(o));
+}
+// (--think <file>: the arguments of every Core.think, one JSON line each,
+// [frame, front, back, answer] with functions left out: replay.rs --think the same)
+const thinkTo = opt("think", null), thought = [];
+const jr = (k, v) => (typeof v === "function" ? undefined : typeof v === "number" ? r6(v) : v instanceof Set ? [...v] : v instanceof Map ? [...v] : v);
+if (thinkTo) {
+  const C = (own ? g : globalThis).Core, think0 = C.think;
+  C.think = function think(a, b, rng) { if (process.env.BOTS_KEYS) process.stderr.write("think\n"); const args = JSON.stringify([frameNo, a, b], jr); const out = think0.call(this, a, b, rng); thought.push(`${args.slice(0, -1)},${JSON.stringify(out, jr)}]`); return out; };
+}
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;
 for (const e of events) {
@@ -209,6 +240,7 @@ for (const e of events) {
     const due = raf.splice(0);
     frameNo = ++frames;
     for (const f of due) { try { f(clock); } catch (err) { warn("frame:", err); } }
+    if (dumpTo) dumpFrame();
   } else if (e.k === "socket") {
     // (the recording's socket n is the page's n-th: opened by then, as it was)
   } else if (e.k === "open" || e.k === "close" || e.k === "error") {
@@ -223,5 +255,9 @@ for (const e of events) {
   await flush();
 }
 process.stdout.write(out.join("\n") + "\n");
+if (dumpTo) fs.writeFileSync(dumpTo, dumped.join("\n") + "\n");
+if (thinkTo) fs.writeFileSync(thinkTo, thought.join("\n") + "\n");
+// (Rust core, slice 6: --keys, each random stream's key and how many it drew, for the native host's port)
+if (args.includes("--keys")) for (const [k, n] of drawn) warn(`key ${n} ${k}`);
 const used = process.cpuUsage(cpu0);
 warn(`replayed ${frames} frames, ${out.length} lines sent, ${streams.size} random streams${stopped ? `; stopped: ${stopped}` : ""}; ${((used.user + used.system) / 1e6).toFixed(1)} s of CPU (${own ? "own context" : "node's context"})`);

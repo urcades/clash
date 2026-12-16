@@ -27,9 +27,9 @@ pub fn hypot(a: f64, b: f64) -> f64 {
     sum.sqrt() * max
 }
 
-// Math.sin and Math.cos: V8's (a port of glibc's) differ from Rust's libm
-// in the last bit about once in a hundred, so in the page the core asks
-// the page's own (`env.msin`, `env.mcos`); Math.asin and Math.log too
+// Math.sin and Math.cos: V8's (fdlibm's) differ from Rust's libm in the
+// last bit about once in a hundred, so in the page the core asks the
+// page's own (natively, V8's own: crate::vmath) (`env.msin`, `env.mcos`); Math.asin and Math.log too
 // (`env.masin`, `env.mlog`: the bow's spread found one in the last bit).
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -48,7 +48,7 @@ pub fn sin(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { msin(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.sin();
+    return crate::vmath::sin(x);
 }
 
 /// `Math.cos(x)`.
@@ -57,7 +57,7 @@ pub fn cos(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { mcos(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.cos();
+    return crate::vmath::cos(x);
 }
 
 /// V8's `Math.hypot` of any number of values (as [`hypot`]).
@@ -146,7 +146,7 @@ pub fn log(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { mlog(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.ln();
+    return crate::vmath::log(x);
 }
 /// `Math.asin(x)` (the page's, as sin).
 #[inline]
@@ -154,7 +154,7 @@ pub fn asin(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { masin(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.asin();
+    return crate::vmath::asin(x);
 }
 
 /// `Math.tan(x)` (the page's, as sin).
@@ -163,7 +163,7 @@ pub fn tan(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { mtan(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.tan();
+    return crate::vmath::tan(x);
 }
 /// `Math.atan(x)` (the page's, as sin).
 #[inline]
@@ -171,7 +171,47 @@ pub fn atan(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     return unsafe { matan(x) };
     #[cfg(not(target_arch = "wasm32"))]
-    return x.atan();
+    return crate::vmath::atan(x);
+}
+
+/// `Math.atan2`, `Math.acos`, `Math.exp` and `Math.pow` as methods: in
+/// the page Rust's own (its WebAssembly libm agrees with V8's for them),
+/// natively V8's ([`crate::vmath`]), since the server's libc does not.
+pub trait JsF64 {
+    fn jatan2(self, x: f64) -> f64;
+    fn jacos(self) -> f64;
+    fn jexp(self) -> f64;
+    fn jpow(self, y: f64) -> f64;
+}
+impl JsF64 for f64 {
+    #[inline]
+    fn jatan2(self, x: f64) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return self.atan2(x);
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::vmath::atan2(self, x);
+    }
+    #[inline]
+    fn jacos(self) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return self.acos();
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::vmath::acos(self);
+    }
+    #[inline]
+    fn jexp(self) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return self.exp();
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::vmath::exp(self);
+    }
+    #[inline]
+    fn jpow(self, y: f64) -> f64 {
+        #[cfg(target_arch = "wasm32")]
+        return self.powf(y);
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::vmath::pow(self, y);
+    }
 }
 
 /// `String(x)` for a number (integers and short decimals: what the page's

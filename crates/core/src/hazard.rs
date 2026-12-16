@@ -10,6 +10,7 @@
 //! zones, ropes, levers and the mechanisms they hold) are told it once
 //! ([`Map`]).
 
+use crate::js::JsF64;
 use crate::js;
 use crate::nav::{Nav, Scratch};
 use crate::place::Place;
@@ -754,7 +755,7 @@ fn chance(h: &mut H, st: &mut Val, c: &Val, k: &Val, now: f64) -> Option<Val> {
     let (sx, sy, sz) = (s.get("x").num(), s.get("y").num(), s.get("z").num());
     let there = js::hypot(sx - me[0], sz - me[2]) < 0.3 && (sy - me[1]).abs() < 0.4;
     let aim = s.get("aim");
-    let face = (me[0] - aim.n(0)).atan2(me[2] - aim.n(1));
+    let face = (me[0] - aim.n(0)).jatan2(me[2] - aim.n(1));
     let is_cut = ch.get("kind").is("cut");
     let mut out = obj(vec![
         ("goal", Val::pair(sx, sz)),
@@ -834,7 +835,7 @@ pub fn decide(h: &mut H, st: &mut Val, decision: &Val, c: &Val, k: &Val, now: f6
             d.set("goal", Val::pair(g.n(0), g.n(2)));
             d.set("goalY", g.n(1).into());
             d.set("straight", s.get("straight").truthy().into());
-            d.set("face", (me[0] - g.n(0)).atan2(me[2] - g.n(2)).into());
+            d.set("face", (me[0] - g.n(0)).jatan2(me[2] - g.n(2)).into());
         }
         let drop = if s.get("drop").truthy() { s.get("drop").clone() } else { Val::Null };
         let shed = if s.get("shed").nullish() { Val::Null } else { s.get("shed").clone() };

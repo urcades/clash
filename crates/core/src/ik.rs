@@ -3,6 +3,7 @@
 //! joint's dofs. Rotations are 3×3, column-major (m[c * 3 + r]). Angles out
 //! are degrees, unclamped.
 
+use crate::js::JsF64;
 use crate::js::{self, hypot3};
 use crate::rig::Joint;
 
@@ -105,9 +106,9 @@ fn excess(j: &Joint, v: &[f64]) -> f64 {
 fn euler(r: &M3, i: usize, j: usize, k: usize) -> [[f64; 3]; 2] {
     let e = if (j + 3 - i) % 3 == 1 { 1.0 } else { -1.0 };
     let at = |r_: usize, c: usize| r[3 * c + r_];
-    let p2 = (e * at(i, k)).atan2(js::hypot(at(i, i), at(i, j)));
-    let p1 = (-e * at(j, k)).atan2(at(k, k));
-    let p3 = (-e * at(i, j)).atan2(at(i, i));
+    let p2 = (e * at(i, k)).jatan2(js::hypot(at(i, i), at(i, j)));
+    let p1 = (-e * at(j, k)).jatan2(at(k, k));
+    let p3 = (-e * at(i, j)).jatan2(at(i, i));
     [[p1, p2, p3], [wrap(p1 + PI), wrap(PI - p2), wrap(p3 + PI)]]
 }
 
@@ -120,7 +121,7 @@ pub fn dofs(j: &Joint, r: &M3, out: &mut [f64]) {
         let i = ax[0];
         let (a, b) = ((i + 1) % 3, (i + 2) % 3);
         let at = |r_: usize, c: usize| r[3 * c + r_];
-        out[0] = (at(b, a) - at(a, b)).atan2(at(a, a) + at(b, b)) / (d[0].sign * DEG);
+        out[0] = (at(b, a) - at(a, b)).jatan2(at(a, a) + at(b, b)) / (d[0].sign * DEG);
         return;
     }
     let k = if n == 3 { ax[2] } else { 3 - ax[0] - ax[1] };
@@ -163,7 +164,7 @@ fn turn_about(a: V3, v: V3, w: V3) -> f64 {
     let (dv, dw) = (dot(v, a), dot(w, a));
     let vp = [v[0] - a[0] * dv, v[1] - a[1] * dv, v[2] - a[2] * dv];
     let wp = [w[0] - a[0] * dw, w[1] - a[1] * dw, w[2] - a[2] * dw];
-    dot(a, cross(vp, wp)).atan2(dot(vp, wp))
+    dot(a, cross(vp, wp)).jatan2(dot(vp, wp))
 }
 #[inline]
 fn clamp_dof(lo: f64, hi: f64, v: f64) -> f64 {
@@ -200,8 +201,8 @@ pub fn aim(j: &Joint, rest: V3, want: V3, out: &mut [f64], rest_side: Option<V3>
     let (ea, eb) = (unit(ia), unit(ib));
     let (a_, b_, c_) = (dot(ea, r), dot(ea, cross(eb, r)), dot(ea, w));
     let rho = js::hypot(a_, b_);
-    let base = b_.atan2(a_);
-    let spread = if rho > 1e-12 { js::max(-1.0, js::min(1.0, c_ / rho)).acos() } else { 0.0 };
+    let base = b_.jatan2(a_);
+    let spread = if rho > 1e-12 { js::max(-1.0, js::min(1.0, c_ / rho)).jacos() } else { 0.0 };
     let (mut vb, mut best_e) = (0.0f64, f64::INFINITY);
     for pb in [base + spread, base - spread] {
         let v = wrap(pb) / (d[1].sign * DEG);

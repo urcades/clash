@@ -609,6 +609,7 @@ const duelMain = (DM) => {
   const downFell = new Set(), downHit = new Map(), downThrow = new Map(), downLay = new Set();
   let playerStanceSent = { posture: -1, at: -Infinity };
   window.duelDowns = () => Array.from(downs, ([id, d]) => [id, Down.NAMES[d.state]]); // (solid bodies, slice 4, browser checks: each body's state on the ground, read only)
+  window.duelBotRecords = () => npcs; // (Rust core, slice 6: the bots' records for bots-replay --dump, read only)
   // the water a ragdoll's bone is in at (x, z): { level, flow } or null
   const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
@@ -7680,6 +7681,14 @@ const duelMain = (DM) => {
       joints: standing ? standingJoints(playerBones) : null, // (the clone's armour tactics: plate's gaps where they are)
       look: playerLook(), // (stage 3E-2: what can be seen of the player, for the blade)
     };
+    // (Rust core, slice 6: the plain view the server's own bots see, for
+    // checking them against this page in a replay: no posed bones or
+    // placed voxels, and of what can be seen of the foe only the server's
+    // facts; window.duelPlainView, off but in bots-replay's --plain)
+    if (window.duelPlainView) {
+      Object.assign(you, { chest: null, top: null, centre: null, head: null, parts: null, joints: null, look: plainLook(you.look) });
+      me.body = { ...me.body, wounds: [], pain: undefined };
+    }
     // (a weapon it can take up lies on the floor: not one still falling)
     const items = floorItems().filter((it) => !it.moving).map((it) => ({ id: it.id, pos: it.pos, row: arms.weapons[it.weapon] || null, rowId: it.weapon }));
     return Bout.view(cb.f, fighting, me, you, items, rig, rack); // (and the rack's: 3E, it re-arms there too)
@@ -7689,6 +7698,7 @@ const duelMain = (DM) => {
   // high; null: lowered), knocked open, a swing of theirs recovering, the
   // parts its wounds are on (anatomy ids), the leg it limps on (a broken
   // or failing leg), an eye gone. Never a key.
+  const plainLook = (l) => ({ guard: null, opened: false, recovering: false, wounds: [], limp: l.limp, eyeGone: l.eyeGone, breath: "easy" });
   const cellMarks = new WeakMap(); // (an item's voxels as they came → its dents twice and scores once, summed: playerLook)
   function playerLook() {
     const now = performance.now();
@@ -8997,7 +9007,7 @@ const duelMain = (DM) => {
     const t = performance.now();
     if (pos && sounds) Sound.play(SoundEvents.describe(kind, pos, by, t, detail), listenerView);
     // (deathmatch, slice 2: each npc hears it, from where it stands)
-    if (pos) for (const n of npcs.values()) if (!n.puppet) drive(n, () => {
+    if (pos && !window.duelPlainView) for (const n of npcs.values()) if (!n.puppet) drive(n, () => { // (the plain view: the server's bots hear nothing yet)
       // (weather, slice 2: the rain's own noise masks a share of what the
       // clone would hear, all of it out in the rain, half under a roof)
       let masked = rain.share > 0 ? 1 - Rain.mask(rain, rainKnobs) * (Rain.open(skyMap, [cb.state.pos[0], cb.state.pos[1] + 1.7, cb.state.pos[2]]) ? 1 : 0.5) : 1;
@@ -11793,7 +11803,7 @@ const duelMain = (DM) => {
       // (L4: how much of the player its eyes get through the dark and the air)
       const cloneEye = [cb.state.pos[0], cb.state.pos[1] + (cb.pose.down ? 0.35 : 1.6), cb.state.pos[2]];
       const playerChest = [player.p[0], player.p[1] + (playerPose.down ? 0.3 : 1.2), player.p[2]];
-      const seen = Senses.perceive(cb.senses, truth, cloneEyes, mindKnobs, now, Math.random, seenShare(cb.id, cloneEye, playerChest, cloneEyes, now));
+      const seen = Senses.perceive(cb.senses, truth, cloneEyes, mindKnobs, now, Math.random, window.duelPlainView ? 1 : seenShare(cb.id, cloneEye, playerChest, cloneEyes, now));
       const isClone = cb.id === CLONE, dashAsked = isClone && cloneDashAsked; // (deathmatch, slice 2: the test keys, the ladder and the HUD's notes are the clone's)
       if (isClone) lastSeen = seen; // (the ladder, slice 4: its temper reads it)
       // (stage 3E-4: pacing on, the plain mind's rest rule is off: Pace.knobs)
@@ -11841,13 +11851,13 @@ const duelMain = (DM) => {
       const gunnerA = Gunner.args(cb.gnr, seen, null, asks ? gunnerCtx(seen, open, now) : null, ak, now);
       // (its pick depends on whether the bow is thrown, Archer's: both ready)
       const trk = Thrower.knobs(tuningValues), seenAt = cb.throwerSeenAt, throwerA = [false, true].map((bowThrow) => (cb.throwerSeenAt = seenAt, Thrower.args(cb.thr, seen, null, asks ? throwerCtx(seen, open, now, bowThrow) : null, trk, ak, now)));
-      const weatherA = asks && cb.state.pos ? WeatherMind.args(cb.wits, seen, null, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
+      const weatherA = asks && cb.state.pos && !window.duelPlainView ? WeatherMind.args(cb.wits, seen, null, cb.senses.belief, cloneWeather(seen, cloneEyes, cloneEye, wk, now), wk, now) : null;
       const brinkA = asks && cb.state.pos && cloneOnFeet ? Brink.args(cb.brink, null, {
         b: Place.current(), hazard, me: cb.state.pos, you: youP, youDown: !!(seen && seen.other && seen.other.down), youAlive: !(seen && seen.other && seen.other.alive === false),
         radii: sr + yr, stand: Feet.strike(Number(seen && seen.self && seen.self.reach) || 1, sr + yr),
         shovedMe: now - (shovedAt.get(cb.id) ?? -Infinity), shovedYou: now - (shovedAt.get(PLAYER) ?? -Infinity), take: !!cb.take,
       }, bk, now) : null;
-      const hzA = hzOn ? hazardArgs(seen, now, frameMs / 1000) : null;
+      const hzA = hzOn && !window.duelPlainView ? hazardArgs(seen, now, frameMs / 1000) : null; // (the plain view: no weather or hazard minds yet)
       const [[fa, wardedD, wa, pa], [dr, gr, mr, ar, nr, tr, wr, brr, hr]] = Core.think(
         { told: feetTold, first: firstA, senses: cb.senses.core, steer: steerA, ward: wardA, pace: paceA, inside: Feet.inside, ducks: Pace.ducker(seen, paceCtx), scale: Pace.dashScale, attackCost: Pace.costOf(paceCtx) },
         { retches, dress: dressA, gear: gearA && gearA.args, mend: mendA, archer: archerA, gunner: gunnerA, thrower: throwerA.map((t) => t.args), weather: weatherA, brink: brinkA, hazard: hzA, kit: gearA && gearA.kit, flight: throwerA.map((t) => t.flight), world: hzA ? hzA.world : null },

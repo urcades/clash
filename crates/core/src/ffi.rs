@@ -18,6 +18,7 @@ use crate::flight;
 use crate::motion::{Foot, Motion, State, Walker as Stride};
 use crate::walk::{self, Frame, Ground, Walker, Wet};
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
     fn cb(kind: u32, x: f64, y: f64, z: f64) -> f64;
@@ -25,6 +26,48 @@ unsafe extern "C" {
     /// What moves in the place, asked of the page (Hazard's [`World`]):
     /// `op` and its arguments, see [`PageWorld`].
     fn world(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64;
+}
+
+/// Natively (the server's bots), what the page lends comes from a [`host::Host`]
+/// set for the call ([`host::with`]); handles are addresses as f64s.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host {
+    use std::cell::Cell;
+    /// The page's side of the calls: `cb(kind, x, y, z)`, the clock, `world(op, ...)`.
+    pub trait Host {
+        fn cb(&mut self, kind: u32, x: f64, y: f64, z: f64) -> f64;
+        fn now(&mut self) -> f64;
+        fn world(&mut self, op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64;
+    }
+    thread_local! {
+        static HOST: Cell<Option<*mut (dyn Host + 'static)>> = const { Cell::new(None) };
+    }
+    /// Runs `f` with `h` answering the core's calls back.
+    pub fn with<R>(h: &mut dyn Host, f: impl FnOnce() -> R) -> R {
+        let p: *mut (dyn Host + '_) = h;
+        // (only used while `h` is borrowed: put back before returning)
+        let p: *mut (dyn Host + 'static) = unsafe { std::mem::transmute(p) };
+        let old = HOST.with(|c| c.replace(Some(p)));
+        let r = f();
+        HOST.with(|c| c.set(old));
+        r
+    }
+    pub(super) fn get() -> &'static mut dyn Host {
+        unsafe { &mut *HOST.with(|c| c.get()).expect("the core called back with no host set") }
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn cb(kind: u32, x: f64, y: f64, z: f64) -> f64 {
+    host::get().cb(kind, x, y, z)
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+unsafe fn now() -> f64 {
+    host::get().now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn world(op: u32, a: f64, b: f64, c: f64, d: f64, e: f64) -> f64 {
+    host::get().world(op, a, b, c, d, e)
 }
 
 static mut OUT: Vec<f64> = Vec::new();
@@ -41,37 +84,37 @@ fn scratch() -> &'static mut Scratch {
     unsafe { SCRATCH.get_or_insert_with(Scratch::default) }
 }
 
-unsafe fn place<'a>(h: u32) -> &'a Place {
+unsafe fn place<'a>(h: usize) -> &'a Place {
     unsafe { &*(h as usize as *const Place) }
 }
-unsafe fn place_mut<'a>(h: u32) -> &'a mut Place {
+unsafe fn place_mut<'a>(h: usize) -> &'a mut Place {
     unsafe { &mut *(h as usize as *mut Place) }
 }
-unsafe fn nav<'a>(h: u32) -> &'a mut Nav {
+unsafe fn nav<'a>(h: usize) -> &'a mut Nav {
     unsafe { &mut *(h as usize as *mut Nav) }
 }
 
 /// Where the out buffer is (after a call that filled it).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn out_ptr() -> u32 {
     out().as_ptr() as usize as u32
 }
 
 // ---- the place ----
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn place_new(count: u32, gw: i32, gd: i32, cw: i32, cd: i32, ids: u32) -> u32 {
     Box::into_raw(Box::new(Place::new(count as usize, gw, gd, cw, cd, ids as usize))) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn place_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut Place) });
 }
 /// Its field (m) and the corners of its ground (mm, and its cell) and index.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn place_frame(h: u32, f0: f64, f1: f64, f2: f64, f3: f64, f4: f64, f5: f64, gx0: f64, gz0: f64, cell: f64, cx0: i32, cz0: i32) {
-    let p = unsafe { place_mut(h) };
+    let p = unsafe { place_mut(h as usize) };
     p.field = [f0, f1, f2, f3, f4, f5];
     (p.ground.x0, p.ground.z0, p.ground.cell) = (gx0, gz0, cell);
     (p.cols.x0, p.cols.z0) = (cx0, cz0);
@@ -79,9 +122,9 @@ pub unsafe extern "C" fn place_frame(h: u32, f0: f64, f1: f64, f2: f64, f3: f64,
 /// Where one of its arrays is: 0 blocks (i32), 1 level (u8), 2 off (u8),
 /// 3 the ground's index (i32), 4 the ground's tops (f64), 5 the index's
 /// starts (i32), 6 its ids (i32), 7 its tops (f64).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn place_ptr(h: u32, which: u32) -> u32 {
-    let p = unsafe { place_mut(h) };
+    let p = unsafe { place_mut(h as usize) };
     (match which {
         0 => p.blocks.as_mut_ptr() as usize,
         1 => p.level.as_mut_ptr() as usize,
@@ -93,53 +136,53 @@ pub unsafe extern "C" fn place_ptr(h: u32, which: u32) -> u32 {
         _ => p.cols.top.as_mut_ptr() as usize,
     }) as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn place_hits(h: u32, x: f64, y: f64, z: f64, height: f64, r: f64) -> u32 {
-    u32::from(unsafe { place(h) }.hits([x, y, z], height, r))
+    u32::from(unsafe { place(h as usize) }.hits([x, y, z], height, r))
 }
 /// The ground's top, NaN for none.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn place_ground_at(h: u32, x: f64, z: f64, y: f64, reach: f64) -> f64 {
-    unsafe { place(h) }.ground_at(x, z, y, reach).unwrap_or(f64::NAN)
+    unsafe { place(h as usize) }.ground_at(x, z, y, reach).unwrap_or(f64::NAN)
 }
 
 // ---- the map ----
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_new(p: u32, hull: f64, height: f64, step: f64, jump: f64) -> u32 {
-    Box::into_raw(Box::new(Nav::new(unsafe { place(p) }, Body { hull, height, step, jump }))) as usize as u32
+    Box::into_raw(Box::new(Nav::new(unsafe { place(p as usize) }, Body { hull, height, step, jump }))) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut Nav) });
 }
 /// Built for about `ms` (the page's clock): whether done.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_grow(h: u32, p: u32, ms: f64) -> u32 {
     let t0 = unsafe { now() };
     let more = || ms == f64::INFINITY || unsafe { now() } - t0 <= ms;
-    u32::from(unsafe { nav(h) }.grow(unsafe { place(p) }, more))
+    u32::from(unsafe { nav(h as usize) }.grow(unsafe { place(p as usize) }, more))
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_touch(h: u32, x0: f64, z0: f64, x1: f64, z1: f64) {
-    unsafe { nav(h) }.touch(x0, z0, x1, z1);
+    unsafe { nav(h as usize) }.touch(x0, z0, x1, z1);
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_digest(h: u32) -> u32 {
-    unsafe { nav(h) }.digest()
+    unsafe { nav(h as usize) }.digest()
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_nodes(h: u32) -> u32 {
-    unsafe { nav(h) }.nodes() as u32
+    unsafe { nav(h as usize) }.nodes() as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_node_at(h: u32, x: f64, y: f64, z: f64) -> i32 {
-    unsafe { nav(h) }.node_at([x, y, z]) as i32
+    unsafe { nav(h as usize) }.node_at([x, y, z]) as i32
 }
 /// A node's middle, in the out buffer (3).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn nav_node_xyz(h: u32, node: u32) {
-    let p = unsafe { nav(h) }.node_xyz(node as usize);
+    let p = unsafe { nav(h as usize) }.node_xyz(node as usize);
     let o = out();
     o.clear();
     o.extend_from_slice(&p);
@@ -151,10 +194,10 @@ fn search_danger(on: u32) -> Option<impl FnMut(f64, f64, f64) -> f64> {
 
 /// The way (`Nav.find`): its waypoints in the out buffer, 5 each (x y z
 /// kind node), and their number; −1 for none.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments, static_mut_refs)]
 pub unsafe extern "C" fn nav_find(h: u32, ax: f64, ay: f64, az: f64, cx: f64, cy: f64, cz: f64, max_drop: f64, budget: f64, danger: u32) -> i32 {
-    let n = unsafe { nav(h) };
+    let n = unsafe { nav(h as usize) };
     let way = unsafe { &mut WAY };
     let mut d = search_danger(danger);
     let found = n.find(scratch(), [ax, ay, az], [cx, cy, cz], max_drop, budget, d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64), way);
@@ -171,10 +214,10 @@ pub unsafe extern "C" fn nav_find(h: u32, ax: f64, ay: f64, az: f64, cx: f64, cy
 
 /// Every place reachable (`Nav.spot` scores them): 4 each in the out
 /// buffer (x y z cost), in the order settled, and their number; −1 none.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments, static_mut_refs)]
 pub unsafe extern "C" fn nav_reachable(h: u32, ax: f64, ay: f64, az: f64, max_cost: f64, max_drop: f64, budget: f64, danger: u32) -> i32 {
-    let n = unsafe { nav(h) };
+    let n = unsafe { nav(h as usize) };
     let reach = unsafe { &mut REACH };
     let mut d = search_danger(danger);
     if !n.reachable(scratch(), [ax, ay, az], max_cost, max_drop, budget, d.as_mut().map(|f| f as &mut dyn FnMut(f64, f64, f64) -> f64), reach) {
@@ -190,13 +233,13 @@ pub unsafe extern "C" fn nav_reachable(h: u32, ax: f64, ay: f64, az: f64, max_co
 }
 
 /// Whether a body walks straight from a to c (`Nav.clear`).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn nav_clear(p: u32, ax: f64, ay: f64, az: f64, cx: f64, cy: f64, cz: f64, step: f64, height: f64, hull: f64, danger: u32, footing: u32) -> u32 {
     let mut d = (danger != 0).then_some(|x, y, z| unsafe { cb(1, x, y, z) });
     let mut f = (footing != 0).then_some(|x, y, z| unsafe { cb(2, x, y, z) });
     u32::from(nav::clear(
-        unsafe { place(p) },
+        unsafe { place(p as usize) },
         [ax, ay, az],
         [cx, cy, cz],
         step,
@@ -218,14 +261,14 @@ pub unsafe extern "C" fn nav_clear(p: u32, ax: f64, ay: f64, az: f64, cx: f64, c
 /// there, 37 sv_accelerate, 38 sv_maxspeed, 39 PUSH_DRAG.
 static mut IO: [f64; 40] = [0.0; 40];
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn io_ptr() -> u32 {
     unsafe { IO.as_ptr() as usize as u32 }
 }
 
 /// One step of the walker in IO (`Nav.stepBody`); IO's walker updated.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
     let io = unsafe { &mut IO };
@@ -250,7 +293,7 @@ pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
         sv_maxspeed: io[38],
         push_drag: io[39],
     };
-    walk::step_body(unsafe { place(p) }, &mut s, from, dt, jump != 0, &o, &at);
+    walk::step_body(unsafe { place(p as usize) }, &mut s, from, dt, jump != 0, &o, &at);
     io[0..3].copy_from_slice(&s.pos);
     io[3] = s.vy;
     io[4] = f64::from(u8::from(s.air));
@@ -272,7 +315,7 @@ pub unsafe extern "C" fn walk_step(p: u32, dt: f64, jump: u32) {
 /// per dof axis, sign, lo, hi.
 static mut DESC: Vec<f64> = Vec::new();
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn desc_ptr(n: u32) -> u32 {
     let d = unsafe { &mut DESC };
@@ -281,7 +324,7 @@ pub extern "C" fn desc_ptr(n: u32) -> u32 {
     d.as_ptr() as usize as u32
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn motion_new() -> u32 {
     use crate::rig::{Bone, Dof, Joint, Kind, Part, Rig, SideKeys};
@@ -318,7 +361,7 @@ pub extern "C" fn motion_new() -> u32 {
     let rig = Rig { parts, bones, joints, joint_part, torso, neck, head, head_part, side };
     Box::into_raw(Box::new(Motion::new(rig))) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn motion_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut Motion) });
 }
@@ -333,7 +376,7 @@ pub unsafe extern "C" fn motion_free(h: u32) {
 /// 65 posing); 68-99 limpFor by part.
 static mut MIO: [f64; 100] = [0.0; 100];
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn mio_ptr() -> u32 {
     unsafe { MIO.as_ptr() as usize as u32 }
@@ -357,7 +400,7 @@ fn walker_out(k: &Stride, io: &mut [f64; 100]) {
 
 /// The walker record in MIO moved on by dt to the state's speed (40, ≥ 0),
 /// stride (41), travel (44-45) and boost (43) (`Motion.step`).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub unsafe extern "C" fn motion_step(h: u32, dt: f64) {
     let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &mut MIO) };
@@ -369,7 +412,7 @@ pub unsafe extern "C" fn motion_step(h: u32, dt: f64) {
 /// The angle set for the state in MIO (with its walker record when
 /// `walker`) into the out buffer: each joint's dofs in turn, then lift and
 /// speed; the count (`Motion.angles` but the posture).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub unsafe extern "C" fn motion_angles(h: u32, walker: u32) -> u32 {
     let (m, io) = unsafe { (&mut *(h as usize as *mut Motion), &MIO) };
@@ -414,17 +457,17 @@ pub unsafe extern "C" fn motion_angles(h: u32, walker: u32) -> u32 {
 
 /// A placed body of `count` voxels (`Core.body`); the page writes its bones
 /// once and its world (and axes, [`body_axes`]) after each `Cut.place`.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn body_new(count: u32) -> u32 {
     let n = count as usize;
     Box::into_raw(Box::new(Placed { count: n, bone: vec![0; n], world: vec![0.0; 3 * n], axes: Vec::new() })) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn body_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut Placed) });
 }
 /// Where its arrays are: 0 bone (u16), 1 world (f32), 2 axes (f64).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn body_ptr(h: u32, which: u32) -> u32 {
     let b = unsafe { &mut *(h as usize as *mut Placed) };
     (match which {
@@ -434,7 +477,7 @@ pub unsafe extern "C" fn body_ptr(h: u32, which: u32) -> u32 {
     }) as u32
 }
 /// Room for `bones` bones' axes (9 f64s each); where they are.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn body_axes(h: u32, bones: u32) -> u32 {
     let b = unsafe { &mut *(h as usize as *mut Placed) };
     b.axes.resize(9 * bones as usize, 0.0);
@@ -443,7 +486,7 @@ pub unsafe extern "C" fn body_axes(h: u32, bones: u32) -> u32 {
 
 /// A box profile from DESC (`Core.reach`): thrust, lengthMm, grow, max,
 /// step, the zone count, then per zone fromMm, toMm, g, point.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn reach_new() -> u32 {
     let d = unsafe { &DESC };
@@ -452,7 +495,7 @@ pub extern "C" fn reach_new() -> u32 {
     let p = Profile { thrust: d[0] != 0.0, length_mm: d[1], zones, grow: d[2], max: d[3], step: d[4] };
     Box::into_raw(Box::new(Reach::Box(p))) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn reach_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut Reach) });
 }
@@ -463,7 +506,7 @@ pub unsafe extern "C" fn reach_free(h: u32) {
 /// near its path, by reach `reach` (a profile's handle; 0: the sphere of
 /// radius `r`), `thrust` its thrust: the least fraction, −1 for none
 /// (`Bout.firstTouch`, the bodies' part).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub unsafe extern "C" fn first_touch(reach: u32, r: f64, thrust: u32, bodies: u32) -> f64 {
     let d = unsafe { &DESC };
@@ -503,7 +546,7 @@ static mut HITS: Vec<Option<(f64, usize)>> = Vec::new();
 /// point is under water; `wind` (wx, wy, wz) when `windy`; `reach` as
 /// [`first_touch`]'s. Out: per step from p, v, to p, v, then the touch's u
 /// and body (−1 none; −2 not asked, after the first touch); the step count.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(clippy::too_many_arguments, static_mut_refs)]
 pub unsafe extern "C" fn fly(dt: f64, c: f64, wet: u32, keep: f64, windy: u32, wx: f64, wy: f64, wz: f64, len: f64, reach: u32, r: f64, bodies: u32) -> u32 {
     let d = unsafe { &DESC };
@@ -543,7 +586,7 @@ pub unsafe extern "C" fn fly(dt: f64, c: f64, wet: u32, keep: f64, windy: u32, w
 /// per solid: whether a plate, base, tip, then a plate's half and corner
 /// count and corners, or the zone count and zones. Out: u, along, solid;
 /// the answer is whether it met one.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn weapon_touch() -> u32 {
     let d = unsafe { &DESC };
@@ -590,7 +633,7 @@ pub extern "C" fn weapon_touch() -> u32 {
 // ---- the helpless clone's body (Cower) ----
 
 /// `Cower.create(seed)` into MIO 0-4 (cower, plead, flinch, phase, side).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn cower_create(seed: f64) {
     let c = crate::cower::create(seed);
     let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
@@ -603,7 +646,7 @@ fn cower_in(io: &[f64; 100]) -> crate::cower::Cower {
 
 /// `Cower.step` on the record in MIO 0-2 (written back); mode 1 cower,
 /// 2 plead, else none.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn cower_step(mode: u32, flinch: f64, frame_ms: f64) {
     use crate::cower::Mode;
     let io = unsafe { &mut *core::ptr::addr_of_mut!(MIO) };
@@ -621,7 +664,7 @@ pub extern "C" fn cower_step(mode: u32, flinch: f64, frame_ms: f64) {
 /// 7-8 held, 9 t; from 10, 3 angles each of the left arm, forearm, hand,
 /// the right's, the left and right fingers, torso, neck, head (written
 /// back).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn cower_pose(h: u32) {
     let (m, io) = unsafe { (&*(h as usize as *const Motion), &mut *core::ptr::addr_of_mut!(MIO)) };
     let r = &m.rig;
@@ -648,7 +691,7 @@ static mut TAPE: Vec<f64> = Vec::new();
 static mut TAPE_OUT: Vec<f64> = Vec::new();
 
 /// Room for `n` f64s of tape in (the page writes there, then calls).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn tape_ptr(n: u32) -> u32 {
     let t = unsafe { &mut TAPE };
@@ -658,7 +701,7 @@ pub extern "C" fn tape_ptr(n: u32) -> u32 {
     t.as_ptr() as usize as u32
 }
 /// Where the last call's answer tape is.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn tape_out_ptr() -> u32 {
     unsafe { TAPE_OUT.as_ptr() as usize as u32 }
@@ -682,17 +725,17 @@ fn tape_answer(v: &crate::val::Val) -> u32 {
 
 // ---- the weather mind ----
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn weather_cost(drag: f64, depth: f64, grip: f64, fire: u32, slip: f64, foot: f64) -> f64 {
     crate::weather_mind::cost(drag, depth, grip, fire != 0, slip, foot)
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn weather_temper(by: f64, fog: f64, snow: f64, shiver: f64, fog_bold: f64, cold_bold: f64) -> f64 {
     crate::weather_mind::temper(by, fog, snow, shiver, fog_bold, cold_bold)
 }
 /// `WeatherMind.decide`: the tape holds [w, view, d, belief, ctx, k, now];
 /// the answer is [w, out] (out undefined: off, the page keeps `d`).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn weather_decide() -> u32 {
     tape_answer(&weather_run(tape_args()))
 }
@@ -710,14 +753,14 @@ fn weather_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 fn page_rng() -> impl FnMut() -> f64 {
     || unsafe { cb(4, 0.0, 0.0, 0.0) }
 }
-fn senses(h: u32) -> &'static mut crate::senses::Senses {
+fn senses(h: usize) -> &'static mut crate::senses::Senses {
     unsafe { &mut *(h as usize as *mut crate::senses::Senses) }
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_new() -> u32 {
     Box::into_raw(Box::new(crate::senses::Senses::new())) as usize as u32
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn senses_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut crate::senses::Senses) });
 }
@@ -726,46 +769,46 @@ fn senses_mirror(s: &crate::senses::Senses) -> crate::val::Val {
     crate::val::Val::Arr(vec![s.belief.clone(), crate::val::Val::pair(s.vel[0], s.vel[1])])
 }
 /// Tape [] → [mirror].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_reset(h: u32) -> u32 {
-    let s = senses(h);
+    let s = senses(h as usize);
     s.reset();
     tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
 }
 /// Tape [other, now] → [mirror].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_prime(h: u32) -> u32 {
     let a = tape_args();
-    let s = senses(h);
+    let s = senses(h as usize);
     crate::senses::prime(s, a.first().unwrap_or(crate::val::undef()), a.get(1).map_or(f64::NAN, |v| v.num()));
     tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
 }
 /// Tape [noise, self, knobs] → [heard?, mirror].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_hear(h: u32) -> u32 {
     let mut a = tape_args();
     a.resize(3, crate::val::Val::Undef);
-    let s = senses(h);
+    let s = senses(h as usize);
     let heard = crate::senses::hear(s, &a[0], &a[1], &a[2], &mut page_rng());
     tape_answer(&crate::val::Val::Arr(vec![heard.into(), senses_mirror(s)]))
 }
 /// Tape [at, self, now] → [mirror].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_struck(h: u32) -> u32 {
     let mut a = tape_args();
     a.resize(3, crate::val::Val::Undef);
-    let s = senses(h);
+    let s = senses(h as usize);
     crate::senses::struck(s, &a[0], &a[1], a[2].num());
     tape_answer(&crate::val::Val::Arr(vec![senses_mirror(s)]))
 }
 /// Tape [a view?, its self, its other, eyes, knobs, now, look, lim] → [the
 /// perceived other (undefined: the view itself), mirror].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_perceive(h: u32) -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
     a.resize(9, Val::Undef);
-    let s = senses(h);
+    let s = senses(h as usize);
     let look = if a[6].finite() { a[6].num() } else { f64::NAN };
     let view = if a[0].truthy() {
         let mut v = Val::obj();
@@ -779,15 +822,15 @@ pub extern "C" fn senses_perceive(h: u32) -> u32 {
     tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default(), senses_mirror(s)]))
 }
 /// Tape [d, view, m, now] → [steered (undefined: `d` itself)].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_steer(h: u32) -> u32 {
     let mut a = tape_args();
     a.resize(4, crate::val::Val::Undef);
-    let out = crate::senses::steer(senses(h), &a[0], &a[1], &a[2], a[3].num());
+    let out = crate::senses::steer(senses(h as usize), &a[0], &a[1], &a[2], a[3].num());
     tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default()]))
 }
 /// Tape [knobs] → { reactMs, aimM, rangeErr, lead, velErr, hear, place }.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_figures() -> u32 {
     use crate::val::Val;
     let a = tape_args();
@@ -799,7 +842,7 @@ pub extern "C" fn senses_figures() -> u32 {
     tape_answer(&o)
 }
 /// Tape [eyes, knobs] → { left, right }.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_field() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -811,7 +854,7 @@ pub extern "C" fn senses_field() -> u32 {
     tape_answer(&o)
 }
 /// `Senses.bearing` of numbers: self's x, z, yaw and the point's x, z.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> f64 {
     use crate::val::Val;
     let pos = Val::Arr(vec![Val::Num(x), Val::Num(0.0), Val::Num(z)]);
@@ -822,7 +865,7 @@ pub extern "C" fn senses_bearing(x: f64, z: f64, yaw: f64, px: f64, pz: f64) -> 
 
 /// Tape [m, view, knobs, now, headMargin, itemReach] → [decision, m's
 /// resting, m's tookAt].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mind_decide() -> u32 {
     tape_answer(&mind_run(tape_args()))
 }
@@ -833,20 +876,20 @@ fn mind_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     let d = crate::mind::decide(&mut m, &a[1], &a[2], a[3].num(), &mut page_rng(), a[4].num(), a[5].num());
     Val::Arr(vec![d, m.get("resting").clone(), m.get("tookAt").clone()])
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mind_swung(recovered_at: f64, pause_min: f64, pause_max: f64) -> f64 {
     crate::mind::swung(recovered_at, pause_min, pause_max, &mut page_rng())
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mind_charge_hold(has_def: u32, windup: f64, hold_ms: f64) -> f64 {
     crate::mind::charge_hold(has_def != 0, windup, hold_ms)
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mind_head_clear_off(ax: f64, az: f64, ux: f64, uz: f64, hx: f64, hz: f64, radius: f64) -> f64 {
     crate::mind::head_clear_off([ax, az], [ux, uz], [hx, hz], radius)
 }
 /// Tape [you] → the height it aims at.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mind_aim_at() -> u32 {
     let a = tape_args();
     tape_answer(&crate::mind::aim_at(a.first().unwrap_or(crate::val::undef())))
@@ -856,7 +899,7 @@ pub extern "C" fn mind_aim_at() -> u32 {
 /// Tape [w, view, d, belief, gear, knobs, now, hurt, hasSenses, hasFeet]
 /// → [w, decision (undefined: `d` itself), guard, aim, say]. Whether a point
 /// is inside the room is asked of the page (cb 5), chance too (cb 4).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn ward_decide() -> u32 {
     tape_answer(&ward_run(tape_args()))
 }
@@ -877,7 +920,7 @@ fn ward_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 /// lightCost, attackCost, seen, strikeAt, hold, atRack, dashSpeed, dashBy,
 /// room [r, x0, x1, wallZ] | null]. Bout's trial of a duck is asked of the
 /// page (cb 6), the dash scale for a gap too (cb 7: NaN for none).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn pace_decide() -> u32 {
     tape_answer(&pace_run(tape_args()))
 }
@@ -912,7 +955,7 @@ fn pace_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 
 // ---- the clone's wrapping (slice 5g) ----
 /// Tape [m, view, d, ctx, knobs, now, limit] → [m, { decision, line, say, wrapping }].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn mend_decide() -> u32 {
     tape_answer(&mend_run(tape_args()))
 }
@@ -927,7 +970,7 @@ fn mend_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 // ---- the clone and the bow (slice 5h) ----
 /// Tape [a, view, d, ctx, knobs, now, limit] → [a, { decision, guard,
 /// lines, say, loose, drawing[, throwBow] }] (its `fetched` a list).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn archer_decide() -> u32 {
     tape_answer(&archer_run(tape_args()))
 }
@@ -941,7 +984,7 @@ fn archer_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 
 // ---- the clone and the gun (slice 5i) ----
 /// Tape [s, view, d, ctx, knobs, now, limit] → [s, { decision, guard, lines, say, fire }].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn gunner_decide() -> u32 {
     tape_answer(&gunner_run(tape_args()))
 }
@@ -957,7 +1000,7 @@ fn gunner_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 /// Tape [t, view, d, ctx, knobs, aimK, now, limit] → [t, { decision, guard,
 /// windup, letDown, throw, line, say }]. A held thing's full speed and drag
 /// asked of the page (cb 8: hand, hands, 0 speed | 1 drag).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn thrower_decide() -> u32 {
     tape_answer(&thrower_run(tape_args()))
 }
@@ -1001,7 +1044,7 @@ fn angles_val(a: &crate::rig::Angles) -> crate::val::Val {
 /// Tape [swing, row, angles, root [x, y, z, yaw, pitch, roll], fromU, n]
 /// for posing handle `h` → the samples [bx, by, bz, tx, ty, tz, ...]
 /// (Attack.path).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn attack_path(h: u32) -> u32 {
     use crate::val::Val;
     let m = unsafe { &mut *(h as usize as *mut Motion) };
@@ -1019,7 +1062,7 @@ pub unsafe extern "C" fn attack_path(h: u32) -> u32 {
 
 /// Tape [angles, swing | null, t, row | null, hand, grip | null, paired]
 /// for posing handle `h` → the angles posed (Attack.apply).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn attack_apply(h: u32) -> u32 {
     use crate::val::Val;
     let m = unsafe { &mut *(h as usize as *mut Motion) };
@@ -1038,7 +1081,7 @@ pub unsafe extern "C" fn attack_apply(h: u32) -> u32 {
 static mut ROWS: Vec<Option<crate::attack::Row>> = Vec::new();
 
 /// Tape [row] → kept as row `key` (the page's key for it).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn attack_row(key: u32) -> u32 {
     let a = tape_args();
@@ -1055,7 +1098,7 @@ pub extern "C" fn attack_row(key: u32) -> u32 {
 /// Tape [style, grip, hand, kind, variant, height] for posing handle `h`
 /// and row `key` → the trial's samples [bx, by, bz, tx, ty, tz, ...], or
 /// null (Bout.trialPath).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub unsafe extern "C" fn attack_trial_path(h: u32, key: u32) -> u32 {
     use crate::val::Val;
@@ -1094,7 +1137,7 @@ impl crate::gear::Kit for PageKit {
         Some(crate::gear::Blade {
             style: if st >= 0.0 { KIT_STYLES.get(st as usize).copied().unwrap_or("?") } else { "?" },
             key: (key >= 0.0).then_some(key as u32),
-            rig: (rig > 0.0).then_some(rig as u32),
+            rig: (rig > 0.0).then_some(rig as usize),
             head: match head as i32 {
                 0 => Head::Edged,
                 1 => Head::Blunt,
@@ -1138,7 +1181,7 @@ impl crate::blade::Trials for PageKit {
 
 /// Tape [g, view, d, ctx, knobs, now, hasRng] → [g, { decision, guard,
 /// line, say }] (Gear.decide past its `off`).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn gear_decide() -> u32 {
     tape_answer(&gear_run(tape_args()))
 }
@@ -1151,7 +1194,7 @@ fn gear_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     Val::Arr(vec![g, r])
 }
 /// Tape [g, result] → g (Gear.blow).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn gear_blow() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1161,7 +1204,7 @@ pub extern "C" fn gear_blow() -> u32 {
     tape_answer(&g)
 }
 /// Tape [view, ctx, gun] → the bow's score (Gear.bowScore), or a gun's.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn gear_bow_score() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1172,7 +1215,7 @@ pub extern "C" fn gear_bow_score() -> u32 {
 /// The strings the core has made that the page has not been told yet,
 /// told now (for a call the page makes from inside another's callback:
 /// the two tables must agree before it sends its own). Its length.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn tape_tell() -> u32 {
     let t = unsafe { &mut TAPE_OUT };
@@ -1188,7 +1231,7 @@ pub extern "C" fn tape_tell() -> u32 {
 /// targets, weakened, weakness [s]; gaps [s, head, muscle]; guarded [s, f,
 /// side, variant]; through [head, variant, suit, part, muscle]; stuffOf
 /// [suit, piece].
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn blade_fn() -> u32 {
     use crate::blade;
     use crate::val::Val;
@@ -1241,7 +1284,7 @@ fn feet_ctx<'a>(room: &crate::val::Val, stands: &'a crate::val::Val, item_reach:
 /// Tape [f, m, view, knobs, now, hasRng, bladeView, env, room, stands,
 /// itemReach, rackReach, headMargin, bladeThere] → [f, decision, m.resting, m.tookAt]
 /// (Feet.decide; `m` the plain mind's { nextAt, tookAt, resting }).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn feet_decide() -> u32 {
     tape_answer(&feet_run(tape_args()))
 }
@@ -1259,7 +1302,7 @@ fn feet_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 }
 /// Tape [name, ...]: hurt [body] → { hurt, side }; care [h, knobs];
 /// arsenal [view, me, room, stands, itemReach, rackReach] → the list.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn feet_fn() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1284,11 +1327,11 @@ pub extern "C" fn feet_fn() -> u32 {
 
 // ---- the minds' sense of edges (slice 5o) ----
 fn place_of(v: &crate::val::Val) -> Option<&'static Place> {
-    if v.finite() { Some(unsafe { place(v.num() as u32) }) } else { None }
+    if v.finite() { Some(unsafe { place(v.num() as usize) }) } else { None }
 }
 /// Tape [st, d, ctx, place (its core handle; null: none), H, k, now] →
 /// [st, { decision, pushy, press, kind, say }] (Brink.decide).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn brink_decide() -> u32 {
     tape_answer(&brink_run(tape_args()))
 }
@@ -1301,7 +1344,7 @@ fn brink_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 }
 /// Tape [name, place, H, p, dir, k]: sense (dir [x, z]) or around → the
 /// drop or null.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn brink_fn() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1319,7 +1362,7 @@ pub extern "C" fn brink_fn() -> u32 {
 // ---- the clone at its armour stand (slice 5p) ----
 /// Tape [st, view, d, ctx, knobs, now, mannequins, nearSuit] → [st, {
 /// decision, line, say, dressing }] (Dress.decide; st's Sets as lists).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn dress_decide() -> u32 {
     tape_answer(&dress_run(tape_args()))
 }
@@ -1332,7 +1375,7 @@ fn dress_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
 }
 /// Tape [name, ...]: choose [head (null: none), style, muscle] or arrows
 /// [] → the ten suits.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn dress_fn() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1418,14 +1461,14 @@ impl crate::hazard::World for PageWorld {
     }
 }
 /// Tape [map] (Hazard.make's, see hazard::Map::of) → its handle.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn hazard_make() -> u32 {
     let a = tape_args();
     let m = crate::hazard::Map::of(a.first().unwrap_or(crate::val::undef()));
     let h = Box::into_raw(Box::new(m)) as usize as u32;
     tape_answer(&crate::val::Val::Num(h as f64))
 }
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub unsafe extern "C" fn hazard_free(h: u32) {
     drop(unsafe { Box::from_raw(h as usize as *mut crate::hazard::Map) });
 }
@@ -1433,7 +1476,7 @@ fn hazard_h<'a>(map: &'a crate::hazard::Map, place_h: f64, world: &'a mut PageWo
     use crate::val::Val;
     crate::hazard::H {
         map,
-        b: unsafe { place(place_h as u32) },
+        b: unsafe { place(place_h as usize) },
         w: world,
         floats: !matches!(v.get("floats"), Val::Bool(false)),
         wind: v.get("wind").num(),
@@ -1443,7 +1486,7 @@ fn hazard_h<'a>(map: &'a crate::hazard::Map, place_h: f64, world: &'a mut PageWo
     }
 }
 /// Tape [map, place, me, level, ctx, view] → Hazard.bankOut's point or null.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn hazard_bank_out() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
@@ -1459,7 +1502,7 @@ pub extern "C" fn hazard_bank_out() -> u32 {
 /// Tape [st, map, decision, ctx, k, now, place, nav (null: none), view {
 /// floats, wind, k, water, fire, mech, mechReach }] → [st, answer]
 /// (Hazard.decide past its `!H.v`).
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 #[allow(static_mut_refs)]
 pub extern "C" fn hazard_decide() -> u32 {
     tape_answer(&hazard_run(tape_args()))
@@ -1472,7 +1515,7 @@ fn hazard_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     let r = {
         let v = &a[8];
         let mut world = PageWorld { water: v.get("water").truthy(), fire: v.get("fire").truthy(), mech: v.get("mech").truthy() };
-        let nav = if a[7].finite() { Some((unsafe { &*(nav(a[7].num() as u32) as *const Nav) }, scratch())) } else { None };
+        let nav = if a[7].finite() { Some((unsafe { &*(nav(a[7].num() as usize) as *const Nav) }, scratch())) } else { None };
         let mut h = hazard_h(map, a[6].num(), &mut world, v, nav);
         crate::hazard::decide(&mut h, &mut st, &a[2], &a[3], &a[4], a[5].num())
     };
@@ -1513,7 +1556,7 @@ fn front_run(mut a: Vec<crate::val::Val>) -> crate::val::Val {
     let first = if told { feet_run(a[1].items().to_vec()) } else { mind_run(a[1].items().to_vec()) };
     let d = if told { first.at(1).clone() } else { first.at(0).clone() };
     let st = &a[3];
-    let steered = crate::senses::steer(senses(a[2].num() as u32), &d, st.at(0), st.at(1), st.at(2).num()).unwrap_or(d);
+    let steered = crate::senses::steer(senses(a[2].num() as usize), &d, st.at(0), st.at(1), st.at(2).num()).unwrap_or(d);
     let mut wa = a[4].items().to_vec();
     wa.resize(10, Val::Undef);
     wa[2] = steered.clone();
@@ -1648,7 +1691,7 @@ fn back_run(d0: crate::val::Val, guard0: bool, mut a: Vec<crate::val::Val>) -> c
             if crate::js::hypot(g.n(0) - you.n(0), g.n(1) - you.n(2)) < 4.0 {
                 you.n(1)
             } else {
-                unsafe { place(ha[6].num() as u32) }.ground_at(g.n(0), g.n(1), f64::INFINITY, 0.0).unwrap_or(own_y)
+                unsafe { place(ha[6].num() as usize) }.ground_at(g.n(0), g.n(1), f64::INFINITY, 0.0).unwrap_or(own_y)
             }
         } else {
             f64::NAN
@@ -1665,14 +1708,35 @@ fn back_run(d0: crate::val::Val, guard0: bool, mut a: Vec<crate::val::Val>) -> c
 /// Tape [front (think_front's), back (think_back's, its decision and
 /// guard Pace's here)] → [front's answer, back's]: the clone's whole chain
 /// of layers in one call.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn think() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
     a.resize(2, Val::Undef);
-    let front = front_run(a[0].items().to_vec());
+    tape_answer(&think_vals(a[0].items().to_vec(), a[1].items().to_vec()))
+}
+/// [`think`] on records already made (natively, the host's: its senses,
+/// place and nav handles addresses, what is asked back answered by the
+/// [`host::Host`] set for the call).
+pub fn think_vals(front: Vec<crate::val::Val>, back: Vec<crate::val::Val>) -> crate::val::Val {
+    use crate::val::Val;
+    let front = front_run(front);
     let pace = front.at(3);
     let d = if pace.at(1).is_undef() { front.at(1).clone() } else { pace.at(1).clone() };
-    let back = back_run(d, pace.at(2).truthy(), a[1].items().to_vec());
-    tape_answer(&Val::Arr(vec![front, back]))
+    let back = back_run(d, pace.at(2).truthy(), back);
+    Val::Arr(vec![front, back])
+}
+/// The address of a thing, as handles are passed in records.
+pub fn handle<T>(t: &mut T) -> f64 {
+    t as *mut T as usize as f64
+}
+/// A weapon row lent for the trials (`Core.row`'s, on the page), by key.
+#[allow(static_mut_refs)]
+pub fn lend_row(key: u32, row: crate::attack::Row) {
+    let rows = unsafe { &mut ROWS };
+    let k = key as usize;
+    if rows.len() <= k {
+        rows.resize(k + 1, None);
+    }
+    rows[k] = Some(row);
 }

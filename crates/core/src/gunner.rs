@@ -4,6 +4,7 @@
 //! page's records; its memory `s` goes in and comes back. Also Gun's
 //! `auto` and `reloadMs`.
 
+use crate::js::JsF64;
 use crate::archer;
 use crate::js;
 use crate::val::Val;
@@ -30,7 +31,7 @@ fn drawn(rng: &mut dyn FnMut() -> f64, r: [f64; 2]) -> f64 {
     r[0] + (r[1] - r[0]) * rng()
 }
 fn yaw_to(from: [f64; 2], to: [f64; 2]) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 fn arr3(a: [f64; 3]) -> Val {
     Val::Arr(vec![Val::Num(a[0]), Val::Num(a[1]), Val::Num(a[2])])
@@ -72,7 +73,7 @@ pub fn kicked(dir: [f64; 3], r: &Val) -> [f64; 3] {
     if !r.truthy() || !(up.abs() > 1e-9 || aside.abs() > 1e-9) {
         return dir;
     }
-    let yaw = dir[0].atan2(dir[2]) + aside;
+    let yaw = dir[0].jatan2(dir[2]) + aside;
     let pitch = js::max(-1.5, js::min(1.5, js::asin(js::max(-1.0, js::min(1.0, dir[1]))) + up));
     let cp = js::cos(pitch);
     [js::sin(yaw) * cp, js::sin(pitch), js::cos(yaw) * cp]
