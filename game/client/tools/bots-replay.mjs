@@ -200,6 +200,17 @@ const script = gameScript();
 const cpu0 = process.cpuUsage();
 inPage(script, { filename: "game.js" });
 
+// (Rust core, slice 6: --dump <file>, each bot's state after each frame,
+// one JSON line a frame, for the native host's port: src/bin/replay.rs
+// --dump writes the same)
+const dumpTo = opt("dump", null), dumped = [];
+const r6 = (v) => (typeof v === "number" ? (Number.isFinite(v) ? +v.toPrecision(12) : String(v)) : v);
+function dumpFrame() {
+  const npcs = (own ? g : globalThis).duelBotRecords?.();
+  const o = { f: frameNo, n: [] };
+  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known });
+  dumped.push(JSON.stringify(o));
+}
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;
 for (const e of events) {
@@ -210,6 +221,7 @@ for (const e of events) {
     const due = raf.splice(0);
     frameNo = ++frames;
     for (const f of due) { try { f(clock); } catch (err) { warn("frame:", err); } }
+    if (dumpTo) dumpFrame();
   } else if (e.k === "socket") {
     // (the recording's socket n is the page's n-th: opened by then, as it was)
   } else if (e.k === "open" || e.k === "close" || e.k === "error") {
@@ -224,6 +236,7 @@ for (const e of events) {
   await flush();
 }
 process.stdout.write(out.join("\n") + "\n");
+if (dumpTo) fs.writeFileSync(dumpTo, dumped.join("\n") + "\n");
 // (Rust core, slice 6: --keys, each random stream's key and how many it drew, for the native host's port)
 if (args.includes("--keys")) for (const [k, n] of drawn) warn(`key ${n} ${k}`);
 const used = process.cpuUsage(cpu0);

@@ -609,6 +609,7 @@ const duelMain = (DM) => {
   const downFell = new Set(), downHit = new Map(), downThrow = new Map(), downLay = new Set();
   let playerStanceSent = { posture: -1, at: -Infinity };
   window.duelDowns = () => Array.from(downs, ([id, d]) => [id, Down.NAMES[d.state]]); // (solid bodies, slice 4, browser checks: each body's state on the ground, read only)
+  window.duelBotRecords = () => npcs; // (Rust core, slice 6: the bots' records for bots-replay --dump, read only)
   // the water a ragdoll's bone is in at (x, z): { level, flow } or null
   const ragWater = (x, z) => (water ? Water.at(water, x, z, performance.now(), waterKnobs) : null);
   const waterHow = { [PLAYER]: { floats: true, head: 1.62 }, [CLONE]: { floats: true, head: 1.62 } };
