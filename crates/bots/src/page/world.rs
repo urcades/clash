@@ -23,6 +23,14 @@ pub const MAX_FIGHTERS: i64 = 6;
 pub use super::weapons::Arms;
 use super::weapons::{HoldMap, Weps};
 
+/// A round or arrow flown here (`flying`'s record), as far as ported.
+#[derive(Debug, Clone, Default)]
+pub struct Flying {
+    pub confirmed: bool,
+    pub by: i64,
+    pub round: bool,
+}
+
 #[derive(Default)]
 pub struct World {
     /// The place the page plays in (`Place.current()`), as the server's
@@ -69,6 +77,13 @@ pub struct World {
     pub item_weapon: HashMap<i64, String>,
     /// `rack`: the rack's places.
     pub rack: BTreeMap<i64, Option<crate::net::Held>>,
+    /// `arrowsBy`: where each arrow and round is (the floor frame's), and
+    /// `floorItem`, the floor's items; `armourBy`, `standBy`, `shedBy`.
+    pub arrows: BTreeMap<i64, crate::net::Arrow>,
+    pub floor_items: BTreeMap<i64, i64>,
+    pub armour: BTreeMap<i64, Vec<crate::net::WornPiece>>,
+    /// `flying`: the rounds flown here, by id: confirmed by the floor frame.
+    pub flying: BTreeMap<i64, Flying>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
     /// `Math.random` (the host's: keyed by the page's callers in a replay).
@@ -141,6 +156,22 @@ impl World {
                 self.held_rest = h;
             }
             Msg::Rack(places) => self.rack = places,
+            Msg::Floor(f) => {
+                // TODO: throwFloor, the stand and shed armour, the sounds
+                self.floor_items = f.items;
+                // (bowFloor)
+                let ids: Vec<i64> = self.flying.keys().copied().collect();
+                for id in ids {
+                    let a = f.arrows.get(&id);
+                    if matches!(a, Some(crate::net::Arrow::Flying { .. })) {
+                        self.flying.get_mut(&id).unwrap().confirmed = true;
+                    } else if self.flying[&id].confirmed || a.is_some_and(|a| !matches!(a, crate::net::Arrow::Quiver { .. })) {
+                        self.flying.remove(&id);
+                    }
+                }
+                self.arrows = f.arrows;
+                self.armour = f.armour;
+            }
             Msg::Figures(figures) => {
                 // TODO: Panel/showStats/shading are the page's drawing
                 let ids: Vec<i64> = std::iter::once(GHOST).chain(self.npcs.iter().map(|n| n.id)).collect();
