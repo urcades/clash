@@ -13,6 +13,7 @@
 
 use crate::nav::{self, Body, Nav, Scratch, Waypoint};
 use crate::place::Place;
+use crate::contact::{self, Blade, Body as Placed, Profile, Reach, Zone};
 use crate::motion::{Foot, Motion, State, Walker as Stride};
 use crate::walk::{self, Frame, Ground, Walker, Wet};
 
@@ -404,3 +405,85 @@ pub unsafe extern "C" fn motion_angles(h: u32, walker: u32) -> u32 {
     o.len() as u32
 }
 
+
+// ---- contact (Cut's and Bout's) ----
+
+/// A placed body of `count` voxels (`Core.body`); the page writes its bones
+/// once and its world (and axes, [`body_axes`]) after each `Cut.place`.
+#[unsafe(no_mangle)]
+pub extern "C" fn body_new(count: u32) -> u32 {
+    let n = count as usize;
+    Box::into_raw(Box::new(Placed { count: n, bone: vec![0; n], world: vec![0.0; 3 * n], axes: Vec::new() })) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Placed) });
+}
+/// Where its arrays are: 0 bone (u16), 1 world (f32), 2 axes (f64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_ptr(h: u32, which: u32) -> u32 {
+    let b = unsafe { &mut *(h as usize as *mut Placed) };
+    (match which {
+        0 => b.bone.as_mut_ptr() as usize,
+        1 => b.world.as_mut_ptr() as usize,
+        _ => b.axes.as_mut_ptr() as usize,
+    }) as u32
+}
+/// Room for `bones` bones' axes (9 f64s each); where they are.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn body_axes(h: u32, bones: u32) -> u32 {
+    let b = unsafe { &mut *(h as usize as *mut Placed) };
+    b.axes.resize(9 * bones as usize, 0.0);
+    b.axes.as_mut_ptr() as usize as u32
+}
+
+/// A box profile from DESC (`Core.reach`): thrust, lengthMm, grow, max,
+/// step, the zone count, then per zone fromMm, toMm, g, point.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn reach_new() -> u32 {
+    let d = unsafe { &DESC };
+    let n = d[5] as usize;
+    let zones = (0..n).map(|i| Zone { from_mm: d[6 + 4 * i], to_mm: d[7 + 4 * i], g: d[8 + 4 * i], point: d[9 + 4 * i] != 0.0 }).collect();
+    let p = Profile { thrust: d[0] != 0.0, length_mm: d[1], zones, grow: d[2], max: d[3], step: d[4] };
+    Box::into_raw(Box::new(Reach::Box(p))) as usize as u32
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reach_free(h: u32) {
+    drop(unsafe { Box::from_raw(h as usize as *mut Reach) });
+}
+
+/// Where between blade `prev` and `blade` (in DESC: whether there is a
+/// prev, its base and tip, the blade's base and tip, then per body its
+/// centre, radius and handle) the blade first touches any of the bodies
+/// near its path, by reach `reach` (a profile's handle; 0: the sphere of
+/// radius `r`), `thrust` its thrust: the least fraction, −1 for none
+/// (`Bout.firstTouch`, the bodies' part).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub unsafe extern "C" fn first_touch(reach: u32, r: f64, thrust: u32, bodies: u32) -> f64 {
+    let d = unsafe { &DESC };
+    let sphere;
+    let reach: &Reach = if reach == 0 {
+        sphere = Reach::Sphere(r);
+        &sphere
+    } else {
+        unsafe { &*(reach as usize as *const Reach) }
+    };
+    let blade = |o: usize| Blade { base: [d[o], d[o + 1], d[o + 2]], tip: [d[o + 3], d[o + 4], d[o + 5]] };
+    let (prev, now) = ((d[0] != 0.0).then(|| blade(1)), blade(7));
+    let samples: Vec<Blade> = prev.iter().copied().chain(std::iter::once(now)).collect();
+    let mut g0 = -1.0;
+    for i in 0..bodies as usize {
+        let o = 13 + 5 * i;
+        if !contact::is_near(&samples, [d[o], d[o + 1], d[o + 2]], d[o + 3], reach) {
+            continue;
+        }
+        let body = unsafe { &*(d[o + 4] as usize as *const Placed) };
+        let g = contact::first_touch(prev.as_ref(), &now, body, reach, thrust != 0);
+        if g >= 0.0 && (g0 < 0.0 || g < g0) {
+            g0 = g;
+        }
+    }
+    g0
+}

@@ -429,12 +429,7 @@ window.Bout = (() => {
   // the sent path, and a fast curved swing's chord can cross a weapon its
   // arc passes by.
   function firstTouch(prev, blade, bodies, reach, solidList, weapon, arc) {
-    const { Cut } = window;
-    let g0 = -1;
-    for (const v of Cut.nearby(prev ? [prev, blade] : [blade], bodies, reach, Infinity)) {
-      const g = Cut.firstTouch(prev, blade, v.rigid, reach);
-      if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
-    }
+    let g0 = window.Cut.firstTouchAny(prev, blade, bodies, reach);
     const w = weaponOn(prev, blade, solidList, weapon, arc);
     if (w && (g0 < 0 || w.u < g0)) g0 = w.u;
     return g0;

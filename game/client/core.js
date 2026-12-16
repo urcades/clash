@@ -15,6 +15,7 @@
 //   Core.nav* : Nav's map, ways, reachable places, straight walks.
 //   Core.motion/mio/motionStep/motionAngles: Motion's walker and standing
 //     pose (slice 3).
+//   Core.body/moved/firstTouch: placed bodies and the contact test (slice 4).
 //   Core.ready: whether the core loaded (the grid's worker has none).
 window.Core = (() => {
   const B64 = typeof window !== "undefined" ? window.CORE_WASM : undefined;
@@ -125,5 +126,70 @@ window.Core = (() => {
   const motionStep = (h, dt) => X.motion_step(h, dt);
   const motionAngles = (h, walker) => out(X.motion_angles(h, walker ? 1 : 0));
 
-  return { ready: true, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  // ---- contact (Cut's) ----
+  // the core's copy of placed body `rigid` (Cut.rigid's), its world and
+  // axes copied in again after each Cut.place (`moved`)
+  const bodies = new WeakMap(), synced = new WeakSet(), reaches = new WeakMap();
+  function body(rigid) {
+    let h = bodies.get(rigid);
+    if (!h) {
+      h = X.body_new(rigid.count);
+      const at = X.body_ptr(h, 0);
+      new Uint16Array(mem(), at, rigid.count).set(rigid.bone.subarray(0, rigid.count));
+      if (freed) freed.register(rigid, ["body_free", h]);
+      bodies.set(rigid, h);
+    }
+    if (!synced.has(rigid)) {
+      const ax = rigid.axes;
+      if (ax) { const at = X.body_axes(h, ax.length / 9); new Float64Array(mem(), at, ax.length).set(ax); }
+      const at = X.body_ptr(h, 1);
+      new Float32Array(mem(), at, 3 * rigid.count).set(rigid.world.subarray(0, 3 * rigid.count));
+      synced.add(rigid);
+    }
+    return h;
+  }
+  const moved = (rigid) => synced.delete(rigid);
+  // a box profile's handle (Cut.reach's; 0 for the sword's sphere, a number)
+  function reach(p) {
+    if (typeof p === "number") return 0;
+    let h = reaches.get(p);
+    if (h) return h;
+    const d = [p.thrust ? 1 : 0, p.lengthMm, p.grow, p.max, p.step, p.zones.length];
+    for (const z of p.zones) d.push(z.fromMm, z.toMm, z.g, z.point ? 1 : 0);
+    const at = X.desc_ptr(d.length);
+    new Float64Array(mem(), at, d.length).set(d);
+    h = X.reach_new();
+    if (freed) freed.register(p, ["reach_free", h]);
+    reaches.set(p, h);
+    return h;
+  }
+  // Where between blade `prev` (null: none) and `blade` the blade first
+  // touches any of `bodies` ({ centre, radius, rigid }) near its path, by
+  // `reach`, thrusting or not: the least fraction, −1 for none.
+  function firstTouch(prev, blade, all, p, thrust) {
+    // (the bodies whose sphere lies off the path's box, grown by the reach,
+    // are passed over here, as the core would, so as not to copy them in)
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], most = typeof p === "number" ? p : p.max;
+    for (const s of prev ? [prev, blade] : [blade]) for (const q of [s.base, s.tip]) for (let k = 0; k < 3; k++) {
+      if (q[k] < lo[k]) lo[k] = q[k];
+      if (q[k] > hi[k]) hi[k] = q[k];
+    }
+    const list = all.filter((v) => {
+      const c = v.centre, g = v.radius + most;
+      return !(c[0] < lo[0] - g || c[0] > hi[0] + g || c[1] < lo[1] - g || c[1] > hi[1] + g || c[2] < lo[2] - g || c[2] > hi[2] + g);
+    });
+    if (!list.length) return -1;
+    const r = reach(p), hs = list.map((v) => body(v.rigid)), n = list.length;
+    const at = X.desc_ptr(13 + 5 * n), d = new Float64Array(mem(), at, 13 + 5 * n);
+    d[0] = prev ? 1 : 0;
+    if (prev) for (let k = 0; k < 3; k++) { d[1 + k] = prev.base[k]; d[4 + k] = prev.tip[k]; }
+    for (let k = 0; k < 3; k++) { d[7 + k] = blade.base[k]; d[10 + k] = blade.tip[k]; }
+    for (let i = 0; i < n; i++) {
+      const v = list[i], o = 13 + 5 * i;
+      d[o] = v.centre[0]; d[o + 1] = v.centre[1]; d[o + 2] = v.centre[2]; d[o + 3] = v.radius; d[o + 4] = hs[i];
+    }
+    return X.first_touch(r, r ? 0 : p, thrust ? 1 : 0, n);
+  }
+
+  return { ready: true, body, moved, firstTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

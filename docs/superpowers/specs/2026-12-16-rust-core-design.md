@@ -81,7 +81,18 @@ A part moves when the loop around it moves with it.
    8 million random values, the same lines sent on both recorded matches;
    a step and a pose about 3 times faster (50 to 15 µs); the bots' CPU the
    same within noise.
-4. Flight and contact: arrows, rounds, a blade's first touch.
+4. Flight and contact: arrows, rounds, a blade's first touch. First part
+   done: a blade's or a missile's first touch on the placed bodies near its
+   path (`Bout.firstTouch`'s bodies, `Cut.nearby`, `Cut.firstTouch`, the
+   box profile's `meetZone`: `crates/core/src/contact.rs`). The core keeps
+   a copy of each placed body (`Core.body`), copied in again when next
+   asked after `Cut.place` moved it; a body whose sphere is off the path's
+   box is not copied. Exact over 34 million calls in the recorded
+   Shellshock match (the old and new answer compared at each call), the
+   same lines sent on both matches; with slices 1 to 3 the bots' CPU drops
+   about 12 % in Shellshock (68 to 60 s) and about 5 to 9 % in melee. Next:
+   the flight itself (`Bow.fly`, `bowFly`'s loop per segment) and the held
+   weapons' meeting (`weaponTouch`, `closest`).
 5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather
    minds).
 6. The server runs its bots natively: a bot's frame in Rust, in the server's

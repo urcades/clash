@@ -16,6 +16,7 @@
 // and its clamps are kept as they were written)
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop, clippy::manual_clamp, clippy::manual_range_contains, clippy::collapsible_if, clippy::too_many_arguments)]
 
+pub mod contact;
 pub mod ik;
 pub mod js;
 pub mod motion;

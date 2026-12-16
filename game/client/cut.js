@@ -315,6 +315,22 @@ window.Cut = (() => {
     return -1;
   }
 
+  // Where between last frame's blade `from` (null: none) and this frame's
+  // `to` the blade first touches any of `bodies` ({ centre, radius, rigid:
+  // placed by `place` }) near its path (`nearby`): the least fraction
+  // (`firstTouch`'s), −1 for none. In the core (crates/core/src/contact.rs)
+  // when it has loaded, line for line this.
+  function firstTouchAny(from, to, bodies, reach) {
+    const Core = window.Core;
+    if (Core && Core.ready && bodies.every((v) => v.rigid && v.rigid.local)) return Core.firstTouch(from, to, bodies, reach, thrustOf(to, reach));
+    let g0 = -1;
+    for (const v of nearby(from ? [from, to] : [to], bodies, reach, Infinity)) {
+      const g = firstTouch(from, to, v.rigid, reach);
+      if (g >= 0 && (g0 < 0 || g < g0)) g0 = g;
+    }
+    return g0;
+  }
+
   // What the blade would meet along `samples` (blades in world metres, in
   // order, as Attack.path gives them): the voxels of the placed `body`
   // (`rigid` then `place`: its `count` and `world`) that come within
@@ -846,6 +862,7 @@ window.Cut = (() => {
       world[j + 1] = bones[o + 1] * x + bones[o + 5] * y + bones[o + 9] * z + bones[o + 13];
       world[j + 2] = bones[o + 2] * x + bones[o + 6] * y + bones[o + 10] * z + bones[o + 14];
     }
+    if (window.Core && window.Core.ready) window.Core.moved(body); // (the core's copy is copied again when next asked)
     return world;
   }
 
@@ -978,7 +995,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, firstTouchAny, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();
