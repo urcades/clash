@@ -170,6 +170,16 @@ A part moves when the loop around it moves with it.
      keeps its tables (written out for the core) and hands the core only
      what it reads. Checked over 41,600 random calls against the old
      blade.js.
+     Feet (`feet.rs`, slice 5n): the measure, circling, the step-in and
+     the blade's blows, re-arming (`arsenal`, the way round the player),
+     how hurt and how careful, fleeing, cowering and pleading, over the
+     plain mind, Blade and the room (`room.rs`) all in the core; one
+     call a frame (`feet_decide`). The page hands it what the feet read of
+     the view, the blade's own view, the room's figures, the racks'
+     stands and the take's reaches; Feet.hurt, care and arsenal are the
+     core's too (`feet_fn`). Checked over 46,000 random decisions (the
+     feet's memory and the plain mind's included) and 40,000 random
+     bodies against the old feet.js.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one

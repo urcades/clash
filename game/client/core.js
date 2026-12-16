@@ -472,6 +472,8 @@ window.Core = (() => {
   const gearBlow = (g, result) => call("gear_blow", [g, result], 2);
   // ---- the clone's blade (slice 5m): Blade's plan and downed ----
   const bladeFn = (args, rng) => withRng(rng, () => call("blade_fn", args, 4));
+  // ---- the clone's feet (slice 5n) ----
+  const feetDecide = (args, rng) => withRng(rng, () => call("feet_decide", args, 5));
 
   // ---- the swing's posing (Attack's: crates/core/src/attack.rs) ----
   // A weapon row lent to the core once, by its key (the core keeps what
@@ -497,5 +499,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

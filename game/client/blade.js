@@ -293,5 +293,5 @@ window.Blade = (() => {
   const plan = (view, knobs, rng, strikeAt) => window.Core.bladeFn(["plan", viewOf(view), knobs, strikeAt, env(), typeof rng === "function"], rng);
   const downed = (view, knobs, rng, strikeAt) => window.Core.bladeFn(["downed", viewOf(view), knobs, strikeAt, env(), typeof rng === "function"], rng);
 
-  return { on, seen, targets, plan, downed, weakness, guarded, blowClass, COVER, COVER_LEVELS, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, weakened, WORN, GAP_PARTS, headOf, PART_PIECE, PARTS, GUARD_HAND, GUARD_HANDS, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
+  return { on, viewOf, env, seen, targets, plan, downed, weakness, guarded, blowClass, COVER, COVER_LEVELS, armourOn, stuffOf, suitPieces, through, LANCE_MUSCLE, gaps, weakened, WORN, GAP_PARTS, headOf, PART_PIECE, PARTS, GUARD_HAND, GUARD_HANDS, HIT, HIT_DOWN, DEPTH, STAND_STEP, READ, AIM, TURNED, EDGE, LOW, WIND_SPARE, CHARGE_SHARE, HEALING, AT_RACK };
 })();

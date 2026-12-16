@@ -1203,3 +1203,58 @@ pub extern "C" fn blade_fn() -> u32 {
     };
     tape_answer(&r)
 }
+
+// ---- the clone's feet (slice 5n) ----
+fn feet_ctx<'a>(room: &crate::val::Val, stands: &'a crate::val::Val, item_reach: f64, rack_reach: f64, head_margin: f64, bv: &'a crate::val::Val, env: &crate::val::Val, blade: bool) -> crate::feet::Ctx<'a> {
+    crate::feet::Ctx {
+        room: crate::room::Room { r: room.n(0), x0: room.n(1), x1: room.n(2), wz: room.n(3), z_more: room.n(4) },
+        stands,
+        item_reach,
+        rack_reach,
+        head_margin,
+        bv,
+        env: crate::blade::Env { muscle: env.get("muscle").num(), crouch: env.get("crouch").truthy() },
+        blade,
+    }
+}
+/// Tape [f, m, view, knobs, now, hasRng, bladeView, env, room, stands,
+/// itemReach, rackReach, headMargin, bladeThere] → [f, decision, m.resting, m.tookAt]
+/// (Feet.decide; `m` the plain mind's { nextAt, tookAt, resting }).
+#[unsafe(no_mangle)]
+pub extern "C" fn feet_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(14, Val::Undef);
+    let mut f = a[0].spread();
+    let mut m = a[1].spread();
+    let cx = feet_ctx(&a[8], &a[9], a[10].num(), a[11].num(), a[12].num(), &a[6], &a[7], a[13].truthy());
+    let mut rng = page_rng();
+    let mut none = || f64::NAN;
+    let rng: &mut dyn FnMut() -> f64 = if a[5].truthy() { &mut rng } else { &mut none };
+    let d = crate::feet::decide(&mut CoreTrials, &mut f, &mut m, &a[2], &a[3], a[4].num(), rng, &cx);
+    tape_answer(&Val::Arr(vec![f, d, m.get("resting").clone(), m.get("tookAt").clone()]))
+}
+/// Tape [name, ...]: hurt [body] → { hurt, side }; care [h, knobs];
+/// arsenal [view, me, room, stands, itemReach, rackReach] → the list.
+#[unsafe(no_mangle)]
+pub extern "C" fn feet_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let r = match a[0].str().unwrap_or("") {
+        "hurt" => {
+            let (h, side) = crate::feet::hurt(&a[1]);
+            let mut o = Val::obj();
+            o.set("hurt", h.into());
+            o.set("side", side.map(Val::from).unwrap_or(Val::Null));
+            o
+        }
+        "care" => Val::Num(crate::feet::care(a[1].num(), &a[2])),
+        "arsenal" => {
+            let cx = feet_ctx(&a[3], &a[4], a[5].num(), a[6].num(), f64::NAN, crate::val::undef(), crate::val::undef(), false);
+            Val::Arr(crate::feet::arsenal(&a[1], &a[2], &cx).iter().map(|k| k.to_val()).collect())
+        }
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
+}
