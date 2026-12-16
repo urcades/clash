@@ -81,11 +81,16 @@ window.Gunner = (() => {
     guard: c.guard, gun: c.gun && { row: rowOf(c.gun.row) }, loaded: c.loaded, spare: c.spare, reloadMs: c.reloadMs, recoil: c.recoil && { up: c.recoil.up, aside: c.recoil.aside },
     dragC: c.dragC, sees: c.sees, swinging: c.swinging, locked: c.locked, youReach: c.youReach, putLine: c.putLine,
   };
-  function decide(s, view, d, ctx, knobs, now, rng = Math.random) {
-    const [s2, out] = window.Core.gunnerDecide(s, viewOf(view), d, ctxOf(ctx), knobs, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0));
+  // gunner_decide's arguments, the decision at 2 (slice 5r)
+  const args = (s, view, d, ctx, knobs, now) => [s, viewOf(view), d, ctxOf(ctx), knobs, now, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0)];
+  function took(s, [s2, out]) {
     Object.assign(s, s2);
     return out;
   }
+  function decide(s, view, d, ctx, knobs, now, rng = Math.random) {
+    const [s0, v, dd, c, k, t, lim, zm] = args(s, view, d, ctx, knobs, now);
+    return took(s, window.Core.gunnerDecide(s0, v, dd, c, k, t, rng, lim, zm));
+  }
 
-  return { create, reset, decide, kicked, NEAR_M, FAR_M, SETTLE, RUN_PAST, FIRE_M, BURST_AUTO, BURST_SEMI, PULL_MS, PAUSE_MS, RELOAD_ROOM };
+  return { create, reset, decide, args, took, kicked, NEAR_M, FAR_M, SETTLE, RUN_PAST, FIRE_M, BURST_AUTO, BURST_SEMI, PULL_MS, PAUSE_MS, RELOAD_ROOM };
 })();

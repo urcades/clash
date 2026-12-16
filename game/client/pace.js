@@ -190,20 +190,40 @@ window.Pace = (() => {
       atRack(you), M ? M.dashSpeed(1) : 12.5, dashBy, F ? F.roomOf() : null,
     ];
   }
-  function decide(p, view, d, belief, ctx, k, now, rng) {
-    const pre = preOf(view, d, ctx, k);
+  // Bout's trial of a duck under your swing, for the core
+  function ducker(view, ctx) {
     const me = view && view.self, you = view && view.other;
-    const ducks = () => {
+    return () => {
       const dist = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]) || 1e-6;
       return ducksUnder(you.blade, you.swing, dist, num(ctx && ctx.crouchDrop, 0.3));
     };
-    const [p2, out, guard, say] = window.Core.paceDecide(p, viewOf(view), d, belief && { kind: belief.kind }, ctxOf(ctx), knobsOf(k), now, rng, pre, ducks, dashScale);
+  }
+  // pace_decide's arguments with the decision to come (slice 5r: crossed
+  // with the clone's other layers, which fill in the decision at 2, ctx's
+  // guard and ward, and the attack's cost in pre, `cost` below; its pre
+  // null when it has none)
+  function args(p, view, belief, ctx, k, now) {
+    const pre = !on(k) || !view || !view.self || !view.other ? null : preOf(view, {}, ctx, k);
+    const c = ctx && { gasping: ctx.gasping, ready: ctx.ready, crouchMs: ctx.crouchMs };
+    return [p, viewOf(view), null, belief && { kind: belief.kind }, c, knobsOf(k), now, pre];
+  }
+  // the cost of the attack `a` (pre's), by ctx's wind and swing
+  function costOf(ctx) {
+    const c = ctx || {}, W = window.Wind, wk = c.wind || (W ? W.DEFAULTS : {});
+    return (a) => cost(a, wk, num(c.chargeMs, 900), typeof c.swing === "function" ? c.swing(a) : null);
+  }
+  // its answer kept: { decision, guard, say }
+  function took(p, d, [p2, out, guard, say]) {
     Object.assign(p, p2);
     return { decision: out === undefined ? d : out, guard, say };
   }
+  function decide(p, view, d, belief, ctx, k, now, rng) {
+    const pre = preOf(view, d, ctx, k);
+    return took(p, d, window.Core.paceDecide(p, viewOf(view), d, belief && { kind: belief.kind }, ctxOf(ctx), knobsOf(k), now, rng, pre, ducker(view, ctx), dashScale));
+  }
 
   return {
-    create, reset, on, knobs, breathOf, figures, cost, decide, ducks: ducksUnder, dashLength, dashScale, atRack,
+    create, reset, on, knobs, breathOf, figures, cost, decide, args, took, ducker, costOf, ducks: ducksUnder, dashLength, dashScale, atRack,
     MARK_PAD, DEEP, READY_PAD, DUCK_PAD, BREATHE_OUT, HARD_DEEP, MISJUDGE, MISJUDGE_MS, DASH_GAP_MS, NEED_GAP_MS, LUNGE_MIN, LUNGE_MS, LUNGE_BOLD, RUN_FAR, RUN_SPARE, HIT,
   };
 })();

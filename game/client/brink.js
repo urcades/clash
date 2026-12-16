@@ -76,12 +76,18 @@ window.Brink = (() => {
   const create = () => ({ at: -Infinity, you: null, back: null, behind: null, backUntil: -Infinity, backGoal: null, kind: null, counts: { back: 0, press: 0, drive: 0, round: 0 } });
   const reset = (st) => Object.assign(st, create(), { counts: st.counts });
 
-  function decide(st, d, ctx, k = DEFAULTS, now = 0) {
+  // brink_decide's arguments, the decision at 1 (slice 5r)
+  function args(st, d, ctx, k = DEFAULTS, now = 0) {
     const c = ctx && { me: ctx.me, you: ctx.you, youDown: ctx.youDown, youAlive: ctx.youAlive, radii: ctx.radii, stand: ctx.stand, shovedMe: ctx.shovedMe, shovedYou: ctx.shovedYou, take: ctx.take };
-    const [ns, out] = C().call("brink_decide", [st, d, c, ctx && ctx.b ? C().place(ctx.b) : null, ctx ? zonesOf(ctx.hazard) : null, k, now], 3);
+    return [st, d, c, ctx && ctx.b ? C().place(ctx.b) : null, ctx ? zonesOf(ctx.hazard) : null, k, now];
+  }
+  function took(st, [ns, out]) {
     Object.assign(st, ns);
     return out;
   }
+  function decide(st, d, ctx, k = DEFAULTS, now = 0) {
+    return took(st, C().call("brink_decide", args(st, d, ctx, k, now), 3));
+  }
 
-  return { DEFAULTS, knobs, sense, around, create, reset, decide, STEP, DIRS, SENSE_MS, BACK_HOLD_MS, SIDE_M, MIN_DEADLY };
+  return { DEFAULTS, knobs, sense, around, create, reset, decide, args, took, STEP, DIRS, SENSE_MS, BACK_HOLD_MS, SIDE_M, MIN_DEADLY };
 })();

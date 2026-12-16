@@ -149,15 +149,23 @@ window.Thrower = (() => {
     throwK: c.throwK && { windupMs: c.throwK.windupMs, leastPm: c.throwK.leastPm }, wind: c.wind, sees: c.sees, swinging: c.swinging, wrapping: c.wrapping, locked: c.locked, struck: c.struck, pulling: c.pulling, shield: c.shield, incoming: c.incoming, gale: c.gale,
   };
   const limit = () => (window.Place ? window.Place.current().half : 12) - 1.5; // (the Archer's)
-  function decide(t, view, d, ctx, knobs, aimK, now, rng = Math.random) {
-    const flightOf = (hand, hands, which) => {
+  // thrower_decide's arguments, the decision at 2, and its flight's
+  // questions (slice 5r)
+  function args(t, view, d, ctx, knobs, aimK, now) {
+    const flight = (hand, hands, which) => {
       const k = ctx.throwK, w = hand === 1 ? ctx.mine.right : ctx.mine.left;
       return which === 0 ? window.Throw.fullSpeed(k, w.row, hands, num(ctx.muscle, 1000), num(ctx.armPm, 1000)) : window.Throw.dragPerM(k, window.Throw.figures(w.row, w.shape));
     };
-    const [t2, out] = window.Core.throwerDecide(t, viewOf(view), d, ctxOf(ctx), knobs, aimK, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), flightOf);
+    return { args: [t, viewOf(view), d, ctxOf(ctx), knobs, aimK, now, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0)], flight };
+  }
+  function took(t, [t2, out]) {
     Object.assign(t, t2);
     return out;
   }
+  function decide(t, view, d, ctx, knobs, aimK, now, rng = Math.random) {
+    const { args: [t0, v, dd, c, k, ak, tt, lim, zm], flight } = args(t, view, d, ctx, knobs, aimK, now);
+    return took(t, window.Core.throwerDecide(t0, v, dd, c, k, ak, tt, rng, lim, zm, flight));
+  }
 
-  return { create, reset, knobs, pick, reaches, decide, DRAW_RETRY_MS, DRAW_GIVE_MS, REACH_ERR, CLOSED_M };
+  return { create, reset, knobs, pick, reaches, decide, args, took, DRAW_RETRY_MS, DRAW_GIVE_MS, REACH_ERR, CLOSED_M };
 })();

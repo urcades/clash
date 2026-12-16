@@ -43,11 +43,16 @@ window.Mend = (() => {
   const viewOf = (v) => v && { self: v.self && { pos: v.self.pos }, other: v.other && { pos: v.other.pos } };
   const ctxOf = (c) => c && { down: c.down, bandages: c.bandages, rolls: c.rolls, hands: c.hands, wounds: c.wounds, force: c.force, woozy: c.woozy, struck: c.struck, wrapMs: c.wrapMs };
   const knobsOf = (k) => k && { wrapUl: k.wrapUl, range: k.range, retryMs: k.retryMs };
-  function decide(m, view, d, ctx, knobs, now) {
-    const [m2, out] = window.Core.mendDecide(m, viewOf(view), d, ctxOf(ctx), knobsOf(knobs), now, limit(), window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0);
+  // mend_decide's arguments, the decision at 2 (slice 5r)
+  const args = (m, view, d, ctx, knobs, now) => [m, viewOf(view), d, ctxOf(ctx), knobsOf(knobs), now, limit(), window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0];
+  // its answer kept: { decision, line, say, wrapping }
+  function took(m, [m2, out]) {
     Object.assign(m, m2);
     return out;
   }
+  function decide(m, view, d, ctx, knobs, now) {
+    return took(m, window.Core.mendDecide(...args(m, view, d, ctx, knobs, now)));
+  }
 
-  return { create, reset, decide, wants, get LIMIT() { return limit(); }, STEP };
+  return { create, reset, decide, args, took, wants, get LIMIT() { return limit(); }, STEP };
 })();

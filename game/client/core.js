@@ -301,6 +301,7 @@ window.Core = (() => {
   let SYM = 0;
   // (objects deeper than `deep` go only as themselves)
   let deep = Infinity;
+  function Deep(list, depth) { this.list = list; this.depth = depth; }
   const isNum = (x) => typeof x === "number";
   function put(v, n, depth = 0) {
     let t = room(n, 4);
@@ -311,6 +312,13 @@ window.Core = (() => {
     if (ty === "number") { t[n++] = 4; t[n++] = v; return n; }
     if (ty === "string") { n = sym(v, n); t = room(n, 2); t[n++] = 5; t[n++] = SYM; return n; }
     const proto = ty === "object" ? Object.getPrototypeOf(v) : undefined;
+    // (a list put as one call's arguments would be, with its own depth:
+    // several exports' arguments in one call, slice 5r)
+    if (proto === Deep.prototype) {
+      const outer = deep;
+      deep = v.depth + depth;
+      try { return put(v.list, n, depth); } finally { deep = outer; }
+    }
     // (past `deep`, a short list of numbers still goes as its contents: a
     // point, a direction)
     if (depth > deep && !(Array.isArray(v) && v.length <= 16 && v.every(isNum))) { t[n++] = 8; t[n++] = refs.length; refs.push(v); return n; }
@@ -489,6 +497,38 @@ window.Core = (() => {
     worldFn = world;
     try { return f(); } finally { worldFn = outer; }
   }
+  // ---- the clone's frame in one call (slice 5r) ----
+  // The clone's layers one after another (ffi.rs `think`): `f` the first
+  // ones, { told, first (Feet's or Mind's arguments), senses (its handle),
+  // steer, ward, pace (their arguments), inside, ducks, scale, attackCost
+  // (Pace's cost of the attack the decision carries, asked mid-call) };
+  // `b` the rest, { retches, dress, gear, mend, archer, gunner, thrower
+  // (two: the bow not thrown, thrown), weather, brink, hazard (their
+  // arguments, null when not asked), kit (Gear's questions), flight (the
+  // Thrower's two), world (Hazard's) }. → [[first, warded decision, ward,
+  // pace], [dress, gear, mend, archer, gunner, thrower, weather, brink,
+  // hazard]] (their answers)
+  function think(f, b, rng) {
+    const HANDS = [undefined, null, "left", "right", undefined];
+    let thrown = 0;
+    cbs[4] = rng || null;
+    cbs[5] = f.inside ? (x, z) => (f.inside([x, z]) ? 1 : 0) : null;
+    cbs[6] = () => (f.ducks() ? 1 : 0);
+    cbs[7] = (gap, by) => { const s = f.scale(gap, by); return s === null ? NaN : s; };
+    cbs[8] = (h, hs, w) => b.flight[thrown](h, hs, w);
+    if (b.kit) [cbs[9], cbs[10], cbs[11], cbs[12]] = b.kit;
+    const ask = (op, x, y, z, d, e) => {
+      if (op === 20) return f.attackCost({ kind: x ? "heavy" : "light", holdMs: Number.isNaN(y) ? undefined : y, hand: HANDS[z], move: Number.isNaN(d) && Number.isNaN(e) ? undefined : { fwd: d, side: e } });
+      if (op === 21) { thrown = x; return 0; }
+      return b.world ? b.world(op, x, y, z, d, e) : 0;
+    };
+    const deep = (a, n) => (a ? new Deep(a, n) : null);
+    const front = [f.told, new Deep(f.first, f.told ? 5 : 3), f.senses, new Deep(f.steer, 2), new Deep(f.ward, 3), new Deep(f.pace, 4)];
+    const back = [null, null, b.retches, deep(b.dress, 4), deep(b.gear, 3), deep(b.mend, 3), new Deep(b.archer, 3), new Deep(b.gunner, 3), new Deep(b.thrower[0], 3), new Deep(b.thrower[1], 3), deep(b.weather, 3), deep(b.brink, 3), b.hazard && [new Deep(b.hazard.args, 5), b.hazard.maxDrop, b.hazard.you, b.hazard.y]];
+    try {
+      return withWorld(ask, () => call("think", [front, back], Infinity));
+    } finally { for (let k = 4; k <= 12; k++) cbs[k] = null; }
+  }
   const hazardDecide = (args, world) => withWorld(world, () => call("hazard_decide", args, 5));
   const hazardBankOut = (args, world) => withWorld(world, () => call("hazard_bank_out", args, 5));
 
@@ -516,5 +556,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, think, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

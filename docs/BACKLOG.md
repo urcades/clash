@@ -88,6 +88,8 @@ whole yet.
 | #76 | Deathmatch arena reset fixed: a long match's corpses (about 0.45 MB of writes each) took the reset's one transaction over fold3's 64 MB limit, so every reset failed live from 2026-12-16 12:08 UTC and the arena was never made fresh. The reset now clears corpses and cut pieces (a few per transaction) and the arena's marks, changes, weather grid and harms (20,000 rows per transaction) ahead of its own transaction (`dm::clear_ahead`, `bodies::clear_loose_ahead`). | not yet deployed |
 | #73 | The gun range, slice 1: a single-player gunfight arena on the ring's loop (`/?range=1`, G on the title): a 24 m by 72 m lane with stone and timber cover inside the ring's corridor, your gate, bell, terminal, rack and stand at the south end; the opponent comes with a gun by rung (pistol, revolver, then any gun) and its suit climbs into power armour from rung 7; your stand hangs power armour too; you choose a gun kit. Its own arenas (`{data}/arenas-range`) in the same server, whatever DUEL_PLACE says. Clone minds hold a long place's z (`Place.zMore`); in a long place the clone keeps 8 to 32 m off and fires from 90 m. Magazines (slice 2) not built yet. Slice 2: magazines (pistol, rifle, carbine) are items with real rounds in up to six chest-rig pouches drawn over the armour; a reload changes to the fullest, the old one goes back in its pouch (empty: dropped); the ammo crate by the terminal fills the rig for the gun in hand; revolver and shotgun keep loose spares. | not yet deployed |
 | (this PR) | Muzzle flashes: every shot (yours, the bots', other players') throws a white-yellow burst of light a little ahead of the barrel for 45 ms, drawn at least one frame; it lights the place, bodies and the fog as a flame does (FireLight kind "muzzle", power 4, reach 14 m, by the round's energy), a shotgun's pellets one flash. Your own at 0.2 of that (in dense fog a flash at the eye whites out the screen). | not yet deployed |
+| #74 | Shared Rust core, slices 5k to 5q: the swing's posing (Attack), the clone's trial of a blow, its gear, blade, feet, sense of edges, dressing at the stand and hazards, all in the core (`crates/core`), each exact against the old JS; no change in play | not yet deployed |
+| #79 | Shared Rust core, slice 5r: the clone's whole mind (feet to hazards) crosses to the core in one call a frame (`Core.think`); the same lines sent as before; Guard and the bot's view stay the page's | not yet deployed |
 | #71 | Shellshock: a bullet's damage shown at once on the shooter's page: the struck body flinches, power armour's shattered ceramic disc goes and throws chips, bare flesh shows the round's channel and blood; the server's reply and changes settle it (or 1.5 s). | not yet deployed |
 | #76 | Gun sounds: a round passing near you cracks (a sharp double snap for a supersonic round, louder the nearer it came, heard within 4 m) then zips away falling in pitch, instead of the old faint tick; a shotgun's pellets are at most three cracks. Reloads are clicky and about three times louder: the magazine release, the mag sliding out and clattering on the floor, a full one seated with a hard clack and the slide or bolt racked home; the revolver's latch, ejector and empties, each round clicking in, the cylinder snapped shut; the shotgun now has its own feed (shells thumbed into the tube, the pump racked) instead of the revolver's. Other players' reloads in Shellshock are still not heard (reload lines are not sent to other pages). | not yet deployed |
 | #76 | Light in fog without hard edges: a torch's shadow in the air was read once per view ray (a ray got all of a flame's glow or none, so big hard-edged cones and planes cut through the fog); now it is read at each step of the ray. In thick air a shadow in the air (torch or moon) is blurred and partly lit again (light scattered many times over: `AIR_BLUR`, `AIR_REFILL` in render.js), none of that in clear air. The fog's density is unchanged. | not yet deployed |
@@ -332,7 +334,19 @@ are its hazards (Hazard: saving itself from water, fire, smoke, ice and
 moving parts, waiting out of danger, cutting a rope or pulling a lever
 over you, `crates/core/src/hazard.rs`, the page answering what the water,
 fire and parts are doing now), exact over 126,000 random checks and
-14,000 walked frames. Left in slice 5: Guard, Clone and the view itself. Under them, the swing's posing (attack.js's arm through
+14,000 walked frames. And the clone's whole mind now crosses to the core
+once a frame (slice 5r, `Core.think`: every layer from its feet to its
+hazards one after another in Rust, the page gathering each layer's
+arguments first and acting on the answers after), the same lines sent as
+before. Guard stays the page's: it is the body's guard key and its
+pacing on the wire, which the server's own bots will not need. Slice 5 is
+done: the view (what the page gathers for the mind each frame, Bout.view's
+record) stays the page's by design, the boundary the server fills from its
+own state in slice 6 (its fields are listed in the design). Next, slice 6:
+the bots in the server, natively (a project of its own: the server builds
+each bot's view, runs `Core.think`'s chain, and moves, poses and swings the
+bot as the page does now; the server's water, fire and parts answer
+Hazard's `World`). Under them, the swing's posing (attack.js's arm through
 every style's swing, where the weapon is, the swing's path and the clone's
 trial of a blow, `crates/core/src/attack.rs`, its tables written from
 attack.js by `tools/core-attack-data.mjs`): bit for bit over tens of

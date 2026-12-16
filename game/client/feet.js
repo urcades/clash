@@ -266,20 +266,26 @@ window.Feet = (() => {
   const selfOf = (me) => me && { alive: me.alive, awake: me.awake, posture: me.posture, grasp: me.grasp, armed: me.armed, empty: me.empty, body: me.body, reach: me.reach, radius: me.radius, pos: me.pos, yaw: me.yaw, swinging: me.swinging, strikeEnd: me.strikeEnd, wind: me.wind, kind: me.kind && { fears: me.kind.fears }, hand: me.hand, style: me.style, capacity: me.capacity };
   const otherOf = (you) => you && { alive: you.alive, awake: you.awake, down: you.down, pos: you.pos, reach: you.reach, radius: you.radius, yaw: you.yaw, swinging: you.swinging, centre: you.centre, head: you.head, chest: you.chest, top: you.top };
 
-  function decide(f, m, view, knobs, now, rng) {
-    if (!told(knobs)) return window.Mind.decide(m, view, knobs, now, rng);
+  // feet_decide's arguments (slice 5r: also crossed with the clone's other layers)
+  function args(f, m, view, knobs, now, rng) {
     const R = window.Rack, B = window.Blade, M = window.Mortal;
     const v = view && { fighting: view.fighting, self: selfOf(view.self), other: otherOf(view.other), items: view.items, rack: view.rack };
     const bladeOn = !!B && B.on(knobs);
     const bv = bladeOn && view && view.self && view.other ? B.viewOf(view) : null;
     const mm = { nextAt: m.nextAt, tookAt: m.tookAt, resting: m.resting };
-    const args = [f, mm, v, knobs, now, typeof rng === "function", bv, bladeOn ? B.env() : null, roomOf(), view ? stands(view) : [], R ? R.ITEM_REACH : NaN, R ? R.REACH : NaN, M ? M.HEAD_MARGIN : NaN, bladeOn];
-    const [nf, d, resting, tookAt] = C().feetDecide(args, rng);
+    return [f, mm, v, knobs, now, typeof rng === "function", bv, bladeOn ? B.env() : null, roomOf(), view ? stands(view) : [], R ? R.ITEM_REACH : NaN, R ? R.REACH : NaN, M ? M.HEAD_MARGIN : NaN, bladeOn];
+  }
+  // feet_decide's answer kept: the decision
+  function took(f, m, [nf, d, resting, tookAt]) {
     Object.assign(f, nf);
     m.resting = resting;
     m.tookAt = tookAt;
     return d;
   }
+  function decide(f, m, view, knobs, now, rng) {
+    if (!told(knobs)) return window.Mind.decide(m, view, knobs, now, rng);
+    return took(f, m, C().feetDecide(args(f, m, view, knobs, now, rng), rng));
+  }
 
-  return { create, decide, fears, temper, TEMPER_SIZE, TEMPER_REACH, TEMPER_SUIT, TEMPER_HURT, TEMPER_WIND, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, roomOf, hurt, care, figures, arsenal, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
+  return { create, decide, args, took, told, fears, temper, TEMPER_SIZE, TEMPER_REACH, TEMPER_SUIT, TEMPER_HURT, TEMPER_WIND, WEAK_BOLD, PRESS_BOLD, DOWN_ARRIVE, PLEAD_PAD, PLEAD_FACING, RUSH, PLEAD_AFTER_MS, PLEAD_LEAVE_MS, CORNER_GAIN, CORNER_HYST, RUN_LEAVE, MODE_HOLD_MS, FLINCH_FROM, FLINCH_SPAN, COWER_TURN, RUN_PAD, DASH_GAP_MS, DASH_WIND, TIRED_HYST, DASH_M, BACK_PAD, BACK_HYST, strike, hold, dials, inside, keep, roomOf, hurt, care, figures, arsenal, HURT_FLOOR, HELPLESS_HURT, CARE_MARGIN, CARE_DWELL, OPEN_CARE, HURT_TURN, DANGER_PAD, STRIKE, MEASURE, DWELL_MS, TURN_MS, BACK_PREF, ARC, CIRCLE_PACE, FOLLOW_PACE, FAR, GIVE, IN_MS, STRIKE_SLACK, WALL_KEEP, RACK_KEEP };
 })();

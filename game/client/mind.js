@@ -79,12 +79,20 @@ window.Mind = (() => {
   const otherOf = (you) => you && { down: you.down, alive: you.alive, awake: you.awake, centre: you.centre, pos: you.pos, head: you.head, radius: you.radius, chest: you.chest, top: you.top };
   const knobsOf = (k) => k && { light: k.light, heavy: k.heavy, charged: k.charged, chargeMs: k.chargeMs, cloneReady: k.cloneReady, cloneRest: k.cloneRest };
 
-  function decide(m, view, knobs, now, rng) {
+  // mind_decide's arguments (slice 5r: also crossed with the clone's other layers)
+  function args(m, view, knobs, now) {
     const v = view && { fighting: view.fighting, self: selfOf(view.self), other: otherOf(view.other), items: view.items };
-    const [d, resting, tookAt] = C().mindDecide({ nextAt: m.nextAt, tookAt: m.tookAt, resting: m.resting }, v, knobsOf(knobs), now, rng, window.Mortal ? window.Mortal.HEAD_MARGIN : NaN, window.Rack ? window.Rack.ITEM_REACH : NaN);
+    return [{ nextAt: m.nextAt, tookAt: m.tookAt, resting: m.resting }, v, knobsOf(knobs), now, window.Mortal ? window.Mortal.HEAD_MARGIN : NaN, window.Rack ? window.Rack.ITEM_REACH : NaN];
+  }
+  // its answer kept: the decision
+  function took(m, [d, resting, tookAt]) {
     m.resting = resting;
     m.tookAt = tookAt;
     return d;
+  }
+  function decide(m, view, knobs, now, rng) {
+    const [mm, v, k, t, hm, ir] = args(m, view, knobs, now);
+    return took(m, C().mindDecide(mm, v, k, t, rng, hm, ir));
   }
 
   const chargeHold = (def, holdMs) => C().mindChargeHold(!!def, def ? def.windup_ms : NaN, holdMs);
@@ -100,5 +108,5 @@ window.Mind = (() => {
   // swing, so it does not strike the moment it starts.
   const rested = (now, knobs, rng) => swung(create(), now, knobs, rng);
 
-  return { create, decide, swung, rested, chargeHold, aimAt, REST_OFF, headClearOff, HEAD_SLACK, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
+  return { create, decide, args, took, swung, rested, chargeHold, aimAt, REST_OFF, headClearOff, HEAD_SLACK, STAND_OFF, ATTACK_SLACK, FACING, DOWN_STAND_OFF, DOWN_AIM, DOWN_TURN };
 })();
