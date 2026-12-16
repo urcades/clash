@@ -9,9 +9,11 @@
 //! the body as a stand's are, in their refinished colour where it has one
 //! (blackened, russeted, bronze, brass).
 //!
-//! Not in play yet (the owner, 2026-12-16): no stand, rack, kit, bot or
-//! loot gives one out. Only `outfit <body> <name>` (a test line) puts one
-//! on, taking off whatever the body wore.
+//! Barely in play (the owner, 2026-12-16): no stand, rack, kit or loot
+//! gives one out. Shellshock's bots wear a modern one drawn each life
+//! (`dm::BOT_OUTFITS`: tactical, response team or powered), and
+//! `outfit <body> <name>` (a test line) puts one on, taking off whatever
+//! the body wore.
 //!
 //! The catalogue (`models/outfits.txt`, written by
 //! `game/tools/outfits-catalogue.mjs` from the sandbox's export) was cut
@@ -184,7 +186,8 @@ pub fn is_outfit_id(id: ItemId) -> bool {
 /// Take off everything `body` wears (its armour and any outfit) and put
 /// outfit `name` on it ("none": nothing): its own items, and the game's
 /// pieces it wears made for the body. A test line's (`outfit <body>
-/// <name>`); no stand, rack, kit or bot gives an outfit. Refused when the
+/// <name>`); no stand, rack or kit gives an outfit (Shellshock's bots
+/// wear one: [`wear`]). Refused when the
 /// body is not a fighter, is dead, or there is no such outfit.
 pub fn dress(db: &Db<Arena>, body: BodyId, name: &str) -> Result<(), String> {
     if !crate::bodies::is_fighter(body) {
@@ -207,11 +210,18 @@ pub fn dress(db: &Db<Arena>, body: BodyId, name: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-fn wear(tx: &mut ArenaWrite<'_>, body: BodyId, fit: &Outfit, build: &crate::build::Build) -> fold3::Result<()> {
+/// Outfit `fit` put on `body` (made for `build`) in this transaction, over
+/// whatever it wears: each item on the first id free from the body's own
+/// block up (a corpse keeps the outfit it died in, on its ids).
+pub(crate) fn wear(tx: &mut ArenaWrite<'_>, body: BodyId, fit: &Outfit, build: &crate::build::Build) -> fold3::Result<()> {
     let mut next = FIRST + body.min(1_000_000 - 1) * PER_BODY;
     let mut put = |tx: &mut ArenaWrite<'_>, weapon: String, piece: u8, voxels: Vec<ItemVoxel>| -> fold3::Result<()> {
         if voxels.is_empty() {
             return Ok(());
+        }
+        // (shellshock: a bot's corpse still wears its last life's outfit)
+        while tx.items.get(&next)?.is_some() {
+            next += 1;
         }
         let id = next;
         next += 1;

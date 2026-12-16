@@ -717,7 +717,7 @@ impl Match {
                 let died = if last.is_none() { self.db.read(|r| died_pose(r, id)).ok().flatten() } else { None };
                 let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
                 let seat = DmSeat { who: who.to_string(), name: name.clone(), build: build.to_string(), form, kit, bot: 0, life_ms: now, dead_ms: None, back_ms: None };
-                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at).map_err(|e| format!("could not make your body: {e}"))?;
+                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, None).map_err(|e| format!("could not make your body: {e}"))?;
                 self.anew(id, Some(&s), now);
                 (s, true)
             }
@@ -1272,18 +1272,18 @@ impl Match {
         let died = if last.is_none() { self.db.read(|r| died_pose(r, id)).ok().flatten() } else { None };
         let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
         // (slice 4: a bot draws its form and kit again each life)
-        let (b, k) = match slot.bot {
+        let (b, k, outfit) = match slot.bot {
             Some(_) => {
-                let (form, kit) = draw_bot(&mut inner.roll, self.guns);
+                let (form, kit, outfit) = draw_bot(&mut inner.roll, self.guns);
                 let slot = inner.slots.get_mut(&id).expect("its slot");
                 (slot.form, slot.kit) = (form, kit);
-                (crate::build::named(BOT_BUILD).map_or(b, |x| x.in_form(form)), crate::kits::KITS[usize::from(kit)])
+                (crate::build::named(BOT_BUILD).map_or(b, |x| x.in_form(form)), crate::kits::KITS[usize::from(kit)], outfit)
             }
-            None => (b, k),
+            None => (b, k, None),
         };
         let Some(slot) = inner.slots.get(&id) else { return };
         let seat = DmSeat { life_ms: now, dead_ms: None, back_ms: None, ..slot.seat() };
-        let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at);
+        let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit);
         let conn = inner.next_conn;
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
@@ -1292,7 +1292,7 @@ impl Match {
                 (slot.dead, slot.back_ms, slot.life_ms) = (None, None, now);
                 slot.seen.clear();
                 slot.made_conn = conn;
-                println!("dm: body {id} ({name}) respawned");
+                println!("dm: body {id} ({name}) respawned{}", outfit.map(|o| format!(" in {o}")).unwrap_or_default());
                 if slot.bot.is_some() {
                     // (its host is told where it stands; a report from the
                     // body before is pulled back there)
@@ -1446,7 +1446,7 @@ impl Match {
     fn add_bot(&self, inner: &mut Inner, now: u64) -> bool {
         let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
         let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n))) else { return false };
-        let (form, kit) = draw_bot(&mut inner.roll, self.guns);
+        let (form, kit, outfit) = draw_bot(&mut inner.roll, self.guns);
         let Some(b) = crate::build::named(BOT_BUILD) else { return false };
         let b = b.in_form(form);
         let k = crate::kits::KITS[usize::from(kit)];
@@ -1457,7 +1457,7 @@ impl Match {
         let corpse = stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad));
         let who = bot_who(n);
         let seat = DmSeat { who: who.clone(), name: name.clone(), build: BOT_BUILD.into(), form, kit, bot: n, life_ms: now, dead_ms: None, back_ms: None };
-        let s = match lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at) {
+        let s = match lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("dm: could not make {name}: {e}");
@@ -1502,7 +1502,7 @@ impl Match {
     /// refilled, the weather and hour drawn again), every seat's body made
     /// anew at a safe spawn, every tally at zero; every page told.
     fn fresh(&self, inner: &mut Inner, now: u64) {
-        let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4])> = Vec::new();
+        let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4], Outfit)> = Vec::new();
         let mut placed: Vec<[i32; 3]> = Vec::new();
         // (rules as data, slice 6: the old match's heat goes with its deaths)
         crate::motion::of(&self.db).set_heat(&BTreeMap::new(), true);
@@ -1517,7 +1517,9 @@ impl Match {
             let (Some(b), Some(k)) = (crate::build::named(&slot.build), crate::kits::KITS.get(usize::from(slot.kit)).copied()) else { continue };
             let at = at.unwrap_or([0, 0, 0, 0]);
             placed.push([at[0], at[1], at[2]]);
-            made.push((id, slot.name.clone(), b.in_form(slot.form), k, at));
+            // (shellshock: a bot draws its outfit again)
+            let outfit = if slot.bot.is_some() && self.guns { bot_outfit(splitmix(&mut inner.roll)) } else { None };
+            made.push((id, slot.name.clone(), b.in_form(slot.form), k, at, outfit));
         }
         // (rules as data, slice 5: the seats begin new lives, every tally at
         // zero, a new clock; the match's deaths cleared with the corpses)
@@ -1552,8 +1554,8 @@ impl Match {
             .and_then(|()| {
                 self.db.write(|tx| {
                     let mut out = Vec::new();
-                    for (id, name, b, k, at) in &made {
-                        out.push((*id, crate::fighters::make_in(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at))?));
+                    for (id, name, b, k, at, outfit) in &made {
+                        out.push((*id, make_dressed(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at), *outfit)?));
                     }
                     Ok(out)
                 })
@@ -1721,10 +1723,10 @@ fn scores_in(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<BTreeMap<String,
 /// in the store) and made anew, seated as `seat` (its browser's name kept
 /// with it): two transactions, as `fighters::lay_and_make`.
 #[allow(clippy::too_many_arguments)]
-fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>) -> fold3::Result<crate::schema::Stance> {
+fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {
     db.write(|tx| if tx.read().bodies.contains(&id)? { crate::fighters::lay_in(tx, id, corpse, now_ms) } else { Ok(()) })?;
     db.write(|tx| {
-        let s = crate::fighters::make_in(tx, id, &seat.name, build, kit, seed, at)?;
+        let s = make_dressed(tx, id, &seat.name, build, kit, seed, at, outfit)?;
         tx.dm_seats.upsert(id, seat.clone())?;
         tx.dm_players.upsert(seat.who.clone(), seat.name.clone())?;
         Ok(s)
@@ -1865,11 +1867,59 @@ fn guns_only(db: &Db<Arena>) -> fold3::Result<()> {
     Ok(())
 }
 
-fn draw_bot(roll: &mut u64, guns: bool) -> (u8, u8) {
+fn draw_bot(roll: &mut u64, guns: bool) -> (u8, u8, Outfit) {
     let r = splitmix(roll);
-    // (shellshock: among the match's own kits)
+    // (shellshock: among the match's own kits, and an outfit over it)
     let kits = crate::kits::offered(guns);
-    ((r % u64::from(crate::sculpt::FEMALE + 1)) as u8, kits[((r >> 8) % kits.len() as u64) as usize])
+    ((r % u64::from(crate::sculpt::FEMALE + 1)) as u8, kits[((r >> 8) % kits.len() as u64) as usize], if guns { bot_outfit(r >> 24) } else { None })
+}
+
+/// (Shellshock) What a bot wears in place of its kit's suit: an outfit's
+/// name, or none (the kit's own suit).
+type Outfit = Option<&'static str>;
+
+/// (Shellshock) The modern armour a bot draws each life, by family (the
+/// owner, 2026-12-16: tactical, counter-terrorist and power armour, made
+/// to turn rounds): tactical plate carriers and helmets (aramid); the
+/// response team's (aramid); the powered suits (ceramic) and the visor
+/// rig, or the kit's own black power armour (`None`). The insurgents are
+/// left out: they wear no armour that stops a round.
+pub const BOT_OUTFITS: [&[Outfit]; 3] = [
+    &[Some("tactical"), Some("tactical-urban"), Some("tactical-arctic")],
+    &[Some("response-swat"), Some("response-gasmask"), Some("response-ranger"), Some("response-cap")],
+    &[
+        None,
+        Some("powered-scout"),
+        Some("powered-marine"),
+        Some("powered-heavy"),
+        Some("powered-recon"),
+        Some("powered-medic"),
+        Some("powered-engineer"),
+        Some("powered-vanguard"),
+        Some("powered-salvage"),
+        Some("visor-rig"),
+    ],
+];
+
+/// (Shellshock) A bot's outfit drawn from `r`: a family, then one of it.
+pub fn bot_outfit(r: u64) -> Outfit {
+    let family = BOT_OUTFITS[(r % BOT_OUTFITS.len() as u64) as usize];
+    family[((r >> 4) % family.len() as u64) as usize]
+}
+
+/// (Shellshock) Body `id` made in `kit` (as `fighters::make_in`), wearing
+/// `outfit` in place of the kit's suit when it has one.
+#[allow(clippy::too_many_arguments)]
+fn make_dressed(tx: &mut crate::schema::ArenaWrite<'_>, id: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {
+    let Some(fit) = outfit.and_then(crate::outfits::outfit) else {
+        return crate::fighters::make_in(tx, id, name, build, kit, seed, at);
+    };
+    // (its kit's weapons and no suit: a suit just put on is not yet seen
+    // as worn in this transaction, to be taken off again)
+    let bare = crate::kits::Kit { armour: [crate::armour::NONE; crate::armour::PIECES], ..*kit };
+    let s = crate::fighters::make_in(tx, id, name, build, &bare, seed, at)?;
+    crate::outfits::wear(tx, id, fit, build)?;
+    Ok(s)
 }
 
 /// (Slice 4) `dm-respawn` to the bots' host: `<body> <x y z mm> <yaw mrad>`.
@@ -1912,6 +1962,38 @@ fn send_all(inner: &mut Inner, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Shellshock) A bot made in a drawn outfit wears it in place of its
+    /// kit's suit, and dies in it: made again, its corpse still wears the
+    /// last life's and the new body a fresh one.
+    #[test]
+    fn a_bot_wears_its_outfit_and_its_corpse_keeps_it() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let b = crate::build::named(BOT_BUILD).unwrap();
+        let k = crate::kits::KITS[usize::from(crate::kits::offered(true)[0])];
+        let make = |seed| db.write(|tx| make_dressed(tx, 3, "Bot 1", &b, &k, seed, Some([0, 0, 0, 0]), Some("response-swat")));
+        let worn = |body| {
+            db.read(|r| -> fold3::Result<Vec<String>> {
+                Ok(crate::items::held(r, crate::schema::Holder::Body(body))?.into_iter().filter(|(_, i)| matches!(i.at, crate::schema::Place::Armour { .. })).map(|(_, i)| i.weapon).collect())
+            })
+            .unwrap()
+        };
+        make(1).unwrap();
+        let first = worn(3);
+        let n = crate::outfits::outfit("response-swat").unwrap().items.len();
+        assert_eq!(first.len(), n, "{first:?}");
+        assert!(first.iter().all(|w| w.starts_with("outfit:response-swat:")), "{first:?}");
+        assert!(db.read(|r| r.suits.get(&3)).unwrap().is_none());
+        db.write(|tx| crate::fighters::lay_in(tx, 3, &Pose::rest([0, 0, 0], 0), 0)).unwrap();
+        make(2).unwrap();
+        let corpse = db.read(|r| r.bodies.iter().map(|b| b.map(|(id, _)| id)).collect::<fold3::Result<Vec<_>>>()).unwrap().into_iter().max().unwrap();
+        assert_eq!(worn(corpse).len(), n, "the corpse keeps its outfit");
+        assert_eq!(worn(3).len(), n, "the new body wears a fresh one");
+        // every family's names are outfits
+        assert!(BOT_OUTFITS.iter().flat_map(|f| f.iter()).flatten().all(|o| crate::outfits::outfit(o).is_some()));
+    }
 
     #[test]
     fn a_move_faster_than_a_body_runs_is_refused() {
