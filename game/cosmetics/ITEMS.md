@@ -138,3 +138,9 @@ visor of glass graded dark to amber to yellow with a pale streak, a brow
 over it, pods at the ears with lamps; 2.4 kg), `modular rig` (slate aramid
 vest, chest pouches with red tabs, a buckle ladder, big waist pouches;
 9 kg), `belt`, `air tank` (steel, 6.5 kg) and `hose` (yellow, 0.4 kg).
+
+Revised after Ed's notes: the helmet is now a full-face motorcycle-style
+shell (long and boxy, running back past the skull, its jaw cut back at an
+angle) with a cap-like peak jutting out over a big dark visor streaked amber
+(the lower face showing through at the bottom), mesh panels on the crown's
+sides, a dial and two buttons on each cheek and a lip at the back.

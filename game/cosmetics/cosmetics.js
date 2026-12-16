@@ -1833,40 +1833,58 @@
         boots(SUIT_DARK, -40);
         // the helmet: two cells round the head, a ridge on top; open under
         // the visor at the mouth and chin
-        // the visor wraps round to the cheeks: across the front and back
-        // along each side as far as the ear pods
-        const VIS = (x, y, z) => y >= 34 && y <= 39 && (z >= 3 || (z >= 0 && Math.abs(x) >= 5));
-        begin("helmet", "polymer", "armour", (x, y, z) => (VIS(x, y, z) ? "glass" : null), 2400);
-        // a round, bulky shell: an egg round the head, open at the mouth
-        const shellCells = [];
-        for (let y = 29; y <= 44; y++) for (let x = -7; x <= 7; x++) for (let z = -7; z <= 8; z++) {
-          const e = (x / 6.6) ** 2 + ((y - 36.6) / 7.2) ** 2 + ((z - 0.6) / 6.8) ** 2;
-          if (e > 1 || occ.has(key(x, y, z))) continue;
-          if (z >= 2 && y <= 33 && Math.abs(x) <= 2) continue; // the mouth and chin
-          shellCells.push(key(x, y, z));
-        }
-        for (const k of shellCells) {
-          const [x, y, z] = unkey(k);
-          let rgb = vary([190, 192, 190], x, y, z, 0.02, 182);
-          if (VIS(x, y, z)) {
-            const edge = y === 34 || y === 39 || (Math.abs(x) >= 5 && z <= 0);
-            if (edge) rgb = BLACK;
+        // the helmet, after a full-face motorcycle helmet: a long, boxy
+        // shell running back past the skull, its jaw cut back at an angle; a
+        // big dark visor in the face opening (streaked amber, the lower face
+        // showing through at the bottom); a cap-like peak jutting out over
+        // it; a mesh panel on each side of the crown; a dial and buttons on
+        // the cheeks; a lip at the back
+        const GREY = [176, 178, 176], PALE = [198, 200, 198], SHADE = [140, 142, 142];
+        const OPEN = (x, y) => y >= 31 && y <= 38 && Math.abs(x) <= 4 - (y <= 32 ? 1 : 0);
+        const SEE = (x, y) => y >= 31 && y <= 33 && Math.abs(x) <= 2; // the face through the visor
+        begin("helmet", "polymer", "armour", (x, y, z) => (OPEN(x, y) && z >= 3 ? "glass" : null), 2400);
+        const shellOf = (x, y, z) => {
+          const e = (Math.abs(x) / 6.3) ** 3 + (Math.abs(y - 36.6) / 7.4) ** 3 + (Math.abs(z + 0.3) / 7.8) ** 3;
+          if (e > 1) return false;
+          if (y <= 33 && z > 7 - (33 - y) * 0.7) return false; // the jaw cut back
+          if (y >= 42 && z > 4) return false; // the brow rounded over
+          return true;
+        };
+        const front = new Map(); // x,y → the shell's frontmost z
+        for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) if (shellOf(x, y, z)) { const id = x + "," + y; front.set(id, Math.max(front.get(id) ?? -99, z)); }
+        for (let y = 29; y <= 45; y++) for (let x = -7; x <= 7; x++) for (let z = -9; z <= 8; z++) {
+          if (!shellOf(x, y, z) || occ.has(key(x, y, z))) continue;
+          let rgb = vary(GREY, x, y, z, 0.02, 182);
+          if (z >= 2 && OPEN(x, y)) {
+            // the face opening: the visor one cell in from the shell's face
+            if (z > 6) continue;
+            if (SEE(x, y)) { if (z >= 5) continue; rgb = mix([30, 30, 32], [0, 0, 0], 0.2); }
             else {
-              // the visor: dark at the brow, amber to yellow below, a pale streak across
-              const t = (39 - y) / 5;
-              rgb = mix([30, 22, 16], [248, 196, 40], Math.min(1, t * 1.25));
-              if ((x + y + 99) % 6 === 0 || (x + y + 100) % 6 === 0) rgb = mix(rgb, [255, 250, 220], 0.45);
+              const streak = y >= 34 && (x === -2 || x === 0 || x === 1);
+              rgb = streak ? mix([250, 210, 60], [230, 110, 30], x === 1 ? 0.8 : (38 - y) * 0.12) : [22, 22, 26];
             }
-          }
-          put(k, rgb);
+          } else if (z >= 2 && (OPEN(x + 1, y) || OPEN(x - 1, y) || OPEN(x, y + 1) || OPEN(x, y - 1)) && z >= front.get(x + "," + y) - 1) rgb = [36, 36, 38]; // the opening's rim
+          else if (Math.abs(x) >= 5 && y >= 38 && y <= 42 && z >= -1 && z <= 4) rgb = (x + y + z) & 1 ? [104, 106, 106] : [150, 152, 152]; // the mesh
+          else if (y >= 42 && z <= -3 && z >= -6 && Math.abs(x) <= 3) rgb = PALE; // a pale panel on the crown
+          else if (y <= 31 && z >= 2 && Math.abs(x) <= 3) rgb = PALE; // the chin bar's plate
+          put(key(x, y, z), rgb);
         }
-        // a brow over the visor
-        for (let x = -6; x <= 6; x++) {
-          const zs = [...res.cells.keys()].map(unkey).filter(([a, b]) => a === x && b === 40).map((c) => c[2]);
-          if (zs.length) put(key(x, 40, Math.max(...zs) + 1), [168, 170, 168]);
+        // the peak: a cap's bill jutting out over the visor
+        for (let x = -5; x <= 5; x++) {
+          const f = front.get(x + "," + 39) ?? 6;
+          for (let d = 1; d <= 3 - (Math.abs(x) >= 4 ? 1 : 0); d++) for (const y of [39, 40]) put(key(x, y, f + d), y === 39 ? SHADE : vary(GREY, x, y, f + d, 0.02, 183));
         }
-        // pods at the ears: a disc, a dark ring, a lamp
-        for (const [f, lim] of [["left", (x) => x >= 0], ["right", (x) => x <= 0]]) stick(f, -2, 1, 33, 37, 2, (u, v, d) => (d === 2 && (u === -2 || u === 1 || v === 33 || v === 37) ? BLACK : d === 2 && u === 0 && v === 35 ? (f === "left" ? [90, 220, 240] : YELLOW) : [168, 170, 168]), lim);
+        // a lip at the back
+        for (let x = -4; x <= 4; x++) {
+          let zb = 99;
+          for (let z = -9; z <= 8; z++) if (shellOf(x, 38, z)) { zb = z; break; }
+          if (zb < 99) for (const y of [37, 38]) put(key(x, y, zb - 1), y === 37 ? SHADE : GREY);
+        }
+        // the cheeks: a round dial and two buttons on each side
+        for (const [f, lim] of [["left", (x) => x >= 0], ["right", (x) => x <= 0]]) {
+          stick(f, -3, -1, 33, 35, 1, (u, v) => (u === -2 && v === 34 ? [60, 62, 64] : BLACK), lim);
+          stick(f, 1, 2, 32, 34, 1, (u, v) => (v === 34 ? [230, 150, 40] : v === 33 ? [80, 130, 140] : PALE), lim);
+        }
         // the rig: a thick slate vest, its shoulder straps
         begin("modular rig", "aramid", "armour", (x, y, z, rgb) => (rgb === RED ? "polymer" : null), 9000);
         layer([2], (x, y) => y >= 7 && y <= 25, (x, y, z) => (y === 7 || y === 25 ? mix(SLATE, BLACK, 0.4) : vary(SLATE, x, y, z, 0.03, 183)), 2);
