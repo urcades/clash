@@ -1147,7 +1147,7 @@ const duelMain = (DM) => {
   // rounds and magazines), what hangs on you to draw, and the belt.
   // Drawn by barFrame.
   const barDom = Bar.mount();
-  let barAt = -Infinity, barUp = true, barRun = null, barInset = 0, barPatch = null;
+  let barAt = -Infinity, barUp = true, barRun = null, barInset = 0, barPatch = null, barBody = null, barBodyAt = -Infinity, barProj = { key: null, p: null };
   window.duelBar = (patch) => { barPatch = patch || null; barAt = -Infinity; }; // (browser checks: fields laid over the bar's view)
   const showStats = () => { barAt = -Infinity; };
   const muscleOf = (id) => { const f = bodyFigures.get(id); return f ? f.muscle : 1000; };
@@ -1263,6 +1263,7 @@ const duelMain = (DM) => {
   const strapState = Doll.strapCreate();
   let strapAsk = null, dollQueue = [], playerStrapAt = -Infinity, shedBy = new Map(), dollSetVer = 0, dollDrawnAt = -Infinity;
   Doll.mount(doll, { onDrop: dollDrop });
+  if (Sound.dock && doll.dom) Sound.dock(doll.dom.root); // (the owner, 2026-12-16: the sound and ui volumes on TAB, not on the game's screen)
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
   // blowsDue); the pieces' changes come before their strike's reply
@@ -8082,7 +8083,24 @@ const duelMain = (DM) => {
       pack: wornPack(PLAYER) !== null ? (packs.get(wornPack(PLAYER)) || []).length : null,
     }, barPatch || {}));
     const pictureOf = (item, weapon) => { const own = item !== null && item !== undefined ? itemModel(item) : null; return (own && own.cells.length ? own : models.get(weapon) || { cells: [] }).cells; };
-    try { Bar.draw(barDom, m, pictureOf); barInset = Bar.height(barDom); } catch (e) { logOnce("bar", e); }
+    // (round 2, the owner: your body in white with its hurts at the lower
+    // left, and what you felt beside it, as Blocks' health corner)
+    let body = barBody;
+    if (now - barBodyAt >= 250) {
+      barBodyAt = now;
+      try {
+        const v = dollView(now);
+        if (v.set && v.origins) {
+          if (barProj.key !== v.setKey) barProj = { key: v.setKey, p: Doll.project(v.set, v.origins, 0, v.look, v.shell) };
+          const p = barProj.p, hurt = Doll.hurt(v), marks = Doll.marks(v, v.origins).filter((k) => k.kind === "wound").map((k) => ({ x: k.at[0], y: k.at[1], bleeds: !!k.bleeds }));
+          const dead = Number.isInteger(v.parts) ? v.parts : null;
+          body = { cells: p.cells, lo: p.lo, hi: p.hi, hurt, dead, marks, key: `${v.setKey}:${dead}:${[...hurt].map(([k, w]) => `${k}=${w.toFixed(2)}`).join(",")}:${marks.map((k) => `${k.x},${k.y},${k.bleeds}`).join(";")}` };
+        } else body = null;
+      } catch (e) { logOnce("bar body", e); body = null; }
+      barBody = body;
+    }
+    const felt = Readout.shown(feltLog, now, readoutKnobs);
+    try { Bar.draw(barDom, m, pictureOf, { body, felt: Object.assign([], barPatch && barPatch.felt ? barPatch.felt : felt) }); barInset = 0; } catch (e) { logOnce("bar", e); }
   }
   function drawHud(now, posed, viewProj, size, blind, screen) {
     const dpr = window.devicePixelRatio || 1;
@@ -8147,7 +8165,7 @@ const duelMain = (DM) => {
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
     const cross = rangedUp() ? { red: !!(rangedAim && rangedAim.body), tick: Math.max(0, 1 - (now - hitTickAt) / TICK_MS), gap: 150 * Math.abs(gunRecoil.up) } : null;
     barFrame(now);
-    Hud.draw(hud, { width, height, points, felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross, inset: barUp ? barInset : 0 });
+    Hud.draw(hud, { width, height, points, felt: barUp ? null : felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross, inset: barUp ? barInset : 0 });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each

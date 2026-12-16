@@ -140,11 +140,20 @@ window.Bar = (() => {
   }
 
   // ---- the DOM (browser only) ----
+  // Blocks' way (the owner, 2026-12-16): no panels, white words and white
+  // silhouettes straight on the world, each line a row of ROW px over a
+  // faint rule, the two corners on one grid so their rows line up. The
+  // lower right lists what you carry (a gold mark and rule on what is in
+  // hand; the rule fills while you reload); the lower left is you: your
+  // body in white with its hurts, what you felt last, your figures, and
+  // the rung on the ring and the range.
+  const ROW = 22, EDGE = 22, PIC_W = 84, BODY_W = 64;
+  const RULE = "rgba(255,255,255,0.28)", SHADOW = "0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45)";
   const said = new WeakMap();
   const once = (el, k, v) => { let m = said.get(el); if (!m) said.set(el, (m = {})); if (m[k] === v) return false; m[k] = v; return true; };
   const text = (el, v) => { v = v === null || v === undefined ? "" : String(v); if (once(el, "t", v)) el.textContent = v; };
   const css = (el, v) => { if (once(el, "c", v)) el.style.cssText = v; };
-  // (shown again with the display its style gave it: flex stays flex)
+  // (shown again with the display its style gave it: grid stays grid)
   const show = (el, on) => {
     const m = said.get(el) || {}; said.set(el, m);
     if (m.shown === on) return;
@@ -158,26 +167,23 @@ window.Bar = (() => {
     if (parent) parent.appendChild(e);
     return e;
   }
+  const BASE = `position:fixed;bottom:${EDGE}px;z-index:15;pointer-events:none;font:11px/1 ${FONT};color:${TEXT};text-shadow:${SHADOW};white-space:nowrap;`;
+  // the right's columns: mark, place, name, count, of, picture
+  const RIGHT_COLS = `10px 56px 1fr 34px 38px ${PIC_W}px`;
+  // the left's: body, then three label/value pairs
+  const LEFT_COLS = `${BODY_W + 12}px repeat(3, 56px 44px)`;
 
   function mount() {
-    const root = el("div", `position:fixed;left:50%;bottom:10px;transform:translateX(-50%);z-index:15;pointer-events:none;display:flex;gap:6px;align-items:stretch;font:11px/1.25 ${FONT};color:${TEXT};white-space:nowrap;`);
-    document.body.appendChild(root);
-    const run = el("div", `${PANEL}padding:6px 10px;display:flex;flex-direction:column;justify-content:flex-end;gap:4px;min-width:150px;`, root);
-    const head = el("div", "display:flex;gap:8px;align-items:baseline;", run);
-    const title = el("span", `font-size:13px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:${GOLD};`, head);
-    const state = el("span", `color:${DIM};`, head);
-    const goal = el("div", `color:${TEXT};`, run);
-    const points = el("div", `color:${GOLD};`, run);
-    const figs = el("div", "display:flex;gap:9px;", run);
-    const hands = el("div", "display:flex;gap:6px;", root);
-    const body = el("div", "display:flex;gap:6px;", root);
-    const belt = el("div", `${PANEL}padding:6px 8px;display:flex;gap:10px;align-items:flex-end;`, root);
-    return { root, run, title, state, goal, points, figs, figCells: [], hands, handCards: [], body, bodyCards: [], belt, beltCells: [], pics: new Map() };
+    const right = el("div", `${BASE}right:${EDGE}px;width:380px;display:grid;grid-template-columns:${RIGHT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
+    const left = el("div", `${BASE}left:${EDGE}px;display:grid;grid-template-columns:${LEFT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
+    document.body.append(right, left);
+    const body = el("canvas", "position:absolute;left:0;bottom:2px;display:block;image-rendering:pixelated;", left);
+    return { right, left, body, rows: [], leftRows: [], pics: new Map() };
   }
 
-  // A card's little canvas: `key`'s picture (pictureOf(item, weapon) →
-  // cells), scaled to fit w × h css pixels, whole pixels a voxel.
-  function paint(s, canvas, key, cells, w, h, most = MOST_PX) {
+  // A little canvas: `cells` seen side on (Bar.picture) in white, scaled to
+  // fit w × h css px, whole pixels a voxel, `most` px a voxel at most.
+  function paint(canvas, key, cells, w, h, most = MOST_PX) {
     const tag = `${key}:${w}x${h}`;
     if (!once(canvas, "pic", tag)) return;
     const p = picture(cells || []), dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
@@ -186,111 +192,153 @@ window.Bar = (() => {
     const g = canvas.getContext("2d");
     g.clearRect(0, 0, canvas.width, canvas.height);
     if (!p.px.length) return;
-    const sz = Math.max(1, Math.min(Math.round(most * dpr), Math.floor(Math.min((canvas.width - 4) / p.w, (canvas.height - 4) / p.h))));
-    const ox = Math.round((canvas.width - p.w * sz) / 2), oy = Math.round((canvas.height - p.h * sz) / 2);
-    // a dark outline first (each cell a pixel bigger), then the cells
-    g.fillStyle = "rgba(0,0,0,0.65)";
-    for (const q of p.px) g.fillRect(ox + q.u * sz - 1, oy + (p.h - 1 - q.v) * sz - 1, sz + 2, sz + 2);
+    const sz = Math.max(1, Math.min(Math.round(most * dpr), Math.floor(Math.min(canvas.width / p.w, canvas.height / p.h))));
+    const ox = canvas.width - p.w * sz, oy = Math.round((canvas.height - p.h * sz) / 2);
+    g.fillStyle = "rgba(0,0,0,0.35)";
+    for (const q of p.px) g.fillRect(ox + q.u * sz, oy + (p.h - 1 - q.v) * sz + Math.max(1, sz >> 1), sz, sz);
+    // white, the darker voxels (a grip, a haft) a little grey: the shape reads
     for (const q of p.px) {
-      g.fillStyle = `rgb(${q.rgb[0]},${q.rgb[1]},${q.rgb[2]})`;
+      const lum = (0.3 * q.rgb[0] + 0.59 * q.rgb[1] + 0.11 * q.rgb[2]) / 255, w8 = Math.round(205 + 50 * Math.min(1, lum * 1.6));
+      g.fillStyle = `rgb(${w8},${w8},${w8})`;
       g.fillRect(ox + q.u * sz, oy + (p.h - 1 - q.v) * sz, sz, sz);
     }
   }
 
-  function handCard(parent) {
-    const c = el("div", `${PANEL}padding:5px 9px 6px;display:flex;flex-direction:column;gap:3px;min-width:150px;position:relative;`, parent);
-    const top = el("div", "display:flex;justify-content:space-between;gap:8px;", c);
-    const name = el("span", "font-size:12px;", top);
-    const hand = el("span", `color:${FAINT};text-transform:uppercase;letter-spacing:0.06em;font-size:10px;`, top);
-    const mid = el("div", "display:flex;align-items:flex-end;gap:10px;justify-content:space-between;", c);
-    const pic = el("canvas", "display:block;image-rendering:pixelated;position:static;", mid);
-    const ammo = el("div", "display:flex;flex-direction:column;align-items:flex-end;gap:2px;", mid);
-    const nums = el("div", "display:flex;align-items:baseline;gap:1px;", ammo);
-    const count = el("span", "font-size:26px;line-height:1;font-weight:600;", nums);
-    const of = el("span", `font-size:12px;color:${DIM};`, nums);
-    const pips = el("div", "display:flex;gap:2px;", ammo);
-    const note = el("div", `color:${DIM};font-size:10px;`, ammo);
-    const bar = el("div", `position:absolute;left:0;bottom:0;height:2px;background:${GOLD};`, c);
-    return { c, name, hand, pic, ammo, count, of, pips, pipEls: [], note, bar };
+  // The rows the right corner lists, top to bottom, from the model.
+  function rightRows(m) {
+    const rows = [];
+    const place = { right: "R", left: "L", "both hands": "2H", hands: "" };
+    for (const h of m.hands) rows.push({ held: h.item !== null, key: place[h.hand] ?? h.hand, name: h.name, count: h.count, of: h.of, note: h.note === "reloading" || (h.note && !h.pips.length && !/^\d+ mags?/.test(h.note)) ? h.note : null, pips: null, empty: h.empty, reload: h.reload, item: h.item, weapon: h.weapon });
+    for (const b of m.body) rows.push({ key: b.place, name: b.name, item: b.item, weapon: b.weapon, dim: true });
+    for (const b of m.belt) {
+      const key = b.weapon === "roll" ? "belt" : /-mag$/.test(b.weapon) ? "rig" : b.weapon === "quiver" || b.weapon === "pack" ? "worn" : "pouch";
+      rows.push({ key, name: b.name, count: b.pips ? null : `${b.unit ? "" : "×"}${b.n}`, pips: b.pips, item: b.item, weapon: b.weapon, dim: true });
+    }
+    return rows;
+  }
+
+  function rowCells(parent) {
+    const cell = (style) => el("div", `border-bottom:1px solid ${RULE};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;${style}`, parent);
+    const r = { mark: cell(""), key: cell(`color:${DIM};text-transform:uppercase;letter-spacing:0.06em;font-size:10px;`), name: cell(""), count: cell("justify-content:flex-end;font-size:13px;font-weight:600;"), of: cell(`color:${DIM};padding-left:3px;`), pic: cell("justify-content:flex-end;position:relative;") };
+    r.canvas = el("canvas", "display:block;image-rendering:pixelated;position:static;", r.pic);
+    r.pips = el("div", "display:flex;gap:2px;align-items:flex-end;", r.of);
+    r.ofText = el("span", "", r.of);
+    r.pipEls = [];
+    r.fill = el("div", `position:absolute;left:${-(4 + 40 + 30 + 30 + 4 * 6)}px;bottom:-1px;height:1px;background:${GOLD};width:0;`, r.pic);
+    r.all = [r.mark, r.key, r.name, r.count, r.of, r.pic];
+    return r;
   }
   function pipsDraw(holder, list, pips, h) {
     while (list.length < pips.length) {
-      const p = el("div", `width:5px;height:${h}px;border:1px solid ${DIM};position:relative;box-sizing:border-box;`, holder);
-      list.push({ p, fill: el("div", `position:absolute;left:0;right:0;bottom:0;background:${TEXT};`, p) });
+      const p = el("div", `width:4px;height:${h}px;border:1px solid ${DIM};position:relative;box-sizing:border-box;`, holder);
+      list.push({ p, fill: el("div", "", p) });
     }
     list.forEach((x, i) => {
       show(x.p, i < pips.length);
-      if (i < pips.length) css(x.fill, `position:absolute;left:0;right:0;bottom:0;height:${Math.round(pips[i] * 100)}%;background:${pips[i] > 0 ? TEXT : "transparent"};`);
+      if (i < pips.length) css(x.fill, `position:absolute;left:0;right:0;bottom:0;height:${Math.round(pips[i] * 100)}%;background:${TEXT};`);
     });
   }
 
-  function draw(s, m, pictureOf) {
-    // the run and the figures
-    show(s.title.parentNode, !!m.run);
-    if (m.run) { text(s.title, m.run.title); text(s.state, m.run.state); }
-    show(s.goal, !!(m.run && m.run.goal)); text(s.goal, m.run && m.run.goal);
-    show(s.points, !!(m.run && m.run.points)); text(s.points, m.run && m.run.points);
+  // The body in white (Doll.project's cells, front on), where it hurts
+  // warm, what won't work grey, wounds red dots: `body` { cells, lo, hi,
+  // hurt (Map part → 0..1), dead (bit set: parts that won't work, or
+  // null), marks ([{ x, y, bleeds }]) } or null.
+  function bodyDraw(canvas, body, w, h) {
+    const key = body ? body.key : "none";
+    if (!once(canvas, "body", key)) return;
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    const g = canvas.getContext("2d");
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    if (!body || !body.cells.length) return;
+    const tall = body.hi[1] - body.lo[1] + 1, wide = body.hi[0] - body.lo[0] + 1;
+    const sz = Math.max(1, Math.floor(Math.min(canvas.width / wide, canvas.height / tall)));
+    const ox = Math.round((canvas.width - wide * sz) / 2), oy = canvas.height - tall * sz;
+    const X = (x) => ox + (x - body.lo[0]) * sz, Y = (y) => oy + (body.hi[1] - y) * sz;
+    g.fillStyle = "rgba(0,0,0,0.35)";
+    for (const q of body.cells) g.fillRect(X(q.x) + 1, Y(q.y) + 1, sz, sz);
+    for (const q of body.cells) {
+      const w8 = body.dead !== null && !((body.dead >> q.part) & 1) ? 110 : 238, warm = body.hurt.get(q.part) || 0;
+      g.fillStyle = warm > 0 ? `rgb(${Math.round(w8 + (255 - w8) * warm)},${Math.round(w8 - 120 * warm)},${Math.round(w8 - 150 * warm)})` : `rgb(${w8},${w8},${w8})`;
+      g.fillRect(X(q.x), Y(q.y), sz, sz);
+    }
+    for (const mk of body.marks) {
+      g.fillStyle = mk.bleeds ? "#e0261f" : "#8a3a30";
+      g.fillRect(X(mk.x) - sz, Y(mk.y) - sz, 3 * sz, 3 * sz);
+    }
+  }
+
+  function draw(s, m, pictureOf, extra = {}) {
+    // ---- the lower right: what you carry ----
+    const rows = rightRows(m);
+    while (s.rows.length < rows.length) s.rows.push(rowCells(s.right));
+    s.rows.forEach((r, i) => {
+      const x = rows[i];
+      for (const c of r.all) show(c, !!x);
+      if (!x) return;
+      const lit = x.held ? GOLD : RULE, tone = x.dim ? DIM : TEXT;
+      css(r.mark, `border-bottom:1px solid ${lit};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;`);
+      text(r.mark, ""); r.mark.style.background = "";
+      css(r.name, `border-bottom:1px solid ${lit};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;color:${tone};`);
+      for (const c of [r.key, r.count, r.of, r.pic]) c.style.borderBottomColor = lit;
+      if (x.held) r.mark.style.cssText += `background:linear-gradient(${GOLD},${GOLD}) center/2px 12px no-repeat;`;
+      text(r.key, x.key); text(r.name, x.note ? `${x.name} · ${x.note}` : x.name);
+      text(r.count, x.count);
+      r.count.style.color = x.empty ? "#ff8a70" : tone;
+      text(r.ofText, x.pips && x.pips.length ? "" : x.of);
+      pipsDraw(r.pips, r.pipEls, x.pips || [], 11);
+      paint(r.canvas, `${x.item}:${x.weapon}`, x.weapon ? pictureOf(x.item, x.weapon) : null, PIC_W, ROW - 4, x.held ? 3 : /roll|mag|quiver|pack/.test(x.weapon) ? 4 : 2);
+      css(r.fill, `position:absolute;right:0;bottom:-1px;height:1px;background:${GOLD};width:${x.reload === null || x.reload === undefined ? 0 : Math.round(x.reload * 300)}px;`);
+    });
+    // ---- the lower left: you ----
+    const lines = [];
+    if (m.run) lines.push({ k: "rung", v: m.run.title.replace(/^rung /, ""), rest: [m.run.state, m.run.points ? `${m.run.points.replace(/ to spend at the terminal/, "")} to spend` : null].filter(Boolean).join(" · "), gold: true });
+    for (const f of (extra.felt || []).slice(-3)) lines.push({ k: lines.some((l) => l.felt) ? "" : "felt", rest: f.text, felt: true, alpha: f.alpha });
     const figs = m.figures || [];
-    while (s.figCells.length < figs.length) {
-      const cell = el("div", "display:flex;flex-direction:column;", s.figs);
-      s.figCells.push({ cell, v: el("span", "font-size:12px;", cell), k: el("span", `font-size:9px;color:${FAINT};text-transform:uppercase;letter-spacing:0.05em;`, cell) });
+    for (let i = 0; i < figs.length; i += 3) lines.push({ pairs: figs.slice(i, i + 3) });
+    while (s.leftRows.length < lines.length) {
+      const cells = [];
+      for (let c = 0; c < 6; c++) cells.push(el("div", `border-bottom:1px solid ${RULE};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;`, s.left));
+      s.leftRows.push({ cells, wide: el("div", `grid-column:2 / -1;border-bottom:1px solid ${RULE};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;overflow:hidden;`, s.left) });
     }
-    s.figCells.forEach((x, i) => { show(x.cell, i < figs.length); if (i < figs.length) { text(x.v, figs[i][1]); text(x.k, figs[i][0]); } });
-    show(s.run, !!(m.run || figs.length));
-    // the hands
-    while (s.handCards.length < m.hands.length) s.handCards.push(handCard(s.hands));
-    s.handCards.forEach((c, i) => {
-      const h = m.hands[i];
-      show(c.c, !!h);
-      if (!h) return;
-      css(c.c, `${PANEL}padding:5px 9px 6px;display:flex;flex-direction:column;gap:3px;min-width:150px;position:relative;${h.item !== null ? `border-color:${GOLD};box-shadow:0 0 0 1px rgba(232,196,106,0.25) inset;` : ""}`);
-      text(c.name, h.name); text(c.hand, h.hand);
-      paint(s, c.pic, `${h.item}:${h.weapon}`, h.weapon ? pictureOf(h.item, h.weapon) : null, 150, 44, 4);
-      show(c.ammo, h.count !== null);
-      text(c.count, h.count); text(c.of, h.of);
-      css(c.count, `font-size:26px;line-height:1;font-weight:600;color:${h.empty ? "#ff8a70" : TEXT};`);
-      pipsDraw(c.pips, c.pipEls, h.pips || [], 12);
-      text(c.note, h.note);
-      css(c.bar, `position:absolute;left:0;bottom:0;height:2px;background:${GOLD};width:${h.reload === null ? 0 : Math.round(h.reload * 100)}%;`);
+    const n = lines.length;
+    s.leftRows.forEach((r, i) => {
+      const l = lines[i];
+      const row = i + 1;
+      if (!l) { for (const c of r.cells) show(c, false); show(r.wide, false); return; }
+      if (l.pairs) {
+        show(r.wide, false);
+        r.cells.forEach((c, k) => {
+          show(c, true);
+          const pair = l.pairs[k >> 1], isKey = (k & 1) === 0;
+          c.style.gridRow = String(row); c.style.gridColumn = String(2 + k);
+          c.style.color = isKey ? DIM : TEXT; c.style.fontSize = isKey ? "10px" : "12px"; c.style.textTransform = isKey ? "uppercase" : "none"; c.style.letterSpacing = isKey ? "0.06em" : "0"; c.style.justifyContent = isKey ? "flex-start" : "flex-end"; c.style.paddingRight = isKey ? "0" : "12px"; c.style.paddingLeft = isKey ? "0" : "0";
+          text(c, pair ? pair[isKey ? 0 : 1] : "");
+        });
+        return;
+      }
+      // a label, then a line across the rest
+      r.cells.forEach((c, k) => show(c, k === 0));
+      const c = r.cells[0];
+      c.style.gridRow = String(row); c.style.gridColumn = "2"; c.style.color = l.gold ? GOLD : DIM; c.style.fontSize = "10px"; c.style.textTransform = "uppercase"; c.style.letterSpacing = "0.06em"; c.style.justifyContent = "flex-start";
+      text(c, l.k);
+      show(r.wide, true);
+      r.wide.style.gridRow = String(row); r.wide.style.gridColumn = "3 / -1";
+      r.wide.style.color = l.gold ? TEXT : TEXT; r.wide.style.opacity = l.alpha === undefined ? "1" : String(Math.max(0.25, l.alpha));
+      r.wide.style.fontSize = l.v ? "11px" : "11px";
+      text(r.wide, l.v ? `${l.v}   ${l.rest}` : l.rest);
     });
-    // on the body
-    while (s.bodyCards.length < m.body.length) {
-      const c = el("div", `${PANEL}padding:5px 8px 6px;display:flex;flex-direction:column;gap:3px;opacity:0.85;`, s.body);
-      const top = el("div", "display:flex;justify-content:space-between;gap:8px;", c);
-      s.bodyCards.push({ c, name: el("span", `color:${DIM};`, top), place: el("span", `color:${FAINT};text-transform:uppercase;letter-spacing:0.06em;font-size:10px;`, top), pic: el("canvas", "display:block;image-rendering:pixelated;position:static;", c) });
-    }
-    s.bodyCards.forEach((c, i) => {
-      const b = m.body[i];
-      show(c.c, !!b);
-      if (!b) return;
-      text(c.name, b.name); text(c.place, b.place);
-      paint(s, c.pic, `${b.item}:${b.weapon}`, pictureOf(b.item, b.weapon), 96, 30);
-    });
-    // the belt
-    show(s.belt, m.belt.length > 0);
-    while (s.beltCells.length < m.belt.length) {
-      const c = el("div", "display:flex;flex-direction:column;align-items:center;gap:2px;", s.belt);
-      const row = el("div", "display:flex;align-items:flex-end;gap:4px;", c);
-      const pic = el("canvas", "display:block;image-rendering:pixelated;position:static;", row);
-      const pips = el("div", "display:flex;gap:2px;align-items:flex-end;", row);
-      const n = el("span", "font-size:13px;font-weight:600;", row);
-      s.beltCells.push({ c, pic, pips, pipEls: [], n, name: el("span", `font-size:9px;color:${FAINT};text-transform:uppercase;letter-spacing:0.05em;`, c) });
-    }
-    s.beltCells.forEach((c, i) => {
-      const b = m.belt[i];
-      show(c.c, !!b);
-      if (!b) return;
-      paint(s, c.pic, `${b.item}:${b.weapon}`, pictureOf(b.item, b.weapon), 24, 26, 5);
-      pipsDraw(c.pips, c.pipEls, b.pips || [], 16);
-      show(c.n, !b.pips);
-      text(c.n, b.pips ? "" : `${b.unit ? "" : "×"}${b.n}`);
-      text(c.name, b.name);
-    });
+    // the body beside them, as tall as the rows (three at least)
+    // (four rows tall, standing on the lowest rule)
+    bodyDraw(s.body, extra.body || null, BODY_W, 4 * ROW - 4);
+    s.left.style.minHeight = `${4 * ROW}px`;
   }
 
-  // The bar's height (css px) as drawn, for what sits above it; 0 hidden.
-  const height = (s) => (s && s.root.style.display !== "none" ? Math.ceil(s.root.getBoundingClientRect().height) + 10 : 0);
-  const setShown = (s, on) => show(s.root, on);
+  // The lower edge's rows' height (css px) as drawn, for what sits above
+  // them in the middle (the swap hint); 0 hidden.
+  const height = (s) => (s && s.right.style.display !== "none" ? Math.max(s.right.getBoundingClientRect().height, s.left.getBoundingClientRect().height) + EDGE : 0);
+  const setShown = (s, on) => { show(s.right, on); show(s.left, on); };
 
-  return { model, picture, nameOf, mount, draw, height, setShown };
+  return { model, picture, nameOf, mount, draw, height, setShown, ROW };
 })();
