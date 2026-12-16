@@ -50,6 +50,33 @@ window.Net = (() => {
   const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 15;
   const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
 
+  // A `struck` (`lived`, `flailed`) frame's figures after the word `kind`
+  // (`rest`, its ` t` tail taken off), or null.
+  function struckFigures(kind, rest) {
+    const cut = rest.indexOf(" w ");
+    const n = ints(cut < 0 ? rest : rest.slice(0, cut));
+    if (!n || n.length < 6) return null;
+    const p = n.length === 6 ? 0 : n[6];
+    if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
+    const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
+    const out = { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
+    if (cut >= 0) {
+      const w = ints(rest.slice(cut + 3));
+      if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
+      out.reached = [];
+      for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+    }
+    return out;
+  }
+  // `rest` without its ` t <pm>` tail, and the tail's pm (-1 none; null
+  // not a number).
+  function turnedTail(rest) {
+    const at = rest.lastIndexOf(" t ");
+    if (at < 0) return [rest, -1];
+    const pm = rest.slice(at + 3).trim();
+    return /^\d+$/.test(pm) ? [rest.slice(0, at), Number(pm)] : [rest, null];
+  }
+
   // The whitespace-separated integers of `text`, or null if any word is not one.
   function ints(text) {
     const words = text.trim().split(/\s+/);
@@ -121,32 +148,42 @@ window.Net = (() => {
       // same figures under its own word)
       // (bodies, slice 1: then maybe ` w <n>` and n `<body> <part>` pairs,
       // the parts it reached, first touched first: `reached`)
-      const cut = rest.indexOf(" w ");
-      const n = ints(cut < 0 ? rest : rest.slice(0, cut));
-      if (!n || n.length < 6) return null;
-      const p = n.length === 6 ? 0 : n[6];
-      if (n.length !== (n.length === 6 ? 6 : 7 + p) || p < 0) return null;
-      const [id, removed, crushed, stoppedPm, momentum, absorbed] = n;
-      const out = { type: kind, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(7) };
-      if (cut >= 0) {
-        const w = ints(rest.slice(cut + 3));
-        if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
-        out.reached = [];
-        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
-      }
+      // (blades turned by armour, shown: last maybe ` t <pm>`, when worn
+      // armour turned the edge or point, as `stopped_pm`: `turnedPm`,
+      // absent when it did not)
+      const [body, turnedPm] = turnedTail(rest);
+      if (turnedPm === null) return null;
+      const out = struckFigures(kind, body);
+      if (out && turnedPm >= 0) out.turnedPm = turnedPm;
       return out;
+    }
+    // (blades turned by armour, shown) `glanced`: one `<attacker> <body>
+    // <part> <x> <y> <z> <e|p> <momentum>` line per body whose worn armour
+    // turned a blow's edge or point (the armour cell part-local)
+    if (kind === "glanced") {
+      const rows = [];
+      for (const line of rest.split("\n")) {
+        const w = line.trim().split(/\s+/);
+        if (w.length !== 8 || (w[6] !== "e" && w[6] !== "p")) continue;
+        const n = ints([...w.slice(0, 6), w[7]].join(" "));
+        if (!n) continue;
+        rows.push({ attacker: n[0], body: n[1], part: n[2], cell: [n[3], n[4], n[5]], point: w[6] === "p", momentum: n[6] });
+      }
+      return { type: "glanced", rows };
     }
     // (the bow, ranged slice 1) `shot`: `<arrow>` and then a strike's
     // figures; `loosed`: `<arrow> <mm/s>`, the speed it left at
     if (kind === "shot") {
-      // (then maybe ` w <n>` and the parts reached, as `struck` has them)
-      const cut = rest.indexOf(" w ");
-      const n = ints(cut < 0 ? rest : rest.slice(0, cut));
+      // (then maybe ` w <n>` and the parts reached, as `struck` has them;
+      // last maybe ` t <pm>`, taken off: an arrow's skid is its own)
+      const body = turnedTail(rest)[0];
+      const cut = body.indexOf(" w ");
+      const n = ints(cut < 0 ? body : body.slice(0, cut));
       if (!n || n.length < 8 || n.length !== 8 + n[7] || n[7] < 0) return null;
       const [arrow, id, removed, crushed, stoppedPm, momentum, absorbed] = n;
       const out = { type: "shot", arrow, id, removed, crushed, stoppedPm, momentum, absorbed, pieces: n.slice(8) };
       if (cut >= 0) {
-        const w = ints(rest.slice(cut + 3));
+        const w = ints(body.slice(cut + 3));
         if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
         out.reached = [];
         for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
