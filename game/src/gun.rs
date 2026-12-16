@@ -257,6 +257,11 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 }
 
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    // (the gun range: its racks hang guns, magazines and speedloaders in
+    // every place the ring hangs a blade, a bow or a javelin)
+    if crate::place::is_range() {
+        return seed_block(tx, FIRST, KIT_FIRST, range_rows());
+    }
     // (slice 6: the knives' and javelins' ids above the guns' are hurl's)
     // (deathmatch, slice 1: the hall's racks hang no firearms)
     // (shellshock: the kits' guns, from KIT_FIRST, are no rack's: a duel's
@@ -265,6 +270,84 @@ pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         return seed_block(tx, FIRST, KIT_FIRST, Vec::new());
     }
     seed_block(tx, FIRST, crate::hurl::FIRST, spawn_rows())
+}
+
+/// (The gun range) What hangs on the player's rack, by place: the first
+/// row the five guns, the second and third rows the magazines, the wall
+/// past the guns the speedloaders and two more pistol magazines, the bow's
+/// place and the longbow's and crossbow's the long guns again. The
+/// opponent's rack hangs the same, mirrored ([`mirror`]).
+pub const RANGE_STOCK: [(u8, &str); 35] = [
+    (0, PISTOL),
+    (1, REVOLVER),
+    (2, CARBINE),
+    (3, RIFLE),
+    (4, SHOTGUN),
+    (5, RIFLE),
+    (6, CARBINE),
+    (7, REVOLVER),
+    (8, PISTOL),
+    (18, "pistol-mag"),
+    (19, "pistol-mag"),
+    (20, "pistol-mag"),
+    (21, "rifle-mag"),
+    (22, "rifle-mag"),
+    (23, "rifle-mag"),
+    (24, "carbine-mag"),
+    (25, "carbine-mag"),
+    (26, "carbine-mag"),
+    (36, SHOTGUN),
+    (48, "pistol-mag"),
+    (49, "rifle-mag"),
+    (50, "rifle-mag"),
+    (51, "carbine-mag"),
+    (52, "carbine-mag"),
+    (58, PISTOL),
+    (60, REVOLVER),
+    (62, RIFLE),
+    (64, SHOTGUN),
+    (66, CARBINE),
+    (68, "speedloader"),
+    (70, "speedloader"),
+    (72, "speedloader"),
+    (74, "speedloader"),
+    (76, "pistol-mag"),
+    (78, "pistol-mag"),
+];
+
+/// The opponent's rack place that mirrors the player's `place`: the rows'
+/// copies (0..9 → 9..18, 18..27 → 27..36, 48..53 → 53..58), the bows' 36
+/// → 37, and on the gun wall each even place's odd neighbour.
+pub fn mirror(place: u8) -> u8 {
+    match place {
+        0..=8 | 18..=26 => place + 9,
+        48..=52 => place + 5,
+        _ => place + 1,
+    }
+}
+
+/// (The gun range) The range's rack rows: [`RANGE_STOCK`] on both racks,
+/// each gun loaded (a gun fed by magazines or a speedloader with no spares
+/// of its own: they hang beside it; the shotgun with its spare shells),
+/// each magazine full.
+pub fn range_rows() -> Vec<(ItemId, ItemRow)> {
+    let mut out = Vec::new();
+    let mut id = FIRST;
+    for (place, name) in RANGE_STOCK.iter().map(|&(p, n)| (p, n)).chain(RANGE_STOCK.iter().map(|&(p, n)| (mirror(p), n))) {
+        let at = id;
+        id += 1;
+        out.push((at, ItemRow { weapon: name.into(), home: i32::from(place), at: Place::Rack(place) }));
+        let (round, n) = match (row(name), gun_of_mag(name).and_then(row)) {
+            (Some(g), _) => (g.round, g.mag + if mag_of(name).is_some() { 0 } else { g.spare }),
+            (None, Some(g)) => (g.round, g.mag),
+            _ => continue,
+        };
+        for slot in 0..n {
+            out.push((id, ItemRow { weapon: round.into(), home: -1, at: Place::Quiver { bow: at, slot } }));
+            id += 1;
+        }
+    }
+    out
 }
 
 /// (Shellshock) The first id of a gun given by a kit (the guns-only mode's
@@ -623,7 +706,8 @@ pub fn reload_stop(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
 pub const RIG_FIRST: u8 = 8;
 pub const RIG: u8 = 6;
 /// The guns fed by magazines, and their magazines' item names.
-pub const MAGS: [(&str, &str); 3] = [(PISTOL, "pistol-mag"), (RIFLE, "rifle-mag"), (CARBINE, "carbine-mag")];
+/// (The range's racks) the revolver's speedloader: six rounds in at once.
+pub const MAGS: [(&str, &str); 4] = [(PISTOL, "pistol-mag"), (REVOLVER, "speedloader"), (RIFLE, "rifle-mag"), (CARBINE, "carbine-mag")];
 /// Full magazines the range gives with a gun.
 pub const RIG_START: u8 = 4;
 
@@ -694,9 +778,13 @@ pub fn stock_rig(tx: &mut ArenaWrite<'_>, body: BodyId, gun: &str, held: Option<
     // the gun they fed; their rounds with them)
     let mut rig = Vec::new();
     let mut gone = Vec::new();
+    let mut home = Vec::new();
     for (slot, id, name) in rig_of(&r, body)? {
         if name == mag {
             rig.push((slot, id, name));
+        } else if let Some(place) = r.items.get(&id)?.and_then(|i| u8::try_from(i.home).ok()) {
+            // (the range's racks: one taken from a rack goes back to its place, rounds and all)
+            home.push((id, place));
         } else {
             gone.push(id);
             gone.extend(rounds(&r, id)?.into_iter().map(|(_, round)| round));
@@ -717,6 +805,9 @@ pub fn stock_rig(tx: &mut ArenaWrite<'_>, body: BodyId, gun: &str, held: Option<
     };
     let free: Vec<u8> = (RIG_FIRST..RIG_FIRST + RIG).filter(|s| !rig.iter().any(|(t, _, _)| t == s)).collect();
     drop(r);
+    for (id, place) in home {
+        bodies::move_item(tx, id, Place::Rack(place))?;
+    }
     for id in spares.into_iter().chain(gone) {
         tx.items.remove(&id)?;
         crate::items::forget(tx, id)?;

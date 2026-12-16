@@ -2971,11 +2971,11 @@ const duelMain = (DM) => {
     if (!gun || target) return false;
     const r = gunRounds(PLAYER, gun);
     if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
-    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); const fed = r.mags.filter((m) => m.n > 0); swapOffer = { text: fed.length ? `hold E: change magazine (${r.loaded.length}/${gun.row.mag}; ${fed.length} magazine${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
+    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); const fed = r.mags.filter((m) => m.n > 0); const noun = gun.weapon === "revolver" ? "speedloader" : "magazine"; swapOffer = { text: fed.length ? `hold E: ${gun.weapon === "revolver" ? "speedload" : "change magazine"} (${r.loaded.length}/${gun.row.mag}; ${fed.length} ${noun}${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
-      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs); lineSound("reload 1 0", now); }
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)); lineSound("reload 1 0", now); }
     } else if (now - gunReload.since >= (gunReload.ms || gunKnobs().reloadMs)) {
       gunReload.since = null;
       gunReload.spent = true;
@@ -3416,6 +3416,7 @@ const duelMain = (DM) => {
   }
   // The rack's places (the server's `rack`: place → { item, weapon } or
   // null): as a fresh arena has them until told.
+  Rack.setRange(RANGE); // (the gun range: its racks are the server's to say)
   let rack = Rack.SPAWN();
   // The broken bones (the server's `breaks`: { body, part, segment, level,
   // y } each) as shown (a strike's wait for its cut's reveal, as the caps
@@ -5745,6 +5746,18 @@ const duelMain = (DM) => {
         }
         for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
+      }
+      // (the gun range's racks: the revolver's speedloader, a black ring of
+      // six brass rounds about a knurled knob, about 4 cm across)
+      {
+        const sc = [], ss = Voxels.create(), sp = [], BLACK = [40, 40, 44], BRASS = [196, 150, 70], KNOB = [90, 92, 98];
+        for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) {
+          const centre = x === 0 && z === 0;
+          sc.push({ part: 0, x, y: 0, z, rgb: centre ? KNOB : BRASS }, { part: 0, x, y: -1, z, rgb: BLACK });
+          if (centre) sc.push({ part: 0, x, y: 1, z, rgb: KNOB });
+        }
+        for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set("speedloader", { cells: sc, set: ss, points: Float32Array.from(sp) });
       }
       // (inventory, slice 2: the quiver, a leather tube, the browser's own
       // model: about 9 cm across and 50 cm long at 20 mm voxels)
@@ -8605,12 +8618,19 @@ const duelMain = (DM) => {
     for (const s of hung) {
       const row = arms.weapons[s.weapon] || null, style = row ? Weapons.style(row) : "fists";
       const model = models.get(s.weapon);
+      // (the gun range: a magazine or a speedloader, the browser's own model, hung upright)
+      if (Rack.isMag(s.weapon)) {
+        if (model && showWeapon(s.body, s.weapon, false)) bodies.push({ id: s.body, bones: Rack.matrix(s.place, null, "mag", voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
+        continue;
+      }
       const drawn = style === "fists" || !model || !model.cells.length
         ? showRackModel(s.body, "rack:gloves", rackModels.gloves)
         : showItem(s.body, (rack.get(s.place) || {}).item, s.weapon, 0, true);
       if (!drawn) continue;
       const fists = style === "fists" || !model || !model.cells.length;
-      bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
+      // (the gun range: a long gun stands on its butt, as a spear does; a handgun hangs flat)
+      const gun = arms.guns && arms.guns[s.weapon] && RANGE ? (Number(row && row.hands) >= 2 ? "spear" : "pistol") : null;
+      bodies.push({ id: s.body, bones: Rack.matrix(s.place, row, fists ? "fists" : gun || style, voxelMm, rackAt[s.place]), rest: swordRest, hide: NO_HIDE });
     }
   }
   // (the armour stand, 6d) Each body's mannequins (Stand), each drawn with
@@ -11332,7 +11352,7 @@ const duelMain = (DM) => {
     Blood.clear(blood); // and every wound
     Paint.clear(paint); // and every stain
     // and every weapon in its starting place, no hold (frames follow)
-    const back = Rack.afterReset();
+    const back = Rack.afterReset(rack);
     rack = back.rack;
     Object.assign(holdE, back.hold);
     swapError = back.error;

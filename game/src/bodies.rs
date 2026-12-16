@@ -144,6 +144,14 @@ pub const SPAWN_ITEMS: [(ItemId, &str, i32, Place); 47] = [
     (47, "colossal-sword", 57, Place::Rack(57)),
 ];
 
+/// [`SPAWN_ITEMS`] as this place has them: (the gun range, its racks
+/// stocked with guns) in the range, only the held ones; the racks' places
+/// are `gun::seed`'s there.
+pub fn spawn_items() -> impl Iterator<Item = (ItemId, &'static str, i32, Place)> {
+    let range = crate::place::is_range();
+    SPAWN_ITEMS.into_iter().filter(move |(_, _, _, at)| !(range && matches!(at, Place::Rack(_))))
+}
+
 /// The clone's round shield (item 8) put home on rack place 6 and the
 /// clone's left hand emptied, in one transaction (what `put 2 0 home`
 /// does): the clone the tests and the recorded lines struck before
@@ -179,14 +187,14 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         .iter()
         .filter(|row| !matches!(row, Ok((_, i)) if matches!(i.at, Place::Belt { .. } | Place::Stand { .. })))
         .map(|row| row.map(|(k, _)| k))
-        .filter(|k| !matches!(k, Ok(k) if SPAWN_ITEMS.iter().any(|(s, ..)| s == k)))
+        .filter(|k| !matches!(k, Ok(k) if spawn_items().any(|(s, ..)| s == *k)))
         // (the bow, ranged slice 1: the bows and arrows are `shot::seed`'s)
         .filter(|k| !matches!(k, Ok(k) if *k >= crate::shot::FIRST))
         .collect::<fold3::Result<_>>()?;
     for k in &stale {
         tx.items.remove(k)?;
     }
-    for (id, weapon, home, at) in SPAWN_ITEMS {
+    for (id, weapon, home, at) in spawn_items() {
         let row = ItemRow {
             weapon: weapon.to_string(),
             home,
@@ -201,7 +209,7 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
     for k in &stale {
         crate::items::forget(tx, *k)?;
     }
-    for (id, weapon, ..) in SPAWN_ITEMS {
+    for (id, weapon, ..) in spawn_items() {
         crate::items::restore(tx, id, weapon)?;
     }
     // (the bow, ranged slice 1: both bows home, ten arrows each)
