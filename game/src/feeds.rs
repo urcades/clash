@@ -903,7 +903,9 @@ impl Hub {
             t(Text::Figures).run((r.tuning.subscribe(), r.baseline.subscribe()), w.clone(), st.clone());
             // (creatures 1a: each body's make, from `profiles`; a corpse's
             // comes and goes with its body row)
-            t(Text::Kind).run((r.profiles.subscribe(), r.bodies.subscribe()), w.clone(), st.clone());
+            // (outfits: and `tuning`, where a body's chosen look is kept: without
+            // it a look chosen on the new-game screens reached no page)
+            t(Text::Kind).run((r.profiles.subscribe(), r.bodies.subscribe(), r.tuning.subscribe()), w.clone(), st.clone());
             // (blood, slice 1) the frame names who is undead, from `profiles`
             t(Text::Blood).run((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
             // (slice 4) retching and breath follow their rows and the wounds

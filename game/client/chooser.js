@@ -53,7 +53,9 @@ window.Chooser = (() => {
   const KITS = ["naked", "page", "ranger", "knight", "fighter"];
   const STEPS = ["title", "body", "look", "kit", "start"];
   // (body cosmetics) the look's rows, as the screen names them
-  const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"]];
+  // (outfits: and what it wears, its kit, and the outfit's cloth colours)
+  const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"],
+    ["outfit", "Outfit"], ["kit", "Kit"], ["dye", "Cloth dye"], ["trim", "Trim"]];
   const FORMS = ["Man", "Woman"];
   const create = () => ({ open: false, step: "title", dm: false, guns: false, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
@@ -109,7 +111,9 @@ window.Chooser = (() => {
     s.drawn = false;
   }
   function rollLook(s) {
-    s.groom = window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s)));
+    // (outfits: the body drawn anew, what it wears kept)
+    const was = groomOf(s);
+    s.groom = { ...window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s))), outfit: was.outfit, kit: was.kit, dye: was.dye, trim: was.trim };
     s.drawn = false;
   }
   // The look's code (Groom.encode), what main.js sends as `look <body> <code>`.
@@ -241,16 +245,32 @@ window.Chooser = (() => {
     const tpl = G.template(look, voxels.map(world), []);
     const set = V.create();
     for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
-    const helmet = (over || []).filter((c) => c.part === 0).map(world).map((c) => [c.x, c.y, c.z]);
+    // (outfits) its outfit, left off what the kit wears, a helmet to the hair
+    const O = window.Outfit, worn = (over || []).map(world);
+    const dress = O ? O.fit(outfitTemplate(voxels, world, look), set, base, new Set(worn.map((c) => O.pieceOf(c.part, c.y)))) : { set: null, paint: new Map(), head: [] };
+    const helmet = worn.filter((c) => c.part === 0).map((c) => [c.x, c.y, c.z]).concat(dress.head);
     const palette = G.palette(look, V.COLORS);
     const fit = G.fit(tpl, set, base, helmet, (palette || V.COLORS)[0]);
-    const hair = fit.hair ? Array.from(fit.hair.voxels.values()).map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) : [];
-    const shade = { ...(V.look(figures) || {}), palette: palette || undefined, paint: fit.paint };
+    const cellsOf = (vs) => (vs ? Array.from(vs.voxels.values()).map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) : []);
+    const hair = cellsOf(fit.hair).concat(cellsOf(dress.set));
+    const shade = { ...(V.look(figures) || {}), palette: palette || undefined, paint: dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint };
     if (!back) return project(voxels, origins, shade, hair.concat(over || []));
     // from behind: the body turned half round (x and z negated), drawn the same way
     const turn = (c) => ({ ...c, x: -c.x, z: -c.z });
     const o2 = origins.map((o) => (o ? [-o[0], o[1], -o[2]] : o));
-    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(fit.paint) }, hair.concat(over || []).map(turn));
+    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(shade.paint) }, hair.concat(over || []).map(turn));
+  }
+  // (outfits) an outfit's template, the last few kept (the front and back
+  // views, and each kit's figure, are the same body in the same outfit)
+  const outfitTemplates = new Map();
+  function outfitTemplate(voxels, world, look) {
+    const k = `${look.outfit}:${look.kit}:${look.dye}:${look.trim}`;
+    const had = outfitTemplates.get(k);
+    if (had && had.voxels === voxels) return had.tpl;
+    const tpl = window.Outfit.template(look, voxels.map(world));
+    if (outfitTemplates.size > 8) outfitTemplates.clear();
+    outfitTemplates.set(k, { voxels, tpl });
+    return tpl;
   }
   // a paint map's keys turned half round, as `groomed`'s back view turns the cells
   function turnPaint(paint) {
@@ -309,7 +329,7 @@ window.Chooser = (() => {
     hint.style.cssText = "position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:12px;opacity:0.6;";
     // (body cosmetics) the look's rows: ‹ name ›, and a Random button
     const lookBox = document.createElement("div");
-    lookBox.style.cssText = "margin-top:14px;display:grid;grid-template-columns:auto auto;gap:4px 14px;align-items:center;";
+    lookBox.style.cssText = "margin-top:14px;display:grid;grid-template-columns:auto auto auto auto;gap:4px 14px;align-items:center;"; // (outfits: two columns of rows)
     const lookRows = LOOK_ROWS.map(([field, name], i) => {
       const t = document.createElement("div");
       t.textContent = name;

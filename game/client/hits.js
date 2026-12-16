@@ -248,7 +248,9 @@ window.Hits = (() => {
   // The server's item materials (game/src/arms.rs ITEM_MATERIALS, in
   // items.rs MATERIALS order; a test reads them from there): [shear_y,
   // shear_f, absorb_pm, point_pm].
-  const ITEM = [[400, 600, 50, 4000], [320, 480, 60, 4000], [60, 95, 300, 1000], [30, 55, 400, 1000], [12, 28, 700, 1000], [120, 60, 30, 1000], [900, 1200, 20, 4000], [360, 520, 40, 200], [25, 45, 250, 600], [2600, 900, 120, 4000], [300, 520, 450, 9000]];
+  const ITEM = [[400, 600, 50, 4000], [320, 480, 60, 4000], [60, 95, 300, 1000], [30, 55, 400, 1000], [12, 28, 700, 1000], [120, 60, 30, 1000], [900, 1200, 20, 4000], [360, 520, 40, 200], [25, 45, 250, 600],
+    // (Shellshock: ceramic, aramid; outfits: bronze, scale, fur, straw, polymer, glass)
+    [2600, 900, 120, 4000], [300, 520, 450, 9000], [300, 480, 60, 4000], [340, 500, 80, 2500], [18, 35, 500, 500], [6, 12, 300, 200], [60, 90, 200, 1000], [70, 50, 20, 1000]];
 
   // A blow through the soft worn voxels `mats` (material indices) over its
   // entry, with momentum `m` (units), as strike.rs's armour layer (the
@@ -353,10 +355,11 @@ window.Hits = (() => {
 
   // The worn materials that keep a prediction off (items.rs MATERIALS, by
   // index): metal and hard ones (steel, iron, wood, obsidian, stone, mail,
-  // power armour's ceramic). Leather, padding, cloth and aramid do not (the
-  // owner: cloth and padding no longer block; leather and aramid, as soft,
-  // are guesses): throughSoft prices them.
-  const HARD = new Set([0, 1, 2, 5, 6, 7, 9]);
+  // power armour's ceramic; outfits: bronze, scale, glass). Leather,
+  // padding, cloth and aramid do not (the owner: cloth and padding no
+  // longer block; leather and aramid, as soft, are guesses): throughSoft
+  // prices them.
+  const HARD = new Set([0, 1, 2, 5, 6, 7, 9, 11, 12, 16]);
   // The cells right over voxel `v` (Voxels.key's): its own, and out from
   // each of its open faces (the neighbour not in its body: `occupied(key)`)
   // up to `reach` cells, to the first one of its body: what lies over a
