@@ -122,6 +122,20 @@ test("decodes_struck_and_caps", () => {
   assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }]]));
 });
 
+// (blades turned by armour, shown) when armour turned it, and where
+test("struck_says_when_armour_turned_it_and_glanced_says_where", () => {
+  const s = Net.decode("struck\n7 120 14 -1 172 160 0 w 1 2 4 t 380");
+  assert.equal(s.turnedPm, 380);
+  assert.deepEqual(s.reached, [{ body: 2, part: 4 }]);
+  assert.equal(Net.decode("struck\n7 0 0 -1 172 160 0 t 0").turnedPm, 0);
+  assert.equal(Net.decode("shot\n9 7 0 0 -1 172 160 0 t 12").stoppedPm, -1);
+  assert.equal(Net.decode("struck\n7 0 0 -1 172 160 0 t x"), null);
+  assert.deepEqual(Net.decode("glanced\n5 2 4 3 -7 1 e 150\nbad\n6 1 0 0 2 0 p 90\n").rows, [
+    { attacker: 5, body: 2, part: 4, cell: [3, -7, 1], point: false, momentum: 150 },
+    { attacker: 6, body: 1, part: 0, cell: [0, 2, 0], point: true, momentum: 90 },
+  ]);
+});
+
 // (bodies, slice 1) the parts a blow reached, body and part pairs
 test("struck_with_the_parts_it_reached_decodes", () => {
   const s = Net.decode("struck\n7 120 14 430 172 160 1 1000 w 2 2 0 1000 7");

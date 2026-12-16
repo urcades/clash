@@ -994,18 +994,34 @@ window.Bout = (() => {
     c.pending = false;
     window.Cut.free(c.q, reply.pieces);
     c.replyAt = now; // (Cut.finishAt)
+    // (blades turned by armour, shown: worn armour that turned the edge
+    // or point stops the blade where it turned it, if that came first)
+    const turned = reply.turnedPm >= 0 ? reply.turnedPm : -1;
+    const stopPm = turned >= 0 && !(reply.stoppedPm >= 0 && reply.stoppedPm < turned) ? turned : reply.stoppedPm;
     // (a swing a clash already halted, showClash, is not stopped again)
-    if (reply.stoppedPm >= 0 && f.swing === c.swing && !isStopped(f.swing)) {
+    if (stopPm >= 0 && f.swing === c.swing && !isStopped(f.swing)) {
       // stopped where the server says (per mille of the sent path's time,
       // contact to the end of the active stage), or where the blade is if
       // it has gone further; past the active stage it is not stopped
       const ph = window.Attack.phase(f.swing, now);
       if (ph.stage === "windup" || ph.stage === "active") {
-        f.swing.stoppedAt = window.Cut.stopAt(c.uAt, reply.stoppedPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
+        f.swing.stoppedAt = window.Cut.stopAt(c.uAt, stopPm, ph.stage === "active" ? ph.u : 0, c.uEnd);
         pause(f.swing, now, pauseMs);
+        if (turned >= 0 && stopPm === turned) glance(f, c.travel, now);
       }
     }
     return c;
+  }
+  // (Blades turned by armour, shown) Fighter `f`'s blade, turned by
+  // armour at `now`, springs back against its travel `travel` (world; none:
+  // no spring), GLANCE_SHARE of a full give (Attack.give), as a stopped
+  // blade gives at a clash.
+  const GLANCE_SHARE = 0.45;
+  function glance(f, travel, now) {
+    if (!f || !travel) return;
+    const l = Math.hypot(travel[0], travel[1], travel[2]);
+    if (!(l > 1e-6)) return;
+    f.give = { dir: travel.map((x) => -x / l), since: now, share: GLANCE_SHARE };
   }
   // A strike's refusal for tag `t`: its owner's cut awaits no reply (it
   // finishes as usual). Returns the cut, or null.
@@ -1326,7 +1342,7 @@ window.Bout = (() => {
   return { fit, fitPlan, fitKnobs, fitReach,
     fighter, placed, speedToward, strikeLine, begin, input, aimHeight, chestOf, reach, trial, trialPath, handsOf, TRIAL_STEP, view, takeLine, REACH_AIM, AIM_CHEST,
     firstTouch, lastTouch, wielded, weaponHand, parriedHand, solids, stowedSolid, weaponTouch, weaponOn, weaponState, travel, tracker, track, swingTravel, MAX_TRAVEL_MM_S, MAX_GAP_MS, pathMeets, metSolid, metWhere, weaponSwing, losesSwing, heardHolds, heardGrasp, swingLost, give, velocity, place, JUMP_FACTOR,
-    tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, refuse, refusal, closed,
+    tag, testTag, isTest, key, ownerOf, cutFor, cuts, answer, glance, GLANCE_SHARE, refuse, refusal, closed,
     clashed, halt, pause, showClash, giving, GIVE_SHARE,
     held, strikes, holderOf, holding, heldBodies, lastCut, keepCaps, takeCaps, release, revealHolds,
     waitsForRecord, keepEarly, routeEarly, dropEarly, forgetEarly, WHOLE_WAIT_MS, holdWhole, staleWhole, clearBody, remade,
