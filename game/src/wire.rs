@@ -259,7 +259,30 @@ pub fn struck(s: &Struck) -> String {
             out.push_str(&format!(" {body} {part}"));
         }
     }
+    // (blades turned by armour, shown) when armour turned the edge or
+    // point: ` t <pm>`, per mille of the path's time as `stopped_pm`
+    if s.turned_pm >= 0 {
+        out.push_str(&format!(" t {}", s.turned_pm));
+    }
     out
+}
+
+/// (Blades turned by armour, shown) The `glanced` text frame: one
+/// `<attacker> <body> <part> <x> <y> <z> <e|p> <momentum>` line per body
+/// whose worn armour turned a blow's edge (`e`) or point (`p`): the armour
+/// voxel's part and its cell in that part's frame, and the blow's starting
+/// momentum; to every page, so each shows the sparks and hears the ring.
+/// None when nothing was turned.
+pub fn glanced(attacker: BodyId, s: &Struck) -> Option<String> {
+    if s.glanced.is_empty() {
+        return None;
+    }
+    let mut out = String::from("glanced\n");
+    for g in &s.glanced {
+        let [x, y, z] = g.cell;
+        out.push_str(&format!("{attacker} {} {} {x} {y} {z} {} {}\n", g.body, g.part, if g.point { "p" } else { "e" }, s.momentum));
+    }
+    Some(out)
 }
 
 /// (Solid bodies, slice 2) The `shove` text frame: one `<body> <vx> <vz>`
@@ -1405,6 +1428,9 @@ pub enum ClientMsg {
     /// eyes, beard), packed by the browser (`groom.js`) into a number under
     /// [`crate::build::LOOK_MAX`]; the server only keeps and sends it.
     Look(BodyId, i64),
+    /// (Outfits as items) a test line: body takes off what it wears and
+    /// puts on outfit `name` (`crate::outfits`; "none": nothing).
+    Outfit(BodyId, String),
     /// Blood, slice 2: a body starts (`wrap`), finishes (`wrap-done`) or
     /// stops (`wrap-stop`) wrapping a wound.
     Wrap(BodyId, u8),
@@ -2231,6 +2257,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 .map(|k| ClientMsg::Kind(body, k))
                 .ok_or_else(|| "a kind line is `kind <body> <kind>`, a kind with a row (0 to 4)".into())
         }
+        ["outfit", body, name] => {
+            let body = fighter(body).map_err(|_| "an outfit line names a fighter".to_string())?;
+            if *name == "none" || crate::outfits::outfit(name).is_some() {
+                Ok(ClientMsg::Outfit(body, (*name).to_string()))
+            } else {
+                Err(format!("there is no outfit {name}"))
+            }
+        }
         ["look", body, code] => {
             let body = fighter(body).map_err(|_| "a look line names a fighter".to_string())?;
             code.parse::<i64>()
@@ -2463,6 +2497,8 @@ mod tests {
     fn the_kind_and_undead_lines() {
         assert_eq!(parse("kind 2 2"), Ok(ClientMsg::Kind(CLONE, 2)));
         assert_eq!(parse("look 1 70000"), Ok(ClientMsg::Look(PLAYER, 70000)));
+        assert_eq!(parse("outfit 1 legionary"), Ok(ClientMsg::Outfit(PLAYER, "legionary".into())));
+        assert!(parse("outfit 1 tuxedo").is_err());
         assert!(parse("look 1 -1").is_err());
         assert_eq!(parse("kind 1 0"), Ok(ClientMsg::Kind(PLAYER, 0)));
         assert_eq!(parse("kind 1 1"), Ok(ClientMsg::Kind(PLAYER, 1)));
@@ -2602,6 +2638,8 @@ mod tests {
             clash: None,
             reached: vec![],
             shoves: vec![],
+            turned_pm: -1,
+            glanced: vec![],
         };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 0");
         let s = Struck {
@@ -2612,6 +2650,11 @@ mod tests {
         // (bodies, slice 1) the parts reached, as body and part pairs
         let s = Struck { reached: vec![(2, 0), (1000, 7)], ..s };
         assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7");
+        // (blades turned by armour, shown) the turn's time, and who saw it
+        let g = crate::strike::Glanced { body: 2, part: 4, cell: [3, -7, 1], point: false };
+        let s = Struck { turned_pm: 420, glanced: vec![g], ..s };
+        assert_eq!(struck(&s), "struck\n77 12 3 -1 150 140 2 1000 1003 w 2 2 0 1000 7 t 420");
+        assert_eq!(glanced(5, &s).as_deref(), Some("glanced\n5 2 4 3 -7 1 e 150\n"));
         // (solid bodies, slice 2) shoves go in a frame of their own
         assert_eq!(shoves(&[(2, [700, -35], false), (3, [0, 12], true)]), "shove\n2 700 -35 0\n3 0 12 1\n");
         assert_eq!(
@@ -2709,6 +2752,8 @@ mod tests {
             clash: None,
             reached: vec![],
             shoves: vec![],
+            turned_pm: -1,
+            glanced: vec![],
         };
         assert_eq!(flailed(&s), "flailed\n7 3 1 -1 207000 20000 1 40");
     }
@@ -2735,6 +2780,8 @@ mod tests {
             clash: None,
             reached: vec![],
             shoves: vec![],
+            turned_pm: -1,
+            glanced: vec![],
         };
         assert_eq!(lived(&s), "lived\n7 3 1 -1 207000 20000 1 40");
         assert_eq!(struck(&s), "struck\n7 3 1 -1 207000 20000 1 40");

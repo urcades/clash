@@ -239,7 +239,7 @@ window.Archer = (() => {
     quiver: c.quiver, changeOver: c.changeOver, stowed: c.stowed, throwBow: c.throwBow, lying: c.bow && !(c.quiver || []).length && !a.draw ? c.lying : undefined, muscle: c.muscle, hindered: c.hindered, wind: c.wind, sees: c.sees, dragC: c.dragC, gale: c.gale, vel: c.vel, onBack: c.onBack, youBow: c.youBow, shield: c.shield,
   };
   function decide(a, view, d, ctx, knobs, now, rng = Math.random) {
-    const [a2, out] = window.Core.archerDecide({ ...a, fetched: [...a.fetched] }, viewOf(view), d, ctxOf(ctx, a), knobs, now, rng, limit());
+    const [a2, out] = window.Core.archerDecide({ ...a, fetched: [...a.fetched] }, viewOf(view), d, ctxOf(ctx, a), knobs, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0));
     const fetched = a.fetched;
     Object.assign(a, a2);
     a.fetched = fetched;

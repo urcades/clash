@@ -759,7 +759,7 @@ pub extern "C" fn senses_struck(h: u32) -> u32 {
 pub extern "C" fn senses_perceive(h: u32) -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
-    a.resize(8, Val::Undef);
+    a.resize(9, Val::Undef);
     let s = senses(h);
     let look = if a[6].finite() { a[6].num() } else { f64::NAN };
     let view = if a[0].truthy() {
@@ -770,7 +770,7 @@ pub extern "C" fn senses_perceive(h: u32) -> u32 {
     } else {
         Val::Null
     };
-    let out = crate::senses::perceive(s, &view, &a[3], &a[4], a[5].num(), &mut page_rng(), look, a[7].num());
+    let out = crate::senses::perceive(s, &view, &a[3], &a[4], a[5].num(), &mut page_rng(), look, a[7].num(), a[8].num());
     tape_answer(&crate::val::Val::Arr(vec![out.unwrap_or_default(), senses_mirror(s)]))
 }
 /// Tape [d, view, m, now] → [steered (undefined: `d` itself)].
@@ -888,7 +888,7 @@ pub extern "C" fn pace_decide() -> u32 {
         at_rack: q.at(8).truthy(),
         dash_speed: q.at(9).num(),
         dash_by: q.at(10).num(),
-        room: if rm.nullish() { None } else { Some(crate::room::Room { r: rm.n(0), x0: rm.n(1), x1: rm.n(2), wz: rm.n(3) }) },
+        room: if rm.nullish() { None } else { Some(crate::room::Room { r: rm.n(0), x0: rm.n(1), x1: rm.n(2), wz: rm.n(3), z_more: rm.n(4) }) },
     };
     let mut ducks = || unsafe { cb(6, 0.0, 0.0, 0.0) } != 0.0;
     let mut scale = |gap: f64, by: f64| {
@@ -905,9 +905,9 @@ pub extern "C" fn pace_decide() -> u32 {
 pub extern "C" fn mend_decide() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
-    a.resize(7, Val::Undef);
+    a.resize(8, Val::Undef);
     let mut m = a[0].spread();
-    let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num());
+    let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num(), a[7].num());
     tape_answer(&Val::Arr(vec![m, r]))
 }
 
@@ -918,9 +918,9 @@ pub extern "C" fn mend_decide() -> u32 {
 pub extern "C" fn archer_decide() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
-    a.resize(7, Val::Undef);
+    a.resize(8, Val::Undef);
     let mut st = a[0].spread();
-    let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num());
+    let r = crate::archer::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
     tape_answer(&Val::Arr(vec![st, r]))
 }
 
@@ -930,9 +930,9 @@ pub extern "C" fn archer_decide() -> u32 {
 pub extern "C" fn gunner_decide() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
-    a.resize(7, Val::Undef);
+    a.resize(8, Val::Undef);
     let mut st = a[0].spread();
-    let r = crate::gunner::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num());
+    let r = crate::gunner::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &mut page_rng(), a[6].num(), a[7].num());
     tape_answer(&Val::Arr(vec![st, r]))
 }
 
@@ -944,9 +944,9 @@ pub extern "C" fn gunner_decide() -> u32 {
 pub extern "C" fn thrower_decide() -> u32 {
     use crate::val::Val;
     let mut a = tape_args();
-    a.resize(8, Val::Undef);
+    a.resize(9, Val::Undef);
     let mut st = a[0].spread();
     let mut flight = |hand: f64, hands: f64, which: f64| unsafe { cb(8, hand, hands, which) };
-    let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), &mut flight);
+    let r = crate::thrower::decide(&mut st, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), a[7].num(), a[8].num(), &mut flight);
     tape_answer(&Val::Arr(vec![st, r]))
 }

@@ -98,6 +98,7 @@ window.Senses = (() => {
   const K = (k) => k && { senses: k.senses, mind: k.mind, skill: k.skill, bold: k.bold, react: k.react, lead: k.lead, hear: k.hear, eyeOut: k.eyeOut, eyeIn: k.eyeIn, seenAt: k.seenAt, memoryMs: k.memoryMs };
   const figures = (knobs) => C().call("senses_figures", [K(knobs)], 1);
   const field = (eyes, knobs) => C().call("senses_field", [eyes, K(knobs)], 2);
+  const zMore = () => (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0);
   const bearing = (self, p) => C().sensesBearing(self.pos[0], self.pos[2], self.yaw, p[0], p[2]);
 
   function prime(s, other, now) {
@@ -114,8 +115,8 @@ window.Senses = (() => {
   // crossing costs by the size of what crosses)
   const selfOf = (me) => me && { pos: me.pos, yaw: me.yaw, alive: me.alive, awake: me.awake, radius: me.radius, reach: me.reach, swinging: me.swinging, hand: me.hand };
   function perceive(s, view, eyes, knobs, now, rng, look) {
-    const lim = window.Clone ? window.Clone.LIMIT : Infinity;
-    const other = C().sensesCall("senses_perceive", s, [!!view, view && selfOf(view.self), view && view.other, eyes, K(knobs), now, look, lim], 2, rng)[0];
+    const lim = window.Clone ? window.Clone.LIMIT : Infinity, limZ = lim + zMore(); // (the gun range: a long place)
+    const other = C().sensesCall("senses_perceive", s, [!!view, view && selfOf(view.self), view && view.other, eyes, K(knobs), now, look, lim, limZ], 2, rng)[0];
     return other === undefined ? view : { ...view, other };
   }
   function steer(s, d, view, m, now) {

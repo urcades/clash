@@ -21,10 +21,15 @@ import vm from "node:vm";
 
 const base = process.env.DM_URL || "http://127.0.0.1:8090";
 const key = process.env.DM_KEY || "";
+const part = Number(process.env.DM_PART) || 0; // (bots over both cores: which of the helpers this is; it plays its share of the bots)
 const SILENT_MS = 20000; // nothing from the server this long: it is gone
+// (snappier hits) the bots give way to the server: on a busy box the server's
+// own threads (judging hits, sending deaths) come first, the bots' frames
+// after (BOTS_NICE, 10; 0 leaves it as it was)
+try { (await import("node:os")).setPriority(Number(process.env.BOTS_NICE ?? 10)); } catch (e) { console.error("bots: could not lower the helper's priority:", e.message); }
 const FRAME_MS = Number(process.env.BOTS_FRAME_MS) || 50; // a frame every this many ms, on a fixed schedule (20 a second, evenly: what the bots really ran at when it was 33 and the work came on top, about 18, unevenly; 30 costs about twice the CPU)
 const out = console.log.bind(console); // (the page's console is put in its place below)
-const say = (...a) => out("bots:", ...a);
+const say = (...a) => out(part ? `bots ${part}:` : "bots:", ...a);
 
 if (typeof WebSocket === "undefined") {
   say("this node has no WebSocket (node 22, or 20 with --experimental-websocket)");
@@ -88,7 +93,8 @@ const element = () => thing({
 // (performance pass, slice 1) `BOTS_RECORD=<file>`: everything the page is
 // given (each frame's time, each message, each fetch's answer) written
 // there a line each, for tools/bots-replay.mjs to play again exactly.
-const record = process.env.BOTS_RECORD ? (await import("node:fs")).createWriteStream(process.env.BOTS_RECORD) : null;
+// (bots over both cores: helper n > 0 writes `<file>.<n>`)
+const record = process.env.BOTS_RECORD ? (await import("node:fs")).createWriteStream(part ? `${process.env.BOTS_RECORD}.${part}` : process.env.BOTS_RECORD) : null;
 const note = (e) => record && record.write(JSON.stringify({ t: performance.now(), ...e }) + "\n");
 const bytes = (d) => (typeof d === "string" ? { text: d } : { b64: Buffer.from(d).toString("base64") });
 
@@ -97,7 +103,7 @@ async function main() {
   const res = await fetch(`${base}/game.js`);
   if (!res.ok) throw new Error(`/game.js: ${res.status}`);
   const script = await res.text();
-  const url = new URL(`${base}/?dm&host=${key}${process.env.DM_MODE === "guns" ? "&guns" : ""}${process.env.DM_WARMCHECK ? "&warmcheck" : ""}${process.env.DM_HITSCHECK ? "&hitscheck" : ""}`); // (rules as data, slice 4: DM_WARMCHECK=1, the warmth's check mode) (instant hits, slice 2: DM_HITSCHECK=1, the bots' blows timed from contact to feedback, logged each 10 s)
+  const url = new URL(`${base}/?dm&host=${key}${part ? `&part=${part}` : ""}${process.env.DM_MODE === "guns" ? "&guns" : ""}${process.env.DM_WARMCHECK ? "&warmcheck" : ""}${process.env.DM_HITSCHECK ? "&hitscheck" : ""}`); // (rules as data, slice 4: DM_WARMCHECK=1, the warmth's check mode) (instant hits, slice 2: DM_HITSCHECK=1, the bots' blows timed from contact to feedback, logged each 10 s)
   const store = new Map();
   // (each socket it opens is watched: a message is the server alive)
   let sockets = 0;

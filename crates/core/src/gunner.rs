@@ -8,9 +8,11 @@ use crate::archer;
 use crate::js;
 use crate::val::Val;
 
-const NEAR_M: f64 = 3.0;
-const FAR_M: f64 = 18.0;
-const FIRE_M: f64 = 35.0;
+const NEAR: f64 = 3.0;
+const FAR: f64 = 18.0;
+const FIRE: f64 = 35.0;
+/// (the gun range: in a long place, a gunfight's range: near, far, fire)
+const LONG: [f64; 3] = [8.0, 32.0, 90.0];
 const RUN_PAST: f64 = 4.0;
 const BURST_AUTO: [f64; 2] = [3.0, 6.0];
 const BURST_SEMI: [f64; 2] = [2.0, 3.0];
@@ -78,7 +80,7 @@ pub fn kicked(dir: [f64; 3], r: &Val) -> [f64; 3] {
 
 /// `Gunner.decide` → { decision, guard, lines, say, fire }.
 #[allow(clippy::too_many_arguments)]
-pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64) -> Val {
+pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64, z_more: f64) -> Val {
     let mut lines: Vec<Val> = Vec::new();
     let stop_reload = |s: &mut Val, lines: &mut Vec<Val>| {
         if s.get("reload").truthy() {
@@ -115,11 +117,14 @@ pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
     let spare = num(ctx.get("spare"), 0.0);
     let out = over(d, vec![("attack", Val::Null), ("dash", false.into()), ("dashIn", false.into()), ("crouch", false.into()), ("take", Val::Null), ("intent", "gun".into()), ("face", Val::Num(face)), ("pace", Val::Null)]);
     let cl = |x: f64| js::max(-limit, js::min(limit, x));
+    let clz = |z: f64| js::max(-(limit + z_more), js::min(limit + z_more, z));
     let back_goal = || {
-        let g = [cl(m[0] - ux * BACK_STEP), cl(m[1] - uz * BACK_STEP)];
+        let g = [cl(m[0] - ux * BACK_STEP), clz(m[1] - uz * BACK_STEP)];
         if js::hypot(g[0] - m[0], g[1] - m[1]) > CORNERED { Some(g) } else { None }
     };
     let you_reach = num(ctx.get("youReach"), 1.0);
+    let long = z_more > 0.0;
+    let (near_m, far_m, fire_m) = if long { (LONG[0], LONG[1], LONG[2]) } else { (NEAR, FAR, FIRE) };
     let here = || Val::pair(m[0], m[1]);
     let stand = |out: &Val| over(out, vec![("goal", here()), ("run", false.into())]);
 
@@ -168,14 +173,14 @@ pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
     let mut run = false;
     let mut say: &str = "keeping its range";
     let sees_false = matches!(ctx.get("sees"), Val::Bool(false));
-    if dist > FAR_M || sees_false {
+    if dist > far_m || sees_false {
         let dg = d.get("goal");
         if dg.truthy() {
             goal = dg.clone();
         }
-        run = d.get("run").truthy() || dist > FAR_M + RUN_PAST;
+        run = d.get("run").truthy() || dist > far_m + RUN_PAST;
         say = if sees_false { "looking for you" } else { "in to its range" };
-    } else if dist < NEAR_M
+    } else if dist < near_m
         && let Some(g) = back_goal()
     {
         goal = Val::pair(g[0], g[1]);
@@ -184,7 +189,7 @@ pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
 
     // the burst
     let mut fire = Val::Null;
-    let can = !sees_false && !matches!(you.get("alive"), Val::Bool(false)) && !ctx.get("swinging").truthy() && dist <= FIRE_M;
+    let can = !sees_false && !matches!(you.get("alive"), Val::Bool(false)) && !ctx.get("swinging").truthy() && dist <= fire_m;
     if can && now >= s.get("readyAt").num() {
         if s.get("burst").num() <= 0.0 {
             let b = js::round(drawn(rng, if auto(&row) { BURST_AUTO } else { BURST_SEMI }));

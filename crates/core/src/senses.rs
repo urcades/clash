@@ -263,7 +263,7 @@ pub fn struck(s: &mut Senses, at: &Val, me: &Val, now: f64) {
 /// perceived `other` (the page's view with it in its place). `look` the share seen (NaN: none told); `lim`
 /// Clone.LIMIT (∞ without it).
 #[allow(clippy::too_many_arguments)]
-pub fn perceive(s: &mut Senses, view: &Val, eyes: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, look: f64, lim: f64) -> Option<Val> {
+pub fn perceive(s: &mut Senses, view: &Val, eyes: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, look: f64, lim: f64, lim_z: f64) -> Option<Val> {
     if !on(k) || !view.truthy() || !view.get("self").truthy() || !view.get("other").truthy() {
         s.belief = Val::Null;
         return None;
@@ -355,7 +355,7 @@ pub fn perceive(s: &mut Senses, view: &Val, eyes: &Val, k: &Val, now: f64, rng: 
         let g = js::min(now - c.t, GUESS_MS) / 1000.0;
         let sp = so.get("pos");
         let gx = js::max(-lim, js::min(lim, sp.n(0) + s.vel[0] * g));
-        let gz = js::max(-lim, js::min(lim, sp.n(2) + s.vel[1] * g));
+        let gz = js::max(-lim_z, js::min(lim_z, sp.n(2) + s.vel[1] * g));
         other = moved(so, gx - sp.n(0), gz - sp.n(2));
     }
     let speed = js::hypot(s.vel[0], s.vel[1]);
@@ -377,7 +377,7 @@ pub fn perceive(s: &mut Senses, view: &Val, eyes: &Val, k: &Val, now: f64, rng: 
             gz = me_pos.n(2) + r2 * js::sin(a);
         }
         gx = js::max(-lim, js::min(lim, gx));
-        gz = js::max(-lim, js::min(lim, gz));
+        gz = js::max(-lim_z, js::min(lim_z, gz));
         let (sw, swing) = (other.get("swinging").clone(), other.get("swing").clone());
         other = moved(&other, gx - p.n(0), gz - p.n(2));
         other.set("swinging", sw);

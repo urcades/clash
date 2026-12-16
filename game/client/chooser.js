@@ -53,7 +53,9 @@ window.Chooser = (() => {
   const KITS = ["naked", "page", "ranger", "knight", "fighter"];
   const STEPS = ["title", "body", "look", "kit", "start"];
   // (body cosmetics) the look's rows, as the screen names them
-  const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"]];
+  // (outfits: and what it wears, its kit, and the outfit's cloth colours)
+  const LOOK_ROWS = [["hair", "Hair"], ["fringe", "Fringe"], ["hairColour", "Hair colour"], ["skin", "Skin"], ["eyes", "Eyes"], ["beard", "Beard"],
+    ["outfit", "Outfit"], ["kit", "Kit"], ["dye", "Cloth dye"], ["trim", "Trim"]];
   const FORMS = ["Man", "Woman"];
   const create = () => ({ open: false, step: "title", dm: false, guns: false, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
@@ -81,7 +83,8 @@ window.Chooser = (() => {
 
   // (shellshock) The kits offered, by index: the guns-only match's (s.guns),
   // else the rest; s.kit is always one of them.
-  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!s.guns); return all.length ? all : [0]; };
+  // (the gun range: its kits are the guns')
+  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!(s.guns || s.range)); return all.length ? all : [0]; };
   const fitKit = (s) => { const k = kitsOffered(s); if (!k.includes(s.kit)) s.kit = k[0]; };
   // How many choices the step has (the title and Start: one).
   const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? kitsOffered(s).length : 1);
@@ -109,7 +112,9 @@ window.Chooser = (() => {
     s.drawn = false;
   }
   function rollLook(s) {
-    s.groom = window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s)));
+    // (outfits: the body drawn anew, what it wears kept)
+    const was = groomOf(s);
+    s.groom = { ...window.Groom.roll((Math.random() * 4294967296) >>> 0, formOf(chosen(s))), outfit: was.outfit, kit: was.kit, dye: was.dye, trim: was.trim };
     s.drawn = false;
   }
   // The look's code (Groom.encode), what main.js sends as `look <body> <code>`.
@@ -131,6 +136,8 @@ window.Chooser = (() => {
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
+      // (the gun range: its own page, `/?range=1`; from there, back to the ring)
+      if (code === "KeyG" && typeof location !== "undefined") location.href = s.range ? "/" : "/?range=1";
       return null;
     }
     if (s.step === "start") return enter ? { start: true } : null;
@@ -241,16 +248,32 @@ window.Chooser = (() => {
     const tpl = G.template(look, voxels.map(world), []);
     const set = V.create();
     for (const v of voxels) V.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
-    const helmet = (over || []).filter((c) => c.part === 0).map(world).map((c) => [c.x, c.y, c.z]);
+    // (outfits) its outfit, left off what the kit wears, a helmet to the hair
+    const O = window.Outfit, worn = (over || []).map(world);
+    const dress = O ? O.fit(outfitTemplate(voxels, world, look), set, base, new Set(worn.map((c) => O.pieceOf(c.part, c.y)))) : { set: null, paint: new Map(), head: [] };
+    const helmet = worn.filter((c) => c.part === 0).map((c) => [c.x, c.y, c.z]).concat(dress.head);
     const palette = G.palette(look, V.COLORS);
     const fit = G.fit(tpl, set, base, helmet, (palette || V.COLORS)[0]);
-    const hair = fit.hair ? Array.from(fit.hair.voxels.values()).map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) : [];
-    const shade = { ...(V.look(figures) || {}), palette: palette || undefined, paint: fit.paint };
+    const cellsOf = (vs) => (vs ? Array.from(vs.voxels.values()).map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) : []);
+    const hair = cellsOf(fit.hair).concat(cellsOf(dress.set));
+    const shade = { ...(V.look(figures) || {}), palette: palette || undefined, paint: dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint };
     if (!back) return project(voxels, origins, shade, hair.concat(over || []));
     // from behind: the body turned half round (x and z negated), drawn the same way
     const turn = (c) => ({ ...c, x: -c.x, z: -c.z });
     const o2 = origins.map((o) => (o ? [-o[0], o[1], -o[2]] : o));
-    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(fit.paint) }, hair.concat(over || []).map(turn));
+    return project(voxels.map(turn), o2, shade && { ...shade, paint: turnPaint(shade.paint) }, hair.concat(over || []).map(turn));
+  }
+  // (outfits) an outfit's template, the last few kept (the front and back
+  // views, and each kit's figure, are the same body in the same outfit)
+  const outfitTemplates = new Map();
+  function outfitTemplate(voxels, world, look) {
+    const k = `${look.outfit}:${look.kit}:${look.dye}:${look.trim}`;
+    const had = outfitTemplates.get(k);
+    if (had && had.voxels === voxels) return had.tpl;
+    const tpl = window.Outfit.template(look, voxels.map(world));
+    if (outfitTemplates.size > 8) outfitTemplates.clear();
+    outfitTemplates.set(k, { voxels, tpl });
+    return tpl;
   }
   // a paint map's keys turned half round, as `groomed`'s back view turns the cells
   function turnPaint(paint) {
@@ -300,6 +323,9 @@ window.Chooser = (() => {
     gunsButton.textContent = "Shellshock";
     gunsButton.title = "guns only, everyone in power armour";
     gunsButton.style.cssText = BUTTON + "margin-top:10px;";
+    // (the gun range) the title's fourth button: the range, or back to the ring from it
+    const rangeButton = document.createElement("button");
+    rangeButton.style.cssText = BUTTON + "margin-top:10px;";
     const nameLine = document.createElement("input");
     nameLine.type = "text";
     nameLine.maxLength = 16;
@@ -309,7 +335,7 @@ window.Chooser = (() => {
     hint.style.cssText = "position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:12px;opacity:0.6;";
     // (body cosmetics) the look's rows: ‹ name ›, and a Random button
     const lookBox = document.createElement("div");
-    lookBox.style.cssText = "margin-top:14px;display:grid;grid-template-columns:auto auto;gap:4px 14px;align-items:center;";
+    lookBox.style.cssText = "margin-top:14px;display:grid;grid-template-columns:auto auto auto auto;gap:4px 14px;align-items:center;"; // (outfits: two columns of rows)
     const lookRows = LOOK_ROWS.map(([field, name], i) => {
       const t = document.createElement("div");
       t.textContent = name;
@@ -334,9 +360,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, hint);
+    root.append(backButton, titleLink, heading, row, label, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, action, dmButton, gunsButton, rangeButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -351,6 +377,7 @@ window.Chooser = (() => {
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
     dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
     gunsButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyS"), was); });
+    rangeButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyG"), was); });
     nameLine.addEventListener("input", () => { s.name = nameLine.value; });
     // keys while open are the screens' alone
     const keys = (e) => {
@@ -439,7 +466,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch · S: shellshock (guns only)",
+    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · G: the gun range",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
@@ -485,10 +512,14 @@ window.Chooser = (() => {
     d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? (s.guns ? "Join Shellshock" : "Join the Deathmatch") : "Start") : "Choose";
     d.dmButton.style.display = title ? "" : "none";
     d.gunsButton.style.display = title ? "" : "none";
+    d.rangeButton.style.display = title ? "" : "none";
+    d.rangeButton.textContent = s.range ? "Back to the Ring" : "Gun Range";
+    d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : HINTS[s.step];
+    if (s.range && title) d.heading.textContent = "THE RANGE";
   }
 
   function setOpen(s, open, origins) {

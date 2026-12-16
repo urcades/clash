@@ -21,10 +21,11 @@ function body(keep = () => true) {
 const cells = (set) => Array.from(set.voxels.values()).map((v) => ({ part: v.part, tissue: v.tissue, x: ORIGINS[v.part][0] + v.x, y: ORIGINS[v.part][1] + v.y, z: ORIGINS[v.part][2] + v.z }));
 
 test("a look's code holds every choice", () => {
-  const look = { hair: "side-braid", fringe: "curtain", hairColour: "auburn", skin: "umber", eyes: "blue", beard: "forked" };
+  const look = { hair: "side-braid", fringe: "curtain", hairColour: "auburn", skin: "umber", eyes: "blue", beard: "forked", outfit: "powered-vanguard", kit: "full", dye: "woad", trim: "black" };
   assert.deepEqual(Groom.decode(Groom.encode(look)), look);
   assert.equal(Groom.encode(Groom.decode(0)), 0, "0 is today's look");
-  assert.ok(Groom.encode(Groom.roll(9, 1)) < 2 ** 24);
+  assert.ok(Groom.encode(Groom.roll(9, 1)) < 2 ** 20, "a drawn look wears no outfit");
+  assert.ok(Groom.encode(look) < 2 ** 40, "under build::LOOK_MAX");
 });
 
 test("grown hair stays only while it hangs from the head", () => {

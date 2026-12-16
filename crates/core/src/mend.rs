@@ -46,7 +46,7 @@ fn over(d: &Val, kv: &[(&str, Val)]) -> Val {
 
 /// `Mend.decide` → { decision, line, say, wrapping } (its decision `d`
 /// itself handed back as is).
-pub fn decide(m: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, limit: f64) -> Val {
+pub fn decide(m: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, limit: f64, z_more: f64) -> Val {
     let wrapping = m.get("state").is("wrap");
     let out = |line: Val, say: Val, w: bool| obj(&[("decision", d.clone()), ("line", line), ("say", say), ("wrapping", w.into())]);
     if ctx.truthy() && ctx.get("struck").truthy() && !m.get("state").is("idle") {
@@ -88,7 +88,7 @@ pub fn decide(m: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, li
     if !ctx.get("force").truthy() && dist < k.get("range").num() {
         m.set("state", "back".into());
         let s = if dist > 1e-6 { STEP / dist } else { 0.0 };
-        let goal = Val::pair(js::max(-limit, js::min(limit, mm[0] + dx * s)), js::max(-limit, js::min(limit, mm[1] + dz * s)));
+        let goal = Val::pair(js::max(-limit, js::min(limit, mm[0] + dx * s)), js::max(-limit - z_more, js::min(limit + z_more, mm[1] + dz * s)));
         let face = (mm[0] - pp[0]).atan2(mm[1] - pp[1]);
         let dec = over(d, &[("attack", Val::Null), ("dash", false.into()), ("dashIn", false.into()), ("run", true.into()), ("goal", goal), ("face", Val::Num(face)), ("pace", Val::Null), ("intent", "mend".into()), ("mode", "mend".into())]);
         return obj(&[("decision", dec), ("line", Val::Null), ("say", "backing off to wrap".into()), ("wrapping", false.into())]);

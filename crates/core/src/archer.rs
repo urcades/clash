@@ -162,7 +162,7 @@ pub fn target(you: &Val) -> (Val, bool) {
 
 /// Its weaving goal (memory `a.weave`).
 #[allow(clippy::too_many_arguments)]
-pub fn weave(a: &mut Val, now: f64, rng: &mut dyn FnMut() -> f64, m: [f64; 2], ux: f64, uz: f64, dist: f64, weave_m: f64, limit: f64) -> Val {
+pub fn weave(a: &mut Val, now: f64, rng: &mut dyn FnMut() -> f64, m: [f64; 2], ux: f64, uz: f64, dist: f64, weave_m: f64, limit: f64, z_more: f64) -> Val {
     let w = a.get("weave");
     if !w.truthy() || now >= w.get("until").num() {
         let sign = if w.truthy() { -w.get("sign").num() } else if rng() < 0.5 { -1.0 } else { 1.0 };
@@ -174,7 +174,9 @@ pub fn weave(a: &mut Val, now: f64, rng: &mut dyn FnMut() -> f64, m: [f64; 2], u
     let side = a.get("weave").get("sign").num() * weave_m;
     let ahead = js::min(AHEAD_M, dist);
     let cl = |x: f64| js::max(-limit, js::min(limit, x));
-    Val::pair(cl(m[0] + ux * ahead - uz * side), cl(m[1] + uz * ahead + ux * side))
+    let lz = limit + z_more;
+    let clz = |z: f64| js::max(-lz, js::min(lz, z));
+    Val::pair(cl(m[0] + ux * ahead - uz * side), clz(m[1] + uz * ahead + ux * side))
 }
 
 // ---- Bow's draw ----
@@ -247,7 +249,7 @@ fn has(list: &Val, x: &Val) -> bool {
 
 /// `Archer.decide` → { decision, guard, lines, say, loose, drawing[, throwBow] }.
 #[allow(clippy::too_many_arguments)]
-pub fn decide(a: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64) -> Val {
+pub fn decide(a: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64, z_more: f64) -> Val {
     let mut lines: Vec<Val> = Vec::new();
     let let_down = |a: &mut Val, lines: &mut Vec<Val>| {
         if a.get("draw").truthy() {
@@ -325,6 +327,7 @@ pub fn decide(a: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
     }
 
     let cl = |x: f64| js::max(-limit, js::min(limit, x));
+    let clz = |z: f64| js::max(-(limit + z_more), js::min(limit + z_more, z));
     // with a bow in both hands
     let bow = ctx.get("bow");
     if bow.truthy() {
@@ -435,7 +438,7 @@ pub fn decide(a: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
             goal = Val::pair(m[0] + dx * k2, m[1] + dz * k2);
             run = dist > far_m + RUN_PAST;
         } else if dist < near_m {
-            let g = [cl(m[0] - ux * BACK_STEP), cl(m[1] - uz * BACK_STEP)];
+            let g = [cl(m[0] - ux * BACK_STEP), clz(m[1] - uz * BACK_STEP)];
             if js::hypot(g[0] - m[0], g[1] - m[1]) > CORNERED {
                 goal = Val::pair(g[0], g[1]);
                 run = true;
@@ -512,7 +515,7 @@ pub fn decide(a: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
     let mr = me.get("reach");
     let stand = (if mr.finite() { mr.num() } else { 1.0 }) + radii;
     if ctx.get("youBow").truthy() && fight && dist > stand + CLOSE_PAD {
-        let goal = weave(a, now, rng, m, ux, uz, dist, k.get("weaveM").num(), limit);
+        let goal = weave(a, now, rng, m, ux, uz, dist, k.get("weaveM").num(), limit, z_more);
         let guard = ctx.get("shield").truthy() && look.truthy() && look.get("drawing").truthy();
         let dec = over(d, vec![("goal", goal), ("face", Val::Num(yaw_to(m, p))), ("run", (!guard).into()), ("pace", Val::Null), ("intent", "in".into())]);
         return res(dec, guard.into(), lines, if guard { "your draw: in behind its shield" } else { "your bow: closing, weaving" }.into(), Val::Null, Val::Null);

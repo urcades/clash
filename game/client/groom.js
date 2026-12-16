@@ -73,10 +73,21 @@ window.Groom = (() => {
   const FRINGES = ["none", "blunt", "heavy", "wispy", "curtain", "side-swept", "tendrils"];
   const BEARDS = ["none", "stubble", "moustache", "full", "forked"];
   const TIE = [120, 44, 40]; // a tie or a ribbon: madder
-  // [field, names, bits]
+  // (outfits, outfit.js) what is worn over the body, its kit, and the two
+  // cloth colours some outfits take. Append only: a code keeps its index.
+  const OUTFITS = ["none", "barbarian", "warlord", "sorceress", "bikini-plate", "bikini-mail", "legionary", "hoplite", "gladiator", "cataphract",
+    "peasant", "chiton", "nomad", "druid", "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer",
+    "powered-vanguard", "powered-salvage", "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
+    "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap",
+    "flight-suit", "eva-suit", "visor-rig"];
+  const KITS = ["none", "light", "full"];
+  const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
+  // [field, names, bits] (the outfit's fields after the body's 20 bits:
+  // a code from before outfits is the same look with none)
   const FIELDS = [
     ["hair", STYLES, 5], ["fringe", FRINGES, 3], ["hairColour", HAIRS.map((h) => h[0]), 3],
     ["skin", SKINS.map((s) => s[0]), 3], ["eyes", EYES.map((e) => e[0]), 3], ["beard", BEARDS, 3],
+    ["outfit", OUTFITS, 6], ["kit", KITS, 2], ["dye", DYES, 3], ["trim", DYES.slice(2).concat(DYES.slice(0, 2)), 3],
   ];
   const CHOICES = Object.fromEntries(FIELDS.map(([f, names]) => [f, names]));
   function decode(code) {
@@ -113,6 +124,8 @@ window.Groom = (() => {
       skin: pick(SKINS.slice(1).map((x) => x[0])),
       eyes: pick(EYES.slice(1).map((x) => x[0])),
       beard: woman ? "none" : pick(["none", "none", "stubble", "moustache", "full", "forked"]),
+      // (outfits: a drawn look wears none; the page chooses one)
+      outfit: "none", kit: "none", dye: "madder", trim: "weld",
     };
   }
   // a body's seed: its id, form and figures (a new opponent's figures are

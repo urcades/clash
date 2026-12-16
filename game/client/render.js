@@ -165,6 +165,14 @@ window.Render = (() => {
   const AIR_TAIL = 40; // m: (weather, slice 5) the air past the steps is taken as this far on, halfway (the fog lies low and in banks)
   const AIR_PLUME_NEAR = 4; // m: (deathmatch, slice 6c) a ray passing further than this from a plume's column leaves it out of its steps (its σ there under e^-10 of its heart's)
   const AIR_KEY_SEEN = 0.6; // the key light's share in the even air's colour on the see-through things
+  // (fog light) light in thick air is scattered many times over, so what a
+  // shadow hides is lit again from the air round it, and a shadow's edge in
+  // the air blurs with the air's thickness. Out of one scattering's
+  // reckoning: a shadow's look in the air is taken over a ball AIR_BLUR ×
+  // (1 − e^(−σ AIR_BLUR_DEEP)) m wide (none in clear air, most in fog), and
+  // AIR_REFILL × (1 − e^(−σ AIR_REFILL_DEEP)) of what it hides is lit again
+  const AIR_BLUR = 1.2, AIR_BLUR_DEEP = 2.0; // m, m
+  const AIR_REFILL = 0.6, AIR_REFILL_DEEP = 1.5; // share, m
   // (weather and light, slice L2) the flames' light (FireLight's lights)
   // (fix 5, 2026-12-09: 32, so every lamp of the ring and the fires with
   // them light wherever the eye is; 16 left the far walls unlit)
@@ -1605,7 +1613,7 @@ void main() {}`;
   // fire's plume), the light it takes in (the ambient, less under a roof;
   // the sun or the moon by the shadow cascades, scattered forward; each
   // flame within reach, its fall-off summed exactly along the ray, once,
-  // its shadow (if it casts one) read where the ray passes nearest) and how much of what is behind it lets through. Out: the light
+  // its shadow (if it casts one) read at each step; fog light: in thick air a shadow there blurred and partly lit again) and how much of what is behind it lets through. Out: the light
   // added (rgb) and what is let through (a). The steps are spread by a
   // fixed noise per pixel, the steps closer near the eye.
   const PLUMES_MOST = window.Air ? window.Air.MOST_PLUMES : 8, PLUME_TALL = window.Air ? window.Air.PLUME_TALL : 3.2; // (6c: Air's)
@@ -1624,12 +1632,16 @@ out vec4 outColor;
 float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
 // (deathmatch, slice 6c: given the point in each cascade's light space, s0
 // and s1, worked out along the ray, not by a matrix each step)
-float keySeen(highp vec3 s0, highp vec3 s1) {
+// (fog light) \`off\` (m, across the light) spreads two looks either side,
+// a blurred edge (the cascade's NDC is its half-width a unit)
+float keySeen(highp vec3 s0, highp vec3 s1, highp vec2 off) {
   if (uShadowInfo.x < 0.5) return 1.0;
   for (int i = 0; i < 2; i++) {
     highp vec3 c = (i == 0 ? s0 : s1) * 0.5 + 0.5;
     if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {
-      float seen = texture(uShadow, vec3((c.x + float(i)) * 0.5, c.y, c.z - 0.0004));
+      highp vec2 o = off / (uShadowInfo[i + 1] * uShadowInfo.w); // m to the cascade's uv (NDC × 0.5)
+      highp vec2 ca = clamp(c.xy + o, 0.0, 1.0), cb = clamp(c.xy - o, 0.0, 1.0);
+      float seen = 0.5 * (texture(uShadow, vec3((ca.x + float(i)) * 0.5, ca.y, c.z - 0.0004)) + texture(uShadow, vec3((cb.x + float(i)) * 0.5, cb.y, c.z - 0.0004)));
       // (the far cascade's rim: toward lit, so its edge draws no line in the air)
       float rim = min(min(c.x, 1.0 - c.x), min(c.y, 1.0 - c.y));
       return i == 1 ? mix(1.0, seen, smoothstep(0.0, 0.2, rim)) : seen;
@@ -1683,21 +1695,17 @@ void main() {
     if (dot(m, m) <= rad * rad || uPlumesAll) near |= 1 << i;
   }
   // the flames this ray passes within reach of: where it passes nearest (t0), how near (h²)
-  highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}], shs[${FLAMES_MAX}];
+  highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}];
   int mask = 0;
   for (int i = 0; i < ${FLAMES_MAX}; i++) {
     if (i >= uFlames) break;
     highp vec3 c = uFlame[i].xyz - o;
     highp float t0 = dot(c, d), h2 = max(dot(c, c) - t0 * t0, 0.0), r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
-    t0s[i] = t0; h2s[i] = h2; ws[i] = 0.0; shs[i] = 1.0;
+    t0s[i] = t0; h2s[i] = h2; ws[i] = 0.0;
     if (h2 >= r * r) continue;
     highp float w = sqrt(r * r - h2);
     ws[i] = w;
-    if (t0 + w > 0.0 && t0 - w < min(dist, L)) {
-      mask |= 1 << i;
-      // (fix 2: its shadow read once, where the ray passes nearest, a little before a surface the ray ends on)
-      if (uFlameColor[i].w >= 0.0) shs[i] = flameShadow(floor(uFlameColor[i].w), o + d * clamp(t0, 0.0, max(dist - 0.3, 0.0)) - uFlame[i].xyz, uFlame[i].w);
-    }
+    if (t0 + w > 0.0 && t0 - w < min(dist, L)) mask |= 1 << i;
   }
   int n = int(uMarch.x);
   float j = ign(vec2(px));
@@ -1711,6 +1719,12 @@ void main() {
     highp vec3 p = o + d * tp;
     highp vec2 sg = airAtSome(p, near);
     highp float dt = tb - ta;
+    // (fog light) this step's blur (m) and how much of a shadow is lit
+    // again, by the air's thickness here; the blur's look turned each step
+    highp float blur = ${AIR_BLUR.toFixed(2)} * (1.0 - exp(-sg.x * ${AIR_BLUR_DEEP.toFixed(2)}));
+    float refill = ${AIR_REFILL.toFixed(2)} * (1.0 - exp(-sg.y * ${AIR_REFILL_DEEP.toFixed(2)}));
+    float spin = 6.2831853 * fract(j * 7.31 + float(k) * 0.618034);
+    highp vec3 jit = blur * vec3(cos(spin), fract(j * 3.17 + float(k) * 0.381966) * 2.0 - 1.0, sin(spin));
     // (fix-ups: the glow) each flame's light in this step: summed over the part of the
     // step within its reach, taken by the air where the step passes
     // nearest the flame (not where the step's jittered sample fell: one
@@ -1727,13 +1741,22 @@ void main() {
       // ∫ 1 / (1 + K s²) − 1 / (1 + K reach²) (s the distance to the flame): to nothing at its reach
       highp float r = min(uFlame[i].w, ${AIR_FLAME_REACH.toFixed(1)});
       highp float lit = max((atan(sk * u1 / aa) - atan(sk * u0 / aa)) / (sk * aa) - (u1 - u0) / (1.0 + K * r * r), 0.0);
-      S += T * exp(-sf.x * (t0s[i] + 0.5 * (u0 + u1) - ta)) * sf.y * uFlameColor[i].rgb * (${AIR_FLAME.toFixed(2)} * shs[i] * lit);
+      // (fog light) its shadow looked up in this step (not once a ray: a
+      // ray then took all of a flame's light or none, a hard-edged cone),
+      // at a point jittered along the step's part within reach and across
+      // by the blur, a little before a surface the ray ends on; lit again by the air
+      float sh = 1.0;
+      if (uFlameColor[i].w >= 0.0) {
+        highp float tq = min(t0s[i] + mix(u0, u1, fract(j + float(k) * 0.754877)), max(dist - 0.1, 0.0));
+        sh = mix(flameShadow(floor(uFlameColor[i].w), o + d * tq + jit - uFlame[i].xyz, uFlame[i].w), 1.0, refill);
+      }
+      S += T * exp(-sf.x * (t0s[i] + 0.5 * (u0 + u1) - ta)) * sf.y * uFlameColor[i].rgb * (${AIR_FLAME.toFixed(2)} * sh * lit);
     }
     if (!(sg.x > 1e-5)) continue;
     highp float ext = exp(-sg.x * dt), took = (1.0 - ext) / sg.x; // ∫ T over the step, per T at its start
     float roof = uSkyBox.z > 0.0 && skyTop(p.xz) > p.y + 0.1 ? ${AIR_ROOFED.toFixed(2)} : 1.0;
     vec3 li = uAmbAir * roof;
-    if (keyOn) li += keyL * keySeen(ko0 + kd0 * tp, ko1 + kd1 * tp);
+    if (keyOn) li += keyL * mix(keySeen(ko0 + kd0 * tp, ko1 + kd1 * tp, jit.xz), 1.0, refill);
     S += T * sg.y * li * took;
     T *= ext;
     if (T < 0.005) break;
@@ -1851,7 +1874,7 @@ void main() {
   }
   outColor = vec4(o.w > 0.0 ? o.rgb / o.w : texelFetch(uColor, at, 0).rgb, 1.0);
 }`;
-  const NO_PAINT = Object.freeze({ look: false, filter: false });
+  const PAINTED = Object.freeze({ look: true, filter: true }); // (the owner: always, no switch)
   // (L3) what was drawn off screen, onto the screen
   const AIR_COPY_FS = `#version 300 es
 precision mediump float;
@@ -3450,7 +3473,7 @@ void main() {
     const setWind = (loc, w) => gl.uniform4f(loc, w ? w.v[0] : 0, w ? w.v[1] : 0, w ? w.carried[0] : 0, w ? w.carried[1] : 0);
     const blind = frame.blind || null, noise = blind && frame.noise ? frame.noise : null;
     const light = frame.light || DEFAULT_LIGHT, horizon = light.horizon;
-    const paint = frame.paint || NO_PAINT; // (painted look) { look, filter }
+    const paint = frame.paint || PAINTED; // (painted look) { look, filter }: always on
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
     const eye = window.Mat.invert(frame.view) || IDENTITY;
     // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not

@@ -171,16 +171,25 @@ window.Gun = (() => {
   }
   // The rounds in gun `gun` (the arrows map): { loaded, spare }, each
   // [{ round, slot }] by slot, for magazine `mag`.
-  function rounds(arrows, gun, mag) {
-    const loaded = [], spare = [];
+  // (The gun range, slice 2) `mags`: the magazine items for this gun in
+  // the body's chest rig ([item]); their rounds count as spare, and `mags`
+  // comes back as [{ item, n }], fullest first.
+  function rounds(arrows, gun, mag, mags) {
+    const loaded = [], spare = [], inMag = new Map((mags || []).map((m) => [m, 0]));
     for (const [round, a] of arrows || []) {
-      if (!a || a.kind !== "quiver" || a.bow !== gun) continue;
+      if (!a || a.kind !== "quiver") continue;
+      if (inMag.has(a.bow)) { inMag.set(a.bow, inMag.get(a.bow) + 1); spare.push({ round, slot: mag + 1000 + a.slot }); continue; }
+      if (a.bow !== gun) continue;
       (a.slot < mag ? loaded : spare).push({ round, slot: a.slot });
     }
     loaded.sort((a, b) => a.slot - b.slot);
     spare.sort((a, b) => a.slot - b.slot);
-    return { loaded, spare };
+    const magList = [...inMag].map(([item, n]) => ({ item, n })).sort((a, b) => b.n - a.n);
+    return { loaded, spare, mags: magList };
   }
+  // (The gun range, slice 2) The magazine item name of gun `weapon`.
+  const MAG_OF = { pistol: "pistol-mag", rifle: "rifle-mag", carbine: "carbine-mag" };
+  const magOf = (weapon) => MAG_OF[weapon] || null;
   // Whether a reload can start: room in the magazine and a spare round.
   const canReload = (r, mag) => r.loaded.length < mag && r.spare.length > 0;
   // A round's mass (kg), its row's weight (Bow.massKg's way).
@@ -421,8 +430,8 @@ window.Gun = (() => {
 
   return {
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
-    knobs, rowOf, held, rounds, canReload, roundKg, dragPerM, leaving,
-    recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF,
+    knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
+    recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF, GUN_CURL,
     auto, reloadMs, SUPPORT_M,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };

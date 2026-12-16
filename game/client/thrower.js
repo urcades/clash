@@ -154,7 +154,7 @@ window.Thrower = (() => {
       const k = ctx.throwK, w = hand === 1 ? ctx.mine.right : ctx.mine.left;
       return which === 0 ? window.Throw.fullSpeed(k, w.row, hands, num(ctx.muscle, 1000), num(ctx.armPm, 1000)) : window.Throw.dragPerM(k, window.Throw.figures(w.row, w.shape));
     };
-    const [t2, out] = window.Core.throwerDecide(t, viewOf(view), d, ctxOf(ctx), knobs, aimK, now, rng, limit(), flightOf);
+    const [t2, out] = window.Core.throwerDecide(t, viewOf(view), d, ctxOf(ctx), knobs, aimK, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0), flightOf);
     Object.assign(t, t2);
     return out;
   }

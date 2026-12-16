@@ -331,6 +331,9 @@ const duelMain = (DM) => {
   // each bot it plays an npc; while a bot is driven, PLAYER and the
   // player's records name its foe, asFoe)
   const HOST = !!(DM && DM.host), GHOST = 7;
+  // (the gun range, slice 1: `/?range=1`, the ring's loop in a long lane
+  // for gunfights, in the server's range arenas)
+  const RANGE = !DM && typeof location !== "undefined" && new URLSearchParams(location.search).has("range");
   // (performance pass, slice 1) The bots' host with no screen (bots.mjs
   // sets `window.duelHeadless`; a browser's page never has it, and it is
   // read only on the host): nothing drawn, no mesh built for looks, no
@@ -405,17 +408,6 @@ const duelMain = (DM) => {
   // are the overhead view's (Overhead).
   const cam = { fov_deg: 90, third_back: 3, third_up: 0.6, sensitivity: 2.5, ...Camera.DEFAULTS, ...Camera.CLEAR, ...Overhead.DEFAULTS };
   Input.attach(input, canvas, () => cam.sensitivity / (1 + (AIM_ZOOM - 1) * aimUp)); // (ranged aiming: slower turning while zoomed)
-  // (painted look) 0 (zero) steps the look: painted with the painterly filter,
-  // painted alone, the plain look; this page's own, kept
-  const PAINTS = [{ look: true, filter: true }, { look: true, filter: false }, { look: false, filter: false }];
-  let paintStep = 0;
-  try { const v = Number(localStorage.getItem("duel.paint")); if (v >= 0 && v < PAINTS.length) paintStep = Math.floor(v); } catch { /* (no storage: painted) */ }
-  window.addEventListener("keydown", (e) => {
-    if (e.code !== "Digit0" || e.repeat || input.panel || e.ctrlKey || e.metaKey || e.altKey || (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
-    paintStep = (paintStep + 1) % PAINTS.length;
-    try { localStorage.setItem("duel.paint", String(paintStep)); } catch { /* (not kept) */ }
-  });
-  window.duelPaint = (n) => { paintStep = ((Math.floor(n) % PAINTS.length) + PAINTS.length) % PAINTS.length; }; // (the console's, and screenshots')
   // (the sound: audio wakes on the first key or press; M mutes, not while
   // the panel has the keys; the volume control in the corner. `listenerView`:
   // the camera's last view matrix, where sounds are heard from)
@@ -1032,6 +1024,8 @@ const duelMain = (DM) => {
   // (firearms, slice 4: the clone and the gun, Gunner, over Archer: its
   // memory, and its own recoil, Gun.shot's and Gun.settle's as the player's)
   window.duelGunner = () => ({ ...cb.gnr, last: cb.gunnerLast }); // (for the console and the browser checks)
+  window.duelRig = () => ({ pouches: Object.fromEntries(pouches || []), offer: swapOffer && swapOffer.text, rounds: [...arrowsBy].filter(([, x]) => x.kind === "quiver").length, drawn: [...itemShown].filter(([k]) => k >= 910 && k < 922) }); // (the gun range, slice 2: browser checks)
+  window.duelClone = () => ({ id: cb.id, hands: holds ? [holds.get(`${cb.id}:0`), holds.get(`${cb.id}:1`)] : null, pos: cb.state.pos.slice(), you: player.p.slice(), mode: cb.mode, fighting, chooser: chooser.open, gun: holds && arms ? (Gun.held(holds, arms, cb.id) || {}).weapon : null, mine: holds && arms ? (Gun.held(holds, arms, PLAYER) || {}).weapon : null, belief: cb.senses && cb.senses.belief ? cb.senses.belief.kind : null }); // (the gun range: browser checks)
   let playerDonAt = -Infinity;
   // The crouch (Crouch): the `crouch.*` knobs in natural units (the
   // defaults stand until the server sends them: crouch.drop_mm,
@@ -1167,6 +1161,7 @@ const duelMain = (DM) => {
   const LOOK_KEY = "clash.look";
   const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
+  chooser.range = RANGE; // (the gun range: its gun kits, its title)
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
@@ -1455,13 +1450,18 @@ const duelMain = (DM) => {
   // rung is the fallen plus one; the opponent's skill climbs with it
   // (2 at rung 1 to 10 at rung 9; clone.skill off the ring), and in the
   // ring it makes no rack or stand trips (it arrives kitted).
-  const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000, SQUARE_IN = 11.4;
+  const LADDER_CALL_MS = 3000, LADDER_SHUT_MS = 1000;
+  // (the gun range: the square's faces are the plan's `square` anchor, x
+  // then z; the ring's 12 m without one. Inside: 0.6 m in from them.)
+  const squareOf = () => { const a = Place.current() && Place.anchor(Place.current(), "square"); return a ? [a.pos[0], a.pos[2]] : [12, 12]; };
+  const squareIn = () => squareOf().map((v) => v - 0.6);
   const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity,
     // (slice 5, mercy: the server's state, 0 fighting, 1 yielding, 2 spared;
     // since when it has pleaded unhit, its wounds then; when `yield` and
     // `spared` were last sent; whether its hands were emptied)
     state: 0, rung: null, askedAt: -Infinity, kills: 0, spares: 0, runOver: false, runKept: false, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
-  const SPARE_MS = 5000, THROUGH_Z = 13.8, LADDER_LINE_MS = 1000;
+  const SPARE_MS = 5000, LADDER_LINE_MS = 1000;
+  const throughZ = () => squareOf()[1] + 1.8; // (13.8 in the ring)
   const cloneWoundCount = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   const ladderEnded = () => deaths.has(CLONE) || ladder.state === 2;
   // (slice 5) the mercy watch, each frame while it stands: pleading, and no
@@ -1481,7 +1481,7 @@ const duelMain = (DM) => {
       ladder.dropped = true;
       for (const n of [0, 1]) if (holds && holds.get(`${CLONE}:${n}`)) net.send(Rack.putLine(n === 1 ? "right" : "left", false, CLONE));
     }
-    if (cb.state.pos[2] > THROUGH_Z && now - ladder.sparedAt > LADDER_LINE_MS) {
+    if (cb.state.pos[2] > throughZ() && now - ladder.sparedAt > LADDER_LINE_MS) {
       const told = Clone.line(cb.state);
       if (net.send(told)) Clone.sent(cb.state, told, now);
       if (net.send("spared")) ladder.sparedAt = now;
@@ -1490,7 +1490,8 @@ const duelMain = (DM) => {
   // (slice 6) the run: its figures at its start (kept per arena, so a
   // reload still knows them), its words on the death screen, and the ten
   // best runs kept in this browser (an arena's store goes after a day idle)
-  const RUN_KEY = () => `clash.run.${arenaId}`, BEST_KEY = "clash.best", BEST_MAX = 10;
+  // (the gun range: its runs and its best kept apart from the ring's)
+  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
   const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
   function runStart() {
@@ -1525,7 +1526,7 @@ const duelMain = (DM) => {
   // seconds while they change, and put back as an item's kept stains before
   // it is first taken in hand (Paint.keepWeapon); R forgets them
   const bladeStore = {
-    key: () => `clash.blood.${arenaId}`, at: -Infinity, last: "", loaded: null,
+    key: () => `clash.blood.${RANGE ? "range-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
     fill(item) {
       if (this.loaded === null) this.loaded = store.get(this.key()) || {};
       if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
@@ -1544,8 +1545,9 @@ const duelMain = (DM) => {
   // line first when off it, then out to its half; spared, it stays
   function mercyGoal() {
     const p = cb.state.pos;
-    if (p[2] < SQUARE_IN && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], SQUARE_IN - 1)];
-    return [0, 16];
+    const sz = squareIn()[1], half = Place.current() && Place.anchor(Place.current(), "opponent-half");
+    if (p[2] < sz && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], sz - 1)];
+    return [0, half ? half.pos[2] : 16];
   }
   let skillKnob = 5, boldKnob = 0.4, ladderPointsAt = null, lastSeen = null;
   const inRing = () => !!(Place.current() && Place.anchor(Place.current(), "bell"));
@@ -1570,7 +1572,7 @@ const duelMain = (DM) => {
       ladder.deadAt = null; ladder.opened = false; ladder.bellAt = null; ladder.spawnSent = false;
       mercyStep(now);
       const n = gateRow("gate-n"), p = cb.state.pos;
-      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < SQUARE_IN && Math.abs(p[2]) < SQUARE_IN && now - ladder.shutAt > LADDER_SHUT_MS) {
+      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < squareIn()[0] && Math.abs(p[2]) < squareIn()[1] && now - ladder.shutAt > LADDER_SHUT_MS) {
         // (where it stands first: a walking clone reports only when still)
         const told = Clone.line(cb.state);
         if (net.send(told)) Clone.sent(cb.state, told, now);
@@ -1776,7 +1778,9 @@ const duelMain = (DM) => {
   // A line the minds' modules (Mend, Gear, Archer, Gunner, Thrower) word
   // for body 2, said for the npc driven now (`cb`), and sent.
   const npcLine = (l) => (cb.id === CLONE || typeof l !== "string" ? l : l.replace(/^(\S+) 2(?= |$)/, `$1 ${cb.id}`));
-  const npcSend = (l) => net.send(npcLine(l));
+  const npcSent = []; // (the gun range: a testing aid, the clone's last lines)
+  const npcSend = (l) => { if (typeof l === "string") { npcSent.push(l); if (npcSent.length > 40) npcSent.shift(); } return net.send(npcLine(l)); };
+  window.duelNpcSent = () => npcSent.slice();
   // (for the console and the browser checks: each npc's place, mind's mode and state)
   window.duelNpcs = () => Array.from(npcs.values(), (n) => ({ id: n.id, pos: n.state.pos.map((v) => Math.round(v * 100) / 100), mode: n.mode, swing: !!n.f.swing, dead: deaths.has(n.id), locked: n.f.locked, drawn: !!n.bones, goal: n.t && n.t.decision && n.t.decision.goal, attack: !!(n.t && n.t.decision && n.t.decision.attack), say: n.t && n.t.decision && n.t.decision.say, intent: n.t && n.t.decision && n.t.decision.intent, restMs: Math.round(n.mind.nextAt - performance.now()), order: !!n.f.order, sees: !!(n.sensed && n.sensed.other), shove: n.walker && n.walker.shove ? n.walker.shove.map((v) => Math.round(v * 100) / 100) : null, edge: n.brink ? n.brink.kind : null, pushy: n.pushy || 0, edges: n.brink ? { ...n.brink.counts } : null, shoves: n.kit ? n.kit.shoves : 0, two: n.kit && n.kit.two ? n.kit.two.step : null, puppet: !!n.puppet, foe: n.foe ?? null, crowd: n.aim ? n.aim.crowd : null, switches: n.aim ? n.aim.switches : null })); // (deathmatch, slice 4: and on the bots' host, each bot's foe)
   // (deathmatch, slice 4: a testing aid, read only: an npc's body as driven)
@@ -2074,6 +2078,31 @@ const duelMain = (DM) => {
       if (small && itemShown.has(drawId) && itemShown.get(drawId) !== small.weapon) dropSet(drawId);
       const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);
       if (m && showWeapon(drawId, small ? small.weapon : Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+    }
+  }
+  // (The gun range, slice 2) body `id`'s chest rig: the magazines in its
+  // pouches (belt slots RIG_FIRST.., the server's `gun::RIG_FIRST`), drawn
+  // in a row across the front of the chest, over the armour. Drawn ids
+  // 910..921: RIG_DRAW + RIG × (body − 1) + pouch (bodies 1, 2 only).
+  const RIG_FIRST = 8, RIG = 6, RIG_DRAW = 910, rigBones = Array.from({ length: 2 * RIG }, () => new Float32Array(16));
+  function rigMatrix(bones, k, out) {
+    const torso = rig ? rig.parts.findIndex((p) => p.id === "torso") : -1;
+    if (torso < 0) return null;
+    const o = 16 * torso, at = [-0.15 + 0.06 * k, 0.1, 0.22];
+    for (let i = 0; i < 12; i++) out[i] = bones[o + i];
+    for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
+    out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+    return out;
+  }
+  function drawRig(bodies, id, bones) {
+    if (id < 1 || id > 2) return;
+    const mine = pouches.get(id) || [];
+    for (let k = 0; k < RIG; k++) {
+      const drawId = RIG_DRAW + RIG * (id - 1) + k, h = mine.find((r) => r.slot === RIG_FIRST + k);
+      if (!h || !models.has(h.weapon)) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      if (itemShown.has(drawId) && itemShown.get(drawId) !== h.weapon) dropSet(drawId);
+      const m = rigMatrix(bones, k, rigBones[RIG * (id - 1) + k]);
+      if (m && showWeapon(drawId, h.weapon, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
     }
   }
   // (inventory, slice 1) what hangs on body `id`'s right hip and back
@@ -2841,7 +2870,7 @@ const duelMain = (DM) => {
     }
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
     gunReadyAt = now + Math.max(60, Number(gun.row.cycle_ms) || 120);
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), next = r.loaded.find((q) => !flying.has(q.round));
+    const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const muzzle = gunFrom(bowAim(standEye || player.p));
     if (!next) { gunAuto = false; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const dir = bowAim(standEye || player.p), from = gunFrom(dir);
@@ -2859,6 +2888,12 @@ const duelMain = (DM) => {
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
   }
+  // (The gun range, slice 2) Gun `gun`'s rounds as body `body` has them:
+  // its own, and the rounds in the magazines for it in its chest rig.
+  function gunRounds(body, gun) {
+    const name = Gun.magOf(gun.weapon), mags = name ? (pouches.get(body) || []).filter((p) => p.weapon === name).map((p) => p.item) : [];
+    return Gun.rounds(arrowsBy, gun.item, gun.row.mag, mags);
+  }
   // E held with a gun in hand, room in its magazine and spare rounds, and
   // nothing nearer to take: it reloads (`reload 1 0`; done `reload 1 1`
   // after gun.reload_ms; let go early, `reload 1 2`). Whether E was the
@@ -2874,9 +2909,9 @@ const duelMain = (DM) => {
       return false;
     }
     if (!gun || target) return false;
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag);
+    const r = gunRounds(PLAYER, gun);
     if (gunReload.since === null && !Gun.canReload(r, gun.row.mag)) return false;
-    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); swapOffer = { text: `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
+    { const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per); const fed = r.mags.filter((m) => m.n > 0); swapOffer = { text: fed.length ? `hold E: change magazine (${r.loaded.length}/${gun.row.mag}; ${fed.length} magazine${fed.length > 1 ? "s" : ""}, next ${fed[0].n})` : `hold E: reload (${sh(r.loaded.length)}/${sh(gun.row.mag)}, ${sh(r.spare.length)} spare${per > 1 ? " shells" : ""})`, take: true }; }
     putOffer = null;
     if (!eHeld || gunReload.spent) return true;
     if (gunReload.since === null) {
@@ -2947,6 +2982,31 @@ const duelMain = (DM) => {
     const T = [0, 1, 2].map((r) => palm[r] - (g[0] * X[r] + g[1] * Y[r] + g[2] * Z[r]) * m);
     out.set([X[0], X[1], X[2], 0, Y[0], Y[1], Y[2], 0, Z[0], Z[1], Z[2], 0, T[0], T[1], T[2], 1]);
     return true;
+  }
+  // (deathmatch) A puppet's gun along its look: its page posed its arms
+  // (gunPose) but sends angles only, so here its look is its head's way
+  // (Motion's face turns the head to the look; the gun's twist keeps it
+  // there) and the gun shows while its trigger hand is closed as the gun
+  // pose closes it (Gun.GUN_CURL: not reloading, swinging or carrying).
+  // Without it gunMatrix finds no look and the gun is carried as a blade is.
+  function puppetGun(body, bones) {
+    const st = gunShows.get(body), n = npcs.get(body), A = rig && Bow.armsOf(rig);
+    if (!st || !n || !n.angles || !A) return;
+    const xb = Bow.held(holds, arms, body);
+    const gun = Gun.held(holds, arms, body) || (xb && Bow.spans(xb.row) ? { item: xb.item, weapon: xb.weapon, hand: 1, row: xb.row } : null);
+    const side = gun && gun.hand ? "right" : "left", f = n.angles[`${side}-fingers`];
+    const posed = !!gun && !n.f.locked && !!f && Math.abs(f[0] - Gun.GUN_CURL) < 3;
+    st.w = posed ? 1 : 0;
+    st.held = !!gun;
+    st.look = null;
+    if (!posed) return;
+    const o = 16 * A.head, l = Math.hypot(bones[o + 8], bones[o + 9], bones[o + 10]) || 1;
+    st.look = [-bones[o + 8] / l, -bones[o + 9] / l, -bones[o + 10] / l];
+    st.barrel = null;
+    st.kick = 0;
+    st.item = gun.item;
+    st.weapon = gun.weapon;
+    st.side = side;
   }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
@@ -3350,6 +3410,12 @@ const duelMain = (DM) => {
   // id, posed with its bones, as the armour's shell is.
   let bodyLooks = new Map();
   const grooms = new Map(), groomed = new Map(), hairs = new Map(), HAIR = 6000000;
+  // (outfits, outfit.js) the outfit its look names, laid on the same way:
+  // a template made once for its look, make and figures (not its armour:
+  // what it wears only leaves off the outfit's voxels on those pieces),
+  // fitted at every build; drawn as body OUTFIT + the id, its flush part
+  // painted on the skin with the scalp's paint
+  const outfits = new Map(), dressed = new Map(), OUTFIT = 8000000;
   function lookCodeOf(id) {
     if (bodyLooks.has(id)) return bodyLooks.get(id);
     // (drawn from its id and form only: its figures change as it grows
@@ -3374,16 +3440,27 @@ const duelMain = (DM) => {
       if (!g || g.sig !== sig) {
         const look = Groom.decode(code);
         const tpl = Groom.template(look, worldCells(Array.from(set.voxels.values())), worldCells(worn.flatMap((k) => k.cells)));
-        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS) };
+        // (outfits: made again only for a new look, make or figures)
+        const osig = sig.split(":").slice(0, 5).join(":");
+        let o = outfits.get(id);
+        if (!o || o.sig !== osig) outfits.set(id, (o = { sig: osig, tpl: Outfit.template(look, worldCells(Array.from(set.voxels.values()))) }));
+        g = { sig, look, tpl, palette: Groom.palette(look, Voxels.COLORS), outfit: o.tpl };
         grooms.set(id, g);
       }
     }
-    const helmet = worldCells(worn.flatMap((k) => k.cells.filter((c) => c.part === 0))).map((c) => [c.x, c.y, c.z]);
+    const wornCells = worldCells(worn.flatMap((k) => k.cells));
+    // (outfits) its outfit, left off the pieces it wears; what the outfit
+    // keeps on the head is a helmet to the hair
+    const dress = Outfit.fit(g.outfit, set, Groom.rebase(origins), new Set(wornCells.map((c) => Outfit.pieceOf(c.part, c.y))));
+    const helmet = wornCells.filter((c) => c.part === 0).map((c) => [c.x, c.y, c.z]).concat(dress.head);
     const fit = Groom.fit(g.tpl, set, Groom.rebase(origins), helmet, (g.palette || Voxels.COLORS)[0]);
-    const out = { palette: g.palette, paint: fit.paint, hair: fit.hair, sig: fit.sig };
+    const paint = dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint;
+    const out = { palette: g.palette, paint, hair: fit.hair, sig: fit.sig, outfit: dress.set, outfitSig: dress.sig };
     groomed.set(id, out);
     return out;
   }
+  // (outfits, browser checks) each body's look as last fitted
+  window.duelDress = () => Array.from(groomed, ([id, g]) => ({ id, code: lookCodeOf(id), look: grooms.get(id) && grooms.get(id).look, paint: g.paint ? g.paint.size : 0, hair: g.hair ? g.hair.voxels.size : 0, outfit: g.outfit ? g.outfit.voxels.size : 0 }));
   // a body's look (Voxels.exposed's) with its groom's palette and paint
   const groomLook = (g, look) => (g ? { ...(look || {}), palette: g.palette || (look && look.palette) || undefined, paint: g.paint } : look);
   // The wearer of armour item `item`, or null.
@@ -3519,6 +3596,8 @@ const duelMain = (DM) => {
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     if (hairs.has(id)) { hairs.delete(id); drawn.delete(HAIR + id); Render.dropBody(renderer, HAIR + id); } // (body cosmetics)
+    if (dressed.has(id)) { dressed.delete(id); drawn.delete(OUTFIT + id); Render.dropBody(renderer, OUTFIT + id); } // (outfits)
+    if (id >= Pieces.FIRST_LOOSE) outfits.delete(id);
     if (id >= Pieces.FIRST_LOOSE) grooms.delete(id);
     groomed.delete(id);
     sets.delete(id);
@@ -4892,6 +4971,11 @@ const duelMain = (DM) => {
       if (HOST) { if (msg.body !== undefined) botAnew(msg.body, msg.pos, msg.yaw); return; }
       if (DM) location.reload();
     },
+    // (blades turned by armour, shown) where worn armour turned a blow
+    glanced(msg) {
+      if (HOST) return;
+      glancedHeard(msg.rows, performance.now());
+    },
     // (slice 4) the bots the host plays: each driven, the rest puppets
     dmBots(msg) {
       if (!HOST) return;
@@ -5351,7 +5435,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId, RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -5579,6 +5663,22 @@ const duelMain = (DM) => {
         points.push(v.x * metres, v.y * metres, v.z * metres);
       }
       models.set(Belt.ROLL, { cells, set, points: Float32Array.from(points) });
+      // (the gun range, slice 2: the magazines, the browser's own models:
+      // a steel box, longer for the rifle's and the carbine's, with a
+      // brass round showing at its lips)
+      for (const [name, tall, wide] of [["pistol-mag", 5, 1], ["rifle-mag", 8, 2], ["carbine-mag", 9, 2]]) {
+        // (in an olive pouch to two thirds of its height, the steel and the
+        // round's brass above it, so it shows against black power armour)
+        const mc = [], ms = Voxels.create(), mp = [], STEEL = [70, 72, 78], BRASS = [196, 150, 70], OLIVE = [96, 100, 62], pouch = Math.ceil((tall * 2) / 3);
+        for (let y = 0; y < tall; y++) for (let x = -1; x <= wide; x++) for (let z = 0; z < 3; z++) {
+          const inPouch = y < pouch, rim = x < 0 || x >= wide || z === 2;
+          if (!inPouch && rim) continue;
+          const rgb = inPouch ? OLIVE.map((c) => c - (y === pouch - 1 ? 0 : 10)) : y === tall - 1 && z === 0 ? BRASS : STEEL.map((c) => c + (x + z) * 6);
+          mc.push({ part: 0, x, y: y - tall + 2, z: z - 1, rgb });
+        }
+        for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
+      }
       // (inventory, slice 2: the quiver, a leather tube, the browser's own
       // model: about 9 cm across and 50 cm long at 20 mm voxels)
       {
@@ -6542,12 +6642,12 @@ const duelMain = (DM) => {
     if (!worn || !worn.length) return null;
     let c = coverCache.get(body);
     if (!c || c.ver !== itemVer || c.worn !== worn) {
-      const keys = new Set(), hard = new Set(), soft = new Map();
+      const keys = new Set(), hard = new Map(), soft = new Map();
       for (const { item } of worn) {
         for (const v of (itemCells.get(item) || { cells: [] }).cells) {
           const key = Voxels.key(v.part, v.x, v.y, v.z);
           keys.add(key);
-          if (Hits.HARD.has(v.material)) hard.add(key); // (instant hits, slice 3: what keeps a prediction off)
+          if (Hits.HARD.has(v.material)) hard.set(key, v.material); // (instant hits, slice 3: what keeps a prediction off; blades turned by armour, shown: its material)
           else if (Number.isInteger(v.material)) soft.set(key, v.material); // (and what a predicted cut goes through: Hits.throughSoft)
         }
       }
@@ -7322,6 +7422,7 @@ const duelMain = (DM) => {
     // (throwing, slice 3: and a bow lying on the floor, the one it threw, there to go back for)
     if (arms && arms.bows) for (const it of floorItems()) if (!it.moving && arms.bows[it.weapon]) list.push({ place: `floor:${it.id}`, floor: it.id, item: (floorItem && floorItem.get(it.id)) ?? null, weapon: it.weapon, row: arms.weapons[it.weapon] || null, pos: it.pos, bow: true });
     if (inRing()) list = list.filter((e) => e.floor !== undefined); // (the ladder, slice 2: no rack trips; it arrives kitted)
+    if (RANGE) list = list.filter((e) => e.floor !== undefined && !(arms && arms.guns && arms.guns[e.weapon])); // (the gun range: it keeps the gun it came with, unless empty-handed)
     const rowOf = (w) => (arms && arms.weapons[w]) || null;
     return {
       guard, mine: { right: R, left: L }, grip: R && L && R.item === L.item ? 2 : 1, stowed: st ? st.weapon : null, rack: list,
@@ -7348,12 +7449,16 @@ const duelMain = (DM) => {
   // ctx): its bow in hand or on its back, its quiver, the arrows it may
   // fetch, an arrow in it to pull, the change-over line, its wind and pace,
   // the player's bow, pace and reach.
+  let lyingArrows = { at: null, list: [] }; // (archerCtx: the arrows lying loose, and the frame they were found in)
   function archerCtx(view, geared, now) {
     if (!arms || !holds) return null;
     const bow = Bow.held(holds, arms, cb.id), carried = Bow.carried(holds, stowed, arms, cb.id, backs), st = stowed.get(cb.id);
     const cq = quiverOf(cb.id, carried); // (inventory, slice 2)
     const quiver = cq !== null ? Bow.quiver(arrowsBy, cq).map((q) => q.arrow).filter((a) => !flying.has(a)) : [];
-    const lying = [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) }));
+    // (bots over both cores: the same for every bot, found once a frame; a
+    // match's rounds stuck in walls grow into the hundreds)
+    if (lyingArrows.at !== now) lyingArrows = { at: now, list: [...arrowsBy].filter(([id, a]) => a && a.kind === "stuck" && !flying.has(id) && !Lodged.snapped(itemCells.has(id) ? itemCells.get(id).cells : null)).map(([arrow, a]) => ({ arrow, at: a.at.slice(0, 3).map((x) => x / 1000) })) };
+    const lying = lyingArrows.list;
     const back = backs.get(cb.id), k = bowKnobs();
     const shield = Weapons.items(holds, cb.id, arms).some((e) => arms.weapons[e.weapon] && Weapons.style(arms.weapons[e.weapon]) === "shield");
     const struck = cb.hitAt > cb.archerSeenAt;
@@ -7384,10 +7489,12 @@ const duelMain = (DM) => {
   // ctx): the gun in its hands and its rounds, its recoil, the reload's
   // time, its pace, the round's drag, the player's reach.
   function gunnerCtx(view, geared, now) {
-    if (!arms || !holds) return null;
+    // (the gun range: not before the floor frame has told its rounds, or
+    // an armed clone at the start thinks its gun empty and puts it down)
+    if (!arms || !holds || !arrowsBy.size) return null;
     const gun = Gun.held(holds, arms, cb.id);
     if (!gun) return null;
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), kg = Gun.roundKg(arms, gun.row.round);
+    const r = gunRounds(cb.id, gun), kg = Gun.roundKg(arms, gun.row.round);
     return {
       guard: geared.guard, gun, hands: gunHands(cb.id, gun), loaded: r.loaded.map((q) => q.round).filter((q) => !flying.has(q)), spare: r.spare.length,
       reloadMs: gunKnobs().reloadMs, recoil: cb.recoil, vel: cb.vel, dragC: Gun.dragPerM(bowKnobs(), kg),
@@ -7404,7 +7511,7 @@ const duelMain = (DM) => {
     // (Shellshock: the same pull as the player's: its pellets, the cone; it
     // counts as aimed when it stands, from the hip when it moves; said for
     // the bot driven, not body 2)
-    const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), first = r.loaded.filter((q) => q.round === f.round), rest = r.loaded.filter((q) => q.round !== f.round);
+    const r = gunRounds(cb.id, gun), first = r.loaded.filter((q) => q.round === f.round), rest = r.loaded.filter((q) => q.round !== f.round);
     const still = Math.hypot((cb.vel || [0, 0, 0])[0], (cb.vel || [0, 0, 0])[2]) < 0.5 ? 1 : 0;
     if (!net || !gunVolley(cb.id, gun, cb.recoil, first.concat(rest), f.from, f.dir, cb.vel, still, now, (line) => npcSend(line))) return;
     Gun.shot(cb.recoil, gun.row, muscleOf(cb.id), gunHands(cb.id, gun), now);
@@ -7505,6 +7612,7 @@ const duelMain = (DM) => {
   // high; null: lowered), knocked open, a swing of theirs recovering, the
   // parts its wounds are on (anatomy ids), the leg it limps on (a broken
   // or failing leg), an eye gone. Never a key.
+  const cellMarks = new WeakMap(); // (an item's voxels as they came → its dents twice and scores once, summed: playerLook)
   function playerLook() {
     const now = performance.now();
     const caps = playerRec.caps ? playerRec.caps.caps : null, has = (bit) => caps === null || ((caps >> bit) & 1) === 1;
@@ -7527,15 +7635,22 @@ const duelMain = (DM) => {
     // (the clone's armour tactics: the damage seen on each piece, as drawn:
     // 3 a voxel gone (fewer than the most it was seen with), 2 one dented,
     // 1 one scored; Blade.weakened reads it)
+    // (bots over both cores: a piece's marks counted once for each set of
+    // its voxels that comes, not each frame for each bot looking: power
+    // armour has thousands)
     const wear = new Array(16).fill(0);
     for (const a of worn) {
       const known = itemCells.get(a.item);
       if (!known || !(a.piece >= 0 && a.piece < 16)) continue;
       const n = known.cells.length, most = Math.max(armourSeen.get(a.item) || 0, n);
       armourSeen.set(a.item, most);
-      let w = 3 * (most - n);
-      for (const c of known.cells) w += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
-      wear[a.piece] = w;
+      let marks = cellMarks.get(known);
+      if (marks === undefined) {
+        marks = 0;
+        for (const c of known.cells) marks += c.state === 1 ? 2 : (c.mark | 0) > 0 ? 1 : 0;
+        cellMarks.set(known, marks);
+      }
+      wear[a.piece] = 3 * (most - n) + marks;
     }
     // (the bow, slice 4: a draw of the player's is seen, as its pose shows it)
     // (the ladder, slice 4: the openings the clone presses on: wrapping or
@@ -8894,6 +9009,93 @@ const duelMain = (DM) => {
     if (hitsAid.since) console.log(`hits: ${JSON.stringify(window.duelHits())}`);
     hitsAid.since = now;
   }
+  // ---- blades turned by armour, shown ----
+  // Worn armour that turns an edge or a point (strike.rs: under its yield,
+  // the weapon goes on as a bar and cuts nothing) stops the blade there:
+  // sparks fly off the armour and it rings, and the blade springs back.
+  // This page's own blow shows it at contact when it can tell
+  // (turnedAtContact); the server's `glanced` frame shows every other
+  // (another player's, a bot's, one this page could not tell), and
+  // stops this page's blade (`struck`'s turnedPm, Bout.answer).
+  // glancedAt: body → when a glance on it was last shown (the server's
+  // word for the same blow is then not shown again).
+  const glancedAt = new Map(), GLANCE_SAME_MS = 500;
+  // Whether blow `c` (`h`: contactFelt's), which met worn armour first
+  // (`met`), is turned there: an edge or point (not blunt, not a missile)
+  // on a hard worn cell whose yield (Hits.ITEM's shear_y × armour.edge_pm,
+  // a point's × point_pm; one layer) is over the guessed momentum. { out
+  // (the way off the armour, world: against the blow's travel), point,
+  // material (item material index) } or null.
+  function turnedAtContact(c, h, met) {
+    if (h.missile || c.blunt || !(h.momentum > 0) || !met.voxel) return null;
+    const contact = c.contact || "edge";
+    if (contact === "blunt") return null;
+    const cover = coverOf(met.body), v = met.voxel;
+    if (!cover || !cover.hard.size) return null;
+    let material = null;
+    for (let dx = -2; dx <= 2 && material === null; dx++) for (let dy = -2; dy <= 2 && material === null; dy++) for (let dz = -2; dz <= 2 && material === null; dz++) {
+      const m = cover.hard.get(Voxels.key(v.part, v.x + dx, v.y + dy, v.z + dz));
+      if (m !== undefined) material = m;
+    }
+    const row = material === null ? null : Hits.ITEM[material];
+    if (!row) return null;
+    const point = contact === "point", edgePm = Number.isFinite(tuningValues["armour.edge_pm"]) ? tuningValues["armour.edge_pm"] : 5500;
+    const yieldAt = point ? (row[0] * row[3]) / 1000 : (row[0] * edgePm) / 1000;
+    if (!(h.momentum < yieldAt)) return null;
+    const t = h.travel || [0, 0, 1], l = Math.hypot(t[0], t[1], t[2]) || 1;
+    return { out: t.map((x) => -x / l), point, material };
+  }
+  // The striking fighter's blade (blow `c`, `h`: contactFelt's) stops
+  // where it is now and springs back (Bout.glance), as the server's turn
+  // will stop it (Bout.answer).
+  function glanceStop(h, c, now) {
+    const f = h.swing ? fighters().find((x) => x.swing === h.swing) : null;
+    if (!f || f.cut !== c || !Number.isFinite(c.uAt)) return;
+    const ph = Attack.phase(f.swing, now);
+    if (ph.stage !== "windup" && ph.stage !== "active") return;
+    if (f.swing.stoppedAt === null || f.swing.stoppedAt === undefined) f.swing.stoppedAt = Cut.stopAt(c.uAt, 0, ph.stage === "active" ? ph.u : 0, c.uEnd);
+    Bout.glance(f, h.travel, now);
+  }
+  // A glance on body `body`'s armour shown at `at` (world), off it along
+  // `out`: sparks off metal, and the armour's ring (Sound's armourStruck,
+  // glancing). `g`: { by, point, momentum (units), material (item material
+  // index) }.
+  function glanceShown(body, at, out, g, now) {
+    glancedAt.set(body, now);
+    const name = ITEM_MATERIALS[g.material] || "steel";
+    const armour = name === "mail" ? "mail" : name === "cloth" || name === "leather" || name === "padding" || name === "fur" || name === "straw" ? "cloth" : "plate";
+    const much = g.momentum > 0 ? Math.min(1, g.momentum / 600) : 0.4;
+    if (armour !== "cloth" && name !== "wood") {
+      const up = [out[0], out[1] + 0.5, out[2]], l = Math.hypot(up[0], up[1], up[2]) || 1;
+      Gun.throwDebris(debris, "spark", at, up.map((x) => x / l), Math.round(10 + 14 * much), 3.5 + 3 * much, 0.6);
+    }
+    const a = (armourBy.get(body) || [])[0];
+    try {
+      Sound.play(SoundEvents.describe("blow", at, 0, now, {
+        by: g.by, contact: g.point ? "point" : "edge", momentum: g.momentum > 0 ? g.momentum : undefined, tissue: {},
+        armour, heavy: !!a && (Number(a.suit) === 4 || Number(a.suit) === 5), own: body === PLAYER || g.by === PLAYER,
+      }), listenerView);
+    } catch (e) {
+      logOnce("glance sound", e);
+    }
+  }
+  // The server's `glanced` (`rows`: { attacker, body, part, cell, point,
+  // momentum }): each glance not shown already, shown where its armour cell
+  // is on the body as drawn now.
+  function glancedHeard(rows, now) {
+    for (const g of rows) {
+      if (now - (glancedAt.get(g.body) ?? -Infinity) < GLANCE_SAME_MS) continue;
+      const bones = g.body === PLAYER ? playerBones : npcs.has(g.body) ? npcs.get(g.body).bones : null;
+      if (!bones) continue;
+      const bodySkin = g.body === PLAYER ? playerRec.skin || skin : (npcs.get(g.body).rec && npcs.get(g.body).rec.skin) || skin;
+      const [x, y, z] = g.cell, out = Math.hypot(x, z) > 0 ? [x, 0, z] : [0, 0, 1];
+      const at = Blood.woundPoint({ cell: [x, y, z], out }, bones, Blood.boneOf(g.part, y, bodySkin), (voxelMm || 25) / 1000);
+      if (!at) continue;
+      let material = 0;
+      for (const a of armourBy.get(g.body) || []) for (const c of (itemCells.get(a.item) || { cells: [] }).cells) if (c.part === g.part && c.x === x && c.y === y && c.z === z) material = c.material;
+      glanceShown(g.body, at.p, at.d, { by: g.attacker, point: g.point, momentum: g.momentum, material }, now);
+    }
+  }
   // Blow record `c` sent at `now` by body `h.by`: felt now if it may be.
   // `h`: { by, samples (its path from contact on), bodies (the placed
   // records it may meet), reach, solids (the foe's held weapons, or none),
@@ -8917,6 +9119,16 @@ const duelMain = (DM) => {
     c.felt = true;
     hitsAid.felt++;
     hitFed(c, now);
+    // (blades turned by armour, shown) an edge or point on hard armour it
+    // cannot cut: turned there, as the server will say; the blade stops
+    // and springs back, sparks fly, the armour rings
+    const turned = met.kind === "armour" ? turnedAtContact(c, h, met) : null;
+    if (turned) {
+      glanceStop(h, c, now);
+      glanceShown(met.body, met.at, turned.out, { by: h.by, point: turned.point, momentum: h.momentum, material: turned.material }, now);
+      if (h.swing && hitPauseMs > 0) Bout.pause(h.swing, now, hitPauseMs);
+      return;
+    }
     const layer = Hits.surface(met, k.voxels);
     if (h.predict) predictBook.stats.clicked = (predictBook.stats.clicked || 0) + 1; // (the measure: clicked swings and thrusts felt)
     if (h.predict) predictCut(c, h, met, layer, k, now); // (slice 3: the surface taken out at once, if surely cut)
@@ -9194,7 +9406,7 @@ const duelMain = (DM) => {
   const armourMet = new Map(), lastBoneBy = new Map();
   // The server's item materials, in its order (items.rs MATERIALS): an
   // item voxel's `material` is an index into it.
-  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid"];
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass"]; // (outfits: the last six)
   // Body `body`'s armour where blow `b` met it (struck part `part`, its
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick
@@ -9538,7 +9750,7 @@ const duelMain = (DM) => {
     if (m[1] === "reload") {
       const gun = Gun.held(holds, arms, body);
       if (!gun) return;
-      const r = Gun.rounds(arrowsBy, gun.item, gun.row.mag), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
+      const r = gunRounds(body, gun), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
       const rounds = Math.ceil(Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length)) / Math.max(1, Number(gun.row.pellets) || 1)); // (shellshock: shells)
       const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
       heldSound(`loading:${body}`, "loading", stage === "start" && feed === "cylinder" ? at : null, stage === "start" && feed === "cylinder" ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
@@ -11796,6 +12008,19 @@ const duelMain = (DM) => {
             drawn.delete(HAIR + id);
             Render.dropBody(renderer, HAIR + id);
           }
+          // (outfits) its outfit's voxels, drawn as its hair is
+          const outfitSet = groom && groom.outfit;
+          if (outfitSet) {
+            const had = dressed.get(id);
+            if (!(had && had.sig === groom.outfitSig && had.skin === bodySkin && drawn.has(OUTFIT + id))) {
+              showBody(OUTFIT + id, outfitSet, Voxels.exposed(outfitSet, origins, bodySkin));
+              dressed.set(id, { set: outfitSet, sig: groom.outfitSig, skin: bodySkin });
+            }
+          } else if (dressed.has(id)) {
+            dressed.delete(id);
+            drawn.delete(OUTFIT + id);
+            Render.dropBody(renderer, OUTFIT + id);
+          }
         } catch (e) {
           logOnce(`body ${id}`, e);
           set.dirty = false; // retried on its next change
@@ -12038,6 +12263,7 @@ const duelMain = (DM) => {
         }
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
+        drawRig(bodies, PLAYER, bones); // (the gun range, slice 2)
         drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }
       // (deathmatch, slice 2) each npc posed and drawn, by the one wiring
@@ -12253,6 +12479,7 @@ const duelMain = (DM) => {
           if (coff) noteHeld(cb.id, coff, null);
           followHeld(cb.id, cb.bones);
           const rc = cc && lastHeld.get(cb.id)[cc.held.hand], ro = coff && lastHeld.get(cb.id)[coff.held.hand];
+          if (cb.puppet) puppetGun(cb.id, cb.bones); // (deathmatch: its gun along its look, not carried as a blade)
           if (rc && rc.at) gunMatrix(cb.id, cc.held.id, cb.bones, rc.bones); // (firearms: the gun along the look)
           if (ro && ro.at) gunMatrix(cb.id, coff.held.id, cb.bones, ro.bones);
           if (rc && rc.at && showItem(cb.draw.sword, cc.held.id, cc.model, modelRows(cc), false) && !bowShown(cb.id)) bodies.push({ id: cb.draw.sword, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
@@ -12260,6 +12487,7 @@ const duelMain = (DM) => {
           if (ro && ro.at && showItem(cb.draw.off, coff.held.id, coff.model, modelRows(coff), false)) bodies.push({ id: cb.draw.off, bones: ro.bones, rest: swordRest, hide: NO_HIDE });
           drawStowed(bodies, cb.id, cb.draw.stowed, cb.bones, cb.stowedBones); // (3D-4)
           drawBelt(bodies, cb.id, cb.bones); // (blood, slice 2)
+          drawRig(bodies, cb.id, cb.bones); // (the gun range, slice 2)
           drawHung(bodies, cb.id, cb.bones); // (inventory, slice 1)
         } else for (const r of Object.values(lastHeld.get(cb.id))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
       };
@@ -12460,6 +12688,8 @@ const duelMain = (DM) => {
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     // (body cosmetics: and its hair)
     for (const b of bodies.slice()) if (hairs.has(b.id)) bodies.push({ id: HAIR + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
+    // (outfits: and its outfit)
+    for (const b of bodies.slice()) if (b.id < HAIR && dressed.has(b.id)) bodies.push({ id: OUTFIT + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     chainFrame(bodies, now); // (the flail, slice 1: each drawn flail's head on its chain, as clear as its haft)
     flailBlows(fp, now); // (slice 3: the heads' blows)
     flailBlows(cb.f, now);
@@ -12493,7 +12723,6 @@ const duelMain = (DM) => {
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
       wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
-      paint: PAINTS[paintStep], // (painted look: 0 steps it)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

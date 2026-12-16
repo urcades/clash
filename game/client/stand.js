@@ -35,8 +35,10 @@ window.Stand = (() => {
   const OUT = 0.6; // (m) how far a mannequin stands off its wall
   const SPACING = 0.9; // (m) between mannequins
   const REACH = 1.6, FACING = (50 * Math.PI) / 180; // as the rack's
-  const SUITS = [1, 2, 3, 4];
-  const SUIT_NAMES = ["none", "padded cloth", "mail", "light plate", "heavy plate"];
+  // (the gun range: its stands hang power armour too, a fifth mannequin;
+  // the range's plan names its square, which the ring's does not)
+  const SUITS = [1, 2, 3, 4], POWER = 6;
+  const SUIT_NAMES = ["none", "padded cloth", "mail", "light plate", "heavy plate", "works plate", "power armour"];
   // The kinds, head to feet (the server's armour::KINDS), and their names.
   const KINDS = [[0], [1], [2], [3], [4, 5], [6, 7], [8, 9], [10, 11], [12, 13], [14, 15]];
   const KIND_NAMES = ["helmet", "gorget", "cuirass", "fauld", "upper arms", "forearms", "gauntlets", "thighs", "shins", "boots"];
@@ -60,7 +62,8 @@ window.Stand = (() => {
       const s = body === 1 ? 1 : -1;
       SUITS.forEach((suit, i) => {
         const z = s * (CENTRE_Z + (i - 1.5) * SPACING), x = s * (-WALL + OUT);
-        MANNEQUINS.push({ body, suit, pos: [x, 0, z], facing: [s, 0], draw: DRAW + 4 * (body - 1) + (suit - 1) });
+        // (power armour's drawn bodies 156, 157: clear of the four suits' 160..167)
+        MANNEQUINS.push({ body, suit, pos: [x, 0, z], facing: [s, 0], draw: suit === POWER ? DRAW - 4 + (body - 1) : DRAW + 4 * (body - 1) + (suit - 1) });
       });
     }
   }
@@ -70,6 +73,8 @@ window.Stand = (() => {
     const a = b && b.anchors && b.anchors.get("stand");
     WALL = a ? Math.abs(a[0]) / 1000 : 12;
     CENTRE_Z = a ? a[2] / 1000 : -4;
+    const power = !!(b && b.anchors && b.anchors.get("square"));
+    SUITS.splice(0, SUITS.length, 1, 2, 3, 4, ...(power ? [POWER] : []));
     layout();
   }
   if (window.Place) window.Place.listen(setPlace);

@@ -426,17 +426,17 @@ window.Core = (() => {
     try { return call("pace_decide", [p, view, d, belief, ctx, knobs, now, pre], 4); } finally { cbs[4] = cbs[6] = cbs[7] = null; }
   }
   // ---- the clone's wrapping (slice 5g) ----
-  const mendDecide = (m, view, d, ctx, knobs, now, limit) => call("mend_decide", [m, view, d, ctx, knobs, now, limit], 3);
+  const mendDecide = (m, view, d, ctx, knobs, now, limit, zMore) => call("mend_decide", [m, view, d, ctx, knobs, now, limit, zMore], 3);
   // ---- the clone and the bow (slice 5h) ----
-  const archerDecide = (a, view, d, ctx, knobs, now, rng, limit) => withRng(rng, () => call("archer_decide", [a, view, d, ctx, knobs, now, limit], 3));
+  const archerDecide = (a, view, d, ctx, knobs, now, rng, limit, zMore) => withRng(rng, () => call("archer_decide", [a, view, d, ctx, knobs, now, limit, zMore], 3));
   // ---- the clone and the gun (slice 5i) ----
-  const gunnerDecide = (st, view, d, ctx, knobs, now, rng, limit) => withRng(rng, () => call("gunner_decide", [st, view, d, ctx, knobs, now, limit], 3));
+  const gunnerDecide = (st, view, d, ctx, knobs, now, rng, limit, zMore) => withRng(rng, () => call("gunner_decide", [st, view, d, ctx, knobs, now, limit, zMore], 3));
   // ---- the clone and throwing (slice 5j) ----
   // (`flight(hand, hands, which)`: a held thing's full speed, which 0, or drag, 1)
-  function throwerDecide(t, view, d, ctx, knobs, aimK, now, rng, limit, flight) {
+  function throwerDecide(t, view, d, ctx, knobs, aimK, now, rng, limit, zMore, flight) {
     cbs[4] = rng || null;
     cbs[8] = flight;
-    try { return call("thrower_decide", [t, view, d, ctx, knobs, aimK, now, limit], 3); } finally { cbs[4] = cbs[8] = null; }
+    try { return call("thrower_decide", [t, view, d, ctx, knobs, aimK, now, limit, zMore], 3); } finally { cbs[4] = cbs[8] = null; }
   }
   const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 

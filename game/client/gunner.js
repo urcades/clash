@@ -82,7 +82,7 @@ window.Gunner = (() => {
     dragC: c.dragC, sees: c.sees, swinging: c.swinging, locked: c.locked, youReach: c.youReach, putLine: c.putLine,
   };
   function decide(s, view, d, ctx, knobs, now, rng = Math.random) {
-    const [s2, out] = window.Core.gunnerDecide(s, viewOf(view), d, ctxOf(ctx), knobs, now, rng, limit());
+    const [s2, out] = window.Core.gunnerDecide(s, viewOf(view), d, ctxOf(ctx), knobs, now, rng, limit(), (window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0));
     Object.assign(s, s2);
     return out;
   }

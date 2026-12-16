@@ -112,7 +112,7 @@ pub fn reaches(from: [f64; 3], at: [f64; 3], speed: f64, c: f64) -> bool {
 /// `flight(hand, hands, which)` the page's full speed (which 0) or drag
 /// (which 1) of what that hand holds.
 #[allow(clippy::too_many_arguments)]
-pub fn decide(t: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, aim_k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64, flight_of: &mut dyn FnMut(f64, f64, f64) -> f64) -> Val {
+pub fn decide(t: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, aim_k: &Val, now: f64, rng: &mut dyn FnMut() -> f64, limit: f64, z_more: f64, flight_of: &mut dyn FnMut(f64, f64, f64) -> f64) -> Val {
     let la = t.get("lastAt").clone();
     let frame_ms = if same(&la, &Val::Null) { 0.0 } else { js::max(0.0, now - la.num()) };
     t.set("lastAt", Val::Num(now));
@@ -241,7 +241,7 @@ pub fn decide(t: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, aim_k: &Val,
     if fight && up && ((look.truthy() && look.get("winding").truthy()) || ctx.get("incoming").truthy()) && dist > stand + CLOSE_PAD {
         t.set("inBand", Val::Null);
         inc(t, "dodgeMs", frame_ms);
-        let goal = archer::weave(t, now, rng, m, ux, uz, dist, aim_k.get("weaveM").num(), limit);
+        let goal = archer::weave(t, now, rng, m, ux, uz, dist, aim_k.get("weaveM").num(), limit, z_more);
         let guard = ctx.get("shield").truthy();
         let mut dec = d.spread();
         for (k, v) in [("goal", goal), ("face", Val::Num(yaw_to(m, p))), ("run", (!guard).into()), ("pace", Val::Null), ("intent", "in".into())] {

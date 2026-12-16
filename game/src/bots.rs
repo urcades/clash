@@ -13,6 +13,10 @@
 //! The match starts it when a human is seated, restarts it when it dies
 //! (at most every [`RETRY`]), and stops it when the last human has gone.
 //! `CLASH_NODE` names the node binary (default `node`).
+//!
+//! (Bots over both cores) There are [`hosts`] helpers, each its own process
+//! on its own socket (`&part=<n>`), each playing its share of the bots: one
+//! node runs its page's script on one core, and the live box has two.
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -22,6 +26,14 @@ pub const SCRIPT: &str = include_str!("../client/tools/bots.mjs");
 
 /// The least time between two starts of the helper.
 pub const RETRY: Duration = Duration::from_secs(5);
+
+/// (Bots over both cores) How many helpers share the bots: `CLASH_BOT_HOSTS`
+/// (1 to 4), else 1: on the live box (two burstable cores) two helpers each
+/// still ran the whole world, cost ~46% more CPU and gave no faster bots
+/// (2026-12-16); 2 may pay off on a box with steady cores.
+pub fn hosts() -> u8 {
+    std::env::var("CLASH_BOT_HOSTS").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4)
+}
 
 /// The helper process, while it runs, and when it was last started.
 #[derive(Default)]
@@ -39,7 +51,7 @@ impl Helper {
             Some(c) => match c.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) => {
-                    eprintln!("dm: the bots' helper stopped ({status})");
+                    eprintln!("dm: a bots' helper stopped ({status})");
                     self.child = None;
                     false
                 }
@@ -54,8 +66,8 @@ impl Helper {
 
     /// Started (when not running, and not started within [`RETRY`]): node
     /// on the script written to `dir`, told the server's `port` and the
-    /// bots' `key`.
-    pub fn ensure(&mut self, dir: &std::path::Path, port: u16, key: &str, guns: bool) {
+    /// bots' `key`, and which helper it is (`part`).
+    pub fn ensure(&mut self, dir: &std::path::Path, port: u16, key: &str, guns: bool, part: u8) {
         if self.running() || self.started.is_some_and(|t| t.elapsed() < RETRY) {
             return;
         }
@@ -85,10 +97,10 @@ impl Helper {
         if flag {
             cmd.arg("--experimental-websocket");
         }
-        cmd.arg(&script).env("DM_URL", format!("http://127.0.0.1:{port}")).env("DM_KEY", key).env("DM_MODE", if guns { "guns" } else { "" }).stdin(Stdio::null());
+        cmd.arg(&script).env("DM_URL", format!("http://127.0.0.1:{port}")).env("DM_KEY", key).env("DM_MODE", if guns { "guns" } else { "" }).env("DM_PART", part.to_string()).stdin(Stdio::null());
         match cmd.spawn() {
             Ok(c) => {
-                println!("dm: the bots' helper started (pid {})", c.id());
+                println!("dm: the bots' helper {part} started (pid {})", c.id());
                 self.child = Some(c);
             }
             Err(e) => eprintln!("dm: NO BOTS: the bots' helper could not start: {e}"),
@@ -100,7 +112,7 @@ impl Helper {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
-            println!("dm: the bots' helper stopped (no one is in the match)");
+            println!("dm: a bots' helper stopped (no one is in the match)");
         }
         self.started = None;
     }

@@ -44,7 +44,7 @@ window.Mend = (() => {
   const ctxOf = (c) => c && { down: c.down, bandages: c.bandages, rolls: c.rolls, hands: c.hands, wounds: c.wounds, force: c.force, woozy: c.woozy, struck: c.struck, wrapMs: c.wrapMs };
   const knobsOf = (k) => k && { wrapUl: k.wrapUl, range: k.range, retryMs: k.retryMs };
   function decide(m, view, d, ctx, knobs, now) {
-    const [m2, out] = window.Core.mendDecide(m, viewOf(view), d, ctxOf(ctx), knobsOf(knobs), now, limit());
+    const [m2, out] = window.Core.mendDecide(m, viewOf(view), d, ctxOf(ctx), knobsOf(knobs), now, limit(), window.Place && window.Place.current() ? window.Place.current().zMore || 0 : 0);
     Object.assign(m, m2);
     return out;
   }
