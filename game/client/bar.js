@@ -176,7 +176,7 @@ window.Bar = (() => {
   function mount() {
     const right = el("div", `${BASE}right:${EDGE}px;width:380px;display:grid;grid-template-columns:${RIGHT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
     const left = el("div", `${BASE}left:${EDGE}px;display:grid;grid-template-columns:${LEFT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
-    document.body.append(right, left);
+    document.body.appendChild(right); document.body.appendChild(left);
     const body = el("canvas", "position:absolute;left:0;bottom:2px;display:block;image-rendering:pixelated;", left);
     return { right, left, body, rows: [], leftRows: [], pics: new Map() };
   }
