@@ -62,9 +62,6 @@
 window.Nav = (() => {
   const CELL = 0.5; // m: the map's grid
   const LEVELS = 6; // places one above another in a column, at most (hazards: the tower's five floors)
-  const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-  const JUMP_COST = 1.5; // m of way a jump up counts as, more than its length
-  const DROP_COST = 0.5; // m of way a drop counts as, and as much again per metre down
   const REPATH_MS = 500; // ms: its way found again at most this often
   const STRAY = 1.5; // m off its way before it finds it again at once
   const GOAL_MOVED = 1; // m the goal moves before its way is found again at once
@@ -73,332 +70,67 @@ window.Nav = (() => {
   const LOOK = 8; // waypoints ahead it heads straight for when it can
   const EDGE = 0.75; // m from a jump's edge it jumps
   const DIRECT = 12; // m: a goal nearer than this on one clear level is walked straight to
-  const FOOT_TOL = 0.75; // (weather, slice 8) m of way a metre: footing this much worse than where it starts is not walked straight onto
-  const LINE_STEP = 0.1; // m between the points a straight walk is tried at
   const LINE_HULL = 0.2; // m: the hull a straight walk is tried with (Clone.step slides along the rest)
-  const SAFE_PAD = 0.2;
-  const COVER = 0.3; // of the square under a place's middle its top must cover
-  const SUPPORT = 0.25; // m each side of a place's middle a top must be under to stand it // m under the legs' give it keeps to
+  const SAFE_PAD = 0.2; // m under the legs' give it keeps to
+  // (the map's own numbers, its costs and the straight walk's: crates/core/src/nav.rs)
   const DEFAULTS = Object.freeze({ hull: 0.4, height: 1.8, step: 0.3, jump: 1.1, gravity: 27.5, jumpSpeed: Math.sqrt(2 * 27.5 * 1.2) });
 
   const P = () => window.Place;
   const opt = (o) => ({ ...DEFAULTS, ...(o || {}) });
-  const now0 = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
-  // ---- the map ----
+  // ---- the map, the way, walking straight: the shared Rust core's ----
+  // (Rust core, slice 1: crates/core/src/nav.rs, line for line what was
+  // here; Core runs it as WebAssembly. The map lives in the core: `nav.h`.)
+  const C = () => window.Core;
   function create(b, opts) {
-    const o = opt(opts), f = b.field;
-    const x0 = f[0], z0 = f[2], w = Math.floor((f[3] - f[0]) / CELL), d = Math.floor((f[5] - f[2]) / CELL), n = w * d;
-    const y = new Float32Array(n * LEVELS).fill(NaN);
-    return { b, o, x0, z0, w, d, y, count: new Uint8Array(n), links: new Uint8Array(n * LEVELS * 8), dirty: new Uint8Array(n).fill(2), todo: n, cursor: 0, phase: 1, done: false, stamp: 0 };
+    const o = opt(opts), h = C().navNew(b, o);
+    const nav = { b, o, h, done: false };
+    if (C().freed) C().freed.register(nav, ["nav_free", h]);
+    return nav;
   }
-  const cx = (nav, i) => nav.x0 + (i + 0.5) * CELL;
-  const cz = (nav, j) => nav.z0 + (j + 0.5) * CELL;
-  // whether a body's hull at feet p fits, lifted `up` (a step on the ground)
-  const fits = (b, x, y, z, o, up, r = o.hull) => !P().hits(b, [x, y + up, z], o.height - up, r);
-
-  // the tops of the blocks under a hull at (x, z) (r each side), each
-  // once, highest first; with `below`, none over it
-  // (a top counts only where its blocks cover COVER of the square: a rail
-  // or a post's top is no place to stand)
-  function topsUnder(b, x, z, r, below = Infinity) {
-    const area = new Map(), B = b.blocks, x0 = x - r, x1 = x + r, z0 = z - r, z1 = z + r;
-    const test = (id) => {
-      const bx0 = B[7 * id] / 1000, bx1 = B[7 * id + 3] / 1000, bz0 = B[7 * id + 2] / 1000, bz1 = B[7 * id + 5] / 1000;
-      if (x1 > bx0 && x0 < bx1 && z1 > bz0 && z0 < bz1) {
-        const t = B[7 * id + 4];
-        if (t / 1000 <= below + 1e-6) area.set(t, (area.get(t) || 0) + (Math.min(x1, bx1) - Math.max(x0, bx0)) * (Math.min(z1, bz1) - Math.max(z0, bz0)));
-      }
-    };
-    P().nearGround(b, x0, z0, x1, z1, test);
-    P().near(b, x0, z0, x1, z1, test);
-    const need = COVER * 4 * r * r;
-    return [...area].filter(([, a]) => a >= need - 1e-9).map(([t]) => t / 1000).sort((a, c) => c - a);
-  }
-  // where a body at (x, z) stands at or under `below`: the highest top
-  // under the middle of its hull (SUPPORT each side: well on it, not on its
-  // edge) that leaves its hull clear lifted a step (the clone's own rule);
-  // null for none
-  function standAt(b, x, z, below, o) {
-    for (const t of topsUnder(b, x, z, SUPPORT, below)) if (fits(b, x, t, z, o, o.step)) return t;
-    return null;
-  }
-
-  // the highest top under a hull at (x, z) at or under `below`, as
-  // stepBody finds it (its middle and its corners); null for none
-  function groundUnder(b, x, z, below, hull) {
-    let g = null;
-    for (const [dx, dz] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      const t = P().groundAt(b, x + dx * (hull - 0.01), z + dz * (hull - 0.01), below);
-      if (t !== null && (g === null || t > g)) g = t;
-    }
-    return g;
-  }
-
-  // the places a body stands in column k: as standAt, every level
-  function surfaces(nav, k) {
-    const b = nav.b, o = nav.o, i = k % nav.w, j = (k / nav.w) | 0, x = cx(nav, i), z = cz(nav, j);
-    const tops = topsUnder(b, x, z, SUPPORT);
-    let n = 0;
-    for (let q = 0; q < tops.length && n < LEVELS; q++) {
-      if (!fits(b, x, tops[q], z, o, o.step)) continue;
-      nav.y[k * LEVELS + n++] = tops[q];
-    }
-    for (let q = n; q < LEVELS; q++) nav.y[k * LEVELS + q] = NaN;
-    nav.count[k] = n;
-  }
-
-  // how node (k, l) joins column k2 in its direction: the level it reaches
-  // (+1; 0 none): a walk (a step up or down), else a jump up, else a drop
-  function link(nav, k, l, k2, dx, dz) {
-    const b = nav.b, o = nav.o, y = nav.y[k * LEVELS + l];
-    const i = k % nav.w, j = (k / nav.w) | 0, mx = cx(nav, i) + (dx * CELL) / 2, mz = cz(nav, j) + (dz * CELL) / 2;
-    let walk = -1, jump = -1, drop = -1;
-    for (let q = 0; q < nav.count[k2]; q++) {
-      const y2 = nav.y[k2 * LEVELS + q], dh = y2 - y;
-      // (a walk: a step up or down at most, there and at the middle, where
-      // it stands on what is under its hull)
-      if (Math.abs(dh) <= 2 * o.step + 1e-6) {
-        if (walk >= 0) continue;
-        // (walked as stepBody walks it, an eighth of the way at a time: its
-        // hull fitting lifted a step, then on the highest top under it no
-        // more than a step up; it must end where the next place is)
-        // (from where its body stands there: on the highest top under its
-        // hull, which may be a tread above the place's own)
-        let prev = groundUnder(b, cx(nav, i), cz(nav, j), y + o.step, o.hull) ?? y, ok = true;
-        for (let t = 1; t <= 8 && ok; t++) {
-          const x = cx(nav, i) + (dx * CELL * t) / 8, z = cz(nav, j) + (dz * CELL * t) / 8;
-          if (!fits(b, x, prev, z, o, o.step)) { ok = false; break; }
-          const g = groundUnder(b, x, z, prev + o.step, o.hull);
-          if (g === null) { ok = false; break; }
-          if (g < prev - o.step - 1e-6) { ok = false; break; } // (a drop on the way)
-          prev = g;
-        }
-        if (ok && Math.abs(prev - y2) <= o.step + 1e-6) { walk = q; continue; }
-      }
-      if (Math.abs(dh) <= o.step + 1e-6) continue;
-      else if (dh > 0 && dh <= o.jump) { if (jump < 0 && fits(b, mx, y2, mz, o, 0) && fits(b, cx(nav, i), y, cz(nav, j), o, 0, o.hull * 0.9) && !P().hits(b, [cx(nav, i), y, cz(nav, j)], o.height + dh, o.hull * 0.9)) jump = q; }
-      else if (dh < 0 && drop < 0 && fits(b, mx, y, mz, o, 0)) drop = q;
-    }
-    // (the level + 1, and the kind: 0 a walk, 1 a jump, 2 a drop, × 8)
-    return walk >= 0 ? walk + 1 : jump >= 0 ? (jump + 1) | 8 : drop >= 0 ? (drop + 1) | 16 : 0;
-  }
-
-  // a column's links, all its levels, all ways
-  function links(nav, k) {
-    const i = k % nav.w, j = (k / nav.w) | 0;
-    for (let l = 0; l < LEVELS; l++) {
-      for (let d = 0; d < 8; d++) {
-        const i2 = i + DIRS[d][0], j2 = j + DIRS[d][1];
-        let v = 0;
-        if (l < nav.count[k] && i2 >= 0 && j2 >= 0 && i2 < nav.w && j2 < nav.d) v = link(nav, k, l, j2 * nav.w + i2, DIRS[d][0], DIRS[d][1]);
-        nav.links[(k * LEVELS + l) * 8 + d] = v;
-      }
-    }
-  }
-
   // Build what is to be built for about `ms`: first every dirty column's
   // places, then their links (and their neighbours', whose links reach them).
   function grow(nav, ms = Infinity) {
     if (nav.done) return true;
-    const t0 = now0(), n = nav.w * nav.d;
-    let steps = 0;
-    while (nav.phase <= 2) {
-      for (; nav.cursor < n; nav.cursor++) {
-        const k = nav.cursor;
-        if (nav.phase === 1 && nav.dirty[k] === 2) { surfaces(nav, k); nav.dirty[k] = 1; }
-        else if (nav.phase === 2 && nav.dirty[k] === 1) { links(nav, k); nav.dirty[k] = 0; }
-        else continue;
-        if ((++steps & 31) === 0 && now0() - t0 > ms) { nav.cursor++; return false; }
-      }
-      nav.phase++;
-      nav.cursor = 0;
-    }
-    nav.done = true;
-    return true;
+    nav.done = C().navGrow(nav.h, nav.b, ms);
+    return nav.done;
   }
   const build = (b, opts) => { const nav = create(b, opts); grow(nav); return nav; };
-
   // a box (m) to build again: its columns' places, and one column round
   // them their links
   function touch(nav, x0, z0, x1, z1) {
-    const i0 = Math.max(0, Math.floor((x0 - nav.x0) / CELL) - 1), i1 = Math.min(nav.w - 1, Math.floor((x1 - nav.x0) / CELL) + 1);
-    const j0 = Math.max(0, Math.floor((z0 - nav.z0) / CELL) - 1), j1 = Math.min(nav.d - 1, Math.floor((z1 - nav.z0) / CELL) + 1);
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const k = j * nav.w + i, inner = i > i0 && i < i1 && j > j0 && j < j1;
-      nav.dirty[k] = inner ? 2 : Math.max(nav.dirty[k], 1);
-    }
+    C().navTouch(nav.h, x0, z0, x1, z1);
     nav.done = false;
-    nav.phase = 1;
-    nav.cursor = 0;
   }
-
-  // ---- places on it ----
-  const colOf = (nav, x, z) => {
-    const i = Math.floor((x - nav.x0) / CELL), j = Math.floor((z - nav.z0) / CELL);
-    return i >= 0 && j >= 0 && i < nav.w && j < nav.d ? j * nav.w + i : -1;
-  };
-  // the node a body at p stands on: its column's level at or under its feet
-  // (a step's slack), else the nearest level; else in a column round it.
-  // (hazards) While what was found is more than a step under its feet, a
-  // ring farther out is looked in too (a cellar's level under its feet
-  // loses to the floor's beside it)
-  function nodeAt(nav, p) {
-    let best = -1, bd = Infinity;
-    const i0 = Math.floor((p[0] - nav.x0) / CELL), j0 = Math.floor((p[2] - nav.z0) / CELL);
-    // (hazards, slice 5: a node well over its feet is off too, as one well
-    // under: a body on a thing no node stands on, ice over water, takes the
-    // nearest node at its height over the floor above it)
-    const off = () => nav.y[best] < p[1] - nav.o.step - 0.05 || nav.y[best] > p[1] + nav.o.step + 0.05;
-    for (let r = 0; r <= 3 && (best < 0 || off()); r++) {
-      for (let j = j0 - r; j <= j0 + r; j++) for (let i = i0 - r; i <= i0 + r; i++) {
-        if (Math.max(Math.abs(i - i0), Math.abs(j - j0)) !== r || i < 0 || j < 0 || i >= nav.w || j >= nav.d) continue;
-        const k = j * nav.w + i;
-        for (let l = 0; l < nav.count[k]; l++) {
-          const y = nav.y[k * LEVELS + l], above = y <= p[1] + nav.o.step + 0.05;
-          const dist = Math.hypot(cx(nav, i) - p[0], cz(nav, j) - p[2]) + (above ? p[1] - y : 10 + y - p[1]) * 0.5;
-          if (dist < bd) { bd = dist; best = k * LEVELS + l; }
-        }
-      }
-    }
-    return best;
-  }
-  const nodeXYZ = (nav, node) => {
-    const k = (node / LEVELS) | 0;
-    return [cx(nav, k % nav.w), nav.y[node], cz(nav, (k / nav.w) | 0)];
-  };
-  // where node's link d goes (a node), or -1
-  const step = (nav, node, d) => {
-    const v = nav.links[node * 8 + d];
-    if (!v) return -1;
-    const k = (node / LEVELS) | 0, i = (k % nav.w) + DIRS[d][0], j = ((k / nav.w) | 0) + DIRS[d][1];
-    return (j * nav.w + i) * LEVELS + (v & 7) - 1;
-  };
-  const KINDS = ["walk", "jump", "drop"];
-  const linkKind = (nav, node, d) => nav.links[node * 8 + d] >> 3;
+  // the node a body at p stands on (−1 none), and where a node is
+  const nodeAt = (nav, p) => C().navNodeAt(nav.h, p);
+  const nodeXYZ = (nav, node) => C().navNodeXYZ(nav.h, node);
+  // every place on the map
+  const nodes = (nav) => C().navNodes(nav.h);
+  // its digest: two maps alike digest alike
+  const digest = (nav) => C().navDigest(nav.h);
 
   // ---- the way ----
-  let heap = null, gs = null, from = null, seen = null, shut = null, via = null, STAMP = 0;
-  function scratch(n) {
-    if (!gs || gs.length < n) {
-      gs = new Float32Array(n); from = new Int32Array(n); seen = new Uint32Array(n); shut = new Uint32Array(n); via = new Uint8Array(n); dcache = new Float32Array(n); dstamp = new Uint32Array(n);
-      heap = { f: new Float32Array(n * 2), v: new Int32Array(n * 2), n: 0 };
-    }
-  }
-  function push(f, v) {
-    let i = heap.n++;
-    if (i >= heap.v.length) { const F = new Float32Array(heap.v.length * 2), V = new Int32Array(heap.v.length * 2); F.set(heap.f); V.set(heap.v); heap.f = F; heap.v = V; }
-    while (i > 0) { const p = (i - 1) >> 1; if (heap.f[p] <= f) break; heap.f[i] = heap.f[p]; heap.v[i] = heap.v[p]; i = p; }
-    heap.f[i] = f; heap.v[i] = v;
-  }
-  function pop() {
-    const top = heap.v[0], f = heap.f[--heap.n], v = heap.v[heap.n];
-    let i = 0;
-    for (;;) {
-      let c = 2 * i + 1;
-      if (c >= heap.n) break;
-      if (c + 1 < heap.n && heap.f[c + 1] < heap.f[c]) c++;
-      if (heap.f[c] >= f) break;
-      heap.f[i] = heap.f[c]; heap.v[i] = heap.v[c]; i = c;
-    }
-    heap.f[i] = f; heap.v[i] = v;
-    return top;
-  }
-  // the cost of node a's link d to b, or Infinity past maxDrop; (hazards,
-  // slice 5) and the danger at b, its length's worth (DANGER: the search's,
-  // each node's worked out once a search: dcache)
-  let DANGER = null, dcache = null, dstamp = null;
-  function dangerAt(nav, v, stamp) {
-    if (dstamp[v] === stamp) return dcache[v];
-    const k = (v / LEVELS) | 0, d = DANGER(cx(nav, k % nav.w), nav.y[v], cz(nav, (k / nav.w) | 0));
-    dstamp[v] = stamp;
-    dcache[v] = d > 0 ? d : 0;
-    return dcache[v];
-  }
-  function cost(nav, a, b, d, maxDrop, stamp) {
-    const dh = nav.y[b] - nav.y[a], len = d < 4 ? CELL : CELL * Math.SQRT2, kind = linkKind(nav, a, d);
-    const risk = DANGER ? len * dangerAt(nav, b, stamp) : 0;
-    if (kind === 1) return len + JUMP_COST + risk;
-    if (kind === 2) return -dh > maxDrop ? Infinity : len + DROP_COST * (1 - dh) + risk;
-    return len + risk;
-  }
-
-  // Dijkstra/A* from node s; `goal` a node (A*) or -1 (all within maxCost);
-  // calls visit(node, g) for each node settled
-  function search(nav, s, goal, maxDrop, budget, maxCost, visit) {
-    scratch(nav.y.length);
-    const stamp = ++STAMP;
-    const G = goal >= 0 ? nodeXYZ(nav, goal) : null;
-    const h = (v) => { if (!G) return 0; const p = nodeXYZ(nav, v); return Math.hypot(p[0] - G[0], p[2] - G[2]); };
-    heap.n = 0;
-    gs[s] = 0; from[s] = -1; seen[s] = stamp; push(h(s), s);
-    let looked = 0, best = s, bh = h(s);
-    while (heap.n > 0 && looked < budget) {
-      const v = pop();
-      if (shut[v] === stamp) continue;
-      shut[v] = stamp;
-      looked++;
-      if (visit) visit(v, gs[v]);
-      const hv = h(v);
-      if (hv < bh) { bh = hv; best = v; }
-      if (v === goal) return goal;
-      for (let d = 0; d < 8; d++) {
-        const u = step(nav, v, d);
-        if (u < 0 || shut[u] === stamp) continue;
-        const g = gs[v] + cost(nav, v, u, d, maxDrop, stamp);
-        if (!(g <= maxCost)) continue;
-        if (seen[u] !== stamp || g < gs[u]) { seen[u] = stamp; gs[u] = g; from[u] = v; via[u] = linkKind(nav, v, d); push(g + h(u), u); }
-      }
-    }
-    return best;
-  }
-
   function find(nav, a, c, maxDrop = Infinity, budget = 20000, danger = null) {
     if (!nav.done) return null;
-    const s = nodeAt(nav, a), g = nodeAt(nav, c);
-    if (s < 0 || g < 0) return null;
-    DANGER = danger;
-    const end = search(nav, s, g, maxDrop, budget, Infinity, null);
-    DANGER = null;
-    const out = [];
-    for (let v = end; v >= 0; v = from[v]) out.push(v);
-    out.reverse();
-    return out.map((v, i) => { const p = nodeXYZ(nav, v); return { x: p[0], y: p[1], z: p[2], kind: i === 0 ? "walk" : KINDS[via[v]], node: v }; });
+    return C().navFind(nav.h, a, c, maxDrop, budget, danger);
   }
-
   function spot(nav, a, maxCost, maxDrop, score, budget = 12000, danger = null) {
     if (!nav.done) return null;
-    const s = nodeAt(nav, a);
-    if (s < 0) return null;
+    const r = C().navReachable(nav.h, a, maxCost, maxDrop, budget, danger);
+    if (!r) return null;
     let best = null;
-    DANGER = danger;
-    search(nav, s, -1, maxDrop, budget, maxCost, (v, g) => {
-      const p = nodeXYZ(nav, v), sc = score({ x: p[0], y: p[1], z: p[2] }, g);
-      if (sc > -Infinity && (!best || sc > best.score)) best = { x: p[0], y: p[1], z: p[2], cost: g, score: sc };
-    });
-    DANGER = null;
+    for (let i = 0; i < r.length; i += 4) {
+      const x = r[i], y = r[i + 1], z = r[i + 2], g = r[i + 3], sc = score({ x, y, z }, g);
+      if (sc > -Infinity && (!best || sc > best.score)) best = { x, y, z, cost: g, score: sc };
+    }
     return best;
   }
 
   // ---- walking straight ----
   function clear(b, a, c, opts, hull = LINE_HULL) {
-    const o = opt(opts), Pl = P();
-    const dx = c[0] - a[0], dz = c[2] - a[2], len = Math.hypot(dx, dz), n = Math.max(1, Math.ceil(len / LINE_STEP));
-    // (hazards, slice 5: no further into danger than where it starts)
-    const risk = typeof o.danger === "function" ? o.danger : null, r0 = risk ? risk(a[0], a[1], a[2]) + 1e-6 : 0;
-    // (weather, slice 8: nor onto footing much worse than where it starts, FOOT_TOL)
-    const foot = typeof o.footing === "function" ? o.footing : null, f0 = foot ? foot(a[0], a[1], a[2]) + FOOT_TOL : 0;
-    let y = a[1];
-    for (let q = 1; q <= n; q++) {
-      const x = a[0] + (dx * q) / n, z = a[2] + (dz * q) / n;
-      const g = Pl.groundAt(b, x, z, y, o.step);
-      if (g === null || g < y - o.step - 1e-6) return false;
-      if (Pl.hits(b, [x, g + o.step, z], o.height - o.step, hull)) return false;
-      if (risk && risk(x, g, z) > r0) return false;
-      if (foot && foot(x, g, z) > f0) return false;
-      y = g;
-    }
-    return Math.abs(y - (Number.isFinite(c[1]) ? c[1] : y)) <= o.step + 0.05 || !Number.isFinite(c[1]);
+    const o = opt(opts);
+    return C().navClear(b, a, c, o.step, o.height, hull, typeof o.danger === "function" ? o.danger : null, typeof o.footing === "function" ? o.footing : null);
   }
 
   // ---- the walker's goal this frame ----
@@ -632,5 +364,5 @@ window.Nav = (() => {
   }
   const safeDrop = (giveMm, legs) => Math.max(0, ((Number.isFinite(giveMm) ? giveMm : 2400) / 1000) * (Math.max(0, Math.min(2, legs)) / 2) - SAFE_PAD);
 
-  return { CELL, LEVELS, DIRECT, REPATH_MS, DEFAULTS, create, grow, build, touch, nodeAt, nodeXYZ, find, spot, clear, router, route, stepBody, covered, safeDrop, knobs, maxDrop, highGround, nextCover };
+  return { CELL, LEVELS, DIRECT, REPATH_MS, DEFAULTS, create, grow, build, touch, nodeAt, nodeXYZ, nodes, digest, find, spot, clear, router, route, stepBody, covered, safeDrop, knobs, maxDrop, highGround, nextCover };
 })();

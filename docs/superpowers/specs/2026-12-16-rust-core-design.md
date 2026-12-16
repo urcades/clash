@@ -1,0 +1,76 @@
+# The shared Rust core (2026-12-16)
+
+The owner chose this over porting Clash to a game engine (thread "Assess
+porting Clash to a game engine", 2026-12-15): the deathmatch's choppiness is
+the bots' node helper running out of CPU, and the long-term fix is the
+fighter's code written once in Rust, run natively by the server for its bots
+and as WebAssembly by the page for the player, keeping player and clone on
+the same code.
+
+## 1. Where the bots' CPU goes
+
+A recorded local match replayed under node's profiler (`BOTS_RECORD`,
+`tools/bots-replay.mjs`): 14 ms of CPU a frame in the melee match, 26 ms in
+Shellshock (the live box is about three times slower). No hot spot: about 60
+functions in 25 files, none much over 5 %. Roughly: the clone's mind 25 %
+(melee), posing the bodies (gait, legs, arms) 20 %, the bow's and the guns'
+flight 20 % (Shellshock), the way over the place 10 %, the blows' contact
+5 to 8 %, blood 7 to 15 %.
+
+So the server can run its bots only once the whole of a bot's frame is in
+Rust: its mind, its way, its step, its pose, its blows and shots. A part
+alone, run by the server, would still need the page's code for the rest.
+
+## 2. The shape
+
+- `crates/core` (`clash-core`): plain Rust, no dependencies; an rlib for the
+  server and a cdylib for the page.
+- `tools/build-core.sh` builds it for `wasm32-unknown-unknown` into
+  `game/client/core.wasm` and the sum of the source it came from
+  (`core.wasm.sum`). Both are committed: the deploy image needs no wasm
+  target. `game/build.rs` stops the server's build when the sum is not the
+  source's (run the script, commit both).
+- The server sends it ahead of `game.js` as `window.CORE_WASM` (base64);
+  `game/client/core.js` compiles it at once (synchronously, as browsers allow
+  for a module this small: about 64 KB) as `window.Core`. The tests' `load.mjs` and
+  `bots-replay.mjs` load it the same way.
+- Its way in (`crates/core/src/ffi.rs`): plain numbers and pointers, no glue
+  library. Long answers go in an out buffer of f64s. What the core asks of
+  the page (a hazard's danger, the footing) is one import,
+  `env.cb(kind, x, y, z)`; the clock is `env.now()`.
+- The place stays the page's (`Place.build`); the core keeps a mirror of what
+  its queries read (`Core.place(b)`, made the first time), kept in step
+  block by block where the place changes (`Place.apply`, `raise`, `setOff`).
+
+## 3. The port is line for line
+
+Each part is ported with the JavaScript's numbers: f64 maths, f32 where the
+page kept a `Float32Array`, V8's `Math.hypot` (`js::hypot`), the same order
+of every sum and loop. Each slice is checked against the code it replaces:
+the same answers on all three places, and a recorded match replayed sends
+the same lines, byte for byte. That is what lets the server later run the
+same bot the page would.
+
+Fine-grained calls stay on the JS side until their callers move: a call
+into the core costs more than one `Place.hits`, so the page keeps its own
+`hits` and `groundAt` for its own callers (the core has them for its own).
+A part moves when the loop around it moves with it.
+
+## 4. Slices
+
+1. The clone's map and ways (Nav: the map, the way, the reachable places,
+   the straight walk) and the place's queries under them. Done: the same
+   answers and the same lines sent; the map builds 2.7 times faster; the
+   bots' CPU the same within noise.
+2. The step: the clone's and the bots' feet (`Nav.stepBody`, water, ice,
+   snow, shoves) and the player's (`Move.step`).
+3. Posing: the gait, the legs' and arms' reach (IK), the body's angles.
+4. Flight and contact: arrows, rounds, a blade's first touch.
+5. The mind: the clone's choices (`Clone`, `Mind`, the hazard and weather
+   minds).
+6. The server runs its bots natively: a bot's frame in Rust, in the server's
+   process, the bots spread over its cores; the node helper retired. The
+   speed gate: bots at a steady 20 Hz on the live box, in both modes.
+
+Each slice: measured by the recorded-match replay (CPU a frame, before and
+after), playable, merged and deployed on the owner's go.

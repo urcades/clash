@@ -3,7 +3,9 @@
 
 use kit::http::{Response, fnv};
 
-const FILES: [&str; 96] = [
+const FILES: [&str; 97] = [
+    // (Rust core, slice 1: first, so the place's queries find it)
+    include_str!("../client/core.js"),
     include_str!("../client/place.js"),
     include_str!("../client/water.js"),
     include_str!("../client/grid.js"),
@@ -103,7 +105,25 @@ const FILES: [&str; 96] = [
 ];
 
 fn script() -> String {
-    FILES.join("\n")
+    format!("window.CORE_WASM = \"{}\";\n{}", base64(CORE_WASM), FILES.join("\n"))
+}
+
+/// (Rust core, slice 1) The shared core, built for the page
+/// (`tools/build-core.sh` writes it from `crates/core`; `core.js` runs it).
+/// It goes ahead of the script as `window.CORE_WASM`, base64.
+pub const CORE_WASM: &[u8] = include_bytes!("../client/core.wasm");
+
+/// `bytes` in base64 (standard, padded).
+pub fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            out.push(if k <= c.len() { char::from(A[(n >> (18 - 6 * k)) as usize & 63]) } else { '=' });
+        }
+    }
+    out
 }
 
 /// (Faster networking) The script as it is sent: made once, without the

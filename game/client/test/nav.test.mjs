@@ -20,8 +20,7 @@ test("the_map_grows_a_few_ms_at_a_time_to_the_same_map", () => {
   let frames = 0;
   while (!Nav.grow(n, 2)) frames++;
   assert.ok(frames > 3, `grown over ${frames} frames`);
-  assert.deepEqual([...n.count], [...nav.count]);
-  assert.deepEqual([...n.links], [...nav.links]);
+  assert.equal(Nav.digest(n), Nav.digest(nav));
   assert.equal(Nav.find(Nav.create(arena), [0, 0, 0], [1, 0, 0]), null, "no way before it is built");
 });
 

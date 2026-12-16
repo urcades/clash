@@ -45,7 +45,9 @@ function gameScript() {
   if (g) return fs.readFileSync(g, "utf8");
   const rs = fs.readFileSync(path.join(gameDir, "src/page.rs"), "utf8");
   const files = rs.slice(rs.indexOf("const FILES"), rs.indexOf("];", rs.indexOf("const FILES"))).match(/include_str!\("[^"]+"\)/g).map((m) => /"([^"]+)"/.exec(m)[1]);
-  return files.map((f) => fs.readFileSync(path.join(gameDir, "src", f), "utf8")).join("\n");
+  // (Rust core, slice 1: the core ahead of it, as page.rs sends it)
+  const core = `window.CORE_WASM = "${fs.readFileSync(path.join(gameDir, "client/core.wasm")).toString("base64")}";\n`;
+  return core + files.map((f) => fs.readFileSync(path.join(gameDir, "src", f), "utf8")).join("\n");
 }
 
 const events = fs.readFileSync(recFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));

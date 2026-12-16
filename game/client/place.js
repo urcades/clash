@@ -417,10 +417,12 @@ window.Place = (() => {
       b.blocks[7 * id + 1] = b.orig[7 * id + 1] - b.drop[id] + mm;
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - b.drop[id] + mm;
     }
+    if (b.core) window.Core.sync(b, ids); // (Rust core: its mirror kept in step)
   }
   // Blocks `ids` out of the way (an open door) or back in it.
   function setOff(b, ids, on) {
     for (const id of ids) b.off[id] = on ? 1 : 0;
+    if (b.core) window.Core.sync(b, ids);
   }
 
   // ---- what is near ----
@@ -462,6 +464,9 @@ window.Place = (() => {
   const hi = (b, id, k) => b.blocks[7 * id + 3 + k] / 1000;
 
   // ---- bodies ----
+  // (Rust core, slice 1: crates/core/src/place.rs has these two, line for
+  // line, for the core's own use (the clone's map). The page's callers keep
+  // these: a call into the core costs more than the query itself.)
   function hits(b, p, h, r = 0.4) {
     const x0 = p[0] - r, x1 = p[0] + r, z0 = p[2] - r, z1 = p[2] + r, y0 = p[1], y1 = p[1] + h;
     const f = b.field;
@@ -712,6 +717,7 @@ window.Place = (() => {
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + b.raised[id];
     }
     b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
+    if (b.core && out.length) window.Core.sync(b, out.map((c) => c.id));
     return out;
   }
   // The chunk a block is drawn in (by its low corner: a fall keeps it).

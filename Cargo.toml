@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["crates/paperdoll", "crates/kit", "game"]
+members = ["crates/paperdoll", "crates/kit", "crates/core", "game"]

@@ -1,0 +1,13 @@
+[package]
+name = "clash-core"
+version = "0.1.0"
+edition = "2024"
+
+# The shared core: the fighter's code, written once, run by the page (as
+# WebAssembly, game/client/core.wasm: tools/build-core.sh) and, later, by the
+# server natively for the deathmatch's bots.
+[lib]
+name = "clash_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

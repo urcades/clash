@@ -242,7 +242,20 @@ change as it grows, and the look with them). Still seen: the bots' pages send
 `meets` for rounds already lodged or landed (refused, harmless), and many sword
 contacts are refused as "flinched" or "armour turned it" (rules, not lag).
 
-Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
+**Shared Rust core** (2026-12-16, in progress; design:
+`docs/superpowers/specs/2026-12-16-rust-core-design.md`): the fighter's code
+moved, a part at a time, into one Rust crate (`crates/core`) that the page and
+the bots' host run as WebAssembly (`game/client/core.wasm`, built by
+`tools/build-core.sh`), so the player, the clone and the bots run the same
+code; once the whole bot is there the server runs its bots natively, with no
+node helper. Slice 1: the clone's map and ways over the place (Nav: its map,
+the way, the reachable places, the straight walk) and the place's queries
+under them. Bit for bit what the JS did (a recorded match replayed sends the
+same lines; the map, every way, spot and straight walk the same on all three
+places); the map builds about 2.7 times faster (the arena 1.3 s to 0.5 s);
+the bots' CPU is the same within noise (the way-finding was about 5 % of it).
+
+Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no
 flesh reached; a heavy two-handed mace swing is about 1047), so the spun
