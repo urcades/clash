@@ -25,7 +25,9 @@ pub mod motion;
 pub mod nav;
 pub mod place;
 pub mod rig;
+pub mod val;
 pub mod walk;
+pub mod weather_mind;
 
 #[cfg(target_arch = "wasm32")]
 mod ffi;

@@ -638,3 +638,63 @@ pub unsafe extern "C" fn cower_pose(h: u32) {
         }
     }
 }
+
+// ---- page records on a tape (crate::val) ----
+
+static mut TAPE: Vec<f64> = Vec::new();
+static mut TAPE_OUT: Vec<f64> = Vec::new();
+
+/// Room for `n` f64s of tape in (the page writes there, then calls).
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_ptr(n: u32) -> u32 {
+    let t = unsafe { &mut TAPE };
+    if t.len() < n as usize {
+        t.resize(n as usize, 0.0);
+    }
+    t.as_ptr() as usize as u32
+}
+/// Where the last call's answer tape is.
+#[unsafe(no_mangle)]
+#[allow(static_mut_refs)]
+pub extern "C" fn tape_out_ptr() -> u32 {
+    unsafe { TAPE_OUT.as_ptr() as usize as u32 }
+}
+#[allow(static_mut_refs)]
+fn tape_args() -> Vec<crate::val::Val> {
+    let t = unsafe { &TAPE };
+    let mut i = 0;
+    crate::val::read(t, &mut i).items().to_vec()
+}
+/// Writes the answer; its length.
+#[allow(static_mut_refs)]
+fn tape_answer(v: &crate::val::Val) -> u32 {
+    let t = unsafe { &mut TAPE_OUT };
+    t.clear();
+    crate::val::tell_all(t);
+    crate::val::write(t, v);
+    t.len() as u32
+}
+
+// ---- the weather mind ----
+
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_cost(drag: f64, depth: f64, grip: f64, fire: u32, slip: f64, foot: f64) -> f64 {
+    crate::weather_mind::cost(drag, depth, grip, fire != 0, slip, foot)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_temper(by: f64, fog: f64, snow: f64, shiver: f64, fog_bold: f64, cold_bold: f64) -> f64 {
+    crate::weather_mind::temper(by, fog, snow, shiver, fog_bold, cold_bold)
+}
+/// `WeatherMind.decide`: the tape holds [w, view, d, belief, ctx, k, now];
+/// the answer is [w, out] (out undefined: off, the page keeps `d`).
+#[unsafe(no_mangle)]
+pub extern "C" fn weather_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let now = a[6].num();
+    let mut w = a[0].spread();
+    let out = crate::weather_mind::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], now);
+    tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef)]))
+}
