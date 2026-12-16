@@ -185,6 +185,13 @@ A part moves when the loop around it moves with it.
      core's mirror of the place (`Core.place`) and Hazard's zones. Checked
      over 15,900 random senses and decisions on the arena and the hall
      against the old brink.js.
+     Dress (`dress.rs`, slice 5p): the choice by the player's weapon (its
+     head, through Blade's reading; cached by head, style and muscle),
+     the reasons to go back and the time for it (Gear's `there`,
+     `yours`), the trip and its takes. The page hands it its stand's
+     mannequins and the one Stand.nearest names; its memory's Sets cross
+     as lists. Checked over 42,000 random decisions against the old
+     dress.js.
      A call may now be made from inside another's callback (`Core.call`
      keeps each call's page objects apart and tells the core's new
      strings first: `tape_tell`); every tape export answers, even one

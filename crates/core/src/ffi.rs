@@ -1290,3 +1290,31 @@ pub extern "C" fn brink_fn() -> u32 {
     };
     tape_answer(&e.map(|e| e.to_val()).unwrap_or(Val::Null))
 }
+
+// ---- the clone at its armour stand (slice 5p) ----
+/// Tape [st, view, d, ctx, knobs, now, mannequins, nearSuit] → [st, {
+/// decision, line, say, dressing }] (Dress.decide; st's Sets as lists).
+#[unsafe(no_mangle)]
+pub extern "C" fn dress_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut st = a[0].spread();
+    let r = crate::dress::decide(&mut st, &a[1], &a[2], &a[3], &a[4], a[5].num(), &a[6], a[7].num());
+    tape_answer(&Val::Arr(vec![st, r]))
+}
+/// Tape [name, ...]: choose [head (null: none), style, muscle] or arrows
+/// [] → the ten suits.
+#[unsafe(no_mangle)]
+pub extern "C" fn dress_fn() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(4, Val::Undef);
+    let list = |v: Vec<f64>| Val::Arr(v.into_iter().map(Val::Num).collect());
+    let r = match a[0].str().unwrap_or("") {
+        "choose" => list(crate::dress::choose(if a[1].nullish() { None } else { Some(crate::blade::head_of(&a[1])) }, a[2].str().unwrap_or(""), if a[3].is_undef() { 1000.0 } else { a[3].num() }, None)),
+        "arrows" => list(crate::dress::arrows(None)),
+        _ => Val::Undef,
+    };
+    tape_answer(&r)
+}

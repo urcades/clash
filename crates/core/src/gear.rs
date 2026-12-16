@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 const STOPPED_N: f64 = 3.0;
 const SHOVE_AFTER: f64 = 2.0;
-const TAKE_S: f64 = 0.5;
+pub const TAKE_S: f64 = 0.5;
 const MARGIN: f64 = 0.15;
 const REACH_W: f64 = 0.5;
 const REACH_CAP: f64 = 0.6;
@@ -269,10 +269,10 @@ pub fn blow(g: &mut Val, result: &str) {
     g.set("guardStops", Val::Num(gs));
 }
 
-fn there(m: [f64; 2], stand: [f64; 2], speed: f64) -> f64 {
+pub fn there(m: [f64; 2], stand: [f64; 2], speed: f64) -> f64 {
     js::hypot(stand[0] - m[0], stand[1] - m[1]) / js::max(0.1, speed)
 }
-fn yours_at(p: [f64; 2], stand: [f64; 2], you_speed: f64, within: &[f64]) -> f64 {
+pub fn yours_at(p: [f64; 2], stand: [f64; 2], you_speed: f64, within: &[f64]) -> f64 {
     js::max(0.0, within.iter().fold(js::hypot(stand[0] - p[0], stand[1] - p[1]), |d, w| d - w)) / js::max(0.1, you_speed)
 }
 
