@@ -38,46 +38,15 @@ window.Mend = (() => {
     return open.some((w) => w.artery || w.drain >= knobs.wrapUl) || (ctx.woozy > 0);
   }
 
+  // (slice 5g: the decision is the core's, crates/core/src/mend.rs; it is
+  // handed only what it reads)
+  const viewOf = (v) => v && { self: v.self && { pos: v.self.pos }, other: v.other && { pos: v.other.pos } };
+  const ctxOf = (c) => c && { down: c.down, bandages: c.bandages, rolls: c.rolls, hands: c.hands, wounds: c.wounds, force: c.force, woozy: c.woozy, struck: c.struck, wrapMs: c.wrapMs };
+  const knobsOf = (k) => k && { wrapUl: k.wrapUl, range: k.range, retryMs: k.retryMs };
   function decide(m, view, d, ctx, knobs, now) {
-    const out = { decision: d, line: null, say: null, wrapping: m.state === "wrap" };
-    const wrapping = m.state === "wrap";
-    if (ctx && ctx.struck && m.state !== "idle") {
-      m.state = "idle";
-      m.retryAt = now + knobs.retryMs;
-      m.interrupted++;
-      return { ...out, line: wrapping ? "wrap-stop 2" : null, say: "a blow: the wrap waits", wrapping: false };
-    }
-    if (!wants(ctx, knobs) || (!ctx.force && now < m.retryAt)) {
-      if (wrapping) { m.state = "idle"; return { ...out, line: "wrap-stop 2", wrapping: false }; }
-      m.state = "idle";
-      return out;
-    }
-    if (!view || !view.self || !view.other) return out;
-    const M = [view.self.pos[0], view.self.pos[2]], P = [view.other.pos[0], view.other.pos[2]];
-    const dx = M[0] - P[0], dz = M[1] - P[1], dist = Math.hypot(dx, dz);
-    const still = { ...d, attack: null, dash: false, run: false, dashIn: false, crouch: false, goal: M.slice(), pace: null, intent: "mend", mode: "mend" };
-    if (m.state === "wrap") {
-      if (now - m.since >= ctx.wrapMs) {
-        m.state = "idle";
-        m.wraps++;
-        // (deathmatch fix-ups: and not again for AGAIN_MS, as the player's
-        // wrap, Belt.frame: its belt and wounds as the server leaves them
-        // are not here yet, and a wrap started on the old ones is refused)
-        m.retryAt = Math.max(m.retryAt, now + AGAIN_MS);
-        return { decision: still, line: "wrap-done 2", say: "wrapped a wound", wrapping: false };
-      }
-      return { decision: still, line: null, say: "wrapping", wrapping: true };
-    }
-    if (!ctx.force && dist < knobs.range) {
-      m.state = "back";
-      const k = dist > 1e-6 ? STEP / dist : 0;
-      const goal = [Math.max(-limit(), Math.min(limit(), M[0] + dx * k)), Math.max(-limit(), Math.min(limit(), M[1] + dz * k))];
-      const face = Math.atan2(M[0] - P[0], M[1] - P[1]);
-      return { decision: { ...d, attack: null, dash: false, dashIn: false, run: true, goal, face, pace: null, intent: "mend", mode: "mend" }, line: null, say: "backing off to wrap", wrapping: false };
-    }
-    m.state = "wrap";
-    m.since = now;
-    return { decision: still, line: "wrap 2", say: "wrapping", wrapping: true };
+    const [m2, out] = window.Core.mendDecide(m, viewOf(view), d, ctxOf(ctx), knobsOf(knobs), now, limit());
+    Object.assign(m, m2);
+    return out;
   }
 
   return { create, reset, decide, wants, get LIMIT() { return limit(); }, STEP };

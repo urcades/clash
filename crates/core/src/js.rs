@@ -130,6 +130,20 @@ pub fn or0(x: f64) -> f64 {
     if x.is_nan() { 0.0 } else { x }
 }
 
+/// `String(x)` for a number (integers and short decimals: what the page's
+/// messages show).
+pub fn show(x: f64) -> String {
+    if x.is_nan() {
+        "NaN".into()
+    } else if x.is_infinite() {
+        if x > 0.0 { "Infinity" } else { "-Infinity" }.into()
+    } else if x == 0.0 {
+        "0".into()
+    } else {
+        format!("{x}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

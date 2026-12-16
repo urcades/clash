@@ -38,7 +38,7 @@ window.Core = (() => {
   }
   // what the core calls back: 0 a search's danger, 1 a straight walk's
   // danger, 2 its footing, 3 whether a point is under water (a flight's) (each set for the call that needs it)
-  const cbs = [null, null, null, null, null, null];
+  const cbs = [null, null, null, null, null, null, null, null];
   const clock = typeof performance !== "undefined" ? () => performance.now() : () => Date.now();
   const X = new WebAssembly.Instance(new WebAssembly.Module(decode(B64)), { env: { cb: (k, x, y, z) => cbs[k](x, y, z), now: clock, msin: Math.sin, mcos: Math.cos } }).exports;
   const mem = () => X.memory.buffer;
@@ -417,8 +417,18 @@ window.Core = (() => {
     cbs[5] = inside ? (x, z) => (inside([x, z]) ? 1 : 0) : null;
     try { return call("ward_decide", [w, view, d, belief, gear, knobs, now, hurt, hasSenses, !!inside], 3); } finally { cbs[4] = cbs[5] = null; }
   }
+  // ---- the clone's wind and dash (slice 5f) ----
+  // (`ducks` Bout's trial of the duck; `scale(gap, by)` Pace.dashScale, null as NaN)
+  function paceDecide(p, view, d, belief, ctx, knobs, now, rng, pre, ducks, scale) {
+    cbs[4] = rng || null;
+    cbs[6] = () => (ducks() ? 1 : 0);
+    cbs[7] = (gap, by) => { const s = scale(gap, by); return s === null ? NaN : s; };
+    try { return call("pace_decide", [p, view, d, belief, ctx, knobs, now, pre], 4); } finally { cbs[4] = cbs[6] = cbs[7] = null; }
+  }
+  // ---- the clone's wrapping (slice 5g) ----
+  const mendDecide = (m, view, d, ctx, knobs, now, limit) => call("mend_decide", [m, view, d, ctx, knobs, now, limit], 3);
   const weatherDecide = (w, view, d, belief, ctx, k, now) => call("weather_decide", [w, view, d, belief, ctx, k, now], 3);
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

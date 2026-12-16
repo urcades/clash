@@ -861,3 +861,52 @@ pub extern "C" fn ward_decide() -> u32 {
     let (out, guard, aim, say) = crate::ward::decide(&mut w, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &hurt, a[8].truthy(), &mut inside);
     tape_answer(&Val::Arr(vec![w, out.unwrap_or(Val::Undef), guard.into(), aim, say.into()]))
 }
+
+// ---- the clone's wind and dash (slice 5f) ----
+/// Tape [p, view, d, belief, ctx, knobs, now, pre] → [p, decision
+/// (undefined: `d` itself), guard, say]; `pre` [wind, fresh, dashCost,
+/// lightCost, attackCost, seen, strikeAt, hold, atRack, dashSpeed, dashBy,
+/// room [r, x0, x1, wallZ] | null]. Bout's trial of a duck is asked of the
+/// page (cb 6), the dash scale for a gap too (cb 7: NaN for none).
+#[unsafe(no_mangle)]
+pub extern "C" fn pace_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(8, Val::Undef);
+    let mut p = a[0].spread();
+    let q = &a[7];
+    let rm = q.at(11);
+    let pre = crate::pace::Pre {
+        wind: q.at(0).truthy(),
+        fresh: q.at(1).num(),
+        dash_cost: q.at(2).num(),
+        light_cost: q.at(3).num(),
+        attack_cost: q.at(4).num(),
+        seen: q.at(5).clone(),
+        strike_at: q.at(6).num(),
+        hold: q.at(7).num(),
+        at_rack: q.at(8).truthy(),
+        dash_speed: q.at(9).num(),
+        dash_by: q.at(10).num(),
+        room: if rm.nullish() { None } else { Some(crate::room::Room { r: rm.n(0), x0: rm.n(1), x1: rm.n(2), wz: rm.n(3) }) },
+    };
+    let mut ducks = || unsafe { cb(6, 0.0, 0.0, 0.0) } != 0.0;
+    let mut scale = |gap: f64, by: f64| {
+        let s = unsafe { cb(7, gap, by, 0.0) };
+        if s.is_nan() { None } else { Some(s) }
+    };
+    let (out, guard, say) = crate::pace::decide(&mut p, &a[1], &a[2], &a[3], &a[4], &a[5], a[6].num(), &mut page_rng(), &pre, &mut ducks, &mut scale);
+    tape_answer(&Val::Arr(vec![p, out.unwrap_or(Val::Undef), guard.into(), say.into()]))
+}
+
+// ---- the clone's wrapping (slice 5g) ----
+/// Tape [m, view, d, ctx, knobs, now, limit] → [m, { decision, line, say, wrapping }].
+#[unsafe(no_mangle)]
+pub extern "C" fn mend_decide() -> u32 {
+    use crate::val::Val;
+    let mut a = tape_args();
+    a.resize(7, Val::Undef);
+    let mut m = a[0].spread();
+    let r = crate::mend::decide(&mut m, &a[1], &a[2], &a[3], &a[4], a[5].num(), a[6].num());
+    tape_answer(&Val::Arr(vec![m, r]))
+}

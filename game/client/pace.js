@@ -147,7 +147,7 @@ window.Pace = (() => {
   // Whether the crouch takes it under a seen swing `s`: the player's blade
   // (`blade`, Bout.view's) swung at its aim meets its standing head and
   // passes clear of its crouched head and neck (Bout.trial).
-  function ducks(blade, s, dist, drop) {
+  function ducksUnder(blade, s, dist, drop) {
     const B = window.Bout;
     if (!blade || !B || !B.trial || LEVEL_KINDS.includes(s.variant)) return false;
     const at = (f, down) => B.trial(blade, s.kind, s.variant, s.height, dist, 0, f * TALL - down);
@@ -162,145 +162,48 @@ window.Pace = (() => {
     return Math.abs(you.pos[2]) > -wallZ() - RACK_NEAR && you.pos[0] >= Math.min(...xs) - RACK_SIDE && you.pos[0] <= Math.max(...xs) + RACK_SIDE;
   }
 
-  function decide(p, view, d, belief, ctx, k, now, rng) {
-    const c = ctx || {};
-    const off = { decision: d, guard: !!c.guard, say: "" };
-    if (!on(k) || !view || !view.fighting || !view.self || !view.other || !d) {
-      if (p.breathing || p.say) reset(p);
-      return off;
-    }
-    const me = view.self, you = view.other;
-    if (me.alive === false || me.awake === false || d.intent === "helpless" || (me.posture || 0) !== 0) return off;
-    const F = window.Feet, W = window.Wind, wk = c.wind || (W ? W.DEFAULTS : {});
-    const f = figures(k, wk);
-    if (now >= p.errUntil) {
-      p.err = (rng() * (1 + HOPE) - HOPE) * f.misjudge;
-      p.errUntil = now + MISJUDGE_MS;
-    }
-    const judged = num(me.wind, 1000) + p.err;
-    // (slice 4: its dash and blows at what they will really cost, its dash
-    // the one its burden lets it make)
+  // (slice 5f: the decision is the core's, crates/core/src/pace.rs; it is
+  // handed only what it reads, with what needs the page's other parts
+  // worked out first or asked for)
+  const selfOf = (me) => me && { alive: me.alive, awake: me.awake, posture: me.posture, wind: me.wind, pos: me.pos, radius: me.radius, reach: me.reach, swinging: me.swinging };
+  const otherOf = (you) => you && { alive: you.alive, down: you.down, pos: you.pos, radius: you.radius, reach: you.reach, swing: you.swing, vel: you.vel, look: you.look && { breath: you.look.breath, opened: you.look.opened } };
+  const viewOf = (v) => v && { fighting: v.fighting, self: selfOf(v.self), other: otherOf(v.other) };
+  const readOf = (r) => r && { t0: r.t0, level: r.level, plan: r.plan && { act: r.plan.act } };
+  const ctxOf = (c) => c && { guard: c.guard, gasping: c.gasping, ready: c.ready, crouchMs: c.crouchMs, ward: c.ward && { read: readOf(c.ward.read) } };
+  const knobsOf = (k) => k && { pace: k.pace, mind: k.mind, skill: k.skill, bold: k.bold, walk: k.walk };
+  const NO_PRE = [false, 500, 180, 70, 0, null, 0, 2, false, 12.5, 1, null];
+  function preOf(view, d, ctx, k) {
+    if (!on(k) || !view || !view.self || !view.other || !d) return NO_PRE;
+    const c = ctx || {}, me = view.self, you = view.other;
+    const F = window.Feet, W = window.Wind, M = window.Move, wk = c.wind || (W ? W.DEFAULTS : {});
     const bd = c.burden || {}, dashBy = Number(bd.dash) > 0 ? Number(bd.dash) : 1;
     const swingOf = (a) => (typeof c.swing === "function" ? c.swing(a) : null);
-    const dashCost = W ? W.cost("dash", { scale: bd.dashCost }, wk) : 180, lightCost = W ? cost({ kind: "light" }, wk, 0, swingOf({ kind: "light" })) : 70;
-    const sees = !belief || belief.kind === "sees";
-    const look = (sees && you.look) || {};
-    const breath = sees ? look.breath || "easy" : "easy";
-    const S = window.Blade && window.Blade.on(k) ? window.Blade.seen(view) : null;
-    const dist = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]) || 1e-6;
-    const u = [(me.pos[0] - you.pos[0]) / dist, (me.pos[2] - you.pos[2]) / dist];
     const radii = (me.radius || 0) + (you.radius || 0);
     const strikeAt = F ? F.strike(num(me.reach, 1), radii) : Math.max(0.7 * num(me.reach, 1), radii);
-    const floor = f.floor - (breath === "gasping" ? HARD_DEEP : breath === "hard" ? HARD_DEEP / 2 : 0);
-    const worth = !!look.opened || !!you.down || breath === "gasping";
-    const face = yawTo(me.pos, you.pos);
-    const inside = (q) => !F || F.inside(q);
-    let out = d, guard = !!c.guard, say = "", word = null;
-    const rearm = d.intent === "rearm";
-
-    // --- breathing: out of its ring until it has its wind back ---
-    if (W && c.gasping) p.breathing = true;
-    else if (p.breathing) { if (judged >= f.ready) p.breathing = false; }
-    else if (judged - lightCost < floor) p.breathing = true;
-    const pressing = breath === "gasping" && !you.down && you.alive !== false && judged >= lightCost && !c.gasping && !rearm;
-    if (p.breathing && !pressing && !rearm) {
-      const hold = F ? F.hold(num(you.reach, 1.3) || num(me.reach, 1), strikeAt, k) : 2;
-      const back = Math.max(hold + BREATHE_OUT, dist);
-      const goal = F ? F.keep([you.pos[0] + u[0] * back, you.pos[2] + u[1] * back]) : [you.pos[0] + u[0] * back, you.pos[2] + u[1] * back];
-      out = { ...out, goal: dist < back - 0.05 ? goal : [me.pos[0], me.pos[2]], face, pace: null };
-      word = "breathing";
-      say = c.gasping ? "gasping, backing off to breathe" : `breathing (wind ${Math.round(judged)} of a floor ${Math.round(floor)})`;
-    }
-    if (pressing) {
-      const goal = F ? F.keep([you.pos[0] + u[0] * strikeAt, you.pos[2] + u[1] * strikeAt]) : [you.pos[0] + u[0] * strikeAt, you.pos[2] + u[1] * strikeAt];
-      out = { ...out, goal, face, pace: null };
-      word = "pressing";
-      say = "you are gasping: pressing";
-    }
-
-    // --- a blow it cannot afford is not thrown ---
-    if (out.attack) {
-      const cst = cost(out.attack, wk, num(c.chargeMs, 900), swingOf(out.attack));
-      const ok = judged - cst >= floor || worth;
-      if (!ok) { out = { ...out, attack: null }; say = say || `kept its wind (${Math.round(judged)}): no blow`; }
-      else if (p.breathing && !worth && !pressing) out = { ...out, attack: null };
-    }
-
-    // --- the swing it reads: duck under, or dash back out ---
-    const w = c.ward, r = w && w.read, s = sees ? you.swing || null : null;
-    let dash = false, dashIn = false, scale = null, crouch = null;
-    const threat = s && r && r.t0 === s.t0 && s.landAt !== null && dist <= num(you.reach, 1.3) + radii + REACH_PAD;
-    if (threat && s.stage !== "recover") {
-      const left = s.landAt - now, act = r.plan ? r.plan.act : null;
-      if (p.duckT0 !== s.t0 && (act === "late" || act === "guard") && r.level === 1 && left >= num(c.crouchMs, 150) + DUCK_LAG_MS && ducks(you.blade, s, dist, num(c.crouchDrop, 0.3))) {
-        p.duckT0 = s.t0;
-        p.duckUntil = s.endAt + 100;
-      }
-      if (p.duckT0 !== s.t0 && act === "late" && now - p.dashAt >= NEED_GAP_MS && judged >= dashCost) {
-        const need = num(you.reach, 1.3) + radii + OUT_PAD - dist;
-        const M = window.Move, speed = (M ? M.dashSpeed(1) : 12.5) * dashBy;
-        if (need > 0 && left >= need / speed * 1000 + DASH_LAG_MS && inside([me.pos[0] + u[0] * 2.5, me.pos[2] + u[1] * 2.5])) {
-          dash = true;
-          say = "read a blow too late: dashed out";
-        }
-      }
-    }
-    if (now < p.duckUntil && s && p.duckT0 === s.t0) { crouch = true; word = "ducking"; say = "ducked under a blow at its head"; }
-
-    // --- the lunge: in, at an opening that will close ---
-    const opening = S && (S.opened || S.busy || S.turned) && !you.down;
-    if (!dash && !crouch && opening && !p.breathing && !rearm && c.ready && !me.swinging && f.bold >= LUNGE_BOLD && now - p.dashAt >= DASH_GAP_MS) {
-      const gap = dist - strikeAt, spare = judged - dashCost - lightCost;
-      const sc = gap >= LUNGE_MIN ? dashScale(gap, dashBy) : null;
-      if (sc !== null && sc > 0.2 && (spare >= floor || (worth && spare >= 0))) {
-        dash = true; dashIn = true; scale = sc;
-        p.lungeUntil = now + LUNGE_MS;
-        say = `lunged in at ${S.opened ? "an opening" : S.turned ? "your back" : "your recovery"}`;
-      }
-    }
-    if (dash) {
-      p.dashAt = now;
-      out = { ...out, dash: true, dashIn, dashScale: scale, attack: dashIn ? out.attack : null };
-      guard = false; // (the guard is down to dash: the player's rule)
-      word = "dashing";
-    }
-    if (now < p.lungeUntil && !dash && !rearm) {
-      out = { ...out, goal: F ? F.keep([you.pos[0] + u[0] * strikeAt, you.pos[2] + u[1] * strikeAt]) : out.goal, face, pace: null };
-      word = word || "lunging";
-    }
-    if (crouch) out = { ...out, crouch: true };
-
-    // --- running: to a weapon, or on a player turned away or at the rack ---
-    if (!dash && !crouch && !p.breathing && !c.gasping && judged >= floor + RUN_SPARE) {
-      if (rearm && out.goal) {
-        if (Math.hypot(out.goal[0] - me.pos[0], out.goal[1] - me.pos[2]) > RUN_FAR) { out = { ...out, run: true, pace: null }; word = "running"; say = say || "running for a weapon"; }
-      } else if (S && (S.turned || atRack(you)) && !you.down && c.ready && !me.swinging && dist - strikeAt > RUN_FAR) {
-        const goal = F ? F.keep([you.pos[0] + u[0] * strikeAt, you.pos[2] + u[1] * strikeAt]) : out.goal;
-        out = { ...out, goal, face, run: true, pace: null };
-        word = "running";
-        say = say || (S.turned ? "you turned away: running in" : "you are at the rack: running in");
-      }
-    }
-    // (stepping in on a player it sees moving faster than it walks, or away
-    // from it: it runs to its stand rather than trail them: clone fix 2)
-    const vel = Array.isArray(you.vel) ? you.vel : null, yourSpeed = vel ? Math.hypot(vel[0], vel[1]) : 0;
-    const along = vel && yourSpeed > 1e-6 ? (vel[0] * u[0] + vel[1] * u[1]) / yourSpeed : 0; // (−1: straight away from it)
-    const chasing = sees && vel && (yourSpeed >= num(k.walk, 2.8) * CHASE_SPEED || along <= -CHASE_AWAY) && d.intent === "in";
-    if (chasing && !out.run && !dash && !crouch && !p.breathing && !c.gasping && !rearm && !you.down && judged >= floor && out.goal && Math.hypot(out.goal[0] - me.pos[0], out.goal[1] - me.pos[2]) > CHASE_NEAR) {
-      out = { ...out, run: true, pace: null };
-      word = word || "running";
-      say = say || "you are getting away: running after you";
-    }
-    if (pressing && dist - strikeAt > RUN_FAR && !out.run && !c.gasping && judged >= lightCost + RUN_SPARE) out = { ...out, run: true };
-
-    if (word) out = { ...out, mode: `${d.mode || "fight"}, ${word}` };
-    if (breath !== "easy" && sees && !say) say = `you breathe ${breath === "hard" ? "hard" : "in gasps"}`;
-    if (say) p.say = say;
-    return { decision: out, guard, say };
+    const S = window.Blade && window.Blade.on(k) ? window.Blade.seen(view) : null;
+    return [
+      !!W, num(wk && wk.fresh, W ? W.DEFAULTS.fresh : 500),
+      W ? W.cost("dash", { scale: bd.dashCost }, wk) : 180, W ? cost({ kind: "light" }, wk, 0, swingOf({ kind: "light" })) : 70,
+      d.attack ? cost(d.attack, wk, num(c.chargeMs, 900), swingOf(d.attack)) : 0,
+      S && { opened: S.opened, busy: S.busy, turned: S.turned },
+      strikeAt, F ? F.hold(num(you.reach, 1.3) || num(me.reach, 1), strikeAt, k) : 2,
+      atRack(you), M ? M.dashSpeed(1) : 12.5, dashBy, F ? F.roomOf() : null,
+    ];
+  }
+  function decide(p, view, d, belief, ctx, k, now, rng) {
+    const pre = preOf(view, d, ctx, k);
+    const me = view && view.self, you = view && view.other;
+    const ducks = () => {
+      const dist = Math.hypot(me.pos[0] - you.pos[0], me.pos[2] - you.pos[2]) || 1e-6;
+      return ducksUnder(you.blade, you.swing, dist, num(ctx && ctx.crouchDrop, 0.3));
+    };
+    const [p2, out, guard, say] = window.Core.paceDecide(p, viewOf(view), d, belief && { kind: belief.kind }, ctxOf(ctx), knobsOf(k), now, rng, pre, ducks, dashScale);
+    Object.assign(p, p2);
+    return { decision: out === undefined ? d : out, guard, say };
   }
 
   return {
-    create, reset, on, knobs, breathOf, figures, cost, decide, ducks, dashLength, dashScale, atRack,
+    create, reset, on, knobs, breathOf, figures, cost, decide, ducks: ducksUnder, dashLength, dashScale, atRack,
     MARK_PAD, DEEP, READY_PAD, DUCK_PAD, BREATHE_OUT, HARD_DEEP, MISJUDGE, MISJUDGE_MS, DASH_GAP_MS, NEED_GAP_MS, LUNGE_MIN, LUNGE_MS, LUNGE_BOLD, RUN_FAR, RUN_SPARE, HIT,
   };
 })();

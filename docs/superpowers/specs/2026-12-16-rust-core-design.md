@@ -140,14 +140,18 @@ A part moves when the loop around it moves with it.
      the same tool.
    - Done: Cower (the helpless body), WeatherMind, Senses (its memory the
      core's), Mind (the plain mind), Ward (the clone's guard; whether a
-     point is in the room is still the page's, asked through the core).
+     point is in the room is still the page's, asked through the core),
+     Pace (its wind, dash, duck and run: the wind's costs, Blade's reading
+     and Move's dash worked out by the page first; Bout's trial of a duck
+     and a lunge's dash scale asked through the core; the room's figures
+     handed over, `crates/core/src/room.rs`), Mend (wrapping its wounds).
      Each exact over its random calls,
      the same lines sent, the bots' CPU the same within noise. Dm (the
      page's networking) and Creature (the kinds' drawing rows) are not
      the mind and stay: the view's `self.kind` carries the flags the mind
      reads. `Stand` is the armour stand, not a mind; the clone's armour
-     choices are Dress's. Ward is not called by the deathmatch bots, so the
-     recorded matches do not reach it: it is checked by random decisions
+     choices are Dress's. Ward, Pace and Mend are not called by the deathmatch bots, so
+     the recorded matches do not reach them: it is checked by random decisions
      and by whole simulated duels (`tools/duel-sim.mjs`, the same tables
      old and new).
 6. The server runs its bots natively: a bot's frame in Rust, in the server's
