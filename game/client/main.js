@@ -2942,6 +2942,31 @@ const duelMain = (DM) => {
     out.set([X[0], X[1], X[2], 0, Y[0], Y[1], Y[2], 0, Z[0], Z[1], Z[2], 0, T[0], T[1], T[2], 1]);
     return true;
   }
+  // (deathmatch) A puppet's gun along its look: its page posed its arms
+  // (gunPose) but sends angles only, so here its look is its head's way
+  // (Motion's face turns the head to the look; the gun's twist keeps it
+  // there) and the gun shows while its trigger hand is closed as the gun
+  // pose closes it (Gun.GUN_CURL: not reloading, swinging or carrying).
+  // Without it gunMatrix finds no look and the gun is carried as a blade is.
+  function puppetGun(body, bones) {
+    const st = gunShows.get(body), n = npcs.get(body), A = rig && Bow.armsOf(rig);
+    if (!st || !n || !n.angles || !A) return;
+    const xb = Bow.held(holds, arms, body);
+    const gun = Gun.held(holds, arms, body) || (xb && Bow.spans(xb.row) ? { item: xb.item, weapon: xb.weapon, hand: 1, row: xb.row } : null);
+    const side = gun && gun.hand ? "right" : "left", f = n.angles[`${side}-fingers`];
+    const posed = !!gun && !n.f.locked && !!f && Math.abs(f[0] - Gun.GUN_CURL) < 3;
+    st.w = posed ? 1 : 0;
+    st.held = !!gun;
+    st.look = null;
+    if (!posed) return;
+    const o = 16 * A.head, l = Math.hypot(bones[o + 8], bones[o + 9], bones[o + 10]) || 1;
+    st.look = [-bones[o + 8] / l, -bones[o + 9] / l, -bones[o + 10] / l];
+    st.barrel = null;
+    st.kick = 0;
+    st.item = gun.item;
+    st.weapon = gun.weapon;
+    st.side = side;
+  }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
   // (realistic guns, the owner: "blood should splatter copiously when an
@@ -12291,6 +12316,7 @@ const duelMain = (DM) => {
           if (coff) noteHeld(cb.id, coff, null);
           followHeld(cb.id, cb.bones);
           const rc = cc && lastHeld.get(cb.id)[cc.held.hand], ro = coff && lastHeld.get(cb.id)[coff.held.hand];
+          if (cb.puppet) puppetGun(cb.id, cb.bones); // (deathmatch: its gun along its look, not carried as a blade)
           if (rc && rc.at) gunMatrix(cb.id, cc.held.id, cb.bones, rc.bones); // (firearms: the gun along the look)
           if (ro && ro.at) gunMatrix(cb.id, coff.held.id, cb.bones, ro.bones);
           if (rc && rc.at && showItem(cb.draw.sword, cc.held.id, cc.model, modelRows(cc), false) && !bowShown(cb.id)) bodies.push({ id: cb.draw.sword, bones: rc.bones, rest: swordRest, hide: NO_HIDE });
