@@ -155,11 +155,18 @@ pub struct Npc {
     pub hit_seen: f64,
     /// Its wind (`n.wind`).
     pub wind: super::wind::Wind,
+    /// Its minds' memories.
+    pub minds: super::minds::State,
+    /// `n.pushy`, `n.press` (Brink's), `n.vel`, `n.prevAt`.
+    pub pushy: f64,
+    pub press: bool,
+    pub vel: [f64; 3],
+    pub prev_at: Option<(f64, [f64; 3])>,
 }
 
 impl Npc {
     /// makeNpc(id), as far as ported.
-    pub fn new(id: i64, place: Option<&Built>) -> Npc {
+    pub fn new(id: i64, place: Option<&Built>, minds: super::minds::State) -> Npc {
         let state = clone::create(place);
         Npc {
             id,
@@ -179,6 +186,11 @@ impl Npc {
             hit_at: f64::NEG_INFINITY,
             hit_seen: f64::NEG_INFINITY,
             wind: super::wind::Wind::default(),
+            minds,
+            pushy: 0.0,
+            press: false,
+            vel: [0.0; 3],
+            prev_at: None,
         }
     }
 }

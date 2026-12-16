@@ -314,3 +314,119 @@ pub fn brink_args(st: &Val, ctx: &Val, place: Val, zones: Val, k: &Val, now: f64
     let c = pick_of(ctx, &["me", "you", "youDown", "youAlive", "radii", "stand", "shovedMe", "shovedYou", "take"]);
     list(vec![st.clone(), Val::Undef, c, place, zones, k.clone(), now.into()])
 }
+
+/// A bot's minds' memories (makeNpc's: n.mind, feet, senses, ward, pace,
+/// kit, mend, arch, thr, gnr, wits, brink, hazardState, dress), the core's
+/// records kept as the page keeps them.
+pub struct State {
+    pub mind: Mind,
+    pub feet: Val,
+    pub senses: Box<clash_core::senses::Senses>,
+    pub ward: Val,
+    pub pace: Val,
+    pub kit: Val,
+    pub mend: Val,
+    pub arch: Val,
+    pub thr: Val,
+    pub gnr: Val,
+    pub wits: Val,
+    pub brink: Val,
+    pub hazard: Val,
+    pub dress: Val,
+    pub cower: clash_core::cower::Cower,
+}
+
+const NI: f64 = f64::NEG_INFINITY;
+
+pub fn feet_create() -> Val {
+    rec! { "phase" => "hold", "until" => Val::Null, "side" => 0.0, "sideUntil" => 0.0, "inAt" => 0.0, "want" => Val::Null, "round" => 0.0, "refuge" => Val::Null, "help" => Val::Null, "blow" => Val::Null, "near" => Val::Null, "struck" => Val::Null, "aimed" => Val::Null }
+}
+pub fn ward_create() -> Val {
+    rec! { "read" => Val::Null, "plan" => Val::Null, "up" => false, "upAt" => NI, "heldSince" => Val::Null, "restUntil" => NI, "tired" => false, "openUntil" => NI, "blindUntil" => NI, "blindSide" => 0.0, "say" => "", "seenT0" => Val::Null, "firstAt" => 0.0 }
+}
+pub fn pace_create() -> Val {
+    rec! { "err" => 0.0, "errUntil" => NI, "breathing" => false, "dashAt" => NI, "lungeUntil" => NI, "duckUntil" => NI, "duckT0" => Val::Null, "say" => "" }
+}
+pub fn gear_create() -> Val {
+    rec! {
+        "first" => true, "shove" => Val::Null, "lastChange" => NI, "you" => Val::Undef, "youChangedAt" => NI, "suit" => Val::Undef, "stopped" => 0.0, "guardStops" => 0.0, "trip" => Val::Null, "two" => Val::Null,
+        "upSince" => Val::Null, "turn" => 0.0, "blowAt" => NI, "trips" => 0.0, "shoves" => 0.0, "stows" => 0.0, "farSince" => Val::Null, "picks" => list(vec![]), "follow" => Val::Null, "follows" => 0.0, "pushShoveAt" => NI,
+    }
+}
+pub fn mend_create() -> Val {
+    rec! { "state" => "idle", "since" => 0.0, "retryAt" => NI, "wraps" => 0.0, "interrupted" => 0.0 }
+}
+/// Archer.create (its `fetched` a list here, as it crosses).
+pub fn archer_create() -> Val {
+    rec! {
+        "draw" => Val::Null, "readyAt" => NI, "weave" => Val::Null, "changeAt" => NI, "fetch" => Val::Null, "fetched" => list(vec![]), "pull" => Val::Null, "pullAt" => NI, "bowThrow" => Val::Null,
+        "shots" => 0.0, "changes" => 0.0, "fetches" => 0.0, "pulls" => 0.0, "pullsStopped" => 0.0, "letdowns" => 0.0, "bowThrows" => 0.0,
+    }
+}
+pub fn thrower_create() -> Val {
+    rec! { "inBand" => Val::Null, "weave" => Val::Null, "threw" => Val::Null, "throws" => 0.0, "letdowns" => 0.0, "draws" => 0.0, "dodgeMs" => 0.0, "lastAt" => Val::Null }
+}
+pub fn gunner_create() -> Val {
+    rec! { "burst" => 0.0, "readyAt" => NI, "reload" => Val::Null, "shots" => 0.0, "bursts" => 0.0, "reloads" => 0.0, "reloadsStopped" => 0.0, "puts" => 0.0, "putAt" => NI }
+}
+pub fn weather_create() -> Val {
+    rec! { "trailT" => NI, "trailKind" => Val::Null, "lightAt" => NI, "circle" => Val::Null, "follows" => 0.0, "warms" => 0.0, "closes" => 0.0, "cares" => 0.0, "torches" => 0.0 }
+}
+pub fn brink_create() -> Val {
+    rec! { "at" => NI, "you" => Val::Null, "back" => Val::Null, "behind" => Val::Null, "backUntil" => NI, "backGoal" => Val::Null, "kind" => Val::Null, "counts" => rec! { "back" => 0.0, "press" => 0.0, "drive" => 0.0, "round" => 0.0 } }
+}
+pub fn hazard_create() -> Val {
+    rec! { "save" => Val::Null, "wait" => Val::Null, "chance" => Val::Null, "next" => 0.0, "hold" => 0.0, "tries" => 0.0, "swung" => false, "done" => list(vec![]) }
+}
+
+/// `Object.assign(x, create(), { keep: x.keep, ... })`.
+fn reset_keeping(x: &mut Val, fresh: Val, keep: &[&str]) {
+    let kept: Vec<(&str, Val)> = keep.iter().map(|k| (*k, x.get(k).clone())).collect();
+    assign(x, &fresh);
+    for (k, v) in kept {
+        x.set(k, v);
+    }
+}
+
+impl State {
+    /// makeNpc's: the mind rested from `now` (two draws: its pause, and
+    /// Cower's seed).
+    pub fn new(now: f64, knobs: &Val, rng: &mut dyn FnMut() -> f64) -> State {
+        let next_at = clash_core::mind::swung(now, knobs.get("pauseMin").num(), knobs.get("pauseMax").num(), rng);
+        let cower = clash_core::cower::create(rng() * 1000.0);
+        State {
+            mind: Mind { next_at, took_at: Val::Null, resting: false },
+            feet: feet_create(),
+            senses: Box::new(clash_core::senses::Senses::new()),
+            ward: ward_create(),
+            pace: pace_create(),
+            kit: gear_create(),
+            mend: mend_create(),
+            arch: archer_create(),
+            thr: thrower_create(),
+            gnr: gunner_create(),
+            wits: weather_create(),
+            brink: brink_create(),
+            hazard: hazard_create(),
+            dress: Val::Null,
+            cower,
+        }
+    }
+    /// cloneReborn's: a rested mind, new feet and Cower (two draws).
+    pub fn reborn(&mut self, now: f64, knobs: &Val, rng: &mut dyn FnMut() -> f64) {
+        self.mind = Mind { next_at: clash_core::mind::swung(now, knobs.get("pauseMin").num(), knobs.get("pauseMax").num(), rng), took_at: Val::Null, resting: false };
+        self.feet = feet_create();
+        self.cower = clash_core::cower::create(rng() * 1000.0);
+    }
+    /// npcThink's priming of a new body's minds (Senses.prime is the caller's).
+    pub fn prime(&mut self) {
+        self.ward = ward_create();
+        self.wits = weather_create();
+        self.pace = pace_create();
+        reset_keeping(&mut self.kit, gear_create(), &["trips", "shoves", "stows", "picks", "follows"]);
+        reset_keeping(&mut self.brink, brink_create(), &["counts"]);
+        reset_keeping(&mut self.arch, archer_create(), &["shots", "changes", "fetches", "pulls", "pullsStopped", "letdowns", "bowThrows"]);
+        reset_keeping(&mut self.thr, thrower_create(), &["throws", "letdowns", "draws", "dodgeMs"]);
+        reset_keeping(&mut self.gnr, gunner_create(), &["shots", "bursts", "reloads", "reloadsStopped", "puts"]);
+    }
+}

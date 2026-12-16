@@ -71,6 +71,8 @@ pub struct World {
     pub rack: BTreeMap<i64, Option<crate::net::Held>>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
+    /// `Math.random` (the host's: keyed by the page's callers in a replay).
+    pub rng: Option<Box<dyn crate::rng::Random>>,
     /// The knobs the tuning frame sets.
     pub knobs: super::knobs::Knobs,
     /// The weapons module's state (muscle, swing timing, worn items).
@@ -102,7 +104,7 @@ impl World {
     }
 
     /// A message heard (main.js's `handlers[msg.type](msg)`).
-    pub fn heard(&mut self, _now: f64, msg: Msg) {
+    pub fn heard(&mut self, now: f64, msg: Msg) {
         match msg {
             Msg::Place { blocks, digest, plan, changes, .. } => self.on_place(blocks, digest, &plan, &changes),
             Msg::Tuning(values) => {
@@ -184,7 +186,7 @@ impl World {
             Msg::Snapshot { body, .. } => {
                 let body = i64::from(body);
                 if body > CLONE && body <= MAX_FIGHTERS {
-                    self.add_npc(body, None);
+                    self.add_npc(now, "snapshot", body, None);
                 }
                 self.sets.insert(body);
             }
@@ -224,14 +226,14 @@ impl World {
             }
             Msg::Fighter { body, pos, yaw } => {
                 let e = clone::Entry { pos: pos.map(|v| v as f64), yaw: yaw as f64, pitch: 0.0, roll: 0.0, posture: clone::STANDING };
-                self.add_npc(body, Some(e));
+                self.add_npc(now, "fighter", body, Some(e));
             }
             Msg::Stance(stances) => {
                 for (id, st) in &stances {
                     if !(*id > CLONE && *id <= MAX_FIGHTERS) {
                         continue;
                     }
-                    if !self.add_npc(*id, None) {
+                    if !self.add_npc(now, "stance", *id, None) {
                         continue;
                     }
                     let e = clone::Entry { pos: st.pos.map(|v| v as f64), yaw: st.yaw as f64, pitch: st.pitch as f64, roll: st.roll as f64, posture: st.posture };
@@ -346,14 +348,20 @@ impl World {
     }
 
     /// addNpc(id, stance): true when it is (or now is) here.
-    fn add_npc(&mut self, id: i64, stance: Option<clone::Entry>) -> bool {
+    fn add_npc(&mut self, now: f64, by: &str, id: i64, stance: Option<clone::Entry>) -> bool {
         if self.npc(id).is_some() {
             return true;
         }
         if !(id > CLONE && id <= MAX_FIGHTERS) || id == GHOST {
             return false;
         }
-        let mut n = Npc::new(id, self.place.as_ref());
+        let minds = {
+            let rng = self.rng.as_mut().expect("the world's rng");
+            let key = format!("makeNpc<addNpc<{by}<socket.onmessage<Socket.fire<?");
+            let mut draw = || rng.next(&key);
+            super::minds::State::new(now, &self.knobs.mind, &mut draw)
+        };
+        let mut n = Npc::new(id, self.place.as_ref(), minds);
         if let Some(r) = &self.rig {
             n.angles = Some(r.zero());
         }

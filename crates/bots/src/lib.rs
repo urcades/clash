@@ -27,14 +27,15 @@ use rng::Random;
 pub struct Host {
     /// `&guns`: the guns-only match (Shellshock).
     pub guns: bool,
-    rng: Box<dyn Random>,
     /// What the page knows of the match (main.js's closures).
     pub world: page::World,
 }
 
 impl Host {
     pub fn new(guns: bool, rng: Box<dyn Random>) -> Host {
-        Host { guns, rng, world: page::World::default() }
+        let mut world = page::World::default();
+        world.rng = Some(rng);
+        Host { guns, world }
     }
 
     /// A line sent on the socket (dropped while it is not open, as
@@ -86,7 +87,6 @@ impl Host {
 
     /// A frame of the page (requestAnimationFrame's), at `now`.
     pub fn frame(&mut self, now: f64) {
-        let _ = self.rng.next("frame");
         // TODO(6d): frameOnce up to here (main.js 11406-12076)
         self.world.choose_foes(now);
         // TODO(6d): each bot driven (npcThink), corpsesFrame
