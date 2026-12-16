@@ -15,6 +15,11 @@ an idle human seated through /dm/join and /ws?dm=).
 - The recording's reader (`rec.rs`), the keyed random streams (`rng.rs`,
   bots-replay.mjs's `seeded`), the replay (`bin/replay.rs`).
 - `dm-ping` answered `dm-pong <t>` (main.js 4980).
+- `bots-replay.mjs --dump <file>` and `replay --dump <file>` (to come in
+  Rust): each bot's state after each frame, one JSON line a frame, to find
+  the first frame and field where the port parts from the page.
+- Wind (`page/wind.rs`), Place's plan and build (`page/place.rs`: the
+  recorded match's place builds to the server's count and digest).
 - net.js's decoding (`net.rs`, `json.rs` for JSON.parse with JavaScript's
   key order): every message of the recorded Shellshock match decodes, and
   the same ones fail as in net.js (`bin/decode.rs`).
@@ -31,3 +36,32 @@ an idle human seated through /dm/join and /ws?dm=).
   respawn, live, clone (step, target), sight, voxels, cut, weapons, rack,
   blood, paint, ragdoll, pieces, air, gale, water, fire, sky, belt, pain,
   target, creature, stage, growth, fall, organs, mend's page side.
+
+## The page's frame, mapped (main.js `frameOnce`, 11405-12997)
+
+The host runs the whole page frame with a ghost player (PLAYER = GHOST, 7)
+whose own lines `Dm.hostLine` drops. What matters for the bots, in order:
+
+- 11406-11412: burdenMemo cleared, Nav.grow (NAV_MS 3), fallingFrame
+  (pieces falling), mechFrame, frameMs, flailClock, blowsDue, Hits.due,
+  shellHideDue.
+- 11413-11512: the ghost player's posture, Down, Crouch, Move.advance,
+  placeShove, **solidBodies** (all bodies: matters), landed/sendWet/
+  sendHeat/tellPoise for PLAYER (dropped by hostLine, but they draw rng
+  and touch shared state: check).
+- 11513-11725: overhead, panel, keys (R, eye, test, take, sheathe, grip,
+  doll queue, loadout), the player's swing machine, guard, wind: input
+  only, nothing for the ghost (no keys).
+- 11726-12076: `npcThink` (a closure, run per bot by `drive(n, npcThink)`
+  with the bot swapped in as `cb` and its foe as the player: asFoe).
+- 12077-12080: chooseFoes, each bot driven, corpsesFrame, dmFrame
+  (dm-at, 30 a second on a fixed 33 ms beat).
+- 12082-12139: the ring/respawn (not in the match), pulse, models,
+  sweepSets.
+- 12140-12315: `origins` (the rig: posing each body), 12316-12760 the
+  bodies posed (npcPose for each bot), bowPose.
+- 12761-12892: atFrame, layersFrame, trackHeld, cutFrame, liveFrame,
+  stuckFrame, aimFrame, aimEase, paintFrame.
+- 12893-12996: view, screen, noises heard (Noise.live), flails
+  (chainFrame, flailBlows), weather frames (gale, fog, rain, snow, cold,
+  daylight), the draw (HEADLESS: skipped), readout, HUD.
