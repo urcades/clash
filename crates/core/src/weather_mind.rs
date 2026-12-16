@@ -3,6 +3,7 @@
 //! fire when chilled, closing unseen in thick air. Line for line over the
 //! page's records ([`Val`]); its memory `w` goes in and comes back.
 
+use crate::js::JsF64;
 use crate::js;
 use crate::val::Val;
 
@@ -44,7 +45,7 @@ fn flat(a: &Val, b: &Val) -> f64 {
     js::hypot(a.n(0) - b.n(0), a.n(2) - b.n(2))
 }
 fn yaw_to(from: &Val, to: &Val) -> f64 {
-    (from.n(0) - to.n(0)).atan2(from.n(2) - to.n(2))
+    (from.n(0) - to.n(0)).jatan2(from.n(2) - to.n(2))
 }
 fn nearest<'a>(me: &Val, list: &'a Val, most: f64) -> Option<&'a Val> {
     let (mut best, mut bd) = (None, most);
@@ -217,7 +218,7 @@ pub fn decide(w: &mut Val, view: &Val, d: &Val, b: &Val, ctx: &Val, k: &Val, now
             let mut circle = w.get("circle").spread();
             if !w.get("circle").truthy() {
                 circle = Val::obj();
-                circle.set("a", Val::Num(me.n(2).atan2(me.n(0))));
+                circle.set("a", Val::Num(me.n(2).jatan2(me.n(0))));
                 circle.set("at", Val::Num(now));
             }
             let a = circle.get("a").num() + (CIRCLE_RATE * js::min(250.0, now - circle.get("at").num())) / 1000.0;

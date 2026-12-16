@@ -299,11 +299,20 @@ match's code stays as it is, a recorded match replays against it, and
 The parts, each checked by replaying a recorded match (the same lines
 sent as the JavaScript host, byte for byte):
 
-- 6a. The page's maths in the core: V8's Math.sin and Math.cos (glibc's,
-  as V8 builds them), asin, log, tan, atan and pow (fdlibm's), so the
-  native bots compute what node computes and the replay check stays exact.
-  (Asked of the owner; the other way is Rust's own maths and a drifting
-  replay.)
+- 6a. The page's maths in the core (`crates/core/src/vmath.rs`), the
+  owner's choice: natively, `js::sin`, `cos`, `tan`, `atan`, `asin`, `log`
+  and the `JsF64` methods (`jatan2`, `jacos`, `jexp`, `jpow`, in place of
+  Rust's `atan2`, `acos`, `exp`, `powf` across the core) compute what node
+  24 computes. V8's are fdlibm's (its kernels, its `rem_pio2`, `k_tan`,
+  `atan2` and `log10` as fdlibm wrote them; `atan`, `asin`, `acos`, `exp`
+  as musl ported them) and libc's `pow` with V8's short ways (a square is
+  `x * x`, a power of a half a square root) and JavaScript's NaNs. Rust's
+  own (glibc's) differed in 1 to 10 % of random values. Checked against
+  node 24 over a million random values each (any bits, huge, tiny, near
+  multiples of pi/2, the specials): all bit for bit; a few hard points
+  pinned (`crates/core/tests/vmath.rs`). The page's WebAssembly still asks
+  the page's own maths, and the recorded Shellshock match replays the
+  same with the rebuilt core.
 - 6b. The host: a bot host in the server (bots over threads, a frame every
   50 ms), the virtual socket, and a replay tool in Rust that feeds a
   recording's messages to it and prints the lines it sends.

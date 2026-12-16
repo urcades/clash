@@ -6,6 +6,7 @@
 //! comes back (its `fetched` set as a list). Also Bow's draw (`capPm`,
 //! `sharePm`, the crossbow's span) and `leaving`.
 
+use crate::js::JsF64;
 use crate::flight::{self, State};
 use crate::js;
 use crate::val::{same, Val};
@@ -52,7 +53,7 @@ pub fn arc(from: V3, to: V3, speed: f64, c: f64) -> (f64, f64) {
     let (dx, dz) = (to[0] - from[0], to[2] - from[2]);
     let h = js::hypot(dx, dz);
     let dy = to[1] - from[1];
-    let mut pitch = dy.atan2(js::max(1e-6, h));
+    let mut pitch = dy.jatan2(js::max(1e-6, h));
     let mut t = h / js::max(1.0, speed);
     if !(h > 0.05) {
         return (pitch, t);
@@ -70,7 +71,7 @@ pub fn arc(from: V3, to: V3, speed: f64, c: f64) -> (f64, f64) {
                 let y = prev.p[1] + (s.p[1] - prev.p[1]) * u;
                 t = (n as f64 - 1.0 + u) * dt;
                 let err = dy - y;
-                pitch += err.atan2(h);
+                pitch += err.jatan2(h);
                 break;
             }
         }
@@ -135,7 +136,7 @@ pub fn spread(dir: V3, rad: f64, rng: &mut dyn FnMut() -> f64) -> V3 {
     if !(rad > 0.0) {
         return dir;
     }
-    let yaw = dir[0].atan2(dir[2]) + normal(rng) * rad;
+    let yaw = dir[0].jatan2(dir[2]) + normal(rng) * rad;
     let pitch = js::asin(js::max(-1.0, js::min(1.0, dir[1]))) + normal(rng) * rad;
     let cp = js::cos(pitch);
     [js::sin(yaw) * cp, js::sin(pitch), js::cos(yaw) * cp]
@@ -229,7 +230,7 @@ fn over(d: &Val, kv: Vec<(&str, Val)>) -> Val {
     o
 }
 fn yaw_to(from: [f64; 2], to: [f64; 2]) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 /// `${x}` of a number or string
 fn show(v: &Val) -> String {

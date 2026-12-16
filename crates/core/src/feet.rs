@@ -9,6 +9,7 @@
 //! blade's own view of both bodies (`Blade`'s viewOf) and its muscle and
 //! crouch.
 
+use crate::js::JsF64;
 use crate::blade::{self, Trials};
 use crate::js;
 use crate::mind;
@@ -299,7 +300,7 @@ pub fn hurt(body: &Val) -> (f64, Option<&'static str>) {
         let age = if a.finite() { js::max(0.0, a.num()) } else { f64::INFINITY };
         let size = w.get("size").num();
         let size = if size.is_nan() || size == 0.0 { 0.0 } else { size };
-        bleed += HURT_BLEED * js::min(1.0, js::max(0.0, size) / BLEED_FULL) * (-age / BLEED_FADE_MS).exp() * if w.get("severed").truthy() { 2.0 } else { 1.0 };
+        bleed += HURT_BLEED * js::min(1.0, js::max(0.0, size) / BLEED_FULL) * (-age / BLEED_FADE_MS).jexp() * if w.get("severed").truthy() { 2.0 } else { 1.0 };
     }
     h += js::min(HURT_BLEED_MOST, bleed);
     let lungs = body.get("lungsPm");
@@ -405,7 +406,7 @@ fn seg_dist(p: P, a: P, b: P) -> f64 {
     len(sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]))
 }
 fn yaw_to(from: P, to: P) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 fn wrap_a(a: f64) -> f64 {
     a - 2.0 * PI * js::round(a / (2.0 * PI))
@@ -438,8 +439,8 @@ fn route(f: &mut Val, room: &Room, m: P, t: P, p: P, d: f64, ff: Option<P>) -> P
         return room.keep(t);
     }
     let r = d + ROUND_PAD;
-    let a = (m[1] - p[1]).atan2(m[0] - p[0]);
-    let dd = wrap_a((t[1] - p[1]).atan2(t[0] - p[0]) - a);
+    let a = (m[1] - p[1]).jatan2(m[0] - p[0]);
+    let dd = wrap_a((t[1] - p[1]).jatan2(t[0] - p[0]) - a);
     struct Way {
         s: f64,
         p: P,
@@ -790,7 +791,7 @@ pub fn decide(tr: &mut dyn Trials, f: &mut Val, m: &mut Val, view: &Val, knobs: 
     let swinging = me.get("swinging").truthy();
     let se = me.get("strikeEnd");
     let landing = swinging && se.finite() && now < se.num();
-    let line = if dist > 1e-9 { dx.atan2(dz) } else { yaw };
+    let line = if dist > 1e-9 { dx.jatan2(dz) } else { yaw };
     let live = |b: &Val| -> Val {
         if b.truthy() && b.get("rel").finite() {
             Val::Num(wrap_a(line + b.get("rel").num()))

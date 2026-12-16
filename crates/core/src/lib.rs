@@ -32,6 +32,7 @@ pub mod flight;
 pub mod gunner;
 pub mod ik;
 pub mod js;
+pub mod vmath;
 pub mod mend;
 pub mod mind;
 pub mod motion;

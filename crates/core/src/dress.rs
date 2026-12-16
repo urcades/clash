@@ -8,6 +8,7 @@
 //! clone's, in Stand's order), which one Stand.nearest names this frame,
 //! and the player's weapon by its head (Blade.headOf; null: none).
 
+use crate::js::JsF64;
 use crate::attack;
 use crate::blade::{self, Head, Stuff};
 use crate::gear;
@@ -40,7 +41,7 @@ fn arrows_of(k: usize) -> &'static [f64] {
 }
 
 fn yaw_to(from: [f64; 2], to: [f64; 2]) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 fn with(a: &Val, kv: Vec<(&str, Val)>) -> Val {
     let mut o = a.spread();

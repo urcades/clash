@@ -10,6 +10,7 @@
 
 #![allow(clippy::unnecessary_unwrap)]
 
+use crate::js::JsF64;
 use crate::attack::{self, Style};
 use crate::blade;
 use crate::js;
@@ -102,7 +103,7 @@ fn inc(g: &mut Val, key: &str) -> f64 {
     x
 }
 fn yaw_to(from: [f64; 2], to: [f64; 2]) -> f64 {
-    (from[0] - to[0]).atan2(from[1] - to[1])
+    (from[0] - to[0]).jatan2(from[1] - to[1])
 }
 fn hand_n(h: &Val) -> String {
     match h.str() {
