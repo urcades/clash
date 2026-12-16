@@ -67,6 +67,7 @@ window.Nav = (() => {
   const DROP_COST = 0.5; // m of way a drop counts as, and as much again per metre down
   const REPATH_MS = 500; // ms: its way found again at most this often
   const STRAY = 1.5; // m off its way before it finds it again at once
+  const REFIND_MS = 100; // ms: (bots over both cores) a moved goal's way found again at most this often
   const GOAL_MOVED = 1; // m the goal moves before its way is found again at once
   const ARRIVE = 0.35; // m from a waypoint (level) it counts as there
   const ARRIVE_TIGHT = 0.12; // the same where its way next goes up or down
@@ -420,12 +421,16 @@ window.Nav = (() => {
     const moved = !r.goal || Math.hypot(r.goal[0] - goal[0], r.goal[2] - goal[2]) > GOAL_MOVED;
     let stray = true;
     if (r.way) for (let i = Math.max(0, r.at - 1); i < Math.min(r.way.length, r.at + 3); i++) if (Math.hypot(r.way[i].x - pos[0], r.way[i].z - pos[2]) < STRAY) stray = false;
-    if (!r.way || moved || stray || maxDrop !== r.maxDrop || now - r.foundAt >= REPATH_MS) {
+    // (bots over both cores: a goal that moves, or no way found, looked for
+    // again at most each REFIND_MS, the bots' thinking, not every frame)
+    const due = now - r.foundAt >= REFIND_MS;
+    if (((!r.way || moved) && due) || stray || maxDrop !== r.maxDrop || now - r.foundAt >= REPATH_MS) {
       const to = Number.isFinite(g3[1]) ? g3 : [goal[0], pos[1], goal[2]];
       r.way = find(nav, pos, to, maxDrop, o.budget || 20000, weigh(o));
       r.at = 1; r.goal = to; r.foundAt = now; r.maxDrop = maxDrop; r.direct = false;
       if (!r.way || r.way.length < 2) { r.way = null; return direct; }
     }
+    if (!r.way) return direct; // (none found lately, not yet due again)
     const w = r.way;
     // on to the waypoint ahead nearest it (on its level), past what it has reached
     let near = r.at, nd = Infinity;

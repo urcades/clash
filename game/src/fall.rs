@@ -262,14 +262,16 @@ pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
         if let Place::Armour { body: b, .. } = item.at
             && b == body
         {
+            // (outfits as items: an outfit item's voxels its own share of its mass)
+            let share = crate::outfits::voxel_mg(&item.weapon);
             for v in crate::items::voxels_of(r, id)? {
-                armour_mg += match crate::items::MATERIALS.get(v.material as usize) {
+                armour_mg += if let Some(mg) = share { mg } else { match crate::items::MATERIALS.get(v.material as usize) {
                     Some(&"mail") => mail,
                     Some(&"cloth") => cloth,
                     Some(&"ceramic") => ceramic,
                     Some(&"aramid") => aramid,
                     _ => plate,
-                };
+                } };
             }
         }
     }
