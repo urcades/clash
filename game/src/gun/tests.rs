@@ -505,3 +505,29 @@ fn power_probe() {
         }
     }
 }
+
+/// Times judging four rifle rounds into power armour at the chest (run
+/// with --ignored --nocapture; the server's own tally is "shots:" lines).
+#[test]
+#[ignore]
+fn shot_profile() {
+    let db = arena();
+    crate::armour::choose(&db, CLONE, crate::armour::POWER).unwrap();
+    let (round_w, first, speed) = (RIFLE_ROUND, FIRST + 144, 830_000i64);
+    for shot in 0..4u64 {
+        let round = first + shot as ItemId;
+        let off = [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0], [-20.0, 0.0]][shot as usize];
+        let entry = [CHEST[0] + off[0], CHEST[1] + off[1], CHEST[2]];
+        let from = [0, 1, 2].map(|k| entry[k] - FORE[k] * 10_000.0);
+        db.write(|tx| {
+            bodies::move_item(tx, round, Place::Flying { by: PLAYER })?;
+            tx.loosed.upsert(round, Loosed { by: PLAYER, at_ms: T0 + shot * 1000 - 40, speed_mm_s: speed as i32, from: from.map(|c| c as i32), vel: FORE.map(|c| (c * speed as f64) as i32) })
+        })
+        .unwrap();
+        let mut req = shot_req(entry, FORE, speed, 100.0, 700.0);
+        req.weapon = round_w.into();
+        let t = std::time::Instant::now();
+        let s = crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0 + shot * 1000);
+        println!("shot {shot}: {:?} {} us", s.as_ref().map(|s| s.momentum), t.elapsed().as_micros());
+    }
+}
