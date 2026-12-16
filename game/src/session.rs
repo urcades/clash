@@ -699,12 +699,13 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 /// reports kept and checked, blows checked against where their targets
 /// were (`dm::Match::check_blow`).
 /// (Slice 4) `key`: the bots' helper's socket, which plays every bot body.
-pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<&str>, stream: TcpStream, offer: &Offer) {
+/// (Bots over both cores) `key` comes with the helper's `part`.
+pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream, offer: &Offer) {
     let _here = m.here();
-    run_in(m.db().clone(), stream, offer, Some((m, who.to_string(), key.map(str::to_string))));
+    run_in(m.db().clone(), stream, offer, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
 }
 
-fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String, Option<String>)>) {
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
     let Ok(sock) = Socket::accept(stream, offer) else {
         return;
     };
@@ -712,7 +713,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     // (deathmatch, slice 3) the page's seat: its body, held until the
     // socket closes
     let seat = match dm {
-        Some((m, who, key)) => match key.map_or_else(|| m.attach(&who, out.clone()), |k| m.attach_host(&k, out.clone())) {
+        Some((m, who, key)) => match key.map_or_else(|| m.attach(&who, out.clone()), |(k, part)| m.attach_host(&k, part, out.clone())) {
             Some(seat) => Some(seat),
             None => {
                 eprintln!("dm: a socket for {who} that has not joined");
