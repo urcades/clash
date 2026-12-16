@@ -259,6 +259,16 @@ shooter): there the server flies the bullets and keeps plain health in one
 once. Left to port, by worth: bullet damage shown at once on the shooter's
 page (armour chips, wound, flinch; death still the server's); the bots in the
 server (#61's last slice); rounds flown by the server in one loop.
+Bullet damage at once (this PR): a round of the page's own that meets a body
+shows its likely damage at contact, as a clicked swing's cut already did. The
+struck body flinches; on power armour's ceramic the disc the server shatters
+(`armour.shatter_mm` round the shell cell nearest the round's line) is hidden
+and its chips and sparks burst off; in bare flesh the channel it bores (the
+server's round_cavity walk: drag by tissue, a hollow point's more, spent at
+`force.fast_mm_s`) is hidden and blood sprays from the entry and the exit. It
+is only hidden from the meshes: the shot's reply and the server's changes
+settle it (what it did not take shows again), or 1.5 s with neither. Not
+predicted: the wound under armour, the cavity's crushed ring, cracks.
 
 Nothing is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
