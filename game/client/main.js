@@ -2496,6 +2496,13 @@ const duelMain = (DM) => {
         const fv = foe && bodies.find((v) => v.id === foe.id);
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv, w };
         const m = Bow.meets(seg.from.p, seg.to.p);
+        if (f.weapon === Gun.NAPALM && (hit || m)) { // (modern guns, slice 4: fuel spills and burns where it lands)
+          const onBody = hit && (!m || hit.u <= m.u), u = onBody ? hit.u : m.u, at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+          // (on a wall it runs down to the floor under it, and burns there)
+          if (!onBody && Math.abs(m.normal[1]) < 0.5) { const out = at.map((c, i) => c + m.normal[i] * 0.05), g = Place.groundAt(Place.current(), out[0], out[2], out[1], 0); if (g !== null && g !== undefined) { at[0] = out[0]; at[2] = out[2]; at[1] = g + 0.01; } }
+          fuelLands(arrow, f, at, onBody ? hit.v.id : 0, now, true);
+          break;
+        }
         if (f.weapon === Gun.GRENADE && (hit || m)) { // (modern guns, slice 3: a grenade bursts where it lands, a body or the place)
           const u = hit && (!m || hit.u <= m.u) ? hit.u : m.u, at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
           grenadeBurst(arrow, f, at, hit && (!m || hit.u <= m.u) ? null : m, now, true);
@@ -2547,7 +2554,8 @@ const duelMain = (DM) => {
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
-        if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; } // (modern guns, slice 3: seen to burst here too)
+        if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
+        if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
         if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
@@ -2594,6 +2602,15 @@ const duelMain = (DM) => {
   // face, and by Gun.meetBlock it ricochets (sparks) or goes on through
   // (true: it flies on from there) or stops in it (false: it lands there).
   const debris = Gun.debrisNew(), debrisOut = {};
+  // (Modern guns, slice 4) Glob of fuel `arrow` (flight `f`) lands at `at`
+  // (m), on body `body` (0: the place): its own page says so (`douse`); the
+  // fire it starts comes back in the fire frame. Every page sees it splash.
+  function fuelLands(arrow, f, at, body, now, own) {
+    f.done = true; f.doneAt = now; f.at = at;
+    if (f.trail) Bow.trailPush(f.trail, at.slice(), trailM(f) + 0.1);
+    if (own && net) net.send(`douse ${arrow} ${at.map((c) => Math.round(c * 1000)).join(" ")} ${body | 0}`);
+    if (Math.random() < 0.35) Gun.throwDebris(debris, "spark", at, [0, 1, 0], 4, 2, 1.2);
+  }
   // (Modern guns, slice 3) Grenade `arrow` (flight `f`) bursts at `at` (m),
   // on the place's `m` (Bow.meets) or a body (null). Its own page says so
   // (`burst`, `own`) and knocks out the blocks the server will (its whole
@@ -2979,7 +2996,7 @@ const duelMain = (DM) => {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, mid, f.s.p, Bow.FLIGHT_M, px, shaft);
       }
       if (fade >= 1) continue;
-      const rgb = f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows)
+      const rgb = f.weapon === Gun.NAPALM ? Gun.FLAME_RGB : f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows) (slice 4: fuel burns)
       if (f.beam) { // (slice 2b: a beam's line is hot and even along its length)
         for (const g of Bow.streak(tail, f.trail, len)) ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH, px * 2, Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)), Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)));
         continue;

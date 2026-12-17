@@ -466,6 +466,16 @@ window.Weapons = (() => {
       d.run(d.n - 2, d.n - 1, () => [-28, 28], IRON);
       d.run(1, 4, () => [-80, -55], POLYMER);
     },
+    // (modern guns, slice 4) the flamethrower: a stock, a fat tank, a
+    // long nozzle with a pilot light at the tip
+    flamethrower: (d) => {
+      const butt = Math.round(300 / d.v), tank = Math.round(260 / d.v);
+      d.run(-butt, -1, (t) => [-80 + 50 * t, 40], POLYMER);
+      d.run(0, tank, () => [-90, 10], DRAB, 2);
+      d.run(0, d.n - 2, () => [10, 40], GUNMETAL);
+      d.span(d.n - 1, 15, 40, BEAM_GLOW);
+      d.run(1, 4, () => [40, 70], POLYMER);
+    },
     // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,
     // a flat leaf blade to a keen point
     "throwing-knife": (d) => {

@@ -149,6 +149,72 @@ fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d
     crate::strike::apply_landing(db, body, pose, path, 20, &g, now_ms).map(|_| ())
 }
 
+// ---- (slice 4) the flamethrower's fuel ----
+
+/// ml of oil a glob of fuel spills, and how wide (mm).
+pub const GLOB_ML: i64 = 60;
+pub const GLOB_SPILL_MM: i64 = 350;
+/// mm under a glob's landing that a block's top may lie and still be lit.
+const LIT_UNDER_MM: i32 = 500;
+
+/// Glob `item` of burning fuel lands at `at` (mm), on body `body` (0: the
+/// place), as its page sees it at `now_ms`: it is gone, its oil spilt there
+/// (`fire::spill`) and alight (each block topped just under it kindled), so
+/// it burns on for its fuel; a body it lands on (its middle within reach of
+/// the point) is oiled and catches at the torso and the part nearest.
+pub fn douse(db: &Db<Arena>, item: ItemId, at: [i32; 3], body: BodyId, now_ms: u64) -> Result<(), String> {
+    let refuse = |why: String| -> fold3::Result<_> { Err(fold3::Error::reject(Refused(why))) };
+    db.write(|tx| {
+        let r = tx.read();
+        let Some(row) = r.items.get(&item)? else { return refuse(format!("there is no item {item}")) };
+        if row.weapon != crate::gun::NAPALM || !matches!(row.at, Place::Flying { .. }) {
+            return refuse(format!("item {item} is not fuel in flight"));
+        }
+        let Some(l) = r.loosed.get(&item)? else { return refuse(format!("item {item} is not in flight")) };
+        let flown = i64::from(l.speed_mm_s.max(0)) * i64::try_from(now_ms.saturating_sub(l.at_ms)).unwrap_or(i64::MAX / 1_000_000) / 1000;
+        let off = (0..3).map(|a| i64::from(at[a] - l.from[a]).pow(2)).sum::<i64>();
+        if (off as f64).sqrt() as i64 > flown + SLACK_MM {
+            return refuse(format!("fuel {item} could not have flown so far"));
+        }
+        let mut lit_body = None;
+        if body != 0 && let Some(s) = r.stance.get(&body)? {
+            let mid = [s.pos_mm[0], s.pos_mm[1] + MIDDLE_MM, s.pos_mm[2]];
+            let d = ((0..3).map(|a| i64::from(mid[a] - at[a]).pow(2)).sum::<i64>() as f64).sqrt() as i64;
+            if d < 1600 {
+                lit_body = Some((body, at[1] - s.pos_mm[1]));
+            }
+        }
+        drop(r);
+        tx.items.remove(&item)?;
+        crate::items::forget(tx, item)?;
+        tx.loosed.remove(&item)?;
+        if let Some((body, up)) = lit_body {
+            let was = tx.read().burning.get(&body)?.unwrap_or_default();
+            // (the part nearest by height: the head high, the legs low)
+            let part = if up > 1500 { crate::anatomy::HEAD } else if up < 800 { crate::anatomy::HIPS } else { crate::anatomy::TORSO };
+            let bits = (1u16 << crate::anatomy::TORSO) | (1u16 << part);
+            tx.burning.upsert(body, crate::schema::BodyFire { oiled_ms: now_ms, aflame: was.aflame | bits, ..was })?;
+            return Ok(());
+        }
+        crate::fire::spill(tx, at, GLOB_ML, GLOB_SPILL_MM, now_ms)?;
+        let b = crate::place::get();
+        let ch = crate::matter::read(&tx.read())?;
+        let r = GLOB_SPILL_MM as i32;
+        let mut ids = Vec::new();
+        b.near_ids(at[0] - r, at[2] - r, at[0] + r, at[2] + r, |id| ids.push(id));
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let Some(bx) = crate::matter::box_of(b, &ch, id) else { continue };
+            if bx[4] <= at[1] + 50 && bx[4] >= at[1] - LIT_UNDER_MM || to_box(at, &bx) < 60 {
+                crate::fire::kindle(tx, id, now_ms)?;
+            }
+        }
+        Ok(())
+    })
+    .map_err(crate::matter::refusal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +256,32 @@ mod tests {
         let after = db.read(|r| r.voxels.len()).unwrap();
         assert!(after <= before);
         assert!(burst(&db, item, at, T0).is_err(), "it bursts once");
+    }
+
+    #[test]
+    fn fuel_spills_and_burns_where_it_lands_and_sets_a_body_alight() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let fly = |item: ItemId, at: [i32; 3]| {
+            db.write(|tx| {
+                let row = tx.items.get(&item)?.unwrap();
+                tx.items.upsert(item, ItemRow { weapon: crate::gun::NAPALM.into(), at: Place::Flying { by: PLAYER }, ..row })?;
+                tx.loosed.upsert(item, Loosed { by: PLAYER, at_ms: T0 - 500, speed_mm_s: 18_000, from: [at[0], at[1] + 500, at[2] - 5000], vel: [0, 0, 18_000] })
+            })
+            .unwrap();
+        };
+        // (on the floor of the old room)
+        let at = [0, 0, -5000];
+        fly(3, at);
+        douse(&db, 3, at, 0, T0).unwrap();
+        let lit = db.read(|r| r.fires.iter().filter(|f| f.as_ref().is_ok_and(|(_, f)| f.oil_ml > 0 || f.heat > 0)).count());
+        assert!(lit > 0, "the floor there is oiled and hot");
+        // (on the clone)
+        db.write(|tx| tx.stance.upsert(CLONE, crate::schema::Stance { pos_mm: [0, 0, -3000], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })).unwrap();
+        fly(1, [0, 1200, -3000]);
+        douse(&db, 1, [0, 1200, -3000], CLONE, T0).unwrap();
+        let f = db.read(|r| r.burning.get(&CLONE)).unwrap().unwrap();
+        assert!(f.aflame != 0 && f.oiled_ms == T0, "the clone is oiled and alight");
     }
 }

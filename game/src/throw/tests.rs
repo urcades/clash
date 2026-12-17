@@ -479,12 +479,12 @@ fn the_shapes_are_one_row_per_weapon() {
     assert_eq!(shape("kite-shield"), Some(FLAT));
     // (slice 3: the bow is thrown, end over end)
     assert_eq!(shape("bow"), Some(TUMBLE));
-    for none in ["gloves", "fist", "arrow", "round", "heavy-round", "rifle-round", "pellet", "carbine-round", "sniper-round", "cannon-round", "slug", "cell", "overcharge", "beam-pulse", "grenade"] {
+    for none in ["gloves", "fist", "arrow", "round", "heavy-round", "rifle-round", "pellet", "carbine-round", "sniper-round", "cannon-round", "slug", "cell", "overcharge", "beam-pulse", "grenade", "napalm"] {
         assert_eq!(shape(none), None, "{none}");
     }
     let weapons: Vec<String> = db.read(|r| r.weapons.iter().map(|w| w.map(|(k, _)| k)).collect::<fold3::Result<_>>()).unwrap();
     for w in weapons {
-        if !["gloves", "fist", "bow", "arrow", "spear-1h", "round", "heavy-round", "rifle-round", "pellet", "carbine-round", "sniper-round", "cannon-round", "slug", "cell", "overcharge", "beam-pulse", "grenade"].contains(&w.as_str()) {
+        if !["gloves", "fist", "bow", "arrow", "spear-1h", "round", "heavy-round", "rifle-round", "pellet", "carbine-round", "sniper-round", "cannon-round", "slug", "cell", "overcharge", "beam-pulse", "grenade", "napalm"].contains(&w.as_str()) {
             assert!(shape(&w).is_some(), "{w} has no shape");
         }
     }

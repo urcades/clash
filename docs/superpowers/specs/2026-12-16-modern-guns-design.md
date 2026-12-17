@@ -113,3 +113,13 @@ minimal (the existing count pins move with the new rows).
 - The page knocks out the near blocks at once (the server's whole list
   follows), with a long flash, sparks, stone and earth thrown, and a scorch.
 
+## Slice 4 as built: the flamethrower
+
+- Kit 20, "torcher": two-handed, a tank of 100 globs (100 spare), held it
+  throws 25 a second at 18 m/s (four seconds), arcing and spread wide.
+- A glob lands (`douse <glob> <x y z> <body>`, `blast::douse`): on the
+  place, 60 ml of oil spilt over 350 mm and the blocks topped just under it
+  kindled, so it burns on for its fuel (the hazards' fire rules); on a wall
+  it runs down to the floor under it. On a body, the body is oiled and its
+  torso and the part nearest the splash catch.
+

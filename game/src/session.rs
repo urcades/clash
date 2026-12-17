@@ -1980,6 +1980,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                     Err("slow down".into())
                 }
             }
+            // (slice 4: a glob of fuel lands; a stream of them, not counted)
+            Ok(ClientMsg::Douse(item, at, body)) => crate::blast::douse(&db, item, at, body, now_ms()),
             // (throwing, slice 1: a thrown thing at rest in the room; the
             // wind-up; the throw, answered with the item and the speed it
             // left at: `thrown <item> <mm/s>`)
