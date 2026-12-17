@@ -124,6 +124,8 @@ impl Host {
         self.world.walker_pushes(dt);
         // (bowFly: the rounds the bots fired, after every body is placed)
         self.world.bow_fly(now, dt);
+        // (throwFly: the things the bots threw)
+        self.world.throw_fly(now, dt);
         // (staleWhole: whole-arena frames held too long by overlapping cuts)
         self.world.stale_whole(now);
         // (Bout.place: every fighter as the frame left it)
