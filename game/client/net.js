@@ -546,6 +546,8 @@ window.Net = (() => {
       return n && n.length === 8 ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000) } : null;
     }
     if (kind === "dm-log") return rest.trim() ? { type: "dmLog", text: rest.trim() } : null;
+    // (late deaths) a fighter laid down as a corpse at its death: `<body>`
+    if (kind === "dm-laid") { const n = ints(rest); return n && n.length === 1 ? { type: "dmLaid", body: n[0] } : null; }
     // (slice 4: to the bots' host, the bot made anew and where it stands,
     // `<body> <x y z mm> <yaw mrad>`; and the bots it plays)
     if (kind === "dm-respawn") {

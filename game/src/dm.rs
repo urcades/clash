@@ -1269,7 +1269,12 @@ impl Match {
             let at = pose.unwrap_or_else(|| Pose::rest([0, 0, 0], 0));
             let r = self.db.write(|tx| if tx.read().bodies.contains(&id)? && pose.is_some() { crate::fighters::lay_in(tx, id, &at, now) } else { Ok(()) });
             match r {
-                Ok(()) => self.anew(id, None, now),
+                Ok(()) => {
+                    self.anew(id, None, now);
+                    // (the pages drop its standing puppet now, not at its
+                    // respawn's snapshot: `dm-laid <body>`)
+                    send_all(inner, &format!("dm-laid\n{id}"));
+                }
                 Err(e) => eprintln!("dm: could not lay body {id} down at its death: {e}"),
             }
         }
