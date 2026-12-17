@@ -2777,6 +2777,10 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
 /// by it) keeps as its weapon, attack and cause.
 pub const FALL: &str = "fall";
 
+/// The share of a gun round's true momentum (what it left in a body) that
+/// pushes the body, per mille ([`crate::push`]): all of it, no more.
+pub const SHOT_PUSH_PM: i64 = 1000;
+
 /// The arena, slice 2: what a body lands on, as a blow
 /// ([`apply_landing`]): the place's face as a blunt weapon row (no stored
 /// row: [`crate::fall::ground`]) and the blow's starting momentum, whole
@@ -4777,6 +4781,7 @@ fn apply_as(
         } else {
             let r = tx.read();
             let k = crate::push::Knobs::read(&r)?;
+            let shot_fast_mm_s = if round_shot { crate::shot::Knobs::read(&r)?.fast_mm_s } else { 0 };
             let upk = crate::force::units_per_kns();
             // (the striker's weight behind a shield's shove, and behind a
             // clicked thrust in two hands: a one-handed stab has none)
@@ -4799,13 +4804,33 @@ fn apply_as(
                 let fallback = feet.map_or([0.0; 2], |f| [f64::from(f[0]) - f64::from(a.base[0]), f64::from(f[2]) - f64::from(a.base[2])]);
                 crate::push::way(t, fallback)
             };
+            // (a gun's round pushes with its true momentum, what it left in the
+            // body, mass × speed: its force's speed factor (`shot::fast_pm`,
+            // there for what it breaks) and a swing's share, which counts
+            // the arms and body behind a blow, are not a round's. A 28 g
+            // slug at 480 m/s barely rocks a man; with both it threw him
+            // ~12 m/s across the yard)
+            let true_units = |pm: i64| -> i64 {
+                let dt = f64::from(req.span_ms.max(1)) / 1000.0 / (req.path.len().max(2) - 1) as f64;
+                let fastest = req.path.windows(2).fold(0.0f64, |m, w| {
+                    let (a, b) = (w[0].tip, w[1].tip);
+                    m.max(f64::from(((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()) / dt)
+                });
+                let fast = crate::shot::fast_pm(fastest as i64, shot_fast_mm_s).max(1000);
+                pm.max(0) / fast
+            };
             let mut wants: Vec<(BodyId, i64, [f64; 2], i64)> = Vec::new();
-            for (i, (body, _, _)) in outcome.per_body.iter().enumerate() {
+            for (i, (body, left, _)) in outcome.per_body.iter().enumerate() {
                 if !whole(*body) {
                     continue;
                 }
                 let entering = if i == 0 { outcome.start_pm } else { outcome.per_body[i - 1].1 };
-                wants.push((*body, entering / 1000 + behind, travel(outcome.met_in.get(i).copied().unwrap_or(0), *body), k.blow_pm));
+                let way = travel(outcome.met_in.get(i).copied().unwrap_or(0), *body);
+                if round_shot {
+                    wants.push((*body, true_units(entering - left), way, SHOT_PUSH_PM));
+                } else {
+                    wants.push((*body, entering / 1000 + behind, way, k.blow_pm));
+                }
             }
             // (a blow met at a weapon pushes the body behind it: all of it
             // when it was stopped there; going on, what the guard took, or
@@ -4821,7 +4846,8 @@ fn apply_as(
                 let share = if c.parry.is_some() { k.parry_pm } else { k.blow_pm };
                 let dir = c.dir.map(f64::from);
                 let fallback = travel(0, c.defender);
-                wants.push((c.defender, taken + behind, crate::push::way(dir, fallback), share));
+                let (units, share) = if round_shot { (true_units(taken * 1000), SHOT_PUSH_PM) } else { (taken + behind, share) };
+                wants.push((c.defender, units, crate::push::way(dir, fallback), share));
             }
             crate::push::shoves(&wants, |b| crate::fall::mass_g(&r, b), upk)?
         };
