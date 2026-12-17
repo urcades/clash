@@ -554,8 +554,12 @@ window.Net = (() => {
     // (Shellshock) another page's round: `<body> <round> <from mm> <vel mm/s>`
     if (kind === "dm-fire") {
       const n = ints(rest);
-      return n && n.length === 8 ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000) } : null;
+      return n && (n.length === 8 || n.length === 9) ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000), frag: n[8] === 1 } : null;
     }
+    // (crippling, round 2) `dm-boom`: `<x y z mm>`, a hand grenade burst
+    if (kind === "dm-boom") { const n = ints(rest); return n && n.length === 3 ? { type: "dmBoom", at: n.map((v) => v / 1000) } : null; }
+    // `primed`: `<body> <item>`, the pin out of its grenade
+    if (kind === "primed") { const n = ints(rest); return n && n.length === 2 ? { type: "primed", body: n[0], item: n[1] } : null; }
     if (kind === "dm-log") return rest.trim() ? { type: "dmLog", text: rest.trim() } : null;
     // (late deaths) a fighter laid down as a corpse at its death: `<body>`
     if (kind === "dm-laid") { const n = ints(rest); return n && n.length === 1 ? { type: "dmLaid", body: n[0] } : null; }
