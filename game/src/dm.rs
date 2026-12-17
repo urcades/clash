@@ -261,6 +261,9 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 /// (Rules as data, slice 6: a death's reach, `DEATH_NEAR_MM`, is its
 /// heat's; the 20 s a death counted fully became the heat's cooling.)
 const NEAR_MM: i64 = 20_000;
+/// (Shellshock) A body's reach over the spawns in the guns-only match:
+/// guns reach across the island, so a spawn 20 m from one is no refuge.
+const GUN_NEAR_MM: i64 = 36_000;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
@@ -276,7 +279,7 @@ fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
 /// (rules as data, slice 6: the fighting and dying near it lately, in
 /// the motion store; it was the places bodies died in the last 20 s);
 /// none chosen within 2 m of one standing.
-pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
+pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], near_mm: i64, sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
     spawns
         .iter()
         .enumerate()
@@ -287,7 +290,7 @@ pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], sees
             for p in living {
                 let d = dist(at, *p);
                 ok &= (i64::from(p[0] - at[0])).pow(2) + (i64::from(p[2] - at[2])).pow(2) > 2_000 * 2_000;
-                score += (NEAR_MM - d).max(0) / 100;
+                score += (near_mm - d).max(0) / 100;
                 if sees(at, *p) {
                     score += SEEN;
                 }
@@ -326,10 +329,20 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
 }
 
 /// (Rules as data, slice 6) The place's spawn points: each one's number
-/// (`spawn-<n>`) and feet.
-fn spawn_points() -> Vec<(u16, [i32; 3])> {
+/// (`spawn-<n>`) and feet. (Shellshock) In the guns-only match, its own
+/// (`gun-spawn-<n>`: the hall's walkway round the edge).
+fn spawn_points(guns: bool) -> Vec<(u16, [i32; 3])> {
+    spawn_anchors(guns).into_iter().zip(1..).map(|(a, n)| (n, [a[0], a[1], a[2]])).collect()
+}
+
+/// The place's spawn anchors (feet, yaw), in order: `spawn-<n>`, or
+/// (Shellshock) `gun-spawn-<n>` in the guns-only match while the place
+/// has them.
+fn spawn_anchors(guns: bool) -> Vec<[i32; 4]> {
     let plan = crate::place::get();
-    (1..=99u16).map_while(|n| plan.anchor(&format!("spawn-{n}")).map(|a| (n, [a[0], a[1], a[2]]))).collect()
+    let named = |prefix: &str| -> Vec<[i32; 4]> { (1..=99).map_while(|n| plan.anchor(&format!("{prefix}-{n}"))).collect() };
+    let gun = if guns { named("gun-spawn") } else { Vec::new() };
+    if gun.is_empty() { named("spawn") } else { gun }
 }
 
 fn splitmix(s: &mut u64) -> u64 {
@@ -1072,8 +1085,7 @@ impl Match {
     }
 
     fn safest_among(&self, inner: &mut Inner, body: BodyId, also: &[[i32; 3]]) -> Option<[i32; 4]> {
-        let plan = crate::place::get();
-        let spawns: Vec<[i32; 4]> = (1..=99).map_while(|n| plan.anchor(&format!("spawn-{n}"))).collect();
+        let spawns = spawn_anchors(self.guns);
         if spawns.is_empty() {
             return None;
         }
@@ -1084,7 +1096,8 @@ impl Match {
         living.extend_from_slice(also);
         let rows = motion.heat();
         let heat: Vec<i64> = (1..=spawns.len()).map(|n| u16::try_from(n).ok().and_then(|n| rows.get(&n)).map_or(0, crate::heat::Heat::points)).collect();
-        let scored = spawn_scores(&spawns, &living, &heat, sees);
+        let near = if self.guns { GUN_NEAR_MM } else { NEAR_MM };
+        let scored = spawn_scores(&spawns, &living, &heat, near, sees);
         let roll = splitmix(&mut inner.roll);
         pick_spawn(&scored, roll).map(|i| spawns[i])
     }
@@ -1168,7 +1181,7 @@ impl Match {
     fn warm(&self, inner: &mut Inner, now: u64) {
         let start = Instant::now();
         inner.heat_ms = now;
-        let spawns = spawn_points();
+        let spawns = spawn_points(self.guns);
         if spawns.is_empty() {
             return;
         }
@@ -2412,6 +2425,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// (Shellshock) The guns-only match spawns its bodies on the hall's
+    /// walkway round the edge, never in the court or on the bridges, and
+    /// the next one away from those already standing.
+    #[test]
+    fn shellshock_spawns_on_the_walkway_far_apart() {
+        let dir = std::env::temp_dir().join(format!("dm-gunspawn-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
+        let _here = m.here();
+        assert_eq!(spawn_anchors(true).len(), 12, "the hall's gun spawns");
+        let mut at = Vec::new();
+        for (who, kit) in [("aaa", 0), ("bbb", 1), ("ccc", 2)] {
+            let (_, s) = m.join(who, who, "slight", 0, kit).unwrap();
+            assert_eq!(s.pos_mm[1], 4_000, "{who} on the walkway: {:?}", s.pos_mm);
+            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 20_000, "{who} at the edge: {:?}", s.pos_mm);
+            at.push(s.pos_mm);
+        }
+        // (a body is not made within 2 m of one standing; with three of
+        // twelve taken, each is a corner or more away from the others)
+        for (i, a) in at.iter().enumerate() {
+            for b in &at[..i] {
+                assert!(dist(*a, *b) >= 11_000, "{a:?} near {b:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// (Rules as data, slice 6) A death heats the spawn points near it in
     /// the motion store, a living body near warms them, and a restart (a
     /// new, empty motion store) reads the durable store's deaths again.
@@ -2422,7 +2461,7 @@ mod tests {
         let m = Match::open(&path).unwrap();
         let _here = m.here();
         crate::tuning::set(m.db(), "dm.respawn_s", 60_000).unwrap();
-        let spawns = spawn_points();
+        let spawns = spawn_points(false);
         let (n, s3) = spawns[2];
         let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
         let (b, _) = m.join("bbb", "Bo", "slight", 1, 1).unwrap();

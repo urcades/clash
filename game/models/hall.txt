@@ -339,3 +339,20 @@ anchor spawn-9 -22250 4000 -9000 -1955
 anchor spawn-10 22250 4000 9000 1186
 anchor spawn-11 -5000 8000 0 -1571
 anchor spawn-12 0 8000 5000 0
+# (Shellshock) the guns-only match's spawns, every one on the walkway
+# round the island's edge, facing the middle: the four corners and two
+# along each side, about 11 m apart, so a match begins (and a body comes
+# back) as far as the place allows from the rest, never in the court or
+# on the bridges (2026-12-17, Ed: everyone in the middle was chaos)
+anchor gun-spawn-1 -22250 4000 -22250 -2356
+anchor gun-spawn-2 22250 4000 22250 785
+anchor gun-spawn-3 22250 4000 -22250 2356
+anchor gun-spawn-4 -22250 4000 22250 -785
+anchor gun-spawn-5 -11000 4000 -22250 -2682
+anchor gun-spawn-6 11000 4000 22250 459
+anchor gun-spawn-7 22250 4000 -11000 2030
+anchor gun-spawn-8 -22250 4000 11000 -1112
+anchor gun-spawn-9 11000 4000 -22250 2682
+anchor gun-spawn-10 -11000 4000 22250 -459
+anchor gun-spawn-11 22250 4000 11000 1112
+anchor gun-spawn-12 -22250 4000 -11000 -2030
