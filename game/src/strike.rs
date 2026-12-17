@@ -3279,6 +3279,14 @@ fn apply_as(
                 why.ground = crate::tuning::value_in(&r, "ground.blow_pm")? / 1000;
                 knobs.force_pm = scaled(knobs.force_pm, why.ground);
             }
+            // (the Dwarf Fortress homage: a blow on a body down on the
+            // floor, every body it is aimed at lying, limp or out: the floor
+            // backs it, it cannot give or roll with the blow, × `down.struck_pm`.
+            // Not the stomp, made for a body on the floor and measured so)
+            if !stomp && crate::down::all_lying(&r, posed.iter().map(|(b, _)| *b).filter(|b| *b != req.attacker))? {
+                why.downed = crate::tuning::value_in(&r, "down.struck_pm")? / 1000;
+                knobs.force_pm = scaled(knobs.force_pm, why.downed);
+            }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
         if let Some(p) = placed_bodies
