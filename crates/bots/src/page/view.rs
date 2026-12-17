@@ -291,6 +291,8 @@ pub struct Ctx<'a> {
     pub reach: &'a mut Reach,
     /// the rig's posing handle, as blade records carry it
     pub rig_handle: f64,
+    /// Bout's rackView(rack, holds, arms): the first row's filled places
+    pub rack: Val,
 }
 
 impl Ctx<'_> {
@@ -393,7 +395,28 @@ pub fn view(c: &mut Ctx, f: &Fighter, fighting: bool, me: &Me, you: &You, items:
     v.set("self", s);
     v.set("other", o);
     v.set("items", Val::Arr(items));
-    // TODO(6e): rackView (the rack's weapons; Shellshock's rack is empty)
-    v.set("rack", Val::Arr(vec![]));
+    v.set("rack", c.rack.clone());
     v
+}
+
+/// Bout's rackView: the first row's shown places, as { place, item, pos, weapon, two }.
+pub fn rack_view(arms: Option<&Arms>, weps: &Weps, holds: &HoldMap, rack: &std::collections::BTreeMap<i64, Option<crate::net::Held>>, places: &[crate::page::rack::Place]) -> Val {
+    let Some(a) = arms else { return Val::Arr(vec![]) };
+    let out = crate::page::rack::shown(places, rack, holds)
+        .into_iter()
+        .filter(|(p, ..)| *p < crate::page::rack::ROW)
+        .map(|(p, w, item)| {
+            let r = a.weapons.get(w);
+            let row = if r.truthy() { Some(r) } else { None };
+            let pos = places.iter().find(|q| q.place == p).map_or(Val::Undef, |q| v3(q.pos));
+            let mut x = Val::obj();
+            x.set("place", (p as f64).into());
+            x.set("item", (item as f64).into());
+            x.set("pos", pos);
+            x.set("weapon", is_weapon(row).into());
+            x.set("two", two_only(arms, weps, Some(w), row).into());
+            x
+        })
+        .collect();
+    Val::Arr(out)
 }

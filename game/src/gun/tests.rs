@@ -165,6 +165,69 @@ fn summary(name: &str, h: &Hit) {
 }
 
 #[test]
+fn automatic_fire_accepts_a_full_magazine_on_frame_boundaries() {
+    for (name, g) in GUNS.into_iter().filter(|(_, g)| g.auto) {
+        for fps in [30, 60, 120, 144] {
+            let mut local = 0.0;
+            let mut due = 0;
+            let mut sent = 0;
+            // Replay gunInput's frame clock with millisecond server receipts.
+            for frame in 0..10_000 {
+                let now = f64::from(frame) * 1000.0 / f64::from(fps);
+                if now < local {
+                    continue;
+                }
+                if now - local >= 34.0 {
+                    local = now;
+                }
+                local += f64::from(g.cycle_ms);
+                due = next_ready_ms(&g, due, T0 + now.round() as u64)
+                    .unwrap_or_else(|| panic!("{name} at {fps} Hz rejected shot after {sent} rounds"));
+                sent += 1;
+                if sent == g.mag {
+                    break;
+                }
+            }
+            assert_eq!(sent, g.mag);
+        }
+    }
+}
+
+#[test]
+fn spamming_automatic_fire_cannot_raise_the_sustained_rate() {
+    for (name, g) in GUNS.into_iter().filter(|(_, g)| g.auto) {
+        let cycle = g.cycle_ms as u64;
+        let mut due = 0;
+        let mut accepted = 0;
+        for now in T0..T0 + 60_000 {
+            if let Some(next) = next_ready_ms(&g, due, now) {
+                assert!(next >= due + cycle);
+                assert_eq!(next_ready_ms(&g, next, now), None);
+                due = next;
+                accepted += 1;
+            }
+        }
+        let grace = (cycle / 3).min(EARLY_MOST_MS);
+        assert_eq!(accepted, 1 + (59_999 + grace) / cycle, "{name}");
+    }
+}
+
+#[test]
+fn late_fire_credit_is_bounded_and_expires_on_idle() {
+    let g = row(GATLING).unwrap();
+    assert_eq!(next_ready_ms(&g, 0, 10), Some(40));
+    assert_eq!(next_ready_ms(&g, T0, T0 - 11), None);
+    assert_eq!(next_ready_ms(&g, T0, T0 - 10), Some(T0 + 30));
+    assert_eq!(next_ready_ms(&g, T0, T0 + 30), Some(T0 + 45));
+    assert_eq!(next_ready_ms(&g, T0, T0 + 34), Some(T0 + 64));
+    assert_eq!(next_ready_ms(&row(SMG).unwrap(), T0, T0 + 30), Some(T0 + 53));
+    for name in [PISTOL, SHOTGUN, BURST_RIFLE] {
+        let g = row(name).unwrap();
+        assert_eq!(next_ready_ms(&g, T0, T0 + 13), Some(T0 + 13 + g.cycle_ms as u64));
+    }
+}
+
+#[test]
 fn the_pistol_is_a_gun_and_its_round_a_round() {
     assert!(is_gun(PISTOL));
     assert!(is_round(ROUND));

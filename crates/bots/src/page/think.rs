@@ -43,6 +43,10 @@ pub struct Front {
     pub pace_ctx: Val,
 }
 
+const SWAP_MS: f64 = 1000.0;
+const SWAP_FORGET_MS: f64 = 3000.0;
+const KIT_LINE_MS: f64 = 600.0;
+
 impl World {
     pub(crate) fn tv(&self, key: &str, d: f64) -> f64 {
         self.tuning.get(key).copied().filter(|v| v.is_finite()).unwrap_or(d)
@@ -110,7 +114,28 @@ impl World {
     }
 
     /// burdenOf (kept for the frame). TODO(6e): Pain.pace.
+    /// woozyOf(id): how deep its blood loss has it (Stage.depth), none while it surges.
+    pub fn woozy_of(&self, id: i64, now: f64) -> f64 {
+        if self.pain.surging(id, now) {
+            return 0.0;
+        }
+        self.blood.get(&id).map_or(0.0, |b| {
+            let pm = b.pm as f64;
+            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
+        })
+    }
+
+    /// burdenOf(id): burdenOf0's, a surging body stepping quicker (Pain.pace).
     pub fn burden_of(&mut self, id: i64, now: f64) -> Burden {
+        let mut b = self.burden_of0(id, now);
+        let k = self.pain.pace(id, now, &super::pain::Knobs::of(&self.tuning));
+        if k != 1.0 {
+            b.step *= k;
+        }
+        b
+    }
+
+    fn burden_of0(&mut self, id: i64, now: f64) -> Burden {
         if let Some(b) = self.burden_memo.get(&id) {
             return *b;
         }
@@ -254,6 +279,32 @@ impl World {
         Some(s)
     }
 
+    /// Pace.atRack(you): the foe within RACK_NEAR of either rack's wall and along its places.
+    fn at_rack(&self, you: &Val) -> bool {
+        const RACK_NEAR: f64 = 2.5;
+        const RACK_SIDE: f64 = 0.6;
+        let p = you.get("pos");
+        if !you.truthy() || !p.truthy() {
+            return false;
+        }
+        let (x, z) = (p.at(0).num(), p.at(2).num());
+        let anchors = self.place.as_ref().map(|b| b.anchors.as_slice());
+        let xs: Vec<f64> = crate::page::rack::places(anchors).iter().filter(|q| !crate::page::rack::is_fire(q.place)).map(|q| q.pos[0]).collect();
+        let lo = xs.iter().fold(f64::INFINITY, |m, &x| js::min(m, x));
+        let hi = xs.iter().fold(f64::NEG_INFINITY, |m, &x| js::max(m, x));
+        z.abs() > -crate::page::rack::wall_z(anchors) - RACK_NEAR && x >= lo - RACK_SIDE && x <= hi + RACK_SIDE
+    }
+
+    /// Feet's stands(view): each rack place's Rack.stand(place, RACK_KEEP).
+    pub fn rack_stands(&self, rack: &Val) -> Val {
+        const RACK_KEEP: f64 = 1.5;
+        let anchors = self.place.as_ref().map(|b| b.anchors.as_slice());
+        let places = crate::page::rack::places(anchors);
+        let wall = crate::page::rack::wall_z(anchors);
+        let Val::Arr(list) = rack else { return Val::Arr(vec![]) };
+        Val::Arr(list.iter().map(|r| crate::page::rack::stand(&places, wall, r.get("place").num() as i64, RACK_KEEP).map_or(Val::Null, |p| num_list(&p))).collect())
+    }
+
     /// Feet.roomOf(): [LIMIT − 0.5, −3, 3, Rack.WALL_Z, zMore].
     pub fn room_of(&self) -> Val {
         let b = self.place.as_ref();
@@ -274,7 +325,7 @@ impl World {
             let n = &mut self.npcs[i];
             n.f.locked = locked;
             n.f.grasp = grasp;
-            n.f.crumpled = locked; // TODO(6e): Down.limp
+            n.f.crumpled = locked || super::down::limp(&n.down);
         }
         // mindView
         let n = &self.npcs[i];
@@ -300,8 +351,8 @@ impl World {
                     caps: fcaps,
                     id: m.id,
                     yaw: m.pose.yaw,
-                    swinging: false, // TODO(6e): fp.swing
-                    swing: Val::Null,
+                    swinging: m.f.swing.is_some(),
+                    swing: m.f.swing.as_ref().map_or(Val::Null, |s| super::swing::seen(&s.s, now)),
                     radius: movement::BODY_RADIUS,
                     chest: None,
                     top: None,
@@ -332,10 +383,15 @@ impl World {
             },
         };
         let items: Vec<FloorItem> = vec![]; // TODO: floorItems() not moving
-        let fighter = view::Fighter { id, grasp, swing: None, order: false };
+        let fighter = {
+            let f = &self.npcs[i].f;
+            view::Fighter { id, grasp, swing: f.swing.as_ref().map(|s| (clash_core::attack::active_end(&s.s), s.s.recover)), order: f.order.is_some() }
+        };
         let truth = {
             let rig_handle = self.motion.as_deref_mut().map_or(0.0, |m| clash_core::ffi::handle(m));
-            let mut c = Ctx { arms: self.arms.as_ref(), weps: &self.weps, holds: &self.holds, motion: self.motion.as_deref_mut(), reach: &mut self.reach, rig_handle };
+            let places = crate::page::rack::places(self.place.as_ref().map(|b| b.anchors.as_slice()));
+            let rack = view::rack_view(self.arms.as_ref(), &self.weps, &self.holds, &self.rack, &places);
+            let mut c = Ctx { arms: self.arms.as_ref(), weps: &self.weps, holds: &self.holds, motion: self.motion.as_deref_mut(), reach: &mut self.reach, rig_handle, rack };
             view::view(&mut c, &fighter, true, &me, &you, &items)
         };
         let mk = self.knobs.mind.clone();
@@ -377,7 +433,8 @@ impl World {
         let n = &self.npcs[i];
         let first = if told {
             let env = rec! { "muscle" => self.weps.muscle_pm(2), "crouch" => true };
-            minds::feet_args(&n.minds.feet, &n.minds.mind, &seen, &feet_knobs, now, true, FeetExtra { blade_view: bv, env, room: self.room_of(), stands: Val::Arr(vec![]) })
+            let stands = self.rack_stands(seen.get("rack"));
+            minds::feet_args(&n.minds.feet, &n.minds.mind, &seen, &feet_knobs, now, true, FeetExtra { blade_view: bv, env, room: self.room_of(), stands })
         } else {
             minds::mind_args(&n.minds.mind, &seen, &feet_knobs, now)
         };
@@ -485,7 +542,7 @@ impl World {
             super::minds::and(&s, |s| rec! { "opened" => s.get("opened").clone(), "busy" => s.get("busy").clone(), "turned" => s.get("turned").clone() }),
             strike_at.into(),
             hold.into(),
-            false.into(), // TODO: atRack (Shellshock has no rack)
+            self.at_rack(you).into(),
             self.move_c.dash_speed(Some(1.0)).into(),
             dash_by.into(),
             self.room_of(),
@@ -598,6 +655,9 @@ fn hand_of(p: i64) -> Option<usize> {
 /// What the page works out for the layers after Pace.
 pub struct Back {
     pub retches: bool,
+    /// Gear.args's args (null: off), and its kit's weapons
+    pub gear: Val,
+    pub kit: Option<super::gear::Kit>,
     pub mend: Val,
     pub archer: Val,
     pub gunner: Val,
@@ -639,7 +699,7 @@ impl World {
         !b.truthy() || b.get("kind").is("sees") || (memory && b.get("kind").is("memory"))
     }
 
-    fn you_seen_speed(&self, i: usize) -> f64 {
+    pub(crate) fn you_seen_speed(&self, i: usize) -> f64 {
         let v = self.npcs[i].minds.senses.vel;
         js::max(self.move_c.sv_maxspeed * self.move_c.WALK, js::hypot(v[0], v[1]))
     }
@@ -693,7 +753,7 @@ impl World {
             "youSpeed" => self.you_seen_speed(i),
             "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
             "sees" => self.sees(i, true),
-            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => struck,
+            "swinging" => n.f.swing.is_some() || n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => struck,
             "throwBow" => throw_bow,
         };
         self.npcs[i].archer_seen_at = now;
@@ -767,7 +827,7 @@ impl World {
             "throwK" => throw_k,
             "muscle" => self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64),
             "wind" => n.wind.wind, "sees" => self.sees(i, true),
-            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
+            "swinging" => n.f.swing.is_some() || n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
             "pulling" => n.minds.arch.get("pull").truthy(), "shield" => self.shield_held(id),
             "incoming" => false, // TODO(6e): hurled things in flight
             "bowThrow" => bow_throw,
@@ -778,7 +838,7 @@ impl World {
     pub fn think_back(&mut self, i: usize, seen: &Val, now: f64) -> Back {
         let id = self.npcs[i].id;
         let caps = self.npcs[i].caps.as_ref().map(|c| c.caps);
-        let on_feet = true; // TODO(6e): downOf(id).state < Down.LIMP
+        let on_feet = self.npcs[i].down.state < super::down::LIMP;
         let retches = self.retching(id, now);
         {
             let n = &mut self.npcs[i];
@@ -804,22 +864,18 @@ impl World {
         let limit = b.map_or(12.0, |b| b.half) - 1.5;
         let zm = b.map_or(0.0, |b| b.z_more);
         // Mend
-        let mend = if true /* TODO(6e): fighting && !cb.f.swing */ {
+        let mend = if self.npcs[i].f.swing.is_none() {
             let hands = caps.map_or(2.0, |c| (if c & 1 != 0 { 1.0 } else { 0.0 }) + (if c & 2 != 0 { 1.0 } else { 0.0 }));
             let n = &self.npcs[i];
             let struck = n.hit_at > n.mend_seen_at || n.struck_at > n.mend_seen_at;
             let tv = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).map_or(d, |v| v / 1000.0);
             let wrap_ms = { let ms = tv("bandage.wrap_ms", 2500.0); let one = tv("bandage.one_hand_pm", 1600.0); if hands >= 2.0 { ms } else { ms * one / 1000.0 } };
-            let woozy = self.blood.get(&id).map_or(0.0, |b| {
-                // TODO(6e): Pain.surging
-                let pm = b.pm as f64;
-                if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-            });
+            let woozy = self.woozy_of(id, now);
             let ctx = rec! {
                 "wounds" => Val::Arr(self.wounds.iter().filter(|(_, w)| w.body == id).map(|(_, w)| wound_val(w)).collect()),
                 "rolls" => self.held_rest.belts.get(&id).map_or(0.0, |b| b.len() as f64),
                 "hands" => hands, "woozy" => woozy, "wrapMs" => wrap_ms, "struck" => struck, "force" => n.wrap_asked,
-                "down" => n.f.locked, // TODO(6e): Down.allows(state, "wrap")
+                "down" => n.f.locked || !super::down::allows(n.down.state, "wrap"),
                 "bandages" => true,
             };
             let tvk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
@@ -884,7 +940,11 @@ impl World {
         } else {
             Val::Null
         };
-        Back { retches, mend, archer, gunner, thrower, brink, asks, on_feet }
+        let (gear, kit) = match self.gear_args(i, seen, now) {
+            Some((a, k)) => (a, Some(k)),
+            None => (Val::Null, None),
+        };
+        Back { retches, gear, kit, mend, archer, gunner, thrower, brink, asks, on_feet }
     }
 }
 
@@ -893,8 +953,8 @@ impl Back {
     /// The record npcThink hands Core.think (as dumped).
     pub fn to_val(&self) -> Val {
         rec! {
-            "retches" => self.retches, "dress" => Val::Null, "gear" => Val::Null, "mend" => self.mend.clone(), "archer" => self.archer.clone(), "gunner" => self.gunner.clone(),
-            "thrower" => Val::Arr(self.thrower.to_vec()), "weather" => Val::Null, "brink" => self.brink.clone(), "hazard" => Val::Null, "kit" => Val::Null,
+            "retches" => self.retches, "dress" => Val::Null, "gear" => self.gear.clone(), "mend" => self.mend.clone(), "archer" => self.archer.clone(), "gunner" => self.gunner.clone(),
+            "thrower" => Val::Arr(self.thrower.to_vec()), "weather" => Val::Null, "brink" => self.brink.clone(), "hazard" => Val::Null, "kit" => if self.kit.is_some() { Val::Arr(vec![Val::Null; 4]) } else { Val::Null },
             "flight" => Val::Arr(vec![Val::Null, Val::Null]), "world" => Val::Null,
         }
     }
@@ -903,7 +963,9 @@ impl Back {
 /// The page's side of Core.think for one bot: Math.random, Feet.inside,
 /// Pace's duck and dash scale, the attack's cost.
 struct ThinkHost<'a> {
-    w: &'a World,
+    w: &'a mut World,
+    kit: super::gear::Kit,
+    rig: f64,
     rng: &'a mut dyn crate::rng::Random,
     id: i64,
     grasp: (bool, bool),
@@ -964,7 +1026,11 @@ impl clash_core::ffi::host::Host for ThinkHost<'_> {
             5 => self.room.inside([x, y]) as u8 as f64,
             6 => 0.0, // TODO(6e): Pace.ducker (a seen swing's trial)
             7 => self.dash_scale(x, y),
-            _ => f64::NAN, // TODO(6e): 8 a throw's flight, 9-12 the gear's kit
+            9 => self.w.kit_blade(&mut self.kit, x, y, _z),
+            10 => self.w.kit_field(&self.kit, x, y, self.rig),
+            11 => self.w.kit_reach(&self.kit, x, y, _z),
+            12 => self.w.kit_grips(&self.kit, self.id, x),
+            _ => f64::NAN, // TODO(6e): 8 a throw's flight
         }
     }
     fn now(&mut self) -> f64 {
@@ -1021,7 +1087,7 @@ impl World {
         // Core.think
         let mut front = vec![f.told.into(), f.first.clone(), senses.into(), f.steer.clone(), f.ward.clone(), f.pace.clone()];
         let mut back = vec![
-            Val::Null, Val::Null, b.retches.into(), Val::Null, Val::Null, b.mend.clone(), b.archer.clone(), b.gunner.clone(),
+            Val::Null, Val::Null, b.retches.into(), Val::Null, b.gear.clone(), b.mend.clone(), b.archer.clone(), b.gunner.clone(),
             b.thrower[0].clone(), b.thrower[1].clone(), Val::Null, b.brink.clone(), Val::Null,
         ];
         // (debugging: BOTS_JS_ARGS=<think dump>:<line> thinks on the page's
@@ -1065,9 +1131,13 @@ impl World {
         if std::env::var_os("BOTS_KEYS").is_some() {
             eprintln!("think");
         }
+        let mut b = b;
         let out = {
-            let n = &self.npcs[i];
-            let mut h = ThinkHost { w: self, rng: &mut *rng, id, grasp: n.f.grasp, crouch: n.aim_drop > 0.0, room: room_of_val(&self.room_of()), now };
+            let (grasp, crouch) = (self.npcs[i].f.grasp, self.npcs[i].aim_drop > 0.0);
+            let room = room_of_val(&self.room_of());
+            let rig = self.motion.as_deref_mut().map_or(-1.0, |m| clash_core::ffi::handle(m));
+            let kit = b.kit.take().unwrap_or_default();
+            let mut h = ThinkHost { w: self, kit, rig, rng: &mut *rng, id, grasp, crouch, room, now };
             clash_core::ffi::host::with(&mut h, || clash_core::ffi::think_vals(front, back))
         };
         self.rng = Some(rng);
@@ -1086,10 +1156,20 @@ impl World {
         let _d0 = if f.told { minds::feet_took(&mut m.feet, &mut m.mind, fr.at(0)) } else { minds::mind_took(&mut m.mind, fr.at(0)) };
         let warded = minds::ward_took(&mut m.ward, fr.at(1), fr.at(2));
         let paced = minds::pace_took(&mut m.pace, warded.get("decision"), fr.at(3));
-        // (no Dress but for the ring's clone, no Gear in Shellshock: Pace's as it is)
-        let mut decision = paced.get("decision").clone();
-        let mut guard = paced.get("guard").truthy();
+        // (no Dress but for the ring's clone)
         let mut lines: Vec<String> = vec![];
+        // its gear: a change of weapon at the rack, its shield used, each hand's blow
+        let gr = br.at(1);
+        let geared0 = if b.gear.truthy() && gr.truthy() { minds::took2(&mut m.kit, gr) } else { rec! { "decision" => paced.get("decision").clone(), "guard" => paced.get("guard").truthy(), "line" => Val::Null } };
+        if let Some(l) = geared0.get("line").str() {
+            // (fighting, on its feet, no take waited on, no swing running)
+            if b.on_feet && n.take.is_none() && n.f.swing.is_none() {
+                lines.push(l.to_string());
+                n.kit_line_at = now;
+            }
+        }
+        let mut decision = geared0.get("decision").clone();
+        let mut guard = geared0.get("guard").truthy();
         let mended = if b.mend.truthy() { minds::took2(&mut m.mend, br.at(2)) } else { rec! { "decision" => decision.clone(), "line" => Val::Null, "say" => Val::Null, "wrapping" => false } };
         n.wrap_asked = false;
         n.wrapping = mended.get("wrapping").truthy();
@@ -1238,10 +1318,7 @@ impl World {
         }).collect::<std::collections::BTreeSet<_>>().len();
         let leg_pm = self.tuning.get("lodged.leg_pm").copied().filter(|v| v.is_finite()).unwrap_or(600.0);
         let retching = self.retching(id, now);
-        let woozy = self.blood.get(&id).map_or(0.0, |b| {
-            let pm = b.pm as f64;
-            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-        });
+        let woozy = self.woozy_of(id, now);
         let burden = self.burden_of(id, now);
         let speeds = wind::Speeds { run: self.move_c.sv_maxspeed, walk: self.move_c.sv_maxspeed * self.move_c.WALK, slow: ck.speed };
         let held_key = self.held_key(id);
@@ -1258,20 +1335,52 @@ impl World {
             _ => clash_core::cower::Mode::None,
         };
         clash_core::cower::step(&mut n.minds.cower, cmode, num0(decision.get("flinch")), frame_ms);
-        // its guard (TODO(6e): stuck, Down.allows)
-        let mind_guard = guard_wanted;
+        // its guard, as its posture allows (TODO(6e): stuck)
+        let mind_guard = guard_wanted && super::down::allows(n.down.state, "guard");
         if mind_guard {
             n.ward_aim = ward_aim.clone();
         }
         super::guard::key(&mut n.guard, mind_guard, now);
         let opened = super::guard::opened(&n.guard, now);
         let guard_key = super::guard::test_key(&mut n.guard, false, now) || mind_guard;
-        // TODO(6e): the attack's order (Bout.give), melee
+        if opened {
+            n.f.order = None;
+        }
+        let _ = n;
+        // the attack's order (Bout.give): not knocked open, not while a
+        // guard it wants stays up for a swing that lowers it, no order or
+        // swing already, not locked
+        let mut decision = decision;
+        {
+            let st = self.npcs[i].down.state;
+            let a = decision.get("attack");
+            if a.truthy() && !super::down::allows(st, "swing") {
+                let mut o = decision.spread();
+                o.set("attack", Val::Null);
+                decision = o;
+            } else if a.truthy() && a.get("kind").is("heavy") && !super::down::allows(st, "heavy") {
+                let mut aa = a.spread();
+                aa.set("kind", "light".into());
+                let mut o = decision.spread();
+                o.set("attack", aa);
+                decision = o;
+            }
+        }
+        let a = decision.get("attack").clone();
+        if a.truthy() && !opened {
+            let hand = if a.get("hand").is("left") { Some(true) } else if a.get("hand").is("right") { Some(false) } else { None };
+            let lowers = self.swing_lowers(id, self.hand_for(id, hand));
+            let f = &self.npcs[i].f;
+            if !(self.npc_wants_guard(i, guard_key, now) && lowers) && f.order.is_none() && f.swing.is_none() && !f.locked && self.motion.is_some() {
+                self.npc_give(i, now, &a);
+            }
+        }
+        let n = &mut self.npcs[i];
         // its crouch
         let cp0 = n.pose.posture.as_ref();
         let stands = n.state.posture == super::clone::STANDING && cp0.is_none_or(|p| p.to == super::clone::STANDING && p.u >= 1.0);
         let you_down = seen.get("other").get("down").truthy();
-        let clone_wants = decision.get("crouch").truthy() || (you_down && false); // TODO(6e): its order or swing over you down
+        let clone_wants = decision.get("crouch").truthy() || (you_down && (n.f.order.is_some() || n.f.swing.is_some()));
         let crouching = (clone_wants || n.wrapping || retching) && stands && !n.f.locked && !opened;
         if n.f.locked {
             n.crouch = (0.0, 0.0);
@@ -1314,30 +1423,115 @@ impl World {
         let tired = sm.boost_scale.filter(|x| x.is_finite()).unwrap_or(1.0);
         let scale = (if pace_dash { tired * decision.get("dashScale").num() } else { tired }) * burden.dash;
         n.dash_order = Some(super::npc::DashOrder { dash: sm.boost && !sm.down, boost_scale: scale, down: sm.down, toward: decision.get("dashIn").truthy() });
-        if n.take.is_some_and(|(_, at)| now - at > 1200.0) {
-            n.take = None;
+        if n.take.is_some_and(|(_, at)| now - at > SWAP_MS) {
+            n.take = None; // (its answer lost or never coming)
         }
-        // TODO(6e): Bout.takeLine (a weapon on the floor), the hip, swings
+        let _ = n;
+        self.swaps.retain(|s| now - s.2 <= SWAP_FORGET_MS);
+        let take_lines = self.take_ask(i, &decision, now);
+        self.npc_swing_frame(i, now, now - frame_ms);
+        let wants = self.npc_wants_guard(i, guard_key, now);
+        let n = &mut self.npcs[i];
         super::guard::holding(&mut n.guard, held_key, now);
-        let wants = super::guard::wants(&n.guard, &super::guard::Wants { held: guard_key, swinging: false, pressed: false, locked: n.f.locked, crumpled: n.f.crumpled }, now);
         let gline = super::guard::step(&mut n.guard, wants, now);
-        // its wind (TODO(6e): a swing's cost, Cold, fire, water)
+        // its wind (TODO(6e): Cold, fire, water)
+        let _ = n;
+        let (holding, swinging) = self.npc_swung(i, now);
+        let n = &mut self.npcs[i];
         if n.f.locked {
             let lungs = 1000.0;
             wind::refill(&mut n.wind, lungs, &wk);
         } else {
-            let doing = wind::Doing { running: n.ran, air: false, dashing: n.state.dash.is_some(), holding: false, swinging: false, guarding: n.guard.up, swimming: false, under: false, smoky: false, aflame: false, chill: None };
+            let doing = wind::Doing { running: n.ran, air: false, dashing: n.state.dash.is_some(), holding, swinging, guarding: n.guard.up, swimming: false, under: false, smoky: false, aflame: false, chill: None };
             wind::step(&mut n.wind, frame_ms, &doing, now, &wk);
         }
         n.clone_stands = stands;
         n.legs = legs;
         n.decision = decision;
+        for l in take_lines {
+            self.send(&l);
+        }
         if let Some(l) = gline {
             if self.send(&l) {
                 super::guard::sent(&mut self.npcs[i].guard);
             }
         }
-        // TODO: cb.pose.breath (drawn), Mind.swung after a swing
+        // its breath, drawn (as the player's)
+        {
+            let wk = self.knobs.wind.clone();
+            let frame_ms = self.frame_ms;
+            let n = &mut self.npcs[i];
+            n.pose.breath = if n.f.locked {
+                None
+            } else {
+                let b = wind::breath(&mut n.wind, frame_ms, now, &wk);
+                Some([b.phase, b.depth, b.sag, b.gasp])
+            };
+        }
+        // a swing of its mind's over: its pause runs from then
+        let last = self.npcs[i].mind_swing_end;
+        self.npc_mind_swung(i, now, last);
+        self.npcs[i].mind_swing_end = self.npcs[i].f.swing.as_ref().map(|s| (clash_core::attack::active_end(&s.s), s.s.recover));
+    }
+
+    /// Guard.swingLowers(arms, holds, id, hand, wears(id)).
+    pub fn swing_lowers(&self, id: i64, left: Option<bool>) -> bool {
+        super::guard::swing_lowers(self.arms.as_ref(), &self.holds, id, left, self.wears(id))
+    }
+
+    /// cloneWantsGuard(): Guard.wants with its swing and order.
+    fn npc_wants_guard(&self, i: usize, held: bool, now: f64) -> bool {
+        let n = &self.npcs[i];
+        let swinging = n.f.swing.as_ref().is_some_and(|s| self.swing_lowers(n.id, Some(s.s.left)));
+        let pressed = n.f.order.as_ref().is_some_and(|o| self.swing_lowers(n.id, self.hand_for(n.id, o.hand)));
+        super::guard::wants(&n.guard, &super::guard::Wants { held, swinging, pressed, locked: n.f.locked, crumpled: n.f.crumpled }, now)
+    }
+
+    /// Bout.takeLine and its hip (a one-handed weapon in the hand the take
+    /// would empty hung on the right hip first): the lines to send, and the
+    /// take and swap kept.
+    fn take_ask(&mut self, i: usize, decision: &Val, now: f64) -> Vec<String> {
+        let id = self.npcs[i].id;
+        let take = decision.get("take");
+        // (TODO(6e): heldBodies of the running cuts)
+        if !take.finite() || self.npcs[i].take.is_some() {
+            return vec![];
+        }
+        let hand_v = decision.get("takeHand");
+        let hand: Option<i64> = if hand_v.is("left") { Some(0) } else if hand_v.is("right") { Some(1) } else if hand_v.finite() { Some(hand_v.num() as i64) } else { None };
+        let what = if decision.get("takeFrom").is("rack") { format!("rack {}", take.num() as i64) } else { format!("floor {}", take.num() as i64) };
+        let head = if id == 1 { format!("swap {what}") } else { format!("swap {id} {what}") };
+        let ask = match hand {
+            Some(h) => format!("{head} {h}"),
+            None => head,
+        };
+        let mut out = vec![];
+        let hung0 = self.held_rest.hung.as_ref().and_then(|m| m.get(&id)).is_some_and(|l| l.iter().any(|(s, _)| *s == 0));
+        if now - self.npcs[i].hazard_line_at >= KIT_LINE_MS && !hung0 {
+            let h = hand.unwrap_or(0);
+            let held = self.holds.get(&(id, h));
+            let other = self.holds.get(&(id, 1 - h));
+            let row = held.and_then(|x| x.weapon.as_deref()).and_then(|w| self.arms.as_ref().and_then(|a| a.row(w)));
+            if let (Some(held), Some(row)) = (held, row) {
+                if !row.get("plate").truthy() && !other.is_some_and(|o| o.item == held.item) && !self.npcs[i].hip_tried.contains(&held.item) {
+                    let item = held.item;
+                    self.npcs[i].hip_tried.insert(item);
+                    out.push(format!("hang {id} {h} 0"));
+                    self.npcs[i].hazard_line_at = now;
+                    return out;
+                }
+            }
+        }
+        // (off its feet, Down.LIMP and over, no take)
+        if self.npcs[i].down.state >= super::down::LIMP {
+            return out;
+        }
+        out.push(ask);
+        self.npcs[i].take = Some((take.num() as i64, now));
+        let item = decision.get("takeItem");
+        let item = if matches!(item, Val::Undef | Val::Null) { take.num() as i64 } else { item.num() as i64 };
+        self.swaps.push((id, item, now));
+        out
     }
 
     /// heldKey(body).

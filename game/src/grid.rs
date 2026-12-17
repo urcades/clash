@@ -632,6 +632,39 @@ impl Grid {
         ((x - self.fx0).div_euclid(VOXEL_MM), (z - self.fz0).div_euclid(VOXEL_MM))
     }
 
+    /// (Shellshock lag) Forget the floors round blocks `ids` only (they
+    /// broke or fell): their chunks' spans and tops and the ring round
+    /// them, the snow's shares and lees and the hollows (worked out again
+    /// when next needed), and wake the water there.
+    pub fn blocks_changed(&mut self, b: &crate::place::Built, ids: &[u32]) {
+        let half = VOXEL_MM / 2;
+        let mut near: FxSet<(i32, i32)> = FxSet::default();
+        for &id in ids {
+            let Some(k) = b.block(id) else { continue };
+            let (i0, k0) = self.column(k[0] - half, k[2] - half);
+            let (i1, k1) = self.column(k[3] + half, k[5] + half);
+            for cz in k0.div_euclid(CHUNK) - 1..=k1.div_euclid(CHUNK) + 1 {
+                for cx in i0.div_euclid(CHUNK) - 1..=i1.div_euclid(CHUNK) + 1 {
+                    near.insert((cx, cz));
+                }
+            }
+        }
+        for c in &near {
+            self.spans.remove(c);
+            self.tops.remove(c);
+            if c.0 >= 0 && c.1 >= 0 && c.0 < self.cw {
+                let ck = (c.1 * self.cw + c.0) as u32;
+                if self.chunks.contains_key(&ck) {
+                    self.active.insert(ck);
+                    self.marks.insert(ck, vec![self.step as i64; CELLS]);
+                }
+            }
+        }
+        self.hollows = None;
+        self.shares.clear();
+        self.lees.clear();
+    }
+
     /// Forget the floors (a block changed).
     pub fn place_changed(&mut self) {
         self.spans.clear();
@@ -2063,6 +2096,9 @@ pub struct Host {
     last_ms: Option<u64>,
     /// the place's changes the floors were worked out from (a signature)
     sig: Option<u64>,
+    /// (Shellshock lag) the changes the floors were worked out from, to
+    /// forget only the floors round the blocks that changed since
+    seen_ch: Option<crate::matter::Changes>,
     /// moved on when the grid is loaded again (`R`): every page is sent all
     pub generation: u64,
     /// the changes made, numbered, for the pages (`gridc` lines)
@@ -2109,6 +2145,7 @@ pub fn host(db: &Arc<Db<Arena>>) -> Result<Arc<Mutex<Host>>, String> {
         grid,
         last_ms: None,
         sig: None,
+        seen_ch: None,
         generation: 1,
         seq: 0,
         changes: VecDeque::new(),
@@ -2142,6 +2179,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     if stored.epoch != h.grid.epoch {
         h.grid = db.read(|r| Grid::load(b, r)).map_err(|e| format!("could not read the grid: {e}"))?;
         h.sig = None;
+        h.seen_ch = None;
         h.generation += 1;
         h.changes.clear();
         h.hashes.clear();
@@ -2169,9 +2207,35 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     let sig = signature(&ch);
     if h.sig != Some(sig) {
         if h.sig.is_some() {
-            h.grid.place_changed();
+            // (Shellshock lag) gunfire breaks blocks many times a second:
+            // forgetting every floor and waking every chunk each time cost
+            // more than the bots. Only the chunks round the blocks that
+            // changed are forgotten, unless very many did at once.
+            let changed: Vec<u32> = match &h.seen_ch {
+                Some(was) => {
+                    let differs = |id: &u32| {
+                        let (a, b) = (was.get(id).copied().unwrap_or_default(), ch.get(id).copied().unwrap_or_default());
+                        a.level != b.level || a.drop_mm != b.drop_mm
+                    };
+                    let mut v: Vec<u32> = ch.keys().chain(was.keys()).copied().filter(|id| differs(id)).collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                }
+                None => Vec::new(),
+            };
+            if h.seen_ch.is_some() && !changed.is_empty() && changed.len() <= LOCAL_CHANGES && !whole_forgets() {
+                h.grid.blocks_changed(b, &changed);
+                note_forget(false);
+            } else {
+                h.grid.place_changed();
+                note_forget(true);
+            }
         }
         h.sig = Some(sig);
+        h.seen_ch = Some(ch.clone());
+    } else if h.seen_ch.is_none() {
+        h.seen_ch = Some(ch.clone());
     }
     let w = World { b, ch: &ch, levels: &levels };
     let mut melts = false;
@@ -2206,6 +2270,67 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// (Shellshock lag) `GRID_WHOLE=1` forgets every floor on any change, as
+/// before, to compare.
+fn whole_forgets() -> bool {
+    static W: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *W.get_or_init(|| std::env::var("GRID_WHOLE").is_ok_and(|v| v == "1"))
+}
+
+/// (Shellshock lag) The grid's own clock, always measured: one line a
+/// minute while it runs, `grid: N ticks · busy X ms (p95 … max …) · forgot
+/// floors L times round blocks, W times whole`.
+struct Clock {
+    took_us: Vec<u64>,
+    local: u64,
+    whole: u64,
+    since: std::time::Instant,
+}
+
+fn clock() -> std::sync::MutexGuard<'static, Clock> {
+    static C: std::sync::OnceLock<Mutex<Clock>> = std::sync::OnceLock::new();
+    C.get_or_init(|| Mutex::new(Clock { took_us: Vec::new(), local: 0, whole: 0, since: std::time::Instant::now() }))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn note_forget(whole: bool) {
+    let mut c = clock();
+    if whole { c.whole += 1 } else { c.local += 1 }
+}
+
+/// A grid tick (`tick`) took `took`.
+pub fn ticked(took: std::time::Duration) {
+    let mut c = clock();
+    c.took_us.push(took.as_micros() as u64);
+    if c.since.elapsed() < std::time::Duration::from_secs(60) {
+        return;
+    }
+    let mut v = std::mem::take(&mut c.took_us);
+    v.sort_unstable();
+    let busy: u64 = v.iter().sum();
+    let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+    let line = format!(
+        "grid: {} ticks · busy {:.0} ms (p50 {:.2} p95 {:.2} max {:.1} ms) · forgot floors {} times round blocks, {} times whole",
+        v.len(),
+        busy as f64 / 1000.0,
+        at(0.5),
+        at(0.95),
+        at(1.0),
+        c.local,
+        c.whole
+    );
+    c.local = 0;
+    c.whole = 0;
+    c.since = std::time::Instant::now();
+    drop(c);
+    println!("{line}");
+}
+
+/// (Shellshock lag) The most blocks changed at once whose floors alone are
+/// forgotten; more, and every floor is.
+const LOCAL_CHANGES: usize = 256;
 
 /// (Slice 7) Steps between the looks at what the bodies bled and the oil.
 pub const LOOK_EVERY: u64 = 4;

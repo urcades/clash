@@ -215,6 +215,107 @@ fn meet_zone(a: V3, b: V3, c: V3, axes: Option<&[f64]>, p: &Profile, thrust: boo
     zi
 }
 
+/// What the blade moving along `samples` meets of the body (`Cut.preview`):
+/// the voxels met, in the order met (nearest the blade first within a
+/// step), at most `cap`; the first; where along the samples it first met
+/// (k − 1 + i/s; Infinity for none). `thrust` per sample (the blade's own,
+/// else the reach's).
+pub struct Preview {
+    pub hits: Vec<u32>,
+    pub first: i64,
+    pub first_at: f64,
+}
+pub fn preview(samples: &[Blade], body: &Body, reach: &Reach, cap: usize, thrust: &[bool]) -> Preview {
+    let n = body.count;
+    let world = &body.world;
+    if samples.is_empty() || n == 0 || cap == 0 {
+        return Preview { hits: vec![], first: -1, first_at: f64::INFINITY };
+    }
+    let mut met = vec![false; n];
+    let mut near2 = vec![0.0f64; n];
+    let (boxed, r2, grow) = match reach {
+        Reach::Sphere(r) => (None, r * r, *r),
+        Reach::Box(p) => (Some(p), p.max * p.max, p.max),
+    };
+    let axes = if boxed.is_some() && !body.axes.is_empty() && !body.bone.is_empty() { Some(&body.axes) } else { None };
+    let mut hits: Vec<u32> = vec![];
+    let mut now: Vec<usize> = vec![];
+    let w = |i: usize, k: usize| world[3 * i + k] as f64;
+    let mut test = |a: V3, b: V3, cand: &[usize], th: bool, hits: &mut Vec<u32>, met: &mut Vec<bool>| {
+        let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+        let len2 = dx * dx + dy * dy + dz * dz;
+        now.clear();
+        for &i in cand {
+            if met[i] {
+                continue;
+            }
+            let (qx, qy, qz) = (w(i, 0) - a[0], w(i, 1) - a[1], w(i, 2) - a[2]);
+            let mut t = if len2 > 0.0 { (qx * dx + qy * dy + qz * dz) / len2 } else { 0.0 };
+            t = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t };
+            let (ex, ey, ez) = (qx - t * dx, qy - t * dy, qz - t * dz);
+            let d2 = ex * ex + ey * ey + ez * ez;
+            if !(d2 < r2) {
+                continue;
+            }
+            if let Some(p) = boxed {
+                let ax = axes.map(|ax| &ax[9 * body.bone[i] as usize..9 * body.bone[i] as usize + 9]);
+                if meet_zone(a, b, [w(i, 0), w(i, 1), w(i, 2)], ax, p, th) < 0 {
+                    continue;
+                }
+            }
+            met[i] = true;
+            near2[i] = d2;
+            now.push(i);
+        }
+        if now.len() > 1 {
+            now.sort_by(|&p, &q| near2[p].partial_cmp(&near2[q]).unwrap_or(std::cmp::Ordering::Equal).then(p.cmp(&q)));
+        }
+        for &i in now.iter() {
+            hits.push(i as u32);
+        }
+    };
+    let gather = |from: &Blade, to: &Blade, met: &Vec<bool>| -> Vec<usize> {
+        let (mut x0, mut y0, mut z0, mut x1, mut y1, mut z1) = (f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in [from.base, from.tip, to.base, to.tip] {
+            x0 = x0.min(p[0]);
+            x1 = x1.max(p[0]);
+            y0 = y0.min(p[1]);
+            y1 = y1.max(p[1]);
+            z0 = z0.min(p[2]);
+            z1 = z1.max(p[2]);
+        }
+        let (x0, y0, z0, x1, y1, z1) = (x0 - grow, y0 - grow, z0 - grow, x1 + grow, y1 + grow, z1 + grow);
+        (0..n).filter(|&i| {
+            let (x, y, z) = (w(i, 0), w(i, 1), w(i, 2));
+            x >= x0 && x <= x1 && y >= y0 && y <= y1 && z >= z0 && z <= z1 && !met[i]
+        }).collect()
+    };
+    let th = |k: usize| thrust.get(k).copied().unwrap_or(false);
+    let c0 = gather(&samples[0], &samples[0], &met);
+    test(samples[0].base, samples[0].tip, &c0, th(0), &mut hits, &mut met);
+    let mut first_at = if hits.is_empty() { f64::INFINITY } else { 0.0 };
+    let mut k = 1;
+    while k < samples.len() && hits.len() < cap {
+        let (from, to) = (&samples[k - 1], &samples[k]);
+        let cand = gather(from, to, &met);
+        if !cand.is_empty() {
+            let st = steps(from, to, reach.least());
+            let mut i = 1.0;
+            while i <= st && hits.len() < cap {
+                test(mix(from.base, to.base, i / st), mix(from.tip, to.tip, i / st), &cand, th(k), &mut hits, &mut met);
+                if first_at == f64::INFINITY && !hits.is_empty() {
+                    first_at = (k - 1) as f64 + i / st;
+                }
+                i += 1.0;
+            }
+        }
+        k += 1;
+    }
+    hits.truncate(cap);
+    let first = hits.first().map_or(-1, |&h| h as i64);
+    Preview { hits, first, first_at }
+}
+
 /// Whether the segment a→b meets any of the body's voxels by box profile
 /// `p` (`nearBox`).
 pub fn near_box(a: V3, b: V3, body: &Body, p: &Profile, thrust: bool) -> bool {

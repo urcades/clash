@@ -1771,11 +1771,12 @@ fn scores_in(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<BTreeMap<String,
 /// with it): two transactions, as `fighters::lay_and_make`.
 #[allow(clippy::too_many_arguments)]
 /// (Late deaths) Whether a bot's corpse is laid at its death rather than at
-/// its respawn: while the native bots play the match's bots, which have no
-/// fall of their own yet. Once they fall on death, this goes (or waits for
-/// the fall).
+/// its respawn: the guns-only match's native bots. Since slice 6e the
+/// native bots fall on death by their own ragdoll (as the Node helper's
+/// did), so melee's are not laid early; Shellshock keeps the early corpse
+/// until a playtest says the ragdoll there is as good.
 fn lays_at_death(guns: bool) -> bool {
-    crate::native_bots::wanted(guns)
+    guns && crate::native_bots::wanted(guns)
 }
 
 fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {

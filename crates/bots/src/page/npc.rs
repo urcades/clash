@@ -16,7 +16,17 @@ pub struct Posture {
     pub go: f64,
     pub span: f64,
     /// `snap`: the angle set eased from (None: none)
-    pub snap: Option<Vec<f64>>,
+    pub snap: Option<clash_core::rig::Angles>,
+    /// the tilt it is settling into (what the stance keeps)
+    pub pitch: f64,
+    pub roll: f64,
+    pub dt: f64,
+    /// `shownLift`: a lying body's height as last shown
+    pub shown_lift: Option<f64>,
+    /// posturePose's memo, by slot (to, from)
+    pub memo: [Option<super::posture::Memo>; 2],
+    /// handTo's memo, by side
+    pub hands: [Option<super::posture::HandMemo>; 2],
 }
 
 pub const STUMBLE_S: f64 = 1.0;
@@ -54,6 +64,10 @@ pub struct Pose {
     pub lame: i64,
     pub hands: [bool; 2],
     pub fall: String,
+    /// `hull`: what it rests on (Motion.hull of its voxels; None: its joints')
+    pub hull: Option<std::sync::Arc<super::posture::Hull>>,
+    /// its breath (Wind.breath: phase, depth, sag, gasp), None locked
+    pub breath: Option<[f64; 4]>,
 }
 
 impl Pose {
@@ -80,6 +94,8 @@ impl Pose {
             lame: 0,
             hands: [true, true],
             fall: "forward".into(),
+            hull: None,
+            breath: None,
         };
         p.settle(0, None);
         p
@@ -135,6 +151,65 @@ pub struct Fighter {
     pub crumpled: bool,
     /// the body it fights (its live weapon's foe)
     pub other: i64,
+    /// its running swing (Attack.step's), an early press kept, the order
+    /// its mind gave (Bout.give), its swings' count, its step back
+    pub swing: Option<Swung>,
+    pub early: Option<String>,
+    pub order: Option<Order>,
+    pub seq: i64,
+    pub step_back: Option<StepBack>,
+    pub heard: bool,
+    /// Bout.place's: where it stood last frame and its velocity from there
+    pub position: Option<[f64; 3]>,
+    pub velocity: [f64; 3],
+    /// a clash's give on its weapon arm (Bout.showClash)
+    pub give: Option<super::clash::Give>,
+    /// its running cut (beginCut's)
+    pub cut: Option<super::strike::Cut>,
+}
+
+/// An order of its mind's (Bout.give): { kind, holdUntil, height, hand, move, pressed }.
+#[derive(Debug, Clone, Default)]
+pub struct Order {
+    pub kind: String,
+    pub hold_until: f64,
+    pub height: f64,
+    /// Some(true): the left
+    pub hand: Option<bool>,
+    pub mv: Option<(f64, f64)>,
+    pub pressed: bool,
+}
+
+/// A swing as the page keeps it: the core's, and what Overhead.beginSwing
+/// and cloneSwing add.
+#[derive(Debug, Clone)]
+pub struct Swung {
+    pub s: clash_core::attack::Swing,
+    /// `press`: the kind its order pressed
+    pub press: String,
+    pub kind: String,
+    pub weapon: String,
+    pub row: clash_core::val::Val,
+    pub grip: u8,
+    pub attack: String,
+    pub wind_pm: Option<f64>,
+    pub item: Option<i64>,
+    pub model: Option<String>,
+    /// its number (beginCut's), 0 until begun
+    pub id: i64,
+    /// a hit-pause (from, until)
+    pub pause: Option<(f64, f64)>,
+}
+
+/// Its step back (stepBackFrame): { swing, m, away, at, planted, given }.
+#[derive(Debug, Clone)]
+pub struct StepBack {
+    pub swing: i64,
+    pub m: f64,
+    pub away: [f64; 2],
+    pub at: f64,
+    pub planted: bool,
+    pub given: bool,
 }
 
 pub struct Npc {
@@ -179,8 +254,26 @@ pub struct Npc {
     pub wrapping: bool,
     pub wrap_asked: bool,
     pub take: Option<(i64, f64)>,
+    /// `kitLineAt`: when its gear's last stow, draw or grip line went.
+    pub kit_line_at: f64,
+    /// `hazardLineAt`: when its last hang (or hazard) line went.
+    pub hazard_line_at: f64,
+    /// `hipTried`: the items it tried hanging on its hip.
+    pub hip_tried: std::collections::HashSet<i64>,
+    /// `kitStopped`: its blow met a guard (Gear.blow's "guarded").
+    pub kit_stopped: bool,
+    /// `mindSwing`: the swing (its id) its mind's pause waits on
+    pub mind_swing: Option<i64>,
+    /// its last blow's lean (Cut.flinch)
+    pub flinch: Option<super::blows::Flinch>,
+    /// its live contacts' bookkeeping (liveTrackers')
+    pub live_tracker: super::live::Tracker,
+    /// that swing's (activeEnd, recover) as last seen
+    pub mind_swing_end: Option<(f64, f64)>,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
     pub crouch: (f64, f64),
+    /// dashDrop: the dash's duck (m)
+    pub dash_drop: f64,
     pub aim_drop: f64,
     /// What npcPose's Clone.step is told: the dash asked, the decision.
     pub dash_order: Option<DashOrder>,
@@ -192,9 +285,12 @@ pub struct Npc {
     pub sensed: clash_core::val::Val,
     pub ran: bool,
     pub ward_aim: clash_core::val::Val,
-    pub swing_paid: bool,
+    /// `swingPaid`: the swing (its id) its wind paid for
+    pub swing_paid: Option<i64>,
     /// its way (Nav.router), the dashes paid for (cb.paid)
     pub router: super::pose::Router,
+    /// `spot`: the bow's place it goes to (cloneGoal)
+    pub spot: super::pose::Spot,
     pub paid: Option<(f64, f64)>,
     /// its drawn top over its feet (n.top), once posed
     pub top: Option<f64>,
@@ -202,8 +298,35 @@ pub struct Npc {
     pub bones: Vec<f32>,
     /// gunShows' record
     pub gun_show: super::arms::Show,
+    /// bowShows: how its draw looks (Bow.showStep).
+    pub bow_show: super::arms::BowShow,
     /// a puppet's poses (n.track)
     pub track: super::dm::Track,
+    /// Its state on the ground (downs), its fall tracker (fallState), a bad
+    /// landing this frame (downFell), when a flinch or landing last struck
+    /// it (downHit), the ragdoll's throw (downThrow), a limp ended (downLay).
+    pub down: super::down::Down,
+    pub fall: super::down::Fall,
+    pub down_fell: bool,
+    pub down_hit: f64,
+    pub down_throw: Option<[f64; 6]>,
+    pub down_lay: bool,
+    /// rec.limpAt (each part's, ms), rec.downAt
+    pub limp_at: [f64; 16],
+    pub down_at: f64,
+    /// rec.legs (Clone.legs of its voxels) and the voxels' build it was counted from
+    pub legs_left: Option<[clone::Leg; 2]>,
+    pub legs_of: u64,
+    /// its ragdoll while limp (limps), where it was last frame (walkerWas)
+    pub rag: Option<super::pose::Limp>,
+    pub was: Option<[f64; 3]>,
+    /// the left hand's holds on a shaft (s.leftHold) and a two-handed blade (s.offHold)
+    pub left_hold: clash_core::hold::Hold,
+    pub off_hold: Option<clash_core::hold::Hold>,
+    /// liveStates: its carried weapon trailing its turning (Live).
+    pub live: Option<super::live::Lag>,
+    /// liveStoneAt: when its live weapon's last stone line went, by hand (left, right).
+    pub stone_at: [f64; 2],
 }
 
 /// cb.dashOrder.
@@ -251,7 +374,16 @@ impl Npc {
             wrapping: false,
             wrap_asked: false,
             take: None,
+            kit_line_at: f64::NEG_INFINITY,
+            hazard_line_at: f64::NEG_INFINITY,
+            hip_tried: Default::default(),
+            kit_stopped: false,
+            mind_swing: None,
+            flinch: None,
+            live_tracker: Default::default(),
+            mind_swing_end: None,
             crouch: (0.0, 0.0),
+            dash_drop: 0.0,
             aim_drop: 0.0,
             dash_order: None,
             decision: clash_core::val::Val::Null,
@@ -261,13 +393,31 @@ impl Npc {
             sensed: clash_core::val::Val::Null,
             ran: false,
             ward_aim: clash_core::val::Val::Null,
-            swing_paid: false,
+            swing_paid: None,
             router: super::pose::Router::default(),
+            spot: super::pose::Spot::default(),
             paid: None,
             top: None,
             bones: Vec::new(),
             gun_show: Default::default(),
+            bow_show: Default::default(),
             track: super::dm::Track::default(),
+            down: Default::default(),
+            fall: Default::default(),
+            down_fell: false,
+            down_hit: f64::NEG_INFINITY,
+            down_throw: None,
+            down_lay: false,
+            limp_at: [0.0; 16],
+            down_at: 0.0,
+            legs_left: None,
+            legs_of: u64::MAX,
+            rag: None,
+            was: None,
+            left_hold: Default::default(),
+            off_hold: None,
+            live: None,
+            stone_at: [f64::NEG_INFINITY; 2],
         }
     }
 }

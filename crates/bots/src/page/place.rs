@@ -804,6 +804,134 @@ impl Built {
     pub fn hits(&self, p: [f64; 3], h: f64, r: f64) -> bool {
         self.core.hits(p, h, r)
     }
+    /// covered(b, id, k, side, p): whether block `id`'s face on axis `k`
+    /// (side −1 low, +1 high) is inside its part's box or against a
+    /// neighbouring ground column as high as p.
+    pub fn covered(&self, id: usize, k: usize, side: i32, p: [f64; 3]) -> bool {
+        let o = self.owner[id];
+        if o >= 0 {
+            let bx = self.boxes[o as usize].0;
+            let face = f64::from(self.core.blocks[7 * id + if side > 0 { 3 } else { 0 } + k]);
+            return if side > 0 { face < bx[3 + k] as f64 } else { face > bx[k] as f64 };
+        }
+        if k == 1 {
+            return side < 0;
+        }
+        let g = &self.core.ground;
+        let c = self.ground_cell[id];
+        let i = (c % g.w) + if k == 0 { side } else { 0 };
+        let j = (c / g.w) + if k == 2 { side } else { 0 };
+        if i < 0 || j < 0 || i >= g.w || j >= g.d {
+            return true;
+        }
+        match self.heights[(j * g.w + i) as usize] {
+            None => true,
+            Some(h) => h as f64 / 1000.0 >= p[1],
+        }
+    }
+
+    /// exit(b, id, p): p's shallowest way out of block `id` (depth, outward normal).
+    pub fn exit(&self, id: usize, p: [f64; 3]) -> (f64, [f64; 3]) {
+        let (mut depth, mut normal) = (f64::INFINITY, None);
+        for k in 0..3 {
+            let (dl, du) = (p[k] - self.lo(id, k), self.hi(id, k) - p[k]);
+            if dl < depth && !self.covered(id, k, -1, p) {
+                depth = dl;
+                let mut n = [0.0; 3];
+                n[k] = -1.0;
+                normal = Some(n);
+            }
+            if du < depth && !self.covered(id, k, 1, p) {
+                depth = du;
+                let mut n = [0.0; 3];
+                n[k] = 1.0;
+                normal = Some(n);
+            }
+        }
+        match normal {
+            Some(n) => (depth, n),
+            None => (self.hi(id, 1) - p[1], [0.0, 1.0, 0.0]),
+        }
+    }
+
+    /// outPoint(b, p): how far p is into the place (m), the normal into
+    /// the surface, whether it is a floor, the block (−1 none).
+    pub fn out_point(&self, p: [f64; 3]) -> OutPoint {
+        const SKIN: f64 = 0.01;
+        const NEAR: f64 = 0.5;
+        let mut best = OutPoint { depth: f64::NEG_INFINITY, normal: [0.0, -1.0, 0.0], floor: true, block: -1 };
+        let mut test = |id: usize| {
+            let (mut inside, mut out, mut gap, mut side) = (0, 0usize, 0.0, 0.0);
+            for k in 0..3 {
+                let (l, u) = (self.lo(id, k), self.hi(id, k));
+                if p[k] >= l && p[k] <= u {
+                    inside += 1;
+                    continue;
+                }
+                out = k;
+                gap = if p[k] < l { l - p[k] } else { p[k] - u };
+                side = if p[k] < l { 1.0 } else { -1.0 };
+            }
+            let mut take = |depth: f64, n: [f64; 3]| {
+                if depth > best.depth {
+                    best = OutPoint { depth, normal: n, floor: n[1] < -0.5, block: id as i64 };
+                }
+            };
+            if inside == 3 {
+                let (d, n) = self.exit(id, p);
+                take(SKIN + d, n.map(|v| if v == 0.0 { 0.0 } else { -v }));
+            } else if inside == 2 && gap <= NEAR {
+                let mut n = [0.0; 3];
+                n[out] = side;
+                take(SKIN - gap, n);
+            }
+            false
+        };
+        self.near_ground(p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, &mut test, p[1] - NEAR);
+        self.near(p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, &mut test, p[1] - NEAR);
+        if best.depth == f64::NEG_INFINITY {
+            let g = self.ground_at(p[0], p[2], p[1], 0.0);
+            best = OutPoint { depth: SKIN - (p[1] - g.unwrap_or(self.core.field[1])), normal: [0.0, -1.0, 0.0], floor: true, block: -1 };
+        }
+        best
+    }
+
+    /// penAmong(b, p, ids, n, out): the depth p is in the blocks `ids`
+    /// (0 in none), the outward normal into out[0..3), the block out[3].
+    pub fn pen_among(&self, p: [f64; 3], ids: &[usize], out: &mut [f64; 4]) -> f64 {
+        let mut best = 0.0;
+        for &id in ids {
+            if !(p[0] >= self.lo(id, 0) && p[0] < self.hi(id, 0) && p[2] >= self.lo(id, 2) && p[2] < self.hi(id, 2) && p[1] > self.lo(id, 1) && p[1] < self.hi(id, 1)) {
+                continue;
+            }
+            let (mut depth, mut axis, mut sign) = (f64::INFINITY, usize::MAX, 0.0);
+            for k in 0..3 {
+                let (dl, du) = (p[k] - self.lo(id, k), self.hi(id, k) - p[k]);
+                if dl < depth && !self.covered(id, k, -1, p) {
+                    depth = dl;
+                    axis = k;
+                    sign = -1.0;
+                }
+                if du < depth && !self.covered(id, k, 1, p) {
+                    depth = du;
+                    axis = k;
+                    sign = 1.0;
+                }
+            }
+            if axis == usize::MAX {
+                depth = self.hi(id, 1) - p[1];
+                axis = 1;
+                sign = 1.0;
+            }
+            if depth > best {
+                best = depth;
+                *out = [0.0, 0.0, 0.0, id as f64];
+                out[axis] = sign;
+            }
+        }
+        best
+    }
+
     /// `groundAt(b, x, z, y = Infinity, reach = 0)`: null → None.
     pub fn ground_at(&self, x: f64, z: f64, y: f64, reach: f64) -> Option<f64> {
         self.core.ground_at(x, z, y, reach)
@@ -919,6 +1047,15 @@ impl Built {
         self.changed_ids = want.iter().filter(|(_, (l, d))| *l > 0 || *d != 0).map(|(k, _)| *k).collect();
         out
     }
+}
+
+/// outPoint's answer.
+#[derive(Debug, Clone, Copy)]
+pub struct OutPoint {
+    pub depth: f64,
+    pub normal: [f64; 3],
+    pub floor: bool,
+    pub block: i64,
 }
 
 /// Where a stretch first enters a block (Place.segment's answer).

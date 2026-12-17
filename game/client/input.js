@@ -80,7 +80,7 @@ window.Input = (() => {
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, take: null, sheathe: null, qAlone: false, reload: false, menu: null, lockLostAt: -1e9, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
+    attack: null, attackLook: null, take: null, sheathe: null, qAlone: false, reload: false, menu: null, lockLostAt: -1e9, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
     close: false, // (bodies, slice 4: Escape or TAB, to close the after-fight report)
     tab: false, // (bodies, slice 5: the paper doll is open)
@@ -108,6 +108,7 @@ window.Input = (() => {
     if (i.down.size) i.cancel = true;
     i.down.clear();
     i.attack = null;
+    i.attackLook = null;
     i.take = null;
     i.sheathe = null;
   }
@@ -140,6 +141,9 @@ window.Input = (() => {
   function press(i, hand, code) {
     if (i.held.has("KeyE")) { i.take = hand; return; }
     if (i.held.has("KeyQ")) { i.sheathe = hand; i.qAlone = false; return; }
+    // A flick can continue past the click before the next animation frame.
+    // Keep the direction at that edge separate from the live camera.
+    i.attackLook = over(i) ? null : { yaw: i.yaw, pitch: i.pitch, view: i.view };
     // (throwing, slice 1: Y held, the press winds that hand up to throw)
     if (i.held.has("KeyY")) { i.attack = { hand, kind: "throw" }; i.down.add(code); return; }
     i.attack = { hand, kind: heavyHeld(i) ? "heavy" : "light" };
@@ -235,6 +239,7 @@ window.Input = (() => {
   function takeAttack(i) {
     const a = i.attack;
     i.attack = null;
+    i.attackLook = null;
     return a;
   }
 
@@ -335,6 +340,23 @@ window.Input = (() => {
     i.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, i.pitch + (dy * sensitivity) / 1000));
   }
 
+  function lookDir({ yaw, pitch }) {
+    const cp = Math.cos(pitch);
+    return [-Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp];
+  }
+
+  // First person fires along the look. The shoulder camera is offset,
+  // so use its target if it is far enough and in front of the muzzle.
+  function rangedDirection(i, from, pressLook, target) {
+    const sample = pressLook && pressLook.view === i.view ? pressLook : i;
+    const look = lookDir(sample);
+    if (!i.third) return look;
+    const aim = target(from, look, sample.yaw);
+    if (!aim) return look;
+    const d = [0, 1, 2].map((k) => aim.point[k] - from[k]), l = Math.hypot(d[0], d[1], d[2]);
+    return l > 0.5 && (d[0] * look[0] + d[1] * look[1] + d[2] * look[2]) / l > 0.9 ? d.map((c) => c / l) : look;
+  }
+
   // Forget every held key and button (X and E among them), half-finished
   // tap, and attack or take not yet taken, for when keyups may be lost
   // (focus or pointer lock leaving the page), and cancel the held attack.
@@ -343,6 +365,7 @@ window.Input = (() => {
     i.down.clear();
     i.cancel = true;
     i.attack = null;
+    i.attackLook = null;
     i.take = null;
     i.sheathe = null;
     i.qAlone = false;
@@ -430,5 +453,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReload, takeMenu, setMenu, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReload, takeMenu, setMenu, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, lookDir, rangedDirection, releaseAll, sample, attach };
 })();
