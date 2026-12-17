@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, "..", "attack.js"), "utf8");
-const TABLES = ["GRIP", "PALM", "EDGE", "ELBOW_POLE", "ARM_KEYS", "ARM_KEYS_2H", "SPANS", "SPANS_2H", "CARRIES", "SPEAR_PATHS", "SPEAR_REF", "SPEAR_VARIANTS", "SPEAR_DOWN_PATHS", "SPEAR_DOWN_REF", "SPEAR1_DOWN_PATHS", "SPEAR1_DOWN_REF", "SPEAR_DRIVE_PATHS", "SPEAR_DRIVE_REF", "SPEAR1_DRIVE_PATHS", "SPEAR1_DRIVE_REF", "SPEAR_GUARD", "SPEAR1_PATHS", "SPEAR1_REF", "SPEAR1_GUARD", "DAGGER_PATHS", "DAGGER_REF", "DAGGER_VARIANTS", "FIST_KEYS", "FIST_SPANS", "FIST_GUARD", "SHIELD_KEYS", "SHIELD_KEYS_LONG", "SHIELD_KEYS_MIDDLE", "SHIELD_SPANS", "GROUND_KEYS", "STOMP_KEYS"];
+const TABLES = ["GRIP", "PALM", "EDGE", "ELBOW_POLE", "ARM_KEYS", "ARM_KEYS_2H", "SPANS", "SPANS_2H", "CARRIES", "SPEAR_PATHS", "SPEAR_REF", "SPEAR_VARIANTS", "SPEAR_DOWN_PATHS", "SPEAR_DOWN_REF", "SPEAR1_DOWN_PATHS", "SPEAR1_DOWN_REF", "SPEAR_DRIVE_PATHS", "SPEAR_DRIVE_REF", "SPEAR1_DRIVE_PATHS", "SPEAR1_DRIVE_REF", "SPEAR_GUARD", "SPEAR1_PATHS", "SPEAR1_REF", "SPEAR1_GUARD", "DAGGER_PATHS", "DAGGER_REF", "DAGGER_VARIANTS", "FIST_KEYS", "FIST_SPANS", "FIST_GUARD", "SHIELD_KEYS", "SHIELD_KEYS_LONG", "SHIELD_KEYS_MIDDLE", "SHIELD_SPANS", "GROUND_KEYS", "STOMP_KEYS", "GUARDS"];
 const marked = src.replace(/\n {2}return \{ fit, fits,/, `\n  return { __data: { ${TABLES.join(", ")} }, fit, fits,`);
 if (marked === src) throw new Error("attack.js's export list moved: update the marker");
 globalThis.window = globalThis;
@@ -112,4 +112,22 @@ put(`pub const GROUND_RAISED: [f64; 6] = ${v(D.GROUND_KEYS.raised)};`);
 put(`pub const GROUND_STRUCK: [f64; 6] = ${v(D.GROUND_KEYS.struck)};`);
 put(`pub const STOMP_LIFT: [[f64; 6]; 2] = [${v(D.STOMP_KEYS.lift.light)}, ${v(D.STOMP_KEYS.lift.heavy)}];`);
 put(`pub const STOMP_PLANT: [f64; 6] = ${v(D.STOMP_KEYS.plant)};`);
+put("");
+put("/// A guard family's keys (attack.js GUARDS): grip centre `p` and weapon way `y` at low, mid, high.");
+put("#[derive(Clone, Copy, Debug)]");
+put("pub struct GuardLevels { pub low: ([f64; 3], [f64; 3]), pub mid: ([f64; 3], [f64; 3]), pub high: ([f64; 3], [f64; 3]) }");
+put("#[derive(Clone, Copy, Debug)]");
+put("pub struct GuardKeys { pub keys: GuardLevels, pub left: Option<GuardLevels>, pub side_m: f64, pub side_turn: f64 }");
+const lv = (g) => `GuardLevels { low: (${v(g.low.p)}, ${v(g.low.y)}), mid: (${v(g.mid.p)}, ${v(g.mid.y)}), high: (${v(g.high.p)}, ${v(g.high.y)}) }`;
+put("pub const GUARDS: &[(&str, GuardKeys)] = &[");
+for (const k of Object.keys(D.GUARDS)) {
+  if (k === "shield" || k === "shieldPair") continue;
+  const g = D.GUARDS[k];
+  put(`    (${str(k)}, GuardKeys { keys: ${lv(g)}, left: ${g.left ? `Some(${lv(g.left)})` : "None"}, side_m: ${num(g.side.m)}, side_turn: ${num(g.side.turn)} }),`);
+}
+put("];");
+const sh = D.GUARDS.shield, sp = D.GUARDS.shieldPair;
+put(`pub const SHIELD_GUARD_KEYS: &[(f64, [f64; 6])] = &[${sh.keys.map((k) => `(${num(k[0])}, ${v(typeof k[1] === "string" ? sh[k[1]] : k[1])})`).join(", ")}];`);
+put(`pub const SHIELD_GUARD_CROUCHED: [f64; 6] = ${v(sh.crouched)};`);
+put(`pub const SHIELD_PAIR_GUARD: [[f64; 6]; 3] = [${v(sp.low)}, ${v(sp.mid)}, ${v(sp.high)}];`);
 console.log(out.join("\n"));
