@@ -133,7 +133,8 @@ window.Creature = (() => {
   const stance = (kind) => (row(kind).kind === DOG ? DOG_STANCE : null);
   // Holds the angle set `a` (Rig.zero's) in `kind`'s stance; false for a
   // kind with none. (slice 2) `gait`, when given: { stride (m walked),
-  // speed (m/s), wiggle (0..1: glad), t (s) } moves the stance with it.
+  // speed (m/s), wiggle (0..1: glad), t (s), lunge (0..1: a bite's) }
+  // moves the stance with it.
   function hold(kind, a, gait) {
     const st = stance(kind);
     if (!st) return false;
@@ -155,7 +156,7 @@ window.Creature = (() => {
   // as it comes. A front paw comes up by its elbow (Rig's "forearm swings
   // forward"). Glad (`wiggle`), the waist's side bend (about the body's z,
   // up in the world) swings its hind end.
-  const STRIDE_M = 1.1, FRONT_DEG = 22, HIND_DEG = 18, ELBOW_DEG = 30, KNEE_DEG = 30, WIGGLE_DEG = 12;
+  const LUNGE_DEG = 18, LUNGE_DROP = 0.06, STRIDE_M = 1.1, FRONT_DEG = 22, HIND_DEG = 18, ELBOW_DEG = 30, KNEE_DEG = 30, WIGGLE_DEG = 12;
   function trot(a, g) {
     const amount = Math.min(1, Math.max(0, (g.speed || 0) / 1.6));
     if (amount > 0.02) {
@@ -168,6 +169,13 @@ window.Creature = (() => {
         if (hip) hip[0] += amount * HIND_DEG * (Math.sin(h) - 1);
         if (knee) knee[0] += amount * KNEE_DEG * Math.max(0, Math.cos(h));
       }
+    }
+    // (slice 3) a bite's lunge: its front reaches forward and it drops
+    // onto its forelegs
+    const l = Math.min(1, Math.max(0, g.lunge || 0));
+    if (l > 0) {
+      for (const side of ["left", "right"]) if (a[`upper-${side}-arm`]) a[`upper-${side}-arm`][0] += l * LUNGE_DEG;
+      a.lift -= l * LUNGE_DROP;
     }
     const w = Math.min(1, Math.max(0, g.wiggle || 0));
     if (w > 0 && a.torso) a.torso[2] += w * WIGGLE_DEG * Math.sin((g.t || 0) * 2 * Math.PI * 2.5);

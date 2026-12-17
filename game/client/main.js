@@ -9136,18 +9136,32 @@ const duelMain = (DM) => {
   // `DOG.petMs`; with you within `DOG.near` m it trots up and stands a
   // little off you (its place is its hips: its head comes nearer); else it wanders near where it was first seen, a new
   // spot every few seconds. On three legs it hobbles at `DOG.lame` of its
-  // pace. What it wants this frame: { goal [x, z], face (yaw), walk (m/s),
-  // wiggle (0..1) }, its record on `cb.dog`.
-  const DOG = { fleeMs: 20000, petMs: 6000, near: 14, stand: 1.6, reach: 2.2, trot: 2.6, walk: 1.2, amble: 0.8, run: 4.5, roam: 6, lame: 0.4, edge: 37 };
+  // pace. (slice 3) Hurt on all four legs it turns on you instead: it runs
+  // at you and bites (dogBite) while it is angry; a lame dog still runs.
+  // What it wants this frame: { goal [x, z], face (yaw), walk (m/s),
+  // wiggle (0..1), bite (a bite now) }, its record on `cb.dog`.
+  const DOG = { fleeMs: 20000, petMs: 6000, near: 14, stand: 1.6, reach: 2.2, trot: 2.6, walk: 1.2, amble: 0.8, run: 4.5, roam: 6, lame: 0.4, edge: 37,
+    // (slice 3) angry: its hips this far off you (its jaw at you), a bite
+    // when its front teeth are within `bite` m of you, one each `biteMs`,
+    // its lunge `lungeMs` long, at you and `lungeOver` past, `lungeM` at most
+    close: 0.9, bite: 0.7, biteMs: 1100, lungeMs: 260, lungeM: 0.6, lungeOver: 0.15 };
   function dogMind(b, now) {
-    const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0 });
+    const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0, biteAt: -Infinity });
     if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) { d.hurtAt = now; d.petAt = -Infinity; } }
     const me = b.state.pos, you = player.p, dx = you[0] - me[0], dz = you[2] - me[2], dist = Math.hypot(dx, dz) || 1e-6;
     const faceTo = (x, z) => Math.atan2(-(x - me[0]), -(z - me[2])); // (forward is [-sin yaw, -cos yaw])
     const edge = (v) => Math.max(-DOG.edge, Math.min(DOG.edge, v));
     const pace = beastLegs(b.rec) < 4 ? DOG.lame : 1;
     let out;
-    if (now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6) {
+    const angry = now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6;
+    if (angry && pace === 1) {
+      const gx = you[0] - (dx / dist) * DOG.close, gz = you[2] - (dz / dist) * DOG.close;
+      const tip = b.bones && head >= 0 ? jawOf(b).tip : null, jaw = tip ? Math.hypot(tip[0] - you[0], tip[2] - you[2]) : Infinity;
+      const bite = jaw < DOG.bite && !(now - d.biteAt < DOG.biteMs);
+      if (bite) d.biteAt = now;
+      out = { goal: [gx, gz], face: faceTo(you[0], you[2]), walk: DOG.run, wiggle: 0, bite };
+      d.goal = null;
+    } else if (angry) {
       const gx = edge(me[0] - (dx / dist) * 8), gz = edge(me[2] - (dz / dist) * 8);
       out = { goal: [gx, gz], face: faceTo(gx, gz), walk: DOG.run * pace, wiggle: 0 };
       d.goal = null;
@@ -9167,6 +9181,47 @@ const duelMain = (DM) => {
     }
     d.wiggle += ((out.wiggle || 0) - d.wiggle) * 0.1;
     return out;
+  }
+  // (beasts, slice 3) The bite: the jaw's segment (`JAW_BACK` to
+  // `JAW_TIP`, the head bone's frame, metres: the dog's sculpt, dog.rs)
+  // lunged at you over `DOG.lungeMs` (dogBite's reach), sent as the
+  // server's `bite` (crate::bite: its teeth's blow, timed by the bare
+  // fist's light row, the segment as long as that row: its front 90 mm).
+  const JAW_BACK = [0, 0.0585, 0.139], JAW_TIP = [0, 0.137, 0.256], BITE_SAMPLES = 5;
+  // Body `b`'s jaw in the world as last posed: { back, tip } (metres).
+  function jawOf(b) {
+    const M = b.bones, o = 16 * head;
+    const at = (l) => [0, 1, 2].map((i) => M[o + i] * l[0] + M[o + 4 + i] * l[1] + M[o + 8 + i] * l[2] + M[o + 12 + i]);
+    return { back: at(JAW_BACK), tip: at(JAW_TIP) };
+  }
+  function dogBite(b, now) {
+    if (!rig || !playerPose.pos || !b.bones || head < 0 || !net) return false;
+    const jaw = jawOf(b), back = jaw.back, tip = jaw.tip;
+    const fist = arms && arms.weapons && arms.weapons.fist, len = fist ? Number(fist.length_mm) / 1000 : 0.09;
+    const span = Math.hypot(back[0] - tip[0], back[1] - tip[1], back[2] - tip[2]) || 1;
+    const base = tip.map((v, i) => v + ((back[i] - v) * len) / span);
+    // (toward your middle at its jaw's height, held to your body's, and
+    // `DOG.lungeOver` past it; no further than `DOG.lungeM`)
+    const you = [player.p[0], Math.min(player.p[1] + 1.3, Math.max(player.p[1] + 0.3, tip[1])), player.p[2]];
+    const to = you.map((v, i) => v - tip[i]), far = Math.hypot(to[0], to[1], to[2]) || 1;
+    const reach = Math.min(DOG.lungeM, far + DOG.lungeOver), f = to.map((v) => v / far);
+    const samples = [];
+    for (let k = 0; k < BITE_SAMPLES; k++) {
+      const s = (reach * k) / (BITE_SAMPLES - 1);
+      samples.push({ base: base.map((v, i) => v + f[i] * s), tip: tip.map((v, i) => v + f[i] * s) });
+    }
+    let line;
+    try {
+      line = Respawn.tail(Cut.request(b.id, "fist", "light", "bite", reach / (DOG.lungeMs / 1000), 0, DOG.lungeMs, samples, [playerTarget()], undefined, { attacker: windClaim(b.id, now), bodies: [[PLAYER, windClaim(PLAYER, now)]] }, null), enemy);
+    } catch (e) {
+      logOnce("dog bite", e);
+      return false;
+    }
+    if (!net.send(line)) return false;
+    Cut.sent(replies, Bout.testTag());
+    b.dog.lungeAt = now;
+    Readout.push(seenLog, { key: "dog bites", one: `The ${Creature.row(kindOf(b.id)).name} bites!`, many: (n) => `The ${Creature.row(kindOf(b.id)).name} bites again and again!` }, now, readoutKnobs);
+    return true;
   }
   // (beasts, slice 2) Holding E by a standing beast's head, nothing nearer
   // to take: it is petted (dogMind). Hurt lately, it shies from the hand.
@@ -13786,6 +13841,7 @@ const duelMain = (DM) => {
           // (slice 2: on its feet, its own mind walks it, dogMind)
           const beastWants = beastStill && !cb.f.locked && !Down.limp(cloneDown) && !beastFalls(cb.id, cb.rec) ? dogMind(cb, now) : null;
           if (cb.dog) cb.dog.on = !!beastWants;
+          if (beastWants && beastWants.bite) dogBite(cb, now); // (slice 3)
           const moved = beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
@@ -13888,7 +13944,7 @@ const duelMain = (DM) => {
             if (fighting && !cb.f.swing) Cower.pose(rig, cb.angles, cb.cower, { works: cb.pose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${cb.id}:${n}`))), lying: lies || cb.f.locked, t });
             // (beasts, slice 1: a dog is held in its stance, the pose its
             // voxels were sculpted in; drawn, struck and cut so)
-            Creature.hold(kindOf(cb.id), cb.angles, cb.dog && cb.dog.on ? { stride: cb.state.stride, speed: cb.pose.speed, wiggle: cb.dog.wiggle, t: now / 1000 } : null);
+            Creature.hold(kindOf(cb.id), cb.angles, cb.dog && cb.dog.on ? { stride: cb.state.stride, speed: cb.pose.speed, wiggle: cb.dog.wiggle, t: now / 1000, lunge: cb.dog.lungeAt ? Math.max(0, Math.sin(Math.PI * Math.min(1, (now - cb.dog.lungeAt) / DOG.lungeMs))) : 0 } : null);
           }
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);

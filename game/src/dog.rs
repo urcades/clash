@@ -688,3 +688,4 @@ mod tests {
         assert!(signal.iter().all(|&s| s), "{signal:?}");
     }
 }
+
