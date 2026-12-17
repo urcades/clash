@@ -260,7 +260,12 @@ window.Net = (() => {
       const bodies = new Map();
       for (const line of rest.split("\n")) {
         const n = ints(line);
-        if (n && (n.length === 3 || (n.length === 4 && n[3] >= 0))) bodies.set(n[0], { parts: n[1], caps: n[2], lungsPm: n.length === 4 ? n[3] : 1000 });
+        // (cords: then the numb parts' bits and the cut tendons' parts' bits)
+        if (n && (n.length === 3 || (n.length >= 4 && n.length <= 6 && n[3] >= 0))) {
+          const b = { parts: n[1], caps: n[2], lungsPm: n.length >= 4 ? n[3] : 1000 };
+          if (n.length >= 5) Object.assign(b, { numb: n[4], cut: n.length >= 6 ? n[5] : 0 });
+          bodies.set(n[0], b);
+        }
       }
       return { type: "caps", bodies };
     }

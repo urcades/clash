@@ -190,7 +190,7 @@ impl Knobs {
     pub fn vascular(&self, t: Tissue) -> u64 {
         match t {
             Tissue::Muscle | Tissue::Artery => self.muscle,
-            Tissue::Nerve => self.nerve,
+            Tissue::Nerve | Tissue::Sense => self.nerve,
             Tissue::Brain => self.brain,
             Tissue::Lung => self.lung,
             Tissue::Gut | Tissue::Stomach | Tissue::Intestine => self.gut,
@@ -201,6 +201,7 @@ impl Knobs {
             Tissue::Heart => self.muscle,
             Tissue::Skin
             | Tissue::Fat
+            | Tissue::Tendon
             | Tissue::Bone
             | Tissue::Armor
             | Tissue::EyeLeft

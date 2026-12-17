@@ -145,6 +145,8 @@ whole yet.
 | #136 | (beasts, slice 1b) Ed's first play, 2026-12-17: the dog kept standing on stumps after both front legs came off. Now a beast held in its stance falls limp (a ragdoll from where it stood) once fewer than three legs work (front legs = arm slots, hind = leg + foot; a lost part is limp) or its torso or hips go limp; knocked out or dead it was limp already. Client only (`beastFalls`, main.js). | not yet merged |
 | #137? | (beasts, slice 2) The dog walks and has a mind (page-side, `dogMind` in main.js): friendly until hurt. It wanders near where it started, trots up when you come within 14 m and stands a little off you; hurt (a blow lands), it runs from you for 20 s and shies from your hand. Hold E by its head to pet it: it stays by you, its hind end wagging, for 6 s. On three legs it hobbles at 40% pace. A trot gait (`Creature.hold`'s `trot`): diagonal pairs swing with its stride, a paw coming forward lifted. Still known: seam voxels (red at the shoulders and hips, a yellow nerve line above the neck) from the rest-grid bridges. Next: bite (3), latch on grappling's `grabs` (4). | not yet merged |
 | #137 | Grappling hint (Ed, 2026-12-17: show when a grab is possible): with a hand empty and a living body's part in reach under the aim, the E hint reads "E + left click: grab the clone's left forearm" (the buttons of every free hand), looked for 10 times a second | gen 66 |
+| #140 | Grappling, slice 3: the clone and the bots grapple (Grapple.mind in grapple.js, mirrored for the native bots in crates/bots/src/page/grapple.rs). At most one move every 0.7 s: held, it pulls against the hold (half the turns); holding, it squeezes a neck shut and keeps it so, strips an armed hand, wrenches a limb, now and then throws a standing foe down (30%), and lets go of a downed foe's limb to go for the neck; otherwise, within 0.95 m of a living foe with a hand empty and no swing, it takes hold (30% a turn with both hands empty, 8% with one): a downed foe's neck, a standing one's weapon hand, else its neck or a limb. Your hint says when you are held ("the clone has your neck · dash or jump: pull free"). Checked headless: the clone held by the player struggles; the clone taking hold of you is not seen headless | gen 68 |
+| #139 | Votive candles and a brighter moon in the Shellshock yard (Ed, 2026-12-17: the yard at night too dark). 16 banks of wax candles (137 candles, 239 soft blocks, nav unchanged) in the keep (ground floor corners, the 4 m floor, each raised storey, an altar bank on the third) and the sunk garden (tree roots, pool, saint, a corner): `game/models/yard-candles.txt`, written by `tools/yard-candles.mjs`. Each bank one light (`candle-*` anchor, FireLight's "candle": warm, 7 m reach, lit day and night) and each candle its own drawn flame (`wick-*`). `sight.moon_pm` is now the moon's brightness for what is drawn as well as what is seen (Sky.at's `moon`: its light, and by night the ambient and the sky's colours); default 1000 → 2000, max 6000, tunable live. Seen: the page and the server already build the yard to different digests on main (same block count), not from this change; unexplained | not yet merged |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -707,6 +709,18 @@ the Dwarf Fortress model (owner, 2026-11-17).
 
 Absorbs: `specs/2026-11-15-bleeding-and-bandages-design.md`; Dwarf Fortress
 proposals 1, 2 and 3; FEEDBACK 2026-11-15 idea 6.
+
+- **Cords (2026-12-17, from the DF homage review; built, not yet played).**
+  Tendons in the lower forearm at the wrist, behind the knee (hamstring) and
+  in the heel (they stand for the joints' ligaments: at 20 mm a joint has no
+  room beside its bone). Cut past `TENDON_KEEP_PM` (650) of one and that
+  hand can't grip or that leg can't bear weight, though the limb moves and
+  nothing comes off. A feeling nerve runs beside each limb's nerve (owner
+  chose its own strand): cut half of a part's and that part and everything
+  below it is numb, no pain from blows or ache from wounds there. TAB shows
+  "wrist tendons cut", "hamstring cut", "numb". Open: bots don't aim for
+  tendons; whether numb hands should also grip worse; tune the keep shares
+  and the tendon's toughness live.
 
 ### 6. Items as matter
 

@@ -119,7 +119,9 @@ test("decodes_struck_and_caps", () => {
   const two = Net.decode("caps\n1 65535 255 1000\n2 4087 192 995\n");
   assert.deepEqual(two.bodies, new Map([[1, { parts: 65535, caps: 255, lungsPm: 1000 }], [2, { parts: 4087, caps: 192, lungsPm: 995 }]]));
   // a malformed line is skipped (3B's 3-integer form is not: whole lungs)
-  assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }]]));
+  assert.deepEqual(Net.decode("caps\n1 2\n3 4 5\n6 7 8 -1\n9 10 11 0\n12 13 14 15 16").bodies, new Map([[3, { parts: 4, caps: 5, lungsPm: 1000 }], [9, { parts: 10, caps: 11, lungsPm: 0 }], [12, { parts: 13, caps: 14, lungsPm: 15, numb: 16, cut: 0 }]]));
+  // (cords) a line may end with its numb parts' and cut tendons' bits
+  assert.deepEqual(Net.decode("caps\n2 65535 63 1000 96 4096").bodies.get(2), { parts: 65535, caps: 63, lungsPm: 1000, numb: 96, cut: 4096 });
 });
 
 // (blades turned by armour, shown) when armour turned it, and where

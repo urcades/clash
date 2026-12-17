@@ -510,6 +510,9 @@ pub fn voxel_mg(tissue: Tissue) -> i64 {
         Tissue::Muscle | Tissue::Artery => 1060,
         Tissue::Bone => 1850,
         Tissue::Nerve => 1040,
+        // (cords: a tendon and the feeling nerve are relabelled muscle
+        // cells and weigh as one, so no body's weight moves)
+        Tissue::Tendon | Tissue::Sense => 1060,
         Tissue::Brain => 1040,
         Tissue::Heart => 1060,
         Tissue::Lung => 400,

@@ -427,10 +427,12 @@ pub fn clash(c: &Clash) -> String {
 /// part `i`, of the second capability `i` in `caps`); the last, the share
 /// of the body's lungs still intact, per mille (stage 3C: the torso's
 /// intact Lung voxels over its spawn count; 1000 with no spawn count).
-pub fn caps(bodies: &[(BodyId, u16, u8, i64)]) -> String {
+/// (Cords) Then the numb parts' bits (`cords::numb`) and the bits of the
+/// parts whose tendon is cut (`tendon_ok` false), each as decimal.
+pub fn caps(bodies: &[(BodyId, u16, u8, i64, u16, u16)]) -> String {
     let mut out = String::from("caps\n");
-    for (body, parts, held, lungs) in bodies {
-        out.push_str(&format!("{body} {parts} {held} {lungs}\n"));
+    for (body, parts, held, lungs, numb, cut) in bodies {
+        out.push_str(&format!("{body} {parts} {held} {lungs} {numb} {cut}\n"));
     }
     out
 }
@@ -2813,8 +2815,8 @@ mod tests {
         // (solid bodies, slice 2) shoves go in a frame of their own
         assert_eq!(shoves(&[(2, [700, -35], false), (3, [0, 12], true)]), "shove\n2 700 -35 0\n3 0 12 1\n");
         assert_eq!(
-            caps(&[(1, 65535, 255, 1000), (2, 65503, 254, 1000)]),
-            "caps\n1 65535 255 1000\n2 65503 254 1000\n"
+            caps(&[(1, 65535, 255, 1000, 0, 0), (2, 65503, 254, 1000, 0, 0)]),
+            "caps\n1 65535 255 1000 0 0\n2 65503 254 1000 0 0\n"
         );
         assert_eq!(arms("{\"weapons\":{}}"), "arms\n{\"weapons\":{}}");
     }
@@ -3437,10 +3439,10 @@ mod tests {
     #[test]
     fn writes_a_caps_frame_with_lung_shares() {
         assert_eq!(
-            caps(&[(1, 65535, 255, 1000), (2, 65535, 255, 873)]),
-            "caps\n1 65535 255 1000\n2 65535 255 873\n"
+            caps(&[(1, 65535, 255, 1000, 0, 0), (2, 65535, 255, 873, 96, 4096)]),
+            "caps\n1 65535 255 1000 0 0\n2 65535 255 873 96 4096\n"
         );
-        assert_eq!(caps(&[(2, 0, 64, 0)]), "caps\n2 0 64 0\n");
+        assert_eq!(caps(&[(2, 0, 64, 0, 0, 0)]), "caps\n2 0 64 0 0 0\n");
         assert_eq!(caps(&[]), "caps\n");
     }
 
