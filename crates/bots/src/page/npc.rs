@@ -23,8 +23,12 @@ pub struct Posture {
     pub dt: f64,
     /// `shownLift`: a lying body's height as last shown
     pub shown_lift: Option<f64>,
-    /// posturePose's memo, by slot (to, from)
-    pub memo: [Option<super::posture::Memo>; 2],
+    /// posturePose's memo, by slot (to, from, then the way's poses k0..)
+    pub memo: [Option<super::posture::Memo>; 8],
+    /// (prone and rising) the way between postures (pathOf), None: a plain blend
+    pub path: Option<Vec<super::posture::Key>>,
+    /// (prone and rising) how far off the floor the pose it was in was (`c0`)
+    pub c0: Option<f64>,
     /// handTo's memo, by side
     pub hands: [Option<super::posture::HandMemo>; 2],
 }
@@ -110,6 +114,7 @@ impl Pose {
         p.snap = None;
         p.go = 0.0;
         p.span = STUMBLE_S;
+        p.path = None;
         if let Some(f) = fall {
             p.fall = fall_index(f);
         }

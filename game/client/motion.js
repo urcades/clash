@@ -657,9 +657,15 @@ window.Motion = (() => {
     if (!p) p = settle(s, target);
     if (target !== p.to) {
       p.snap = last ? copyPose(rig, last, p.snap) : null;
+      // (prone and rising) the way it lies now: the tilt last drawn, else its record
+      const was = p.snap && (p.from !== 0 || p.to !== 0) ? fallIndex(fallOfTilt(p.snap.pitch || 0, p.snap.roll || 0)) : p.fall | 0;
       p.from = p.to; p.to = target; p.u = 0;
       p.span = Number(span) > 0 ? Number(span) : STUMBLE_S;
-      if (target === 4) p.fall = fallIndex(s.fall);
+      // (a crawl let go lies on as it crawled, face down, not as the last blow fell)
+      if (target === 4) p.fall = p.from === 3 ? 0 : fallIndex(s.fall);
+      p.path = pathOf(p.from, was, target);
+      p.c0 = undefined;
+      p.memo = null;
     }
     dt = Math.max(0, Number(dt) || 0);
     p.u = Math.min(1, p.u + dt / (p.span || STUMBLE_S));
@@ -671,7 +677,7 @@ window.Motion = (() => {
   // reload, a reset): no stumble. `fall` for a crumpled body.
   function settle(s, target, fall) {
     const p = s.posture || (s.posture = { from: 0, to: 0, u: 1, snap: null, fall: 0, go: 0 });
-    p.from = p.to = target | 0; p.u = 1; p.snap = null; p.go = 0; p.span = STUMBLE_S;
+    p.from = p.to = target | 0; p.u = 1; p.snap = null; p.go = 0; p.span = STUMBLE_S; p.path = null;
     if (fall !== undefined) p.fall = fallIndex(fall);
     return p;
   }
@@ -682,11 +688,43 @@ window.Motion = (() => {
   function lay(rig, s, fall, last) {
     const p = s.posture || settle(s, 4, fall);
     p.snap = last ? copyPose(rig, last, p.snap) : null;
-    p.from = 4; p.to = 4; p.u = last ? 0 : 1; p.span = STUMBLE_S;
+    p.from = 4; p.to = 4; p.u = last ? 0 : 1; p.span = STUMBLE_S; p.path = null;
     p.fall = fallIndex(fall);
     return p;
   }
   const fallIndex = (f) => (typeof f === "string" ? FALLS[f] || 0 : (f | 0) & 3);
+  // ---- (prone and rising) the way between postures ----
+  // A change of posture is not one blend from the pose it was in to the
+  // new one but a chain of poses a body really goes through, each with its
+  // supports on the floor (the push-up, hands and knees, one knee up, a
+  // sit-up on the hands): `pathOf` lists them after the start, each
+  // { w (the pose: a posture 0..4 or PUSH, QUAD, SITBACK), f (its fall),
+  // t (its share of the time) }, the last the target; null for a plain
+  // blend. Rising from face down: push up on the hands, the knees drawn
+  // under (hands and knees), one foot planted (kneeling), up. From the
+  // back: a sit-up on the hands behind, onto a knee, up. From a side:
+  // over onto the front first. The legs giving way (to dragging): onto the
+  // hands and knees, then down onto the chest. Along it the angles follow
+  // a smooth curve through the poses (Catmull-Rom), each pose's place eased
+  // a little (a moment's effort), the body pressed to the floor and the
+  // hands kept where they were planted (`postured`).
+  const PUSH = 5, QUAD = 6, SITBACK = 7, KNEELS = 8;
+  function pathOf(from, fall, to) {
+    const k = (w, t, f = 0) => ({ w, f, t });
+    if (from === to) return null;
+    const back = (from === 4 || from === 3) && fall === 1, side = from === 4 && fall >= 2;
+    if (from === 3 || from === 4) {
+      // rising, or down from one way of lying to the crawl
+      if (to === 0) return back ? [k(SITBACK, 1.1), k(1, 1.2), k(0, 1.1)] : [...(side ? [k(4, 0.5)] : []), k(PUSH, 1.1), k(QUAD, 1), k(1, 1), k(0, 1)];
+      if (to === 1) return back ? [k(SITBACK, 1), k(1, 1.2)] : [...(side ? [k(4, 0.5)] : []), k(PUSH, 1), k(QUAD, 1), k(1, 1)];
+      if (to === 2) return back ? [k(SITBACK, 1), k(2, 1)] : [...(side ? [k(4, 0.5)] : []), k(PUSH, 1), k(2, 1)];
+      if (to === 3 && back) return [k(SITBACK, 1), k(QUAD, 1), k(3, 1)];
+      return null;
+    }
+    // the legs giving way: onto the hands and knees, then down on the chest
+    if (to === 3) return from === 0 ? [k(KNEELS, 0.5), k(QUAD, 0.75), k(3, 0.9)] : [k(QUAD, 1.4), k(3, 1)];
+    return null;
+  }
   // Which way a body struck by flinch `f` (Cut.flinch: bend + tips the
   // chest to the front, side + to the body's right) falls: "forward",
   // "back", "left" or "right" (onto that side); forward without one.
@@ -860,7 +898,15 @@ window.Motion = (() => {
         put(a, N[side].leg, FLEX, 10); put(a, N[side].knee, 0, 15); put(a, N[side].foot, ANKLE_PITCH, -25);
         put(a, N[side].arm, ABD, 15); put(a, N[side].forearm, 0, 20); put(a, N[side].fingers, 0, 25);
       }
-      if (f === 0) { pitch = 88; put(a, "head", YAW, 40); }
+      if (f === 0) {
+        // (prone and rising) face down flat: the chest, hips and thighs on
+        // the floor, the head turned onto a cheek
+        pitch = 87; put(a, "head", YAW, 40); put(a, "torso", BEND, 0); put(a, "neck", PITCH, -15); put(a, "head", PITCH, -10);
+        for (const side of SIDES) {
+          put(a, N[side].leg, FLEX, 0); put(a, N[side].knee, 0, 4); put(a, N[side].foot, ANKLE_PITCH, DOWN_FOOT);
+          put(a, N[side].arm, ABD, 20); put(a, N[side].forearm, 0, 10); put(a, N[side].fingers, 0, 5); // (the arms flat beside it, not propped on the fingers)
+        }
+      }
       else if (f === 1) { pitch = -86; put(a, "torso", BEND, -5); put(a, "head", YAW, -35); }
       else {
         const k = f === 3 ? 1 : -1; // onto the right side: the left (+x) comes up, roll +
@@ -876,6 +922,59 @@ window.Motion = (() => {
       pitch /= RAD; roll /= RAD;
       groundBones(rig, P, a, pitch, roll);
       a.lift = -lowest(h, P.gm, null);
+      a.pitch = pitch; a.roll = roll;
+      return a;
+    }
+    if (which === KNEELS) {
+      // (prone and rising) both knees struck the floor, the trunk a little
+      // forward, the arms coming forward to catch it
+      pitch = 14 / RAD;
+      put(a, "torso", BEND, 10);
+      for (const side of SIDES) {
+        put(a, N[side].leg, FLEX, 14); put(a, N[side].leg, ABD, 5);
+        put(a, N[side].knee, 0, Math.min(138, 14 - pitch * RAD + 90 + SHIN_RISE / 2)); put(a, N[side].foot, ANKLE_PITCH, DOWN_FOOT);
+        put(a, N[side].arm, FLEX, 45); put(a, N[side].arm, ABD, 12); put(a, N[side].forearm, 0, 25);
+      }
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, P.trunk);
+      a.pitch = pitch; a.roll = roll;
+      return a;
+    }
+    if (which === PUSH || which === QUAD) {
+      // (prone and rising) the push-up: the chest pushed up off the floor
+      // on straightened arms, the hips and thighs still down; hands and
+      // knees: the knees drawn under the hips, the back level. The hands
+      // planted at one place for both (HAND_PLANT), so they stay put
+      // between them.
+      const quad = which === QUAD;
+      pitch = (quad ? 80 : 64) / RAD;
+      put(a, "torso", BEND, quad ? 4 : -15); put(a, "neck", PITCH, -12); put(a, "head", PITCH, -15);
+      for (const side of SIDES) {
+        put(a, N[side].leg, ABD, quad ? 6 : 4);
+        put(a, N[side].foot, ANKLE_PITCH, DOWN_FOOT);
+        if (quad) {
+          put(a, N[side].leg, FLEX, 82);
+          put(a, N[side].knee, 0, Math.min(138, 82 - pitch * RAD + 90 + SHIN_RISE / 2));
+        } else { put(a, N[side].leg, FLEX, -20); put(a, N[side].knee, 0, 8); }
+      }
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, P.trunk);
+      plantHands(rig, L, P, h, s, pitch, roll, a, handMemo);
+      a.pitch = pitch; a.roll = roll;
+      return a;
+    }
+    if (which === SITBACK) {
+      // (prone and rising) the sit-up from the back: leaning back on the
+      // hands planted behind the hips, the knees up, the feet flat
+      pitch = -52 / RAD;
+      put(a, "torso", BEND, 14); put(a, "neck", PITCH, 8);
+      for (const side of SIDES) {
+        put(a, N[side].leg, FLEX, 86); put(a, N[side].leg, ABD, 8);
+        put(a, N[side].knee, 0, 100); put(a, N[side].foot, ANKLE_PITCH, 12);
+      }
+      groundBones(rig, P, a, pitch, roll);
+      a.lift = -lowest(h, P.gm, P.trunk);
+      plantHands(rig, L, P, h, s, pitch, roll, a, handMemo, SITBACK);
       a.pitch = pitch; a.roll = roll;
       return a;
     }
@@ -949,7 +1048,7 @@ window.Motion = (() => {
   // (metres) from the shoulder's ground place, plus the step `st`; lowered
   // until the hand's lowest point is on the floor (or `up` above it), the
   // hand pointing along handDir (ground) as far as the wrist allows.
-  function handTo(rig, L, P, h, side, pitch, roll, off, st, a, poleG, handDir, memo) {
+  function handTo(rig, L, P, h, side, pitch, roll, off, st, a, poleG, handDir, memo, abs) {
     const ps = P.side[side];
     if (!ps.c1 || ps.armParent < 0) return;
     const n = N[side], out = side === "left" ? 1 : -1;
@@ -964,7 +1063,10 @@ window.Motion = (() => {
     const up = SWING_UP.hand * st.up;
     const gm = groundBones(rig, P, a, pitch, roll);
     const Rp = rot3(gm, ps.armParent), S = pos3(gm, ps.arm);
-    const wx = S[0] + out * off[0] + st.dx, wz = S[2] + off[1] + st.dz;
+    // (prone and rising: or at `abs`, [x, z] from the body's place, its hips
+    // kept over it whatever the tilt: shiftOf)
+    const sh = abs ? shiftOf(pitch, roll) : null;
+    const wx = abs ? abs[0] * out - sh[0] : S[0] + out * off[0] + st.dx, wz = abs ? abs[1] - sh[1] : S[2] + off[1] + st.dz;
     const byBone = hullByBone(h, rig), hp = byBone[ps.hand] || NONE, fp = byBone[ps.fingers] || NONE;
     const Rk = Ik.rotation(L.joint[n.fingers], a[n.fingers]), fpiv = ps.fpiv;
     const m = memo[side] || (memo[side] = { y: 0.12, cx: 0, cz: 0, ok: false });
@@ -1008,6 +1110,21 @@ window.Motion = (() => {
     m.y = T[1]; m.cx = T[0] - wx; m.cz = T[2] - wz;
   }
   const HAND_TOL = 0.0005, HAND_AT = [0, 0, 0], NONE = [];
+  // (prone and rising) where the hands are planted, [out, ahead] (metres
+  // from the body's place) leaning on them face down (the push-up, hands
+  // and knees) and in the sit-up (behind the hips)
+  const HAND_PLANT = [0.2, 0.42], HAND_BEHIND = [0.2, -0.22];
+  // The working hands of state s planted on the floor for pose `which`
+  // (PUSH, QUAD: under the shoulders, fingers ahead; SITBACK: behind,
+  // fingers back); a hand that cannot lean hangs.
+  function plantHands(rig, L, P, h, s, pitch, roll, a, memo, which) {
+    const hands = s.hands || [true, true], behind = which === SITBACK;
+    SIDES.forEach((side, k) => {
+      if (!hands[k]) { put(a, N[side].arm, FLEX, behind ? -20 : 40); put(a, N[side].arm, ABD, 10); put(a, N[side].forearm, 0, 60); return; }
+      handTo(rig, L, P, h, side, pitch, roll, null, PLANTED, a, behind ? [side === "left" ? 0.4 : -0.4, 0, -1] : [side === "left" ? 0.6 : -0.6, 0, -1], behind ? [0, -0.15, -1] : [0, -0.1, 1], memo, behind ? HAND_BEHIND : HAND_PLANT);
+    });
+  }
+  const PLANTED = { dx: 0, dz: 0, up: 0 };
   // The hull's point indices by bone (made once per hull).
   function hullByBone(h, rig) {
     if (h.byBone) return h.byBone;
@@ -1031,6 +1148,7 @@ window.Motion = (() => {
   // kept off the floor.
   function postured(rig, L, s, a) {
     const P = postureCache(rig, L), p = s.posture, h = s.hull || P.joints;
+    if (p.path && p.u < 1) return along(rig, L, P, h, s, p, a);
     const e = smoothstep(0, 1, p.u);
     const tgt = p.to === 0 ? null : posturePose(rig, L, s, p.to, p.fall, P.target, "to");
     let from = p.snap;
@@ -1062,6 +1180,78 @@ window.Motion = (() => {
     if (p.to === 4 && p.u >= 1 && p.shownLift !== undefined) a.lift = p.shownLift + (a.lift - p.shownLift) * Math.min(1, (p.dt || 0) / SETTLE_LIFT_S);
     floorIt(rig, P, h, a);
     p.shownLift = p.to === 4 && p.u >= 1 ? a.lift : undefined;
+    return a;
+  }
+  // (prone and rising) The posture layer along a path (pathOf): the poses
+  // of the way (`P.keys`, the first the pose it was in), the angles,
+  // lift and tilt through them by a Catmull-Rom curve (each pose's place
+  // eased by KEY_EASE), the look faced, then the body set on the floor
+  // (its trunk and legs while its hands lean, then the hands planted
+  // where they lean) and kept off it.
+  const KEY_EASE = 0.6;
+  function along(rig, L, P, h, s, p, a) {
+    const keys = P.keys || (P.keys = []), path = p.path, n = path.length;
+    if (!P.std) P.std = window.Rig.zero(rig);
+    copyPose(rig, a, P.std); // (the standing pose, as made: the way's end when it rises)
+    keys[0] = p.snap || (p.from === 0 ? copyPose(rig, a, P.from) : posturePose(rig, L, s, p.from, p.fall, P.from, "from"));
+    for (let i = 0; i < n; i++) {
+      const k = path[i];
+      if (!P["k" + i]) P["k" + i] = window.Rig.zero(rig);
+      keys[i + 1] = k.w === 0 ? P.std : posturePose(rig, L, s, k.w, k.w === 4 && i === n - 1 ? p.fall : k.f, P["k" + i], "k" + i);
+    }
+    // where along: segment i, its own time t (eased a little at each pose)
+    let total = 0;
+    for (const k of path) total += k.t;
+    let x = p.u * total, i = 0;
+    while (i < n - 1 && x > path[i].t) { x -= path[i].t; i++; }
+    const t0 = Math.min(1, x / path[i].t), t = lerp(t0, smoothstep(0, 1, t0), KEY_EASE);
+    const k0 = keys[Math.max(0, i - 1)], k1 = keys[i], k2 = keys[i + 1], k3 = keys[Math.min(n, i + 2)];
+    const cr = (q0, q1, q2, q3) => 0.5 * (2 * q1 + (q2 - q0) * t + (2 * q0 - 5 * q1 + 4 * q2 - q3) * t * t + (3 * q1 - q0 - 3 * q2 + q3) * t * t * t);
+    for (const key in rig.joints) {
+      const v = a[key], A = k0[key], B = k1[key], C = k2[key], D = k3[key];
+      for (let d = 0; d < v.length; d++) v[d] = cr(A[d], B[d], C[d], D[d]);
+    }
+    a.pitch = cr(k0.pitch || 0, k1.pitch || 0, k2.pitch || 0, k3.pitch || 0);
+    a.roll = cr(k0.roll || 0, k1.roll || 0, k2.roll || 0, k3.roll || 0);
+    const last = keys[n];
+    p.pitch = last.pitch || 0; p.roll = last.roll || 0; // (the tilt it is settling into)
+    // the look, for a body that is awake, coming in as it gets up
+    const e = smoothstep(0, 1, p.u);
+    if (p.to !== 4 && a.head && !s.dead) {
+      const look = s.look || NO_LOOK;
+      face(L, a, look.yaw * RAD, look.pitch * RAD);
+      const hd = L.joint.head.dofs;
+      for (let d = 0; d < a.head.length; d++) a.head[d] = lerp(keys[0].head[d], Math.min(hd[d].hi, Math.max(hd[d].lo, a.head[d])), e);
+    }
+    // on the floor: the trunk and legs set down while either end of the
+    // segment leans on the hands, and the hands planted where they lean:
+    // all the way while both ends do, reaching for it (or lifting off) as
+    // the segment goes to (or from) one that does
+    const leans = (k) => !!k && (k.w === PUSH || k.w === QUAD || k.w === SITBACK);
+    const was = i > 0 ? path[i - 1] : null, now = path[i];
+    const reach = leans(was) && leans(now) ? 1 : leans(now) ? t : leans(was) ? 1 - t : 0;
+    groundBones(rig, P, a, a.pitch, a.roll);
+    a.lift = -lowest(h, P.gm, reach > 0 ? P.trunk : null);
+    // (the pose it was in off the floor by some way, a standing body whose
+    // shins are cut: it comes down to the floor over the first pose's way,
+    // not in a frame)
+    if (p.c0 === undefined) {
+      groundBones(rig, P, keys[0], keys[0].pitch || 0, keys[0].roll || 0);
+      p.c0 = -lowest(h, P.gm, null) - (keys[0].lift || 0);
+    }
+    if (i === 0) a.lift -= p.c0 * (1 - t);
+    if (reach > 0) {
+      const memo = p.hands || (p.hands = {}), w = leans(now) ? now.w : was.w;
+      const keep = P.armKeep || (P.armKeep = window.Rig.zero(rig));
+      for (const side of SIDES) for (const key of [N[side].arm, N[side].forearm, N[side].hand, N[side].fingers]) if (a[key]) keep[key].set(a[key]);
+      plantHands(rig, L, P, h, s, a.pitch, a.roll, a, memo, w);
+      if (reach < 1) for (const side of SIDES) for (const key of [N[side].arm, N[side].forearm, N[side].hand, N[side].fingers]) if (a[key]) for (let d = 0; d < a[key].length; d++) a[key][d] = lerp(keep[key][d], a[key][d], smoothstep(0, 1, reach));
+    }
+    // (a hand still reaching for the floor may brush it: it does not
+    // hold the body up)
+    if (reach > 0 && reach < 1) { groundBones(rig, P, a, a.pitch, a.roll); a.lift = Math.max(a.lift, a.lift - lowest(h, P.gm, P.trunk)); }
+    else floorIt(rig, P, h, a);
+    p.shownLift = undefined;
     return a;
   }
   // The root raised just enough that nothing of the body is under the floor.

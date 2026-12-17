@@ -223,6 +223,8 @@ pub fn guarded(s: &Val, f: f64, side: f64, variant: Option<&str>) -> bool {
 
 const HIT_DOWN: f64 = 0.06;
 const DOWN_INTO: f64 = 0.08;
+const DOWN_FLOOR: f64 = 0.11;
+const DOWN_LOW: f64 = 0.17;
 const STAND_STEP: f64 = 0.15;
 const GUARD_WIDE: f64 = 0.22;
 const LEVEL_EDGE: f64 = 0.33;
@@ -1052,7 +1054,10 @@ pub fn downed(tr: &mut dyn Trials, view: &Val, knobs: &Val, rng: &mut dyn FnMut(
                 head.is_none_or(|h| js::hypot(g[0] - h[0], g[1] - h[2]) >= clear)
             })
             .collect();
-        let h = at[1] - mp.n(1) - if w.style == "dagger" { DOWN_INTO } else { 0.0 };
+        // (prone and rising: a body lying flat, its middle low, is stabbed
+        // into no lower than DOWN_FLOOR, and struck no lower than DOWN_LOW,
+        // where the blow still finds it)
+        let h = if w.style == "dagger" { js::max(at[1] - DOWN_INTO, DOWN_FLOOR) } else { js::max(at[1], DOWN_LOW) } - mp.n(1);
         let Some(b) = try_blows(tr, &w, &list, h, [at[0], at[2]], &place, &ok, &[true], drop, env.crouch) else { continue };
         let t = Target { part: part.into(), h: 0.0, f: 0.0, side: 0.0, say: Some(say.into()), open: false, id: "down", rank: 1.0, guarded: false };
         let goal = place(b.stand);

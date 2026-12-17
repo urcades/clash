@@ -29,6 +29,15 @@ const GO_RATE: f64 = 3.0;
 const SETTLE_LIFT_S: f64 = 0.07;
 const HAND_TOL: f64 = 0.0005;
 const SIDES: [&str; 2] = ["left", "right"];
+// (prone and rising) the poses of the way between postures (pathOf)
+const PUSH: i64 = 5;
+const QUAD: i64 = 6;
+const SITBACK: i64 = 7;
+const KNEELS: i64 = 8;
+const HAND_PLANT: [f64; 2] = [0.2, 0.42];
+const HAND_BEHIND: [f64; 2] = [0.2, -0.22];
+const KEY_EASE: f64 = 0.6;
+const PLANTED: (f64, f64, f64) = (0.0, 0.0, 0.0);
 const ID3: M3 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 fn clamp01(x: f64) -> f64 {
@@ -424,8 +433,21 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             put(a, n[side].fingers, 0, 25.0);
         }
         if f == 0 {
-            pitch = 88.0;
+            // (prone and rising) face down flat: the chest, hips and thighs on
+            // the floor, the head turned onto a cheek
+            pitch = 87.0;
             put(a, c.head, YAW, 40.0);
+            put(a, c.torso, BEND, 0.0);
+            put(a, c.neck, PITCH, -15.0);
+            put(a, c.head, PITCH, -10.0);
+            for side in 0..2 {
+                put(a, n[side].leg, FLEX, 0.0);
+                put(a, n[side].knee, 0, 4.0);
+                put(a, n[side].foot, ANKLE_PITCH, DOWN_FOOT);
+                put(a, n[side].arm, ABD, 20.0);
+                put(a, n[side].forearm, 0, 10.0);
+                put(a, n[side].fingers, 0, 5.0);
+            }
         } else if f == 1 {
             pitch = -86.0;
             put(a, c.torso, BEND, -5.0);
@@ -452,6 +474,68 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
         roll /= RAD;
         ground_bones(rig, a, pitch, roll, &mut gm);
         a.lift = -lowest(h, &gm, None);
+        a.pitch = pitch;
+        a.roll = roll;
+        return;
+    }
+    if which == KNEELS {
+        // (prone and rising) both knees struck the floor, the arms coming forward
+        pitch = 14.0 / RAD;
+        put(a, c.torso, BEND, 10.0);
+        for side in 0..2 {
+            put(a, n[side].leg, FLEX, 14.0);
+            put(a, n[side].leg, ABD, 5.0);
+            put(a, n[side].knee, 0, js::min(138.0, 14.0 - pitch * RAD + 90.0 + SHIN_RISE / 2.0));
+            put(a, n[side].foot, ANKLE_PITCH, DOWN_FOOT);
+            put(a, n[side].arm, FLEX, 45.0);
+            put(a, n[side].arm, ABD, 12.0);
+            put(a, n[side].forearm, 0, 25.0);
+        }
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.trunk));
+        a.pitch = pitch;
+        a.roll = roll;
+        return;
+    }
+    if which == PUSH || which == QUAD {
+        // (prone and rising) the push-up; hands and knees
+        let quad = which == QUAD;
+        pitch = (if quad { 80.0 } else { 64.0 }) / RAD;
+        put(a, c.torso, BEND, if quad { 4.0 } else { -15.0 });
+        put(a, c.neck, PITCH, -12.0);
+        put(a, c.head, PITCH, -15.0);
+        for side in 0..2 {
+            put(a, n[side].leg, ABD, if quad { 6.0 } else { 4.0 });
+            put(a, n[side].foot, ANKLE_PITCH, DOWN_FOOT);
+            if quad {
+                put(a, n[side].leg, FLEX, 82.0);
+                put(a, n[side].knee, 0, js::min(138.0, 82.0 - pitch * RAD + 90.0 + SHIN_RISE / 2.0));
+            } else {
+                put(a, n[side].leg, FLEX, -20.0);
+                put(a, n[side].knee, 0, 8.0);
+            }
+        }
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.trunk));
+        plant_hands(rig, c, h, s, pitch, roll, a, which);
+        a.pitch = pitch;
+        a.roll = roll;
+        return;
+    }
+    if which == SITBACK {
+        // (prone and rising) the sit-up from the back, on the hands behind
+        pitch = -52.0 / RAD;
+        put(a, c.torso, BEND, 14.0);
+        put(a, c.neck, PITCH, 8.0);
+        for side in 0..2 {
+            put(a, n[side].leg, FLEX, 86.0);
+            put(a, n[side].leg, ABD, 8.0);
+            put(a, n[side].knee, 0, 100.0);
+            put(a, n[side].foot, ANKLE_PITCH, 12.0);
+        }
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.trunk));
+        plant_hands(rig, c, h, s, pitch, roll, a, SITBACK);
         a.pitch = pitch;
         a.roll = roll;
         return;
@@ -507,7 +591,7 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             }
             let st = at(i, cnt);
             i += 1.0;
-            hand_to(rig, c, h, s, side, pitch, roll, [0.05, 0.03], st, a, [if side == 0 { 0.5 } else { -0.5 }, 0.0, -1.0], [0.0, -1.0, 0.0]);
+            hand_to(rig, c, h, s, side, pitch, roll, [0.05, 0.03], st, a, [if side == 0 { 0.5 } else { -0.5 }, 0.0, -1.0], [0.0, -1.0, 0.0], None);
         }
     } else {
         pitch = 84.0 / RAD;
@@ -528,7 +612,7 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             }
             let st = at(i, js::max(1.0, cnt));
             i += 1.0;
-            hand_to(rig, c, h, s, side, pitch, roll, [0.1, 0.36], st, a, [if side == 0 { 1.0 } else { -1.0 }, 1.0, 0.0], [0.0, -1.0, 1.0]);
+            hand_to(rig, c, h, s, side, pitch, roll, [0.1, 0.36], st, a, [if side == 0 { 1.0 } else { -1.0 }, 1.0, 0.0], [0.0, -1.0, 1.0], None);
         }
     }
     a.pitch = pitch;
@@ -562,7 +646,7 @@ fn lowest_of(h: &Hull, idx: &[usize], r: &M3, x: f64, y: f64, z: f64, mut lo: f6
 
 /// handTo: the hand of `side` on the floor.
 #[allow(clippy::too_many_arguments)]
-fn hand_to(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, side: usize, pitch: f64, roll: f64, off: [f64; 2], st: (f64, f64, f64), a: &mut Angles, pole_g: V3, hand_dir: V3) {
+fn hand_to(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, side: usize, pitch: f64, roll: f64, off: [f64; 2], st: (f64, f64, f64), a: &mut Angles, pole_g: V3, hand_dir: V3, abs: Option<[f64; 2]>) {
     let ps = &c.side[side];
     let (Some(c1), Some(c2), Some(arm_parent)) = (ps.c1, ps.c2, ps.arm_parent) else { return };
     let n = &c.n[side];
@@ -574,8 +658,16 @@ fn hand_to(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, side: usize, pitch: f64
     ground_bones(rig, a, pitch, roll, &mut gm);
     let rp = rot3(&gm, arm_parent);
     let sh = pos3(&gm, arm_b);
-    let wx = sh[0] + out * off[0] + st.0;
-    let wz = sh[2] + off[1] + st.1;
+    // (prone and rising: or at `abs` from the body's place, shiftOf)
+    let (wx, wz) = match abs {
+        Some(q) => {
+            let x = -0.95 * js::sin(roll);
+            let y = 0.95 * js::cos(roll);
+            let shf = [-x, -(js::sin(pitch) * y)];
+            (q[0] * out - shf[0], q[1] - shf[1])
+        }
+        None => (sh[0] + out * off[0] + st.0, sh[2] + off[1] + st.1),
+    };
     let by = |b: Option<usize>| -> Vec<usize> { b.map_or(Vec::new(), |b| (0..h.bone.len()).filter(|&i| h.bone[i] as usize == b).collect()) };
     let (hp, fp) = (by(ps.hand_b), by(ps.fingers_b));
     let rk = n.fingers.map_or(ID3, |f| ik::rotation(&rig.core.joints[f], &a.v[f]));
@@ -653,6 +745,26 @@ fn hand_to(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, side: usize, pitch: f64
     }
 }
 
+/// plantHands: the working hands planted for pose `which` (PUSH, QUAD
+/// under the shoulders, SITBACK behind); one that cannot lean hangs.
+#[allow(clippy::too_many_arguments)]
+fn plant_hands(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, pitch: f64, roll: f64, a: &mut Angles, which: i64) {
+    let hands = s.hands;
+    let behind = which == SITBACK;
+    for side in 0..2 {
+        let n = &c.n[side];
+        if !hands[side] {
+            put(a, n.arm, FLEX, if behind { -20.0 } else { 40.0 });
+            put(a, n.arm, ABD, 10.0);
+            put(a, n.forearm, 0, 60.0);
+            continue;
+        }
+        let sx = if side == 0 { 1.0 } else { -1.0 };
+        let (pole, dir, at) = if behind { ([0.4 * sx, 0.0, -1.0], [0.0, -0.15, -1.0], HAND_BEHIND) } else { ([0.6 * sx, 0.0, -1.0], [0.0, -0.1, 1.0], HAND_PLANT) };
+        hand_to(rig, c, h, s, side, pitch, roll, [0.0, 0.0], PLANTED, a, pole, dir, Some(at));
+    }
+}
+
 /// face(L, a, ly, lp): the head along the look (degrees).
 fn face(rig: &Rig, c: &Cache, a: &mut Angles, ly: f64, lp: f64) {
     let lp = js::max(-85.0, js::min(85.0, lp));
@@ -669,6 +781,39 @@ fn face(rig: &Rig, c: &Cache, a: &mut Angles, ly: f64, lp: f64) {
     }
 }
 
+/// (prone and rising) a pose of the way: `w` the pose (a posture 0..4 or
+/// PUSH, QUAD, SITBACK, KNEELS), `f` its fall, `t` its share of the time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Key {
+    pub w: i64,
+    pub f: i64,
+    pub t: f64,
+}
+
+/// pathOf(from, fall, to): the poses between, after the start.
+fn path_of(from: i64, fall: i64, to: i64) -> Option<Vec<Key>> {
+    let k = |w: i64, t: f64| Key { w, f: 0, t };
+    if from == to {
+        return None;
+    }
+    let back = (from == 4 || from == 3) && fall == 1;
+    let side = from == 4 && fall >= 2;
+    let pre = |v: Vec<Key>| -> Vec<Key> { if side { std::iter::once(k(4, 0.5)).chain(v).collect() } else { v } };
+    if from == 3 || from == 4 {
+        return match to {
+            0 => Some(if back { vec![k(SITBACK, 1.1), k(1, 1.2), k(0, 1.1)] } else { pre(vec![k(PUSH, 1.1), k(QUAD, 1.0), k(1, 1.0), k(0, 1.0)]) }),
+            1 => Some(if back { vec![k(SITBACK, 1.0), k(1, 1.2)] } else { pre(vec![k(PUSH, 1.0), k(QUAD, 1.0), k(1, 1.0)]) }),
+            2 => Some(if back { vec![k(SITBACK, 1.0), k(2, 1.0)] } else { pre(vec![k(PUSH, 1.0), k(2, 1.0)]) }),
+            3 if back => Some(vec![k(SITBACK, 1.0), k(QUAD, 1.0), k(3, 1.0)]),
+            _ => None,
+        };
+    }
+    if to == 3 {
+        return Some(if from == 0 { vec![k(KNEELS, 0.5), k(QUAD, 0.75), k(3, 0.9)] } else { vec![k(QUAD, 1.4), k(3, 1.0)] });
+    }
+    None
+}
+
 /// Motion.posture(rig, s, target, dt, last, span)
 pub fn posture(s: &mut Pose, target: i64, dt: f64, last: Option<&Angles>, span: f64) {
     let fall = super::npc::fall_index(&s.fall);
@@ -679,13 +824,20 @@ pub fn posture(s: &mut Pose, target: i64, dt: f64, last: Option<&Angles>, span: 
     let p = s.posture.as_mut().unwrap();
     if target != p.to {
         p.snap = last.map(|l| copy_pose(l, p.snap.take()));
+        let was = match p.snap.as_ref() {
+            Some(sn) if p.from != 0 || p.to != 0 => super::npc::fall_index(fall_of_tilt(js::or0(sn.pitch), js::or0(sn.roll))),
+            _ => p.fall,
+        };
         p.from = p.to;
         p.to = target;
         p.u = 0.0;
         p.span = if span > 0.0 { span } else { STUMBLE_S };
         if target == 4 {
-            p.fall = fall;
+            p.fall = if p.from == 3 { 0 } else { fall };
         }
+        p.path = path_of(p.from, was, target);
+        p.c0 = None;
+        p.memo = Default::default();
     }
     let dt = js::max(0.0, js::or0(dt));
     p.u = js::min(1.0, p.u + dt / if p.span != 0.0 { p.span } else { STUMBLE_S });
@@ -704,6 +856,7 @@ pub fn lay(s: &mut Pose, fall: &str, last: Option<&Angles>) {
     p.to = 4;
     p.u = if last.is_some() { 0.0 } else { 1.0 };
     p.span = STUMBLE_S;
+    p.path = None;
     p.fall = super::npc::fall_index(fall);
 }
 
@@ -730,6 +883,10 @@ pub fn postured(rig: &Rig, c: &Cache, s: &mut Pose, a: &mut Angles) {
         let p = s.posture.as_ref().unwrap();
         (p.to, p.from, p.fall, p.u)
     };
+    if pu < 1.0 && s.posture.as_ref().unwrap().path.is_some() {
+        along(rig, c, s, a);
+        return;
+    }
     let e = smoothstep(0.0, 1.0, pu);
     let tgt = if pto == 0 {
         None
@@ -785,6 +942,126 @@ pub fn postured(rig: &Rig, c: &Cache, s: &mut Pose, a: &mut Angles) {
     }
     floor_it(rig, h, a);
     p.shown_lift = if pto == 4 && pu >= 1.0 { Some(a.lift) } else { None };
+}
+
+/// (prone and rising) along(rig, L, P, h, s, p, a): the posture layer
+/// along a path: the poses of the way through a Catmull-Rom curve, the
+/// look, the body on the floor, the hands planted where they lean.
+fn along(rig: &Rig, c: &Cache, s: &mut Pose, a: &mut Angles) {
+    let (path, pfrom, pfall, pto, pu) = {
+        let p = s.posture.as_ref().unwrap();
+        (p.path.clone().unwrap(), p.from, p.fall, p.to, p.u)
+    };
+    let n = path.len();
+    let std_pose = copy_pose(a, None);
+    let mut keys: Vec<Angles> = Vec::with_capacity(n + 1);
+    let snap = s.posture.as_ref().unwrap().snap.clone();
+    keys.push(match snap {
+        Some(f) => f,
+        None if pfrom == 0 => copy_pose(a, None),
+        None => {
+            let mut f = rig.zero();
+            posture_pose(rig, c, s, pfrom, pfall, &mut f, 1);
+            f
+        }
+    });
+    for (i, k) in path.iter().enumerate() {
+        if k.w == 0 {
+            keys.push(copy_pose(&std_pose, None));
+        } else {
+            let mut f = rig.zero();
+            posture_pose(rig, c, s, k.w, if k.w == 4 && i == n - 1 { pfall } else { k.f }, &mut f, 2 + i);
+            keys.push(f);
+        }
+    }
+    let total: f64 = path.iter().map(|k| k.t).sum();
+    let mut x = pu * total;
+    let mut i = 0;
+    while i < n - 1 && x > path[i].t {
+        x -= path[i].t;
+        i += 1;
+    }
+    let t0 = js::min(1.0, x / path[i].t);
+    let t = lerp(t0, smoothstep(0.0, 1.0, t0), KEY_EASE);
+    let (i0, i3) = (if i == 0 { 0 } else { i - 1 }, js::min(n as f64, (i + 2) as f64) as usize);
+    let cr = |q0: f64, q1: f64, q2: f64, q3: f64| 0.5 * (2.0 * q1 + (q2 - q0) * t + (2.0 * q0 - 5.0 * q1 + 4.0 * q2 - q3) * t * t + (3.0 * q1 - q0 - 3.0 * q2 + q3) * t * t * t);
+    {
+        let (k0, k1, k2, k3) = (&keys[i0], &keys[i], &keys[i + 1], &keys[i3]);
+        for j in 0..rig.core.joints.len() {
+            for d in 0..rig.core.joints[j].dofs.len() {
+                a.v[j][d] = cr(k0.v[j][d], k1.v[j][d], k2.v[j][d], k3.v[j][d]);
+            }
+        }
+        a.pitch = cr(js::or0(k0.pitch), js::or0(k1.pitch), js::or0(k2.pitch), js::or0(k3.pitch));
+        a.roll = cr(js::or0(k0.roll), js::or0(k1.roll), js::or0(k2.roll), js::or0(k3.roll));
+    }
+    {
+        let last = &keys[n];
+        let p = s.posture.as_mut().unwrap();
+        p.pitch = js::or0(last.pitch);
+        p.roll = js::or0(last.roll);
+    }
+    let e = smoothstep(0.0, 1.0, pu);
+    if pto != 4 && !s.dead {
+        if let Some(hd) = c.head {
+            face(rig, c, a, s.look_yaw * RAD, s.look_pitch * RAD);
+            for (k, d) in rig.core.joints[hd].dofs.iter().enumerate() {
+                a.v[hd][k] = lerp(keys[0].v[hd][k], js::min(d.hi, js::max(d.lo, a.v[hd][k])), e);
+            }
+        }
+    }
+    let leans = |k: Option<&Key>| k.is_some_and(|k| k.w == PUSH || k.w == QUAD || k.w == SITBACK);
+    let was = if i > 0 { Some(&path[i - 1]) } else { None };
+    let now = Some(&path[i]);
+    let reach = if leans(was) && leans(now) {
+        1.0
+    } else if leans(now) {
+        t
+    } else if leans(was) {
+        1.0 - t
+    } else {
+        0.0
+    };
+    let hull = s.hull.clone();
+    let h: &Hull = hull.as_deref().unwrap_or(&c.joints);
+    let mut gm = Vec::new();
+    ground_bones(rig, a, a.pitch, a.roll, &mut gm);
+    a.lift = -lowest(h, &gm, if reach > 0.0 { Some(&c.trunk) } else { None });
+    let c0 = match s.posture.as_ref().unwrap().c0 {
+        Some(v) => v,
+        None => {
+            ground_bones(rig, &keys[0], js::or0(keys[0].pitch), js::or0(keys[0].roll), &mut gm);
+            let v = -lowest(h, &gm, None) - js::or0(keys[0].lift);
+            s.posture.as_mut().unwrap().c0 = Some(v);
+            v
+        }
+    };
+    if i == 0 {
+        a.lift -= c0 * (1.0 - t);
+    }
+    if reach > 0.0 {
+        let w = if leans(now) { path[i].w } else { was.unwrap().w };
+        let keep = a.clone();
+        plant_hands(rig, c, h, s, a.pitch, a.roll, a, w);
+        if reach < 1.0 {
+            let r = smoothstep(0.0, 1.0, reach);
+            for side in 0..2 {
+                let nk = &c.n[side];
+                for key in [nk.arm, nk.forearm, nk.hand, nk.fingers].into_iter().flatten() {
+                    for d in 0..rig.core.joints[key].dofs.len() {
+                        a.v[key][d] = lerp(keep.v[key][d], a.v[key][d], r);
+                    }
+                }
+            }
+        }
+    }
+    if reach > 0.0 && reach < 1.0 {
+        ground_bones(rig, a, a.pitch, a.roll, &mut gm);
+        a.lift = js::max(a.lift, a.lift - lowest(h, &gm, Some(&c.trunk)));
+    } else {
+        floor_it(rig, h, a);
+    }
+    s.posture.as_mut().unwrap().shown_lift = None;
 }
 
 /// floorIt: the root raised so nothing is under the floor.
