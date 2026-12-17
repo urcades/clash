@@ -801,16 +801,19 @@ void main() {
   // Gun's debris: 5 stone chips, 6 timber splinters, 7 earth, 8 a spark)
   // (shellshock: 9 a black ceramic chip, 10 gold aramid fibre)
   // (modern guns: 11-13 plasma sparks, green, red, blue; 14-17 a seared
-  // gib cooling: white-hot, orange, red, char)
-  const vec3 reds[18] = vec3[18](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
+  // gib cooling: white-hot, orange, red, char) (expressive gibs: 18 gut,
+  // 19 heart/lung, 20 purple liver/spleen, 21 brain: big wet lumps; 22 a
+  // small torn scrap)
+  const vec3 reds[23] = vec3[23](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
     vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6), vec3(0.10, 0.10, 0.12), vec3(0.70, 0.56, 0.20),
     vec3(0.6, 2.0, 0.8), vec3(2.0, 0.5, 0.6), vec3(0.6, 1.2, 2.0),
-    vec3(2.0, 1.7, 1.2), vec3(1.8, 0.8, 0.2), vec3(1.1, 0.25, 0.05), vec3(0.13, 0.10, 0.09));
+    vec3(2.0, 1.7, 1.2), vec3(1.8, 0.8, 0.2), vec3(1.1, 0.25, 0.05), vec3(0.13, 0.10, 0.09),
+    vec3(0.62, 0.34, 0.32), vec3(0.30, 0.03, 0.05), vec3(0.34, 0.07, 0.20), vec3(0.66, 0.50, 0.50), vec3(0.40, 0.04, 0.05));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
-  int sh = int(clamp(aShade, 0.0, 17.0));
+  int sh = int(clamp(aShade, 0.0, 22.0));
   vColor = reds[sh] * (sh >= 11 && sh <= 15 ? 1.0 : face);
   // (the debris: chips and splinters bigger than a drop, a spark a little)
-  float big = aShade > 13.5 ? 3.2 : aShade > 10.5 ? 1.6 : aShade > 8.5 ? 2.2 : aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
+  float big = aShade > 21.5 ? 2.2 : aShade > 18.5 ? 5.2 : aShade > 17.5 ? 4.6 : aShade > 13.5 ? 3.2 : aShade > 10.5 ? 1.6 : aShade > 8.5 ? 2.2 : aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
   vWorld = aPos + aCorner * uSize * big;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;

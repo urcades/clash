@@ -2157,20 +2157,150 @@ const duelMain = (DM) => {
   // matrix made when first wanted: a bot's spilled gut threw every frame)
   const SPILL_EXTRA = 7500000, spillBones = new Map();
   const spillId = (id, k) => (id <= 2 ? 920 + 5 * (id - 1) + k : SPILL_EXTRA + 5 * id + k);
+  // (expressive gibs, Ed 2026-12-17: "the spilled organs when the body's
+  // core is cut or shot or torn open" want more emphasis) Each spilled
+  // loop now swings as it hangs (its own phase, turned a little apart from
+  // the others), and a wound newly spilled throws a gush: loops of gut and
+  // lumps of offal tumbling out onto the ground with a sheet of blood.
+  // Organ voxels torn from the core by any blow or round (organTorn, from
+  // a `changes` frame) throw their own chunks too, as many as were taken.
+  const spillSeen = new Set(), organTears = [], FRESH_SPILL = { gut: 30, offal: 6, purple: 6 };
+  const ORGAN_TISSUE = new Map([[5, "brain"], [6, "offal"], [7, "offal"], [8, "gut"], [13, "gut"], [14, "gut"], [15, "purple"], [16, "purple"]]); // (brain, heart, lung, gut, stomach, intestine, liver, spleen: readout.js T)
+  const STRANDS = "strands", BRAIN = "brain";
+  // brainOut: body → { n (brain voxels taken), made (its set's madeAt) }:
+  // past BRAIN_MIN its newest head wound shows brain spilling (drawGore)
+  const brainOut = new Map(), BRAIN_MIN = 4, HEAD_PART = 0;
+  function organTorn(body, changes) {
+    if (HEADLESS || !Array.isArray(changes) || !(body < Pieces.FIRST_LOOSE ? fluidOf(body) === "blood" : true)) return;
+    const got = { gut: 0, offal: 0, purple: 0, brain: 0 };
+    let sx = 0, sy = 0, sz = 0, part = -1, m = 0;
+    for (const c of changes) {
+      const kind = c.removed ? ORGAN_TISSUE.get(c.tissue) : undefined;
+      if (!kind) continue;
+      got[kind]++;
+      if (part < 0) part = c.part;
+      if (c.part === part) { sx += c.x; sy += c.y; sz += c.z; m++; }
+    }
+    const n = got.gut + got.offal + got.purple + got.brain;
+    if (!n) return;
+    if (got.brain) {
+      const set = sets.get(body), made = set ? set.madeAt || 0 : 0, b = brainOut.get(body);
+      brainOut.set(body, { n: (b && b.made === made ? b.n : 0) + got.brain, made });
+    }
+    const cell = [sx / m, sy / m, sz / m], o = Math.hypot(cell[0], cell[2]) > 0.5 ? [cell[0], 0, cell[2]] : [0, 0, 1], ol = Math.hypot(...o);
+    organTears.push({ body, part, cell, out: o.map((x) => Math.round((1000 * x) / ol)), got, t: performance.now() });
+    while (organTears.length > 16) organTears.shift();
+  }
+  // A gush out of `at` along unit `d`: `got` ({ gut, offal, purple, brain,
+  // scrap }: how many of each) tumbling out, and `blood0` drops.
+  function gush(at, d, got, blood0) {
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.02;
+    const out = [d[0] * 0.8, d[1] * 0.8 + 0.35, d[2] * 0.8];
+    for (const kind of ["gut", "offal", "purple", "brain", "scrap"]) if (got[kind] > 0) Gun.throwDebris(debris, kind, at, out, got[kind], kind === "scrap" ? 3.2 : 2.3, 0.55, floor);
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    Blood.spray(blood, at, out, blood0, 3.0, 0.6, cap);
+    Blood.spray(blood, at, [d[0] * 0.3, -1, d[2] * 0.3], Math.round(blood0 * 0.6), 1.2, 0.5, cap); // (a sheet pouring down)
+  }
+  // A foot down at `p` pops the gibs under it: each bursts into scraps and
+  // a splat of blood (Ed: "if they're stepped on ... they might pop").
+  function squashGibs(p) {
+    if (HEADLESS || !debris.count) return;
+    const popped = Gun.squash(debris, p);
+    if (!popped.length) return;
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    for (const q of popped) {
+      const at = [q.p[0], q.p[1] + 0.03, q.p[2]];
+      Gun.throwDebris(debris, "scrap", at, [0, 1, 0], 4, 2.2, 0.9, q.p[1]);
+      Blood.spray(blood, at, [0, 1, 0], 70, 2.0, 0.9, cap);
+    }
+  }
+  window.duelGush = (at, d = [0, 0, 1]) => gush(at, d, FRESH_SPILL, 320);
+  window.duelSquash = (p) => squashGibs(p); // (browser checks) a foot down at `p` // (browser checks) a fresh spill's gush at `at`
   function drawSpills(bodies, posed) {
-    const metres = (voxelMm || 25) / 1000;
+    const metres = (voxelMm || 25) / 1000, now = performance.now();
+    while (organTears.length) {
+      const t = organTears.shift();
+      if (now - t.t > 800) continue;
+      const at = placeWound(t, posed, metres);
+      const k = t.got, more = (n) => (n ? Math.min(14, 2 + Math.round(1.5 * n)) : 0);
+      if (at) gush(at.p, at.d, { gut: k.gut ? Math.min(28, 3 + 2 * k.gut) : 0, offal: more(k.offal), purple: more(k.purple), brain: more(k.brain) }, Math.min(260, 40 + 12 * (k.gut + k.offal + k.purple + k.brain)));
+    }
     for (const id of bodyIds()) {
       const mine = Organs.spills(woundList(), id);
       for (let k = 0; k < 5; k++) {
         const drawId = spillId(id, k), w = mine[k];
         const at = w ? placeWound(w, posed, metres) : null;
         if (!at) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+        const key = `${id}:${w.seq}`;
+        if (!spillSeen.has(key)) {
+          spillSeen.add(key);
+          if (spillSeen.size > 256) spillSeen.delete(spillSeen.values().next().value);
+          const set = sets.get(id);
+          if (!HEADLESS && set && now - (set.madeAt || 0) > 1500) gush(at.p, at.d, FRESH_SPILL, 320); // (a fresh spill, not one seen on connect)
+        }
         if (!spillBones.has(drawId)) spillBones.set(drawId, new Float32Array(16));
         const m = spillBones.get(drawId);
-        m.fill(0); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+        Organs.swing(m, now / 1000, id * 1.7 + k * 2.3, k);
         for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.02;
         if (showWeapon(drawId, SPILL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       }
+    }
+    drawGore(bodies, posed, metres, now);
+  }
+  // (expressive gibs, Ed 2026-12-17: for "truly destructive wounds") Every
+  // cut-off face (a severed wound of STUMP_MIN voxels or more: a limb off,
+  // a body cut in two), on a body or its piece, hangs strands of torn
+  // muscle; a face across the torso or hips hangs the spilled gut as
+  // well; a head that has lost BRAIN_MIN brain voxels hangs brain from its
+  // newest wound. A face newly seen throws its own gush. Drawn ids from
+  // GORE_DRAW, one per wound and kind while shown (at most GORE_MAX).
+  const GORE_DRAW = 9000000, GORE_MAX = 48, STUMP_MIN = 6, goreIds = new Map(), goreBones = new Map(), goreFree = [];
+  let goreNext = 0;
+  const CORE_PARTS = [2, 3]; // (torso, hips: readout.js)
+  function drawGore(bodies, posed, metres, now) {
+    const want = [], list = woundList();
+    for (let i = list.length - 1; i >= 0 && want.length < GORE_MAX; i--) {
+      const w = list[i];
+      if (!w.severed || !((w.size | 0) >= STUMP_MIN)) continue;
+      if (w.body < Pieces.FIRST_LOOSE && fluidOf(w.body) !== "blood") continue;
+      want.push({ w, kind: STRANDS });
+      if (CORE_PARTS.includes(w.part)) want.push({ w, kind: SPILL });
+    }
+    for (const [body, b] of brainOut) {
+      const set = sets.get(body);
+      if (!set || set.madeAt !== b.made) { brainOut.delete(body); continue; }
+      if (b.n < BRAIN_MIN || want.length >= GORE_MAX) continue;
+      let head = null;
+      for (const w of list) if (w.body === body && w.part === HEAD_PART) head = w;
+      if (head) want.push({ w: head, kind: BRAIN });
+    }
+    const shown = new Set();
+    want.forEach(({ w, kind }, n) => {
+      const key = `${w.body}:${w.seq}:${kind}`;
+      const at = placeWound(w, posed, metres);
+      if (!at) return;
+      if (!goreIds.has(key)) {
+        goreIds.set(key, goreFree.length ? goreFree.pop() : GORE_DRAW + goreNext++);
+        const set = sets.get(w.body);
+        if (!HEADLESS && set && now - (set.madeAt || 0) > 1500) {
+          gush(at.p, at.d, kind === SPILL ? FRESH_SPILL : kind === BRAIN ? { brain: 8, scrap: 4 } : { scrap: 8, offal: 2 }, kind === STRANDS ? 140 : 300);
+        }
+      }
+      const id = goreIds.get(key);
+      shown.add(key);
+      if (!goreBones.has(id)) goreBones.set(id, new Float32Array(16));
+      const m = goreBones.get(id);
+      Organs.swing(m, now / 1000, w.body * 0.9 + (w.seq | 0) * 1.3, kind === SPILL ? 2 : n % 5);
+      for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.015;
+      if (itemShown.has(id) && itemShown.get(id) !== kind) dropSet(id);
+      if (showWeapon(id, kind, false)) bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE });
+    });
+    for (const [key, id] of goreIds) {
+      if (shown.has(key)) continue;
+      if (itemShown.has(id)) dropSet(id);
+      goreIds.delete(key);
+      goreFree.push(id);
     }
   }
   function drawBelt(bodies, id, bones) {
@@ -5101,6 +5231,7 @@ const duelMain = (DM) => {
     changes(msg) {
       blowChanges(msg.body, msg.changes); // (a strike's: tallied for its sound, before they are applied)
       ghostTorn(msg.body, msg.changes); // (blood on every page: another page's round tore flesh)
+      organTorn(msg.body, msg.changes); // (expressive gibs: organs torn from the core tumble out)
       { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.arrived(predictBook, msg.body, msg.changes, performance.now())); if (open) predictLog(open); } // (instant hits, slice 3: what the server did not take shows again)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
@@ -6279,6 +6410,12 @@ const duelMain = (DM) => {
       const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
       for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
       models.set(SPILL, { cells: sc, set: ss, points: Float32Array.from(sp) });
+      // (expressive gibs: a stump's strands, a brain spilling)
+      for (const [name, cells] of [[STRANDS, Organs.strandsModel()], [BRAIN, Organs.brainModel()]]) {
+        const set = Voxels.create(), pts = [];
+        for (const v of cells) { Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pts.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(name, { cells, set, points: Float32Array.from(pts) });
+      }
     }
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
@@ -9581,6 +9718,7 @@ const duelMain = (DM) => {
     const rec = mortals.get(id), silent = !!rec && (rec.pose.down || rec.pose.dead);
     for (const p of Noise.footfalls(prev, lands, feet)) {
       noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
+      squashGibs(p); // (expressive gibs: a foot down pops the gibs under it)
       // (weather, slice 3) a foot down in snow presses it: a print, along the stride
       if (net && snowUnder([p[0], p[1] + 0.3, p[2]])) {
         if (id === PLAYER) addSign(p, "snow"); // (weather, slice 8: a print the clone may follow)
