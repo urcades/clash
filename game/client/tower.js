@@ -23,7 +23,7 @@ window.Tower = (() => {
   const SPOT = [30, 0]; // a floor's landing spot (x, z m): clear of the stair and its hole
 
   function create() {
-    return { fly: false, held: new Set(), jump: 0, home: false, look: null, el: null, last: "" };
+    return { fly: false, held: new Set(), jump: 0, home: false, to: null, look: null, el: null, last: "" };
   }
 
   function attach(T, doc) {
@@ -44,7 +44,7 @@ window.Tower = (() => {
     doc.body.appendChild(el);
     T.el = el;
     // (for the console and the browser checks: duelTower.look = { yaw, pitch },
-    // duelTower.jump = n floors, duelTower.fly)
+    // duelTower.jump = n floors, duelTower.to = [x, y, z] in m, duelTower.fly)
     window.duelTower = T;
   }
 
@@ -68,9 +68,10 @@ window.Tower = (() => {
   }
 
   function jumps(T, player, start) {
-    if (!T.jump && !T.home) return false;
+    if (!T.jump && !T.home && !T.to) return false;
     const set = (p) => { player.p = p.slice(); player.prev = p.slice(); player.v = [0, 0, 0]; player.ground = false; player.acc = 0; };
-    if (T.home) set(start.pos);
+    if (T.to) set(T.to);
+    else if (T.home) set(start.pos);
     else {
       const inside = Math.hypot(player.p[0], player.p[2]) < 44;
       const f = Math.max(0, Math.min(FLOORS, (inside ? floorAt(player.p[1]) : 0) + (inside ? T.jump : Math.max(0, T.jump - 1))));
@@ -78,6 +79,7 @@ window.Tower = (() => {
     }
     T.jump = 0;
     T.home = false;
+    T.to = null;
     return true;
   }
 

@@ -5276,7 +5276,9 @@ const duelMain = (DM) => {
       usePlace(b);
       // (the tower greybox: it opens in the afternoon, the sun over the sea;
       // the test aid's hour still moves it)
-      if (TOWER && net && !lightState.target) { lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
+      // (and clear, a light wind, so the first look is at the whole of it;
+      // the ` menu's weather still changes it)
+      if (TOWER && net && !lightState.target) { net.send("weather set 0 0 300"); lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
       placeChanged(msg.changes, performance.now(), false);
       toStart();
     },

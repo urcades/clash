@@ -580,7 +580,7 @@ window.Chooser = (() => {
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the ring · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk to the tower · T: back to the ring · in it, V flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the ring · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk to the tower · T: back to the ring · in it, L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";

@@ -45,11 +45,14 @@ Ed's pick: the shell goes up to the top of the deck (floor 40, 3.84 km).
   (near 0.1 m); place chunks are 64 m on a field over 256 m; the sky map
   keeps to 2048 columns a side; the bots' map (Nav) is not built there;
   poses may be up to 5 km out (`pose::MAX_POS_MM`, was 100 m). The page
-  starts the tower at 15:30, the sun toward the sea.
+  starts the tower at 15:30 in clear weather (`weather set 0`), the sun
+  toward the sea; the deck is the place's own and is always there.
 
 ## Knobs
 
 - `/?tower=1&clouds=0`: no clouds (a slow GPU); `&cloudres=3`: coarser.
+- Console: `duelTower.to = [x, y, z]` (m) moves you, `duelTower.fly = true`,
+  `duelTower.look = { yaw, pitch }`, `duelTower.jump = n` floors.
 - `tools/tower-plan.py`: floor count and height, radii, the stair's rise,
   the town's rings, the tear and the trunk.
 
