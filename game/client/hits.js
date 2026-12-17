@@ -134,7 +134,7 @@ window.Hits = (() => {
   // The flesh tissues' rows as the server cuts them (game/src/arms.rs
   // MATERIALS: [shear_y, shear_f]; a test reads them from there), by the
   // server's tissue index; null for bone and a shell (never predicted).
-  const FLESH = [[20, 40], [25, 45], [35, 60], null, [30, 30], [15, 30], [15, 30], [15, 30], [15, 30], null, [25, 45], [25, 45], [35, 60], [15, 30], [15, 30], [15, 30], [15, 30]];
+  const FLESH = [[20, 40], [25, 45], [35, 60], null, [30, 30], [15, 30], [15, 30], [15, 30], [15, 30], null, [25, 45], [25, 45], [35, 60], [15, 30], [15, 30], [15, 30], [15, 30], [55, 80], [30, 30]]; // (cords: 17 tendon, 18 the feeling nerve)
   // Bone's row (the same MATERIALS: [shear_y, shear_f]): what an edge going
   // around it pays (deeper cuts, slice 2). Never predicted cut.
   const BONE_ROW = [115, 130];
