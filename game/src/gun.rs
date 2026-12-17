@@ -11,8 +11,8 @@
 //!   goes. Guns and rounds take ids from [`FIRST`] (above the torches' and
 //!   pots'); the guns hang at rack places [`PLACES`].
 //! - **Firing** ([`fire`]): the body holds the gun in a hand that grasps,
-//!   is able, is not reloading, the gun has cycled (`cycle_ms` since its
-//!   last shot) and the round is loaded. It leaves at the gun's speed along
+//!   is able, is not reloading, the gun is ready and the round is
+//!   loaded. It leaves at the gun's speed along
 //!   the look, plus the shooter's own motion (held to a run). It is
 //!   `Place::Flying` with a `loosed` row, as an arrow: the browser flies
 //!   it and reports what it meets; the server judges the hit as a strike
@@ -103,14 +103,13 @@ pub struct GunRow {
     pub mag: u8,
     /// Spare rounds carried with it.
     pub spare: u8,
-    /// The least time between two shots, ms.
+    /// Sustained time between shots, ms.
     pub cycle_ms: i32,
     /// How hard a shot kicks the look up, mrad, for the default body
     /// with the gun in one hand (the browser's recoil; the server keeps
     /// it only to send it).
     pub kick_mrad: i32,
-    /// (Slice 3) Held, it fires again at its cycle (the rifle): the
-    /// browser's to do; the server keeps it only to send it.
+    /// Held, it fires again at its cycle (the rifle).
     pub auto: bool,
     /// (Slice 3) ms to load one round, one at a time (the revolver: a
     /// stopped reload keeps what it loaded); 0: a whole load in
@@ -861,6 +860,25 @@ pub struct Fire {
     pub charged: bool,
 }
 
+/// Use server arrival times. A shot may arrive up to a third of a cycle
+/// early, but every accepted shot advances the deadline by a full cycle.
+fn next_ready_ms(g: &GunRow, due: u64, now: u64) -> Option<u64> {
+    let cycle = g.cycle_ms.max(0) as u64;
+    if now.saturating_add((cycle / 3).min(EARLY_MOST_MS)) < due {
+        return None;
+    }
+    // gunInput fires on the first frame after each deadline. Re-anchoring
+    // on every late frame accumulates drift until an on-time shot fails.
+    // Keep at most one 60 Hz frame (and at most half a cycle) of lateness
+    // for single-round automatics. Match gunInput's 34 ms idle reset.
+    let carry = if g.auto && g.burst <= 1 && g.pellets <= 1 && due != 0 && now.saturating_sub(due) < 34 {
+        (cycle / 2).min(17)
+    } else {
+        0
+    };
+    Some(due.max(now.saturating_sub(carry)).saturating_add(cycle))
+}
+
 /// `f.body` fires `f.round` at `now_ms`, as the module says. Returns the
 /// round's speed as it leaves, mm/s.
 pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
@@ -888,14 +906,9 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         if had.since_ms != 0 {
             return refuse("reloading".into());
         }
-        // (faster networking: a shot judged by when its line came, so two
-        // shots the page spaced a cycle apart may come a little closer;
-        // up to a third of the cycle, at most EARLY_MOST_MS, early is let
-        // by, and the next shot is timed from when this one was due)
-        let cycle = u64::try_from(g.cycle_ms.max(0)).unwrap_or(0);
-        if now_ms + (cycle / 3).min(EARLY_MOST_MS) < had.ready_ms {
+        let Some(ready_ms) = next_ready_ms(&g, had.ready_ms, now_ms) else {
             return refuse(format!("the gun fires again in {} ms", had.ready_ms - now_ms));
-        }
+        };
         let have = rounds(&r, gun)?;
         if !have.iter().any(|&(slot, id)| id == f.round && slot < g.mag) {
             return refuse(format!("round {} is not loaded", f.round));
@@ -932,7 +945,7 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         if shell_done {
-            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms: now_ms.max(had.ready_ms).saturating_add(cycle) })?;
+            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms })?;
         }
         Ok(total)
     })

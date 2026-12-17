@@ -728,7 +728,10 @@ impl Grid {
                     continue;
                 }
                 let Some(db) = db.upgrade() else { break };
-                if let Err(e) = crate::grid::tick(&db, now_ms()) {
+                let t = std::time::Instant::now();
+                let r = crate::grid::tick(&db, now_ms());
+                crate::grid::ticked(t.elapsed());
+                if let Err(e) = r {
                     lock(&self.listeners).iter().for_each(|l| error(&l.out, &e));
                     continue;
                 }
