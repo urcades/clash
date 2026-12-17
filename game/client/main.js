@@ -4358,7 +4358,7 @@ const duelMain = (DM) => {
   const rainKnobs = { ...Rain.DEFAULTS };
   const materialPattern = new Map(); // a material's name → its pattern (the place's)
   panel.onRain = (pm) => { if (net) net.send(`rain ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
-  let rainShown = -1, rainAt = 0;
+  let rainShown = -1, rainAt = 0, rainOpen = 1;
   // (weather, slice 7) the grid's liquid under feet at p, if it is not
   // water: { kind, share } (Grid.waterAt's); how slick it makes the
   // ground: blood (ooze, vomit) wets it, up to liquid.blood_slip_pm of
@@ -4407,6 +4407,7 @@ const duelMain = (DM) => {
     const top = skyMap ? Sky.topAt(skyMap, eye[0], eye[2]) : -Infinity, roof = top > eye[1] && top < eye[1] + 6 ? 1 : 0;
     const puddle = grid && Grid.waterAt(grid, player.p[0], player.p[1], player.p[2]) ? 1 : 0;
     Sound.setRain(rain.share, open, roof, puddle);
+    rainOpen = open; // (the thunder's: dulled under a roof)
     return { share: rain.share, wet: rain.ground, time: now / 1000, open: Rain.open(skyMap, eye) };
   }
   // (weather, slice 3) The snow: its strength and what lies are the
@@ -4677,7 +4678,27 @@ const duelMain = (DM) => {
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, false, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    return (lastDaylight = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) })); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) }); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    return (lastDaylight = stormFrame(now, sky));
+  }
+  // (lightning and thunder) Storm: the strikes from the shared clock and
+  // the rain's strength, the same on every page; the flash lights the sky,
+  // the ambient and the air, and its thunder comes after its distance over
+  // sound's speed. No server work.
+  let stormAt = null, stormLast = null;
+  window.duelStorm = (t) => { stormAt = Number.isFinite(t) ? t : null; return stormLast; }; // (browser checks: hold the storm's clock at t; none: the shared clock)
+  function stormFrame(now, sky) {
+    const pm = rain.pm;
+    if (!(pm >= Storm.MIN_PM)) { stormLast = null; return sky; }
+    const t = stormAt ?? (grid ? Grid.timeOf(grid, now) : null) ?? now / 1000;
+    const f = Storm.flash(t, pm);
+    if (stormLast && !HEADLESS) for (const s of Storm.thunders(stormLast.t, t, pm)) {
+      const v = listenerView, dx = Math.cos(s.az), dz = Math.sin(s.az);
+      const side = v ? v[0] * dx + v[8] * dz : 0;
+      Sound.thunder(s.dist, Math.max(-1, Math.min(1, side)) * 0.7, rainOpen);
+    }
+    stormLast = { t, glow: f.glow, bolt: f.bolt };
+    return Storm.light(sky, f);
   }
   // (weather and light, slice L4) Darkness and sight: the one measure
   // (Sight.seen) of how much of a thing at `p` body `viewer`'s eye at `eye`
@@ -8970,6 +8991,18 @@ const duelMain = (DM) => {
     const side = n === 0 ? "left" : "right";
     for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) if (partLimp(rec, id)) return false;
     return true;
+  }
+  // (beasts, slice 1b) Whether a beast held in its stance (Creature.stance)
+  // can no longer stand and goes limp, a ragdoll from where it stood: fewer
+  // than three legs that work (a front leg is an arm's slots, a hind leg a
+  // leg's and foot's; a lost part is limp) or its trunk limp (the spine cut)
+  // (knocked out or killed it is limp already: Down.limp, locked).
+  function beastFalls(id, rec) {
+    if (!Creature.stance(kindOf(id))) return false;
+    if (partLimp(rec, "torso") || partLimp(rec, "hips")) return true;
+    let legs = (armWorks(rec, 0) ? 1 : 0) + (armWorks(rec, 1) ? 1 : 0);
+    for (const side of ["left", "right"]) if (!partLimp(rec, `${side}-leg`) && !partLimp(rec, `${side}-foot`)) legs++;
+    return legs < 3;
   }
   // Whether a body's part `id` is limp (by its caps; a lost part is limp).
   function partLimp(rec, id) {
@@ -13649,7 +13682,7 @@ const duelMain = (DM) => {
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
           // (bodies, slice 1: limp, the ragdoll's pose in its place)
-          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
+          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown) || beastFalls(cb.id, cb.rec), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
           // the stance keeps the tilt of the posture it is settling into (so
           // a reload during the fall comes back lying the way it fell)
           const cp = cb.pose.posture;
