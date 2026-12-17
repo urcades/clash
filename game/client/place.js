@@ -96,7 +96,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -170,6 +170,15 @@ window.Place = (() => {
           const [x0, z0, x1, z1] = ints(2, 4);
           if (!(x1 > x0 && z1 > z0)) bad("a grate's footprint");
           plan.grates.push({ name: w[1], at: [x0, z0, x1, z1] });
+          break;
+        }
+        case "climb": {
+          // (the yard's ladders) a volume a body climbs (Move's climbing;
+          // climbAt): not a block (the digest does not see it)
+          if (w.length !== 8) bad("climb <name> <x0> <y0> <z0> <x1> <y1> <z1>");
+          const v = ints(2, 6);
+          if (!(v[3] > v[0] && v[4] > v[1] && v[5] > v[2])) bad("a climb's box");
+          plan.climbs.push({ name: w[1], at: v });
           break;
         }
         case "catch": {
@@ -569,6 +578,18 @@ window.Place = (() => {
   // (Hazards, slice 1) The name of the material feet at p stand on: the
   // block topped within 50 mm under them, under the hull's middle if one
   // is there, else any under the hull (r); null standing on nothing.
+  // (The yard's ladders) The `climb` volume a hull of `r` with its feet at
+  // `p` (m) is in (its feet from just under its foot to its top), or null:
+  // { name, at: [x0, y0, z0, x1, y1, z1] in m }. game/src/place.rs's
+  // in_climb is the server's.
+  function climbAt(b, p, r = 0.4) {
+    for (const c of (b && b.plan.climbs) || []) {
+      const a = c.at;
+      if (p[0] + r > a[0] / 1000 && p[0] - r < a[3] / 1000 && p[2] + r > a[2] / 1000 && p[2] - r < a[5] / 1000 && p[1] >= a[1] / 1000 - 0.1 && p[1] <= a[4] / 1000)
+        return { name: c.name, at: a.map((v) => v / 1000) };
+    }
+    return null;
+  }
   function footing(b, p, r = 0.4) {
     let mid = null, any = null, midTop = -Infinity, anyTop = -Infinity;
     const test = (id) => {
@@ -1004,7 +1025,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();

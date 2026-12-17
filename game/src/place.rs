@@ -273,6 +273,16 @@ pub struct Grate {
     pub at: [i32; 4],
 }
 
+/// (The yard's ladders) A volume a body climbs (a `climb` line): x0 y0 z0
+/// x1 y1 z1 (mm), round a ladder's rungs. Not a block: a body whose hull
+/// is in it may climb (the page's movement, `Move`), and is on something
+/// there, not falling ([`Built::in_climb`], `falls::footing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Climb {
+    pub name: String,
+    pub at: [i32; 6],
+}
+
 /// (Weather fix-ups, fix 9) Where the rain falling in a footprint runs to
 /// (a `catch` line): its footprint (x0 z0 x1 z1, mm) and the point (x z,
 /// mm: a stepped floor's lowest). Not a block: the grid's hollows in it
@@ -312,6 +322,8 @@ pub struct Plan {
     pub flows: Vec<Flow>,
     /// (Weather, slice 1) the drainage grates.
     pub grates: Vec<Grate>,
+    /// (The yard's ladders) the volumes a body climbs.
+    pub climbs: Vec<Climb>,
     /// (Weather fix-ups, fix 9) where the rain in a footprint runs to.
     pub catches: Vec<Catch>,
     /// (Hazards, slice 3) by material (its index): its `burn` row.
@@ -670,6 +682,18 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     return Err(bad("a grate's footprint"));
                 }
                 plan.grates.push(Grate { name: w[1].into(), at: [v[0], v[1], v[2], v[3]] });
+            }
+            // (the yard's ladders) a volume a body climbs: not a block
+            // (the digest does not see it)
+            "climb" => {
+                if w.len() != 8 {
+                    return Err(bad("climb <name> <x0> <y0> <z0> <x1> <y1> <z1>"));
+                }
+                let v = ints(2, 6)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2]) {
+                    return Err(bad("a climb's box"));
+                }
+                plan.climbs.push(Climb { name: w[1].into(), at: [v[0], v[1], v[2], v[3], v[4], v[5]] });
             }
             // (weather fix-ups, fix 9) where the rain falling in a
             // footprint runs to: not a block (the digest does not see it);
@@ -1318,6 +1342,16 @@ impl Built {
     pub fn clamp_xz(&self, x: i32, z: i32, margin: i32) -> (i32, i32) {
         let f = self.plan.field;
         (x.clamp(f[0] + margin, f[3] - margin), z.clamp(f[2] + margin, f[5] - margin))
+    }
+
+    /// (The yard's ladders) Whether a body with its feet at `p` (mm) is on a
+    /// ladder: its hull meets a `climb` volume and its feet are in the
+    /// volume's height (from just under its foot to its top).
+    pub fn in_climb(&self, p: [i32; 3]) -> bool {
+        self.plan.climbs.iter().any(|c| {
+            let a = c.at;
+            p[0] + HULL_MM > a[0] && p[0] - HULL_MM < a[3] && p[2] + HULL_MM > a[2] && p[2] - HULL_MM < a[5] && p[1] >= a[1] - 100 && p[1] <= a[4]
+        })
     }
 
     /// A named place: x, y, z (mm) and yaw (mrad).
