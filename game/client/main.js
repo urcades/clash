@@ -8992,6 +8992,18 @@ const duelMain = (DM) => {
     for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) if (partLimp(rec, id)) return false;
     return true;
   }
+  // (beasts, slice 1b) Whether a beast held in its stance (Creature.stance)
+  // can no longer stand and goes limp, a ragdoll from where it stood: fewer
+  // than three legs that work (a front leg is an arm's slots, a hind leg a
+  // leg's and foot's; a lost part is limp) or its trunk limp (the spine cut)
+  // (knocked out or killed it is limp already: Down.limp, locked).
+  function beastFalls(id, rec) {
+    if (!Creature.stance(kindOf(id))) return false;
+    if (partLimp(rec, "torso") || partLimp(rec, "hips")) return true;
+    let legs = (armWorks(rec, 0) ? 1 : 0) + (armWorks(rec, 1) ? 1 : 0);
+    for (const side of ["left", "right"]) if (!partLimp(rec, `${side}-leg`) && !partLimp(rec, `${side}-foot`)) legs++;
+    return legs < 3;
+  }
   // Whether a body's part `id` is limp (by its caps; a lost part is limp).
   function partLimp(rec, id) {
     const i = anatomyParts ? anatomyParts.findIndex((p) => p.id === id) : -1;
@@ -13643,7 +13655,7 @@ const duelMain = (DM) => {
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
           // (bodies, slice 1: limp, the ragdoll's pose in its place)
-          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
+          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown) || beastFalls(cb.id, cb.rec), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
           // the stance keeps the tilt of the posture it is settling into (so
           // a reload during the fall comes back lying the way it fell)
           const cp = cb.pose.posture;
