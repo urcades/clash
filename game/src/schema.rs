@@ -1842,7 +1842,10 @@ pub const SCHEMA_VERSION: u64 = 29;
 /// 99: rules as data, slice 5: the match in the store (`dm_match`,
 /// `dm_seats`, `dm_players`, `dm_deaths` and their views).
 /// 100: grappling, slice 1: the `grabs` table.
-pub const FORMAT_VERSION: u64 = 100;
+/// 101: cords (schema 29): the `tendon_ok` view moved fold3's derived
+/// keyspace ids, so a store from before would not open (the deathmatch and
+/// the guns-only match were off on gen 67 and 68).
+pub const FORMAT_VERSION: u64 = 101;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]
