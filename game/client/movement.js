@@ -459,7 +459,8 @@ window.Move = (() => {
     const tl = Math.hypot(tx, tz);
     if (tl > 1e-6) { tx /= tl; tz /= tl; } else { tx = f[0]; tz = f[1]; }
     if (!s.climb) {
-      const toward = input.fwd > 0 && f[0] * tx + f[1] * tz > 0;
+      // (walking into it from below; at its head a body walks off the ledge and is caught falling)
+      const toward = input.fwd > 0 && f[0] * tx + f[1] * tz > 0 && s.p[1] <= c.at[4] - CLIMB_CATCH;
       // (falling past it, caught only below its head: going over the top is no fall onto it)
       if (!toward && (s.ground || s.v[1] >= 0 || s.p[1] > c.at[4] - CLIMB_CATCH)) return false;
       s.climb = c.name;
@@ -479,7 +480,7 @@ window.Move = (() => {
     // stepped off a ledge onto one goes on down with forward held)
     const down = Number(input.pitch) < -CLIMB_LOOK;
     const up = input.fwd > 0 ? (down ? -1 : 1) : input.fwd < 0 ? -1 : 0, side = Math.max(-1, Math.min(1, input.side || 0));
-    const r = [Math.cos(y), -Math.sin(y)], lean = input.fwd > 0 ? CLIMB_LEAN : 0;
+    const r = [Math.cos(y), -Math.sin(y)], lean = up > 0 ? CLIMB_LEAN : 0;
     s.v = [r[0] * side * CLIMB_SIDE + f[0] * lean, up * CLIMB_SPEED * scale(input.speedScale), r[1] * side * CLIMB_SIDE + f[1] * lean];
     s.ground = false;
     tryMove(s, dt, env);
