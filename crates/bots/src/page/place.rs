@@ -365,6 +365,14 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 }
                 plan.grates.push(Area { name: w[1].into(), at: [v[0], v[1], v[2], v[3]], to: [0, 0], speed: 0 });
             }
+            // (the yard's ladders) a volume a body climbs: the page's
+            // movement's; the bots don't climb yet
+            "climb" => {
+                if w.len() != 8 {
+                    bad!("climb <name> <x0> <y0> <z0> <x1> <y1> <z1>");
+                }
+                ints!(2, 6);
+            }
             "catch" => {
                 if w.len() != 8 {
                     bad!("catch <name> <x0> <z0> <x1> <z1> <x> <z>");

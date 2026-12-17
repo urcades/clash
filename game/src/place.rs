@@ -47,8 +47,14 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// The yard's text is its files run together: the base (`yard.txt`), then
 /// each yard thread's own file (2026-12-17), so they don't collide in one:
 /// the columns' capitals, bases and weeds, which also holds the decor's
-/// shared materials (oldstone .. fern) and their `soft` rows.
-const YARD: &str = concat!(include_str!("../models/yard.txt"), include_str!("../models/yard-columns.txt"));
+/// shared materials (oldstone .. fern) and their `soft` rows; the sunk
+/// garden under the court; the colonnade's vaults and the iron work.
+const YARD: &str = concat!(
+    include_str!("../models/yard.txt"),
+    include_str!("../models/yard-columns.txt"),
+    include_str!("../models/yard-garden.txt"),
+    include_str!("../models/yard-vaults.txt")
+);
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range and (Shellshock) the yard.
@@ -273,6 +279,16 @@ pub struct Grate {
     pub at: [i32; 4],
 }
 
+/// (The yard's ladders) A volume a body climbs (a `climb` line): x0 y0 z0
+/// x1 y1 z1 (mm), round a ladder's rungs. Not a block: a body whose hull
+/// is in it may climb (the page's movement, `Move`), and is on something
+/// there, not falling ([`Built::in_climb`], `falls::footing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Climb {
+    pub name: String,
+    pub at: [i32; 6],
+}
+
 /// (Weather fix-ups, fix 9) Where the rain falling in a footprint runs to
 /// (a `catch` line): its footprint (x0 z0 x1 z1, mm) and the point (x z,
 /// mm: a stepped floor's lowest). Not a block: the grid's hollows in it
@@ -312,6 +328,8 @@ pub struct Plan {
     pub flows: Vec<Flow>,
     /// (Weather, slice 1) the drainage grates.
     pub grates: Vec<Grate>,
+    /// (The yard's ladders) the volumes a body climbs.
+    pub climbs: Vec<Climb>,
     /// (Weather fix-ups, fix 9) where the rain in a footprint runs to.
     pub catches: Vec<Catch>,
     /// (Hazards, slice 3) by material (its index): its `burn` row.
@@ -670,6 +688,18 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     return Err(bad("a grate's footprint"));
                 }
                 plan.grates.push(Grate { name: w[1].into(), at: [v[0], v[1], v[2], v[3]] });
+            }
+            // (the yard's ladders) a volume a body climbs: not a block
+            // (the digest does not see it)
+            "climb" => {
+                if w.len() != 8 {
+                    return Err(bad("climb <name> <x0> <y0> <z0> <x1> <y1> <z1>"));
+                }
+                let v = ints(2, 6)?;
+                if !(v[3] > v[0] && v[4] > v[1] && v[5] > v[2]) {
+                    return Err(bad("a climb's box"));
+                }
+                plan.climbs.push(Climb { name: w[1].into(), at: [v[0], v[1], v[2], v[3], v[4], v[5]] });
             }
             // (weather fix-ups, fix 9) where the rain falling in a
             // footprint runs to: not a block (the digest does not see it);
@@ -1320,6 +1350,16 @@ impl Built {
         (x.clamp(f[0] + margin, f[3] - margin), z.clamp(f[2] + margin, f[5] - margin))
     }
 
+    /// (The yard's ladders) Whether a body with its feet at `p` (mm) is on a
+    /// ladder: its hull meets a `climb` volume and its feet are in the
+    /// volume's height (from just under its foot to its top).
+    pub fn in_climb(&self, p: [i32; 3]) -> bool {
+        self.plan.climbs.iter().any(|c| {
+            let a = c.at;
+            p[0] + HULL_MM > a[0] && p[0] - HULL_MM < a[3] && p[2] + HULL_MM > a[2] && p[2] - HULL_MM < a[5] && p[1] >= a[1] - 100 && p[1] <= a[4]
+        })
+    }
+
     /// A named place: x, y, z (mm) and yaw (mrad).
     pub fn anchor(&self, name: &str) -> Option<[i32; 4]> {
         self.plan.anchors.iter().find(|(n, _)| n == name).map(|(_, a)| *a)
@@ -1473,7 +1513,12 @@ mod tests {
         assert_eq!(b.standing_top(4000, 4000, 2000), 16000, "its second");
         assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
         assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
+        assert_eq!(b.plan.climbs.len(), 5, "the ladders");
+        assert!(b.in_climb([-36500, 4000, -29600]), "halfway up the south-west tower's ladder");
+        assert!(!b.in_climb([-36500, 4000, -27000]), "off it");
         assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
+        assert_eq!(b.ground_at(-5000, 16000, -1000), Some(-5600), "the sunk garden's floor, under the hole");
+        assert_eq!(b.standing_top(-1500, 18000, 1000), -350, "the court beside the garden's hole");
     }
 
     #[test]
