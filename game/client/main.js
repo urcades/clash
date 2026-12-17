@@ -2052,7 +2052,43 @@ const duelMain = (DM) => {
   const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
   // (slice 6b) planted for a step back, the forward key gives nothing
   const planting = (sample) => (stepPlanted(fp) && sample.fwd > 0 ? { ...sample, fwd: 0 } : sample);
-  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
+  // (crippling, felt wounds: a leg with a wound in it this life limps as a
+  // leg with an arrow in it does)
+  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, woundedLimbs(PLAYER).legs.size, Lodged.knobs(tuningValues).legPm);
+  // (crippling, the owner: wounds you feel before the limb fails) The legs
+  // (0 left, 1 right) and the arms (hand and fingers too) of body `body`
+  // a wound or a lodged arrow is in, this life.
+  function woundedLimbs(body) {
+    const legs = new Set(), arms = new Set();
+    for (const w of woundList()) {
+      if (w.body !== body) continue;
+      const l = Lodged.legOf(w.part), a = Lodged.sideOf(w.part);
+      if (l !== null) legs.add(l);
+      if (a !== null) arms.add(a);
+    }
+    for (const a of Lodged.inBody(arrowsBy, body)) { const l = Lodged.legOf(a.part), s = Lodged.sideOf(a.part); if (l !== null) legs.add(l); if (s !== null) arms.add(s); }
+    return { legs, arms };
+  }
+  // (felt wounds) A gun held in a wounded arm wanders: the look drifts by
+  // SWAY_RAD for each wounded arm on it (the gun's hand's counts twice), a
+  // slow sum of sines, moved by its change each frame so the aim fights it.
+  const SWAY_RAD = 0.012;
+  const sway = { yaw: 0, pitch: 0 };
+  function woundSway(now) {
+    const gun = Gun.held(holds, arms, PLAYER);
+    let amp = 0;
+    if (gun && !fp.locked) {
+      const hurt = woundedLimbs(PLAYER).arms, hand = gun.hand ? 1 : 0;
+      amp = SWAY_RAD * ((hurt.has(hand) ? 2 : 0) + (hurt.has(1 - hand) && gunHands(PLAYER, gun) > 1 ? 1 : 0));
+    }
+    const t = now / 1000;
+    const yaw = amp * (Math.sin(1.3 * t) + 0.6 * Math.sin(2.9 * t + 1.1)), pitch = amp * 0.7 * (Math.sin(1.7 * t + 0.4) + 0.5 * Math.sin(3.7 * t));
+    input.yaw += yaw - sway.yaw;
+    input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + pitch - sway.pitch));
+    sway.yaw = yaw; sway.pitch = pitch;
+  }
+  // (felt wounds) A reload with a wounded arm takes RELOAD_HURT longer for each.
+  const RELOAD_HURT = 0.4;
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
   // (Guard.parried with no open time: not the parry's opened state).
@@ -3520,7 +3556,7 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun);
     if (!Gun.canReload(r, gun.row.mag)) return null;
     if (pressed && !fp.locked) {
-      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)); lineSound("reload 1 0", now); }
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)) * (1 + RELOAD_HURT * woundedLimbs(PLAYER).arms.size); lineSound("reload 1 0", now); }
       return null;
     }
     const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per), fed = r.mags.filter((m) => m.n > 0);
@@ -12515,6 +12551,7 @@ const duelMain = (DM) => {
       }
       throwInput(inp, now); // (throwing, slice 1: Y and a button wind up, the button let go throws)
       bowInput(inp, now); // (the bow, ranged slice 1: its buttons draw and loose)
+      woundSway(now); // (crippling: a wounded arm's aim wanders)
       gunInput(inp, now); // (firearms, slice 1: the gun hand's button fires)
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
