@@ -168,3 +168,58 @@ No rule, no knob, nothing on the wire changed.
   the reset's own transaction (`fresh_in`, the tables cleared) and 0.5 s to
   make one body straight after it, against 25 ms and under 1 ms on a fresh
   store.
+
+## 7. The other branch (`perf/arena-latency`), and slice 1b
+
+A second line of work ran beside this one (`docs/multiplayer-latency.md`,
+its own report). It is merged into this branch, with main; the one
+conflict was the `float` feed, which keeps both changes (its pace, from
+here; its quiet over ammunition alone, from there).
+
+**What it adds that this design did not have:**
+
+- Automatic fire refused by the server's own clock on loopback (116 of 600
+  Gatling rounds at 60 Hz, none after): a cause of "I shoot and nothing
+  happens" that is not load at all. Found and mended there.
+- The aim taken at the press, not the frame before (a flick's shot went
+  where the eye was a frame ago).
+- A socket's outbox in two classes, combat lines past queued bulk: the
+  first half of section 4's hot lane, on one socket. Section 5's slice 7
+  (a second socket) now waits on a measure of whether this is enough.
+- Items told as changes, voxel frames packed for deflate: 99 % and 44 % of
+  their bytes gone. Part of slice 5 (changes, not whole frames) done.
+- Three bots by default, three seconds before a left seat is refilled.
+
+**What it found and left**, in its own words the next thing to do: a
+fourth player coming into a full room stalls everyone 0.8 to 1.9 s (its
+box) while a bot is taken away under the match's lock. That is the same
+family as slice 1 here (the match waiting on its own writes), in the three
+places slice 1 had not reached. Slice 1b reaches them:
+
+- A bot made, a bot taken away, a gone page's body laid down, a joining
+  page's body made: each noted with the match held and written with it
+  not held, its seat marked `busy` meanwhile so no other hand takes it
+  ([`Match::chores`], the referee's thread; a join, its own thread). A
+  reset waits for a join's write to end before it begins.
+- A leaving bot's body unmade two items to a transaction, not all in one.
+  In one, it held the store's one writer about 450 ms and every `fire` and
+  `shot` waited behind it; in parts, the whole is 30 to 80 ms and no part
+  over 22 ms. (The one large transaction cost several times the sum of
+  its parts: worth remembering for the reset, section 6's known-and-left.)
+- A bot told to leave "at its next death" no longer keeps a page waiting
+  while another bot lies dead: whichever is ready first goes. Before, one
+  run in five here ended with the fourth player never seated in 15 s.
+
+**Measured** with the other branch's own probe
+(`game/client/tools/join-combat.mjs --fourth`: three people fighting, a
+fourth comes in during a 12-shot burst; server on one core, fresh store,
+this machine):
+
+| | wait reply | admitted | longest pose gap | slowest `fired` | slowest `shot` |
+|---|---:|---:|---:|---:|---:|
+| merged, before 1b (1 run) | 459 ms | 586 ms | 482 ms | 443 ms | 432 ms |
+| writes not under the lock (3 runs) | 2–5 ms | 730–762 ms | 34–48 ms | 366–435 ms | 403–435 ms |
+| and the body unmade in parts, the ready bot goes (4 runs) | 2–6 ms | 324–339 ms | 34–48 ms | 3–11 ms | 22–36 ms |
+
+A third player (a free seat, two runs): admitted in 41 ms, slowest `shot`
+34 and 42 ms. Not measured: an aged store, a small box, the live one.

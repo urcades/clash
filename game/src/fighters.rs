@@ -199,9 +199,19 @@ fn on_body(items: &[(ItemId, Place)], body: BodyId) -> HashSet<ItemId> {
 /// took them away. Found from the committed rows (nothing is put on a
 /// body by a laying), then each looked at again as written now.
 pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    unmake_some(tx, body, usize::MAX).map(|_| ())
+}
+
+/// [`unmake`] a part at a time: at most `most` of the items on the body
+/// taken in this transaction, and the body's own rows once none is left.
+/// Whether the body is gone. (The hot lane: a whole dressed body unmade in
+/// one transaction held the store's one writer some 450 ms, and every shot
+/// fired meanwhile waited that long to be told; in parts, a shot waits for
+/// one part.)
+pub(crate) fn unmake_some(tx: &mut ArenaWrite<'_>, body: BodyId, most: usize) -> fold3::Result<bool> {
     let r = tx.read();
     if !r.bodies.contains(&body)? {
-        return Ok(());
+        return Ok(true);
     }
     // (performance pass, slice 4: the committed items on it and inside
     // those, from the `held_by` view, not every item)
@@ -222,7 +232,10 @@ pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()>
             now.push((id, row.at));
         }
     }
-    let gone = on_body(&now, body);
+    let mut gone: Vec<ItemId> = on_body(&now, body).into_iter().collect();
+    gone.sort_unstable();
+    let rest = gone.len() > most;
+    gone.truncate(most);
     for hand in [bodies::LEFT, bodies::RIGHT] {
         if r.holds.get(&(body, hand))?.is_some() {
             tx.holds.remove(&(body, hand))?;
@@ -232,7 +245,11 @@ pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()>
         tx.items.remove(&id)?;
         crate::items::forget(tx, id)?;
     }
-    clear_rows(tx, body)
+    if rest {
+        return Ok(false);
+    }
+    clear_rows(tx, body)?;
+    Ok(true)
 }
 
 /// [`unmake`]'s rows but not its items (for `R`, whose seed takes the
