@@ -29,7 +29,7 @@ window.Sight = (() => {
   const DEG = Math.PI / 180;
   const DEFAULTS = Object.freeze({
     shut_1_ms: 3, shut_2_ms: 5.5, shut_3_ms: 8, clear_ms: 1, murk_keep: 0.12, blend_deg: 6, ring_speed: 12, outline_ms: 1, outline: 0.7,
-    seen_pm: 0.05, dazzle_pm: 0.3, moon_pm: 1, // (weather and light, slice L4: the one sight measure)
+    seen_pm: 0.05, dazzle_pm: 0.3, moon_pm: 2, // (weather and light, slice L4: the one sight measure)
   });
   const create = () => ({ shut: new Map() }); // body → { until: [leftMs, rightMs] } (0: open)
 
@@ -208,7 +208,7 @@ vec3 murked(vec3 c, highp vec3 p) {
   // farSeen, 3 / σ). The light on a thing (`lightOn`): the sun or the moon
   // (Sky.at's key light, 0 in its shadow), the sky's ambient (less under a
   // roof), the flames near it by distance (as the renderer's fall-off).
-  // Moonlight and starlight count × `moon_pm`; a viewer carrying a light
+  // (Moonlight and starlight × `moon_pm`: Sky.at's, as drawn); a viewer carrying a light
   // (a lit torch, or aflame) sees what is lit less: × (1 − `dazzle_pm`).
   // Ranges with the defaults (open sky, the moon up): moonlit about 15 m,
   // in the moon's shadow about 6 m, under a roof at night about 2.5 m;
@@ -228,17 +228,16 @@ vec3 murked(vec3 c, highp vec3 p) {
 
   // The light on world point p (luminance): `light` Sky.at's (null: a plain
   // day), `flames` FireLight.gather's, `keyLit` (0..1: not in the key
-  // light's shadow), `roofed` (0..1: something over it), knobs (moon_pm).
+  // light's shadow), `roofed` (0..1: something over it), knobs. (yard
+  // light) moon_pm is in `light` itself now (Sky.at's `moon`), so what is
+  // seen by moonlight is what is drawn.
   function lightOn(light, flames, p, keyLit = 1, roofed = 0, knobs = DEFAULTS) {
     let L = 0;
     if (!light) L = 1;
     else {
-      const sunY = light.sun ? light.sun[1] : 1;
-      const moon = Number.isFinite(knobs.moon_pm) ? Math.max(0, knobs.moon_pm) : 1;
-      const night = Math.max(0, Math.min(1, -sunY / 0.12)); // (the ambient: starlight once the sun is well down)
       const amb = (SKY_SHARE * lum(light.sky) + (1 - SKY_SHARE) * lum(light.ground)) * (1 - (1 - ROOF_SHARE) * roofed);
-      L += amb * (1 + (moon - 1) * night);
-      L += KEY_SHARE * lum(light.color) * Math.max(0, Math.min(1, keyLit)) * (sunY > 0 ? 1 : moon);
+      L += amb; // (yard light: Sky.at's light is already as bright as moon_pm makes it)
+      L += KEY_SHARE * lum(light.color) * Math.max(0, Math.min(1, keyLit));
     }
     for (const f of flames || []) {
       const d2 = (p[0] - f.p[0]) ** 2 + (p[1] - f.p[1]) ** 2 + (p[2] - f.p[2]) ** 2, r2 = f.reach * f.reach;
