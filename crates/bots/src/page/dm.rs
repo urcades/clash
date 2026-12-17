@@ -116,9 +116,16 @@ fn lag_of(tr: &mut Track, now: f64, interp_ms: f64, floor_ms: f64) -> f64 {
     let lo = floor_ms.min(interp_ms);
     let mut want = interp_ms;
     if tr.need.len() >= 10 {
-        let mut sorted: Vec<f64> = tr.need.iter().copied().collect();
-        sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-        want = lo.max(interp_ms.min(sorted[1] + 4.0));
+        let (mut first, mut second) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &n in &tr.need {
+            if n >= first {
+                second = first;
+                first = n;
+            } else {
+                second = second.max(n);
+            }
+        }
+        want = lo.max(interp_ms.min(second + 4.0));
     }
     let dt = tr.drawn_at.map_or(f64::INFINITY, |d| (now - d).max(0.0));
     tr.drawn_at = Some(now);

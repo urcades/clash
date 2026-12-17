@@ -28,7 +28,10 @@ use crate::schema::{Arena, ArenaRead, BodyId, ItemId, ItemVoxel, VoxelKey, Voxel
 use crate::session::{self as s, FreshSent};
 use crate::wire;
 
-/// How often a feed's thread looks up from its subscription (to stop).
+// Multi-source feeds block on only one subscription. Bound the time
+// a change on a secondary source can sit unseen (e.g. wounds → organs).
+const FRAME: Duration = Duration::from_millis(16);
+/// How often a single-source feed checks for shutdown.
 const POLL: Duration = Duration::from_millis(200);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,52 +58,55 @@ pub(crate) trait Wake: Send + 'static {
 
 impl<T: Send + 'static> Wake for Subscription<T> {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        match self.recv_timeout(POLL) {
-            Ok(Some(c)) => {
-                let mut e = c.epoch;
-                while let Ok(Some(c)) = self.try_recv() {
-                    e = e.max(c.epoch);
-                }
-                Ok(Some(e))
-            }
-            Ok(None) => Ok(None),
-            Err(_) => Err(()),
-        }
+        collect(self, POLL, |_| true)
     }
 }
 
-/// Wakes on either: waits on the first, and at each wake-up also takes
-/// what the second has queued, so a commit to the second alone is seen
-/// within `POLL`.
+fn collect<T: 'static>(sub: &Subscription<T>, timeout: Duration, relevant: impl Fn(&T) -> bool) -> Result<Option<u64>, ()> {
+    let mut latest = None;
+    let mut next = sub.recv_timeout(timeout).map_err(|_| ())?;
+    while let Some(c) = next {
+        if c.changes.iter().any(&relevant) {
+            latest = Some(c.epoch);
+        }
+        next = sub.try_recv().map_err(|_| ())?;
+    }
+    Ok(latest)
+}
+
 impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscription<B>) {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match self.1.try_recv() {
-                Ok(Some(c)) => woke = Some(woke.unwrap_or(0).max(c.epoch)),
-                Ok(None) => break,
-                Err(_) => return Err(()),
-            }
-        }
-        Ok(woke)
+        let a = collect(&self.0, FRAME, |_| true)?;
+        Ok(a.max(collect(&self.1, Duration::ZERO, |_| true)?))
     }
 }
 
 impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscription<A>, Subscription<B>, Subscription<C>) {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match (self.1.try_recv(), self.2.try_recv()) {
-                (Ok(None), Ok(None)) => break,
-                (Ok(a), Ok(b)) => {
-                    for c in [a.map(|c| c.epoch), b.map(|c| c.epoch)].into_iter().flatten() {
-                        woke = Some(woke.unwrap_or(0).max(c));
-                    }
-                }
-                _ => return Err(()),
-            }
-        }
-        Ok(woke)
+        let a = collect(&self.0, FRAME, |_| true)?;
+        let b = collect(&self.1, Duration::ZERO, |_| true)?;
+        Ok(a.max(b).max(collect(&self.2, Duration::ZERO, |_| true)?))
+    }
+}
+
+type ItemChange = (ItemId, Change<crate::schema::ItemRow>);
+
+// Firing a round doesn't touch the rack or the carried/worn item
+// projection. In particular, don't weigh every armour voxel per pellet.
+struct RackWake(Subscription<ItemChange>);
+impl Wake for RackWake {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        collect(&self.0, POLL, |(_, c)| {
+            c.before().into_iter().chain(c.after()).any(|r| matches!(r.at, crate::schema::Place::Rack(_)))
+        })
+    }
+}
+
+struct EquipmentWake<T>(Subscription<T>, Subscription<ItemChange>);
+impl<T: Send + 'static> Wake for EquipmentWake<T> {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        let first = collect(&self.0, FRAME, |_| true)?;
+        Ok(first.max(collect(&self.1, Duration::ZERO, |(_, c)| !ammo_only(c))?))
     }
 }
 
@@ -342,6 +348,8 @@ struct IListener {
     want: Arc<AtomicBool>,
     all: Arc<AtomicBool>,
     phase: IPhase,
+    deltas: bool,
+    floor_epoch: u64,
 }
 
 pub(crate) struct Items {
@@ -443,9 +451,37 @@ enum ItemOut {
     Text(Arc<Prepared>),
 }
 
+// A Fold3 commit containing only ammunition transitions cannot change
+// armour, stands, shed pieces or floor bodies. Project those keys directly.
+// Unknown transitions and mixed commits always use the complete snapshot.
+fn ammo_only(change: &Change<crate::schema::ItemRow>) -> bool {
+    use crate::schema::Place;
+    change.before().into_iter().chain(change.after()).all(|row| {
+        crate::gun::is_round(&row.weapon)
+            && matches!(row.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. })
+    })
+}
+
+fn ammo_delta(changes: &[ItemChange]) -> Option<String> {
+    use crate::schema::Place;
+    let mut rows = Vec::new();
+    let mut removed = String::new();
+    for (id, change) in changes {
+        if !ammo_only(change) {
+            return None;
+        }
+        // Spent bullets (unlike arrows) disappear from shot::arrows.
+        match change.after() {
+            Some(row) if !matches!(row.at, Place::Stuck { .. }) => rows.push((*id, row.at.clone())),
+            _ => removed.push_str(&format!("-1 {id}\n")),
+        }
+    }
+    Some(format!("arrows~\n{}{removed}", wire::arrows(&rows)))
+}
+
 impl Items {
     fn pend(&self, id: u64, out: &Outbox, want: Arc<AtomicBool>, all: Arc<AtomicBool>) {
-        lock(&self.listeners).push(IListener { id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()) });
+        lock(&self.listeners).push(IListener { id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()), deltas: false, floor_epoch: 0 });
     }
 
     fn start(&self, id: u64, since: u64) {
@@ -478,7 +514,13 @@ impl Items {
         crate::place::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let mut seen: Vec<(u64, Vec<ItemId>, bool)> = Vec::new();
-                match voxels_sub.recv_timeout(POLL) {
+                // Wait on item moves (fire, reload, pickup). Bound the delay
+                // for voxel-only damage and initial requests to one frame.
+                let first = match items_sub.recv_timeout(FRAME) {
+                    Ok(c) => c,
+                    Err(_) => break,
+                };
+                match voxels_sub.try_recv() {
                     Ok(Some(c)) => seen.push((c.epoch, c.changes.into_iter().map(|(k, _)| k.0).collect(), false)),
                     Ok(None) => {}
                     Err(_) => break,
@@ -490,35 +532,61 @@ impl Items {
                         Err(_) => return,
                     }
                 }
-                loop {
-                    match items_sub.try_recv() {
-                        Ok(Some(c)) => seen.push((c.epoch, Vec::new(), true)),
-                        Ok(None) => break,
-                        Err(_) => return,
+                let mut ammo = Vec::new();
+                let mut next = first;
+                while let Some(c) = next {
+                    if let Some(line) = ammo_delta(&c.changes) {
+                        ammo.push((c.epoch, Prepared::text(&line)));
+                    } else {
+                        seen.push((c.epoch, Vec::new(), true));
                     }
+                    next = match items_sub.try_recv() {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
                 }
                 let Some(db) = db.upgrade() else { break };
-                self.round(&db, seen);
+                self.round(&db, seen, &ammo);
             }
         });
     }
 
     /// One round, as each page's own thread did it: what came in since
     /// the last, then, for each page that wants items, what it is sent.
-    fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>) {
+    fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>, ammo: &[(u64, Prepared)]) {
         let mut g = lock(&self.listeners);
         let mut any = false;
         for l in g.iter_mut() {
             match &mut l.phase {
                 IPhase::Pending(w) => w.extend(seen.iter().cloned()),
-                IPhase::Live { since, touched, moved, .. } => {
+                IPhase::Live { since, touched, moved, last_floor, .. } => {
                     for (e, items, m) in &seen {
                         if *e > *since {
                             touched.extend(items.iter().copied());
                             *moved |= *m;
                         }
                     }
-                    any |= l.want.load(Ordering::Acquire);
+                    if !l.want.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    // A snapshot may already include later commits still
+                    // queued in the subscription. Never replay them over it.
+                    let all = l.all.load(Ordering::Acquire);
+                    for (epoch, frame) in ammo {
+                        if *epoch <= l.floor_epoch {
+                            continue;
+                        }
+                        if !l.deltas || *moved || all || last_floor.is_none() {
+                            *moved = true;
+                            break;
+                        }
+                        l.out.prepared(frame);
+                        l.floor_epoch = *epoch;
+                        // Invalidate equality with the previous full frame:
+                        // a reload may restore exactly that inventory.
+                        *last_floor = Some(Arc::new(String::new()));
+                    }
+                    any |= all || *moved || !touched.is_empty() || last_floor.is_none();
                 }
             }
         }
@@ -531,10 +599,12 @@ impl Items {
             }
             return;
         }
-        let outs = db.read(|r| -> Vec<Result<Vec<ItemOut>, String>> {
+        let snap = db.snapshot();
+        let outs = {
+            let r = db.at(&snap);
             let mut memo = ItemsMemo::default();
-            g.iter_mut().map(|l| Self::page(r, &mut memo, l)).collect()
-        });
+            g.iter_mut().map(|l| Self::page(&r, &mut memo, l, snap.epoch())).collect::<Vec<_>>()
+        };
         let mut i = 0;
         g.retain_mut(|l| {
             let o = &outs[i];
@@ -553,7 +623,7 @@ impl Items {
 
     /// One page's round (the old per-page thread's body, its reads kept
     /// in `memo`).
-    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener) -> Result<Vec<ItemOut>, String> {
+    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener, epoch: u64) -> Result<Vec<ItemOut>, String> {
         let IPhase::Live { touched, moved, last_floor, fresh_sent, .. } = &mut l.phase else {
             return Ok(Vec::new());
         };
@@ -596,6 +666,7 @@ impl Items {
         for w in worn {
             out.push(ItemOut::Text(w));
         }
+        if floor.is_some() { l.floor_epoch = epoch; }
         if let Some(f) = floor
             && (everything || last_floor.as_deref() != Some(&*f))
         {
@@ -893,11 +964,11 @@ impl Hub {
             hub.voxels.clone().run(r.voxels.subscribe(), st.clone());
             hub.pieces.clone().run(r.pieces.subscribe(), w.clone(), st.clone());
             // `holds` names each item's weapon, so it follows `items` too
-            t(Text::Holds).run((r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Rack).run(r.items.subscribe(), w.clone(), st.clone());
+            t(Text::Holds).run(EquipmentWake(r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Rack).run(RackWake(r.items.subscribe()), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
             t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
-            t(Text::Float).run((r.items.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            t(Text::Float).run(EquipmentWake(r.intact.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             t(Text::Weather).run(r.run_weather.subscribe(), w.clone(), st.clone());
             t(Text::Mech).run(r.mechs.subscribe(), w.clone(), st.clone());
             t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());
@@ -994,6 +1065,12 @@ impl Conn {
         self.hub.texts[kind as usize].start(self.id, since, first);
     }
 
+    pub(crate) fn enable_ammo_deltas(&self) {
+        if let Some(l) = lock(&self.hub.items.listeners).iter_mut().find(|l| l.id == self.id) {
+            l.deltas = true;
+        }
+    }
+
     pub(crate) fn start_items(&self, since: u64) {
         self.hub.items.start(self.id, since);
     }
@@ -1048,6 +1125,23 @@ mod tests {
     use super::*;
     use kit::ws::{Frame, encode};
     use std::sync::mpsc::{Receiver, channel};
+
+    #[test]
+    fn ammo_commits_match_the_floor_projection() {
+        use crate::schema::{ItemRow, Place};
+        let row = |at| ItemRow { weapon: crate::gun::RIFLE_ROUND.into(), home: 0, at };
+        let loaded = row(Place::Quiver { bow: 9, slot: 0 });
+        let fired = row(Place::Flying { by: 1 });
+        let spent = row(Place::Stuck { at: [0; 7] });
+        let fire = (71, Change::Replace(loaded.clone(), fired.clone()));
+        let land = (72, Change::Replace(fired, spent));
+        let line = ammo_delta(&[fire.clone(), land]).unwrap();
+        assert_eq!(line, "arrows~\narrows\n1 71 1\n-1 72\n");
+        let Some(clash_bots::net::Msg::Ammo(rows, removed)) = clash_bots::net::decode_text(&line) else { panic!("bot rejected delta") };
+        assert_eq!(removed, [72]);
+        assert!(matches!(rows[&71], clash_bots::net::Arrow::Flying { by: 1 }));
+        assert!(ammo_delta(&[fire, (73, Change::Replace(loaded, row(Place::Floor(7))))]).is_none());
+    }
 
     /// The frames `rx` is given within `ms`.
     fn given(rx: &Receiver<Vec<u8>>, ms: u64) -> Vec<Vec<u8>> {

@@ -2692,8 +2692,9 @@ void main() {
   }
 
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
-  function fit(r) {
-    const dpr = window.devicePixelRatio || 1;
+  function fit(r, budget) {
+    const native = window.devicePixelRatio || 1;
+    const dpr = budget ? Math.min(native, budget === 1 ? 1.25 : 1) : native;
     const w = Math.max(1, Math.round(r.canvas.clientWidth * dpr));
     const h = Math.max(1, Math.round(r.canvas.clientHeight * dpr));
     if (r.canvas.width !== w || r.canvas.height !== h) {
@@ -3121,7 +3122,7 @@ void main() {
     { F: [0, 1, 0], R: [1, 0, 0], U: [0, 0, 1] }, { F: [0, -1, 0], R: [-1, 0, 0], U: [0, 0, 1] },
     { F: [0, 0, 1], R: [-1, 0, 0], U: [0, 1, 0] }, { F: [0, 0, -1], R: [1, 0, 0], U: [0, 1, 0] },
   ];
-  function chooseFlames(r, list, eye) {
+  function chooseFlames(r, list, eye, budget) {
     const c = r.flames;
     c.count = 0;
     c.cast.length = 0;
@@ -3143,7 +3144,7 @@ void main() {
       const { l, lum } = scored[i];
       c.pos.set([l.p[0], l.p[1], l.p[2], l.reach], 4 * i);
       c.color.set([l.color[0], l.color[1], l.color[2], -1], 4 * i);
-      if (cube && want.length < FLAME_SHADOWS && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
+      if (cube && want.length < (budget ? (budget === 1 ? 2 : 0) : FLAME_SHADOWS) && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
     }
     c.count = n;
     if (!want.length) return c;
@@ -3471,6 +3472,17 @@ void main() {
     gl.enable(gl.DEPTH_TEST);
   }
 
+  // Never block the input/simulation loop on an unfinished match draw.
+  // RAF submits the fence at frame end. Poll once, with zero timeout.
+  function drawing(r) {
+    if (!r.matchFence) return false;
+    const gl = r.gl;
+    if (gl.clientWaitSync(r.matchFence, 0, 0) === gl.TIMEOUT_EXPIRED) return true;
+    gl.deleteSync(r.matchFence);
+    r.matchFence = null;
+    return false;
+  }
+
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -3502,11 +3514,11 @@ void main() {
     // (weather and light, slice L1) the shadow maps first, round the eye
     // and ahead of it
     stillFrame(r, frame); // (deathmatch, slice 6b: the still bodies batched)
-    const shadowed = shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
+    const shadowed = frame.budget !== 2 && shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
     // (L2) the flames lighting this frame, and their shadows
-    const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]]);
+    const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]], frame.budget);
     flameShadowPass(r, frame);
-    fit(r);
+    fit(r, frame.budget);
     // (L3) the air: when there is anything in it, what is solid is drawn
     // off screen, the air's pass laid over it, then the see-through
     // things, then all of it onto the screen; with nothing in it, as before
@@ -3606,7 +3618,7 @@ void main() {
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
       if (!body || body.count === 0) continue;
-      if (b.still && outOfView(b.bound)) continue;
+      if (outOfView(b.bound)) continue;
       const inBatch = !!B && B.ids.has(b.id) && !(b.tint && b.tint.amount > 0);
       const lit = hl && r.highlights.get(b.id);
       if (inBatch && !(lit && lit.count > 0)) continue;
@@ -4110,6 +4122,7 @@ void main() {
       gl.disable(gl.BLEND);
     }
     gl.bindVertexArray(null);
+    if (frame.match && gl.fenceSync) r.matchFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
   }
 
   // Metres per voxel; takes effect on the next draw.
@@ -4120,5 +4133,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, drawing, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();
