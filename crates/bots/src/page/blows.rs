@@ -74,6 +74,10 @@ pub struct Blow {
 }
 
 /// The hits.* knobs a contact is felt by: (on, flinch, voxels).
+pub fn hits_knobs_pub(t: &std::collections::HashMap<String, f64>) -> (bool, f64, f64) {
+    hits_knobs(t)
+}
+
 fn hits_knobs(t: &std::collections::HashMap<String, f64>) -> (bool, f64, f64) {
     let v = |k: &str, d: f64| t.get(k).copied().filter(|x| x.is_finite()).unwrap_or(d);
     (v("hits.at_contact", 1000.0) > 0.0, v("hits.flinch_pm", 750.0) / 1000.0, js::max(0.0, js::round(v("hits.predict_voxels", 24000.0) / 1000.0)))
@@ -297,7 +301,7 @@ impl World {
 
     /// turnedAtContact: an edge or point on hard armour (within 2 voxels of
     /// the voxel met) whose yield its momentum is under.
-    fn turned_at(&self, body: i64, v: (u16, i8, i8, i8), momentum: f64, point: bool, blunt: bool) -> bool {
+    pub fn turned_at(&self, body: i64, v: (u16, i8, i8, i8), momentum: f64, point: bool, blunt: bool) -> bool {
         if blunt || !(momentum > 0.0) {
             return false;
         }
@@ -385,7 +389,7 @@ pub struct WeaponState {
 }
 
 impl WeaponTail {
-    fn words(&self) -> String {
+    pub fn words(&self) -> String {
         let int = |x: f64| {
             let r = js::round(x);
             js::show(if r == 0.0 { 0.0 } else { r })
@@ -426,6 +430,16 @@ impl World {
     }
 
     /// Bout.weaponState(f, now, holds, Bout.swingTravel(..)): None for "C".
+    /// foeOfStrike's `L` state: its live weapon's own travel (Live.tail).
+    pub fn live_tail_of(&self, id: i64) -> Option<WeaponTail> {
+        let lt = self.live_travel(id)?;
+        live_tail(lt.2, lt.1)
+    }
+
+    pub fn weapon_state_pub(&self, id: i64, now: f64) -> Option<WeaponState> {
+        self.weapon_state(id, now)
+    }
+
     fn weapon_state(&self, id: i64, now: f64) -> Option<WeaponState> {
         let s = self.npc(id)?.f.swing.as_ref()?;
         if s.s.stopped_at.is_some() {

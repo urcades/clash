@@ -169,12 +169,23 @@ impl World {
             hold_clock(s, prev, now);
         }
         if self.npcs[i].f.locked {
+            let sent = self.swing_sent(i);
             let f = &mut self.npcs[i].f;
             f.order = None;
-            // lockSwing (TODO(6e): a sent strike's swing runs to its end)
+            // lockSwing: unsent, it is dropped with its cut; done, it
+            // ends; a sent strike's swing runs to its end (Mortal.dropsSwing)
             f.early = None;
-            // (Mortal.dropsSwing: unsent, it is dropped; done, it ends)
-            f.swing = None;
+            if let Some(s) = f.swing.as_ref() {
+                let done = attack::phase(&s.s, now).stage == Stage::Done;
+                if done {
+                    f.swing = None;
+                } else if !sent {
+                    let dropped = f.swing.take().map(|s| s.id);
+                    if f.cut.as_ref().is_some_and(|c| Some(c.swing.id) == dropped) {
+                        f.cut = None;
+                    }
+                }
+            }
         } else if self.motion.is_some() {
             // TODO(6e): loseSwing (Bout.swingLost)
             self.step_swing(i, now);
@@ -243,13 +254,14 @@ impl World {
                 };
             }
         }
+        self.npcs[i].f.swing = swing;
+        self.npcs[i].f.early = early;
+        if begun {
+            // beginCut: its number, its cut
+            self.begin_cut(i);
+        }
         let f = &mut self.npcs[i].f;
         if begun {
-            // beginCut: its number (TODO(6e): its cut)
-            f.seq += 1;
-            if let Some(s) = swing.as_mut() {
-                s.id = f.seq;
-            }
             if let Some(sb) = f.step_back.as_mut() {
                 // (the plan made above named the swing before its number)
                 if sb.swing == 0 {
@@ -258,8 +270,6 @@ impl World {
             }
             f.heard = true;
         }
-        f.swing = swing;
-        f.early = early;
         self.step_back_frame(i, now);
     }
 

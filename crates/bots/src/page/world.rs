@@ -215,6 +215,8 @@ pub struct World {
     pub live_sent: std::collections::VecDeque<super::blows::Blow>,
     /// trackHeld's: each bot's held solids followed (Bout.track)
     pub held_tracks: HashMap<i64, super::clash::Track>,
+    /// the strikes awaiting their reply, oldest first: (owner, swing number)
+    pub strike_replies: std::collections::VecDeque<(i64, i64)>,
 }
 
 impl World {
@@ -536,6 +538,8 @@ impl World {
                 self.blow_answered(c, st.absorbed as f64, now);
             }
             Msg::Clash(c) => self.clash_shown(&c, now),
+            Msg::Struck(st) if st.kind == "struck" => self.strike_answered(&st, now),
+            Msg::Error(m) if m.starts_with("strike: ") => self.strike_refused(),
             Msg::Error(m) if m.starts_with("live:") => {
                 self.live_sent.pop_front();
             }
@@ -756,6 +760,7 @@ impl World {
         n.swing_paid = None;
         n.flinch = None;
         n.f.give = None;
+        n.f.cut = None;
         n.live_tracker = Default::default();
     }
 

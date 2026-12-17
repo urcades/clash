@@ -164,6 +164,8 @@ pub struct Fighter {
     pub velocity: [f64; 3],
     /// a clash's give on its weapon arm (Bout.showClash)
     pub give: Option<super::clash::Give>,
+    /// its running cut (beginCut's)
+    pub cut: Option<super::strike::Cut>,
 }
 
 /// An order of its mind's (Bout.give): { kind, holdUntil, height, hand, move, pressed }.

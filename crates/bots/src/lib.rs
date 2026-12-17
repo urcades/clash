@@ -130,6 +130,8 @@ impl Host {
         // (trackHeld: each fighter's held solids followed, for a clash's knock)
         if self.world.rig.is_some() {
             self.world.track_held(now);
+            // (cutFrame: each running cut's contact test, its strike sent)
+            self.world.cut_frames(now);
         }
         // (the live weapons' walls: liveFrame)
         if self.world.rig.is_some() {
