@@ -8992,6 +8992,18 @@ const duelMain = (DM) => {
     for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) if (partLimp(rec, id)) return false;
     return true;
   }
+  // (beasts, slice 1b) Whether a beast held in its stance (Creature.stance)
+  // can no longer stand and goes limp, a ragdoll from where it stood: fewer
+  // than three legs that work (a front leg is an arm's slots, a hind leg a
+  // leg's and foot's; a lost part is limp) or its trunk limp (the spine cut)
+  // (knocked out or killed it is limp already: Down.limp, locked).
+  function beastFalls(id, rec) {
+    if (!Creature.stance(kindOf(id))) return false;
+    if (partLimp(rec, "torso") || partLimp(rec, "hips")) return true;
+    let legs = (armWorks(rec, 0) ? 1 : 0) + (armWorks(rec, 1) ? 1 : 0);
+    for (const side of ["left", "right"]) if (!partLimp(rec, `${side}-leg`) && !partLimp(rec, `${side}-foot`)) legs++;
+    return legs < 3;
+  }
   // Whether a body's part `id` is limp (by its caps; a lost part is limp).
   function partLimp(rec, id) {
     const i = anatomyParts ? anatomyParts.findIndex((p) => p.id === id) : -1;
@@ -9716,6 +9728,7 @@ const duelMain = (DM) => {
     const mine = Grapple.holdsBy(grapple, PLAYER);
     if (!take) {
       if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
+      else if (!swapOffer) grabHint = grabOffer();
       else grabHint = null;
       return false;
     }
@@ -9724,16 +9737,42 @@ const duelMain = (DM) => {
       net.send(`letgo ${PLAYER} ${take === "left" ? 0 : 1}`);
       return true;
     }
-    if (!(fp.grasp && fp.grasp[take]) || Weapons.heldIn(holds, PLAYER, take, arms) || fp.swing) return false;
+    if (!grabFree(take)) return false;
+    const t = grabTarget(); // (window.duelGrabSeen: a testing aid)
+    if (!t) return false;
+    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
+    return true;
+  }
+  // A hand that can take hold: it grasps, is empty and no swing runs.
+  const grabFree = (hand) => !!(fp.grasp && fp.grasp[hand]) && !Weapons.heldIn(holds, PLAYER, hand, arms) && !fp.swing && !Grapple.holding(grapple, PLAYER, hand);
+  // The body part E + click would take hold of now, or null.
+  function grabTarget() {
     const yaw = input.yaw, pitch = Input.over(input) ? 0 : input.pitch;
     const aim = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
     const chest = [player.p[0], player.p[1] + 1.35 - playerLow, player.p[2]];
     const alive = (id) => !deaths.has(id) && id !== PLAYER;
     const t = Grapple.pick(Overhead.parts(placedBodies(fp)), PLAYER, chest, aim, Input.over(input) ? hover : null, alive);
-    grabSeen = { chest, aim, t }; // (window.duelGrabSeen: a testing aid)
-    if (!t) return false;
-    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
-    return true;
+    grabSeen = { chest, aim, t };
+    return t;
+  }
+  // The hint while a grab is possible (an empty hand, a body part in reach
+  // under the aim): which button takes hold of what. Looked for 10 times
+  // a second.
+  let grabOfferAt = 0, grabOfferText = null;
+  function grabOffer() {
+    const now = performance.now();
+    if (now - grabOfferAt < 100) return grabOfferText;
+    grabOfferAt = now;
+    grabOfferText = null;
+    if (!net || !net.connected() || fp.locked) return null;
+    const hands = ["left", "right"].filter(grabFree);
+    if (!hands.length) return null;
+    const t = grabTarget();
+    if (!t) return null;
+    const what = `the ${grabWord(t.body)} ${Grapple.name(t.part)}`;
+    const keys = hands.map((h) => (h === "left" ? "left click" : "right click")).join(" or ");
+    grabOfferText = `E + ${keys}: grab ${what}`;
+    return grabOfferText;
   }
   let grabHint = null, struggleJump = false, grabSeen = null;
   // (Grappling, slice 2) The hold of the pressed hand worked: `wrestle`
@@ -13644,7 +13683,7 @@ const duelMain = (DM) => {
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
           // (bodies, slice 1: limp, the ragdoll's pose in its place)
-          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
+          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown) || beastFalls(cb.id, cb.rec), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
           // the stance keeps the tilt of the posture it is settling into (so
           // a reload during the fall comes back lying the way it fell)
           const cp = cb.pose.posture;
