@@ -68,6 +68,7 @@ pub mod sculpt;
 pub mod session;
 pub(crate) mod feeds;
 pub mod stomp;
+pub mod bite;
 pub mod stone;
 pub mod sever;
 pub mod shot;
