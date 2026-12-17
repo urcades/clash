@@ -4,6 +4,7 @@
 pub mod clone;
 pub mod cut;
 pub mod dm;
+pub mod grapple;
 pub mod guard;
 pub mod gun;
 pub mod hazard;

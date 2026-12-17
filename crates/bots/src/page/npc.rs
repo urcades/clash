@@ -260,6 +260,8 @@ pub struct Npc {
     pub hazard_line_at: f64,
     /// `hipTried`: the items it tried hanging on its hip.
     pub hip_tried: std::collections::HashSet<i64>,
+    /// (grappling, slice 3) its grappling mind's memory (Grapple.mind's `m`)
+    pub grip: super::grapple::Grip,
     /// `kitStopped`: its blow met a guard (Gear.blow's "guarded").
     pub kit_stopped: bool,
     /// `mindSwing`: the swing (its id) its mind's pause waits on
@@ -377,6 +379,7 @@ impl Npc {
             kit_line_at: f64::NEG_INFINITY,
             hazard_line_at: f64::NEG_INFINITY,
             hip_tried: Default::default(),
+            grip: Default::default(),
             kit_stopped: false,
             mind_swing: None,
             flinch: None,

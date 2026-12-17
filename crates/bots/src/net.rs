@@ -427,6 +427,9 @@ pub enum Msg {
     Figures(BTreeMap<i64, Figures>),
     Eyes(BTreeMap<i64, [i64; 2]>),
     Organs(BTreeMap<i64, Organs>),
+    /// (grappling) the holds that stand: holder, holding part, body and
+    /// part held, ms held, act, ms of the act, work
+    Grabs(Vec<[i64; 8]>),
     Grid(Grid),
     GridChange(GridChange),
     GridClock(i64),
@@ -1117,6 +1120,10 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                 }
             }
             return Some(Msg::Eyes(e));
+        }
+        "grabs" => {
+            let rows = rest.split('\n').filter_map(|line| ints(line).filter(|n| n.len() == 8)).map(|n| [n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]]).collect();
+            return Some(Msg::Grabs(rows));
         }
         "organs" => {
             let mut o = BTreeMap::new();

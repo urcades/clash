@@ -130,5 +130,57 @@ window.Grapple = (() => {
 
   const name = (part) => PART_NAMES[part] || "body";
 
-  return { state, take, partPoint, moveWord, holding, holdsOn, holdsBy, pick, leash, toBody, reachWeights, handPart, handOf, name, LEFT_HAND, RIGHT_HAND, REACH_M, LEASH_M, PART_NAMES };
+  // (Grappling, slice 3) A fighter of the page's (the clone, a bot)
+  // grapples: what it asks the server this moment, at most one line every
+  // MIND_MS (its memory `m`: { at }). Mirrored in the bots crate
+  // (crates/bots/src/page/grapple.rs) for the native bots: keep the two the
+  // same. `v`:
+  //   id, yaw: itself and where it faces; awake: not locked or crumpled;
+  //   swinging: a swing of its runs; fighting
+  //   held: some hold is on it; mine: its holds ([{ by, target, part, act }])
+  //   free: its hands that could take hold (["left", "right"] of them)
+  //   foe: { id, dist (level m, feet to feet), down, alive, armed: the
+  //     foe's hands that hold a weapon } | null
+  // Held, it pulls against it (MIND_STRUGGLE a turn). Holding, it works the
+  // hold: a neck is squeezed shut and kept so; a foe's armed hand stripped,
+  // another limb wrenched; a standing foe sometimes thrown down (MIND_THROW)
+  // along its look; a hold on a downed foe that is not its neck let go
+  // (MIND_REGRIP) to go for the neck. Neither: within MIND_REACH_M of a
+  // living foe, with a hand free and no swing, it takes hold now and then
+  // (MIND_GRAB, MIND_GRAB_ARMED with a weapon in its other hand): a downed
+  // foe's neck, a standing one's weapon hand, else its neck or an arm.
+  const MIND_MS = 700, MIND_STRUGGLE = 0.5, MIND_THROW = 0.3, MIND_REGRIP = 0.5;
+  const MIND_REACH_M = 0.95, MIND_GRAB = 0.3, MIND_GRAB_ARMED = 0.08;
+  const NECK = 1, SQUEEZE = 1;
+  const LIMBS = [5, 9, 12, 14]; // forearms, legs: what an unarmed foe is taken by
+  function mind(m, v, now, rng) {
+    if (!v || !v.awake || now - (m.at || 0) < MIND_MS) return null;
+    m.at = now;
+    const h = (hand) => (hand === "left" ? 0 : 1);
+    if (v.held) return rng() < MIND_STRUGGLE ? `struggle ${v.id}` : null;
+    const foe = v.foe;
+    const g = (v.mine || [])[0];
+    if (g) {
+      const hand = handOf(g.by);
+      if (hand === null) return null;
+      if (!foe || g.target !== foe.id || !foe.alive) return `letgo ${v.id} ${h(hand)}`;
+      if (g.part === NECK) return g.act === SQUEEZE ? null : `wrestle ${v.id} ${h(hand)} 0 0 0`;
+      if (foe.down) return rng() < MIND_REGRIP ? `letgo ${v.id} ${h(hand)}` : null;
+      if (rng() < MIND_THROW) {
+        const way = [Math.round(-Math.sin(v.yaw) * 1000), Math.round(-Math.cos(v.yaw) * 1000)];
+        return `wrestle ${v.id} ${h(hand)} 1 ${way[0]} ${way[1]}`;
+      }
+      return `wrestle ${v.id} ${h(hand)} 0 0 0`;
+    }
+    if (!v.fighting || v.swinging || !foe || !foe.alive || !(foe.dist <= MIND_REACH_M) || !(v.free || []).length) return null;
+    if (rng() >= (v.free.length > 1 ? MIND_GRAB : MIND_GRAB_ARMED)) return null;
+    const hand = v.free[0];
+    let part;
+    if (foe.down) part = NECK;
+    else if ((foe.armed || []).length) part = handPart(foe.armed[Math.floor(rng() * foe.armed.length)]);
+    else part = rng() < 0.4 ? NECK : LIMBS[Math.floor(rng() * LIMBS.length)];
+    return `grab ${v.id} ${h(hand)} ${foe.id} ${part}`;
+  }
+
+  return { state, take, mind, partPoint, moveWord, holding, holdsOn, holdsBy, pick, leash, toBody, reachWeights, handPart, handOf, name, LEFT_HAND, RIGHT_HAND, REACH_M, LEASH_M, PART_NAMES };
 })();
