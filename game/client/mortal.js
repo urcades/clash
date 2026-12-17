@@ -150,6 +150,7 @@ window.Mortal = (() => {
       if (death.how === "drowned") return "Drowned";
       if (death.how === "smoke") return "Choked on smoke";
       if (death.how === "cord") return "Suffocated, the cord in the neck cut";
+      if (death.how === "strangled") return "Strangled";
       if (death.how === "lungs") return "Suffocated, the lungs gone";
       return "Suffocated";
     }
