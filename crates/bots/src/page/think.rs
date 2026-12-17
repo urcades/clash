@@ -345,18 +345,23 @@ impl World {
             Some(m) => {
                 let standing = m.pose.posture.as_ref().is_none_or(|p| p.to == super::clone::STANDING);
                 let fcaps = m.caps.as_ref().map(|c| c.caps);
+                let posture = if standing { super::clone::STANDING as f64 } else { m.pose.posture.as_ref().unwrap().to as f64 };
+                // (crippling: a foe down is aimed at where its body lies,
+                // not at a standing chest over it; close, by its posture,
+                // where the page has its placed body)
+                let low = (!standing).then(|| m.state.pos[1] + down_middle(posture));
                 You {
                     pos: m.state.pos,
-                    posture: if standing { super::clone::STANDING as f64 } else { m.pose.posture.as_ref().unwrap().to as f64 },
+                    posture,
                     caps: fcaps,
                     id: m.id,
                     yaw: m.pose.yaw,
                     swinging: m.f.swing.is_some(),
                     swing: m.f.swing.as_ref().map_or(Val::Null, |s| super::swing::seen(&s.s, now)),
                     radius: movement::BODY_RADIUS,
-                    chest: None,
-                    top: None,
-                    centre: None,
+                    chest: low,
+                    top: low,
+                    centre: low.map(|y| [m.state.pos[0], y, m.state.pos[2]]),
                     head: None,
                     parts: Val::Null,
                     joints: Val::Null,
@@ -1594,5 +1599,17 @@ impl wind::Sample for DashSample {
     }
     fn set_cap(&mut self, cap: f64) {
         self.cap = Some(cap);
+    }
+}
+
+/// (Crippling) How high the middle of a body not standing is over its
+/// place (m), by its posture: kneeling, sitting, dragging itself by the
+/// legs, else lying (down, crawling, limp, rolling, rising).
+fn down_middle(posture: f64) -> f64 {
+    match posture as i64 {
+        1 => 0.9,
+        2 => 0.7,
+        3 => 0.45,
+        _ => 0.25,
     }
 }

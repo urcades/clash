@@ -1853,7 +1853,9 @@ const duelMain = (DM) => {
     const bodies = [];
     for (const n of npcs.values()) {
       if (!sets.has(n.id) || !n.state.known) continue;
-      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe });
+      // (crippling: down, crawling or dragging itself: weak, sought out)
+      const weak = n.state.posture !== Clone.STANDING || !!(n.pose && n.pose.posture && n.pose.posture.to !== Clone.STANDING);
+      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe, weak });
     }
     for (const n of npcs.values()) {
       if (n.puppet) continue;
