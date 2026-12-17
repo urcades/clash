@@ -132,8 +132,9 @@ window.Creature = (() => {
   // The stance a body of `kind` is held in, or null (it moves as a man).
   const stance = (kind) => (row(kind).kind === DOG ? DOG_STANCE : null);
   // Holds the angle set `a` (Rig.zero's) in `kind`'s stance; false for a
-  // kind with none.
-  function hold(kind, a) {
+  // kind with none. (slice 2) `gait`, when given: { stride (m walked),
+  // speed (m/s), wiggle (0..1: glad), t (s) } moves the stance with it.
+  function hold(kind, a, gait) {
     const st = stance(kind);
     if (!st) return false;
     for (const key in a) {
@@ -142,7 +143,34 @@ window.Creature = (() => {
       for (let k = 0; k < a[key].length; k++) a[key][k] = v ? v[k] || 0 : 0;
     }
     a.lift = st.lift; a.pitch = st.pitch; a.roll = 0;
+    if (gait) trot(a, gait);
     return true;
+  }
+  // (beasts, slice 2) The trot: the diagonal pairs (front left with hind
+  // right) swing together, half a stride apart, `STRIDE_M` a stride; the
+  // swing grows with its speed, and a paw coming forward is lifted. The
+  // root is tipped face down, so a shoulder's or hip's flex past 90 brings
+  // its paw forward; the stance's hip (110) is the hip's limit, so a hind
+  // leg swings back from it and comes forward to it, its knee bent further
+  // as it comes. A front paw comes up by its elbow (Rig's "forearm swings
+  // forward"). Glad (`wiggle`), the waist's side bend (about the body's z,
+  // up in the world) swings its hind end.
+  const STRIDE_M = 1.1, FRONT_DEG = 22, HIND_DEG = 18, ELBOW_DEG = 30, KNEE_DEG = 30, WIGGLE_DEG = 12;
+  function trot(a, g) {
+    const amount = Math.min(1, Math.max(0, (g.speed || 0) / 1.6));
+    if (amount > 0.02) {
+      const ph = ((g.stride || 0) / STRIDE_M) * 2 * Math.PI;
+      for (const [side, off] of [["left", 0], ["right", Math.PI]]) {
+        const f = ph + off, h = ph + off + Math.PI; // (its hind leg, the other pair)
+        const up = a[`upper-${side}-arm`], low = a[`lower-${side}-arm`], hip = a[`${side}-leg`], knee = a[`${side}-knee`];
+        if (up) up[0] += amount * FRONT_DEG * Math.sin(f);
+        if (low) low[0] += amount * ELBOW_DEG * Math.max(0, Math.cos(f));
+        if (hip) hip[0] += amount * HIND_DEG * (Math.sin(h) - 1);
+        if (knee) knee[0] += amount * KNEE_DEG * Math.max(0, Math.cos(h));
+      }
+    }
+    const w = Math.min(1, Math.max(0, g.wiggle || 0));
+    if (w > 0 && a.torso) a.torso[2] += w * WIGGLE_DEG * Math.sin((g.t || 0) * 2 * Math.PI * 2.5);
   }
   const row = (kind) => ROWS[kind] || ROWS[HUMAN];
   // The palette a body of `kind` is drawn in: `base` (Voxels.COLORS) with
