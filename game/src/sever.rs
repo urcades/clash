@@ -27,7 +27,7 @@ fn spawn_rows() -> &'static BTreeMap<(PartIx, i16), usize> {
 /// The rows (part, part-local y) of `cells`, one body's voxels, that still
 /// have every voxel the body had there at spawn: nothing cut, burst,
 /// punctured or moved away (crushed voxels are still there).
-pub fn whole_rows(cells: &[Cell]) -> HashSet<(PartIx, i16)> {
+pub fn whole_rows(cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
     let mut have: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
     for c in cells {
         *have.entry((c.key.part, c.key.y)).or_insert(0) += 1;
@@ -41,7 +41,7 @@ pub fn whole_rows(cells: &[Cell]) -> HashSet<(PartIx, i16)> {
 
 /// [`whole_rows`] for a body of `build` (stats and builds): against its
 /// own shape's rows at spawn. Exactly [`whole_rows`] for the default.
-pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> HashSet<(PartIx, i16)> {
+pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> crate::fxhash::FxSet<(PartIx, i16)> {
     if build.is_default_shape() {
         return whole_rows(cells);
     }

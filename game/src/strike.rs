@@ -4,6 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::fxhash::{FxMap, FxSet};
+
 use fold3::schema::Db;
 
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
@@ -86,7 +88,7 @@ pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue)
         v.state == VoxelState::Intact && (v.tissue == through || v.tissue == Tissue::Brain)
     };
     // conducting cell -> index into `cells`
-    let at: HashMap<[i32; 3], usize> = cells
+    let at: FxMap<[i32; 3], usize> = cells
         .iter()
         .enumerate()
         .filter(|(_, (_, v, _))| conducts(v))
@@ -771,7 +773,7 @@ pub(crate) fn resolve_halted(
     // voxels spikes removed ahead of the met order, and per zone the
     // skin cells where a spike went in
     let spiked = weapon.zones.iter().any(|z| z.spikes > 0);
-    let by_key: Vec<HashMap<&VoxelKey, usize>> = if spiked {
+    let by_key: Vec<FxMap<&VoxelKey, usize>> = if spiked {
         groups
             .iter()
             .map(|(placed, _)| {
@@ -3908,9 +3910,9 @@ fn apply_as(
                 }
             }
         }
-        let effects: HashMap<&VoxelKey, Effect> =
+        let effects: FxMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
-        let rows: HashMap<&VoxelKey, &VoxelRow> = placed_bodies
+        let rows: FxMap<&VoxelKey, &VoxelRow> = placed_bodies
             .iter()
             .flat_map(|(_, placed, _, _)| placed)
             .map(|p| (&p.key, &p.row))
@@ -4780,7 +4782,7 @@ fn apply_as(
 struct Harmed<'a> {
     req: &'a Request,
     outcome: &'a Outcome,
-    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    rows: &'a crate::fxhash::FxMap<&'a VoxelKey, &'a VoxelRow>,
     pieces: &'a [(BodyId, Vec<VoxelKey>)],
     breaks_before: &'a HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>>,
     knocked: &'a HashSet<BodyId>,
@@ -5117,7 +5119,7 @@ fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, B
         return;
     }
     for (body, placed, _, _) in placed_bodies {
-        let tissue: HashMap<&VoxelKey, &Placed> = placed.iter().map(|p| (&p.key, p)).collect();
+        let tissue: FxMap<&VoxelKey, &Placed> = placed.iter().map(|p| (&p.key, p)).collect();
         let bored: Vec<VoxelKey> = outcome
             .effects
             .iter()
@@ -5229,7 +5231,7 @@ fn round_cavity(
     speed_mm_s: i64,
     k: &CavityKnobs,
 ) -> bool {
-    let tissue: HashMap<&VoxelKey, &Placed> = placed_bodies.iter().flat_map(|(_, placed, ..)| placed.iter().map(|p| (&p.key, p))).collect();
+    let tissue: FxMap<&VoxelKey, &Placed> = placed_bodies.iter().flat_map(|(_, placed, ..)| placed.iter().map(|p| (&p.key, p))).collect();
     let bored: Vec<usize> = (0..outcome.effects.len())
         .filter(|&i| {
             let (key, e) = &outcome.effects[i];
@@ -5250,8 +5252,16 @@ fn round_cavity(
     let mut cut: Option<usize> = None;
     let mut shattered = false;
     let mut crush: Vec<(usize, VoxelKey)> = Vec::new();
-    let mut touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).collect();
+    let mut touched: FxSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).collect();
     let voxel_mm = f64::from(crate::voxels::VOXEL_MM);
+    // (each tear looks only at the intact voxels of one body's part:
+    // gathered once, not scanned out of every placed voxel per tear)
+    let mut parts: FxMap<(BodyId, PartIx), Vec<&Placed>> = FxMap::default();
+    for (b, placed, ..) in placed_bodies {
+        for p in placed.iter().filter(|p| p.row.state == VoxelState::Intact) {
+            parts.entry((*b, p.key.part)).or_default().push(p);
+        }
+    }
     for (n, &i) in bored.iter().enumerate() {
         if v <= fast {
             cut = Some(n);
@@ -5285,7 +5295,7 @@ fn round_cavity(
                     }
                     let at = bored[(n + 1 + j).min(bored.len() - 1)];
                     let anchor = outcome.effects[at].0.clone();
-                    if tear(placed_bodies, &anchor, 4, 1, &mut touched, &mut crush, at) == 1 {
+                    if tear(&parts, &anchor, 4, 1, &mut touched, &mut crush, at) == 1 {
                         left -= 1;
                     } else {
                         stuck += 1;
@@ -5303,7 +5313,7 @@ fn round_cavity(
         if want == 0 {
             continue;
         }
-        let got = tear(placed_bodies, &key, if head { 5 } else { 3 }, want, &mut touched, &mut crush, i);
+        let got = tear(&parts, &key, if head { 5 } else { 3 }, want, &mut touched, &mut crush, i);
         pool_mj -= got as f64 * cost;
     }
     // (realistic guns: through and out, what it leaves with blows the
@@ -5316,7 +5326,7 @@ fn round_cavity(
             let exit_mj = 0.5 * m * v * v * 1000.0 * k.exit_pm as f64 / 1000.0 + pool_mj.max(0.0);
             let want = (exit_mj / cost).floor() as usize;
             if want > 0 {
-                tear(placed_bodies, &key, if head { 5 } else { 4 }, want, &mut touched, &mut crush, last);
+                tear(&parts, &key, if head { 5 } else { 4 }, want, &mut touched, &mut crush, last);
             }
         }
     }
@@ -5351,26 +5361,24 @@ fn round_cavity(
 /// bleeding one at the same distance), crushed as effect `i`'s cavity
 /// (pushed to `crush`). How many.
 fn tear(
-    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    parts: &FxMap<(BodyId, PartIx), Vec<&Placed>>,
     key: &VoxelKey,
     reach: i32,
     want: usize,
-    touched: &mut HashSet<VoxelKey>,
+    touched: &mut FxSet<VoxelKey>,
     crush: &mut Vec<(usize, VoxelKey)>,
     i: usize,
 ) -> usize {
-    let mut near: Vec<(i32, bool, VoxelKey)> = placed_bodies
+    let Some(part) = parts.get(&(key.body, key.part)) else { return 0 };
+    let mut near: Vec<(i32, bool, VoxelKey)> = part
         .iter()
-        .filter(|(b, ..)| *b == key.body)
-        .flat_map(|(_, placed, ..)| placed.iter())
-        .filter(|p| p.key.part == key.part && p.row.state == VoxelState::Intact && !touched.contains(&p.key))
         .filter_map(|p| {
             let d = [p.key.x - key.x, p.key.y - key.y, p.key.z - key.z].map(i32::from);
             let cheb = d[0].abs().max(d[1].abs()).max(d[2].abs());
-            (cheb <= reach).then(|| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], !crate::wounds::bleeds(p.row.tissue), p.key.clone()))
+            (cheb <= reach && !touched.contains(&p.key)).then(|| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], !crate::wounds::bleeds(p.row.tissue), p.key.clone()))
         })
         .collect();
-    near.sort();
+    near.sort_unstable(); // (keys are unique: the same order)
     let got = near.len().min(want);
     for (_, _, key) in near.into_iter().take(got) {
         touched.insert(key.clone());
@@ -6673,7 +6681,7 @@ struct Blow<'a> {
     weapon: &'a Weapon,
     outcome: &'a Outcome,
     /// Each struck voxel's row before the strike.
-    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    rows: &'a crate::fxhash::FxMap<&'a VoxelKey, &'a VoxelRow>,
     /// Each target alive before the strike: its head voxels then.
     lives: &'a HashMap<BodyId, usize>,
     /// Per struck body, the most head voxels one piece made from it holds.
@@ -7202,7 +7210,7 @@ impl Cut<'_> {
 struct Blunt<'a> {
     body: BodyId,
     outcome: &'a Outcome,
-    rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    rows: &'a crate::fxhash::FxMap<&'a VoxelKey, &'a VoxelRow>,
     /// Its broken bones before the strike.
     broken: &'a [(breaks::BreakKey, crate::schema::Break)],
     /// The weapon's zones are all soft (fists, gloves).
@@ -22158,7 +22166,7 @@ mod apply_tests {
             keyed.push((k.clone(), Effect::Bruised(1)));
             contacts.push(contact);
         }
-        let rows: HashMap<&VoxelKey, &VoxelRow> = mine.iter().collect();
+        let rows: crate::fxhash::FxMap<&VoxelKey, &VoxelRow> = mine.iter().collect();
         let outcome = Outcome {
             effects: keyed,
             contacts,
