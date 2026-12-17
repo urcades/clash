@@ -270,7 +270,7 @@ window.Gun = (() => {
   // shoulder) and fore-end (in the other palm); by weapon row
   const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0],
     // (modern guns, slice 1)
-    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0] };
+    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0] };
   const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0],
     sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0] };
   const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
@@ -403,7 +403,44 @@ window.Gun = (() => {
   const twoHand = (row) => !!(row && row.two_hand);
   // The trigger's state for a pull (main.js keeps one): the rounds left in
   // this burst, and since when the button has been held (the spin).
-  const triggerNew = () => ({ burstLeft: 0, spunSince: null });
+  const triggerNew = () => ({ burstLeft: 0, spunSince: null, chargeSince: null, taps: 0, tapsAt: 0, ventUntil: -Infinity });
+
+  // ---- (modern guns, slice 2a) the battery: charge, vent, bolts ----
+  // A battery gun (`battery`): held `charge_ms`, a pull fires an
+  // overcharged bolt of `charge_cells` cells; taps in quick succession
+  // (`vent_shots` of them, cooling TAP_COOL_S a second) make it vent for
+  // `vent_ms`, as an overcharge always does. Its rounds sear (no blood).
+  const TAP_COOL_S = 3;
+  const battery = (row) => !!(row && row.battery);
+  const chargeMs = (row) => Math.max(0, num(row && row.charge_ms, 0));
+  const chargeCells = (row) => Math.max(1, num(row && row.charge_cells, 1));
+  const sears = (weapon) => weapon === "cell" || weapon === "overcharge";
+  // How charged a pull held since `since` is now (0..1).
+  const chargeOf = (row, since, now) => (since === null || !(chargeMs(row) > 0) ? 0 : Math.max(0, Math.min(1, (now - since) / chargeMs(row))));
+  // Whether it is venting now.
+  const venting = (st, now) => now < st.ventUntil;
+  // A tap fired at `now`: its heat; vents at `vent_shots`.
+  function tap(st, row, now) {
+    st.taps = Math.max(0, st.taps - TAP_COOL_S * Math.max(0, now - st.tapsAt) / 1000) + 1;
+    st.tapsAt = now;
+    if (num(row && row.vent_shots, 0) > 0 && st.taps >= num(row.vent_shots, 0)) { st.ventUntil = now + num(row.vent_ms, 1500); st.taps = 0; }
+  }
+  // An overcharge fired at `now`: it overheats.
+  function overheat(st, row, now) { st.ventUntil = now + num(row && row.vent_ms, 1500); st.taps = 0; }
+  // (an overcharged bolt bends toward the body it was fired at: rad/s)
+  const HOME_RAD_S = 1.6, HOME_CONE = 0.14;
+  // `v` (m/s) turned toward `to` from `p` by at most HOME_RAD_S × dt.
+  function steer(v, p, to, dt) {
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    const w = [to[0] - p[0], to[1] - p[1], to[2] - p[2]], wl = Math.hypot(w[0], w[1], w[2]) || 1, t = w.map((c) => c / wl);
+    const cos = Math.max(-1, Math.min(1, d[0] * t[0] + d[1] * t[1] + d[2] * t[2])), ang = Math.acos(cos);
+    if (ang < 1e-4) return v;
+    const k = Math.min(1, (HOME_RAD_S * dt) / ang);
+    const n = [0, 1, 2].map((i) => d[i] + (t[i] - d[i]) * k), nl = Math.hypot(n[0], n[1], n[2]) || 1;
+    return n.map((c) => (c / nl) * sp);
+  }
+  // A bolt's glow: a tap's, an overcharge's.
+  const BOLT_RGB = [140, 255, 190], OVER_RGB = [210, 255, 120];
 
   // ---- (Shellshock, from Blocks) the cone a round leaves in ----
   // A gun throws its rounds about its aim by a cone (rad, its half-angle):
@@ -451,6 +488,7 @@ window.Gun = (() => {
     recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF, GUN_CURL,
     auto, reloadMs, SUPPORT_M,
     burstOf, restMs, spinMs, zoomOf, twoHand, triggerNew,
+    battery, chargeMs, chargeCells, sears, chargeOf, venting, tap, overheat, steer, HOME_CONE, BOLT_RGB, OVER_RGB,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
 })();

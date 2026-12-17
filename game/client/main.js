@@ -2472,6 +2472,8 @@ const duelMain = (DM) => {
       // (firearms, slice 1: a round flies by its own row, drag and length)
       const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
       const c = f.c !== undefined ? f.c : arrowC;
+      // (modern guns, slice 2a: an overcharged bolt bends toward its body)
+      if (f.home !== undefined && f.home !== null) { const hv = placedAll().find((v) => v.id === f.home), hm = boltMiddle(hv); if (hm) f.s = { ...f.s, v: Gun.steer(f.s.v, f.s.p, hm, dt) }; }
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
       // (Rust core, slice 4: each step's first touch on the bodies with it, Bow.flyTouching)
       for (const seg of Bow.flyTouching(f.s, dt, c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) { // (weather, slice 4: carried by the wind)
@@ -2527,7 +2529,7 @@ const duelMain = (DM) => {
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
-        if (seg.hit && seg.hit.u === u && seg.hit.v) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page)
+        if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
         if (f.trail) Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
@@ -2885,7 +2887,7 @@ const duelMain = (DM) => {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, mid, f.s.p, Bow.FLIGHT_M, px, shaft);
       }
       if (fade >= 1) continue;
-      const rgb = f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB;
+      const rgb = f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows)
       for (const g of Bow.streak(tail, f.trail, len)) {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M, px, Bow.rgba(rgb, Bow.streakAlpha(g.ua, fade)), Bow.rgba(rgb, Bow.streakAlpha(g.ub, fade)));
       }
@@ -2924,22 +2926,25 @@ const duelMain = (DM) => {
   // (Gun.cone: the row's spread, the heat, the body's speed, `aimed`),
   // each said (`fire <body> …` through `send`) and flown here; then the
   // gun heats. Whether the first was taken.
-  function gunVolley(body, gun, st, loaded, from, dir, vel, aimed, now, send) {
+  function gunVolley(body, gun, st, loaded, from, dir, vel, aimed, now, send, opts = null) {
     const row = gun.row, n = Math.max(1, Number(row.pellets) || 1);
+    // (modern guns, slice 2a: an overcharged bolt: its own row's mass, a
+    // `1` on its line, and the body it bends toward)
+    const charged = !!(opts && opts.charged), roundRow = charged ? "overcharge" : row.round;
     const ready = loaded.filter((q) => !flying.has(q.round)).slice(0, n);
     if (!ready.length) return false;
     const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
-    const k = bowKnobs(), kg = Gun.roundKg(arms, row.round);
+    const k = bowKnobs(), kg = Gun.roundKg(arms, roundRow);
     let any = false;
     for (const q of ready) {
       const d = Gun.scatter(dir, cone, Math.random);
-      const line = `fire ${body === PLAYER ? 1 : 2} ${q.round} ${mm(from)} ${d.map((c) => Math.round(c * 1000)).join(" ")} ${mm(vel || [0, 0, 0])}`;
+      const line = `fire ${body === PLAYER ? 1 : 2} ${q.round} ${mm(from)} ${d.map((c) => Math.round(c * 1000)).join(" ")} ${mm(vel || [0, 0, 0])}${charged ? " 1" : ""}`;
       if (!send(line)) break;
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
       muzzleFlash(from, v, kg, now, body === PLAYER);
-      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: row.round, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }) });
+      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home } : {}) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -2955,6 +2960,8 @@ const duelMain = (DM) => {
     const two = gunHands(PLAYER, gun) === 2, mine = (hand) => two || hand === (gun.hand ? "right" : "left");
     const press = !!inp.pressed && mine(pressedHand(fp, inp.pressed));
     const anyHeld = Input.attackHeld(input, "right") && mine("right") || Input.attackHeld(input, "left") && mine("left");
+    // (modern guns, slice 2a: a battery gun charges while held, fires on letting go)
+    if (Gun.battery(gun.row) && Gun.chargeMs(gun.row) > 0) { energyInput(inp, gun, press, anyHeld, now); return; }
     const holding = !press && Gun.auto(gun.row) && gunAuto && anyHeld;
     // (modern guns: a burst runs on by itself once pulled)
     const bursting = gunTrigger.burstLeft > 0;
@@ -2992,6 +2999,69 @@ const duelMain = (DM) => {
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
     noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
+  }
+  // (Modern guns, slice 2a) The charge pistol's trigger: a press starts a
+  // charge; letting go fires a tap's bolt, or (held Gun.chargeMs, with the
+  // cells for it) an overcharged one that bends toward the body nearest the
+  // aim and overheats the gun; taps in quick succession make it vent.
+  // While it vents, or the battery is flat, a pull clicks.
+  function energyInput(inp, gun, press, anyHeld, now) {
+    const tr = gunTrigger, row = gun.row;
+    if (press) {
+      inp.pressed = null;
+      fp.early = null;
+      if (gunReload.since !== null) { gunReloadStop(now); return; }
+      if (tr.chargeSince === null) tr.chargeSince = now;
+      return;
+    }
+    if (tr.chargeSince === null || anyHeld) return;
+    const held = now - tr.chargeSince;
+    tr.chargeSince = null;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    const dir = bowAim(standEye || player.p), from = gunFrom(dir);
+    const r = gunRounds(PLAYER, gun), free = r.loaded.filter((q) => !flying.has(q.round));
+    if (Gun.venting(tr, now) || !free.length) { noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    const charged = held >= Gun.chargeMs(row) && free.length >= Gun.chargeCells(row);
+    gunReadyAt = now + Math.max(20, Number(row.cycle_ms) || 120);
+    if (!gunVolley(PLAYER, gun, gunRecoil, free, from, dir, player.v, aimUp, now, (line) => net && net.send(line), charged ? { charged: true, home: homeTarget(from, dir) } : null)) return;
+    if (charged) Gun.overheat(tr, row, now); else Gun.tap(tr, row, now);
+    for (let i = 0; i < (charged ? 3 : 1); i++) {
+      const d = Gun.shot(gunRecoil, row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
+      input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
+      input.yaw += d.aside;
+    }
+    noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun));
+  }
+  // (Slice 2a) How far the player's battery gun is charged (0..1), or null
+  // when it is not charging.
+  function gunCharge(now) {
+    const g = Gun.held(holds, arms, PLAYER);
+    return g && Gun.battery(g.row) && gunTrigger.chargeSince !== null ? Gun.chargeOf(g.row, gunTrigger.chargeSince, now) : null;
+  }
+  // (Slice 2a) The middle of body `v` (boltMiddle) (a placed body: some of its voxels).
+  function boltMiddle(v) {
+    const w = v && v.rigid && v.rigid.world, n = v && v.rigid ? v.rigid.count : 0;
+    if (!w || !n) return null;
+    const step = Math.max(1, Math.floor(n / 40)), m = [0, 0, 0];
+    let k = 0;
+    for (let i = 0; i < n; i += step) { m[0] += w[3 * i]; m[1] += w[3 * i + 1]; m[2] += w[3 * i + 2]; k++; }
+    return m.map((c) => c / k);
+  }
+  // (Slice 2a) The body an overcharge bends toward: the whole body (not a
+  // loose piece) whose middle is nearest the aim, within Gun.HOME_CONE and
+  // 60 m; its id, or null.
+  function homeTarget(from, dir) {
+    let best = null, bestA = Gun.HOME_CONE;
+    for (const v of placedBodies(fp)) {
+      if (v.id >= Pieces.FIRST_LOOSE) continue;
+      const m = boltMiddle(v);
+      if (!m) continue;
+      const w = [m[0] - from[0], m[1] - from[1], m[2] - from[2]], l = Math.hypot(w[0], w[1], w[2]);
+      if (!(l > 0.5 && l < 60)) continue;
+      const a = Math.acos(Math.max(-1, Math.min(1, (w[0] * dir[0] + w[1] * dir[1] + w[2] * dir[2]) / l)));
+      if (a < bestA) { bestA = a; best = v.id; }
+    }
+    return best;
   }
   // The look settles back after a shot (Gun.settle), a frame on.
   function gunSettle(dt) {
@@ -3134,7 +3204,7 @@ const duelMain = (DM) => {
   // a heavier cone out of the exit along the way on (a round that stayed
   // in: the entry's only, heavier)
   function gunExit(f, msg) {
-    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0) || f.sprayed) return; // (bullet hits at once: sprayed at contact already)
+    if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0) || f.sprayed || f.energy) return; // (modern guns: a bolt sears, no blood) // (bullet hits at once: sprayed at contact already)
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
     const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
@@ -8208,7 +8278,7 @@ const duelMain = (DM) => {
     // (throwing, slice 1: and a wind-up's share of full)
     // (the flail, slice 2: a spin's head speed over the most the arm can give it)
     const spin = flailStates.get(PLAYER), spun = fp.swing && fp.swing.held && spin && spin.mode === "spin" && spin.seen === flailClock.now;
-    const charge = spun ? spin.share : fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : throwWinds.has(PLAYER) ? throwShare(PLAYER, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : null;
+    const charge = spun ? spin.share : fp.swing && fp.swing.held ? Attack.charge(fp.swing, now) : throwWinds.has(PLAYER) ? throwShare(PLAYER, now) : Bow.held(holds, arms, PLAYER) ? Bow.meter(bowShows.get(PLAYER)) : gunCharge(now); // (modern guns, slice 2a: a battery gun's charge)
     // a blunt weapon's head: a disc on its middle where the path ends, its
     // size there
     let head = null;
@@ -9498,6 +9568,7 @@ const duelMain = (DM) => {
       if (shown) meshAgain([met.body]);
     }
     if (met.body !== PLAYER && npcs.has(met.body) && fluidOf(met.body) !== "blood") return;
+    if (r.f && r.f.energy) { r.f.sprayed = true; return; } // (modern guns, slice 2a: a bolt sears: no blood)
     const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
     Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
     if (through && last !== null) {

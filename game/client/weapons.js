@@ -52,7 +52,7 @@ window.Weapons = (() => {
   const DARK_WOOD = [74, 50, 32], WOOD = [112, 78, 48], PALE = [214, 218, 224], IRON = [96, 100, 108];
   const RAG = [92, 78, 58], CLAY = [148, 86, 56];
   // (modern guns) black polymer, dark gunmetal, olive drab, the scope's glass
-  const POLYMER = [40, 42, 44], GUNMETAL = [70, 74, 82], DRAB = [86, 92, 64], GLASS = [90, 140, 170]; // (hazards, slice 3) a torch's rag, an oil pot's clay
+  const POLYMER = [40, 42, 44], GUNMETAL = [70, 74, 82], DRAB = [86, 92, 64], GLASS = [90, 140, 170], CHARGE_GLOW = [120, 240, 170]; // (hazards, slice 3) a torch's rag, an oil pot's clay
   const COLOURS = {
     sword: { blade: STEEL, guard: GUARD, grip: HILT },
     dagger: { blade: STEEL, guard: GUARD, grip: HILT },
@@ -433,6 +433,16 @@ window.Weapons = (() => {
       d.run(-d.g, 7, () => [10, 60], POLYMER);
       d.run(-d.g - 3, -1, () => [-100, 10], POLYMER);
       d.run(8, d.n - 1, () => [20, 50], GUNMETAL);
+      d.span(1, -20, 10, IRON);
+    },
+    // (modern guns, slice 2a) the charge pistol: a dark grip, a rounded
+    // housing over the hand, a glowing emitter at the muzzle and a strip
+    // of it down the side
+    "charge-pistol": (d) => {
+      d.run(-d.g, d.n - 2, (t) => [10, 55 + Math.round(10 * Math.sin(Math.PI * t))], DRAB);
+      d.run(-d.g - 1, -1, () => [-65, 10], POLYMER);
+      d.span(d.n - 1, 20, 50, CHARGE_GLOW);
+      d.run(1, d.n - 3, () => [55, 65], CHARGE_GLOW);
       d.span(1, -20, 10, IRON);
     },
     // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,

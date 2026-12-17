@@ -1554,17 +1554,19 @@ fn parse_loose(line: &str) -> Result<ClientMsg, String> {
 /// x y z mm/s>` (firearms, slice 1): whether it may is `gun::fire`'s to say.
 fn parse_fire(line: &str) -> Result<ClientMsg, String> {
     const USAGE: &str = "a fire line is `fire <body> <round> <from x y z> <dir x y z> <velocity x y z>`";
-    let words: Vec<&str> = line.split_whitespace().take(13).collect();
-    if words.len() != 12 {
+    // (modern guns, slice 2a: and `1` at the end, fired charged)
+    let words: Vec<&str> = line.split_whitespace().take(14).collect();
+    if words.len() != 12 && !(words.len() == 13 && (words[12] == "0" || words[12] == "1")) {
         return Err(USAGE.into());
     }
     let body = fighter(words[1])?;
     let round: ItemId = words[2].parse().map_err(|_| format!("{:?} is not an item", clip(words[2])))?;
     let mut n = [0i32; 9];
-    for (i, w) in words[3..].iter().enumerate() {
+    for (i, w) in words[3..12].iter().enumerate() {
         n[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
     }
-    Ok(ClientMsg::Fire(crate::gun::Fire { body, round, from: [n[0], n[1], n[2]], dir: [n[3], n[4], n[5]], body_mm_s: [n[6], n[7], n[8]] }))
+    let charged = words.get(12) == Some(&"1");
+    Ok(ClientMsg::Fire(crate::gun::Fire { body, round, from: [n[0], n[1], n[2]], dir: [n[3], n[4], n[5]], body_mm_s: [n[6], n[7], n[8]], charged }))
 }
 
 /// `land <arrow> <x y z mm> <qx qy qz qw × 10000>` (throwing, slice 1:

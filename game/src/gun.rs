@@ -61,6 +61,11 @@ pub const LMG: &str = "lmg";
 pub const SLUG_GUN: &str = "slug-gun";
 pub const SLUG: &str = "slug";
 pub const SMG: &str = "smg";
+/// (Modern guns, slice 2a) the charge pistol, its battery's cell (a tap's
+/// bolt) and the overcharged bolt a cell becomes when it is fired charged.
+pub const CHARGE_PISTOL: &str = "charge-pistol";
+pub const CELL: &str = "cell";
+pub const OVERCHARGE: &str = "overcharge";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -127,6 +132,17 @@ pub struct GunRow {
     /// (Modern guns, the page's) the cone aimed down the sight, per mille
     /// of the hip's; 0: the page's own (the sniper's is far tighter).
     pub aimed_pm: i32,
+    /// (Modern guns, slice 2a) Its rounds are a battery's cells: spent, they
+    /// come back to it one at a time ([`recharge`]).
+    pub battery: bool,
+    /// (Slice 2a, the page's but for the cost) held this long, a pull
+    /// fires overcharged, spending `charge_cells` cells in one bolt.
+    pub charge_ms: i32,
+    pub charge_cells: u8,
+    /// (Slice 2a, the page's) taps in quick succession before it vents,
+    /// and how long a vent (or an overcharge's overheat) lasts, ms.
+    pub vent_shots: u8,
+    pub vent_ms: i32,
 }
 
 /// (Modern guns) The new fields as the older rows have them.
@@ -150,13 +166,18 @@ const PLAIN: GunRow = GunRow {
     spin_ms: 0,
     zoom_pm: 0,
     aimed_pm: 0,
+    battery: false,
+    charge_ms: 0,
+    charge_cells: 0,
+    vent_shots: 0,
+    vent_ms: 0,
 };
 
 /// Every gun row: the pistol (a semi-automatic, one hand, fifteen 8 g
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 12] = [
+pub const GUNS: [(&str, GunRow); 13] = [
     (
         PISTOL,
         GunRow {
@@ -387,6 +408,32 @@ pub const GUNS: [(&str, GunRow); 12] = [
             ..PLAIN
         },
     ),
+    (
+        // (Modern guns, slice 2a) an energy pistol on a battery of forty
+        // cells: taps fire quick glowing bolts that sear; held 1.2 s, an
+        // overcharged bolt of five cells that breaks armour, then it
+        // overheats. A bolt is a heavy, slow glob (its energy is its mass
+        // at its speed: the matter rules' measure)
+        CHARGE_PISTOL,
+        GunRow {
+            round: CELL,
+            speed_mm_s: 70_000,
+            mag: 40,
+            spare: 40,
+            cycle_ms: 160,
+            kick_mrad: 25,
+            spread_mrad: 6,
+            bloom_mrad: 4,
+            bloom_most_mrad: 30,
+            reload_ms: 1800,
+            battery: true,
+            charge_ms: 1200,
+            charge_cells: 5,
+            vent_shots: 9,
+            vent_ms: 1500,
+            ..PLAIN
+        },
+    ),
 ];
 
 /// (Slice 3) Whether round `weapon` opens up in flesh (a hollow point:
@@ -407,7 +454,14 @@ pub fn is_gun(weapon: &str) -> bool {
 
 /// Whether `weapon` is a round.
 pub fn is_round(weapon: &str) -> bool {
-    GUNS.iter().any(|(_, g)| g.round == weapon)
+    weapon == OVERCHARGE || GUNS.iter().any(|(_, g)| g.round == weapon)
+}
+
+/// (Modern guns, slice 2a) Whether round `weapon` is energy: it sears what
+/// it meets (Blocks' Beam): its wound is burnt, not cut, so it does not
+/// bleed, and what it crushes round its track is charred.
+pub fn sears(weapon: &str) -> bool {
+    weapon == CELL || weapon == OVERCHARGE
 }
 
 /// The `gun.*` knobs the server reads.
@@ -482,7 +536,10 @@ pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fol
     crate::items::restore(tx, gun, weapon)?;
     for slot in 0..(g.mag + g.spare) {
         let id = gun + 1 + ItemId::from(slot);
-        tx.items.upsert(id, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: gun, slot } })?;
+        // (modern guns, slice 2a: a battery's cells know their gun, to come
+        // back to it spent)
+        let home = if g.battery { i32::try_from(gun).unwrap_or(-1) } else { -1 };
+        tx.items.upsert(id, ItemRow { weapon: g.round.into(), home, at: Place::Quiver { bow: gun, slot } })?;
         crate::items::restore(tx, id, g.round)?;
     }
     Ok(gun)
@@ -636,6 +693,9 @@ pub struct Fire {
     pub dir: [i32; 3],
     /// The shooter's own velocity, mm/s.
     pub body_mm_s: [i32; 3],
+    /// (Modern guns, slice 2a) fired charged: a battery gun spends
+    /// `charge_cells` cells, the round going as an [`OVERCHARGE`].
+    pub charged: bool,
 }
 
 /// `f.body` fires `f.round` at `now_ms`, as the module says. Returns the
@@ -688,6 +748,24 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let vel: [i32; 3] = std::array::from_fn(|i| (dl[i] / len * speed + own[i]).round() as i32);
         let fv = vel.map(f64::from);
         let total = (fv[0] * fv[0] + fv[1] * fv[1] + fv[2] * fv[2]).sqrt().round() as i32;
+        // (modern guns, slice 2a: an overcharge spends its cells: the
+        // round goes as the overcharged bolt, the others are drained, out
+        // of the battery until it recharges them)
+        if f.charged && g.battery && g.charge_cells > 1 {
+            if loaded < usize::from(g.charge_cells) {
+                return refuse("the battery is too low to overcharge".into());
+            }
+            let others: Vec<ItemId> = have.iter().filter(|&&(slot, id)| slot < g.mag && id != f.round).map(|&(_, id)| id).take(usize::from(g.charge_cells) - 1).collect();
+            drop(r);
+            for id in others {
+                if let Some(row) = tx.items.get(&id)? {
+                    tx.items.upsert(id, ItemRow { at: Place::Stuck { at: [f.from[0], f.from[1], f.from[2], 10000, 0, 0, 0] }, ..row })?;
+                }
+            }
+            if let Some(row) = tx.items.get(&f.round)? {
+                tx.items.upsert(f.round, ItemRow { weapon: OVERCHARGE.into(), ..row })?;
+            }
+        }
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         if shell_done {
@@ -1021,3 +1099,75 @@ fn has_mag(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool>
 
 #[cfg(test)]
 mod tests;
+
+// ---- (Modern guns, slice 2a) the battery recharges ----
+
+/// ms after a battery gun's last shot before it starts to recharge, and
+/// ms for each cell after that (forty cells: about a minute and a half).
+pub const RECHARGE_DELAY_MS: u64 = 3000;
+pub const RECHARGE_MS: u64 = 2200;
+
+/// When each battery gun last took a cell back (in this process: a
+/// restart only makes the next cell come a little early).
+static RECHARGED: std::sync::Mutex<Vec<(ItemId, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Each battery gun a fighter holds, with an empty loaded slot, rested
+/// [`RECHARGE_DELAY_MS`] since its last shot and [`RECHARGE_MS`] since its
+/// last cell came back, takes back one spent cell of its own (a `cell` or
+/// `overcharge` item whose home is the gun, lying anywhere but in it or in
+/// flight), as a cell, into its first empty loaded slot.
+pub fn recharge(db: &Db<Arena>, now_ms: u64) -> fold3::Result<()> {
+    let due: Vec<(BodyId, ItemId, GunRow)> = db.read(|r| {
+        let mut out = Vec::new();
+        for body in bodies::FIGHTERS {
+            for hand in [RIGHT, LEFT] {
+                if let Some(item) = r.holds.get(&(body, hand))?
+                    && let Some(it) = r.items.get(&item)?
+                    && let Some(g) = row(&it.weapon)
+                    && g.battery
+                {
+                    let ready = r.draws.get(&body)?.map_or(0, |d| d.ready_ms);
+                    if now_ms < ready.saturating_add(RECHARGE_DELAY_MS) {
+                        continue;
+                    }
+                    let loaded = rounds(r, item)?.iter().filter(|(s, _)| *s < g.mag).count();
+                    if loaded < usize::from(g.mag) && !out.iter().any(|(_, i, _)| *i == item) {
+                        out.push((body, item, g));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let mut last = RECHARGED.lock().unwrap_or_else(|e| e.into_inner());
+    last.retain(|(_, at)| now_ms.saturating_sub(*at) < 60_000);
+    for (_, gun, g) in due {
+        if last.iter().any(|(i, at)| *i == gun && now_ms < at.saturating_add(RECHARGE_MS)) {
+            continue;
+        }
+        let home = i32::try_from(gun).unwrap_or(-1);
+        db.write(|tx| {
+            let have = rounds(&tx.read(), gun)?;
+            let Some(slot) = (0..g.mag).find(|s| !have.iter().any(|(h, _)| h == s)) else { return Ok(()) };
+            let spent = tx
+                .read()
+                .items
+                .range(KIT_FIRST..crate::hurl::FIRST)
+                .filter_map(|row| row.ok())
+                .find(|(_, i)| i.home == home && sears(&i.weapon) && !matches!(i.at, Place::Quiver { .. } | Place::Flying { .. }));
+            if let Some((id, row)) = spent {
+                tx.items.upsert(id, ItemRow { weapon: CELL.into(), at: Place::Quiver { bow: gun, slot }, ..row })?;
+                if tx.read().loosed.get(&id)?.is_some() {
+                    tx.loosed.remove(&id)?;
+                }
+            }
+            Ok(())
+        })?;
+        last.retain(|(i, _)| *i != gun);
+        last.push((gun, now_ms));
+    }
+    Ok(())
+}

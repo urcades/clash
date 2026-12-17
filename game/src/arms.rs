@@ -179,7 +179,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 102] = [
+const ATTACKS: [(&str, &str, Attack); 104] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -314,6 +314,9 @@ const ATTACKS: [(&str, &str, Attack); 102] = [
     (crate::gun::SMG, "heavy", attack(220, 370, 175, 410)),
     (crate::gun::SMG, "light-2h", attack(100, 180, 145, 260)),
     (crate::gun::SMG, "heavy-2h", attack(270, 390, 175, 430)),
+    // (modern guns, slice 2a) the charge pistol clubs as the pistol
+    (crate::gun::CHARGE_PISTOL, "light", attack(70, 160, 140, 240)),
+    (crate::gun::CHARGE_PISTOL, "heavy", attack(200, 360, 170, 400)),
     // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
     // a bonk (it is for throwing)
     (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
@@ -359,7 +362,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 42] = {
+pub const THROWS: [(&str, u8); 43] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -408,6 +411,7 @@ pub const THROWS: [(&str, u8); 42] = {
         (crate::gun::LMG, TUMBLE),
         (crate::gun::SLUG_GUN, TUMBLE),
         (crate::gun::SMG, TUMBLE),
+        (crate::gun::CHARGE_PISTOL, TUMBLE),
     ]
 };
 
@@ -453,6 +457,12 @@ fn guns_frame() -> Vec<(String, Json)> {
                     ("spin_ms", Json::Int(g.spin_ms.into())),
                     ("zoom_pm", Json::Int(g.zoom_pm.into())),
                     ("aimed_pm", Json::Int(g.aimed_pm.into())),
+                    // (slice 2a) a battery's: the charge, its cost, the vent
+                    ("battery", Json::Bool(g.battery)),
+                    ("charge_ms", Json::Int(g.charge_ms.into())),
+                    ("charge_cells", Json::Int(g.charge_cells.into())),
+                    ("vent_shots", Json::Int(g.vent_shots.into())),
+                    ("vent_ms", Json::Int(g.vent_ms.into())),
                 ]),
             )
         })
@@ -548,7 +558,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 54] {
+fn weapons() -> [(&'static str, Weapon); 57] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -1154,6 +1164,34 @@ fn weapons() -> [(&'static str, Weapon); 54] {
             ),
         ),
         (
+            // (modern guns, slice 2a) the charge pistol: a grip, a stubby
+            // housing round its emitter. About 1 kg
+            crate::gun::CHARGE_PISTOL,
+            parts(
+                weapon(50, 190, 1, 300, vec![zone(0, 190, Blunt, 10, 700)]),
+                vec![part("grip", -110, 0, 30, 28, "wood"), part("housing", 0, 190, 34, 22, "steel")],
+            ),
+        ),
+        (
+            // (slice 2a) a tap's bolt: a glob of plasma, its energy stood
+            // for by a 190 g mass at its speed (~470 J at 70 m/s, a pistol
+            // round's); it sears ([`crate::gun::sears`])
+            crate::gun::CELL,
+            parts(
+                weapon(0, 27, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 27, Piercing, 4, 64) }]),
+                vec![part("glob", 0, 27, 30, 30, "steel")],
+            ),
+        ),
+        (
+            // (slice 2a) the overcharged bolt: 1.4 kg at 70 m/s (~3.4 kJ,
+            // most of a rifle round), wide: it breaks armour
+            crate::gun::OVERCHARGE,
+            parts(
+                weapon(0, 60, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 60, Piercing, 10, 300) }]),
+                vec![part("glob", 0, 60, 60, 50, "steel")],
+            ),
+        ),
+        (
             // (hazards, slice 3) a torch: a short wooden club, its head a
             // pitch-soaked rag (cloth) that burns; a weak club. 342 g.
             // Lit, it lights what it touches (`fire`)
@@ -1713,6 +1751,8 @@ mod tests {
                     "cannon-round",
                     "carbine",
                     "carbine-round",
+                    "cell",
+                    "charge-pistol",
                     "colossal-sword",
                     "crossbow",
                     "dagger",
@@ -1736,6 +1776,7 @@ mod tests {
                     "morning-star",
                     "obsidian",
                     "oil-pot",
+                    "overcharge",
                     "pellet",
                     "pickaxe",
                     "pistol",
@@ -2746,7 +2787,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 102); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+        assert_eq!(a.len(), 104); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -3046,7 +3087,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 54); // (Shellshock: the shotgun, the carbine and their rounds) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+            assert_eq!(rows.len(), 57); // (Shellshock: the shotgun, the carbine and their rounds) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -3149,7 +3190,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 102); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+            assert_eq!(r.attacks.len().unwrap(), 104); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         });
     }
 }

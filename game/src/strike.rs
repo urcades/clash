@@ -2857,6 +2857,10 @@ fn apply_as(
     // (firearms, slice 1: a round is neither: a shot of its own, its point
     // leading)
     let round_shot = shot.is_some() && crate::gun::is_round(&req.weapon);
+    // (modern guns, slice 2a: an energy bolt sears: its wound is burnt, so
+    // it opens no bleeding wound, what it crushes is charred, and it never
+    // lodges: it is spent where it met)
+    let seared = round_shot && crate::gun::sears(&req.weapon);
     let thrown = shot.is_some() && req.weapon != crate::shot::ARROW && !round_shot;
     let arrow_shot = shot.is_some() && !thrown && !round_shot;
     let point_led = arrow_shot || round_shot || (thrown && req.variant == "point");
@@ -3878,7 +3882,7 @@ fn apply_as(
                 Some(f) => f,
                 // (firearms, slice 1: a round stays only where it was
                 // spent; one that went through lies past where it left)
-                None if round_shot && !round_stopped && outcome.stopped_pm < 0 => shot_fate(&placed_bodies, &outcome, &req.path, i64::MAX),
+                None if seared || round_shot && !round_stopped && outcome.stopped_pm < 0 => shot_fate(&placed_bodies, &outcome, &req.path, i64::MAX),
                 None => shot_fate(&placed_bodies, &outcome, &req.path, stick),
             };
             match fate {
@@ -3928,6 +3932,8 @@ fn apply_as(
                     if matches!(effect, Effect::Crushed | Effect::Dented(_)) {
                         crushed += counted;
                     }
+                    // (modern guns, slice 2a: seared round its track)
+                    let row = if seared && matches!(effect, Effect::Crushed | Effect::Dented(_)) { VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row } } else { row };
                     tx.voxels.upsert(key.clone(), row)?;
                 }
             }
@@ -4078,6 +4084,8 @@ fn apply_as(
                     split: &split,
                     made: &made,
                 };
+                // (modern guns, slice 2a: a seared wound is cauterized)
+                if !seared {
                 cut.record_wounds(
                     &mut ledger,
                     &tx.read(),
@@ -4087,6 +4095,7 @@ fn apply_as(
                     &bleed,
                     (req.attacker, &req.weapon),
                 )?;
+                }
                 // a stored piece that was cut lies where the strike saw it
                 // and may topple: the browser reports its rest again
                 if origin.anchor == Anchor::Largest
@@ -4251,7 +4260,7 @@ fn apply_as(
                     }
                 }
             }
-            if !crate::schema::is_loose(*body) {
+            if !crate::schema::is_loose(*body) && !seared {
                 let soft = weapon.zones.iter().all(|z| z.soft);
                 let blunt = Blunt {
                     body: *body,
