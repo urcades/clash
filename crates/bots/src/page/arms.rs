@@ -489,8 +489,15 @@ impl World {
         } else {
             self.npcs[i].off_hold = None;
         }
-        if let Some(a) = self.npcs[i].angles.as_mut() {
-            r.core.clamp(a);
+        {
+            let n = &mut self.npcs[i];
+            if let Some(a) = n.angles.as_mut() {
+                r.core.clamp(a);
+                // Motion.floor: the root kept off the floor
+                if let Some(c) = self.posture_cache.as_ref() {
+                    super::posture::floor(r, c, &n.pose, a);
+                }
+            }
         }
         // bowPose(body, angles, look, yaw, can, now) (TODO(6e): the bots' draws, Archer's `drawing`)
         {

@@ -114,7 +114,28 @@ impl World {
     }
 
     /// burdenOf (kept for the frame). TODO(6e): Pain.pace.
+    /// woozyOf(id): how deep its blood loss has it (Stage.depth), none while it surges.
+    pub fn woozy_of(&self, id: i64, now: f64) -> f64 {
+        if self.pain.surging(id, now) {
+            return 0.0;
+        }
+        self.blood.get(&id).map_or(0.0, |b| {
+            let pm = b.pm as f64;
+            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
+        })
+    }
+
+    /// burdenOf(id): burdenOf0's, a surging body stepping quicker (Pain.pace).
     pub fn burden_of(&mut self, id: i64, now: f64) -> Burden {
+        let mut b = self.burden_of0(id, now);
+        let k = self.pain.pace(id, now, &super::pain::Knobs::of(&self.tuning));
+        if k != 1.0 {
+            b.step *= k;
+        }
+        b
+    }
+
+    fn burden_of0(&mut self, id: i64, now: f64) -> Burden {
         if let Some(b) = self.burden_memo.get(&id) {
             return *b;
         }
@@ -846,11 +867,7 @@ impl World {
             let struck = n.hit_at > n.mend_seen_at || n.struck_at > n.mend_seen_at;
             let tv = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).map_or(d, |v| v / 1000.0);
             let wrap_ms = { let ms = tv("bandage.wrap_ms", 2500.0); let one = tv("bandage.one_hand_pm", 1600.0); if hands >= 2.0 { ms } else { ms * one / 1000.0 } };
-            let woozy = self.blood.get(&id).map_or(0.0, |b| {
-                // TODO(6e): Pain.surging
-                let pm = b.pm as f64;
-                if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-            });
+            let woozy = self.woozy_of(id, now);
             let ctx = rec! {
                 "wounds" => Val::Arr(self.wounds.iter().filter(|(_, w)| w.body == id).map(|(_, w)| wound_val(w)).collect()),
                 "rolls" => self.held_rest.belts.get(&id).map_or(0.0, |b| b.len() as f64),
@@ -1298,10 +1315,7 @@ impl World {
         }).collect::<std::collections::BTreeSet<_>>().len();
         let leg_pm = self.tuning.get("lodged.leg_pm").copied().filter(|v| v.is_finite()).unwrap_or(600.0);
         let retching = self.retching(id, now);
-        let woozy = self.blood.get(&id).map_or(0.0, |b| {
-            let pm = b.pm as f64;
-            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-        });
+        let woozy = self.woozy_of(id, now);
         let burden = self.burden_of(id, now);
         let speeds = wind::Speeds { run: self.move_c.sv_maxspeed, walk: self.move_c.sv_maxspeed * self.move_c.WALK, slow: ck.speed };
         let held_key = self.held_key(id);

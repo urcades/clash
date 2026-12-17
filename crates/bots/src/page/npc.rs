@@ -16,7 +16,17 @@ pub struct Posture {
     pub go: f64,
     pub span: f64,
     /// `snap`: the angle set eased from (None: none)
-    pub snap: Option<Vec<f64>>,
+    pub snap: Option<clash_core::rig::Angles>,
+    /// the tilt it is settling into (what the stance keeps)
+    pub pitch: f64,
+    pub roll: f64,
+    pub dt: f64,
+    /// `shownLift`: a lying body's height as last shown
+    pub shown_lift: Option<f64>,
+    /// posturePose's memo, by slot (to, from)
+    pub memo: [Option<super::posture::Memo>; 2],
+    /// handTo's memo, by side
+    pub hands: [Option<super::posture::HandMemo>; 2],
 }
 
 pub const STUMBLE_S: f64 = 1.0;
@@ -54,6 +64,8 @@ pub struct Pose {
     pub lame: i64,
     pub hands: [bool; 2],
     pub fall: String,
+    /// `hull`: what it rests on (Motion.hull of its voxels; None: its joints')
+    pub hull: Option<std::sync::Arc<super::posture::Hull>>,
     /// its breath (Wind.breath: phase, depth, sag, gasp), None locked
     pub breath: Option<[f64; 4]>,
 }
@@ -82,6 +94,7 @@ impl Pose {
             lame: 0,
             hands: [true, true],
             fall: "forward".into(),
+            hull: None,
             breath: None,
         };
         p.settle(0, None);

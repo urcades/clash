@@ -162,6 +162,8 @@ pub struct World {
     /// `lungsOf`, `bloodOf`, `breaks`.
     pub lungs: HashMap<i64, f64>,
     pub blood: BTreeMap<i64, crate::net::Blood>,
+    /// painState (Pain)
+    pub pain: super::pain::State,
     pub breaks: Vec<crate::net::Break>,
     /// `blood.wounds`: the open wounds, by `body:seq`, in the order come
     /// (Blood.wounds keeps a wound where it was).
@@ -198,6 +200,8 @@ pub struct World {
     /// solidBodies' partWas: each body's feet when last parted
     pub part_was: HashMap<i64, [f64; 3]>,
     /// cloneFooting's cells (footCache: cost, when) and how many new this bot's frame
+    /// postureCache: what the postures keep for the rig.
+    pub posture_cache: Option<super::posture::Cache>,
     pub foot_cache: std::cell::RefCell<HashMap<(i64, i64, i64), (f64, f64)>>,
     pub foot_new: std::cell::Cell<usize>,
     /// shovedAt: when each body last took a shove
@@ -274,6 +278,18 @@ impl World {
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Pain(rows) => {
+                // each body's pain: a flinch puts a rise back down (painFlinch;
+                // TODO(6e): it breaks a windup). (The page's flinch knock
+                // goes to its clone's guard, not a bot's: none here.)
+                self.pain.take(&rows, now);
+                for id in self.pain.flinches() {
+                    if let Some(n) = self.npc_mut(id) {
+                        n.down_hit = now;
+                    }
+                }
+                // TODO(6e): setLungsOf (Wind.setLungs, Cold.shrink)
+            }
             Msg::Float(f) => self.density.extend(f),
             Msg::Blood(b) => self.blood = b,
             Msg::Organs(rows) => {
@@ -518,6 +534,7 @@ impl World {
                 }
                 self.motion = Some(Box::new(clash_core::motion::Motion::new(r.core.clone())));
                 self.arms_of = super::arms::arms_of(&r);
+                self.posture_cache = super::posture::Cache::new(&r);
                 self.rig = Some(r);
             }
             Err(e) => eprintln!("anatomy: {e}"),

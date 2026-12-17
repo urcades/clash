@@ -568,10 +568,7 @@ impl World {
         let burden = self.burden_of(id, now);
         let walk_k = self.knobs.m("walk") * burden.step;
         let run_k = self.knobs.clone_run_speed.unwrap_or(6.0) * burden.step;
-        let woozy = self.blood.get(&id).map_or(0.0, |b| {
-            let pm = b.pm as f64;
-            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-        });
+        let woozy = self.woozy_of(id, now);
         let legs = self.npcs[i].legs;
         let wk = self.knobs.wind.clone();
         let ck = self.knobs.crouch;
@@ -656,11 +653,30 @@ impl World {
         if fighting {
             self.npc_look(i);
         }
+        let drawn = down::motion(&self.npcs[i].down);
+        let span = down::span(&self.npcs[i].down).unwrap_or(0.0);
         let n = &mut self.npcs[i];
-        // its legs posed (Motion.step, Motion.angles; TODO: crouch posed, posture)
+        // downAndLimp: how long it has been down and each part limp
+        n.pose.down_for = if n.pose.down { (now - n.down_at) / 1000.0 } else { 0.0 };
+        for k in 0..16 {
+            n.pose.limp_for[k] = (now - n.limp_at[k]) / 1000.0;
+        }
+        // its legs posed (Motion.step, Motion.angles; TODO: crouch posed)
         if let (Some(m), Some(a)) = (self.motion.as_mut(), n.angles.as_mut()) {
             let p = &mut n.pose;
             m.step(&mut p.feet, js::max(0.0, p.speed), p.stride, p.travel, p.boost, dt);
+            // its posture, blending (the stumble) from the pose last drawn
+            if n.down_lay && self.rig.is_some() {
+                // layFrom: a limp ended: down, eased from the ragdoll
+                n.down_lay = false;
+                if let Some(y) = n.rag.as_ref().map(|l| l.yaw).filter(|y| y.is_finite()) {
+                    p.yaw = y;
+                    n.state.yaw = y;
+                }
+                super::posture::lay(p, super::posture::fall_of_tilt(js::or0(a.pitch), js::or0(a.roll)), Some(a));
+            }
+            super::posture::posture(p, drawn, dt, Some(a), span);
+            let posing = super::posture::posing(p);
             let st = clash_core::motion::State {
                 speed: js::max(0.0, p.speed),
                 stride: p.stride,
@@ -669,22 +685,34 @@ impl World {
                 travel: p.travel,
                 t: p.t,
                 vy: p.vy,
-                lame_leg: [false, false],
-                down: false,
-                down_for: 0.0,
+                lame_leg: [!p.stand[0] && p.stand[1], !p.stand[1] && p.stand[0]],
+                down: p.down,
+                down_for: p.down_for,
                 look_yaw: p.look_yaw,
                 look_pitch: p.look_pitch,
                 look_waist: f64::NAN,
                 breath: p.breath.filter(|b| b[1] > 0.0 || b[2] > 0.0 || b[3] > 0.0),
                 shiver: 0.0,
-                limp: 0,
-                limp_for: None,
-                dead: false,
+                limp: p.limp as i64,
+                limp_for: (p.limp as i64 != 0).then(|| {
+                    let mut v = vec![0.0; 32];
+                    v[..16].copy_from_slice(&p.limp_for[..16]);
+                    v
+                }),
+                dead: p.dead,
                 crouch: n.crouch.1,
-                posing: false,
+                posing,
             };
             let feet = if p.feet.ready { Some(&p.feet) } else { None };
             m.angles(&st, feet, a);
+            if posing {
+                if let (Some(r), Some(c)) = (self.rig.as_ref(), self.posture_cache.as_ref()) {
+                    super::posture::postured(r, c, p, a);
+                }
+            } else if a.pitch != 0.0 || a.roll != 0.0 {
+                a.pitch = 0.0;
+                a.roll = 0.0;
+            }
         }
         // its arms: the carry (Clone.finish), the gun along its look (gunPose)
         self.npc_arms(i, now, dt);
@@ -695,9 +723,11 @@ impl World {
         // (limp, the ragdoll's pose in its place)
         let want = locked || down::limp(&self.npcs[i].down);
         self.limp_frame(i, want, dt, now);
+        // the stance keeps the tilt of the posture it is settling into
         let n = &mut self.npcs[i];
-        n.state.pitch = 0.0;
-        n.state.roll = 0.0;
+        let (cp_to, cp_pitch, cp_roll) = n.pose.posture.as_ref().map_or((0, 0.0, 0.0), |p| (p.to, p.pitch, p.roll));
+        n.state.pitch = if cp_to == 0 { 0.0 } else { js::or0(cp_pitch) };
+        n.state.roll = if cp_to == 0 { 0.0 } else { js::or0(cp_roll) };
         if let Some(told) = clone::report(&n.state, now) {
             if self.send(&told) {
                 clone::sent(&mut self.npcs[i].state, &told, now);
@@ -727,11 +757,22 @@ impl World {
                 let ids: Option<Vec<String>> = self.rig.as_ref().map(|r| r.parts.iter().map(|p| p.id.clone()).collect());
                 let legs = clone::legs(v.list.iter().filter(|x| x.1 != u16::MAX).map(|x| (i64::from(x.1), i64::from(x.3))), &splits, ids.as_deref());
                 let era = v.era;
+                // what it rests on (Motion.hull)
+                let hull = match (self.rig.as_ref(), self.voxel_mm) {
+                    (Some(r), mm) => super::posture::hull(r.bones.len(), v.body.count, &v.body.bone, &v.local, mm.unwrap_or(25.0) / 2000.0),
+                    _ => None,
+                };
                 let n = &mut self.npcs[i];
                 n.legs_left = Some(legs);
                 n.legs_of = era;
+                n.pose.hull = hull.map(std::sync::Arc::new);
             }
         }
+        // the hands it can lean on (handWorks), which way a blow would fell it
+        let works = [self.hand_works(i, 0), self.hand_works(i, 1)];
+        let n = &mut self.npcs[i];
+        n.pose.hands = works;
+        n.pose.fall = "forward".into(); // TODO(6e): Motion.fallOf(cb.flinch), with pain
         let n = &mut self.npcs[i];
         match n.caps.as_ref().map(|c| c.caps) {
             Some(c) => {
@@ -740,6 +781,19 @@ impl World {
             }
             None => n.state.posture,
         }
+    }
+
+    /// handWorks(rec, n): its hand free (fists worn: only the left) and its arm working.
+    fn hand_works(&self, i: usize, side: usize) -> bool {
+        let id = self.npcs[i].id;
+        let wears = super::weapons::held(&self.holds, id).is_some_and(|h| {
+            self.arms.as_ref().and_then(|ar| ar.row(&h.weapon)).is_some_and(|row| clash_core::attack::style(Some(&clash_core::attack::Row::from_val(row)), None) == clash_core::attack::Style::Fists)
+        });
+        let busy = if wears { side == 1 } else { super::weapons::items(&self.holds, id, self.arms.as_ref()).iter().any(|e| e.left == (side == 0)) };
+        if busy {
+            return false;
+        }
+        self.arm_works(i, side)
     }
 
     /// armWorks(rec, n): none of its arm's parts limp.
@@ -822,10 +876,7 @@ impl World {
             down::Dash { dir, left }
         });
         let id = self.npcs[i].id;
-        let woozy = self.blood.get(&id).map_or(0.0, |b| {
-            let pm = b.pm as f64;
-            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
-        });
+        let woozy = self.woozy_of(id, now);
         let wk = self.knobs.wind.clone();
         let k = self.down_knobs();
         let n = &mut self.npcs[i];
@@ -833,7 +884,7 @@ impl World {
         let hit = n.down_hit > n.down.since;
         let fell = std::mem::take(&mut n.down_fell);
         let moves = (ask.moves)(&able);
-        let c = down::Ask { legs, fell, moves, crouch: ask.crouch, dash, able, wind_ok: n.wind.wind > 0.0 && !super::wind::gasping(&n.wind, now), hurt: 0.0 /* TODO(6e): Pain.wear */, gasp, hit };
+        let c = down::Ask { legs, fell, moves, crouch: ask.crouch, dash, able, wind_ok: n.wind.wind > 0.0 && !super::wind::gasping(&n.wind, now), hurt: self.pain.wear(id, now, &super::pain::Knobs::of(&self.tuning)), gasp, hit };
         let o = down::step(&mut n.down, &c, &k, now);
         if let Some(sp) = o.spend {
             let cost = if sp == down::Spend::Dash { super::wind::cost(super::wind::Cost::Dash(1.0), &wk) } else { k.rise_wind };
