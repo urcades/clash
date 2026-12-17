@@ -258,6 +258,33 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
     format!("{dead} {how}")
 }
 
+/// (Crippling) A death's shape for the log: what killed (`cause` and the
+/// part a bled death names), how long the body lived and how long from its
+/// first blow to its death, and each blow's part in order (`^` after a part
+/// whose blow freed it). Kill times are read from these lines.
+fn anatomy_line(id: BodyId, death: &Death, harms: &[Harm], life_ms: u64) -> String {
+    let name = |p: crate::schema::PartIx| crate::anatomy::PARTS.get(usize::from(p)).map_or("-", |p| p.id);
+    let cause = match death.cause {
+        Cause::Head => "head",
+        Cause::Brain => "brain",
+        Cause::Heart => "heart",
+        Cause::Bled => "bled",
+        Cause::Halved => "halved",
+        Cause::Suffocated => "suffocated",
+    };
+    let blows: Vec<&Harm> = harms.iter().filter(|h| h.cause == crate::harms::BLOW).collect();
+    let first = blows.iter().map(|h| h.at_ms).min();
+    let hit_to_death = first.map_or(-1, |t| death.at_ms as i64 - t as i64);
+    let parts: Vec<String> = blows.iter().map(|h| format!("{}{}", name(h.part), if h.severed != 0 { "^" } else { "" })).collect();
+    format!(
+        "anatomy {id} {cause} part={} weapon={} life_ms={life_ms} hit_to_death_ms={hit_to_death} blows={} [{}]",
+        if death.part == crate::schema::NO_PART { "-" } else { name(death.part) },
+        death.weapon,
+        blows.len(),
+        parts.join(" ")
+    )
+}
+
 /// (Slice 5) How near a body counts toward a spawn's danger (mm), and the
 /// rest of the spawn choice's scale (after Blocks' `spawns::pick`).
 /// (Rules as data, slice 6: a death's reach, `DEATH_NEAR_MM`, is its
@@ -1328,6 +1355,7 @@ impl Match {
             }
         }
         println!("dm: {line}");
+        println!("dm: {}", anatomy_line(id, death, harms, life));
         send_all(inner, &format!("dm-log\n{line}"));
         // (slice 4: a bot a human wants the seat of leaves at its death)
         if inner.slots.get(&id).is_some_and(|s| s.leaving) {
