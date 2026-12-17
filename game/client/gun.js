@@ -100,8 +100,14 @@ window.Gun = (() => {
   // (shellshock: 9 a chip of power armour's black ceramic, 10 a tuft of its gold aramid)
   // (modern guns: 11-13 plasma sparks, green, red, blue; 14-17 a seared
   // gib, glowing white-hot, cooling through orange and red to char)
-  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5, 0.35, 0.35, 0.35, 4.5, 4.5, 4.5, 4.5]; // (s: chips and splinters lie a while)
-  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10, "plasma-green": 11, "plasma-red": 12, "plasma-blue": 13, ember: 14 };
+  // (expressive gibs, Ed 2026-12-17: 18 a wet pink-grey loop of gut, 19 a
+  // dark red lump of liver, heart or lung, torn from an opened core; they
+  // tumble out heavy and lie where they land a long while; 20 a purple
+  // lump of liver or spleen, 21 grey-pink brain; all four pop underfoot,
+  // Gun.squash; 22 a torn scrap of flesh, small, what a pop leaves)
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5, 0.35, 0.35, 0.35, 4.5, 4.5, 4.5, 4.5, 4.5, 30, 30, 30, 30, 12]; // (s: chips and splinters lie a while)
+  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10, "plasma-green": 11, "plasma-red": 12, "plasma-blue": 13, ember: 14, gut: 18, offal: 19, purple: 20, brain: 21, scrap: 22 };
+  const GIB_FIRST = 18, GIB_LAST = 21; // (the gibs that pop)
   const EMBER = 14, EMBER_STEPS = 4; // (a gib cools through shades 14..17, the last 40% of its life as char)
   function debrisNew() {
     return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
@@ -139,15 +145,38 @@ window.Gun = (() => {
         continue;
       }
       const o = 3 * i;
-      if (st.shades[i] >= EMBER) st.shades[i] = EMBER + Math.min(EMBER_STEPS - 1, Math.floor((st.age[i] / st.life[i]) * 5)); // (cooling)
+      if (st.shades[i] >= EMBER && st.shades[i] < EMBER + EMBER_STEPS) st.shades[i] = EMBER + Math.min(EMBER_STEPS - 1, Math.floor((st.age[i] / st.life[i]) * 5)); // (cooling)
       const plasma = st.shades[i] >= 11 && st.shades[i] <= 13;
       st.vel[o + 1] -= (plasma ? 2 : 9.81) * dt; // (a plasma spark hangs, as burning gas)
       const drag = st.shades[i] === 5 + 2 ? 0.92 : 0.985; // (dust hangs a little)
       for (let a = 0; a < 3; a++) { st.vel[o + a] *= drag; st.pos[o + a] += st.vel[o + a] * dt; }
-      if (st.pos[o + 1] < st.floor[i]) { st.pos[o + 1] = st.floor[i]; st.vel[o] = st.vel[o + 1] = st.vel[o + 2] = 0; }
+      if (st.pos[o + 1] < st.floor[i]) {
+        st.pos[o + 1] = st.floor[i];
+        // (expressive gibs: offal lands wet, slides a little, then lies)
+        if (st.shades[i] >= GIB_FIRST && st.vel[o + 1] < -1) { st.vel[o + 1] *= -0.15; st.vel[o] *= 0.45; st.vel[o + 2] *= 0.45; }
+        else st.vel[o] = st.vel[o + 1] = st.vel[o + 2] = 0;
+      }
       i++;
     }
     if (st.next >= st.count) st.next = 0;
+  }
+  // (expressive gibs, Ed 2026-12-17: spilled organs "if they're stepped on
+  // or interacted with, they might pop") The gibs lying still within `r`
+  // (m, across) of foot `p`, and not far above or below it, are popped:
+  // gone at once, each one's place and shade returned for the caller to
+  // burst into scraps and blood.
+  function squash(st, p, r = 0.22) {
+    const out = [];
+    for (let i = 0; i < st.count; i++) {
+      const sh = st.shades[i], o = 3 * i;
+      if (sh < GIB_FIRST || sh > GIB_LAST || st.age[i] < 0.3 || st.age[i] >= st.life[i]) continue;
+      if (st.vel[o] !== 0 || st.vel[o + 1] !== 0 || st.vel[o + 2] !== 0) continue; // (still flying or sliding)
+      const dx = st.pos[o] - p[0], dz = st.pos[o + 2] - p[2], dy = st.pos[o + 1] - p[1];
+      if (dx * dx + dz * dz > r * r || dy > 0.3 || dy < -0.3) continue;
+      out.push({ p: [st.pos[o], st.pos[o + 1], st.pos[o + 2]], shade: sh });
+      st.age[i] = st.life[i]; // (dropped on the next step)
+    }
+    return out;
   }
   // The blood's drops (Blood.drops: { positions, shades, count }) and the
   // debris together, for Render (`out` kept by the caller).
@@ -558,6 +587,6 @@ window.Gun = (() => {
     auto, reloadMs, SUPPORT_M,
     burstOf, restMs, spinMs, zoomOf, twoHand, triggerNew,
     battery, chargeMs, chargeCells, sears, chargeOf, venting, tap, overheat, steer, HOME_CONE, BOLT_RGB, OVER_RGB,
-    meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
+    meetBlock, debrisNew, throwDebris, debrisStep, withDebris, squash, DEBRIS_MAX, SHADE,
   };
 })();
