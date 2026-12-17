@@ -9,6 +9,7 @@ use super::world::World;
 use clash_core::ik::{self, M3, V3};
 use clash_core::js::{self, JsF64};
 use clash_core::rig::{Angles, Root};
+use clash_core::vmath;
 
 const ARMS: [[&str; 4]; 2] = [["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"], ["upper-right-arm", "lower-right-arm", "right-hand", "right-fingers"]];
 const PALM: [V3; 2] = [[0.02, -0.045, -0.01], [-0.02, -0.045, -0.01]];
@@ -444,6 +445,7 @@ impl World {
             let wk = &self.knobs.wind;
             let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
             let n = &mut self.npcs[i];
+            if std::env::var_os("BOTS_DBG").is_some() { eprintln!("wind {} {} {} {}", self.frame_no, id, n.wind.wind, super::wind::strength(&n.wind, now, wk)); }
             live_lag(n, c, &materials, super::wind::strength(&n.wind, now, wk), muscle, dt)
         };
         if std::env::var("BOTS_DBG").is_ok() {
@@ -494,6 +496,20 @@ impl World {
                     // TODO(6e): the guards beside the swing (Attack.guards)
                 } else if let Some(row) = row.as_ref() {
                     m.attack().apply(&r.core, a, None, t, Some(row), left, grip, false);
+                    // (tired, the carried weapon hangs lower, standing: Hands.lower
+                    // by its breath, Hands.carryLow; less as a guard rises)
+                    let n = &mut self.npcs[i];
+                    if let (Some(b), true, false) = (n.pose.breath, standing, pair) {
+                        let gw = super::guard::weight(&mut n.guard, now, f64::NAN);
+                        let side = match clash_core::attack::style(Some(row), grip) {
+                            clash_core::attack::Style::Fists => None,
+                            clash_core::attack::Style::Spear | clash_core::attack::Style::Blade2 => Some(false),
+                            _ => Some(left),
+                        };
+                        if let Some(side_left) = side {
+                            hands_lower(&r.core, a, side_left, carry_low(b) * (1.0 - gw));
+                        }
+                    }
                     // (the live weapon: Attack.lagArm turns its arm by liveLag's offset)
                     if let Some((left, yaw, pitch)) = lag {
                         lag_arm(&r.core, a, left, yaw, pitch);
@@ -699,6 +715,58 @@ fn bare_weight(ph: clash_core::attack::Phase) -> f64 {
 }
 
 /// Attack.lagArm(rig, angles, hand, yaw, pitch).
+/// Hands.carryLow(breath): how much lower a tired carry hangs (m).
+fn carry_low(b: [f64; 4]) -> f64 {
+    const SAG_LOW: f64 = 0.08;
+    const GASP_LOW: f64 = 0.25;
+    let sag = js::min(1.0, js::max(0.0, js::or0(b[2])));
+    let gasp = js::min(1.0, js::max(0.0, js::or0(b[3])));
+    let low = SAG_LOW * sag;
+    low + (GASP_LOW - low) * gasp
+}
+
+/// Hands.lower(rig, angles, side, metres): the arm turned at its shoulder
+/// so its hand hangs `metres` lower in the chest's frame.
+fn hands_lower(rig: &clash_core::rig::Rig, a: &mut clash_core::rig::Angles, left: bool, d: f64) {
+    use clash_core::ik;
+    if !(d > 0.0) {
+        return;
+    }
+    let sk = &rig.side[if left { 0 } else { 1 }];
+    let (Some(sh), Some(el), Some(wr)) = (sk.arm, sk.forearm, sk.hand) else { return };
+    let (Some(pe), Some(pw)) = (rig.joint_part[el], rig.joint_part[wr]) else { return };
+    let (js_, je) = (&rig.joints[sh], &rig.joints[el]);
+    let rs = ik::rotation(js_, &a.v[sh]);
+    let w = ik::apply(&ik::rotation(je, &a.v[el]), rig.parts[pw].pivot);
+    let pv = rig.parts[pe].pivot;
+    let p = ik::apply(&rs, [pv[0] + w[0], pv[1] + w[1], pv[2] + w[2]]);
+    let down = match rig.torso {
+        Some(t) => ik::tapply(&ik::rotation(&rig.joints[t], &a.v[t]), [0.0, -1.0, 0.0]),
+        None => [0.0, -1.0, 0.0],
+    };
+    let r = js::hypot3(p[0], p[1], p[2]);
+    let dd = ik::dot(p, down);
+    let c = ik::cross(p, down);
+    let cl = js::hypot3(c[0], c[1], c[2]);
+    if !(r > 1e-6) || !(cl > 0.0) {
+        return;
+    }
+    let axis = [c[0] / cl, c[1] / cl, c[2] / cl];
+    let turn = vmath::asin(js::min(1.0, (dd + d) / r)) - vmath::asin(js::max(-1.0, js::min(1.0, dd / r)));
+    if !(turn > 0.0) {
+        return;
+    }
+    let (co, s1) = (vmath::cos(turn), vmath::sin(turn));
+    let t = 1.0 - co;
+    let [x, y, z] = axis;
+    let m = [t * x * x + co, t * x * y + s1 * z, t * x * z - s1 * y, t * x * y - s1 * z, t * y * y + co, t * y * z + s1 * x, t * x * z + s1 * y, t * y * z - s1 * x, t * z * z + co];
+    let mut v = [0.0; 3];
+    ik::dofs(js_, &ik::mul(&m, &rs), &mut v[..js_.dofs.len()]);
+    for (k, q) in js_.dofs.iter().enumerate() {
+        a.v[sh][k] = js::min(q.hi, js::max(q.lo, v[k]));
+    }
+}
+
 fn lag_arm(rig: &clash_core::rig::Rig, a: &mut clash_core::rig::Angles, left: bool, yaw: f64, pitch: f64) {
     use clash_core::ik;
     if yaw == 0.0 && pitch == 0.0 {
