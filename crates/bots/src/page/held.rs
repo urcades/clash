@@ -94,6 +94,10 @@ impl World {
         self.gate_holds(next, &gated);
     }
 
+    pub fn holds_arrive_gated(&mut self, next: super::weapons::HoldMap, gated: &BTreeSet<i64>) {
+        self.gate_holds(next, gated);
+    }
+
     fn gate_holds(&mut self, next: super::weapons::HoldMap, gated: &BTreeSet<i64>) {
         let mut shown: super::weapons::HoldMap = next.iter().filter(|((b, _), _)| !gated.contains(b)).map(|(k, v)| (*k, v.clone())).collect();
         for (k, v) in &self.holds {

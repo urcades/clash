@@ -712,25 +712,98 @@ impl World {
         }
     }
 
-    /// botAnew(id, pos, yaw): a bot made anew (cloneReborn: to port).
+    /// botAnew(id, pos, yaw): a bot made anew (cloneReborn), its stance
+    /// said at once, a fresh aim, no foe.
     fn bot_anew(&mut self, id: i64, pos: [f64; 3], yaw: f64, now: f64) {
-        if self.npc_mut(id).is_none() {
+        let Some(i) = self.npcs.iter().position(|n| n.id == id) else {
             self.bots_due.insert(id, (pos, yaw));
             return;
-        }
-        // (what its last cut held is shown first: cloneReborn)
-        if let Some(i) = self.npcs.iter().position(|n| n.id == id) {
-            self.finish_cut(i, now);
-        }
-        let n = self.npc_mut(id).unwrap();
-        // TODO(6c): cloneReborn({ pos, yaw }) whole
-        n.state.pos = pos;
-        n.state.yaw = yaw;
+        };
+        self.clone_reborn(i, pos, yaw, now);
+        let n = &mut self.npcs[i];
         n.state.sent = None;
         n.state.sent_posture = None;
+        n.aim = None;
         n.foe = None;
         n.hit_seen = n.hit_at;
-        // the new one stands, its feet and fall tracker afresh
+    }
+
+    /// cloneReborn({ pos, yaw }) for bot `i`.
+    fn clone_reborn(&mut self, i: usize, pos: [f64; 3], yaw: f64, now: f64) {
+        let id = self.npcs[i].id;
+        // (what its last cut held is shown first)
+        self.finish_cut(i, now);
+        // Bout.remade: what running cuts held of it applied; it is no longer theirs
+        let mut changes = Vec::new();
+        for n in self.npcs.iter_mut() {
+            if let Some(c) = n.f.cut.as_mut() {
+                if c.other == Some(id) || c.targets.contains(&id) {
+                    changes.append(&mut c.q);
+                    if c.other == Some(id) {
+                        c.other = None;
+                    }
+                    c.targets.retain(|&b| b != id);
+                }
+            }
+        }
+        for (body, ch) in changes {
+            self.apply_changes(body, &ch, now);
+        }
+        {
+            let n = &mut self.npcs[i];
+            n.f.swing = None;
+            n.f.early = None;
+            n.f.order = None;
+            n.f.give = None;
+            n.flinch = None;
+        }
+        // clearCloneCaps: Bout.clearBody (its kept caps forgotten; the held
+        // wounds shown when no other body is struck), then its caps
+        self.held.caps.remove(&id);
+        let mut still = self.held_bodies();
+        still.remove(&id);
+        if still.is_empty() {
+            if let Some(w) = self.held.wounds.take() {
+                self.apply_wounds(w);
+            }
+            if self.held.breaks.is_none() {
+                self.held.whole_at = None;
+            }
+        }
+        if let Some(w) = self.held.holds_waiting.take() {
+            if still.is_empty() {
+                self.holds = w;
+            } else {
+                self.holds_arrive_gated(w, &still);
+            }
+        }
+        // (the dead one's wounds and breaks go with it: Blood.dropBody,
+        // Respawn.forgetHeld)
+        self.wounds.retain(|(_, w)| w.body != id);
+        if let Some(w) = self.held.wounds.as_mut() {
+            w.retain(|x| x.body != id);
+        }
+        if let Some(b) = self.held.breaks.as_mut() {
+            b.retain(|x| x.body != id);
+        }
+        self.breaks.retain(|b| b.body != id);
+        self.lungs.insert(id, 1000.0);
+        let place = self.place.as_ref();
+        let minds = {
+            let rng = self.rng.as_mut().expect("the world's rng");
+            let key = "cloneReborn<botAnew<dmRespawn<socket.onmessage<Socket.fire<?";
+            let mut draw = || rng.next(key);
+            let n = &mut self.npcs[i];
+            n.minds.reborn(now, &self.knobs.mind, &mut draw);
+        };
+        let _ = minds;
+        let n = &mut self.npcs[i];
+        n.caps = None;
+        n.pose.limp = 0.0;
+        n.pose.stand = [true, true];
+        n.pose.down = false;
+        n.pose.dead = false;
+        n.pose.down_for = 0.0;
         n.limp_at = [0.0; 16];
         n.down_at = 0.0;
         n.rag = None;
@@ -740,22 +813,31 @@ impl World {
         n.down_throw = None;
         n.down_lay = false;
         n.fall = Default::default();
+        n.live_tracker = Default::default();
+        n.live = None;
         n.walker.vy = 0.0;
         n.walker.air = false;
-        n.dash_drop = 0.0;
-        // (its swing, early press, order and step back gone; its mind's
-        // swing and the swing paid for)
-        n.f.swing = None;
-        n.f.early = None;
-        n.f.order = None;
-        n.f.step_back = None;
+        n.router = Default::default();
+        n.spot = Default::default();
+        let e = clone::Entry { pos: pos.map(|v| v * 1000.0), yaw: yaw * 1000.0, pitch: 0.0, roll: 0.0, posture: clone::STANDING };
+        clone::restore(&mut n.state, Some(&e), place);
+        n.pose.yaw = n.state.yaw;
+        n.pose.settle(0, None);
+        n.dead_at = None;
+        n.senses_prime = true;
         n.mind_swing = None;
         n.mind_swing_end = None;
+        n.take = None;
+        n.crouch = Default::default();
+        n.aim_drop = 0.0;
+        n.dash_drop = 0.0;
+        n.dash_order = None;
+        super::wind::reset(&mut n.wind);
+        n.paid = Some((n.state.dashes as f64, 0.0));
         n.swing_paid = None;
-        n.flinch = None;
-        n.f.give = None;
-        n.f.cut = None;
-        n.live_tracker = Default::default();
+        super::guard::reset(&mut n.guard);
+        n.f.step_back = None;
+        self.dirty(id);
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {
