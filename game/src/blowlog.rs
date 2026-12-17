@@ -202,7 +202,7 @@ pub struct Blow<'a> {
     pub outcome: &'a Outcome,
     /// How many of `outcome.effects` the blade made (the rest: driven in).
     pub blade_did: usize,
-    pub rows: &'a HashMap<&'a VoxelKey, &'a VoxelRow>,
+    pub rows: &'a crate::fxhash::FxMap<&'a VoxelKey, &'a VoxelRow>,
     pub pieces: &'a [(BodyId, Vec<VoxelKey>)],
 }
 

@@ -507,12 +507,11 @@ pub fn range_kit(rung: u32, seed: u64) -> (&'static str, u8, [u8; crate::armour:
 
 /// (The gun range, slice 1) In the range, a body still holding what a
 /// fresh arena gives it (the player's broadsword, the clone's sword and
-/// round shield: `bodies::SPAWN_HOLDS`) has them put home on its rack and
-/// takes a loaded pistol instead, so every run starts with guns; anything
+/// round shield: `bodies::SPAWN_HOLDS`) has them taken away (its racks
+/// hang guns where they would go) and takes a loaded pistol instead, so every run starts with guns; anything
 /// else held is left be. At the arena's setup and after `R`.
 pub fn range_arm(db: &Db<Arena>) -> fold3::Result<()> {
     use crate::bodies::{CLONE, LEFT, PLAYER, RIGHT, SPAWN_HOLDS};
-    use crate::schema::Place;
     if !crate::place::is_range() {
         return Ok(());
     }
@@ -526,16 +525,14 @@ pub fn range_arm(db: &Db<Arena>) -> fold3::Result<()> {
                 if !SPAWN_HOLDS.iter().any(|((b, h), id)| *b == body && *h == hand && *id == item) {
                     continue;
                 }
-                let Some(row) = tx.items.get(&item)? else { continue };
-                // (home to its rack place; one with none, the clone's
-                // sword, goes: `R` makes it again)
-                if let Ok(place) = u8::try_from(row.home) {
-                    crate::bodies::move_item(tx, item, Place::Rack(place))?;
-                } else {
-                    tx.holds.remove(&(body, hand))?;
-                    tx.items.remove(&item)?;
-                    crate::items::forget(tx, item)?;
+                if tx.items.get(&item)?.is_none() {
+                    continue;
                 }
+                // (it goes: the range's racks hang guns in its home place,
+                // and `R` makes it again)
+                tx.holds.remove(&(body, hand))?;
+                tx.items.remove(&item)?;
+                crate::items::forget(tx, item)?;
                 took = true;
             }
             let holds_gun = |tx: &crate::schema::ArenaWrite<'_>| -> fold3::Result<bool> {
@@ -628,6 +625,19 @@ mod tests {
         assert_eq!(rounds(gun).len(), mag, "a full magazine in");
         let left: Vec<usize> = rig(crate::bodies::PLAYER).iter().map(|(_, id, _)| rounds(*id).len()).collect();
         assert_eq!(left.iter().filter(|&&n| n == mag - 3).count(), 1, "the old one back in its pouch: {left:?}");
+        // (the range's racks: guns and magazines, no blades; a magazine
+        // taken goes in the rig, and goes home when the crate changes the rig)
+        let on = |place| db.write(|tx| crate::bodies::item_at(tx, &crate::schema::Place::Rack(place))).unwrap().map(|(id, row)| (id, row.weapon));
+        assert_eq!(on(0).map(|(_, w)| w).as_deref(), Some(crate::gun::PISTOL));
+        assert_eq!(on(4).map(|(_, w)| w).as_deref(), Some(crate::gun::SHOTGUN));
+        assert_eq!(on(13).map(|(_, w)| w).as_deref(), Some(crate::gun::SHOTGUN), "mirrored");
+        assert!(db.read(|r| r.items.iter().map(|row| row.map(|(_, i)| i.weapon)).collect::<fold3::Result<Vec<_>>>()).unwrap().iter().all(|w| w != "broadsword" && w != "bow"));
+        let (loader, _) = on(68).unwrap();
+        crate::rack::swap(&db, crate::bodies::PLAYER, crate::rack::Take::Rack(68), None, 300_000).unwrap();
+        assert!(rig(crate::bodies::PLAYER).iter().any(|(_, id, w)| *id == loader && w == "speedloader"));
+        assert_eq!(rounds(loader).len(), 6);
+        db.write(|tx| crate::gun::restock(tx, crate::bodies::PLAYER)).unwrap();
+        assert_eq!(on(68).map(|(id, _)| id), Some(loader), "home again with the rifle in hand");
     }
 
     #[test]

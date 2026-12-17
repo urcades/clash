@@ -1176,6 +1176,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             let start = std::time::Instant::now();
                             let checked = seat.m.check_blow(req.attacker, req, at_ms);
                             crate::benchstat::blow(start.elapsed());
+                            if matches!(m, ClientMsg::Shot(..)) {
+                                crate::benchstat::shot_checked(start.saturating_duration_since(came), start.elapsed());
+                            }
                             checked.map(|()| m)
                         }
                         ClientMsg::Warm(hour, facts) => Ok(ClientMsg::Warm(*hour, facts.iter().filter(|(b, _)| seat.plays(*b)).cloned().collect())),
@@ -1960,7 +1963,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 _ => crate::gun::reload_stop(&db, body, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
-                strike::apply_shot(&db, arrow, &req, &winds, now_ms()).map(|s| {
+                let start = std::time::Instant::now();
+                let judged = strike::apply_shot(&db, arrow, &req, &winds, now_ms());
+                crate::benchstat::shot_judged(start.elapsed());
+                judged.map(|s| {
                     out.text(&wire::shot(arrow, &s));
                     shove(&s);
                 })

@@ -299,7 +299,8 @@ pub(crate) fn bundle_spots() -> [(i32, i32); 2] {
 /// in their ids (at the first spawn and at `R`); the draws and the arrows
 /// in flight gone. A row already right is not written again.
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
-    let want = spawn_rows();
+    // (the gun range: its racks hang guns, no bows)
+    let want = if crate::place::is_range() { Vec::new() } else { spawn_rows() };
     // (hazards, slice 3: the torches and pots above are `fire::seed`'s)
     let have: Vec<ItemId> = tx
         .read()

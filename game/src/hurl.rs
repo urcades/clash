@@ -38,7 +38,9 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 /// Every knife and javelin home and whole, none other in their ids (at the
 /// first spawn and at `R`), as `gun::seed` does for the guns.
 pub fn seed(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
-    crate::gun::seed_block(tx, FIRST, crate::gear::PACK_FIRST, spawn_rows())
+    // (the gun range: its racks hang guns, no knives or javelins)
+    let want = if crate::place::is_range() { Vec::new() } else { spawn_rows() };
+    crate::gun::seed_block(tx, FIRST, crate::gear::PACK_FIRST, want)
 }
 
 #[cfg(test)]

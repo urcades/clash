@@ -132,3 +132,43 @@ fn summary(v: &mut [u64]) -> String {
     let q = |p: f64| v[((v.len() as f64 * p) as usize).min(v.len() - 1)];
     format!("n={} p50={}µs p95={}µs max={}µs", v.len(), q(0.5), q(0.95), v[v.len() - 1])
 }
+
+/// (Shellshock, late deaths) Every round's `shot` line, always measured:
+/// how long it waited in its socket's queue before it was taken, how long
+/// its blow check took (where its targets were) and how long it took to
+/// judge (`strike::apply_shot`, its transaction). One line every ten
+/// seconds while rounds hit: `shots: waited … · checked … · judged …`.
+struct Shots {
+    waited_us: Vec<u64>,
+    checked_us: Vec<u64>,
+    judged_us: Vec<u64>,
+    since: Instant,
+}
+
+fn shots() -> std::sync::MutexGuard<'static, Shots> {
+    static S: OnceLock<Mutex<Shots>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(Shots { waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A `shot` line waited `waited` in its queue and was checked in `checked`.
+pub fn shot_checked(waited: Duration, checked: Duration) {
+    let mut s = shots();
+    s.waited_us.push(us(waited));
+    s.checked_us.push(us(checked));
+}
+
+/// A `shot` line was judged in `took`.
+pub fn shot_judged(took: Duration) {
+    let mut s = shots();
+    s.judged_us.push(us(took));
+    if s.since.elapsed() < EVERY {
+        return;
+    }
+    let line = format!("shots: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    s.waited_us.clear();
+    s.checked_us.clear();
+    s.judged_us.clear();
+    s.since = Instant::now();
+    drop(s);
+    println!("{line}");
+}

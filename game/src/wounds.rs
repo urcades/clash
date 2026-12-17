@@ -178,7 +178,7 @@ fn facing(
     cells: &[sever::Cell],
     from: &[usize],
     to: &HashSet<usize>,
-    occupied: &HashMap<[i32; 3], usize>,
+    occupied: &crate::fxhash::FxMap<[i32; 3], usize>,
     emptied: &HashSet<[i32; 3]>,
 ) -> Vec<usize> {
     let mut seen: HashSet<[i32; 3]> = from.iter().map(|&i| cells[i].at).collect();
@@ -261,7 +261,7 @@ fn face_wound(
 /// removed (the blade's and the crumbs), the only cells a walk crosses.
 pub struct Faces<'a> {
     cells: &'a [sever::Cell],
-    occupied: HashMap<[i32; 3], usize>,
+    occupied: crate::fxhash::FxMap<[i32; 3], usize>,
     emptied: HashSet<[i32; 3]>,
 }
 
