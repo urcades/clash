@@ -620,6 +620,7 @@ impl Match {
                     tx.dm_seats.clear()?;
                     tx.dm_match.upsert(0, DmMatch { clock_ms: now, began_ms: now, ending_ms: None })
                 })
+                .and_then(|()| unmake_fighters(&db))
                 .map_err(|e| format!("making the match's arena fresh: {e}"))?;
                 (now, BTreeMap::new())
             }
@@ -1618,6 +1619,8 @@ impl Match {
             Ok(n) => println!("dm: {n} corpses and pieces cleared ahead of the reset in {} ms", t.elapsed().as_millis()),
             Err(e) => eprintln!("dm: could not clear ahead of the reset: {e}"),
         }
+        let t_reset = std::time::Instant::now();
+        let (mut t_unmade, mut t_made) = (None, None);
         let r = self
             .db
             .write(|tx| {
@@ -1629,6 +1632,11 @@ impl Match {
                 tx.dm_match.upsert(0, DmMatch { clock_ms: clock, began_ms: now, ending_ms: None })
             })
             .and_then(|()| {
+                t_unmade = Some(std::time::Instant::now());
+                unmake_fighters(&self.db)
+            })
+            .and_then(|()| {
+                t_made = Some(std::time::Instant::now());
                 self.db.write(|tx| {
                     let mut out = Vec::new();
                     for (id, name, b, k, at, outfit) in &made {
@@ -1648,7 +1656,14 @@ impl Match {
         if self.guns {
             strew_round(&self.db, splitmix(&mut inner.roll), now);
         }
-        println!("dm: a new match begins");
+        let ms = |a: Option<std::time::Instant>, b: Option<std::time::Instant>| a.zip(b).map_or(0, |(a, b)| (b - a).as_millis());
+        let now_i = Some(std::time::Instant::now());
+        println!(
+            "dm: a new match begins (the arena reset in {} ms, the duel's bodies taken away in {} ms, the seats' bodies made in {} ms)",
+            ms(Some(t_reset), t_unmade),
+            ms(t_unmade, t_made),
+            ms(t_made, now_i)
+        );
         // (slice 4: the pages load again; the bots' host is told each bot's place)
         inner.outs.retain(|(_, b, out)| *b == HOST || out.text("dm-respawn"));
         for (id, s) in stances {
@@ -1873,11 +1888,23 @@ fn clear_ahead(db: &Db<Arena>) -> fold3::Result<usize> {
 fn fresh_in(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
     tx.dm_deaths.clear()?;
     tx.dm_players.clear()?;
-    crate::bodies::reset_in(tx)?;
-    for body in crate::bodies::FIGHTERS {
-        crate::fighters::unmake(tx, body)?;
-    }
+    crate::bodies::reset_for_match(tx)?;
     tx.tuning.upsert(crate::build::CHOSEN_KEY.to_string(), 1)
+}
+
+/// (Shellshock lag) The duel's two bodies that [`fresh_in`]'s reset made
+/// taken away again, in a transaction of their own after it: in the
+/// reset's, each of their items' voxels removed after its many writes cost
+/// time that grew with them (the reset ran 5.5 s live, 27 s on one core).
+fn unmake_fighters(db: &Db<Arena>) -> fold3::Result<()> {
+    // (one body a transaction: their items' voxels removed in one grew
+    // slower with each)
+    for body in crate::bodies::FIGHTERS {
+        if db.read(|r| r.bodies.contains(&body))? {
+            db.write(|tx| crate::fighters::unmake(tx, body))?;
+        }
+    }
+    Ok(())
 }
 
 /// The death lines a page is told as it comes, at most (with the end's).
