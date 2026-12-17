@@ -8,6 +8,7 @@ pub mod guard;
 pub mod gun;
 pub mod hazard;
 pub mod jsx;
+pub mod live;
 pub mod knobs;
 pub mod movement;
 pub mod npc;

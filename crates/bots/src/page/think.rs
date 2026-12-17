@@ -1403,7 +1403,19 @@ impl World {
                 super::guard::sent(&mut self.npcs[i].guard);
             }
         }
-        // TODO: cb.pose.breath (drawn), Mind.swung after a swing
+        // its breath, drawn (as the player's)
+        {
+            let wk = self.knobs.wind.clone();
+            let frame_ms = self.frame_ms;
+            let n = &mut self.npcs[i];
+            n.pose.breath = if n.f.locked {
+                None
+            } else {
+                let b = wind::breath(&mut n.wind, frame_ms, now, &wk);
+                Some([b.phase, b.depth, b.sag, b.gasp])
+            };
+        }
+        // TODO(6e): Mind.swung after a swing
     }
 
     /// Bout.takeLine and its hip (a one-handed weapon in the hand the take

@@ -830,6 +830,72 @@ impl Built {
         }
     }
 
+    /// exit(b, id, p): p's shallowest way out of block `id` (depth, outward normal).
+    pub fn exit(&self, id: usize, p: [f64; 3]) -> (f64, [f64; 3]) {
+        let (mut depth, mut normal) = (f64::INFINITY, None);
+        for k in 0..3 {
+            let (dl, du) = (p[k] - self.lo(id, k), self.hi(id, k) - p[k]);
+            if dl < depth && !self.covered(id, k, -1, p) {
+                depth = dl;
+                let mut n = [0.0; 3];
+                n[k] = -1.0;
+                normal = Some(n);
+            }
+            if du < depth && !self.covered(id, k, 1, p) {
+                depth = du;
+                let mut n = [0.0; 3];
+                n[k] = 1.0;
+                normal = Some(n);
+            }
+        }
+        match normal {
+            Some(n) => (depth, n),
+            None => (self.hi(id, 1) - p[1], [0.0, 1.0, 0.0]),
+        }
+    }
+
+    /// outPoint(b, p): how far p is into the place (m), the normal into
+    /// the surface, whether it is a floor, the block (−1 none).
+    pub fn out_point(&self, p: [f64; 3]) -> OutPoint {
+        const SKIN: f64 = 0.01;
+        const NEAR: f64 = 0.5;
+        let mut best = OutPoint { depth: f64::NEG_INFINITY, normal: [0.0, -1.0, 0.0], floor: true, block: -1 };
+        let mut test = |id: usize| {
+            let (mut inside, mut out, mut gap, mut side) = (0, 0usize, 0.0, 0.0);
+            for k in 0..3 {
+                let (l, u) = (self.lo(id, k), self.hi(id, k));
+                if p[k] >= l && p[k] <= u {
+                    inside += 1;
+                    continue;
+                }
+                out = k;
+                gap = if p[k] < l { l - p[k] } else { p[k] - u };
+                side = if p[k] < l { 1.0 } else { -1.0 };
+            }
+            let mut take = |depth: f64, n: [f64; 3]| {
+                if depth > best.depth {
+                    best = OutPoint { depth, normal: n, floor: n[1] < -0.5, block: id as i64 };
+                }
+            };
+            if inside == 3 {
+                let (d, n) = self.exit(id, p);
+                take(SKIN + d, n.map(|v| if v == 0.0 { 0.0 } else { -v }));
+            } else if inside == 2 && gap <= NEAR {
+                let mut n = [0.0; 3];
+                n[out] = side;
+                take(SKIN - gap, n);
+            }
+            false
+        };
+        self.near_ground(p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, &mut test, p[1] - NEAR);
+        self.near(p[0] - NEAR, p[2] - NEAR, p[0] + NEAR, p[2] + NEAR, &mut test, p[1] - NEAR);
+        if best.depth == f64::NEG_INFINITY {
+            let g = self.ground_at(p[0], p[2], p[1], 0.0);
+            best = OutPoint { depth: SKIN - (p[1] - g.unwrap_or(self.core.field[1])), normal: [0.0, -1.0, 0.0], floor: true, block: -1 };
+        }
+        best
+    }
+
     /// penAmong(b, p, ids, n, out): the depth p is in the blocks `ids`
     /// (0 in none), the outward normal into out[0..3), the block out[3].
     pub fn pen_among(&self, p: [f64; 3], ids: &[usize], out: &mut [f64; 4]) -> f64 {
@@ -981,6 +1047,15 @@ impl Built {
         self.changed_ids = want.iter().filter(|(_, (l, d))| *l > 0 || *d != 0).map(|(k, _)| *k).collect();
         out
     }
+}
+
+/// outPoint's answer.
+#[derive(Debug, Clone, Copy)]
+pub struct OutPoint {
+    pub depth: f64,
+    pub normal: [f64; 3],
+    pub floor: bool,
+    pub block: i64,
 }
 
 /// Where a stretch first enters a block (Place.segment's answer).

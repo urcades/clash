@@ -54,6 +54,8 @@ pub struct Pose {
     pub lame: i64,
     pub hands: [bool; 2],
     pub fall: String,
+    /// its breath (Wind.breath: phase, depth, sag, gasp), None locked
+    pub breath: Option<[f64; 4]>,
 }
 
 impl Pose {
@@ -80,6 +82,7 @@ impl Pose {
             lame: 0,
             hands: [true, true],
             fall: "forward".into(),
+            breath: None,
         };
         p.settle(0, None);
         p
@@ -232,6 +235,9 @@ pub struct Npc {
     /// its ragdoll while limp (limps), where it was last frame (walkerWas)
     pub rag: Option<super::pose::Limp>,
     pub was: Option<[f64; 3]>,
+    /// the left hand's holds on a shaft (s.leftHold) and a two-handed blade (s.offHold)
+    pub left_hold: clash_core::hold::Hold,
+    pub off_hold: Option<clash_core::hold::Hold>,
 }
 
 /// cb.dashOrder.
@@ -313,6 +319,8 @@ impl Npc {
             legs_of: u64::MAX,
             rag: None,
             was: None,
+            left_hold: Default::default(),
+            off_hold: None,
         }
     }
 }

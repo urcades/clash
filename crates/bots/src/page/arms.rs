@@ -441,10 +441,33 @@ impl World {
                 }
             });
             let t = self.npcs[i].pose.t;
-            if let (Some(row), Some(m), Some(a)) = (row, self.motion.as_mut(), self.npcs[i].angles.as_mut()) {
+            let mut angles = self.npcs[i].angles.take();
+            if let (Some(row), Some(m), Some(a)) = (row, self.motion.as_mut(), angles.as_mut()) {
                 let row = clash_core::attack::Row::from_val(&row);
-                m.attack().apply(&r.core, a, None, t, Some(&row), h.left, Some(f64::from(h.hands)), false);
+                let grip = f64::from(h.hands);
+                m.attack().apply(&r.core, a, None, t, Some(&row), h.left, Some(grip), false);
+                // (two hands: the left on the handle or the shaft, eased on and off)
+                let n = &mut self.npcs[i];
+                if h.hands >= 2 && n.pose.hands[0] {
+                    r.core.clamp(a);
+                    if self.left_hold.is_none() {
+                        self.left_hold = Some(clash_core::hold::Left::new(&r.core));
+                    }
+                    if let Some(Some(l)) = self.left_hold.as_mut() {
+                        if clash_core::attack::style(Some(&row), Some(grip)) == clash_core::attack::Style::Blade2 {
+                            let hand = r.core.side[1].hand.and_then(|j| r.core.joint_part[j]).unwrap_or(0);
+                            clash_core::hold::off_hand(&r.core, hand, l, a, &row, n.off_hold.get_or_insert_with(Default::default), now);
+                        } else {
+                            clash_core::hold::two_hands(&r.core, l, a, &row, &mut n.left_hold, now);
+                        }
+                    }
+                } else {
+                    n.off_hold = None;
+                }
             }
+            self.npcs[i].angles = angles;
+        } else {
+            self.npcs[i].off_hold = None;
         }
         if let Some(a) = self.npcs[i].angles.as_mut() {
             r.core.clamp(a);

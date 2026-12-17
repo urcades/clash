@@ -675,7 +675,7 @@ impl World {
                 look_yaw: p.look_yaw,
                 look_pitch: p.look_pitch,
                 look_waist: f64::NAN,
-                breath: None,
+                breath: p.breath.filter(|b| b[1] > 0.0 || b[2] > 0.0 || b[3] > 0.0),
                 shiver: 0.0,
                 limp: 0,
                 limp_for: None,

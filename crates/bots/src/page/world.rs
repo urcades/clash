@@ -144,6 +144,8 @@ pub struct World {
     pub vox: std::collections::HashMap<i64, super::fly::Vox>,
     /// each body's density (kg/m³: the `float` frame, densityOf)
     pub density: HashMap<i64, i64>,
+    /// Attack's leftCache for the rig (None until asked; Some(None) without a left arm)
+    pub left_hold: Option<Option<clash_core::hold::Left>>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
     /// `Math.random` (the host's: keyed by the page's callers in a replay).
