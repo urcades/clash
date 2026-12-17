@@ -838,9 +838,11 @@ impl Match {
     /// the place it is pulled back to.
     pub fn report(&self, body: BodyId, pose: Pose, t: u64) -> Result<(), [i32; 3]> {
         let _here = self.here();
-        let fastest = self.knob("dm.move_mm_s", 14_000);
-        let slack = self.knob("dm.slack_mm", 1_500);
-        let (rise, rise_s) = (self.knob("place.rise_mm", 1_300), self.knob("place.rise_mm_s", 6_000));
+        // All four limits from the same snapshot, once per incoming pose.
+        let (fastest, slack, rise, rise_s) = self.db.read(|r| {
+            let k = |key, default| crate::tuning::value_in(r, key).map_or(default, |v| v / 1000);
+            (k("dm.move_mm_s", 14_000), k("dm.slack_mm", 1_500), k("place.rise_mm", 1_300), k("place.rise_mm_s", 6_000))
+        });
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return Ok(()) };
         let was = slot.seen.back().map(|(t0, p)| (*t0, p.pos_mm));
@@ -1374,13 +1376,12 @@ impl Match {
             let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(most);
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
             if staying.len() > want {
-                self.let_go(inner, &staying, staying.len() - want, now);
+                self.let_go(inner, &staying, now);
             } else if staying.len() < want && self.match_row().ending_ms.is_none() {
-                for _ in staying.len()..want {
-                    if !self.add_bot(inner, now) {
-                        break;
-                    }
-                }
+                // Building five dressed bodies in one critical section
+                // stalls every socket and pose broadcast. Let players act
+                // between spawns and recheck demand on the next beat.
+                self.add_bot(inner, now);
             }
         }
         // (bots over both cores: each bot to the helper with the fewest, and
@@ -1401,10 +1402,10 @@ impl Match {
         }
     }
 
-    /// (Slice 4) `count` of the bots `staying` let go: the dead and those out
-    /// of the fight (none of their blows, nor any blow on them, within
-    /// `dm.credit_s`) at once, else the rest at their next death.
-    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], mut count: usize, now: u64) {
+    /// Retire at most one bot per pass while players are present. Each
+    /// retirement deletes a body's worth of voxels under the match lock.
+    /// Prefer dead bots, then idle ones. Fighters leave at their next death.
+    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], now: u64) {
         let credit_ms = u64::try_from(self.knob("dm.credit_s", 5).max(0)).unwrap_or(0) * 1000;
         let fighting = |id: BodyId| -> bool {
             self.db
@@ -1419,19 +1420,14 @@ impl Match {
                 })
                 .unwrap_or(true)
         };
-        let mut order: Vec<(u8, BodyId)> = staying
+        let candidate = staying
             .iter()
             .map(|id| {
                 let dead = inner.slots.get(id).is_some_and(|s| s.dead.is_some());
                 (if dead { 0 } else if !fighting(*id) { 1 } else { 2 }, *id)
             })
-            .collect();
-        order.sort();
-        for (rank, id) in order {
-            if count == 0 {
-                break;
-            }
-            count -= 1;
+            .min();
+        if let Some((rank, id)) = candidate {
             if rank < 2 {
                 self.drop_bot(inner, id, now);
             } else if let Some(s) = inner.slots.get_mut(&id) {

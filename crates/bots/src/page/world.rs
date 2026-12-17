@@ -286,6 +286,22 @@ impl World {
                 self.held_rest = h;
             }
             Msg::Rack(places) => self.rack = places,
+            Msg::Ammo(rows, removed) => {
+                for id in removed {
+                    self.arrows.remove(&id);
+                    self.flying.remove(&id);
+                }
+                for (id, a) in rows {
+                    if let Some(f) = self.flying.get_mut(&id) {
+                        if matches!(a, crate::net::Arrow::Flying { .. }) {
+                            f.confirmed = true;
+                        } else if f.confirmed || !matches!(a, crate::net::Arrow::Quiver { .. }) {
+                            self.flying.remove(&id);
+                        }
+                    }
+                    self.arrows.insert(id, a);
+                }
+            }
             Msg::Floor(f) => {
                 // TODO: throwFloor, the stand and shed armour, the sounds
                 self.floor_items = f.items;

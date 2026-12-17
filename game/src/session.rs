@@ -1048,6 +1048,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             if seat.m.stale(seat.body, seat.conn) {
                 continue;
             }
+            if line == "arrows~" {
+                feeds.enable_ammo_deltas();
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("dm-at ") {
                 let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
                 // (slice 4: the bots' helper names the body first)
@@ -1955,7 +1959,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             seat.m.fired(seat.conn, body, f.round, l.from, l.vel);
                         }
                     })
-                    .map_err(|why| format!("body {body}: {why}"))
+                    .map_err(|why| format!("body {body}: round {}: {why}", f.round))
             }
             Ok(ClientMsg::Reload(body, step)) => match step {
                 wire::WRAP_START => crate::gun::reload_start(&db, body, at_ms),

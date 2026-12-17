@@ -351,7 +351,8 @@ window.Net = (() => {
       for (const list of pouches.values()) list.sort((a, b) => a.slot - b.slot);
       return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs, packs };
     }
-    if (kind === "floor") {
+    if (kind === "floor" || kind === "arrows~") {
+      const removed = [];
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`
       // line per armour piece worn: `armour`, a map body → [{ item, piece }];
       // slice 3b: and the suit the piece is from, `<suit>` 0..4, as `suit`)
@@ -380,7 +381,8 @@ window.Net = (() => {
           if (n && n.length === 2) shed.set(n[0], n[1]);
         } else if (inArrows) {
           if (!n) continue;
-          if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
+          if (n[0] === -1 && n.length === 2) removed.push(n[1]);
+          else if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
           else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
           else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
@@ -397,6 +399,7 @@ window.Net = (() => {
           armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
+      if (kind === "arrows~") return { type: "ammo", arrows, removed };
       return { type: "floor", items, armour, stand, arrows, shed };
     }
     if (kind === "rack") {
