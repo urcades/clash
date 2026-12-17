@@ -514,7 +514,7 @@ pub(crate) fn caps_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
             continue;
         }
         let (parts, held) = caps::read(r, body)?;
-        lines.push((body, parts, held, lungs_pm(r, body)?));
+        lines.push((body, parts, held, lungs_pm(r, body)?, crate::cords::numb(r, body)?, crate::cords::cut(r, body)?));
     }
     Ok(wire::caps(&lines))
 }

@@ -237,13 +237,14 @@ pub fn split_with(
                     // and stays with whatever it touches
                     (_, Tissue::EyeLeft | Tissue::EyeRight) => false,
                     (VoxelState::Intact, _) => true,
-                    // crushed muscle (an artery is muscle) still holds a part
-                    // on; crushed bone and anything else crushed does not
-                    (VoxelState::Crushed, Tissue::Muscle | Tissue::Artery) => true,
+                    // crushed muscle (an artery is muscle; cords: so are a
+                    // tendon and the feeling nerve) still holds a part on;
+                    // crushed bone and anything else crushed does not
+                    (VoxelState::Crushed, Tissue::Muscle | Tissue::Artery | Tissue::Tendon | Tissue::Sense) => true,
                     (VoxelState::Crushed, _) => false,
                     // (hazards, slice 3) charred muscle still holds, as
                     // crushed does; nothing else charred
-                    (VoxelState::Charred, Tissue::Muscle | Tissue::Artery) => true,
+                    (VoxelState::Charred, Tissue::Muscle | Tissue::Artery | Tissue::Tendon | Tissue::Sense) => true,
                     (VoxelState::Charred, _) => false,
                 }
         })

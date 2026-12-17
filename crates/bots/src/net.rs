@@ -805,8 +805,9 @@ pub fn decode_text(text: &str) -> Option<Msg> {
             let mut bodies = BTreeMap::new();
             for line in rest.split('\n') {
                 if let Some(n) = ints(line) {
-                    if n.len() == 3 || (n.len() == 4 && n[3] >= 0) {
-                        bodies.insert(n[0], Caps { parts: n[1], caps: n[2], lungs_pm: if n.len() == 4 { n[3] } else { 1000 } });
+                    // (cords: a line may end with its numb and cut-tendon bits)
+                    if n.len() == 3 || ((4..=6).contains(&n.len()) && n[3] >= 0) {
+                        bodies.insert(n[0], Caps { parts: n[1], caps: n[2], lungs_pm: if n.len() >= 4 { n[3] } else { 1000 } });
                     }
                 }
             }

@@ -12169,6 +12169,7 @@ const duelMain = (DM) => {
       breaks: breaks.filter((b) => b.body === PLAYER),
       arrows: Lodged.inBody(arrowsBy, PLAYER),
       parts: caps ? caps.parts : null, caps: caps ? caps.caps : null,
+      numb: caps ? caps.numb | 0 : 0, cut: caps ? caps.cut | 0 : 0, // (cords)
       grasp: { left: fp.grasp.left, right: fp.grasp.right },
       holds: [hand(0), hand(1)],
       stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null,

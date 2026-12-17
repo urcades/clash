@@ -24,7 +24,7 @@ use crate::sculpt::{self, Point};
 
 pub const VOXEL_MM: i32 = 20;
 
-pub const TISSUES: [Tissue; 17] = [
+pub const TISSUES: [Tissue; 19] = [
     Tissue::Skin,
     Tissue::Fat,
     Tissue::Muscle,
@@ -42,6 +42,8 @@ pub const TISSUES: [Tissue; 17] = [
     Tissue::Intestine,
     Tissue::Liver,
     Tissue::Spleen,
+    Tissue::Tendon,
+    Tissue::Sense,
 ];
 
 /// The lowercase name used as a paperdoll element's `type` and `id`.
@@ -64,6 +66,8 @@ pub fn tissue_name(tissue: Tissue) -> &'static str {
         Tissue::Intestine => "intestine",
         Tissue::Liver => "liver",
         Tissue::Spleen => "spleen",
+        Tissue::Tendon => "tendon",
+        Tissue::Sense => "sense",
     }
 }
 
@@ -689,6 +693,77 @@ fn lay_arteries(grid: &Grid, tissue: &mut [Option<Tissue>]) -> Vec<(&'static str
     laid
 }
 
+/// The tendons (cords), left side: (name, part, lowest and highest cell
+/// centre y in mm, behind the bone only). Each takes every Muscle
+/// cell of its part in that band: the wrist's flexors in the lower
+/// forearm, the hamstring behind the knee, the heel cord (Achilles) in the
+/// back of the heel. At 20 mm a joint has no soft cell beside its bone,
+/// so the ligaments are these same cords: one per part, so a part's
+/// `tendon_ok` is one cord's.
+pub const TENDONS: [(&str, PartIx, i32, i32, bool); 3] = [
+    ("wrist", crate::anatomy::LOWER_LEFT_ARM, 0, 1040, false),
+    ("hamstring", crate::anatomy::LEFT_LEG, 440, 620, true),
+    ("heel", crate::anatomy::LEFT_FOOT, 0, 110, true),
+];
+
+/// Lays the cords into a sculpted body's tissues (cords): each tendon
+/// ([`TENDONS`]) takes the Muscle cells of its band, and the
+/// feeling nerve (Sense) runs beside each limb's nerve, one Muscle
+/// neighbour of each limb Nerve cell. Like the arteries they only relabel
+/// Muscle: nothing is made solid and each weighs as the muscle it was, so
+/// the body's shape and weight are as before (only how hard it cuts and
+/// what a cut does differ). Left and right are mirrored. Returns the cells laid by name, for the tests.
+fn lay_cords(grid: &Grid, tissue: &mut [Option<Tissue>]) -> Vec<(&'static str, Vec<Cell>)> {
+    use crate::anatomy::{HEAD, HIPS, NECK, TORSO};
+    let n = grid.len();
+    let at = |tissue: &[Option<Tissue>], c: Cell| grid.index(c).and_then(|i| tissue[i]);
+    let soft = |t: Option<Tissue>| t == Some(Tissue::Muscle);
+    let mut laid = Vec::new();
+    let mut tendon = vec![false; n];
+    for (name, part, lo, hi, behind) in TENDONS {
+        let mine: Vec<Cell> = (0..n)
+            .map(|i| grid.cell(i))
+            .filter(|&c| {
+                let y = centre_mm(c)[1];
+                c[0] > 0 && part_at(c) == part && (lo..=hi).contains(&y) && (!behind || c[2] < 0) && soft(at(tissue, c))
+            })
+            .collect();
+        mark_mirrored(grid, &mut tendon, &mine);
+        laid.push((name, mine));
+    }
+    for i in 0..n {
+        if tendon[i] {
+            tissue[i] = Some(Tissue::Tendon);
+        }
+    }
+    let mut sense = vec![false; n];
+    let mut mine = Vec::new();
+    for i in 0..n {
+        let c = grid.cell(i);
+        if c[0] <= 0 || tissue[i] != Some(Tissue::Nerve) || matches!(part_at(c), HEAD | NECK | TORSO | HIPS) {
+            continue;
+        }
+        // the first soft neighbour, outward (+x) first, then behind, in
+        // front, below and above
+        let order = [[1, 0, 0], [0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [-1, 0, 0]];
+        if let Some(m) = order
+            .iter()
+            .map(|d| [c[0] + d[0], c[1] + d[1], c[2] + d[2]])
+            .find(|&m| part_at(m) == part_at(c) && soft(at(tissue, m)) && !mine.contains(&m))
+        {
+            mine.push(m);
+        }
+    }
+    mark_mirrored(grid, &mut sense, &mine);
+    for i in 0..n {
+        if sense[i] {
+            tissue[i] = Some(Tissue::Sense);
+        }
+    }
+    laid.push(("sense", mine));
+    laid
+}
+
 /// The body as sculpted, before the eyes are set in the face; with its
 /// arteries when `arteries`.
 fn sculpted_with(shape: &sculpt::Shape, arteries: bool) -> [Fill; 16] {
@@ -772,6 +847,8 @@ fn sculpted_with(shape: &sculpt::Shape, arteries: bool) -> [Fill; 16] {
                 tissue[i] = Some(organ_at(centre(grid.cell(i))));
             }
         }
+        // (cords: the tendons and the feeling nerve, laid with them)
+        lay_cords(&grid, &mut tissue);
     }
 
     let mut fills: [Fill; 16] = Default::default();
@@ -1697,6 +1774,12 @@ mod tests {
                         assert_eq!(as_gut(*tb), Tissue::Gut, "{} {ca:?}", PARTS[p].id);
                         continue;
                     }
+                    // (cords: and a muscle cell to a tendon or the
+                    // feeling nerve)
+                    if matches!(*tb, Tissue::Tendon | Tissue::Sense) {
+                        assert_eq!(*ta, Tissue::Muscle, "{} {ca:?}", PARTS[p].id);
+                        continue;
+                    }
                     assert_eq!((*ta, *tb), (Tissue::Muscle, Tissue::Artery), "{} {ca:?}", PARTS[p].id);
                     relabelled += 1;
                 }
@@ -1827,10 +1910,12 @@ mod builds {
     /// (was 0xca57_a57a_4a44_e2f2; see
     /// `without_its_arteries_the_default_body_is_todays`). Re-recorded
     /// again 2026-11-23 for the gut's organs (blood slice 4), labels only:
-    /// was 0xaafd_b2dc_7738_b782.
+    /// was 0xaafd_b2dc_7738_b782. Re-recorded 2026-12-17 for the cords
+    /// (tendons and the feeling nerve, Ed's ask), labels only: was
+    /// 0x176b_70af_5477_c089.
     #[test]
     fn the_default_build_is_todays_body() {
-        const NOW: (u64, usize) = (0x176b_70af_5477_c089, 8614);
+        const NOW: (u64, usize) = (0x2042_8f7c_4ab1_a129, 8614);
         assert_eq!(digest(fills()), NOW);
         assert_eq!(digest(&generate(&sculpt::Shape::DEFAULT)), NOW);
         assert_eq!(digest(&fills_for(&build::DEFAULT)), NOW);
@@ -1845,7 +1930,8 @@ mod builds {
         let mut f = fills().clone();
         for part in &mut f {
             for (_, t) in part.iter_mut() {
-                if *t == Tissue::Artery {
+                // (cords: and the tendons and the feeling nerve)
+                if matches!(*t, Tissue::Artery | Tissue::Tendon | Tissue::Sense) {
                     *t = Tissue::Muscle;
                 }
                 // (slice 4: and the gut's organs back to the gut)
@@ -2393,3 +2479,29 @@ mod automatons {
         assert!(seam_by_ball > 100, "{seam_by_ball}");
     }
 }
+
+#[cfg(test)]
+mod cord_tests {
+    use super::*;
+    use crate::anatomy::PARTS;
+
+    /// Every limb has its cords: the wrist's tendons in an arm or hand,
+    /// the knee's and heel's in a leg or foot, the feeling nerve in each
+    /// limb part.
+    #[test]
+    fn the_cords_are_laid() {
+        let f = fills();
+        let mut by = Vec::new();
+        for (ix, fill) in f.iter().enumerate() {
+            let t = fill.iter().filter(|(_, t)| *t == Tissue::Tendon).count();
+            let s = fill.iter().filter(|(_, t)| *t == Tissue::Sense).count();
+            let n = fill.iter().filter(|(_, t)| *t == Tissue::Nerve).count();
+            by.push((PARTS[ix].id, t, s, n));
+        }
+        let has = |id: &str, tendon: bool| by.iter().any(|(p, t, s, _)| *p == id && if tendon { *t > 0 } else { *s > 0 });
+        assert!(has("lower-left-arm", true) || has("left-hand", true));
+        assert!(has("left-leg", true));
+        assert!(has("upper-left-arm", false) && has("left-leg", false));
+    }
+}
+

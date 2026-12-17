@@ -100,7 +100,7 @@ impl Knobs {
     pub fn per(&self, t: Tissue) -> i64 {
         match t {
             Tissue::Bone => self.bone,
-            Tissue::Nerve => self.nerve,
+            Tissue::Nerve | Tissue::Sense => self.nerve,
             Tissue::Armor | Tissue::EyeLeft | Tissue::EyeRight => self.flesh / 2,
             _ => self.flesh,
         }
@@ -131,7 +131,13 @@ pub fn pain_of(r: &ArenaRead<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3
     let wounds = crate::wounds::of(r, body)?;
     // (the bow, slice 3: a wound an arrow plugs drains a step less)
     let plugged = crate::lodged::plugged(r, body, &wounds)?;
-    let open: u64 = wounds.iter().map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq))).sum();
+    // (cords: a wound in a numb part does not ache)
+    let numb = crate::cords::numb(r, body)?;
+    let open: u64 = wounds
+        .iter()
+        .filter(|(_, w)| !crate::cords::is_numb(numb, w.part))
+        .map(|(seq, w)| crate::bandage::open_drain_as(w, plugged.contains(seq)))
+        .sum();
     let ache = (open as i64).saturating_mul(k.ache) / 1_000_000 + ribs;
     // (weather, slice 6: a numb body feels less of it)
     let numb = crate::cold::numb_pm(r, body, now_ms)?;
