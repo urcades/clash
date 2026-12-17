@@ -857,3 +857,18 @@ fn cripple_survey() {
         }
     }
 }
+
+/// A round pushes its body by its true momentum, what it left in the
+/// body over the body's mass: a pistol round at point blank (most of it
+/// going on through) barely rocks a man; it once threw him 2.5 m/s.
+#[test]
+fn a_round_barely_pushes_its_body() {
+    let db = arena();
+    let from = [0, 1, 2].map(|k| CHEST[k] - FORE[k] * 10_000.0);
+    let round = fired(&db, from, FORE, POINT_BLANK, 40);
+    let req = shot_req(CHEST, FORE, POINT_BLANK, 100.0, 700.0);
+    let s = crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+    let v = s.shoves.iter().find(|(b, _)| *b == CLONE).map_or(0, |(_, v)| v[0].abs().max(v[1].abs()));
+    println!("pistol point blank chest: momentum {}, stopped {}, shove {v} mm/s, {:?}", s.momentum, s.stopped_pm, s.shoves);
+    assert!(v < 100, "a round shoved its body {v} mm/s");
+}
