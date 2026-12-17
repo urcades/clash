@@ -186,7 +186,8 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,
         M::Belt(b, _) | M::Hone(b, _) | M::Mend(b, _) | M::Unbelt(b, _, _) | M::Hang(b, _, _) | M::Unhang(b, _, _) | M::Gear(b, _) => *b,
-        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) => *b,
+        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) | M::Prime(b) | M::CookOff(b) => *b,
+        M::Lob(b, _, _, _, _, _) => *b,
         M::Grab(b, _, _, _) | M::LetGo(b, _) | M::Struggle(b) | M::Wrestle(b, _, _, _) => *b,
         M::Loose(l) => l.body,
         M::Fire(f) => f.body,
@@ -843,7 +844,7 @@ impl Match {
                 let died = if last.is_none() { self.db.read(|r| died_pose(r, id)).ok().flatten() } else { None };
                 let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
                 let seat = DmSeat { who: who.to_string(), name: name.clone(), build: build.to_string(), form, kit, bot: 0, life_ms: now, dead_ms: None, back_ms: None };
-                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit).map_err(|e| format!("could not make your body: {e}"))?;
+                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit, self.guns).map_err(|e| format!("could not make your body: {e}"))?;
                 self.anew(id, Some(&s), now);
                 (s, true)
             }
@@ -978,6 +979,7 @@ impl Match {
             return Err(held);
         }
         slot.seen.push_back((t, pose));
+        crate::grenade::seen(body, &pose);
         while slot.seen.front().is_some_and(|(t0, _)| t.saturating_sub(*t0) > KEEP_MS) {
             slot.seen.pop_front();
         }
@@ -1137,6 +1139,11 @@ impl Match {
             let frame = kit::ws::Prepared::binary(&poses_frame(&poses));
             inner.outs.retain(|(_, _, out)| out.prepared(&frame));
             crate::benchstat::relayed();
+        }
+        // (crippling, round 2) the hand grenades burst on a body or in a
+        // hand since, seen on every page
+        for at in crate::grenade::take_booms() {
+            send_all(&mut inner, &format!("dm-boom\n{} {} {}", at[0], at[1], at[2]));
         }
         if ping {
             let line = format!("dm-ping\n{}", now_ms());
@@ -1445,7 +1452,7 @@ impl Match {
         };
         let Some(slot) = inner.slots.get(&id) else { return };
         let seat = DmSeat { life_ms: now, dead_ms: None, back_ms: None, ..slot.seat() };
-        let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit);
+        let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit, self.guns);
         let conn = inner.next_conn;
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
@@ -1616,7 +1623,7 @@ impl Match {
         let corpse = stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad));
         let who = bot_who(n);
         let seat = DmSeat { who: who.clone(), name: name.clone(), build: BOT_BUILD.into(), form, kit, bot: n, life_ms: now, dead_ms: None, back_ms: None };
-        let s = match lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit) {
+        let s = match lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit, self.guns) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("dm: could not make {name}: {e}");
@@ -1723,7 +1730,7 @@ impl Match {
                 self.db.write(|tx| {
                     let mut out = Vec::new();
                     for (id, name, b, k, at, outfit) in &made {
-                        out.push((*id, make_dressed(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at), *outfit)?));
+                        out.push((*id, make_dressed(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at), *outfit, self.guns)?));
                     }
                     Ok(out)
                 })
@@ -1911,10 +1918,10 @@ fn lays_at_death(guns: bool) -> bool {
     guns && crate::native_bots::wanted(guns)
 }
 
-fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {
+fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit, guns: bool) -> fold3::Result<crate::schema::Stance> {
     db.write(|tx| if tx.read().bodies.contains(&id)? { crate::fighters::lay_in(tx, id, corpse, now_ms) } else { Ok(()) })?;
     db.write(|tx| {
-        let s = make_dressed(tx, id, &seat.name, build, kit, seed, at, outfit)?;
+        let s = make_dressed(tx, id, &seat.name, build, kit, seed, at, outfit, guns)?;
         tx.dm_seats.upsert(id, seat.clone())?;
         tx.dm_players.upsert(seat.who.clone(), seat.name.clone())?;
         Ok(s)
@@ -2123,17 +2130,23 @@ pub fn bot_outfit(r: u64) -> Outfit {
 }
 
 /// (Shellshock) Body `id` made in `kit` (as `fighters::make_in`), wearing
-/// `outfit` in place of the kit's suit when it has one.
+/// `outfit` in place of the kit's suit when it has one, and (`guns`) hand
+/// grenades on its belt.
 #[allow(clippy::too_many_arguments)]
-fn make_dressed(tx: &mut crate::schema::ArenaWrite<'_>, id: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {
+fn make_dressed(tx: &mut crate::schema::ArenaWrite<'_>, id: BodyId, name: &str, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit, guns: bool) -> fold3::Result<crate::schema::Stance> {
+    // (crippling, round 2: in Shellshock every fighter wears hand grenades)
+    let grenades = if guns { crate::grenade::START } else { 0 };
     let Some(fit) = outfit.and_then(crate::outfits::outfit) else {
-        return crate::fighters::make_in(tx, id, name, build, kit, seed, at);
+        let s = crate::fighters::make_in(tx, id, name, build, kit, seed, at)?;
+        crate::grenade::stock(tx, id, grenades)?;
+        return Ok(s);
     };
     // (its kit's weapons and no suit: a suit just put on is not yet seen
     // as worn in this transaction, to be taken off again)
     let bare = crate::kits::Kit { armour: [crate::armour::NONE; crate::armour::PIECES], ..*kit };
     let s = crate::fighters::make_in(tx, id, name, build, &bare, seed, at)?;
     crate::outfits::wear(tx, id, fit, build)?;
+    crate::grenade::stock(tx, id, grenades)?;
     Ok(s)
 }
 
@@ -2155,6 +2168,15 @@ impl Match {
     /// tracer only (the firing page alone judges what it meets).
     pub fn fired(&self, conn: u64, body: BodyId, round: ItemId, from: [i32; 3], vel: [i32; 3]) {
         let line = format!("dm-fire\n{body} {round} {} {} {} {} {} {}", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
+        let mut inner = self.lock();
+        inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
+    }
+
+    /// (Crippling, round 2) A hand grenade thrown on page `conn`, to every
+    /// other page as [`Match::fired`]'s tracer, marked a grenade (a last
+    /// `1`): it bursts where it lands there too.
+    pub fn lobbed(&self, conn: u64, body: BodyId, item: ItemId, from: [i32; 3], vel: [i32; 3]) {
+        let line = format!("dm-fire\n{body} {item} {} {} {} {} {} {} 1", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
         let mut inner = self.lock();
         inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
     }
@@ -2208,7 +2230,7 @@ mod tests {
         crate::arms::seed(&db).unwrap();
         let b = crate::build::named(BOT_BUILD).unwrap();
         let k = crate::kits::KITS[usize::from(crate::kits::offered(true)[0])];
-        let make = |seed| db.write(|tx| make_dressed(tx, 3, "Bot 1", &b, &k, seed, Some([0, 0, 0, 0]), Some("response-swat")));
+        let make = |seed| db.write(|tx| make_dressed(tx, 3, "Bot 1", &b, &k, seed, Some([0, 0, 0, 0]), Some("response-swat"), true));
         let worn = |body| {
             db.read(|r| -> fold3::Result<Vec<String>> {
                 Ok(crate::items::held(r, crate::schema::Holder::Body(body))?.into_iter().filter(|(_, i)| matches!(i.at, crate::schema::Place::Armour { .. })).map(|(_, i)| i.weapon).collect())

@@ -7,6 +7,7 @@ pub mod armour;
 pub mod arms;
 pub mod bandage;
 pub mod givein;
+pub mod grenade;
 pub mod benchstat;
 pub mod blood;
 pub mod blowlog;

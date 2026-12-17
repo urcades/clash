@@ -1323,7 +1323,7 @@ const duelMain = (DM) => {
   }
   function openMenu(down) {
     if (menu.open) return;
-    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves. Hold K to give in: turn what you hold on yourself." : "R reloads a gun. E takes, puts and uses.");
+    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves. Hold K to give in: turn what you hold on yourself. Hold 4 to pull a grenade's pin, let go to throw it (down, you drop it where you lie)." : "R reloads a gun. E takes, puts and uses.");
     Input.setMenu(input, true);
     Sound.ui("open");
     if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
@@ -1688,6 +1688,7 @@ const duelMain = (DM) => {
   const shovedAt = new Map(); // (solid bodies, slice 5) body → when it last took a shove (ms)
   window.duelShoves = () => shovesSeen.slice();
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
+  window.duelFrag = () => ({ ...frag, pouches: pouches.get(PLAYER) || [], all: [...pouches.keys()], belts: [...belts.keys()], held: input.held.has("Digit4") }); // (browser checks: the hand grenades)
   window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
   window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
   function ladderStep(now) {
@@ -3055,6 +3056,15 @@ const duelMain = (DM) => {
   // (crippling) K held in a match: since when, and whether `give-in` went
   const GIVE_IN_MS = 1200;
   const giveIn = { since: null, sent: false };
+  // (crippling, round 2) hand grenades: worn at belt slots FRAG_FIRST..
+  // (the server's grenade::FIRST, WORN), the primed one at FRAG_PRIMED (in
+  // the hand, pin out). 4 pressed pulls the pin (`prime`); let go, it is
+  // thrown along the aim (`lob … 0`) and bursts where it lands, or dropped
+  // where you are (`lob … 1`) when down or crawling; held FRAG_COOK_MS, or
+  // dropped and left that long, its fuse runs out (`cook-off`).
+  const FRAG = "frag", FRAG_FIRST = 5, FRAG_WORN = 2, FRAG_PRIMED = 7, FRAG_COOK_MS = 4000, FRAG_DRAW = 930;
+  const frag = { asked: false, since: null, item: null, dropped: false, sent: false };
+  const fragBones = Array.from({ length: 2 * (FRAG_WORN + 1) }, () => new Float32Array(16));
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
@@ -3391,6 +3401,65 @@ const duelMain = (DM) => {
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
+  // (crippling, round 2) The 4 key and the primed grenade's fuse, each frame.
+  function fragFrame(now, dead) {
+    const held = input.held.has("Digit4") && !input.panel && !input.menuOpen && !dead;
+    const mine = (pouches.get(PLAYER) || []);
+    const primed = mine.find((r) => r.slot === FRAG_PRIMED && r.weapon === FRAG);
+    if (held && !frag.asked && frag.since === null && !fp.locked) {
+      frag.asked = true;
+      if (mine.some((r) => r.weapon === FRAG && r.slot >= FRAG_FIRST && r.slot < FRAG_FIRST + FRAG_WORN) && net) net.send(`prime ${PLAYER}`);
+    }
+    if (frag.since === null) { if (!held) frag.asked = false; return; }
+    if (primed) frag.item = primed.item;
+    // let go: thrown along the aim, or dropped where you lie
+    if (!held && !frag.dropped && frag.item !== null && !frag.sent) {
+      const p = downOf(PLAYER).state, canThrow = Down.allows(p, "throw") && (fp.grasp.left || fp.grasp.right);
+      const dir = bowAim(standEye || player.p, true), from = gunFrom(dir);
+      const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
+      if (canThrow) {
+        // (lobbed up a little over the aim)
+        const d = [dir[0], dir[1] + 0.25, dir[2]], l = Math.hypot(...d), u = d.map((c) => c / l);
+        if (net && net.send(`lob ${PLAYER} ${frag.item} ${mm(from)} ${u.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])} 0`)) {
+          const v = [0, 1, 2].map((k) => u[k] * 14 + Math.max(-2.5, Math.min(2.5, (player.v || [0, 0, 0])[k])));
+          const kg = 0.4;
+          flying.set(frag.item, { s: { p: from.slice(), v }, born: now, done: false, weapon: Gun.GRENADE, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.06, trail: HEADLESS ? null : [from.slice()] });
+          frag.sent = true;
+        }
+      } else {
+        const at = [player.p[0], player.p[1] + 0.15, player.p[2]];
+        if (net && net.send(`lob ${PLAYER} ${frag.item} ${mm(at)} 0 -1000 0 0 0 0 1`)) frag.dropped = true;
+      }
+    }
+    if (!frag.sent && now - frag.since >= FRAG_COOK_MS) {
+      frag.sent = true;
+      if (net) net.send(`cook-off ${PLAYER}`);
+    }
+    if (frag.sent && now - frag.since > FRAG_COOK_MS + 1500) Object.assign(frag, { since: null, item: null, dropped: false, sent: false, asked: held });
+  }
+  // (crippling, round 2) Body `id`'s worn grenades, on the front of its
+  // belt (the server's grenade::SLOT_MM), and the primed one in its right
+  // hand. Drawn ids 930..935 (bodies 1, 2 only).
+  function drawFrags(bodies, id, bones) {
+    if (id < 1 || id > 2 || !rig || !models.has(FRAG)) return;
+    const mine = pouches.get(id) || [];
+    const hips = rig.parts.findIndex((p) => p.id === "hips"), hand = rig.parts.findIndex((p) => p.id === "right-hand" || p.id === "rightHand" || p.id === "hand-right");
+    for (let k = 0; k <= FRAG_WORN; k++) {
+      const drawId = FRAG_DRAW + (FRAG_WORN + 1) * (id - 1) + k, slot = k < FRAG_WORN ? FRAG_FIRST + k : FRAG_PRIMED;
+      const h = mine.find((r) => r.slot === slot && r.weapon === FRAG);
+      const bone = k < FRAG_WORN ? hips : hand >= 0 ? hand : hips;
+      // (a dropped one lies at the feet; drawn so on its own page)
+      const lying = k === FRAG_WORN && id === PLAYER && frag.dropped;
+      if (!h || bone < 0) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      const out = fragBones[(FRAG_WORN + 1) * (id - 1) + k], o = 16 * bone;
+      const at = k < FRAG_WORN ? [k ? 0.15 : -0.15, -0.01, 0.13] : [0, -0.06, 0.03];
+      for (let i = 0; i < 12; i++) out[i] = bones[o + i];
+      for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
+      if (lying) { out.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]); out[12] = player.p[0] + 0.3; out[13] = player.p[1] + 0.05; out[14] = player.p[2]; }
+      out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+      if (showWeapon(drawId, FRAG, false)) bodies.push({ id: drawId, bones: out, rest: swordRest, hide: NO_HIDE });
+    }
+  }
   const gunFrom = (dir) => { const e = standEye || [player.p[0], player.p[1] + 1.6, player.p[2]]; return [e[0] + dir[0] * 0.55, e[1] - 0.07 + dir[1] * 0.55, e[2] + dir[2] * 0.55]; };
   // (Shellshock, from Blocks) A pull of the trigger, the player's or the
   // clone's alike: the gun's pellets (one, or a shotgun shell's eight) of
@@ -3604,6 +3673,9 @@ const duelMain = (DM) => {
     st.w = want ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS); // (at 1 it stays: not eased down while wanted)
     st.look = null;
     if (!gun || !(st.w > 0) || !rig) return;
+    // (crippling: K held, the gun turns round on the player, its muzzle
+    // coming back at the face over the first two thirds of the hold)
+    if (body === PLAYER && giveIn.since !== null && !giveIn.sent) look = giveInLook(look, Math.min(1, (now - giveIn.since) / (GIVE_IN_MS * 0.66)));
     const kick = Gun.kickAt(body === PLAYER ? gunRecoil : cb.recoil, now, muscleOf(body), gunHands(body, gun)); // (slice 4: the clone's own)
     // (slice 3: a gun held in both hands is shouldered, the trigger hand
     // nearer, the other on its fore-end)
@@ -3618,6 +3690,14 @@ const duelMain = (DM) => {
     st.kick = kick;
     st.item = gun.item;
     st.side = gun.hand ? "right" : "left";
+  }
+  // (crippling) The look `look` (world, unit) turned `u` (0..1, eased) of
+  // the way round to point back at the face: up a little, then behind.
+  function giveInLook(look, u) {
+    const e = u * u * (3 - 2 * u), back = [-look[0], 0.45, -look[2]];
+    const v = [0, 1, 2].map((k) => look[k] * (1 - e) + back[k] * e + (k === 1 ? Math.sin(Math.PI * e) * 0.6 : 0));
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return v.map((c) => c / l);
   }
   // (for the console and the browser checks: the gun's state)
   window.duelGun = () => ({ shows: [...gunShows].map(([b, st]) => ({ b, w: st.w, can: st.can, held: st.held, look: st.look, miss: st.miss, kind: st.weapon })), swing: !!fp.swing, reload: gunReload.since, recoil: { ...gunRecoil } });
@@ -5730,10 +5810,20 @@ const duelMain = (DM) => {
     },
     // (Shellshock) another page's round: flown here as a tracer only (its
     // page judges what it meets), heard as a shot where it left
+    // (crippling, round 2) the pin is out of the player's grenade
+    primed(msg) {
+      if (msg.body !== PLAYER) return;
+      Object.assign(frag, { since: performance.now(), item: msg.item, dropped: false, sent: false });
+    },
+    // (crippling, round 2) a hand grenade burst on a body, in a hand or
+    // where it was dropped: seen and heard here as any grenade's
+    dmBoom(msg) {
+      grenadeBurst(null, { weapon: Gun.GRENADE }, msg.at, null, performance.now(), false);
+    },
     dmFire(msg) {
       if (flying.has(msg.round) || !arms) return;
-      const gun = arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
-      const weapon = gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
+      const gun = msg.frag ? null : arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
+      const weapon = msg.frag ? Gun.GRENADE : gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
       muzzleFlash(msg.from, msg.v, kg, performance.now());
       flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
@@ -6466,6 +6556,20 @@ const duelMain = (DM) => {
         }
         for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
+      }
+      // (crippling, round 2: a hand grenade, the browser's own model: an
+      // olive egg about 6 cm across, a steel spoon and ring at its top)
+      {
+        const fc = [], fs = Voxels.create(), fpts = [], OLIVE = [84, 92, 52], STEEL = [150, 152, 158];
+        const R = Math.max(1, Math.round(0.03 / metres)), H = Math.round(0.045 / metres);
+        for (let x = -R; x <= R; x++) for (let y = -H; y <= H; y++) for (let z = -R; z <= R; z++) {
+          if ((x * x) / (R * R + 0.5) + (y * y) / (H * H + 0.5) + (z * z) / (R * R + 0.5) > 1) continue;
+          fc.push({ part: 0, x, y, z, rgb: OLIVE.map((c) => c - ((x + y + z) & 1) * 10) });
+        }
+        for (let y = H + 1; y <= H + 2; y++) fc.push({ part: 0, x: 0, y, z: 0, rgb: STEEL });
+        fc.push({ part: 0, x: 1, y: H, z: 0, rgb: STEEL }, { part: 0, x: R, y: H - 1, z: 0, rgb: STEEL });
+        for (const v of fc) { Voxels.put(fs, v.part, v.x, v.y, v.z, 0, 0, v.rgb); fpts.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(FRAG, { cells: fc, set: fs, points: Float32Array.from(fpts) });
       }
       // (Shellshock: an ammo box lying about the yard, the browser's own
       // model: an olive steel can about 30 cm long, a pale band round it and
@@ -12677,6 +12781,8 @@ const duelMain = (DM) => {
         }
       }
     }
+    // (crippling, round 2: hand grenades, the 4 key)
+    if (DM) fragFrame(now, playerState === "dead");
     else if (testAsked === "hand" && !fp.locked) testStrike(now);
     const cloneDashAsked = Input.takeCloneDash(input) && !fp.locked; // (a testing aid: the clone's dash, below)
     // (a hand's button while E is held: a take or a put-down, read every
@@ -13661,6 +13767,7 @@ const duelMain = (DM) => {
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
         drawRig(bodies, PLAYER, bones); // (the gun range, slice 2)
+        drawFrags(bodies, PLAYER, bones); // (crippling, round 2)
         drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }
       // (deathmatch, slice 2) each npc posed and drawn, by the one wiring
@@ -13896,6 +14003,7 @@ const duelMain = (DM) => {
           drawStowed(bodies, cb.id, cb.draw.stowed, cb.bones, cb.stowedBones); // (3D-4)
           drawBelt(bodies, cb.id, cb.bones); // (blood, slice 2)
           drawRig(bodies, cb.id, cb.bones); // (the gun range, slice 2)
+          drawFrags(bodies, cb.id, cb.bones); // (crippling, round 2)
           drawHung(bodies, cb.id, cb.bones); // (inventory, slice 1)
         } else for (const r of Object.values(lastHeld.get(cb.id))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
       };

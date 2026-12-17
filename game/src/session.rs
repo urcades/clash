@@ -1185,7 +1185,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
-                | "pull-stop" | "pull-from" | "give-in" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
+                | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
                 | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle"),
             ) => Some(word),
@@ -1943,6 +1943,19 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 Some(seat) => seat.m.give_in(body, now_ms()),
                 None => Err("give-in: only in a match".into()),
             },
+            // (crippling, round 2) hand grenades: the pin, the throw or drop, the fuse
+            Ok(ClientMsg::Prime(body)) => crate::grenade::prime(&db, body, at_ms).map(|item| {
+                out.text(&format!("primed\n{body} {item}"));
+            }),
+            Ok(ClientMsg::Lob(body, item, from, dir, vel, drop_it)) => crate::grenade::lob(&db, body, item, from, dir, vel, drop_it, at_ms).map(|speed| {
+                if speed > 0
+                    && let Some(seat) = &seat
+                    && let Ok(Some(l)) = db.read(|r| r.loosed.get(&item))
+                {
+                    seat.m.lobbed(seat.conn, body, item, l.from, l.vel);
+                }
+            }),
+            Ok(ClientMsg::CookOff(body)) => crate::grenade::cook_off(&db, body, now_ms()).map(|_| ()),
             Ok(ClientMsg::CloneBloodTo(pm)) => crate::blood::set_left(&db, bodies::CLONE, pm, now_ms()),
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),
@@ -2068,7 +2081,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // (modern guns, slice 3: a grenade bursts; counted with the meetings)
             Ok(ClientMsg::Burst(item, at)) => {
                 if meets_rate.allow(came) {
-                    crate::blast::burst(&db, item, at, now_ms()).map(|_| ())
+                    crate::blast::burst(&db, item, at, now_ms()).map(|_| crate::grenade::thrown_burst(&db, item, at, now_ms()))
                 } else {
                     Err("slow down".into())
                 }

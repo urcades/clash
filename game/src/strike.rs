@@ -2886,7 +2886,10 @@ fn apply_as(
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     // (deeper cuts, slice 1: the blow log's line, printed once committed)
     let mut line: Option<String> = None;
+    // (crippling, round 2: the hand grenades the blow sets off, once written)
+    let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
     let done = db.write(|tx| {
+        set_off.borrow_mut().clear();
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
         let bleed = crate::blood::Knobs::read(&tx.read())?;
@@ -4393,6 +4396,41 @@ fn apply_as(
                 }
             }
         }
+        // (crippling, round 2) a blow near a worn hand grenade, or on a hand
+        // holding one with its pin out, sets it off
+        for (body, placed, _, _) in &placed_bodies {
+            if crate::schema::is_loose(*body) {
+                continue;
+            }
+            let contacts: Vec<(PartIx, [i16; 3], [f32; 3])> = outcome
+                .effects
+                .iter()
+                .filter(|(k, _)| k.body == *body)
+                .filter_map(|(k, _)| placed.iter().find(|p| p.key == *k).map(|p| (k.part, [k.x, k.y, k.z], p.world_mm)))
+                .collect();
+            if contacts.is_empty() {
+                continue;
+            }
+            for hit in crate::grenade::hit_on_body(&tx.read(), *body, &contacts)? {
+                set_off.borrow_mut().push(hit);
+            }
+        }
+        if shot.is_some() {
+            let last = req.path.len().saturating_sub(1);
+            let upto = if outcome.stopped_pm >= 0 {
+                ((i64::from(outcome.stopped_pm) * last as i64 + 999) / 1000).clamp(0, last as i64) as usize
+            } else {
+                last
+            };
+            let tips: Vec<[f64; 3]> = req.path[..=upto.min(last)].iter().map(|p| p.tip.map(f64::from)).collect();
+            for (body, _, bones, _) in &placed_bodies {
+                for hit in crate::grenade::grazed(&tx.read(), *body, bones, &tips)? {
+                    if !set_off.borrow().iter().any(|(i, _)| *i == hit.0) {
+                        set_off.borrow_mut().push(hit);
+                    }
+                }
+            }
+        }
         // (the bow, slice 3) a blow whose path crosses a lodged shaft snaps
         // it there (the shaft falls as debris, the head stays in) and tears
         // its wound (below, once the wounds are written)
@@ -4851,6 +4889,11 @@ fn apply_as(
         && let Some(line) = line
     {
         crate::blowlog::write(&line);
+    }
+    if done.is_ok() {
+        for (item, at) in set_off.into_inner() {
+            let _ = crate::grenade::set_off(db, item, at, now_ms);
+        }
     }
     done
 }
@@ -13396,7 +13439,7 @@ mod apply_tests {
     fn a_piece_lands_and_is_struck_by_the_place() {
         let db = arena();
         forearm_piece(&db, clone_pose().ints(), STILL);
-        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL) };
+        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL), seen: false };
         let j = db.read(|r| crate::fall::judge(r, &l)).unwrap().unwrap();
         assert!(!j.feet && j.units > 0, "{j:?}");
         let s = crate::fall::land(&db, &l, T0).unwrap().expect("it lands");
