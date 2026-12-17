@@ -1062,13 +1062,14 @@ pub(crate) enum Text {
     Kind,
     Blood,
     Organs,
+    Grabs,
     Pain,
     Wounds,
     Tuning,
     Caps,
 }
 
-const TEXTS: usize = 18;
+const TEXTS: usize = 19;
 
 type Lines = BTreeMap<String, String>;
 
@@ -1114,6 +1115,7 @@ impl Hub {
             Feed::new("kind", s::kind_frame, whole),
             Feed::new("blood", s::blood_frame, whole),
             Feed::new("organs", s::organs_frame, whole),
+            Feed::new("grabs", s::grabs_frame, whole),
             Feed::new("pain", s::pain_frame, whole),
             Feed::new("wounds", s::wounds_frame, whole),
             Feed::new("tuning", tuning_read, changed_knobs),
@@ -1159,6 +1161,9 @@ impl Hub {
             t(Text::Blood).run((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
             // (slice 4) retching and breath follow their rows and the wounds
             t(Text::Organs).run((r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe()), w.clone(), st.clone());
+            // (grappling, slice 1) the holds that stand: their rows, and
+            // what lets one go (a hand cut or filled, a death, a faint)
+            t(Text::Grabs).run((r.grabs.subscribe(), r.holds.subscribe(), r.caps.subscribe()), w.clone(), st.clone());
             // (slice 3) pain follows its rows and the wounds (their ache)
             t(Text::Pain).run((r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
