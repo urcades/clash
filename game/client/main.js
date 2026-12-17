@@ -6224,6 +6224,21 @@ const duelMain = (DM) => {
         for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
       }
+      // (Shellshock: an ammo box lying about the yard, the browser's own
+      // model: an olive steel can about 30 cm long, a pale band round it and
+      // a carry handle on its lid, big enough to spot across the court)
+      {
+        const ac = [], as = Voxels.create(), ap = [], OLIVE = [92, 98, 58], DARK = [70, 74, 44], BAND = [214, 196, 120], STEEL = [80, 82, 86];
+        const L = Math.round(0.15 / metres), W = Math.round(0.07 / metres), H = Math.round(0.18 / metres);
+        for (let x = -L; x < L; x++) for (let y = 0; y < H; y++) for (let z = -W; z < W; z++) {
+          const edge = (x === -L || x === L - 1) + (z === -W || z === W - 1) + (y === 0 || y === H - 1) >= 2;
+          const rgb = edge ? DARK : Math.abs(x) <= 1 ? BAND : OLIVE;
+          ac.push({ part: 0, x, y, z, rgb });
+        }
+        for (let x = -3; x <= 3; x++) ac.push({ part: 0, x, y: H + (Math.abs(x) < 3 ? 1 : 0), z: 0, rgb: STEEL });
+        for (const v of ac) { Voxels.put(as, v.part, v.x, v.y, v.z, 0, 0, v.rgb); ap.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(Rack.AMMO_BOX, { cells: ac, set: as, points: Float32Array.from(ap) });
+      }
       // (the gun range's racks: the revolver's speedloader, a black ring of
       // six brass rounds about a knurled knob, about 4 cm across)
       {
@@ -9312,7 +9327,7 @@ const duelMain = (DM) => {
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
       if (!floorItem || !floorItem.has(piece.id)) continue;
-      if (!arms.weapons[piece.item] && !(debris && piece.item === "debris")) continue; // (items as matter, 2a: debris is no weapon to take)
+      if (!arms.weapons[piece.item] && !(debris && piece.item === "debris") && !Rack.isMag(piece.item) && piece.item !== Rack.AMMO_BOX) continue; // (items as matter, 2a: debris is no weapon to take) (Shellshock: a magazine or an ammo box lying about is taken too)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;

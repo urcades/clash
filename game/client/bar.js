@@ -21,7 +21,7 @@ window.Bar = (() => {
   const GOLD = "#e8c46a", TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", FAINT = "rgba(236,233,225,0.32)";
   const PANEL = "background:rgba(12,12,14,0.62);border:1px solid rgba(255,255,255,0.08);border-radius:4px;";
   const FONT = "ui-monospace,Menlo,Consolas,monospace";
-  const NAMES = { broadsword: "sword", "morning-star": "morning star", "oil-pot": "oil pot", roll: "bandage", "pistol-mag": "pistol mag", "rifle-mag": "rifle mag", "carbine-mag": "carbine mag" };
+  const NAMES = { broadsword: "sword", "morning-star": "morning star", "oil-pot": "oil pot", roll: "bandage", "pistol-mag": "pistol mag", "rifle-mag": "rifle mag", "carbine-mag": "carbine mag", "ammo-box": "ammo box" };
   const nameOf = (id) => (!id ? "" : Object.hasOwn(NAMES, id) ? NAMES[id] : String(id).replace(/-/g, " "));
   const MOST_PX = 3; // css px a voxel at most: a pistol stays small beside a rifle
   const PLACES = { sheath: "sheath", back: "back", hip: "hip", strap: "strap" };
