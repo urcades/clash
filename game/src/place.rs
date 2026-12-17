@@ -48,12 +48,14 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// each yard thread's own file (2026-12-17), so they don't collide in one:
 /// the columns' capitals, bases and weeds, which also holds the decor's
 /// shared materials (oldstone .. fern) and their `soft` rows; the sunk
-/// garden under the court; the colonnade's vaults and the iron work.
+/// garden under the court; the colonnade's vaults and the iron work; the
+/// statues (written by tools/yard-statues.py).
 const YARD: &str = concat!(
     include_str!("../models/yard.txt"),
     include_str!("../models/yard-columns.txt"),
     include_str!("../models/yard-garden.txt"),
-    include_str!("../models/yard-vaults.txt")
+    include_str!("../models/yard-vaults.txt"),
+    include_str!("../models/yard-statues.txt")
 );
 
 /// The plans by name: the field (the arena, project 10), the ring, the
@@ -589,6 +591,10 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     share2: p[1],
                 });
                 have.1 = true;
+            }
+            // (the yard, worn) paint only: the client draws it, the server has no use for it
+            "wear" => {
+                ints(1, 4)?;
             }
             "flat" => plan.flats.push(ints(1, 6)?.try_into().unwrap()),
             "dip" => plan.dips.push(ints(1, 6)?.try_into().unwrap()),
