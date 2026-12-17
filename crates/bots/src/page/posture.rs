@@ -1,0 +1,807 @@
+//! motion.js's postures (kneeling, sitting, dragging, lying), posed over
+//! the core's standing pose: Motion.posture, settle, lay, hull, postured,
+//! floor. Line for line with the JavaScript.
+
+use super::npc::{Pose, Posture};
+use super::rig::Rig;
+use clash_core::ik::{self, M3, V3};
+use clash_core::js;
+use clash_core::rig::{Angles, Root};
+
+const RAD: f64 = 180.0 / std::f64::consts::PI;
+const BEND: usize = 1;
+const SIDE: usize = 2;
+const YAW: usize = 0;
+const PITCH: usize = 1;
+const FLEX: usize = 0;
+const ABD: usize = 1;
+const ANKLE_PITCH: usize = 0;
+const KNEE_PAD: f64 = 0.05;
+const DOWN_FOOT: f64 = -35.0;
+const STUMBLE_S: f64 = 1.0;
+const STUMBLE_ROLL: f64 = 12.0;
+const STRIDES: [f64; 4] = [0.0, 0.18, 0.12, 0.25];
+const SWING_KNEE: f64 = 0.04;
+const SWING_FOOT: f64 = 0.06;
+const SWING_HAND: f64 = 0.06;
+const SHIN_RISE: f64 = 15.0;
+const GO_RATE: f64 = 3.0;
+const SETTLE_LIFT_S: f64 = 0.07;
+const HAND_TOL: f64 = 0.0005;
+const SIDES: [&str; 2] = ["left", "right"];
+const ID3: M3 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp01((x - a) / (b - a));
+    t * t * (3.0 - 2.0 * t)
+}
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+fn toward(x: f64, to: f64, most: f64) -> f64 {
+    x + js::max(-most, js::min(most, to - x))
+}
+fn sub(p: V3, q: V3) -> V3 {
+    [p[0] - q[0], p[1] - q[1], p[2] - q[2]]
+}
+fn hyp(v: V3) -> f64 {
+    js::hypot3(v[0], v[1], v[2])
+}
+fn rot3(gm: &[f32], b: usize) -> M3 {
+    let o = 16 * b;
+    [0, 1, 2, 4, 5, 6, 8, 9, 10].map(|i| f64::from(gm[o + i]))
+}
+fn pos3(gm: &[f32], b: usize) -> V3 {
+    [f64::from(gm[16 * b + 12]), f64::from(gm[16 * b + 13]), f64::from(gm[16 * b + 14])]
+}
+
+/// What a body rests on: a few points per bone (Motion.hull).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hull {
+    pub bone: Vec<u16>,
+    pub local: Vec<f32>,
+}
+
+fn hull_dirs() -> Vec<[i32; 3]> {
+    fn gcd(p: i32, q: i32) -> i32 {
+        if q != 0 { gcd(q, p % q) } else { p.abs() }
+    }
+    let mut out = Vec::new();
+    for x in -2..=2 {
+        for y in -2..=2 {
+            for z in -2..=2 {
+                if (x != 0 || y != 0 || z != 0) && gcd(gcd(x, y), z) == 1 {
+                    out.push([x, y, z]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Motion.hull(rig, body, half): from a body's voxels (bone, local) as
+/// Cut.rigid gives them; None with none.
+pub fn hull(nb: usize, count: usize, bone: &[u16], local: &[f32], half: f64) -> Option<Hull> {
+    let dirs = hull_dirs();
+    let mut best: Vec<Vec<(f64, i64)>> = (0..nb).map(|_| vec![(f64::NEG_INFINITY, -1); dirs.len()]).collect();
+    for i in 0..count {
+        let b = bone[i] as usize;
+        let (x, y, z) = (f64::from(local[3 * i]), f64::from(local[3 * i + 1]), f64::from(local[3 * i + 2]));
+        if b >= nb {
+            continue;
+        }
+        for (k, u) in dirs.iter().enumerate() {
+            let d = f64::from(u[0]) * x + f64::from(u[1]) * y + f64::from(u[2]) * z;
+            if d > best[b][k].0 {
+                best[b][k] = (d, i as i64);
+            }
+        }
+    }
+    let (mut ob, mut ol) = (Vec::new(), Vec::new());
+    for (b, row) in best.iter().enumerate() {
+        let mut seen = std::collections::HashSet::new();
+        for (k, r) in row.iter().enumerate() {
+            let u = dirs[k];
+            let corner = r.1 * 27 + i64::from((u[0].signum() + 1) * 9 + (u[1].signum() + 1) * 3 + (u[2].signum() + 1));
+            if r.1 < 0 || !seen.insert(corner) {
+                continue;
+            }
+            ob.push(b as u16);
+            for c in 0..3 {
+                ol.push((f64::from(local[3 * r.1 as usize + c]) + f64::from(u[c].signum()) * half) as f32);
+            }
+        }
+    }
+    if ob.is_empty() {
+        return None;
+    }
+    Some(Hull { bone: ob, local: ol })
+}
+
+/// Without the body's voxels: the joints' places (jointHull).
+fn joint_hull(rig: &Rig) -> Hull {
+    let (mut bone, mut local) = (Vec::new(), Vec::new());
+    for (i, b) in rig.bones.iter().enumerate() {
+        bone.push(i as u16);
+        local.extend([0.0f32; 3]);
+        if let Some(k) = b.knee {
+            bone.push(i as u16);
+            local.extend([k[0] as f32, (k[1] - KNEE_PAD) as f32, k[2] as f32]);
+        } else if let Some(p) = b.parent {
+            bone.push(p as u16);
+            local.extend(rig.parts[i].pivot.map(|v| v as f32));
+        }
+    }
+    Hull { bone, local }
+}
+
+#[derive(Debug, Clone)]
+struct Geo {
+    knee: V3,
+    shin: V3,
+    l1: f64,
+    ankle: V3,
+    out: f64,
+}
+
+/// A side's joints (N[side]) and bones.
+#[derive(Debug, Clone, Default)]
+struct Keys {
+    leg: Option<usize>,
+    knee: Option<usize>,
+    foot: Option<usize>,
+    arm: Option<usize>,
+    forearm: Option<usize>,
+    hand: Option<usize>,
+    fingers: Option<usize>,
+}
+#[derive(Debug, Clone)]
+struct SideP {
+    leg_b: Option<usize>,
+    arm_b: Option<usize>,
+    hand_b: Option<usize>,
+    fingers_b: Option<usize>,
+    c1: Option<V3>,
+    c2: Option<V3>,
+    arm_parent: Option<usize>,
+    fpiv: V3,
+}
+
+/// What the postures keep for a rig (postureCache, and cache's geo).
+#[derive(Debug, Clone)]
+pub struct Cache {
+    n: [Keys; 2],
+    side: [SideP; 2],
+    leg_set: [Vec<usize>; 2],
+    trunk: Vec<usize>,
+    hips: usize,
+    joints: Hull,
+    geo: [Option<Geo>; 2],
+    torso: Option<usize>,
+    neck: Option<usize>,
+    head: Option<usize>,
+}
+
+impl Cache {
+    pub fn new(rig: &Rig) -> Option<Cache> {
+        let bi = |id: &str| rig.bones.iter().position(|b| b.id == id);
+        let pi = |id: &str| rig.parts.iter().position(|p| p.id == id);
+        let j = |id: &str| rig.joint_index(id);
+        let n = SIDES.map(|s| Keys {
+            leg: j(&format!("{s}-leg")),
+            knee: j(&format!("{s}-knee")),
+            foot: j(&format!("{s}-foot")),
+            arm: j(&format!("upper-{s}-arm")),
+            forearm: j(&format!("lower-{s}-arm")),
+            hand: j(&format!("{s}-hand")),
+            fingers: j(&format!("{s}-fingers")),
+        });
+        let side = SIDES.map(|s| {
+            let ua = pi(&format!("upper-{s}-arm"));
+            let la = pi(&format!("lower-{s}-arm"));
+            let hd = pi(&format!("{s}-hand"));
+            SideP {
+                leg_b: bi(&format!("{s}-leg")),
+                arm_b: bi(&format!("upper-{s}-arm")),
+                hand_b: bi(&format!("{s}-hand")),
+                fingers_b: bi(&format!("{s}-fingers")),
+                c1: la.map(|i| rig.parts[i].pivot),
+                c2: hd.map(|i| rig.parts[i].pivot),
+                arm_parent: ua.and_then(|i| rig.parts[i].parent),
+                fpiv: pi(&format!("{s}-fingers")).map_or([0.0; 3], |i| rig.parts[i].pivot),
+            }
+        });
+        let leg_bones = |s: &str| [bi(&format!("{s}-leg")), bi(&format!("{s}-shin")), bi(&format!("{s}-foot"))];
+        let arm_bones = |s: &str| [bi(&format!("upper-{s}-arm")), bi(&format!("lower-{s}-arm")), bi(&format!("{s}-hand")), bi(&format!("{s}-fingers"))];
+        let arms: Vec<usize> = arm_bones("left").into_iter().chain(arm_bones("right")).flatten().collect();
+        // (a missing bone is -1 in the page: a Set holding -1, never a bone)
+        let trunk = (0..rig.bones.len()).filter(|b| !arms.contains(b)).collect();
+        let leg_set = SIDES.map(|s| leg_bones(s).into_iter().flatten().collect());
+        let sum = |mut p: Option<usize>| {
+            let mut o = [0.0; 3];
+            while let Some(i) = p {
+                for k in 0..3 {
+                    o[k] += rig.parts[i].pivot[k];
+                }
+                p = rig.parts[i].parent;
+            }
+            o
+        };
+        let geo = SIDES.map(|s| {
+            let shin = rig.bones.iter().find(|b| b.id == format!("{s}-shin"))?;
+            let foot = pi(&format!("{s}-foot"))?;
+            pi(&format!("{s}-leg"))?;
+            let knee = shin.knee?;
+            let ankle = sum(Some(foot));
+            let fp = rig.parts[foot].pivot;
+            let shin_v = [fp[0] - knee[0], fp[1] - knee[1], fp[2] - knee[2]];
+            Some(Geo { knee, shin: shin_v, l1: hyp(knee), ankle, out: if s == "left" { 1.0 } else { -1.0 } })
+        });
+        Some(Cache { n, side, leg_set, trunk, hips: pi("hips")?, joints: joint_hull(rig), geo, torso: j("torso"), neck: j("neck"), head: j("head") })
+    }
+}
+
+fn put(a: &mut Angles, key: Option<usize>, k: usize, v: f64) {
+    if let Some(j) = key {
+        a.v[j][k] = v;
+    }
+}
+fn at2(a: &Angles, key: Option<usize>, k: usize) -> f64 {
+    key.map_or(0.0, |j| a.v[j][k])
+}
+
+/// copyPose(rig, a, out)
+fn copy_pose(a: &Angles, out: Option<Angles>) -> Angles {
+    let mut o = out.unwrap_or_else(|| Angles { v: vec![[0.0; 3]; a.v.len()], ..Angles::default() });
+    o.v.clone_from(&a.v);
+    o.lift = js::or0(a.lift);
+    o.pitch = js::or0(a.pitch);
+    o.roll = js::or0(a.roll);
+    o
+}
+
+/// groundBones: the root at the origin, unturned, tilted, at a's lift.
+fn ground_bones(rig: &Rig, a: &Angles, pitch: f64, roll: f64, gm: &mut Vec<f32>) {
+    rig.core.matrices(&Root { pos: [0.0; 3], yaw: -std::f64::consts::PI, pitch, roll }, a, gm);
+}
+/// lowest(h, gm, only, at)
+fn lowest(h: &Hull, gm: &[f32], only: Option<&[usize]>) -> f64 {
+    let mut lo = f64::INFINITY;
+    for i in 0..h.bone.len() {
+        let b = h.bone[i] as usize;
+        if only.is_some_and(|o| !o.contains(&b)) {
+            continue;
+        }
+        let o = 16 * b;
+        let (x, y, z) = (f64::from(h.local[3 * i]), f64::from(h.local[3 * i + 1]), f64::from(h.local[3 * i + 2]));
+        let wy = f64::from(gm[o + 1]) * x + f64::from(gm[o + 5]) * y + f64::from(gm[o + 9]) * z + f64::from(gm[o + 13]);
+        if wy < lo {
+            lo = wy;
+        }
+    }
+    lo
+}
+
+/// limb: two bones by IK in ground bones gm; the end's frame.
+#[allow(clippy::too_many_arguments)]
+fn limb(rig: &Rig, gm: &[f32], parent: usize, k1: usize, k2: usize, c1: V3, c2: V3, p1: V3, t: V3, pole_g: V3, pole_rest: V3, a: &mut Angles) -> M3 {
+    let j1 = &rig.core.joints[k1];
+    let j2 = &rig.core.joints[k2];
+    let rp = rot3(gm, parent);
+    let tl = ik::tapply(&rp, sub(t, p1));
+    let pole = ik::tapply(&rp, pole_g);
+    let (mid, _) = ik::two_bone([0.0; 3], tl, hyp(c1), hyp(c2), pole);
+    let u = ik::norm(tl);
+    let pd = ik::dot(pole, u);
+    let hinge = ik::cross(ik::norm([pole[0] - u[0] * pd, pole[1] - u[1] * pd, pole[2] - u[2] * pd]), u);
+    let r = ik::norm([c1[0] + c2[0], c1[1] + c2[1], c1[2] + c2[2]]);
+    let rd = ik::dot(pole_rest, r);
+    let rest_side = ik::cross(ik::norm([pole_rest[0] - r[0] * rd, pole_rest[1] - r[1] * rd, pole_rest[2] - r[2] * rd]), r);
+    ik::aim(j1, c1, mid, &mut a.v[k1], Some(rest_side), Some(hinge));
+    for (i, d) in j1.dofs.iter().enumerate() {
+        a.v[k1][i] = js::min(d.hi, js::max(d.lo, a.v[k1][i]));
+    }
+    let r1 = ik::rotation(j1, &a.v[k1]);
+    let m = ik::apply(&r1, c1);
+    ik::aim(j2, c2, ik::tapply(&r1, sub(tl, m)), &mut a.v[k2], None, None);
+    ik::mul(&ik::mul(&rp, &r1), &ik::rotation(j2, &a.v[k2]))
+}
+/// aimThigh: the thigh of `side` along dG, its knee hinge across.
+fn aim_thigh(rig: &Rig, c: &Cache, gm: &[f32], side: usize, d_g: V3, a: &mut Angles) {
+    let (Some(leg), Some(g)) = (c.n[side].leg, c.geo[side].as_ref()) else { return };
+    let rp = rot3(gm, c.hips);
+    ik::aim(&rig.core.joints[leg], g.knee, ik::tapply(&rp, d_g), &mut a.v[leg], Some([1.0, 0.0, 0.0]), Some(ik::tapply(&rp, [1.0, 0.0, 0.0])));
+}
+/// stepOf(i, n, D, stride): (o, up)
+fn step_of(i: f64, n: f64, d: f64, stride: f64) -> (f64, f64) {
+    let swing = js::min(0.4, 0.8 / n);
+    let b = 1.0 - swing;
+    let s = b * stride;
+    let x = d / stride + i / n;
+    let p = x - x.floor();
+    if p < b {
+        (s / 2.0 - (s * p) / b, 0.0)
+    } else {
+        let q = (p - b) / swing;
+        let h = q * q * (3.0 - 2.0 * q);
+        (-s / 2.0 + s * h, js::sin(std::f64::consts::PI * q))
+    }
+}
+
+/// posturePose's memo of a slot.
+#[derive(Debug, Clone)]
+pub struct Memo {
+    key: [f64; 9],
+    hull: Option<std::sync::Arc<Hull>>,
+    pose: Angles,
+}
+/// handTo's memo of a side.
+#[derive(Debug, Clone, Copy)]
+pub struct HandMemo {
+    y: f64,
+    cx: f64,
+    cz: f64,
+}
+
+fn same_hull(a: &Option<std::sync::Arc<Hull>>, b: &Option<std::sync::Arc<Hull>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+/// posturePose(rig, L, s, which, fall, a, slot): slot 0 "to", 1 "from".
+fn posture_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut Angles, slot: usize) {
+    let tr = s.travel;
+    let rec = s.posture.as_ref();
+    let key = [which as f64, (fall & 3) as f64, s.lame as f64, f64::from(u8::from(s.hands[0])), f64::from(u8::from(s.hands[1])), js::or0(s.stride), rec.map_or(0.0, |r| r.go), tr[0], tr[1]];
+    if let Some(m) = rec.and_then(|r| r.memo[slot].as_ref()) {
+        if same_hull(&m.hull, &s.hull) && m.key == key {
+            *a = copy_pose(&m.pose, Some(std::mem::take(a)));
+            return;
+        }
+    }
+    build_pose(rig, c, s, which, fall, a);
+    let hull = s.hull.clone();
+    if let Some(r) = s.posture.as_mut() {
+        let old = r.memo[slot].take().map(|m| m.pose);
+        r.memo[slot] = Some(Memo { key, hull, pose: copy_pose(a, old) });
+    }
+}
+
+fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut Angles) {
+    let hull = s.hull.clone();
+    let h: &Hull = hull.as_deref().unwrap_or(&c.joints);
+    for v in a.v.iter_mut() {
+        *v = [0.0; 3];
+    }
+    a.lift = 0.0;
+    let m = if s.lame == 1 { 1 } else { 0 };
+    let (mm, gg) = (m, 1 - m);
+    let sm = if m == 0 { 1.0 } else { -1.0 };
+    let hands = s.hands;
+    let go = s.posture.as_ref().map_or(0.0, |r| r.go);
+    let d = js::or0(s.stride);
+    let tr = s.travel;
+    let tr_len = {
+        let l = js::hypot(tr[0], tr[1]);
+        if l != 0.0 { l } else { 1.0 }
+    };
+    let (tx, tz) = (tr[0] / tr_len, tr[1] / tr_len);
+    let (mut pitch, mut roll) = (0.0, 0.0);
+    let at = |i: f64, n: f64| {
+        let (o, up) = step_of(i, n, d, STRIDES.get(which as usize).copied().filter(|v| *v != 0.0).unwrap_or(0.2));
+        (tx * o, tz * o, up * go)
+    };
+    let n = &c.n;
+    let hang_arm = |a: &mut Angles, side: usize, flex: f64| {
+        put(a, n[side].arm, FLEX, flex);
+        put(a, n[side].arm, ABD, 8.0);
+        put(a, n[side].forearm, 0, 15.0);
+        put(a, n[side].fingers, 0, 20.0);
+    };
+    let mut gm = Vec::new();
+    if which == 4 {
+        let f = fall & 3;
+        put(a, c.torso, BEND, 12.0);
+        put(a, c.neck, PITCH, -10.0);
+        for side in 0..2 {
+            put(a, n[side].leg, FLEX, 10.0);
+            put(a, n[side].knee, 0, 15.0);
+            put(a, n[side].foot, ANKLE_PITCH, -25.0);
+            put(a, n[side].arm, ABD, 15.0);
+            put(a, n[side].forearm, 0, 20.0);
+            put(a, n[side].fingers, 0, 25.0);
+        }
+        if f == 0 {
+            pitch = 88.0;
+            put(a, c.head, YAW, 40.0);
+        } else if f == 1 {
+            pitch = -86.0;
+            put(a, c.torso, BEND, -5.0);
+            put(a, c.head, YAW, -35.0);
+        } else {
+            let k = if f == 3 { 1.0 } else { -1.0 };
+            roll = 72.0 * k;
+            pitch = 50.0;
+            put(a, c.torso, BEND, 20.0);
+            for side in 0..2 {
+                put(a, n[side].leg, FLEX, 0.0);
+                put(a, n[side].knee, 0, 27.0);
+            }
+            let (under, over) = if f == 3 { (1, 0) } else { (0, 1) };
+            put(a, n[under].arm, FLEX, 165.0);
+            put(a, n[under].arm, ABD, -30.0);
+            put(a, n[under].forearm, 0, 22.0);
+            put(a, n[over].arm, FLEX, 32.0);
+            put(a, n[over].arm, ABD, 0.0);
+            put(a, n[over].forearm, 0, 105.0);
+            put(a, c.torso, SIDE, 8.0 * k);
+        }
+        pitch /= RAD;
+        roll /= RAD;
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, None);
+        a.pitch = pitch;
+        a.roll = roll;
+        return;
+    }
+    if which == 1 {
+        pitch = 4.0 / RAD;
+        roll = (-sm * 8.0) / RAD;
+        put(a, c.torso, BEND, 4.0);
+        put(a, c.torso, SIDE, -sm * 4.0);
+        for side in 0..2 {
+            hang_arm(a, side, 10.0);
+        }
+        let kn = at(0.0, 2.0);
+        let ft = at(1.0, 2.0);
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        let hip_g = c.side[gg].leg_b.map_or([0.0; 3], |b| pos3(&gm, b));
+        if let Some(g) = c.geo[mm].as_ref() {
+            let (l1, kdx, kdz) = (g.l1, kn.0, 0.06 + kn.1);
+            aim_thigh(rig, c, &gm, mm, [kdx, -js::sqrt(js::max(0.01, l1 * l1 - kdx * kdx - kdz * kdz)), kdz], a);
+        }
+        put(a, n[mm].knee, 0, js::min(138.0, at2(a, n[mm].leg, FLEX) - pitch * RAD + 90.0 + SHIN_RISE));
+        put(a, n[mm].foot, ANKLE_PITCH, DOWN_FOOT);
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.leg_set[mm])) + SWING_KNEE * kn.2;
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        if let Some(g) = c.geo[gg].as_ref() {
+            let t = [hip_g[0] - g.out * 0.04 + ft.0, g.ankle[1] + SWING_FOOT * ft.2, hip_g[2] + 0.4 + ft.1];
+            foot_to(rig, c, &gm, gg, t, a);
+        }
+    } else if which == 2 {
+        pitch = 52.0 / RAD;
+        roll = (-sm * 5.0) / RAD;
+        put(a, c.torso, BEND, 20.0);
+        put(a, n[mm].leg, FLEX, 100.0);
+        put(a, n[mm].knee, 0, 30.0);
+        let cnt = 1.0 + f64::from(u8::from(hands[0])) + f64::from(u8::from(hands[1]));
+        let kn = at(0.0, cnt);
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        if let Some(g) = c.geo[gg].as_ref() {
+            let (l1, kdz, kdx) = (g.l1, 0.2 + kn.1, kn.0);
+            aim_thigh(rig, c, &gm, gg, [kdx, -js::sqrt(js::max(0.01, l1 * l1 - kdx * kdx - kdz * kdz)), kdz], a);
+        }
+        put(a, n[gg].knee, 0, js::min(138.0, at2(a, n[gg].leg, FLEX) - pitch * RAD + 90.0 + SHIN_RISE));
+        put(a, n[gg].foot, ANKLE_PITCH, DOWN_FOOT);
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.leg_set[gg])) + SWING_KNEE * kn.2;
+        let mut i = 1.0;
+        for side in 0..2 {
+            if !hands[side] {
+                hang_arm(a, side, 30.0);
+                put(a, n[side].forearm, 0, 110.0);
+                continue;
+            }
+            let st = at(i, cnt);
+            i += 1.0;
+            hand_to(rig, c, h, s, side, pitch, roll, [0.05, 0.03], st, a, [if side == 0 { 0.5 } else { -0.5 }, 0.0, -1.0], [0.0, -1.0, 0.0]);
+        }
+    } else {
+        pitch = 84.0 / RAD;
+        for side in 0..2 {
+            put(a, n[side].leg, FLEX, 0.0);
+            put(a, n[side].knee, 0, 10.0);
+            put(a, n[side].foot, ANKLE_PITCH, DOWN_FOOT);
+        }
+        put(a, c.torso, BEND, -10.0);
+        let cnt = f64::from(u8::from(hands[0])) + f64::from(u8::from(hands[1]));
+        ground_bones(rig, a, pitch, roll, &mut gm);
+        a.lift = -lowest(h, &gm, Some(&c.trunk));
+        let mut i = 0.0;
+        for side in 0..2 {
+            if !hands[side] {
+                hang_arm(a, side, 0.0);
+                continue;
+            }
+            let st = at(i, js::max(1.0, cnt));
+            i += 1.0;
+            hand_to(rig, c, h, s, side, pitch, roll, [0.1, 0.36], st, a, [if side == 0 { 1.0 } else { -1.0 }, 1.0, 0.0], [0.0, -1.0, 1.0]);
+        }
+    }
+    a.pitch = pitch;
+    a.roll = roll;
+}
+
+/// footTo: the foot of `side` flat, its ankle at T.
+fn foot_to(rig: &Rig, c: &Cache, gm: &[f32], side: usize, t: V3, a: &mut Angles) {
+    let n = &c.n[side];
+    let (Some(leg), Some(knee), Some(g), Some(lb)) = (n.leg, n.knee, c.geo[side].as_ref(), c.side[side].leg_b) else { return };
+    let rf = limb(rig, gm, c.hips, leg, knee, g.knee, g.shin, pos3(gm, lb), t, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], a);
+    if let Some(foot) = n.foot {
+        ik::dofs(&rig.core.joints[foot], &ik::tmul(&rf, &ID3), &mut a.v[foot]);
+    }
+}
+
+/// lowestOf(h, idx, R, x, y, z, lo, at)
+fn lowest_of(h: &Hull, idx: &[usize], r: &M3, x: f64, y: f64, z: f64, mut lo: f64, at: &mut V3) -> f64 {
+    for &i in idx {
+        let (px, py, pz) = (f64::from(h.local[3 * i]), f64::from(h.local[3 * i + 1]), f64::from(h.local[3 * i + 2]));
+        let wy = y + r[1] * px + r[4] * py + r[7] * pz;
+        if wy < lo {
+            lo = wy;
+            at[0] = x + r[0] * px + r[3] * py + r[6] * pz;
+            at[1] = wy;
+            at[2] = z + r[2] * px + r[5] * py + r[8] * pz;
+        }
+    }
+    lo
+}
+
+/// handTo: the hand of `side` on the floor.
+#[allow(clippy::too_many_arguments)]
+fn hand_to(rig: &Rig, c: &Cache, h: &Hull, s: &mut Pose, side: usize, pitch: f64, roll: f64, off: [f64; 2], st: (f64, f64, f64), a: &mut Angles, pole_g: V3, hand_dir: V3) {
+    let ps = &c.side[side];
+    let (Some(c1), Some(c2), Some(arm_parent)) = (ps.c1, ps.c2, ps.arm_parent) else { return };
+    let n = &c.n[side];
+    let (Some(arm), Some(forearm), Some(hand), Some(arm_b)) = (n.arm, n.forearm, n.hand, ps.arm_b) else { return };
+    let out = if side == 0 { 1.0 } else { -1.0 };
+    put(a, n.fingers, 0, 30.0);
+    let up = SWING_HAND * st.2;
+    let mut gm = Vec::new();
+    ground_bones(rig, a, pitch, roll, &mut gm);
+    let rp = rot3(&gm, arm_parent);
+    let sh = pos3(&gm, arm_b);
+    let wx = sh[0] + out * off[0] + st.0;
+    let wz = sh[2] + off[1] + st.1;
+    let by = |b: Option<usize>| -> Vec<usize> { b.map_or(Vec::new(), |b| (0..h.bone.len()).filter(|&i| h.bone[i] as usize == b).collect()) };
+    let (hp, fp) = (by(ps.hand_b), by(ps.fingers_b));
+    let rk = n.fingers.map_or(ID3, |f| ik::rotation(&rig.core.joints[f], &a.v[f]));
+    let fpiv = ps.fpiv;
+    let rec = s.posture.as_mut();
+    let m = rec.as_ref().and_then(|r| r.hands[side]).unwrap_or(HandMemo { y: 0.12, cx: 0.0, cz: 0.0 });
+    let mut t = [wx + m.cx, m.y, wz + m.cz];
+    let mut at = [0.0; 3];
+    let jh = &rig.core.joints[hand];
+    let mut place = |y: f64, t: &mut V3, a: &mut Angles, at: &mut V3| -> f64 {
+        t[1] = y;
+        let rf = limb(rig, &gm, arm_parent, arm, forearm, c1, c2, sh, *t, pole_g, [0.0, 0.0, -1.0], a);
+        ik::aim(jh, [0.0, -1.0, 0.0], ik::tapply(&rf, hand_dir), &mut a.v[hand], None, None);
+        let r1 = ik::mul(&rp, &ik::rotation(&rig.core.joints[arm], &a.v[arm]));
+        let e = ik::apply(&r1, c1);
+        let w = ik::apply(&rf, c2);
+        let wv = [sh[0] + e[0] + w[0], sh[1] + e[1] + w[1], sh[2] + e[2] + w[2]];
+        let rh = ik::mul(&rf, &ik::rotation(jh, &a.v[hand]));
+        let f = ik::apply(&rh, fpiv);
+        let rfi = ik::mul(&rh, &rk);
+        let mut lo = f64::INFINITY;
+        lo = lowest_of(h, &hp, &rh, wv[0], wv[1], wv[2], lo, at);
+        lo = lowest_of(h, &fp, &rfi, wv[0] + f[0], wv[1] + f[1], wv[2] + f[2], lo, at);
+        lo - up
+    };
+    let mut solve = |t: &mut V3, a: &mut Angles, at: &mut V3| {
+        let mut y0 = t[1];
+        let mut f0 = place(y0, t, a, at);
+        if f0.abs() < HAND_TOL {
+            return;
+        }
+        let mut y1 = y0 - f0;
+        let mut f1 = place(y1, t, a, at);
+        let mut i = 0;
+        while i < 6 && f1.abs() >= HAND_TOL {
+            let d = f1 - f0;
+            if !(d.abs() > 1e-9) {
+                break;
+            }
+            let y2 = y1 - (f1 * (y1 - y0)) / d;
+            y0 = y1;
+            f0 = f1;
+            y1 = js::max(-0.1, js::min(0.4, y2));
+            f1 = place(y1, t, a, at);
+            i += 1;
+        }
+        if f1.abs() < HAND_TOL {
+            return;
+        }
+        let (mut lo, mut hi) = (-0.1, 0.4);
+        for _ in 0..14 {
+            let mid = (lo + hi) / 2.0;
+            if place(mid, t, a, at) > 0.0 {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        place(hi, t, a, at);
+    };
+    for pass in 0..4 {
+        solve(&mut t, a, &mut at);
+        let (ex, ez) = (wx - at[0], wz - at[2]);
+        if js::hypot(ex, ez) < 0.001 {
+            break;
+        }
+        t[0] += ex;
+        t[2] += ez;
+        if pass == 3 {
+            solve(&mut t, a, &mut at);
+        }
+    }
+    if let Some(r) = s.posture.as_mut() {
+        r.hands[side] = Some(HandMemo { y: t[1], cx: t[0] - wx, cz: t[2] - wz });
+    }
+}
+
+/// face(L, a, ly, lp): the head along the look (degrees).
+fn face(rig: &Rig, c: &Cache, a: &mut Angles, ly: f64, lp: f64) {
+    let lp = js::max(-85.0, js::min(85.0, lp));
+    let mut parent = ID3;
+    if let Some(t) = c.torso {
+        parent = ik::rotation(&rig.core.joints[t], &a.v[t]);
+    }
+    if let Some(nk) = c.neck {
+        parent = ik::mul(&parent, &ik::rotation(&rig.core.joints[nk], &a.v[nk]));
+    }
+    let want = ik::mul(&ik::axis_turn(1, ly / RAD), &ik::axis_turn(0, -lp / RAD));
+    if let Some(hd) = c.head {
+        ik::dofs(&rig.core.joints[hd], &ik::tmul(&parent, &want), &mut a.v[hd]);
+    }
+}
+
+/// Motion.posture(rig, s, target, dt, last, span)
+pub fn posture(s: &mut Pose, target: i64, dt: f64, last: Option<&Angles>, span: f64) {
+    let fall = super::npc::fall_index(&s.fall);
+    let speed = s.speed;
+    if s.posture.is_none() {
+        s.settle(target, None);
+    }
+    let p = s.posture.as_mut().unwrap();
+    if target != p.to {
+        p.snap = last.map(|l| copy_pose(l, p.snap.take()));
+        p.from = p.to;
+        p.to = target;
+        p.u = 0.0;
+        p.span = if span > 0.0 { span } else { STUMBLE_S };
+        if target == 4 {
+            p.fall = fall;
+        }
+    }
+    let dt = js::max(0.0, js::or0(dt));
+    p.u = js::min(1.0, p.u + dt / if p.span != 0.0 { p.span } else { STUMBLE_S });
+    p.dt = dt;
+    p.go = toward(p.go, if js::or0(speed) > 0.02 { 1.0 } else { 0.0 }, GO_RATE * dt);
+}
+
+/// Motion.lay(rig, s, fall, last)
+pub fn lay(s: &mut Pose, fall: &str, last: Option<&Angles>) {
+    if s.posture.is_none() {
+        s.settle(4, Some(fall));
+    }
+    let p = s.posture.as_mut().unwrap();
+    p.snap = last.map(|l| copy_pose(l, p.snap.take()));
+    p.from = 4;
+    p.to = 4;
+    p.u = if last.is_some() { 0.0 } else { 1.0 };
+    p.span = STUMBLE_S;
+    p.fall = super::npc::fall_index(fall);
+}
+
+/// Motion.fallOfTilt(pitch, roll)
+pub fn fall_of_tilt(pitch: f64, roll: f64) -> &'static str {
+    if roll.abs() > pitch.abs() {
+        if roll > 0.0 { "right" } else { "left" }
+    } else if pitch >= 0.0 {
+        "forward"
+    } else {
+        "back"
+    }
+}
+
+/// Whether Motion.angles poses `s` by its posture.
+pub fn posing(s: &Pose) -> bool {
+    s.posture.as_ref().is_some_and(|p| p.to != 0 || p.u < 1.0)
+}
+
+/// postured(rig, L, s, a): the posture layer on `a` (after the core's
+/// standing pose).
+pub fn postured(rig: &Rig, c: &Cache, s: &mut Pose, a: &mut Angles) {
+    let (pto, pfrom, pfall, pu) = {
+        let p = s.posture.as_ref().unwrap();
+        (p.to, p.from, p.fall, p.u)
+    };
+    let e = smoothstep(0.0, 1.0, pu);
+    let tgt = if pto == 0 {
+        None
+    } else {
+        let mut t = rig.zero();
+        posture_pose(rig, c, s, pto, pfall, &mut t, 0);
+        Some(t)
+    };
+    let from = match s.posture.as_ref().unwrap().snap.clone() {
+        Some(f) => f,
+        None if pfrom == 0 => copy_pose(a, None),
+        None => {
+            let mut f = rig.zero();
+            posture_pose(rig, c, s, pfrom, pfall, &mut f, 1);
+            f
+        }
+    };
+    let (tp, troll) = tgt.as_ref().map_or((0.0, 0.0), |t| (js::or0(t.pitch), js::or0(t.roll)));
+    {
+        let p = s.posture.as_mut().unwrap();
+        p.pitch = tp;
+        p.roll = troll;
+    }
+    for j in 0..rig.core.joints.len() {
+        for k in 0..rig.core.joints[j].dofs.len() {
+            let t = tgt.as_ref().map_or(a.v[j][k], |t| t.v[j][k]);
+            a.v[j][k] = lerp(from.v[j][k], t, e);
+        }
+    }
+    let tlift = tgt.as_ref().map_or(a.lift, |t| t.lift);
+    a.lift = lerp(js::or0(from.lift), js::or0(tlift), e);
+    a.pitch = lerp(js::or0(from.pitch), tp, e);
+    a.roll = lerp(js::or0(from.roll), troll, e);
+    if pu < 1.0 && (pto == 1 || pto == 2) {
+        a.roll += (if s.lame == 1 { 1.0 } else { -1.0 }) * (STUMBLE_ROLL / RAD) * js::sin(std::f64::consts::PI * pu);
+    }
+    if pto != 4 && !s.dead {
+        if let Some(hd) = c.head {
+            face(rig, c, a, s.look_yaw * RAD, s.look_pitch * RAD);
+            for (k, d) in rig.core.joints[hd].dofs.iter().enumerate() {
+                let want = js::min(d.hi, js::max(d.lo, a.v[hd][k]));
+                a.v[hd][k] = lerp(from.v[hd][k], want, e);
+            }
+        }
+    }
+    let hull = s.hull.clone();
+    let h: &Hull = hull.as_deref().unwrap_or(&c.joints);
+    let p = s.posture.as_mut().unwrap();
+    if pto == 4 && pu >= 1.0 {
+        if let Some(sl) = p.shown_lift {
+            a.lift = sl + (a.lift - sl) * js::min(1.0, p.dt / SETTLE_LIFT_S);
+        }
+    }
+    floor_it(rig, h, a);
+    p.shown_lift = if pto == 4 && pu >= 1.0 { Some(a.lift) } else { None };
+}
+
+/// floorIt: the root raised so nothing is under the floor.
+fn floor_it(rig: &Rig, h: &Hull, a: &mut Angles) {
+    let mut gm = Vec::new();
+    ground_bones(rig, a, js::or0(a.pitch), js::or0(a.roll), &mut gm);
+    a.lift = js::max(a.lift, a.lift - lowest(h, &gm, None));
+}
+
+/// Motion.floor(rig, s, a): the same after the posing; standing, untouched.
+pub fn floor(rig: &Rig, c: &Cache, s: &Pose, a: &mut Angles) {
+    let Some(p) = s.posture.as_ref() else { return };
+    if p.to == 0 && p.u >= 1.0 {
+        return;
+    }
+    match s.hull.as_deref() {
+        Some(h) => floor_it(rig, h, a),
+        None => floor_it(rig, &c.joints, a),
+    }
+}

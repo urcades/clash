@@ -25,10 +25,10 @@ pub const FRAME_MS: u64 = 50;
 /// Nothing heard from the server this long: it is gone (bots.mjs's `SILENT_MS`).
 const SILENT: Duration = Duration::from_secs(20);
 
-/// Whether this match's bots are played natively: the guns-only match,
-/// unless `CLASH_BOTS=node`.
-pub fn wanted(guns: bool) -> bool {
-    guns && std::env::var("CLASH_BOTS").map_or(true, |v| v != "node")
+/// Whether this match's bots are played natively (both matches, melee
+/// since slice 6e), unless `CLASH_BOTS=node`.
+pub fn wanted(_guns: bool) -> bool {
+    std::env::var("CLASH_BOTS").map_or(true, |v| v != "node")
 }
 
 /// The native host's thread, while it runs.

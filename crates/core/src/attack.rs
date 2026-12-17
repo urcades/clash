@@ -625,6 +625,22 @@ pub fn release(s: &mut Swing, t: f64) {
 pub fn active_start(s: &Swing) -> f64 {
     if s.held { f64::INFINITY } else { s.t0 + s.windup + s.hold_ms }
 }
+pub fn active_end(s: &Swing) -> f64 {
+    active_start(s) + s.active
+}
+
+/// `fit(swing, m)`: its fit set once it is let go, in FIT_STEP steps.
+pub fn fit(s: &mut Swing, m: f64) {
+    const FIT_STEP: f64 = 0.01;
+    if s.held || s.fit.is_some() {
+        return;
+    }
+    let f = js::round((if m.is_finite() { m } else { 0.0 }) / FIT_STEP) * FIT_STEP;
+    s.fit = Some(f);
+    if f != 0.0 && s.hold_ms > 0.0 {
+        s.fit_ease = true;
+    }
+}
 
 fn stopped(s: &Swing) -> Option<f64> {
     s.stopped_at.map(clamp01)
@@ -798,7 +814,8 @@ fn span_of(s: &Swing) -> Option<Span> {
     }
     Some(span)
 }
-fn fits(s: &Swing) -> bool {
+/// `fits(swing)`: a blade's cuts (not its thrusts) can be fitted.
+pub fn fits(s: &Swing) -> bool {
     matches!(s.style, Some(Style::Blade) | Some(Style::Blade2)) && known(s) && !is_stab(s) && !is_ground(s) && !is_stomp(s)
 }
 fn mirror_variant(v: &str) -> &str {
@@ -1512,6 +1529,21 @@ impl Cache {
             }
         }
         (a + b) / 2.0 - lean
+    }
+    /// `fitRange(rig, swing)`: [most back, most in] metres the waist alone
+    /// carries its arc (None: not fitted).
+    pub fn fit_range(&self, s: &Swing) -> Option<[f64; 2]> {
+        if !fits(s) {
+            return None;
+        }
+        let span = span_of(s)?;
+        let mid = keys_at(&span, 0.0);
+        let d = self.torso.dofs[1];
+        let lo = min_of(span.waist.iter().map(|k| k[1]));
+        let hi = max_of(span.waist.iter().map(|k| k[1]));
+        let z = |b: f64| self.shoulder_of(&[mid[0], b, 0.0], 0.0).at[2];
+        let z0 = z(mid[1]);
+        Some([js::min(0.0, z(mid[1] + js::min(0.0, d.lo - lo)) - z0), js::max(0.0, z(mid[1] + js::max(0.0, d.hi - hi)) - z0)])
     }
     fn fit_lean(&self, s: &Swing, span: Option<&Span>, stage: Stage, u: f64) -> f64 {
         let Some(span) = span else { return 0.0 };
