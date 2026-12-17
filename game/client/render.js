@@ -2260,7 +2260,7 @@ void main() {
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
-        ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
+        ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
@@ -3483,6 +3483,39 @@ void main() {
     return false;
   }
 
+  // Inward-facing clip planes and their normal lengths, shared by the
+  // body sphere tests and the static arena boxes.
+  function viewPlanes(viewProj) {
+    const planes = [];
+    for (let k = 0; k < 3; k++) for (const sg of [1, -1]) {
+      const pl = [0, 1, 2, 3].map((c) => viewProj[4 * c + 3] + sg * viewProj[4 * c + k]);
+      planes.push(pl, Math.hypot(pl[0], pl[1], pl[2]));
+    }
+    return planes;
+  }
+
+  // Only static chunks use the identity model matrix. Reject a box only
+  // when its most inward corner lies outside a plane. Keep a small margin
+  // for float32 rounding on the GPU, including at the far plane.
+  function visibleChunks(chunks, planes, out = []) {
+    out.length = 0;
+    next: for (const c of chunks) {
+      if (!c.count) continue;
+      const { lo, hi } = c;
+      if (lo && hi) {
+        for (let k = 0; k < planes.length; k += 2) {
+          const p = planes[k];
+          const d = p[0] * (p[0] < 0 ? lo[0] : hi[0])
+                  + p[1] * (p[1] < 0 ? lo[1] : hi[1])
+                  + p[2] * (p[2] < 0 ? lo[2] : hi[2]) + p[3];
+          if (d < -0.0001 * Math.max(1, planes[k + 1])) continue next;
+        }
+      }
+      out.push(c);
+    }
+    return out;
+  }
+
   function draw(r, frame) {
     if (r.failed) return;
     const gl = r.gl;
@@ -3493,14 +3526,7 @@ void main() {
     const paint = frame.paint || PAINTED; // (painted look) { look, filter }: always on
     const viewProj = window.Mat.multiply(frame.proj, frame.view), invViewProj = window.Mat.invert(viewProj) || IDENTITY;
     const eye = window.Mat.invert(frame.view) || IDENTITY;
-    // (deathmatch, slice 6) a frozen corpse (`still`) out of the view is not
-    // drawn: its bounds (`b.bound`: { centre, radius } m, as placed) against
-    // the view's six planes
-    const planes = [];
-    for (let k = 0; k < 3; k++) for (const sg of [1, -1]) {
-      const pl = [0, 1, 2, 3].map((c) => viewProj[4 * c + 3] + sg * viewProj[4 * c + k]);
-      planes.push(pl, Math.hypot(pl[0], pl[1], pl[2]));
-    }
+    const planes = viewPlanes(viewProj);
     const outOfView = (bd) => {
       if (!bd || !bd.centre || !Number.isFinite(bd.radius)) return false;
       const c = bd.centre, reach = bd.radius + STILL_REACH;
@@ -3624,6 +3650,9 @@ void main() {
       if (inBatch && !(lit && lit.count > 0)) continue;
       shown.push({ b, body, own: !inBatch, lit: lit && lit.count > 0 ? lit : null });
     }
+    // Share the camera list between depth and colour. Off-camera chunks
+    // can cast shadows, so light passes still read the full arena.
+    const visible = visibleChunks(r.arena.chunks, planes, r.arena.visible);
     const S = r.shadow, depthFirst = !!(S && S.place.prog && S.voxel.prog) && !r.depthOff;
     if (depthFirst) {
       gl.colorMask(false, false, false, false);
@@ -3632,8 +3661,7 @@ void main() {
       gl.uniformMatrix4fv(pl.viewProj, false, viewProj);
       if (r.arena.materials) {
         gl.uniformMatrix4fv(pl.model, false, IDENTITY);
-        for (const c of r.arena.chunks) {
-          if (!c.count) continue;
+        for (const c of visible) {
           gl.bindVertexArray(c.vao);
           gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
         }
@@ -3700,8 +3728,7 @@ void main() {
       gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
       gl.uniform1f(r.arena.snowCap, 0);
       if (depthFirst) gl.depthFunc(gl.LEQUAL);
-      for (const c of r.arena.chunks) {
-        if (!c.count) continue;
+      for (const c of visible) {
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
       }
@@ -4133,5 +4160,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, drawing, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, drawing, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

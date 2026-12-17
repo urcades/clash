@@ -2378,10 +2378,12 @@ const duelMain = (DM) => {
     if (net) net.send("letdown 1");
     lineSound("letdown 1", performance.now()); // (the sound pass, slice 2)
   }
+  const shoulderAim = (from, look, yaw) => centreAim(shoulderCamera(from, look, yaw));
+  const drawnAim = () => rangedAim;
   // The way the player aims (unit, world): the look in first and third
   // person; in overhead at the hovered part, else at chest height above the
   // floor under the cursor.
-  function bowAim(from) {
+  function bowAim(from, firing = false, pressLook = null) {
     if (Input.over(input)) {
       const to = hover ? hover.centre : overAim.floor ? [overAim.floor[0], 1.2, overAim.floor[2]] : null;
       if (to) {
@@ -2391,15 +2393,11 @@ const duelMain = (DM) => {
       const y = playerPose.yaw;
       return [-Math.sin(y), 0, -Math.cos(y)];
     }
-    // (ranged aiming: toward what the crosshair is on, in either view; the
-    // look's own way when nothing is known or it is behind)
-    if (rangedAim) {
-      const d = [0, 1, 2].map((k) => rangedAim.point[k] - from[k]), l = Math.hypot(d[0], d[1], d[2]);
-      const cp = Math.cos(input.pitch), look = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-      if (l > 0.5 && (d[0] * look[0] + d[1] * look[1] + d[2] * look[2]) / l > 0.9) return d.map((c) => c / l);
-    }
-    const cp = Math.cos(input.pitch);
-    return [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    // The HUD's aim is from the previous frame. Fire along the click's
+    // direction (the live one for held fire) before applying recoil.
+    // From the shoulder, converge on the freshly aimed point. Only the
+    // drawn grip/preview can reuse the last raycast.
+    return Input.rangedDirection(input, from, pressLook, firing ? shoulderAim : drawnAim);
   }
   // ---- (ranged grips and aiming, 2026-12-08) the crosshair and the zoomed aim ----
   // With a gun or a bow in hand, in first or third person: a crosshair in
@@ -2425,9 +2423,9 @@ const duelMain = (DM) => {
   const aimWalk = (sample) => (aimUp > 0 ? Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, 1000) : sample);
   // The first thing along the camera's middle line: { point, body (CLONE
   // or null), t (m from the camera) }; the far point when nothing.
-  function centreAim() {
-    if (!lastCam || Input.over(input)) return null;
-    const { pos, dir, skip } = lastCam, from = pos.map((v, k) => v + dir[k] * skip);
+  function centreAim(camera = lastCam) {
+    if (!camera || Input.over(input)) return null;
+    const { pos, dir, skip } = camera, from = pos.map((v, k) => v + dir[k] * skip);
     const m = Place.ray(Place.current(), from, dir, AIM_FAR - skip);
     let t = m ? skip + m.t : AIM_FAR, body = null;
     // (the clone: an upright capsule round its feet)
@@ -2476,7 +2474,7 @@ const duelMain = (DM) => {
     const arrow = bowDraw.arrow;
     bowDraw = null;
     if (share < k.leastPm) { if (net) net.send("letdown 1"); lineSound("letdown 1", now); return; }
-    const dir = bowAim(standEye || player.p), from = bowFrom(dir);
+    const dir = bowAim(standEye || player.p, true, Bow.spans(bow.row) ? inp.pressLook : null), from = bowFrom(dir);
     const v = Bow.leaving(dir, bow.row.speed_mm_s / 1000, share / 1000, player.v);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const line = `loose 1 ${arrow} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])}`;
@@ -3199,9 +3197,8 @@ const duelMain = (DM) => {
     // a 25-a-second gun is not held to the frame rate's multiples)
     gunReadyAt = (now - gunReadyAt < 34 ? gunReadyAt : now) + Math.max(20, Number(gun.row.cycle_ms) || 120) + (gunTrigger.burstLeft > 0 ? 0 : Gun.restMs(gun.row));
     const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
-    const muzzle = gunFrom(bowAim(standEye || player.p));
-    if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", muzzle, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
-    const dir = bowAim(standEye || player.p), from = gunFrom(dir);
+    const dir = bowAim(standEye || player.p, true, press ? inp.pressLook : null), from = gunFrom(dir);
+    if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
@@ -3226,7 +3223,7 @@ const duelMain = (DM) => {
     const held = now - tr.chargeSince;
     tr.chargeSince = null;
     if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
-    const dir = bowAim(standEye || player.p), from = gunFrom(dir);
+    const dir = bowAim(standEye || player.p, true), from = gunFrom(dir);
     const r = gunRounds(PLAYER, gun), free = r.loaded.filter((q) => !flying.has(q.round));
     if (Gun.venting(tr, now) || !free.length) { noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     const charged = held >= Gun.chargeMs(row) && free.length >= Gun.chargeCells(row);
@@ -4867,6 +4864,9 @@ const duelMain = (DM) => {
       if (d < near) { near = d; best = n.id; }
     }
     fp.other = best;
+  }
+  // Publish once the current pose is complete, before resolving hits.
+  function dmPublish(now) {
     // (slice 4: the bots' host reports each bot's pose, `dm-at <body> <pose>`)
     if (HOST) {
       if (!net || !rig || !dmTimeToSend(now)) return;
@@ -4915,6 +4915,26 @@ const duelMain = (DM) => {
       }
     }
   }
+  let resyncItems = false;
+
+  function itemCell(v) {
+    return { part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark };
+  }
+
+  // Full inventory and sparse damage share sound, shell and mesh updates.
+  // Only newly arrived cells need the wear tint.
+  function storeItem(item, next) {
+    const before = itemCells.get(item), cells = next.cells;
+    shellHide.delete(item);
+    if (before && cells.length && cells.length < before.cells.length) lastBroke = { item, at: performance.now() };
+    if (before) itemChanged(item, before.cells, cells);
+    if (cells.length) itemCells.set(item, { ...next, ver: ++itemVer });
+    else itemCells.delete(item);
+    const wearer = wearerOf(item), ws = wearer !== null ? sets.get(wearer) : null;
+    if (ws) ws.dirty = true;
+    for (const k of itemModels.keys()) if (k.startsWith(`${item}:`)) itemModels.delete(k);
+  }
+
   const handlers = {
     place(msg) {
       let b;
@@ -5255,27 +5275,21 @@ const duelMain = (DM) => {
     worn(msg) {
       Weapons.setWorn(msg.item, msg.worn);
     },
-    // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
-      // (weapon damage, slice 3: the item that last lost voxels, where its
-      // debris starts)
-      const before = itemCells.get(msg.item);
-      shellHide.delete(msg.item); // (bullet hits at once: the server's shell now, not the guess)
-      if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
-      if (before) itemChanged(msg.item, before.cells, msg.voxels); // (the sound pass, slice 3: armour met, a weapon damaged)
-      // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
-      // (slice 3a-1: an armour voxel keeps the body part it sits on; its
-      // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark })), ver: ++itemVer });
-      else itemCells.delete(msg.item);
-      const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
-      if (ws) ws.dirty = true;
-      for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
+      storeItem(msg.item, { cells: msg.voxels.map(itemCell), keys: msg.keys, epoch: msg.epoch });
+    },
+    itemPatch(msg) {
+      const next = Net.applyItemPatch(itemCells.get(msg.item), msg, itemCell);
+      if (next) storeItem(msg.item, next);
+      // Never apply an edit to the wrong life or index. An explicit
+      // inventory request always sends fresh baselines before its floor.
+      else if (!resyncItems && net) resyncItems = net.send("items");
     },
     ammo(msg) {
       Gun.applyAmmo(arrowsBy, flying, msg);
     },
     floor(msg) {
+      resyncItems = false;
       if (loadingMatch) {
         loadingMatch = false;
         if (fullNote) { fullNote.remove(); fullNote = null; }
@@ -5858,7 +5872,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId, RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -6472,10 +6486,11 @@ const duelMain = (DM) => {
     // Attack.follow sets the camera's)
     const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && pressHeld(f.swing.press), rig);
     // (3D-4: a click on a hand still stowing or drawing does nothing)
+    const pressLook = input.attackLook;
     const press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
     if (press) reticleHand = press.hand; // (the reticle shows the last pressed hand's swing: call 14)
     return {
-      pressed: press, down: pressHeld, height: aimed.height,
+      pressed: press, pressLook, down: pressHeld, height: aimed.height,
       cancel: Input.takeCancel(input), pitch: aimed.pitch,
     };
   }
@@ -8928,10 +8943,14 @@ const duelMain = (DM) => {
   // higher; duelOrbit() with no arguments puts it back)
   let orbit = null;
   window.duelOrbit = (yaw, back = 0.8, up = 0.1, ahead = 0.4, drop = 0.1) => { orbit = Number.isFinite(yaw) ? { yaw, back, up, ahead, drop } : null; };
+  function shoulderCamera(eye, dir, yaw) {
+    const right = [Math.cos(yaw), 0, -Math.sin(yaw)], back = SHOULDER_BACK * (1 - 0.4 * aimUp);
+    const want = [0, 1, 2].map((k) => eye[k] - dir[k] * back + right[k] * SHOULDER_OUT + (k === 1 ? SHOULDER_UP : 0));
+    return { pos: cameraHeld(eye, want), dir, skip: back + 0.3 };
+  }
   function view(eye, up = UP) {
     if (Input.over(input)) return Mat.lookAt(Overhead.eye(overFocus, cam), overFocus, UP);
-    const cp = Math.cos(input.pitch);
-    const dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    const dir = Input.lookDir(input);
     if (orbit && input.third) { // (a testing aid: duelOrbit, a close look at the player's own hands)
       const a = input.yaw + orbit.yaw, at = [eye[0] + dir[0] * orbit.ahead, eye[1] - orbit.drop, eye[2] + dir[2] * orbit.ahead];
       return Mat.lookAt([at[0] - Math.sin(a) * orbit.back, at[1] + orbit.up, at[2] - Math.cos(a) * orbit.back], at, UP);
@@ -8940,10 +8959,8 @@ const duelMain = (DM) => {
     // (ranged aiming: with a gun or bow up, over the right shoulder and
     // along the look, so the crosshair is not on the head)
     if (rangedUp()) {
-      const right = [Math.cos(input.yaw), 0, -Math.sin(input.yaw)], back = SHOULDER_BACK * (1 - 0.4 * aimUp);
-      const want = [0, 1, 2].map((k) => eye[k] - dir[k] * back + right[k] * SHOULDER_OUT + (k === 1 ? SHOULDER_UP : 0));
-      const at = cameraHeld(eye, want);
-      lastCam = { pos: at.slice(), dir, skip: back + 0.3 };
+      lastCam = shoulderCamera(eye, dir, input.yaw);
+      const at = lastCam.pos;
       return Mat.lookAt(at, [at[0] + dir[0], at[1] + dir[1], at[2] + dir[2]], UP);
     }
     const want = [eye[0] - dir[0] * cam.third_back, eye[1] - dir[1] * cam.third_back + cam.third_up, eye[2] - dir[2] * cam.third_back];
@@ -12525,7 +12542,7 @@ const duelMain = (DM) => {
     chooseFoes(now); // (deathmatch, slice 4: on the bots' host, each bot's foe)
     for (const n of npcs.values()) if (!n.puppet) drive(n, npcThink); // (deathmatch, slice 3: a puppet is thought for by its own page)
     corpsesFrame(now); // (deathmatch, slice 2: the dead extra fighters laid down)
-    dmFrame(now); // (deathmatch, slice 3: its pose reported, its foe the nearest)
+    dmFrame(now); // (deathmatch, slice 3: the board and its nearest foe)
     // (slice 3: each body's effort this frame, for growth)
     {
       const full = (sw) => !!sw && sw.held && now - sw.t0 - sw.windup >= sw.chargeMs;
@@ -12881,6 +12898,7 @@ const duelMain = (DM) => {
       Motion.root(playerPose, angles, playerRoot);
       // (bodies, slice 1: limp, the ragdoll's pose in its place)
       if (limpFrame(PLAYER, Down.limp(playerDown), player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
+      if (DM && !HOST) dmPublish(now);
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };
@@ -13202,6 +13220,7 @@ const duelMain = (DM) => {
         } else for (const r of Object.values(lastHeld.get(cb.id))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
       };
       for (const n of npcs.values()) drive(n, npcPose);
+      if (HOST) dmPublish(now);
     }
     atFrame(now); // (rules as data, slice 2: the duel's poses, for its falls)
     layersFrame(now, frameMs, playerState); // (the sound project, extra layers)

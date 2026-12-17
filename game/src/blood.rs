@@ -518,8 +518,9 @@ pub fn let_go(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resu
 /// browser's `pulse` line.
 pub fn pulse(db: &fold3::schema::Db<crate::schema::Arena>, bodies: &[BodyId], now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let k = Knobs::read(&tx.read())?;
-        let ok = crate::organs::Knobs::read(&tx.read())?;
+        let values = crate::tuning::effective_in(&tx.read())?;
+        let k = Knobs::from(&values);
+        let ok = crate::organs::Knobs::from(&values);
         let wake_ms = (crate::tuning::value_in(&tx.read(), "down.wake_ms")? / 1000).max(0) as u64;
         for &body in bodies {
             settle(tx, body, now_ms, &k)?;

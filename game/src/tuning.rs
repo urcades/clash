@@ -801,9 +801,9 @@ pub const KNOBS: &[Knob] = &[
     // from this up to `dm.interp_ms` (ms; set it to `dm.interp_ms` for a
     // fixed delay)
     knob("dm.interp_min_ms", 40000, 0, 1000000),
-    // (faster networking) the most bots a match fills with (each costs the
-    // bots' helper about a fifth of its time; at most 5)
-    knob("dm.bots", 5000, 0, 5000),
+    // Leave two seats free for arrivals in a solo match by default.
+    // Operators can still choose any cap from zero to five.
+    knob("dm.bots", crate::dm::DEFAULT_BOTS * 1000, 0, 5000),
     knob("dm.move_mm_s", 14000000, 0, 100000000),
     knob("dm.slack_mm", 1500000, 0, 20000000),
     // (rules as data, slice 3: `dm::Match::check_blow`) a blow's target is

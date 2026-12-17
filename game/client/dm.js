@@ -269,14 +269,23 @@ window.Dm = (() => {
       }
       note.textContent = text;
     };
+    // A bot may have freed a seat in the join request itself. Poll quickly
+    // for that case, backing off if the bot still has a fight to finish.
+    let delay = 100;
+    const retry = (text) => {
+      const waiting = text.startsWith("dm wait:");
+      say(`${text.trim() || "the match did not answer"} (trying again)`);
+      setTimeout(tryJoin, waiting ? delay : 3000);
+      delay = waiting ? Math.min(1000, delay * 2) : 100;
+    };
     const tryJoin = () => {
       fetch(joinUrl(c, w, guns(loc))).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
         const j = ok ? joined(text) : null;
-        if (!j) { say(`${text.trim() || "the match did not answer"} (trying again)`); setTimeout(tryJoin, 3000); return; }
+        if (!j) return retry(text);
         if (note) note.remove();
         // (once: a game that fails to start is not started again)
         setTimeout(() => start({ ...j, who: w, name: c.name }), 0);
-      }).catch(() => { say("the match did not answer (trying again)"); setTimeout(tryJoin, 3000); });
+      }).catch(() => retry(""));
     };
     tryJoin();
   }

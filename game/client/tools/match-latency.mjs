@@ -2,6 +2,8 @@
 // clients and the real bots. Measures protocol latency, not rendering time.
 // Use --legacy to compare an older build, --melee for pose delivery only.
 // --no-bots writes dm.bots=0 to this local match. Use a disposable store.
+// --no-bots --vox compares a patched shooter with a full-update target
+// in the same burst, then checks reconstructed armour against a new snapshot.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { load } from "../test/load.mjs";
@@ -10,6 +12,8 @@ const { Net, Dm, Gun } = load(["dm.js", "net.js", "gun.js"]);
 const guns = !process.argv.includes("--melee"), delta = !process.argv.includes("--legacy");
 const noBots = process.argv.includes("--no-bots");
 const host = "127.0.0.1:" + (process.env.PORT || 8090);
+const vox = process.argv.includes("--vox");
+if (vox) assert.ok(guns && noBots && delta, "use --vox with --no-bots on a current Shellshock server");
 const now = () => performance.now();
 const times = { warmup: [], poses: [], fired: [], inventory: [], shot: [] };
 const fired = new Map(), ammo = new Map(), hits = new Map(), errors = [];
@@ -39,8 +43,46 @@ function record(map, id, bucket) {
     map.delete(id);
   }
 }
+// Count incoming binary payloads on each socket between warmup and
+// resync. WebSocket compression and headers are outside this measurement.
+// The same shots damage the same target on both streams.
+const items = new Map(), patched = new Set(), armour = new Set();
+let checking = false;
+function trackVoxels(p, data, kind) {
+  if (measuring) {
+    const row = p.byKind[kind] ??= { frames: 0, bytes: 0, armourBytes: 0 };
+    row.frames++;
+    row.bytes += data.byteLength;
+  }
+  if (![5, 133, 136, 9].includes(kind)) return;
+  const msg = Net.decode(data);
+  assert.ok(msg, `could not decode binary kind ${kind}`);
+  if (measuring && armour.has(msg.item)) p.byKind[kind].armourBytes += data.byteLength;
+  if (p === target) {
+    assert.equal(kind, 5, "plain target received a negotiated item frame");
+    return;
+  }
+  if (msg.type === "itemPatch") {
+    const prev = items.get(msg.item);
+    assert.ok(prev, `missing item ${msg.item} baseline`);
+    const next = Net.applyItemPatch(prev, msg);
+    assert.ok(next, `item ${msg.item} patch does not match epoch ${prev.epoch}`);
+    items.set(msg.item, next);
+    if (measuring && armour.has(msg.item)) patched.add(msg.item);
+  } else {
+    assert.equal(msg.type, "itemVoxels");
+    // Only verify items whose final state came from a patch. A later full
+    // frame could conceal a bad reconstruction.
+    if (measuring) patched.delete(msg.item);
+    items.set(msg.item, { cells: msg.voxels, keys: msg.keys, epoch: msg.epoch });
+    if (checking) shooter.fresh.add(msg.item);
+  }
+}
+
 function connect(p) {
-  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + (guns ? "&mode=guns" : ""));
+  p.byKind = {};
+  const mode = (guns ? "&mode=guns" : "") + (vox && p === shooter ? "&vox=1" : "");
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + mode);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (p === shooter && noBots) ws.send("set dm.bots 0");
@@ -51,6 +93,7 @@ function connect(p) {
   ws.onmessage = ({ data }) => {
     if (typeof data !== "string") {
       const v = new DataView(data);
+      if (vox) trackVoxels(p, data, v.getUint8(0));
       if (p === shooter && v.getUint8(0) === 7) {
         const t = now();
         if (lastPose) (measuring ? times.poses : times.warmup).push(t - lastPose);
@@ -80,6 +123,10 @@ function connect(p) {
     }
     if (kind === "floor") {
       p.arrows = msg.arrows;
+      if (vox && !measuring && !checking) {
+        armour.clear();
+        for (const { item } of msg.armour.get(target.id) || []) armour.add(item);
+      }
       p.resync?.();
     } else {
       Gun.applyAmmo(p.arrows, new Map(), msg);
@@ -132,6 +179,17 @@ try {
     // After the burst, compare the browser's reconstructed state with a
     // fresh server snapshot. Exclude this explicit resync from the metrics.
     const before = new Map(shooter.arrows);
+    const expected = new Map();
+    if (vox) {
+      console.log("Binary payload bytes after decompression, excluding headers, initial sync and resync.");
+      console.log("armourBytes counts items worn by the target at burst start.");
+      console.log("shooter (vox=1)", shooter.byKind);
+      console.log("target (full updates)", target.byKind);
+      assert.ok(patched.size, "no target armour ended the burst with a patch");
+      for (const id of patched) expected.set(id, items.get(id));
+      shooter.fresh = new Set();
+      checking = true;
+    }
     const synced = new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("inventory resync timed out")), 5000);
       shooter.resync = () => { clearTimeout(timer); resolve(); };
@@ -139,6 +197,15 @@ try {
     shooter.ws.send("items");
     await synced;
     assert.deepEqual(new Map(shooter.arrows), before);
+    if (vox) {
+      for (const [id, prior] of expected) {
+        assert.ok(shooter.fresh.has(id), `item ${id} missing from resync`);
+        const fresh = items.get(id);
+        assert.deepEqual(prior.keys, fresh.keys, `voxel keys differ for armour ${id}`);
+        assert.deepEqual(prior.cells, fresh.cells, `voxel cells differ for armour ${id}`);
+      }
+      console.log("Patched armour items matching resync:", expected.size);
+    }
   }
   for (const [key, samples] of Object.entries(times)) {
     if (!samples.length) continue;
