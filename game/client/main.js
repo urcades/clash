@@ -813,6 +813,17 @@ const duelMain = (DM) => {
     }
     while (embers.length > EMBERS_MOST) embers.shift();
   }
+  // (Ed: energy hits make gibs that glow) What a bolt or the beam tore from
+  // a body flies off as hot chunks, white-hot, cooling through orange and
+  // red to char (Gun's ember debris), with plasma sparks of its colour.
+  function searedGibs(at, d, torn, f) {
+    if (HEADLESS || !at) return;
+    const n = Math.min(24, 3 + Math.round(torn / 6)), back = d.map((c) => -c * 0.4);
+    const ground = Place.groundAt(Place.current(), at[0], at[2], at[1], 0), floor = ground === null || ground === undefined ? -Infinity : ground + 0.02;
+    Gun.throwDebris(debris, "ember", at, d.map((c, i) => c * 0.6 + back[i] * 0.2 + (i === 1 ? 0.3 : 0)), n, 3.5, 0.9, floor);
+    const rgb = f && f.beam ? Gun.BEAM_RGB : f && (f.over || f.weapon === "overcharge") ? Gun.OVER_RGB : Gun.BOLT_RGB;
+    Gun.throwDebris(debris, PLASMA_SPARK_KIND(rgb), at, back, 10 + n, 4, 1.2);
+  }
   // The beam's tunnel: the faces round where it cut through are burnt, in
   // four rays out from its way at `p` (along `d`), as far as `reach` m.
   function searRound(p, d, reach = 0.7) {
@@ -880,6 +891,7 @@ const duelMain = (DM) => {
       const fade = 1 - age / e.ms;
       fireExtra.push({ p: e.p, size: 0.02 + 0.07 * fade * fade, by: "sear" });
     }
+    plasmaLights(fireExtra); // (modern guns: the bolts in flight light the place)
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
@@ -2256,6 +2268,8 @@ const duelMain = (DM) => {
   // strings, the arrows in flight, their streaks)
   const bowShows = new Map([[PLAYER, Bow.showNew()], [CLONE, Bow.showNew()]]), bowPosed = new Map(), bowWorld = new Map();
   const ribbons = { data: new Float32Array(Bow.RIBBON_FLOATS * 6 * 600), count: 0 };
+  // (modern guns) the plasma's ribbons, drawn added as light (Render's glows)
+  const glows = { data: new Float32Array(Bow.RIBBON_FLOATS * 6 * 1500), count: 0 };
   // A bow's model drawn in the pose: its voxels without the string (drawn
   // bent instead), from the item's own voxels while they are known: { key,
   // parts (Bow.bowParts), set }; null.
@@ -2589,7 +2603,11 @@ const duelMain = (DM) => {
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
-        if (Gun.sears(f.weapon)) searAt(at, seg.hit && seg.hit.u === u ? 4 : 2); // (modern guns: it glows where it seared)
+        if (Gun.sears(f.weapon)) { // (modern guns: it glows where it seared, and what it tore flies off glowing)
+          const onBody = seg.hit && seg.hit.u === u;
+          searAt(at, onBody ? 4 : 2);
+          if (onBody) { const sp = Math.hypot(...seg.to.v) || 1; searedGibs(at, seg.to.v.map((c) => c / sp), 30, f); }
+        }
         if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
@@ -3034,15 +3052,55 @@ const duelMain = (DM) => {
       }
       if (fade >= 1) continue;
       const rgb = f.weapon === Gun.NAPALM ? Gun.FLAME_RGB : f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows) (slice 4: fuel burns)
-      if (f.beam) { // (slice 2b: a beam's line is hot and even along its length)
-        for (const g of Bow.streak(tail, f.trail, len)) ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH, px * 2, Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)), Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)));
+      if (f.beam) { // (slice 2b: a beam's line is hot and even along its length) (Ed: blue plasma, a white core)
+        const a = Bow.streakAlpha(0, fade) / Bow.STREAK_ALPHA;
+        for (const g of Bow.streak(tail, f.trail, len)) {
+          glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH * 4, px * 6, Bow.rgba(Gun.BEAM_RGB, 0.35 * a));
+          glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH * 1.5, px * 3, Bow.rgba(Gun.BEAM_RGB, 0.9 * a));
+          glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH * 0.5, px * 1.5, Bow.rgba(PLASMA_CORE, a));
+        }
         continue;
       }
+      if (f.energy || Gun.sears(f.weapon)) { plasmaDraw(f, tail, fade, rgb, px); continue; } // (Ed: a bolt is plasma)
       for (const g of Bow.streak(tail, f.trail, len)) {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M, px, Bow.rgba(rgb, Bow.streakAlpha(g.ua, fade)), Bow.rgba(rgb, Bow.streakAlpha(g.ub, fade)));
       }
     }
   }
+  // (modern guns, Ed: "bright green or blue or red pure energy ... they
+  // should trail, spark") A plasma bolt: a ball of light at its head, white
+  // at the heart, and a long tail of its colour thinning behind; it sheds
+  // sparks as it goes and lights what it passes (plasmaLights).
+  const PLASMA_CORE = [235, 255, 245], PLASMA_TRAIL_M = 3.2, PLASMA_SPARK_KIND = (rgb) => (rgb === Gun.OVER_RGB ? "plasma-red" : rgb === Gun.BEAM_RGB ? "plasma-blue" : "plasma-green");
+  function plasmaDraw(f, tail, fade, rgb, px) {
+    const over = rgb === Gun.OVER_RGB, big = over ? 1.8 : 1, keep = 1 - Math.min(1, fade);
+    const core = PLASMA_CORE.map((c, i) => (c + rgb[i]) / 2);
+    for (const g of Bow.streak(tail, f.trail, PLASMA_TRAIL_M * big)) {
+      const ua = (1 - g.ua) * keep, ub = (1 - g.ub) * keep;
+      glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, 0.09 * big * (0.4 + 0.6 * (1 - g.ua)), px * 6, Bow.rgba(rgb, 0.45 * ua * ua), Bow.rgba(rgb, 0.45 * ub * ub));
+      glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, 0.026 * big, px * 3, Bow.rgba(rgb, 0.95 * ua), Bow.rgba(rgb, 0.95 * ub));
+      glows.count = Bow.ribbon(glows.data, glows.count, g.a, g.b, 0.01 * big, px * 1.5, Bow.rgba(core, ua), Bow.rgba(core, ub));
+    }
+    if (f.done || !f.s) return;
+    const sp = Math.hypot(f.s.v[0], f.s.v[1], f.s.v[2]) || 1, d = f.s.v.map((c) => c / sp), head = f.s.p;
+    const back = head.map((c, i) => c - d[i] * 0.16 * big), front = head.map((c, i) => c + d[i] * 0.05 * big);
+    glows.count = Bow.ribbon(glows.data, glows.count, back, front, 0.24 * big, px * 12, Bow.rgba(rgb, 0.5));
+    glows.count = Bow.ribbon(glows.data, glows.count, back, front, 0.1 * big, px * 7, Bow.rgba(rgb, 1));
+    glows.count = Bow.ribbon(glows.data, glows.count, back.map((c, i) => (c + head[i]) / 2), front, 0.045 * big, px * 4, Bow.rgba(PLASMA_CORE, 1));
+    if (!HEADLESS) Gun.throwDebris(debris, PLASMA_SPARK_KIND(rgb), head, d.map((c) => -c * 0.3), over ? 3 : 1, 2.5, 1.2);
+  }
+  // Each plasma bolt in flight lights what it passes (FireLight "plasma").
+  function plasmaLights(extra) {
+    let n = 0;
+    for (const [id, f] of flying) {
+      if (f.done || !f.s || !(f.energy || Gun.sears(f.weapon)) || n++ > 12) continue;
+      const rgb = f.beam ? Gun.BEAM_RGB : f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB;
+      extra.push({ p: f.s.p, light: "plasma", rgb, much: f.over || f.weapon === "overcharge" ? 1.8 : f.beam ? 0.6 : 1, key: `pl${id}`, noFlame: true });
+    }
+  }
+  // (browser checks) a plasma bolt from `from` at `v` (m/s): kind "tap", "over" or "beam"; and seared gibs at `at`
+  window.duelPlasma = (from, v, kind = "tap") => { const id = 900000 + flying.size; flying.set(id, { s: { p: from.slice(), v: v.slice() }, born: performance.now(), done: false, weapon: kind === "beam" ? Gun.BEAM_PULSE : "cell", round: true, kg: 0.004, c: 0, len: 0.015, trail: [from.slice()], energy: true, over: kind === "over", beam: kind === "beam", by: -1 }); return id; };
+  window.duelGibs = (at, d = [0, 0, 1], kind = "tap") => searedGibs(at, d, 60, { beam: kind === "beam", over: kind === "over" });
   // This frame of the bow: the flights, the arrows drawn, the hit mark.
   function bowFrame(bodies, posed, now, frameMs) {
     bowFly(now, Math.min(0.1, frameMs / 1000));
@@ -9741,7 +9799,12 @@ const duelMain = (DM) => {
       if (shown) meshAgain([met.body]);
     }
     if (met.body !== PLAYER && npcs.has(met.body) && fluidOf(met.body) !== "blood") return;
-    if (r.f && r.f.energy) { r.f.sprayed = true; searAt(met.at, 5); return; } // (modern guns, slice 2a: a bolt sears: no blood, it glows)
+    if (r.f && r.f.energy) { // (modern guns, slice 2a: a bolt sears: no blood, it glows)
+      r.f.sprayed = true;
+      searAt(met.at, 5);
+      searedGibs(met.at, r.d, take.length, r.f);
+      return;
+    }
     const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
     Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
     if (through && last !== null) {
@@ -13337,6 +13400,7 @@ const duelMain = (DM) => {
       fireFrame(bodies, eye, now, daylight);
       airFrame(eye);
       ribbons.count = 0;
+      glows.count = 0;
       readoutFrame(now);
       return;
     }
@@ -13344,7 +13408,7 @@ const duelMain = (DM) => {
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,
-      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
+      floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, glows, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
@@ -13354,6 +13418,7 @@ const duelMain = (DM) => {
       wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
     });
     ribbons.count = 0; // (the next frame's, from nothing)
+    glows.count = 0;
     readoutFrame(now); // (bodies, slice 4: what changed, in words)
     drawHud(now, posed, Mat.multiply(proj, viewM), size, blind, screen);
     rainOnView(now, size, rainDrawn.open && !Input.over(input)); // (weather, slice 2: drops on the view)
