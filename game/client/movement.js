@@ -375,6 +375,8 @@ window.Move = (() => {
     const wet = env.water ? env.water(s.p) : null;
     if (wet && wet.depth > 0) { s.shove = null; return water(s, input, env, wet, dt); } // (solid bodies, slice 2: water takes a shove)
     s.swim = false;
+    // (the yard's ladders) on a ladder: its own tick (climbs)
+    if (climbs(s, input, env, dt)) return s;
     // a boost dash asked for (a double tap), on the ground, off its
     // cooldown (a tap in the air is dropped); while one runs, it takes the
     // tick
@@ -436,6 +438,56 @@ window.Move = (() => {
     else s.v[1] = 0;
     checkVelocity(s);
     return s;
+  }
+
+  // ---- (the yard's ladders) climbing ----
+  // env.climb(p) (optional: Place.climbAt's for this hull) names the
+  // `climb` volume round a ladder the feet at p are in, or null. A body
+  // takes hold walking into one (forward held, facing it) or falling past
+  // it; then forward climbs (down when looking well down), back climbs down, the side keys edge along it,
+  // and no gravity pulls. Jump lets go (pushed off it, not taken again for
+  // CLIMB_LET_GO); reaching the ground climbing down lets go too; over its
+  // top the climb's speed and the lean the way it faces carry the body onto the
+  // ledge. A ladder's rungs are `soft` (walked through), so the hull moves
+  // against the place as ever. Whether it took the tick.
+  const CLIMB_SPEED = 2.4, CLIMB_SIDE = 1.0, CLIMB_LEAN = 0.6, CLIMB_LET_GO = 350, CLIMB_OFF = 3, CLIMB_HOP = 2.5, CLIMB_CATCH = 0.4, CLIMB_LOOK = 0.45; // m/s, m/s, m/s, ms, m/s, m/s, m, rad
+  function climbs(s, input, env, dt) {
+    const c = env.climb && !s.boost && !(s.climbOff > s.t) ? env.climb(s.p) : null;
+    if (!c) { s.climb = null; return false; }
+    const y = input.yaw, f = [-Math.sin(y), -Math.cos(y)];
+    let tx = (c.at[0] + c.at[3]) / 2 - s.p[0], tz = (c.at[2] + c.at[5]) / 2 - s.p[2];
+    const tl = Math.hypot(tx, tz);
+    if (tl > 1e-6) { tx /= tl; tz /= tl; } else { tx = f[0]; tz = f[1]; }
+    if (!s.climb) {
+      // (walking into it from below; at its head a body walks off the ledge and is caught falling)
+      const toward = input.fwd > 0 && f[0] * tx + f[1] * tz > 0 && s.p[1] <= c.at[4] - CLIMB_CATCH;
+      // (falling past it, caught only below its head: going over the top is no fall onto it)
+      if (!toward && (s.ground || s.v[1] >= 0 || s.p[1] > c.at[4] - CLIMB_CATCH)) return false;
+      s.climb = c.name;
+      s.v = [0, 0, 0];
+    }
+    if (input.jump && !s.oldJump) {
+      s.climb = null;
+      s.climbOff = s.t + CLIMB_LET_GO;
+      s.v = [-tx * CLIMB_OFF, CLIMB_HOP, -tz * CLIMB_OFF];
+      s.ground = false;
+      s.oldJump = input.jump;
+      tryMove(s, dt, env);
+      return true;
+    }
+    s.oldJump = input.jump;
+    // (forward looking well down climbs down, as Source's ladders: so a body
+    // stepped off a ledge onto one goes on down with forward held)
+    const down = Number(input.pitch) < -CLIMB_LOOK;
+    const up = input.fwd > 0 ? (down ? -1 : 1) : input.fwd < 0 ? -1 : 0, side = Math.max(-1, Math.min(1, input.side || 0));
+    const r = [Math.cos(y), -Math.sin(y)], lean = up > 0 ? CLIMB_LEAN : 0;
+    s.v = [r[0] * side * CLIMB_SIDE + f[0] * lean, up * CLIMB_SPEED * scale(input.speedScale), r[1] * side * CLIMB_SIDE + f[1] * lean];
+    s.ground = false;
+    tryMove(s, dt, env);
+    // (going up, no ground pulls it back down; still or down, it may stand)
+    if (up <= 0) categorize(s, env);
+    if (s.ground) { s.v[1] = 0; if (up < 0) s.climb = null; }
+    return true;
   }
 
   // ---- (stuck in walls) ----

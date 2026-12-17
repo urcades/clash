@@ -578,6 +578,11 @@ pub(crate) fn pain_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::pain(&crate::pain::frame_rows(r, now_ms())?))
 }
 
+/// The `grabs` frame (grappling, slice 1), timed by the wall clock now.
+pub(crate) fn grabs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    Ok(wire::grabs(&crate::grapple::frame_rows(r, now_ms())?))
+}
+
 /// The `organs` frame (blood, slice 4), timed by the wall clock now.
 pub(crate) fn organs_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::organs(&crate::organs::frame_rows(r, now_ms())?))
@@ -939,6 +944,17 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Err(e) => error(&out, &format!("could not read the run's weather: {e}")),
         }
     }
+    // (grappling, slice 1) the holds that stand; sent again whenever they change
+    {
+        let snap = db.snapshot();
+        match grabs_frame(&db.at(&snap)) {
+            Ok(now) => {
+                out.text(&now);
+                feeds.start_text(Text::Grabs, snap.epoch(), now);
+            }
+            Err(e) => error(&out, &format!("could not read the holds: {e}")),
+        }
+    }
     feeds.start_text(Text::Mech, since, mech_now);
     feeds.start_text(Text::Breaks, since, breaks_now);
     feeds.start_text(Text::Eyes, since, eyes_now);
@@ -970,6 +986,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
     let mut player_at_rate = Rate::per_second(AT_PER_SECOND);
     let mut at_rate = Rate::per_second(AT_PER_SECOND);
     let mut swap_rate = Rate::per_second(rack::SWAPS_PER_SECOND);
+    // (grappling, slice 1) when each body last pulled against a hold, and the pulls' seed
+    let mut pulled: std::collections::HashMap<BodyId, u64> = std::collections::HashMap::new();
+    let mut pull_seed: u64 = now_ms();
     // (weapon damage, slice 7) when each body last honed or mended
     let mut tended: std::collections::HashMap<(BodyId, bool), u64> = std::collections::HashMap::new();
     let mut grip_rate = Rate::per_second(rack::GRIPS_PER_SECOND);
@@ -1168,7 +1187,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle"),
             ) => Some(word),
             _ => None,
         };
@@ -1955,6 +1974,52 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // (blood, slice 4) test aids: retching, suffocation
             Ok(ClientMsg::Retch(body)) => crate::organs::retch_now(&db, body, now_ms()),
             Ok(ClientMsg::Suffocate(body)) => crate::organs::suffocate_now(&db, body, now_ms()),
+            // (grappling, slice 1: a hold taken, let go, pulled against;
+            // counted against the swaps' rate)
+            Ok(ClientMsg::Grab(body, hand, target, part)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::grapple::grab(&db, body, crate::grapple::hand_part(hand), target, part, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::LetGo(body, hand)) => crate::grapple::let_go(&db, body, crate::grapple::hand_part(hand)),
+            // (grappling, slice 2: a hold worked; a throw that wins shoves
+            // the body held down, as a blow past its balance does)
+            Ok(ClientMsg::Wrestle(body, hand, throw, way)) => {
+                pull_seed = pull_seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                crate::grapple::wrestle(&db, body, crate::grapple::hand_part(hand), throw, way, pull_seed, now_ms()).map(|moved| {
+                    use crate::grapple::Moved;
+                    let (kind, a, b) = match moved {
+                        Moved::Squeeze(on) => ("squeeze", i32::from(on), 0),
+                        Moved::Wrench(work, gave) => ("wrench", work as i32, i32::from(gave)),
+                        Moved::Strip(won) => ("strip", i32::from(won), 0),
+                        Moved::Throw(won, _, _) => ("throw", i32::from(won), 0),
+                        Moved::Nothing => ("nothing", 0, 0),
+                    };
+                    out.text(&format!("wrestled\n{body} {hand} {kind} {a} {b}"));
+                    if let Moved::Throw(true, v, target) = moved {
+                        falls.shoved(target, now_ms());
+                        match &seat {
+                            Some(seat) => seat.m.shove(target, v, true, now_ms()),
+                            None => {
+                                out.text(&wire::shoves(&[(target, v, true)]));
+                            }
+                        }
+                    }
+                })
+            }
+            Ok(ClientMsg::Struggle(body)) => {
+                let t = now_ms();
+                if pulled.get(&body).is_some_and(|&at| t < at + crate::grapple::PULL_MS) {
+                    Err("slow down".into())
+                } else {
+                    pulled.insert(body, t);
+                    { pull_seed = pull_seed.wrapping_add(0x9e37_79b9_7f4a_7c15); crate::grapple::struggle(&db, body, pull_seed, t) }.map(|(freed, of)| {
+                        out.text(&format!("struggled\n{body} {freed} {of}"));
+                    })
+                }
+            }
             // (the bow, ranged slice 1; the loose answered with the speed
             // it left at: `loosed <arrow> <mm/s>`)
             Ok(ClientMsg::Nock(body)) => crate::shot::draw(&db, body, now_ms()),

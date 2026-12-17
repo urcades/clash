@@ -37,6 +37,22 @@ pub const RISING: u8 = 8;
 /// struck only from down, its force × `ground.blow_pm`.
 pub const GROUND: &str = "ground";
 
+/// Whether every one of `bodies` is down on the floor, and there is at
+/// least one: out cold or dead (`blood`'s `down` row), or its stance's
+/// posture limp, down, rolling, crawling or rising. A body with no stance
+/// row (the single player's, kept by its connection) counts only when out.
+pub fn all_lying(r: &crate::schema::ArenaRead<'_>, bodies: impl IntoIterator<Item = BodyId>) -> fold3::Result<bool> {
+    let mut any = false;
+    for body in bodies {
+        let lies = r.down.contains(&body)? || r.stance.get(&body)?.is_some_and(|s| s.posture >= LIMP);
+        if !lies {
+            return Ok(false);
+        }
+        any = true;
+    }
+    Ok(any)
+}
+
 /// What a body asks to do, for [`refuses`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -140,7 +156,9 @@ impl Postures {
             | ClientMsg::Light(body, _)
             | ClientMsg::Pick(body, _)
             | ClientMsg::Fetch(body, _)
-            | ClientMsg::PullFrom(body, _, _) => (*body, Act::Reach),
+            | ClientMsg::PullFrom(body, _, _)
+            | ClientMsg::Grab(body, _, _, _)
+            | ClientMsg::Wrestle(body, _, _, _) => (*body, Act::Reach),
             ClientMsg::Pull(body, wire::WRAP_START, _) => (*body, Act::Reach),
             ClientMsg::Wrap(body, wire::WRAP_START) => (*body, Act::Wrap),
             // (bodies, slice 5: the TAB screen's: a chosen wrap or pull as

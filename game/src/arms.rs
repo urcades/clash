@@ -30,9 +30,17 @@ const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
     (Tissue::Bone, material(115, 130, 40, 80, 200)),
     (Tissue::Nerve, material(30, 30, 45, 40, 50)),
+    // (the organs' own matter, as Dwarf Fortress gives each organ its own
+    // tissue; they all shared the Gut's row, 15, 30, 20, 60, 150, before)
+    // the brain keeps the old row: the head blows' lethality is calibrated
+    // on it (strike's `weapons_on_the_real_body`), and the skull is its
+    // armour
     (Tissue::Brain, material(15, 30, 20, 60, 150)),
-    (Tissue::Heart, material(15, 30, 20, 60, 150)),
-    (Tissue::Lung, material(15, 30, 20, 60, 150)),
+    // the heart: a thick muscular wall, nearly muscle
+    (Tissue::Heart, material(30, 55, 30, 70, 250)),
+    // the lungs: spongy and full of air; a point or edge goes in easily,
+    // but they cushion a blunt blow like fat
+    (Tissue::Lung, material(12, 25, 25, 50, 350)),
     (Tissue::Gut, material(15, 30, 20, 60, 150)),
     (Tissue::Armor, material(145, 160, 70, 120, 150)),
     // an eye cuts and pierces like fat, but takes no more of a blow than
@@ -42,12 +50,19 @@ const MATERIALS: [(Tissue, Material); 17] = [
     // an artery is a relabelled muscle cell: Muscle's material exactly, so
     // a blow carves the body as it did before the arteries went in
     (Tissue::Artery, material(35, 60, 30, 70, 250)),
-    // the gut's organs are relabelled gut cells: Gut's material exactly
-    (Tissue::Stomach, material(15, 30, 20, 60, 150)),
-    (Tissue::Intestine, material(15, 30, 20, 60, 150)),
-    (Tissue::Liver, material(15, 30, 20, 60, 150)),
-    (Tissue::Spleen, material(15, 30, 20, 60, 150)),
+    // the gut's organs (relabelled gut cells), each its own matter now:
+    // the stomach a muscular sack; the intestine tough, slippery loops that
+    // roll from a blow; the liver dense and friable, split by a blunt blow
+    // as easily as cut; the spleen the most friable of all
+    (Tissue::Stomach, material(20, 40, 22, 60, 200)),
+    (Tissue::Intestine, material(18, 40, 20, 60, 300)),
+    (Tissue::Liver, material(12, 25, 12, 40, 150)),
+    (Tissue::Spleen, material(10, 22, 10, 35, 150)),
 ];
+
+/// The one row every organ (brain, heart, lung, the gut's) shared before
+/// each had its own.
+const ORGAN_ONCE: Material = material(15, 30, 20, 60, 150);
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
 /// keen_pm, shatter_pm, point_pm, spread_pm).
@@ -1388,7 +1403,11 @@ pub(crate) fn seed_density(name: &str) -> Option<i32> {
 pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
     db.write(|tx| {
         for (tissue, m) in MATERIALS {
-            if !tx.read().materials.contains(&tissue)? {
+            // (the organs' own matter: a store seeded when every organ
+            // shared one row takes each organ's own; a row tuned since is
+            // kept)
+            let stale = m != ORGAN_ONCE && tx.read().materials.get(&tissue)? == Some(ORGAN_ONCE);
+            if stale || !tx.read().materials.contains(&tissue)? {
                 tx.materials.upsert(tissue, m)?;
             }
         }
@@ -2545,7 +2564,7 @@ mod tests {
     #[test]
     fn format_version_was_bumped() {
         // (79: firearms, slice 1: the pistol and the round, the guns' places 58, 59)
-        assert_eq!(FORMAT_VERSION, 99); // (99: rules as data, slice 5, the match in the store; 98: the performance pass, slice 4, items by holder; 97: weather fix-ups, blood on snow and the ring's terraced floor; 96: weather, slice 9, the run's draw; 95: weather, slice 7, the liquids; 94: weather, slice 6, the cold; 93: weather, slice 5, the fog; 92: weather, slice 4, the wind; 91: weather, slice 3, the snow; 90: weather, slice 2, the rain; 89: weather, slice 1, the grid; 88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
+        assert_eq!(FORMAT_VERSION, 100); // (100: grappling, slice 1, the grabs table; 99: rules as data, slice 5, the match in the store; 98: the performance pass, slice 4, items by holder; 97: weather fix-ups, blood on snow and the ring's terraced floor; 96: weather, slice 9, the run's draw; 95: weather, slice 7, the liquids; 94: weather, slice 6, the cold; 93: weather, slice 5, the fog; 92: weather, slice 4, the wind; 91: weather, slice 3, the snow; 90: weather, slice 2, the rain; 89: weather, slice 1, the grid; 88: inventory, slice 3, the pack; 87: inventory, slice 2, the quiver; 86: inventory, slice 1, `Place::Hung`; 80: the pistol's model; 81: firearms, slice 3: the revolver and the rifle, places 60..64; 82: the weapon lab, slice 5; 83: the longbow, places 64, 65; 84: the crossbow, 66, 67; 85: knives and javelins, 68..79)
     }
 
     /// The `clashes` table (stage 3B-1) came with schema 12, the `guards`
