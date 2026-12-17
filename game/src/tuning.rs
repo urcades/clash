@@ -1037,7 +1037,10 @@ pub const KNOBS: &[Knob] = &[
     // more (per mille of dry), and how long a body takes to soak through
     // under full rain and to dry again (s)
     knob("water.seep_mm_min", 500, 0, 1000000),
-    knob("rain.hollow_l_min", 3000, 0, 1000000),
+    // (Shellshock lag, Ed 2026-12-17: rain no longer fills the hollows
+    // with puddles, which kept the water grid busy all match; 0 = off, the
+    // rest of the rain stays)
+    knob("rain.hollow_l_min", 0, 0, 1000000),
     knob("rain.hollow_m", 12000, 2000, 128000),
     knob("rain.puddle_l", 1000, 0, 1000000),
     // (fix 9) the water a `catch`'s pool holds at full rain (litres ×
