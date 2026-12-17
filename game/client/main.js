@@ -431,7 +431,7 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
@@ -8627,9 +8627,11 @@ const duelMain = (DM) => {
     angles.roll = P.root.roll;
     // its feet under its hips: its place moved so its posture's root would
     // be the ragdoll's
+    // (stuck in walls: carried against the place, so a ragdoll thrown
+    // against a wall or under a low roof leaves the feet a hair off it, not
+    // in it, Move.carry; the body stands up where it fits)
     Motion.root(s, angles, limpRoot);
-    p[0] += P.root.pos[0] - limpRoot.pos[0];
-    p[2] += P.root.pos[2] - limpRoot.pos[2];
+    Move.carry(p, P.root.pos[0] - limpRoot.pos[0], P.root.pos[2] - limpRoot.pos[2], Move.C.HEIGHT, env);
     root.pos[0] = P.root.pos[0]; root.pos[1] = P.root.pos[1]; root.pos[2] = P.root.pos[2];
     root.yaw = P.root.yaw; root.pitch = P.root.pitch; root.roll = P.root.roll; root.lift = 0;
     L.yaw = P.root.yaw;
